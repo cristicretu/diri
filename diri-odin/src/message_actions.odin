@@ -6,7 +6,7 @@ package diri
 // Assistant reply, on its header: [Copy] [Retry] [Fork] [Reply] [Read aloud] [time]
 // Rows fade in (150 ms) only on the hovered message and overlay existing whitespace, so nothing
 // shifts. The same actions are in the message's right-click menu. A text selection inside the
-// transcript gets a small Quote / Copy / Read aloud bar.
+// transcript gets a small Quote / Copy / Note / Read aloud bar.
 //
 // History-changing actions go to the daemon as `branch_thread` (thread_branch.odin). Edit happens
 // in the composer: the prompt is loaded there with an "Editing" banner; sending rewinds the thread
@@ -36,6 +36,7 @@ Msg_Action :: enum u8 {
 	Edit_Cancel,
 	Sel_Quote,
 	Sel_Copy,
+	Sel_Note, // message_note.odin
 	Sel_Read,
 	Time, // timestamp: tooltip only
 }
@@ -174,6 +175,7 @@ msg_action_label :: proc(a: Msg_Action, reading := false, confirming := false) -
 	case .Edit_Cancel: return "Cancel edit (Esc)"
 	case .Sel_Quote: return "Quote (Q)"
 	case .Sel_Copy: return "Copy (C)"
+	case .Sel_Note: return "Make a note"
 	case .Sel_Read: return "Read aloud"
 	}
 	return ""
@@ -189,6 +191,7 @@ msg_action_icon :: proc(a: Msg_Action) -> UI_Icon {
 	case .Revert: return .Undo_2
 	case .Reply, .Sel_Quote: return .Text_Quote
 	case .Side_Ask: return .Message_Chat_Circle
+	case .Sel_Note: return .File_06
 	case .Read_Aloud, .Sel_Read: return .Volume_Max
 	}
 	return .X_Close
@@ -426,12 +429,13 @@ msg_sel_btn_label :: proc(a: Msg_Action) -> string {
 	#partial switch a {
 	case .Sel_Quote: return "Quote"
 	case .Sel_Copy:  return "Copy"
+	case .Sel_Note:  return "Note"
 	case .Sel_Read:  return "Read"
 	}
 	return ""
 }
 
-// Quote / Copy / Read bar above a transcript text selection.
+// Quote / Copy / Note / Read bar above a transcript text selection.
 msg_actions_selection_bar :: proc(dl: ^Draw_List, app: ^App_State, vp: Rect, th: ^Theme, mx, my: f32, blocked: bool) {
 	sel := &app.words_sel
 	if blocked || sel.dragging do return
@@ -439,7 +443,7 @@ msg_actions_selection_bar :: proc(dl: ^Draw_List, app: ^App_State, vp: Rect, th:
 	if !ok do return
 	sy := y0 - scroll_shown(chat_active_scroll(app))
 
-	acts := [3]Msg_Action{.Sel_Quote, .Sel_Copy, .Sel_Read}
+	acts := [4]Msg_Action{.Sel_Quote, .Sel_Copy, .Sel_Note, .Sel_Read}
 	pad_x: f32 = 3.0
 	btn_h: f32 = 26.0
 	bh: f32 = btn_h + pad_x * 2.0 // 32pt capsule
@@ -449,7 +453,7 @@ msg_actions_selection_bar :: proc(dl: ^Draw_List, app: ^App_State, vp: Rect, th:
 	font_sz: f32 = 12.0
 	gap: f32 = 2.0
 
-	btn_ws: [3]f32
+	btn_ws: [len(acts)]f32
 	bw: f32 = pad_x * 2.0
 	for act, i in acts {
 		lbl := msg_sel_btn_label(act)
@@ -482,7 +486,7 @@ msg_actions_selection_bar :: proc(dl: ^Draw_List, app: ^App_State, vp: Rect, th:
 	// Precompute hover index so adjacent dividers fade out cleanly around the active pill.
 	hov_idx := -1
 	bx_cur := bar.x + pad_x
-	btn_rs: [3]Rect
+	btn_rs: [len(acts)]Rect
 	for i in 0 ..< len(acts) {
 		btn_rs[i] = Rect{bx_cur, bar.y + pad_x, btn_ws[i], btn_h}
 		if !blocked && rect_contains(btn_rs[i], mx, my) do hov_idx = i
@@ -517,7 +521,8 @@ msg_actions_selection_bar :: proc(dl: ^Draw_List, app: ^App_State, vp: Rect, th:
 }
 
 // Keys while the selection bar is up: Q quotes, C copies, Esc clears the selection. Any other
-// typed text goes to the composer and drops the selection, so a later c or q is just text.
+// typed text goes to the composer and drops the selection, so a later c or q is just text. Note has no
+// key: an answer can begin with an n ("no", "now"), and it opens a pane.
 msg_sel_bar_key :: proc(app: ^App_State, ev: Event) -> bool {
 	sel := &app.words_sel
 	if sel.dragging || app.beh.overlay_count > 0 do return false
@@ -575,9 +580,9 @@ msg_actions_tooltip :: proc(app: ^App_State, mx, my: f32, blocked: bool) {
 	for i in 0 ..< a.hit_count {
 		h := a.hits[i]
 		if h.act == .None || !rect_contains(h.r, mx, my) do continue
-		// Selection bar buttons already show explicit text labels ("Quote", "Copy", "Read"),
+		// Selection bar buttons already show explicit text labels ("Quote", "Copy", "Note", "Read"),
 		// so skip floating a tooltip over the selected text right below the bar.
-		if h.act == .Sel_Quote || h.act == .Sel_Copy || h.act == .Sel_Read do return
+		if h.act == .Sel_Quote || h.act == .Sel_Copy || h.act == .Sel_Note || h.act == .Sel_Read do return
 		lbl := msg_action_label(h.act, cvoice_reading(tid, h.mi), a.confirm_mi == h.mi)
 		if h.act == .Time {
 			st := app_active_store_thread(app)
@@ -656,7 +661,7 @@ msg_edit_submit :: proc(app: ^App_State, prompt: string) -> bool {
 msg_actions_run :: proc(app: ^App_State, act: Msg_Action, mi: int) {
 	a := &g_msg_act
 	st := app_active_store_thread(app)
-	if act == .Sel_Quote || act == .Sel_Copy || act == .Sel_Read {
+	if act == .Sel_Quote || act == .Sel_Copy || act == .Sel_Note || act == .Sel_Read {
 		txt := chat_selected_text(app) // words_keep.odin
 		if len(txt) == 0 do return
 		switch act {
@@ -667,6 +672,11 @@ msg_actions_run :: proc(app: ^App_State, act: Msg_Action, mi: int) {
 			app.beh.focused_id = ID_COMPOSER_INPUT
 		case .Sel_Copy:
 			_ = chat_copy_selection(app) // copy_sheen.odin
+		case .Sel_Note:
+			if !msg_note_create(app) {
+				app_notice(.Note_Not_Saved)
+				return // still selected, to try again
+			}
 		case .Sel_Read:
 			spoken := voice_strip_markdown_for_tts(txt, context.temp_allocator)
 			voice_speak(&app.voice, spoken)
@@ -682,7 +692,7 @@ msg_actions_run :: proc(app: ^App_State, act: Msg_Action, mi: int) {
 	if st == nil || mi < 0 || mi >= len(st.messages) do return
 	m := &st.messages[mi]
 	switch act {
-	case .None, .Time, .Edit_Cancel, .Sel_Quote, .Sel_Copy, .Sel_Read:
+	case .None, .Time, .Edit_Cancel, .Sel_Quote, .Sel_Copy, .Sel_Note, .Sel_Read:
 	case .Copy:
 		txt := m.from_user ? prompt_strip_side(m.text) : reply_run_text(st.messages[:], mi, st.id, st.model_id, group_live_idx(st)) // side_panes.odin, msg_header.odin
 		clip_set(txt)

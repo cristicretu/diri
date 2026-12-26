@@ -7,6 +7,8 @@ lead: Keep a plan or a checklist next to your sessions, and let agents read and 
 
 Press <kbd>⌘</kbd><kbd>⇧</kbd><kbd>N</kbd>. The note opens in the current project and gets its own row in the sidebar. Type a title, then start writing. Notes save as you type.
 
+To make a note from part of a chat, select the text and choose **Note**. Headings, lists, code and tables stay as they are.
+
 You can also ask an agent to write one:
 
 ```text

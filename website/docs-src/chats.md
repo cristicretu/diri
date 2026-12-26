@@ -101,7 +101,7 @@ Hover a message, or right-click it, once the agent has stopped.
 > [!WARNING]
 > Reverting puts files back to how they were before that message. Commit anything you want to keep first.
 
-To quote part of a reply, select the text and choose **Quote**.
+To quote part of a reply, select the text and choose **Quote**. To keep it, choose **Note**: it opens as a new [note](/docs/notes/) beside the chat.
 
 ## Usage limits
 

@@ -121,7 +121,6 @@ note_block_kind_from_name :: proc(s: string) -> (Note_Block_Kind, bool) {
 
 // ── Lifecycle & Memory Management ────────────────────────────────────────────
 
-@(private = "file")
 note_replace_str :: proc(dst: ^string, val: string) {
 	cloned := strings.clone(val)
 	delete(dst^)
