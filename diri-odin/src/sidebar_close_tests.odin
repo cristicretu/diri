@@ -436,4 +436,74 @@ test_sidebar_close_and_reorder_frames :: proc(t: ^testing.T) {
 	testing.expect_value(t, sc_settled(), "c")
 	field_clear(&g_app.composer_field)
 	g_app.beh.focused_id = 0 // leave nothing focused for the next test
+
+	// 9. Browser tabs: ⌘W closes empty and loaded browser tabs, and in a split clicking into a
+	// browser pane's WKWebView moves focus there so ⌘W closes the browser pane, not the chat.
+	if !sc_reset(t, home) do return
+	b1 := create_browser_session(&g_app, 0, "")
+	testing.expect(t, b1 >= 0 && row_kind(&g_app.agents[b1]) == .Browser)
+	sc_settle(3)
+	sc_key(.W, MOD_CMD)
+	testing.expect_value(t, sc_open(), "a")
+	has_browser := false
+	for i in 0 ..< g_app.agent_count do if row_kind(&g_app.agents[i]) == .Browser do has_browser = true
+	testing.expect(t, !has_browser, "empty browser tab closed on ⌘W")
+
+	b2 := create_browser_session(&g_app, 0, "")
+	if testing.expect(t, b2 >= 0) {
+		bt := app_browser_for_agent(&g_app, b2)
+		bt.editing_url = false
+		u := "https://example.com"
+		copy(bt.url_buf[:], u)
+		bt.url_len = len(u)
+		sc_settle(3)
+		sc_key(.W, MOD_CMD)
+		testing.expect_value(t, sc_open(), "a")
+		has_browser = false
+		for i in 0 ..< g_app.agent_count do if row_kind(&g_app.agents[i]) == .Browser do has_browser = true
+		testing.expect(t, !has_browser, "loaded browser tab closed on ⌘W")
+	}
+
+	b3 := create_browser_session(&g_app, 0, "")
+	if testing.expect(t, b3 >= 0) {
+		bt := app_browser_for_agent(&g_app, b3)
+		bt.editing_url = false
+		bt.native_slot = 7 // synthetic live slot for headless focus test
+		u := "https://example.com"
+		copy(bt.url_buf[:], u)
+		bt.url_len = len(u)
+		a_idx := find_agent_idx_by_id(&g_app, "s-a")
+		select_agent(&g_app, a_idx)
+		testing.expect(t, split_put(&g_app, b3, a_idx, .Right, true), "browser joins split beside chat")
+		si, cpi := find_split_for_agent(&g_app, a_idx)
+		testing.expect(t, si >= 0 && cpi >= 0)
+		focus_split_pane(&g_app, si, cpi) // chat is focused first
+		sc_settle(3)
+
+		// Simulate clicking directly into the browser WKWebView (bypasses DiriMetalView.mouseDown:).
+		@(static) fake_web_slot: i32 = -1
+		fake_web_slot = 7
+		g_browser_focused_slot_hook = proc() -> i32 { return fake_web_slot }
+		g_browser_blur_hook = proc() { fake_web_slot = -1 }
+		defer {
+			g_browser_focused_slot_hook = nil
+			g_browser_blur_hook = nil
+			fake_web_slot = -1
+		}
+
+		sc_settle(2)
+		testing.expect(t, row_kind(&g_app.agents[g_app.active_agent]) == .Browser, "clicking WKWebView focuses the browser pane")
+		// Switching back via ⌘[ blurs the WKWebView so focus stays on chat.
+		sc_key(.LBracket, MOD_CMD)
+		testing.expect_value(t, fake_web_slot, i32(-1))
+		testing.expect_value(t, sc_open(), "a")
+		// Click WKWebView again, then ⌘W closes the browser pane and keeps chat open.
+		fake_web_slot = 7
+		sc_key(.W, MOD_CMD)
+		testing.expect(t, split_active_index(&g_app) < 0, "⌘W closes the focused browser pane from the split")
+		testing.expect_value(t, sc_open(), "a")
+		has_browser = false
+		for i in 0 ..< g_app.agent_count do if row_kind(&g_app.agents[i]) == .Browser do has_browser = true
+		testing.expect(t, !has_browser, "split browser session closed on ⌘W")
+	}
 }

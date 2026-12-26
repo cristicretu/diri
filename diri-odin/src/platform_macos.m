@@ -3470,8 +3470,9 @@ static NSPoint g_middle_down;
     uint32_t c = (ch.length == 1) ? (uint32_t)[ch characterAtIndex:0] : 0;
     BOOL web = [self webHasFocus];
     if (!web && (mods & (2 | 8))) [self commitComposition]; // menu shortcuts (⌘V, ⌘W, ...) never reach keyDown:
-    // Standard menu shortcuts (⌘C/⌘V/⌘X/⌘A/⌘Z/⌘K/⌘W/...) are left to NSMenu: the Edit items reach the
-    // first responder (this view, or a focused WKWebView). See diri_key_equivalent_route.
+    // Standard menu shortcuts (⌘C/⌘V/⌘X/⌘A/⌘Z/⌘K/...) are left to NSMenu: the Edit items reach the
+    // first responder (this view, or a focused WKWebView). App-global keys including ⌘W go straight
+    // to keyDown: so a web page can never swallow them. See diri_key_equivalent_route.
     if (diri_key_equivalent_route(key, mods, c, web) == 1) {
         [self keyDown:e];
         return YES;
@@ -7490,6 +7491,21 @@ void diri_os_run(const char *title, int32_t width, int32_t height, DiriFrameFn f
                 DiriEvent ev = { .kind = DIRI_EV_KEY_UP, .key = translate_key(e.keyCode), .mods = translate_mods(e.modifierFlags), .timestamp_s = e.timestamp };
                 [v pushEvent:ev];
                 [v renderNow:now_ms()];
+            }
+            return e;
+        }];
+        // Clicking inside a native WKWebView subview skips DiriMetalView.mouseDown:; request one
+        // render after AppKit moves firstResponder so a split tab focuses that browser pane right away.
+        [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskLeftMouseDown handler:^NSEvent *(NSEvent *e) {
+            DiriMetalView *v = g_active_view;
+            if (v && v.superview && e.window == v.window && v.subviews.count > 0) {
+                NSPoint p = [v.superview convertPoint:e.locationInWindow fromView:nil];
+                NSView *hit = [v hitTest:p];
+                if (hit && hit != v && [hit isDescendantOf:v]) {
+                    dispatch_async(dispatch_get_main_queue(), ^{
+                        diri_os_request_render();
+                    });
+                }
             }
             return e;
         }];

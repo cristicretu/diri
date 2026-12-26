@@ -598,6 +598,8 @@ int32_t diri_os_browser_take_link(char *out, int32_t cap);
 // Typing goes to the app's own view until focus_return, which gives it back to the web page that had it.
 void    diri_os_focus_take(void);
 void    diri_os_focus_return(void);
+int32_t diri_os_browser_focused_slot(void);
+void    diri_os_browser_blur(void);
 void    diri_os_browser_go_back(int32_t slot);
 void    diri_os_browser_go_forward(int32_t slot);
 void    diri_os_browser_set_frame(int32_t slot, float x, float y, float w, float h, bool visible);

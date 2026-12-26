@@ -481,6 +481,8 @@ when NATIVE_PLATFORM {
 		diri_os_browser_take_link       :: proc(out_buf: [^]u8, cap: i32) -> i32 ---
 		diri_os_focus_take              :: proc() ---
 		diri_os_focus_return            :: proc() ---
+		diri_os_browser_focused_slot    :: proc() -> i32 ---
+		diri_os_browser_blur            :: proc() ---
 		diri_os_browser_go_back         :: proc(slot: i32) ---
 		diri_os_browser_go_forward      :: proc(slot: i32) ---
 		diri_os_browser_set_frame       :: proc(slot: i32, x, y, w, h: f32, visible: bool) ---

@@ -104,6 +104,10 @@ test_key_equivalent_route :: proc(t: ^testing.T) {
 	// Diri-wide shortcuts always reach the app, even with a web page focused.
 	testing.expect_value(t, diri_key_equivalent_route(i32(Key_Code.Num_1), MOD_CMD, '1', false), 1)
 	testing.expect_value(t, diri_key_equivalent_route(i32(Key_Code.Num_1), MOD_CMD, '1', true), 1)
+	testing.expect_value(t, diri_key_equivalent_route(i32(Key_Code.W), MOD_CMD, 'w', false), 1)
+	testing.expect_value(t, diri_key_equivalent_route(i32(Key_Code.W), MOD_CMD, 'w', true), 1)
+	testing.expect_value(t, diri_key_equivalent_route(i32(Key_Code.W), MOD_CMD | MOD_SHIFT, 'w', true), 1)
+	testing.expect_value(t, diri_key_equivalent_route(i32(Key_Code.W), 0, 'w', true), 0)
 	testing.expect_value(t, diri_key_equivalent_route(i32(Key_Code.Equal), MOD_CMD, '=', true), 1)
 	// ⌘↑/⌘↓ and ⌘⌥↑/⌘⌥↓ switch sessions, even from a web page.
 	testing.expect_value(t, diri_key_equivalent_route(i32(Key_Code.Down), MOD_CMD, 0, true), 1)
