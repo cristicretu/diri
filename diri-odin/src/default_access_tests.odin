@@ -183,22 +183,30 @@ test_default_access_provider_flags :: proc(t: ^testing.T) {
 	testing.expect_value(t, perm_mode_effective(.Codex, .Unset), Perm_Mode.Auto)
 	testing.expect(t, perm_mode_supported(.Codex, .Auto) && !perm_mode_supported(.Gemini, .Auto), "Auto where there is a classifier or a reviewer")
 
-	// Gemini (agy): yolo for Auto and the default, over ACP and remote `agy -p`.
+	// Gemini (agy): Auto and the default fall back safely to Ask first over ACP (and read-only over remote `agy -p`), never Full access.
 	gem := gemini_acp_argv(nil, .Unset)
-	testing.expect_value(t, string(gem[len(gem) - 2]), "--dangerously-skip-permissions")
-	testing.expect_value(t, gemini_acp_mode(.Auto), "")
+	testing.expect(t, !has1(gem, "--dangerously-skip-permissions"), "Unset must not skip permissions")
+	testing.expect(t, !has1(gemini_acp_argv(nil, .Auto), "--dangerously-skip-permissions"), "Auto must not skip permissions")
+	testing.expect(t, has1(gemini_acp_argv(nil, .Full), "--dangerously-skip-permissions"), "Full skips permissions")
+	testing.expect_value(t, gemini_acp_mode(.Unset), "default")
+	testing.expect_value(t, gemini_acp_mode(.Auto), "default")
 	testing.expect_value(t, gemini_acp_mode(.Ask), "default")
 	ask := gemini_acp_argv(nil, .Ask)
 	testing.expect(t, !has1(ask, "--dangerously-skip-permissions"), "Ask asks")
 	ag: Model_Spec = {id = "gemini-x", provider = .Gemini}
-	testing.expect(t, has1(build_provider_argv(ag, "", "hi", context.temp_allocator, nil, nil, false, .Unset), "--dangerously-skip-permissions"))
+	testing.expect(t, has(build_provider_argv(ag, "", "hi", context.temp_allocator, nil, nil, false, .Unset), "--mode", "plan"))
+	testing.expect(t, !has1(build_provider_argv(ag, "", "hi", context.temp_allocator, nil, nil, false, .Unset), "--dangerously-skip-permissions"))
+	testing.expect(t, !has1(build_provider_argv(ag, "", "hi", context.temp_allocator, nil, nil, false, .Auto), "--dangerously-skip-permissions"))
+	testing.expect(t, has1(build_provider_argv(ag, "", "hi", context.temp_allocator, nil, nil, false, .Full), "--dangerously-skip-permissions"))
 
-	// Requests that still arrive: Claude's Auto escalations go to the card; other agents' are allowed.
+	// Requests that still arrive: Auto never silently allows on agents without a classifier/reviewer.
 	s: Store_State
 	store_state_init(&s)
 	defer store_state_destroy(&s)
 	testing.expect_value(t, approval_auto_decision(&s, "/p", perm_mode_effective(.Claude, .Auto), "Bash", nil), Approval_Auto.Ask)
-	testing.expect_value(t, approval_auto_decision(&s, "/p", perm_mode_effective(.Acp, .Auto), "Bash", nil), Approval_Auto.Allow)
+	testing.expect_value(t, approval_auto_decision(&s, "/p", perm_mode_effective(.Gemini, .Auto), "Bash", nil), Approval_Auto.Ask)
+	testing.expect_value(t, approval_auto_decision(&s, "/p", perm_mode_effective(.Grok, .Auto), "Bash", nil), Approval_Auto.Ask)
+	testing.expect_value(t, approval_auto_decision(&s, "/p", perm_mode_effective(.Acp, .Auto), "Bash", nil), Approval_Auto.Ask)
 	testing.expect_value(t, approval_auto_decision(&s, "/p", perm_mode_effective(.Codex, .Ask), "Bash", nil), Approval_Auto.Ask)
 
 	// Plain names; Auto says what it becomes where there is no classifier.
@@ -207,7 +215,9 @@ test_default_access_provider_flags :: proc(t: ^testing.T) {
 	testing.expect_value(t, perm_mode_label(.Ask), "Ask first")
 	testing.expect_value(t, perm_mode_menu_note(.Claude, .Auto), "Asks only before risky actions")
 	testing.expect_value(t, perm_mode_menu_note(.Codex, .Auto), "Asks only before risky actions")
-	testing.expect_value(t, perm_mode_menu_note(.Gemini, .Auto), "Same as Full access with this agent")
+	testing.expect_value(t, perm_mode_menu_note(.Gemini, .Auto), "Runs as Ask first with this agent")
+	testing.expect_value(t, perm_mode_menu_note(.Grok, .Auto), "Runs as Ask first with this agent")
+	testing.expect_value(t, perm_mode_menu_note(.Acp, .Auto), "Runs as Ask first with this agent")
 	// A Codex request that still reaches Diri in Auto goes to the card, like Claude's.
 	testing.expect_value(t, approval_auto_decision(&s, "/p", perm_mode_effective(.Codex, .Auto), "Bash", nil), Approval_Auto.Ask)
 	for m in Perm_Mode do if m != .Unset do testing.expect_value(t, perm_mode_parse(perm_mode_wire(m)), m)
