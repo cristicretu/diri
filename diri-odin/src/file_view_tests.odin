@@ -242,6 +242,61 @@ test_files_pane_through_app_frame :: proc(t: ^testing.T) {
 	testing.expect(t, len(g_fv.marks) > 0, "changed lines are marked in the gutter")
 	fvt_shot("files-open-dark")
 
+	// Drag-to-select across lines in the editor through app_frame.
+	{
+		y_line :: proc(li: i32) -> f32 {
+			return g_fv.text_r.y + FV_TEXT_PAD + f32(li) * FV_LINE_H - scroll_shown(&g_fv.scroll) + FV_LINE_H * 0.5
+		}
+		x_col :: proc(col: int) -> f32 {
+			return g_fv.code_x + f32(col) * g_fv.mw - g_fv.hscroll
+		}
+		// Single-click drag from 0-based line 20 ("split_cells :: proc(line: string) -> []string {") into line 22.
+		sx, sy := x_col(0), y_line(20)
+		ex, ey := x_col(16), y_line(22)
+		fvt_frame([]Event{{kind = .Mouse_Move, x = sx, y = sy}})
+		fvt_frame([]Event{{kind = .Mouse_Down, x = sx, y = sy, key = Key_Code(1)}})
+		testing.expect(t, g_app.mouse_down, "mouse_down tracked during Files drag")
+		testing.expect(t, g_fv.dragging, "Files editor starts dragging on Mouse_Down")
+		fvt_frame([]Event{{kind = .Mouse_Move, x = ex, y = ey}})
+		fvt_shot("files-drag-select-dark")
+		fvt_frame([]Event{{kind = .Mouse_Up, x = ex, y = ey}})
+		testing.expect(t, !g_app.mouse_down, "mouse_down cleared on Mouse_Up")
+		testing.expect(t, !g_fv.dragging, "Files editor stops dragging on Mouse_Up")
+		lo, hi, has := fd_sel(g_fv.doc)
+		testing.expect(t, has, "drag created a selection")
+		testing.expect_value(t, lo, Fd_Pos{20, 0})
+		testing.expect_value(t, hi.line, i32(22))
+		testing.expect(t, hi.col > 0, "drag end column > 0")
+		sel_txt := fd_text_range(g_fv.doc, lo, hi, context.temp_allocator)
+		testing.expect(t, strings.has_prefix(sel_txt, "split_cells :: proc("), "selected text starts at drag anchor")
+
+		// Double-click word selection survives pointer jitter and extends word-by-word.
+		wx, wy := x_col(3), y_line(20) // inside "split_cells"
+		fvt_frame([]Event{{kind = .Mouse_Down, x = wx, y = wy, key = Key_Code(2)}})
+		fvt_frame([]Event{{kind = .Mouse_Move, x = wx + 2, y = wy}})
+		lo, hi, has = fd_sel(g_fv.doc)
+		testing.expect(t, has, "double-click keeps word selected on jitter")
+		testing.expect_value(t, fd_text_range(g_fv.doc, lo, hi, context.temp_allocator), "split_cells")
+		fvt_frame([]Event{{kind = .Mouse_Move, x = x_col(16), y = wy}}) // inside "proc"
+		fvt_frame([]Event{{kind = .Mouse_Up, x = x_col(16), y = wy}})
+		lo, hi, has = fd_sel(g_fv.doc)
+		testing.expect_value(t, fd_text_range(g_fv.doc, lo, hi, context.temp_allocator), "split_cells :: proc")
+
+		// Triple-click line selection survives jitter and extends line-by-line.
+		fvt_frame([]Event{{kind = .Mouse_Down, x = x_col(4), y = y_line(20), key = Key_Code(3)}})
+		fvt_frame([]Event{{kind = .Mouse_Move, x = x_col(6), y = y_line(20)}})
+		lo, hi, has = fd_sel(g_fv.doc)
+		testing.expect(t, has && lo == Fd_Pos{20, 0} && hi == Fd_Pos{21, 0}, "triple-click keeps full line on jitter")
+		fvt_frame([]Event{{kind = .Mouse_Move, x = x_col(2), y = y_line(21)}})
+		fvt_frame([]Event{{kind = .Mouse_Up, x = x_col(2), y = y_line(21)}})
+		lo, hi, has = fd_sel(g_fv.doc)
+		testing.expect(t, has && lo == Fd_Pos{20, 0} && hi == Fd_Pos{22, 0}, "triple-click drag extends by line")
+
+		// Restore caret to line 12 for the edit test below.
+		fv_open("src/parser.odin", 13)
+		fvt_settle(2)
+	}
+
 	// Edit: type at the caret, Return keeps the indentation; ⌘S writes the file.
 	fvt_key(.End)
 	fvt_key(.Enter)

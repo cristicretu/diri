@@ -101,6 +101,9 @@ Files_View :: struct {
 	disk_changed: bool,
 	tree_only:    bool, // narrow pane: the tree replaces the file
 	dragging:     bool,
+	drag_mode:    u8,     // 0 = char, 1 = word (double-click), 2 = line (triple-click)
+	drag_anc_lo:  Fd_Pos, // initial word/line anchor start
+	drag_anc_hi:  Fd_Pos, // initial word/line anchor end
 	marked:       [64]u8,
 	marked_len:   int,
 	// Gutter marks from the Uncommitted diff of the open file.
@@ -424,6 +427,7 @@ fv_show_doc :: proc(d: ^File_Doc) {
 		g_fv.disk_changed = false
 		g_fv.marks_key = 0
 		g_fv.marked_len = 0
+		g_fv.dragging = false
 		g_fv.quote_open = false
 		if g_fv.focus == .Quote do g_fv.focus = .Editor
 		pic_reset(&g_fv.pic)
@@ -1125,6 +1129,16 @@ fv_draw_editor :: proc(dl: ^Draw_List, th: ^Theme, app: ^App_State, d: ^File_Doc
 	anim |= scroll_area_step(&v.scroll, r.h, dt)
 	max_h := max(0, f32(d.max_len) * mw - code_w + mw * 4)
 	v.hscroll = clamp(v.hscroll, 0, max_h)
+	if v.dragging && !app.mouse_down do v.dragging = false
+	if v.dragging && app.mouse_down && r.h > 0 && (my < r.y || my > r.y + r.h) {
+		vel := drag_edge_autoscroll_velocity(r, my, 24.0)
+		if vel != 0 {
+			v.scroll.offset += vel * dt
+			scroll_area_clamp(&v.scroll, r.h)
+			fv_drag_extend(d, mx, clamp(my, r.y, r.y + r.h - 1))
+			anim = true
+		}
+	}
 	dc := diff_colors(th)
 	ed_focus := focused && v.focus == .Editor && !blocked
 
@@ -1147,7 +1161,8 @@ fv_draw_editor :: proc(dl: ^Draw_List, th: ^Theme, app: ^App_State, d: ^File_Doc
 			c1 := li == hi.line ? dv_col_of(s, int(hi.col)) : dv_col_of(s, len(s)) + 1
 			x0 := code_x + f32(c0) * mw - v.hscroll
 			x1 := code_x + f32(c1) * mw - v.hscroll
-			if x1 > x0 do draw_rect(dl, Rect{max(x0, code_x - 2), y, x1 - max(x0, code_x - 2), FV_LINE_H}, dc.sel_bg, 3)
+			rx0 := max(x0, code_x - 2)
+			if x1 > rx0 do draw_rect(dl, Rect{rx0, y, x1 - rx0, FV_LINE_H}, dc.sel_bg, 3)
 		}
 		// Find hits.
 		if v.find_open && ql > 0 && v.find_doc == d {
@@ -1560,6 +1575,41 @@ fv_ensure_visible :: proc(center := false) {
 		} else if x > v.hscroll + cw - v.mw * 2 {
 			v.hscroll = x - cw + v.mw * 6
 		}
+	}
+}
+
+@(private = "file")
+fv_line_bounds :: proc(d: ^File_Doc, line: i32) -> (a, b: Fd_Pos) {
+	a = Fd_Pos{line, 0}
+	b = line + 1 < fd_line_count(d) ? Fd_Pos{line + 1, 0} : Fd_Pos{line, i32(len(fd_line(d, line)))}
+	return
+}
+
+@(private = "file")
+fv_drag_extend :: proc(d: ^File_Doc, x, y: f32) {
+	v := &g_fv
+	p := fv_pos_at(x, y)
+	switch v.drag_mode {
+	case 1:
+		wa, wb := fd_word_at(d, p)
+		if fd_pos_less(wa, v.drag_anc_lo) {
+			d.anc = v.drag_anc_hi
+			d.cur = wa
+		} else {
+			d.anc = v.drag_anc_lo
+			d.cur = fd_pos_less(wb, v.drag_anc_hi) ? v.drag_anc_hi : wb
+		}
+	case 2:
+		la, lb := fv_line_bounds(d, p.line)
+		if fd_pos_less(la, v.drag_anc_lo) {
+			d.anc = v.drag_anc_hi
+			d.cur = la
+		} else {
+			d.anc = v.drag_anc_lo
+			d.cur = fd_pos_less(lb, v.drag_anc_hi) ? v.drag_anc_hi : lb
+		}
+	case:
+		d.cur = p
 	}
 }
 
@@ -2156,14 +2206,21 @@ fv_event :: proc(app: ^App_State, ev: Event, focused: bool) -> bool {
 		shift := (ev.mods & MOD_SHIFT) != 0
 		switch {
 		case clicks >= 3:
-			d.anc = Fd_Pos{p.line, 0}
-			d.cur = p.line + 1 < fd_line_count(d) ? Fd_Pos{p.line + 1, 0} : Fd_Pos{p.line, i32(len(fd_line(d, p.line)))}
+			a, b := fv_line_bounds(d, p.line)
+			d.anc, d.cur = a, b
+			v.drag_mode = 2
+			v.drag_anc_lo, v.drag_anc_hi = a, b
 		case clicks == 2:
-			d.anc, d.cur = fd_word_at(d, p)
+			a, b := fd_word_at(d, p)
+			d.anc, d.cur = a, b
+			v.drag_mode = 1
+			v.drag_anc_lo, v.drag_anc_hi = a, b
 		case shift:
 			d.cur = p
+			v.drag_mode = 0
 		case:
 			d.cur, d.anc = p, p
+			v.drag_mode = 0
 		}
 		d.want_col = -1
 		v.dragging = true
@@ -2180,12 +2237,19 @@ fv_event :: proc(app: ^App_State, ev: Event, focused: bool) -> bool {
 		}
 		if v.pic.pressed && fv_pic_event(ev) do return true
 		if fr_drag(ev.x, ev.y) do return true
+		if v.dragging && !app.mouse_down do v.dragging = false
 		if v.dragging && app.mouse_down && v.doc != nil && v.doc.kind == .Text {
 			// Dragging past the edges scrolls.
 			if ev.y < v.text_r.y do v.scroll.offset -= FV_LINE_H
 			if ev.y > v.text_r.y + v.text_r.h do v.scroll.offset += FV_LINE_H
 			scroll_area_clamp(&v.scroll, v.text_r.h)
-			v.doc.cur = fv_pos_at(ev.x, clamp(ev.y, v.text_r.y, v.text_r.y + v.text_r.h - 1))
+			if v.mw > 0 {
+				code_w := max(0, v.text_r.w - (v.code_x - v.text_r.x) - 10)
+				max_h := max(0, f32(v.doc.max_len) * v.mw - code_w + v.mw * 4)
+				if ev.x < v.code_x && v.hscroll > 0 do v.hscroll = max(0, v.hscroll - v.mw * 2)
+				if ev.x > v.text_r.x + v.text_r.w - 10 do v.hscroll = min(max_h, v.hscroll + v.mw * 2)
+			}
+			fv_drag_extend(v.doc, ev.x, clamp(ev.y, v.text_r.y, v.text_r.y + v.text_r.h - 1))
 			return true
 		}
 		return false
