@@ -132,9 +132,11 @@ diri1_prefs_read :: proc(home: string, diri1_dir: string) -> (p: Diri1_Prefs) {
 			p.has_font_family = true
 		}
 		switch json_obj_str(obj, "uiLanguage", "") { // "system" stays with Odin's default
-		case "en":      p.has_locale, p.locale = true, .EN
-		case "es":      p.has_locale, p.locale = true, .ES
-		case "zh-Hans": p.has_locale, p.locale = true, .ZH
+		case "en":          p.has_locale, p.locale = true, .EN
+		case "es":          p.has_locale, p.locale = true, .ES
+		case "zh-Hans":     p.has_locale, p.locale = true, .ZH
+		case "ja", "ja-JP": p.has_locale, p.locale = true, .JA
+		case "ko", "ko-KR": p.has_locale, p.locale = true, .KO
 		}
 		d1p_ids(obj, "sidebarPinnedSessions", &p.pinned_sessions)
 		d1p_ids(obj, "sidebarPinnedProjects", &p.pinned_projects)
@@ -225,4 +227,12 @@ test_diri1_prefs_read_and_apply :: proc(t: ^testing.T) {
 	p = diri1_prefs_read(home, state)
 	testing.expect(t, p.found && !p.has_alerts && !p.has_sounds && !p.has_sidebar_w)
 	testing.expect_value(t, diri1_prefs_apply(app, p), 0)
+
+	// Japanese and Korean language codes map cleanly.
+	for tc in ([?][2]string{{"ja", "ja"}, {"ja-JP", "ja"}, {"ko", "ko"}, {"ko-KR", "ko"}}) {
+		testing.expect(t, d1p_write(fmt.tprintf("%s/prefs.json", gui), fmt.tprintf(`{{"uiLanguage":"%s"}}`, tc[0])))
+		lp := diri1_prefs_read(home, state)
+		testing.expect(t, lp.found && lp.has_locale)
+		testing.expect_value(t, lp.locale, tc[1] == "ja" ? Locale.JA : Locale.KO)
+	}
 }

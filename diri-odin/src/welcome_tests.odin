@@ -424,3 +424,12 @@ wl_test_replay_from_help_menu :: proc(t: ^testing.T) {
 	testing.expect_value(t, g_app.agent_count, before)
 	testing.expect(t, !g_first.on, "a replay has no first line")
 }
+
+@(test)
+wl_test_copy_complete :: proc(t: ^testing.T) {
+	for l in Locale {
+		for s in WL_S do testing.expect(t, len(WL_COPY[l][s]) > 0)
+		testing.expect(t, len(FL_COPY[l][0]) > 0 || len(FL_COPY[l][1]) > 0)
+		for i in 2 ..< len(FL_COPY[l]) do testing.expect(t, len(FL_COPY[l][i]) > 0)
+	}
+}

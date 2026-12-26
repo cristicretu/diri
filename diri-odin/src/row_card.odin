@@ -249,6 +249,66 @@ RC_STRINGS := [Locale][Rc_Str]string {
 		.Changes      = "更改",
 		.New_Worktree = "新工作树",
 	},
+	.JA = {
+		.Working      = "作業中",
+		.Working_For  = "%s 作業中",
+		.Setting_Up   = "準備中",
+		.Approval     = "承認が必要です",
+		.Input        = "入力が必要です",
+		.Failed       = "失敗",
+		.Failed_With  = "失敗: %s",
+		.Woke         = "スヌーズから復帰",
+		.Done         = "完了・未読",
+		.Snoozed      = "スヌーズ中",
+		.Snoozed_For  = "スヌーズ中、%s後に再開",
+		.Not_Sent     = "未送信",
+		.Ago          = "%s前",
+		.Just_Now     = "たった今",
+		.Started_By   = "%s から開始",
+		.PR           = "PR #%d · %s",
+		.PR_Open      = "オープン",
+		.PR_Draft     = "ドラフト",
+		.PR_Merged    = "マージ済み",
+		.PR_Closed    = "クローズ",
+		.PRs          = "PR %d 件 · %s",
+		.PRs_Merged   = "マージ済み %d",
+		.PRs_Open     = "オープン %d",
+		.PRs_Closed   = "クローズ %d",
+		.Terminal     = "ターミナル",
+		.Note         = "メモ",
+		.Changes      = "変更",
+		.New_Worktree = "新しいワークツリー",
+	},
+	.KO = {
+		.Working      = "작업 중",
+		.Working_For  = "%s째 작업 중",
+		.Setting_Up   = "준비 중",
+		.Approval     = "승인이 필요합니다",
+		.Input        = "입력이 필요합니다",
+		.Failed       = "실패",
+		.Failed_With  = "실패: %s",
+		.Woke         = "보류에서 복귀",
+		.Done         = "완료됨, 읽지 않음",
+		.Snoozed      = "보류 중",
+		.Snoozed_For  = "보류 중, %s 후 재개",
+		.Not_Sent     = "아직 전송 안 됨",
+		.Ago          = "%s 전",
+		.Just_Now     = "방금",
+		.Started_By   = "%s에서 시작됨",
+		.PR           = "PR #%d · %s",
+		.PR_Open      = "열림",
+		.PR_Draft     = "초안",
+		.PR_Merged    = "병합됨",
+		.PR_Closed    = "닫힘",
+		.PRs          = "PR %d개 · %s",
+		.PRs_Merged   = "병합 %d",
+		.PRs_Open     = "열림 %d",
+		.PRs_Closed   = "닫힘 %d",
+		.Terminal     = "터미널",
+		.Note         = "메모",
+		.Changes      = "변경 사항",
+		.New_Worktree = "새 워크트리",
+	},
 }
 
 rctr :: proc(loc: Locale, id: Rc_Str) -> string {return RC_STRINGS[loc][id]}
@@ -388,7 +448,7 @@ rc_fill :: proc(f: ^Rc_Facts, now: i64, loc: Locale, s: ^Rc_Section) {
 		l := strings.builder_from_bytes(lb[:])
 		words := [3]Rc_Str{.PRs_Merged, .PRs_Open, .PRs_Closed}
 		for n, i in ([3]int{merged, open, closed}) do if n > 0 {
-			if strings.builder_len(l) > 0 do strings.write_string(&l, loc == .ZH ? "，" : ", ")
+			if strings.builder_len(l) > 0 do strings.write_string(&l, loc == .ZH ? "，" : loc == .JA ? "、" : ", ")
 			fmt.sbprintf(&l, rctr(loc, words[i]), n)
 		}
 		rc_set(s, .PR, fmt.bprintf(b[:], rctr(loc, .PRs), merged + open + closed, strings.to_string(l)))

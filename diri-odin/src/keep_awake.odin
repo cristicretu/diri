@@ -22,6 +22,8 @@ KEEP_AWAKE_SETTING := [Locale][2]string{
 	.EN = {"Prevent sleep while running", "Keeps this computer awake while an agent is working. The display can still sleep."},
 	.ES = {"Evitar reposo mientras trabaja", "Mantiene el ordenador despierto mientras un agente trabaja. La pantalla puede apagarse."},
 	.ZH = {"运行时阻止睡眠", "有代理在工作时，电脑不会自动睡眠。显示器仍可关闭。"},
+	.JA = {"実行中はスリープしない", "エージェントの動作中、コンピューターが自動でスリープしないようにします。ディスプレイは消灯します。"},
+	.KO = {"실행 중 절전 방지", "에이전트가 작업하는 동안 컴퓨터가 절전 모드로 들어가지 않게 합니다. 화면은 꺼질 수 있습니다."},
 }
 
 Keep_Awake_Os :: struct {

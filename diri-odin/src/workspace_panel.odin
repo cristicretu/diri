@@ -527,6 +527,8 @@ preferred_editor_row_title :: proc(loc: Locale) -> string {
 	switch loc {
 	case .ES: return "Editor preferido"
 	case .ZH: return "首选编辑器"
+	case .JA: return "優先エディタ"
+	case .KO: return "기본 에디터"
 	case .EN: return "Preferred editor"
 	}
 	return "Preferred editor"
@@ -536,6 +538,8 @@ preferred_editor_auto_label :: proc(loc: Locale) -> string {
 	switch loc {
 	case .ES: return "Automático"
 	case .ZH: return "自动"
+	case .JA: return "自動"
+	case .KO: return "자동"
 	case .EN: return "Automatic"
 	}
 	return "Automatic"

@@ -87,38 +87,51 @@ FF_DAYS := [Locale][7]string {
 	.EN = {"Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"},
 	.ES = {"dom", "lun", "mar", "mié", "jue", "vie", "sáb"},
 	.ZH = {"周日", "周一", "周二", "周三", "周四", "周五", "周六"},
+	.JA = {"日曜", "月曜", "火曜", "水曜", "木曜", "金曜", "土曜"},
+	.KO = {"일요일", "월요일", "화요일", "수요일", "목요일", "금요일", "토요일"},
 }
 FF_DAYS_MIN := [Locale][7]string {
 	.EN = {"Su", "Mo", "Tu", "We", "Th", "Fr", "Sa"},
 	.ES = {"do", "lu", "ma", "mi", "ju", "vi", "sá"},
 	.ZH = {"日", "一", "二", "三", "四", "五", "六"},
+	.JA = {"日", "月", "火", "水", "木", "金", "土"},
+	.KO = {"일", "월", "화", "수", "목", "금", "토"},
 }
 FF_DAYS_LONG := [Locale][7]string {
 	.EN = {"Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"},
 	.ES = {"domingo", "lunes", "martes", "miércoles", "jueves", "viernes", "sábado"},
 	.ZH = {"星期日", "星期一", "星期二", "星期三", "星期四", "星期五", "星期六"},
+	.JA = {"日曜日", "月曜日", "火曜日", "水曜日", "木曜日", "金曜日", "土曜日"},
+	.KO = {"일요일", "월요일", "화요일", "수요일", "목요일", "금요일", "토요일"},
 }
 FF_MONTHS := [Locale][12]string {
 	.EN = {"Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"},
 	.ES = {"ene", "feb", "mar", "abr", "may", "jun", "jul", "ago", "sep", "oct", "nov", "dic"},
 	.ZH = {"1月", "2月", "3月", "4月", "5月", "6月", "7月", "8月", "9月", "10月", "11月", "12月"},
+	.JA = {"1月", "2月", "3月", "4月", "5月", "6月", "7月", "8月", "9月", "10月", "11月", "12月"},
+	.KO = {"1월", "2월", "3월", "4월", "5월", "6월", "7월", "8월", "9월", "10월", "11월", "12월"},
 }
 FF_MONTHS_LONG := [Locale][12]string {
 	.EN = {"January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"},
 	.ES = {"enero", "febrero", "marzo", "abril", "mayo", "junio", "julio", "agosto", "septiembre", "octubre", "noviembre", "diciembre"},
 	.ZH = {"1月", "2月", "3月", "4月", "5月", "6月", "7月", "8月", "9月", "10月", "11月", "12月"},
+	.JA = {"1月", "2月", "3月", "4月", "5月", "6月", "7月", "8月", "9月", "10月", "11月", "12月"},
+	.KO = {"1월", "2월", "3월", "4월", "5월", "6월", "7월", "8월", "9월", "10월", "11월", "12월"},
 }
 
 // "Fri, Dec 12", with the year when it isn't this one.
 ff_date_text :: proc(day, today: i64, loc: Locale) -> string {
 	y, m, d := sched_civil_from_days(day)
 	ty, _, _ := sched_civil_from_days(today)
-	w := FF_DAYS[loc][sched_weekday(day)]
+	wd := sched_weekday(day)
+	w := FF_DAYS[loc][wd]
 	mo := FF_MONTHS[loc][m - 1]
 	switch loc {
 	case .EN: return y == ty ? fmt.tprintf("%s, %s %d", w, mo, d) : fmt.tprintf("%s, %s %d, %d", w, mo, d, y)
 	case .ES: return y == ty ? fmt.tprintf("%s, %d %s", w, d, mo) : fmt.tprintf("%s, %d %s %d", w, d, mo, y)
 	case .ZH: return y == ty ? fmt.tprintf("%d月%d日 %s", m, d, w) : fmt.tprintf("%d年%d月%d日 %s", y, m, d, w)
+	case .JA: return y == ty ? fmt.tprintf("%d月%d日 (%s)", m, d, FF_DAYS_MIN[.JA][wd]) : fmt.tprintf("%d年%d月%d日 (%s)", y, m, d, FF_DAYS_MIN[.JA][wd])
+	case .KO: return y == ty ? fmt.tprintf("%d월 %d일 (%s)", m, d, FF_DAYS_MIN[.KO][wd]) : fmt.tprintf("%d년 %d월 %d일 (%s)", y, m, d, FF_DAYS_MIN[.KO][wd])
 	}
 	return ""
 }
@@ -128,7 +141,8 @@ ff_month_text :: proc(view: i64, loc: Locale) -> string {
 	switch loc {
 	case .EN: return fmt.tprintf("%s %d", FF_MONTHS_LONG[.EN][m], y)
 	case .ES: return fmt.tprintf("%s de %d", FF_MONTHS_LONG[.ES][m], y)
-	case .ZH: return fmt.tprintf("%d年%d月", y, m + 1)
+	case .ZH, .JA: return fmt.tprintf("%d年%d月", y, m + 1)
+	case .KO: return fmt.tprintf("%d년 %d월", y, m + 1)
 	}
 	return ""
 }
@@ -146,8 +160,8 @@ ff_days_in_month :: proc(y, m: i64) -> i64 {
 ff_parse_date :: proc(text: string, today: i64, loc: Locale) -> (day: i64, ok: bool) {
 	s := strings.to_lower(strings.trim_space(text), context.temp_allocator)
 	if len(s) == 0 do return 0, false
-	for w in ([]string{"today", "hoy", "今天"}) do if s == w do return today, true
-	for w in ([]string{"tomorrow", "mañana", "manana", "明天"}) do if s == w do return today + 1, true
+	for w in ([]string{"today", "hoy", "今天", "今日", "오늘"}) do if s == w do return today, true
+	for w in ([]string{"tomorrow", "mañana", "manana", "明天", "明日", "내일"}) do if s == w do return today + 1, true
 
 	ty, _, _ := sched_civil_from_days(today)
 	nums: [4]i64
@@ -173,20 +187,20 @@ ff_parse_date :: proc(text: string, today: i64, loc: Locale) -> (day: i64, ok: b
 			i = j
 			continue
 		}
-		if c == ' ' || c == ',' || c == '.' || c == '/' || c == '-' {
+		if c == ' ' || c == ',' || c == '.' || c == '/' || c == '-' || c == '(' || c == ')' {
 			i += 1
 			continue
 		}
 		j := i
-		for j < len(s) && !(s[j] >= '0' && s[j] <= '9') && s[j] != ' ' && s[j] != ',' && s[j] != '.' && s[j] != '/' && s[j] != '-' do j += 1
+		for j < len(s) && !(s[j] >= '0' && s[j] <= '9') && s[j] != ' ' && s[j] != ',' && s[j] != '.' && s[j] != '/' && s[j] != '-' && s[j] != '(' && s[j] != ')' do j += 1
 		w := s[i:j]
 		i = j
 		switch w {
-		case "de", "del", "of", "年", "月", "日", "st", "nd", "rd", "th", "号": continue
+		case "de", "del", "of", "年", "月", "日", "년", "월", "일", "st", "nd", "rd", "th", "号": continue
 		}
 		hit := false
 		for l in Locale {
-			if l == .ZH do continue
+			if l != .EN && l != .ES do continue
 			for name, k in FF_MONTHS_LONG[l] {
 				if len(w) >= 3 && strings.has_prefix(strings.to_lower(name, context.temp_allocator), w) && !hit {
 					if month != 0 && !(mar && loc == .ES) do return 0, false // "mar, 2 ene": that mar was martes
@@ -200,7 +214,8 @@ ff_parse_date :: proc(text: string, today: i64, loc: Locale) -> (day: i64, ok: b
 			for name, k in FF_DAYS_LONG[l] {
 				short := strings.to_lower(FF_DAYS[l][k], context.temp_allocator)
 				full := strings.to_lower(name, context.temp_allocator)
-				if w == short || (l != .ZH && len(w) >= 3 && strings.has_prefix(full, w)) || w == full {
+				min_ := (l == .JA || l == .KO) ? FF_DAYS_MIN[l][k] : ""
+				if w == short || ((l == .EN || l == .ES) && len(w) >= 3 && strings.has_prefix(full, w)) || w == full || (len(min_) > 0 && w == min_) {
 					wday, hit = k, true
 					break
 				}
@@ -249,8 +264,8 @@ ff_parse_time :: proc(text: string) -> (minute: int, ok: bool) {
 	s := strings.to_lower(strings.trim_space(text), context.temp_allocator)
 	s, _ = strings.remove_all(s, " ", context.temp_allocator)
 	switch s {
-	case "noon", "mediodía", "mediodia", "中午": return 720, true
-	case "midnight", "medianoche", "午夜": return 0, true
+	case "noon", "mediodía", "mediodia", "中午", "正午", "정오": return 720, true
+	case "midnight", "medianoche", "午夜", "자정": return 0, true
 	}
 	pm, am := false, false
 	for suf in ([]string{"p.m.", "pm", "p"}) do if strings.has_suffix(s, suf) {

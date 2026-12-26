@@ -796,6 +796,24 @@ LIMIT_STRINGS := [Locale][Limit_Str]string{
 		.Switch_To    = "切换到 %s",
 		.Tip_Row      = "因用量上限暂停",
 	},
+	.JA = {
+		.Paused_At    = "利用上限 · %s に再開",
+		.Paused_Retry = "利用上限 · %s に再試行",
+		.Resumed      = "利用上限の解除後に再開しました",
+		.Continued_On = "%s に切り替えて続行しました",
+		.Paused_Body  = "利用上限 · %s に再開",
+		.Switch_To    = "%s に切り替え",
+		.Tip_Row      = "利用上限のため一時停止中",
+	},
+	.KO = {
+		.Paused_At    = "사용량 한도 · %s에 재개",
+		.Paused_Retry = "사용량 한도 · %s에 다시 시도",
+		.Resumed      = "사용량 한도 해제 후 재개됨",
+		.Continued_On = "%s에서 계속 진행함",
+		.Paused_Body  = "사용량 한도 · %s에 재개",
+		.Switch_To    = "%s 계정으로 전환",
+		.Tip_Row      = "사용량 한도로 일시 중지됨",
+	},
 }
 
 ltr :: proc(loc: Locale, id: Limit_Str) -> string {

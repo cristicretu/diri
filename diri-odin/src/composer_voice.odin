@@ -208,12 +208,16 @@ cvoice_denied_copy :: proc(loc: Locale, perm: i32) -> (msg, btn: string) {
 		case .EN: return "Speech recognition is off", "Settings"
 		case .ES: return "El reconocimiento de voz está desactivado", "Ajustes"
 		case .ZH: return "语音识别未开启", "设置"
+		case .JA: return "音声認識がオフです", "設定"
+		case .KO: return "음성 인식이 꺼져 있음", "설정"
 		}
 	}
 	switch loc {
 	case .EN: return "Microphone is off", "Settings"
 	case .ES: return "El micrófono está desactivado", "Ajustes"
 	case .ZH: return "麦克风未开启", "设置"
+	case .JA: return "マイクがオフです", "設定"
+	case .KO: return "마이크가 꺼져 있음", "설정"
 	}
 	return "Microphone is off", "Settings"
 }
@@ -224,6 +228,8 @@ cvoice_confirm_copy :: proc(loc: Locale) -> (msg, btn: string) {
 	case .EN: return "Allow Microphone and Speech", "Continue"
 	case .ES: return "Permite micrófono y voz", "Continuar"
 	case .ZH: return "允许麦克风和语音识别", "继续"
+	case .JA: return "マイクと音声認識を許可", "続ける"
+	case .KO: return "마이크 및 음성 인식 허용", "계속"
 	}
 	return "Allow Microphone and Speech", "Continue"
 }
@@ -529,6 +535,8 @@ CVOICE_CHAT_LABEL := [Locale]string{
 	.EN = "Read this chat aloud",
 	.ES = "Leer este chat en voz alta",
 	.ZH = "朗读此对话",
+	.JA = "このチャットを読み上げる",
+	.KO = "이 채팅 소리 내어 읽기",
 }
 
 cvoice_set_auto_speak :: proc(app: ^App_State, on: bool) {

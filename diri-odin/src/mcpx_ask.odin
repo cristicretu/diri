@@ -768,6 +768,30 @@ MCPX_ASK_STRINGS := [Locale][Mcpx_Ask_Str]string{
 		.Allow      = "允许",
 		.Deny       = "拒绝",
 	},
+	.JA = {
+		.Add        = "MCP サーバー「%s」を追加しますか？",
+		.Remove     = "MCP サーバー「%s」を削除しますか？",
+		.Rename     = "「%s」の名前を「%s」に変更しますか？",
+		.Turn_On    = "「%s」をオンにしますか？",
+		.Turn_Off   = "「%s」をオフにしますか？",
+		.Runs       = "このコンピュータで次のコマンドを実行します：",
+		.From       = "「%s」からのリクエスト",
+		.From_Agent = "エージェントからのリクエスト",
+		.Allow      = "許可",
+		.Deny       = "拒否",
+	},
+	.KO = {
+		.Add        = "\"%s\" MCP 서버를 추가할까요?",
+		.Remove     = "\"%s\" MCP 서버를 제거할까요?",
+		.Rename     = "\"%s\" 이름을 \"%s\"(으)로 변경할까요?",
+		.Turn_On    = "\"%s\" 서버를 켤까요?",
+		.Turn_Off   = "\"%s\" 서버를 끌까요?",
+		.Runs       = "이 컴퓨터에서 다음 명령을 실행합니다:",
+		.From       = "\"%s\"에서 요청함",
+		.From_Agent = "에이전트가 요청함",
+		.Allow      = "허용",
+		.Deny       = "거부",
+	},
 }
 
 mcpx_ask_title :: proc(loc: Locale, a: ^Mcpx_Ask_Item) -> string {
@@ -933,6 +957,24 @@ MCPX_NOTIFY_STRINGS := [Locale][Mcpx_Notify_Str]string{
 		.Turn_Off    = "%s 想关闭一个 MCP 服务器",
 		.Rename_Body = "“%s”改为“%s”",
 		.Someone     = "一个智能体",
+	},
+	.JA = {
+		.Add         = "%s が MCP サーバーを追加しようとしています",
+		.Remove      = "%s が MCP サーバーを削除しようとしています",
+		.Rename      = "%s が MCP サーバーの名前を変更しようとしています",
+		.Turn_On     = "%s が MCP サーバーをオンにしようとしています",
+		.Turn_Off    = "%s が MCP サーバーをオフにしようとしています",
+		.Rename_Body = "「%s」から「%s」へ",
+		.Someone     = "エージェント",
+	},
+	.KO = {
+		.Add         = "%s에서 MCP 서버를 추가하려고 합니다",
+		.Remove      = "%s에서 MCP 서버를 제거하려고 합니다",
+		.Rename      = "%s에서 MCP 서버 이름을 변경하려고 합니다",
+		.Turn_On     = "%s에서 MCP 서버를 켜려고 합니다",
+		.Turn_Off    = "%s에서 MCP 서버를 끄려고 합니다",
+		.Rename_Body = "\"%s\" → \"%s\"",
+		.Someone     = "에이전트",
 	},
 }
 

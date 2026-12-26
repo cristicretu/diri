@@ -268,7 +268,7 @@ test_update_row_frames :: proc(t: ^testing.T) {
 		}
 		g_app.dark_mode = true
 	}
-	if has_png do for loc in ([]Locale{.EN, .ES, .ZH}) { // the narrowest window, the longest words
+	if has_png do for loc in Locale { // the narrowest window, the longest words
 		f.w, f.h = 640, 480
 		g_app.locale = loc
 		for s in Updater_Status {

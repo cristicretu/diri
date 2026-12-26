@@ -116,6 +116,8 @@ when UPDATE_NOTE_DEV {
 			{"narrow-es", false, .Left, true, 640, 480, 192, .ES, .Neutral, false},
 			{"es", true, .Left, true, 1280, 800, 244, .ES, .Neutral, false},
 			{"zh", true, .Right, true, 1280, 800, 244, .ZH, .Neutral, false},
+			{"ja", true, .Left, true, 1280, 800, 244, .JA, .Neutral, false},
+			{"ko", true, .Right, true, 1280, 800, 244, .KO, .Neutral, false},
 			{"rose", true, .Left, true, 1280, 800, 244, .EN, .Rose_Pine, false},
 			{"wide", false, .Right, true, 1440, 900, 360, .EN, .Neutral, false},
 			{"reduce", true, .Right, true, 1280, 800, 244, .EN, .Neutral, true},

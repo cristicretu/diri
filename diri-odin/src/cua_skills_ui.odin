@@ -233,6 +233,8 @@ cua_skills_title :: proc(loc: Locale) -> string {
 	case .EN: return "Learned tasks"
 	case .ES: return "Tareas aprendidas"
 	case .ZH: return "已学会的任务"
+	case .JA: return "学習済みのタスク"
+	case .KO: return "학습된 작업"
 	}
 	return ""
 }
@@ -247,12 +249,16 @@ cua_skill_state :: proc(status: string, loc: Locale) -> string {
 		case .EN: return "Not working"
 		case .ES: return "No funciona"
 		case .ZH: return "无法使用"
+		case .JA: return "動作しません"
+		case .KO: return "작동하지 않음"
 		}
 	}
 	switch loc {
 	case .EN: return "Not tested"
 	case .ES: return "Sin probar"
 	case .ZH: return "未测试"
+	case .JA: return "未テスト"
+	case .KO: return "테스트되지 않음"
 	}
 	return ""
 }

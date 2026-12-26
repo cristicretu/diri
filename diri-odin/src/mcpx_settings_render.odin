@@ -9,7 +9,7 @@ package diri
 //   mcp-add-menu.png   the Add server menu
 //   mcp-other.png      the "Other…" form, filled in
 //   mcp-row-menu.png   a row's ⋯ menu
-//   mcp-list-light.png, mcp-list-es.png, mcp-list-zh.png
+//   mcp-list-light.png, mcp-list-es.png, mcp-list-zh.png, mcp-list-ja.png, mcp-list-ko.png
 //   mcp-ask-add.png, mcp-ask-local.png, mcp-ask-local-light.png  an agent's change waiting for Allow / Deny
 
 import "core:encoding/json"
@@ -179,7 +179,7 @@ mcpx_settings_render_main :: proc(out_in: string) -> int {
 	mr_settle()
 	mr_shot("mcp-list-light")
 	g_app.dark_mode = true
-	for l in ([]Locale{.ES, .ZH}) {
+	for l in ([]Locale{.ES, .ZH, .JA, .KO}) {
 		g_app.locale = l
 		mr_settle()
 		mr_shot(fmt.tprintf("mcp-list-%v", l))

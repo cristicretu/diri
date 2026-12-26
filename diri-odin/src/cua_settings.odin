@@ -90,10 +90,40 @@ cstr :: proc(loc: Locale, s: Cstr) -> string {
 		.Install = "安装", .Update = "更新", .Installing = "正在安装…", .Ready = "就绪",
 		.Mute_Device_Hub = "静音 Device Hub 音频", .Mute_Device_Hub_Why = "静音镜像 iPhone 的声音，不影响 Mac 其他音频",
 	}
+	ja := [Cstr]string{
+		.Helper = "未インストール",
+		.Ax = "アクセシビリティ", .Ax_Why = "エージェントが Mac アプリでクリックや入力を行えるようにします",
+		.Sr = "画面収録", .Sr_Why = "エージェントが Mac アプリのウィンドウを見られるようにします",
+		.Allow = "許可", .Allowed = "許可済み",
+		.Browser = "ブラウザ", .Browser_Why = "サインイン済みのサイトをエージェントが使えるようにします",
+		.Set_Up = "設定", .Setting_Up = "設定中…",
+		.Load = "%s で Diri 拡張機能を読み込む", .Your_Browser = "ブラウザ",
+		.Open_Again = "もう一度開く", .Connected = "接続済み",
+		.Guided_Title = "ガイド付きセットアップ", .Guided_Why = "ブラウザ、Mac アプリ、またはその両方へのアクセスを選択します", .Guided_Btn = "セットアップを開始",
+		.Reflex = "Reflex", .Reflex_Why = "画面上のアイコンやキャンバスをエージェントが操作できるようにします",
+		.Install = "インストール", .Update = "アップデート", .Installing = "インストール中…", .Ready = "準備完了",
+		.Mute_Device_Hub = "Device Hub の音声をミュート", .Mute_Device_Hub_Why = "Mac 本体をミュートせずにミラーリング中の iPhone の音声だけを消音します",
+	}
+	ko := [Cstr]string{
+		.Helper = "설치되지 않음",
+		.Ax = "손쉬운 사용", .Ax_Why = "에이전트가 Mac 앱에서 클릭하고 입력할 수 있게 합니다",
+		.Sr = "화면 기록", .Sr_Why = "에이전트가 Mac 앱 창을 볼 수 있게 합니다",
+		.Allow = "허용", .Allowed = "허용됨",
+		.Browser = "브라우저", .Browser_Why = "로그인된 사이트를 에이전트가 사용할 수 있게 합니다",
+		.Set_Up = "설정", .Setting_Up = "설정 중…",
+		.Load = "%s에서 Diri 확장 프로그램 불러오기", .Your_Browser = "브라우저",
+		.Open_Again = "다시 열기", .Connected = "연결됨",
+		.Guided_Title = "안내 설정", .Guided_Why = "브라우저 접근, Mac 앱 접근 또는 둘 다 선택합니다", .Guided_Btn = "설정 시작",
+		.Reflex = "Reflex", .Reflex_Why = "에이전트가 화면의 아이콘과 캔버스를 정확히 가리킬 수 있게 합니다",
+		.Install = "설치", .Update = "업데이트", .Installing = "설치 중…", .Ready = "준비됨",
+		.Mute_Device_Hub = "Device Hub 오디오 음소거", .Mute_Device_Hub_Why = "Mac 소리를 끄지 않고 미러링된 iPhone 소리만 음소거합니다",
+	}
 	switch loc {
 	case .EN: return en[s]
 	case .ES: return es[s]
 	case .ZH: return zh[s]
+	case .JA: return ja[s]
+	case .KO: return ko[s]
 	}
 	return ""
 }

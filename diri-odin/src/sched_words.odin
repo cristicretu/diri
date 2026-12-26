@@ -201,6 +201,78 @@ SCHED_STRINGS := [Locale][Sched_Str]string {
 		.L_Ran = "%s运行", .L_Failed = "%s失败", .L_Missed = "%s错过", .L_Skipped = "%s跳过",
 		.On_Host = "%s（%s）", .Wait_D1 = "等待 Diri 1.0 关闭",
 	},
+	.JA = {
+		.Title = "スケジュール", .New = "新規", .Active = "有効", .Paused = "一時停止",
+		.Empty = "スケジュールはありません。",
+		.Last_Failed = "前回の実行に失敗しました",
+		.Turn_On = "有効にする", .Turn_Off = "一時停止",
+		.Back = "スケジュール", .Run_Now = "今すぐ実行", .Edit = "編集", .Delete = "削除",
+		.Delete_Ask = "このスケジュールを削除しますか？", .Cancel = "キャンセル",
+		.Show_All = "すべて表示", .Show_Less = "折りたたむ",
+		.When = "日時", .Next_Run = "次回実行", .Project = "プロジェクト", .Agent = "エージェント",
+		.Arguments = "引数", .Arguments_Hint = "任意の CLI フラグ",
+		.Gate_Script = "実行前チェック", .Gate_Hint = "git status --porcelain | grep -q .",
+		.Gate_Timeout = "タイムアウト", .Bad_Gate_Timeout = "タイムアウトは 1〜120 秒の範囲で指定してください。",
+		.Templates = "テンプレート",
+		.None = "なし", .No_Project = "プロジェクトなし",
+		.Wake = "実行時に Mac のスリープを解除",
+		.Runs = "最近の実行", .No_Runs = "まだ実行されていません。",
+		.New_Title = "新規スケジュール", .Edit_Title = "スケジュールを編集", .Save = "保存",
+		.Discard_Ask = "変更を破棄しますか？", .Discard = "破棄", .Keep_Editing = "編集を続ける",
+		.Name = "名前", .Name_Hint = "プロンプトから自動設定",
+		.Prompt = "プロンプト", .Prompt_Hint = "エージェントに何をさせますか？",
+		.Repeat = "繰り返し", .Days = "曜日", .Every = "間隔", .Date = "日付", .Time = "時刻",
+		.Once = "1 回のみ", .Interval = "数分または数時間ごと", .Daily = "毎日", .Weekdays = "平日", .Chosen = "曜日を指定",
+		.Minutes = "分", .Hours = "時間",
+		.Next_Is = "次回実行: %s",
+		.Need_Prompt = "先にプロンプトを入力してください。", .Need_Day = "曜日を 1 つ以上選択してください。",
+		.Need_Every = "5 分から 7 日の間で指定してください。",
+		.Bad_Date = "有効な日付ではありません。", .Bad_Time = "有効な時刻ではありません。", .Past = "指定された時刻は過去です。",
+		.Offline = "保存できませんでした: Diri のバックグラウンドサービスが応答していません。",
+		.Too_Long = "プロンプトが長すぎて保存できません。",
+		.R_Working = "実行中", .R_Failed = "失敗", .R_Skipped = "スキップ（前回の実行が継続中）",
+		.R_Gate_Exit = "スキップ · チェック終了コード %d", .R_Gate_Timeout = "スキップ · チェックがタイムアウト", .R_Gate_Spawn = "スキップ · チェックを開始できません",
+		.R_Missed = "未実行", .R_Missed_N = "%d 回の実行を逃しました", .R_Done = "%d 分で完了", .R_Late = "遅延実行",
+		.Asleep = "Mac がスリープ中でした", .Closed = "Diri が起動していませんでした", .Busy = "Diri がビジー状態でした",
+		.L_Ran = "%s に実行", .L_Failed = "%s に失敗", .L_Missed = "%s に未実行", .L_Skipped = "%s にスキップ",
+		.On_Host = "%s（%s）", .Wait_D1 = "Diri 1.0 の終了を待機中",
+	},
+	.KO = {
+		.Title = "예약 작업", .New = "새 예약", .Active = "활성", .Paused = "일시정지",
+		.Empty = "예약된 작업이 없습니다.",
+		.Last_Failed = "마지막 실행 실패",
+		.Turn_On = "켜기", .Turn_Off = "끄기",
+		.Back = "예약 작업", .Run_Now = "지금 실행", .Edit = "편집", .Delete = "삭제",
+		.Delete_Ask = "이 예약을 삭제할까요?", .Cancel = "취소",
+		.Show_All = "모두 보기", .Show_Less = "접기",
+		.When = "일정", .Next_Run = "다음 실행", .Project = "프로젝트", .Agent = "에이전트",
+		.Arguments = "인수", .Arguments_Hint = "선택적 CLI 플래그",
+		.Gate_Script = "실행 전 확인", .Gate_Hint = "git status --porcelain | grep -q .",
+		.Gate_Timeout = "제한 시간", .Bad_Gate_Timeout = "제한 시간은 1~120초 사이여야 합니다.",
+		.Templates = "템플릿",
+		.None = "없음", .No_Project = "프로젝트 없음",
+		.Wake = "실행할 때마다 Mac 깨우기",
+		.Runs = "최근 실행", .No_Runs = "아직 실행되지 않았습니다.",
+		.New_Title = "새 예약", .Edit_Title = "예약 편집", .Save = "저장",
+		.Discard_Ask = "변경 사항을 버릴까요?", .Discard = "버리기", .Keep_Editing = "계속 편집",
+		.Name = "이름", .Name_Hint = "프롬프트에서 자동 입력",
+		.Prompt = "프롬프트", .Prompt_Hint = "에이전트가 무엇을 해야 하나요?",
+		.Repeat = "반복", .Days = "요일", .Every = "간격", .Date = "날짜", .Time = "시간",
+		.Once = "한 번", .Interval = "몇 분 또는 몇 시간마다", .Daily = "매일", .Weekdays = "평일", .Chosen = "요일 선택",
+		.Minutes = "분", .Hours = "시간",
+		.Next_Is = "다음 실행: %s",
+		.Need_Prompt = "먼저 프롬프트를 입력하세요.", .Need_Day = "요일을 하나 이상 선택하세요.",
+		.Need_Every = "5분에서 7일 사이로 선택하세요.",
+		.Bad_Date = "올바른 날짜가 아닙니다.", .Bad_Time = "올바른 시간이 아닙니다.", .Past = "이미 지난 시간입니다.",
+		.Offline = "저장되지 않음: Diri 백그라운드 서비스가 응답하지 않습니다.",
+		.Too_Long = "프롬프트가 너무 길어 저장할 수 없습니다.",
+		.R_Working = "실행 중", .R_Failed = "실패", .R_Skipped = "건너뜀, 이전 실행이 진행 중입니다",
+		.R_Gate_Exit = "건너뜀 · 확인 종료 코드 %d", .R_Gate_Timeout = "건너뜀 · 확인 시간 초과", .R_Gate_Spawn = "건너뜀 · 확인을 시작할 수 없음",
+		.R_Missed = "놓침", .R_Missed_N = "%d회 실행 놓침", .R_Done = "%d분 만에 완료", .R_Late = "지연 실행",
+		.Asleep = "Mac이 잠자기 상태였습니다", .Closed = "Diri가 실행 중이 아니었습니다", .Busy = "Diri가 바빴습니다",
+		.L_Ran = "%s 실행됨", .L_Failed = "%s 실패", .L_Missed = "%s 놓침", .L_Skipped = "%s 건너뜀",
+		.On_Host = "%s (%s)", .Wait_D1 = "Diri 1.0 종료 대기 중",
+	},
 }
 
 sched_tr :: proc(loc: Locale, s: Sched_Str) -> string {return SCHED_STRINGS[loc][s]}
@@ -222,12 +294,20 @@ sched_when_words :: proc(t, now: i64, z: Sched_Zone, loc: Locale) -> string {
 		case .EN: return m == 1 ? "in a minute" : fmt.tprintf("in %d min", m)
 		case .ES: return fmt.tprintf("en %d min", m)
 		case .ZH: return fmt.tprintf("%d 分钟后", m)
+		case .JA: return fmt.tprintf("%d 分後", m)
+		case .KO: return fmt.tprintf("%d분 후", m)
 		}
 	}
 	lt, ln := sched_local(z, t), sched_local(z, now)
 	hm := ff_time_text(lt.hour * 60 + lt.minute)
 	day := lt.day - ln.day
-	near := [Locale][3]string{.EN = {"yesterday", "today", "tomorrow"}, .ES = {"ayer", "hoy", "mañana"}, .ZH = {"昨天", "今天", "明天"}}
+	near := [Locale][3]string{
+		.EN = {"yesterday", "today", "tomorrow"},
+		.ES = {"ayer", "hoy", "mañana"},
+		.ZH = {"昨天", "今天", "明天"},
+		.JA = {"昨日", "今日", "明日"},
+		.KO = {"어제", "오늘", "내일"},
+	}
 	if day >= -1 && day <= 1 do return fmt.tprintf("%s %s", near[loc][day + 1], hm)
 	if day > -7 && day < 7 do return fmt.tprintf("%s %s", FF_DAYS[loc][lt.wday], hm)
 	mo := FF_MONTHS[loc][lt.month - 1]
@@ -235,7 +315,8 @@ sched_when_words :: proc(t, now: i64, z: Sched_Zone, loc: Locale) -> string {
 	switch loc {
 	case .EN: return same ? fmt.tprintf("%s %d, %s", mo, lt.mday, hm) : fmt.tprintf("%s %d, %d, %s", mo, lt.mday, lt.year, hm)
 	case .ES: return same ? fmt.tprintf("%d %s, %s", lt.mday, mo, hm) : fmt.tprintf("%d %s %d, %s", lt.mday, mo, lt.year, hm)
-	case .ZH: return same ? fmt.tprintf("%d月%d日 %s", lt.month, lt.mday, hm) : fmt.tprintf("%d年%d月%d日 %s", lt.year, lt.month, lt.mday, hm)
+	case .ZH, .JA: return same ? fmt.tprintf("%d月%d日 %s", lt.month, lt.mday, hm) : fmt.tprintf("%d年%d月%d日 %s", lt.year, lt.month, lt.mday, hm)
+	case .KO: return same ? fmt.tprintf("%d월 %d일 %s", lt.month, lt.mday, hm) : fmt.tprintf("%d년 %d월 %d일 %s", lt.year, lt.month, lt.mday, hm)
 	}
 	return ""
 }
@@ -248,7 +329,8 @@ join :: proc(parts: []string, loc: Locale) -> string {
 			switch loc {
 			case .EN: strings.write_string(&sb, i == len(parts) - 1 ? " and " : ", ")
 			case .ES: strings.write_string(&sb, i == len(parts) - 1 ? " y " : ", ")
-			case .ZH: strings.write_string(&sb, "、")
+			case .ZH, .JA: strings.write_string(&sb, "、")
+			case .KO: strings.write_string(&sb, ", ")
 			}
 		}
 		strings.write_string(&sb, p)
@@ -266,29 +348,59 @@ sched_rule_words :: proc(r: Sched_Rule, now: i64, z: Sched_Zone, loc: Locale) ->
 		case .EN: return fmt.tprintf("Once, %s at %s", d, hm)
 		case .ES: return fmt.tprintf("Una vez, %s a las %s", d, hm)
 		case .ZH: return fmt.tprintf("单次，%s %s", d, hm)
+		case .JA: return fmt.tprintf("1 回のみ、%s %s", d, hm)
+		case .KO: return fmt.tprintf("한 번, %s %s", d, hm)
 		}
 	}
 	if loc == .EN do return sched_rule_label(r, z)
-	es := loc == .ES
 	if r.kind == .Weekly {
 		hm := ff_time_text(r.minute)
 		days := ""
 		switch r.days & SCHED_EVERY_DAY {
-		case SCHED_EVERY_DAY: days = es ? "Todos los días" : "每天"
-		case SCHED_WEEKDAYS:  days = es ? "De lunes a viernes" : "工作日"
-		case SCHED_WEEKEND:   days = es ? "Los fines de semana" : "周末"
+		case SCHED_EVERY_DAY:
+			#partial switch loc {
+			case .ES: days = "Todos los días"
+			case .ZH: days = "每天"
+			case .JA: days = "毎日"
+			case .KO: days = "매일"
+			}
+		case SCHED_WEEKDAYS:
+			#partial switch loc {
+			case .ES: days = "De lunes a viernes"
+			case .ZH: days = "工作日"
+			case .JA: days = "平日"
+			case .KO: days = "평일"
+			}
+		case SCHED_WEEKEND:
+			#partial switch loc {
+			case .ES: days = "Los fines de semana"
+			case .ZH: days = "周末"
+			case .JA: days = "週末"
+			case .KO: days = "주말"
+			}
 		case:
 			names: [7]string
 			n := 0
 			for k in 0 ..< 7 {
 				d := (k + 1) % 7
 				if r.days & (1 << uint(d)) == 0 do continue
-				names[n] = es ? FF_DAYS_LONG[.ES][d] : FF_DAYS[.ZH][d]
+				#partial switch loc {
+				case .ES: names[n] = FF_DAYS_LONG[.ES][d]
+				case .ZH: names[n] = FF_DAYS[.ZH][d]
+				case .JA: names[n] = FF_DAYS[.JA][d]
+				case .KO: names[n] = FF_DAYS_MIN[.KO][d]
+				}
 				n += 1
 			}
-			days = fmt.tprintf(es ? "Cada %s" : "每%s", join(names[:n], loc))
+			j := join(names[:n], loc)
+			#partial switch loc {
+			case .ES: days = fmt.tprintf("Cada %s", j)
+			case .ZH: days = fmt.tprintf("每%s", j)
+			case .JA: days = fmt.tprintf("毎週%s", j)
+			case .KO: days = fmt.tprintf("매주 %s", j)
+			}
 		}
-		return es ? fmt.tprintf("%s a las %s", days, hm) : fmt.tprintf("%s %s", days, hm)
+		return loc == .ES ? fmt.tprintf("%s a las %s", days, hm) : fmt.tprintf("%s %s", days, hm)
 	}
 
 	// Interval, maybe only in some hours or at exact minutes.
@@ -296,29 +408,74 @@ sched_rule_words :: proc(r: Sched_Rule, now: i64, z: Sched_Zone, loc: Locale) ->
 	if r.mins != 0 {
 		parts := make([dynamic]string, 0, 60, context.temp_allocator)
 		for m in 0 ..< 60 do if r.mins & (1 << uint(m)) != 0 do append(&parts, fmt.tprintf(":%02d", m))
-		base = fmt.tprintf(es ? "Cada hora a las %s" : "每小时 %s", join(parts[:], loc))
+		j := join(parts[:], loc)
+		#partial switch loc {
+		case .ES: base = fmt.tprintf("Cada hora a las %s", j)
+		case .ZH: base = fmt.tprintf("每小时 %s", j)
+		case .JA: base = fmt.tprintf("毎時 %s", j)
+		case .KO: base = fmt.tprintf("매시간 %s", j)
+		}
 	} else if r.every_min % 1440 == 0 && r.every_min > 1440 {
-		base = fmt.tprintf(es ? "Cada %d días" : "每 %d 天", r.every_min / 1440)
+		d := r.every_min / 1440
+		#partial switch loc {
+		case .ES: base = fmt.tprintf("Cada %d días", d)
+		case .ZH: base = fmt.tprintf("每 %d 天", d)
+		case .JA: base = fmt.tprintf("%d 日ごと", d)
+		case .KO: base = fmt.tprintf("%d일마다", d)
+		}
 	} else if r.every_min % 60 == 0 {
 		h := r.every_min / 60
-		base = h == 1 ? (es ? "Cada hora" : "每小时") : fmt.tprintf(es ? "Cada %d horas" : "每 %d 小时", h)
+		#partial switch loc {
+		case .ES: base = h == 1 ? "Cada hora" : fmt.tprintf("Cada %d horas", h)
+		case .ZH: base = h == 1 ? "每小时" : fmt.tprintf("每 %d 小时", h)
+		case .JA: base = h == 1 ? "毎時" : fmt.tprintf("%d 時間ごと", h)
+		case .KO: base = h == 1 ? "매시간" : fmt.tprintf("%d시간마다", h)
+		}
 	} else {
-		base = fmt.tprintf(es ? "Cada %d minutos" : "每 %d 分钟", r.every_min)
+		#partial switch loc {
+		case .ES: base = fmt.tprintf("Cada %d minutos", r.every_min)
+		case .ZH: base = fmt.tprintf("每 %d 分钟", r.every_min)
+		case .JA: base = fmt.tprintf("%d 分ごと", r.every_min)
+		case .KO: base = fmt.tprintf("%d분마다", r.every_min)
+		}
 	}
 	h := r.hours & 0xFFFFFF
 	if h == 0 || h == 0xFFFFFF {
 		if r.mins != 0 || r.phase_min == 0 || (r.every_min != 60 && 1440 % max(1, r.every_min) != 0) do return base
-		if r.every_min == 60 do return fmt.tprintf(es ? "%s a las :%02d" : "%s :%02d", base, r.phase_min)
-		return r.every_min > 60 ? fmt.tprintf(es ? "%s desde las %s" : "%s，从 %s 开始", base, ff_time_text(r.phase_min)) : base
+		if r.every_min == 60 {
+			return loc == .ES ? fmt.tprintf("%s a las :%02d", base, r.phase_min) : fmt.tprintf("%s :%02d", base, r.phase_min)
+		}
+		if r.every_min > 60 {
+			t := ff_time_text(r.phase_min)
+			#partial switch loc {
+			case .ES: return fmt.tprintf("%s desde las %s", base, t)
+			case .ZH: return fmt.tprintf("%s，从 %s 开始", base, t)
+			case .JA: return fmt.tprintf("%s（%s から）", base, t)
+			case .KO: return fmt.tprintf("%s (%s부터)", base, t)
+			}
+		}
+		return base
 	}
 	if sched_hours_contiguous(h) {
 		a, b := -1, -1
 		for i in 0 ..< 24 do if h & (1 << uint(i)) != 0 {if a < 0 do a = i; b = i}
-		return fmt.tprintf(es ? "%s, de %d:00 a %d:59" : "%s，%d:00 至 %d:59", base, a, b)
+		#partial switch loc {
+		case .ES: return fmt.tprintf("%s, de %d:00 a %d:59", base, a, b)
+		case .ZH: return fmt.tprintf("%s，%d:00 至 %d:59", base, a, b)
+		case .JA: return fmt.tprintf("%s、%d:00〜%d:59", base, a, b)
+		case .KO: return fmt.tprintf("%s, %d:00~%d:59", base, a, b)
+		}
 	}
 	parts := make([dynamic]string, 0, 24, context.temp_allocator)
 	for i in 0 ..< 24 do if h & (1 << uint(i)) != 0 do append(&parts, fmt.tprintf("%d:00", i))
-	return fmt.tprintf(es ? "%s, en las horas de %s" : "%s，在 %s 的整点时段", base, join(parts[:], loc))
+	j := join(parts[:], loc)
+	#partial switch loc {
+	case .ES: return fmt.tprintf("%s, en las horas de %s", base, j)
+	case .ZH: return fmt.tprintf("%s，在 %s 的整点时段", base, j)
+	case .JA: return fmt.tprintf("%s（%s の時間帯）", base, j)
+	case .KO: return fmt.tprintf("%s (%s 시간대)", base, j)
+	}
+	return base
 }
 
 sched_gate_skip_words :: proc(exit_code: int, timed_out: bool, loc: Locale) -> string {
@@ -335,7 +492,11 @@ sched_run_words :: proc(r: ^Sched_C_Run, loc: Locale) -> string {
 	case .Closed: late = sched_tr(loc, .Closed)
 	case .Late:   late = sched_tr(loc, .Busy)
 	}
-	sep := loc == .ZH ? "，" : ", "
+	sep := ", "
+	#partial switch loc {
+	case .ZH: sep = "，"
+	case .JA: sep = "、"
+	}
 	switch r.state {
 	case .Running:
 		if len(late) > 0 do return fmt.tprintf("%s%s%s", sched_tr(loc, .R_Working), sep, late)

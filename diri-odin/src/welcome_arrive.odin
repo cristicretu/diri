@@ -291,6 +291,8 @@ FL_COPY := [Locale][7]string{
 	.EN = {"Brought over your work from ", "", ", ", " and ", "your agent history", "Restore", "Coming from another Mac?"},
 	.ES = {"Se trajo tu trabajo de ", "", ", ", " y ", "tu historial de agentes", "Restaurar", "¿Vienes de otro Mac?"},
 	.ZH = {"已从 ", " 导入你的工作", "、", "和", "智能体历史", "恢复", "从另一台 Mac 过来？"},
+	.JA = {"", " から作業を引き継ぎました", "、", "、", "エージェント履歴", "復元", "別の Mac から移行しますか？"},
+	.KO = {"", "에서 작업을 가져왔습니다", ", ", " 및 ", "에이전트 기록", "복원", "다른 Mac에서 옮기시나요?"},
 }
 
 first_line_begin :: proc() {

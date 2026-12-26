@@ -132,6 +132,8 @@ XM_SETTING := [Locale][2]string{
 	.EN = {"Snow and lights", "Until 26 December"},
 	.ES = {"Nieve y luces", "Hasta el 26 de diciembre"},
 	.ZH = {"雪花和彩灯", "到 12 月 26 日"},
+	.JA = {"雪とライト", "12月26日まで"},
+	.KO = {"눈과 조명", "12월 26일까지"},
 }
 
 xm_season :: proc(unix, offset: i64) -> bool {

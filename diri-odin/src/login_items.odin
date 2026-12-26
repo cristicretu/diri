@@ -146,23 +146,27 @@ login_row_title :: proc(loc: Locale) -> string {
 	case .EN: return "Open at login"
 	case .ES: return "Abrir al iniciar sesión"
 	case .ZH: return "登录时打开"
+	case .JA: return "ログイン時に開く"
+	case .KO: return "로그인 시 열기"
 	}
 	return ""
 }
 
 login_row_note :: proc(loc: Locale, it: Login_Item) -> string {
-	pick :: proc(loc: Locale, en, es, zh: string) -> string {
+	pick :: proc(loc: Locale, en, es, zh, ja, ko: string) -> string {
 		switch loc {
 		case .EN: return en
 		case .ES: return es
 		case .ZH: return zh
+		case .JA: return ja
+		case .KO: return ko
 		}
 		return en
 	}
-	if it.failed do return pick(loc, "macOS didn't accept the change", "macOS no aceptó el cambio", "macOS 未接受更改")
+	if it.failed do return pick(loc, "macOS didn't accept the change", "macOS no aceptó el cambio", "macOS 未接受更改", "macOS で変更が反映されませんでした", "macOS에서 변경 사항이 적용되지 않았습니다")
 	#partial switch it.status {
-	case .Unavailable: return pick(loc, "Needs the installed app", "Requiere la app instalada", "需要安装后的应用")
-	case .Blocked:     return pick(loc, "Turn it on in System Settings", "Actívalo en Ajustes del Sistema", "请在系统设置中开启")
+	case .Unavailable: return pick(loc, "Needs the installed app", "Requiere la app instalada", "需要安装后的应用", "インストール済みのアプリが必要です", "설치된 앱에서만 사용할 수 있습니다")
+	case .Blocked:     return pick(loc, "Turn it on in System Settings", "Actívalo en Ajustes del Sistema", "请在系统设置中开启", "システム設定でオンにしてください", "시스템 설정에서 켜 주세요")
 	}
 	return ""
 }
@@ -206,17 +210,26 @@ login_row_toggle :: proc() {
 // The line and button next to that checkbox while the Mac can't be woken. `daemon_sees_helper` is
 // the daemon's view (the helper's socket exists).
 login_wake_words :: proc(it: Login_Item, daemon_sees_helper: bool, loc: Locale = .EN) -> (msg, button: string) {
-	say :: proc(loc: Locale, en, es, zh: string) -> string {return loc == .EN ? en : loc == .ES ? es : zh}
-	if daemon_sees_helper do return say(loc, "Couldn't set a wake time. Runs wait until the Mac wakes.", "No se pudo programar el despertar. Las ejecuciones esperan a que el Mac despierte.", "无法设置唤醒时间。任务会等到 Mac 唤醒后运行。"), ""
-	if it.failed do return say(loc, "macOS didn't accept it. Runs wait until the Mac wakes.", "macOS no lo aceptó. Las ejecuciones esperan a que el Mac despierte.", "macOS 未接受。任务会等到 Mac 唤醒后运行。"), say(loc, "Try again", "Reintentar", "重试")
+	say :: proc(loc: Locale, en, es, zh, ja, ko: string) -> string {
+		switch loc {
+		case .EN: return en
+		case .ES: return es
+		case .ZH: return zh
+		case .JA: return ja
+		case .KO: return ko
+		}
+		return en
+	}
+	if daemon_sees_helper do return say(loc, "Couldn't set a wake time. Runs wait until the Mac wakes.", "No se pudo programar el despertar. Las ejecuciones esperan a que el Mac despierte.", "无法设置唤醒时间。任务会等到 Mac 唤醒后运行。", "スリープ解除時刻を設定できませんでした。Mac がスリープ解除されるまで実行は待機します。", "깨우기 시간을 설정하지 못했습니다. Mac이 깨어날 때까지 실행이 대기합니다."), ""
+	if it.failed do return say(loc, "macOS didn't accept it. Runs wait until the Mac wakes.", "macOS no lo aceptó. Las ejecuciones esperan a que el Mac despierte.", "macOS 未接受。任务会等到 Mac 唤醒后运行。", "macOS に承認されませんでした。Mac がスリープ解除されるまで実行は待機します。", "macOS에서 수락되지 않았습니다. Mac이 깨어날 때까지 실행이 대기합니다."), say(loc, "Try again", "Reintentar", "重试", "再試行", "다시 시도")
 	#partial switch it.status {
 	case .Off:
-		return say(loc, "Runs wait until the Mac wakes.", "Las ejecuciones esperan a que el Mac despierte.", "任务会等到 Mac 唤醒后运行。"),
-			it.busy ? say(loc, "Setting up…", "Configurando…", "正在设置…") : say(loc, "Set up", "Configurar", "设置")
+		return say(loc, "Runs wait until the Mac wakes.", "Las ejecuciones esperan a que el Mac despierte.", "任务会等到 Mac 唤醒后运行。", "Mac がスリープ解除されるまで実行は待機します。", "Mac이 깨어날 때까지 실행이 대기합니다."),
+			it.busy ? say(loc, "Setting up…", "Configurando…", "正在设置…", "設定中…", "설정 중…") : say(loc, "Set up", "Configurar", "设置", "設定", "설정")
 	case .Blocked:
-		return say(loc, "Allow diri under Login Items.", "Permite diri en Ítems de inicio.", "请在“登录项”中允许 diri。"), say(loc, "Open System Settings", "Abrir Ajustes del Sistema", "打开系统设置")
+		return say(loc, "Allow diri under Login Items.", "Permite diri en Ítems de inicio.", "请在“登录项”中允许 diri。", "「ログイン項目」で diri を許可してください。", "로그인 항목에서 diri를 허용하세요."), say(loc, "Open System Settings", "Abrir Ajustes del Sistema", "打开系统设置", "システム設定を開く", "시스템 설정 열기")
 	}
-	return say(loc, "Diri can't wake this Mac yet. Runs wait until it wakes.", "Diri aún no puede despertar este Mac. Las ejecuciones esperan a que despierte.", "Diri 暂时无法唤醒此 Mac。任务会等到它唤醒后运行。"), ""
+	return say(loc, "Diri can't wake this Mac yet. Runs wait until it wakes.", "Diri aún no puede despertar este Mac. Las ejecuciones esperan a que despierte.", "Diri 暂时无法唤醒此 Mac。任务会等到它唤醒后运行。", "Diri はまだこの Mac をスリープ解除できません。スリープ解除されるまで実行は待機します。", "Diri가 아직 이 Mac을 깨울 수 없습니다. 깨어날 때까지 실행이 대기합니다."), ""
 }
 
 // What a schedule that should wake the Mac says while it can't (sched_page.odin draws it), and the

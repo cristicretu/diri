@@ -146,6 +146,18 @@ D1_ASK := [Locale][D1_Ask_Str]string {
 		.Working = "正在 Diri 1.0 中暂停…", .Pause = "在 Diri 1.0 中暂停", .Both = "两边都启用",
 		.Error = "Diri 1.0 未能暂停：%s。",
 	},
+	.JA = {
+		.Title = "「%s」は Diri 1.0 でまだオンです",
+		.Body = "ここでもオンにすると各タスクが 2 回実行されます。ここだけで実行するには Diri 1.0 側で一時停止してください。",
+		.Working = "Diri 1.0 で一時停止中…", .Pause = "Diri 1.0 で一時停止", .Both = "両方でオンにする",
+		.Error = "Diri 1.0 で一時停止できませんでした：%s。",
+	},
+	.KO = {
+		.Title = "“%s” 일정이 Diri 1.0에서 아직 켜져 있습니다",
+		.Body = "여기서도 켜면 각 작업이 두 번 실행됩니다. 여기서만 실행하려면 Diri 1.0에서 일시 중지하세요.",
+		.Working = "Diri 1.0에서 일시 중지 중…", .Pause = "Diri 1.0에서 일시 중지", .Both = "둘 다 켜기",
+		.Error = "Diri 1.0에서 일시 중지하지 못했습니다: %s.",
+	},
 }
 
 // The "still on in Diri 1.0" prompt, centred over the page.

@@ -232,43 +232,55 @@ open_plan :: proc(link: string, facts: Open_Facts) -> (p: Open_Plan, name: strin
 // ── Copy ─────────────────────────────────────────────────────────────────────
 
 open_err_text :: proc(loc: Locale, e: Open_Err, name: string) -> (title, body: string) {
-	pick :: proc(loc: Locale, en, es, zh: string) -> string {
+	pick :: proc(loc: Locale, en, es, zh, ja, ko: string) -> string {
 		switch loc {
 		case .EN: return en
 		case .ES: return es
 		case .ZH: return zh
+		case .JA: return ja
+		case .KO: return ko
 		}
 		return en
 	}
-	title = pick(loc, "Could not open that in diri", "No se pudo abrir en diri", "无法在 diri 中打开")
+	title = pick(loc, "Could not open that in diri", "No se pudo abrir en diri", "无法在 diri 中打开", "diri で開けませんでした", "diri에서 열 수 없습니다")
 	switch e {
 	case .None:
 	case .Unsupported:
 		body = pick(loc, "diri opens ssh://, telnet:// and man page links, and .command, .tool and .sh files.",
 			"diri abre enlaces ssh://, telnet:// y de páginas de manual, y archivos .command, .tool y .sh.",
-			"diri 可打开 ssh://、telnet:// 和手册页链接，以及 .command、.tool 和 .sh 文件。")
+			"diri 可打开 ssh://、telnet:// 和手册页链接，以及 .command、.tool 和 .sh 文件。",
+			"diri は ssh://、telnet://、マニュアルページのリンクと、.command、.tool、.sh ファイルを開けます。",
+			"diri는 ssh://, telnet:// 및 매뉴얼 페이지 링크와 .command, .tool, .sh 파일을 열 수 있습니다.")
 	case .Too_Long:
-		body = pick(loc, "The link is too long.", "El enlace es demasiado largo.", "链接太长。")
+		body = pick(loc, "The link is too long.", "El enlace es demasiado largo.", "链接太长。", "リンクが長すぎます。", "링크가 너무 깁니다.")
 	case .Host:
-		body = pick(loc, "The link's host name is not valid.", "El nombre de host del enlace no es válido.", "链接中的主机名无效。")
+		body = pick(loc, "The link's host name is not valid.", "El nombre de host del enlace no es válido.", "链接中的主机名无效。", "リンクのホスト名が無効です。", "링크의 호스트 이름이 올바르지 않습니다.")
 	case .User:
-		body = pick(loc, "The link's user name is not valid.", "El nombre de usuario del enlace no es válido.", "链接中的用户名无效。")
+		body = pick(loc, "The link's user name is not valid.", "El nombre de usuario del enlace no es válido.", "链接中的用户名无效。", "リンクのユーザー名が無効です。", "링크의 사용자 이름이 올바르지 않습니다.")
 	case .Port:
-		body = pick(loc, "The link's port is not valid.", "El puerto del enlace no es válido.", "链接中的端口无效。")
+		body = pick(loc, "The link's port is not valid.", "El puerto del enlace no es válido.", "链接中的端口无效。", "リンクのポートが無効です。", "링크의 포트가 올바르지 않습니다.")
 	case .Page:
-		body = pick(loc, "The link does not name a valid manual page.", "El enlace no indica una página de manual válida.", "链接未指向有效的手册页。")
+		body = pick(loc, "The link does not name a valid manual page.", "El enlace no indica una página de manual válida.", "链接未指向有效的手册页。", "有効なマニュアルページを指していないリンクです。", "올바른 매뉴얼 페이지를 가리키는 링크가 아닙니다.")
 	case .Not_Found:
-		body = fmt.tprintf(pick(loc, "%s does not exist.", "%s no existe.", "%s 不存在。"), name)
+		body = fmt.tprintf(pick(loc, "%s does not exist.", "%s no existe.", "%s 不存在。", "%s が見つかりません。", "%s 파일이 존재하지 않습니다."), name)
 	case .Not_Executable:
 		body = fmt.tprintf(pick(loc, "%s is not executable. Make it executable with chmod +x, then open it again.",
-			"%s no es ejecutable. Hazlo ejecutable con chmod +x y vuelve a abrirlo.", "%s 不可执行。请用 chmod +x 将其设为可执行后再打开。"), name)
+			"%s no es ejecutable. Hazlo ejecutable con chmod +x y vuelve a abrirlo.",
+			"%s 不可执行。请用 chmod +x 将其设为可执行后再打开。",
+			"%s は実行可能ではありません。chmod +x で実行権限を付与してから、もう一度開いてください。",
+			"%s 파일에 실행 권한이 없습니다. chmod +x로 실행 가능하게 만든 뒤 다시 열어주세요."), name)
 	case .Quarantined:
 		body = fmt.tprintf(pick(loc, "%s was downloaded from the internet, so diri will not run it. Check it, then run it from a terminal.",
 			"%s se descargó de internet, así que diri no lo ejecutará. Revísalo y ejecútalo desde un terminal.",
-			"%s 是从互联网下载的，diri 不会运行它。请先检查，再从终端运行。"), name)
+			"%s 是从互联网下载的，diri 不会运行它。请先检查，再从终端运行。",
+			"%s はインターネットからダウンロードされたため、diri では実行しません。内容を確認してからターミナルで実行してください。",
+			"%s 파일은 인터넷에서 다운로드되었으므로 diri에서 실행하지 않습니다. 내용을 확인한 뒤 터미널에서 실행하세요."), name)
 	case .Telnet_Missing:
 		body = pick(loc, "telnet is not installed. Install it with Homebrew: brew install telnet.",
-			"telnet no está instalado. Instálalo con Homebrew: brew install telnet.", "未安装 telnet。请用 Homebrew 安装：brew install telnet。")
+			"telnet no está instalado. Instálalo con Homebrew: brew install telnet.",
+			"未安装 telnet。请用 Homebrew 安装：brew install telnet。",
+			"telnet がインストールされていません。Homebrew でインストールしてください：brew install telnet",
+			"telnet이 설치되어 있지 않습니다. Homebrew로 설치하세요: brew install telnet")
 	}
 	return
 }

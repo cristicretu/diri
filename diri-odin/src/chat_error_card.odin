@@ -69,6 +69,8 @@ CEC_STRINGS := [Locale][Cec_Str]string{
 	.EN = {.More = "Show more", .Less = "Show less", .Copy = "Copy", .Copied = "Copied", .Agents = "Check in Agents", .Retry = "Retry", .Dismiss = "Dismiss"},
 	.ES = {.More = "Mostrar más", .Less = "Mostrar menos", .Copy = "Copiar", .Copied = "Copiado", .Agents = "Revisar en Agentes", .Retry = "Reintentar", .Dismiss = "Descartar"},
 	.ZH = {.More = "展开", .Less = "收起", .Copy = "复制", .Copied = "已复制", .Agents = "在智能体设置中检查", .Retry = "重试", .Dismiss = "关闭"},
+	.JA = {.More = "もっと見る", .Less = "折りたたむ", .Copy = "コピー", .Copied = "コピー済み", .Agents = "エージェント設定を確認", .Retry = "再試行", .Dismiss = "閉じる"},
+	.KO = {.More = "더 보기", .Less = "접기", .Copy = "복사", .Copied = "복사됨", .Agents = "에이전트에서 확인", .Retry = "다시 시도", .Dismiss = "닫기"},
 }
 
 // ── What the error is about (pure) ──────────────────────────────────────────

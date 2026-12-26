@@ -175,6 +175,10 @@ test_mcpx_signin_notice_turn_off_toggle :: proc(t: ^testing.T) {
 	testing.expect(t, len(w_es) > 0 && bad_es, "ES expired copy")
 	w_zh, bad_zh := mcpx_ui_status_words(.ZH, &exp_srv, 1_800_000_000)
 	testing.expect(t, len(w_zh) > 0 && bad_zh, "ZH expired copy")
+	w_ja, bad_ja := mcpx_ui_status_words(.JA, &exp_srv, 1_800_000_000)
+	testing.expect(t, len(w_ja) > 0 && bad_ja, "JA expired copy")
+	w_ko, bad_ko := mcpx_ui_status_words(.KO, &exp_srv, 1_800_000_000)
+	testing.expect(t, len(w_ko) > 0 && bad_ko, "KO expired copy")
 
 	saved_ui := g_mcpx_ui
 	saved_page := g_mcpx_page

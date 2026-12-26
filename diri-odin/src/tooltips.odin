@@ -1,6 +1,7 @@
 package diri
 
 import "core:fmt"
+import "core:strings"
 import "core:testing"
 
 // ── Tooltips: one helper for every control ──────────────────────────────────
@@ -326,6 +327,11 @@ test_browser_buttons_say_what_they_do :: proc(t: ^testing.T) {
 	testing.expect_value(t, offered(g, g.ext_r), "Abrir en Helium")
 	g_app.locale = .ZH
 	testing.expect_value(t, offered(g, g.ext_r), "在 Helium 中打开")
+	for loc in ([]Locale{.JA, .KO}) {
+		g_app.locale = loc
+		lbl := offered(g, g.ext_r)
+		testing.expectf(t, len(lbl) > len("Helium") && strings.contains(lbl, "Helium") && !strings.contains(lbl, "%"), "%v: %q", loc, lbl)
+	}
 	// Unset, it asks the system; whatever that says, there is a label.
 	g_app.locale = .EN
 	g_tip_browser = {}
@@ -345,7 +351,8 @@ tips_composer :: proc(app: ^App_State, attach_r, mode_r, send_r: Rect, comp: Com
 	if comp.stop && !has_draft {
 		tip(send_r, tr(loc, .Tip_Stop), "Esc")
 	} else if has_draft && sched_composer_is_armed(app) {
-		tip(send_r, "Schedule", "↵")
+		sched_tip := [Locale]string{.EN = "Schedule", .ES = "Programar", .ZH = "定时运行", .JA = "スケジュール", .KO = "예약"}
+		tip(send_r, sched_tip[loc], "↵")
 	} else if comp.busy && has_draft {
 		tip(send_r, tr(loc, .Tip_Queue), "↵")
 	} else {

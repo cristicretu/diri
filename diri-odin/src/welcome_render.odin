@@ -107,7 +107,7 @@ wl_r_t3 :: proc(home: string) {
 	wl_r_shot("t3-working")
 	append(&st.threads[at].queued, Queued_Message{id = strings.clone("q-1"), prompt = strings.clone("Then open a pull request"), model_id = strings.clone(st.threads[at].model_id)})
 	sync_app_from_daemon(&g_app)
-	for l in ([]Locale{.EN, .ES, .ZH}) do for dark in ([]bool{true, false}) {
+	for l in Locale do for dark in ([]bool{true, false}) {
 		g_app.locale, g_app.dark_mode = l, dark
 		themes_bump()
 		wl_r_settle(20)
@@ -265,7 +265,7 @@ wl_render_main :: proc(out: string) -> int {
 	g_phone_set.has_app = false
 	wl_r_settle()
 	wl_r_shot("settings-phone-no-tailscale")
-	for l in ([]Locale{.ES, .ZH}) {
+	for l in ([]Locale{.ES, .ZH, .JA, .KO}) {
 		g_app.locale = l
 		g_app.settings_tab = .Computer_Use
 		g_cua_set.sr, g_bext.status = .Denied, .Not_Set_Up
@@ -280,7 +280,7 @@ wl_render_main :: proc(out: string) -> int {
 	go_back_init(wl_r.out, wl_r.out)
 	g_app.settings_tab = .General
 	g_app.settings_scroll.offset = 1e6 // the bottom of General
-	for l in ([]Locale{.EN, .ES, .ZH}) do for dark in ([]bool{true, false}) {
+	for l in Locale do for dark in ([]bool{true, false}) {
 		g_app.locale, g_app.dark_mode = l, dark
 		for p in ([]Go_Back_Phase{.Idle, .Ask, .Offline}) {
 			g_go_back.phase = p

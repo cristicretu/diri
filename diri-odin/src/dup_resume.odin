@@ -1008,6 +1008,30 @@ DUP_STRINGS := [Locale][Dup_Str]string{
 		.Close_Other = "关闭另一个",
 		.Close_Others = "关闭其他 %d 个",
 	},
+	.JA = {
+		.Running_In = "%s で実行中です。あちらが終了すると、ここで続きを再開します。",
+		.Running_Elsewhere = "別のアプリで実行中です。あちらが終了すると、ここで続きを再開します。",
+		.Not_Found = "この会話の履歴が見つかりませんでした。%s にファイルがありません。",
+		.Unreadable = "この会話の履歴が見つかりませんでした。ファイルを読み込めません。",
+		.Unsupported = "この会話の履歴が見つかりませんでした。%s のログはここでは読み込めません。",
+		.No_Messages = "この会話にはまだメッセージがありません。",
+		.Older = "直近 %d 件のメッセージを表示しています。",
+		.Copies = "この会話のコピーが %d 件実行中です。",
+		.Close_Other = "もう一方を閉じる",
+		.Close_Others = "ほかの %d 件を閉じる",
+	},
+	.KO = {
+		.Running_In = "%s에서 실행 중입니다. 그쪽에서 끝나면 여기서 이어집니다.",
+		.Running_Elsewhere = "다른 앱에서 실행 중입니다. 그쪽에서 끝나면 여기서 이어집니다.",
+		.Not_Found = "이 대화의 기록을 찾을 수 없습니다. %s에 파일이 없습니다.",
+		.Unreadable = "이 대화의 기록을 찾을 수 없습니다. 파일을 읽을 수 없습니다.",
+		.Unsupported = "이 대화의 기록을 찾을 수 없습니다. 여기서는 %s 기록을 읽을 수 없습니다.",
+		.No_Messages = "이 대화에는 아직 메시지가 없습니다.",
+		.Older = "최근 메시지 %d개를 표시합니다.",
+		.Copies = "이 대화의 사본 %d개가 실행 중입니다.",
+		.Close_Other = "다른 사본 닫기",
+		.Close_Others = "다른 사본 %d개 닫기",
+	},
 }
 
 dstr :: proc(loc: Locale, id: Dup_Str) -> string {

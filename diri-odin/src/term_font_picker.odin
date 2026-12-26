@@ -58,6 +58,24 @@ TFP_STRINGS := [Locale][Tfp_Str]string{
 		.Smaller    = "减小字号",
 		.Larger     = "增大字号",
 	},
+	.JA = {
+		.Title      = "ターミナルフォント",
+		.Code_Title = "コードフォント",
+		.System     = "システム",
+		.Search     = "フォントを検索",
+		.No_Matches = "一致するフォントがありません",
+		.Smaller    = "文字を小さく",
+		.Larger     = "文字を大きく",
+	},
+	.KO = {
+		.Title      = "터미널 글꼴",
+		.Code_Title = "코드 글꼴",
+		.System     = "시스템",
+		.Search     = "글꼴 검색",
+		.No_Matches = "일치하는 글꼴 없음",
+		.Smaller    = "글꼴 작게",
+		.Larger     = "글꼴 크게",
+	},
 }
 
 tfp_tr :: proc(loc: Locale, id: Tfp_Str) -> string {

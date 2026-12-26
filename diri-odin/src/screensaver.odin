@@ -39,6 +39,8 @@ SS_SETTING := [Locale][2]string{
 	.EN = {"Screensaver", "After 5 minutes without use"},
 	.ES = {"Salvapantallas", "Tras 5 minutos sin uso"},
 	.ZH = {"屏幕保护", "闲置 5 分钟后"},
+	.JA = {"スクリーンセーバー", "5 分間操作がない場合"},
+	.KO = {"화면 보호기", "5분 동안 사용하지 않을 때"},
 }
 
 ss_now :: proc(ss: ^Screensaver) -> f64 {
