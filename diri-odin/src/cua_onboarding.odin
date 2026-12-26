@@ -1395,7 +1395,7 @@ test_cua_onboarding_step_transitions :: proc(t: ^testing.T) {
 
 @(test)
 test_cua_onboarding_linux_never_mac_steps :: proc(t: ^testing.T) {
-	when !CUA_OB_HAS_MAC_STEPS {
+	when HAS_COMPUTER_USE && !CUA_OB_HAS_MAC_STEPS {
 		defer free_all(context.temp_allocator)
 		saved_ob := g_cua_ob
 		saved_bext := g_bext
