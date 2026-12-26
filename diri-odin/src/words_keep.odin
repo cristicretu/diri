@@ -97,3 +97,8 @@ chat_selected_text :: proc(app: ^App_State, allocator := context.temp_allocator)
 	words_keep_sync(app)
 	return inline_runes_to_text(words_extract_runs(g_keep.runs[:], &app.words_sel, allocator), allocator)
 }
+
+// Whether it begins in a code block. Of the text chat_selected_text gave last.
+chat_selection_in_code :: proc() -> bool {
+	return len(g_keep.runs) > 0 && g_keep.runs[0].code_line > 0
+}

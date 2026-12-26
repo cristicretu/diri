@@ -9520,6 +9520,9 @@ main :: proc() {
 			if os.args[i] == "--render-copy-sheen" && i + 1 < len(os.args) { // copy_sheen_render.odin
 				os.exit(copy_sheen_render_main(os.args[i + 1:]))
 			}
+			if os.args[i] == "--render-message-note" && i + 1 < len(os.args) { // message_note_render.odin
+				os.exit(message_note_render_main(os.args[i + 1:]))
+			}
 			if os.args[i] == "--render-composer-dust" && i + 1 < len(os.args) { // composer_dust_render.odin
 				os.exit(composer_dust_render_main(os.args[i + 1:]))
 			}
