@@ -44,6 +44,7 @@ itimerval :: sys.itimerval
 kill :: sys.kill
 listen :: sys.listen
 localtime_r :: sys.localtime_r
+tzset :: sys.tzset
 lseek :: sys.lseek
 lstat :: sys.lstat
 mkdir :: sys.mkdir
