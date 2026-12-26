@@ -393,7 +393,7 @@ final class ChatController: UIViewController, UIScrollViewDelegate {
     private func presentStepDetail(_ step: ChatMessage.Step) {
         guard step.isInspectable else { return }
         Haptics.play(.light)
-        let sheet = SheetHost(rootView: ToolDetailView(step: step, onOpenFile: { [weak self] path, line in
+        let sheet = SheetHost(rootView: ToolDetailView(step: step, sessionID: sessionID, client: model.client(for: sessionID), onOpenFile: { [weak self] path, line in
             self?.dismiss(animated: true) {
                 self?.openFile(path: path, line: line)
             }

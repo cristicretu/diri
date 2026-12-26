@@ -4,6 +4,8 @@ import UIKit
 /// Structured detail of one agent step: command, file diff, and output.
 struct ToolDetailView: View {
     let step: ChatMessage.Step
+    var sessionID = ""
+    var client: DiriClient?
     var onOpenFile: ((String, Int?) -> Void)? = nil
     @Environment(\.dismiss) private var dismiss
     @State private var copied = false
@@ -12,8 +14,12 @@ struct ToolDetailView: View {
     private var diffLines: [DiffLine] { detail.diff.map(DiffLine.parse) ?? [] }
     private var outputFiles: [String] {
         let combined = [detail.output, step.subagent?.report].compactMap(\.self).joined(separator: "\n")
-        return FileLinkParser.extractOutputFiles(from: combined)
+        let files = FileLinkParser.extractOutputFiles(from: combined)
+        // What is shown above needs no link as well.
+        return media.isEmpty ? files : files.filter { ![.image, .video].contains(FilePreviewKind.classify(path: $0)) }
     }
+
+    private var media: [String] { detail.media ?? [] }
 
     private var copyPayload: String? {
         var parts: [String] = []
@@ -33,6 +39,7 @@ struct ToolDetailView: View {
                         subagentSection(subagent)
                     }
                     if hasMeta { metaBar }
+                    if !media.isEmpty { mediaSection }
                     if let command = detail.command, !command.isEmpty {
                         codeSection(title: "Command", text: command, surface: true)
                     }
@@ -142,6 +149,18 @@ struct ToolDetailView: View {
         }
         .padding(.horizontal, 20)
         .padding(.vertical, 12)
+        .overlay(alignment: .bottom) { Tokens.Ink.hairline.frame(height: 1) }
+    }
+
+    private var mediaSection: some View {
+        VStack(spacing: 10) {
+            ForEach(media, id: \.self) { path in
+                StepMedia(path: path, sessionID: sessionID, client: client) { onOpenFile?(path, nil) }
+                    .aspectRatio(16 / 9, contentMode: .fit)
+            }
+        }
+        .padding(.horizontal, 20)
+        .padding(.vertical, 14)
         .overlay(alignment: .bottom) { Tokens.Ink.hairline.frame(height: 1) }
     }
 
@@ -299,6 +318,21 @@ struct ToolDetailView: View {
         let sec = ms / 1000
         if sec < 60 { return String(format: "%.1fs", sec) }
         return SidebarOutline.worked(sec)
+    }
+}
+
+/// A step's picture or video, drawn as in a reply.
+private struct StepMedia: UIViewRepresentable {
+    let path: String
+    let sessionID: String
+    let client: DiriClient?
+    let onOpen: () -> Void
+
+    func makeUIView(context _: Context) -> MediaBlockView { MediaBlockView() }
+
+    func updateUIView(_ view: MediaBlockView, context _: Context) {
+        view.onOpen = { _, _ in onOpen() }
+        view.configure(alt: "", url: path, isVideo: FilePreviewKind.classify(path: path) == .video, sessionID: sessionID, client: client)
     }
 }
 

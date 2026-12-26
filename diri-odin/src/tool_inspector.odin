@@ -351,10 +351,11 @@ td_draw_images :: proc(dl: ^Draw_List, imgs: []string, x, y, max_w: f32, zoom_ba
 	tx := x
 	ty := y + TOOL_DRAWER_PAD_Y
 	for p, ii in imgs {
+		vid := attachment_is_video(p)
 		if tx + TOOL_THUMB_W > x + max_w + 1.0 do break
 		dr := Rect{tx, ty, TOOL_THUMB_W, TOOL_THUMB_H}
 		draw_rect(dl, dr, th.surfaces[2], TOOL_THUMB_R)
-		lifted := zoom_thumb(dl, dr, p, zoom_base | u64(ii), true, TOOL_THUMB_R)
+		lifted := zoom_thumb(dl, dr, p, zoom_base | u64(ii), true, TOOL_THUMB_R, is_video = vid)
 		if !lifted {
 			cbuf: [1024]u8
 			if len(p) < len(cbuf) {
@@ -364,9 +365,10 @@ td_draw_images :: proc(dl: ^Draw_List, imgs: []string, x, y, max_w: f32, zoom_ba
 				if diri_os_image_slot(cstring(&cbuf[0]), &iw, &ih, &u0, &v0, &u1, &v1) == 1 {
 					cu0, cv0, cu1, cv1 := cover_uv(iw, ih, u0, v0, u1, v1)
 					draw_image_rect(dl, dr, cu0, cv0, cu1, cv1, TOOL_THUMB_R)
-				} else {
+				} else if !vid {
 					draw_ui_icon(dl, .File_06, dr.x + dr.w * 0.5, dr.y + dr.h * 0.5, 16.0, th.text_muted)
 				}
+				if vid do zoom_draw_play_badge(dl, dr, false)
 			}
 		}
 		draw_rect(dl, dr, Color{0, 0, 0, 0}, TOOL_THUMB_R, th.border, 1.0)
@@ -420,7 +422,7 @@ td_wrap_prose :: proc(text: string, w, pt: f32, max_lines: int) -> []string {
 tool_drawer_measure :: proc(d: Tool_Detail, w: f32, sp: Wl_Spec) -> f32 {
 	if !tool_detail_has_body(d) do return 0
 	inner_w := max(80.0, w - TOOL_DRAWER_PAD_X * 2)
-	img_h := td_images_height(d.images[:])
+	img_h := td_images_height(step_media_shown(d))
 	switch d.kind {
 	case .Thinking:
 		lines := td_wrap_prose(d.output, inner_w - 10, sp.a_pt, TOOL_DRAWER_MAX_THINK)
@@ -668,7 +670,7 @@ tool_drawer_draw :: proc(
 		if len(d.images) > 0 {
 			draw_rect(dl, Rect{box.x + 1, y, box.w - 2, 1}, th.border)
 			y += 1.0
-			y += td_draw_images(dl, d.images[:], inner_x, y, inner_w, zoom_base, th)
+			y += td_draw_images(dl, step_media_shown(d), inner_x, y, inner_w, zoom_base, th)
 		}
 
 	case .Read:
@@ -701,7 +703,7 @@ tool_drawer_draw :: proc(
 		if len(d.images) > 0 {
 			draw_rect(dl, Rect{box.x + 1, y, box.w - 2, 1}, th.border)
 			y += 1.0
-			y += td_draw_images(dl, d.images[:], inner_x, y, inner_w, zoom_base, th)
+			y += td_draw_images(dl, step_media_shown(d), inner_x, y, inner_w, zoom_base, th)
 		}
 		if len(d.output) > 0 {
 			draw_rect(dl, Rect{box.x + 1, y, box.w - 2, 1}, th.border)
@@ -826,7 +828,7 @@ tool_drawer_draw :: proc(
 				draw_rect(dl, Rect{box.x + 1, y, box.w - 2, 1}, th.border)
 				y += 1.0
 			}
-			y += td_draw_images(dl, d.images[:], inner_x, y, inner_w, zoom_base, th)
+			y += td_draw_images(dl, step_media_shown(d), inner_x, y, inner_w, zoom_base, th)
 		}
 
 		ol := len(d.output) > 0 ? strings.split_lines(d.output, context.temp_allocator) : nil

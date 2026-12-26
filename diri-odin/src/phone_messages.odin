@@ -3,6 +3,7 @@ package diri
 import "core:fmt"
 import "core:hash"
 import "core:mem"
+import "core:os"
 import "core:strings"
 import "core:sync"
 
@@ -96,6 +97,7 @@ log_update :: proc(th: ^Store_Thread) -> (l: ^Phone_Log, top: u64) {
 		if sn := len(m.steps); sn > 0 {
 			if det, ok := tool_detail_get(th.id, i, sn - 1); ok && tool_detail_has_body(det) {
 				dh := u64(len(det.output)) * 131 + u64(len(det.diff_text)) * 31 + u64(len(det.old_text)) + u64(len(det.new_text)) + u64(det.add) * 7 + u64(det.del) * 17
+				dh = dh * 31 + u64(len(det.images))
 				if det.has_exit do dh = dh * 257 + u64(det.exit_code) + 1
 				h = (h ~ dh) * 1099511628211
 			}
@@ -158,6 +160,19 @@ write_step_detail :: proc(sb: ^strings.Builder, d: Tool_Detail) {
 		}
 		wstr(sb, &first, "diff", strings.to_string(db), 4096)
 	}
+	n := 0
+	for p in step_media_shown(d) do if path_abs(p) && os.is_file(p) { // step_media.odin
+		if n == 0 {
+			if !first do strings.write_byte(sb, ',')
+			first = false
+			strings.write_string(sb, `"media":[`)
+		} else {
+			strings.write_byte(sb, ',')
+		}
+		phone_json_str(sb, p)
+		n += 1
+	}
+	if n > 0 do strings.write_byte(sb, ']')
 	if d.has_exit {
 		if !first do strings.write_byte(sb, ',')
 		first = false

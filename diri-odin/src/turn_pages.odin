@@ -4,6 +4,7 @@ import "base:runtime"
 import "core:fmt"
 import "core:math"
 import "core:mem/virtual"
+import "core:slice"
 import "core:strings"
 
 // ── The turn as pages ────────────────────────────────────────────────────────
@@ -16,6 +17,7 @@ import "core:strings"
 // turn_pages_sync reads the reply and moves everything once a frame; measuring and drawing use that.
 
 TP_PAGE_H :: f32(127) // the tallest one nobody opened: five lines and the words under them
+TP_FULL_H :: f32(360) // the tallest one that was opened
 TP_FOOT_H :: f32(28)  // the words alone, for a step with nothing to show
 TP_BODY_Y :: f32(41)  // above and below what a page shows
 TP_FIT_S  :: 0.25     // a page gets shorter only after this long, so quick steps don't make it jump
@@ -65,6 +67,7 @@ Tp_Page :: struct {
 	path:      string,
 	tail:      string,
 	ask:       bool, // a question put to the person, and what they answered
+	media:     []string, // its pictures and videos, at its right edge (step_media.odin)
 }
 
 @(private = "file")
@@ -74,6 +77,7 @@ Tp_Slot :: struct {
 	x, y, k, o: f32, // moved sideways, below the front page, width, opacity
 	ft:         f32, // its words' opacity
 	done:       f32, // 1: a finished page's quieter fill
+	pic:        f32, // its pictures' opacity
 }
 
 Tp_Line :: struct {
@@ -589,6 +593,7 @@ turn_pages_sync :: proc(app: ^App_State, live: ^Store_Thread, rw, vp_h: f32, sm:
 		if made {
 			s.y, s.k, s.o, s.ft, s.x = ty, k, o, ft, 0
 			s.done = p.run || d == 0 ? 0 : 1
+			s.pic = len(p.media) > 0 ? 1 : 0
 			if !fresh && !calm {
 				s.o = 0
 				if d == 0 && !tp_still() do s.y = -7
@@ -600,6 +605,7 @@ turn_pages_sync :: proc(app: ^App_State, live: ^Store_Thread, rw, vp_h: f32, sm:
 		tp_ease(&s.ft, ft, 0.04, 0.01)
 		tp_ease(&s.x, 0)
 		tp_ease(&s.done, d == 0 || p.run || p.stuck ? 0 : 1, 0.07, 0.01)
+		tp_ease(&s.pic, len(p.media) > 0 ? 1 : 0, 0.05, 0.01)
 		s.seen = g.gen
 	}
 	for i := len(g.slots) - 1; i >= 0; i -= 1 {
@@ -674,6 +680,68 @@ tp_is_full :: proc() -> bool {
 @(private = "file")
 tp_is_said :: proc(p: ^Tp_Page) -> bool {return p.kind == .Narration && p.key != TP_TEXT && !p.ask}
 
+// ── Its pictures ─────────────────────────────────────────────────────────────
+
+// Those that are still there.
+@(private = "file")
+tp_media :: proc(p: ^Tp_Page) -> []string {
+	out := make([dynamic]string, 0, len(p.media), context.temp_allocator)
+	for m in p.media do if _, there := media_path(m); there do append(&out, m)
+	return out[:]
+}
+
+@(private = "file")
+tp_shows_media :: proc(p: ^Tp_Page) -> bool {
+	for m in p.media do if _, there := media_path(m); there do return true
+	return false
+}
+
+// Their place on a page `w` wide and `h` high.
+@(private = "file")
+tp_strip :: proc(p: ^Tp_Page, w, h: f32, min_h := TP_PAGE_H - 2) -> Step_Strip {
+	if len(p.media) == 0 do return {}
+	return step_strip(tp_media(p), w - 2, h - 2, min_h)
+}
+
+@(private = "file")
+tp_media_key :: proc(p: ^Tp_Page) -> u64 {
+	return ZOOM_KEY_TOOL | ((text_hash(string(g.tid[:g.tid_len])) ~ u64(g.mi) * 0x9E3779B97F4A7C15 ~ u64(p.key) * 0xC2B2AE3D27D4EB4F) & 0x0FFF_FFFF_FFFF) << 8
+}
+
+// What the pictures say when nothing else does, and that one is gone.
+@(private = "file")
+tp_media_lines :: proc(p: ^Tp_Page, out: ^[dynamic]Tp_Line, a: runtime.Allocator) {
+	sizes := len(out) == 0
+	gone := 0
+	for m in p.media {
+		if _, there := media_path(m); !there {
+			gone += 1
+			continue
+		}
+		w, h, known := step_media_size(m)
+		if sizes && known do append(out, Tp_Line{text = fmt.aprintf("%d × %d", int(w), int(h), allocator = a)})
+	}
+	if gone == 0 do return
+	loc := g_app.locale
+	vid := attachment_is_video(p.media[0])
+	switch {
+	case gone > 1: append(out, Tp_Line{text = fmt.aprintf(tp_say(loc, "%d pictures aren’t there any more", "%d imágenes ya no están", "%d 张图片已不存在"), gone, allocator = a), mark = 'g'})
+	case vid:      append(out, Tp_Line{text = tp_say(loc, "The video isn’t there any more", "El vídeo ya no está", "视频已不存在"), mark = 'g'})
+	case:          append(out, Tp_Line{text = tp_say(loc, "The picture isn’t there any more", "La imagen ya no está", "图片已不存在"), mark = 'g'})
+	}
+}
+
+// Changes with what tp_media_lines would say, and with the room its pictures take.
+@(private = "file")
+tp_media_sig :: proc(p: ^Tp_Page) -> (sig: u64) {
+	for m in p.media {
+		_, there := media_path(m)
+		w, h, known := step_media_size(m)
+		sig = (sig ~ (there ? 1 : 2) ~ (known ? u64(w) << 24 ~ u64(h) << 4 : 0)) * 0x100000001b3 + 1
+	}
+	return
+}
+
 // All of what tp_body read.
 @(private = "file")
 tp_body_h :: proc(p: ^Tp_Page, w: f32) -> f32 {
@@ -689,15 +757,17 @@ tp_fit_h :: proc(live: ^Store_Thread, p: ^Tp_Page, w: f32, vp_h: f32 = 0) -> f32
 	if p.key == TP_TEXT do return g.text_h + 2 * TP_TEXT_Y
 	full := tp_is_full()
 	tp_body(live, p, full)
+	w := w - tp_strip(p, w + 2 * TP_OUT, full ? TP_FULL_H : TP_PAGE_H).used
 	ch := tp_body_h(p, w)
 	if len(g.body_prose) == 0 && tp_ticks_on(p) {
 		_, _, rows := tp_tick_rows(p, w)
 		ch += f32(max(1, rows)) * TP_LINE_H // there from the start, for the first second
 	}
 	if tp_is_said(p) do return ch + 2 * TP_TEXT_Y
-	if ch <= 0 do return TP_FOOT_H
+	if ch <= 0 && !tp_shows_media(p) do return TP_FOOT_H
 	room := g.wide ? vp_h - TP_TOP - f32(g.rows) * TP_FOOT_H - TP_WIDE_PAD : vp_h - 160 // the rows stay in view under it
-	return min(ch + TP_BODY_Y, full ? max(TP_PAGE_H, min(360, room)) : TP_PAGE_H)
+	most := full ? max(TP_PAGE_H, min(TP_FULL_H, room)) : TP_PAGE_H
+	return clamp(ch + TP_BODY_Y, tp_shows_media(p) ? TP_PAGE_H : 0, most)
 }
 
 @(private = "file")
@@ -754,7 +824,7 @@ tp_build :: proc(live: ^Store_Thread, m: ^Store_Message, text: string, app: ^App
 		}
 		p := Tp_Page{
 			key = key, last = key, n = 1, kind = meta.kind, status = status, run = run,
-			start_ms = b.started_ms, dur_ms = b.duration_ms, path = b.path, tail = b.tail,
+			start_ms = b.started_ms, dur_ms = b.duration_ms, path = b.path, tail = b.tail, media = run ? nil : b.media, // one still being written comes with the step's end
 			add = max(meta.add, b.add), del = max(meta.del, b.del),
 		}
 		if len(p.path) == 0 && (meta.kind == .Read || meta.kind == .Edit) {
@@ -764,6 +834,7 @@ tp_build :: proc(live: ^Store_Thread, m: ^Store_Message, text: string, app: ^App
 			if np := len(g.pages); np > 0 && g.pages[np - 1].kind == .Read && g.pages[np - 1].status != .Failed && status != .Failed {
 				q := &g.pages[np - 1]
 				q.last, q.n, q.run, q.status, q.path, q.dur_ms, q.start_ms = key, q.n + 1, run || q.run, status, p.path, p.dur_ms, p.start_ms
+				if len(p.media) > 0 do q.media = slice.concatenate([][]string{q.media, p.media}, a)
 				append(&names, att_base_name(p.path))
 				tp_words_read(q, names[:], running, loc, a)
 				continue
@@ -988,7 +1059,7 @@ tp_strip_line_no :: proc(ln: string) -> string {
 
 @(private = "file")
 tp_body :: proc(live: ^Store_Thread, p: ^Tp_Page, full: bool) {
-	key := (u64(p.key) * 31 + u64(p.last)) * 0x9E3779B97F4A7C15 ~ tool_details_version(live.id) * 0x100000001b3 ~ (full ? 1 : 0) ~ (p.run ? 2 : 0) ~ (p.ask ? g.pages_key : 0)
+	key := (u64(p.key) * 31 + u64(p.last)) * 0x9E3779B97F4A7C15 ~ tool_details_version(live.id) * 0x100000001b3 ~ (full ? 1 : 0) ~ (p.run ? 2 : 0) ~ (p.ask ? g.pages_key : 0) ~ tp_media_sig(p) << 2
 	if key == g.body_key do return
 	g.body_key = key
 	virtual.arena_free_all(&g.body_arena)
@@ -1067,7 +1138,7 @@ tp_body :: proc(live: ^Store_Thread, p: ^Tp_Page, full: bool) {
 			rest := cl
 			first := true
 			for ln in strings.split_lines_iterator(&rest) {
-				n := wrap_text_lines(ln, max(120, g.pile_r.w - 2 * TP_OUT - 14), TP_PT, .Mono, wl[:])
+				n := wrap_text_lines(ln, max(120, g.pile_r.w - 2 * TP_OUT - 14 - tp_strip(p, g.pile_r.w, TP_FULL_H, TO_MEDIA_H).used), TP_PT, .Mono, wl[:])
 				for w in wl[:n] {
 					append(&out, Tp_Line{text = strings.clone(strings.trim_space(ln[w.start:w.end]), a), mark = first ? mark : '.'})
 					first = false
@@ -1084,6 +1155,7 @@ tp_body :: proc(live: ^Store_Thread, p: ^Tp_Page, full: bool) {
 			for t in tail[max(0, len(tail) - 3):] do append(&out, t)
 		}
 	}
+	tp_media_lines(p, &out, a)
 	g.body = out[:]
 	if id := p.last; id != g.body_id {
 		// The next file takes the last one's place with a nudge.
@@ -1320,11 +1392,17 @@ tp_draw_page :: proc(dl: ^Draw_List, app: ^App_State, live: ^Store_Thread, p: ^T
 	if s.done > 0 do fill = mix_rgb(fill, sheet, 0.22 * s.done, 1)
 	draw_rect(dl, r, tp_rgba(fill, a), TP_R, tp_rgba(th.border, a), 1)
 	q0 := dl.count
-	if front && p.key != TP_TEXT do tp_draw_body(dl, live, p, r, th)
+	strip := front ? tp_strip(p, W, H) : Step_Strip{}
+	if front && p.key != TP_TEXT do tp_draw_body(dl, live, p, Rect{r.x, r.y, r.w - strip.used, r.h}, th)
+	if strip.n > 0 {
+		q1 := dl.count
+		step_strip_draw(dl, tp_media(p), &strip, rect_inset(r, 1), TP_R - 1, false, tp_media_key(p), th)
+		for &q in dl.quads[q1:dl.count] do q.a *= s.pic
+	}
 	if s.ft > 0.01 && p.key != TP_TEXT || s.ft > 0.01 && !front {
 		hov := !front && !blocked && rect_contains(Rect{r.x, r.y + r.h - TP_FOOT_H, r.w, TP_FOOT_H}, mx, my)
 		q1 := dl.count
-		foot := Rect{r.x + TP_OUT, r.y + r.h - TP_FOOT_H, r.w - 2 * TP_OUT, TP_FOOT_H - 1}
+		foot := Rect{r.x + TP_OUT, r.y + r.h - TP_FOOT_H, r.w - 2 * TP_OUT - strip.used, TP_FOOT_H - 1}
 		if front && !blocked && !g.leaf && g.phase != .Done && g.phase != .Waiting && rect_contains(r, mx, my) {
 			if tp_has_more(live, p, foot.w) {
 				full := tp_is_full()
@@ -1452,6 +1530,9 @@ tp_draw_body :: proc(dl: ^Draw_List, live: ^Store_Thread, p: ^Tp_Page, r: Rect, 
 		case '.':
 			lx += 14
 			col = th.text
+		case 'g':
+			if vis do draw_text(dl, ln.text, lx, bl, 13, th.text_muted)
+			continue
 		case '>':
 			col = th.text
 		case '+', '-', ' ':
@@ -1905,6 +1986,8 @@ turn_pages_height_key :: proc(key: u64, live: ^Store_Thread, mi: int) -> u64 {
 
 @(private = "file")
 TO_ROWS :: 12 // the latest ones; a line above them brings the rest
+@(private = "file")
+TO_MEDIA_H :: f32(148) // an opened step with a picture is at least this high
 
 @(private = "file")
 To_Page :: struct { // one opened, or on its way shut
@@ -1995,9 +2078,11 @@ to_swap_body :: proc(o: ^To_Page) {
 @(private = "file")
 to_inside_h :: proc(app: ^App_State, live: ^Store_Thread, p: ^Tp_Page, w: f32) -> f32 {
 	tp_body(live, p, true)
+	shows := tp_shows_media(p)
 	ch := tp_body_h(p, w)
-	if ch <= 0 do return 0
-	return min(ch, max(90, min(360, app.last_chat_vp_h - 160))) + 14
+	if ch <= 0 && !shows do return 0
+	h := min(ch, max(90, min(360, app.last_chat_vp_h - 160))) + 14
+	return shows ? max(h, TO_MEDIA_H) : h
 }
 
 @(private = "file")
@@ -2140,6 +2225,7 @@ turn_open_draw :: proc(dl: ^Draw_List, app: ^App_State, live: ^Store_Thread, mi:
 			draw_text_centered_y(dl, fmt.tprintf(tp_say(app.locale, "%d earlier steps", "%d pasos anteriores", "前面 %d 步"), from), x, words, 13, hov ? th.text : th.text_muted)
 		} else {
 			if o != nil && o.open do words.w = to_draw_actions(dl, app, live, p, words, vp, th, mx, my, blocked) - x
+			else if len(p.media) > 0 do words.w -= step_thumbs_draw(dl, tp_media(p), words, tp_media_key(p), th)
 			tp_draw_words(dl, app, p, words, hov || o != nil && o.open, th)
 		}
 		body: Rect
@@ -2147,7 +2233,9 @@ turn_open_draw :: proc(dl: ^Draw_List, app: ^App_State, live: ^Store_Thread, mi:
 			to_swap_body(o)
 			g.pin, g.front = p.key, from + i - lead
 			body = Rect{px, y0 + TP_FOOT_H, W, o.h}
-			tp_draw_body(dl, live, p, Rect{px, y0 + TP_FOOT_H - 8, W, o.h + 27}, th)
+			strip := tp_strip(p, W, o.h, TO_MEDIA_H)
+			tp_draw_body(dl, live, p, Rect{px, y0 + TP_FOOT_H - 8, W - strip.used, o.h + 27}, th)
+			if strip.n > 0 do step_strip_draw(dl, tp_media(p), &strip, Rect{px + 1, y0 + TP_FOOT_H + 1, W - 2, o.h - 2}, TP_R - 1, true, tp_media_key(p), th)
 			g.pin, g.front = -1, -1
 			to_swap_body(o)
 		}

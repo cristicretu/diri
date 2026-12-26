@@ -25,7 +25,7 @@ import "core:unicode/utf8"
 TOOL_DETAIL_MAX_OUTPUT   :: 32 * 1024
 TOOL_DETAIL_MAX_TEXT     :: 16 * 1024
 TOOL_DETAIL_MAX_CMD      :: 8 * 1024
-TOOL_DETAIL_MAX_IMAGES   :: 6
+TOOL_DETAIL_MAX_IMAGES   :: 12
 TOOL_DETAIL_MAX_IMG_B64  :: 4 * 1024 * 1024
 TOOL_DETAIL_MAX_PER_FILE :: 256
 TOOL_DETAIL_WIRE_CAP     :: 64 * 1024
@@ -61,7 +61,7 @@ Tool_Detail :: struct {
 	add, del:         i32,
 	duration_ms:      i64,
 	started_ms:       i64, // unix ms it began; with duration_ms, how long a step ran (turn_pages.odin)
-	images:           [dynamic]string, // local paths to tool-returned images/screenshots
+	images:           [dynamic]string, // local paths of its pictures and videos (step_media.odin)
 }
 
 Thread_Tool_Details :: struct {
@@ -565,13 +565,17 @@ td_merge_into :: proc(dst: ^Tool_Detail, src: Tool_Detail, allocator: runtime.Al
 	if src.duration_ms > 0 do dst.duration_ms = src.duration_ms
 	if src.started_ms > 0 do dst.started_ms = src.started_ms
 	if len(src.images) > 0 {
-		if dst.images == nil do dst.images = make([dynamic]string, 0, min(len(src.images), TOOL_DETAIL_MAX_IMAGES), allocator)
+		// All it has now: the copies that were kept take the place of the files they are of.
+		was := dst.images
+		dst.images = make([dynamic]string, 0, min(len(src.images), TOOL_DETAIL_MAX_IMAGES), allocator)
 		for img in src.images {
 			if len(img) == 0 || len(dst.images) >= TOOL_DETAIL_MAX_IMAGES do break
 			dup := false
 			for ex in dst.images do if ex == img { dup = true; break }
 			if !dup do append(&dst.images, strings.clone(img, allocator))
 		}
+		for img in was do delete(img, allocator)
+		delete(was)
 	}
 }
 
@@ -600,6 +604,7 @@ Tool_Brief :: struct {
 	command:     string,
 	pattern:     string,
 	tail:        string, // the last few lines of output
+	media:       []string, // its pictures and videos
 }
 
 // One per step of the message, in one pass over the chat's details.
@@ -621,6 +626,10 @@ tool_detail_briefs :: proc(thread_id: string, msg_idx, n: int, allocator := cont
 		}
 		if len(o) > 0 do b.out_lines = strings.count(o, "\n") + 1
 		b.tail = strings.clone(len(o) > 1200 ? o[len(o) - 1200:] : o, allocator)
+		if shown := step_media_shown(ex); len(shown) > 0 {
+			b.media = make([]string, len(shown), allocator)
+			for p, i in shown do b.media[i] = strings.clone(p, allocator)
+		}
 		out[ex.step_idx] = b
 	}
 	return out
@@ -878,6 +887,7 @@ tool_details_clear_all :: proc() {
 daemon_broadcast_tool_detail :: proc(d: ^Daemon, thread_id: string, detail: Tool_Detail) {
 	if d == nil || len(thread_id) == 0 || detail.msg_idx < 0 || detail.step_idx < 0 do return
 	det := detail
+	if kept, changed := step_media_on_detail(d, thread_id, det); changed do det = kept
 	sb := strings.builder_make(context.temp_allocator)
 	strings.write_string(&sb, `{"ev":"tool_detail","thread_id":`)
 	json_write_str(&sb, thread_id)
