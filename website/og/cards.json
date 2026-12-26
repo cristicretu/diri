@@ -329,6 +329,54 @@
     "hash": "55e1f8cb9e5970d3"
   },
   {
+    "key": "whats-new-2-0-18",
+    "url": "/whats-new/2.0.18/",
+    "eyebrow": "Release · December 23, 2026",
+    "title": "Diri 2.0.18",
+    "subtitle": "T3 Code import, Codex Auto reviewer, and signed Windows builds",
+    "hash": "3e08879a0d377958"
+  },
+  {
+    "key": "whats-new-2-0-15",
+    "url": "/whats-new/2.0.15/",
+    "eyebrow": "Release · December 20, 2026",
+    "title": "Diri 2.0.15",
+    "subtitle": "Windows remote hosts, Rex session import, and scale for hundreds of chats",
+    "hash": "85db8126e47444ca"
+  },
+  {
+    "key": "whats-new-2-0-11",
+    "url": "/whats-new/2.0.11/",
+    "eyebrow": "Release · December 17, 2026",
+    "title": "Diri 2.0.11",
+    "subtitle": "Auto-resume across crashes, native Phone pane, and single-pass Liquid Glass",
+    "hash": "f3e6cdf833728410"
+  },
+  {
+    "key": "whats-new-2-0-9",
+    "url": "/whats-new/2.0.9/",
+    "eyebrow": "Release · December 16, 2026",
+    "title": "Diri 2.0.9",
+    "subtitle": "Rich approval cards, code font settings, and faster long chats",
+    "hash": "92fdd88e8cabe83c"
+  },
+  {
+    "key": "whats-new-2-0-7",
+    "url": "/whats-new/2.0.7/",
+    "eyebrow": "Release · December 14, 2026",
+    "title": "Diri 2.0.7",
+    "subtitle": "Custom terminal fonts, session canvas, and 114 MB at rest",
+    "hash": "b31d7dc60ec770fe"
+  },
+  {
+    "key": "whats-new-2-0-0",
+    "url": "/whats-new/2.0.0/",
+    "eyebrow": "Release · December 11, 2026",
+    "title": "Diri 2.0.0",
+    "subtitle": "Native Odin and Metal rewrite for Mac, Linux and Windows",
+    "hash": "bcbf3afb56677833"
+  },
+  {
     "key": "whats-new-0-11-6",
     "url": "/whats-new/0.11.6/",
     "eyebrow": "Release · November 19, 2026",
@@ -381,8 +429,8 @@
     "url": "/whats-new/",
     "eyebrow": "What's new",
     "title": "Diri 2.0",
-    "subtitle": "Chats and terminals, on your Mac and iPhone",
-    "hash": "8693cc681b30667b"
+    "subtitle": "Chats and terminals, on Mac, Linux, Windows and iPhone",
+    "hash": "30a42b70e652c68d"
   },
   {
     "key": "guides-agent-teams",

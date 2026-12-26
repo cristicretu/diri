@@ -25,7 +25,7 @@ Click the word beside the model, such as **Auto**, to change what the agent does
 | Mode | What it does |
 | --- | --- |
 | **Full access** | Runs everything without asking |
-| **Auto** | Asks only before risky actions. Works with Claude and Codex. With other agents it is the same as **Full access** |
+| **Auto** | Asks only before risky actions. Works with Claude and Codex. With Gemini and other agents it falls back to **Ask first** |
 | **Ask first** | Asks before edits and commands. Works with Claude, Codex and Gemini |
 | **Plan** | Reads and plans, changes nothing |
 

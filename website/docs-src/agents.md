@@ -58,7 +58,7 @@ When you quit an agent, its tab stays open as a shell in the same folder.
 | --- | --- | --- | --- | --- |
 | Choose the model in Diri | Yes | Yes | Yes | No |
 | Full access | Yes | Yes | Yes | Yes |
-| Auto | Yes | Yes | Same as Full access | Same as Full access |
+| Auto | Yes | Yes | Same as Ask first | Same as Ask first |
 | Ask first | Yes | Yes | Yes | Same as Plan |
 | Plan | Yes | Yes | Yes | Yes |
 | Chats on remote machines | Yes | Yes | Yes | No |

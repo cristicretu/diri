@@ -10,7 +10,7 @@ You can use Copilot CLI in Diri in two ways: as a chat, or in a terminal with it
 | Command Diri looks for | `copilot` |
 | Status in a terminal | Working, done, and when it needs you |
 | Models | The one set in Copilot CLI itself |
-| Permission modes | Full access and Plan. Auto works the same as Full access, and Ask first works the same as Plan |
+| Permission modes | Full access and Plan. Auto falls back to Ask first (same as Plan) |
 | Can start other agents | Yes, from a chat |
 | Remote machines | Terminals only |
 

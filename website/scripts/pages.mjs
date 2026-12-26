@@ -38,11 +38,11 @@ function agentMarkdown(agent, agents) {
   ];
   if (agent.chat === 'main') rows.push(
     ['Models', 'The ones your installed version offers, with a reasoning setting where the model has one'],
-    ['Permission modes', agent.id === 'claude-code' || agent.id === 'codex' ? 'Full access, Auto, Ask first and Plan' : 'Full access, Ask first and Plan. Auto works the same as Full access'],
+    ['Permission modes', agent.id === 'claude-code' || agent.id === 'codex' ? 'Full access, Auto, Ask first and Plan' : 'Full access, Ask first and Plan. Auto falls back to Ask first'],
   );
   if (agent.chat === 'other') rows.push(
     ['Models', `The one set in ${n} itself`],
-    ['Permission modes', 'Full access and Plan. Auto works the same as Full access, and Ask first works the same as Plan'],
+    ['Permission modes', 'Full access and Plan. Auto falls back to Ask first (same as Plan)'],
   );
   rows.push(
     ['Can start other agents', agent.tools ? 'Yes, from chats and terminals' : chats ? 'Yes, from a chat' : 'No. Another agent can start a terminal for you and run it there'],
@@ -188,8 +188,9 @@ async function buildReleases(outputs, cards, entries) {
     const newer = releases[i - 1];
     const older = releases[i + 1];
     const pager = `<nav class="docs-pager" aria-label="Other releases">${older ? `<a class="prev" href="/whats-new/${older.version}/"><span>Older</span>Diri ${older.version}</a>` : '<span></span>'}${newer ? `<a class="next" href="/whats-new/${newer.version}/"><span>Newer</span>Diri ${newer.version}</a>` : `<a class="next" href="/whats-new/"><span>All releases</span>What's new</a>`}</nav>`;
+    const tag = release.tag || (release.version.startsWith('2.') ? `odin-v${release.version}` : `v${release.version}`);
     const html = `<div class="whats-new release-page"><section class="release">${releaseItems(release)}</section></div>
-<p>Every fix and smaller change is in the <a href="${repo}/releases/tag/v${release.version}">full release notes</a>. Diri updates itself; this release shows up as a restart prompt when it is ready.</p>`;
+<p>Every fix and smaller change is in the <a href="${repo}/releases/tag/${tag}">full release notes</a>. Diri updates itself; this release shows up as a restart prompt when it is ready.</p>`;
     outputs.set(`whats-new/${release.version}/index.html`, article({
       url, title, docTitle: `${title} · Diri`, description: release.summary, eyebrow: `What's new · ${release.date}`, eyebrowHref: '/whats-new/',
       lead: release.summary, html, cta: 'Get Diri', after: pager,
@@ -206,7 +207,7 @@ async function buildReleases(outputs, cards, entries) {
   outputs.set('whats-new/index.html', index
     .replace(/<section class="release" id="v[\s\S]*<\/section>(\n    <\/main>)/, `${sections}$1`)
     .replace(/(<meta property="og:image" content=")[^"]+(")/, `$1${site}${ogPath('/whats-new/')}$2`));
-  cards.push({ url: '/whats-new/', eyebrow: "What's new", title: 'Diri 2.0', subtitle: 'Chats and terminals, on your Mac and iPhone' });
+  cards.push({ url: '/whats-new/', eyebrow: "What's new", title: 'Diri 2.0', subtitle: 'Chats and terminals, on Mac, Linux, Windows and iPhone' });
   return ['/whats-new/', ...urls];
 }
 

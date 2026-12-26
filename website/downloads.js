@@ -80,7 +80,78 @@ export function pickDownload(downloads, { userAgent = '', platform = '', maxTouc
   return file ? { ...file, system: system[0] } : null;
 }
 
+// Install command or note shown under the primary download button on the home page.
+export function installOption({ userAgent = '', platform = '', maxTouchPoints = 0 } = {}) {
+  const mobile = /android|iphone|ipad/i.test(userAgent) || (/mac/i.test(platform) && maxTouchPoints >= 2);
+  if (!mobile && /win/i.test(platform)) {
+    return { system: 'Windows', note: 'Signed x86_64 installer', link: { href: '/docs/install/', text: 'Install options' } };
+  }
+  if (!mobile && /linux/i.test(platform)) {
+    return { system: 'Linux', command: 'nix run github:cristicretu/diri', label: 'Copy Nix run command', link: { href: '/docs/install/', text: 'AppImage & .deb' } };
+  }
+  return { system: 'macOS', command: 'brew install --cask diri', label: 'Copy Homebrew install command' };
+}
+
+function bindCopy(button, command) {
+  let reset;
+  button.addEventListener('click', async () => {
+    const state = button.querySelector('.cmd-state');
+    try {
+      await navigator.clipboard.writeText(command);
+    } catch {
+      return;
+    }
+    button.dataset.copied = '';
+    if (state) state.textContent = 'Copied';
+    clearTimeout(reset);
+    reset = setTimeout(() => {
+      delete button.dataset.copied;
+      if (state) state.textContent = 'Copy';
+    }, 1600);
+  });
+}
+
+export function initInstallCommand(document, visitor = globalThis.navigator) {
+  const container = document.querySelector('#install-cmd');
+  if (!container) return;
+  const option = installOption(visitor);
+  const existing = container.querySelector('.cmd-copy');
+  if (option.command && !option.link && existing?.dataset.copy === option.command) {
+    bindCopy(existing, option.command);
+    return;
+  }
+  container.textContent = '';
+  if (option.command) {
+    const button = document.createElement('button');
+    button.className = 'cmd-copy';
+    button.type = 'button';
+    button.dataset.copy = option.command;
+    button.setAttribute('aria-label', option.label);
+    const code = document.createElement('code');
+    code.textContent = option.command;
+    const state = document.createElement('span');
+    state.className = 'cmd-state';
+    state.setAttribute('aria-live', 'polite');
+    state.textContent = 'Copy';
+    button.append(code, state);
+    bindCopy(button, option.command);
+    container.append(button);
+  } else if (option.note) {
+    const note = document.createElement('span');
+    note.textContent = option.note;
+    container.append(note);
+  }
+  if (option.link) {
+    const link = document.createElement('a');
+    link.className = 'cmd-link';
+    link.href = option.link.href;
+    link.textContent = option.link.text;
+    container.append(link);
+  }
+}
+
 export async function initDownloads(document, fetchRelease, visitor = globalThis.navigator) {
+  initInstallCommand(document, visitor);
   const primary = document.querySelector('#download-primary');
   if (!primary) return;
   const release = await loadRelease(fetchRelease), file = release && pickDownload(release.downloads, visitor);
