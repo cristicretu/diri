@@ -15,9 +15,9 @@ import "../sysport/posix"
 // The usage half of Diri 1.0's telemetry (diri/TELEMETRY.md, "Upload" and "Activation"),
 // sent to the same Worker in the same wire format so its install, session and funnel
 // tables count Odin too. What leaves the Mac: an install id (1.0's where 1.0 was used, else
-// random), the name 1.0 sends (the one set in its Settings, else the login name), active
-// days, sessions started per kind and agent, how each day went in counts (analytics_usage.odin),
-// the 1.0 activation milestones, app/OS version
+// random), an optional name only when explicitly opted in via DIRI_NAME or Diri 1.0's
+// Settings (never the OS login name), active days, sessions started per kind and agent, how
+// each day went in counts (analytics_usage.odin), the 1.0 activation milestones, app/OS version
 // and CPU architecture, and marks: one-time facts about the first launch and feature tips
 // ("tip.tag_agent.clicked", analytics_mark), each sent once per install. Never prompts, output,
 // file paths, project or host names.
@@ -134,8 +134,8 @@ Analytics_Meta :: struct {
 	build:       string,
 	os_version:  string,
 	arch:        string,
-	name:        string, // "" = none (diri1_telemetry.odin: 1.0's name rule)
-	name_cleared: bool, // cleared in 1.0's Settings: send null so the Worker forgets it
+	name:        string, // "" = none (explicit opt-in only via DIRI_NAME or Diri 1.0 Settings)
+	name_cleared: bool, // explicitly cleared in 1.0's Settings: send null so the Worker forgets it
 }
 
 Analytics_State :: struct {
@@ -774,16 +774,12 @@ analytics_tick :: proc(elapsed_sec: f64) {
 	diri_os_dispatch_async_bg(analytics_send_work, analytics_send_done, nil)
 }
 
-// Read at every send, as 1.0 does, so a name changed or cleared in 1.0 is followed.
+// Optional name for telemetry batches: explicit opt-in only (DIRI_NAME in the environment,
+// or an explicit name saved in Diri 1.0's Settings). Never falls back to OS login username.
 analytics_name :: proc() -> (name: string, cleared: bool) {
+	env_name := os.get_env("DIRI_NAME", context.temp_allocator)
 	set_name, set, ok := diri1_name_read(diri1_support_dir_default())
-	if !ok do return "", false
-	login := ""
-	if !set {
-		if pw := posix.getpwuid(posix.getuid()); pw != nil && pw.pw_name != nil do login = string(pw.pw_name)
-	}
-	name = analytics_effective_name(set_name, set, login)
-	return name, set && len(name) == 0
+	return analytics_resolve_name(env_name, set_name, set, ok)
 }
 
 analytics_arch :: proc() -> string {
@@ -1043,4 +1039,81 @@ test_analytics_marks_once_each :: proc(t: ^testing.T) {
 	analytics_set_share(&s, false)
 	testing.expect(t, !analytics_has_content(&s))
 	testing.expect(t, !analytics_note_mark(&s, "welcome.theme_picked", t0))
+}
+
+@(test)
+test_analytics_name_never_sends_os_username :: proc(t: ^testing.T) {
+	restore_env :: proc(key: string, prev: string, had: bool) {
+		if had do _ = os.set_env(key, prev)
+		else do _ = os.unset_env(key)
+	}
+	prev_name, had_name := os.lookup_env("DIRI_NAME", context.temp_allocator)
+	prev_d1, had_d1 := os.lookup_env("DIRIJOR_APP_SUPPORT", context.temp_allocator)
+	prev_home, had_home := os.lookup_env("HOME", context.temp_allocator)
+	defer {
+		restore_env("DIRI_NAME", prev_name, had_name)
+		restore_env("DIRIJOR_APP_SUPPORT", prev_d1, had_d1)
+		restore_env("HOME", prev_home, had_home)
+	}
+
+	root := fmt.tprintf("%s/aname-%d-%d", TEST_TMP, os.get_pid(), now_unix_ms())
+	_ = os.make_directory_all(root)
+	defer os.remove_all(root)
+	_ = os.set_env("HOME", root)
+	_ = os.unset_env("DIRIJOR_APP_SUPPORT")
+	_ = os.unset_env("DIRI_NAME")
+
+	// Fresh install with no opt-in: empty name, not cleared, and `"name"` omitted from batch.
+	name, cleared := analytics_name()
+	testing.expect_value(t, name, "")
+	testing.expect(t, !cleared)
+
+	s := test_store()
+	t0 := i64(1_796_000_000_000)
+	analytics_note_launch(&s, t0)
+	meta := Analytics_Meta{
+		app_version  = "2.0.0",
+		build        = "42",
+		os_version   = "15.4",
+		arch         = "aarch64",
+		name         = name,
+		name_cleared = cleared,
+	}
+	body := analytics_build_batch(&s, meta, t0 + 1000, test_session_id, context.temp_allocator)
+	testing.expect(t, !strings.contains(body, `"name"`), body)
+	if pw := posix.getpwuid(posix.getuid()); pw != nil && pw.pw_name != nil {
+		login := string(pw.pw_name)
+		if len(login) > 0 do testing.expect(t, name != login, "analytics_name must not fall back to pw_name")
+	}
+
+	// Diri 1.0 default config (`"name": null`) also never falls back to OS login name.
+	d1_dir := fmt.tprintf("%s/d1", root)
+	_ = os.make_directory_all(fmt.tprintf("%s/telemetry", d1_dir))
+	_ = os.set_env("DIRIJOR_APP_SUPPORT", d1_dir)
+	_ = os.write_entire_file(fmt.tprintf("%s/telemetry/config.json", d1_dir), transmute([]u8)string(`{"upload":true,"name":null}`))
+	name, cleared = analytics_name()
+	testing.expect(t, name == "" && !cleared)
+
+	// Explicit DIRI_NAME opt-in is sanitized and included in the batch header.
+	_ = os.set_env("DIRI_NAME", "  alex\n ")
+	name, cleared = analytics_name()
+	testing.expect_value(t, name, "alex")
+	testing.expect(t, !cleared)
+	meta.name, meta.name_cleared = name, cleared
+	named := analytics_build_batch(&s, meta, t0 + 1000, test_session_id, context.temp_allocator)
+	testing.expect(t, strings.contains(named, `"name":"alex"`), named)
+
+	// Whitespace-only DIRI_NAME falls back to an explicit Diri 1.0 name (or empty if unset).
+	_ = os.set_env("DIRI_NAME", "   ")
+	name, cleared = analytics_name()
+	testing.expect(t, name == "" && !cleared)
+	_ = os.write_entire_file(fmt.tprintf("%s/telemetry/config.json", d1_dir), transmute([]u8)string(`{"upload":true,"name":"friend"}`))
+	name, cleared = analytics_name()
+	testing.expect(t, name == "friend" && !cleared)
+
+	// Explicitly cleared in Diri 1.0 (`"name": ""`) sends `"name": null`.
+	_ = os.unset_env("DIRI_NAME")
+	_ = os.write_entire_file(fmt.tprintf("%s/telemetry/config.json", d1_dir), transmute([]u8)string(`{"upload":true,"name":""}`))
+	name, cleared = analytics_name()
+	testing.expect(t, name == "" && cleared)
 }

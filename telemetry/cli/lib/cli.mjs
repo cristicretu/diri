@@ -1,6 +1,7 @@
 // diri-debug: "what happened to this person", from the telemetry Worker's
 // admin API or a local spool. See ../README.md and telemetry/TELEMETRY.md.
 
+import { displayName, loadAliases, removeAlias, setAlias } from "./aliases.mjs";
 import { activationSteps, readActivation, renderActivation, renderFunnel, renderMarks } from "./funnel.mjs";
 import { analyze, renderHealth, summarizeHealth } from "./health.mjs";
 import { filterRecords, formatRecord, globMatcher, isIncident, isPeriodic, LEGEND, severityMatcher } from "./records.mjs";
@@ -10,9 +11,10 @@ import { ago, formatDuration, formatStamp, resolveWindow } from "./time.mjs";
 export const USAGE = `diri-debug: investigate a diri user's bug from telemetry
 
 usage:
-  diri-debug who <name | support id | uuid prefix>
+  diri-debug who [alias | name | support id | uuid prefix]
+  diri-debug alias [list] | set <support id> <name> | rm <support id | name>
   diri-debug incidents [who] [--since 7d] [--kind glob] [--sev incident] [--version v] [--session id] [--conv uuid]
-  diri-debug top [--since 7d] [--version v] [--kind glob]
+  diri-debug top [who] [--since 7d] [--version v] [--kind glob]
   diri-debug timeline <who> --around "2026-09-27 23:40" [--window 20m] | [--since 2h --until 1h]
                       [--session id] [--conv uuid] [--kind 'session.*'] [--sev warn+] [--proc engine] [--all]
   diri-debug health <who> [--since 24h]
@@ -27,6 +29,8 @@ usage:
   diri-debug local [timeline|incidents|top|health|sessions|find|activation] [--dir spool] [same flags]
 
 flags:
+  --alias NAME    filter by local alias (or name / Support ID)
+  --name NAME     filter by name or local alias (same as <who>)
   --json          machine-readable output (every command)
   --utc           read and print times in UTC instead of local time
   --full          do not shorten long field values
@@ -37,6 +41,7 @@ flags:
 
 times: "2026-09-27 23:40", "23:40" (the latest one), "2h" (ago), ISO 8601, epoch ms.
 config: DIRI_TELEMETRY_URL + DIRI_TELEMETRY_ADMIN_TOKEN, or ~/.config/diri-debug/config.json {"url","token"}.
+aliases: ~/.config/diri-debug/aliases.json (or DIRI_DEBUG_ALIASES) {"D-XXXXXXXX":"friend"}.
 `;
 
 const BOOLEAN_FLAGS = new Set(["json", "utc", "full", "all", "help", "no-color", "color", "preexisting"]);
@@ -107,9 +112,14 @@ export async function main(argv, io) {
     json: (value) => io.stdout(`${JSON.stringify(value)}\n`),
   };
   try {
+    if (command === "alias") {
+      aliasCmd(ctx, rest);
+      return 0;
+    }
+    ctx.aliases = loadAliases(io.env);
     if (command === "local") {
       const dir = flags.dir ?? defaultSpoolDir(io.env);
-      const source = new LocalSource(dir);
+      const source = new LocalSource(dir, ctx.aliases);
       const [view = "timeline", ...args] = rest;
       const run = LOCAL_VIEWS[view];
       if (!run) throw new Error(`unknown local view "${view}" (timeline, incidents, top, health, sessions, find, activation)`);
@@ -121,7 +131,7 @@ export async function main(argv, io) {
       io.stderr(`unknown command "${command}"\n\n${USAGE}`);
       return 2;
     }
-    const source = new RemoteSource(loadConfig(io.env), io.fetch);
+    const source = new RemoteSource(loadConfig(io.env), io.fetch, ctx.aliases);
     await run(ctx, source, rest, false);
     return 0;
   } catch (err) {
@@ -132,22 +142,58 @@ export async function main(argv, io) {
 
 const opts = (ctx) => ({ utc: Boolean(ctx.flags.utc), color: ctx.color, full: Boolean(ctx.flags.full) });
 
-function requireWho(args, command) {
-  if (!args[0]) throw new Error(`${command} needs <who>: a name, Support ID or install UUID`);
-  return args[0];
+function optionalWho(ctx, args) {
+  return args[0] ?? ctx.flags.alias ?? ctx.flags.name ?? undefined;
 }
 
-function installLabel(i) {
-  return `${i.name ?? "-"} (${i.support_id ?? "?"})`;
+function requireWho(ctx, args, command) {
+  const who = optionalWho(ctx, args);
+  if (!who) throw new Error(`${command} needs <who>: an alias, name, Support ID or install UUID`);
+  return who;
+}
+
+function installLabel(i, aliases) {
+  return `${displayName(i, aliases) ?? "-"} (${i.support_id ?? "?"})`;
+}
+
+function aliasCmd(ctx, args) {
+  const [sub = "list", ...rest] = args;
+  switch (sub) {
+    case "list": {
+      const aliases = loadAliases(ctx.io.env);
+      if (ctx.flags.json) return ctx.json({ aliases });
+      const entries = Object.entries(aliases).sort(([a], [b]) => a.localeCompare(b));
+      if (entries.length === 0) return ctx.out("(no aliases)");
+      ctx.out(entries.map(([sid, name]) => `${sid.padEnd(10)}  ${name}`).join("\n"));
+      return;
+    }
+    case "set": {
+      if (rest.length < 2) throw new Error("usage: diri-debug alias set <support id> <name>");
+      const result = setAlias(ctx.io.env, rest[0], rest.slice(1).join(" "));
+      if (ctx.flags.json) return ctx.json(result);
+      ctx.out(`${result.support_id} → ${result.alias}`);
+      return;
+    }
+    case "rm": {
+      if (!rest[0]) throw new Error("usage: diri-debug alias rm <support id | name>");
+      const result = removeAlias(ctx.io.env, rest.join(" "));
+      if (ctx.flags.json) return ctx.json(result);
+      ctx.out(`removed ${result.support_id} (${result.alias})`);
+      return;
+    }
+    default:
+      throw new Error(`unknown alias subcommand "${sub}" (list, set, rm)`);
+  }
 }
 
 async function whoCmd(ctx, source, args) {
-  const installs = await source.who(args[0] ?? "");
+  const query = optionalWho(ctx, args) ?? "";
+  const installs = await source.who(query);
   if (ctx.flags.json) return ctx.json({ installs });
-  if (installs.length === 0) return ctx.out(`no installs match "${args[0] ?? ""}"`);
+  if (installs.length === 0) return ctx.out(`no installs match "${query}"`);
   const lines = installs.map(
     (i) =>
-      `${String(i.support_id).padEnd(10)}  ${String(i.name ?? "-").padEnd(16)}  ${String(i.app_version ?? "-").padEnd(8)}  ${[i.os, i.os_version, i.arch].filter(Boolean).join(" ").padEnd(18)}  last ${ago(i.last_seen, ctx.now).padEnd(10)}  first ${formatStamp(i.first_seen, opts(ctx))}  ${i.install}`,
+      `${String(i.support_id).padEnd(10)}  ${String(displayName(i, ctx.aliases) ?? "-").padEnd(16)}  ${String(i.app_version ?? "-").padEnd(8)}  ${[i.os, i.os_version, i.arch].filter(Boolean).join(" ").padEnd(18)}  last ${ago(i.last_seen, ctx.now).padEnd(10)}  first ${formatStamp(i.first_seen, opts(ctx))}  ${i.install}`,
   );
   ctx.out(lines.join("\n"));
 }
@@ -174,7 +220,7 @@ function incidentAsRecord(row) {
 
 async function incidentsCmd(ctx, source, args, local) {
   const window = resolveWindow(ctx.flags, ctx.now, "7d");
-  const who = args[0];
+  const who = optionalWho(ctx, args);
   const install = who && !local ? await source.resolve(who) : null;
   let rows = await source.incidents(incidentFilters(ctx, install?.install, window));
   // Filters the API cannot express (severity ranges, kind lists) apply here.
@@ -182,13 +228,13 @@ async function incidentsCmd(ctx, source, args, local) {
   const kind = globMatcher(ctx.flags.kind);
   rows = rows.filter((r) => sev(r.sev) && kind(r.kind));
   if (ctx.flags.json) return ctx.json({ install: install ?? null, since: window.since, until: window.until, incidents: rows });
-  const header = install ? `${installLabel(install)} ${install.app_version ?? ""}`.trim() : local ? "this Mac" : "all installs";
+  const header = install ? `${installLabel(install, ctx.aliases)} ${install.app_version ?? ""}`.trim() : local ? "this Mac" : "all installs";
   ctx.out(`${header}: ${rows.length} errors/incidents, ${formatStamp(window.since, opts(ctx))} → ${formatStamp(window.until, opts(ctx))}`);
   const cross = !install && !local;
   for (const row of rows) {
-    const who = cross ? `${String(row.support_id ?? row.install.slice(0, 8)).padEnd(10)} ${String(row.name ?? "-").padEnd(12)} ` : "";
+    const whoCol = cross ? `${String(row.support_id ?? row.install.slice(0, 8)).padEnd(10)} ${String(displayName(row, ctx.aliases) ?? "-").padEnd(12)} ` : "";
     const version = cross && row.app_version ? ` v=${row.app_version}` : "";
-    ctx.out(`${who}${formatRecord(incidentAsRecord(row), opts(ctx))}${version}`);
+    ctx.out(`${whoCol}${formatRecord(incidentAsRecord(row), opts(ctx))}${version}`);
   }
   if (rows.length && !ctx.flags.json) {
     const latest = rows[0];
@@ -200,7 +246,8 @@ async function incidentsCmd(ctx, source, args, local) {
 async function topCmd(ctx, source, args, local) {
   const window = resolveWindow(ctx.flags, ctx.now, "7d");
   const filters = incidentFilters(ctx, undefined, window);
-  if (args[0] && !local) filters.install = (await source.resolve(args[0])).install;
+  const who = optionalWho(ctx, args);
+  if (who && !local) filters.install = (await source.resolve(who)).install;
   const groups = await source.summary(filters);
   if (ctx.flags.json) return ctx.json({ since: window.since, until: window.until, groups });
   if (groups.length === 0) return ctx.out("no errors or incidents in this window");
@@ -214,7 +261,7 @@ async function topCmd(ctx, source, args, local) {
 
 async function timelineCmd(ctx, source, args, local) {
   const window = resolveWindow(ctx.flags, ctx.now, "1h");
-  const install = local ? await source.resolve() : await source.resolve(requireWho(args, "timeline"));
+  const install = local ? await source.resolve() : await source.resolve(requireWho(ctx, args, "timeline"));
   const { records, batches, bad } = await source.records(install.install, window.since, window.until);
   const filtered = filterRecords(records, {
     session: ctx.flags.session,
@@ -231,7 +278,7 @@ async function timelineCmd(ctx, source, args, local) {
   }
   const incidents = shown.filter(isIncident).length;
   ctx.out(
-    `${installLabel(install)}  ${formatStamp(window.since, opts(ctx))} → ${formatStamp(window.until, opts(ctx))} ${ctx.flags.utc ? "UTC" : "local"}  ${shown.length} records (${incidents} errors/incidents) from ${batches} ${local ? "spool files" : "batches"}${bad ? `, ${bad} unreadable lines` : ""}`,
+    `${installLabel(install, ctx.aliases)}  ${formatStamp(window.since, opts(ctx))} → ${formatStamp(window.until, opts(ctx))} ${ctx.flags.utc ? "UTC" : "local"}  ${shown.length} records (${incidents} errors/incidents) from ${batches} ${local ? "spool files" : "batches"}${bad ? `, ${bad} unreadable lines` : ""}`,
   );
   ctx.out(LEGEND);
   for (const r of shown) ctx.out(formatRecord(r, opts(ctx)));
@@ -243,11 +290,11 @@ async function timelineCmd(ctx, source, args, local) {
 
 async function healthCmd(ctx, source, args, local) {
   const window = resolveWindow(ctx.flags, ctx.now, "24h");
-  const install = local ? await source.resolve() : await source.resolve(requireWho(args, "health"));
+  const install = local ? await source.resolve() : await source.resolve(requireWho(ctx, args, "health"));
   const { records } = await source.records(install.install, window.since, window.until);
   const procs = analyze(filterRecords(records.filter(isPeriodic), { proc: ctx.flags.proc }));
   if (ctx.flags.json) return ctx.json({ install, since: window.since, until: window.until, processes: procs });
-  ctx.out(`${installLabel(install)}  ${formatStamp(window.since, opts(ctx))} → ${formatStamp(window.until, opts(ctx))}  (each process instance is p:pid; a restart starts a new one)\n`);
+  ctx.out(`${installLabel(install, ctx.aliases)}  ${formatStamp(window.since, opts(ctx))} → ${formatStamp(window.until, opts(ctx))}  (each process instance is p:pid; a restart starts a new one)\n`);
   ctx.out(renderHealth(procs, opts(ctx)));
 }
 
@@ -265,10 +312,10 @@ function groupSessions(rows) {
 }
 
 async function sessionsCmd(ctx, source, args, local) {
-  const install = local ? await source.resolve() : await source.resolve(requireWho(args, "sessions"));
+  const install = local ? await source.resolve() : await source.resolve(requireWho(ctx, args, "sessions"));
   const sessions = groupSessions(await source.sessions(install.install));
   if (ctx.flags.json) return ctx.json({ install, sessions });
-  ctx.out(`${installLabel(install)}: ${sessions.length} sessions`);
+  ctx.out(`${installLabel(install, ctx.aliases)}: ${sessions.length} sessions`);
   for (const s of sessions) {
     ctx.out(`${s.session.padEnd(18)} ${String(s.agent ?? "-").padEnd(12)} ${formatStamp(s.first_t, opts(ctx))} → ${formatStamp(s.last_t, opts(ctx))} (${formatDuration(s.last_t - s.first_t)})`);
     for (const c of s.convs.sort((a, b) => a.first_t - b.first_t)) {
@@ -280,12 +327,20 @@ async function sessionsCmd(ctx, source, args, local) {
 async function findCmd(ctx, source, args, local) {
   const id = args[0];
   if (!id) throw new Error("find needs a session id or conversation UUID");
-  const matches = await source.find(id);
+  let matches = await source.find(id);
+  const whoFilter = ctx.flags.alias ?? ctx.flags.name;
+  if (whoFilter) {
+    const q = whoFilter.toLowerCase();
+    matches = matches.filter((m) => {
+      const label = displayName(m, ctx.aliases)?.toLowerCase() ?? "";
+      return label.includes(q) || (m.name?.toLowerCase().includes(q) ?? false) || (m.support_id?.toLowerCase() === q);
+    });
+  }
   if (ctx.flags.json) return ctx.json({ id, matches });
   if (matches.length === 0) return ctx.out(`nothing seen with session or conversation "${id}" in the last 30 days`);
   for (const m of matches) {
     ctx.out(
-      `${installLabel(m)} ${m.install}  session ${m.session}${m.conv ? ` conv ${m.conv}` : ""}  ${m.agent ?? ""}  ${formatStamp(m.first_t, opts(ctx))} → ${formatStamp(m.last_t, opts(ctx))}`,
+      `${installLabel(m, ctx.aliases)} ${m.install}  session ${m.session}${m.conv ? ` conv ${m.conv}` : ""}  ${m.agent ?? ""}  ${formatStamp(m.first_t, opts(ctx))} → ${formatStamp(m.last_t, opts(ctx))}`,
     );
   }
   const m = matches[0];

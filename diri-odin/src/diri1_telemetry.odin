@@ -64,9 +64,9 @@ diri1_share_parse :: proc(data: []u8) -> Diri1_Share {
 	return is_bool && bool(on) ? .On : .Off
 }
 
-// 1.0's name rule (identity.rs effective_name): the name set in its Settings, none when it was
-// cleared, or the login name when it was never set. Odin has no name field, so the same rule
-// holds where 1.0 was never used. ok=false: the settings file is unreadable, so send no name.
+// 1.0's explicit name (identity.rs): only the name explicitly set (or cleared as "") in its
+// Settings. `name: null` or absent means unset (never falls back to OS login name).
+// ok=false: the settings file is unreadable, so send no name.
 diri1_name_read :: proc(d1_dir: string) -> (name: string, set: bool, ok: bool) {
 	if len(d1_dir) == 0 do return "", false, true
 	data, err := os.read_entire_file_from_path(fmt.tprintf("%s/telemetry/config.json", d1_dir), context.temp_allocator)
@@ -88,18 +88,38 @@ diri1_name_parse :: proc(data: []u8) -> (name: string, set: bool, ok: bool) {
 	return "", false, false
 }
 
-// The name to send: bounded to 64 characters, control characters dropped, "" for none.
-analytics_effective_name :: proc(set_name: string, set: bool, login: string, allocator := context.temp_allocator) -> string {
-	src := set ? set_name : login
+// Sanitizes an opt-in telemetry name: bounded to 64 characters, control characters dropped,
+// trimmed; "" for none.
+analytics_sanitize_name :: proc(raw: string, allocator := context.temp_allocator) -> string {
 	b := strings.builder_make(allocator)
 	n := 0
-	for r in src {
+	for r in raw {
 		if n == 64 do break
 		if r < 0x20 || (r >= 0x7f && r < 0xa0) do continue
 		strings.write_rune(&b, r)
 		n += 1
 	}
 	return strings.trim_space(strings.to_string(b))
+}
+
+// Resolves the optional telemetry name from explicit opt-in sources only:
+// 1. DIRI_NAME in the environment (when non-empty after sanitization)
+// 2. An explicit name in Diri 1.0's telemetry/config.json (empty string = explicitly cleared)
+// Never falls back to the OS login username.
+analytics_resolve_name :: proc(
+	env_name, d1_name: string,
+	d1_set, d1_ok: bool,
+	allocator := context.temp_allocator,
+) -> (
+	name: string,
+	cleared: bool,
+) {
+	if cleaned := analytics_sanitize_name(env_name, allocator); len(cleaned) > 0 {
+		return cleaned, false
+	}
+	if !d1_ok || !d1_set do return "", false
+	cleaned := analytics_sanitize_name(d1_name, allocator)
+	return cleaned, len(cleaned) == 0
 }
 
 // 1.0's install id (<1.0 folder>/telemetry/install.json), so an install that moved to Odin keeps
@@ -209,11 +229,25 @@ test_diri1_identity_carries_over :: proc(t: ^testing.T) {
 	testing.expect(t, !ok)
 	_, _, ok = diri1_name_parse(transmute([]u8)string(`{`))
 	testing.expect(t, !ok)
-	// Never set: the login name. Cleared: none. Bounded and without control characters.
-	testing.expect_value(t, analytics_effective_name("", false, "jdoe"), "jdoe")
-	testing.expect_value(t, analytics_effective_name("", true, "jdoe"), "")
-	testing.expect_value(t, analytics_effective_name("  a\nb\x1b ", true, "jdoe"), "ab")
-	testing.expect_value(t, len(analytics_effective_name(strings.repeat("é", 80, context.temp_allocator), true, "")), 128)
+	// Never set: omitted (never falls back to OS login name). Cleared in 1.0: cleared=true.
+	// Explicit opt-in via DIRI_NAME or Diri 1.0 Settings: sanitized and bounded.
+	n, cleared := analytics_resolve_name("", "", false, true)
+	testing.expect(t, n == "" && !cleared)
+	n, cleared = analytics_resolve_name("", "", true, true)
+	testing.expect(t, n == "" && cleared)
+	n, cleared = analytics_resolve_name("", "  ", true, true)
+	testing.expect(t, n == "" && cleared)
+	n, cleared = analytics_resolve_name("", "  a\nb\x1b ", true, true)
+	testing.expect(t, n == "ab" && !cleared)
+	n, cleared = analytics_resolve_name("", "alex", true, false)
+	testing.expect(t, n == "" && !cleared)
+	n, cleared = analytics_resolve_name("  cristian\n ", "", false, true)
+	testing.expect(t, n == "cristian" && !cleared)
+	n, cleared = analytics_resolve_name("cristian", "", true, true)
+	testing.expect(t, n == "cristian" && !cleared)
+	n, cleared = analytics_resolve_name("   ", "alex", true, true)
+	testing.expect(t, n == "alex" && !cleared)
+	testing.expect_value(t, len(analytics_sanitize_name(strings.repeat("é", 80, context.temp_allocator))), 128)
 
 	testing.expect_value(t, diri1_install_parse(transmute([]u8)string(`{"install_id":"ca47b9a6-bb73-8ad3-a91f-0e516e151900","created_ms":1}`)), "ca47b9a6-bb73-8ad3-a91f-0e516e151900")
 	for bad in ([?]string{`{}`, `{"install_id":"CA47B9A6-BB73-8AD3-A91F-0E516E151900"}`, `{"install_id":"ca47b9a6/bb73-8ad3-a91f-0e516e151900"}`, `{"install_id":"../../../../../../../../../../../../x"}`, `{"install_id":7}`, `[]`}) {
