@@ -87,7 +87,7 @@ sb_anchor_frame :: proc(app: ^App_State, sg: ^Sidebar_Geom) -> bool {
 	sa := &app.sidebar_scroll
 	if sg.list_vp_r.w <= 0 || sg.list_vp_r.h <= 0 || sa.over != 0 do return false
 	// At the top, what is new shows up at the top.
-	if app.sbg.closed_move || sb_drag_floating(&app.sb_drag) || sb_drag_settling(&app.sb_settle) || sa.offset != a.offset || a.n == 0 || sa.offset <= 0 {
+	if app.sbg.closed_move || sbu_moving(app) || sb_drag_floating(&app.sb_drag) || sb_drag_settling(&app.sb_settle) || sa.offset != a.offset || a.n == 0 || sa.offset <= 0 {
 		sba_pick(app, sg)
 		return false
 	}
@@ -117,6 +117,12 @@ sb_anchor_frame :: proc(app: ^App_State, sg: ^Sidebar_Geom) -> bool {
 	if a.pin do a.n = 0 // done with: the rows in view again from the next frame
 	if abs(d) < 0.01 do return false
 	// Rows that were sent gliding to their new place are not going anywhere on screen.
-	for i in 0 ..< app.agent_count do if app.sbg.kicked[i] do app.agents[i].y_off_sp.value += d
+	up := &app.sbg.up
+	for g in 0 ..< app.group_count do if up.kicked[g] do app.groups[g].y_off_sp.value += d
+	for i in 0 ..< app.agent_count {
+		g := app.agents[i].group
+		with_name := i < MAX_AGENTS && up.inside[i] && g >= 0 && g < MAX_GROUPS && up.kicked[g] // sidebar_gather.odin: moved by its project's name
+		if app.sbg.kicked[i] && !with_name do app.agents[i].y_off_sp.value += d
+	}
 	return true
 }

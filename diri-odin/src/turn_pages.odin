@@ -728,9 +728,9 @@ tp_media_lines :: proc(p: ^Tp_Page, out: ^[dynamic]Tp_Line, a: runtime.Allocator
 	loc := g_app.locale
 	vid := attachment_is_video(p.media[0])
 	switch {
-	case gone > 1: append(out, Tp_Line{text = fmt.aprintf(tp_say(loc, "%d pictures aren’t there any more", "%d imágenes ya no están", "%d 张图片已不存在"), gone, allocator = a), mark = 'g'})
-	case vid:      append(out, Tp_Line{text = tp_say(loc, "The video isn’t there any more", "El vídeo ya no está", "视频已不存在"), mark = 'g'})
-	case:          append(out, Tp_Line{text = tp_say(loc, "The picture isn’t there any more", "La imagen ya no está", "图片已不存在"), mark = 'g'})
+	case gone > 1: append(out, Tp_Line{text = fmt.aprintf(tp_say(loc, "%d pictures aren’t there any more", "%d imágenes ya no están", "%d 张图片已不存在", "%d 枚の画像はもうありません", "사진 %d장이 더 이상 없습니다"), gone, allocator = a), mark = 'g'})
+	case vid:      append(out, Tp_Line{text = tp_say(loc, "The video isn’t there any more", "El vídeo ya no está", "视频已不存在", "動画はもうありません", "동영상이 더 이상 없습니다"), mark = 'g'})
+	case:          append(out, Tp_Line{text = tp_say(loc, "The picture isn’t there any more", "La imagen ya no está", "图片已不存在", "画像はもうありません", "사진이 더 이상 없습니다"), mark = 'g'})
 	}
 }
 

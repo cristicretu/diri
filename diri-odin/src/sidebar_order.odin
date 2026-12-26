@@ -52,6 +52,7 @@ sbo_drag :: proc(app: ^App_State, sg: ^Sidebar_Geom) -> bool {
 		return true
 	}
 	if d.kind == .Group || !sb_drag_lifted(d) || src < 0 || src >= app.agent_count || sbg_settled_now(app, src) || !sbo_can_move(c.section[src]) do return false
+	if c.up.on && sbu_is_up(app, src) do return false // sidebar_gather.odin: that list is in the order they came
 
 	// Neighbours in the order shown: same parent, section and (in a folder) project.
 	sib: [MAX_AGENTS]i16
@@ -74,6 +75,7 @@ sbo_drag :: proc(app: ^App_State, sg: ^Sidebar_Geom) -> bool {
 		}
 		away := si >= 0
 		if away do for s in sib[:sn] do away &&= int(s) != split_lead(app, si)
+		away ||= c.up.on && sbu_is_up(app, i) // sidebar_gather.odin: keeps its place among them meanwhile
 		units[un] = Sbo_Unit{i, si, away, sbo_moving(app, i)}
 		un += 1
 	}

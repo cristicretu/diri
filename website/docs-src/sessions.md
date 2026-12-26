@@ -72,6 +72,8 @@ Drag projects or sessions to put them in your own order. To go back, right-click
 
 The filter button beside **New** shows one project at a time.
 
+To see every session that is working or waiting for you in one place, drag down the small handle under **New**, click it, or press <kbd>⌘</kbd><kbd>.</kbd>. The handle is there while a session is active. Do the same again to put them back in their projects.
+
 ## Usage
 
 The bottom of the sidebar shows what today's work would cost at API prices. This is an estimate, and it isn't what your plan charges. Click it for your Claude and Codex limits. Settings › Usage has the last 7 and 30 days.

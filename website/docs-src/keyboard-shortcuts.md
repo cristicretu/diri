@@ -108,6 +108,7 @@ If **Follow-up messages** is set to **Send now** in Settings, <kbd>⌘</kbd><kbd
 | --- | --- |
 | <kbd>⌘</kbd><kbd>B</kbd> | Show or hide the sidebar |
 | <kbd>⌘</kbd><kbd>\</kbd> | Move the sidebar to the other side |
+| <kbd>⌘</kbd><kbd>.</kbd> | Active sessions on top, or back to projects |
 | <kbd>⇧</kbd><kbd>⌘</kbd><kbd>L</kbd> | Switch between light and dark |
 | <kbd>⌘</kbd><kbd>+</kbd>, <kbd>⌘</kbd><kbd>−</kbd>, <kbd>⌘</kbd><kbd>0</kbd> | Bigger, smaller, normal size |
 | <kbd>⌃</kbd><kbd>⌘</kbd><kbd>F</kbd> | Full screen |

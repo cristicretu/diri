@@ -380,7 +380,7 @@ sidebar_reveal :: proc(app: ^App_State, idx: int) {
 
 // True when the list moved and has to be laid out again.
 sidebar_reveal_step :: proc(app: ^App_State, sg: ^Sidebar_Geom) -> bool {
-	if app.sb_reveal <= 0 do return false
+	if app.sb_reveal <= 0 || sbu_moving(app) do return false
 	app.sb_reveal -= 1
 	r: Rect
 	for row in sg.rows[:sg.row_count] {

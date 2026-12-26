@@ -68,6 +68,7 @@ Key_Cmd :: enum u8 {
 	Effort_Increase,
 	Sidebar_Toggle,
 	Sidebar_Flip,
+	Sidebar_Active,
 	Theme_Toggle,
 	Privacy_Mode,
 	Zoom_In,
@@ -127,6 +128,7 @@ KEY_CMD_ID := [Key_Cmd]string {
 	.Effort_Increase   = "effort.increase",
 	.Sidebar_Toggle    = "sidebar.toggle",
 	.Sidebar_Flip      = "sidebar.flip",
+	.Sidebar_Active    = "sidebar.activeOnTop",
 	.Theme_Toggle      = "theme.toggle",
 	.Privacy_Mode      = "view.privacyMode",
 	.Zoom_In           = "view.zoomIn",
@@ -483,6 +485,7 @@ KEY_DEFAULTS := [?]Key_Default{
 	{.Effort_Increase, "ctrl+shift+.", 0, "chatFocus && !dialogOpen", false},
 	{.Sidebar_Toggle, "cmd+b", MOD_ANY, "", false},
 	{.Sidebar_Flip, "cmd+\\", MOD_ANY, "", false},
+	{.Sidebar_Active, "cmd+.", 0, "", false}, // sidebar_gather.odin
 	{.Theme_Toggle, "cmd+shift+l", MOD_AC, "", false},
 	{.Privacy_Mode, "cmd+shift+h", 0, "", false},
 	{.Zoom_In, "cmd+=", MOD_ANY, "", false},

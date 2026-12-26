@@ -337,6 +337,7 @@ If **Follow-up messages** is set to **Send now** in Settings, <kbd>⌘</kbd><kbd
 | --- | --- |
 | <kbd>⌘</kbd><kbd>B</kbd> | Show or hide the sidebar |
 | <kbd>⌘</kbd><kbd>\</kbd> | Move the sidebar to the other side |
+| <kbd>⌘</kbd><kbd>.</kbd> | Active sessions on top, or back to projects |
 | <kbd>⇧</kbd><kbd>⌘</kbd><kbd>L</kbd> | Switch between light and dark |
 | <kbd>⌘</kbd><kbd>+</kbd>, <kbd>⌘</kbd><kbd>−</kbd>, <kbd>⌘</kbd><kbd>0</kbd> | Bigger, smaller, normal size |
 | <kbd>⌃</kbd><kbd>⌘</kbd><kbd>F</kbd> | Full screen |
@@ -607,6 +608,8 @@ A project is a folder. Press <kbd>⌘</kbd><kbd>P</kbd> to find any folder on yo
 Drag projects or sessions to put them in your own order. To go back, right-click the project and choose **Sort by latest message**. **Remove project** takes it out of the sidebar.
 
 The filter button beside **New** shows one project at a time.
+
+To see every session that is working or waiting for you in one place, drag down the small handle under **New**, click it, or press <kbd>⌘</kbd><kbd>.</kbd>. The handle is there while a session is active. Do the same again to put them back in their projects.
 
 ## Usage
 
