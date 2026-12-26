@@ -385,6 +385,58 @@ test_terminal_selection_drag_autoscrolls_past_edges :: proc(t: ^testing.T) {
 }
 
 @(test)
+test_terminal_shift_click_extends :: proc(t: ^testing.T) {
+	ts, r := scroll_test_session()
+	defer scroll_test_close(ts, r)
+	vp := Rect{100, 60, 1000, 600}
+	m := term_compute_viewport_metrics(vp)
+	term_session_resize(ts, m.cols, m.rows)
+	term_feed(ts, transmute([]u8)string("\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[2J\x1b[Hone two three four\r\nfive six seven"), 0)
+	press :: proc(ts: ^Term_Session, vp: Rect, col, row: int, mods: u32 = 0, clicks := 1, to := -1) {
+		m := term_compute_viewport_metrics(vp)
+		ev := Event{kind = .Mouse_Down, x = m.ox + (f32(col) + 0.5) * m.cell_w, y = m.oy + (f32(row) + 0.5) * m.cell_h, mods = mods}
+		_ = term_handle_mouse_down(ts, vp, ev, clicks)
+		ev.kind = .Mouse_Move
+		ev.x += 1 // a hand is never quite still
+		if clicks == 1 && mods != 0 do _ = term_handle_mouse_move(ts, vp, ev)
+		if to >= 0 {
+			ev.x = m.ox + (f32(to) + 0.5) * m.cell_w
+			_ = term_handle_mouse_move(ts, vp, ev)
+		}
+		ev.kind = .Mouse_Up
+		_ = term_handle_mouse_up(ts, vp, ev)
+	}
+	is :: proc(t: ^testing.T, ts: ^Term_Session, want: string, loc := #caller_location) {
+		testing.expect_value(t, term_extract_selected_text(ts, context.temp_allocator), want, loc = loc)
+	}
+	press(ts, vp, 5, 0, clicks = 2)
+	is(t, ts, "two")
+	press(ts, vp, 12, 0, MOD_SHIFT)
+	is(t, ts, "two three")
+	press(ts, vp, 3, 1, MOD_SHIFT)
+	is(t, ts, "two three four\nfive")
+	press(ts, vp, 6, 0, MOD_SHIFT)
+	is(t, ts, "two")
+	press(ts, vp, 0, 0, MOD_SHIFT)
+	is(t, ts, "one two")
+	press(ts, vp, 4, 0)
+	press(ts, vp, 12, 0, MOD_SHIFT)
+	is(t, ts, "two three")
+	press(ts, vp, 4, 0)
+	is(t, ts, "")
+
+	// In a program that reads the mouse ⇧ is how text is selected at all: a drag starts anew, a click extends.
+	term_feed(ts, transmute([]u8)string("\x1b[?1002h\x1b[?1006h"), 0)
+	press(ts, vp, 0, 0, MOD_SHIFT, to = 2)
+	is(t, ts, "one")
+	press(ts, vp, 6, 0, MOD_SHIFT)
+	is(t, ts, "one two")
+	press(ts, vp, 0, 1, MOD_SHIFT, to = 3)
+	is(t, ts, "five")
+	testing.expect_value(t, scroll_test_drain(r), "")
+}
+
+@(test)
 test_term_autoscroll_visual :: proc(t: ^testing.T) {
 	png, has_png := os.lookup_env("DIRI_TERM_AUTOSCROLL_PNG", context.allocator)
 	if !has_png do return

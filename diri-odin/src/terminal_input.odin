@@ -48,6 +48,16 @@ Term_Selection :: struct {
 	head:     Term_Sel_Point,
 }
 
+// A ⇧ press, until the pointer leaves the cell it went down in.
+Term_Sel_Press :: struct {
+	kind: enum u8 {
+		None,
+		Extended, // the selection already reaches here
+		Waiting, // in a program that reads the mouse: let go here it extends, a drag selects anew
+	},
+	at:   Term_Sel_Point,
+}
+
 // ── Viewport Layout Metrics Helper (shared by renderer + mouse hit-testing) ──
 
 Term_Viewport_Metrics :: struct {
@@ -927,6 +937,23 @@ term_handle_mouse_down :: proc(ts: ^Term_Session, vp: Rect, ev: Event, click_cou
 
 	// Local terminal text selection (click / double-click word / triple-click line)
 	if ev.kind == .Right_Mouse_Down do return false
+	ts.sel_press = {}
+	if (ev.mods & MOD_SHIFT) != 0 && ts.selection.active {
+		// ⇧ is also how text is selected at all in a program that reads the mouse, so a drag there
+		// must still start a new selection.
+		at := Term_Sel_Point{row = term_window_to_abs_row(ts, row), col = col}
+		if ts.mouse_tracking != .Off && ts.scroll_offset == 0 {
+			if click_count <= 1 && term_has_selection(ts) {
+				ts.sel_press = {.Waiting, at}
+				return true
+			}
+		} else {
+			term_select_extend(ts, at)
+			ts.selection.dragging = true
+			ts.sel_press = {.Extended, at}
+			return true
+		}
+	}
 	if click_count >= 3 {
 		term_select_line(ts, row)
 	} else if click_count == 2 {
@@ -948,8 +975,30 @@ term_select_begin :: proc(ts: ^Term_Session, col, row: int) {
 	}
 }
 
+// What is selected, or the last click, now reaches to the cell `at`, that cell included. Past either end
+// the other end stays; inside, the anchor stays.
+term_select_extend :: proc(ts: ^Term_Session, at: Term_Sel_Point) {
+	s := &ts.selection
+	ts.sel_autoscroll_accum = 0
+	past := Term_Sel_Point{at.row, at.col + 1}
+	lo, hi := s.anchor, s.head
+	if term_sel_point_lt(hi, lo) do lo, hi = hi, lo
+	if term_sel_point_lt(at, lo) do s.anchor, s.head = hi, at
+	else if term_sel_point_lt(hi, past) do s.anchor, s.head = lo, past
+	else do s.head = s.anchor == lo ? past : at
+}
+
 term_handle_mouse_move :: proc(ts: ^Term_Session, vp: Rect, ev: Event) -> bool {
 	if ts == nil do return false
+
+	if p := ts.sel_press; p.kind != .None {
+		if col, row, ok := term_pos_to_cell_clamped(ts, vp, ev.x, ev.y); ok && col == p.at.col && term_window_to_abs_row(ts, row) == p.at.row do return true
+		ts.sel_press = {}
+		if p.kind == .Waiting {
+			ts.sel_autoscroll_accum = 0
+			ts.selection = {active = true, dragging = true, anchor = p.at, head = p.at}
+		}
+	}
 
 	if ts.selection.dragging {
 		if head, ok := term_sel_point_at_pos(ts, vp, ev.x, ev.y); ok {
@@ -999,6 +1048,12 @@ term_handle_mouse_move :: proc(ts: ^Term_Session, vp: Rect, ev: Event) -> bool {
 
 term_handle_mouse_up :: proc(ts: ^Term_Session, vp: Rect, ev: Event) -> bool {
 	if ts == nil do return false
+	press := ts.sel_press
+	ts.sel_press = {}
+	if press.kind == .Waiting {
+		if ts.selection.active do term_select_extend(ts, press.at)
+		return true
+	}
 	if ts.selection.dragging {
 		ts.selection.dragging = false
 		ts.sel_autoscroll_accum = 0

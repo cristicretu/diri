@@ -157,6 +157,7 @@ fr_press :: proc(app: ^App_State, ev: Event) {
 		return
 	}
 	g_fv.focus = .Editor
+	if ev.mods & MOD_SHIFT != 0 && words_sel_extend(&g_fr.sel, wi, ev.x, ev.y, scroll_shown(&g_fv.scroll)) do return
 	switch clicks := int(ev.key); {
 	case clicks == 2: _ = words_select_word_at(wi, &g_fr.sel, ev.x, ev.y)
 	case clicks >= 3: _ = words_select_line_at(wi, &g_fr.sel, ev.x, ev.y)
@@ -170,7 +171,7 @@ fr_drag :: proc(x, y: f32) -> bool {
 	if y < v.text_r.y do v.scroll.offset -= 20
 	if y > v.text_r.y + v.text_r.h do v.scroll.offset += 20
 	scroll_area_clamp(&v.scroll, v.text_r.h)
-	g_fr.sel.fx, g_fr.sel.fy = x, clamp(y, v.text_r.y, v.text_r.y + v.text_r.h) + scroll_shown(&v.scroll)
+	words_sel_drag(&g_fr.sel, g_fr.wi, x, clamp(y, v.text_r.y, v.text_r.y + v.text_r.h) + scroll_shown(&v.scroll))
 	return true
 }
 

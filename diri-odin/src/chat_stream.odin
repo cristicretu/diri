@@ -66,6 +66,7 @@ chat_draw_stream :: proc(
 	cy = base_y
 	if focused {
 		words_interact_reset(v.wi, chat_y0, v.vp)
+		words_keep_lay(v, base_y + chat_y0) // words_keep.odin
 		_ = chat_find_chat_begin(app, live) // chat_find.odin
 	}
 	last_had_steps := false

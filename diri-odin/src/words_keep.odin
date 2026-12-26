@@ -6,7 +6,8 @@ import "base:runtime"
 //
 // Only what is on screen is laid out, and a run is forgotten with the frame that drew it, so a selection
 // taller than the view, or scrolled away, has no runs to copy. Its text was on screen while it was being
-// selected: every frame's selected runs are kept here until the selection goes.
+// selected: every frame's selected runs are kept here until the selection goes. A ⇧ click can reach over
+// text that never was on screen since: that stretch is laid out once, without drawing (keep_reach).
 
 Words_Keep :: struct {
 	ax, ay:     f32, // the selection it belongs to, by where that began
@@ -79,6 +80,7 @@ words_keep_shift :: proc(app: ^App_State, dy: f32) {
 	if !app.words_sel.active && !app.words_sel.dragging do return
 	mine := g_keep.ax == app.words_sel.ax && g_keep.ay == app.words_sel.ay
 	words_sel_shift(&app.words_sel, dy)
+	g_lay.top += dy
 	if mine {
 		g_keep.ay = app.words_sel.ay
 		for &r in g_keep.runs {
@@ -90,6 +92,124 @@ words_keep_shift :: proc(app: ^App_State, dy: f32) {
 		r.y_doc += dy
 		if r.cell.y1 > r.cell.y0 { r.cell.y0 += dy; r.cell.y1 += dy }
 	}
+}
+
+// How the focused chat was laid out last (chat_stream.odin). Its messages' places are in its height cache.
+@(private = "file")
+Words_Lay :: struct {
+	tid:   [64]u8,
+	tid_n: int,
+	cache: ^Chat_Height_Cache,
+	top:   f32, // where the first message starts, in the chat
+	col_x: f32,
+	col_w: f32,
+	inset: f32,
+	vp:    Rect,
+	zoom:  u64,
+	sm:    Size_Metrics,
+}
+
+@(private = "file")
+g_lay: Words_Lay
+
+words_keep_lay :: proc(v: ^Chat_Stream, top: f32) {
+	g_lay = {cache = v.cache, top = top, col_x = v.col_x, col_w = v.col_w, inset = v.inset, vp = v.vp, zoom = v.zoom, sm = v.sm}
+	g_lay.tid_n = copy(g_lay.tid[:], v.live.id)
+}
+
+// ⇧ press on the chat's text. False when there is nothing to extend: it is a press like any other.
+chat_sel_extend :: proc(app: ^App_State, x, y, scroll_off: f32) -> bool {
+	sel := &app.words_sel
+	if !sel.active {
+		// The click before this one may have taken the composer's box to those words, and the selection with it.
+		if tx, ty, ok := cgo_tapped(); ok do words_sel_begin(sel, tx, ty, 0)
+	}
+	if !words_sel_extend(sel, &app.words_wi, x, y, scroll_off) do return false
+	keep_reach(app)
+	return true
+}
+
+// Keeps the selected text that is out of view, seen or not.
+@(private = "file")
+keep_reach :: proc(app: ^App_State) {
+	context.allocator = runtime.heap_allocator()
+	l, wi, sel := &g_lay, &app.words_wi, &app.words_sel
+	_, y0, _, y1, ok := words_selection_bounds(sel)
+	live := app_active_store_thread(app)
+	if !ok || live == nil || l.cache == nil || wi.run_count == 0 || live.id != string(l.tid[:l.tid_n]) do return
+	v0 := wi.clip_vp.y + wi.scroll_off
+	v1 := v0 + wi.clip_vp.h
+	k := Words_Keep{ax = sel.ax, ay = sel.ay, vp_x = wi.clip_vp.x, vp_w = wi.clip_vp.w}
+	if y0 < v0 || y1 > v1 {
+		th := theme_current(app)
+		media := g_media
+		defer g_media = media
+		g_media = media_chat(live, l.vp, l.zoom) // media_paths.odin
+		hits := words_tables_hit_count()
+		defer words_tables_truncate_hits(hits)
+		tmp := new(Words_Interact)
+		defer {
+			runtime.arena_destroy(&tmp.over)
+			free(tmp)
+		}
+		ROW :: 30 // a line that is partly selected starts this much higher at most
+		for mi in chat_from(live) ..< min(len(live.messages), len(l.cache.entries)) {
+			e := &l.cache.entries[mi]
+			top := l.top + e.y_off
+			end := top + e.total_h + cgo_room(live.id, mi, mi + 1)
+			keep_lay(&k, tmp, app, live, mi, top, max(top, y0 - ROW), min(end, y1, v0), &th)
+			keep_lay(&k, tmp, app, live, mi, top, max(top, y0 - ROW, v1), min(end, y1), &th)
+		}
+		at := 0
+		for &r in k.runs {
+			r.text = string(k.text[at:at + len(r.text)])
+			at += len(r.text)
+		}
+	}
+	keep_free(&g_keep)
+	g_keep = k
+}
+
+// The runs of message `mi`, which starts at `top`, that start in [y0, y1).
+@(private = "file")
+keep_lay :: proc(k: ^Words_Keep, wi: ^Words_Interact, app: ^App_State, live: ^Store_Thread, mi: int, top, y0, y1: f32, th: ^Theme) {
+	if y1 <= y0 do return
+	l, m := &g_lay, &live.messages[mi]
+	if reply_steered_away(m, mi == group_live_idx(live), live.id, mi) do return
+	room := cgo_room(live.id, mi, mi + 1)
+	words_interact_reset(wi, 0, Rect{l.vp.x, y0 - 40 - room, l.vp.w, y1 - y0 + 80 + room})
+	dl := Draw_List{clip = wi.clip_vp}
+	none: Words_Selection
+	if m.from_user { // as in chat_draw_stream
+		att_h, bh, lh, used_w := chat_user_block_h(m, l.col_w, l.sm.body_pt)
+		if bh <= 0 do return
+		max_bw := user_bubble_max_w(l.col_w)
+		bw, dx := user_bubble_fit(used_w, 14.0, USER_BUBBLE_R, max_bw)
+		br := Rect{l.col_x + l.col_w - bw, top + att_h, bw, bh}
+		wrap := max(60.0, max_bw - 28.0)
+		disp := user_msg_display_text(m)
+		fold := user_fold(disp, wrap, l.sm.body_pt, lh, m.user_open, m.fold)
+		user_bubble_draw_content(&dl, br, m.text, disp, m.attachments[:], ZOOM_KEY_CHAT | l.zoom << 40 | u64(mi) << 8, br.x + dx, br.y + 9, wrap, l.sm.body_pt, lh, fold, th, wi, &none)
+	} else {
+		text, streams := m.text, mi == group_live_idx(live)
+		if m.mention.pending {
+			text, _ = group_block_live_text(group_block_child(app, m)) // group_chat_view.odin
+			streams = true
+		} else if turn_pages_on(live, mi) || text == STEERED_TEXT || text == TURN_STOPPED_TEXT do return
+		y := top + l.cache.entries[mi].text_y
+		was := g_code_wrap_text
+		g_code_wrap_text = m.mention.pending ? 0 : code_wrap_text_key(live.id, m) // words_code.odin
+		_ = words_layout_or_draw_metal(&dl, text, streams, l.col_x + l.inset, y, l.col_w - l.inset, l.sm, th, false, "", "", -1e6, -1e6, true, wi, &none, chat_table_room(l.vp))
+		g_code_wrap_text = was
+		cgo_runs_down(wi.runs[:wi.run_count], mi, y)
+	}
+	if wi.run_count >= WORDS_MAX_RUNS && y1 - y0 > 60 { // more than one go holds
+		mid := (y0 + y1) * 0.5
+		keep_lay(k, wi, app, live, mi, top, y0, mid, th)
+		keep_lay(k, wi, app, live, mi, top, mid, y1, th)
+		return
+	}
+	for r in wi.runs[:wi.run_count] do if r.y_doc >= y0 && r.y_doc < y1 do keep_add(k, r)
 }
 
 // The text selected in the chat, all of it. "[Image N]" where a picture is (inline_images.odin).
