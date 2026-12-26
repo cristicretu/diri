@@ -239,6 +239,16 @@ wtc_realpath :: proc(p: string) -> string {
 	}
 }
 
+// Git for Windows writes `C:/x/y` where Diri has `C:\x/y` or `c:/X/y`: the same folder. Elsewhere the
+// two compares in wtc_judge are the whole answer.
+wtc_same_dir :: proc(a, b: string) -> bool {
+	when ODIN_OS == .Windows {
+		return win_path_same(a, b)
+	} else {
+		return false
+	}
+}
+
 wtc_git :: proc(git, dir: string, args: ..string) -> (out: string, ok: bool, errs: string) {
 	cmd := make([dynamic]string, 0, len(args) + 4, context.temp_allocator)
 	append(&cmd, git, "--no-optional-locks", "-C", dir)
@@ -384,7 +394,7 @@ wtc_judge :: proc(s: ^Wtc_Sweep, path: string) -> (it: Wtc_Item) {
 	back, _ := os.read_entire_file_from_path(fmt.tprintf("%s/gitdir", admin), context.temp_allocator)
 	real := wtc_realpath(path)
 	back_dir := strings.trim_suffix(strings.trim_space(string(back)), "/.git")
-	if len(back) == 0 || (wtc_path_key(back_dir) != wtc_path_key(path) && wtc_realpath(back_dir) != real) {
+	if len(back) == 0 || (wtc_path_key(back_dir) != wtc_path_key(path) && wtc_realpath(back_dir) != real && !wtc_same_dir(back_dir, path)) {
 		it.reason = "git doesn't list it as a worktree"
 		return
 	}

@@ -49,6 +49,7 @@ wtc_t_setup :: proc(t: ^testing.T, name: string) -> (w: Wtc_T) {
 	tmp := strings.trim_right(os.get_env("TMPDIR", context.temp_allocator), "/")
 	if len(tmp) == 0 do tmp = "/tmp"
 	w.base = wtc_realpath(fmt.tprintf("%s", tmp))
+	when ODIN_OS == .Windows do w.base = win_path_long(w.base) // as git writes it, so its output can be read back
 	w.base = fmt.tprintf("%s/diri-wtc-%s-%d", w.base, name, time.to_unix_nanoseconds(time.now()))
 	_ = os.make_directory_all(w.base)
 	w.origin = fmt.tprintf("%s/origin.git", w.base)
