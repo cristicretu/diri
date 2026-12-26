@@ -4331,6 +4331,7 @@ app_frame :: proc "c" (
 	turn_open_tick(&g_app)
 	stream_mask_frame_begin(dt) // stream_soft_mask.odin: continuous 120Hz Soft Mask frontier
 	composer_smooth_frame_begin(dt) // composer_smooth.odin: smooth caret glide & blink
+	composer_dust_frame_begin(dt) // composer_dust.odin: one compare unless a deleted draft is coming apart
 	perf_frame_begin(events, event_count)
 	g_app.win_w = width
 	g_app.win_h = height
@@ -5992,7 +5993,11 @@ app_frame :: proc "c" (
 				}
 				g_app.beh.focused_id = ID_COMPOSER_INPUT
 				mt_used, mt_prev := composer_mentions_before(&g_app.composer_field, ev) // atomic @ tokens (mention_tokens.odin)
-				if !mt_used do field_handle_event(&g_app.composer_field, ev)
+				if !mt_used {
+					composer_dust_arm_key(&g_app.composer_field, ev) // composer_dust.odin
+					field_handle_event(&g_app.composer_field, ev)
+					composer_dust_disarm()
+				}
 				composer_mentions_after(&g_app.composer_field, mt_prev)
 				mention_popup_sync(&g_app.mention_popup, field_str(&g_app.composer_field), field_cursor(&g_app.composer_field))
 			}
@@ -8681,6 +8686,7 @@ app_frame :: proc "c" (
 	// keystroke pulled the sidebar's loaders off their layers and handed them back ~50 ms later, a flash.
 	marks_anim := ca_marks_finish(&dl, anim) // ca_marks.odin: working marks Core Animation can't run
 	anim |= caret_anim
+	anim |= composer_dust_frame_end() // composer_dust.odin: nor does the dust of a deleted draft
 	anim |= xm_frame_end(is_home, dt) // christmas.odin: nor does snow
 	out_quad_count^ = dl.count
 	update_wave_frame_end(&g_app, out_quad_count, width, height) // update_wave.odin: the empty window, then the wave
@@ -9373,6 +9379,9 @@ main :: proc() {
 			}
 			if os.args[i] == "--render-copy-sheen" && i + 1 < len(os.args) { // copy_sheen_render.odin
 				os.exit(copy_sheen_render_main(os.args[i + 1:]))
+			}
+			if os.args[i] == "--render-composer-dust" && i + 1 < len(os.args) { // composer_dust_render.odin
+				os.exit(composer_dust_render_main(os.args[i + 1:]))
 			}
 			if os.args[i] == "--render-phone-hand" && i + 1 < len(os.args) { // phone_hand_render.odin
 				os.exit(phone_hand_render_main(os.args[i + 1:]))

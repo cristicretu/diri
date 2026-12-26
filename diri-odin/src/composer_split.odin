@@ -107,6 +107,7 @@ g_composer_h_motion: bool // tests: animate like the app (they snap by default)
 // change came from switching chats, not from typing.
 composer_shown_h :: proc(target: f32, key: int) -> f32 {
 	a := &g_composer_h
+	target := composer_dust_hold(target) // composer_dust.odin: until the front has crossed a deleted draft
 	a.target_h = target
 	snap := !a.live || a.key != key
 	if !snap && target != a.sp.target {
