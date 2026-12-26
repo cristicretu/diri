@@ -2,6 +2,7 @@ package cua
 
 import "core:fmt"
 import "core:strings"
+import "core:unicode/utf8"
 
 // ═════════════════════════════════════════════════════════════════════════════
 // DIRI CUA — UNIFIED CORE TYPES
@@ -895,19 +896,33 @@ motion_event_to_json :: proc(ev: ^Motion_Event, sb: ^strings.Builder) {
 
 write_json_string :: proc(sb: ^strings.Builder, s: string) {
 	strings.write_byte(sb, '"')
-	for i := 0; i < len(s); i += 1 {
+	i := 0
+	for i < len(s) {
 		b := s[i]
-		switch b {
-		case '"':  strings.write_string(sb, `\"`)
-		case '\\': strings.write_string(sb, `\\`)
-		case '\n': strings.write_string(sb, `\n`)
-		case '\r': strings.write_string(sb, `\r`)
-		case '\t': strings.write_string(sb, `\t`)
-		case:
-			if b < 0x20 {
-				fmt.sbprintf(sb, "\\u%04x", b)
+		if b < 0x80 {
+			switch b {
+			case '"':  strings.write_string(sb, `\"`)
+			case '\\': strings.write_string(sb, `\\`)
+			case '\n': strings.write_string(sb, `\n`)
+			case '\r': strings.write_string(sb, `\r`)
+			case '\t': strings.write_string(sb, `\t`)
+			case:
+				if b < 0x20 {
+					fmt.sbprintf(sb, "\\u%04x", b)
+				} else {
+					strings.write_byte(sb, b)
+				}
+			}
+			i += 1
+		} else {
+			r, w := utf8.decode_rune_in_string(s[i:])
+			if r == utf8.RUNE_ERROR && w == 1 {
+				// Replace stray invalid UTF-8 bytes (e.g. truncated OCR buffers) so JSON stdout stays strictly valid UTF-8.
+				strings.write_string(sb, `\ufffd`)
+				i += 1
 			} else {
-				strings.write_byte(sb, b)
+				strings.write_string(sb, s[i:i+w])
+				i += w
 			}
 		}
 	}

@@ -3,6 +3,7 @@ package cua
 import "core:encoding/json"
 import "core:os"
 import "core:path/filepath"
+import "core:strings"
 import "core:testing"
 
 @(test)
@@ -104,4 +105,17 @@ test_mirror_harvest_swipe_coords_viewport_anchored :: proc(t: ^testing.T) {
 
 	rx0, ry0, rx1, ry1 := mirror_harvest_swipe_coords(nil, "Device Hub", 0.35, 0.05, 0.60, 0.90, "right", 420)
 	testing.expect(t, rx0 > rx1 && abs(ry0 - ry1) < 0.001, "right swipe drags leftward horizontally")
+}
+
+@(test)
+test_write_json_string_sanitizes_invalid_utf8 :: proc(t: ^testing.T) {
+	bad_bytes := [?]u8{'A', 't', 'e', 'n', 'c', 'i', 0xC3, 0xB3, 'n', ' ', 0xFF, ' ', 0xE2, 0x80, 'x'}
+	sb := strings.builder_make(0, 64, context.temp_allocator)
+	write_json_string(&sb, string(bad_bytes[:]))
+	out := strings.to_string(sb)
+	testing.expect(t, strings.contains(out, "Atención"), "valid UTF-8 accents must be preserved")
+	testing.expect(t, strings.contains(out, `\ufffd`), "invalid UTF-8 bytes must be escaped as \\ufffd")
+	for i := 0; i < len(out); i += 1 {
+		testing.expect(t, out[i] != 0xFF, "raw 0xFF must never leak into JSON output")
+	}
 }
