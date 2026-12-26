@@ -310,6 +310,49 @@ parse_mods_value :: proc(aobj: json.Object) -> u8 {
 }
 
 @(private = "file")
+normalize_shifted_ascii_key :: proc(raw_key: string, mods: u8) -> (key: string, out_mods: u8) {
+	if len(raw_key) != 1 do return raw_key, mods
+	ch := raw_key[0]
+	if ch >= 'A' && ch <= 'Z' {
+		low := ch + ('a' - 'A')
+		buf := make([]u8, 1, context.temp_allocator)
+		buf[0] = low
+		return string(buf), mods | 1
+	}
+	// Shifted US-ANSI punctuation symbols -> base key + Shift modifier so `key:":"` or `key:"!"` never drops Shift.
+	base: u8 = 0
+	switch ch {
+	case '~': base = '`'
+	case '!': base = '1'
+	case '@': base = '2'
+	case '#': base = '3'
+	case '$': base = '4'
+	case '%': base = '5'
+	case '^': base = '6'
+	case '&': base = '7'
+	case '*': base = '8'
+	case '(': base = '9'
+	case ')': base = '0'
+	case '_': base = '-'
+	case '+': base = '='
+	case '{': base = '['
+	case '}': base = ']'
+	case '|': base = '\\'
+	case ':': base = ';'
+	case '"': base = '\''
+	case '<': base = ','
+	case '>': base = '.'
+	case '?': base = '/'
+	}
+	if base != 0 {
+		buf := make([]u8, 1, context.temp_allocator)
+		buf[0] = base
+		return string(buf), mods | 1
+	}
+	return raw_key, mods
+}
+
+@(private = "file")
 parse_key_and_mods :: proc(aobj: json.Object, allocator := context.temp_allocator) -> (key: string, mods: u8) {
 	raw_key := jstr(aobj, "key", "Enter")
 	mods = parse_mods_value(aobj)
@@ -329,7 +372,8 @@ parse_key_and_mods :: proc(aobj: json.Object, allocator := context.temp_allocato
 			}
 		}
 	}
-	return strings.clone(raw_key, allocator), mods
+	norm_key, norm_mods := normalize_shifted_ascii_key(raw_key, mods)
+	return strings.clone(norm_key, allocator), norm_mods
 }
 
 // How long a wait step asks for. The browser extension reads the same names in the same order.

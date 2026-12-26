@@ -2373,6 +2373,69 @@ registry_exec_action :: proc(
 					return false, wait_timeout_err(a, limit)
 				}
 			}
+			// Snapshot initial full AXValue length of any focused/primary text field so desktop
+			// wait(text) can also match full untruncated Terminal/editor scrollback tails (which
+			// get truncated in the formatted tree preview) and never false-timeout after 25s!
+			desk_ax_tail_matches :: proc(sess: ^Agent_Session, info: Surface_Info, alts: []string, not_alts: []string, baseline_len: int) -> (matched: bool, checked_ax: bool) {
+				if info.kind != .Desktop_Window do return false, false
+				snap_cur := session_curr_snapshot(sess)
+				if snap_cur == nil do return false, false
+				best_nid: u64 = 0
+				for n in snap_cur.nodes {
+					if n.role != .Text_Field || (.Ocr_Derived in n.flags) || n.native_id == 0 do continue
+					if .Focused in n.flags {
+						best_nid = n.native_id
+						break
+					}
+					if best_nid == 0 do best_nid = n.native_id
+				}
+				if best_nid == 0 do return false, false
+				val_buf := make([]u8, 65536, context.temp_allocator)
+				g := coord_pid_lock(info.pid)
+				got := cua_hal_ax_read_value(info.pid, best_nid, &val_buf[0], i32(len(val_buf)))
+				coord_pid_unlock(g)
+				if got <= 0 do return false, false
+				full_s := string(val_buf[:got])
+				// When baseline_len is set (after_change), match only newly appended delta tail so
+				// echoed command strings before execution never false-fire!
+				slice_s := (baseline_len > 0 && baseline_len < len(full_s)) ? full_s[baseline_len:] : full_s
+				low_s := strings.to_lower(slice_s, context.temp_allocator)
+				text_ok := len(alts) == 0
+				if !text_ok {
+					for alt in alts {
+						w := strings.to_lower(strings.trim_space(alt), context.temp_allocator)
+						if len(w) > 0 && strings.contains(low_s, w) {
+							text_ok = true
+							break
+						}
+					}
+				}
+				not_ok := true
+				if len(not_alts) > 0 {
+					for alt in not_alts {
+						w := strings.to_lower(strings.trim_space(alt), context.temp_allocator)
+						if len(w) > 0 && strings.contains(low_s, w) {
+							not_ok = false
+							break
+						}
+					}
+				}
+				return text_ok && not_ok, true
+			}
+			desk_baseline_len := 0
+			if info.kind == .Desktop_Window && a.after_change {
+				if snap_b := session_curr_snapshot(sess); snap_b != nil {
+					for n in snap_b.nodes {
+						if n.role == .Text_Field && !(.Ocr_Derived in n.flags) && n.native_id != 0 {
+							val_b := make([]u8, 65536, context.temp_allocator)
+							g := coord_pid_lock(info.pid)
+							got_b := cua_hal_ax_read_value(info.pid, n.native_id, &val_b[0], i32(len(val_b)))
+							coord_pid_unlock(g)
+							if got_b > 0 { desk_baseline_len = int(got_b); break }
+						}
+					}
+				}
+			}
 			for int(time.duration_milliseconds(time.tick_since(start))) < limit {
 				txt, oerr := registry_observe(reg, sm, sess.surface_id, sess.agent_id, .Tree, MAX_NODES, context.temp_allocator)
 				if len(oerr) == 0 {
@@ -2398,6 +2461,10 @@ registry_exec_action :: proc(
 						}
 					}
 					if text_ok && not_text_ok {
+						return true, ""
+					}
+					// Also check full untruncated AXValue tail (e.g. Terminal.app scrollback >120 chars).
+					if tail_ok, _ := desk_ax_tail_matches(sess, info, alts, not_alts, desk_baseline_len); tail_ok {
 						return true, ""
 					}
 				}
@@ -3695,12 +3762,32 @@ desktop_exec_action :: proc(reg: ^Surface_Registry, info: Surface_Info, snap: ^U
 				if a.mode == .Start do _ = hid_post_key_locked(info.pid, info.window_id, "ArrowUp", 8, false, nil, 0)
 				if a.mode == .End   do _ = hid_post_key_locked(info.pid, info.window_id, "ArrowDown", 8, false, nil, 0)
 			}
-			ok_t := len(a.text) == 0 ? true : hid_post_text_locked(info.pid, info.window_id, strings.clone_to_cstring(a.text, context.temp_allocator), phys_keys, &mbuf[0], i32(len(mbuf)))
+			// Honor `paste: true` (and automatically use atomic clipboard paste for multi-row TSV /
+			// formula blocks or apps whose Surface_Profile requests atomic_table_paste so `=SUM(...)`
+			// never triggers formula-editor drift!).
+			prof_ins, has_prof_ins := surface_profile_lookup(info.app_or_url)
+			is_sheet_tsv := info.kind == .Desktop_Window && (strings.contains(a.text, "\t") || (strings.contains(a.text, "\n") && (strings.contains(a.text, "=") || (has_prof_ins && prof_ins.atomic_table_paste))))
+			want_paste := a.paste || is_sheet_tsv
+			if is_sheet_tsv && !phys_keys {
+				// Ensure cell-selection mode (not text-edit mode) before atomic TSV paste!
+				_ = hid_post_key_locked(info.pid, info.window_id, "Escape", 0, false, nil, 0)
+				time.sleep(20 * time.Millisecond)
+			}
+			ok_t := true
+			used_paste_ins := false
+			if len(a.text) > 0 {
+				ctext := strings.clone_to_cstring(a.text, context.temp_allocator)
+				if want_paste && hid_paste_text_locked(info.pid, info.window_id, ctext, phys_keys) {
+					used_paste_ins = true
+				} else {
+					ok_t = hid_post_text_locked(info.pid, info.window_id, ctext, phys_keys, &mbuf[0], i32(len(mbuf)))
+				}
+			}
 			if a.submit {
 				if phys_keys do time.sleep(20 * time.Millisecond)
 				_ = hid_post_key_locked(info.pid, info.window_id, "Enter", 0, phys_keys, nil, 0)
 			}
-			return ok_t, ok_t ? "" : "background typing failed", strings.clone(cstr_buf_to_string(mbuf[:]), context.temp_allocator), false
+			return ok_t, ok_t ? "" : "background typing failed", used_paste_ins ? "clipboard_paste" : strings.clone(cstr_buf_to_string(mbuf[:]), context.temp_allocator), false
 		}
 		// Direct AXValue atomic write fast-path for `fill` on AXTextArea / editable text fields
 		// (even when caller omitted `ref`, auto-target the focused or primary large editable AXTextArea
@@ -3774,23 +3861,35 @@ desktop_exec_action :: proc(reg: ^Surface_Registry, info: Surface_Info, snap: ^U
 				time.sleep(90 * time.Millisecond)
 			}
 		} else {
+			// Guard against presentation/canvas shape-deletion catastrophe (e.g. Apple Keynote
+			// exposes selected slide placeholders as AXTextArea BEFORE entering text-edit mode;
+			// single-click + Cmd+A + Backspace selects & deletes ALL shapes on the slide!).
+			// Consult Surface_Profile (`text_enter_double_click`) + AX position heuristic.
+			prof_rep, has_prof_rep := surface_profile_lookup(info.app_or_url)
+			is_slide_placeholder := info.kind == .Desktop_Window && target_node != nil && (
+				(has_prof_rep && prof_rep.text_enter_double_click) ||
+				strings.contains(target_node.label, "Position:")
+			)
 			if !phys_keys || target_node != nil || len(a.name) > 0 || spatial_anchor_active(a.spatial) {
-				_ = hid_post_mouse_locked(info.pid, info.window_id, tx, ty, false, false, info.is_chromium, nil, 0)
+				_ = hid_post_mouse_locked(info.pid, info.window_id, tx, ty, false, is_slide_placeholder, info.is_chromium, nil, 0)
+				if is_slide_placeholder do time.sleep(45 * time.Millisecond)
 				if phys_keys do time.sleep(120 * time.Millisecond)
 			}
-			if info.kind == .Desktop_Window && !phys_keys {
-				g_sc := coord_pid_lock(info.pid)
-				rc_sc := cua_hal_ax_invoke_shortcut(info.pid, info.window_id, "a", 8, nil, 0)
-				coord_pid_unlock(g_sc)
-				if rc_sc != CUA_ACT_OK_VERIFIED {
+			if !is_slide_placeholder {
+				if info.kind == .Desktop_Window && !phys_keys {
+					g_sc := coord_pid_lock(info.pid)
+					rc_sc := cua_hal_ax_invoke_shortcut(info.pid, info.window_id, "a", 8, nil, 0)
+					coord_pid_unlock(g_sc)
+					if rc_sc != CUA_ACT_OK_VERIFIED {
+						_ = hid_post_key_locked(info.pid, info.window_id, "a", 8, phys_keys, nil, 0)
+					}
+				} else {
 					_ = hid_post_key_locked(info.pid, info.window_id, "a", 8, phys_keys, nil, 0)
 				}
-			} else {
-				_ = hid_post_key_locked(info.pid, info.window_id, "a", 8, phys_keys, nil, 0)
+				if phys_keys do time.sleep(18 * time.Millisecond)
+				_ = hid_post_key_locked(info.pid, info.window_id, "Backspace", 0, phys_keys, nil, 0)
+				if phys_keys do time.sleep(18 * time.Millisecond)
 			}
-			if phys_keys do time.sleep(18 * time.Millisecond)
-			_ = hid_post_key_locked(info.pid, info.window_id, "Backspace", 0, phys_keys, nil, 0)
-			if phys_keys do time.sleep(18 * time.Millisecond)
 		}
 		ok_t := true
 		used_paste := false
