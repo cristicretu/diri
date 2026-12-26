@@ -147,6 +147,16 @@ main :: proc() {
 		os.exit(1)
 	}
 
+	if code := run_cua_command(cmd, args); code != 0 {
+		os.exit(code)
+	}
+}
+
+// Runs stateful CLI/MCP subcommands inside a function scope so every `defer`
+// (especially `cua_hal_damage_shutdown` draining ScreenCaptureKit streams and
+// `recorder_destroy` joining background capture threads) always executes
+// before `os.exit` tears down the process and its XPC connections.
+run_cua_command :: proc(cmd: string, args: []string) -> int {
 	reg: Surface_Registry
 	sm: Session_Manager
 	skills: Skill_Engine
@@ -205,11 +215,12 @@ main :: proc() {
 		remote_cua_shutdown_all()
 		ext_disconnect()
 		coord_release_all()
+		return 0
 
 	case "call":
 		if len(args) < 3 {
 			fmt.eprintln("Usage: diri-cua call <tool> [json_args]")
-			os.exit(1)
+			return 1
 		}
 		defer remote_cua_shutdown_all()
 		tool := args[2]
@@ -223,19 +234,20 @@ main :: proc() {
 		payload, is_err := mcp_dispatch_tool(&ctx, tool, targs, context.temp_allocator)
 		fmt.println(payload)
 		cua_hal_focus_watch_settle(350) // this process ends here, and its focus guard with it
-		if is_err do os.exit(1)
+		return is_err ? 1 : 0
 
 	case "bootstrap":
 		if len(args) < 3 {
 			fmt.eprintln("Usage: diri-cua bootstrap <ssh_host>")
-			os.exit(1)
+			return 1
 		}
 		rbin, berr := remote_cua_ensure_bootstrapped(args[2], context.temp_allocator)
 		if len(berr) > 0 {
 			fmt.eprintln(berr)
-			os.exit(1)
+			return 1
 		}
 		fmt.println(rbin)
+		return 0
 
 	case "surfaces":
 		filter := len(args) >= 3 ? args[2] : ""
@@ -243,11 +255,12 @@ main :: proc() {
 		for info in list {
 			fmt.printf("%-22s %-14s %s (%s)\n", info.id, surface_kind_str(info.kind), info.title, info.app_or_url)
 		}
+		return 0
 
 	case "observe":
 		if len(args) < 3 {
 			fmt.eprintln("Usage: diri-cua observe <surface_id> [tree|diff|vision]")
-			os.exit(1)
+			return 1
 		}
 		mode := Observe_Mode.Tree
 		if len(args) >= 4 {
@@ -259,12 +272,13 @@ main :: proc() {
 		text, err := registry_observe(&reg, &sm, args[2], "cli", mode, 120, context.temp_allocator)
 		if len(err) > 0 {
 			fmt.eprintln(err)
-			os.exit(1)
+			return 1
 		}
 		fmt.print(text)
+		return 0
 
 	case:
 		fmt.eprintf("Unknown command: %s\n", cmd)
-		os.exit(1)
+		return 1
 	}
 }

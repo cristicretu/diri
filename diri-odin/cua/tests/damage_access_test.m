@@ -88,6 +88,51 @@ int main(void) {
     CHECK(!cua_damage_access());
     drain();
     CHECK(cua_damage_access());
+
+    // Shutdown drains an in-flight SCStream start -> stop handoff synchronously before returning,
+    // refusing new warm/arm calls while draining so replayd cannot receive a start mid-disconnect.
+    pthread_mutex_lock(&g_damage_mu);
+    g_damage_inflight_starts = 1;
+    pthread_mutex_unlock(&g_damage_mu);
+
+    static atomic_bool handoff_done;
+    static atomic_bool warm_rejected_while_draining;
+    atomic_store(&handoff_done, false);
+    atomic_store(&warm_rejected_while_draining, false);
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        usleep(40 * 1000);
+        // Confirm warm/arm refuse new streams while shutdown is draining.
+        if (!cua_hal_damage_warm(99) && cua_hal_damage_arm(99) == 0) {
+            atomic_store(&warm_rejected_while_draining, true);
+        }
+        // Atomic handoff: start finishes and immediately initiates stop (no transient 0).
+        pthread_mutex_lock(&g_damage_mu);
+        g_damage_inflight_stops += 1;
+        g_damage_inflight_starts -= 1;
+        pthread_cond_broadcast(&g_damage_cond);
+        pthread_mutex_unlock(&g_damage_mu);
+
+        usleep(40 * 1000);
+        atomic_store(&handoff_done, true);
+        pthread_mutex_lock(&g_damage_mu);
+        g_damage_inflight_stops -= 1;
+        pthread_cond_broadcast(&g_damage_cond);
+        pthread_mutex_unlock(&g_damage_mu);
+    });
+
+    t = cua_damage_now_ms();
+    cua_hal_damage_shutdown();
+    int64_t drain_ms = cua_damage_now_ms() - t;
+    printf("shutdown drain across start->stop handoff took %lld ms\n", (long long)drain_ms);
+    CHECK(atomic_load(&handoff_done));
+    CHECK(atomic_load(&warm_rejected_while_draining));
+    CHECK(drain_ms >= 70);
+    CHECK(g_damage_inflight_starts == 0 && g_damage_inflight_stops == 0);
+    // Reusable after non-exit shutdown.
+    live_slot(43);
+    CHECK(cua_hal_damage_warm(43));
+    cua_hal_damage_shutdown();
+    CHECK(!g_damage_slots[0].active);
 #endif
     CHECK(g_step_asks == 0);
     printf(g_failed ? "%d failed\n" : "ok\n", g_failed);
