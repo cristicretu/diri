@@ -258,14 +258,7 @@ ivid_draw :: proc(dl: ^Draw_List, r: Rect, path: string, key: u64, uv: ^[4]f32, 
 	if !on {
 		if uv == nil do return
 		zoom_draw_play_badge(dl, r, false)
-		if ms := diri_os_video_length_ms(strings.clone_to_cstring(path, context.temp_allocator)); ms > 0 && r.w >= 100 {
-			buf: [24]u8
-			lbl := video_time(buf[:], ms)
-			w := measure_text(lbl, 11.0, .Mono) + 12
-			lr := Rect{r.x + r.w - w - 8, r.y + r.h - 28, w, 20}
-			draw_rect(dl, lr, Color{0.05, 0.05, 0.07, 0.72}, 6.0)
-			draw_text_center(dl, lbl, lr, 11.0, Color{1, 1, 1, 0.92}, .Mono)
-		}
+		video_draw_length(dl, r, path)
 		return
 	}
 	if !in_view do return
@@ -281,6 +274,18 @@ ivid_draw :: proc(dl: ^Draw_List, r: Rect, path: string, key: u64, uv: ^[4]f32, 
 		g_ivid.bar = video_bar_draw(dl, br, {g_ivid.playing || g_ivid.scrubbing && g_ivid.resume, g_ivid.muted, g_ivid.scrubbing, g_ivid.time_ms, g_ivid.dur_ms}, a, mx, my, true)
 	}
 	return
+}
+
+// How long a video is, in its corner.
+video_draw_length :: proc(dl: ^Draw_List, r: Rect, path: string) {
+	ms := diri_os_video_length_ms(strings.clone_to_cstring(path, context.temp_allocator))
+	if ms <= 0 || r.w < 100 do return
+	buf: [24]u8
+	lbl := video_time(buf[:], ms)
+	w := measure_text(lbl, 11.0, .Mono) + 12
+	lr := Rect{r.x + r.w - w - 8, r.y + r.h - 28, w, 20}
+	draw_rect(dl, lr, Color{0.05, 0.05, 0.07, 0.72}, 6.0)
+	draw_text_center(dl, lbl, lr, 11.0, Color{1, 1, 1, 0.92}, .Mono)
 }
 
 // Once everything is drawn. True while it needs another frame.

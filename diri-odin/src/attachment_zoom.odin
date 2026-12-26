@@ -49,6 +49,7 @@ Zoom_Thumb :: struct {
 	exclude:  Rect, // a control on top of it (the composer's remove badge)
 	key:      u64,
 	cover:    bool, // cropped to fill r, rather than the whole image
+	top:      bool, // a tall one shows its top there, not its middle
 	is_video: bool,
 	radius:   f32,
 	path:     [1024]u8,
@@ -71,6 +72,7 @@ Attachment_Zoom :: struct {
 	src_clip:      Rect, // the part of the window its list shows in; zero = all of it
 	src_drawn:     bool, // this frame
 	src_cover:     bool,
+	src_top:       bool,
 	src_radius:    f32,
 	t:             Spring, // 0 at the thumbnail .. 1 filling the window
 	hires:         Spring, // full-size copy's opacity
@@ -105,7 +107,7 @@ zoom_thumb_path :: proc(th: ^Zoom_Thumb) -> string { return string(th.path[:th.p
 
 // Call where a thumbnail is drawn. Returns true while that thumbnail is lifted out into the zoom
 // view: draw its empty slot instead of the image.
-zoom_thumb :: proc(dl: ^Draw_List, r: Rect, path: string, key: u64, cover: bool, radius: f32, exclude: Rect = {}, is_video: bool = false) -> bool {
+zoom_thumb :: proc(dl: ^Draw_List, r: Rect, path: string, key: u64, cover: bool, radius: f32, exclude: Rect = {}, is_video: bool = false, top: bool = false) -> bool {
 	vis := r
 	if dl.clip.w < 0 || dl.clip.h < 0 {
 		vis = {}
@@ -115,12 +117,13 @@ zoom_thumb :: proc(dl: ^Draw_List, r: Rect, path: string, key: u64, cover: bool,
 	if vis.w > 0 && vis.h > 0 && g_zoom.cur_n < ZOOM_MAX_THUMBS && len(path) < len(g_zoom.cur[0].path) {
 		t := &g_zoom.cur[g_zoom.cur_n]
 		t.r, t.hit, t.exclude, t.key, t.cover, t.is_video, t.radius = r, vis, exclude, key, cover, is_video, radius
+		t.top = top
 		t.path_n = copy(t.path[:], path)
 		g_zoom.cur_n += 1
 	}
 	if g_zoom.active && key == g_zoom.key && path == g_zoom.path {
 		zoom_src_at(dl, r)
-		g_zoom.src_cover = cover
+		g_zoom.src_cover, g_zoom.src_top = cover, top
 		g_zoom.src_radius = radius
 		return true
 	}
@@ -146,6 +149,7 @@ zoom_thumb_at :: proc(x, y: f32) -> ^Zoom_Thumb {
 
 zoom_open :: proc(t: ^Zoom_Thumb) {
 	zoom_open_image(zoom_thumb_path(t), t.key, t.r, t.cover, t.radius, {}, t.is_video)
+	g_zoom.src_top = t.top
 }
 
 // Scroll offset of the list the thumbnail with this key is in; 0 for the composer, which doesn't scroll them.
@@ -233,6 +237,8 @@ zoom_list_build :: proc(app: ^App_State, path: string, key: u64) {
 			for a in m.attachments do zoom_list_add(a)
 			if !m.from_user do zoom_list_add_replies(m.text)
 		}
+	case ZOOM_KEY_TOOL:
+		if st := app_active_store_thread(app); st != nil do for p in step_media_of_reply(st, path) do zoom_list_add(p) // step_media.odin
 	}
 	for it, i in g_zoom.list do if it.path == path {
 		g_zoom.at = i
@@ -253,7 +259,7 @@ zoom_step :: proc(dir: int) {
 
 zoom_open_image :: proc(path: string, key: u64, r: Rect, cover: bool, radius: f32, clip: Rect = {}, is_video: bool = false) {
 	zoom_list_build(&g_app, path, key)
-	g_zoom.src, g_zoom.src_cover, g_zoom.src_radius = r, cover, radius
+	g_zoom.src, g_zoom.src_cover, g_zoom.src_top, g_zoom.src_radius = r, cover, false, radius
 	g_zoom.src_off, g_zoom.src_clip = zoom_scroll(key), clip
 	if !g_zoom.active {
 		g_zoom.t = spring_init(0)
@@ -465,6 +471,8 @@ zoom_thumb_event :: proc(app: ^App_State, ev: Event, drawn_y: f32) -> bool {
 	on: Layer = t.key & ZOOM_KEY_KIND == ZOOM_KEY_WHATS_NEW ? .Whats_New : .Sheet
 	if layer_at(app, ev.x, ev.y) != on do return false
 	if ev.mods == MOD_CMD do return file_open_external(zoom_thumb_path(t))
+	// A step's recording may be one the player can't show, a browser's .webm for one.
+	if t.is_video && t.key & ZOOM_KEY_KIND == ZOOM_KEY_TOOL && !file_is_playable_video(zoom_thumb_path(t)) do return file_open_external(zoom_thumb_path(t))
 	zoom_open(t)
 	return true
 }
@@ -615,6 +623,7 @@ zoom_frame :: proc(dl: ^Draw_List, th: ^Theme, width, height, dt: f32, mx: f32 =
 	// A thumbnail that shows the whole image keeps doing so; a cropped one opens up.
 	cu0, cv0, cu1, cv1: f32 = 0, 0, 1, 1
 	if g_zoom.src_cover do cu0, cv0, cu1, cv1 = zoom_crop_for(r, nat_w, nat_h)
+	if g_zoom.src_top do cv0, cv1 = cv0 * g_zoom.t.value, cv1 - cv0 * (1 - g_zoom.t.value)
 
 	old_clip, old_fade := dl.clip, dl.fade
 	dl.clip, dl.fade = {}, {}

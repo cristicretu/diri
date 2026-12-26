@@ -492,6 +492,345 @@ test_turn_pages_frames :: proc(t: ^testing.T) {
 	sc_shot("65-picture-done")
 }
 
+// A step ends as the service ends it: what it made is kept (step_media.odin).
+@(private = "file")
+tt_keep :: proc(si: int, home: string) {
+	_ = step_media_keep("s-a", home, true, len(tt_thread().messages) - 1, si)
+	tt_changed()
+}
+
+// Pictures load in the background: until every one on screen has.
+@(private = "file")
+tt_loaded :: proc(si: int) {
+	for _ in 0 ..< 400 {
+		sc_frame()
+		done := true
+		for p in tt_media(si) { // read again: a frame clears what the last one made
+			w, h, u0, v0, u1, v1: f32
+			if diri_os_image_slot(strings.clone_to_cstring(p, context.temp_allocator), &w, &h, &u0, &v0, &u1, &v1) == 0 do done = false
+		}
+		if done do break
+		time.sleep(5 * time.Millisecond)
+	}
+	sc_settle(60)
+}
+
+@(private = "file")
+tt_media :: proc(si: int) -> []string {
+	d, _ := tool_detail_get("s-a", len(tt_thread().messages) - 1, si)
+	return d.images[:]
+}
+
+// A step's pictures stand at the right of its page, as they were when it ended, and at the end of its row
+// behind "Worked for". DIRI_STEP_ART=<dir> has better ones than the app's icon.
+@(test)
+test_step_media_frames :: proc(t: ^testing.T) {
+	sync.mutex_lock(&g_dterm_test_mu)
+	defer sync.mutex_unlock(&g_dterm_test_mu)
+	sync.mutex_lock(&g_tool_dir_test_mu) // where the copies go
+	defer sync.mutex_unlock(&g_tool_dir_test_mu)
+	defer free_all(context.temp_allocator)
+	context.allocator = runtime.default_allocator()
+	saved := test_home_save()
+	defer test_home_restore(saved)
+	home := fmt.aprintf("%s/../build/test-homes/step-media-%d", #directory, os.get_pid())
+	wl_remove_tree(home)
+	_ = os.make_directory_all(fmt.tprintf("%s/.diri-odin", home))
+	_ = os.make_directory_all(fmt.tprintf("%s/shots", home))
+	defer {wl_remove_tree(home); delete(home)}
+	png, has_png := os.lookup_env("DIRI_PAGES_PNG", context.allocator)
+	g_sc.png = has_png ? png : ""
+	defer if has_png do delete(png)
+	art_dir, has_art := os.lookup_env("DIRI_STEP_ART", context.allocator)
+	defer if has_art do delete(art_dir)
+	os.set_env("HOME", home)
+	diri_os_wake_owner_only(true)
+	defer {
+		diri_os_wake_owner_only(false)
+		store_state_destroy(&g_app.client.state)
+		g_app.client.state = {}
+		g_app.client.has_state = false
+		for k in g_app.ui_view.entries do delete(k, runtime.heap_allocator())
+		delete(g_app.ui_view.entries)
+		g_app.ui_view = {}
+		g_app.beh.overlay_count = 0
+		composer_blur_frame_begin()
+		g_app.dark_mode = true
+	}
+	if !testing.expect(t, diri_os_headless_init(2.0, 1.0), "Metal headless") do return
+	g_sc.quads = diri_os_headless_quad_buf(&g_sc.qcap)
+	acp_test_pin_none()
+	defer acp_test_unlock_dirs()
+	if !sc_reset(t, home) do return
+	tool_details_clear_thread("s-a")
+	g_frame_now = diri_os_frame_time()
+	g_frame_test_dt = 1.0 / 60
+	g_marks_still, g_marks_still_fixed = false, true
+	defer {
+		g_marks_still_fixed = false
+		g_frame_test_dt = 0
+		g_app.clock_start_s = diri_os_media_time() - g_app.elapsed_sec
+	}
+	light, _ := os.lookup_env("DIRI_PAGES_LIGHT", context.temp_allocator)
+	if len(light) > 0 do g_app.dark_mode = false
+
+	put :: proc(home, art_dir, art, name: string) -> string {
+		src := len(art_dir) > 0 ? fmt.tprintf("%s/%s", art_dir, art) : #directory + "/../assets/icon.png"
+		b, _ := os.read_entire_file(src, context.temp_allocator)
+		to := fmt.tprintf("%s/shots/%s", home, name)
+		_ = os.write_entire_file(to, b)
+		return to
+	}
+
+	tt_begin("The calendar on the booking page is cut off when it shows two months. Fix it, check it on a phone too, and record picking dates.")
+	tt_reply(17)
+	s1 := tt_step("Take a picture of the booking page", .Command, .Running, {tool_name = "Bash", command = "node scripts/shot.mjs /booking --out shots/booking.jpg"})
+	sc_settle(20)
+	put(home, art_dir, "v1.jpg", "booking.jpg")
+	tt_end(s1, .Done, "shots/booking.jpg", 900)
+	tt_keep(s1, home)
+	testing.expect_value(t, len(tt_media(s1)), 1)
+	for i in 0 ..< 8 {
+		sc_frame()
+		sc_shot(fmt.tprintf("70-comes-%d", i))
+	}
+	tt_loaded(s1)
+	sc_shot("71-made")
+	testing.expect_value(t, turn_pages_test_front_h(), TP_PAGE_H)
+	testing.expect(t, !turn_pages_moving(), "it rests")
+	pr := turn_pages_test_pile()
+	at := [2]f32{pr.x + pr.w - 30, pr.y + 40}
+	testing.expect(t, zoom_thumb_at(at.x, at.y) != nil, "a picture is at the page's right edge")
+	testing.expect(t, zoom_thumb_at(pr.x + 60, pr.y + 40) == nil, "and the words at its left")
+
+	r1 := tt_step("Read booking.jpg", .Read, .Running, {tool_name = "Read", file_path = fmt.tprintf("%s/shots/booking.jpg", home)})
+	tt_end(r1, .Done, "", 40)
+	tt_keep(r1, home)
+	tt_loaded(r1)
+	sc_shot("72-read")
+	testing.expect_value(t, turn_pages_test_front_h(), TP_PAGE_H)
+
+	// The same file, written again: this step shows the new one, the first keeps its own.
+	e := tt_step("Edited calendar.css", .Edit, .Running, {tool_name = "Edit", file_path = "/w/calendar.css", old_text = ".month {\n  width: 300px;\n}", new_text = ".month {\n  flex: 1;\n}", add = 1, del = 1})
+	tt_end(e, .Done, "ok", 300)
+	time.sleep(20 * time.Millisecond)
+	s2 := tt_step("Take a picture of the booking page", .Command, .Running, {tool_name = "Bash", command = "node scripts/shot.mjs /booking --out shots/booking.jpg --selected"})
+	put(home, art_dir, "v3.jpg", "booking.jpg")
+	tt_end(s2, .Done, "shots/booking.jpg", 900)
+	tt_keep(s2, home)
+	tt_loaded(s2)
+	sc_shot("73-again")
+	testing.expect(t, tt_media(s1)[0] != tt_media(s2)[0], "each step has its own")
+
+	// A click opens it over the chat; the page behind stays as it is. The arrows go through the reply's.
+	pr = turn_pages_test_pile()
+	front := turn_pages_test_front()
+	tt_click(pr.x + pr.w - 30, pr.y + 40)
+	testing.expect(t, zoom_is_open(), "a click opens the picture")
+	testing.expectf(t, len(g_zoom.list) == 2, "%v", g_zoom.list[:]) // the one that was made and then read is the same
+	sc_settle(60)
+	sc_shot("74-large")
+	sc_key(.Escape)
+	sc_settle(60)
+	testing.expect(t, !zoom_is_open() && turn_pages_test_front() == front && turn_pages_test_front_h() == TP_PAGE_H, "and Esc goes back")
+
+	two := tt_step("Take pictures at 390 and 768 wide", .Command, .Running, {tool_name = "Bash", command = "node scripts/shot.mjs /booking --width 390,768"})
+	put(home, art_dir, "w390.jpg", "booking-390.jpg")
+	put(home, art_dir, "w768.jpg", "booking-768.jpg")
+	tt_end(two, .Done, "shots/booking-390.jpg\nshots/booking-768.jpg", 1400)
+	tt_keep(two, home)
+	tt_loaded(two)
+	sc_shot("75-two")
+	testing.expect_value(t, len(tt_media(two)), 2)
+
+	tests := tt_step("Run the booking tests", .Command, .Running, {tool_name = "Bash", command = "pnpm vitest run booking"})
+	tt_end(tests, .Done, "Tests  24 passed (24)", 3000)
+	tt_keep(tests, home)
+	if has_art {
+		vid := tt_step("Record picking dates", .Command, .Running, {tool_name = "Bash", command = "node scripts/record.mjs /booking --out shots/booking.mp4"})
+		put(home, art_dir, "booking.mp4", "booking.mp4")
+		tt_end(vid, .Done, "shots/booking.mp4", 6000)
+		tt_keep(vid, home)
+		tt_loaded(vid)
+		sc_shot("76-video")
+	}
+
+	// Picked and opened, a long one: its picture grows with it.
+	long := tt_step("Take a picture of the tall page", .Command, .Running, {tool_name = "Bash", command = "node scripts/shot.mjs /booking \\\n  --out shots/tall.jpg \\\n  --full-page"})
+	put(home, art_dir, "v2.jpg", "tall.jpg")
+	tt_end(long, .Done, "opening /booking\nwaiting for fonts\nwaiting for images\nscrolling\nstitching 8 parts\nchecking the size\nwriting\nshots/tall.jpg\ndone in 1.4 s\nclosing\nbye\nok", 1400)
+	tt_keep(long, home)
+	tt_loaded(long)
+	sc_shot("77-long")
+	pr = turn_pages_test_pile()
+	tt_click(pr.x + 60, pr.y + 40)
+	sc_settle(60)
+	sc_shot("78-long-open")
+	testing.expect(t, turn_pages_test_front_h() > TP_PAGE_H + 60, "a click on the words opens the page")
+	sc_key(.Escape)
+
+	tt_say("The calendar on the booking page fits its card again, on a phone and a tablet too.\n\nAll 24 booking tests pass.")
+	tt_finish(52)
+	sc_settle(90)
+	head := g_app.steps_hits[g_app.steps_hit_count - 1].toggle_r
+	tt_click(head.x + 20, head.y + 10)
+	tt_move(900, 620)
+	sc_settle(60)
+	sc_shot("80-worked-for")
+	_, row := turn_open_test_rows(s1)
+	testing.expectf(t, zoom_thumb_at(row.x + row.w - 30, row.y + row.h * 0.5) != nil, "the first step still has its picture: %v", tt_media(s1))
+	_, row = turn_open_test_rows(s2)
+	testing.expect(t, zoom_thumb_at(row.x + row.w - 30, row.y + row.h * 0.5) != nil, "a small one at the end of its row")
+	_, row = turn_open_test_rows(tests)
+	testing.expect(t, zoom_thumb_at(row.x + row.w - 30, row.y + row.h * 0.5) == nil, "none where there is none")
+	_, row = turn_open_test_rows(s2)
+	tt_click(row.x + 60, row.y + row.h * 0.5)
+	for i in 0 ..< 6 {
+		sc_frame()
+		sc_shot(fmt.tprintf("81-opens-%d", i))
+	}
+	tt_move(900, 620)
+	sc_settle(60)
+	sc_shot("82-row-open")
+	_, row = turn_open_test_rows(s2) // the chat moved up to make room
+	testing.expect(t, zoom_thumb_at(row.x + row.w - 30, row.y + row.h * 0.5) == nil, "the small one gives way to")
+	testing.expect(t, zoom_thumb_at(row.x + row.w - 30, row.y + row.h + 60) != nil, "the picture beside what the step said")
+}
+
+// What there is no room for, and what isn't there.
+@(test)
+test_step_media_worst_frames :: proc(t: ^testing.T) {
+	sync.mutex_lock(&g_dterm_test_mu)
+	defer sync.mutex_unlock(&g_dterm_test_mu)
+	sync.mutex_lock(&g_tool_dir_test_mu) // where the copies go
+	defer sync.mutex_unlock(&g_tool_dir_test_mu)
+	defer free_all(context.temp_allocator)
+	context.allocator = runtime.default_allocator()
+	saved := test_home_save()
+	defer test_home_restore(saved)
+	home := fmt.aprintf("%s/../build/test-homes/step-worst-%d", #directory, os.get_pid())
+	wl_remove_tree(home)
+	_ = os.make_directory_all(fmt.tprintf("%s/.diri-odin", home))
+	_ = os.make_directory_all(fmt.tprintf("%s/shots", home))
+	defer {wl_remove_tree(home); delete(home)}
+	png, has_png := os.lookup_env("DIRI_PAGES_PNG", context.allocator)
+	g_sc.png = has_png ? png : ""
+	defer if has_png do delete(png)
+	art_dir, has_art := os.lookup_env("DIRI_STEP_ART", context.allocator)
+	defer if has_art do delete(art_dir)
+	os.set_env("HOME", home)
+	diri_os_wake_owner_only(true)
+	defer {
+		diri_os_wake_owner_only(false)
+		store_state_destroy(&g_app.client.state)
+		g_app.client.state = {}
+		g_app.client.has_state = false
+		for k in g_app.ui_view.entries do delete(k, runtime.heap_allocator())
+		delete(g_app.ui_view.entries)
+		g_app.ui_view = {}
+		g_app.beh.overlay_count = 0
+		composer_blur_frame_begin()
+		g_app.dark_mode = true
+	}
+	if !testing.expect(t, diri_os_headless_init(2.0, 1.0), "Metal headless") do return
+	g_sc.quads = diri_os_headless_quad_buf(&g_sc.qcap)
+	acp_test_pin_none()
+	defer acp_test_unlock_dirs()
+	if !sc_reset(t, home) do return
+	tool_details_clear_thread("s-a")
+	g_frame_now = diri_os_frame_time()
+	g_frame_test_dt = 1.0 / 60
+	g_marks_still, g_marks_still_fixed = false, true
+	defer {
+		g_marks_still_fixed = false
+		g_frame_test_dt = 0
+		g_app.clock_start_s = diri_os_media_time() - g_app.elapsed_sec
+	}
+	light, _ := os.lookup_env("DIRI_PAGES_LIGHT", context.temp_allocator)
+	if len(light) > 0 do g_app.dark_mode = false
+	put :: proc(home, art_dir, art, name: string) {
+		src := len(art_dir) > 0 ? fmt.tprintf("%s/%s", art_dir, art) : #directory + "/../assets/icon.png"
+		b, _ := os.read_entire_file(src, context.temp_allocator)
+		_ = os.write_entire_file(fmt.tprintf("%s/shots/%s", home, name), b)
+	}
+
+	tt_begin("Check every page of the site")
+	tt_reply(30)
+	many := tt_step("Take a picture of every page", .Command, .Running, {tool_name = "Bash", command = "node scripts/shot.mjs --all --out shots --wait-for-fonts --wait-for-images --scale 2 --theme light"})
+	out := strings.builder_make(context.temp_allocator)
+	for i in 0 ..< 12 {
+		put(home, art_dir, i % 3 == 0 ? "v1.jpg" : i % 3 == 1 ? "w768.jpg" : "v3.jpg", fmt.tprintf("page-%02d.jpg", i + 1))
+		fmt.sbprintf(&out, "shots/page-%02d.jpg\n", i + 1)
+	}
+	tt_end(many, .Done, strings.to_string(out), 9000)
+	tt_keep(many, home)
+	testing.expect_value(t, len(tt_media(many)), 12)
+	tt_loaded(many)
+	sc_shot("90-many")
+	pr := turn_pages_test_pile()
+	n := 0
+	for th in g_zoom.prev[:g_zoom.prev_n] do if th.r.y >= pr.y && th.r.y < pr.y + 20 do n += 1
+	testing.expectf(t, n >= 2 && n < 12, "as many as fit: %d", n)
+	tt_click(pr.x + pr.w - 20, pr.y + 40)
+	testing.expect_value(t, len(g_zoom.list), 12) // the rest are an arrow away
+	sc_key(.Escape)
+	sc_settle(60)
+
+	if has_art {
+		tall := tt_step("Take a picture of the whole page", .Command, .Running, {tool_name = "Bash", command = "node scripts/shot.mjs / --full-page"})
+		put(home, art_dir, "tall.jpg", "full.jpg")
+		tt_end(tall, .Done, "shots/full.jpg", 900)
+		tt_keep(tall, home)
+		tt_loaded(tall)
+		sc_shot("91-tall")
+		icon := tt_step("Read favicon.png", .Read, .Running, {tool_name = "Read", file_path = fmt.tprintf("%s/shots/favicon.png", home)})
+		put(home, art_dir, "icon.png", "favicon.png")
+		tt_end(icon, .Done, "", 40)
+		tt_keep(icon, home)
+		tt_loaded(icon)
+		sc_shot("92-icon")
+	}
+
+	// Deleted since: the page is only as tall as saying so.
+	put(home, art_dir, "v1.jpg", "gone.jpg")
+	c := tt_step("Take one more", .Command, .Running, {tool_name = "Bash", command = "node scripts/shot.mjs /about"})
+	put(home, art_dir, "v2.jpg", "gone.jpg")
+	tt_end(c, .Done, "shots/gone.jpg", 900)
+	tt_keep(c, home)
+	testing.expect_value(t, len(tt_media(c)), 1)
+	for p in tt_media(c) do _ = os.remove(p)
+	sc_settle(90)
+	sc_shot("93-gone")
+	pr = turn_pages_test_pile()
+	testing.expect(t, zoom_thumb_at(pr.x + pr.w - 30, pr.y + 40) == nil, "no empty box")
+	testing.expect_value(t, turn_pages_test_front_h(), 3 * TP_LINE_H + TP_BODY_Y)
+
+	tt_say("Every page looks right.")
+	tt_finish(31)
+	sc_settle(90)
+	head := g_app.steps_hits[g_app.steps_hit_count - 1].toggle_r
+	tt_click(head.x + 20, head.y + 10)
+	sc_settle(60)
+	_, row := turn_open_test_rows(many)
+	tt_click(row.x + 60, row.y + row.h * 0.5)
+	tt_move(900, 620)
+	sc_settle(60)
+	sc_shot("94-many-row")
+
+	// Half as wide, in a split: the words keep a place of their own.
+	testing.expect(t, split_open_draft(&g_app, .Row), "split")
+	tt_begin("And the front page once more")
+	tt_reply(4)
+	half := tt_step("Take a picture of the front page", .Command, .Running, {tool_name = "Bash", command = "node scripts/shot.mjs / --out shots/front.jpg"})
+	put(home, art_dir, "v3.jpg", "front.jpg")
+	tt_end(half, .Done, "shots/front.jpg", 900)
+	tt_keep(half, home)
+	tt_loaded(half)
+	sc_shot("95-split")
+	pr = turn_pages_test_pile()
+	if th := zoom_thumb_at(pr.x + pr.w - 20, pr.y + 40); testing.expect(t, th != nil, "a picture in a split") do testing.expectf(t, th.r.w <= pr.w * STEP_STRIP_SHARE + 1, "%.0f of %.0f", th.r.w, pr.w)
+}
+
 // In a long chat the pages are the last thing above the composer, with no room under them.
 @(test)
 test_turn_pages_edges_at_the_end :: proc(t: ^testing.T) {

@@ -325,6 +325,11 @@ final class DiriClientTests: XCTestCase {
         XCTAssertEqual(page.todos?[1].displayLabel, "Shipping UI")
         XCTAssertEqual(page.plan, "# Plan\n\n1. Ship it.")
 
+        // A step that only shows a picture can be opened too.
+        let shot = try JSONDecoder().decode(ChatMessage.Step.self, from: Data(#"{"label":"Read shot.png","detail":{"media":["/data/tool-images/tm-1-shot.png"]}}"#.utf8))
+        XCTAssertEqual(shot.detail?.media, ["/data/tool-images/tm-1-shot.png"])
+        XCTAssertTrue(shot.isInspectable)
+
         // DiffLine.parse also handles headerless tool diffs.
         let parsed = DiffLine.parse("-old\n+new\n same")
         XCTAssertEqual(parsed.map(\.kind), [.removed, .added, .context])

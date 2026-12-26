@@ -78,7 +78,6 @@ test_tool_output_clean_and_diff_builder :: proc(t: ^testing.T) {
 	testing.expect_value(t, ul[3].new_no, i32(11))
 }
 
-@(private = "file")
 g_tool_dir_test_mu: sync.Mutex // g_tool_details_dir_override is app-wide
 
 @(test)

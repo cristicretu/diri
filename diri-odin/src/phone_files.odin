@@ -175,6 +175,7 @@ phone_file_resolve :: proc(id: string, surface: Phone_Surface, raw_path: string)
 		return ""
 	}
 
+	if step_media_is_kept(p) && !strings.contains(p, "..") && phone_is_regular(p) do return p, true // a step's picture is here, wherever the session runs
 	cwd, host := phone_session_dir(id, surface)
 	if len(host) > 0 do return "", false
 	if found := try_path(p, cwd); len(found) > 0 do return found, true

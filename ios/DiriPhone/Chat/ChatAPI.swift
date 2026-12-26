@@ -14,11 +14,14 @@ struct ChatMessage: Codable, Hashable, Identifiable, Sendable {
             var exitCode: Int?
             var add: Int?
             var del: Int?
+            /// Pictures and videos the step showed or made, as paths on the Mac.
+            var media: [String]?
 
             init(
                 tool: String? = nil, command: String? = nil, filePath: String? = nil,
                 pattern: String? = nil, url: String? = nil, output: String? = nil,
-                diff: String? = nil, exitCode: Int? = nil, add: Int? = nil, del: Int? = nil
+                diff: String? = nil, exitCode: Int? = nil, add: Int? = nil, del: Int? = nil,
+                media: [String]? = nil
             ) {
                 self.tool = tool
                 self.command = command
@@ -30,10 +33,11 @@ struct ChatMessage: Codable, Hashable, Identifiable, Sendable {
                 self.exitCode = exitCode
                 self.add = add
                 self.del = del
+                self.media = media
             }
 
             private enum CodingKeys: String, CodingKey {
-                case tool, command, filePath, pattern, url, output, diff, exitCode, add, del
+                case tool, command, filePath, pattern, url, output, diff, exitCode, add, del, media
             }
 
             init(from decoder: Decoder) throws {
@@ -52,14 +56,15 @@ struct ChatMessage: Codable, Hashable, Identifiable, Sendable {
                     diff: try c.decodeIfPresent(String.self, forKey: .diff),
                     exitCode: try c.decodeIfPresent(Int.self, forKey: .exitCode),
                     add: try c.decodeIfPresent(Int.self, forKey: .add),
-                    del: try c.decodeIfPresent(Int.self, forKey: .del)
+                    del: try c.decodeIfPresent(Int.self, forKey: .del),
+                    media: try c.decodeIfPresent([String].self, forKey: .media)
                 )
             }
 
             var hasBody: Bool {
                 !(command ?? "").isEmpty || !(output ?? "").isEmpty || !(diff ?? "").isEmpty
                     || !(filePath ?? "").isEmpty || !(pattern ?? "").isEmpty || !(url ?? "").isEmpty
-                    || exitCode != nil
+                    || exitCode != nil || !(media ?? []).isEmpty
             }
         }
 
