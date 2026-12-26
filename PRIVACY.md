@@ -57,16 +57,18 @@ many people use it and how much:
 
 **What is sent:** an install id and the Support ID derived from it (Diri
 1.0's install id if 1.0 was used on this Mac, otherwise a random id generated
-once, not derived from the Mac's hardware); a name, by the same rule as Diri
-1.0 (the name set in 1.0's diagnostics settings, nothing if it was cleared
-there, otherwise your macOS login name); the app version and build,
+once, not derived from the Mac's hardware); no OS login username (a name is
+sent only if you explicitly set `DIRI_NAME` in the environment or saved a
+custom name in Diri 1.0's diagnostics settings; otherwise the field is
+omitted); the app version and build,
 macOS version and CPU architecture; each day the app was opened and how many
 times; how many sessions were started, by kind (chat or terminal) and agent
 (for example Claude Code, Codex, a plain shell), each with a fresh random id
 that is linked to nothing on your Mac; and the same once-only milestones as
 above (first launch, first and second agent session, a launch on a later day).
 
-**What is never sent:** prompts, replies, terminal output, code, file names or
+**What is never sent:** OS login usernames (unless explicitly opted in as above),
+prompts, replies, terminal output, code, file names or
 paths, project or repository names, host names, or anything you type. The Worker uses your IP address only for rate limiting and does not
 store it.
 

@@ -6,6 +6,7 @@ import { readdirSync, readFileSync, existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, dirname } from "node:path";
 import { gunzipSync } from "node:zlib";
+import { aliasFor, displayName, findAliasMatches } from "./aliases.mjs";
 import { filterRecords, globMatcher, isIncident, mergeSort, parseNdjson, severityMatcher } from "./records.mjs";
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -47,13 +48,19 @@ async function pool(items, limit, fn) {
 }
 
 export class RemoteSource {
-  /** @param {{url: string, token: string}} config @param {typeof fetch} [fetchImpl] */
-  constructor(config, fetchImpl = fetch) {
+  /** @param {{url: string, token: string}} config @param {typeof fetch} [fetchImpl] @param {Record<string, string>} [aliases] */
+  constructor(config, fetchImpl = fetch, aliases = {}) {
     if (!config.url) throw new Error("set DIRI_TELEMETRY_URL (or url in ~/.config/diri-debug/config.json), or use `diri-debug local`");
     if (!config.token) throw new Error("set DIRI_TELEMETRY_ADMIN_TOKEN (or token in ~/.config/diri-debug/config.json)");
     this.config = config;
     this.fetch = fetchImpl;
+    this.aliases = aliases;
     this.kind = "remote";
+  }
+
+  attachAlias(row) {
+    const alias = aliasFor(this.aliases, row?.support_id);
+    return alias ? { ...row, alias } : row;
   }
 
   async request(path, params = {}) {
@@ -74,28 +81,53 @@ export class RemoteSource {
   }
 
   /**
-   * A name, Support ID, install UUID or UUID prefix → one install. Several
-   * matches are an error listing them, unless one name matches exactly.
+   * A local alias, name, Support ID, install UUID or UUID prefix → one install.
+   * Several matches are an error listing them, unless one alias/name/Support ID
+   * matches exactly.
    * @param {string} who
    */
   async resolve(who) {
     if (UUID.test(who)) {
       const detail = await this.get(`/v1/admin/installs/${who.toLowerCase()}`).catch(() => null);
-      if (detail) return detail.install;
+      if (detail) return this.attachAlias(detail.install);
     }
-    const { installs } = await this.get("/v1/admin/installs", { q: who });
+    const installs = await this.who(who);
     if (installs.length === 1) return installs[0];
+    const low = who.toLowerCase();
+    const upper = who.toUpperCase();
     const exact = installs.filter(
-      (i) => i.name?.toLowerCase() === who.toLowerCase() || i.support_id === who.toUpperCase(),
+      (i) =>
+        aliasFor(this.aliases, i.support_id)?.toLowerCase() === low ||
+        i.name?.toLowerCase() === low ||
+        i.support_id === upper,
     );
     if (exact.length === 1) return exact[0];
     if (installs.length === 0) throw new Error(`no install matches "${who}" (try \`diri-debug who ${who}\`)`);
-    const list = installs.map((i) => `  ${i.support_id}  ${i.name ?? "-"}  ${i.install}`).join("\n");
+    const list = installs
+      .map((i) => `  ${i.support_id}  ${displayName(i, this.aliases) ?? "-"}  ${i.install}`)
+      .join("\n");
     throw new Error(`"${who}" matches ${installs.length} installs; pass a Support ID:\n${list}`);
   }
 
   async who(q) {
-    return (await this.get("/v1/admin/installs", { q })).installs;
+    const serverInstalls = (await this.get("/v1/admin/installs", { q })).installs;
+    const byId = new Map(serverInstalls.map((i) => [i.install, this.attachAlias(i)]));
+    if (q) {
+      const seenSids = new Set(serverInstalls.map((i) => i.support_id?.toUpperCase()).filter(Boolean));
+      const aliasHits = findAliasMatches(this.aliases, q).filter((m) => !seenSids.has(m.support_id));
+      if (aliasHits.length > 0) {
+        const fetched = await pool(aliasHits, 6, async ({ support_id }) => {
+          const { installs } = await this.get("/v1/admin/installs", { q: support_id });
+          return installs.filter((i) => i.support_id?.toUpperCase() === support_id);
+        });
+        for (const list of fetched) {
+          for (const inst of list) {
+            if (!byId.has(inst.install)) byId.set(inst.install, this.attachAlias(inst));
+          }
+        }
+      }
+    }
+    return [...byId.values()].sort((a, b) => (b.last_seen ?? 0) - (a.last_seen ?? 0));
   }
 
   async installDetail(install) {
@@ -128,7 +160,7 @@ export class RemoteSource {
 
   async incidents(filters) {
     const { incidents } = await this.get("/v1/admin/incidents", filters);
-    return incidents;
+    return incidents.map((r) => this.attachAlias(r));
   }
 
   async summary(filters) {
@@ -141,7 +173,7 @@ export class RemoteSource {
   }
 
   async find(id) {
-    return (await this.get("/v1/admin/find", { id })).matches;
+    return (await this.get("/v1/admin/find", { id })).matches.map((m) => this.attachAlias(m));
   }
 }
 
@@ -164,8 +196,9 @@ export function supportIdOf(install) {
  * sealed `*.jsonl`, from every process.
  */
 export class LocalSource {
-  constructor(dir) {
+  constructor(dir, aliases = {}) {
     this.dir = dir;
+    this.aliases = aliases;
     this.kind = "local";
     if (!existsSync(dir)) throw new Error(`no spool at ${dir} (pass --dir)`);
     this._records = null;
@@ -181,10 +214,13 @@ export class LocalSource {
     try {
       name = JSON.parse(readFileSync(join(base, "config.json"), "utf8")).name ?? null;
     } catch {}
+    const support_id = install === "local" ? "-" : supportIdOf(install);
+    const alias = aliasFor(this.aliases, support_id);
     return {
       install,
-      support_id: install === "local" ? "-" : supportIdOf(install),
+      support_id,
       name: name ?? "this Mac",
+      ...(alias ? { alias } : {}),
     };
   }
 

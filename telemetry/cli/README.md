@@ -29,9 +29,10 @@ or in `~/.config/diri-debug/config.json` (keep it `chmod 600`):
 
 | Command | What it shows |
 |---|---|
-| `who <name \| support id \| uuid prefix>` | matching installs: Support ID, name, version, OS, last and first seen |
+| `who [alias \| name \| support id \| uuid prefix]` | matching installs: Support ID, local alias or name, version, OS, last and first seen |
+| `alias [list] \| set <support id> <name> \| rm <support id \| name>` | manage local-only friend aliases (`~/.config/diri-debug/aliases.json`, or `DIRI_DEBUG_ALIASES`) |
 | `incidents [who] [--since 7d]` | errors and incidents, newest first; without `who`, across every install |
-| `top [--since 7d] [--version v]` | incidents grouped by signature: count, installs affected, first and last seen, versions |
+| `top [who] [--since 7d] [--version v]` | incidents grouped by signature: count, installs affected, first and last seen, versions |
 | `timeline <who> --around T [--window 20m]` | every record of every process in the window, merged in time order; health and metrics samples are folded into a per-process summary |
 | `health <who> [--since 24h]` | per process (`p:pid`): sparklines of rss, footprint, fds, threads, cpu and frame/RPC p99, plus leak hints |
 | `sessions <who>` | sessions with their agent and every conversation they ran |
@@ -40,12 +41,22 @@ or in `~/.config/diri-debug/config.json` (keep it `chmod 600`):
 | `funnel [--since 7d] [--version v] [--preexisting]` | the activation funnel of installs first launched in the window: per step, installs, share of the cohort, share of the previous step, median time from first launch, and how the first agent got there. `--preexisting` shows installs that used Diri before activation tracking instead of new ones |
 | `local [timeline\|incidents\|top\|health\|sessions\|find\|activation]` | the same views over a local spool (`timeline` is the default); `activation` shows this Mac's milestone markers and the events that recorded them |
 
-`<who>` can be a name (`alex`), a Support ID (`D-7K3MQ9XA`) or an install UUID or prefix. When a name matches several installs, the command lists them and asks for a Support ID.
+`<who>` can be a local alias (`alex`), a name, a Support ID (`D-7K3MQ9XA`) or an install UUID or prefix (you can also pass `--alias` or `--name`). When a query matches several installs, the command lists them and asks for a Support ID.
+
+Local aliases map Support IDs to names on your own machine (`~/.config/diri-debug/aliases.json`, or `DIRI_DEBUG_ALIASES`) so unnamed installs still show and filter by friend name without uploading OS usernames:
+
+```sh
+diri-debug alias set D-7K3MQ9XA alex
+diri-debug incidents --alias alex --since 7d
+diri-debug alias list
+diri-debug alias rm D-7K3MQ9XA
+```
 
 Flags shared by the commands:
 
 | Flag | Meaning |
 |---|---|
+| `--alias`, `--name` | filter by local alias, name, or Support ID (equivalent to `<who>`) |
 | `--json` | machine-readable output (every command) |
 | `--since`, `--until` | `2h` (ago), `2026-09-27 23:40`, `23:40` (its latest occurrence), ISO 8601 or epoch ms |
 | `--around T --window 20m` | a window of that total width, centred on `T` |

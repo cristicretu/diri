@@ -383,7 +383,9 @@ note ids.
 
 Diri Odin (`diri-odin/`, channel `odin`) sends crash and hang reports to the same Worker in the same
 wire format, one batch per report, and nothing else from this catalog. Its daily usage counts and
-marks (below) go to `/v1/ingest` in one batch a day.
+marks (below) go to `/v1/ingest` in one batch a day. Diri Odin never sends OS login usernames by
+default: the header `name` field is omitted unless explicitly opted in via `DIRI_NAME` or a custom
+name saved in Diri 1.0's `telemetry/config.json`.
 
 | Event | Severity | Fields | Notes |
 |---|---|---|---|
@@ -573,9 +575,12 @@ Cloudflare Worker + R2 + D1.
 reads a local spool with `--local` for the developer's own machine:
 
 ```
-diri-debug who alex                        # installs matching a name / support id
-diri-debug incidents [alex] --since 7d     # recent incidents
-diri-debug top --since 7d --version 0.9.0   # grouped incidents across installs
+diri-debug who [alex]                      # installs matching a local alias / name / support id
+diri-debug alias set D-7K3MQ9XA alex       # map a Support ID to a local-only friend alias
+diri-debug alias list                      # list local aliases
+diri-debug alias rm D-7K3MQ9XA             # remove a local alias
+diri-debug incidents [alex] --since 7d     # recent incidents (also --alias / --name)
+diri-debug top [alex] --since 7d --version 0.9.0   # grouped incidents across installs
 diri-debug timeline alex --around "2026-09-27 23:40" --window 20m [--session s_…] [--kind 'session.*']
 diri-debug health alex --since 24h         # memory / fds / cpu / frame-time trends per process
 diri-debug sessions alex                   # sessions, agents, conversations
@@ -587,7 +592,9 @@ diri-debug local activation                # this Mac's activation markers and t
 ```
 
 Configuration: `DIRI_TELEMETRY_URL` and `DIRI_TELEMETRY_ADMIN_TOKEN`, or
-`~/.config/diri-debug/config.json`.
+`~/.config/diri-debug/config.json`. Local friend aliases live in
+`~/.config/diri-debug/aliases.json` (override with `DIRI_DEBUG_ALIASES`),
+mapping `D-XXXXXXXX` Support IDs to names without uploading usernames.
 
 ## Security boundary for queued records and privacy settings
 

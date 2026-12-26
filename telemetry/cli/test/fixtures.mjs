@@ -168,10 +168,11 @@ const INSTALL_ROW = {
  * A stub of the Worker's admin API over the fixture. Records every request
  * so tests can assert what the CLI asked for.
  */
-export async function startStub() {
+export async function startStub(options = {}) {
   const batches = buildBatches();
   const records = buildRecords();
-  const incidents = records
+  const allInstalls = [INSTALL_ROW, ...(options.extraInstalls ?? [])];
+  const baseIncidents = records
     .filter((r) => r.s === "error" || r.s === "incident")
     .map((r, i) => ({
       id: i + 1,
@@ -193,11 +194,14 @@ export async function startStub() {
       fields: r.f,
     }))
     .reverse();
+  const incidents = [...(options.extraIncidents ?? []), ...baseIncidents].sort((a, b) => b.t - a.t);
   const sessions = [
     { session: SESSION, conv: CONV, agent: "claude-code", first_t: T0 - 2 * MIN, last_t: T0 - 2 * MIN + 2600 },
     { session: SESSION, conv: "", agent: null, first_t: T0 - 2 * MIN + 400, last_t: T0 - MIN + 10_000 },
     { session: "s_older", conv: OTHER_CONV, agent: "codex", first_t: T0 - 4 * 60 * MIN, last_t: T0 - 4 * 60 * MIN },
   ];
+  const extraSessionsByInstall = options.extraSessions ?? {};
+  const extraBatchesByInstall = options.extraBatches ?? {};
   const requests = [];
   const server = createServer((req, res) => {
     const url = new URL(req.url, "http://stub");
@@ -209,17 +213,27 @@ export async function startStub() {
     if (req.headers.authorization !== `Bearer ${TOKEN}`) return send(401, { error: "unauthorized" });
     const q = url.searchParams;
     const num = (k, d) => (q.has(k) ? Number(q.get(k)) : d);
+    if (url.pathname.startsWith("/v1/admin/installs/")) {
+      const id = url.pathname.slice("/v1/admin/installs/".length);
+      const found = allInstalls.find((i) => i.install === id);
+      return found ? send(200, { install: found }) : send(404, { error: "not_found" });
+    }
     switch (url.pathname) {
       case "/v1/admin/installs": {
         const term = (q.get("q") ?? "").toLowerCase();
-        const hit = !term || "alex".includes(term) || SUPPORT_ID.toLowerCase().startsWith(term) || INSTALL.startsWith(term);
-        return send(200, { installs: hit ? [INSTALL_ROW] : [] });
+        const matches = allInstalls.filter(
+          (i) =>
+            !term ||
+            (i.name && i.name.toLowerCase().includes(term)) ||
+            i.support_id.toLowerCase().startsWith(term) ||
+            i.install.startsWith(term),
+        );
+        return send(200, { installs: matches });
       }
-      case `/v1/admin/installs/${INSTALL}`:
-        return send(200, { install: INSTALL_ROW });
       case "/v1/admin/incidents": {
         const rows = incidents.filter(
           (r) =>
+            (!q.get("install") || r.install === q.get("install")) &&
             r.t >= num("since", 0) &&
             r.t <= num("until", Infinity) &&
             (!q.get("sev") || r.sev === q.get("sev")) &&
@@ -229,8 +243,10 @@ export async function startStub() {
       }
       case "/v1/admin/incidents/summary": {
         const groups = new Map();
-        for (const r of incidents.filter((r) => r.t >= num("since", 0))) {
-          const g = groups.get(r.signature) ?? { signature: r.signature, kind: r.kind, sev: r.sev, count: 0, installs: 1, first_t: r.t, last_t: r.t, versions: ["0.9.0"] };
+        for (const r of incidents.filter(
+          (r) => (!q.get("install") || r.install === q.get("install")) && r.t >= num("since", 0),
+        )) {
+          const g = groups.get(r.signature) ?? { signature: r.signature, kind: r.kind, sev: r.sev, count: 0, installs: 1, first_t: r.t, last_t: r.t, versions: [r.app_version ?? "0.9.0"] };
           g.count += 1;
           g.first_t = Math.min(g.first_t, r.t);
           g.last_t = Math.max(g.last_t, r.t);
@@ -241,19 +257,24 @@ export async function startStub() {
       case "/v1/admin/batches": {
         const since = num("since", 0);
         const until = num("until", Infinity);
-        const rows = batches
+        const inst = q.get("install");
+        const list = (inst && extraBatchesByInstall[inst]) || batches;
+        const rows = list
           .filter((b) => b.t_max >= since && b.t_min <= until)
           .map(({ r2_key, t_min, t_max, received_at }) => ({ r2_key, t_min, t_max, received_at }));
         return send(200, { batches: rows });
       }
       case "/v1/admin/batch": {
-        const batch = batches.find((b) => b.r2_key === q.get("key"));
+        const allBatches = [...batches, ...Object.values(extraBatchesByInstall).flat()];
+        const batch = allBatches.find((b) => b.r2_key === q.get("key"));
         if (!batch) return send(404, { error: "not_found" });
         res.writeHead(200, { "content-type": "application/gzip" });
         return res.end(batch.body);
       }
-      case "/v1/admin/sessions":
-        return send(200, { sessions });
+      case "/v1/admin/sessions": {
+        const inst = q.get("install");
+        return send(200, { sessions: (inst && extraSessionsByInstall[inst]) || sessions });
+      }
       case "/v1/admin/funnel":
         return send(200, FUNNEL(num("since", 0), num("until", 0), q.get("version")));
       case "/v1/admin/marks":
@@ -281,9 +302,17 @@ export async function startStub() {
         });
       case "/v1/admin/find": {
         const id = q.get("id");
-        const matches = sessions
-          .filter((s) => s.session === id || (s.conv && s.conv === id))
-          .map((s) => ({ ...s, install: INSTALL, support_id: SUPPORT_ID, name: "alex", app_version: "0.9.0" }));
+        const matches = [
+          ...sessions
+            .filter((s) => s.session === id || (s.conv && s.conv === id))
+            .map((s) => ({ ...s, install: INSTALL, support_id: SUPPORT_ID, name: "alex", app_version: "0.9.0" })),
+          ...Object.entries(extraSessionsByInstall).flatMap(([instId, list]) => {
+            const inst = allInstalls.find((i) => i.install === instId);
+            return list
+              .filter((s) => s.session === id || (s.conv && s.conv === id))
+              .map((s) => ({ ...s, install: instId, support_id: inst?.support_id ?? null, name: inst?.name ?? null, app_version: inst?.app_version ?? null }));
+          }),
+        ];
         return send(200, { matches });
       }
     }
