@@ -4,12 +4,10 @@
 
 ## The two that come with Diri
 
-- **Git graph** shows the project's branches and merges. Pick a commit, then click **Open changes** or press <kbd>Return</kbd>. Put it beside a chat and the agent knows which commit you are looking at.
-- **Today's agenda** is a short list for the day. Type a task, or add a chat, a note or an event from another app with one click.
+- **Pull requests** shows open pull requests, CI checks and review comments for the project. Click a failing check or review comment to send it straight to the agent beside it.
+- **Create a plugin** gives every agent a skill (`/create-plugin:create-plugin`) to scaffold, build and live-reload new plugins right from a chat.
 
-![A chat about the import screen beside Git graph, with two branches and a merge](shot:plugin-tab)
-
-To open one, press <kbd>⌘</kbd><kbd>K</kbd> and type its name, or click it in **Settings › Plugins**. <kbd>⇧</kbd><kbd>Return</kbd> in <kbd>⌘</kbd><kbd>K</kbd> puts it beside the chat you are in. A plugin's tab is like any other: you can split it, move it and find it again after a restart. It shows the project it is in, or the project of the chat beside it.
+To open a plugin tab, press <kbd>⌘</kbd><kbd>K</kbd> and type its name, or click it in **Settings › Plugins**. <kbd>⇧</kbd><kbd>Return</kbd> in <kbd>⌘</kbd><kbd>K</kbd> puts it beside the chat you are in. A plugin's tab is like any other: you can split it, move it and find it again after a restart. It shows the project it is in, or the project of the chat beside it.
 
 ## Add a plugin
 

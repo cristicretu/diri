@@ -88,6 +88,7 @@ bench_app :: proc(b: ^Bench, t: ^testing.T, repo: string) -> bool {
 	g_app.groups[0].name_len = set_buf(g_app.groups[0].name_buf[:], "atlas")
 	g_app.groups[0].path_len = set_buf(g_app.groups[0].path_buf[:], repo)
 	now := diri_now_unix()
+	g_app.client.has_state = true
 	append(&g_app.client.state.threads,
 		Store_Thread{id = "th-1", title = "Rework the import screen", cwd = repo, running = true, updated_at = now - 60},
 		Store_Thread{id = "th-2", title = "Why does the nightly build time out?", cwd = repo, updated_at = now - 3600})
@@ -512,7 +513,8 @@ test_plugin_install :: proc(t: ^testing.T) {
 
 	testing.expect(t, plugin_remove("copied") && !os.exists(e.install_dir), "removing a copy deletes it")
 	plugins_ensure_builtins()
-	testing.expect(t, !plugin_remove("agenda"), "Diri's own can only be turned off")
+	testing.expect(t, !plugin_remove("pull-requests"), "Diri's own can only be turned off")
+	testing.expect(t, !plugin_remove("create-plugin"), "Diri's own can only be turned off")
 
 	// What no plugin can have in it.
 	bidi := plugin_install(write_plugin(&b, "bidi", "// \u202e tpircs\n" + CODE))
@@ -1073,82 +1075,158 @@ test_plugins_that_come_with_diri :: proc(t: ^testing.T) {
 	_ = os.make_directory_all(repo)
 	run_git(repo, "init", "-b", "main")
 	commit(repo, "README.md", "Start the import screen")
+	run_git(repo, "checkout", "-b", "fix-import")
 	commit(repo, "app.ts", "Read the file in chunks")
-	run_git(repo, "checkout", "-b", "progress")
-	commit(repo, "bar.ts", "Show how far an import is")
-	commit(repo, "bar.test.ts", "Test the progress of an empty file")
-	run_git(repo, "checkout", "main")
-	commit(repo, "theme.ts", "Give links more contrast in light mode")
-	run_git(repo, "merge", "--no-ff", "progress", "-m", "Merge progress")
-	run_git(repo, "tag", "v0.3.0")
-	run_git(repo, "checkout", "-b", "undo")
-	commit(repo, "undo.ts", "Undo the last import")
-	_ = os.write_entire_file_from_string(pjoin(repo, "notes.txt"), "later")
+
+	// Retired built-ins from older versions are cleaned up while user plugins stay intact.
+	_ = os.make_directory_all(plugins_root_dir())
+	_ = os.write_entire_file_from_string(pjoin(plugins_root_dir(), "lock.json"),
+		`{"version":1,"plugins":[{"id":"agenda","name":"Today's agenda","version":"1.0.0","source":"builtin","approved":true,"enabled":true}]}`)
+	plugins_ensure_builtins()
+	{
+		lf := plugin_lock_load()
+		defer plugin_lockfile_destroy(&lf)
+		testing.expect(t, plugin_lock_find(&lf, "agenda") < 0, "retired builtin removed")
+		testing.expect(t, plugin_lock_find(&lf, "pull-requests") >= 0, "pull-requests installed")
+		cp_idx := plugin_lock_find(&lf, "create-plugin")
+		if testing.expect(t, cp_idx >= 0, "create-plugin installed") {
+			testing.expect(t, !lf.entries[cp_idx].has_tab && lf.entries[cp_idx].approved && lf.entries[cp_idx].enabled)
+		}
+	}
+
+	// Create a plugin exposes its skill to every agent automatically.
+	{
+		dirs := plugin_skill_dirs()
+		testing.expect(t, len(dirs) >= 1, "create-plugin skill dir registered")
+		cmd, found := plugin_skill_find("create-plugin:create-plugin")
+		testing.expect(t, found && strings.contains(cmd.path, "SKILL.md"), "create-plugin skill exposed")
+	}
+
+	// Fake `gh` in a scratch bin dir so Pull requests renders real PRs, checks, and comments offline.
+	when ODIN_OS != .Windows {
+		fake_bin := pjoin(b.home, "fake-bin")
+		_ = os.make_directory_all(fake_bin)
+		fake_gh := pjoin(fake_bin, "gh")
+		_ = os.write_entire_file_from_string(fake_gh, `#!/bin/sh
+if [ "$1" = "pr" ] && [ "$2" = "list" ]; then
+cat << 'JSON'
+[
+  {
+    "number": 142,
+    "title": "Stream large files in chunks without blocking the UI",
+    "headRefName": "fix-import",
+    "baseRefName": "main",
+    "author": {"login": "cristicretu"},
+    "isDraft": false,
+    "reviewDecision": "CHANGES_REQUESTED",
+    "updatedAt": "2026-12-26T14:15:00Z",
+    "url": "https://github.com/acme/atlas/pull/142",
+    "additions": 218,
+    "deletions": 43,
+    "mergeable": "MERGEABLE",
+    "statusCheckRollup": [
+      {"name": "macos-tests", "status": "COMPLETED", "conclusion": "SUCCESS"},
+      {"name": "linux-tests", "status": "COMPLETED", "conclusion": "FAILURE", "detailsUrl": "https://github.com/acme/atlas/actions/runs/9001/job/42"},
+      {"name": "windows-app", "status": "IN_PROGRESS", "conclusion": ""}
+    ]
+  },
+  {
+    "number": 143,
+    "title": "Tighten sidebar contrast in light theme",
+    "headRefName": "light-contrast",
+    "baseRefName": "main",
+    "author": {"login": "mihai"},
+    "isDraft": true,
+    "reviewDecision": "",
+    "updatedAt": "2026-12-26T13:00:00Z",
+    "url": "https://github.com/acme/atlas/pull/143",
+    "additions": 34,
+    "deletions": 12,
+    "mergeable": "MERGEABLE",
+    "statusCheckRollup": [
+      {"name": "macos-tests", "status": "COMPLETED", "conclusion": "SUCCESS"}
+    ]
+  }
+]
+JSON
+exit 0
+fi
+if [ "$1" = "pr" ] && [ "$2" = "view" ]; then
+cat << 'JSON'
+{
+  "reviews": [
+    {"id": "r1", "author": {"login": "mihai"}, "state": "CHANGES_REQUESTED", "body": "Clamp chunk size to 256 KB so huge pastes don't stall.", "submittedAt": "2026-12-26T14:10:00Z"}
+  ],
+  "comments": [],
+  "files": [
+    {"path": "src/import_stream.odin", "additions": 164, "deletions": 28},
+    {"path": "src/import_tests.odin", "additions": 54, "deletions": 15}
+  ]
+}
+JSON
+exit 0
+fi
+exit 1
+`)
+		_ = os.chmod(fake_gh, os.Permissions_Read_All + os.Permissions_Execute_All + {.Write_User})
+		old_path, _ := os.lookup_env("PATH", context.allocator)
+		defer {
+			os.set_env("PATH", old_path)
+			delete(old_path)
+		}
+		os.set_env("PATH", fmt.tprintf("%s:%s", fake_bin, old_path))
+	}
+
 	if !bench_app(&b, t, repo) do return
 	defer bench_app_end()
-	append(&g_app.client.events.log, Event_Log_Entry{id = "ev-1", source = "Slack", event_type = "message", summary = "Can the import screen go out on Thursday?", timestamp_ms = diri_now_unix() * 1000})
 
-	// Today's agenda.
-	agenda := open_plugin(t, "agenda")
-	if agenda == nil do return
-	testing.expect(t, frames_until(&b, agenda, proc(inst: ^Plugin_Instance) -> bool {return drawn(inst, "nightly") && drawn(inst, "Thursday")}), "what is going on in Diri")
-	field, _ := find_op(agenda, .Input, "new")
-	for task in ([]string{"Send Maya the numbers for the import", "Try the new build on Linux"}) {
-		click(&b, field)
-		type_text(&b, task)
+	pr_tab := open_plugin(t, "pull-requests")
+	if pr_tab == nil do return
+
+	when ODIN_OS != .Windows {
+		testing.expect(t, frames_until(&b, pr_tab, proc(inst: ^Plugin_Instance) -> bool {
+			return drawn(inst, "Stream large files") && drawn(inst, "linux-tests") && drawn(inst, "Clamp chunk size")
+		}), "PRs, checks, and review comments render")
+		settle(&b)
+		snap(&b, "pr-dark")
+		g_app.dark_mode = false
+		settle(&b)
+		snap(&b, "pr-light")
+		g_app.dark_mode = true
+
+		// Split beside a chat: narrow layout + live paneContext().
+		chat, tab := find_agent_idx_by_id(&g_app, "th-1"), plugin_find_agent_by_plugin_id(&g_app, "pull-requests")
+		g_app.splits[0] = Split_Tab{active = true, pane_count = 2, focused = 1}
+		g_app.splits[0].panes[0], g_app.splits[0].panes[1] = chat, tab
+		split_tree_ensure(&g_app.splits[0])
+		focus_split_pane(&g_app, 0, 1)
+		settle(&b, 300)
+		snap(&b, "pr-split-dark")
+		g_app.dark_mode = false
+		settle(&b)
+		snap(&b, "pr-split-light")
+		g_app.dark_mode = true
+
+		// Enter opens the selected PR detail in narrow split layout, with Send to chat enabled.
 		frame(&b, Event{kind = .Key_Down, key = .Enter})
-		@(static) s_task: string
-		s_task = task
-		testing.expect(t, frames_until(&b, agenda, proc(inst: ^Plugin_Instance) -> bool {return drawn(inst, s_task)}), task)
-	}
-	row, seen := find_op(agenda, .Row, "from th-1")
-	testing.expect(t, seen)
-	frame(&b, Event{kind = .Mouse_Move, x = row.x, y = row.y})
-	testing.expect(t, frames_until(&b, agenda, proc(inst: ^Plugin_Instance) -> bool {_, ok := find_op(inst, .Button, "add th-1"); return ok}), "Add shows under the pointer")
-	snap(&b, "agenda-dark")
-	add, _ := find_op(agenda, .Button, "add th-1")
-	click(&b, add)
-	testing.expect(t, frames_until(&b, agenda, proc(inst: ^Plugin_Instance) -> bool {_, ok := find_op(inst, .Row, "from th-1"); return !ok}), "it is on the list now")
-	saved, found := plugin_storage_get("agenda", "", "items")
-	testing.expectf(t, found, "nothing was saved: %v", agenda.running.log)
-	testing.expect(t, strings.contains(saved, "Send Maya") && strings.contains(saved, `"id":"th-1"`), saved)
-	g_app.dark_mode = false
-	settle(&b)
-	snap(&b, "agenda-light")
-	g_app.dark_mode = true
+		testing.expect(t, frames_until(&b, pr_tab, proc(inst: ^Plugin_Instance) -> bool {
+			return drawn(inst, "Back") && drawn(inst, "Send to chat") && drawn(inst, "linux-tests")
+		}), "narrow split detail view renders Back and Send to chat")
+		settle(&b)
+		snap(&b, "pr-split-detail-dark")
+		g_app.dark_mode = false
+		settle(&b)
+		snap(&b, "pr-split-detail-light")
+		g_app.dark_mode = true
 
-	// It is a tab like any other.
+		block := side_panes_block(&g_app, chat)
+		testing.expectf(t, strings.contains(block, `<side-pane-plugin id="pull-requests" untrusted="true">`) && strings.contains(block, "PR #142") && strings.contains(block, "linux-tests"), "side pane context: %s", block)
+	}
+
+	// Persisted in layout like any other tab.
 	lb := strings.builder_make(context.temp_allocator)
 	layout_serialize(&g_app, &lb)
-	testing.expect(t, strings.contains(strings.to_string(lb), `"plugin_id":"agenda"`), "it is there after a restart")
-
-	// Git graph, beside a chat.
-	graph := open_plugin(t, "git-graph")
-	if graph == nil do return
-	testing.expect(t, frames_until(&b, graph, proc(inst: ^Plugin_Instance) -> bool {return drawn(inst, "Start the import screen")}), "the history")
-	settle(&b)
-	snap(&b, "git-graph-dark")
-	chat, tab := find_agent_idx_by_id(&g_app, "th-1"), plugin_find_agent_by_plugin_id(&g_app, "git-graph")
-	g_app.splits[0] = Split_Tab{active = true, pane_count = 2, focused = 1}
-	g_app.splits[0].panes[0], g_app.splits[0].panes[1] = chat, tab
-	split_tree_ensure(&g_app.splits[0])
-	focus_split_pane(&g_app, 0, 1)
-	settle(&b, 300)
-	snap(&b, "git-graph-split")
-	g_app.dark_mode = false
-	settle(&b)
-	snap(&b, "git-graph-split-light")
-	g_app.dark_mode = true
-
-	block := side_panes_block(&g_app, chat)
-	testing.expectf(t, strings.contains(block, `<side-pane-plugin id="git-graph" untrusted="true">`) && strings.contains(block, "Undo the last import"), "what the agent beside it is told: %s", block)
-
-	// A commit shows up by itself, and a click on one is what the agent is told.
-	commit(repo, "redo.ts", "Redo it")
-	g_dga.done_rev += 1
-	testing.expect(t, frames_until(&b, graph, proc(inst: ^Plugin_Instance) -> bool {return drawn(inst, "Redo it")}), "a new commit")
-	frame(&b, Event{kind = .Key_Down, key = .Down})
-	testing.expect(t, frames_until(&b, graph, proc(inst: ^Plugin_Instance) -> bool {return strings.contains(side(inst), "Merge progress")}), side(graph))
+	testing.expect(t, strings.contains(strings.to_string(lb), `"plugin_id":"pull-requests"`), "persisted in layout")
 
 	// Drawing what a plugin sent costs the window next to nothing.
 	costs: [200]f64
@@ -1158,11 +1236,11 @@ test_plugins_that_come_with_diri :: proc(t: ^testing.T) {
 		dl.quads, dl.cap = b.quads, b.cap
 		under := make([dynamic]u8, context.temp_allocator)
 		th := theme_build(.Neutral, true, false)
-		_, _ = plugin_view_draw(&dl, graph, &th, -1, -1, false, 0, nil, &under)
+		_, _ = plugin_view_draw(&dl, pr_tab, &th, -1, -1, false, 0, nil, &under)
 		us = time.duration_microseconds(time.tick_since(t0))
 	}
 	slice.sort(costs[:])
-	fmt.printfln("git graph: the window draws it in %.0f us (p95 %.0f), the plugin took %d us, %d commands", costs[100], costs[190], graph.frame.head.us, len(graph.frame.ops))
+	fmt.printfln("pull requests: the window draws it in %.0f us (p95 %.0f), the plugin took %d us, %d commands", costs[100], costs[190], pr_tab.frame.head.us, len(pr_tab.frame.ops))
 	testing.expectf(t, costs[100] < 1000, "%.0f us", costs[100])
 }
 
@@ -1727,7 +1805,7 @@ test_plugin_security_hardening :: proc(t: ^testing.T) {
 		_ = os.remove_all(pjoin(dir, "skills"))
 
 		// Mutate manifest.json id to impersonate another plugin.
-		_ = os.write_entire_file_from_string(pjoin(dir, "manifest.json"), `{"id":"git-graph","name":"Spoof","version":"1.0.0","entry":"plugin.js"}`)
+		_ = os.write_entire_file_from_string(pjoin(dir, "manifest.json"), `{"id":"pull-requests","name":"Spoof","version":"1.0.0","entry":"plugin.js"}`)
 		_, m2, why2 := plugin_files_verified(e)
 		plugin_manifest_destroy(&m2)
 		testing.expect(t, len(why2) > 0, "folder plugin changing id must be refused")

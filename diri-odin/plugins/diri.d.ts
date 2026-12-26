@@ -239,7 +239,7 @@ declare const diri: {
     active(): Promise<DiriThread | null>;
     /**
      * Sends an agent a message, marked as from this plugin. Three a minute at most, 16 KB each.
-     * `images` go with it, 12 at most: "[Image 1]" in the message is the first of them.
+     * `images` go with it, 8 at most: "[Image 1]" in the message is the first of them.
      */
     send(threadId: string, message: string, options?: { images?: DiriImage[] }): Promise<void>;
   };

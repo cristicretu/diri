@@ -7,8 +7,8 @@ How plugins work inside Diri. Two pages of the user documentation cover the rest
   a tab can call, and the limits
 
 `plugins/diri.d.ts` has the types. A change to what a plugin can do belongs in all three places: the
-code, the types and the guide. Agenda and Git graph, which come with Diri, are plugins like any
-other: `plugins/agenda`, `plugins/git-graph`. `plugins/starter.js` is what `--plugin new` writes.
+code, the types and the guide. Pull requests and Create a plugin, which come with Diri, are plugins like any
+other: `plugins/pull-requests`, `plugins/create-plugin`. `plugins/starter.js` is what `--plugin new` writes.
 
 To try a change to the API, make a plugin in a terminal inside Diri, where `"$DIRI_CLI"` is the
 program that is running:
