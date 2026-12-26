@@ -660,7 +660,7 @@ static bool g_dirty = true, g_want_anim, g_key = true, g_shown = true, g_dark, g
 static double g_last_frame_ms, g_render_at, g_pump_at, g_first_frame_ms = -1;
 static float g_ime[4] = {0, 0, 2, 16};
 static int32_t g_anim_fps = 60, g_cursor;
-int32_t g_plat_display_hz = 60;  // the window's screen (plat_win32.c reads it; Linux keeps 60)
+int32_t g_plat_display_hz = 60;  // the window's screen (plat_win32.c reads it; Linux probes from vsync intervals)
 double g_plat_frame_wait_ms;     // waited for the screen before this frame could go: the loop's wait and gfx_frame's
 extern double g_gfx_min_frame_ms; // plat_d3d.cpp, plat_gl.c: what one frame must last when the screen doesn't pace them
 // Below this an animation is paced by the loop's timer (the working mark's 30); at it and above,
@@ -906,14 +906,24 @@ bool plat_render(int32_t pw, int32_t ph) {
     g_plat_frame_wait_ms = 0;
     // As platform_macos.m: an animation the timer paces (the working mark drawn by frames) is
     // judged against its own period, not the refresh.
-    float budget = 1000.0f / (float)hz, interval = prev > 0 ? (float)(t0 - prev) : 0;
-    float period = was_anim && was_fps < PLAT_TIMER_FPS && was_fps > 0 ? 1000.0f / (float)was_fps : budget;
+    float interval = prev > 0 ? (float)(t0 - prev) : 0;
     // Only an interval the animation itself set counts: not one after a frame drawn while the
     // window was hidden or covered (its frames are held back on purpose, g_gfx_min_frame_ms), nor
     // one in which the animation changed pace.
     static bool held_last = true;
     static int32_t fps_last;
     bool steady = was_anim && !held_last && fps_last == was_fps;
+#ifndef _WIN32
+    static DiriHzProbe g_hz_probe;
+    if (steady && was_fps >= PLAT_TIMER_FPS && g_gfx_min_frame_ms <= 0 && interval > 0) {
+        g_plat_display_hz = diri_pacing_probe_hz(&g_hz_probe, interval, g_plat_display_hz);
+        hz = g_plat_display_hz > 0 ? g_plat_display_hz : 60;
+    } else {
+        g_hz_probe.n = 0;
+    }
+#endif
+    float budget = 1000.0f / (float)hz;
+    float period = was_anim && was_fps < PLAT_TIMER_FPS && was_fps > 0 ? 1000.0f / (float)was_fps : budget;
     held_last = !g_shown || g_gfx_min_frame_ms > budget; // gfx_frame's Present has just said
     fps_last = was_fps;
     int32_t missed = steady && interval > period * 1.5f ? (int32_t)(interval / period + 0.5f) - 1 : 0;

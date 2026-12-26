@@ -56,6 +56,45 @@ float diri_pacing_dt(double since_s, bool was_animating, int32_t display_fps) {
     return (float)(since_s < 0.08 ? since_s : 0.08);
 }
 
+// Estimates the display refresh rate from steady vsync-paced frame intervals (ms), for platforms
+// where the window system doesn't report it (Linux under X11/XWayland). Locks on after 4 steady
+// intervals agree within 12%, snapping to standard rates within 1.5%.
+static int32_t diri_pacing_snap_hz(double hz) {
+    static const int32_t std_hz[] = {30, 50, 60, 75, 90, 100, 120, 144, 165, 180, 240, 300, 360, 480};
+    for (size_t i = 0; i < sizeof std_hz / sizeof std_hz[0]; i++) {
+        if (fabs(hz - (double)std_hz[i]) <= (double)std_hz[i] * 0.015) return std_hz[i];
+    }
+    int32_t r = (int32_t)lround(hz);
+    return r < 24 ? 24 : r > 1000 ? 1000 : r;
+}
+
+int32_t diri_pacing_probe_hz(DiriHzProbe *p, float interval_ms, int32_t current_hz) {
+    if (!p || !(interval_ms >= 1.0f && interval_ms <= 42.0f)) {
+        if (p) p->n = 0;
+        return current_hz;
+    }
+    if (p->n < 0 || p->n >= 4) p->n = 0;
+    if (p->n > 0) {
+        float ref = p->buf[0];
+        if (fabsf(interval_ms - ref) > ref * 0.12f) {
+            p->buf[0] = interval_ms;
+            p->n = 1;
+            return current_hz;
+        }
+    }
+    p->buf[p->n++] = interval_ms;
+    if (p->n < 4) return current_hz;
+    float a[4] = {p->buf[0], p->buf[1], p->buf[2], p->buf[3]};
+    for (int i = 0; i < 4; i++) {
+        for (int j = i + 1; j < 4; j++) {
+            if (a[j] < a[i]) { float t = a[i]; a[i] = a[j]; a[j] = t; }
+        }
+    }
+    double med = ((double)a[1] + (double)a[2]) * 0.5;
+    p->n = 0;
+    return diri_pacing_snap_hz(1000.0 / med);
+}
+
 // ── Events waiting for a frame (frame_clock_tests.odin) ──
 #define DIRI_EVQ_FIRST 64
 #define DIRI_EVQ_MAX 16384 // ~1.8 MB; reached only if frames stop for good

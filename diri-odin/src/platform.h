@@ -172,6 +172,8 @@ int32_t diri_pacing_on_tick(bool needs_frame, bool want_anim, int32_t anim_fps, 
 float diri_pacing_dt(double since_s, bool was_animating, int32_t display_fps);
 bool diri_pacing_drain(double wait_ms, double work_ms, double vsync_ms, double ms_since_drain);
 double diri_pacing_input_delay_ms(int32_t link_fps, bool link_running, int32_t display_fps, double ms_since_frame);
+typedef struct { float buf[4]; int32_t n; } DiriHzProbe;
+int32_t diri_pacing_probe_hz(DiriHzProbe *p, float interval_ms, int32_t current_hz);
 bool diri_pacing_wake_immediate(bool link_running, int32_t display_fps, double ms_since_frame);
 
 /* Pacing + cost of the last rendered frame. Layout mirrored by Frame_Stats in perf_recorder.odin. */

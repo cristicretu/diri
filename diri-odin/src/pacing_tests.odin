@@ -1,5 +1,6 @@
 package diri
 
+import "core:math"
 import "core:testing"
 
 // Frame pacing decisions made by the display link (platform_macos.m, diri_pacing_*).
@@ -113,4 +114,47 @@ pacing_wake_immediate_only_when_idle_and_elapsed :: proc(t: ^testing.T) {
 	testing.expect(t, !diri_pacing_wake_immediate(false, 120, 3.0))
 	// Link already running: let CADisplayLink or slow-link delay handle it.
 	testing.expect(t, !diri_pacing_wake_immediate(true, 120, 50.0))
+}
+
+@(test)
+pacing_probe_hz_tracks_monitor_rate :: proc(t: ^testing.T) {
+	p: Diri_Hz_Probe
+	hz: i32 = 60
+
+	// 3 frames aren't enough to switch yet; the 4th locks onto 240 Hz (239.76 Hz panel = 4.17 ms).
+	for i in 0 ..< 3 {
+		hz = diri_pacing_probe_hz(&p, 4.17, hz)
+		testing.expectf(t, hz == 60, "sample %d should not switch early: got %d", i, hz)
+	}
+	hz = diri_pacing_probe_hz(&p, 4.17, hz)
+	testing.expect_value(t, hz, 240)
+
+	// One hitch frame resets the window without changing the detected rate.
+	hz = diri_pacing_probe_hz(&p, 4.17, hz)
+	hz = diri_pacing_probe_hz(&p, 12.5, hz)
+	hz = diri_pacing_probe_hz(&p, 4.17, hz)
+	testing.expect_value(t, hz, 240)
+
+	// Moving the window onto a 60 Hz monitor updates cleanly after 4 steady frames.
+	for _ in 0 ..< 4 {
+		hz = diri_pacing_probe_hz(&p, 16.67, hz)
+	}
+	testing.expect_value(t, hz, 60)
+
+	// 144 Hz panel (143.98 Hz = 6.945 ms) snaps to 144 Hz.
+	for _ in 0 ..< 4 {
+		hz = diri_pacing_probe_hz(&p, 6.945, hz)
+	}
+	testing.expect_value(t, hz, 144)
+
+	// Out-of-range, NaN, and corrupted sample-count inputs are safely ignored.
+	hz = diri_pacing_probe_hz(&p, 1000.0, hz)
+	hz = diri_pacing_probe_hz(&p, 0.2, hz)
+	hz = diri_pacing_probe_hz(&p, math.nan_f32(), hz)
+	testing.expect_value(t, hz, 144)
+	p.n = 99
+	for _ in 0 ..< 4 {
+		hz = diri_pacing_probe_hz(&p, 8.33, hz)
+	}
+	testing.expect_value(t, hz, 120)
 }
