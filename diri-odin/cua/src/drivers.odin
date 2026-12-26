@@ -2033,18 +2033,30 @@ registry_exec_action :: proc(
 			}
 
 			prev_hash := cua_hal_window_frame_hash(info.window_id, cx, cy, cw, ch)
+			stagnant_pages := 0
 			for page := 0; page < max_pages; page += 1 {
 				if page > 0 {
-					x0, y0, x1, y1 := iphone_mirror_scroll_coords(&last_snap, info.app_or_url, nil, 0, 0, 0, scroll_dy)
-					_ = hid_post_swipe_locked(info.pid, info.window_id, x0, y0, x1, y1, 240, false)
+					x0, y0, x1, y1 := mirror_harvest_swipe_coords(&last_snap, info.app_or_url, cx, cy, cw, ch, a.direction, scroll_dy)
+					_ = hid_post_swipe_locked(info.pid, info.window_id, x0, y0, x1, y1, 220, false)
 					scroll_atlas_advance(&sess.atlas, scroll_atlas_delta_from_swipe(y0, y1))
-					time.sleep(45 * time.Millisecond)
-					_ = mirror_wait_frame_settle(info.window_id, cx, cy, cw, ch, 15, 220, info.pid)
-					new_hash := cua_hal_window_frame_hash(info.window_id, cx, cy, cw, ch)
-					if prev_hash != 0 && new_hash != 0 && new_hash == prev_hash {
-						break // Hit end of list
+					// Wait for Device Hub / iPhone Mirroring stream to actually deliver a new frame
+					// (USB/WiFi video latency is ~60-140ms) before testing settle or end-of-list!
+					changed, nh := mirror_wait_frame_change(info.window_id, cx, cy, cw, ch, prev_hash, 20, 340)
+					if !changed && prev_hash != 0 {
+						// Retry once in case the mirrored touch dropped during list re-layout.
+						_ = hid_post_swipe_locked(info.pid, info.window_id, x0, y0, x1, y1, 240, false)
+						changed, nh = mirror_wait_frame_change(info.window_id, cx, cy, cw, ch, prev_hash, 20, 340)
+						if !changed {
+							break // Hit end of list
+						}
 					}
-					prev_hash = new_hash
+					_ = mirror_wait_frame_settle(info.window_id, cx, cy, cw, ch, 20, 260, info.pid)
+					settled_hash := cua_hal_window_frame_hash(info.window_id, cx, cy, cw, ch)
+					if settled_hash != 0 {
+						prev_hash = settled_hash
+					} else if nh != 0 {
+						prev_hash = nh
+					}
 				}
 				filtered := capture_page(info, cx, cy, cw, ch, &use_reflex_harvest)
 				if len(filtered) > 0 {
@@ -2052,8 +2064,21 @@ registry_exec_action :: proc(
 					last_filtered = filtered
 					last_snap.nodes = filtered
 					rows := mirror_harvest_extract_rows(filtered, true, context.temp_allocator)
+					seen_before := len(seen)
 					if harvested_out != nil {
 						mirror_harvest_dedup_append(harvested_out, &seen, rows)
+					} else {
+						for r in rows { seen[r] = true }
+					}
+					if page > 0 {
+						if len(seen) == seen_before {
+							stagnant_pages += 1
+							if stagnant_pages >= 2 {
+								break // Rubber-band overscroll at bottom of list (0 new rows across 2 pages)
+							}
+						} else {
+							stagnant_pages = 0
+						}
 					}
 					if len(a.stop_text) > 0 {
 						if _, stop_hit := snapshot_find_semantic(&last_snap, "", a.stop_text, 0); stop_hit {
@@ -3459,6 +3484,33 @@ iphone_mirror_scroll_coords :: proc(
 		return phone_cx, clamp(phone_cy + half, f32(0.18), f32(0.84)), phone_cx, clamp(phone_cy - half, f32(0.14), f32(0.82))
 	}
 	return phone_cx, clamp(phone_cy - half, f32(0.14), f32(0.82)), phone_cx, clamp(phone_cy + half, f32(0.18), f32(0.84))
+}
+
+// Computes full-page dead-stop swipe coordinates anchored inside the mirrored phone viewport (cx, cy, cw, ch)
+// so `harvest_list` advances ~60% of the phone screen height per swipe regardless of Device Hub sidebar/zoom.
+mirror_harvest_swipe_coords :: proc(
+	snap: ^Ui_Snapshot,
+	app_name: string,
+	cx, cy, cw, ch: f32,
+	direction: string,
+	scroll_dy: f32,
+) -> (x0, y0, x1, y1: f32) {
+	if cw > 0.15 && ch > 0.15 {
+		mx := clamp(cx + cw * 0.50, f32(0.08), f32(0.92))
+		my := clamp(cy + ch * 0.50, f32(0.15), f32(0.85))
+		switch strings.to_lower(strings.trim_space(direction), context.temp_allocator) {
+		case "up":
+			return mx, clamp(cy + ch * 0.20, f32(0.14), f32(0.82)), mx, clamp(cy + ch * 0.80, f32(0.18), f32(0.88))
+		case "right":
+			return clamp(cx + cw * 0.82, f32(0.12), f32(0.92)), my, clamp(cx + cw * 0.18, f32(0.08), f32(0.88)), my
+		case "left":
+			return clamp(cx + cw * 0.18, f32(0.08), f32(0.88)), my, clamp(cx + cw * 0.82, f32(0.12), f32(0.92)), my
+		case:
+			// Default "down": scroll content down by dragging finger up from 80% -> 20% of phone height.
+			return mx, clamp(cy + ch * 0.80, f32(0.18), f32(0.88)), mx, clamp(cy + ch * 0.20, f32(0.14), f32(0.82))
+		}
+	}
+	return iphone_mirror_scroll_coords(snap, app_name, nil, 0, 0, 0, scroll_dy)
 }
 
 // Returns true only when `label` matches iOS SpringBoard's localized Home Screen Search pill

@@ -5944,11 +5944,14 @@ bool cua_hal_post_text_ex(
             if (shift_held) {
                 cua_post_modifier_flags_changed(pid, 56 /* kVK_Shift */, 0, false, true);
             }
-            // Give Device Hub / mirrored iOS a brief tail drain so the final characters
-            // (especially multi-key Option dead-key accents) land on screen before any
-            // immediate post-action OCR diff or inline screenshot runs.
+            // Give Device Hub / mirrored iOS a length-scaled tail drain so 150-250 char DMs
+            // finish draining out of the mirrored iOS HID queue before returning (prevents
+            // screenshots or subsequent taps from racing the final 15-20 characters).
             if (is_mirror && len > 0) {
-                usleep(len > 40 ? 120 * 1000 : 40 * 1000);
+                useconds_t drain_ms = (useconds_t)(60 + len * 2);
+                if (drain_ms > 420) drain_ms = 420;
+                if (len <= 20) drain_ms = 45;
+                usleep(drain_ms * 1000);
             }
             copy_lit(method_out, method_cap, "skylight_text_physical");
             return true;
@@ -6972,6 +6975,9 @@ bool cua_hal_paste_text(
     bool physical_keycode_only
 ) {
     if (pid <= 0 || !utf8_text || !utf8_text[0] || cua_hal_is_security_prompt_pid(pid)) return false;
+    // Device Hub / iPhone Mirroring does not synchronously pull macOS NSPasteboard on Cmd+V;
+    // returning false lets the caller fall back cleanly to lossless physical keycode typing.
+    if (physical_keycode_only && cua_pid_is_iphone_mirror(pid)) return false;
     int lock_fd = cua_clipboard_lock_acquire();
     @autoreleasepool {
         NSString *s = [NSString stringWithUTF8String:utf8_text];

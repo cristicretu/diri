@@ -3,6 +3,7 @@ package cua
 import "core:encoding/json"
 import "core:os"
 import "core:path/filepath"
+import "core:strings"
 import "core:testing"
 
 @(test)
@@ -89,4 +90,32 @@ test_surface_profile_builtins_and_learning_persistence :: proc(t: ^testing.T) {
 	testing.expect(t, reloaded.trusted_canvas_drag, "trusted_canvas_drag must persist")
 	testing.expect_value(t, reloaded.min_drag_ms, u16(180))
 	testing.expect_value(t, reloaded.escalation_count, 1)
+}
+
+@(test)
+test_mirror_harvest_swipe_coords_viewport_anchored :: proc(t: ^testing.T) {
+	// Device Hub phone viewport occupying right 60% of window: x=0.35..0.95, y=0.05..0.95
+	x0, y0, x1, y1 := mirror_harvest_swipe_coords(nil, "Device Hub", 0.35, 0.05, 0.60, 0.90, "down", 420)
+	testing.expect(t, abs(x0 - 0.65) < 0.01 && abs(x1 - 0.65) < 0.01, "down swipe stays centered on phone viewport")
+	testing.expect(t, y0 > 0.72 && y1 < 0.28, "down swipe spans ~60% of phone viewport height")
+
+	ux0, uy0, ux1, uy1 := mirror_harvest_swipe_coords(nil, "Device Hub", 0.35, 0.05, 0.60, 0.90, "up", -420)
+	testing.expect(t, abs(ux0 - 0.65) < 0.01 && abs(ux1 - 0.65) < 0.01, "up swipe stays centered")
+	testing.expect(t, uy0 < 0.28 && uy1 > 0.72, "up swipe drags downward")
+
+	rx0, ry0, rx1, ry1 := mirror_harvest_swipe_coords(nil, "Device Hub", 0.35, 0.05, 0.60, 0.90, "right", 420)
+	testing.expect(t, rx0 > rx1 && abs(ry0 - ry1) < 0.001, "right swipe drags leftward horizontally")
+}
+
+@(test)
+test_write_json_string_sanitizes_invalid_utf8 :: proc(t: ^testing.T) {
+	bad_bytes := [?]u8{'A', 't', 'e', 'n', 'c', 'i', 0xC3, 0xB3, 'n', ' ', 0xFF, ' ', 0xE2, 0x80, 'x'}
+	sb := strings.builder_make(0, 64, context.temp_allocator)
+	write_json_string(&sb, string(bad_bytes[:]))
+	out := strings.to_string(sb)
+	testing.expect(t, strings.contains(out, "Atención"), "valid UTF-8 accents must be preserved")
+	testing.expect(t, strings.contains(out, `\ufffd`), "invalid UTF-8 bytes must be escaped as \\ufffd")
+	for i := 0; i < len(out); i += 1 {
+		testing.expect(t, out[i] != 0xFF, "raw 0xFF must never leak into JSON output")
+	}
 }
