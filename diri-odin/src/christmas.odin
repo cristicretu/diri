@@ -461,11 +461,14 @@ xm_lights :: proc(dl: ^Draw_List, app: ^App_State, sg: ^Sidebar_Geom, clip: Rect
 	bulbs: [XM_BULBS]Bulb // over the wire, so drawn after it
 	bulb_n := 0
 	from: [2]f32
+	last_y := f32(-1e6)
 	k := 0
 	for ri in 0 ..< sg.row_count {
 		row := sg.rows[ri]
 		if row.kind != .Agent || row.agent_idx < 0 || row.agent_idx >= app.agent_count do continue
 		if m := sg.sbg.meta[ri].section; m == .Settled || m == .Archived do continue
+		if row.r.y < last_y && sbu_moving(app) do continue // sidebar_gather.odin: rows out of order, the wire goes down only
+		last_y = row.r.y
 		a := &app.agents[row.agent_idx]
 		glide := a.y_off_sp.value // the row's own, and its project's (sbg_draw_agent_row_slot)
 		if sg.sbg.meta[ri].in_folder && a.group >= 0 && a.group < app.group_count do glide += app.groups[a.group].y_off_sp.value

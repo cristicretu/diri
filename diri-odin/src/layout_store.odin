@@ -67,6 +67,7 @@ layout_signature :: proc(app: ^App_State) -> u64 {
 	fnv_mix(&h, u64(app.home_drafts.rev))
 	fnv_mix(&h, u64(app.checkout.choices_rev))
 	fnv_mix(&h, sbg_tree_saved_sig(app)) // sidebar_tree.odin: collapsed parent rows
+	fnv_mix(&h, app.sbg.up.on ? 1 : 0) // sidebar_gather.odin
 	fnv_mix(&h, canvas_saved_sig()) // canvas.odin: where the canvas was last left
 	for si in 0 ..< MAX_SPLITS {
 		sp := &app.splits[si]
@@ -262,6 +263,7 @@ layout_serialize :: proc(app: ^App_State, sb: ^strings.Builder) {
 	home_draft_write_json(app, sb) // home_drafts.odin: ,"drafts":[...] when any
 	checkout_write_json(&app.checkout, sb) // checkout.odin: ,"checkouts":[...] when any
 	sbg_tree_write_json(app, sb) // sidebar_tree.odin: ,"collapsed_trees":[...] when any
+	if app.sbg.up.on do strings.write_string(sb, `,"active_on_top":true`) // sidebar_gather.odin
 	if g_dv.list_hidden do strings.write_string(sb, `,"files_list_hidden":true`) // diff_view.odin
 	canvas_write_json(app, sb) // canvas.odin: the overview last left and where each tile is
 	// Save open/pinned standalone plugin tabs so pinned plugins survive restarts.
@@ -524,6 +526,7 @@ layout_restore :: proc(app: ^App_State, root: json.Object) {
 		if b, is_b := hv.(json.Boolean); is_b do g_dv.list_hidden = bool(b)
 	}
 	sbg_tree_read_json(app, root) // sidebar_tree.odin: collapsed parent rows
+	if on, ok := root["active_on_top"].(json.Boolean); ok do sbu_restore(app, bool(on)) // sidebar_gather.odin
 	if pv, has := root["plugins"]; has {
 		if arr, is_arr := pv.(json.Array); is_arr {
 			for item in arr do _ = resolve_pane(app, item)

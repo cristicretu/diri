@@ -96,7 +96,6 @@ sc_settled :: proc() -> string {
 	return strings.to_string(b)
 }
 
-@(private = "file")
 sc_drag :: proc(id: string, dy: f32, shot := "", out := false) {
 	x, y := sc_at(id)
 	sc_frame(Event{kind = .Mouse_Down, x = x, y = y, key = Key_Code(1)})

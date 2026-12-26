@@ -2324,7 +2324,7 @@ sidebar_peek_grace_rect :: proc(peek_r, sb_toggle_r: Rect) -> Rect {
 }
 
 sidebar_peek_update_pointer :: proc(app: ^App_State, x, y, width: f32, peek_r, sb_toggle_r: Rect) {
-	if app.sidebar_open || layer_blocked(app, .Sidebar_Peek) || rename_active() {
+	if app.sidebar_open || layer_blocked(app, .Sidebar_Peek) || rename_active() || app.sbg.up.press {
 		app.sidebar_toggle_hov_at = 0
 		return
 	}
@@ -3970,7 +3970,7 @@ draw_sidebar_contents :: proc(
 		sb_fade := dl.fade
 		dl.fade = fade
 		lmx, lmy := mx, my // the pointer, for the rows
-		if !sbg_list_hit(sg, mx, my) do lmx, lmy = LAYER_AWAY, LAYER_AWAY
+		if !sbg_list_hit(sg, mx, my) || sbu_moving(app) || app.sbg.up.press do lmx, lmy = LAYER_AWAY, LAYER_AWAY
 
 		if !is_floating {
 			draw_fluid_hover(dl, &app.sb_hover, th.hover_fill)
@@ -3982,8 +3982,13 @@ draw_sidebar_contents :: proc(
 		vp_bot := vp.y + vp.h + 4.0
 		if g := &sg.sbg; !g.closed_bar && !g.closed_stuck && !g.closed_low && !g.closed_moving do sbg_draw_closed(dl, sg, app, th, sm, lmx, lmy, blocked, is_floating)
 		sbg_draw_chrome(dl, sg, app, th, sm, lmx, lmy, blocked, is_floating, vp_top, vp_bot)
+		sbu_draw_labels(dl, sg, app, th, sm, vp_top, vp_bot) // sidebar_gather.odin
 
-		for g in sg.sbg.splits[:sg.sbg.split_n] do sbg_draw_split(dl, sg, g, app, th, blocked || is_floating ? -1e6 : lmx, lmy, vp_top, vp_bot) // sidebar_g.odin
+		for g in sg.sbg.splits[:sg.sbg.split_n] {
+			q0 := dl.count
+			sbg_draw_split(dl, sg, g, app, th, blocked || is_floating ? -1e6 : lmx, lmy, vp_top, vp_bot) // sidebar_g.odin
+			if gone := g.n > 0 ? sg.sbg.meta[g.ri].fade : 0; gone > 0 do arrive_fade_since(dl, q0, 1 - gone) // sidebar_gather.odin
+		}
 
 		// 2. Non-dragged rows (gliding smoothly out of the way in real time like Dia!)
 		sheet, sheet_fade := sbg_closed_sheet(app, sg)
@@ -4016,8 +4021,8 @@ draw_sidebar_contents :: proc(
 				tip(Rect{row.r.x, row.r.y, sg.sbg.sched_r.w > 0 ? sg.sbg.sched_r.x - row.r.x : sg.sbg.scope_r.w > 0 ? sg.sbg.scope_r.x - row.r.x : row.r.w, row.r.h}, tr(app.locale, .Tip_New_Session), keys_symbols(.Session_New), 0, blocked || is_floating)
 			case .Agent:
 				// A first run: rows show top to bottom as the ribbon passes (welcome_arrive.odin).
-				ra := arrive_row_alpha(row.agent_idx, row.agent_idx >= 0 && row.agent_idx < app.agent_count ? app.agents[row.agent_idx].group : -1, icon_cx, mid_y, row.r.y + row.r.h > vp_top && row.r.y < vp_bot)
-				if ra <= 0 do continue
+				ra := arrive_row_alpha(row.agent_idx, row.agent_idx >= 0 && row.agent_idx < app.agent_count ? app.agents[row.agent_idx].group : -1, icon_cx, mid_y, row.r.y + row.r.h > vp_top && row.r.y < vp_bot) * (1 - sg.sbg.meta[ri].fade)
+				if ra <= 0.004 do continue
 				q0 := dl.count
 				ambient_anim |= sbg_draw_agent_row_slot(dl, sg, ri, app, th, sm, lmx, lmy, blocked, is_floating, vp_top, vp_bot)
 				arrive_fade_since(dl, q0, ra)
@@ -4025,6 +4030,7 @@ draw_sidebar_contents :: proc(
 				if row.r.y + row.r.h < vp_top || row.r.y > vp_bot || split_row_lifted(app, row) do continue
 				ambient_anim |= sbg_draw_draft_pane_row(dl, row, sg.sbg.meta[ri], app, th, sm) // sidebar_g.odin
 			case .Draft:
+				if sg.sbg.meta[ri].fade >= 0.99 do continue // sidebar_gather.odin
 				home_draft_draw_row(dl, sg, ri, app, th, sm, lmx, lmy, blocked, is_floating, vp_top, vp_bot)
 			}
 		}
@@ -4038,6 +4044,7 @@ draw_sidebar_contents :: proc(
 
 		scrollbar_paint(dl, sg.list_vp_r, &app.sidebar_scroll, th)
 	}
+	sbu_draw_grip(dl, sg, app, th, blocked || is_floating) // sidebar_gather.odin
 	if g := &sg.sbg; g.closed_bar || g.closed_stuck || g.closed_low || g.closed_moving do sbg_draw_closed(dl, sg, app, th, sm, mx, my, blocked, is_floating)
 	ad_draw_grains(dl, sg, app, th, sm) // archive_dissolve.odin: grains falling into the Closed count
 
@@ -4843,6 +4850,7 @@ app_frame :: proc "c" (
 			g_app.mouse_x = ev.x
 			g_app.mouse_y = ev.y
 
+			if sbu_mouse_move(&g_app, ev.y) do continue // sidebar_gather.odin: the grip in hand
 			// Live sidebar drag-resize, split divider drag-resize, OR scrollbar drag!
 			if g_app.resizing_sidebar {
 				max_sb := min(360.0, max(192.0, width * 0.42))
@@ -5097,6 +5105,7 @@ app_frame :: proc "c" (
 				}
 				g_app.sb_drag = {}
 			}
+			sbu_mouse_up(&g_app, &sg) // sidebar_gather.odin
 			if g_app.resizing_sidebar {
 				g_app.resizing_sidebar = false
 				persist_prefs_to_daemon(&g_app)
@@ -5330,7 +5339,7 @@ app_frame :: proc "c" (
 			}
 			if g_app.beh.overlay_count == 0 && mention_popup_scroll(&g_app.mention_popup, ev.x, ev.y, ev.dy) do continue // agent_mentions.odin
 			if on_peek {
-				if rect_contains(sg.list_vp_r, ev.x, ev.y) {
+				if rect_contains(sg.list_vp_r, ev.x, ev.y) && !sbu_moving(&g_app) {
 					scroll_area_wheel(&g_app.sidebar_scroll, ev.dy, sg.list_vp_r.h, ev.phase)
 					if ei + 1 < event_count do sg = compute_sidebar_geom_in_box(&g_app, peek_r.x, peek_r.y + 12, peek_r.w, peek_r.y, peek_r.h, peek_r) // a click later in this frame finds the rows here
 				}
@@ -5368,6 +5377,7 @@ app_frame :: proc "c" (
 					g_app.composer_field.scroll_y = clamp(g_app.composer_field.scroll_y - ev.dy, 0.0, comp_max_sy)
 					g_app.composer_field.stick_bottom = (g_app.composer_field.scroll_y >= comp_max_sy - 2.0)
 				} else if sb_interactive && rect_contains(sg.list_vp_r, ev.x, ev.y) {
+					if sbu_moving(&g_app) do continue // sidebar_gather.odin
 					was := scroll_shown(&g_app.sidebar_scroll)
 					scroll_area_wheel(&g_app.sidebar_scroll, ev.dy, sg.list_vp_r.h, ev.phase)
 					// The rows moved: a click later in this same frame finds them where they are now.
@@ -5501,6 +5511,7 @@ app_frame :: proc "c" (
 				_ = rename_start(&g_app, g_app.active_agent) // session_rename.odin
 				continue
 			}
+			if ev.key == .Escape && sbu_drop(&g_app) do continue // sidebar_gather.odin: the grip goes back
 			if layers_popup_key(&g_app, ev) do continue // layers.odin: the composer's open menu or picker
 			if clip_peek_key(&g_app, ev, !comp.stop && prompt_suggestion_visible(&g_app, active_live)) do continue // clip_peek.odin
 			if project_style_handle_key(&g_app, ev) do continue // project_style.odin
@@ -5674,6 +5685,9 @@ app_frame :: proc "c" (
 				continue
 			case .Sidebar_Flip:
 				toggle_sidebar_side(&g_app)
+				continue
+			case .Sidebar_Active:
+				if ev.phase & KEY_PHASE_REPEAT == 0 do sbu_toggle(&g_app, false) // sidebar_gather.odin; held, it would flip back and forth
 				continue
 			case .Theme_Toggle:
 				toggle_dark_mode(&g_app)
@@ -6369,6 +6383,7 @@ app_frame :: proc "c" (
 				}
 				continue
 			}
+			if sb_interactive && sbu_mouse_down(&g_app, &sg, ev.x, ev.y) do continue // sidebar_gather.odin
 			if sb_interactive && sbg_closed_click(&g_app, &sg, ev.x, ev.y) do continue // sidebar_g.odin
 			if sb_interactive && rect_contains(sg.list_vp_r, ev.x, ev.y) {
 				if scroll_area_pointer_down(&g_app.sidebar_scroll, sg.list_vp_r, ev.x, ev.y) {
@@ -6883,14 +6898,18 @@ app_frame :: proc "c" (
 	peek_sg := compute_sidebar_geom_in_box(&g_app, peek_r.x, peek_r.y + 12, peek_r.w, peek_r.y, peek_r.h, peek_r)
 	active_sg := g_app.sidebar_open ? &pinned_sg : &peek_sg
 	g_app.sidebar_scroll.content_h = active_sg.content_h
+	g_app.sbg.shown_vp = active_sg.list_vp_r
 
 	sb_moving := scroll_area_step(&g_app.sidebar_scroll, active_sg.list_vp_r.h, dt) || g_app.sidebar_scroll.over != 0 // scroll_physics.odin
 	anim |= sb_moving
 	closed_relayout, closed_moving := sbg_closed_frame(&g_app, active_sg, dt) // sidebar_g.odin
 	anim |= closed_moving
 	sb_moving |= closed_relayout
+	up_relayout, up_moving := sbu_frame(&g_app, active_sg, g_app.mouse_x, g_app.mouse_y, dt) // sidebar_gather.odin
+	anim |= up_moving
+	sb_moving |= up_relayout
 	sb_moving |= sb_anchor_frame(&g_app, active_sg) // sidebar_anchor.odin
-	g_app.sbg.kicked = {}
+	g_app.sbg.kicked, g_app.sbg.up.kicked = {}, {}
 	if sidebar_reveal_step(&g_app, active_sg) || sb_moving { // session_rename.odin
 		pinned_sg = compute_sidebar_geom_in_box(&g_app, lay.sidebar_content_x, lay.sb_top_y, lay.sidebar_full_w, 0, height, lay.sidebar_clip_r)
 		peek_sg = compute_sidebar_geom_in_box(&g_app, peek_r.x, peek_r.y + 12, peek_r.w, peek_r.y, peek_r.h, peek_r)
@@ -7110,7 +7129,7 @@ app_frame :: proc "c" (
 	sb_hit_r: Rect
 	sb_hit := false
 	sb_visible := (g_app.sidebar_open && g_app.sidebar_open_sp.value > 0.85) || (!g_app.sidebar_open && g_app.peek_sp.value > 0.7)
-	if !sb_blocked && sb_visible && !sb_drag_floating(&g_app.sb_drag) && sbg_list_hit(active_sg, sb_mx, sb_my) {
+	if !sb_blocked && sb_visible && !sb_drag_floating(&g_app.sb_drag) && !sbu_moving(&g_app) && !g_app.sbg.up.press && sbg_list_hit(active_sg, sb_mx, sb_my) {
 		for ri in 0 ..< active_sg.row_count {
 			if rect_contains(active_sg.rows[ri].r, sb_mx, sb_my) {
 				if !(active_sg.rows[ri].kind == .Agent && ad_dissolving(active_sg.rows[ri].agent_idx)) { // archive_dissolve.odin
@@ -8106,6 +8125,8 @@ app_frame :: proc "c" (
 		cursor = split_resize_cursor(&g_app.split_vis, g_app.resizing_sidebar || seam_hov, split_seam_hov)
 	} else if sc_cur, on_side := side_chat_cursor(raw_mx, raw_my); on_side && layer_at(&g_app, raw_mx, raw_my) == .Side_Chat {
 		cursor = sc_cur
+	} else if g_app.sbg.up.press || (!sb_blocked && sb_visible && !sb_drag_active(&g_app.sb_drag) && sbu_grip_hit(active_sg, sb_mx, sb_my)) {
+		cursor = .NS_Resize // sidebar_gather.odin
 	} else if layer_at(&g_app, raw_mx, raw_my) == .Clip_Peek {
 		cursor = .Pointer
 	} else if rename_cursor_at(raw_mx, raw_my) || (!blocked && chat_find_cursor_at(mx, my)) || (!blocked && diff_view_ibeam_at(&g_app, mx, my)) {

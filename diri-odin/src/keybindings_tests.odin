@@ -81,6 +81,7 @@ old_shortcut :: proc(ev: Event, dialog: bool) -> (cmd: Key_Cmd, early: bool) {
 	case .RBracket:     return shift ? .Session_Next : .Pane_Next, false
 	case .B:            return .Sidebar_Toggle, false
 	case .Backslash:    return .Sidebar_Flip, false
+	case .Period:       if m == MOD_CMD do return .Sidebar_Active, false // sidebar_gather.odin
 	case .L:            if shift do return .Theme_Toggle, false
 	case .Slash:        return .Settings_Keyboard, false
 	case .Comma:        return .Settings_Open, false
