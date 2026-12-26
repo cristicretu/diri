@@ -21,6 +21,8 @@ accounts, in one native app. Free and open source.
 
 [Website](https://diri.sh) · [Docs](https://diri.sh/docs/) · [Guides](https://diri.sh/guides/) · [What's new](https://diri.sh/whats-new/)
 
+English · [日本語](README.ja.md) · [中文](README.zh-CN.md) · [한국어](README.ko.md)
+
 <br clear="all">
 
 <picture>
@@ -72,8 +74,14 @@ x86_64 or arm64. Windows is x86_64.
 A reply shows one step at a time, in one place: the file it reads, the edit, the
 tests. The last page is the answer.
 
-Prefer a terminal? Run Claude Code the way you always have. In a chat you can
-type `@Codex` to get a second opinion on what Claude did.
+Native chats and real terminals sit side by side. Run Claude Code or Codex in
+their own CLI whenever you want, or type `@Codex` in a chat for a second
+opinion. Coming from T3 Code, Rex or herdr? Diri brings over your existing
+chats and worktrees in one click.
+
+Quit Diri or install a hot-swap update at any time. A background daemon keeps
+your agents working, and if an agent crashes mid-turn, Diri resumes it on its
+own.
 
 <br clear="all">
 
@@ -124,6 +132,19 @@ you're in.
 A chat opens in 32 ms. A key is on the screen in 25 ms. Scrolling stays at 120
 frames a second. [Measured](diri-odin/docs/bench.md) on an M4 Max with a 120 Hz
 screen.
+
+| Metric | Diri 2 (Odin + Metal) |
+| --- | --- |
+| Cold launch to first frame | 70–85 ms (~80 ms) |
+| Open a chat (key to first frame) | 20–32 ms |
+| Keystroke to screen (p95) | 25 ms |
+| Scroll 2,000-message chat | 120 fps (8.33 ms/frame) |
+| Memory at rest (1600×1000) | 114.5 MB GUI (138.0 MB with daemon) |
+| Memory per extra thread | 0.73 MB |
+| Idle CPU | 0.144% of one core |
+| Ghost weight 25 s after quit | 0.00 MB |
+
+Full methodology and ADEMark runs are in [`diri-odin/docs/bench.md`](diri-odin/docs/bench.md).
 
 <br clear="all">
 
