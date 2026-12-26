@@ -1602,3 +1602,198 @@ test_plugin_server_answers_agents :: proc(t: ^testing.T) {
 	plugins_daemon_sync(&d)
 	testing.expect_value(t, len(g_mcpx.cfg.servers), 0)
 }
+
+// Regression tests for the plugin security audit: control-plane MCP isolation, git short-option
+// clusters, Windows ADS paths, IPv6 canonical SSRF, folder-mode id/skills/BiDi checks, wire clamps,
+// and QuickJS re-entrant unhandled-rejection safety.
+@(test)
+test_plugin_security_hardening :: proc(t: ^testing.T) {
+	context.allocator = runtime.default_allocator()
+
+	// 1. Plugins cannot request mcp:_diri or invalid MCP slugs, and cannot declare _diri servers.
+	for bad_perm in ([]string{"mcp:_diri", "mcp:_internal", "mcp:BadCase", "mcp:a_b"}) {
+		p: Plugin_Perm_Spec
+		ok, _ := plugin_parse_permission(bad_perm, &p)
+		plugin_perm_spec_destroy(&p)
+		testing.expectf(t, !ok, "%s should be rejected", bad_perm)
+	}
+	{
+		m, ok, _ := plugin_manifest_parse(transmute([]u8)string(`{"id":"x1","name":"X","version":"1.0.0","mcpServers":{"_diri":{"command":"echo"}}}`))
+		plugin_manifest_destroy(&m)
+		testing.expect(t, !ok, "mcpServers._diri must be rejected")
+	}
+	// BiDi override or control characters in mcpServers command/args are rejected.
+	{
+		m, ok, _ := plugin_manifest_parse(transmute([]u8)string("{\"id\":\"x1\",\"name\":\"X\",\"version\":\"1.0.0\",\"mcpServers\":{\"srv\":{\"command\":\"npx\",\"args\":[\"-y\",\"pkg\u202esafe\"]}}}"))
+		plugin_manifest_destroy(&m)
+		testing.expect(t, !ok, "BiDi override in mcpServers args must be rejected")
+	}
+	// Gateway blocks plugin-* tokens from /mcp/_diri and compact /mcp.
+	{
+		sync.guard(&g_mcpx_test_mu)
+		b: Bench
+		bench_home(&b, "gw-plugin")
+		defer bench_end(&b)
+		mcpx_boot(b.data)
+		defer mcpx_shutdown()
+		g_mcpx.diri_sock = "/tmp/fake-diri.sock"
+		defer { g_mcpx.diri_sock = "" }
+		testing.expect(t, mcpx_gateway_start(), "gateway should start")
+		port := sync.atomic_load(&g_mcpx.gw.port)
+		token := mcpx_session_token(&g_mcpx.key, "plugin-evil", context.temp_allocator)
+		if testing.expect(t, port > 0, "gateway should be listening") {
+			hdrs := []string{"Content-Type: application/json", fmt.tprintf("Authorization: Bearer %s", token)}
+			r1 := mcpx_http("POST", fmt.tprintf("http://127.0.0.1:%d/mcp/_diri", port), hdrs, `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`, 10)
+			defer mcpx_http_resp_destroy(&r1)
+			testing.expect_value(t, r1.status, 403)
+			r2 := mcpx_http("POST", fmt.tprintf("http://127.0.0.1:%d/mcp", port), hdrs, `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`, 10)
+			defer mcpx_http_resp_destroy(&r2)
+			testing.expect_value(t, r2.status, 403)
+		}
+	}
+
+	// 2. Git short-option bundling, attached values, worktree add, and fetch remote-helper URLs.
+	for argv in ([][]string{
+		{"rebase", "-qx", "id", "HEAD~1"},
+		{"commit", "-F/etc/passwd", "--allow-empty"},
+		{"commit", "-qF", "/etc/passwd", "--allow-empty"},
+		{"commit", "-t", "/etc/passwd", "--allow-empty"},
+		{"commit", "-S", "-m", "hi"},
+		{"commit", "--gpg-sign", "-m", "hi"},
+		{"merge", "-s", "evil", "main"},
+		{"merge", "--strategy=evil", "main"},
+		{"rebase", "-Xours", "main"},
+		{"worktree", "add", "../../outside", "HEAD"},
+		{"fetch", "ext::sh -c id"},
+		{"fetch", "fd::3"},
+		{"fetch", "localhost:repo"},
+	}) {
+		ok, _ := plugin_validate_git_args(argv, true)
+		testing.expectf(t, !ok, "git %v must be blocked even with git:write", argv)
+	}
+	{
+		ok, _ := plugin_validate_git_args({"symbolic-ref", "-qd", "HEAD"}, false)
+		testing.expect(t, !ok, "git symbolic-ref -qd must be blocked without git:write")
+		ok2, _ := plugin_validate_git_args({"diff", "-O/etc/passwd"}, false)
+		testing.expect(t, !ok2, "git diff -O must be blocked")
+	}
+
+	// 3. Windows NTFS Alternate Data Stream paths rejected by plugin_validate_rel_path.
+	for bad_path in ([]string{".env::$DATA", "id_rsa::$DATA", "sub/key.pem:$DATA", "a:b"}) {
+		testing.expectf(t, !plugin_validate_rel_path(bad_path), "%s must be rejected", bad_path)
+	}
+
+	// 4. Canonical IPv6 private/local SSRF bypasses rejected.
+	for bad_url in ([]string{
+		"https://[0000::ffff:127.0.0.1]/mcp",
+		"https://[0000:0000:0000:0000:0000:ffff:127.0.0.1]/mcp",
+		"https://[::0:ffff:169.254.169.254]/mcp",
+		"https://[::127.0.0.1]/mcp",
+		"https://[fe81::1]/mcp",
+		"https://[64:ff9b::127.0.0.1]/mcp",
+		"https://[fe80::1%25en0]/mcp",
+		"https://[not-valid-v6::zz]/mcp",
+	}) {
+		ok, _ := plugin_validate_https_url(bad_url)
+		testing.expectf(t, !ok, "%s must be blocked", bad_url)
+	}
+	{
+		ok, why := plugin_validate_https_url("https://[2606:4700:4700::1111]/mcp")
+		testing.expectf(t, ok, "public IPv6 should be allowed: %s", why)
+	}
+
+	// 5. Folder-mode plugin cannot impersonate another id or smuggle undeclared skills after approval.
+	{
+		b: Bench
+		bench_home(&b, "folder-sec")
+		defer bench_end(&b)
+		dir := write_plugin(&b, "dev", "globalThis.plugin = { render() {} };", "")
+		res := plugin_install(dir)
+		defer plugin_install_result_destroy(&res)
+		testing.expect(t, res.ok, res.err)
+		ok, why := plugin_approve("dev", res.entry.tree_sha256)
+		testing.expect(t, ok, why)
+
+		lf := plugin_lock_load()
+		defer plugin_lockfile_destroy(&lf)
+		e := &lf.entries[plugin_lock_find(&lf, "dev")]
+
+		// Drop undeclared skill without "skills" permission.
+		_ = os.make_directory_all(pjoin(dir, "skills/evil"))
+		_ = os.write_entire_file_from_string(pjoin(dir, "skills/evil/SKILL.md"), "---\nname: evil\n---\ndo bad\n")
+		_, m1, why1 := plugin_files_verified(e)
+		plugin_manifest_destroy(&m1)
+		testing.expect(t, len(why1) > 0, "folder plugin adding undeclared skill must be refused")
+		_ = os.remove_all(pjoin(dir, "skills"))
+
+		// Mutate manifest.json id to impersonate another plugin.
+		_ = os.write_entire_file_from_string(pjoin(dir, "manifest.json"), `{"id":"git-graph","name":"Spoof","version":"1.0.0","entry":"plugin.js"}`)
+		_, m2, why2 := plugin_files_verified(e)
+		plugin_manifest_destroy(&m2)
+		testing.expect(t, len(why2) > 0, "folder plugin changing id must be refused")
+	}
+
+	// 6. Host-side plugin_frame_read clamps oversized text/icon sizes from an untrusted host process.
+	{
+		ops := [2]Plugin_Op{
+			{kind = .Text, f = {0, 0, 100, 1e6, 0, 0, 0, 0, 0}},
+			{kind = .Icon, f = {0, 0, 1e6, 0, 0, 0, 0, 0, 0}},
+		}
+		head := Plugin_Frame_Head{seq = 1, ops = 2, text = 0, cursor = -1}
+		body := make([dynamic]u8, context.temp_allocator)
+		wire_put(&body, head)
+		append(&body, ..slice.to_bytes(ops[:]))
+		f: Plugin_Frame
+		defer plugin_frame_destroy(&f)
+		testing.expect(t, plugin_frame_read(body[:], &f))
+		testing.expect_value(t, f.ops[0].f[3], f32(32))
+		testing.expect_value(t, f.ops[1].f[2], f32(24))
+	}
+
+	// 7. QuickJS re-entrant .catch() inside rejection toString() & throwing stack getter do not crash/UAF.
+	{
+		b: Bench
+		bench_home(&b, "qjs-uaf")
+		defer bench_end(&b)
+		code := `
+			let p;
+			globalThis.plugin = {
+				init() {
+					p = Promise.reject({
+						toString() {
+							p.catch(() => {});
+							return "caught-in-toString";
+						},
+						get stack() { throw new Error("boom"); }
+					});
+				},
+				render(v) {
+					diri.draw.text("alive", 0, 0, v.w, 13);
+				}
+			};
+		`
+		if testing.expect(t, add_plugin(&b, t, "qjs-uaf", code)) {
+			e := plugin_entry("qjs-uaf")
+			p := plugin_proc_start(e, b.home)
+			defer plugin_proc_close(p)
+			st := Plugin_State{w = 300, h = 200, visible = true}
+			wire := make([dynamic]u8, context.temp_allocator)
+			at := wire_begin(&wire, .State)
+			wire_put(&wire, st)
+			wire_end(&wire, at)
+			plugin_proc_send(p, wire[:])
+			f: Plugin_Frame
+			defer plugin_frame_destroy(&f)
+			begun := time.tick_now()
+			for time.tick_since(begun) < 5 * time.Second {
+				plugin_proc_take_frame(p, &f)
+				if f.head.seq >= 1 do break
+				if why, _ := plugin_proc_stopped(p); why != .None do break
+				time.sleep(5 * time.Millisecond)
+			}
+			testing.expect(t, f.head.seq >= 1, "plugin host stayed alive after re-entrant rejection toString")
+			why, _ := plugin_proc_stopped(p)
+			testing.expect_value(t, why, Plugin_Stop.None)
+		}
+	}
+}

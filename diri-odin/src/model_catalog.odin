@@ -1002,10 +1002,23 @@ models_run_capture :: proc(cmd: []string, stdin_text: string, cwd: string, bin_d
 	return out, ok
 }
 
+@(private = "file")
+read_file_capped :: proc(path: string, limit: int) -> (data: []u8, err: os.Error) {
+	if limit <= 0 do return os.read_entire_file_from_path(path, context.temp_allocator)
+	f, oerr := os.open(path)
+	if oerr != nil do return nil, oerr
+	defer os.close(f)
+	st, serr := os.fstat(f, context.temp_allocator)
+	size := serr == nil && st.size > 0 ? min(int(st.size), limit) : limit
+	buf := make([]u8, size, context.temp_allocator)
+	n, _ := os.read_full(f, buf)
+	return buf[:max(n, 0)], nil
+}
+
 // Runs `cmd` (with `env`, or Diri's own when nil) and returns its stdout (and, with `with_err`, its
 // stderr) and exit code; ok=false when it couldn't start or ran past `timeout` and was killed.
 // `err_out` gets its stderr on its own. Background threads.
-run_capture_timed :: proc(cmd: []string, stdin_text: string, cwd: string, env: []string, timeout: time.Duration, with_err := false, err_out: ^string = nil) -> (out: string, code: int, ok: bool) {
+run_capture_timed :: proc(cmd: []string, stdin_text: string, cwd: string, env: []string, timeout: time.Duration, with_err := false, err_out: ^string = nil, max_out := 0, max_err := 0) -> (out: string, code: int, ok: bool) {
 	seq := sync.atomic_add(&g_model_probe_seq, 1)
 	out_path := fmt.tprintf("%s/model-probe-%d-%d.out", diri_ensure_data_dir(), time.to_unix_nanoseconds(time.now()), seq)
 	out_f, cerr := os.create(out_path)
@@ -1037,10 +1050,10 @@ run_capture_timed :: proc(cmd: []string, stdin_text: string, cwd: string, env: [
 		_, _ = os.process_wait(h)
 		return
 	}
-	data, rerr := os.read_entire_file_from_path(out_path, context.temp_allocator)
+	data, rerr := read_file_capped(out_path, max_out)
 	if rerr != nil do return
 	if err_out != nil {
-		text, _ := os.read_entire_file_from_path(err_path, context.temp_allocator)
+		text, _ := read_file_capped(err_path, max_err)
 		err_out^ = string(text)
 	}
 	return string(data), st.exit_code, true

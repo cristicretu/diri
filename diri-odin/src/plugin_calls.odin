@@ -25,9 +25,10 @@ PLUGIN_JOBS_MAX      :: 256
 PLUGIN_GIT_TIMEOUT   :: 15 * time.Second
 PLUGIN_EXEC_TIMEOUT  :: 60 * time.Second
 PLUGIN_READ_MAX      :: 256 << 10
-PLUGIN_IMAGE_BYTES   :: 32 << 20
-PLUGIN_IMAGE_PIXELS  :: 64 << 20
-PLUGIN_GESTURE       :: 5 * time.Second // how long after a click it still counts, so a call can come first
+PLUGIN_IMAGE_BYTES     :: 32 << 20
+PLUGIN_IMAGE_PIXELS    :: 64 << 20
+PLUGIN_SEND_IMAGES_MAX :: 8
+PLUGIN_GESTURE         :: 5 * time.Second // how long after a click it still counts, so a call can come first
 
 Plugin_Call_At :: enum { Reader, Worker, Window }
 
@@ -447,7 +448,7 @@ call_exec :: proc(c: ^Plugin_Call) -> (string, bool) {
 @(private = "file")
 call_mcp :: proc(c: ^Plugin_Call) -> (string, bool) {
 	server, tool := json_obj_str(c.arg, "server"), json_obj_str(c.arg, "tool")
-	if !plugin_perm_has(&c.p.perms, fmt.tprintf("mcp:%s", server)) do return fmt.tprintf("mcp.call needs the mcp:%s permission in manifest.json", server), false
+	if !mcpx_valid_slug(server) || !plugin_perm_has(&c.p.perms, fmt.tprintf("mcp:%s", server)) do return fmt.tprintf("mcp.call needs the mcp:%s permission in manifest.json", server), false
 	if len(tool) == 0 do return "mcp.call needs a tool name", false
 	plan, on := mcpx_inject_plan(fmt.tprintf("plugin-%s", c.p.entry.id))
 	if !on do return "no MCP servers are on in Diri", false
@@ -573,7 +574,7 @@ call_threads_send :: proc(c: ^Plugin_Call) -> (string, bool) {
 	if th == nil do return "there is no such thread", false
 	images := make([dynamic]string, context.temp_allocator)
 	if list, given := c.arg["images"].(json.Array); given {
-		if len(list) > USER_ATT_MAX do return fmt.tprintf("a message can have %d pictures at most", USER_ATT_MAX), false
+		if len(list) > PLUGIN_SEND_IMAGES_MAX do return fmt.tprintf("a message can have %d pictures at most", PLUGIN_SEND_IMAGES_MAX), false
 		for v in list {
 			id, is_id := v.(json.Integer)
 			path := is_id ? plugin_proc_image(c.p, int(id)).path : ""

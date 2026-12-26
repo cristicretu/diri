@@ -190,6 +190,16 @@ plugin_frame_read :: proc(body: []u8, f: ^Plugin_Frame) -> bool {
 			if math.is_nan(v) || math.is_inf(v) do v = 0
 			v = clamp(v, -1e6, 1e6)
 		}
+		// Enforce per-op numeric bounds host-side rather than trusting the plugin process.
+		#partial switch op.kind {
+		case .Text:    op.f[3] = clamp(op.f[3], 9, 32)
+		case .Icon:    op.f[2] = clamp(op.f[2], 10, 24)
+		case .Image:   op.f[4] = clamp(op.f[4], 0, 32)
+		case .Pill:    op.f[2] = clamp(op.f[2], 16, 26)
+		case .Surface: op.f[4] = clamp(op.f[4], 0, 16)
+		case .Line:    op.f[4] = clamp(op.f[4], 0.5, 16)
+		case .Curve:   op.f[8] = clamp(op.f[8], 0.5, 12)
+		}
 		op.on = op.on != false // any byte but 0 and 1 is not a bool
 		if op.kind != .Image && op.icon > u32(max(UI_Icon)) do op.icon = 0
 		if op.kind == .Scroll && op.n >= PLUGIN_SCROLLS do return false

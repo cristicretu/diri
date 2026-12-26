@@ -112,6 +112,17 @@ plugin_files_verified :: proc(e: ^Plugin_Lock_Entry) -> (files: []Plugin_File, m
 	if e.source != PLUGIN_FROM_FOLDER && plugin_files_digest(files) != e.tree_sha256 do return nil, {}, "its files changed"
 	ok: bool
 	if m, ok, why = plugin_files_manifest(files); !ok do return
+	if m.id != e.id {
+		plugin_manifest_destroy(&m)
+		return nil, {}, "its id changed"
+	}
+	audit := plugin_audit(files, &m)
+	blocked := audit.level == .Blocked
+	plugin_audit_report_destroy(&audit)
+	if blocked {
+		plugin_manifest_destroy(&m)
+		return nil, {}, "its files can't be run"
+	}
 	why = ""
 	for want in m.perms.raw do if !slice.contains(e.approved_perms[:], want) {
 		why = fmt.tprintf("%s was not approved", want)
@@ -137,10 +148,10 @@ plugin_files_skills :: proc(files: []Plugin_File) -> []string {
 plugin_validate_rel_path :: proc(rel: string) -> bool {
 	if len(rel) == 0 || len(rel) > 256 do return false
 	if rel[0] == '/' || rel[0] == '\\' do return false
-	if len(rel) >= 2 && rel[1] == ':' do return false // Windows drive prefix
 	for i in 0 ..< len(rel) {
 		c := rel[i]
-		if c < 0x20 || c == 0x7f || c == '\\' do return false
+		// Reject ':' anywhere (Windows drive prefixes and NTFS Alternate Data Streams like ".env::$DATA")
+		if c < 0x20 || c == 0x7f || c == '\\' || c == ':' do return false
 	}
 	it := rel
 	for seg in strings.split_iterator(&it, "/") {
@@ -230,29 +241,137 @@ plugin_validate_open_url :: proc(url: string, perms: ^Plugin_Perm_Spec) -> (ok: 
 	return plugin_validate_https_url(url)
 }
 
+@(private = "file")
+plugin_is_private_ipv4 :: proc(oct: [4]u8) -> bool {
+	if oct[0] == 0 || oct[0] == 10 || oct[0] == 127 do return true
+	if oct[0] == 169 && oct[1] == 254 do return true
+	if oct[0] == 172 && oct[1] >= 16 && oct[1] <= 31 do return true
+	if oct[0] == 192 && oct[1] == 168 do return true
+	if oct[0] == 100 && oct[1] >= 64 && oct[1] <= 127 do return true
+	if oct[0] >= 224 do return true // multicast / reserved
+	return false
+}
+
+@(private = "file")
+plugin_parse_ipv4_strict :: proc(s: string) -> (oct: [4]u8, ok: bool) {
+	parts := strings.split(s, ".", context.temp_allocator)
+	if len(parts) != 4 do return {}, false
+	for p, i in parts {
+		if len(p) == 0 || len(p) > 3 || (len(p) > 1 && p[0] == '0') do return {}, false
+		v := 0
+		for c in p {
+			if c < '0' || c > '9' do return {}, false
+			v = v * 10 + int(c - '0')
+		}
+		if v > 255 do return {}, false
+		oct[i] = u8(v)
+	}
+	return oct, true
+}
+
+@(private = "file")
+plugin_parse_ipv6 :: proc(raw: string) -> (ip: [16]u8, ok: bool) {
+	s := raw
+	if pct := strings.index_byte(s, '%'); pct >= 0 do s = s[:pct] // strip zone id
+	if len(s) < 2 do return {}, false
+
+	// Optional embedded IPv4 tail (e.g. ::ffff:127.0.0.1)
+	groups: [8]u16
+	has_v4 := false
+	v4: [4]u8
+	if strings.index_byte(s, '.') >= 0 {
+		last_col := strings.last_index_byte(s, ':')
+		if last_col < 0 do return {}, false
+		v4_ok: bool
+		v4, v4_ok = plugin_parse_ipv4_strict(s[last_col + 1:])
+		if !v4_ok do return {}, false
+		has_v4 = true
+		// Keep "::" intact if the IPv4 followed "::"
+		s = last_col > 0 && s[last_col - 1] == ':' ? s[:last_col + 1] : s[:last_col]
+	}
+
+	target := has_v4 ? 6 : 8
+	left, sep, right := strings.partition(s, "::")
+	has_dbl := len(sep) > 0
+	if has_dbl && strings.contains(right, "::") do return {}, false
+
+	parse_side :: proc(side: string, out: []u16) -> (n: int, ok: bool) {
+		if len(side) == 0 do return 0, true
+		it := side
+		for seg in strings.split_iterator(&it, ":") {
+			if len(seg) == 0 || len(seg) > 4 || n >= len(out) do return 0, false
+			val: u16 = 0
+			for ch in transmute([]u8)seg {
+				d: u16
+				switch ch {
+				case '0' ..= '9': d = u16(ch - '0')
+				case 'a' ..= 'f': d = u16(ch - 'a' + 10)
+				case: return 0, false
+				}
+				val = (val << 4) | d
+			}
+			out[n] = val
+			n += 1
+		}
+		return n, true
+	}
+
+	lbuf, rbuf: [8]u16
+	ln, lok := parse_side(left, lbuf[:target])
+	if !lok do return {}, false
+	if has_dbl {
+		rn, rok := parse_side(right, rbuf[:target])
+		if !rok || ln + rn > target do return {}, false
+		for i in 0 ..< ln do groups[i] = lbuf[i]
+		start := target - rn
+		for i in 0 ..< rn do groups[start + i] = rbuf[i]
+	} else {
+		if ln != target do return {}, false
+		for i in 0 ..< ln do groups[i] = lbuf[i]
+	}
+	if has_v4 {
+		groups[6] = u16(v4[0]) << 8 | u16(v4[1])
+		groups[7] = u16(v4[2]) << 8 | u16(v4[3])
+	}
+	for g, i in groups {
+		ip[i * 2] = u8(g >> 8)
+		ip[i * 2 + 1] = u8(g & 0xff)
+	}
+	return ip, true
+}
+
 plugin_is_private_or_local_host :: proc(host_in: string) -> bool {
 	h := strings.trim_right(strings.to_lower(strings.trim_space(host_in), context.temp_allocator), ".")
 	if len(h) == 0 do return true
 	if h == "localhost" || strings.has_suffix(h, ".localhost") || strings.has_suffix(h, ".local") || strings.has_suffix(h, ".internal") do return true
-	// Any IPv6 literal (contains ':'): loopback, link-local, unique-local, IPv4-mapped
+	// Any IPv6 literal (contains ':'): parse into canonical 16 bytes, failing closed on malformed literals.
 	if strings.contains_rune(h, ':') {
-		if h == "::" || h == "::1" || strings.has_prefix(h, "0:") || strings.has_prefix(h, "::ffff:") ||
-		   strings.has_prefix(h, "fe80:") || strings.has_prefix(h, "fe9") || strings.has_prefix(h, "fea") ||
-		   strings.has_prefix(h, "feb") || strings.has_prefix(h, "fc") || strings.has_prefix(h, "fd") {
-			return true
+		ip, ok := plugin_parse_ipv6(h)
+		if !ok do return true
+		all_zero := true
+		for b in ip[:15] do if b != 0 { all_zero = false; break }
+		if all_zero && (ip[15] == 0 || ip[15] == 1) do return true // :: or ::1
+		if (ip[0] & 0xfe) == 0xfc do return true // fc00::/7 unique-local
+		if ip[0] == 0xfe && (ip[1] & 0xc0) == 0x80 do return true // fe80::/10 link-local
+		if ip[0] == 0xfe && (ip[1] & 0xc0) == 0xc0 do return true // fec0::/10 deprecated site-local
+		if ip[0] == 0xff do return true // ff00::/8 multicast
+		// Embedded IPv4 in ::ffff:0:0/96 (IPv4-mapped), ::/96 (IPv4-compatible), 64:ff9b::/96 (NAT64)
+		prefix10_zero := true
+		for b in ip[:10] do if b != 0 { prefix10_zero = false; break }
+		if prefix10_zero && ((ip[10] == 0xff && ip[11] == 0xff) || (ip[10] == 0 && ip[11] == 0)) {
+			return plugin_is_private_ipv4({ip[12], ip[13], ip[14], ip[15]})
 		}
-		// Reject any all-zero/one compressed forms like 0000::1
-		only_zero_colon := true
-		for c in h {
-			if c != '0' && c != ':' && c != '1' { only_zero_colon = false; break }
+		if ip[0] == 0x00 && ip[1] == 0x64 && ip[2] == 0xff && ip[3] == 0x9b {
+			nat64_zero := true
+			for b in ip[4:12] do if b != 0 { nat64_zero = false; break }
+			if nat64_zero do return plugin_is_private_ipv4({ip[12], ip[13], ip[14], ip[15]})
 		}
-		if only_zero_colon do return true
 		return false
 	}
 	// Dotted numeric IPv4 check (including short forms like 127.1 and octal ones like 0177.0.0.1)
 	parts := strings.split(h, ".", context.temp_allocator)
 	all_parts_num := len(parts) >= 1 && len(parts) <= 4
-	oct: [4]int
+	oct: [4]u8
 	has_octal_or_hex := false
 	for p, i in parts {
 		if len(p) == 0 { all_parts_num = false; break }
@@ -267,16 +386,12 @@ plugin_is_private_or_local_host :: proc(host_in: string) -> bool {
 			if all_parts_num do has_octal_or_hex = true // oversized numeric literal like 2130706433
 			break
 		}
-		if i < 4 do oct[i] = v
+		if i < 4 do oct[i] = u8(v)
 	}
 	if all_parts_num {
 		// Short IPv4 (127.1, 127.0.1), octal (0177.0.0.1), hex (0x7f000001), or integer IP
 		if len(parts) != 4 || has_octal_or_hex do return true
-		if oct[0] == 0 || oct[0] == 10 || oct[0] == 127 do return true
-		if oct[0] == 169 && oct[1] == 254 do return true
-		if oct[0] == 172 && oct[1] >= 16 && oct[1] <= 31 do return true
-		if oct[0] == 192 && oct[1] == 168 do return true
-		if oct[0] == 100 && oct[1] >= 64 && oct[1] <= 127 do return true
+		return plugin_is_private_ipv4(oct)
 	}
 	return false
 }
@@ -296,11 +411,23 @@ GIT_WRITE := [?]string{
 
 @(rodata, private = "file")
 GIT_NEVER := [?]string{
-	"-c", "--config", "--config-env", "--exec-path", "--git-dir", "--work-tree",
+	"--config", "--config-env", "--exec-path", "--git-dir", "--work-tree",
 	"--upload-pack", "--receive-pack", "--ext-diff", "--textconv", "--output",
 	"--paginate", "--alias", "--template", "--bare",
-	"--no-index", "-x", "--exec", "-f", "-F", "--file", "-u", "--set-upstream",
+	"--no-index", "--exec", "--file", "--set-upstream",
 	"--set-upstream-to", "--edit-description", "--unset-upstream", "--delete", "--move", "--copy", "--force", "--annotate", "--sign",
+	"--gpg-sign", "--strategy", "--strategy-option", "--recurse-submodules",
+}
+
+// Single-dash options like -n50, -10, -U3 carry only a numeric count after an optional letter.
+@(private = "file")
+git_is_numeric_short :: proc(arg: string) -> bool {
+	if len(arg) < 2 || arg[0] != '-' do return false
+	start := 1
+	if arg[1] == 'n' || arg[1] == 'U' do start = 2
+	if start >= len(arg) do return false
+	for i in start ..< len(arg) do if arg[i] < '0' || arg[i] > '9' do return false
+	return true
 }
 
 // git as a plugin may run it. Reading only, unless it has git:write; never with an option that runs
@@ -310,51 +437,74 @@ plugin_validate_git_args :: proc(argv: []string, write: bool) -> (ok: bool, why:
 	// The command comes first: before it stand the options that change what git itself runs.
 	sub := argv[0]
 	if !slice.contains(GIT_READ[:], sub) && !(write && slice.contains(GIT_WRITE[:], sub)) do return false, fmt.tprintf("plugins can't run git %s%s", sub, slice.contains(GIT_WRITE[:], sub) ? " without the git:write permission" : "")
+	// git worktree add/move/remove can write outside the project cwd, so worktree is always list-only.
+	if sub == "worktree" && (len(argv) < 2 || argv[1] != "list") {
+		return false, "git worktree can only list"
+	}
 	if !write {
 		names := 0
 		for arg in argv[1:] do if !strings.has_prefix(arg, "-") do names += 1
 		switch sub {
-		case "worktree":
-			if len(argv) < 2 || argv[1] != "list" do return false, "git worktree can only list without the git:write permission"
 		case "branch", "tag": // a name here creates one
 			if names > 0 do return false, fmt.tprintf("git %s can only list without the git:write permission", sub)
-			for arg in argv[1:] {
-				switch arg {
-				case "-d", "-D", "-m", "-M", "-f", "-c", "-C", "-s": return false, fmt.tprintf("git %s can only list without the git:write permission", sub)
-				}
-			}
 		case "symbolic-ref":
-			if names > 1 || slice.contains(argv, "-d") || slice.contains(argv, "--delete") do return false, "git symbolic-ref can only read without the git:write permission"
+			if names > 1 do return false, "git symbolic-ref can only read without the git:write permission"
 		}
 	}
+	fetch_pos := 0
 	for arg in argv[1:] {
 		if len(arg) > 4096 || strings.index_byte(arg, 0) >= 0 do return false, "an argument is too long or has a zero byte"
 		if !strings.has_prefix(arg, "-") {
-			// git fetch may only talk to configured remotes, never arbitrary URLs or local paths.
-			if sub == "fetch" && plugin_git_arg_is_remote_url(arg) {
-				return false, "git fetch can only use configured remotes, not a URL or path"
+			// git fetch may only talk to configured remotes, never arbitrary URLs, helpers or local paths.
+			if sub == "fetch" {
+				if plugin_git_arg_is_remote_url(arg, fetch_pos == 0) {
+					return false, "git fetch can only use configured remotes, not a URL or path"
+				}
+				fetch_pos += 1
 			}
 			continue
 		}
-		name, _, _ := strings.partition(strings.to_lower(arg, context.temp_allocator), "=")
-		for bad in GIT_NEVER {
-			// git also takes the start of a long option: --outp is --output.
-			hit := name == bad
-			if strings.has_prefix(name, "--") do hit ||= len(name) > 3 && strings.has_prefix(bad, name)
-			else do hit ||= len(bad) == 2 && strings.has_prefix(name, bad) && (bad == "-c" || bad == "-x")
-			if hit do return false, fmt.tprintf("plugins can't use git's %s", arg)
+		if strings.has_prefix(arg, "--") {
+			name, _, _ := strings.partition(strings.to_lower(arg, context.temp_allocator), "=")
+			for bad in GIT_NEVER {
+				// git also takes the start of a long option: --outp is --output.
+				if name == bad || (len(name) > 3 && strings.has_prefix(bad, name)) {
+					return false, fmt.tprintf("plugins can't use git's %s", arg)
+				}
+			}
+			continue
+		}
+		// Single-dash short options (case-sensitive; check every char in clusters like -qx, -qF, -qd).
+		if git_is_numeric_short(arg) do continue
+		flags, _, _ := strings.partition(arg[1:], "=")
+		for ch in transmute([]u8)flags {
+			switch ch {
+			case 'c', 'x', 'f', 'F', 't', 'u', 'O', 'S', 'X':
+				return false, fmt.tprintf("plugins can't use git's %s", arg)
+			case 's':
+				if sub == "merge" || sub == "rebase" || sub == "cherry-pick" || (!write && (sub == "branch" || sub == "tag")) {
+					return false, fmt.tprintf("plugins can't use git's %s", arg)
+				}
+			case 'd', 'D', 'm', 'M', 'C':
+				if !write && (sub == "branch" || sub == "tag" || (sub == "symbolic-ref" && ch == 'd')) {
+					return false, fmt.tprintf("git %s can only read without the git:write permission", sub)
+				}
+			}
 		}
 	}
 	return true, ""
 }
 
 @(private = "file")
-plugin_git_arg_is_remote_url :: proc(arg: string) -> bool {
+plugin_git_arg_is_remote_url :: proc(arg: string, is_remote_pos: bool) -> bool {
 	if len(arg) == 0 do return false
-	if strings.contains(arg, "://") || strings.contains(arg, "@") do return true
+	if strings.contains(arg, "://") || strings.contains(arg, "::") || strings.contains(arg, "@") do return true
 	if arg[0] == '/' || arg[0] == '.' || arg[0] == '~' || arg[0] == '\\' do return true
 	if len(arg) >= 2 && arg[1] == ':' do return true // Windows drive path
-	if col := strings.index_byte(arg, ':'); col > 0 {
+	if col := strings.index_byte(arg, ':'); col >= 0 {
+		// The remote name position itself must never contain ':' (blocks host:repo, ext::, fd::, etc.);
+		// subsequent refspecs (src:dst) still reject host.tld: or path-like targets.
+		if is_remote_pos do return true
 		host := arg[:col]
 		if strings.contains(host, ".") || strings.has_prefix(arg[col + 1:], "/") || strings.has_prefix(arg[col + 1:], "\\") {
 			return true
@@ -460,6 +610,14 @@ plugin_audit_report_destroy :: proc(r: ^Plugin_Audit_Report) {
 	r^ = {}
 }
 
+plugin_safe_arg_text :: proc(s: string) -> bool {
+	if !utf8.valid_string(s) do return false
+	for r in s {
+		if r < 0x20 || r == 0x7f || r == 0xFEFF || plugin_hidden_rune(r) do return false
+	}
+	return true
+}
+
 plugin_hidden_rune :: proc(r: rune) -> bool {
 	// Direction overrides and zero-width characters: code can look like other code with them.
 	if r >= 0x202A && r <= 0x202E do return true
@@ -502,7 +660,9 @@ plugin_audit :: proc(files: []Plugin_File, m: ^Plugin_Manifest) -> (r: Plugin_Au
 	}
 	for f in files {
 		js := strings.has_suffix(f.rel, ".js")
-		if !js && !strings.has_suffix(f.rel, ".md") do continue
+		md := strings.has_suffix(f.rel, ".md")
+		manifest := f.rel == "manifest.json"
+		if !js && !md && !manifest do continue
 		text := string(f.data)
 		if !utf8.valid_string(text) {
 			found(&r, .Not_Text, .Blocked, f.rel)
@@ -513,7 +673,7 @@ plugin_audit :: proc(files: []Plugin_File, m: ^Plugin_Manifest) -> (r: Plugin_Au
 			break
 		}
 		if js do audit_js(&r, f.rel, text)
-		else do audit_skill(&r, f.rel, text)
+		else if md do audit_skill(&r, f.rel, text)
 	}
 	return
 }

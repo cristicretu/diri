@@ -8,6 +8,7 @@ their own terms.
   crate manifests do not carry independent license metadata.
 - `Apache-2.0.txt` covers Apache-2.0 dependencies and the herdr-adapted rules listed in `NOTICE`.
 - `distortion-waves.txt` and `fluid-functionalism.txt` cover the MIT-licensed designs Diri Odin ports.
+- `quickjs-ng.txt` covers QuickJS-NG, vendored in `diri-odin/src/vendor/quickjs/` for plugin tabs.
 
 [`scripts/license-policy.json`](../../scripts/license-policy.json) records the
 reviewed npm packages. The [license check](../../scripts/check-licenses.py) fails when

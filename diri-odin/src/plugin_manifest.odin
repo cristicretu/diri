@@ -66,11 +66,14 @@ plugin_manifest_destroy :: proc(m: ^Plugin_Manifest) {
 // ── Reading it ───────────────────────────────────────────────────────────────
 
 plugin_manifest_parse :: proc(data: []u8) -> (m: Plugin_Manifest, ok: bool, err: string) {
+	fail :: proc(m: ^Plugin_Manifest, why: string) -> (Plugin_Manifest, bool, string) {
+		plugin_manifest_destroy(m)
+		return {}, false, why
+	}
 	if len(data) == 0 || len(data) > 64 << 10 do return {}, false, "manifest.json is empty or larger than 64 KB"
 	val, perr := json.parse(data, parse_integers = true, allocator = context.temp_allocator)
 	obj, is_obj := val.(json.Object)
 	if perr != .None || !is_obj do return {}, false, "manifest.json is not a JSON object"
-	defer if !ok do plugin_manifest_destroy(&m)
 
 	for key in obj {
 		switch key {
@@ -80,37 +83,37 @@ plugin_manifest_parse :: proc(data: []u8) -> (m: Plugin_Manifest, ok: bool, err:
 		}
 	}
 	if v := json_obj_int(obj, "schema_version", PLUGIN_SCHEMA_VERSION); v != PLUGIN_SCHEMA_VERSION {
-		return m, false, fmt.tprintf("manifest.json: schema_version %d needs a newer Diri", v)
+		return fail(&m, fmt.tprintf("manifest.json: schema_version %d needs a newer Diri", v))
 	}
 
 	id, name, version := json_obj_str(obj, "id"), plugin_clean_text(json_obj_str(obj, "name"), 48), json_obj_str(obj, "version")
-	if !plugin_valid_id(id) do return m, false, "manifest.json: \"id\" must be 2 to 48 lowercase letters, digits, - or _"
-	if len(name) == 0 do return m, false, "manifest.json: \"name\" is missing"
-	if !plugin_valid_version(version) do return m, false, "manifest.json: \"version\" must look like 1.0.0"
+	if !plugin_valid_id(id) do return fail(&m, "manifest.json: \"id\" must be 2 to 48 lowercase letters, digits, - or _")
+	if len(name) == 0 do return fail(&m, "manifest.json: \"name\" is missing")
+	if !plugin_valid_version(version) do return fail(&m, "manifest.json: \"version\" must look like 1.0.0")
 	entry := json_obj_str(obj, "entry")
-	if len(entry) > 0 && (!plugin_validate_rel_path(entry) || !strings.has_suffix(entry, ".js")) do return m, false, "manifest.json: \"entry\" must be a .js file in the plugin's folder"
+	if len(entry) > 0 && (!plugin_validate_rel_path(entry) || !strings.has_suffix(entry, ".js")) do return fail(&m, "manifest.json: \"entry\" must be a .js file in the plugin's folder")
 	m.icon = .Puzzle
 	if icon := json_obj_str(obj, "icon"); len(icon) > 0 {
 		i := plugin_icon_by_name(icon)
-		if i < 0 do return m, false, fmt.tprintf("manifest.json: there is no icon named \"%s\"", icon)
+		if i < 0 do return fail(&m, fmt.tprintf("manifest.json: there is no icon named \"%s\"", icon))
 		m.icon = UI_Icon(i)
 	}
 
 	if perms, has := obj["permissions"]; has {
 		list, is_list := perms.(json.Array)
-		if !is_list do return m, false, "manifest.json: \"permissions\" must be a list"
+		if !is_list do return fail(&m, "manifest.json: \"permissions\" must be a list")
 		for item in list {
 			s, is_str := item.(json.String)
-			if !is_str do return m, false, "manifest.json: every permission must be text"
-			if pok, why := plugin_parse_permission(s, &m.perms); !pok do return m, false, why
+			if !is_str do return fail(&m, "manifest.json: every permission must be text")
+			if pok, why := plugin_parse_permission(s, &m.perms); !pok do return fail(&m, why)
 		}
 	}
 	if servers, has := obj["mcpServers"]; has {
 		list, is_map := servers.(json.Object)
-		if !is_map || len(list) > PLUGIN_SERVERS_MAX do return m, false, "manifest.json: \"mcpServers\" must be an object of at most 8 servers"
+		if !is_map || len(list) > PLUGIN_SERVERS_MAX do return fail(&m, "manifest.json: \"mcpServers\" must be an object of at most 8 servers")
 		names, _ := slice.map_keys(list, context.temp_allocator)
 		slice.sort(names)
-		for key in names do if sok, why := plugin_parse_server(key, list[key], &m); !sok do return m, false, why
+		for key in names do if sok, why := plugin_parse_server(key, list[key], &m); !sok do return fail(&m, why)
 	}
 
 	m.id = strings.clone(id)
@@ -125,7 +128,7 @@ plugin_manifest_parse :: proc(data: []u8) -> (m: Plugin_Manifest, ok: bool, err:
 @(private = "file")
 plugin_parse_server :: proc(name: string, v: json.Value, m: ^Plugin_Manifest) -> (ok: bool, err: string) {
 	o, is_obj := v.(json.Object)
-	if !is_obj || !plugin_valid_slug(name) do return false, fmt.tprintf("mcpServers: \"%s\" is not a server", name)
+	if !is_obj || !plugin_valid_slug(name) || name[0] == '_' do return false, fmt.tprintf("mcpServers: \"%s\" is not a server", name)
 	for key in o {
 		switch key {
 		case "url", "command", "args", "type":
@@ -140,14 +143,20 @@ plugin_parse_server :: proc(name: string, v: json.Value, m: ^Plugin_Manifest) ->
 			return false, fmt.tprintf("mcpServers: the url of \"%s\": %s", name, uwhy)
 		}
 	}
+	if len(command) > 0 {
+		if len(command) > 256 || !plugin_safe_arg_text(command) {
+			return false, fmt.tprintf("mcpServers: the command of \"%s\" has characters it can't have", name)
+		}
+	}
 	append(&m.servers, Plugin_Mcp_Server{name = strings.clone(name), url = strings.clone(url), command = strings.clone(command)})
 	s := &m.servers[len(m.servers) - 1]
 	if args, has := o["args"]; has {
 		list, is_list := args.(json.Array)
-		if !is_list do return false, fmt.tprintf("mcpServers: the args of \"%s\" must be a list", name)
+		if !is_list || len(list) > 64 do return false, fmt.tprintf("mcpServers: the args of \"%s\" must be a list of at most 64 items", name)
 		for item in list {
 			a, is_str := item.(json.String)
 			if !is_str do return false, fmt.tprintf("mcpServers: every argument of \"%s\" must be text", name)
+			if len(a) > 1024 || !plugin_safe_arg_text(a) do return false, fmt.tprintf("mcpServers: an argument of \"%s\" is too long or has characters it can't have", name)
 			append(&s.args, strings.clone(a))
 		}
 	}
@@ -218,7 +227,7 @@ plugin_parse_permission :: proc(perm: string, out: ^Plugin_Perm_Spec) -> (ok: bo
 			if !strings.has_prefix(rest, "read:") do return false, fmt.tprintf("there is no permission named \"%s\"", perm)
 			if !plugin_valid_home_folder(rest[len("read:"):]) do return false, fmt.tprintf("the permission \"%s\" must name a folder of one program, such as fs:read:~/notes", perm)
 		case "mcp":
-			if !plugin_valid_slug(rest) do return false, fmt.tprintf("the permission \"%s\" must name one MCP server", perm)
+			if !mcpx_valid_slug(rest) do return false, fmt.tprintf("the permission \"%s\" must name one MCP server", perm)
 		case "exec":
 			if !plugin_valid_slug(rest) do return false, fmt.tprintf("the permission \"%s\" must name one program, without a folder", perm)
 			if plugin_exec_bin_banned(rest) do return false, fmt.tprintf("plugins can't run %s: it could run anything", rest)

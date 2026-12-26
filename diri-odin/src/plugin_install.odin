@@ -570,17 +570,18 @@ plugin_run :: proc(argv: []string, cwd: string, timeout: time.Duration) -> (out,
 	cmd := make([]string, len(argv), context.temp_allocator)
 	copy(cmd, argv)
 	cmd[0] = bin
-	out, code, ok = run_capture_timed(cmd, "", len(cwd) > 0 ? cwd : diri_ensure_data_dir(), env[:], timeout, err_out = &err)
+	out, code, ok = run_capture_timed(cmd, "", len(cwd) > 0 ? cwd : diri_ensure_data_dir(), env[:], timeout, err_out = &err, max_out = 2 << 20, max_err = 64 << 10)
 	return
 }
 
 // git with nothing from the repository's own settings that could run a program.
 plugin_git :: proc(args: []string, cwd: string, timeout := PLUGIN_GIT_TIMEOUT) -> (out, err: string, code: int, ok: bool) {
 	null_dev := ODIN_OS == .Windows ? "NUL" : "/dev/null"
-	argv := make([dynamic]string, 0, len(args) + 16, context.temp_allocator)
+	argv := make([dynamic]string, 0, len(args) + 24, context.temp_allocator)
 	append(&argv, "git", "--no-optional-locks", "--no-pager",
 		"-c", "core.fsmonitor=false", "-c", fmt.tprintf("core.hooksPath=%s", null_dev), "-c", "diff.external=",
-		"-c", "protocol.file.allow=never", "-c", "core.symlinks=false", "-c", "submodule.recurse=false")
+		"-c", "protocol.file.allow=never", "-c", "protocol.ext.allow=never", "-c", "core.sshCommand=false",
+		"-c", "credential.helper=", "-c", "gpg.program=false", "-c", "core.symlinks=false", "-c", "submodule.recurse=false")
 	append(&argv, ..args)
 	return plugin_run(argv[:], cwd, timeout)
 }

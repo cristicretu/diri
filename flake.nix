@@ -145,6 +145,7 @@
               ./diri-odin/build_linux.sh
               ./diri-odin/move
               ./diri-odin/packaging/linux
+              ./diri-odin/plugins
               ./diri-odin/rproto
               ./diri-odin/scripts/helper_manifest.sh
               ./diri-odin/src

@@ -125,6 +125,7 @@ plugin_agents_look :: proc() -> (p: ^Plugin_Agents) {
 // so an agent that is reading one keeps it; the ones nobody uses go when Diri starts.
 @(private = "file")
 skills_copy :: proc(files: []Plugin_File, m: ^Plugin_Manifest) -> (s: Plugin_Skills, ok: bool) {
+	if !plugin_perm_has(&m.perms, "skills") do return
 	names := plugin_files_skills(files)
 	if len(names) == 0 do return
 	b := strings.builder_make(context.temp_allocator)

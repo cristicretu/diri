@@ -192,7 +192,12 @@ static void describe(DiriQjs *vm, JSValue exc, char *dst, size_t cap) {
     if (msg) JS_FreeCString(ctx, msg);
     if (!JS_IsObject(exc)) return;
     JSValue st = JS_GetPropertyStr(ctx, exc, "stack");
+    if (JS_IsException(st)) {
+        JS_FreeValue(ctx, JS_GetException(ctx));
+        return;
+    }
     const char *stack = JS_IsString(st) ? JS_ToCString(ctx, st) : NULL;
+    if (JS_IsString(st) && !stack) JS_FreeValue(ctx, JS_GetException(ctx));
     if (stack) {
         const char *open = strchr(stack, '(');
         const char *close = open ? strchr(open, ')') : NULL;
@@ -243,14 +248,22 @@ static int32_t run_jobs(DiriQjs *vm) {
         if (vm->too_long || (n % 32 == 0 && over_budget(ctx, vm))) return failed(vm);
     }
     if (r < 0) return failed(vm); // what a function throws is a rejection: this is time or memory running out
-    for (int i = 0; i < vm->loose_n; i++) {
-        char msg[1024];
-        describe(vm, vm->loose_why[i], msg, sizeof msg);
-        vm->send(vm->user, SEND_ERROR, 0, msg, strlen(msg), "", 0);
-        JS_FreeValue(vm->ctx, vm->loose[i]);
-        JS_FreeValue(vm->ctx, vm->loose_why[i]);
+    // Snapshot and clear before calling describe(), whose toString()/stack getter can run plugin JS
+    // and synchronously invoke on_rejection(is_handled=true) via .catch().
+    JSValue loose[LOOSE_MAX], why[LOOSE_MAX];
+    int loose_n = vm->loose_n;
+    for (int i = 0; i < loose_n; i++) {
+        loose[i] = vm->loose[i];
+        why[i] = vm->loose_why[i];
     }
     vm->loose_n = 0;
+    for (int i = 0; i < loose_n; i++) {
+        char msg[1024];
+        describe(vm, why[i], msg, sizeof msg);
+        vm->send(vm->user, SEND_ERROR, 0, msg, strlen(msg), "", 0);
+        JS_FreeValue(vm->ctx, loose[i]);
+        JS_FreeValue(vm->ctx, why[i]);
+    }
     return 0;
 }
 

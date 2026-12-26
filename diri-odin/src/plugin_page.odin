@@ -308,7 +308,7 @@ plugins_tick :: proc(app: ^App_State, th: ^Theme) {
 // Answers what only the window can: text widths, the text fields, scrolling, and calls that act on it.
 @(private = "file")
 plugin_messages :: proc(app: ^App_State, inst: ^Plugin_Instance) {
-	plugin_proc_take_window(inst.running, &inst.inbox)
+	if len(inst.inbox) < PLUGIN_BACKLOG do plugin_proc_take_window(inst.running, &inst.inbox)
 	if len(inst.inbox) == 0 do return
 	begun := time.tick_now()
 	pos := 0
@@ -354,6 +354,7 @@ plugin_measure :: proc(inst: ^Plugin_Instance, r: ^Wire_Reader, begun: time.Tick
 		style, size, text := wire_get(r, u32), wire_get(r, f32), wire_get_str(r)
 		if i < len(inst.widths) do continue
 		if time.tick_since(begun) > PLUGIN_MEASURE_BUDGET do return false
+		if math.is_nan(size) || math.is_inf(size) do size = 13
 		append(&inst.widths, measure_text(text, clamp(size, 9, 32), PLUGIN_STYLES[min(int(style), len(PLUGIN_STYLES) - 1)]))
 	}
 	b := make([dynamic]u8, context.temp_allocator)

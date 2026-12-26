@@ -15,9 +15,11 @@ import "core:sync"
 import "core:thread"
 import posix "../sysport/posix"
 
-PLUGIN_BACKLOG   :: 4 << 20 // unread bytes either way before the plugin counts as stuck
-PLUGIN_LOG_LINES :: 200
-PLUGIN_IMAGES    :: 4096
+PLUGIN_BACKLOG      :: 4 << 20 // unread bytes either way before the plugin counts as stuck
+PLUGIN_LOG_LINES    :: 200
+PLUGIN_LOG_LINE_MAX :: 4096
+PLUGIN_LOG_FILE_MAX :: 1 << 20
+PLUGIN_IMAGES       :: 4096
 PLUGIN_EXIT_OTHER_BUILD :: 73
 PLUGIN_HOST_BUILD       :: "build:" + DIRI_BUILD_TAG
 
@@ -47,9 +49,10 @@ Plugin_Proc :: struct {
 	has_fresh: bool,
 	cwd:     string, // the project the tab is in
 	side:    string, // what it tells the agent beside it
-	log:     [dynamic]string,
-	logged:  bool, // to its file, in this run
-	stop:    Plugin_Stop,
+	log:       [dynamic]string,
+	logged:    bool, // to its file, in this run
+	log_bytes: int,
+	stop:      Plugin_Stop,
 	detail:  string, // the error, for the plugin's author
 	images:  [dynamic]Plugin_Image, // from fs.image, by number; one stays as long as this does
 	jobs:    [dynamic]^Plugin_Call, // plugin_calls.odin: waiting for a worker
@@ -173,7 +176,8 @@ plugin_proc_end :: proc(p: ^Plugin_Proc, why: Plugin_Stop, detail := "") {
 	if p.fd >= 0 do shutdown(c.int(p.fd), 2)
 }
 
-plugin_proc_log :: proc(p: ^Plugin_Proc, line: string) {
+plugin_proc_log :: proc(p: ^Plugin_Proc, line_in: string) {
+	line := line_in[:utf8_prefix_len(line_in, PLUGIN_LOG_LINE_MAX)]
 	sync.mutex_lock(&p.mu)
 	defer sync.mutex_unlock(&p.mu)
 	if len(p.log) >= PLUGIN_LOG_LINES {
@@ -182,13 +186,15 @@ plugin_proc_log :: proc(p: ^Plugin_Proc, line: string) {
 	}
 	append(&p.log, strings.clone(line))
 	// For whoever is writing it: `diri-odin --plugin log`.
-	if len(p.log_to) == 0 do return
+	if len(p.log_to) == 0 || p.log_bytes >= PLUGIN_LOG_FILE_MAX do return
 	flags := os.File_Flags{.Write, .Create} + (p.logged ? {.Append} : {.Trunc})
 	p.logged = true
 	f, err := os.open(p.log_to, flags, {.Read_User, .Write_User})
 	if err != nil do return
 	defer os.close(f)
-	_, _ = os.write(f, transmute([]u8)fmt.tprintf("%s\n", line))
+	out := fmt.tprintf("%s\n", line)
+	p.log_bytes += len(out)
+	_, _ = os.write(f, transmute([]u8)out)
 }
 
 plugin_log_path :: proc(id: string) -> string {
@@ -454,15 +460,19 @@ plugin_proc_message :: proc(p: ^Plugin_Proc, kind: Plugin_Msg, body, whole: []u8
 		return plugin_proc_to_window(p, whole)
 	case .Context:
 		text := wire_get_str(&r)
+		text = text[:utf8_prefix_len(text, PLUGIN_SIDE_CTX_MAX * 4)]
 		sync.mutex_guard(&p.mu)
 		delete(p.side)
 		p.side = strings.clone(text)
 	case .Log:
 		is_err := wire_get(&r, u32) != 0
-		plugin_proc_log(p, fmt.tprintf("%s%s", is_err ? "error: " : "", wire_get_str(&r)))
+		msg := wire_get_str(&r)
+		msg = msg[:utf8_prefix_len(msg, PLUGIN_LOG_LINE_MAX)]
+		plugin_proc_log(p, fmt.tprintf("%s%s", is_err ? "error: " : "", msg))
 	case .Fault:
 		too_long := bool(wire_get(&r, b32))
 		text := wire_get_str(&r)
+		text = text[:utf8_prefix_len(text, PLUGIN_LOG_LINE_MAX)]
 		plugin_proc_log(p, fmt.tprintf("stopped%s: %s", too_long ? ", it took too long" : "", text))
 		sync.mutex_guard(&p.mu)
 		plugin_proc_end(p, too_long ? .Too_Long : .Error, text)
