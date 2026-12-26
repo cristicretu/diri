@@ -327,12 +327,12 @@ model_trigger_label :: proc(spec: Model_Spec, th: ^Store_Thread) -> string {
 }
 
 // Steps reasoning effort down (dir < 0) or up (dir > 0) through the levels `spec` supports.
-// Returns changed = false when the model supports no effort levels or is already at the end.
-effort_step :: proc(app: ^App_State, spec: Model_Spec, dir: int) -> (next: Effort_Level, changed: bool) {
+// `side`: for the side chat. Returns changed = false when the model supports no effort levels or is already at the end.
+effort_step :: proc(app: ^App_State, spec: Model_Spec, dir: int, side := false) -> (next: Effort_Level, changed: bool) {
 	opts: [16]Effort_Level
 	n := effort_options(spec, &opts)
 	if n <= 1 || dir == 0 do return .Default, false
-	cur := effort_current(app, spec)
+	cur := side ? chat_effort(side_settings(), spec) : effort_current(app, spec)
 	if cur == .Default && spec.default_effort != .Default {
 		cur = spec.default_effort
 	}
@@ -346,7 +346,8 @@ effort_step :: proc(app: ^App_State, spec: Model_Spec, dir: int) -> (next: Effor
 	step := dir > 0 ? 1 : -1
 	ni := clamp(idx + step, 0, n - 1)
 	if ni == idx do return opts[idx], false
-	effort_pick(app, spec, opts[ni])
+	if side do side_effort_pick(spec, opts[ni]) // side_chat.odin
+	else do effort_pick(app, spec, opts[ni])
 	return opts[ni], true
 }
 

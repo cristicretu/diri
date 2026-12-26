@@ -316,7 +316,7 @@ picker_sub_by_id :: proc(agent, id: string) -> (Acp_Model, bool) {
 	return {}, false
 }
 
-picker_rows_for :: proc(cat: []Model_Spec, q_in: string, agent: string, more := false) -> []Picker_Row {
+picker_rows_for :: proc(cat: []Model_Spec, q_in: string, agent: string, more := false, acp := true) -> []Picker_Row {
 	out := make([dynamic]Picker_Row, 0, len(cat) + 8, context.temp_allocator)
 	y: f32 = 0
 	q, _, _ := picker_parse_query(q_in)
@@ -339,7 +339,7 @@ picker_rows_for :: proc(cat: []Model_Spec, q_in: string, agent: string, more := 
 		has_prov: [Agent_Provider]bool
 		for m, i in cat {
 			if m.provider != .Acp && !agent_defaults_enabled(m.provider) do continue
-			if m.provider == .Acp && !agent_defaults_acp_enabled(m.id) do continue
+			if m.provider == .Acp && (!acp || !agent_defaults_acp_enabled(m.id)) do continue
 			has_prov[m.provider] = true
 			if sc, mask := picker_score(q, m.label, provider_name(m.provider), m.id, mln_name_text(mln_name(m))); sc > 0 do append(&hits, Picker_Row{kind = .Model, mi = i, mask = mask, score = sc})
 			if m.provider != .Acp do continue
@@ -357,7 +357,7 @@ picker_rows_for :: proc(cat: []Model_Spec, q_in: string, agent: string, more := 
 		}
 		// "sonnet hi" on the way to "sonnet high": the half-typed level doesn't empty the list.
 		if len(hits) == 0 {
-			if i := strings.last_index_byte(q, ' '); i > 0 && picker_level_prefix(q[i + 1:]) do return picker_rows_for(cat, q[:i], agent)
+			if i := strings.last_index_byte(q, ' '); i > 0 && picker_level_prefix(q[i + 1:]) do return picker_rows_for(cat, q[:i], agent, acp = acp)
 		}
 		picker_rank(hits[:])
 		for h in hits do picker_push(&out, h, &y)
@@ -606,7 +606,7 @@ picker_pick :: proc(cat: []Model_Spec, r: Picker_Row) -> string {
 	case .Model:       return cat[r.mi].id
 	case .Sub:         return strings.concatenate({cat[r.mi].id, "/", r.sub.id}, context.temp_allocator)
 	case .Cli_Default: return model_cli_default_id(r.prov)
-	case .Chosen:      return model_selected_id()
+	case .Chosen:      return mln_selected_id()
 	case .Note, .Back, .Update, .More:
 	}
 	return ""

@@ -339,7 +339,7 @@ test_side_ask_real_process :: proc(t: ^testing.T) {
 	testing.expect(t, len(d.jobs) == 0 && !d.state.threads[0].running && len(d.state.threads[0].messages) == 4, "no turn ran")
 	testing.expect_value(t, d.state.threads[0].claude_sid, "sess-parent")
 
-	testing.expect(t, strings.contains(rig_ask(t, r, "a2", "empty"), SIDE_ASK_FAILED))
+	testing.expect(t, strings.contains(rig_ask(t, r, "a2", "empty"), "Claude couldn't answer."))
 	testing.expect(t, strings.contains(rig_ask(t, r, "a3", "old"), SIDE_ASK_OLD))
 	started := len(rig_argv(r))
 
@@ -352,6 +352,71 @@ test_side_ask_real_process :: proc(t: ^testing.T) {
 	testing.expect(t, th.running && len(th.messages) == 6, "the turn is untouched")
 	testing.expect(t, !strings.contains(th.messages[5].text, "side:"), th.messages[5].text)
 	testing.expect(t, !strings.contains(th.messages[5].text, "w399"), "answered before the turn ended")
+}
+
+// Codex says something on the way, loses the connection once, then answers; "bad" ends in an error.
+@(private = "file")
+SIDE_CODEX :: `import json, os, sys
+here = os.path.dirname(os.path.abspath(__file__))
+a = sys.argv[1:]
+json.dump(a, open(os.path.join(here, "codex.json"), "w"))
+def out(**o): print(json.dumps(o, separators=(",", ":")), flush=True)
+def say(t): out(type="item.completed", item={"id": "i", "type": "agent_message", "text": t})
+out(type="thread.started", thread_id="cx-side")
+say("Let me look.")
+out(type="error", message="Reconnecting... 1/5")
+if a[-1].endswith("bad"): out(type="turn.failed", error={"message": "You've hit your usage limit."})
+else: say("Yes: heron."); out(type="turn.completed", usage={})
+`
+
+// Another model than the session's: Claude in a process of its own at that model, others from the
+// conversation as text. The session stays as it was.
+@(test)
+test_side_ask_another_model :: proc(t: ^testing.T) {
+	sync.mutex_lock(&g_dterm_test_mu)
+	defer sync.mutex_unlock(&g_dterm_test_mu)
+	defer free_all(context.temp_allocator)
+	context.allocator = runtime.default_allocator()
+	r := new(Side_Rig)
+	defer free(r)
+	if !rig_open(r) do return
+	defer rig_close(r)
+	d := &r.d
+	ask :: proc(t: ^testing.T, r: ^Side_Rig, id, question, model, effort: string) -> string {
+		_ = ac_drain(i32(r.fds[0]))
+		daemon_handle_client_line(&r.d, -1, fmt.tprintf(`{{"op":"side_ask","thread_id":"t-1","ask_id":"%s","question":"%s","history":[{{"question":"earlier?","response":"no"}}],"model_id":"%s","effort":"%s","speed":""}}`, id, question, model, effort))
+		testing.expect(t, rig_until(r, proc(d: ^Daemon) -> bool {return len(d.side_asks) == 0}), "answered")
+		for line in strings.split_lines(ac_drain(i32(r.fds[0])), context.temp_allocator) do if strings.contains(line, `"side_answer"`) do return line
+		return ""
+	}
+
+	// The session's own process answers only as itself.
+	testing.expect_value(t, daemon_submit(d, 0, model_spec_by_id("claude-opus-5-5"), "wait", r.dir, nil), Send_Choice.Start)
+	if !testing.expect(t, rig_until(r, proc(d: ^Daemon) -> bool {return len(d.jobs) == 1 && strings.contains(d.state.threads[0].messages[5].text, "w3 ")}), "streaming") do return
+	n := len(rig_argv(r))
+	testing.expect(t, strings.contains(ask(t, r, "b1", "now?", "claude-opus-5-5", ""), `"text":"side:now?:1"`))
+	testing.expect_value(t, len(rig_argv(r)), n)
+	testing.expect(t, strings.contains(ask(t, r, "b2", "now?", "claude-sonnet-5-5", ""), `"text":"side:now?:1"`))
+	args := rig_argv(r)
+	if testing.expect_value(t, len(args), n + 1) do testing.expect(t, strings.contains(args[n], "--model claude-sonnet-5-5") && strings.contains(args[n], "--resume sess-parent") && strings.contains(args[n], "--no-session-persistence"), args[n])
+
+	when ODIN_OS != .Windows {
+		py := fmt.tprintf("%s/codex.py", r.dir)
+		_ = os.write_entire_file(py, transmute([]u8)string(SIDE_CODEX))
+		script := fmt.tprintf("%s/codex", r.dir)
+		_ = os.write_entire_file(script, transmute([]u8)fmt.tprintf("#!/bin/sh\nexec \"%s\" \"%s\" \"$@\"\n", workspace_find_bin("python3"), py))
+		_ = os.chmod(script, os.Permissions_Read_All + os.Permissions_Execute_All + {.Write_User})
+		g_ask_agent_bin_override[.Codex] = strings.clone(script)
+		defer {delete(g_ask_agent_bin_override[.Codex]); g_ask_agent_bin_override[.Codex] = ""}
+		testing.expect_value(t, ask(t, r, "b3", "which bird?", "gpt-6.3-astra", ""), `{"ev":"side_answer","thread_id":"t-1","ask_id":"b3","text":"Yes: heron."}`)
+		raw, _ := os.read_entire_file(fmt.tprintf("%s/codex.json", r.dir), context.temp_allocator)
+		got := string(raw)
+		for want in ([?]string{`"--ephemeral"`, `sandbox_mode=\"read-only\"`, `"gpt-6.3-astra"`, "User: first prompt", "second reply", "Question: earlier?", "Answer: no", "which bird?"}) do testing.expect(t, strings.contains(got, want), want)
+		testing.expect(t, strings.contains(ask(t, r, "b4", "bad", "gpt-6.3-astra", ""), `"error":"You've hit your usage limit."`))
+	}
+	testing.expect(t, strings.contains(ask(t, r, "b5", "x", "acp:opencode", ""), `"error":"Claude couldn't answer."`))
+	th := &d.state.threads[0]
+	testing.expect(t, th.running && len(th.messages) == 6 && th.model_id == "claude-opus-5-5" && th.codex_sid == "", "the session is untouched")
 }
 
 @(test)
@@ -546,7 +611,7 @@ test_side_chat_through_app_frame :: proc(t: ^testing.T) {
 	testing.expect(t, strings.contains(w, `"question":"and then"`) && strings.contains(w, `"history":[{"question":"why account first?","response":"Every query`), w)
 
 	// It failed: Ask again sends the same question.
-	side_answer(SIDE_ASK_FAILED, true)
+	side_answer("Claude couldn't answer.", true)
 	side_frames(&s, 40)
 	if testing.expect(t, g_side.again_r.w > 0) do side_click(&s, g_side.again_r)
 	testing.expect(t, strings.contains(ac_drain(peer), `"question":"and then"`))
@@ -591,6 +656,132 @@ test_side_chat_through_app_frame :: proc(t: ^testing.T) {
 	testing.expect(t, side_chat_showing())
 }
 
+// Models for the picker, like a computer with Claude, Codex, Gemini and OpenCode on it.
+@(private = "file")
+side_models :: proc() -> (prev: ^Model_Bank) {
+	prev = models_bank_published()
+	per: [Agent_Provider][dynamic]Model_Entry
+	for p in Agent_Provider do per[p] = make([dynamic]Model_Entry, 0, 8)
+	all := Effort_Set{.Low, .Medium, .High, .XHigh, .Max}
+	append(&per[.Claude], Model_Entry{id = "claude-opus-5-5", label = "Claude Opus 5.5", provider = .Claude, listed = true, efforts = all, supports = {.Ultracode, .Fast, .Auto}},
+		Model_Entry{id = "claude-sonnet-5-5", label = "Claude Sonnet 5.5", provider = .Claude, listed = true, efforts = all},
+		Model_Entry{id = "claude-haiku-5-5", label = "Claude Haiku 5.5", provider = .Claude, listed = true})
+	append(&per[.Codex], Model_Entry{id = "gpt-6.3-astra", label = "GPT-6.3 Astra", provider = .Codex, listed = true, efforts = {.Low, .Medium, .High, .XHigh}})
+	append(&per[.Gemini], Model_Entry{id = "gemini-4-carbon", label = "Gemini 4 Carbon", provider = .Gemini, listed = true})
+	append(&per[.Acp], Model_Entry{id = "acp:opencode", label = "OpenCode", provider = .Acp, listed = true})
+	st := [Agent_Provider]Model_Provider_Status{.Claude = .Ok, .Codex = .Ok, .Gemini = .Ok, .Grok = .Unavailable, .Acp = .Ok}
+	models_bank_publish(model_bank_build(&per, st, 1, runtime.heap_allocator()))
+	return
+}
+
+// Opens the picker under the side chat's box and keeps these models: opening looks for the CLIs again.
+@(private = "file")
+side_pick_open :: proc(s: ^Shot) {
+	bank := models_bank_published()
+	side_click(s, g_side.model_r)
+	models_bank_publish(bank)
+	side_frames(s, 40)
+}
+
+@(test)
+test_side_chat_picks_its_own_model :: proc(t: ^testing.T) {
+	sync.mutex_lock(&g_dterm_test_mu)
+	defer sync.mutex_unlock(&g_dterm_test_mu)
+	defer free_all(context.temp_allocator)
+	context.allocator = runtime.default_allocator()
+	saved := test_home_save()
+	defer test_home_restore(saved)
+	home := fmt.aprintf("%s/../build/test-homes/side-model-%d", #directory, os.get_pid())
+	wl_remove_tree(home)
+	_ = os.make_directory_all(fmt.tprintf("%s/.diri-odin", home))
+	defer {wl_remove_tree(home); delete(home)}
+	diri_os_wake_owner_only(true)
+	defer diri_os_wake_owner_only(false)
+	os.set_env("HOME", home)
+	if !testing.expect(t, diri_os_headless_init(2.0, 1.0), "headless renderer") do return
+	prev := side_models()
+	defer models_bank_publish(prev)
+	peer, ok := side_app_open(t, home, "dark")
+	defer side_app_close(peer)
+	if !ok do return
+	defer g_app.beh.overlay_count = 0
+	s := Shot{w = 1300, h = 800}
+	_ = side_chat_open(&g_app, "s-inv")
+	side_frames(&s, 20)
+	session :: proc() -> ^Store_Thread {return &g_app.client.state.threads[store_find_thread(&g_app.client.state, "s-inv")]}
+	efforts := strings.clone(session().efforts, context.allocator)
+	defer delete(efforts)
+	composer := strings.clone(model_selected_id())
+	defer delete(composer)
+
+	// Until one is picked it is the session's.
+	testing.expect_value(t, side_model_id(), "claude-opus-5-5")
+	side_pick_open(&s)
+	testing.expect(t, g_mln.side && behavior_is_open(&g_app.beh, ID_MODE_MENU))
+	l := model_line_bounds(g_side.model_r, g_side.pane_r)
+	testing.expectf(t, l.x >= g_side.pane_r.x && l.x + l.w <= g_side.pane_r.x + g_side.pane_r.w, "it stays in the pane: %v %v", l, g_side.pane_r)
+	for tab in mln_tabs(model_catalog_slice()) do testing.expect(t, !strings.has_prefix(tab.key, "acp:"), tab.key)
+	row, listed := model_line_row("claude-sonnet-5-5")
+	if !testing.expect(t, listed) do return
+	testing.expect(t, row.code.w == 0 && row.modes[.Ultracode].w == 0, "it only answers")
+	side_click(&s, Rect{row.hit.x + 10, row.hit.y, 20, row.hit.h})
+	testing.expect_value(t, side_model_id(), "claude-sonnet-5-5")
+	testing.expect(t, !behavior_is_open(&g_app.beh, ID_MODE_MENU) && g_app.beh.focused_id == ID_SIDE_CHAT, "back to the question")
+	side_frames(&s, 30)
+
+	// The level shortcuts, while it is being typed in, are its own.
+	_, stepped := effort_step(&g_app, model_spec_by_id(side_model_id()), 1, side = true)
+	testing.expect(t, stepped)
+	testing.expect_value(t, session().efforts, efforts)
+
+	// Its level with the arrows, and Enter.
+	side_pick_open(&s)
+	was := chat_effort(side_settings(), model_spec_by_id("claude-sonnet-5-5"))
+	side_key_press(&s, .Right)
+	side_key_press(&s, .Enter)
+	now := chat_effort(side_settings(), model_spec_by_id("claude-sonnet-5-5"))
+	testing.expect(t, now != was, "another level")
+	side_frames(&s, 30)
+	w := ac_drain(peer)
+	testing.expect(t, !strings.contains(w, "set_thread_model") && !strings.contains(w, "set_thread_effort"), w)
+	testing.expect_value(t, session().model_id, "claude-opus-5-5")
+	testing.expect_value(t, session().efforts, efforts)
+	testing.expect_value(t, model_selected_id(), composer)
+
+	side_type(&s, "why?")
+	side_key_press(&s, .Enter)
+	w = ac_drain(peer)
+	testing.expect(t, strings.contains(w, fmt.tprintf(`"model_id":"claude-sonnet-5-5","effort":"%s"`, effort_wire(now))), w)
+
+	// Searching leaves out the agents that can't answer one question.
+	side_answer("Because.")
+	side_pick_open(&s)
+	side_type(&s, "open")
+	for r in mln_rows(model_catalog_slice()) do testing.expect(t, model_catalog_slice()[r.mi].provider != .Acp)
+	g_app.beh.overlay_count = 0
+
+	// Codex is asked, and is who couldn't answer.
+	side_model_pick("gpt-6.3-astra")
+	g_app.beh.focused_id = ID_SIDE_CHAT
+	side_frames(&s, 30)
+	side_type(&s, "sure?")
+	side_key_press(&s, .Enter)
+	testing.expect(t, strings.contains(ac_drain(peer), `"model_id":"gpt-6.3-astra"`))
+	th := side_thread("s-inv")
+	testing.expect_value(t, th.items[len(th.items) - 1].by, Agent_Provider.Codex)
+	side_answer("No.")
+
+	// Another session's side chat goes by its own session, and closing the pane takes the names along.
+	select_agent(&g_app, find_agent_idx_by_id(&g_app, "s-nav"))
+	_ = side_chat_open(&g_app, "s-nav")
+	side_frames(&s, 3)
+	testing.expect_value(t, side_model_id(), "claude-opus-5-5")
+	side_pick_open(&s)
+	side_chat_close(&g_app, "s-nav")
+	side_frames(&s, 2)
+	testing.expect(t, !g_mln.side && !behavior_is_open(&g_app.beh, ID_MODE_MENU) && !model_line_showing())
+}
+
 // PNGs for looking at:
 //   odin test src … -define:SIDE_PNG_OUT=/abs/dir -define:ODIN_TEST_NAMES=diri.test_side_chat_png
 @(test)
@@ -616,6 +807,8 @@ test_side_chat_png :: proc(t: ^testing.T) {
 		p := strings.clone_to_cstring(fmt.tprintf("%s/%s-%s.png", SIDE_PNG_OUT, name, theme), context.temp_allocator)
 		testing.expect(t, diri_os_headless_render_png(p, s.qc, s.w, s.h, &s.bg[0]), name)
 	}
+	prev := side_models()
+	defer models_bank_publish(prev)
 	for theme in ([2]string{"dark", "light"}) {
 		peer, ok := side_app_open(t, home, theme)
 		defer side_app_close(peer)
@@ -637,10 +830,24 @@ test_side_chat_png :: proc(t: ^testing.T) {
 		side_frames(&s, 1, mv[:])
 		png(t, &s, "3c-answer-hover", theme)
 		side_key_press(&s, .Enter)
-		side_answer(SIDE_ASK_FAILED, true)
+		side_answer("Claude couldn't answer.", true)
 		png(t, &s, "4-error", theme)
+		side_pick_open(&s)
+		png(t, &s, "7-picking", theme)
+		row, _ := model_line_row("claude-sonnet-5-5")
+		mv[0].x, mv[0].y = row.hit.x + 20, row.cy
+		side_frames(&s, 1, mv[:])
+		png(t, &s, "7b-another", theme)
+		model_line_go("codex")
+		png(t, &s, "7c-codex", theme)
+		side_model_pick("gpt-6.3-astra")
+		g_app.beh.overlay_count = 0
+		png(t, &s, "7d-picked", theme)
 		s.w = 820
 		png(t, &s, "5-narrow", theme)
+		side_pick_open(&s)
+		png(t, &s, "5b-narrow-picking", theme)
+		g_app.beh.overlay_count = 0
 		s.w = 1300
 		_ = split_put(&g_app, find_agent_idx_by_id(&g_app, "s-nav"), g_app.active_agent, .Right, true)
 		select_agent(&g_app, find_agent_idx_by_id(&g_app, "s-inv"))

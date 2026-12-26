@@ -56,6 +56,7 @@ Mln_Tab :: struct {
 Mln_Held :: enum u8 {None, Tab, Row}
 
 Model_Line :: struct {
+	side:     bool,   // it is the side chat's (side_chat.odin), not the composer's
 	open:     Spring,
 	shown:    bool,   // drawn last frame; the close fades this one out
 	tab:      string,
@@ -115,6 +116,32 @@ mln_field :: proc() -> ^Text_Field {
 	return &p.field
 }
 
+// The chat it chooses for: the open one (nil = a new one), or the side chat's own settings.
+mln_thread :: proc() -> ^Store_Thread {
+	return g_mln.side ? side_settings() : app_active_store_thread(&g_app)
+}
+
+mln_selected_id :: proc() -> string {
+	return g_mln.side ? side_model_id() : model_selected_id()
+}
+
+@(private = "file")
+mln_current :: proc() -> Model_Spec {
+	return model_spec_by_id(mln_selected_id())
+}
+
+@(private = "file")
+mln_level_pick :: proc(spec: Model_Spec, e: Effort_Level) {
+	if g_mln.side do side_effort_pick(spec, e)
+	else do effort_pick(&g_app, spec, e)
+}
+
+// A model it was asked for.
+model_line_take :: proc(app: ^App_State, id: string) {
+	if g_mln.side do side_model_pick(id)
+	else do select_model_id(app, id)
+}
+
 model_line_field :: proc() -> (f: ^Text_Field, ctx_key: i64) {
 	return mln_field(), g_mln.serial
 }
@@ -148,7 +175,7 @@ mln_level_in :: proc(th: ^Store_Thread, spec: Model_Spec) -> Effort_Level {
 
 // The same for the composer in use.
 mln_saved :: proc(spec: Model_Spec) -> Effort_Level {
-	return mln_level_in(app_active_store_thread(&g_app), spec)
+	return mln_level_in(mln_thread(), spec)
 }
 
 mln_step_of :: proc(opts: [16]Effort_Level, n: int, e: Effort_Level) -> int {
@@ -177,6 +204,7 @@ Model_Chip :: struct {
 	code: bool, // Code Mode is on: said after the name
 	modes: Mln_Modes, // the ones it runs with: said after the level
 	live: bool, // the composer in use
+	side: bool, // the side chat's (side_chat.odin)
 	need: Chip_Need, // its agent can't answer yet: says what to do instead (chip_need.odin)
 }
 
@@ -199,7 +227,7 @@ mln_draw_code :: proc(dl: ^Draw_List, name_end: f32, box: Rect, on: bool, col: C
 // Claude's only, and gone from a chat that started without it: it can't be turned on there.
 @(private = "file")
 mln_code_for :: proc(spec: Model_Spec) -> (shown, on, locked: bool) {
-	if spec.provider != .Claude do return
+	if spec.provider != .Claude || g_mln.side do return
 	on, locked = code_mode_current(&g_app)
 	return on || !locked, on, locked
 }
@@ -219,7 +247,7 @@ mln_mode_label :: proc(spec: Model_Spec, m: Mln_Mode) -> string {
 	case .Fast:       return claude_mode_label(.Fast)
 	case .Persistent: return "Persistent"
 	case .Speed:
-		t, on := speed_for_spec(spec, app_active_store_thread(&g_app)) // codex_modes.odin
+		t, on := speed_for_spec(spec, mln_thread()) // codex_modes.odin
 		if !on && len(spec.tiers) > 0 do t = spec.tiers[0]
 		return t.name
 	}
@@ -239,6 +267,13 @@ mln_modes_w :: proc(spec: Model_Spec, offered: Mln_Modes) -> (w: f32) {
 }
 
 mln_modes_for :: proc(spec: Model_Spec) -> (offered, on: Mln_Modes, off: Fast_Off) {
+	if g_mln.side { // it only answers: nothing to split between agents or to keep going
+		if len(spec.tiers) > 0 {
+			offered = {.Speed}
+			if _, sp := speed_for_spec(spec, mln_thread()); sp do on = {.Speed}
+		}
+		return
+	}
 	#partial switch spec.provider {
 	case .Claude:
 		co := claude_modes_offered(spec)
@@ -257,7 +292,7 @@ mln_modes_for :: proc(spec: Model_Spec) -> (offered, on: Mln_Modes, off: Fast_Of
 		}
 		if len(spec.tiers) > 0 {
 			offered += {.Speed}
-			if _, sp := speed_for_spec(spec, app_active_store_thread(&g_app)); sp do on += {.Speed}
+			if _, sp := speed_for_spec(spec, mln_thread()); sp do on += {.Speed}
 		}
 	}
 	return
@@ -269,7 +304,9 @@ mln_mode_toggle :: proc(spec: Model_Spec, m: Mln_Mode) {
 	case .Ultracode:  claude_mode_toggle(&g_app, .Ultracode) // claude_modes.odin
 	case .Fast:       claude_mode_toggle(&g_app, .Fast)
 	case .Persistent: codex_persistent_toggle(&g_app)        // codex_modes.odin
-	case .Speed:      speed_cycle(&g_app, spec)
+	case .Speed:
+		if g_mln.side do side_speed_cycle(spec) // side_chat.odin
+		else do speed_cycle(&g_app, spec)
 	}
 }
 
@@ -279,7 +316,7 @@ mln_mode_tip :: proc(spec: Model_Spec, m: Mln_Mode, off: Fast_Off) -> string {
 	case .Fast:       return claude_mode_tip(.Fast, off)
 	case .Persistent: return "Keeps working until the task is done"
 	case .Speed:
-		t, on := speed_for_spec(spec, app_active_store_thread(&g_app))
+		t, on := speed_for_spec(spec, mln_thread())
 		if !on && len(spec.tiers) > 0 do t = spec.tiers[0]
 		return len(t.desc) > 0 ? t.desc : t.name
 	}
@@ -303,14 +340,17 @@ mln_draw_modes_said :: proc(dl: ^Draw_List, spec: Model_Spec, x0: f32, box: Rect
 	}
 }
 
-model_chip :: proc(spec: Model_Spec, live := false) -> Model_Chip {
+model_chip :: proc(spec: Model_Spec, live := false, side := false) -> Model_Chip {
+	was := g_mln.side // the picker may be open for the other composer
+	g_mln.side = side
+	defer g_mln.side = was
 	on := false
 	modes: Mln_Modes
-	if live && spec.provider == .Claude do on, _ = code_mode_current(&g_app)
+	if live && !side && spec.provider == .Claude do on, _ = code_mode_current(&g_app)
 	if live do _, modes, _ = mln_modes_for(spec)
 	spec := spec
-	if t, fast := speed_for_spec(spec, app_active_store_thread(&g_app)); len(spec.tiers) > 0 do spec.speed = fast ? t.id : SPEED_STANDARD // rest_chip's chat is not the active one when this is drawn
-	return {spec = spec, level = mln_saved(spec), code = on, modes = modes, live = live, need = live ? chip_need_for(&g_app, spec.provider) : .None}
+	if t, fast := speed_for_spec(spec, mln_thread()); len(spec.tiers) > 0 do spec.speed = fast ? t.id : SPEED_STANDARD // rest_chip's chat is not the active one when this is drawn
+	return {spec = spec, level = mln_saved(spec), code = on, modes = modes, live = live, side = side, need = live && !side ? chip_need_for(&g_app, spec.provider) : .None}
 }
 
 @(private = "file")
@@ -409,7 +449,7 @@ model_chip_fit_w :: proc(c: Model_Chip, room: f32) -> f32 {
 		rest := word_w + code_w + modes_w
 		w = min(mln_text_w(mln_name(c.spec)), room - rest) + rest
 	}
-	return c.live ? chip_eased_w(c.need, w) : w
+	return c.live && !c.side ? chip_eased_w(c.need, w) : w
 }
 
 // The composer's layout with this model in it.
@@ -457,7 +497,7 @@ mln_chip_parts :: proc(c: Model_Chip, room, level_w: f32) -> (word_w, code_w, mo
 draw_model_chip :: proc(dl: ^Draw_List, r: Rect, c: Model_Chip, hot: bool, th: ^Theme) {
 	opts, n, k := mln_chip_level(c)
 	cy := r.y + r.h * 0.5
-	if c.live && g_mln.fly.on do return // on its way (model_line_draw)
+	if c.live && c.side == g_mln.side && g_mln.fly.on do return // on its way (model_line_draw)
 	mln_draw_mark(dl, r.x + COMPOSER_CHIP_LOGO_X, cy, c.spec.logo_id, true, th)
 	x := r.x + COMPOSER_CHIP_LABEL_X
 	right := r.x + r.w - COMPOSER_CHIP_CHEV_W
@@ -498,7 +538,7 @@ mln_tab_of :: proc(cat: []Model_Spec, id: string) -> string {
 // The chosen model's provider first: its logo is the one in the composer.
 mln_tabs :: proc(cat: []Model_Spec) -> []Mln_Tab {
 	out := make([dynamic]Mln_Tab, 0, MLN_TABS, context.temp_allocator)
-	own := mln_tab_of(cat, model_selected_id())
+	own := mln_tab_of(cat, mln_selected_id())
 	for pass in 0 ..< 2 {
 		for prov in Agent_Provider {
 			key := provider_name(prov)
@@ -512,7 +552,7 @@ mln_tabs :: proc(cat: []Model_Spec) -> []Mln_Tab {
 			}
 			append(&out, Mln_Tab{key, agent_provider_label(prov), model_logo_for_provider(prov)})
 		}
-		for m in cat do if m.provider == .Acp && (m.id == own) == (pass == 0) && (pass == 0 || agent_defaults_acp_enabled(m.id)) && len(out) < MLN_TABS do append(&out, Mln_Tab{m.id, m.label, m.logo_id})
+		if !g_mln.side do for m in cat do if m.provider == .Acp && (m.id == own) == (pass == 0) && (pass == 0 || agent_defaults_acp_enabled(m.id)) && len(out) < MLN_TABS do append(&out, Mln_Tab{m.id, m.label, m.logo_id})
 	}
 	return out[:]
 }
@@ -520,7 +560,7 @@ mln_tabs :: proc(cat: []Model_Spec) -> []Mln_Tab {
 // The model of `tab` that ran last: the chosen one, else the newest chat's.
 @(private = "file")
 mln_last :: proc(cat: []Model_Spec, tab: string) -> string {
-	sel := model_selected_id()
+	sel := mln_selected_id()
 	if mln_tab_of(cat, sel) == tab do return sel
 	best := ""
 	at: i64
@@ -575,7 +615,7 @@ mln_rows_for :: proc(cat: []Model_Spec, tab: string) -> []Picker_Row {
 	}
 	// A chat can run on a model the list no longer has (an older one, a dated ID): it is still the one
 	// in use. A listed model of the same name is the same model.
-	if sel := model_selected_id(); mln_tab_of(cat, sel) == tab {
+	if sel := mln_selected_id(); mln_tab_of(cat, sel) == tab {
 		listed := false
 		for r in out do if picker_pick(cat, r) == sel {listed = true; break}
 		if !listed {
@@ -596,7 +636,7 @@ mln_rows_for :: proc(cat: []Model_Spec, tab: string) -> []Picker_Row {
 
 mln_rows :: proc(cat: []Model_Spec) -> []Picker_Row {
 	p := &g_mln
-	if q := mln_query(); len(q) > 0 do return picker_rows_for(cat, q, "")
+	if q := mln_query(); len(q) > 0 do return picker_rows_for(cat, q, "", acp = !p.side)
 	return mln_rows_for(cat, p.tab)
 }
 
@@ -609,7 +649,7 @@ mln_spec :: proc(cat: []Model_Spec, r: Picker_Row) -> Model_Spec {
 	case .Cli_Default:
 		return model_cli_default_spec(r.prov)
 	case .Chosen:
-		return model_spec_by_id(model_selected_id())
+		return model_spec_by_id(mln_selected_id())
 	case .Sub:
 		return Model_Spec{id = picker_pick(cat, r), provider = .Acp, logo_id = cat[r.mi].logo_id, efforts = r.sub.efforts}
 	case .Note, .Back, .Update, .More:
@@ -637,7 +677,7 @@ mln_take :: proc(cat: []Model_Spec, r: Picker_Row, hot: bool) -> string {
 	mln_fly_from(cat, pick)
 	spec := mln_spec(cat, r)
 	if _, n := mln_steps(spec); n > 0 {
-		if lv := mln_row_level(spec, hot); lv != mln_saved(spec) do effort_pick(&g_app, spec, lv)
+		if lv := mln_row_level(spec, hot); lv != mln_saved(spec) do mln_level_pick(spec, lv)
 	}
 	return pick
 }
@@ -650,7 +690,7 @@ mln_fly_from :: proc(cat: []Model_Spec, pick: string) {
 	l := mln_layout(cat, rows)
 	f := &p.fly
 	for r, k in rows do if picker_pick(cat, r) == pick {
-		if (l.own && k == 0) || (p.qn == 0 && pick == model_selected_id()) do return // there already
+		if (l.own && k == 0) || (p.qn == 0 && pick == mln_selected_id()) do return // there already
 		f.on, f.k, f.go = true, k, {value = 1}
 		if g := mln_row_geo(&l, cat, r, k); g.word > 0 do f.word = g.word - g.beside
 		break
@@ -660,7 +700,7 @@ mln_fly_from :: proc(cat: []Model_Spec, pick: string) {
 	f.l = {l.x, l.y0, p.scroll, l.vp, l.own}
 	for tab, i in l.tabs do f.keys[i], f.xs[i] = tab.key, l.tab_x[i]
 	f.n = len(l.tabs)
-	if !l.own && p.qn == 0 do f.was_n = copy(f.was[:], mln_name_text(mln_name(model_current(&g_app))))
+	if !l.own && p.qn == 0 do f.was_n = copy(f.was[:], mln_name_text(mln_name(mln_current())))
 }
 
 // How lit row k is with the highlight at `at`.
@@ -701,7 +741,7 @@ mln_layout :: proc(cat: []Model_Spec, rows: []Picker_Row) -> (l: Mln_Layout) {
 	// pointer. Short of room, in turn: the logos stand closer, the line's
 	// steps close up, then the line, Code Mode, the level and the end of the name give way, and last the
 	// logos that still don't fit (Tab and typing reach those).
-	spec := model_current(&g_app)
+	spec := mln_current()
 	opts, n := mln_steps(spec)
 	name_w := min(MLN_NAME_MAX, mln_text_w(mln_name(spec)))
 	code_w: f32 = 0
@@ -806,7 +846,7 @@ mln_row_name :: proc(cat: []Model_Spec, r: Picker_Row) -> (name: Model_Name, fro
 	case .Cli_Default:
 		name = mln_name(model_cli_default_spec(r.prov))
 	case .Chosen:
-		name = mln_name(model_spec_by_id(model_selected_id()))
+		name = mln_name(model_spec_by_id(mln_selected_id()))
 	case .Note:
 		name.name = model_row_note(r.prov)
 	case .Update:
@@ -924,6 +964,15 @@ model_line_bounds :: proc(trigger, sheet: Rect) -> Rect {
 	return l.bounds
 }
 
+// Where it stands: under the composer's box, or under the side chat's, with that pane as its room.
+// `drawn` and `veil` are what model_line_draw blurs.
+model_line_place :: proc(composer, sheet: Rect, width, height: f32) -> (trigger, room, drawn, veil: Rect) {
+	if !g_mln.side do return composer, sheet, sheet_drawn_rect(sheet, width, height), {}
+	pane := g_side.pane_r
+	if !g_side.docked do return g_side.model_r, pane, pane, {}
+	return g_side.model_r, pane, sheet_drawn_rect(sheet, width, height), Rect{pane.x + 1, pane.y, pane.w - 1, pane.h}
+}
+
 model_line_showing :: proc() -> bool {return g_mln.shown}
 
 // For tests: where things are, in this frame's layout.
@@ -962,15 +1011,15 @@ model_line_highlighted :: proc() -> string {
 
 // ── Input ───────────────────────────────────────────────────────────────────
 
-model_line_open :: proc(x, y: f32, pressed := false) {
+model_line_open :: proc(x, y: f32, pressed := false, side := false) {
 	models_check_acp()     // off the main thread: the names show at once, a new agent joins them
 	models_refresh_maybe() // retries missing CLIs on background thread (rate-limited by MODEL_RETRY_SECS)
 	p := &g_mln
 	was, trigger, sheet, serial := p.open, p.trigger, p.sheet, p.serial + 1
-	p^ = {at = 0, look = -1, serial = serial, open = was, trigger = trigger, sheet = sheet, swap = spring_init(1)}
+	p^ = {side = side, at = 0, look = -1, serial = serial, open = was, trigger = trigger, sheet = sheet, swap = spring_init(1)}
 	p.field.ext = p.query[:]
 	p.open.target = 1
-	p.tab = mln_tab_of(model_catalog_slice(), model_selected_id())
+	p.tab = mln_tab_of(model_catalog_slice(), mln_selected_id())
 	p.glow = {}
 	p.seed, p.seeded, p.carry = {x, y}, pressed, pressed
 }
@@ -1338,7 +1387,7 @@ model_line_event :: proc(ev_in: Event) -> (pick: string, used, close: bool) {
 		if n == 0 do break
 		e := opts[clamp(mln_step_of(opts, n, mln_row_level(spec, true)) + (ev.key == .Right ? 1 : -1), 0, n - 1)]
 		p.look = -1
-		if spec.id == model_selected_id() && f.len == 0 do effort_pick(&g_app, spec, e)
+		if spec.id == mln_selected_id() && f.len == 0 do mln_level_pick(spec, e)
 		else do p.pend, p.has_pend = e, true
 	case .Home, .End:
 		if f.len > 0 {
@@ -1409,8 +1458,9 @@ mln_query_changed :: proc(cat: []Model_Spec) {
 // ── Drawing ─────────────────────────────────────────────────────────────────
 
 // Every frame while open, and with open = false after it closes until it has faded. True: it moves.
-// `drawn` is the pane as it is drawn, which off macOS goes past the window's edges: all of it is blurred.
-model_line_draw :: proc(dl: ^Draw_List, trigger, sheet, drawn: Rect, mx, my: f32, th: ^Theme, dt: f32, open: bool, out_ime_rect: ^[4]f32 = nil) -> (anim: bool) {
+// `drawn` is the pane as it is drawn, which off macOS goes past the window's edges: all of it is blurred,
+// or `veil` alone.
+model_line_draw :: proc(dl: ^Draw_List, trigger, sheet, drawn: Rect, mx, my: f32, th: ^Theme, dt: f32, open: bool, out_ime_rect: ^[4]f32 = nil, veil := Rect{}) -> (anim: bool) {
 	p := &g_mln
 	p.trigger = trigger
 	if !open && !p.shown do return false
@@ -1443,7 +1493,7 @@ model_line_draw :: proc(dl: ^Draw_List, trigger, sheet, drawn: Rect, mx, my: f32
 	l := mln_layout(cat, rows)
 	mln_clamp(&l, len(rows))
 	if f.k > 0 || f.n > 0 do if !open do l.x, l.y0, p.scroll, l.vp, l.own = f.l.x, f.l.y0, f.l.scroll, f.l.vp, f.l.own
-	composer_blur_veil(dl, drawn, o, th)
+	composer_blur_veil(dl, drawn, o, th, veil)
 	p.glow.target = f32(p.at)
 	if still do p.glow.value = p.glow.target
 	anim |= spring_step(&p.glow, dt, MLN_GLOW_S)
@@ -1499,8 +1549,8 @@ model_line_draw :: proc(dl: ^Draw_List, trigger, sheet, drawn: Rect, mx, my: f32
 
 	// The one that was taken, on its way
 	if f.on || (!open && f.n > 0) {
-		spec := model_current(&g_app)
-		c := model_chip(spec, true)
+		spec := mln_current()
+		c := model_chip(spec, true, p.side)
 		e := f.go.value
 		x1, y1 := trigger.x + COMPOSER_CHIP_LABEL_X, trigger.y + (trigger.h - MLN_ROW) * 0.5
 		s := dl.count
@@ -1544,7 +1594,7 @@ model_line_draw :: proc(dl: ^Draw_List, trigger, sheet, drawn: Rect, mx, my: f32
 	} else {
 		if !own && (open || f.n == 0) {
 			r := Rect{trigger.x + COMPOSER_CHIP_LABEL_X, trigger.y, trigger.w, trigger.h}
-			spec := model_current(&g_app)
+			spec := mln_current()
 			_, code, _ := mln_code_for(spec)
 			opts, n := mln_steps(spec)
 			foot := mln_foot_geo(&l, cat)

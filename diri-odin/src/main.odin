@@ -4683,7 +4683,10 @@ app_frame :: proc "c" (
 
 	// Overlays: only build overlay item lists when their overlay is open (zero wasted per-frame work!)
 	mode_popup_r: Rect
-	if behavior_is_open(&g_app.beh, ID_MODE_MENU) || model_line_showing() do mode_popup_r = model_line_bounds(mode_btn_r, sheet) // model_line.odin
+	if behavior_is_open(&g_app.beh, ID_MODE_MENU) || model_line_showing() {
+		mln_trigger, mln_sheet, _, _ := model_line_place(mode_btn_r, sheet, width, height)
+		mode_popup_r = model_line_bounds(mln_trigger, mln_sheet) // model_line.odin
+	}
 
 	picker_items: [MAX_PICKER_ITEMS]Launcher_Item
 	picker_count := behavior_is_open(&g_app.beh, ID_PROJECT_PICKER_MENU) ? launchers_build_project_picker(&g_app.launchers, g_app.locale, &picker_items) : 0
@@ -5065,7 +5068,7 @@ app_frame :: proc "c" (
 			g_app.mouse_down = false
 			sidebar_nav_mouse_up(&g_app)
 			if pick := model_line_release(ev.x, ev.y); len(pick) > 0 && behavior_is_open(&g_app.beh, ID_MODE_MENU) {
-				select_model_id(&g_app, pick)
+				model_line_take(&g_app, pick)
 				behavior_dismiss_top(&g_app.beh)
 			}
 			update_note_mouse_up(&g_app, ev.x, ev.y) // update_ready.odin
@@ -5713,8 +5716,10 @@ app_frame :: proc "c" (
 				_ = chat_jump_turn(&g_app, 1, chat_vp.h) // turn_nav.odin
 				continue
 			case .Effort_Decrease, .Effort_Increase:
-				if next_e, changed := effort_step(&g_app, model_current(&g_app), kc == .Effort_Increase ? 1 : -1); changed {
-					effort_toast_show(next_e, model_current(&g_app))
+				on_side := side_chat_showing() && g_app.beh.focused_id == ID_SIDE_CHAT
+				step_spec := on_side ? model_spec_by_id(side_model_id()) : model_current(&g_app)
+				if next_e, changed := effort_step(&g_app, step_spec, kc == .Effort_Increase ? 1 : -1, on_side); changed {
+					effort_toast_show(next_e, step_spec)
 				}
 				continue
 			case .Sidebar_Toggle:
@@ -5898,7 +5903,7 @@ app_frame :: proc "c" (
 			}
 			if top, has_top := behavior_top_overlay(&g_app.beh); has_top && top.id == ID_MODE_MENU {
 				if pick, used, close := model_line_event(ev); used {
-					if len(pick) > 0 do select_model_id(&g_app, pick)
+					if len(pick) > 0 do model_line_take(&g_app, pick)
 					if len(pick) > 0 || close do behavior_dismiss_top(&g_app.beh)
 					continue
 				}
@@ -5918,7 +5923,7 @@ app_frame :: proc "c" (
 				case ID_CMD_MENU:
 					if n >= 0 && n < cmd_count do execute_command(&g_app, cmd_entries[n], set_g.dlg_r, sg.settings_r, want_split)
 				case ID_MODE_MENU:
-					if n >= 0 && n < len(model_cat) do select_model_idx(&g_app, n)
+					if n >= 0 && n < len(model_cat) do model_line_take(&g_app, model_cat[n].id)
 				case ID_SETTINGS_SELECT_MENU:
 					if n >= 0 && n < sel_opt_count do apply_settings_select(&g_app, g_app.settings_select, n)
 				case ID_CONTEXT_MENU:
@@ -6196,7 +6201,7 @@ app_frame :: proc "c" (
 					}
 				case ID_MODE_MENU:
 					pick, close := model_line_click(ev.x, ev.y, int(ev.key), ev.mods)
-					if len(pick) > 0 do select_model_id(&g_app, pick)
+					if len(pick) > 0 do model_line_take(&g_app, pick)
 					if len(pick) > 0 || close do behavior_dismiss_top(&g_app.beh)
 				case ID_CONTEXT_MENU:
 					for i in 0 ..< ctx_count {
@@ -7579,7 +7584,7 @@ app_frame :: proc "c" (
 						_, pc_att_r, pc_mode_r, _ = draw_ff_input_message(
 							&dl, p_comp, &g_app.composer_field, p_ph, model_trigger_label(cur_model, app_active_store_thread(&g_app)), cur_model.logo_id, comp.stop,
 							!blocked && g_app.beh.focused_id == ID_COMPOSER_INPUT,
-							behavior_is_open(&g_app.beh, ID_MODE_MENU),
+							behavior_is_open(&g_app.beh, ID_MODE_MENU) && !g_mln.side,
 							g_app.send_btn_scale.value,
 							&th, g_app.size_tier, mx, my, blocked, out_ime_rect,
 							g_app.composer_attachments[:], &g_app.composer_att_hit,
@@ -7593,7 +7598,7 @@ app_frame :: proc "c" (
 						_, _, _, pc_send_r = draw_ff_input_message(
 							&dl, cgo_whole(p_cgo_r), &g_app.composer_field, cgo_placeholder(&g_app, p_ph), model_trigger_label(cur_model, app_active_store_thread(&g_app)), cur_model.logo_id, comp.stop && !cgo_away(&g_app),
 							!blocked && g_app.beh.focused_id == ID_COMPOSER_INPUT,
-							behavior_is_open(&g_app.beh, ID_MODE_MENU),
+							behavior_is_open(&g_app.beh, ID_MODE_MENU) && !g_mln.side,
 							g_app.send_btn_scale.value,
 							&th, g_app.size_tier, cgo_dragging() ? -1e6 : mx, my, blocked, out_ime_rect,
 							g_app.composer_attachments[:], &g_app.composer_att_hit,
@@ -7605,7 +7610,7 @@ app_frame :: proc "c" (
 						_, pc_att_r, pc_mode_r, pc_send_r = draw_ff_input_message(
 							&dl, p_comp, &g_app.composer_field, p_ph, model_trigger_label(cur_model, app_active_store_thread(&g_app)), cur_model.logo_id, comp.stop && !cgo_has_notes(),
 							!blocked && g_app.beh.focused_id == ID_COMPOSER_INPUT,
-							behavior_is_open(&g_app.beh, ID_MODE_MENU),
+							behavior_is_open(&g_app.beh, ID_MODE_MENU) && !g_mln.side,
 							g_app.send_btn_scale.value,
 							&th, g_app.size_tier, mx, my, blocked, out_ime_rect,
 							g_app.composer_attachments[:], &g_app.composer_att_hit,
@@ -7902,7 +7907,7 @@ app_frame :: proc "c" (
 				_, c_att_r, drawn_mode_r, _ = draw_ff_input_message(
 					&dl, comp_r, &g_app.composer_field, ph, model_trigger_label(cur_model, app_active_store_thread(&g_app)), cur_model.logo_id, comp.stop,
 					!blocked && g_app.beh.focused_id == ID_COMPOSER_INPUT,
-					behavior_is_open(&g_app.beh, ID_MODE_MENU),
+					behavior_is_open(&g_app.beh, ID_MODE_MENU) && !g_mln.side,
 					g_app.send_btn_scale.value,
 					&th, g_app.size_tier, mx, my, blocked, out_ime_rect,
 					g_app.composer_attachments[:], &g_app.composer_att_hit,
@@ -7916,7 +7921,7 @@ app_frame :: proc "c" (
 				input_r, _, _, c_send_r = draw_ff_input_message(
 					&dl, cgo_whole(cgo_r), &g_app.composer_field, cgo_placeholder(&g_app, ph), model_trigger_label(cur_model, app_active_store_thread(&g_app)), cur_model.logo_id, comp.stop && !cgo_away(&g_app),
 					!blocked && g_app.beh.focused_id == ID_COMPOSER_INPUT,
-					behavior_is_open(&g_app.beh, ID_MODE_MENU),
+					behavior_is_open(&g_app.beh, ID_MODE_MENU) && !g_mln.side,
 					g_app.send_btn_scale.value,
 					&th, g_app.size_tier, cgo_dragging() ? -1e6 : mx, my, blocked, out_ime_rect,
 					g_app.composer_attachments[:], &g_app.composer_att_hit,
@@ -7928,7 +7933,7 @@ app_frame :: proc "c" (
 				input_r, c_att_r, drawn_mode_r, c_send_r = draw_ff_input_message(
 					&dl, comp_r, &g_app.composer_field, ph, model_trigger_label(cur_model, app_active_store_thread(&g_app)), cur_model.logo_id, comp.stop && !cgo_has_notes(),
 					!blocked && g_app.beh.focused_id == ID_COMPOSER_INPUT,
-					behavior_is_open(&g_app.beh, ID_MODE_MENU),
+					behavior_is_open(&g_app.beh, ID_MODE_MENU) && !g_mln.side,
 					g_app.send_btn_scale.value,
 					&th, g_app.size_tier, mx, my, blocked, out_ime_rect,
 					g_app.composer_attachments[:], &g_app.composer_att_hit,
@@ -8279,7 +8284,8 @@ app_frame :: proc "c" (
 
 		switch ov.id {
 		case ID_MODE_MENU:
-			anim |= model_line_draw(&dl, mode_btn_r, sheet, sheet_drawn_rect(sheet, width, height), mx, my, &th, dt, true, out_ime_rect) // its own entrance, not overlay_scale
+			mln_trigger, mln_sheet, mln_drawn, mln_veil := model_line_place(mode_btn_r, sheet, width, height)
+			anim |= model_line_draw(&dl, mln_trigger, mln_sheet, mln_drawn, mx, my, &th, dt, true, out_ime_rect, mln_veil) // its own entrance, not overlay_scale
 
 		case ID_CMD_MENU:
 			draw_rect(&dl, Rect{0, 0, width, height}, th.backdrop)
@@ -8735,7 +8741,8 @@ app_frame :: proc "c" (
 	cloud_tick(&g_app, is_home) // remote_cloud.odin
 	// The model picker fades out after it closes.
 	if !behavior_is_open(&g_app.beh, ID_MODE_MENU) {
-		anim |= model_line_draw(&dl, mode_btn_r, sheet, sheet_drawn_rect(sheet, width, height), LAYER_AWAY, LAYER_AWAY, &th, dt, false)
+		mln_trigger, mln_sheet, mln_drawn, mln_veil := model_line_place(mode_btn_r, sheet, width, height)
+		anim |= model_line_draw(&dl, mln_trigger, mln_sheet, mln_drawn, LAYER_AWAY, LAYER_AWAY, &th, dt, false, nil, mln_veil)
 	}
 
 	anim |= rename_frame_end(&g_app, out_ime_rect) // session_rename.odin
