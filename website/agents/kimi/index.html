@@ -6,11 +6,12 @@
   <meta name="color-scheme" content="dark light">
   <meta name="theme-color" content="#0f0f10" media="(prefers-color-scheme: dark)">
   <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
-  <title>Kimi on your Mac, several at once · Diri</title>
+  <title>Run Kimi in parallel on Mac, Linux and Windows · Diri</title>
   <meta name="description" content="Run several Kimi sessions side by side in Diri, as chats or in terminals. How to install it, start it, and see when one needs you.">
   <meta name="robots" content="index, follow, max-image-preview:large">
   <link rel="canonical" href="https://diri.sh/agents/kimi/">
   <link rel="alternate" type="text/markdown" href="/agents/kimi.md">
+  <link rel="describedby" type="text/markdown" href="/llms.txt">
   <meta property="og:type" content="article">
   <meta property="og:site_name" content="Diri">
   <meta property="og:title" content="Run Kimi in parallel">
@@ -27,7 +28,7 @@
   <link rel="stylesheet" href="/guides.css">
   <link rel="stylesheet" href="/docs.css">
   <script src="/docs.js" defer></script>
-  <script type="application/ld+json">{"@context":"https://schema.org","@type":"TechArticle","headline":"Run Kimi in parallel","description":"Run several Kimi sessions side by side in Diri, as chats or in terminals. How to install it, start it, and see when one needs you.","url":"https://diri.sh/agents/kimi/","inLanguage":"en","dateModified":"2026-12-11","publisher":{"@type":"Organization","name":"Diri","url":"https://diri.sh/"},"about":{"@type":"SoftwareApplication","name":"Kimi"}}</script>
+  <script type="application/ld+json">{"@context":"https://schema.org","@graph":[{"@type":"TechArticle","headline":"Run Kimi in parallel","description":"Run several Kimi sessions side by side in Diri, as chats or in terminals. How to install it, start it, and see when one needs you.","url":"https://diri.sh/agents/kimi/","inLanguage":"en","dateModified":"2026-12-26","publisher":{"@type":"Organization","name":"Diri","url":"https://diri.sh/"},"about":{"@type":"SoftwareApplication","name":"Kimi"}},{"@type":"FAQPage","mainEntity":[{"@type":"Question","name":"Does Diri need its own Kimi account?","acceptedAnswer":{"@type":"Answer","text":"No. Kimi uses its own sign-in, and you pay for it as you do today. Diri has no account of its own."}},{"@type":"Question","name":"What happens when I quit Diri?","acceptedAnswer":{"@type":"Answer","text":"Kimi keeps working. Open Diri again and the session is where you left it."}},{"@type":"Question","name":"Can I run several at once?","acceptedAnswer":{"@type":"Answer","text":"Yes. Start as many sessions as you like. Give each its own worktree when they change the same project, so they don’t edit the same files. See Changes and branches."}},{"@type":"Question","name":"Can Kimi run on another machine?","acceptedAnswer":{"@type":"Answer","text":"In a terminal, yes, on any machine you can reach over SSH with Kimi installed. Chats with Kimi run locally only. See Remote hosts."}}]},{"@type":"BreadcrumbList","itemListElement":[{"@type":"ListItem","position":1,"name":"Home","item":"https://diri.sh/"},{"@type":"ListItem","position":2,"name":"Agents","item":"https://diri.sh/agents/"},{"@type":"ListItem","position":3,"name":"Kimi","item":"https://diri.sh/agents/kimi/"}]}]}</script>
   <script type="module" src="/stats.js"></script>
 </head>
 <body class="guide-page article-page">
@@ -67,7 +68,7 @@
 <h3 id="can-i-run-several-at-once"><a class="anchor" href="#can-i-run-several-at-once" aria-hidden="true" tabindex="-1">#</a>Can I run several at once?</h3>
 <p>Yes. Start as many sessions as you like. Give each its own worktree when they change the same project, so they don’t edit the same files. See <a href="/docs/worktrees/">Changes and branches</a>.</p>
 <h3 id="can-kimi-run-on-another-machine"><a class="anchor" href="#can-kimi-run-on-another-machine" aria-hidden="true" tabindex="-1">#</a>Can Kimi run on another machine?</h3>
-<p>In a terminal, yes, on any machine you can reach over SSH with Kimi installed. Chats with Kimi run on your Mac only. See <a href="/docs/remote-hosts/">Remote hosts</a>.</p>
+<p>In a terminal, yes, on any machine you can reach over SSH with Kimi installed. Chats with Kimi run locally only. See <a href="/docs/remote-hosts/">Remote hosts</a>.</p>
 <h2 id="other-agents"><a class="anchor" href="#other-agents" aria-hidden="true" tabindex="-1">#</a>Other agents</h2>
 <p><a href="/agents/claude-code/">Claude Code</a> · <a href="/agents/codex/">Codex</a> · <a href="/agents/cursor/">Cursor</a> · <a href="/agents/antigravity/">Antigravity</a> · <a href="/agents/gemini/">Gemini CLI</a> · <a href="/agents/opencode/">OpenCode</a> · <a href="/agents/copilot/">Copilot CLI</a> · <a href="/agents/pi/">Pi</a> · <a href="/agents/">All agents</a></p>
         <aside class="install-box">

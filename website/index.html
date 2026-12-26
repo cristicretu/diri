@@ -9,6 +9,8 @@
   <meta name="description" content="The real Claude Code, Codex and Gemini in chats and real terminals. Opens in 80 ms, 114 MB at rest, and keeps agents running through updates.">
   <meta name="robots" content="index, follow, max-image-preview:large">
   <link rel="canonical" href="https://diri.sh/">
+  <link rel="alternate" type="text/markdown" href="/index.md">
+  <link rel="describedby" type="text/markdown" href="/llms.txt">
   <meta property="og:type" content="website">
   <meta property="og:site_name" content="Diri">
   <meta property="og:locale" content="en_US">
@@ -66,12 +68,41 @@
       "inLanguage": "en"
     },
     {
+      "@type": "Organization",
+      "@id": "https://diri.sh/#org",
+      "name": "Diri",
+      "url": "https://diri.sh/",
+      "logo": "https://diri.sh/apple-touch-icon.png",
+      "sameAs": [
+        "https://github.com/cristicretu/diri"
+      ],
+      "founder": {
+        "@type": "Person",
+        "name": "Cristian Crețu",
+        "url": "https://cretu.dev"
+      }
+    },
+    {
       "@type": "SoftwareApplication",
       "@id": "https://diri.sh/#app",
       "name": "Diri",
+      "alternateName": [
+        "Diri 2",
+        "Diri Odin",
+        "diri.sh"
+      ],
       "url": "https://diri.sh/",
       "description": "The real Claude Code, Codex and Gemini in chats and real terminals. Opens in 80 ms, 114 MB at rest, and keeps agents running through updates.",
       "applicationCategory": "DeveloperApplication",
+      "applicationSubCategory": "AI Coding Agent Orchestrator",
+      "softwareVersion": "2.0.18",
+      "inLanguage": [
+        "en",
+        "es",
+        "zh",
+        "ja",
+        "ko"
+      ],
       "operatingSystem": [
         "macOS",
         "iOS",
@@ -81,6 +112,15 @@
       "isAccessibleForFree": true,
       "license": "https://github.com/cristicretu/diri/blob/main/LICENSE",
       "downloadUrl": "https://github.com/cristicretu/diri/releases",
+      "releaseNotes": "https://diri.sh/whats-new/",
+      "installUrl": "https://diri.sh/docs/install/",
+      "softwareHelp": "https://diri.sh/docs/",
+      "author": {
+        "@id": "https://diri.sh/#org"
+      },
+      "publisher": {
+        "@id": "https://diri.sh/#org"
+      },
       "sameAs": [
         "https://github.com/cristicretu/diri"
       ],
@@ -106,6 +146,21 @@
         "Quit or update without stopping running agents"
       ],
       "softwareRequirements": "macOS 14 or newer, Linux (glibc 2.35+), or Windows 10/11"
+    },
+    {
+      "@type": "SoftwareSourceCode",
+      "@id": "https://diri.sh/#source",
+      "name": "Diri source code",
+      "codeRepository": "https://github.com/cristicretu/diri",
+      "programmingLanguage": [
+        "Odin",
+        "Metal",
+        "Swift"
+      ],
+      "license": "https://github.com/cristicretu/diri/blob/main/LICENSE",
+      "targetProduct": {
+        "@id": "https://diri.sh/#app"
+      }
     }
   ]
 }
@@ -139,7 +194,7 @@ page.</div></div>
       <button class="open" type="button" aria-expanded="false" aria-labelledby="feature-speed" aria-describedby="speed-about"></button>
       <div class="more"><h2 id="feature-speed">Opens in<br>80 ms.</h2><p id="speed-about">114 MB at rest, 0.73 MB per thread, 0.14% idle CPU, 120 fps on M4 Max.</p></div>
       <div class="face" aria-hidden="true"><div class="fit">80 ms</div><div class="small">to open</div></div>
-      <nav class="note" aria-label="More about this"><a href="https://github.com/cristicretu/diri/blob/main/diri-odin/docs/bench.md">Benchmarks</a></nav>
+      <nav class="note" aria-label="More about this"><a href="/docs/benchmarks/">Benchmarks</a></nav>
     </section>
     <section class="pane" id="bring" aria-labelledby="feature-bring" style="background:#fff;color:#0a0a0a">
       <button class="open" type="button" aria-expanded="false" aria-labelledby="feature-bring" aria-describedby="bring-about"></button>

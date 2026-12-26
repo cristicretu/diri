@@ -1,8 +1,8 @@
 # Diri
 
-> Diri is a native app for Mac, Linux and Windows that runs the real coding agent CLIs (Claude Code, Codex, Gemini, Cursor and others) on your own accounts, in chats and terminals, with an iPhone app to answer them away from the desk. It has branches, notes, schedules, computer use, SSH hosts, and an MCP server that lets agents start and message other agents. Free and open source (AGPL-3.0).
+> Diri is a free, open-source (AGPL-3.0) native app for macOS, Linux, and Windows—with an iPhone companion app over Tailscale—that runs 21 coding agents (Claude Code, Codex, Gemini CLI, OpenCode, and others) side by side in chats and real terminals on your own accounts. Available in five UI languages (en, es, zh, ja, ko), opens in 80 ms, uses 114.5 MB GUI memory at rest (138.0 MB with daemon), and requires no Diri account and no hosted relay.
 
-Each page is available as Markdown at the URL below. The docs are concatenated in https://diri.sh/llms-full.txt. A read-only docs MCP server is at https://diri.sh/mcp.
+Overview in Markdown: https://diri.sh/index.md. Each page is available as Markdown at the URL below or via `Accept: text/markdown`. The Diri 2.0 docs are concatenated in https://diri.sh/llms-full.txt. A read-only docs MCP server is at https://diri.sh/mcp (server card: https://diri.sh/.well-known/mcp/server-card.json).
 
 
 ## Getting started
@@ -31,6 +31,7 @@ Each page is available as Markdown at the URL below. The docs are concatenated i
 ## Reference
 
 - [Supported agents](https://diri.sh/docs/agents.md): Which coding agents you can chat with in Diri, which run in a terminal, how to install each one, and what each supports.
+- [Benchmarks](https://diri.sh/docs/benchmarks.md): Measured startup time, typing latency, 120 fps scrolling, memory use, idle CPU, token counts, crash recovery and terminal speed for Diri 2.0 on macOS.
 - [MCP server](https://diri.sh/docs/mcp.md): What agents can do in Diri with its built-in tools, which agents get them, how sessions they start are grouped, and the docs server.
 - [MCP tools](https://diri.sh/docs/mcp-tools.md): Every tool agents can use in Diri to open sessions, talk to each other, write notes, set schedules and react to events in other apps.
 - [Write a plugin](https://diri.sh/docs/writing-plugins.md): Make a Diri plugin with a tab, skills or MCP servers. How to start one, its manifest and permissions, and everything its JavaScript can use.
@@ -38,29 +39,9 @@ Each page is available as Markdown at the URL below. The docs are concatenated i
 - [Privacy and security](https://diri.sh/docs/security.md): What Diri sends from your Mac and what stays there, how to turn off usage and crash reports, and how to control what agents can do.
 - [Troubleshooting](https://diri.sh/docs/troubleshooting.md): Find the message Diri shows you and what to do about it, for agents, terminals, remote machines, your iPhone, updates and more.
 
-## Diri 1.0
-
-Docs for the previous version.
-
-- [Diri 1.0 documentation](https://diri.sh/docs/1.0/index.md): How to install diri, run coding agents side by side, keep their work apart, review it, and let agents start and coordinate other agents over MCP.
-- [Install](https://diri.sh/docs/1.0/install.md): How Diri 1.0 updates, where it keeps its data, and how to remove it. Diri 1.0 is no longer offered for download.
-- [Quickstart](https://diri.sh/docs/1.0/quickstart.md): Go from a fresh install to a running agent in diri: install an agent, pick a folder, start a session, read its status, and answer when it asks.
-- [Keyboard shortcuts](https://diri.sh/docs/1.0/keyboard-shortcuts.md): Every diri keyboard shortcut grouped by task, plus which surface wins a contested key, how to rebind, and the Linux equivalents.
-- [Sessions](https://diri.sh/docs/1.0/sessions.md): How diri sessions work: status colors, notifications, the sidebar, searching and resuming past chats, persistence across quits, hibernation and terminal features.
-- [Worktrees and review](https://diri.sh/docs/1.0/worktrees.md): Give each diri agent its own git worktree and branch, review its diff in the Review panel, commit, follow pull request checks, and clean up afterwards.
-- [Notes](https://diri.sh/docs/1.0/notes.md): Write plans and to-dos in diri Notes, hand any to-do to an agent with the note as context, follow its progress live, and let agents write back.
-- [Recipes and schedules](https://diri.sh/docs/1.0/scheduled-tasks.md): Start an agent at a set time with a schedule that catches up after sleep and can wake the Mac, or save a launch as a recipe and rerun it in one click.
-- [Accounts and usage](https://diri.sh/docs/1.0/accounts.md): Save Claude Code and Codex logins as profiles, switch every open tab to another account in one click, and see estimated cost, tokens and plan limits.
-- [MCP server](https://diri.sh/docs/1.0/mcp.md): diri's built-in MCP server lets agents start other agents, assign tracked tasks, wait for results, review diffs and merge branches. Set it up and use it well.
-- [MCP tool reference](https://diri.sh/docs/1.0/mcp-tools.md): Every tool the dirijor MCP server exposes, with its arguments, types and defaults. Generated from the server's own catalog, so it always matches the app.
-- [dirijor CLI](https://diri.sh/docs/1.0/cli.md): Reference for the dirijor command-line tool. List, read, start and drive diri sessions, manage worktrees, layouts and notes, and script diri from a shell.
-- [Supported agents](https://diri.sh/docs/1.0/agents.md): Every coding agent diri ships a manifest for, what each supports for status, resume, fork and MCP, and how to add your own agent with a custom manifest.
-- [Remote hosts](https://diri.sh/docs/1.0/remote-hosts.md): Run agents on your own servers over SSH. diri reuses your OpenSSH setup and needs no tmux, sudo or remote service. Learn what survives a dropped connection.
-- [Security model](https://diri.sh/docs/1.0/security.md): What diri protects and what it does not. Agent privileges, MCP and CLI authority, lineage rules, remote trust, diagnostics and privacy, and how to report a vulnerability.
-- [Troubleshooting](https://diri.sh/docs/1.0/troubleshooting.md): Diagnose diri problems with dirijor doctor, find logs and state on macOS and Linux, fix common agent and remote issues, and file a useful bug report.
-
 ## Agents
 
+- [All supported agents](https://diri.sh/agents/index.md): Every coding agent you can run in Diri, and which work as chats or in a terminal.
 - [Run Claude Code in parallel](https://diri.sh/agents/claude-code.md): Run several Claude Code sessions side by side in Diri, as chats or in terminals. How to install it, start it, and see when one needs you.
 - [Run Codex in parallel](https://diri.sh/agents/codex.md): Run several Codex sessions side by side in Diri, as chats or in terminals. How to install it, start it, and see when one needs you.
 - [Run Cursor in parallel](https://diri.sh/agents/cursor.md): Run several Cursor sessions side by side in Diri, as chats or in terminals. How to install it, start it, and see when one needs you.
@@ -81,24 +62,41 @@ Docs for the previous version.
 - [Run Kiro in parallel](https://diri.sh/agents/kiro.md): Run several Kiro sessions side by side in Diri, as chats or in terminals. How to install it, start it, and see when one needs you.
 - [Run Maki in parallel](https://diri.sh/agents/maki.md): Run several Maki sessions side by side in Diri, in terminals. How to install it, start it, and see when one needs you.
 - [Run Qoder CLI in parallel](https://diri.sh/agents/qoder.md): Run several Qoder CLI sessions side by side in Diri, in terminals. How to install it, start it, and see when one needs you.
-- [Run WhipCode in parallel](https://diri.sh/agents/whipcode.md): Run WhipCode in a plain terminal in Diri on your Mac. How to install it and start it, and what Diri can and can’t show about it.
+- [Run WhipCode in parallel](https://diri.sh/agents/whipcode.md): Run WhipCode in a plain terminal in Diri on Mac, Linux and Windows. How to install it and start it, and what Diri can and can’t show about it.
 
 ## Releases
 
-- [Diri 2.0.18: T3 Code import, Codex Auto reviewer, and signed Windows builds](https://diri.sh/whats-new/2.0.18/): Diri 2.0.18 imports T3 Code chats, adds Codex Auto's reviewer, signs Windows builds via SignPath, and shrinks updates to 2 MB diffs.
-- [Diri 2.0.15: Windows remote hosts, Rex session import, and scale for hundreds of chats](https://diri.sh/whats-new/2.0.15/): Diri 2.0.15 adds Windows PCs as remote SSH hosts, imports Rex sessions alongside herdr, and keeps 500 sessions and long histories responsive.
-- [Diri 2.0.11: Auto-resume across crashes, native Phone pane, and single-pass Liquid Glass](https://diri.sh/whats-new/2.0.11/): Diri 2.0.11 resumes interrupted agent turns after crashes or updates, adds a native Phone pane, and renders single-pass Metal Liquid Glass.
-- [Diri 2.0.9: Rich approval cards, code font settings, and faster long chats](https://diri.sh/whats-new/2.0.9/): Diri 2.0.9 adds rich approval cards with inline diffs and code previews, code font and editor settings, and faster long chats.
-- [Diri 2.0.7: Custom terminal fonts, session canvas, and 114 MB at rest](https://diri.sh/whats-new/2.0.7/): Diri 2.0.7 adds custom terminal fonts, a pinch-out session canvas, and cuts resting memory to 114 MB GUI with 0.14% idle CPU.
-- [Diri 2.0.0: Native Odin and Metal rewrite for Mac, Linux and Windows](https://diri.sh/whats-new/2.0.0/): Diri 2.0.0 is a native Odin and Metal rewrite that opens in 80 ms, adds chats beside real terminals, and ships for Mac, Linux and Windows.
-- [Diri 0.11.6: Teach agents a task in a Mac app](https://diri.sh/whats-new/0.11.6/): Diri 0.11.6 lets an agent learn a task in a Mac app and repeat it, keeps pinned projects in the sidebar, and asks and interrupts less.
-- [Diri 0.11.5: Mermaid diagrams in notes](https://diri.sh/whats-new/0.11.5/): Diri 0.11.5 draws Mermaid diagrams in notes, lets you drag sessions between projects, keeps your selected row visible when you fold, and makes remote sessions sturdier.
-- [Diri 0.11.1: Hold ⌘T for anything new](https://diri.sh/whats-new/0.11.1/): Diri 0.11.1 adds a launch ring on a held ⌘T, find in notes, smoother note scrolling, and safer computer use for agents working side by side.
-- [Diri 0.11.0: Scripting, splits you can read, and nothing lost under load](https://diri.sh/whats-new/0.11.0/): Diri 0.11.0 adds Lua scripting, readable splits and terminal setup import, keeps every byte of a flood, and runs on a faster terminal core.
-- [Diri 0.10.0: Voice, Mac apps, and current model prices](https://diri.sh/whats-new/0.10.0/): Diri 0.10.0 reads finished turns aloud, lets agents use Mac apps in the background, prices new models from LiteLLM, and moves to AGPL-3.0.
-- [Diri 0.9.0: Notes, and to-dos that start agents](https://diri.sh/whats-new/0.9.0/): Diri 0.9.0 adds Notes: plans and to-do lists that sit next to your agents, where any to-do can start an agent with the note as its brief.
+- [All releases](https://diri.sh/whats-new/index.md): Changelog for Diri 2 and earlier versions.
+- [Diri 2.0.18: T3 Code import, Codex Auto reviewer, and signed Windows builds](https://diri.sh/whats-new/2.0.18.md): Diri 2.0.18 imports T3 Code chats, adds Codex Auto's reviewer, signs Windows builds via SignPath, and shrinks updates to 2 MB diffs.
+- [Diri 2.0.15: Windows remote hosts, Rex session import, and scale for hundreds of chats](https://diri.sh/whats-new/2.0.15.md): Diri 2.0.15 adds Windows PCs as remote SSH hosts, imports Rex sessions alongside herdr, and keeps 500 sessions and long histories responsive.
+- [Diri 2.0.11: Auto-resume across crashes, native Phone pane, and single-pass Liquid Glass](https://diri.sh/whats-new/2.0.11.md): Diri 2.0.11 resumes interrupted agent turns after crashes or updates, adds a native Phone pane, and renders single-pass Metal Liquid Glass.
+- [Diri 2.0.9: Rich approval cards, code font settings, and faster long chats](https://diri.sh/whats-new/2.0.9.md): Diri 2.0.9 adds rich approval cards with inline diffs and code previews, code font and editor settings, and faster long chats.
+- [Diri 2.0.7: Custom terminal fonts, session canvas, and 114 MB at rest](https://diri.sh/whats-new/2.0.7.md): Diri 2.0.7 adds custom terminal fonts, a pinch-out session canvas, and cuts resting memory to 114 MB GUI with 0.14% idle CPU.
+- [Diri 2.0.0: Native Odin and Metal rewrite for Mac, Linux and Windows](https://diri.sh/whats-new/2.0.0.md): Diri 2.0.0 is a native Odin and Metal rewrite that opens in 80 ms, adds chats beside real terminals, and ships for Mac, Linux and Windows.
 
 ## Optional
 
 - [Guides](https://diri.sh/guides/): Short walkthroughs with screenshots.
+- [Diri 0.11.6: Teach agents a task in a Mac app](https://diri.sh/whats-new/0.11.6.md): Diri 0.11.6 lets an agent learn a task in a Mac app and repeat it, keeps pinned projects in the sidebar, and asks and interrupts less.
+- [Diri 0.11.5: Mermaid diagrams in notes](https://diri.sh/whats-new/0.11.5.md): Diri 0.11.5 draws Mermaid diagrams in notes, lets you drag sessions between projects, keeps your selected row visible when you fold, and makes remote sessions sturdier.
+- [Diri 0.11.1: Hold ⌘T for anything new](https://diri.sh/whats-new/0.11.1.md): Diri 0.11.1 adds a launch ring on a held ⌘T, find in notes, smoother note scrolling, and safer computer use for agents working side by side.
+- [Diri 0.11.0: Scripting, splits you can read, and nothing lost under load](https://diri.sh/whats-new/0.11.0.md): Diri 0.11.0 adds Lua scripting, readable splits and terminal setup import, keeps every byte of a flood, and runs on a faster terminal core.
+- [Diri 0.10.0: Voice, Mac apps, and current model prices](https://diri.sh/whats-new/0.10.0.md): Diri 0.10.0 reads finished turns aloud, lets agents use Mac apps in the background, prices new models from LiteLLM, and moves to AGPL-3.0.
+- [Diri 0.9.0: Notes, and to-dos that start agents](https://diri.sh/whats-new/0.9.0.md): Diri 0.9.0 adds Notes: plans and to-do lists that sit next to your agents, where any to-do can start an agent with the note as its brief.
+- [Diri 1.0 documentation](https://diri.sh/docs/1.0/index.md): How to install diri, run coding agents side by side, keep their work apart, review it, and let agents start and coordinate other agents over MCP.
+- [Install](https://diri.sh/docs/1.0/install.md): How Diri 1.0 updates, where it keeps its data, and how to remove it. Diri 1.0 is no longer offered for download.
+- [Quickstart](https://diri.sh/docs/1.0/quickstart.md): Go from a fresh install to a running agent in diri: install an agent, pick a folder, start a session, read its status, and answer when it asks.
+- [Keyboard shortcuts](https://diri.sh/docs/1.0/keyboard-shortcuts.md): Every diri keyboard shortcut grouped by task, plus which surface wins a contested key, how to rebind, and the Linux equivalents.
+- [Sessions](https://diri.sh/docs/1.0/sessions.md): How diri sessions work: status colors, notifications, the sidebar, searching and resuming past chats, persistence across quits, hibernation and terminal features.
+- [Worktrees and review](https://diri.sh/docs/1.0/worktrees.md): Give each diri agent its own git worktree and branch, review its diff in the Review panel, commit, follow pull request checks, and clean up afterwards.
+- [Notes](https://diri.sh/docs/1.0/notes.md): Write plans and to-dos in diri Notes, hand any to-do to an agent with the note as context, follow its progress live, and let agents write back.
+- [Recipes and schedules](https://diri.sh/docs/1.0/scheduled-tasks.md): Start an agent at a set time with a schedule that catches up after sleep and can wake the Mac, or save a launch as a recipe and rerun it in one click.
+- [Accounts and usage](https://diri.sh/docs/1.0/accounts.md): Save Claude Code and Codex logins as profiles, switch every open tab to another account in one click, and see estimated cost, tokens and plan limits.
+- [MCP server](https://diri.sh/docs/1.0/mcp.md): diri's built-in MCP server lets agents start other agents, assign tracked tasks, wait for results, review diffs and merge branches. Set it up and use it well.
+- [MCP tool reference](https://diri.sh/docs/1.0/mcp-tools.md): Every tool the dirijor MCP server exposes, with its arguments, types and defaults. Generated from the server's own catalog, so it always matches the app.
+- [dirijor CLI](https://diri.sh/docs/1.0/cli.md): Reference for the dirijor command-line tool. List, read, start and drive diri sessions, manage worktrees, layouts and notes, and script diri from a shell.
+- [Supported agents](https://diri.sh/docs/1.0/agents.md): Every coding agent diri ships a manifest for, what each supports for status, resume, fork and MCP, and how to add your own agent with a custom manifest.
+- [Remote hosts](https://diri.sh/docs/1.0/remote-hosts.md): Run agents on your own servers over SSH. diri reuses your OpenSSH setup and needs no tmux, sudo or remote service. Learn what survives a dropped connection.
+- [Security model](https://diri.sh/docs/1.0/security.md): What diri protects and what it does not. Agent privileges, MCP and CLI authority, lineage rules, remote trust, diagnostics and privacy, and how to report a vulnerability.
+- [Troubleshooting](https://diri.sh/docs/1.0/troubleshooting.md): Diagnose diri problems with dirijor doctor, find logs and state on macOS and Linux, fix common agent and remote issues, and file a useful bug report.
 - [Source code](https://github.com/cristicretu/diri): AGPL-3.0.

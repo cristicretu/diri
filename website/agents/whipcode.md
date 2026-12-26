@@ -1,6 +1,6 @@
 # Run WhipCode in parallel
 
-> Run WhipCode in a plain terminal in Diri on your Mac. How to install it and start it, and what Diri can and can’t show about it.
+> Run WhipCode in a plain terminal in Diri on Mac, Linux and Windows. How to install it and start it, and what Diri can and can’t show about it.
 
 Diri 2.0 has no built-in support for WhipCode. You can run it in a plain terminal, where it works as it does anywhere else, but the sidebar doesn’t show when it needs you.
 

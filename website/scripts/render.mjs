@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 export const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 export const site = 'https://diri.sh';
 export const repo = 'https://github.com/cristicretu/diri';
-export const today = '2026-12-11';
+export const today = '2026-12-26';
 
 export const esc = text => text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 export const slugify = text => text.toLowerCase().replace(/<[^>]+>/g, '').replace(/[`*]/g, '').replace(/&[a-z]+;/g, '').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
@@ -207,6 +207,7 @@ export function article({ url, title, docTitle, description, eyebrow, eyebrowHre
   <meta name="description" content="${esc(description)}">
   <meta name="robots" content="index, follow, max-image-preview:large">
   <link rel="canonical" href="${site}${url}">${raw ? `\n  <link rel="alternate" type="text/markdown" href="${raw}">` : ''}
+  <link rel="describedby" type="text/markdown" href="/llms.txt">
   <meta property="og:type" content="article">
   <meta property="og:site_name" content="Diri">
   <meta property="og:title" content="${esc(title)}">

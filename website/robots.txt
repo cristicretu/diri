@@ -1,3 +1,6 @@
+# AI search and coding agents: https://diri.sh/llms.txt
+# Read-only docs MCP server: https://diri.sh/mcp
+
 User-agent: *
 Allow: /
 

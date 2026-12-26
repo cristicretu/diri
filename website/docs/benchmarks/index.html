@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark light">
+  <meta name="theme-color" content="#0f0f10" media="(prefers-color-scheme: dark)">
+  <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
+  <title>Benchmarks · Diri docs</title>
+  <meta name="description" content="Measured startup time, typing latency, 120 fps scrolling, memory use, idle CPU, token counts, crash recovery and terminal speed for Diri 2.0 on macOS.">
+  <meta name="robots" content="index, follow, max-image-preview:large">
+  <link rel="canonical" href="https://diri.sh/docs/benchmarks/">
+  <link rel="alternate" type="text/markdown" href="/docs/benchmarks.md">
+  <link rel="describedby" type="text/markdown" href="/llms.txt">
+  <meta property="og:type" content="article">
+  <meta property="og:site_name" content="Diri">
+  <meta property="og:title" content="Benchmarks">
+  <meta property="og:description" content="Measured startup time, typing latency, 120 fps scrolling, memory use, idle CPU, token counts, crash recovery and terminal speed for Diri 2.0 on macOS.">
+  <meta property="og:url" content="https://diri.sh/docs/benchmarks/">
+  <meta property="og:image" content="https://diri.sh/og/docs-benchmarks.jpg">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="Benchmarks: diri documentation">
+  <meta name="twitter:card" content="summary_large_image">
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <script src="/nav.js"></script>
+  <link rel="stylesheet" href="/style.css">
+  <link rel="stylesheet" href="/guides.css">
+  <link rel="stylesheet" href="/docs.css">
+  <script src="/docs.js" defer blocking="render"></script>
+  <script type="application/ld+json">{"@context":"https://schema.org","@graph":[{"@type":"TechArticle","headline":"Benchmarks","description":"Measured startup time, typing latency, 120 fps scrolling, memory use, idle CPU, token counts, crash recovery and terminal speed for Diri 2.0 on macOS.","url":"https://diri.sh/docs/benchmarks/","inLanguage":"en","dateModified":"2026-12-26","publisher":{"@type":"Organization","name":"Diri","url":"https://diri.sh/"},"isPartOf":{"@type":"WebSite","name":"Diri","url":"https://diri.sh/"}},{"@type":"BreadcrumbList","itemListElement":[{"@type":"ListItem","position":1,"name":"Home","item":"https://diri.sh/"},{"@type":"ListItem","position":2,"name":"Docs","item":"https://diri.sh/docs/"},{"@type":"ListItem","position":3,"name":"Benchmarks","item":"https://diri.sh/docs/benchmarks/"}]}]}</script>
+  <script type="module" src="/stats.js"></script>
+</head>
+<body class="guide-page docs-page">
+  <a class="skip-link" href="#main">Skip to content</a>
+  <div class="site-wrap">
+    <header class="site-header">
+      <a class="wordmark" href="/" aria-label="Diri home"><span class="brand-mark" aria-hidden="true"></span>Diri</a>
+      <nav class="site-nav" aria-label="Main"><a href="/guides/">Guides</a><a href="/docs/" aria-current="page">Docs</a><a href="/whats-new/">What’s new</a></nav>
+      <div class="header-actions"><a class="github-link" href="https://github.com/cristicretu/diri" aria-label="Diri on GitHub"><span class="icon" data-icon="github" aria-hidden="true"></span><span class="star-count" aria-hidden="true"></span></a><a class="nav-download" href="https://github.com/cristicretu/diri/releases">Download</a></div>
+    </header>
+    <div class="docs-shell">
+      <button class="docs-menu" type="button" aria-expanded="false" aria-controls="docs-sidebar"><span class="icon" data-icon="sidebar" aria-hidden="true"></span>Reference<span class="docs-menu-sep">/</span><strong>Benchmarks</strong></button>
+      <nav class="docs-sidebar" id="docs-sidebar" aria-label="Documentation">
+          <button class="docs-search" type="button" data-open-search><span class="icon" data-icon="search" aria-hidden="true"></span><span>Search docs</span><kbd>⌘K</kbd></button>
+          <div class="docs-group"><div class="docs-group-head">Getting started</div><ul><li><a class="docs-row" href="/docs/"><span class="icon" data-icon="file" aria-hidden="true"></span><span>Introduction</span></a></li><li><a class="docs-row" href="/docs/install/"><span class="icon" data-icon="download" aria-hidden="true"></span><span>Install</span></a></li><li><a class="docs-row" href="/docs/quickstart/"><span class="icon" data-icon="new-agent" aria-hidden="true"></span><span>Quickstart</span></a></li><li><a class="docs-row" href="/docs/keyboard-shortcuts/"><span class="icon" data-icon="keyboard" aria-hidden="true"></span><span>Keyboard shortcuts</span></a></li></ul></div><div class="docs-group"><div class="docs-group-head">Working with agents</div><ul><li><a class="docs-row" href="/docs/chats/"><span class="icon" data-icon="chat" aria-hidden="true"></span><span>Chats</span></a></li><li><a class="docs-row" href="/docs/terminals/"><span class="icon" data-icon="terminal" aria-hidden="true"></span><span>Terminals</span></a></li><li><a class="docs-row" href="/docs/sessions/"><span class="icon" data-icon="sidebar" aria-hidden="true"></span><span>Sessions</span></a></li><li><a class="docs-row" href="/docs/worktrees/"><span class="icon" data-icon="branch" aria-hidden="true"></span><span>Changes and branches</span></a></li><li><a class="docs-row" href="/docs/notes/"><span class="icon" data-icon="note" aria-hidden="true"></span><span>Notes</span></a></li><li><a class="docs-row" href="/docs/scheduled-tasks/"><span class="icon" data-icon="clock" aria-hidden="true"></span><span>Schedules and events</span></a></li><li><a class="docs-row" href="/docs/plugins/"><span class="icon" data-icon="puzzle" aria-hidden="true"></span><span>Plugins</span></a></li></ul></div><div class="docs-group"><div class="docs-group-head">Beyond the window</div><ul><li><a class="docs-row" href="/docs/iphone/"><span class="icon" data-icon="phone" aria-hidden="true"></span><span>iPhone</span></a></li><li><a class="docs-row" href="/docs/remote-hosts/"><span class="icon" data-icon="server" aria-hidden="true"></span><span>Remote machines</span></a></li><li><a class="docs-row" href="/docs/computer-use/"><span class="icon" data-icon="monitor" aria-hidden="true"></span><span>Browser and computer use</span></a></li></ul></div><div class="docs-group"><div class="docs-group-head">Reference</div><ul><li><a class="docs-row" href="/docs/agents/"><span class="icon" data-icon="apps" aria-hidden="true"></span><span>Supported agents</span></a></li><li><a class="docs-row" href="/docs/benchmarks/" aria-current="page"><span class="icon" data-icon="clock" aria-hidden="true"></span><span>Benchmarks</span></a></li><li><a class="docs-row" href="/docs/mcp/"><span class="icon" data-icon="plug" aria-hidden="true"></span><span>MCP server</span></a></li><li><a class="docs-row" href="/docs/mcp-tools/"><span class="icon" data-icon="code" aria-hidden="true"></span><span>MCP tools</span></a></li><li><a class="docs-row" href="/docs/writing-plugins/"><span class="icon" data-icon="edit" aria-hidden="true"></span><span>Write a plugin</span></a></li><li><a class="docs-row" href="/docs/accounts/"><span class="icon" data-icon="user" aria-hidden="true"></span><span>Accounts and usage</span></a></li><li><a class="docs-row" href="/docs/security/"><span class="icon" data-icon="shield" aria-hidden="true"></span><span>Security</span></a></li><li><a class="docs-row" href="/docs/troubleshooting/"><span class="icon" data-icon="lifebuoy" aria-hidden="true"></span><span>Troubleshooting</span></a></li></ul></div>
+          <div class="docs-sidebar-foot"><a href="/llms.txt"><span class="icon" data-icon="markdown" aria-hidden="true"></span>llms.txt</a><a href="/docs/mcp/#docs-mcp"><span class="icon" data-icon="plug" aria-hidden="true"></span>Docs MCP</a><a href="/docs/1.0/"><span class="icon" data-icon="clock" aria-hidden="true"></span>Diri 1.0 docs</a></div>
+        </nav>
+      <main id="main" class="docs-main" data-raw="/docs/benchmarks.md" data-search="/docs/search.json">
+        <header class="docs-heading"><span class="eyebrow">Reference</span><h1>Benchmarks</h1><p>Speed, memory, CPU, token counts and crash recovery measured on an Apple M4 Max with a 120 Hz display.</p></header>
+        <article class="docs-content">
+<h2 id="summary"><a class="anchor" href="#summary" aria-hidden="true" tabindex="-1">#</a>Summary</h2>
+<p>All figures below were measured on an Apple M4 Max (14 cores, macOS 27.0.1) with its built-in 120 Hz screen. Linux and Windows numbers are not published yet.</p>
+<div class="table-wrap"><table><thead><tr><th>Metric</th><th>Result</th><th>How it was measured</th></tr></thead><tbody><tr><td>Cold start</td><td><code>70–85 ms</code> to first frame; <code>0.55 s</code> full echo</td><td><code>CAMetalDrawable.presentedTime</code>; on-screen replay echo without <code>sudo purge</code></td></tr><tr><td>Opening a chat</td><td><code>20–32 ms</code></td><td>Key to first frame on screen (about <code>200 ms</code> to end of animation)</td></tr><tr><td>Key to screen</td><td><code>25 ms</code> p95; <code>42.2 ms</code> p95 while 5 agents stream</td><td><code>presentedTime</code> at rest (p50 <code>21–24 ms</code>); on-screen replay with 5 streams (p50 <code>27.4 ms</code>, 0 frame gaps over 50 ms)</td></tr><tr><td>Scrolling a 2,000-message chat</td><td><code>120 fps</code>, <code>8.33 ms</code>, 0 late frames</td><td>Built-in 120 Hz screen, alone and while 5 chats stream</td></tr><tr><td>Resting memory (1600×1000)</td><td><code>114.5 MB</code> GUI / <code>138.0 MB</code> app + daemon; <code>0.00 MB</code> left 20 s after quit</td><td>On-screen footprint at rest; daemon exits 20 s after quit when no agents or schedules are active</td></tr><tr><td>Memory per extra thread</td><td><code>0.73 MB</code></td><td>5 vs 20 seeded threads on screen</td></tr><tr><td>Idle CPU</td><td><code>0.144%</code> of one core</td><td>Diri-only on screen (<code>0.236%</code> including macOS system XPC helpers)</td></tr><tr><td>Prompt tokens (real multi-turn task)</td><td><code>41,415</code> across 3 requests</td><td>Local replay proxy (<code>chars/4</code>, Claude CLI 2.1.346; <code>13,218</code> for a single hello turn)</td></tr><tr><td>Mid-turn <code>kill -9</code> recovery</td><td>Finishes alone in <code>21 s</code></td><td>Real Claude CLI against local replay proxy; auto-resumes up to twice per message</td></tr><tr><td>Terminal parse</td><td><code>973–1,020 MB/s</code> ASCII; <code>527 MB/s</code> CSI</td><td>Headless VT parser throughput</td></tr></tbody></table></div>
+<h2 id="how-we-measure"><a class="anchor" href="#how-we-measure" aria-hidden="true" tabindex="-1">#</a>How we measure</h2>
+<p>We use three harnesses, depending on what is being tested:</p>
+<ul><li><strong>Headless harness (<code>diri-odin --bench</code>)</strong>: runs the real frame path, client delta path and a private daemon without a window. Used for VT parser throughput and regression checks.</li><li><strong>On-screen window harness</strong>: drives a signed window build and reads when each frame reaches the display through <code>CAMetalDrawable.presentedTime</code>. Used for launch-to-first-frame, chat open, typing and 120 fps scroll timings.</li><li><strong>On-screen ADEMark-style replay runs</strong>: drives a separate signed build with <code>ademark-native</code> screen capture and deterministic 80 tok/s replay fixtures in an isolated <code>HOME</code> directory. Used for cold echo, resting memory, idle CPU, per-thread weight, streaming typing lag and token counts.</li></ul>
+<h2 id="reading-the-numbers"><a class="anchor" href="#reading-the-numbers" aria-hidden="true" tabindex="-1">#</a>Reading the numbers</h2>
+<ul><li><strong>Active GPU memory</strong>: while frames are actively drawing on macOS, the Metal driver holds roughly 190–225 MB until 1–2 seconds after the last frame. Memory while agents stream is therefore higher than the resting footprint above.</li><li><strong>Display refresh rate</strong>: on a 120 Hz screen, key-to-glass latency floors around 25 ms (two refreshes). An external 60 Hz display renders at 60 fps.</li><li><strong>Replay scope</strong>: our on-screen ADEMark-style runs ran on the same M4 Max without <code>sudo purge</code> and are not an official ADEMark run on a dedicated macOS user.</li><li><strong>Platforms</strong>: macOS is the only platform with published numbers so far. Linux and Windows measurements will be added once collected under the same harness.</li></ul>
+<h2 id="full-measurement-log"><a class="anchor" href="#full-measurement-log" aria-hidden="true" tabindex="-1">#</a>Full measurement log</h2>
+<p>Every raw table, per-round change, and reproduction step lives in <a href="https://github.com/cristicretu/diri/blob/main/diri-odin/docs/bench.md" rel="noopener">diri-odin/docs/bench.md on GitHub</a>.</p>
+        </article>
+        <nav class="docs-pager" aria-label="Previous and next"><a class="prev" href="/docs/agents/"><span>Previous</span>Supported agents</a><a class="next" href="/docs/mcp/"><span>Next</span>MCP server</a></nav>
+      </main>
+      <aside class="docs-rail" aria-label="On this page">
+        <div class="docs-rail-inner"><nav class="docs-toc"><span>On this page</span><a href="#summary">Summary</a><a href="#how-we-measure">How we measure</a><a href="#reading-the-numbers">Reading the numbers</a><a href="#full-measurement-log">Full measurement log</a></nav>
+          <div class="docs-actions"><button type="button" data-copy-page><span class="icon" data-icon="copy" aria-hidden="true"></span><span>Copy as Markdown</span></button><a href="/docs/benchmarks.md"><span class="icon" data-icon="markdown" aria-hidden="true"></span>View Markdown</a><a href="https://claude.ai/new?q=Read%20https%3A%2F%2Fdiri.sh%2Fdocs%2Fbenchmarks.md%20and%20help%20me%20with%20diri." rel="noopener"><span class="icon" data-icon="external-link" aria-hidden="true"></span>Ask Claude</a><a href="https://github.com/cristicretu/diri/edit/main/website/docs-src/benchmarks.md" rel="noopener"><span class="icon" data-icon="github" aria-hidden="true"></span>Edit on GitHub</a></div>
+        </div>
+      </aside>
+    </div>
+    <footer class="site-footer">
+      <a class="wordmark" href="/" aria-label="Diri home"><span class="brand-mark" aria-hidden="true"></span>Diri</a>
+      <nav class="footer-links" aria-label="Resources"><a href="https://github.com/cristicretu/diri/releases">Download</a><a href="https://testflight.apple.com/join/82BeaW5c">iPhone app</a><a href="/whats-new/">What’s new</a><a href="/docs/">Docs</a><a href="/guides/">Guides</a><a href="/agents/">Agents</a><a href="https://github.com/cristicretu/diri/blob/main/ROADMAP.md">Roadmap</a><a href="https://github.com/cristicretu/diri">GitHub</a><a href="https://github.com/cristicretu/diri/blob/main/PRIVACY.md">Privacy</a><a href="https://github.com/cristicretu/diri/blob/main/SECURITY.md">Security</a><a href="https://github.com/cristicretu/diri/blob/main/LICENSE">License</a></nav>
+    </footer>
+  </div>
+  <div class="docs-search-dialog" hidden>
+    <div class="docs-search-scrim" data-close-search></div>
+    <div class="docs-search-panel" role="dialog" aria-modal="true" aria-label="Search documentation">
+      <label class="docs-search-input"><span class="icon" data-icon="search" aria-hidden="true"></span><input type="search" placeholder="Search the docs" autocomplete="off" spellcheck="false" aria-controls="docs-search-results"><kbd>esc</kbd></label>
+      <ul id="docs-search-results" class="docs-search-results" role="listbox"></ul>
+      <div class="docs-search-foot"><span><kbd>↑</kbd><kbd>↓</kbd> to move</span><span><kbd>↵</kbd> to open</span></div>
+    </div>
+  </div>
+</body>
+</html>

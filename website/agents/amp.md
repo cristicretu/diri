@@ -58,7 +58,7 @@ Yes. Start as many sessions as you like. Give each its own worktree when they ch
 
 ### Can Amp run on another machine?
 
-In a terminal, yes, on any machine you can reach over SSH with Amp installed. Chats with Amp run on your Mac only. See [Remote hosts](/docs/remote-hosts/).
+In a terminal, yes, on any machine you can reach over SSH with Amp installed. Chats with Amp run locally only. See [Remote hosts](/docs/remote-hosts/).
 
 ## Other agents
 
