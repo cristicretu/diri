@@ -249,23 +249,25 @@ computer_use_discover_binary :: proc(install_dir := "", allocator := context.tem
 	}
 
 	if len(home) > 0 {
-		// Check Diri 1.0 App Support versioned driver dir (`~/Library/Application Support/Diri/computer/<ver>/cua-driver`)
-		cua_root := fmt.tprintf("%s/Library/Application Support/Diri/computer", home)
-		if entries, rerr := os.read_all_directory_by_path(cua_root, context.temp_allocator); rerr == nil {
-			best_ver := ""
-			best_path := ""
-			for fi in entries {
-				if fi.type != .Directory || len(fi.name) == 0 do continue
-				if fi.name[0] < '0' || fi.name[0] > '9' do continue
-				cand := fmt.tprintf("%s/%s/%s", cua_root, fi.name, CUA_DRIVER_BINARY_NAME)
-				if !cua_is_executable_file(cand) do continue
-				if len(best_ver) == 0 || computer_use_version_older_than(best_ver, fi.name) {
-					best_ver = fi.name
-					best_path = cand
+		when ODIN_OS == .Darwin {
+			// Check Diri 1.0 App Support versioned driver dir (`~/Library/Application Support/Diri/computer/<ver>/cua-driver`)
+			cua_root := fmt.tprintf("%s/Library/Application Support/Diri/computer", home)
+			if entries, rerr := os.read_all_directory_by_path(cua_root, context.temp_allocator); rerr == nil {
+				best_ver := ""
+				best_path := ""
+				for fi in entries {
+					if fi.type != .Directory || len(fi.name) == 0 do continue
+					if fi.name[0] < '0' || fi.name[0] > '9' do continue
+					cand := fmt.tprintf("%s/%s/%s", cua_root, fi.name, CUA_DRIVER_BINARY_NAME)
+					if !cua_is_executable_file(cand) do continue
+					if len(best_ver) == 0 || computer_use_version_older_than(best_ver, fi.name) {
+						best_ver = fi.name
+						best_path = cand
+					}
 				}
-			}
-			if len(best_path) > 0 {
-				return strings.clone(best_path, allocator), true
+				if len(best_path) > 0 {
+					return strings.clone(best_path, allocator), true
+				}
 			}
 		}
 
@@ -280,14 +282,20 @@ computer_use_discover_binary :: proc(install_dir := "", allocator := context.tem
 		}
 	}
 
-	sys_candidates := [3]string{
-		"/Applications/CuaDriver.app/Contents/MacOS/cua-driver",
-		"/opt/homebrew/bin/cua-driver",
-		"/usr/local/bin/cua-driver",
-	}
-	for cand in sys_candidates {
-		if cua_is_executable_file(cand) {
-			return strings.clone(cand, allocator), true
+	when ODIN_OS == .Darwin {
+		sys_candidates := [3]string{
+			"/Applications/CuaDriver.app/Contents/MacOS/cua-driver",
+			"/opt/homebrew/bin/cua-driver",
+			"/usr/local/bin/cua-driver",
+		}
+		for cand in sys_candidates {
+			if cua_is_executable_file(cand) {
+				return strings.clone(cand, allocator), true
+			}
+		}
+	} else {
+		if cua_is_executable_file("/usr/local/bin/cua-driver") {
+			return strings.clone("/usr/local/bin/cua-driver", allocator), true
 		}
 	}
 
@@ -606,6 +614,20 @@ computer_use_download_blocking :: proc(
 ) -> bool {
 	if s == nil do return false
 
+	// The release archive is a macOS binary; refuse downloads on other platforms
+	// (tests may still exercise the verification pipeline with a local file:// fixture).
+	when ODIN_OS != .Darwin {
+		when ODIN_TEST {
+			if !strings.has_prefix(cfg.url, "file://") {
+				cua_set_error(s, "Computer use isn't available to download on this platform.")
+				return false
+			}
+		} else {
+			cua_set_error(s, "Computer use isn't available to download on this platform.")
+			return false
+		}
+	}
+
 	effective := cfg
 	if len(effective.url) == 0 do effective.url = CUA_DRIVER_ARCHIVE_URL
 	if len(effective.sha256) == 0 do effective.sha256 = CUA_DRIVER_ARCHIVE_SHA256
@@ -711,11 +733,12 @@ computer_use_download_blocking :: proc(
 		return false
 	}
 
-	// 3. Extract `cua-driver` via direct-exec `/usr/bin/tar`
+	// 3. Extract `cua-driver` via direct-exec `tar`
 	s.download_progress = 0.72
+	tar_bin := "/usr/bin/tar" when ODIN_OS == .Darwin else "tar"
 	tar_st, _, tar_stderr, tar_err := proc_exec(
 		os.Process_Desc{
-			command = {"/usr/bin/tar", "-xzf", archive_path, "-C", staging_dir, CUA_DRIVER_BINARY_NAME},
+			command = {tar_bin, "-xzf", archive_path, "-C", staging_dir, CUA_DRIVER_BINARY_NAME},
 		},
 		context.temp_allocator,
 	)
@@ -762,7 +785,7 @@ computer_use_download_blocking :: proc(
 			context.temp_allocator,
 		)
 		if verr != nil || !vst.exited || vst.exit_code != 0 {
-			cua_set_error(s, "The downloaded driver doesn't run on this Mac.")
+			cua_set_error(s, "The downloaded driver doesn't run on this " + MACHINE_EN + ".")
 			return false
 		}
 		parsed_ver, pok := computer_use_parse_version(string(vout))
@@ -983,17 +1006,19 @@ computer_use_status_text :: proc(s: ^Computer_Use_State, buf: []u8) -> string {
 	if s == nil do return ""
 	switch s.status {
 	case .Not_Installed:
-		return fmt.bprintf(buf, "Lets agents use apps on this Mac")
+		return fmt.bprintf(buf, "Lets agents use apps on this " + MACHINE_EN)
 	case .Downloading:
 		pct := int(s.download_progress * 100.0 + 0.5)
 		if pct < 0 do pct = 0
 		if pct > 100 do pct = 100
 		return fmt.bprintf(buf, "Installing… %d%%", pct)
 	case .Ready:
-		if s.accessibility == .Denied || s.screen_recording == .Denied {
-			return fmt.bprintf(buf, "Needs Accessibility and Screen Recording access")
+		when ODIN_OS == .Darwin {
+			if s.accessibility == .Denied || s.screen_recording == .Denied {
+				return fmt.bprintf(buf, "Needs Accessibility and Screen Recording access")
+			}
 		}
-		return fmt.bprintf(buf, "Agents can use apps on this Mac")
+		return fmt.bprintf(buf, "Agents can use apps on this " + MACHINE_EN)
 	case .Error:
 		err := computer_use_error(s)
 		if len(err) > 0 do return fmt.bprintf(buf, "%s", err)
@@ -1127,15 +1152,16 @@ test_computer_use_atomic_download_and_sha256_verification :: proc(t: ^testing.T)
 	_ = os.make_directory_all(src_dir, os.perm_number(0o700))
 
 	fake_bin := fmt.tprintf("%s/cua-driver", src_dir)
-	script := "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo \"cua-driver 0.53.1\"; exit 0; fi\nif [ \"$1\" = \"list-tools\" ]; then echo \"click: Click\\nscreenshot: Snap\"; exit 0; fi\nif [ \"$1\" = \"call\" ]; then echo '{\"accessibility\":true,\"screen_recording\":false}'; exit 0; fi\nexit 0\n"
+	script := "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo \"cua-driver 0.53.1\"; exit 0; fi\nif [ \"$1\" = \"list-tools\" ]; then printf \"click: Click\\nscreenshot: Snap\\n\"; exit 0; fi\nif [ \"$1\" = \"call\" ]; then echo '{\"accessibility\":true,\"screen_recording\":false}'; exit 0; fi\nexit 0\n"
 	werr := os.write_entire_file(fake_bin, transmute([]u8)script)
 	testing.expect(t, werr == nil, "write fake cua-driver")
 	_ = os.chmod(fake_bin, os.perm_number(0o700))
 
 	archive := fmt.tprintf("%s/cua-driver.tar.gz", root)
+	tar_bin := "/usr/bin/tar" when ODIN_OS == .Darwin else "tar"
 	tst, _, _, terr := proc_exec(
 		os.Process_Desc{
-			command = {"/usr/bin/tar", "-czf", archive, "-C", src_dir, "cua-driver"},
+			command = {tar_bin, "-czf", archive, "-C", src_dir, "cua-driver"},
 		},
 		context.temp_allocator,
 	)
@@ -1192,7 +1218,41 @@ test_computer_use_atomic_download_and_sha256_verification :: proc(t: ^testing.T)
 	testing.expect_value(t, state.screen_recording, Permission_Grant.Denied)
 
 	sbuf: [128]u8
-	testing.expect_value(t, computer_use_status_text(&state, sbuf[:]), "Needs Accessibility and Screen Recording access")
+	when ODIN_OS == .Darwin {
+		testing.expect_value(t, computer_use_status_text(&state, sbuf[:]), "Needs Accessibility and Screen Recording access")
+	} else {
+		testing.expect_value(t, computer_use_status_text(&state, sbuf[:]), "Agents can use apps on this computer")
+	}
+}
+
+@(test)
+test_computer_use_download_refused_on_non_macos :: proc(t: ^testing.T) {
+	when ODIN_OS != .Darwin {
+		defer free_all(context.temp_allocator)
+		bin_dir := fmt.tprintf("%s/diri-cua-nodl-%d", TEST_TMP, os.get_pid())
+		defer _ = os.remove_all(bin_dir)
+
+		state: Computer_Use_State
+		computer_use_init(&state, true)
+		cfg := computer_use_default_download_config()
+		cfg.install_dir = bin_dir
+
+		testing.expect(t, !computer_use_download_blocking(&state, cfg), "default macOS archive download must be refused on non-macOS")
+		testing.expect_value(t, state.status, Computer_Use_Status.Error)
+		testing.expect(t, !os.exists(bin_dir), "refused download must not create install dir")
+
+		state2: Computer_Use_State
+		computer_use_init(&state2, true)
+		testing.expect(t, !computer_use_download_blocking(&state2, Computer_Use_Download_Config{install_dir = bin_dir}), "empty config download must be refused on non-macOS")
+		testing.expect_value(t, state2.status, Computer_Use_Status.Error)
+
+		app := new(App_State)
+		defer free(app)
+		app.computer_use.status = .Not_Installed
+		testing.expect_value(t, settings_cua_action(app), "")
+		app.computer_use.status = .Error
+		testing.expect_value(t, settings_cua_action(app), "")
+	}
 }
 
 @(test)

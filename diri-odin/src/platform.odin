@@ -209,12 +209,13 @@ Frame_Fn :: #type proc "c" (
 
 // The native half of the app, behind the calls below: platform_macos.m and the *_bridge.m files on
 // macOS, src/plat/ (with daemon_posix.c or daemon_win32.c) on Linux and Windows.
-// What only macOS has so far. Elsewhere the control isn't drawn (src/plat/plat_stubs.c is the list).
-HAS_BROWSER      :: ODIN_OS == .Darwin
-HAS_PHONE_PANE   :: ODIN_OS == .Darwin // native Phone pane (iOS Simulator + iPhone Mirroring)
-HAS_VOICE        :: ODIN_OS == .Darwin // dictation, and replies read aloud
-HAS_COMPUTER_USE :: ODIN_OS == .Darwin
-HAS_PHONE        :: ODIN_OS == .Darwin // the pairing code
+// Platform features. Where false, the control isn't drawn (src/plat/plat_stubs.c has the stubs).
+HAS_BROWSER         :: ODIN_OS == .Darwin
+HAS_PHONE_PANE      :: ODIN_OS == .Darwin // native Phone pane (iOS Simulator + iPhone Mirroring)
+HAS_DEVICE_HUB_MUTE :: ODIN_OS == .Darwin // mute mirrored iPhone audio (Device Hub)
+HAS_VOICE           :: ODIN_OS == .Darwin // dictation, and replies read aloud
+HAS_COMPUTER_USE    :: ODIN_OS == .Darwin || ODIN_OS == .Linux
+HAS_PHONE           :: ODIN_OS == .Darwin // the pairing code
 HAS_UPDATES      :: ODIN_OS == .Darwin
 HAS_LOGIN_ITEMS  :: ODIN_OS == .Darwin
 HAS_WAKE         :: ODIN_OS == .Darwin // a schedule can wake the machine

@@ -58,8 +58,13 @@ cua_ask_card_text :: proc(agent, kind, tab_title, tab_url: string, allocator := 
 			strings.clone("Your sign-ins would work there. Setup adds Diri's extension, which only uses tabs the agent opens and tabs you allow.", allocator)
 	}
 	if kind == "desktop_perms" {
-		return fmt.aprintf("Let %s use Mac apps?", agent, allocator = allocator),
-			strings.clone("Needs Accessibility and Screen Recording in System Settings.", allocator)
+		when ODIN_OS == .Darwin {
+			return fmt.aprintf("Let %s use Mac apps?", agent, allocator = allocator),
+				strings.clone("Needs Accessibility and Screen Recording in System Settings.", allocator)
+		} else {
+			return fmt.aprintf("Let %s use desktop apps?", agent, allocator = allocator),
+				strings.clone("Desktop app control isn't available on this desktop.", allocator)
+		}
 	}
 	name := strings.trim_space(tab_title)
 	if len(name) == 0 do name = "Untitled"
@@ -176,7 +181,9 @@ cua_ask_on_decide :: proc(a: ^Tool_Approval, decision: Approval_Decision) {
 	if a.tool == CUA_SETUP_TOOL {
 		cua_onboarding_open(&g_app, .Browser_Only, w, h)
 	} else if a.tool == CUA_DESKTOP_PERMS_TOOL {
-		cua_onboarding_open(&g_app, .Desktop_Only, w, h)
+		when ODIN_OS == .Darwin {
+			cua_onboarding_open(&g_app, .Desktop_Only, w, h)
+		}
 	}
 }
 
@@ -202,6 +209,8 @@ Bext_State :: struct {
 	default_len:     int,
 	ext_url_buf:     [64]u8,
 	ext_url_len:     int,
+	ext_dir_buf:     [256]u8,
+	ext_dir_len:     int,
 	cws_url_buf:     [160]u8,
 	cws_url_len:     int,
 	installed_buf:   [BEXT_MAX_INSTALLED][40]u8,
@@ -220,6 +229,7 @@ bext_browser :: proc() -> string { return string(g_bext.browser_buf[:g_bext.brow
 bext_preferred :: proc() -> string { return string(g_bext.preferred_buf[:g_bext.preferred_len]) }
 bext_default_browser :: proc() -> string { return string(g_bext.default_buf[:g_bext.default_len]) }
 bext_ext_url :: proc() -> string { return string(g_bext.ext_url_buf[:g_bext.ext_url_len]) }
+bext_ext_dir :: proc() -> string { return string(g_bext.ext_dir_buf[:g_bext.ext_dir_len]) }
 bext_cws_url :: proc() -> string { return string(g_bext.cws_url_buf[:g_bext.cws_url_len]) }
 bext_installed_name :: proc(i: int) -> string {
 	if i < 0 || i >= g_bext.installed_n do return ""
@@ -241,6 +251,9 @@ bext_apply_browser_meta :: proc(s: ^Bext_State, o: json.Object) {
 	}
 	if u := json_obj_str(o, "ext_url", ""); len(u) > 0 {
 		bext_set_str(s.ext_url_buf[:], &s.ext_url_len, u)
+	}
+	if dir := json_obj_str(o, "extension_dir", ""); len(dir) > 0 {
+		bext_set_str(s.ext_dir_buf[:], &s.ext_dir_len, dir)
 	}
 	if cws := json_obj_str(o, "cws_url", ""); len(cws) > 0 || "cws_url" in o {
 		bext_set_str(s.cws_url_buf[:], &s.cws_url_len, cws)
@@ -400,8 +413,14 @@ test_cua_ask_card_text :: proc(t: ^testing.T) {
 	testing.expect_value(t, detail, "mail.google.com")
 	st, _ := cua_ask_card_text("Gemini", "setup", "", "")
 	testing.expect_value(t, st, "Let Gemini use your browser?")
-	dt, _ := cua_ask_card_text("Claude", "desktop_perms", "", "")
-	testing.expect_value(t, dt, "Let Claude use Mac apps?")
+	dt, dd := cua_ask_card_text("Claude", "desktop_perms", "", "")
+	when ODIN_OS == .Darwin {
+		testing.expect_value(t, dt, "Let Claude use Mac apps?")
+		testing.expect_value(t, dd, "Needs Accessibility and Screen Recording in System Settings.")
+	} else {
+		testing.expect_value(t, dt, "Let Claude use desktop apps?")
+		testing.expect_value(t, dd, "Desktop app control isn't available on this desktop.")
+	}
 	testing.expect_value(t, cua_ask_answer_line("cua-1-2", true), `{"ev":"cua_answer","request_id":"cua-1-2","allow":true}`)
 	a := Tool_Approval{tool = CUA_SETUP_TOOL}
 	testing.expect_value(t, cua_ask_allow_label(&a), "Set up")

@@ -20,7 +20,8 @@ import "core:strings"
 import "core:testing"
 import "core:time"
 
-CUA_OB_POLL_MS :: 750.0
+CUA_OB_POLL_MS       :: 750.0
+CUA_OB_HAS_MAC_STEPS :: ODIN_OS == .Darwin
 
 Cua_Ob_Step :: enum u8 {
 	Move,
@@ -60,6 +61,7 @@ Cua_Onboarding :: struct {
 	browser_opened:     bool,
 	browser_prepped:    bool,
 	copied_url_t:       f32,
+	copied_dir_t:       f32,
 	selected_browser:   [64]u8,
 	selected_browser_n: int,
 
@@ -83,6 +85,7 @@ Cua_Onboarding :: struct {
 	primary_r:          Rect,
 	secondary_r:        Rect,
 	tertiary_r:         Rect,
+	copy_dir_r:         Rect,
 	opt_browser_r:      Rect,
 	opt_desktop_r:      Rect,
 	browser_chip_r:     [6]Rect,
@@ -125,6 +128,7 @@ Ob_Str :: enum {
 	Br_Open_Again,
 	Br_Waiting,
 	Br_Copy_Url,
+	Br_Copy_Path,
 	Br_Copied,
 	Br_None_Title,
 	Br_None_Body,
@@ -145,6 +149,7 @@ Ob_Str :: enum {
 	// Ready
 	Ready_Title,
 	Ready_Body,
+	Ready_Body_Browser,
 	Ready_Browser,
 	Ready_Desktop,
 	Done,
@@ -177,14 +182,15 @@ ob_t :: proc(loc: Locale, s: Ob_Str) -> string {
 		.Br_Cws_Body         = "Click Add to Chrome on the page that opens. Diri connects automatically once it's installed.",
 		.Br_Cws_Btn          = "Open Chrome Web Store",
 		.Br_Step_1           = "1. On the extensions page, turn on Developer mode.",
-		.Br_Step_2           = "2. Drag the selected folder from Finder onto that page.",
-		.Br_Open_Btn         = "Open %s and Finder",
+		.Br_Step_2           = "2. Drag the selected folder from Finder onto that page." when ODIN_OS == .Darwin else "2. Click Load unpacked and choose %s.",
+		.Br_Open_Btn         = "Open %s and " + FILES_APP,
 		.Br_Open_Again       = "Open again",
 		.Br_Waiting          = "Waiting for %s…",
 		.Br_Copy_Url         = "Copy %s",
+		.Br_Copy_Path        = "Copy folder path",
 		.Br_Copied           = "Copied",
 		.Br_None_Title       = "Choose a supported browser",
-		.Br_None_Body        = "Install Chrome, Brave, or Arc to use Diri’s browser extension.",
+		.Br_None_Body        = "Install Chrome, Brave, or Arc to use Diri’s browser extension." when ODIN_OS == .Darwin else "Install Chrome, Chromium, or Brave to use Diri’s browser extension.",
 		.Br_Download_Chrome  = "Download Google Chrome",
 		.Br_Skip             = "Skip browser for now",
 		.Br_Connected        = "Connected",
@@ -199,8 +205,9 @@ ob_t :: proc(loc: Locale, s: Ob_Str) -> string {
 		.Sr_Waiting          = "Waiting for Screen Recording…",
 		.Ready_Title         = "Computer use is ready",
 		.Ready_Body          = "Ask any agent to open a site or use an app.",
+		.Ready_Body_Browser  = "Ask any agent to open a site in your browser.",
 		.Ready_Browser       = "Your browser",
-		.Ready_Desktop       = "Mac apps",
+		.Ready_Desktop       = "Mac apps" when ODIN_OS == .Darwin else "Desktop apps",
 		.Done                = "Done",
 		.Try_Test            = "Try a quick test",
 		.Back                = "Back",
@@ -228,14 +235,15 @@ ob_t :: proc(loc: Locale, s: Ob_Str) -> string {
 		.Br_Cws_Body         = "Haz clic en Añadir a Chrome en la página que se abre. Diri se conecta automáticamente.",
 		.Br_Cws_Btn          = "Abrir Chrome Web Store",
 		.Br_Step_1           = "1. En la página de extensiones, activa el modo de desarrollador.",
-		.Br_Step_2           = "2. Arrastra la carpeta seleccionada en Finder a esa página.",
-		.Br_Open_Btn         = "Abrir %s y Finder",
+		.Br_Step_2           = "2. Arrastra la carpeta seleccionada en Finder a esa página." when ODIN_OS == .Darwin else "2. Haz clic en Cargar descomprimida y elige %s.",
+		.Br_Open_Btn         = "Abrir %s y Finder" when ODIN_OS == .Darwin else "Abrir %s y Archivos",
 		.Br_Open_Again       = "Abrir de nuevo",
 		.Br_Waiting          = "Esperando a %s…",
 		.Br_Copy_Url         = "Copiar %s",
+		.Br_Copy_Path        = "Copiar ruta",
 		.Br_Copied           = "Copiado",
 		.Br_None_Title       = "Elige un navegador compatible",
-		.Br_None_Body        = "Instala Chrome, Brave o Arc para usar la extensión de Diri.",
+		.Br_None_Body        = "Instala Chrome, Brave o Arc para usar la extensión de Diri." when ODIN_OS == .Darwin else "Instala Chrome, Chromium o Brave para usar la extensión de Diri.",
 		.Br_Download_Chrome  = "Descargar Google Chrome",
 		.Br_Skip             = "Omitir navegador por ahora",
 		.Br_Connected        = "Conectado",
@@ -248,10 +256,11 @@ ob_t :: proc(loc: Locale, s: Ob_Str) -> string {
 		.Sr_Body             = "Activa Diri en Ajustes del Sistema. Si el Mac te lo pide, elige Salir y volver a abrir para continuar.",
 		.Sr_Btn              = "Abrir ajustes de Grabación de pantalla",
 		.Sr_Waiting          = "Esperando Grabación de pantalla…",
-		.Ready_Title         = "Listo para usar tu Mac",
+		.Ready_Title         = "Listo para usar tu " + MACHINE_ES,
 		.Ready_Body          = "Pide a cualquier agente que abra una web o use una app.",
+		.Ready_Body_Browser  = "Pide a cualquier agente que abra una web en tu navegador.",
 		.Ready_Browser       = "Tu navegador",
-		.Ready_Desktop       = "Apps del Mac",
+		.Ready_Desktop       = "Apps del Mac" when ODIN_OS == .Darwin else "Apps de escritorio",
 		.Done                = "Listo",
 		.Try_Test            = "Hacer una prueba rápida",
 		.Back                = "Atrás",
@@ -279,14 +288,15 @@ ob_t :: proc(loc: Locale, s: Ob_Str) -> string {
 		.Br_Cws_Body         = "在打开的页面中点击“添加至 Chrome”，安装完成后 Diri 会自动连接。",
 		.Br_Cws_Btn          = "打开 Chrome 应用店",
 		.Br_Step_1           = "1. 在扩展程序页面开启“开发者模式”。",
-		.Br_Step_2           = "2. 将访达中选中的文件夹拖到该页面。",
-		.Br_Open_Btn         = "打开 %s 和访达",
+		.Br_Step_2           = "2. 将访达中选中的文件夹拖到该页面。" when ODIN_OS == .Darwin else "2. 点击“加载已解压的扩展程序”并选择 %s。",
+		.Br_Open_Btn         = "打开 %s 和访达" when ODIN_OS == .Darwin else "打开 %s 和文件",
 		.Br_Open_Again       = "再次打开",
 		.Br_Waiting          = "正在等待 %s 连接…",
 		.Br_Copy_Url         = "复制 %s",
+		.Br_Copy_Path        = "复制路径",
 		.Br_Copied           = "已复制",
 		.Br_None_Title       = "选择支持的浏览器",
-		.Br_None_Body        = "安装 Chrome、Brave 或 Arc 即可使用 Diri 浏览器扩展。",
+		.Br_None_Body        = "安装 Chrome、Brave 或 Arc 即可使用 Diri 浏览器扩展。" when ODIN_OS == .Darwin else "安装 Chrome、Chromium 或 Brave 即可使用 Diri 浏览器扩展。",
 		.Br_Download_Chrome  = "下载 Google Chrome",
 		.Br_Skip             = "暂时跳过浏览器",
 		.Br_Connected        = "已连接",
@@ -301,8 +311,9 @@ ob_t :: proc(loc: Locale, s: Ob_Str) -> string {
 		.Sr_Waiting          = "正在等待屏幕录制权限…",
 		.Ready_Title         = "电脑操作已就绪",
 		.Ready_Body          = "现在可以让任意智能体打开网页或操作应用。",
+		.Ready_Body_Browser  = "现在可以让任意智能体在浏览器中打开网页。",
 		.Ready_Browser       = "你的浏览器",
-		.Ready_Desktop       = "Mac 应用",
+		.Ready_Desktop       = "Mac 应用" when ODIN_OS == .Darwin else "桌面应用",
 		.Done                = "完成",
 		.Try_Test            = "快速试一下",
 		.Back                = "返回",
@@ -330,14 +341,15 @@ ob_t :: proc(loc: Locale, s: Ob_Str) -> string {
 		.Br_Cws_Body         = "開いたページで「Chrome に追加」をクリックしてください。インストール後、Diri が自動で接続します。",
 		.Br_Cws_Btn          = "Chrome ウェブストアを開く",
 		.Br_Step_1           = "1. 拡張機能ページで「デベロッパーモード」をオンにします。",
-		.Br_Step_2           = "2. Finder で選択されたフォルダをそのページへドラッグします。",
-		.Br_Open_Btn         = "%s と Finder を開く",
+		.Br_Step_2           = "2. Finder で選択されたフォルダをそのページへドラッグします。" when ODIN_OS == .Darwin else "2.「パッケージ化されていない拡張機能を読み込む」をクリックし、%s を選択します。",
+		.Br_Open_Btn         = "%s と Finder を開く" when ODIN_OS == .Darwin else "%s とファイルを開く",
 		.Br_Open_Again       = "もう一度開く",
 		.Br_Waiting          = "%s を待機中…",
 		.Br_Copy_Url         = "%s をコピー",
+		.Br_Copy_Path        = "フォルダのパスをコピー",
 		.Br_Copied           = "コピー済み",
 		.Br_None_Title       = "対応ブラウザを選択",
-		.Br_None_Body        = "Diri のブラウザ拡張機能を使うには Chrome、Brave、または Arc をインストールしてください。",
+		.Br_None_Body        = "Diri のブラウザ拡張機能を使うには Chrome、Brave、または Arc をインストールしてください。" when ODIN_OS == .Darwin else "Diri のブラウザ拡張機能を使うには、Chrome、Chromium、または Brave をインストールしてください。",
 		.Br_Download_Chrome  = "Google Chrome をダウンロード",
 		.Br_Skip             = "ブラウザはスキップ",
 		.Br_Connected        = "接続済み",
@@ -352,8 +364,9 @@ ob_t :: proc(loc: Locale, s: Ob_Str) -> string {
 		.Sr_Waiting          = "画面収録を待機中…",
 		.Ready_Title         = "コンピュータ操作の準備完了",
 		.Ready_Body          = "エージェントにサイトを開いたりアプリを操作したりするよう頼めます。",
+		.Ready_Body_Browser  = "ブラウザでサイトを開くよう、エージェントに頼んでみてください。",
 		.Ready_Browser       = "ブラウザ",
-		.Ready_Desktop       = "Mac アプリ",
+		.Ready_Desktop       = "Mac アプリ" when ODIN_OS == .Darwin else "デスクトップアプリ",
 		.Done                = "完了",
 		.Try_Test            = "テストしてみる",
 		.Back                = "戻る",
@@ -381,14 +394,15 @@ ob_t :: proc(loc: Locale, s: Ob_Str) -> string {
 		.Br_Cws_Body         = "열리는 페이지에서 'Chrome에 추가'를 클릭하세요. 설치가 끝나면 Diri가 자동으로 연결됩니다.",
 		.Br_Cws_Btn          = "Chrome 웹 스토어 열기",
 		.Br_Step_1           = "1. 확장 프로그램 페이지에서 개발자 모드를 켜세요.",
-		.Br_Step_2           = "2. Finder에서 선택된 폴더를 해당 페이지로 드래그하세요.",
-		.Br_Open_Btn         = "%s 및 Finder 열기",
+		.Br_Step_2           = "2. Finder에서 선택된 폴더를 해당 페이지로 드래그하세요." when ODIN_OS == .Darwin else "2. '압축해제된 확장 프로그램을 로드합니다'를 클릭하고 %s 폴더를 선택하세요.",
+		.Br_Open_Btn         = "%s 및 Finder 열기" when ODIN_OS == .Darwin else "%s 및 파일 열기",
 		.Br_Open_Again       = "다시 열기",
 		.Br_Waiting          = "%s 대기 중…",
 		.Br_Copy_Url         = "%s 복사",
+		.Br_Copy_Path        = "폴더 경로 복사",
 		.Br_Copied           = "복사됨",
 		.Br_None_Title       = "지원되는 브라우저 선택",
-		.Br_None_Body        = "Diri 브라우저 확장 프로그램을 사용하려면 Chrome, Brave 또는 Arc를 설치하세요.",
+		.Br_None_Body        = "Diri 브라우저 확장 프로그램을 사용하려면 Chrome, Brave 또는 Arc를 설치하세요." when ODIN_OS == .Darwin else "Diri 브라우저 확장 프로그램을 사용하려면 Chrome, Chromium 또는 Brave를 설치하세요.",
 		.Br_Download_Chrome  = "Google Chrome 다운로드",
 		.Br_Skip             = "브라우저는 건너뛰기",
 		.Br_Connected        = "연결됨",
@@ -403,8 +417,9 @@ ob_t :: proc(loc: Locale, s: Ob_Str) -> string {
 		.Sr_Waiting          = "화면 기록 대기 중…",
 		.Ready_Title         = "컴퓨터 사용 준비 완료",
 		.Ready_Body          = "에이전트에게 사이트를 열거나 앱을 사용해 달라고 요청해 보세요.",
+		.Ready_Body_Browser  = "에이전트에게 브라우저에서 사이트를 열어 달라고 해 보세요.",
 		.Ready_Browser       = "브라우저",
-		.Ready_Desktop       = "Mac 앱",
+		.Ready_Desktop       = "Mac 앱" when ODIN_OS == .Darwin else "데스크톱 앱",
 		.Done                = "완료",
 		.Try_Test            = "간단히 테스트",
 		.Back                = "뒤로",
@@ -501,43 +516,77 @@ cua_ob_clear_resume :: proc() {
 	_ = os.remove(cua_ob_resume_path())
 }
 
+// On Linux there are no Move, scope choice, or Mac permission steps: only Browser -> Ready.
+cua_ob_linux_step :: proc(browser_ok: bool) -> Cua_Ob_Step {
+	return browser_ok ? .Ready : .Browser
+}
+
+// Display path (shortened with `~/` when under HOME) and full clipboard path for the unpacked extension folder.
+cua_ob_ext_dir_paths :: proc(ext_dir, home: string, allocator := context.temp_allocator) -> (display, full: string) {
+	h := strings.trim_right(home, "/")
+	full = strings.trim_right(ext_dir, "/")
+	if len(full) == 0 {
+		full = len(h) > 0 ? fmt.aprintf("%s/.local/share/diri-odin/browser-extension", h, allocator = allocator) : "~/.local/share/diri-odin/browser-extension"
+	}
+	if len(h) > 0 && strings.has_prefix(full, h) && len(full) > len(h) && full[len(h)] == '/' {
+		display = fmt.aprintf("~%s", full[len(h):], allocator = allocator)
+	} else {
+		display = full
+	}
+	return
+}
+
 // Next step after `cur` given what the user selected and what is already granted.
 cua_ob_next_step :: proc(cur: Cua_Ob_Step, want_browser, want_desktop, browser_ok, ax_ok, sr_ok: bool) -> Cua_Ob_Step {
-	#partial switch cur {
-	case .Move:
-		return .Intro
-	case .Intro:
-		if want_browser && !browser_ok do return .Browser
-		if want_desktop && !ax_ok do return .Accessibility
-		if want_desktop && !sr_ok do return .Screen_Recording
+	when !CUA_OB_HAS_MAC_STEPS {
+		#partial switch cur {
+		case .Move, .Intro:
+			return want_browser && !browser_ok ? .Browser : .Ready
+		case .Browser, .Accessibility, .Screen_Recording, .Ready:
+			return .Ready
+		}
 		return .Ready
-	case .Browser:
-		if want_desktop && !ax_ok do return .Accessibility
-		if want_desktop && !sr_ok do return .Screen_Recording
-		return .Ready
-	case .Accessibility:
-		if want_desktop && !sr_ok do return .Screen_Recording
-		return .Ready
-	case .Screen_Recording:
+	} else {
+		#partial switch cur {
+		case .Move:
+			return .Intro
+		case .Intro:
+			if want_browser && !browser_ok do return .Browser
+			if want_desktop && !ax_ok do return .Accessibility
+			if want_desktop && !sr_ok do return .Screen_Recording
+			return .Ready
+		case .Browser:
+			if want_desktop && !ax_ok do return .Accessibility
+			if want_desktop && !sr_ok do return .Screen_Recording
+			return .Ready
+		case .Accessibility:
+			if want_desktop && !sr_ok do return .Screen_Recording
+			return .Ready
+		case .Screen_Recording:
+			return .Ready
+		}
 		return .Ready
 	}
-	return .Ready
 }
 
 // Step progress numbers (only shown when > 1 action step remains).
 cua_ob_step_progress :: proc(ob: ^Cua_Onboarding) -> (cur, total: int) {
-	if ob.move_only || ob.step == .Move || ob.step == .Intro || ob.step == .Ready do return 0, 0
-	if ob.want_browser {
-		total += 1
-		if ob.step == .Browser do cur = total
+	when !CUA_OB_HAS_MAC_STEPS {
+		return 0, 0
+	} else {
+		if ob.move_only || ob.step == .Move || ob.step == .Intro || ob.step == .Ready do return 0, 0
+		if ob.want_browser {
+			total += 1
+			if ob.step == .Browser do cur = total
+		}
+		if ob.want_desktop {
+			total += 1
+			if ob.step == .Accessibility do cur = total
+			total += 1
+			if ob.step == .Screen_Recording do cur = total
+		}
+		return cur, total
 	}
-	if ob.want_desktop {
-		total += 1
-		if ob.step == .Accessibility do cur = total
-		total += 1
-		if ob.step == .Screen_Recording do cur = total
-	}
-	return cur, total
 }
 
 // ── Background Permission Polling ────────────────────────────────────────────
@@ -587,11 +636,15 @@ cua_ob_perm_done :: proc "c" (_: rawptr) {
 @(private = "file")
 cua_ob_poll_perms_if_due :: proc(ob: ^Cua_Onboarding, force: bool) {
 	if ob.sim || ob.perm_looking do return
-	if !force {
-		if ob.ax == .Granted && ob.sr == .Granted do return
-		if left := CUA_OB_POLL_MS - time.duration_milliseconds(time.tick_since(ob.perm_looked_at)); left > 0 {
-			diri_os_request_render_after(left + 10)
-			return
+	when !CUA_OB_HAS_MAC_STEPS {
+		if !force do return
+	} else {
+		if !force {
+			if ob.ax == .Granted && ob.sr == .Granted do return
+			if left := CUA_OB_POLL_MS - time.duration_milliseconds(time.tick_since(ob.perm_looked_at)); left > 0 {
+				diri_os_request_render_after(left + 10)
+				return
+			}
 		}
 	}
 	ob.perm_looking = true
@@ -614,7 +667,14 @@ cua_ob_rect :: proc(w, h: f32) -> Rect {
 		} else if len(bext_cws_url()) > 0 {
 			dh = min(f32(296.0), h - 48.0)
 		} else {
-			dh = min(f32(316.0), h - 48.0)
+			when ODIN_OS == .Darwin {
+				dh = min(f32(316.0), h - 48.0)
+			} else {
+				base := f32(296.0)
+				if g_bext.installed_n > 1 do base += 36.0
+				if g_cua_ob.browser_opened && g_bext.status != .Connected do base += 28.0
+				dh = min(base, h - 48.0)
+			}
 		}
 	case .Accessibility:
 		dh = min(f32(g_cua_ob.ax_opened ? 252.0 : 238.0), h - 48.0)
@@ -639,11 +699,14 @@ cua_ob_set_selected_browser :: proc(ob: ^Cua_Onboarding, name: string) {
 
 cua_onboarding_open :: proc(app: ^App_State, entry: Cua_Ob_Entry = .Full, width: f32 = 1280, height: f32 = 800) {
 	when !HAS_COMPUTER_USE do return
+	when !CUA_OB_HAS_MAC_STEPS {
+		if entry == .Move_Only do return
+	}
 	feature_tips_mark_used(.Computer_Use)
 	ob := &g_cua_ob
 	ob.open = true
 	ob.entry = entry
-	ob.move_only = (entry == .Move_Only)
+	ob.move_only = CUA_OB_HAS_MAC_STEPS && (entry == .Move_Only)
 	ob.err_len = 0
 	ob.moving = false
 	ob.browser_opened = false
@@ -652,32 +715,40 @@ cua_onboarding_open :: proc(app: ^App_State, entry: Cua_Ob_Entry = .Full, width:
 	ob.ax_opened = false
 	ob.sr_opened = false
 	ob.copied_url_t = 0
+	ob.copied_dir_t = 0
 	ob.ax = g_cua_set.ax
 	ob.sr = g_cua_set.sr
 	if !ob.sim {
-		ob.bundle_loc = Cua_Ob_Bundle_Loc(diri_os_bundle_location_kind())
+		ob.bundle_loc = CUA_OB_HAS_MAC_STEPS ? Cua_Ob_Bundle_Loc(diri_os_bundle_location_kind()) : .Ok
 	}
 
-	switch entry {
-	case .Move_Only:
-		ob.want_browser = false
-		ob.want_desktop = false
-		ob.step = .Move
-	case .Full:
+	when !CUA_OB_HAS_MAC_STEPS {
+		ob.bundle_loc = .Ok
 		ob.want_browser = true
 		ob.want_desktop = true
-		ob.step = ob.bundle_loc != .Ok ? .Move : .Intro
-	case .Browser_Only:
-		ob.want_browser = true
-		ob.want_desktop = false
-		ob.step = ob.bundle_loc != .Ok ? .Move : .Browser
-	case .Desktop_Only:
-		ob.want_browser = false
-		ob.want_desktop = true
-		if ob.bundle_loc != .Ok {
+		ob.step = cua_ob_linux_step(g_bext.status == .Connected)
+	} else {
+		switch entry {
+		case .Move_Only:
+			ob.want_browser = false
+			ob.want_desktop = false
 			ob.step = .Move
-		} else {
-			ob.step = ob.ax == .Granted ? .Screen_Recording : .Accessibility
+		case .Full:
+			ob.want_browser = true
+			ob.want_desktop = true
+			ob.step = ob.bundle_loc != .Ok ? .Move : .Intro
+		case .Browser_Only:
+			ob.want_browser = true
+			ob.want_desktop = false
+			ob.step = ob.bundle_loc != .Ok ? .Move : .Browser
+		case .Desktop_Only:
+			ob.want_browser = false
+			ob.want_desktop = true
+			if ob.bundle_loc != .Ok {
+				ob.step = .Move
+			} else {
+				ob.step = ob.ax == .Granted ? .Screen_Recording : .Accessibility
+			}
 		}
 	}
 
@@ -701,12 +772,19 @@ cua_onboarding_check_launch :: proc(app: ^App_State, width: f32 = 1280, height: 
 		ob.open = true
 		ob.entry = .Full
 		ob.move_only = false
-		ob.want_browser = res.want_browser
-		ob.want_desktop = res.want_desktop
-		ob.bundle_loc = Cua_Ob_Bundle_Loc(diri_os_bundle_location_kind())
-		ob.step = res.step
-		if ob.step == .Move && ob.bundle_loc == .Ok {
-			ob.step = .Intro
+		when !CUA_OB_HAS_MAC_STEPS {
+			ob.want_browser = true
+			ob.want_desktop = true
+			ob.bundle_loc = .Ok
+			ob.step = cua_ob_linux_step(g_bext.status == .Connected)
+		} else {
+			ob.want_browser = res.want_browser
+			ob.want_desktop = res.want_desktop
+			ob.bundle_loc = Cua_Ob_Bundle_Loc(diri_os_bundle_location_kind())
+			ob.step = res.step
+			if ob.step == .Move && ob.bundle_loc == .Ok {
+				ob.step = .Intro
+			}
 		}
 		ob.dlg_r = cua_ob_rect(width, height)
 		_ = behavior_open_overlay(&app.beh, Overlay_Layer{id = ID_CUA_ONBOARDING_MODAL, kind = .Modal, bounds = ob.dlg_r})
@@ -716,8 +794,10 @@ cua_onboarding_check_launch :: proc(app: ^App_State, width: f32 = 1280, height: 
 		return
 	}
 	// 2. Otherwise, if launched from a DMG, Downloads, Desktop, or AppTranslocation, prompt to move first.
-	if !g_cua_ob.move_dismissed && Cua_Ob_Bundle_Loc(diri_os_bundle_location_kind()) != .Ok {
-		cua_onboarding_open(app, .Move_Only, width, height)
+	when CUA_OB_HAS_MAC_STEPS {
+		if !g_cua_ob.move_dismissed && Cua_Ob_Bundle_Loc(diri_os_bundle_location_kind()) != .Ok {
+			cua_onboarding_open(app, .Move_Only, width, height)
+		}
 	}
 }
 
@@ -772,6 +852,11 @@ cua_ob_do_move :: proc(ob: ^Cua_Onboarding) {
 cua_ob_do_primary :: proc(app: ^App_State) {
 	ob := &g_cua_ob
 	ob.err_len = 0
+	when !CUA_OB_HAS_MAC_STEPS {
+		if ob.step != .Browser && ob.step != .Ready {
+			ob.step = cua_ob_linux_step(g_bext.status == .Connected)
+		}
+	}
 	switch ob.step {
 	case .Move:
 		if ob.sim {
@@ -849,6 +934,13 @@ cua_ob_do_primary :: proc(app: ^App_State) {
 cua_ob_do_secondary :: proc(app: ^App_State) {
 	ob := &g_cua_ob
 	ob.err_len = 0
+	when !CUA_OB_HAS_MAC_STEPS {
+		if ob.step != .Ready {
+			cua_onboarding_close(app)
+			diri_os_request_render()
+			return
+		}
+	}
 	switch ob.step {
 	case .Move:
 		if ob.move_only {
@@ -876,7 +968,7 @@ cua_ob_do_secondary :: proc(app: ^App_State) {
 		cua_onboarding_close(app)
 		if !ob.sim {
 			start_new_chat_home(app)
-			prompt := ob.want_browser && g_bext.status == .Connected ? "Open example.com in a background tab and tell me the heading." : "Check which apps are open on this Mac and tell me what you see."
+			prompt := ob.want_browser && g_bext.status == .Connected ? "Open example.com in a background tab and tell me the heading." : "Check which apps are open on this " + MACHINE_EN + " and tell me what you see."
 			field_clear(&app.composer_field)
 			_ = field_append_text(&app.composer_field, prompt)
 			app.beh.focused_id = ID_COMPOSER_INPUT
@@ -924,6 +1016,15 @@ cua_onboarding_click :: proc(app: ^App_State, x, y: f32) -> bool {
 			if len(url) == 0 do url = "chrome://extensions"
 			if !ob.sim do diri_os_clipboard_set(raw_data(url), i32(len(url)))
 			ob.copied_url_t = 2.0
+		}
+		diri_os_request_render()
+		return true
+	}
+	if hit(ob.copy_dir_r, x, y) {
+		if ob.step == .Browser {
+			_, full := cua_ob_ext_dir_paths(bext_ext_dir(), os.get_env("HOME", context.temp_allocator))
+			if !ob.sim do diri_os_clipboard_set(raw_data(full), i32(len(full)))
+			ob.copied_dir_t = 2.0
 		}
 		diri_os_request_render()
 		return true
@@ -984,6 +1085,16 @@ cua_onboarding_draw :: proc(app: ^App_State, dl: ^Draw_List, width, height, sc: 
 		ob.copied_url_t = max(0, ob.copied_url_t - dt)
 		anim = true
 	}
+	if ob.copied_dir_t > 0 {
+		ob.copied_dir_t = max(0, ob.copied_dir_t - dt)
+		anim = true
+	}
+
+	when !CUA_OB_HAS_MAC_STEPS {
+		if ob.step != .Browser && ob.step != .Ready {
+			ob.step = cua_ob_linux_step(g_bext.status == .Connected)
+		}
+	}
 
 	// Live background polling while visible.
 	if !ob.sim {
@@ -998,15 +1109,19 @@ cua_onboarding_draw :: proc(app: ^App_State, dl: ^Draw_List, width, height, sc: 
 				if ob.step == .Ready do cua_ob_clear_resume()
 				diri_os_activate_app()
 			}
-		} else if ob.step == .Accessibility || ob.step == .Screen_Recording {
-			cua_ob_poll_perms_if_due(ob, false)
+		} else {
+			when CUA_OB_HAS_MAC_STEPS {
+				if ob.step == .Accessibility || ob.step == .Screen_Recording {
+					cua_ob_poll_perms_if_due(ob, false)
+				}
+			}
 		}
 	}
 
 	ob.dlg_r = cua_ob_rect(width, height)
 	behavior_set_overlay_bounds(&app.beh, ID_CUA_ONBOARDING_MODAL, ob.dlg_r)
 
-	ob.close_r, ob.primary_r, ob.secondary_r, ob.tertiary_r = {}, {}, {}, {}
+	ob.close_r, ob.primary_r, ob.secondary_r, ob.tertiary_r, ob.copy_dir_r = {}, {}, {}, {}, {}
 	ob.opt_browser_r, ob.opt_desktop_r = {}, {}
 	ob.browser_chip_n = 0
 
@@ -1083,7 +1198,7 @@ cua_onboarding_draw :: proc(app: ^App_State, dl: ^Draw_List, width, height, sc: 
 			y += 32.0
 			y += draw_text_wrapped(dl, ob_t(loc, .Br_None_Body), x, y, w, 13.5, 20.0, th.text_secondary, .Regular)
 			primary_lbl = ob_t(loc, .Br_Download_Chrome)
-			secondary_lbl = ob_t(loc, .Br_Skip)
+			secondary_lbl = CUA_OB_HAS_MAC_STEPS ? ob_t(loc, .Br_Skip) : ob_t(loc, .Not_Now)
 		} else {
 			title := fmt.tprintf(ob_t(loc, .Br_Title), br)
 			draw_text_ellipsized(dl, title, x, Rect{x, y, w - 36, 24}, w - 36, 17.0, th.text, .Medium)
@@ -1116,23 +1231,48 @@ cua_onboarding_draw :: proc(app: ^App_State, dl: ^Draw_List, width, height, sc: 
 				y += draw_text_wrapped(dl, ob_t(loc, .Br_Cws_Body), x, y, w, 13.5, 20.0, th.text_secondary, .Regular) + 16.0
 				primary_lbl = ob.browser_opened ? ob_t(loc, .Br_Open_Again) : ob_t(loc, .Br_Cws_Btn)
 			} else {
-				for k in ([2]Ob_Str{.Br_Step_1, .Br_Step_2}) {
-					y += draw_text_wrapped(dl, ob_t(loc, k), x, y, w, 13.0, 19.0, th.text, .Regular) + 6.0
+				when ODIN_OS == .Darwin {
+					for k in ([2]Ob_Str{.Br_Step_1, .Br_Step_2}) {
+						y += draw_text_wrapped(dl, ob_t(loc, k), x, y, w, 13.0, 19.0, th.text, .Regular) + 6.0
+					}
+					y += 8.0
+					url := bext_ext_url()
+					if len(url) == 0 do url = "chrome://extensions"
+					copy_lbl := ob.copied_url_t > 0 ? ob_t(loc, .Br_Copied) : fmt.tprintf(ob_t(loc, .Br_Copy_Url), url)
+					cw := measure_text(copy_lbl, 13.0, .Regular) + 20.0
+					ob.tertiary_r = Rect{x - 10, y, cw, 26}
+					draw_ff_button(dl, ob.tertiary_r, copy_lbl, .Ghost, th, .Compact, live && rect_contains(ob.tertiary_r, mx, my), false, false)
+				} else {
+					disp_dir, _ := cua_ob_ext_dir_paths(bext_ext_dir(), os.get_env("HOME", context.temp_allocator))
+					y += draw_text_wrapped(dl, ob_t(loc, .Br_Step_1), x, y, w, 13.0, 19.0, th.text, .Regular) + 6.0
+					y += draw_text_wrapped(dl, fmt.tprintf(ob_t(loc, .Br_Step_2), disp_dir), x, y, w, 13.0, 19.0, th.text, .Regular) + 6.0
+					y += 8.0
+					url := bext_ext_url()
+					if len(url) == 0 do url = "chrome://extensions"
+					copy_lbl := ob.copied_url_t > 0 ? ob_t(loc, .Br_Copied) : fmt.tprintf(ob_t(loc, .Br_Copy_Url), url)
+					cw := measure_text(copy_lbl, 13.0, .Regular) + 20.0
+					ob.tertiary_r = Rect{x - 10, y, cw, 26}
+					draw_ff_button(dl, ob.tertiary_r, copy_lbl, .Ghost, th, .Compact, live && rect_contains(ob.tertiary_r, mx, my), false, false)
+
+					path_lbl := ob.copied_dir_t > 0 ? ob_t(loc, .Br_Copied) : ob_t(loc, .Br_Copy_Path)
+					pw := measure_text(path_lbl, 13.0, .Regular) + 20.0
+					px := ob.tertiary_r.x + ob.tertiary_r.w + 4
+					py := y
+					if px + pw > x + w + 10 {
+						px = x - 10
+						py = y + 30
+						y = py
+					}
+					ob.copy_dir_r = Rect{px, py, pw, 26}
+					draw_ff_button(dl, ob.copy_dir_r, path_lbl, .Ghost, th, .Compact, live && rect_contains(ob.copy_dir_r, mx, my), false, false)
 				}
-				y += 8.0
-				url := bext_ext_url()
-				if len(url) == 0 do url = "chrome://extensions"
-				copy_lbl := ob.copied_url_t > 0 ? ob_t(loc, .Br_Copied) : fmt.tprintf(ob_t(loc, .Br_Copy_Url), url)
-				cw := measure_text(copy_lbl, 13.0, .Regular) + 20.0
-				ob.tertiary_r = Rect{x - 10, y, cw, 26}
-				draw_ff_button(dl, ob.tertiary_r, copy_lbl, .Ghost, th, .Compact, live && rect_contains(ob.tertiary_r, mx, my), false, false)
 				primary_lbl = ob.browser_opened ? ob_t(loc, .Br_Open_Again) : fmt.tprintf(ob_t(loc, .Br_Open_Btn), br)
 			}
 			if ob.browser_opened && g_bext.status != .Connected {
 				y += 34.0
 				draw_text_ellipsized(dl, fmt.tprintf(ob_t(loc, .Br_Waiting), br), x, Rect{x, y, w, 18}, w, 12.5, th.text_muted, .Regular)
 			}
-			secondary_lbl = ob_t(loc, .Br_Skip)
+			secondary_lbl = CUA_OB_HAS_MAC_STEPS ? ob_t(loc, .Br_Skip) : ob_t(loc, .Not_Now)
 		}
 
 	case .Accessibility:
@@ -1158,9 +1298,11 @@ cua_onboarding_draw :: proc(app: ^App_State, dl: ^Draw_List, width, height, sc: 
 		secondary_lbl = ob.entry == .Full ? ob_t(loc, .Back) : ob_t(loc, .Not_Now)
 
 	case .Ready:
+		desktop_ready := ob.want_desktop && ob.ax == .Granted && ob.sr == .Granted
 		draw_text_ellipsized(dl, ob_t(loc, .Ready_Title), x, Rect{x, y, w - 36, 24}, w - 36, 17.0, th.text, .Medium)
 		y += 30.0
-		y += draw_text_wrapped(dl, ob_t(loc, .Ready_Body), x, y, w, 13.5, 20.0, th.text_secondary, .Regular) + 20.0
+		ready_body := (!CUA_OB_HAS_MAC_STEPS && !desktop_ready) ? ob_t(loc, .Ready_Body_Browser) : ob_t(loc, .Ready_Body)
+		y += draw_text_wrapped(dl, ready_body, x, y, w, 13.5, 20.0, th.text_secondary, .Regular) + 20.0
 
 		draw_ready_row :: proc(dl: ^Draw_List, x, y, w: f32, label, val: string, th: ^Theme) {
 			draw_check_icon(dl, x + 8, y + 11, th.text)
@@ -1172,7 +1314,7 @@ cua_onboarding_draw :: proc(app: ^App_State, dl: ^Draw_List, width, height, sc: 
 			draw_ready_row(dl, x, y, w, ob_t(loc, .Ready_Browser), bn, th)
 			y += 34.0
 		}
-		if ob.want_desktop && ob.ax == .Granted && ob.sr == .Granted {
+		if desktop_ready {
 			if ob.want_browser && g_bext.status == .Connected {
 				draw_rect(dl, Rect{x, y - 6, w, 1}, th.border)
 				y += 4.0
@@ -1222,16 +1364,123 @@ test_cua_onboarding_bundle_classification :: proc(t: ^testing.T) {
 
 @(test)
 test_cua_onboarding_step_transitions :: proc(t: ^testing.T) {
-	// Browser-only skips macOS permissions completely.
-	testing.expect_value(t, cua_ob_next_step(.Intro, true, false, false, false, false), Cua_Ob_Step.Browser)
-	testing.expect_value(t, cua_ob_next_step(.Browser, true, false, true, false, false), Cua_Ob_Step.Ready)
-	// Browser already connected -> goes straight to Accessibility if desktop wanted.
-	testing.expect_value(t, cua_ob_next_step(.Intro, true, true, true, false, false), Cua_Ob_Step.Accessibility)
-	// Accessibility always precedes Screen Recording.
-	testing.expect_value(t, cua_ob_next_step(.Accessibility, true, true, true, true, false), Cua_Ob_Step.Screen_Recording)
-	testing.expect_value(t, cua_ob_next_step(.Screen_Recording, true, true, true, true, true), Cua_Ob_Step.Ready)
-	// Everything already granted -> straight to Ready.
-	testing.expect_value(t, cua_ob_next_step(.Intro, true, true, true, true, true), Cua_Ob_Step.Ready)
+	when CUA_OB_HAS_MAC_STEPS {
+		// Browser-only skips macOS permissions completely.
+		testing.expect_value(t, cua_ob_next_step(.Intro, true, false, false, false, false), Cua_Ob_Step.Browser)
+		testing.expect_value(t, cua_ob_next_step(.Browser, true, false, true, false, false), Cua_Ob_Step.Ready)
+		// Browser already connected -> goes straight to Accessibility if desktop wanted.
+		testing.expect_value(t, cua_ob_next_step(.Intro, true, true, true, false, false), Cua_Ob_Step.Accessibility)
+		// Accessibility always precedes Screen Recording.
+		testing.expect_value(t, cua_ob_next_step(.Accessibility, true, true, true, true, false), Cua_Ob_Step.Screen_Recording)
+		testing.expect_value(t, cua_ob_next_step(.Screen_Recording, true, true, true, true, true), Cua_Ob_Step.Ready)
+		// Everything already granted -> straight to Ready.
+		testing.expect_value(t, cua_ob_next_step(.Intro, true, true, true, true, true), Cua_Ob_Step.Ready)
+	} else {
+		// On Linux, no transition can ever land on Move, Intro, Accessibility, or Screen Recording.
+		for cur in Cua_Ob_Step {
+			for wb in ([2]bool{false, true}) {
+				for wd in ([2]bool{false, true}) {
+					for bok in ([2]bool{false, true}) {
+						next := cua_ob_next_step(cur, wb, wd, bok, false, false)
+						testing.expect(t, next == .Browser || next == .Ready)
+					}
+				}
+			}
+		}
+		testing.expect_value(t, cua_ob_next_step(.Intro, true, true, false, false, false), Cua_Ob_Step.Browser)
+		testing.expect_value(t, cua_ob_next_step(.Browser, true, true, true, false, false), Cua_Ob_Step.Ready)
+		testing.expect_value(t, cua_ob_next_step(.Intro, true, true, true, false, false), Cua_Ob_Step.Ready)
+	}
+}
+
+@(test)
+test_cua_onboarding_linux_never_mac_steps :: proc(t: ^testing.T) {
+	when !CUA_OB_HAS_MAC_STEPS {
+		defer free_all(context.temp_allocator)
+		saved_ob := g_cua_ob
+		saved_bext := g_bext
+		saved_set := g_cua_set
+		saved_hl := g_welcome_headless
+		saved_home := test_home_save()
+		saved_data_dir := g_test_data_dir
+		defer {
+			g_cua_ob = saved_ob
+			g_bext = saved_bext
+			g_cua_set = saved_set
+			g_welcome_headless = saved_hl
+			g_test_data_dir = saved_data_dir
+			test_home_restore(saved_home)
+		}
+
+		home := fmt.aprintf("%s/diri-cua-ob-linux-%d", TEST_TMP, os.get_pid())
+		wl_remove_tree(home)
+		data_dir := fmt.aprintf("%s/.diri-odin", home)
+		_ = os.make_directory_all(data_dir, os.perm_number(0o700))
+		defer {wl_remove_tree(home); delete(home); delete(data_dir)}
+		os.set_env("HOME", home)
+		g_test_data_dir = data_dir
+
+		app := new(App_State)
+		defer free(app)
+		g_welcome_headless = false
+		g_cua_set = {}
+
+		// 1. Move_Only does not open on Linux.
+		g_cua_ob = {sim = true}
+		g_bext = {status = .Not_Set_Up}
+		cua_onboarding_open(app, .Move_Only)
+		testing.expect(t, !g_cua_ob.open, "Move_Only must not open on Linux")
+
+		// 2. Full, Browser_Only, and Desktop_Only all go straight to Browser (or Ready if connected).
+		for entry in ([3]Cua_Ob_Entry{.Full, .Browser_Only, .Desktop_Only}) {
+			g_cua_ob = {sim = true}
+			g_bext = {status = .Not_Set_Up}
+			cua_onboarding_open(app, entry)
+			testing.expect(t, g_cua_ob.open)
+			testing.expect_value(t, g_cua_ob.step, Cua_Ob_Step.Browser)
+			cur, tot := cua_ob_step_progress(&g_cua_ob)
+			testing.expect(t, cur == 0 && tot == 0, "no multi-step counter on Linux")
+			// Secondary/Back button on Browser closes instead of going to a Mac step.
+			cua_ob_do_secondary(app)
+			testing.expect(t, !g_cua_ob.open, "secondary on Browser must close modal on Linux")
+
+			g_cua_ob = {sim = true}
+			g_bext = {status = .Connected}
+			cua_onboarding_open(app, entry)
+			testing.expect(t, g_cua_ob.open)
+			testing.expect_value(t, g_cua_ob.step, Cua_Ob_Step.Ready)
+			cua_onboarding_close(app)
+		}
+
+		// 3. Saved cua-onboarding.json naming a Mac step must never open on that step.
+		for mac_step in ([4]Cua_Ob_Step{.Move, .Intro, .Accessibility, .Screen_Recording}) {
+			g_cua_ob = {sim = true}
+			g_bext = {status = .Not_Set_Up, in_flight = true}
+			p := cua_ob_resume_path()
+			testing.expect(t, cua_ob_save_resume_at(p, Cua_Ob_Resume{active = true, step = mac_step, want_browser = true, want_desktop = true}))
+			cua_onboarding_check_launch(app)
+			testing.expect(t, g_cua_ob.open)
+			testing.expect_value(t, g_cua_ob.step, Cua_Ob_Step.Browser)
+			testing.expect(t, !os.exists(p), "resume file cleared")
+			cua_onboarding_close(app)
+		}
+
+		// 4. Extension dir path display helper shortens HOME and provides fallback.
+		d1, f1 := cua_ob_ext_dir_paths("/home/sam/.local/share/diri-odin/browser-extension", "/home/sam")
+		testing.expect_value(t, d1, "~/.local/share/diri-odin/browser-extension")
+		testing.expect_value(t, f1, "/home/sam/.local/share/diri-odin/browser-extension")
+		d2, f2 := cua_ob_ext_dir_paths("", "/home/sam")
+		testing.expect_value(t, d2, "~/.local/share/diri-odin/browser-extension")
+		testing.expect_value(t, f2, "/home/sam/.local/share/diri-odin/browser-extension")
+
+		// 5. Linux-visible onboarding strings never mention Mac or Finder.
+		for loc in Locale {
+			for k in ([10]Ob_Str{.Br_Title, .Br_Title_Fallback, .Br_Step_1, .Br_Step_2, .Br_Open_Btn, .Br_Copy_Path, .Br_None_Body, .Ready_Title, .Ready_Body_Browser, .Ready_Desktop}) {
+				s := ob_t(loc, k)
+				testing.expect(t, !strings.contains(s, "Mac") && !strings.contains(s, "Finder") && !strings.contains(s, "访达"), s)
+			}
+		}
+	}
 }
 
 @(test)

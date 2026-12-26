@@ -204,13 +204,14 @@ cua_computer_draw_pane :: proc(
 
 	if strings.has_prefix(frame.url, "http://") || strings.has_prefix(frame.url, "https://") {
 		u.open_btn_r = Rect{rx - TOOLBAR_BTN, close_r.y, TOOLBAR_BTN, TOOLBAR_BTN}
-		col := icon_btn(dl, u.open_btn_r, mx, my, blocked, "Open in a browser tab", th)
+		open_tip := "Open in a browser tab" when HAS_BROWSER else "Open in browser"
+		col := icon_btn(dl, u.open_btn_r, mx, my, blocked, open_tip, th)
 		draw_ui_icon(dl, .Link_External_01, u.open_btn_r.x + TOOLBAR_BTN * 0.5, cy, 13.0, col)
 		rx = u.open_btn_r.x - 2.0
 	}
 
 	// Sound of the mirrored iPhone: only while one is on screen.
-	when HAS_COMPUTER_USE {
+	when HAS_DEVICE_HUB_MUTE {
 		if strings.has_prefix(frame.surface, "mirror:") {
 			cua_device_hub_mute_sync_disk(false)
 			u.mute_btn_r = Rect{rx - TOOLBAR_BTN, close_r.y, TOOLBAR_BTN, TOOLBAR_BTN}
@@ -343,7 +344,11 @@ cua_computer_click :: proc(app: ^App_State, tid: string, mx, my: f32) -> bool {
 		return true
 	}
 	if u.open_btn_r.w > 0 && rect_contains(u.open_btn_r, mx, my) && len(u.cur_url) > 0 {
-		_ = create_browser_session(app, -2, u.cur_url)
+		when HAS_BROWSER {
+			_ = create_browser_session(app, -2, u.cur_url)
+		} else {
+			open_clicked_link(u.cur_url, 0)
+		}
 		return true
 	}
 	if u.mute_btn_r.w > 0 && rect_contains(u.mute_btn_r, mx, my) {

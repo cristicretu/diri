@@ -147,6 +147,9 @@ settings_events_text :: proc(app: ^App_State, ev: Event) -> bool {
 
 // Label of the Computer use action, or "" when there is nothing to do.
 settings_cua_action :: proc(app: ^App_State) -> string {
+	when ODIN_OS != .Darwin {
+		return ""
+	}
 	switch app.computer_use.status {
 	case .Ready:         return ""
 	case .Downloading:   return tr(app.locale, .Cu_Installing)

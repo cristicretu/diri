@@ -44,6 +44,12 @@ Cstr :: enum {
 	Ready,
 	Mute_Device_Hub,
 	Mute_Device_Hub_Why,
+	Not_In_Build,
+	Desktop_Apps,
+	Desktop_Apps_Why,
+	Desktop_View_Only,
+	Desktop_No_Screen,
+	Desktop_Unavailable,
 }
 
 @(private = "file")
@@ -61,6 +67,12 @@ cstr :: proc(loc: Locale, s: Cstr) -> string {
 		.Reflex = "Reflex", .Reflex_Why = "Lets agents target icons and canvases on screen",
 		.Install = "Install", .Update = "Update", .Installing = "Installing…", .Ready = "Ready",
 		.Mute_Device_Hub = "Mute Device Hub audio", .Mute_Device_Hub_Why = "Silence mirrored iPhone sound without muting your Mac",
+		.Not_In_Build = "Computer use isn't included in this build.",
+		.Desktop_Apps = "Desktop apps",
+		.Desktop_Apps_Why = "Lets agents see and use apps on this computer",
+		.Desktop_View_Only = "Agents can see windows, but can't click or type on this desktop",
+		.Desktop_No_Screen = "Agents can't see app windows on this desktop",
+		.Desktop_Unavailable = "Agents can't see or control app windows on this desktop",
 	}
 	es := [Cstr]string{
 		.Helper = "No instalado",
@@ -75,6 +87,12 @@ cstr :: proc(loc: Locale, s: Cstr) -> string {
 		.Reflex = "Reflex", .Reflex_Why = "Permite a los agentes apuntar a iconos y lienzos en pantalla",
 		.Install = "Instalar", .Update = "Actualizar", .Installing = "Instalando…", .Ready = "Listo",
 		.Mute_Device_Hub = "Silenciar audio de Device Hub", .Mute_Device_Hub_Why = "Silencia el iPhone reflejado sin silenciar tu Mac",
+		.Not_In_Build = "El uso del ordenador no está incluido en esta compilación.",
+		.Desktop_Apps = "Apps de escritorio",
+		.Desktop_Apps_Why = "Permite a los agentes ver y usar apps en este equipo",
+		.Desktop_View_Only = "Los agentes pueden ver ventanas, pero no hacer clic ni escribir en este escritorio",
+		.Desktop_No_Screen = "Los agentes no pueden ver las ventanas de las apps en este escritorio",
+		.Desktop_Unavailable = "Los agentes no pueden ver ni controlar las ventanas de las apps en este escritorio",
 	}
 	zh := [Cstr]string{
 		.Helper = "未安装",
@@ -89,6 +107,12 @@ cstr :: proc(loc: Locale, s: Cstr) -> string {
 		.Reflex = "Reflex", .Reflex_Why = "让智能体直接定位屏幕上的图标和画布",
 		.Install = "安装", .Update = "更新", .Installing = "正在安装…", .Ready = "就绪",
 		.Mute_Device_Hub = "静音 Device Hub 音频", .Mute_Device_Hub_Why = "静音镜像 iPhone 的声音，不影响 Mac 其他音频",
+		.Not_In_Build = "此版本未包含电脑操作功能。",
+		.Desktop_Apps = "桌面应用",
+		.Desktop_Apps_Why = "让智能体查看和使用这台电脑上的应用",
+		.Desktop_View_Only = "智能体可以看到窗口，但无法在此桌面上点击或输入",
+		.Desktop_No_Screen = "智能体无法在此桌面上查看应用窗口",
+		.Desktop_Unavailable = "智能体无法在此桌面上查看或控制应用窗口",
 	}
 	ja := [Cstr]string{
 		.Helper = "未インストール",
@@ -103,6 +127,12 @@ cstr :: proc(loc: Locale, s: Cstr) -> string {
 		.Reflex = "Reflex", .Reflex_Why = "画面上のアイコンやキャンバスをエージェントが操作できるようにします",
 		.Install = "インストール", .Update = "アップデート", .Installing = "インストール中…", .Ready = "準備完了",
 		.Mute_Device_Hub = "Device Hub の音声をミュート", .Mute_Device_Hub_Why = "Mac 本体をミュートせずにミラーリング中の iPhone の音声だけを消音します",
+		.Not_In_Build = "このビルドにはコンピューター操作が含まれていません。",
+		.Desktop_Apps = "デスクトップアプリ",
+		.Desktop_Apps_Why = "エージェントがこのコンピューター上のアプリを見て使えるようにします",
+		.Desktop_View_Only = "エージェントはウィンドウを見られますが、このデスクトップではクリックや入力ができません",
+		.Desktop_No_Screen = "このデスクトップでは、エージェントがアプリのウィンドウを見られません",
+		.Desktop_Unavailable = "このデスクトップでは、エージェントがアプリのウィンドウを見たり操作したりできません",
 	}
 	ko := [Cstr]string{
 		.Helper = "설치되지 않음",
@@ -117,6 +147,12 @@ cstr :: proc(loc: Locale, s: Cstr) -> string {
 		.Reflex = "Reflex", .Reflex_Why = "에이전트가 화면의 아이콘과 캔버스를 정확히 가리킬 수 있게 합니다",
 		.Install = "설치", .Update = "업데이트", .Installing = "설치 중…", .Ready = "준비됨",
 		.Mute_Device_Hub = "Device Hub 오디오 음소거", .Mute_Device_Hub_Why = "Mac 소리를 끄지 않고 미러링된 iPhone 소리만 음소거합니다",
+		.Not_In_Build = "이 빌드에는 컴퓨터 사용 기능이 포함되어 있지 않습니다.",
+		.Desktop_Apps = "데스크톱 앱",
+		.Desktop_Apps_Why = "에이전트가 이 컴퓨터의 앱을 보고 사용할 수 있게 합니다",
+		.Desktop_View_Only = "에이전트가 창을 볼 수는 있지만 이 데스크톱에서 클릭하거나 입력할 수 없습니다",
+		.Desktop_No_Screen = "에이전트가 이 데스크톱에서 앱 창을 볼 수 없습니다",
+		.Desktop_Unavailable = "에이전트가 이 데스크톱에서 앱 창을 보거나 제어할 수 없습니다",
 	}
 	switch loc {
 	case .EN: return en[s]
@@ -317,7 +353,7 @@ cua_device_hub_is_muted :: proc() -> bool {
 }
 
 cua_device_hub_mute_apply_os :: proc(muted: bool) -> bool {
-	when ODIN_OS == .Darwin {
+	when HAS_DEVICE_HUB_MUTE {
 		ebuf: [256]u8
 		ok := diri_os_set_bundle_audio_muted(CUA_DEVICE_HUB_BUNDLE_ID, muted, &ebuf[0], i32(len(ebuf)))
 		if !ok {
@@ -336,7 +372,7 @@ cua_device_hub_mute_apply_os :: proc(muted: bool) -> bool {
 }
 
 cua_device_hub_mute_init :: proc() {
-	when ODIN_OS != .Darwin do return
+	when !HAS_DEVICE_HUB_MUTE do return
 	p := cua_device_hub_settings_path(context.temp_allocator)
 	muted, mtime, _ := cua_device_hub_mute_load_path(p)
 	g_cua_audio_mute.loaded = true
@@ -352,7 +388,7 @@ cua_device_hub_mute_init :: proc() {
 }
 
 cua_device_hub_mute_sync_disk :: proc(force := false) {
-	when ODIN_OS != .Darwin do return
+	when !HAS_DEVICE_HUB_MUTE do return
 	if !force && g_cua_audio_mute.loaded && time.duration_milliseconds(time.tick_since(g_cua_audio_mute.last_sync_tick)) < 1200.0 {
 		return
 	}
@@ -437,20 +473,42 @@ look_done :: proc "c" (_: rawptr) {
 	diri_os_request_render()
 }
 
-// The page just opened: look. Something is still off: look again every two seconds, so
-// allowing it in System Settings shows here.
+// The page just opened: look. On macOS, while something is off, look again every two seconds so
+// allowing it in System Settings shows here. On Linux nothing changes while the page is open.
 @(private = "file")
 look_if_due :: proc(v: ^Cua_Settings_View, opened: bool) {
 	if v.looking do return
-	if !opened {
-		if v.ax == .Granted && v.sr == .Granted do return
-		if left := CUA_SET_LOOK_MS - time.duration_milliseconds(time.tick_since(v.looked_at)); left > 0 {
-			diri_os_request_render_after(left + 10)
-			return
+	when ODIN_OS != .Darwin {
+		if !opened do return
+	} else {
+		if !opened {
+			if v.ax == .Granted && v.sr == .Granted do return
+			if left := CUA_SET_LOOK_MS - time.duration_milliseconds(time.tick_since(v.looked_at)); left > 0 {
+				diri_os_request_render_after(left + 10)
+				return
+			}
 		}
 	}
 	v.looking = true
 	diri_os_dispatch_async_bg(look_work, look_done, nil)
+}
+
+// What the Linux desktop apps row says for a given `check_permissions` result:
+// accessibility = windows can be listed and driven; screen_recording = windows can be captured.
+linux_apps_row :: proc(ax, sr: Permission_Grant, loc: Locale) -> (line, value: string) {
+	if ax == .Unknown || sr == .Unknown {
+		return cstr(loc, .Desktop_Apps_Why), ""
+	}
+	if ax == .Granted && sr == .Granted {
+		return cstr(loc, .Desktop_Apps_Why), cstr(loc, .Ready)
+	}
+	if ax == .Denied && sr == .Granted {
+		return cstr(loc, .Desktop_View_Only), ""
+	}
+	if ax == .Granted && sr == .Denied {
+		return cstr(loc, .Desktop_No_Screen), ""
+	}
+	return cstr(loc, .Desktop_Unavailable), ""
 }
 
 // ── The page ─────────────────────────────────────────────────────────────────
@@ -531,12 +589,20 @@ cua_settings_draw :: proc(app: ^App_State, dl: ^Draw_List, pane: Rect, th: ^Them
 	y := pane.y + 72 - scroll_shown(sa)
 	v.install_r, v.guided_r, v.ax_r, v.sr_r, v.browser_r, v.reflex_r, v.mute_dh_r = {}, {}, {}, {}, {}, {}, {}
 
-	if button := settings_cua_action(app); len(button) > 0 {
-		line, col := tr(loc, .Tip_Computer_Use), th.text_muted
-		if err := computer_use_error(&app.computer_use); app.computer_use.status == .Error && len(err) > 0 do line, col = err, rgba_hex(0xEF4444)
-		v.install_r = row(dl, x, y, w, cstr(loc, .Helper), line, "", button, col, th, mx, my, live)
-		cua_skills_settings_hide()
-		return
+	when ODIN_OS == .Darwin {
+		if button := settings_cua_action(app); len(button) > 0 {
+			line, col := tr(loc, .Tip_Computer_Use), th.text_muted
+			if err := computer_use_error(&app.computer_use); app.computer_use.status == .Error && len(err) > 0 do line, col = err, rgba_hex(0xEF4444)
+			v.install_r = row(dl, x, y, w, cstr(loc, .Helper), line, "", button, col, th, mx, my, live)
+			cua_skills_settings_hide()
+			return
+		}
+	} else {
+		if app.computer_use.status != .Ready {
+			_ = draw_text_wrapped(dl, cstr(loc, .Not_In_Build), x, y, w, 13.5, 20.0, th.text_muted, .Regular)
+			cua_skills_settings_hide()
+			return
+		}
 	}
 
 	old_clip := dl.clip
@@ -560,26 +626,34 @@ cua_settings_draw :: proc(app: ^App_State, dl: ^Draw_List, pane: Rect, th: ^Them
 
 	bext_poll(opened)
 
-	// Guided setup only while nothing is set up; after that the rows below are the way in.
-	nothing_ready := g_bext.status != .Connected && v.ax != .Granted && v.sr != .Granted
-	if nothing_ready {
-		v.guided_r = row(dl, x, y, w, cstr(loc, .Guided_Title), cstr(loc, .Guided_Why), "", cstr(loc, .Guided_Btn), th.text_muted, th, mx, my, live)
-		line_at(dl, x, y, w, th)
-		y += CUA_SET_PITCH
+	// Guided setup only on macOS while nothing is set up (on Linux only the browser needs setting up,
+	// and its row is first below).
+	when ODIN_OS == .Darwin {
+		nothing_ready := g_bext.status != .Connected && v.ax != .Granted && v.sr != .Granted
+		if nothing_ready {
+			v.guided_r = row(dl, x, y, w, cstr(loc, .Guided_Title), cstr(loc, .Guided_Why), "", cstr(loc, .Guided_Btn), th.text_muted, th, mx, my, live)
+			line_at(dl, x, y, w, th)
+			y += CUA_SET_PITCH
+		}
 	}
 
-	// Browser first (zero macOS permissions or restarts needed).
+	// Browser first (works on every desktop, zero OS permissions or restarts needed).
 	line, bvalue, bbutton, bad := browser_row(&g_bext, loc)
 	v.browser_r = row(dl, x, y, w, cstr(loc, .Browser), line, bvalue, bbutton, bad ? rgba_hex(0xEF4444) : th.text_muted, th, mx, my, live && !g_bext.setting_up)
 	line_at(dl, x, y, w, th)
 	y += CUA_SET_PITCH
 
-	value, button := state(loc, v.ax)
-	v.ax_r = row(dl, x, y, w, cstr(loc, .Ax), cstr(loc, .Ax_Why), value, button, th.text_muted, th, mx, my, live)
-	line_at(dl, x, y, w, th)
-	y += CUA_SET_PITCH
-	value, button = state(loc, v.sr)
-	v.sr_r = row(dl, x, y, w, cstr(loc, .Sr), cstr(loc, .Sr_Why), value, button, th.text_muted, th, mx, my, live)
+	when ODIN_OS == .Darwin {
+		value, button := state(loc, v.ax)
+		v.ax_r = row(dl, x, y, w, cstr(loc, .Ax), cstr(loc, .Ax_Why), value, button, th.text_muted, th, mx, my, live)
+		line_at(dl, x, y, w, th)
+		y += CUA_SET_PITCH
+		value, button = state(loc, v.sr)
+		v.sr_r = row(dl, x, y, w, cstr(loc, .Sr), cstr(loc, .Sr_Why), value, button, th.text_muted, th, mx, my, live)
+	} else {
+		aline, avalue := linux_apps_row(v.ax, v.sr, loc)
+		_ = row(dl, x, y, w, cstr(loc, .Desktop_Apps), aline, avalue, "", th.text_muted, th, mx, my, live)
+	}
 	if reflex_sidecar_supported() {
 		if opened {
 			reflex_sidecar_refresh_local(&g_reflex_set)
@@ -594,7 +668,7 @@ cua_settings_draw :: proc(app: ^App_State, dl: ^Draw_List, pane: Rect, th: ^Them
 		rline, rvalue, rbutton, rbad := reflex_row(&g_reflex_set, loc)
 		v.reflex_r = row(dl, x, y, w, cstr(loc, .Reflex), rline, rvalue, rbutton, rbad ? rgba_hex(0xEF4444) : th.text_muted, th, mx, my, live && !g_reflex_set.install_in_flight)
 	}
-	when HAS_COMPUTER_USE {
+	when HAS_DEVICE_HUB_MUTE {
 		line_at(dl, x, y, w, th)
 		y += CUA_SET_PITCH
 		sw_r := Rect{x + w - 34.0, y + 11.0, 34.0, 20.0}
@@ -836,6 +910,229 @@ test_cua_settings_device_hub_mute_render :: proc(t: ^testing.T) {
 		if has_png {
 			bg[3] = 1
 			_ = diri_os_headless_render_png(fmt.ctprintf("%s/cua-mute-on-light.png", png_dir), qc, 1100, 760, &bg[0])
+		}
+	}
+}
+
+@(test)
+test_cua_settings_tabs_per_platform :: proc(t: ^testing.T) {
+	when ODIN_OS == .Darwin {
+		testing.expect(t, HAS_COMPUTER_USE)
+		testing.expect(t, HAS_DEVICE_HUB_MUTE)
+		testing.expect(t, settings_tab_here(.Computer_Use))
+		testing.expect(t, settings_tab_here(.Phone))
+	} else when ODIN_OS == .Linux {
+		testing.expect(t, HAS_COMPUTER_USE)
+		testing.expect(t, !HAS_DEVICE_HUB_MUTE)
+		testing.expect(t, settings_tab_here(.Computer_Use))
+		testing.expect(t, !settings_tab_here(.Phone))
+	} else {
+		testing.expect(t, !HAS_COMPUTER_USE)
+		testing.expect(t, !HAS_DEVICE_HUB_MUTE)
+		testing.expect(t, !settings_tab_here(.Computer_Use))
+		testing.expect(t, !settings_tab_here(.Phone))
+	}
+	testing.expect(t, !settings_tab_here(.About))
+
+	seen: [len(Settings_Tab)]bool
+	count := 0
+	for tab in Settings_Tab {
+		if !settings_tab_here(tab) do continue
+		pos := settings_nav_pos(tab)
+		testing.expect(t, pos >= 0 && pos < len(Settings_Tab))
+		seen[pos] = true
+		count += 1
+	}
+	for i in 0 ..< count do testing.expect(t, seen[i])
+}
+
+@(test)
+test_cua_settings_linux_apps_row :: proc(t: ^testing.T) {
+	for loc in Locale {
+		why := cstr(loc, .Desktop_Apps_Why)
+		ready := cstr(loc, .Ready)
+
+		// Unknown (still checking): description line, no status value yet.
+		l, v := linux_apps_row(.Unknown, .Unknown, loc)
+		testing.expect_value(t, l, why)
+		testing.expect_value(t, v, "")
+		l, v = linux_apps_row(.Granted, .Unknown, loc)
+		testing.expect_value(t, l, why)
+		testing.expect_value(t, v, "")
+		l, v = linux_apps_row(.Unknown, .Granted, loc)
+		testing.expect_value(t, l, why)
+		testing.expect_value(t, v, "")
+
+		// Both true -> Ready.
+		l, v = linux_apps_row(.Granted, .Granted, loc)
+		testing.expect_value(t, l, why)
+		testing.expect_value(t, v, ready)
+
+		// Only seeing works (accessibility=false, screen_recording=true).
+		l_view, v_view := linux_apps_row(.Denied, .Granted, loc)
+		testing.expect_value(t, l_view, cstr(loc, .Desktop_View_Only))
+		testing.expect_value(t, v_view, "")
+
+		// Only driving works (accessibility=true, screen_recording=false).
+		l_noscr, v_noscr := linux_apps_row(.Granted, .Denied, loc)
+		testing.expect_value(t, l_noscr, cstr(loc, .Desktop_No_Screen))
+		testing.expect_value(t, v_noscr, "")
+
+		// Neither works.
+		l_none, v_none := linux_apps_row(.Denied, .Denied, loc)
+		testing.expect_value(t, l_none, cstr(loc, .Desktop_Unavailable))
+		testing.expect_value(t, v_none, "")
+
+		// Every Linux string is distinct and never mentions Mac.
+		testing.expect(t, l_view != l_noscr && l_view != l_none && l_noscr != l_none)
+		for s in ([6]string{cstr(loc, .Not_In_Build), cstr(loc, .Desktop_Apps), why, l_view, l_noscr, l_none}) {
+			testing.expect(t, !strings.contains(s, "Mac"), s)
+		}
+	}
+}
+
+@(test)
+test_cua_linux_ui_render :: proc(t: ^testing.T) {
+	when ODIN_OS == .Linux {
+		sync.mutex_lock(&g_dterm_test_mu)
+		defer sync.mutex_unlock(&g_dterm_test_mu)
+		defer free_all(context.temp_allocator)
+
+		saved_home := test_home_save()
+		defer test_home_restore(saved_home)
+		home := fmt.aprintf("%s/diri-cua-linux-render-%d", TEST_TMP, os.get_pid())
+		wl_remove_tree(home)
+		_ = os.make_directory_all(fmt.tprintf("%s/.diri-odin", home))
+		defer {wl_remove_tree(home); delete(home)}
+		os.set_env("HOME", home)
+
+		saved_view := g_cua_set
+		saved_bext := g_bext
+		saved_ob := g_cua_ob
+		defer {
+			g_cua_set = saved_view
+			g_bext = saved_bext
+			g_cua_ob = saved_ob
+			for g_app.beh.overlay_count > 0 do behavior_dismiss_top(&g_app.beh)
+			g_app.settings_tab = .General
+			g_app.settings_scroll.offset = 0
+		}
+
+		shots_dir, has_shots := os.lookup_env("DIRI_CUA_LINUX_SHOTS", context.allocator)
+		defer if has_shots do delete(shots_dir)
+		if has_shots do _ = os.make_directory_all(shots_dir)
+
+		if !testing.expect(t, diri_os_headless_init(2.0, 1.0), "headless graphics") do return
+		cap: i32
+		quads := diri_os_headless_quad_buf(&cap)
+		app_init()
+		g_app.onboarding.active = false
+		g_app.locale = .EN
+
+		qc: i32
+		bg: [4]f32
+		dark: bool
+		ime: [4]f32
+		settle :: proc(quads: [^]Quad, cap: i32, qc: ^i32, bg: ^[4]f32, dark: ^bool, ime: ^[4]f32) {
+			for _ in 0 ..< 14 {
+				diri_os_headless_frame_tick()
+				_ = app_frame(nil, 0, 1100, 760, 1.0 / 60, quads, cap, qc, bg, dark, ime)
+			}
+		}
+		snap :: proc(has: bool, dir, name: string, qc: i32, bg: [4]f32) {
+			if !has do return
+			c := bg
+			c[3] = 1
+			_ = diri_os_headless_render_png(fmt.ctprintf("%s/%s.png", dir, name), qc, 1100, 760, &c[0])
+		}
+
+		for is_dark in ([2]bool{true, false}) {
+			tag := is_dark ? "dark" : "light"
+			g_app.dark_mode = is_dark
+			g_themes.builtin_auto = false
+			g_themes.selected = -1
+
+			// ── Settings > Computer use ──
+			for g_app.beh.overlay_count > 0 do behavior_dismiss_top(&g_app.beh)
+			_ = behavior_open_overlay(&g_app.beh, Overlay_Layer{id = ID_SETTINGS_DIALOG, kind = .Modal})
+			g_app.settings_tab = .Computer_Use
+			g_app.settings_scroll.offset = 0
+			g_cua_set = {looking = true}
+			g_bext = {in_flight = true}
+
+			// 1. Engine not in build -> plain line, no Install button.
+			g_app.computer_use.status = .Not_Installed
+			settle(quads, cap, &qc, &bg, &dark, &ime)
+			testing.expect(t, g_cua_set.install_r.w == 0, "no install button on Linux")
+			testing.expect(t, g_cua_set.guided_r.w == 0 && g_cua_set.ax_r.w == 0 && g_cua_set.sr_r.w == 0 && g_cua_set.mute_dh_r.w == 0)
+			snap(has_shots, shots_dir, fmt.tprintf("settings-not-in-build-%s", tag), qc, bg)
+
+			// 2. Engine ready, browser not set up, desktop apps ready.
+			g_app.computer_use.status = .Ready
+			g_cua_set.ax, g_cua_set.sr = .Granted, .Granted
+			bext_apply_status(&g_bext, `{"connected":false,"set_up":false,"preferred":"Chromium","browsers":["Chromium","Google Chrome"]}`)
+			settle(quads, cap, &qc, &bg, &dark, &ime)
+			testing.expect(t, g_cua_set.browser_r.w > 0, "browser Set up button rendered")
+			testing.expect(t, g_cua_set.guided_r.w == 0 && g_cua_set.ax_r.w == 0 && g_cua_set.sr_r.w == 0 && g_cua_set.mute_dh_r.w == 0)
+			snap(has_shots, shots_dir, fmt.tprintf("settings-ready-browser-todo-%s", tag), qc, bg)
+
+			// 3. Browser connected + desktop apps ready.
+			bext_apply_status(&g_bext, `{"connected":true,"set_up":true,"browser":"Chromium","preferred":"Chromium"}`)
+			settle(quads, cap, &qc, &bg, &dark, &ime)
+			testing.expect(t, g_cua_set.browser_r.w == 0, "connected browser has no button")
+			snap(has_shots, shots_dir, fmt.tprintf("settings-all-ready-%s", tag), qc, bg)
+
+			// 4. Desktop apps view-only (only seeing works).
+			g_cua_set.ax, g_cua_set.sr = .Denied, .Granted
+			settle(quads, cap, &qc, &bg, &dark, &ime)
+			testing.expect(t, g_cua_set.ax_r.w == 0 && g_cua_set.sr_r.w == 0)
+			snap(has_shots, shots_dir, fmt.tprintf("settings-desktop-view-only-%s", tag), qc, bg)
+
+			// 5. Desktop apps unavailable (neither works).
+			g_cua_set.ax, g_cua_set.sr = .Denied, .Denied
+			settle(quads, cap, &qc, &bg, &dark, &ime)
+			snap(has_shots, shots_dir, fmt.tprintf("settings-desktop-unavailable-%s", tag), qc, bg)
+
+			// ── Onboarding steps ──
+			for g_app.beh.overlay_count > 0 do behavior_dismiss_top(&g_app.beh)
+
+			// 6. Browser step (multiple Chromium browsers installed, Load unpacked + path).
+			g_cua_ob = {sim = true}
+			g_bext = {in_flight = true}
+			bext_apply_status(&g_bext, fmt.tprintf(`{{"connected":false,"set_up":false,"preferred":"Google Chrome","ext_url":"chrome://extensions","extension_dir":"%s/.local/share/diri-odin/browser-extension","browsers":["Google Chrome","Chromium","Brave"]}}`, home))
+			cua_onboarding_open(&g_app, .Full, 1100, 760)
+			testing.expect_value(t, g_cua_ob.step, Cua_Ob_Step.Browser)
+			settle(quads, cap, &qc, &bg, &dark, &ime)
+			testing.expect(t, g_cua_ob.tertiary_r.w > 0 && g_cua_ob.copy_dir_r.w > 0, "both copy URL and copy folder path buttons rendered")
+			snap(has_shots, shots_dir, fmt.tprintf("onboarding-browser-%s", tag), qc, bg)
+
+			// 7. Browser step (waiting after opening).
+			g_cua_ob.browser_opened = true
+			settle(quads, cap, &qc, &bg, &dark, &ime)
+			snap(has_shots, shots_dir, fmt.tprintf("onboarding-browser-waiting-%s", tag), qc, bg)
+
+			// 8. Browser step (no supported browser installed).
+			g_bext = {in_flight = true}
+			bext_apply_status(&g_bext, `{"connected":false,"set_up":false,"preferred":"","browsers":[]}`)
+			g_cua_ob.selected_browser_n = 0
+			g_cua_ob.browser_opened = false
+			settle(quads, cap, &qc, &bg, &dark, &ime)
+			snap(has_shots, shots_dir, fmt.tprintf("onboarding-browser-none-%s", tag), qc, bg)
+
+			// 9. Ready step (browser + desktop apps ready).
+			g_bext = {in_flight = true}
+			bext_apply_status(&g_bext, `{"connected":true,"set_up":true,"browser":"Google Chrome","preferred":"Google Chrome"}`)
+			g_cua_ob.ax, g_cua_ob.sr = .Granted, .Granted
+			g_cua_ob.step = .Ready
+			settle(quads, cap, &qc, &bg, &dark, &ime)
+			snap(has_shots, shots_dir, fmt.tprintf("onboarding-ready-both-%s", tag), qc, bg)
+
+			// 10. Ready step (browser only — desktop apps unavailable).
+			g_cua_ob.ax, g_cua_ob.sr = .Denied, .Denied
+			settle(quads, cap, &qc, &bg, &dark, &ime)
+			snap(has_shots, shots_dir, fmt.tprintf("onboarding-ready-browser-only-%s", tag), qc, bg)
+
+			cua_onboarding_close(&g_app)
 		}
 	}
 }

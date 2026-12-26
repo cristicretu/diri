@@ -9380,6 +9380,7 @@ bg_cua_install_done :: proc "c" (_: rawptr) {
 }
 
 trigger_bg_cua_install :: proc() {
+	when ODIN_OS != .Darwin do return
 	if g_app.computer_use.install_in_flight || g_app.computer_use.status == .Ready do return
 	g_app.computer_use.install_in_flight = true
 	g_app.computer_use.status = .Downloading
