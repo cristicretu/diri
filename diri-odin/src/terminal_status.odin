@@ -43,6 +43,11 @@ term_reducer_on_user_input :: proc(ts: ^Term_Session) {
 	if ts == nil do return
 	ts.has_unread_notify = false
 	ts.end.user_input = true // term_end.odin: a remote session someone typed into is kept at launch
+	if now := app_clock_now(&g_app); now > 0 do ts.last_user_input_sec = now
+	if ts.implicit_sync {
+		ts.implicit_sync = false
+		if !ts.sync_output do ts.has_sync_snapshot = false
+	}
 	if ts.status == .Done {
 		ts.status = .Idle
 	}

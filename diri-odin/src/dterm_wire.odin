@@ -437,6 +437,7 @@ dterm_snapshot_apply :: proc(ts: ^Term_Session, data: []u8) -> bool {
 	term_screen_destroy(&ts.primary)
 	term_screen_destroy(&ts.alt)
 	term_screen_destroy(&ts.sync_snapshot)
+	ts.implicit_sync = false
 	ts.has_sync_snapshot = false
 	for &line in ts.sb_lines do delete(line)
 	clear(&ts.sb_lines)

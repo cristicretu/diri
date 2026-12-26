@@ -13,6 +13,7 @@ import "core:time"
 
 TERM_POLL_MS :: 205.0 // a status scan is due every 200 ms (terminal_status.odin)
 TERM_PUMP_GAP_MS :: 8.0 // hidden output is parsed at most this often
+TERM_PUMP_VIS_INLINE_MAX :: 4096 // small visible bursts parse in term_pump so held sync frames skip GPU redraws
 
 @(private = "file")
 g_term_pump_last: time.Tick
@@ -25,9 +26,26 @@ term_parse_rest_later :: proc() {
 	else do diri_os_request_render()
 }
 
-// Its status can change with no new output: it is working, settling, or waiting out a timeout.
+// Its status or sync hold can change with no new output: working, settling, or waiting out a timeout.
 term_status_pending :: proc(ts: ^Term_Session) -> bool {
-	return !ts.exited && (ts.status == .Working || ts.reducer.idle_candidate_active || ts.reducer.screen_blocker_active || ts.sync_output)
+	return !ts.exited && (ts.status == .Working || ts.reducer.idle_candidate_active || ts.reducer.screen_blocker_active || ts.sync_output || ts.implicit_sync)
+}
+
+// Milliseconds until this terminal next needs a timer poll with no new bytes (0 = none).
+term_poll_delay_ms :: proc(ts: ^Term_Session, now_sec: f64) -> f64 {
+	if ts == nil || ts.exited do return 0
+	delay := 0.0
+	if ts.implicit_sync {
+		rem := ts.implicit_sync_started_sec + TERM_IMPLICIT_SYNC_SEC - now_sec
+		delay = max(1.0, rem * 1000.0 + 1.0)
+	} else if ts.sync_output {
+		rem := ts.sync_started_sec + TERM_SYNC_TIMEOUT_SEC - now_sec
+		delay = max(1.0, rem * 1000.0 + 1.0)
+	}
+	if ts.status == .Working || ts.reducer.idle_candidate_active || ts.reducer.screen_blocker_active {
+		delay = delay > 0 ? min(delay, TERM_POLL_MS) : TERM_POLL_MS
+	}
+	return delay
 }
 
 // What the rest of the app shows or acts on for a terminal (sidebar row, alerts, ended tabs).
@@ -62,36 +80,57 @@ app_term_pump :: proc "c" () -> bool {
 }
 
 term_pump :: proc(app: ^App_State) -> bool {
-	// An on-screen terminal has output: the frame reads it (and everyone else's).
+	// A visible terminal with a bulk flood lets the frame own the full parse budget; small bursts
+	// (spinners, progress bars, ?2026 frames) are parsed here so held snapshots don't trigger a
+	// redundant GPU draw + vsync stall between split write() syscalls.
+	vis_urgent := false
 	for ai in 0 ..< app.agent_count {
 		if row_kind(&app.agents[ai]) != .Terminal || !is_agent_visible(app, ai) do continue
 		ts := app_term_for_agent(app, ai)
-		if ts != nil && ts.master_fd >= 0 && diri_os_fd_ready(ts.master_fd) do return true
+		if ts == nil || ts.master_fd < 0 do continue
+		if diri_os_fd_ready(ts.master_fd) {
+			if diri_os_fd_pending(ts.master_fd) > TERM_PUMP_VIS_INLINE_MAX do return true
+			vis_urgent = true
+		} else if ts.implicit_sync || ts.sync_output {
+			vis_urgent = true
+		}
 	}
-	if since := time.duration_milliseconds(time.tick_since(g_term_pump_last)); g_term_pump_last._nsec != 0 && since < TERM_PUMP_GAP_MS {
+	since := g_term_pump_last._nsec != 0 ? time.duration_milliseconds(time.tick_since(g_term_pump_last)) : TERM_PUMP_GAP_MS
+	hidden_throttled := since < TERM_PUMP_GAP_MS
+	if !vis_urgent && hidden_throttled {
 		diri_os_request_term_pump_after(TERM_PUMP_GAP_MS - since)
 		return false
 	}
-	g_term_pump_last = time.tick_now()
+	if !hidden_throttled do g_term_pump_last = time.tick_now()
 	now := app_clock_now(app) // only a frame moves elapsed_sec
 	g_term_pumping = true
 	defer g_term_pumping = false
 	term_parse_frame_begin()
 	defer term_parse_frame_end()
-	draw, pending := false, false
+	draw := false
+	next_ms := 0.0
 	for ai in 0 ..< app.agent_count {
 		a := &app.agents[ai]
 		if row_kind(a) != .Terminal || row_dup_pid(a) > 0 do continue
 		ts := app_term_for_agent(app, ai)
-		if ts == nil || ts.master_fd < 0 || !(diri_os_fd_ready(ts.master_fd) || term_status_pending(ts)) do continue
+		if ts == nil || ts.master_fd < 0 do continue
+		vis := is_agent_visible(app, ai)
+		if !vis && hidden_throttled {
+			if diri_os_fd_ready(ts.master_fd) || term_status_pending(ts) {
+				rem := max(1.0, TERM_PUMP_GAP_MS - since)
+				if next_ms == 0 || rem < next_ms do next_ms = rem
+			}
+			continue
+		}
+		if !(diri_os_fd_ready(ts.master_fd) || term_status_pending(ts)) do continue
 		before := term_look(a, ts)
-		held := ts.sync_output
+		held := ts.sync_output || ts.implicit_sync
 		got := term_poll_row(app, ai, ts, now)
-		// An on-screen one can get output after the check above, while the others are read.
-		if before != term_look(a, ts) || (is_agent_visible(app, ai) && (got || (held && !ts.sync_output))) do draw = true
-		pending |= term_status_pending(ts)
+		held_now := ts.sync_output || ts.implicit_sync
+		if before != term_look(a, ts) || (vis && !held_now && (got || held)) do draw = true
+		if d := term_poll_delay_ms(ts, now); d > 0 && (next_ms == 0 || d < next_ms) do next_ms = d
 	}
-	if pending do diri_os_request_term_pump_after(TERM_POLL_MS)
+	if next_ms > 0 do diri_os_request_term_pump_after(next_ms)
 	return draw
 }
 
@@ -113,6 +152,18 @@ test_term_pump_draws_only_for_what_shows :: proc(t: ^testing.T) {
 	testing.expect(t, before != term_look(a, ts), "a row that starts working is drawn")
 	ts.status = .Working
 	testing.expect(t, term_status_pending(ts), "a working agent is polled on the timer")
+	testing.expect_value(t, term_poll_delay_ms(ts, 1.0), TERM_POLL_MS)
 	ts.status = .Idle
 	testing.expect(t, !term_status_pending(ts), "an idle one isn't")
+	testing.expect_value(t, term_poll_delay_ms(ts, 1.0), 0.0)
+
+	// Implicit split-overwrite hold schedules a short (~24 ms) wake, not the 205 ms status timer.
+	term_feed_live(ts, transmute([]u8)string("Running Gradle... ⣷"), 1.0)
+	term_feed_live(ts, transmute([]u8)string("\b"), 1.1)
+	testing.expect(t, ts.implicit_sync)
+	testing.expect(t, term_status_pending(ts), "implicit_sync keeps the timer armed")
+	d := term_poll_delay_ms(ts, 1.1)
+	testing.expect(t, d >= 1.0 && d <= 30.0, "implicit_sync wake is bounded near TERM_IMPLICIT_SYNC_SEC")
+	ts.status = .Working
+	testing.expect(t, term_poll_delay_ms(ts, 1.1) < TERM_POLL_MS, "implicit_sync preempts the 205 ms status timer")
 }

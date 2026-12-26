@@ -2251,8 +2251,8 @@ create_terminal_session :: proc(app: ^App_State, group_idx: int = -2, agent: Tui
 	return idx
 }
 
-// Returns true while some terminal's status can still change with no new output (term_pump.odin).
-poll_all_terminals :: proc(app: ^App_State) -> (pending: bool) {
+// Returns milliseconds until the next timer poll is due (0 = none, see term_pump.odin).
+poll_all_terminals :: proc(app: ^App_State) -> (next_ms: f64) {
 	term_parse_frame_begin() // terminal_pty_read.odin
 	defer term_parse_frame_end()
 	for ai in 0 ..< app.agent_count {
@@ -2261,7 +2261,7 @@ poll_all_terminals :: proc(app: ^App_State) -> (pending: bool) {
 		ts := app_term_for_agent(app, ai)
 		if ts == nil do continue
 		_ = term_poll_row(app, ai, ts, app.elapsed_sec)
-		pending |= term_status_pending(ts)
+		if d := term_poll_delay_ms(ts, app.elapsed_sec); d > 0 && (next_ms == 0 || d < next_ms) do next_ms = d
 	}
 	return
 }
@@ -4436,7 +4436,7 @@ app_frame :: proc "c" (
 
 	// Non-blocking drain of all live local Terminal PTYs + OSC / TUI Agent status reduction!
 	term_ambient_anim := false
-	if poll_all_terminals(&g_app) do diri_os_request_term_pump_after(TERM_POLL_MS) // term_pump.odin
+	if next_ms := poll_all_terminals(&g_app); next_ms > 0 do diri_os_request_term_pump_after(next_ms) // term_pump.odin
 	open_handler_tick(&g_app) // open_handler.odin: ssh links, man pages and scripts macOS hands us
 	term_end_tick(&g_app) // term_end.odin: close, keep or restart tabs whose process ended
 	dup_resume_tick(&g_app) // dup_resume.odin: one row and one process per conversation

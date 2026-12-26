@@ -266,7 +266,7 @@ dc_parse_frames :: proc(ts: ^Term_Session, data: []u8, now_sec: f64) -> (off: in
 		#partial switch kind {
 		case .Data:
 			ts.dterm_feeding = true
-			term_feed(ts, payload, now_sec)
+			term_feed_live(ts, payload, now_sec)
 			ts.dterm_feeding = false
 			got = true
 		case .Snapshot:
@@ -279,6 +279,9 @@ dc_parse_frames :: proc(ts: ^Term_Session, data: []u8, now_sec: f64) -> (off: in
 			got = true
 		case .Exit:
 			ts.exited = true
+			ts.sync_output = false
+			ts.implicit_sync = false
+			ts.has_sync_snapshot = false
 			if len(payload) >= 4 do ts.exit_code = i32(u32(payload[0]) | u32(payload[1]) << 8 | u32(payload[2]) << 16 | u32(payload[3]) << 24)
 			got = true
 		case .Fg:
@@ -489,6 +492,7 @@ dterm_client_park :: proc(ts: ^Term_Session) {
 	term_screen_unring(&ts.primary)
 	term_screen_unring(&ts.alt)
 	term_screen_destroy(&ts.sync_snapshot)
+	ts.implicit_sync = false
 	ts.has_sync_snapshot = false
 	shrink(&ts.dterm_rx)
 	term_clear_selection(ts)
