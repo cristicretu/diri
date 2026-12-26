@@ -316,10 +316,12 @@ test_composer_dust_on_real_keys :: proc(t: ^testing.T) {
 	testing.expect(t, g_cdust.on)
 	start_new_chat_home(&g_app, 0)
 	sc_frame()
-	testing.expect(t, !g_cdust.on && dt_look().pieces == 0)
+	testing.expect(t, !g_cdust.on)
+	gone := dt_look().pieces // the home's own hint is new here: as many as it shows at rest, none of the dust
+	sc_settle(20)
+	testing.expect_value(t, gone, dt_look().pieces)
 
 	// The home's box is the same.
-	sc_settle(20)
 	dt_draft(t, LINE)
 	testing.expect(t, g_app.active_agent < 0 || row_kind(&g_app.agents[g_app.active_agent]) == .Chat)
 	sc_frame(DT_ALL)
