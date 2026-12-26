@@ -19,7 +19,7 @@ for (const file of ['nav.js', 'style.css', 'home.css', 'guides.css', 'downloads.
   await writeFile(resolve(output, name), content);
   for (const [page, html] of pages) pages.set(page, html.replaceAll(file, name));
 }
-for (const file of ['robots.txt', 'sitemap.xml', '_redirects', 'favicon.svg', 'favicon-96.png', 'apple-touch-icon.png', 'assets', 'llms.txt', 'llms-full.txt', 'docs-search.js']) {
+for (const file of ['robots.txt', 'sitemap.xml', '_redirects', 'favicon.svg', 'favicon-96.png', 'apple-touch-icon.png', 'assets', 'index.md', 'llms.txt', 'llms-full.txt', 'docs-search.js', '.well-known']) {
   await cp(resolve(root, file), resolve(output, file), { recursive: true });
 }
 // Share cards and video get content hashes so social unfurlers fetch new versions immediately.
@@ -47,7 +47,7 @@ for (const [file, content] of pages) {
   await writeFile(resolve(output, file), content);
 }
 // Agents read the raw Markdown and the search index beside each page.
-for (const dir of ['docs', 'agents']) {
+for (const dir of ['docs', 'agents', 'whats-new']) {
   for (const file of await readdir(resolve(root, dir), { recursive: true }).catch(() => [])) {
     if (/\.(md|json)$/.test(file)) await cp(resolve(root, dir, file), resolve(output, dir, file));
   }
@@ -74,6 +74,23 @@ https://:version.:project.pages.dev/*
   Cache-Control: ${ASSET_CACHE}
 
 ${['/', '/docs/*', '/guides/*', '/agents/*', '/whats-new/*'].map(path => `${path}\n  Cache-Control: ${PAGE_CACHE}`).join('\n\n')}
+
+/.well-known/mcp/server-card.json
+  Content-Type: application/json
+  Access-Control-Allow-Origin: *
+  Cache-Control: ${PAGE_CACHE}
+
+/*.md
+  Content-Type: text/markdown; charset=utf-8
+  Cache-Control: ${PAGE_CACHE}
+
+/llms.txt
+  Content-Type: text/markdown; charset=utf-8
+  Cache-Control: ${PAGE_CACHE}
+
+/llms-full.txt
+  Content-Type: text/markdown; charset=utf-8
+  Cache-Control: ${PAGE_CACHE}
 
 /assets/*
   Cache-Control: ${ASSET_CACHE}

@@ -19,7 +19,7 @@ const V2 = { source: 'docs-src', base: '/docs/', name: 'Diri docs', nav: [
     ['iphone', 'phone'], ['remote-hosts', 'server'], ['computer-use', 'monitor'],
   ] },
   { group: 'Reference', pages: [
-    ['agents', 'apps'], ['mcp', 'plug'], ['mcp-tools', 'code'], ['writing-plugins', 'edit'], ['accounts', 'user'], ['security', 'shield'], ['troubleshooting', 'lifebuoy'],
+    ['agents', 'apps'], ['benchmarks', 'clock'], ['mcp', 'plug'], ['mcp-tools', 'code'], ['writing-plugins', 'edit'], ['accounts', 'user'], ['security', 'shield'], ['troubleshooting', 'lifebuoy'],
   ] },
 ] };
 const V1 = { source: 'docs-src/1.0', base: '/docs/1.0/', name: 'Diri 1.0 docs', old: true, nav: [
@@ -122,7 +122,19 @@ function template({ set, slug, meta, html, toc, group, prev, next, pages }) {
   const pageUrl = to => urlIn(set, to);
   const url = site + pageUrl(slug);
   const title = slug === 'index' ? (set.old ? 'Diri 1.0 documentation' : 'Documentation · Diri') : `${meta.title} · ${set.name}`;
-  const ld = JSON.stringify({ '@context': 'https://schema.org', '@type': 'TechArticle', headline: meta.title, description: meta.description, url, inLanguage: 'en', dateModified: today, publisher: { '@type': 'Organization', name: 'Diri', url: site + '/' }, isPartOf: { '@type': 'WebSite', name: 'Diri', url: site + '/' } });
+  const crumbs = [
+    { name: 'Home', item: `${site}/` },
+    { name: 'Docs', item: `${site}/docs/` },
+    ...(set.old ? [{ name: 'Diri 1.0', item: `${site}/docs/1.0/` }] : []),
+    ...(slug === 'index' ? [] : [{ name: meta.title, item: url }]),
+  ];
+  const ld = JSON.stringify({
+    '@context': 'https://schema.org',
+    '@graph': [
+      { '@type': 'TechArticle', headline: meta.title, description: meta.description, url, inLanguage: 'en', dateModified: today, publisher: { '@type': 'Organization', name: 'Diri', url: site + '/' }, isPartOf: { '@type': 'WebSite', name: 'Diri', url: site + '/' } },
+      { '@type': 'BreadcrumbList', itemListElement: crumbs.map((c, i) => ({ '@type': 'ListItem', position: i + 1, name: c.name, item: c.item })) },
+    ],
+  });
   const raw = mdIn(set, slug);
   const ask = `https://claude.ai/new?q=${encodeURIComponent(`Read ${site}${raw} and help me with diri.`)}`;
   const newer = V2.nav.some(({ pages: list }) => list.some(([to]) => to === slug)) ? urlIn(V2, slug) : '/docs/';
@@ -138,9 +150,10 @@ function template({ set, slug, meta, html, toc, group, prev, next, pages }) {
   <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
   <title>${esc(title)}</title>
   <meta name="description" content="${esc(meta.description)}">
-  <meta name="robots" content="index, follow, max-image-preview:large">
+  <meta name="robots" content="${set.old ? 'noindex, follow' : 'index, follow, max-image-preview:large'}">
   <link rel="canonical" href="${url}">
   <link rel="alternate" type="text/markdown" href="${raw}">
+  <link rel="describedby" type="text/markdown" href="/llms.txt">
   <meta property="og:type" content="article">
   <meta property="og:site_name" content="Diri">
   <meta property="og:title" content="${esc(meta.title)}">
@@ -199,8 +212,9 @@ ${set.old ? `          <p class="docs-version">These are the docs for Diri 1.0. 
 export async function buildDocs() {
   const [now, before] = [await buildSet(V2), await buildSet(V1)];
   return {
-    outputs: new Map([...now.outputs, ...before.outputs]), full: now.full, llms: [...now.llms, `\n## Diri 1.0\n\nDocs for the previous version.\n`, ...before.llms.filter(line => line.startsWith('- '))],
-    cards: [...now.cards, before.cards[0]], urls: [...now.urls, ...before.urls],
+    outputs: new Map([...now.outputs, ...before.outputs]), full: now.full, llms: now.llms,
+    legacyLlms: before.llms.filter(line => line.startsWith('- ')),
+    cards: [...now.cards, before.cards[0]], urls: now.urls,
   };
 }
 

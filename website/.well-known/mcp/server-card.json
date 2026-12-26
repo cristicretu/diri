@@ -1,0 +1,80 @@
+{
+  "serverInfo": {
+    "name": "diri-docs",
+    "title": "Diri Documentation",
+    "version": "1.0.0",
+    "description": "Read-only documentation MCP server for Diri, covering installation, chats, terminals, worktrees, MCP tools, supported coding agents, benchmarks, and release notes."
+  },
+  "endpoint": "https://diri.sh/mcp",
+  "transport": {
+    "type": "streamable-http",
+    "endpoint": "https://diri.sh/mcp"
+  },
+  "protocolVersions": [
+    "2025-06-18",
+    "2025-03-26",
+    "2024-11-05"
+  ],
+  "authentication": {
+    "required": false
+  },
+  "capabilities": {
+    "tools": {
+      "listChanged": false
+    },
+    "resources": {
+      "subscribe": false,
+      "listChanged": false
+    }
+  },
+  "tools": [
+    {
+      "name": "search_docs",
+      "description": "Search the Diri documentation and return matching pages and sections with URLs."
+    },
+    {
+      "name": "read_doc",
+      "description": "Read one Diri documentation, agent, overview, or release page as Markdown."
+    },
+    {
+      "name": "list_docs",
+      "description": "List every Diri documentation page with its slug, section, and one-line description."
+    }
+  ],
+  "resources": [
+    {
+      "uri": "diri://overview",
+      "name": "Diri overview",
+      "mimeType": "text/markdown",
+      "url": "https://diri.sh/index.md"
+    },
+    {
+      "uri": "diri://llms.txt",
+      "name": "llms.txt",
+      "mimeType": "text/markdown",
+      "url": "https://diri.sh/llms.txt"
+    },
+    {
+      "uri": "diri://agents",
+      "name": "Supported agents",
+      "mimeType": "text/markdown",
+      "url": "https://diri.sh/agents/index.md"
+    },
+    {
+      "uri": "diri://benchmarks",
+      "name": "Benchmarks",
+      "mimeType": "text/markdown",
+      "url": "https://diri.sh/docs/benchmarks.md"
+    },
+    {
+      "uri": "diri://releases",
+      "name": "Releases",
+      "mimeType": "text/markdown",
+      "url": "https://diri.sh/whats-new/index.md"
+    }
+  ],
+  "documentationUrl": "https://diri.sh/docs/mcp/#docs-mcp",
+  "llmsTxtUrl": "https://diri.sh/llms.txt",
+  "websiteUrl": "https://diri.sh/",
+  "repositoryUrl": "https://github.com/cristicretu/diri"
+}

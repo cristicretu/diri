@@ -61,7 +61,7 @@ Yes. Start as many sessions as you like. Give each its own worktree when they ch
 
 ### Can Cursor run on another machine?
 
-In a terminal, yes, on any machine you can reach over SSH with Cursor installed. Chats with Cursor run on your Mac only. See [Remote hosts](/docs/remote-hosts/).
+In a terminal, yes, on any machine you can reach over SSH with Cursor installed. Chats with Cursor run locally only. See [Remote hosts](/docs/remote-hosts/).
 
 ## Other agents
 

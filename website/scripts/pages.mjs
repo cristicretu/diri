@@ -2,11 +2,15 @@
 // one page per agent (docs-src/agents.json) and one page per release (whats-new-src/releases.json).
 import { readFile, readdir } from 'node:fs/promises';
 import { resolve } from 'node:path';
-import { root, site, repo, today, esc, render, frontmatter, article, ogPath, footer } from './render.mjs';
+import { root, site, repo, today, esc, plain, render, frontmatter, article, ogPath, footer } from './render.mjs';
 
 const LOGOS = { 'claude-code': 'claude', codex: 'codex', copilot: 'copilot', cursor: 'cursor', gemini: 'gemini', kimi: 'kimi', opencode: 'opencode', pi: 'pi' };
 
 const publisher = { '@type': 'Organization', name: 'Diri', url: `${site}/` };
+const breadcrumbs = items => ({
+  '@type': 'BreadcrumbList',
+  itemListElement: items.map(([name, path], i) => ({ '@type': 'ListItem', position: i + 1, name, item: site + path })),
+});
 
 // ── Agents ──────────────────────────────────────────────────────────────────
 // docs-src/agents.json holds what Diri 2.0 does with each agent, checked against the app.
@@ -21,7 +25,7 @@ export async function loadAgents() {
   return agents;
 }
 
-const CHAT = { main: 'Yes', other: 'Yes, on this Mac', none: 'No' };
+const CHAT = { main: 'Yes', other: 'Yes, locally', none: 'No' };
 const STATUS = {
   full: 'Working, done, and when it needs you',
   partial: 'Working and done. Diri can’t tell when it is waiting for you',
@@ -78,10 +82,10 @@ ${agent.startNote || (agent.start
     ['Can I run several at once?', `Yes. Start as many sessions as you like. Give each its own worktree when they change the same project, so they don’t edit the same files. See [Changes and branches](/docs/worktrees/).`],
     [`Can ${n} run on another machine?`, agent.chat === 'main'
       ? `Yes. Connect a machine you can reach over SSH and pick it when you start the session. ${n} has to be installed and signed in there. See [Remote hosts](/docs/remote-hosts/).`
-      : `In a terminal, yes, on any machine you can reach over SSH with ${n} installed.${chats ? ` Chats with ${n} run on your Mac only.` : ''} See [Remote hosts](/docs/remote-hosts/).`],
+      : `In a terminal, yes, on any machine you can reach over SSH with ${n} installed.${chats ? ` Chats with ${n} run locally only.` : ''} See [Remote hosts](/docs/remote-hosts/).`],
   ];
 
-  return `${intro}
+  const md = `${intro}
 ${agent.note ? `\n${agent.note}\n` : ''}
 | | |
 | --- | --- |
@@ -112,6 +116,7 @@ ${questions.map(([q, a]) => `### ${q}\n\n${a}`).join('\n\n')}
 
 ${others} · [All agents](/agents/)
 `;
+  return { md, questions };
 }
 
 const agentLogo = (agent, size = 'lg') => agent.logo
@@ -123,22 +128,29 @@ async function buildAgents(outputs, cards, entries) {
   for (const agent of agents) {
     const url = `/agents/${agent.id}/`;
     const n = agent.name;
-    const md = agentMarkdown(agent, agents);
+    const { md, questions } = agentMarkdown(agent, agents);
     const { html, toc } = await render(md);
     const title = `Run ${n} in parallel`;
     const how = agent.status === 'none' ? 'in a plain terminal' : agent.chat === 'none' ? 'in terminals' : 'as chats or in terminals';
     const description = agent.status === 'none'
-      ? `Run ${n} in a plain terminal in Diri on your Mac. How to install it and start it, and what Diri can and can’t show about it.`
+      ? `Run ${n} in a plain terminal in Diri on Mac, Linux and Windows. How to install it and start it, and what Diri can and can’t show about it.`
       : `Run several ${n} sessions side by side in Diri, ${how}. How to install it, start it, and see when one ${agent.status === 'partial' ? 'is done' : 'needs you'}.`;
     const lead = agent.status === 'none'
       ? `${n} runs in a plain terminal in Diri.`
       : `Use ${n} ${how}, as many at once as you need. The sidebar shows which are working${agent.status === 'partial' ? ' and which are done' : ' and which need you'}.`;
     const chips = ['Free and open source', agent.chat === 'none' ? 'Terminal' : 'Chat and terminal'];
     outputs.set(`agents/${agent.id}/index.html`, article({
-      url, title, docTitle: `${n} on your Mac, several at once · Diri`, description, eyebrow: 'Agents', eyebrowHref: '/agents/',
+      url, title, docTitle: `Run ${n} in parallel on Mac, Linux and Windows · Diri`, description, eyebrow: 'Agents', eyebrowHref: '/agents/',
       lead, chips,
       html, toc, raw: `/agents/${agent.id}.md`, cta: `Run ${n} in Diri`, heroIcon: agentLogo(agent),
-      ld: { '@context': 'https://schema.org', '@type': 'TechArticle', headline: title, description, url: site + url, inLanguage: 'en', dateModified: today, publisher, about: { '@type': 'SoftwareApplication', name: n } },
+      ld: {
+        '@context': 'https://schema.org',
+        '@graph': [
+          { '@type': 'TechArticle', headline: title, description, url: site + url, inLanguage: 'en', dateModified: today, publisher, about: { '@type': 'SoftwareApplication', name: n } },
+          { '@type': 'FAQPage', mainEntity: questions.map(([q, a]) => ({ '@type': 'Question', name: plain(q), acceptedAnswer: { '@type': 'Answer', text: plain(a) } })) },
+          breadcrumbs([['Home', '/'], ['Agents', '/agents/'], [n, url]]),
+        ],
+      },
     }));
     outputs.set(`agents/${agent.id}.md`, `# ${title}\n\n> ${description}\n\n${md}`);
     cards.push({ url, eyebrow: 'Agents', title, logo: agent.logo, letter: agent.logo ? undefined : n[0] });
@@ -153,7 +165,7 @@ async function buildAgents(outputs, cards, entries) {
 | --- | --- | --- | --- |
 ${agents.map(a => `| [${a.name}](/agents/${a.id}/) | ${CHAT[a.chat]} | ${statusLabel[a.status]} | \`${a.command}\` |`).join('\n')}
 
-Chats marked “on this Mac” can’t run on a remote machine. Diri also chats with ${agents.chatOnly.slice(0, -1).map(a => a.name).join(', ')} and ${agents.chatOnly.at(-1).name} when they are installed.
+Chats marked “locally” can’t run on a remote machine. Diri also chats with ${agents.chatOnly.slice(0, -1).map(a => a.name).join(', ')} and ${agents.chatOnly.at(-1).name} when they are installed.
 
 If yours isn’t here, open a terminal in Diri and run it there. [Supported agents](/docs/agents/) has install commands and what each one supports.
 `;
@@ -163,9 +175,17 @@ If yours isn’t here, open a terminal in Diri and run it there. [Supported agen
   outputs.set('agents/index.html', article({
     url: '/agents/', title: 'Every agent, side by side', docTitle: 'Supported coding agents · Diri', description, eyebrow: 'Agents',
     lead: `Claude Code, Codex, Cursor, Gemini and ${agents.length - 4} more, with the programs and accounts you already have.`,
-    html: grid + '\n' + html, cta: 'Run them all in Diri',
-    ld: { '@context': 'https://schema.org', '@type': 'CollectionPage', headline: 'Supported coding agents', description, url: `${site}/agents/`, inLanguage: 'en', publisher },
+    html: grid + '\n' + html, raw: '/agents/index.md', cta: 'Run them all in Diri',
+    ld: {
+      '@context': 'https://schema.org',
+      '@graph': [
+        { '@type': 'CollectionPage', headline: 'Supported coding agents', description, url: `${site}/agents/`, inLanguage: 'en', publisher },
+        { '@type': 'ItemList', name: 'Supported coding agents in Diri', numberOfItems: agents.length, itemListElement: agents.map((a, i) => ({ '@type': 'ListItem', position: i + 1, name: a.name, url: `${site}/agents/${a.id}/` })) },
+        breadcrumbs([['Home', '/'], ['Agents', '/agents/']]),
+      ],
+    },
   }));
+  outputs.set('agents/index.md', `# Every agent, side by side\n\n> ${description}\n\n${md}`);
   cards.push({ url: '/agents/', eyebrow: 'Agents', title: `${agents.length} coding agents, side by side` });
   return ['/agents/', ...agents.map(a => `/agents/${a.id}/`)];
 }
@@ -193,20 +213,41 @@ async function buildReleases(outputs, cards, entries) {
 <p>Every fix and smaller change is in the <a href="${repo}/releases/tag/${tag}">full release notes</a>. Diri updates itself; this release shows up as a restart prompt when it is ready.</p>`;
     outputs.set(`whats-new/${release.version}/index.html`, article({
       url, title, docTitle: `${title} · Diri`, description: release.summary, eyebrow: `What's new · ${release.date}`, eyebrowHref: '/whats-new/',
-      lead: release.summary, html, cta: 'Get Diri', after: pager,
-      ld: { '@context': 'https://schema.org', '@type': 'TechArticle', headline: title, description: release.summary, url: site + url, inLanguage: 'en', datePublished: new Date(`${release.date} 00:00 UTC`).toISOString().slice(0, 10), publisher },
+      lead: release.summary, html, raw: `/whats-new/${release.version}.md`, cta: 'Get Diri', after: pager,
+      ld: {
+        '@context': 'https://schema.org',
+        '@graph': [
+          { '@type': 'TechArticle', headline: title, description: release.summary, url: site + url, inLanguage: 'en', datePublished: new Date(`${release.date} 00:00 UTC`).toISOString().slice(0, 10), publisher },
+          breadcrumbs([['Home', '/'], ["What's new", '/whats-new/'], [`Diri ${release.version}`, url]]),
+        ],
+      },
     }));
+    outputs.set(`whats-new/${release.version}.md`, `# ${title}\n\n> ${release.summary}\n\nReleased ${release.date}.\n\n${release.items.map(item => `## ${item.title}\n\n${item.text}`).join('\n\n')}\n\nFull release notes: ${repo}/releases/tag/${tag}\n`);
     cards.push({ url, eyebrow: `Release · ${release.date}`, title: `Diri ${release.version}`, subtitle: release.headline });
-    entries.push({ group: 'Releases', url, title, description: release.summary });
+    entries.push({ group: 'Releases', url, md: `/whats-new/${release.version}.md`, title, description: release.summary });
     urls.push(url);
   }
   // The What's new index keeps its hand-written 2.0 part; its releases come from the same data.
   const indexPath = resolve(root, 'whats-new/index.html');
   const index = await readFile(indexPath, 'utf8');
   const sections = releases.map(r => `<section class="release" id="v${r.version}"><header class="release-heading"><h2><a href="/whats-new/${r.version}/">Diri ${r.version}</a></h2><span>${esc(r.date)}</span></header>${releaseItems(r)}</section>`).join('\n      ');
-  outputs.set('whats-new/index.html', index
+  let indexHtml = index
     .replace(/<section class="release" id="v[\s\S]*<\/section>(\n    <\/main>)/, `${sections}$1`)
-    .replace(/(<meta property="og:image" content=")[^"]+(")/, `$1${site}${ogPath('/whats-new/')}$2`));
+    .replace(/(<meta property="og:image" content=")[^"]+(")/, `$1${site}${ogPath('/whats-new/')}$2`);
+  if (!indexHtml.includes('href="/whats-new/index.md"')) {
+    indexHtml = indexHtml.replace(
+      '<link rel="canonical" href="https://diri.sh/whats-new/">',
+      '<link rel="canonical" href="https://diri.sh/whats-new/">\n  <link rel="alternate" type="text/markdown" href="/whats-new/index.md">'
+    );
+  }
+  if (!indexHtml.includes('rel="describedby"')) {
+    indexHtml = indexHtml.replace(
+      '<link rel="alternate" type="text/markdown" href="/whats-new/index.md">',
+      '<link rel="alternate" type="text/markdown" href="/whats-new/index.md">\n  <link rel="describedby" type="text/markdown" href="/llms.txt">'
+    );
+  }
+  outputs.set('whats-new/index.html', indexHtml);
+  outputs.set('whats-new/index.md', `# What’s new in Diri\n\n> Diri 2.0 adds chats beside your terminals, a new iPhone app and more. See every release.\n\n${releases.map(r => `## [Diri ${r.version}](${site}/whats-new/${r.version}.md) (${r.date})\n\n${r.summary}\n\n${r.items.map(item => `- **${item.title}**: ${item.text}`).join('\n')}`).join('\n\n')}\n`);
   cards.push({ url: '/whats-new/', eyebrow: "What's new", title: 'Diri 2.0', subtitle: 'Chats and terminals, on Mac, Linux, Windows and iPhone' });
   return ['/whats-new/', ...urls];
 }

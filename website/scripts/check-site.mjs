@@ -10,6 +10,7 @@ const html = await read('index.html');
 assert.match(html, /<html lang="en">/);
 assert.equal((html.match(/<h1\b/g) || []).length, 1);
 assert.match(html, /rel="canonical" href="https:\/\/diri\.sh\/"/);
+assert.match(html, /<link rel="alternate" type="text\/markdown" href="\/index\.md">/);
 assert.match(html, /name="description" content="[^"]{80,180}"/);
 assert.match(html, /property="og:image" content="https:\/\/diri\.sh\/assets\/social-card\.[a-f0-9]{12}\.jpg"/);
 assert.match(html, /name="twitter:image" content="https:\/\/diri\.sh\/assets\/social-card\.[a-f0-9]{12}\.jpg"/);
@@ -18,7 +19,9 @@ assert.doesNotMatch(html, /content="noindex/);
 const data = JSON.parse(html.match(/<script type="application\/ld\+json">([\s\S]*?)<\/script>/)[1]);
 assert.equal(data['@context'], 'https://schema.org');
 assert.ok(data['@graph'].some(item => item['@type'] === 'WebSite' && item.url === 'https://diri.sh/'));
+assert.ok(data['@graph'].some(item => item['@type'] === 'Organization'));
 assert.ok(data['@graph'].some(item => item['@type'] === 'SoftwareApplication' && item.name === 'Diri'));
+assert.ok(data['@graph'].some(item => item['@type'] === 'SoftwareSourceCode'));
 assert.ok((html.match(/<h2 id="feature-/g) || []).length >= 6, 'Feature copy must be in the initial HTML');
 // With motion off, home.js shows a clip's still picture in place of its poster.
 for (const [, clip] of html.matchAll(/poster="\/([^"]+)\.webp"/g)) await stat(resolve(root, `${clip}-still.webp`));
@@ -43,11 +46,17 @@ for (const page of new Set(pagePaths)) {
   assert.equal((content.match(/<h1\b/g) || []).length, 1, `${page}: one heading`);
   if (/^(guides|whats-new|docs|agents)\//.test(page)) {
     const url = 'https://diri.sh/' + page.replace(/index\.html$/, '');
+    const archived = page.startsWith('docs/1.0/');
     assert.ok(content.includes(`rel="canonical" href="${url}"`), `${page}: canonical`);
-    assert.ok(sitemap.includes(`<loc>${url}</loc>`), `${page}: sitemap`);
+    if (archived) {
+      assert.match(content, /<meta name="robots" content="noindex, follow">/, `${page}: archived 1.0 page must be noindex, follow`);
+      assert.ok(!sitemap.includes(`<loc>${url}</loc>`), `${page}: archived 1.0 page must not be in sitemap`);
+    } else {
+      assert.ok(sitemap.includes(`<loc>${url}</loc>`), `${page}: sitemap`);
+      assert.doesNotMatch(content, /content="noindex/);
+    }
     assert.match(content, /name="description" content="[^"]{80,180}"/);
     assert.match(content, /name="twitter:card" content="summary_large_image"/);
-    assert.doesNotMatch(content, /content="noindex/);
     const title = content.match(/<title>(.*?)<\/title>/)[1];
     assert.ok(!titles.has(title), `${page}: unique title`);
     titles.add(title);
@@ -73,6 +82,12 @@ for (const page of new Set(pagePaths)) {
   }
 }
 const llms = await read('llms.txt');
+for (const md of ['index.md', 'agents/index.md', 'whats-new/index.md']) {
+  assert.match(await read(md), /^# .+\n\n> .+/, `${md}: Markdown twin`);
+}
+const serverCard = JSON.parse(await read('.well-known/mcp/server-card.json'));
+assert.equal(serverCard.endpoint, 'https://diri.sh/mcp', 'server-card.json: endpoint');
+assert.equal(serverCard.transport?.endpoint, 'https://diri.sh/mcp', 'server-card.json: transport endpoint');
 for (const page of pagePaths.filter(page => page.startsWith('docs/'))) {
   const md = /^docs\/(1\.0\/)?index\.html$/.test(page) ? page.replace(/html$/, 'md') : page.replace(/\/index\.html$/, '.md');
   assert.match(await read(md), /^# .+\n\n> .+/, `${md}: Markdown twin`);
