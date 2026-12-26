@@ -11,7 +11,8 @@ import "core:strings"
 //   composer  only the composer is outlined
 //   terminal  "Paste path": the drop types escaped paths into the shell
 //   note      "Insert path": the drop adds one paragraph per path
-// Anywhere else (sidebar, browser, changes, open palettes, Diri's own drags) there is no overlay
+//   a row     in the sidebar: the session it names, whatever is on screen (drop_rows.odin)
+// Anywhere else (browser, changes, open palettes, Diri's own drags) there is no overlay
 // and AppKit is told the drop is refused, so the cursor shows no "+".
 // dragExited/dragEntered pairs (child views, a fast pass over the edge) are debounced so the veil
 // does not flicker; it fades in over 120 ms and out over 100 ms.
@@ -47,6 +48,7 @@ Drop_Surface :: struct {
 	r:     Rect,
 	pane:  int, // split pane index, -1 outside a split
 	agent: int, // app.agents index, -1 for a new-session draft / home
+	row:   bool, // its row in the sidebar
 }
 
 Drop_Overlay :: struct {
@@ -66,6 +68,7 @@ Drop_Overlay :: struct {
 	fade:          f32,  // 0..1 linear progress; drawn eased
 	label:         [96]u8,
 	label_len:     int,
+	rows:          Drop_Rows, // drop_rows.odin
 }
 
 g_drop: Drop_Overlay
@@ -185,8 +188,13 @@ drop_copy :: proc(kind: Drop_Target_Kind, p: Drop_Payload, attached: int, alloca
 
 drop_add_surface :: proc(s: ^Drop_Overlay, kind: Drop_Target_Kind, r: Rect, pane, agent: int) {
 	if s.surface_count >= len(s.surfaces) || r.w <= 0 || r.h <= 0 do return
-	s.surfaces[s.surface_count] = Drop_Surface{kind, r, pane, agent}
+	s.surfaces[s.surface_count] = Drop_Surface{kind, r, pane, agent, false}
 	s.surface_count += 1
+}
+
+// Diri's own drags (sidebar rows, tabs) and anything open over the session take no files.
+drop_blocked :: proc(app: ^App_State) -> bool {
+	return sb_drag_active(&app.sb_drag) || layer_blocked(app, .Sheet) || canvas_is_open() || app.onboarding.active
 }
 
 // Lists the surfaces that take files this frame. Cheap: only runs while a drag is over the window.
@@ -194,8 +202,15 @@ drop_build_surfaces :: proc(app: ^App_State, s: ^Drop_Overlay, sheet: Rect, hdr_
 	s.surface_count = 0
 	s.split = -1
 	s.sheet = sheet
-	// Diri's own drags (sidebar rows, tabs) and anything open over the session take no files.
-	if sb_drag_active(&app.sb_drag) || layer_blocked(app, .Sheet) || canvas_is_open() || app.onboarding.active || sched_page_active(app) do return
+	if drop_blocked(app) do return
+	if s.rows.over { // the sidebar can float over a session: only its row takes the file
+		if s.rows.row.kind != .None {
+			s.surfaces[0] = s.rows.row
+			s.surface_count = 1
+		}
+		return
+	}
+	if sched_page_active(app) do return
 	if active_si >= 0 {
 		sp := &app.splits[active_si]
 		s.split = active_si
@@ -245,7 +260,8 @@ drop_handle_update :: proc(x, y: f32) {
 drop_frame :: proc(dl: ^Draw_List, app: ^App_State, th: ^Theme, sheet: Rect, hdr_h: f32, comp_r: Rect, active_si: int, dt: f32) -> bool {
 	if !g_drop.hovering && g_drop.fade <= 0 && g_drop.leave_in <= 0 && !drop_lens_busy() do return false
 	if g_drop.hovering do drop_build_surfaces(app, &g_drop, sheet, hdr_h, comp_r, active_si)
-	anim := drop_tick(&g_drop, dt, len(app.composer_attachments))
+	at := drop_resolve(g_drop.surfaces[:g_drop.surface_count], g_drop.x, g_drop.y)
+	anim := drop_tick(&g_drop, dt, drop_attached(app, at.kind == .None ? -1 : at.agent))
 	anim |= drop_lens_frame(&g_drop, th, dt) // drop_lens.odin
 	when ODIN_OS == .Darwin do diri_os_set_drop_accept(g_drop.accept)
 	drop_draw(dl, &g_drop, th)
@@ -254,7 +270,7 @@ drop_frame :: proc(dl: ^Draw_List, app: ^App_State, th: ^Theme, sheet: Rect, hdr
 
 drop_draw :: proc(dl: ^Draw_List, s: ^Drop_Overlay, th: ^Theme) {
 	a := drop_alpha(s)
-	if a <= 0.001 || s.shown.kind == .None do return
+	if a <= 0.001 || s.shown.kind == .None || s.shown.row do return // a row is drawn with the list (drop_rows.odin)
 	label := string(s.label[:s.label_len])
 	ring := th.focus_ring
 	ring[3] = min(1, ring[3] * 1.6) * a
@@ -319,6 +335,12 @@ drop_deliver_paths :: proc(app: ^App_State, x, y: f32, paths: []string) -> bool 
 	split := g_drop.split
 	drop_on_drop(&g_drop)
 	if len(paths) == 0 || tgt.kind == .None do return false
+	if tgt.row {
+		if tgt.agent < 0 || tgt.agent >= app.agent_count do return false
+		if tgt.agent != app.active_agent do select_agent(app, tgt.agent)
+		haptic(.Generic) // no lens over a row, so its tap comes from here
+	}
+	defer drop_rows_landed(app, &g_drop.rows)
 	if tgt.pane >= 0 && split >= 0 && split < MAX_SPLITS && app.splits[split].active && app.splits[split].focused != tgt.pane {
 		focus_split_pane(app, split, tgt.pane)
 	}

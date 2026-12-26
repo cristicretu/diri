@@ -328,7 +328,7 @@ sbg_ensure :: proc(app: ^App_State, list_vp: Rect) {
 	} else if auto {
 		// The floating sidebar is laid out every frame as well, out of sight: it asks about the one in view.
 		over := list_vp.w > 0 && rect_contains(list_vp, app.mouse_x, app.mouse_y) || c.shown_vp.w > 0 && rect_contains(c.shown_vp, app.mouse_x, app.mouse_y)
-		hovering := over && diri_os_window_is_key()
+		hovering := over && diri_os_window_is_key() || drop_over(c.shown_vp) // drop_rows.odin: a file from another app's window
 		if !hovering && !sb_drag_active(&app.sb_drag) && !sbu_moving(app) && !rename_active() {
 			sbg_rebuild(app, now)
 			c.kick = true

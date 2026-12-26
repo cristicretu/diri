@@ -3996,6 +3996,7 @@ draw_sidebar_contents :: proc(
 		if !is_floating {
 			draw_fluid_hover(dl, &app.sb_hover, th.hover_fill)
 		}
+		drop_rows_draw(dl, sg, app, th) // drop_rows.odin
 		fast_anim |= sbd_step(app, sg, mx, my, dt) // sidebar_drop_settle.odin
 
 		// 1. Project folder headers, projects with nothing open, "more" rows, Closed (sidebar_g.odin)
@@ -5302,6 +5303,7 @@ app_frame :: proc "c" (
 			g_app.drag_hover_x = ev.x
 			g_app.drag_hover_y = ev.y
 			drop_handle_update(ev.x, ev.y) // drop_overlay.odin
+			sidebar_peek_update_pointer(&g_app, ev.x, ev.y, width, peek_r, sb_toggle_r)
 
 		case .Drag_Leave:
 			g_app.drag_hover_active = false
@@ -6967,6 +6969,15 @@ app_frame :: proc "c" (
 				anim = true
 			}
 		}
+	}
+
+	// A file held over a row: its session, a folded project or the rest of one opens.
+	drop_relayout, drop_anim := drop_rows_frame(&g_app, active_sg, dt) // drop_rows.odin
+	anim |= drop_anim
+	if drop_relayout {
+		pinned_sg = compute_sidebar_geom_in_box(&g_app, lay.sidebar_content_x, lay.sb_top_y, lay.sidebar_full_w, 0, height, lay.sidebar_clip_r)
+		peek_sg = compute_sidebar_geom_in_box(&g_app, peek_r.x, peek_r.y + 12, peek_r.w, peek_r.y, peek_r.h, peek_r)
+		g_app.sidebar_scroll.content_h = active_sg.content_h
 	}
 
 	// Step Dia-style per-row & per-project displacement springs + split morph/drop-zone/follow-through springs!
