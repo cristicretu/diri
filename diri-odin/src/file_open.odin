@@ -85,6 +85,7 @@ file_act_run :: proc(act: File_Act, abs: string) {
 
 // Puts a picture on the clipboard: the picture itself, and the file for apps that take files.
 file_copy_picture :: proc(path: string) -> bool {
+	defer clip_peek_seen() // clip_peek.odin: Diri's own copy
 	return diri_os_clipboard_set_picture(strings.clone_to_cstring(path, context.temp_allocator))
 }
 

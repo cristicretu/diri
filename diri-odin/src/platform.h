@@ -423,6 +423,11 @@ bool diri_os_clipboard_set_picture(const char *path); // the picture, and its fi
 int32_t diri_os_clipboard_text_len(void);
 int32_t diri_os_clipboard_get(char *out_buf, int32_t cap);
 int32_t diri_os_clipboard_extract_files(const char *save_dir, char *out_buf, int32_t cap);
+// clip_peek.odin. Elsewhere than macOS: no change count (-1) and nothing to show.
+int64_t diri_os_clipboard_change(void);
+bool diri_os_clipboard_peek_begin(void);
+void diri_os_clipboard_peek_end(void);
+int32_t diri_os_clipboard_peek_tex(float *aspect, float *u0, float *v0, float *u1, float *v1);
 int32_t diri_os_take_dropped_path(int32_t idx, char *out_buf, int32_t cap);
 
 // File drag in progress (drop_overlay.odin). Counts are of the dragged items; images and folders

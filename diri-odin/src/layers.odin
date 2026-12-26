@@ -12,6 +12,7 @@ package diri
 Layer :: enum {
 	Sheet, // the sidebar, the open session and its composer
 	Side_Chat, // beside the chat, or over its right side (side_chat.odin)
+	Clip_Peek, // the picture just copied in another app (clip_peek.odin)
 	Mention, // the "@" and "/" picker over the composer (mention_picker.odin)
 	Stash, // stashed prompts (prompt_stash.odin)
 	Context, // what fills the context, from its meter (context_popover.odin)
@@ -47,7 +48,7 @@ LAYER_AWAY :: f32(-1e6) // where the pointer is for a layer that doesn't have it
 
 layer_grab :: proc(l: Layer) -> Layer_Grab {
 	switch l {
-	case .Side_Chat, .Mention, .Stash, .Context, .Secret_Popover, .Sidebar_Peek:
+	case .Side_Chat, .Clip_Peek, .Mention, .Stash, .Context, .Secret_Popover, .Sidebar_Peek:
 		return .Rect
 	case .Sheet, .Family, .Perm_Menu, .Overlays, .History, .Mru_Switcher, .Ring, .Whats_New, .Theme_Editor, .Zoom, .Mcp_Palette, .Mcp_Ask:
 		return .Window
@@ -59,6 +60,7 @@ layer_is_open :: proc(app: ^App_State, l: Layer) -> bool {
 	switch l {
 	case .Sheet:        return true
 	case .Side_Chat:      return side_chat_showing() && layers_composer_on(app)
+	case .Clip_Peek:      return g_clip_peek.phase == .Up && layers_composer_on(app)
 	case .Mention:        return app.mention_popup.open && app.mention_popup.candidate_count > 0 && layers_composer_on(app)
 	case .Stash:          return g_stash.open && layers_composer_on(app)
 	case .Context:        return g_ctx_pop.open && layers_composer_on(app)
@@ -84,6 +86,7 @@ layer_is_open :: proc(app: ^App_State, l: Layer) -> bool {
 layer_rect :: proc(app: ^App_State, l: Layer) -> Rect {
 	#partial switch l {
 	case .Side_Chat:      return g_side.pane_r
+	case .Clip_Peek:      return g_clip_peek.r
 	case .Mention:        return app.mention_popup.popup_rect
 	case .Stash:          return g_stash.popover_r
 	case .Context:        return g_ctx_pop.r
@@ -127,7 +130,7 @@ layer_mouse :: proc(app: ^App_State, l: Layer, x, y: f32) -> (mx, my: f32) {
 
 // A web page is a native view above everything the window draws, so anything floating hides it.
 layers_hide_pages :: proc(app: ^App_State) -> bool {
-	for l in Layer do if l != .Sheet && l != .Side_Chat && layer_is_open(app, l) do return true // the side chat covers a chat only
+	for l in Layer do if l != .Sheet && l != .Side_Chat && l != .Clip_Peek && layer_is_open(app, l) do return true // these two cover a chat only
 	return false
 }
 
@@ -181,6 +184,9 @@ layers_event :: proc(app: ^App_State, ev: Event, width, height: f32) -> bool {
 		case .Sheet:
 		case .Side_Chat:
 			if side_chat_event(app, ev) do return true
+			continue
+		case .Clip_Peek:
+			if layer_clip_peek_press(app, ev) do return true
 			continue
 		case .Mention:
 			if layer_mention_press(app, ev) do return true
@@ -262,6 +268,15 @@ layers_popup_key :: proc(app: ^App_State, ev: Event) -> bool {
 layer_popup_pressed :: proc(app: ^App_State, ev: Event) {
 	if rename_active() do rename_end(app, true) // a press anywhere else saves the name
 	app.mouse_x, app.mouse_y, app.mouse_down = ev.x, ev.y, true
+}
+
+@(private = "file")
+layer_clip_peek_press :: proc(app: ^App_State, ev: Event) -> bool {
+	if !layer_is_press(ev.kind) || layer_at(app, ev.x, ev.y) != .Clip_Peek do return false
+	if ev.kind != .Mouse_Down do return true
+	layer_popup_pressed(app, ev)
+	clip_peek_press(app)
+	return true
 }
 
 @(private = "file")
