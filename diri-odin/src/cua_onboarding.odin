@@ -342,7 +342,7 @@ ob_t :: proc(loc: Locale, s: Ob_Str) -> string {
 		.Br_Cws_Btn          = "Chrome ウェブストアを開く",
 		.Br_Step_1           = "1. 拡張機能ページで「デベロッパーモード」をオンにします。",
 		.Br_Step_2           = "2. Finder で選択されたフォルダをそのページへドラッグします。" when ODIN_OS == .Darwin else "2.「パッケージ化されていない拡張機能を読み込む」をクリックし、%s を選択します。",
-		.Br_Open_Btn         = "%s と Finder を開く" when ODIN_OS == .Darwin else "%s とファイルを開く",
+		.Br_Open_Btn         = "%s と Finder を開く" when ODIN_OS == .Darwin else "%s とフォルダを開く",
 		.Br_Open_Again       = "もう一度開く",
 		.Br_Waiting          = "%s を待機中…",
 		.Br_Copy_Url         = "%s をコピー",
@@ -587,6 +587,23 @@ cua_ob_step_progress :: proc(ob: ^Cua_Onboarding) -> (cur, total: int) {
 		}
 		return cur, total
 	}
+}
+
+cua_ob_looking_for_browsers :: proc() -> bool {
+	return !CUA_OB_HAS_MAC_STEPS && g_bext.status == .Unknown && g_bext.in_flight
+}
+
+// The extensions page of the browser that is picked, which need not be the one Diri suggested.
+cua_ob_ext_url :: proc(ob: ^Cua_Onboarding) -> string {
+	br := cua_ob_selected_browser(ob)
+	if u := bext_ext_url(); len(u) > 0 && (len(br) == 0 || br == bext_preferred()) do return u
+	switch br {
+	case "Arc":            return "arc://extensions"
+	case "Brave":          return "brave://extensions"
+	case "Microsoft Edge": return "edge://extensions"
+	case "Vivaldi":        return "vivaldi://extensions"
+	}
+	return "chrome://extensions"
 }
 
 // ── Background Permission Polling ────────────────────────────────────────────
@@ -884,6 +901,7 @@ cua_ob_do_primary :: proc(app: ^App_State) {
 		}
 		br := cua_ob_selected_browser(ob)
 		if len(br) == 0 {
+			if cua_ob_looking_for_browsers() do return
 			if !ob.sim do diri_os_open_url("https://www.google.com/chrome/")
 			return
 		}
@@ -1012,7 +1030,7 @@ cua_onboarding_click :: proc(app: ^App_State, x, y: f32) -> bool {
 	}
 	if hit(ob.tertiary_r, x, y) {
 		if ob.step == .Browser {
-			url := bext_ext_url()
+			url := cua_ob_ext_url(ob)
 			if len(url) == 0 do url = "chrome://extensions"
 			if !ob.sim do diri_os_clipboard_set(raw_data(url), i32(len(url)))
 			ob.copied_url_t = 2.0
@@ -1192,7 +1210,13 @@ cua_onboarding_draw :: proc(app: ^App_State, dl: ^Draw_List, width, height, sc: 
 		br := cua_ob_selected_browser(ob)
 		cws := bext_cws_url()
 		def_br := bext_default_browser()
-		if len(br) == 0 {
+		if len(br) == 0 && cua_ob_looking_for_browsers() {
+			// This is the first step on Linux, and the browsers aren't known for a moment.
+			draw_text_ellipsized(dl, ob_t(loc, .Br_Title_Fallback), x, Rect{x, y, w - 36, 24}, w - 36, 17.0, th.text, .Medium)
+			primary_lbl = ob_t(loc, .Continue)
+			primary_disabled = true
+			secondary_lbl = ob_t(loc, .Not_Now)
+		} else if len(br) == 0 {
 			// Safari-only / no Chromium browser installed
 			draw_text_ellipsized(dl, ob_t(loc, .Br_None_Title), x, Rect{x, y, w - 36, 24}, w - 36, 17.0, th.text, .Medium)
 			y += 32.0
@@ -1203,8 +1227,9 @@ cua_onboarding_draw :: proc(app: ^App_State, dl: ^Draw_List, width, height, sc: 
 			title := fmt.tprintf(ob_t(loc, .Br_Title), br)
 			draw_text_ellipsized(dl, title, x, Rect{x, y, w - 36, 24}, w - 36, 17.0, th.text, .Medium)
 			y += 30.0
-			if len(def_br) > 0 && def_br == "Safari" {
-				y += draw_text_wrapped(dl, fmt.tprintf(ob_t(loc, .Br_Safari_Note), br), x, y, w, 12.5, 18.0, th.text_muted, .Regular) + 10.0
+			if def_br == "Safari" || def_br == "Firefox" {
+				note, _ := strings.replace(fmt.tprintf(ob_t(loc, .Br_Safari_Note), br), "Safari", def_br, 1, context.temp_allocator)
+				y += draw_text_wrapped(dl, note, x, y, w, 12.5, 18.0, th.text_muted, .Regular) + 10.0
 			}
 			// If more than one Chromium browser is installed, show a compact quiet switcher row.
 			if g_bext.installed_n > 1 {
@@ -1236,7 +1261,7 @@ cua_onboarding_draw :: proc(app: ^App_State, dl: ^Draw_List, width, height, sc: 
 						y += draw_text_wrapped(dl, ob_t(loc, k), x, y, w, 13.0, 19.0, th.text, .Regular) + 6.0
 					}
 					y += 8.0
-					url := bext_ext_url()
+					url := cua_ob_ext_url(ob)
 					if len(url) == 0 do url = "chrome://extensions"
 					copy_lbl := ob.copied_url_t > 0 ? ob_t(loc, .Br_Copied) : fmt.tprintf(ob_t(loc, .Br_Copy_Url), url)
 					cw := measure_text(copy_lbl, 13.0, .Regular) + 20.0
@@ -1247,7 +1272,7 @@ cua_onboarding_draw :: proc(app: ^App_State, dl: ^Draw_List, width, height, sc: 
 					y += draw_text_wrapped(dl, ob_t(loc, .Br_Step_1), x, y, w, 13.0, 19.0, th.text, .Regular) + 6.0
 					y += draw_text_wrapped(dl, fmt.tprintf(ob_t(loc, .Br_Step_2), disp_dir), x, y, w, 13.0, 19.0, th.text, .Regular) + 6.0
 					y += 8.0
-					url := bext_ext_url()
+					url := cua_ob_ext_url(ob)
 					if len(url) == 0 do url = "chrome://extensions"
 					copy_lbl := ob.copied_url_t > 0 ? ob_t(loc, .Br_Copied) : fmt.tprintf(ob_t(loc, .Br_Copy_Url), url)
 					cw := measure_text(copy_lbl, 13.0, .Regular) + 20.0
@@ -1464,6 +1489,18 @@ test_cua_onboarding_linux_never_mac_steps :: proc(t: ^testing.T) {
 			testing.expect(t, !os.exists(p), "resume file cleared")
 			cua_onboarding_close(app)
 		}
+
+		// The browsers aren't known for a moment after opening: no offer to download one then.
+		g_cua_ob = {sim = true, open = true, step = .Browser}
+		g_bext = {status = .Unknown, in_flight = true}
+		testing.expect(t, cua_ob_looking_for_browsers())
+		g_bext.in_flight = false // the look failed or found none
+		testing.expect(t, !cua_ob_looking_for_browsers())
+		// The page to copy is the one of the browser that is picked.
+		bext_apply_status(&g_bext, `{"connected":false,"set_up":false,"preferred":"Google Chrome","ext_url":"chrome://extensions","browsers":["Google Chrome","Vivaldi"]}`)
+		testing.expect_value(t, cua_ob_ext_url(&g_cua_ob), "chrome://extensions")
+		cua_ob_set_selected_browser(&g_cua_ob, "Vivaldi")
+		testing.expect_value(t, cua_ob_ext_url(&g_cua_ob), "vivaldi://extensions")
 
 		// 4. Extension dir path display helper shortens HOME and provides fallback.
 		d1, f1 := cua_ob_ext_dir_paths("/home/sam/.local/share/diri-odin/browser-extension", "/home/sam")

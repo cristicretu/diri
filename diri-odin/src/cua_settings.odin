@@ -130,9 +130,9 @@ cstr :: proc(loc: Locale, s: Cstr) -> string {
 		.Not_In_Build = "このビルドにはコンピューター操作が含まれていません。",
 		.Desktop_Apps = "デスクトップアプリ",
 		.Desktop_Apps_Why = "エージェントがこのコンピューター上のアプリを見て使えるようにします",
-		.Desktop_View_Only = "エージェントはウィンドウを見られますが、このデスクトップではクリックや入力ができません",
-		.Desktop_No_Screen = "このデスクトップでは、エージェントがアプリのウィンドウを見られません",
-		.Desktop_Unavailable = "このデスクトップでは、エージェントがアプリのウィンドウを見たり操作したりできません",
+		.Desktop_View_Only = "ウィンドウは見られますが、クリックや入力はできません",
+		.Desktop_No_Screen = "このデスクトップではアプリのウィンドウを見られません",
+		.Desktop_Unavailable = "このデスクトップではアプリの表示と操作ができません",
 	}
 	ko := [Cstr]string{
 		.Helper = "설치되지 않음",
