@@ -7,19 +7,25 @@ package diri
 // session's transcript, so the next turn doesn't know them. Earlier questions of the same side chat
 // go along as `history`.
 //
-//   {"op":"side_ask","thread_id","ask_id","question","history":[{"question","response"}],"effort"}
+//   {"op":"side_ask","thread_id","ask_id","question","history":[{"question","response"}],
+//    "model_id","effort","speed"}
 //   {"ev":"side_answer","thread_id","ask_id","text"} or {…,"error"}
 //
 // A running Claude process of the session is asked over its stdin. Otherwise a process resumes the
 // session just for this and ends after the answer; `--no-session-persistence` keeps it from adding
 // its own bookkeeping lines to the transcript. It starts with the turn's own tools and model, which
-// is what the session's prompt cache was made with.
+// is what the session's prompt cache was made with. `side_question` takes no model of its own, so
+// another model or level than the session's is asked that way too.
+//
+// Codex, Gemini and Grok have no such request. They are given the conversation as text, as when a
+// session changes agents, in a run of their own that may read the project and change nothing.
+//
+// "model_id" and "speed" came later: without them it is the session's model.
 
 import "core:encoding/json"
 import "core:strings"
 
 SIDE_ASK_MAX_MS :: i64(180_000)
-SIDE_ASK_FAILED :: "Claude couldn't answer."
 SIDE_ASK_OLD    :: "Update Claude Code to use side chat."
 @(private = "file")
 SIDE_REQUEST :: "diri-side-"
@@ -28,7 +34,13 @@ Side_Ask :: struct {
 	thread_id:  string,
 	id:         string,
 	request:    string, // the control request, as a line
+	model_id:   string,
 	effort:     Effort_Level,
+	speed:      string, // Codex's
+	own_model:  bool, // the app named the model
+	text:       [dynamic]u8, // the answer so far, from an agent other than Claude
+	fresh:      bool, // the next words start it again: what came before was said on the way
+	why:        string, // what went wrong last
 	live:       bool, // asked in the session's own process; else in one of its own
 	pid:        i32,
 	stdin_fd:   i32,
@@ -37,6 +49,21 @@ Side_Ask :: struct {
 	out_buf:    [dynamic]u8,
 	err_buf:    [dynamic]u8,
 	started_ms: i64,
+}
+
+side_failed :: proc(p: Agent_Provider) -> string {
+	switch p {
+	case .Claude, .Acp: return "Claude couldn't answer."
+	case .Codex:  return "Codex couldn't answer."
+	case .Gemini: return "Gemini couldn't answer."
+	case .Grok:   return "Grok couldn't answer."
+	}
+	return "Claude couldn't answer."
+}
+
+@(private = "file")
+side_provider :: proc(a: ^Side_Ask) -> Agent_Provider {
+	return model_spec_by_id(a.model_id).provider
 }
 
 side_request_line :: proc(ask_id, question: string, history: json.Array, allocator := context.temp_allocator) -> string {
@@ -85,15 +112,25 @@ side_daemon_ask :: proc(d: ^Daemon, obj: json.Object) {
 	if e, ok := effort_parse(json_obj_str(obj, "effort", "")); ok do a.effort = e
 	question := strings.trim_space(text_lf(json_obj_str(obj, "question", "")))
 	history, _ := obj["history"].(json.Array)
+	ti := store_find_thread(&d.state, a.thread_id)
+	model := json_obj_str(obj, "model_id", "")
+	a.own_model = len(model) > 0
+	if !a.own_model && ti >= 0 do model = d.state.threads[ti].model_id
+	a.model_id = strings.clone(model)
+	a.speed = strings.clone(json_obj_str(obj, "speed", ""))
 	a.request = side_request_line(a.id, question, history, context.allocator)
 	append(&d.side_asks, a)
 	i := len(d.side_asks) - 1
 	if len(a.id) == 0 || len(question) == 0 {
-		side_finish(d, i, "", SIDE_ASK_FAILED)
+		side_finish(d, i, "", side_failed(side_provider(&d.side_asks[i])))
+		return
+	}
+	if p := side_provider(&d.side_asks[i]); p != .Claude {
+		if ti < 0 || !side_can_ask(p) || !side_ask_other(d, &d.side_asks[i], &d.state.threads[ti], question, history) do side_finish(d, i, "", side_failed(p))
 		return
 	}
 	if side_ask_live(d, &d.side_asks[i]) || side_ask_own(d, &d.side_asks[i]) do return
-	side_finish(d, i, "", SIDE_ASK_FAILED)
+	side_finish(d, i, "", side_failed(.Claude))
 }
 
 @(private = "file")
@@ -102,6 +139,10 @@ side_ask_live :: proc(d: ^Daemon, a: ^Side_Ask) -> bool {
 	if ji < 0 do return false
 	job := &d.jobs[ji]
 	if job.provider != .Claude || job.exited || job.live.way != .Claude_Stdin || job.stdin_fd <= 0 do return false
+	if a.own_model { // it can only answer as itself
+		ti := store_find_thread(&d.state, a.thread_id)
+		if ti < 0 || job.model_id != model_resolve_for_launch(model_spec_by_id(a.model_id)).id || a.effort != chat_effort(&d.state.threads[ti], model_spec_by_id(a.model_id)) do return false
+	}
 	a.live = ask_job_write(job, a.request)
 	return a.live
 }
@@ -115,7 +156,7 @@ side_ask_own :: proc(d: ^Daemon, a: ^Side_Ask) -> bool {
 	th := &d.state.threads[tidx]
 	sid, _ := thread_resume_sid(th, .Claude)
 	if len(sid) == 0 || len(th.host) > 0 do return false
-	spec := model_spec_by_id(th.model_id)
+	spec := model_spec_by_id(a.model_id)
 	if spec.provider != .Claude do return false
 	spec.effort = effort_clamp(spec, a.effort)
 	spec = model_resolve_for_launch(spec)
@@ -141,6 +182,94 @@ side_ask_own :: proc(d: ^Daemon, a: ^Side_Ask) -> bool {
 	return daemon_job_send_line(a.stdin_fd, a.request)
 }
 
+// The conversation so far, what was asked on the side before, and the question.
+side_other_prompt :: proc(th: ^Store_Thread, question: string, history: json.Array, allocator := context.temp_allocator) -> string {
+	sb := strings.builder_make(allocator)
+	strings.write_string(&sb, "Someone has a side question about the conversation below, which another agent is in the middle of. Answer only the question, in words. Don't change any files and don't carry on with the work: your answer isn't part of that conversation.\n\n[The conversation so far:]\n")
+	handoff_write_turns(&sb, th, 0) // agent_runner.odin
+	n := 0
+	for v in history {
+		o := v.(json.Object) or_continue
+		q, r := json_obj_str(o, "question", ""), json_obj_str(o, "response", "")
+		if len(q) == 0 || len(r) == 0 do continue
+		if n == 0 do strings.write_string(&sb, "\n[Asked on the side before this:]\n")
+		strings.write_string(&sb, "Question: ")
+		strings.write_string(&sb, q)
+		strings.write_string(&sb, "\nAnswer: ")
+		strings.write_string(&sb, r)
+		strings.write_byte(&sb, '\n')
+		n += 1
+	}
+	strings.write_string(&sb, "\n[The side question:]\n")
+	strings.write_string(&sb, question)
+	return strings.to_string(sb)
+}
+
+// Codex, Gemini or Grok, once, reading only.
+@(private = "file")
+side_ask_other :: proc(d: ^Daemon, a: ^Side_Ask, th: ^Store_Thread, question: string, history: json.Array) -> bool {
+	if len(th.host) > 0 do return false
+	spec := model_spec_by_id(a.model_id)
+	spec.effort = effort_clamp(spec, a.effort)
+	spec = model_resolve_for_launch(spec)
+	spec.speed = a.speed
+	agent_defaults_reload()
+	extra := make([dynamic]string, 0, 4, context.temp_allocator)
+	if spec.provider == .Codex do append(&extra, "--ephemeral") // not among Codex's own sessions
+	argv := build_provider_argv(spec, "", side_other_prompt(th, question, history), context.temp_allocator, nil, extra[:], perm = .Plan)
+	ask_apply_bin_override(spec.provider, argv)
+	_ = accounts_apply_argv(&g_accounts, spec.provider, &argv)
+	if len(g_ask_agent_bin_override[spec.provider]) == 0 && !agent_defaults_apply_argv(spec.provider, &argv, context.temp_allocator) {
+		#partial switch spec.provider {
+		case .Codex:  _ = cli_resolve_local_argv(&argv, "codex", context.temp_allocator)
+		case .Gemini: _ = cli_resolve_local_argv(&argv, "agy", context.temp_allocator)
+		case .Grok:   _ = cli_resolve_local_argv(&argv, string(argv[0]), context.temp_allocator)
+		}
+	}
+	cwd := daemon_thread_cwd(d, th, "")
+	ccwd := len(cwd) > 0 ? strings.clone_to_cstring(cwd, context.temp_allocator) : cstring("")
+	if diri_proc_spawn_argv(raw_data(argv), ccwd, &a.pid, &a.stdout_fd, &a.stderr_fd) != 0 {
+		a.pid, a.stdout_fd, a.stderr_fd = -1, -1, -1
+		return false
+	}
+	return true
+}
+
+// A line from one of them. True when it was the last.
+@(private = "file")
+side_other_line :: proc(a: ^Side_Ask, p: Agent_Provider, line: string) -> (done: bool) {
+	ev, ok := parse_provider_stream_line(p, line)
+	if !ok do return false
+	if ev.new_block || ev.has_tool_use do a.fresh = true
+	if len(ev.text_delta) > 0 {
+		if a.fresh do clear(&a.text)
+		a.fresh = false
+		append(&a.text, ev.text_delta)
+		side_why(a, "") // it went on after all
+	}
+	if all := len(ev.final_result_text) > 0 ? ev.final_result_text : ev.fallback_full_text; len(all) > 0 {
+		clear(&a.text)
+		append(&a.text, all)
+	}
+	if len(ev.error_text) > 0 do side_why(a, ev.error_text)
+	return ev.is_done && len(ev.error_text) == 0 // Codex also says "error" as it reconnects
+}
+
+@(private = "file")
+side_why :: proc(a: ^Side_Ask, why: string) {
+	delete(a.why)
+	a.why = strings.clone(why)
+}
+
+@(private = "file")
+side_other_end :: proc(d: ^Daemon, i: int) {
+	a := &d.side_asks[i]
+	p := side_provider(a)
+	text := strings.trim_space(string(a.text[:]))
+	if len(a.why) == 0 && len(text) > 0 do side_finish(d, i, strings.clone(text, context.temp_allocator), "")
+	else do side_finish(d, i, "", side_exit_words(len(a.why) > 0 ? a.why : string(a.err_buf[:]), p))
+}
+
 // A control_response from any Claude process. True when it answers a side question, also one nobody
 // waits for any more.
 side_daemon_response :: proc(d: ^Daemon, r: json.Object) -> bool {
@@ -155,7 +284,7 @@ side_daemon_response :: proc(d: ^Daemon, r: json.Object) -> bool {
 		body, _ := r["response"].(json.Object)
 		text := strings.trim_space(json_obj_str(body, "response", ""))
 		// `synthetic`: the CLI's own words for "no answer".
-		if len(text) == 0 || json_obj_bool(body, "synthetic", false) do side_finish(d, i, "", SIDE_ASK_FAILED)
+		if len(text) == 0 || json_obj_bool(body, "synthetic", false) do side_finish(d, i, "", side_failed(.Claude))
 		else do side_finish(d, i, text, "")
 		return true
 	}
@@ -163,7 +292,7 @@ side_daemon_response :: proc(d: ^Daemon, r: json.Object) -> bool {
 	if strings.contains(why, "unsupported") || strings.contains(why, "unknown") || strings.contains(why, "not supported") {
 		side_finish(d, i, "", SIDE_ASK_OLD)
 	} else if !a.live || !side_ask_own(d, a) { // the session's process was ending: ask in another
-		side_finish(d, i, "", SIDE_ASK_FAILED)
+		side_finish(d, i, "", side_failed(.Claude))
 	}
 	return true
 }
@@ -180,13 +309,13 @@ side_daemon_tick :: proc(d: ^Daemon) {
 	scan: for i := 0; i < len(d.side_asks); {
 		a := &d.side_asks[i]
 		if now - a.started_ms > SIDE_ASK_MAX_MS {
-			side_finish(d, i, "", SIDE_ASK_FAILED)
+			side_finish(d, i, "", side_failed(side_provider(a)))
 			continue
 		}
 		if a.live {
 			// Its process ended with the question unread.
 			if ji := daemon_find_job(d, a.thread_id); (ji < 0 || d.jobs[ji].exited || d.jobs[ji].stdin_fd <= 0) && !side_ask_own(d, a) {
-				side_finish(d, i, "", SIDE_ASK_FAILED)
+				side_finish(d, i, "", side_failed(.Claude))
 				continue
 			}
 			i += 1
@@ -195,11 +324,17 @@ side_daemon_tick :: proc(d: ^Daemon) {
 		side_read(&a.stderr_fd, &a.err_buf)
 		side_read(&a.stdout_fd, &a.out_buf)
 		start := 0
+		p := side_provider(a)
 		for {
 			nl := strings.index_byte(string(a.out_buf[start:]), '\n')
 			if nl < 0 do break
 			line := string(a.out_buf[start:start + nl])
 			start += nl + 1
+			if p != .Claude {
+				if !side_other_line(a, p, line) do continue
+				side_other_end(d, i)
+				continue scan
+			}
 			if !strings.contains(line, `"control_response"`) do continue
 			v, err := json.parse(transmute([]u8)line, allocator = context.temp_allocator)
 			o, ok := v.(json.Object)
@@ -211,7 +346,8 @@ side_daemon_tick :: proc(d: ^Daemon) {
 		}
 		if start > 0 do remove_range(&a.out_buf, 0, start)
 		if a.stdout_fd < 0 {
-			side_finish(d, i, "", side_exit_words(string(a.err_buf[:])))
+			if p != .Claude do side_other_end(d, i)
+			else do side_finish(d, i, "", side_exit_words(string(a.err_buf[:]), p))
 			continue
 		}
 		i += 1
@@ -235,9 +371,9 @@ side_read :: proc(fd: ^i32, buf: ^[dynamic]u8) {
 
 // What the CLI said as it gave up ("Not logged in · Please run /login"), when it is short enough to read.
 @(private = "file")
-side_exit_words :: proc(err: string) -> string {
+side_exit_words :: proc(err: string, p: Agent_Provider) -> string {
 	s := chat_error_clean(err)
-	if len(s) == 0 || len(s) > 200 || strings.contains(s, "No conversation found") do return SIDE_ASK_FAILED
+	if len(s) == 0 || len(s) > 200 || strings.contains(s, "No conversation found") do return side_failed(p)
 	return s
 }
 
@@ -269,13 +405,17 @@ side_free :: proc(d: ^Daemon, a: ^Side_Ask) {
 	delete(a.thread_id)
 	delete(a.id)
 	delete(a.request)
+	delete(a.model_id)
+	delete(a.speed)
+	delete(a.text)
+	delete(a.why)
 	delete(a.out_buf)
 	delete(a.err_buf)
 }
 
 // This daemon hands over to a newer one, which knows nothing of them.
 side_daemon_end :: proc(d: ^Daemon) {
-	for len(d.side_asks) > 0 do side_finish(d, 0, "", SIDE_ASK_FAILED)
+	for len(d.side_asks) > 0 do side_finish(d, 0, "", side_failed(side_provider(&d.side_asks[0])))
 }
 
 // The daemon quits.

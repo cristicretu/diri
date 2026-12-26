@@ -1,6 +1,6 @@
 package diri
 
-// Side chat: ask Claude about a session without adding to it (side_chat_daemon.odin asks).
+// Side chat: ask about a Claude session without adding to it (side_chat_daemon.odin asks).
 //
 // "Ask in side chat" in a reply's right-click menu opens a pane beside the session with that reply
 // quoted; "/btw <question>" in the message box asks at once, and "/btw" alone opens the pane. It
@@ -9,6 +9,10 @@ package diri
 //
 // Questions and answers live in the app until it quits, one side chat per session. They are never
 // part of the session: not in its messages, its files, or what Claude reads next turn.
+//
+// It answers with the session's model and level until another is picked under its box, in the same
+// picker the composer has (model_line.odin). From then on its choice is its own: the session keeps
+// what it had, and so does every other side chat.
 
 import "core:encoding/json"
 import "core:fmt"
@@ -31,6 +35,8 @@ SIDE_PT :: f32(13.5)
 SIDE_LINE :: f32(20)
 @(private = "file")
 SIDE_FIELD_LINES :: 6
+@(private = "file")
+SIDE_BOTTOM :: f32(18) // under the model's row: level with the composer's beside it
 
 Side_Item :: struct {
 	id:       string,
@@ -39,6 +45,7 @@ Side_Item :: struct {
 	answer:   string,
 	error:    string,
 	asked_at: f64,
+	by:       Agent_Provider, // who was asked
 }
 
 Side_Thread :: struct {
@@ -49,6 +56,8 @@ Side_Thread :: struct {
 	draft:  string, // while another session is shown
 	scroll: Scroll_Area,
 	reveal: bool, // bring the last question to the top
+	picked: bool, // `own` counts; until then it goes by its session
+	own:    Store_Thread, // only model_id, efforts and speed
 }
 
 Side_Chat :: struct {
@@ -69,6 +78,7 @@ Side_Chat :: struct {
 	text_clip: Rect,
 	close_r:   Rect,
 	send_r:    Rect,
+	model_r:   Rect,
 	unquote_r: Rect,
 	again_r:   Rect,
 	copies:    [dynamic]Side_Copy_Hit,
@@ -103,6 +113,7 @@ side_chat_reset :: proc() {
 	for s in g_side.threads {
 		for &it in s.items do side_item_free(&it)
 		delete(s.items); delete(s.tid); delete(s.quote); delete(s.draft)
+		delete(s.own.model_id); delete(s.own.efforts); delete(s.own.speed)
 		free(s)
 	}
 	delete(g_side.threads)
@@ -119,6 +130,72 @@ side_item_waits :: proc(it: ^Side_Item) -> bool {
 
 side_waits :: proc(s: ^Side_Thread) -> bool {
 	return s != nil && len(s.items) > 0 && side_item_waits(&s.items[len(s.items) - 1])
+}
+
+// ── What it runs with ────────────────────────────────────────────────────────
+
+// Whose model, levels and speed the shown side chat uses: its own once one was picked, else its session's.
+side_settings :: proc() -> ^Store_Thread {
+	return side_settings_of(side_thread(g_side.field_for))
+}
+
+@(private = "file")
+side_settings_of :: proc(s: ^Side_Thread) -> ^Store_Thread {
+	if s == nil do return nil
+	if s.picked do return &s.own
+	ti := store_find_thread(&g_app.client.state, s.tid)
+	return ti >= 0 ? &g_app.client.state.threads[ti] : nil
+}
+
+side_model_id :: proc() -> string {
+	return side_model_of(side_settings())
+}
+
+@(private = "file")
+side_model_of :: proc(th: ^Store_Thread) -> string {
+	id := th != nil && len(th.model_id) > 0 ? th.model_id : model_default_id()
+	return side_can_ask(model_spec_by_id(id).provider) ? id : model_cli_default_id(.Claude)
+}
+
+// Agents that answer one question and stop. The others (OpenCode, Pi, …) only run whole sessions.
+side_can_ask :: proc(p: Agent_Provider) -> bool {
+	return p != .Acp
+}
+
+@(private = "file")
+side_own :: proc() -> ^Store_Thread {
+	s := side_thread(g_side.field_for)
+	if s == nil do return nil
+	if !s.picked {
+		if th := side_settings_of(s); th != nil do s.own = {model_id = strings.clone(side_model_of(th)), efforts = strings.clone(th.efforts), speed = strings.clone(th.speed)}
+		s.picked = true
+	}
+	return &s.own
+}
+
+side_model_pick :: proc(id: string) {
+	if len(id) == 0 || id == side_model_id() do return
+	id := strings.clone(id) // it may be the very string that goes
+	if own := side_own(); own != nil {
+		delete(own.model_id)
+		own.model_id = id
+	} else do delete(id)
+}
+
+side_effort_pick :: proc(spec: Model_Spec, e: Effort_Level) {
+	if own := side_own(); own != nil do chat_effort_put(&own.efforts, spec.id, e)
+}
+
+side_speed_cycle :: proc(spec: Model_Spec) {
+	if own := side_own(); own != nil && len(spec.tiers) > 0 do chat_speed_set(&own.speed, speed_next(spec, own))
+}
+
+// The picker is this pane's and the pane has gone.
+@(private = "file")
+side_picker_drop :: proc(app: ^App_State) {
+	if !g_mln.side do return
+	if top, has := behavior_top_overlay(&app.beh); has && top.id == ID_MODE_MENU do behavior_dismiss_top(&app.beh)
+	g_mln.side, g_mln.shown, g_mln.open, g_mln.fly = false, false, {}, {}
 }
 
 // The question as Claude reads it.
@@ -139,8 +216,10 @@ side_question_text :: proc(quote, question: string, allocator := context.temp_al
 	return strings.to_string(sb)
 }
 
-side_ask_op :: proc(s: ^Side_Thread, i: int, effort: Effort_Level, allocator := context.temp_allocator) -> string {
+side_ask_op :: proc(s: ^Side_Thread, i: int, allocator := context.temp_allocator) -> string {
 	it := &s.items[i]
+	th := side_settings_of(s)
+	model := side_model_of(th)
 	sb := strings.builder_make(allocator)
 	strings.write_string(&sb, `{"op":"side_ask","thread_id":`)
 	json_write_str(&sb, s.tid)
@@ -148,8 +227,12 @@ side_ask_op :: proc(s: ^Side_Thread, i: int, effort: Effort_Level, allocator := 
 	json_write_str(&sb, it.id)
 	strings.write_string(&sb, `,"question":`)
 	json_write_str(&sb, side_question_text(it.quote, it.question))
+	strings.write_string(&sb, `,"model_id":`)
+	json_write_str(&sb, model)
 	strings.write_string(&sb, `,"effort":`)
-	json_write_str(&sb, effort_wire(effort))
+	json_write_str(&sb, effort_wire(chat_effort(th, model_spec_by_id(model))))
+	strings.write_string(&sb, `,"speed":`)
+	json_write_str(&sb, speed_wire_for_model(model, th))
 	strings.write_string(&sb, `,"history":[`)
 	n := 0
 	for &h in s.items[max(0, i - SIDE_HISTORY_MAX):i] {
@@ -176,9 +259,8 @@ side_put :: proc(app: ^App_State, s: ^Side_Thread, i: int) {
 	it.error = ""
 	it.asked_at = app.elapsed_sec
 	s.reveal = true
-	effort := Effort_Level.Default
-	if ti := store_find_thread(&app.client.state, s.tid); ti >= 0 do effort = chat_effort(&app.client.state.threads[ti], model_spec_by_id(app.client.state.threads[ti].model_id))
-	if !daemon_client_write_line(&app.client, side_ask_op(s, i, effort)) do it.error = strings.clone(SIDE_ASK_FAILED)
+	it.by = model_spec_by_id(side_model_of(side_settings_of(s))).provider
+	if !daemon_client_write_line(&app.client, side_ask_op(s, i)) do it.error = strings.clone(side_failed(it.by))
 }
 
 side_ask :: proc(app: ^App_State, s: ^Side_Thread, question: string) -> bool {
@@ -198,7 +280,7 @@ side_chat_take :: proc(obj: json.Object) -> bool {
 	for &it in s.items {
 		if it.id != id || !side_item_waits(&it) do continue
 		it.answer = strings.clone(json_obj_str(obj, "text", ""))
-		if len(it.answer) == 0 do it.error = strings.clone(json_obj_str(obj, "error", SIDE_ASK_FAILED))
+		if len(it.answer) == 0 do it.error = strings.clone(json_obj_str(obj, "error", side_failed(it.by)))
 		return true
 	}
 	return false
@@ -284,9 +366,11 @@ side_chat_layout :: proc(app: ^App_State, chat_sheet, lane: Rect, in_split: bool
 	g.pane_r = {}
 	s := side_thread(tid)
 	if s == nil || !s.open || canvas_is_open() || sched_page_active(app) {
+		side_picker_drop(app)
 		if app.beh.focused_id == ID_SIDE_CHAT do app.beh.focused_id = ID_COMPOSER_INPUT
 		return chat_sheet
 	}
+	if g.field_for != tid do side_picker_drop(app)
 	side_field_sync(tid)
 	g.docked = !in_split && chat_sheet.w >= SIDE_PANE_MIN_SHEET
 	if g.docked {
@@ -374,14 +458,14 @@ side_chat_draw :: proc(dl: ^Draw_List, app: ^App_State, tid: string, th: ^Theme,
 	g.close_r = Rect{r.x + r.w - 10 - 26, r.y + 9, 26, 26}
 	side_icon_btn(dl, g.close_r, .X_Close, 13, tr(loc, .Find_Close), 9201, th, mx, my, "Esc")
 
-	// The box: the quote, then the question, as tall as they need.
+	// The box: the quote, then the question, as tall as they need. Under it, the model, as in the composer.
 	f := &g.field
 	tw := w - 24 - 34
 	field_h := ff_area_height(field_str(f), tw)
 	shown_h := min(field_h, FF_AREA_LINE * SIDE_FIELD_LINES)
 	quote_h := len(s.quote) > 0 ? side_quote_draw(nil, s.quote, 0, 0, w - 24 - 26, th) + 10 : 0
 	box_h := 11 + quote_h + shown_h + 11
-	g.box_r = Rect{x - 4, r.y + r.h - 14 - box_h, w + 8, box_h}
+	g.box_r = Rect{x - 4, r.y + r.h - (g.docked ? SIDE_BOTTOM : SIDE_BOTTOM - 8) - COMPOSER_META_TOTAL - box_h, w + 8, box_h}
 	focused := app.beh.focused_id == ID_SIDE_CHAT && app.beh.overlay_count == 0
 	ff_field_box(dl, g.box_r, focused, rect_contains(g.box_r, mx, my), th, 12)
 	g.unquote_r = {}
@@ -415,6 +499,14 @@ side_chat_draw :: proc(dl: ^Draw_List, app: ^App_State, tid: string, th: ^Theme,
 	ic := surface_color(th, 1)
 	if !can do ic = th.text_muted
 	draw_ui_icon(dl, .Arrow_Up, g.send_r.x + 13, g.send_r.y + 13, 13, ic)
+
+	chip := model_chip(model_spec_by_id(side_model_id()), true, true)
+	chip_x := g.box_r.x + 14 - (COMPOSER_CHIP_LOGO_X - MLN_LOGO * 0.5) // its logo under the text's left edge
+	chip_w := COMPOSER_CHIP_LABEL_X + model_chip_fit_w(chip, g.box_r.x + g.box_r.w - chip_x - COMPOSER_CHIP_LABEL_X - COMPOSER_CHIP_CHEV_W) + COMPOSER_CHIP_CHEV_W
+	g.model_r = Rect{chip_x, g.box_r.y + g.box_r.h + COMPOSER_META_GAP, chip_w, COMPOSER_META_H}
+	choosing := g_mln.side && behavior_is_open(&app.beh, ID_MODE_MENU)
+	draw_model_chip(dl, g.model_r, chip, choosing || rect_contains(g.model_r, mx, my), th) // model_line.odin
+	if !choosing do tip(g.model_r, tr(loc, .Tip_Model), "", 9203)
 
 	g.list_r = Rect{r.x + 1, r.y + SIDE_HDR_H, r.w - 2, max(0, g.box_r.y - 10 - r.y - SIDE_HDR_H)}
 	anim |= side_list_draw(dl, app, s, x, w, th, mx, my, dt)
@@ -483,7 +575,7 @@ side_list_draw :: proc(dl: ^Draw_List, app: ^App_State, s: ^Side_Thread, x, w: f
 			// The daemon answers within its limit, unless it went away meanwhile.
 			frame_wake_after(1)
 			if app.elapsed_sec - it.asked_at > SIDE_WAIT_S || !daemon_client_connected(&app.client) {
-				it.error = strings.clone(SIDE_ASK_FAILED)
+				it.error = strings.clone(side_failed(it.by))
 				anim = true
 			}
 		}
@@ -507,6 +599,7 @@ side_chat_cursor :: proc(x, y: f32) -> (c: Cursor_Kind, ok: bool) {
 	if !side_chat_showing() || !rect_contains(g.pane_r, x, y) do return
 	if rect_contains(g.text_clip, x, y) do return .IBeam, true
 	for lk in g.wi.links[:g.wi.link_count] do if rect_contains(lk.r, x, y) do return .Pointer, true
+	if rect_contains(g.model_r, x, y) do return .Pointer, true
 	return .Arrow, true
 }
 
@@ -611,6 +704,11 @@ side_press :: proc(app: ^App_State, s: ^Side_Thread, f: ^Text_Field, ev: Event) 
 		s.quote = ""
 	case rect_contains(g.send_r, ev.x, ev.y):
 		side_send(app, s)
+	case rect_contains(g.model_r, ev.x, ev.y):
+		app.beh.focused_id = ID_SIDE_CHAT // and again once a model is taken
+		model_line_open(ev.x, ev.y, true, side = true)
+		if behavior_open_overlay(&app.beh, Overlay_Layer{id = ID_MODE_MENU, kind = .Dropdown, bounds = model_line_bounds(g.model_r, g.pane_r), trigger_bounds = g.model_r, roving_count = 1}) do trigger_overlay_entrance(app)
+		return
 	case rect_contains(g.list_r, ev.x, ev.y):
 		if scroll_area_pointer_down(&s.scroll, g.list_r, ev.x, ev.y) do return
 		if rect_contains(g.again_r, ev.x, ev.y) && !side_waits(s) do side_put(app, s, len(s.items) - 1)
