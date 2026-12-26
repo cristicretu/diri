@@ -631,3 +631,76 @@ test_no_tool_activates_by_default :: proc(t: ^testing.T) {
 	testing.expectf(t, !strings.contains(log, "ACTIVATED"), "fixture must never activate: %s", log)
 	when ODIN_DEBUG { fmt.eprintln(log) }
 }
+
+@(test)
+test_closed_menu_discovery_and_direct_invoke :: proc(t: ^testing.T) {
+	when ODIN_OS != .Darwin do return
+	if !cua_hal_check_permissions().accessibility do return
+
+	fx, ok := fixture_build(t, "menu")
+	if !ok do return
+	defer fixture_cleanup(fx)
+	if !fixture_open_background(t, &fx) do return
+	if !testing.expect(t, fixture_wait_for(fx, "window", 3000), "fixture window must exist") do return
+
+	reg: Surface_Registry
+	sm: Session_Manager
+	registry_init(&reg, mock_only = false)
+	reg.cdp_port = 1
+	session_manager_init(&sm, enable_overlay = false)
+	defer registry_destroy(&reg)
+	defer session_manager_destroy(&sm)
+
+	wins: [64]Cua_Window_Info
+	wn := cua_hal_list_windows(&wins[0], i32(len(wins)))
+	sid := ""
+	for _ in 0 ..< 20 {
+		for i := 0; i < int(wn); i += 1 {
+			if wins[i].pid == fx.pid do sid = fmt.tprintf("win:%d", wins[i].window_id)
+		}
+		if len(sid) > 0 do break
+		time.sleep(50 * time.Millisecond)
+		wn = cua_hal_list_windows(&wins[0], i32(len(wins)))
+	}
+	if !testing.expectf(t, len(sid) > 0, "fixture window must be listed (pid=%d wn=%d log=%q)", fx.pid, wn, fixture_log(fx)) do return
+
+	testing.expect(t, !cua_hal_pid_protects_typing(fx.pid), "normal fixture must not report secure typing active")
+	front_before := cua_hal_frontmost_pid()
+	ctx := Mcp_Context{reg = &reg, sm = &sm}
+
+	// 1. cua_find surfaces matching closed AXMenuBar commands with shortcut without opening menus.
+	find_args := fmt.tprintf(`{{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{{"name":"cua_find","arguments":{{"surface":%q,"find":"Export","agent_id":"fx-menu"}}}}}}`, sid)
+	find_resp, find_ok := mcp_handle_line(&ctx, find_args, context.temp_allocator)
+	testing.expect(t, find_ok)
+	testing.expectf(t, strings.contains(find_resp, "File > Export as PDF..."), "cua_find must surface closed menu commands: %s", find_resp)
+	testing.expectf(t, strings.contains(find_resp, "[⇧⌘E]"), "cua_find must include menu shortcut: %s", find_resp)
+
+	// 2. cua_find(role:"menu") lists nested submenus and disabled items.
+	role_args := fmt.tprintf(`{{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{{"name":"cua_find","arguments":{{"surface":%q,"role":"menu","agent_id":"fx-menu"}}}}}}`, sid)
+	role_resp, role_ok := mcp_handle_line(&ctx, role_args, context.temp_allocator)
+	testing.expect(t, role_ok)
+	testing.expectf(t, strings.contains(role_resp, "File > More > Deep Command"), "nested submenu command must be listed: %s", role_resp)
+	testing.expectf(t, strings.contains(role_resp, "Disabled Action"), "disabled menu command must be listed: %s", role_resp)
+
+	// 3. Direct single-name menu invocation without "File > " prefix or trailing "..."!
+	ebuf: [160]u8
+	rc := cua_hal_ax_invoke_menu(fx.pid, "Export as PDF", &ebuf[0], i32(len(ebuf)))
+	testing.expectf(t, rc == CUA_ACT_OK_VERIFIED || rc == CUA_ACT_OK_UNVERIFIED, "single-name menu invoke failed: %s", cstr_buf_to_string(ebuf[:]))
+	testing.expect(t, fixture_wait_for(fx, "exported", 2000), "single-name closed menu invoke must trigger action")
+
+	// 4. Nested submenu invocation.
+	ebuf = {}
+	rc2 := cua_hal_ax_invoke_menu(fx.pid, "File > More > Deep Command", &ebuf[0], i32(len(ebuf)))
+	testing.expectf(t, rc2 == CUA_ACT_OK_VERIFIED || rc2 == CUA_ACT_OK_UNVERIFIED, "nested menu invoke failed: %s", cstr_buf_to_string(ebuf[:]))
+	testing.expect(t, fixture_wait_for(fx, "deep", 2000), "nested menu invoke must trigger action")
+
+	// 5. Disabled menu command must fail explicitly rather than silently succeeding.
+	ebuf = {}
+	rc3 := cua_hal_ax_invoke_menu(fx.pid, "Disabled Action", &ebuf[0], i32(len(ebuf)))
+	testing.expect_value(t, rc3, CUA_ACT_FAILED)
+	testing.expectf(t, strings.contains(cstr_buf_to_string(ebuf[:]), "disabled"), "disabled menu must explain why: %s", cstr_buf_to_string(ebuf[:]))
+
+	testing.expect_value(t, cua_hal_frontmost_pid(), front_before)
+	log := fixture_log(fx)
+	testing.expectf(t, !strings.contains(log, "ACTIVATED"), "fixture must never activate during menu ops: %s", log)
+}

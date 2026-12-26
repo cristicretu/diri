@@ -43,9 +43,46 @@ static void flog(NSString *line) {
 @end
 @implementation Fix
 - (void)pressed:(id)sender { (void)sender; flog(@"pressed"); }
+- (void)exported:(id)sender { (void)sender; flog(@"exported"); }
+- (void)deepCmd:(id)sender { (void)sender; flog(@"deep"); }
 - (void)applicationDidFinishLaunching:(NSNotification *)n {
     (void)n;
     flog([NSString stringWithFormat:@"launched pid=%d active=%d", getpid(), NSApp.isActive]);
+
+    // Build an accessible main menu bar only for the closed-menu fixture test so existing
+    // non-activating panel tests keep an identical menu-less LSUIElement app configuration.
+    if ([[[NSBundle mainBundle] bundleIdentifier] containsString:@".menu."]) {
+        NSMenu *bar = [[NSMenu alloc] initWithTitle:@"MainMenu"];
+        NSMenuItem *appItem = [[NSMenuItem alloc] initWithTitle:@"CuaFixture" action:nil keyEquivalent:@""];
+        appItem.submenu = [[NSMenu alloc] initWithTitle:@"CuaFixture"];
+        [bar addItem:appItem];
+
+        NSMenuItem *fileItem = [[NSMenuItem alloc] initWithTitle:@"File" action:nil keyEquivalent:@""];
+        NSMenu *fileMenu = [[NSMenu alloc] initWithTitle:@"File"];
+        fileMenu.autoenablesItems = NO;
+        NSMenuItem *expItem = [[NSMenuItem alloc] initWithTitle:@"Export as PDF..." action:@selector(exported:) keyEquivalent:@"e"];
+        expItem.keyEquivalentModifierMask = NSEventModifierFlagCommand | NSEventModifierFlagShift;
+        expItem.target = self;
+        [fileMenu addItem:expItem];
+
+        NSMenuItem *disItem = [[NSMenuItem alloc] initWithTitle:@"Disabled Action" action:@selector(exported:) keyEquivalent:@""];
+        disItem.target = self;
+        disItem.enabled = NO;
+        [fileMenu addItem:disItem];
+
+        NSMenuItem *moreItem = [[NSMenuItem alloc] initWithTitle:@"More" action:nil keyEquivalent:@""];
+        NSMenu *moreMenu = [[NSMenu alloc] initWithTitle:@"More"];
+        moreMenu.autoenablesItems = NO;
+        NSMenuItem *deepItem = [[NSMenuItem alloc] initWithTitle:@"Deep Command" action:@selector(deepCmd:) keyEquivalent:@""];
+        deepItem.target = self;
+        [moreMenu addItem:deepItem];
+        moreItem.submenu = moreMenu;
+        [fileMenu addItem:moreItem];
+
+        fileItem.submenu = fileMenu;
+        [bar addItem:fileItem];
+        NSApp.mainMenu = bar;
+    }
     self.panel = [[FixPanel alloc] initWithContentRect:NSMakeRect(-20000, -20000, 420, 300)
                                              styleMask:NSWindowStyleMaskBorderless | NSWindowStyleMaskNonactivatingPanel
                                                backing:NSBackingStoreBuffered
