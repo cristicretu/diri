@@ -28,8 +28,8 @@ struct Uniforms {
     float dissolve_n; // rows dissolving this frame; 0 = one compare per vertex
     float2 origin;    // logical-point offset for offscreen strip renders (0,0 on main target)
     float2 sharp_fade; // (y_start, ramp_h): main-pass sharp-chat cutoff into bottom blur (<= 0 = off)
-    float4 sharp_fade_top; // (y_end, ramp_h, dark, 0): main-pass sharp-chat cutoff into top header blur (<= 0 = off);
-                           // dark = 1 when the theme is dark, for glyph_ink
+    float4 sharp_fade_top; // (y_end, ramp_h, retina, 0): main-pass sharp-chat cutoff into top header blur (<= 0 = off);
+                           // retina = 1 when the glyph atlas backing scale >= 1.5, for glyph_ink
     float4 ember;     // the colour at the dissolve's front, straight alpha
     Dissolve dissolve[DIRI_DISSOLVE_MAX];
 };
@@ -51,26 +51,31 @@ struct VSOut {
     float shadow_blur;
     float kind;
     float4 dis_rect [[flat]]; // archive dissolve: the row (z = 0: none)
-    float4 dis_p [[flat]];    // progress, seed, light-ink share (glyph_ink), dark-ink gamma (glyph_gamma)
+    float4 dis_p [[flat]];    // progress, seed, light-ink share (glyph_ink), 0
     float4 dis_ember [[flat]];
     float2 sharp_fade [[flat]]; // composer blur sharp-chat cutoff: (y_start, ramp_h)
     float2 sharp_fade_top [[flat]]; // top header blur sharp-chat cutoff: (y_end, ramp_h)
 };
 
 // The glyph atlas keeps two rasters of every glyph (platform_macos.m rasterize_glyph): r is
-// dark ink drawn on white, g is light ink drawn on black. macOS draws light text on a dark
-// background with thicker stems, so that text reads the g raster and matches AppKit (#1603).
-// Which one a colour gets depends on what it sits on, and grey text exists on both sides (0.39 on
-// white, 0.35 on near-black), so the theme decides: in a dark theme anything lighter than dark
-// ink, in a light theme only near-white text, which only sits on dark fills there.
-static inline float glyph_ink(float3 rgb, float dark) {
-    float lum = dot(rgb, float3(0.2126, 0.7152, 0.0722));
-    return dark > 0.5 ? smoothstep(0.22, 0.32, lum) : smoothstep(0.72, 0.85, lum);
+// dark ink drawn on white, g is light ink drawn on black. CoreGraphics selects its font-smoothing
+// stroke dilation from the foreground colour's linear sRGB luminance (independent of background),
+// stepping at 1/8, 3/8, 5/8 and 7/8: five tiers at 1x (0, 0.25, 0.50, 0.75, 1.0) and capped at
+// 2x Retina where the upper tiers merge (0, 0.48, 0.94, 1.0). Blending between r and g matches
+// CoreGraphics across light themes, dark themes, syntax/link colours, and mixed surfaces such as
+// dark terminals inside a light window (#1603).
+static inline float srgb_to_lin_ch(float c) {
+    return c <= 0.04045 ? c * (1.0 / 12.92) : pow((c + 0.055) * (1.0 / 1.055), 2.4);
 }
-// The lift grey text has always had on the dark-ink raster (gamma down to 0.80 as it lightens).
-// Light-theme grey text keeps it so it does not get lighter than before.
-static inline float glyph_gamma(float3 rgb) {
-    return mix(1.0, 0.80, smoothstep(0.20, 0.82, dot(rgb, float3(0.2126, 0.7152, 0.0722))));
+static inline float glyph_ink(float3 rgb, float retina) {
+    float lum = 0.2126 * srgb_to_lin_ch(rgb.r)
+              + 0.7152 * srgb_to_lin_ch(rgb.g)
+              + 0.0722 * srgb_to_lin_ch(rgb.b);
+    float s1 = smoothstep(0.120, 0.126, lum);
+    float s2 = smoothstep(0.370, 0.378, lum);
+    float s3 = smoothstep(0.620, 0.628, lum);
+    float s4 = smoothstep(0.870, 0.878, lum);
+    return retina > 0.5 ? (0.48 * s1 + 0.46 * s2 + 0.06 * s3) : 0.25 * (s1 + s2 + s3 + s4);
 }
 // Analytical SDF for a rounded box (Inigo Quilez)
 static inline float sd_rounded_box(float2 p, float2 b, float r) {
@@ -511,7 +516,7 @@ vertex VSOut diri_vs(
     out.shadow_blur = q.shadow_blur;
     out.kind = q.kind;
     out.dis_rect = float4(0.0);
-    out.dis_p = float4(0.0, 0.0, glyph_ink(out.color.rgb, u.sharp_fade_top.z), glyph_gamma(out.color.rgb));
+    out.dis_p = float4(0.0, 0.0, glyph_ink(out.color.rgb, u.sharp_fade_top.z), 0.0);
     out.dis_ember = float4(0.0);
     out.sharp_fade = u.sharp_fade;
     out.sharp_fade_top = u.sharp_fade_top.xy;
@@ -530,11 +535,11 @@ vertex VSOut diri_vs(
     return out;
 }
 
-// ink = (light-ink share, dark-ink gamma), from the vertex shader in dis_p.zw.
-static inline float ink_cov(float4 t, float2 ink) { return mix(pow(t.r, ink.y), t.g, ink.x); }
+// ink = light-ink share from the vertex shader in dis_p.z.
+static inline float ink_cov(float4 t, float ink) { return mix(t.r, t.g, ink); }
 
 // Glyph coverage at uv, nothing outside the glyph's own box in the atlas (kinds 15 & 25).
-static inline float streak_cov(texture2d<float> atlas, sampler samp, float2 ink, float2 uv, float4 box) {
+static inline float streak_cov(texture2d<float> atlas, sampler samp, float ink, float2 uv, float4 box) {
     float2 lo = min(box.xy, box.zw), hi = max(box.xy, box.zw);
     if (any(uv < lo) || any(uv > hi)) return 0.0;
     return ink_cov(atlas.sample(samp, uv), ink);
@@ -544,7 +549,7 @@ static inline float streak_cov(texture2d<float> atlas, sampler samp, float2 ink,
 static inline float soft_mask_blur(
     texture2d<float> atlas,
     sampler samp,
-    float2 ink,
+    float ink,
     float2 uv,
     float4 box,
     float2 r_uv
@@ -612,7 +617,7 @@ static inline float4 diri_shade(
     texture2d<float> zoom_tex,
     sampler zoom_samp
 ) {
-    float2 ink = in.dis_p.zw;
+    float ink = in.dis_p.z;
     // Per-quad hardware clip rect
     if (in.clip_rect.z > 0.0 && in.clip_rect.w > 0.0) {
         if (in.screen_pos.x < in.clip_rect.x ||

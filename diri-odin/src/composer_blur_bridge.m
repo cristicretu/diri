@@ -26,7 +26,7 @@ typedef struct {
     float dissolve_n;
     float origin[2];
     float sharp_fade[2];
-    float sharp_fade_top[4]; // y_end, ramp_h, dark (glyph ink), 0
+    float sharp_fade_top[4]; // y_end, ramp_h, retina (glyph ink), 0
     float ember[4];
     float dissolve[16][8];
 } CBlurQuadUniforms;
@@ -263,8 +263,7 @@ bool diri_cblur_encode_prepasses(
     id<MTLTexture> zoom_tex,
     id<MTLSamplerState> zoom_samp,
     float backing_scale,
-    uint64_t tex_gen,
-    bool dark
+    uint64_t tex_gen
 ) {
     if (g_region_count <= 0 || !dev || !quad_pipe || !quad_buf) return false;
     if (atomic_load_explicit(&g_pipes_state, memory_order_acquire) == 0) diri_cblur_prepare(dev);
@@ -348,7 +347,7 @@ bool diri_cblur_encode_prepasses(
             u.origin[1] = r->strip[1];
             u.sharp_fade[0] = 0.0f;
             u.sharp_fade[1] = 0.0f;
-            u.sharp_fade_top[2] = dark ? 1.0f : 0.0f; // glyph ink (shader.metal glyph_ink)
+            u.sharp_fade_top[2] = backing_scale >= 1.5f ? 1.0f : 0.0f; // glyph ink (shader.metal glyph_ink)
 
             [enc setRenderPipelineState:quad_pipe];
             [enc setVertexBuffer:quad_buf offset:0 atIndex:0];

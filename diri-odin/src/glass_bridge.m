@@ -46,7 +46,7 @@ typedef struct {
     float dissolve_n;
     float origin[2];
     float sharp_fade[2];
-    float sharp_fade_top[4]; // y_end, ramp_h, dark (glyph ink), 0
+    float sharp_fade_top[4]; // y_end, ramp_h, retina (glyph ink), 0
     float ember[4];
     float dissolve[16][8];
 } LGlassQuadUniforms;
@@ -418,6 +418,7 @@ int32_t diri_glass_encode_backdrops(
     MTLClearColor clear,
     float logical_w,
     float logical_h,
+    float backing_scale,
     bool dark
 ) {
     const LGlassQuad *quads = (const LGlassQuad *)quads_raw;
@@ -571,7 +572,7 @@ int32_t diri_glass_encode_backdrops(
             qu.viewport[0] = snap_vp_w;
             qu.viewport[1] = snap_vp_h;
             qu.scale = 0.5f;
-            qu.sharp_fade_top[2] = dark ? 1.0f : 0.0f; // glyph ink (shader.metal glyph_ink)
+            qu.sharp_fade_top[2] = backing_scale >= 1.5f ? 1.0f : 0.0f; // glyph ink (shader.metal glyph_ink)
 
             while (cur_q < target_q || ps < pe) {
                 int32_t next_q = target_q;
