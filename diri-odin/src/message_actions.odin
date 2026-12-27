@@ -302,15 +302,25 @@ push_hit :: proc(r: Rect, act: Msg_Action, mi: int) {
 draw_act_btn :: proc(dl: ^Draw_List, r: Rect, act: Msg_Action, mi: int, alpha: f32, th: ^Theme, mx, my: f32, blocked: bool, tid: string) {
 	a := &g_msg_act
 	hov := !blocked && rect_contains(r, mx, my)
-	if hov do draw_rect(dl, r, fade(th.hover_fill, alpha), 7.0)
+	reading := act == .Read_Aloud && cvoice_reading(tid, mi)
+	if reading {
+		if !skin_draw_button(dl, r, 6.0, th, .Primary, hov, true, -1.0) {
+			if !hov do draw_rect(dl, r, fade(th.hover_fill, alpha), 7.0)
+			else do draw_rect(dl, r, fade(th.hover_fill, alpha), 7.0)
+		}
+	} else if hov {
+		if !skin_draw_button(dl, r, 6.0, th, .Toolbar_Icon, true, false, -1.0) {
+			draw_rect(dl, r, fade(th.hover_fill, alpha), 7.0)
+		}
+	}
 	col := fade(hov ? th.text : th.text_muted, alpha)
 	cx, cy := r.x + r.w * 0.5, r.y + r.h * 0.5
 	switch {
 	case act == .Copy && a.copied_mi == mi:
 		draw_ui_icon(dl, .Check, cx, cy, MSG_ACT_ICON, fade(th.text, alpha))
-	case act == .Read_Aloud && cvoice_reading(tid, mi):
-		if !hov do draw_rect(dl, r, fade(th.hover_fill, alpha), 7.0)
-		draw_rect(dl, Rect{cx - 4, cy - 4, 8, 8}, fade(th.text, alpha), 1.5)
+	case reading:
+		sq_col := theme_skin(th).button_style != .Flat ? skin_primary_btn_fg(th) : th.text
+		draw_rect(dl, Rect{cx - 4, cy - 4, 8, 8}, fade(sq_col, alpha), theme_skin(th).button_style == .Classic_3D_Bevel ? 0 : 1.5)
 	case act == .Revert && a.confirm_mi == mi:
 		draw_ui_icon(dl, .Undo_2, cx, cy, MSG_ACT_ICON, fade(Color{0.93, 0.27, 0.27, 1}, alpha))
 	case:
@@ -361,7 +371,9 @@ msg_actions_user_row :: proc(dl: ^Draw_List, app: ^App_State, live: ^Store_Threa
 		a.row_count += 1
 	}
 	if a.edit_mi == mi && string(a.edit_tid[:a.edit_tid_len]) == live.id {
-		draw_rect(dl, rect_inset(bubble, -2.0), Color{0, 0, 0, 0}, 18.0, th.focus_ring, 1.5)
+		sp := theme_skin(th)
+		edit_r := sp.id != .Default ? min(8.0, sp.card_radius) : f32(18.0)
+		draw_rect(dl, rect_inset(bubble, -2.0), Color{0, 0, 0, 0}, edit_r, th.focus_ring, 1.5)
 	}
 	acts: [8]Msg_Action
 	n := msg_actions_for(m, mi, len(live.messages), thread_working(live), false, a.git_ok, &acts)
@@ -500,10 +512,12 @@ msg_actions_selection_bar :: proc(dl: ^Draw_List, app: ^App_State, vp: Rect, th:
 		r := btn_rs[i]
 		hov := (hov_idx == i)
 		if hov {
-			draw_rect(dl, r, hov_fill, btn_rad)
+			if !skin_draw_menu_row(dl, r, th, true, btn_rad) {
+				draw_rect(dl, r, hov_fill, btn_rad)
+			}
 		}
-		icon_col := hov ? th.text : fade(th.text, 0.80)
-		text_col := hov ? th.text : fade(th.text, 0.92)
+		icon_col := hov ? skin_selection_fg(th, true, th.text) : fade(th.text, 0.80)
+		text_col := hov ? skin_selection_fg(th, true, th.text) : fade(th.text, 0.92)
 		icx := r.x + 10.0 + icon_sz * 0.5
 		icy := r.y + r.h * 0.5
 		draw_ui_icon(dl, msg_action_icon(act), icx, icy, icon_sz, icon_col)

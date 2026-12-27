@@ -439,32 +439,34 @@ diff_commits_draw_list :: proc(dl: ^Draw_List, th: ^Theme, lr: Rect, mx, my: f32
 		sel := i == g_dc.selected
 		hov := hov_list && rect_contains(rr, mx, my)
 		if sel {
-			draw_rect(dl, rr, th.active_fill, 6)
+			if !skin_draw_selection_row(dl, rr, 6, th) do draw_rect(dl, rr, th.active_fill, 6)
 		} else if hov {
-			draw_rect(dl, rr, th.hover_fill, 6)
+			if !skin_draw_hover_row(dl, rr, 6, th) do draw_rect(dl, rr, th.hover_fill, 6)
 		}
+		sel_gloss := sel && skin_has_classic_selection(th)
 		tx := rr.x + 10
 		avail := max(0, rr.w - 20)
 		top_r := Rect{tx, rr.y + 4, avail, 18}
-		draw_text_ellipsized(dl, c.subject, tx, top_r, avail, 12.5, sel ? th.text : th.text_secondary, .Regular)
+		draw_text_ellipsized(dl, c.subject, tx, top_r, avail, 12.5, sel_gloss ? skin_selection_fg(th, true, th.text) : (sel ? th.text : th.text_secondary), .Regular)
 
 		bot_r := Rect{tx, rr.y + 22, avail, 16}
 		right_x := rr.x + rr.w - 10
+		sub_col := sel_gloss ? skin_selection_sub_fg(th, true, th.text_muted) : th.text_muted
 		if c.files_n > 0 {
 			fb: [24]u8
 			fstr := fmt.bprintf(fb[:], "%d %s", c.files_n, c.files_n == 1 ? "file" : "files")
 			fw := measure_text(fstr, 11.0, .Regular)
-			draw_text_right(dl, fstr, Rect{tx, bot_r.y, avail, bot_r.h}, 0, 11.0, th.text_muted, .Regular)
+			draw_text_right(dl, fstr, Rect{tx, bot_r.y, avail, bot_r.h}, 0, 11.0, sub_col, .Regular)
 			right_x -= fw + 8
 		}
 		meta_x := tx
-		hw := draw_text_ellipsized(dl, c.short_hash, meta_x, bot_r, min(max(0, right_x - meta_x), 64), 11.0, th.text_muted, .Mono)
+		hw := draw_text_ellipsized(dl, c.short_hash, meta_x, bot_r, min(max(0, right_x - meta_x), 64), 11.0, sub_col, .Mono)
 		meta_x += hw + 6
 		mb: [160]u8
 		meta := fmt.bprintf(mb[:], "%s · %s", c.author, c.rel_date)
 		rem := max(0, right_x - meta_x)
 		if rem > 16 {
-			draw_text_ellipsized(dl, meta, meta_x, bot_r, rem, 11.0, th.text_muted, .Regular)
+			draw_text_ellipsized(dl, meta, meta_x, bot_r, rem, 11.0, sub_col, .Regular)
 		}
 	}
 	dl.clip = old

@@ -371,9 +371,17 @@ split_pane_begin :: proc(dl: ^Draw_List, vis: ^Split_Visual_State, sp: ^Split_Ta
 	if held || abs(d.s - 1) > 0.0004 do dl.clip = {} // laid out at full size: the sheet's edge cuts it once it is small
 	fill := surface_color(th, 1)
 	if !again && (k > 0 || f.lands || held) {
-		if f.lands && !held do draw_shadow(dl, pr, 12, 22, 8, Color{0, 0, 0, (th.dark ? f32(0.4) : 0.14) * k})
+		sk := theme_skin(th)
+		prad := held ? skin_pane_radius(th, 12) : skin_pane_radius(th, 10) * k
+		if f.lands && !held && sk.chrome_material != .Classic_Bevel {
+			draw_shadow(dl, pr, prad, 22, 8, Color{0, 0, 0, (th.dark ? f32(0.4) : 0.14) * k})
+		}
 		fill[3] = held || f.lands ? 1 : fill[3] + (1 - fill[3]) * k // solid while apart: the gap moves under it
-		draw_rect(dl, pr, fill, held ? 12 : 10 * k)
+		if sk.chrome_material == .Classic_Bevel {
+			skin_draw_bevel_box(dl, pr, fill, sk, sunken = false)
+		} else {
+			draw_rect(dl, pr, fill, prad, sk.id != .Default ? th.border_strong : Color{}, sk.id != .Default ? 1.0 : 0.0)
+		}
 	}
 	_ = clip_push(dl, pr)
 	return
@@ -392,10 +400,10 @@ split_pane_end :: proc(dl: ^Draw_List, vis: ^Split_Visual_State, sp: ^Split_Tab,
 	}
 	if !d.on do return
 	held := vis.hold.on && split_key(sp, pi) == vis.hold.key
-	if pi != sp.focused && !held && !again {
+	if pi != sp.focused && !held && !again && theme_skin(th).id == .Default {
 		veil := surface_color(th, 1)
 		veil[3] = th.dark ? 0.38 : 0.32
-		draw_rect(dl, pr, veil, 10 * clamp(vis.gap_sp.value, 0, 1))
+		draw_rect(dl, pr, veil, skin_pane_radius(th, 10) * clamp(vis.gap_sp.value, 0, 1))
 	}
 	if held {
 		split_hold_keep(dl, vis, d.q0, pr, again) // drawn later, over everything
@@ -519,7 +527,7 @@ split_draw_mark :: proc(dl: ^Draw_List, app: ^App_State, ai: int, cx, cy: f32, t
 	#partial switch resolve_agent_status(&app.agents[ai]) {
 	case .Pending_Approval, .Awaiting_Input, .Plan_Ready: mark(dl, "?", cx, cy, th.status_waiting)
 	case .Failed:    mark(dl, "!", cx, cy, rgba_hex(TOOLBAR_DEL))
-	case .Completed: draw_rect(dl, Rect{cx - 3.5, cy - 3.5, 7, 7}, th.text, 3.5)
+	case .Completed: draw_rect(dl, Rect{cx - 3.5, cy - 3.5, 7, 7}, color, 3.5)
 	case .Working, .Connecting: draw_working_mark(dl, cx, cy, app.elapsed_sec, color)
 	case .Left_On: draw_left_on_mark(dl, cx, cy, color, 0)
 	case: draw_kind_icon(dl, app, ai, cx, cy, th, color)
@@ -530,9 +538,19 @@ split_draw_mark :: proc(dl: ^Draw_List, app: ^App_State, ai: int, cx, cy: f32, t
 split_draw_hole :: proc(dl: ^Draw_List, vis: ^Split_Visual_State, th: ^Theme) {
 	a := clamp(vis.hole_a.value, 0, 1)
 	if a < 0.01 do return
+	sk := theme_skin(th)
+	hr := Rect{vis.hole_sp[0].value, vis.hole_sp[1].value, vis.hole_sp[2].value, vis.hole_sp[3].value}
+	rad := skin_pane_radius(th, 10)
+	if sk.id != .Default {
+		sel := sk.selection_top
+		fill := Color{sel[0], sel[1], sel[2], 0.14 * a}
+		bdr  := Color{sel[0], sel[1], sel[2], 0.72 * a}
+		draw_rect(dl, hr, fill, rad, bdr, sk.chrome_material == .Classic_Bevel ? 2.0 : 1.5)
+		return
+	}
 	fill := th.hover_fill
 	fill[3] *= a
-	draw_rect(dl, Rect{vis.hole_sp[0].value, vis.hole_sp[1].value, vis.hole_sp[2].value, vis.hole_sp[3].value}, fill, 10)
+	draw_rect(dl, hr, fill, rad)
 }
 
 // ── Dividers ─────────────────────────────────────────────────────────────────
@@ -654,8 +672,16 @@ split_draw_title_end :: proc(dl: ^Draw_List, app: ^App_State, si, pi: int, sheet
 	if !rect_contains(Rect{pr.x, pr.y, pr.w, hdr_h}, mx, my) do return
 	r := toolbar_pane_close(pr, sheet, vis.corner_r)
 	hov := rect_contains(r, mx, my)
-	if hov do draw_rect(dl, r, th.hover_fill, 7)
-	draw_close_icon(dl, r.x + r.w * 0.5, r.y + r.h * 0.5, hov ? th.text : th.text_muted)
+	br := rect_inset(r, 2.0)
+	if theme_skin(th).chrome_material == .Classic_Bevel {
+		bw := min(r.w, f32(20.0))
+		bh := min(r.h, f32(18.0))
+		br = Rect{r.x + (r.w - bw) * 0.5, r.y + (r.h - bh) * 0.5, bw, bh}
+	}
+	if !skin_draw_button(dl, br, 5.0, th, .Toolbar_Icon, hov, false, -1.0) {
+		if hov do draw_rect(dl, r, th.hover_fill, 7)
+	}
+	draw_close_icon(dl, r.x + r.w * 0.5, r.y + r.h * 0.5, (hov || theme_skin(th).button_style != .Flat) ? th.text : th.text_muted)
 	tip_hov(hov, r, tr(app.locale, .Ctx_Close_Session), keys_symbols(.Tab_Close), pi)
 }
 
@@ -683,9 +709,13 @@ split_title_button_at :: proc(app: ^App_State, si: int, sheet: Rect, hdr_h, x, y
 split_draw_ground :: proc(dl: ^Draw_List, vis: ^Split_Visual_State, sheet: Rect, th: ^Theme) {
 	k := clamp(vis.gap_sp.value, 0, 1)
 	if k <= 0 do return
-	c := surface_color(th, 0)
-	c[3] = k
-	draw_rect(dl, sheet, c, 14)
+	if theme_skin(th).chrome_material != .Flat && k > 0.98 {
+		_ = skin_draw_chrome_backdrop(dl, sheet, th, skin_sheet_radius(th), 0)
+	} else {
+		c := surface_color(th, 0)
+		c[3] = k
+		draw_rect(dl, sheet, c, skin_sheet_radius(th))
+	}
 	split_draw_hole(dl, vis, th)
 }
 

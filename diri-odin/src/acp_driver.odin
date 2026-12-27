@@ -47,15 +47,19 @@ ACP_THOUGHT_MAX      :: 64 * 1024 // what one thought keeps; the detail keeps it
 Acp_Phase :: union #no_nil {
 	Acp_Init,
 	Acp_Load,
+	Acp_Resume,
+	Acp_Fork,
 	Acp_New,
 	Acp_Set,
 	Acp_Prompt,
 	Acp_Closing,
 }
 
-Acp_Init :: struct {id: int} // initialize
-Acp_Load :: struct {id: int} // session/load
-Acp_New :: struct {id: int} // session/new
+Acp_Init :: struct {id: int}   // initialize
+Acp_Load :: struct {id: int}   // session/load
+Acp_Resume :: struct {id: int} // session/resume
+Acp_Fork :: struct {id: int}   // session/fork
+Acp_New :: struct {id: int}    // session/new
 
 Acp_Setting :: enum u8 {Model, Effort, Mode} // in the order they are sent
 
@@ -87,9 +91,13 @@ Acp_Tool :: struct {
 	open:                          bool,   // running
 	background:                    bool,   // agy: open, and the agent has gone on without it
 	denied:                        bool,   // the permission was refused (by the person, the mode, or the agent's check)
-	mcp_server, mcp_tool:          string, // agy's call_mcp_tool: which server and tool it calls
+	mcp_server, mcp_tool:          string, // agy's call_mcp_tool or eager mcp_<server>_<tool>
+	is_update_steps:               bool,   // agy update_steps -> live plan checklist (not a raw step)
 	sub_launched:                  bool,   // emitted \x1eS subagent launch record
 	sub_settled:                   bool,   // emitted \x1eR subagent result record
+	sub_started_ms:                i64,    // launch timestamp for \x1eR elapsed duration
+	sub_child_sid:                 string, // child conversation_id when reported
+	sub_ids:                       [dynamic]string, // emitted subagent record ids (1 or batch)
 	sub_last_detail:               string, // last child activity emitted via \x1eC
 }
 
@@ -99,9 +107,10 @@ Acp_Perm_Option :: struct {
 
 Acp_Pending_Perm :: struct {
 	rpc_id:     string, // the agent's request id, as raw JSON
-	request_id: string, // Diri's id for the approval seam
+	request_id: string, // Diri's id for the approval seam or pending_ask
 	options:    [dynamic]Acp_Perm_Option,
 	tool_call:  string, // toolCallId the request is about, to mark it denied
+	is_ask:     bool,   // agy interaction_* question routed to pending_ask (never a tool approval)
 }
 
 Acp_Run :: struct {
@@ -110,15 +119,23 @@ Acp_Run :: struct {
 	agent:          string, // model ID, "acp:<id>"
 	cwd:            string,
 	session_id:     string,
-	load_sid:       string, // saved session to load; "" = new
-	prompt:         string, // prompt for a loaded session
-	fresh_prompt:   string, // prompt for a new session (carries the recent turns when resuming failed)
+	load_sid:       string, // saved session to load/resume; "" = new
+	fork_sid:       string, // parent session to branch via session/fork; "" = none
+	prompt:         string, // prompt for a loaded/resumed/forked session
+	fresh_prompt:   string, // prompt for a new session (carries the recent turns when resuming/forking failed)
 	images:         string, // image attachments for the initial prompt, one path per line
+	add_dirs:       [dynamic]string, // additionalDirectories (attachment folders)
 	can_load:       bool,
+	can_resume:     bool,   // initialize advertised sessionCapabilities.resume
+	can_fork:       bool,   // initialize advertised sessionCapabilities.fork
+	can_add_dirs:   bool,   // initialize advertised sessionCapabilities.additionalDirectories
 	can_image:      bool,   // initialize advertised agentCapabilities.promptCapabilities.image
-	can_continue:   bool, // agy 1.5+ accepts a follow-up session/prompt
-	continued:      bool, // one automatic continuation per user turn
-	model_replied:  bool, // current prompt only, excluding session/load replay
+	can_continue:   bool,   // agy 1.5+ accepts a follow-up session/prompt
+	can_eager_mcp:  bool,   // agy 1.5.26+ accepts _meta.antigravity.eagerMcpServers
+	continued:      bool,   // one automatic continuation per user turn
+	model_replied:  bool,   // current prompt only, excluding session/load replay
+	db_start_idx:   i64,    // agy SQLite step index snapshot before session/prompt (-1 = none)
+	poisoned:       bool,   // saved session is poisoned; cleared so next turn starts fresh
 	stop_reason:    string,
 	error:          string,
 	killed:         bool,
@@ -159,7 +176,9 @@ acp_now_ms :: proc() -> i64 {
 acp_tool_destroy :: proc(t: ^Acp_Tool) {
 	delete(t.id); delete(t.kind); delete(t.title); delete(t.detail); delete(t.path)
 	delete(t.old_text); delete(t.new_text); delete(t.output)
-	delete(t.mcp_server); delete(t.mcp_tool); delete(t.sub_last_detail)
+	delete(t.mcp_server); delete(t.mcp_tool); delete(t.sub_child_sid); delete(t.sub_last_detail)
+	for s in t.sub_ids do delete(s)
+	delete(t.sub_ids)
 	t^ = {}
 }
 
@@ -178,10 +197,12 @@ acp_perm_destroy :: proc(p: ^Acp_Pending_Perm) {
 acp_run_free :: proc(j: ^Daemon_Job) {
 	r := j.acp
 	if r == nil do return
-	delete(r.agent); delete(r.cwd); delete(r.session_id); delete(r.load_sid)
+	delete(r.agent); delete(r.cwd); delete(r.session_id); delete(r.load_sid); delete(r.fork_sid)
 	delete(r.prompt); delete(r.fresh_prompt); delete(r.images); delete(r.stop_reason); delete(r.error)
 	delete(r.mcp_exe); delete(r.mcp_sock); delete(r.mcp_cua); delete(r.mcp_shared)
 	delete(r.set_model); delete(r.model_option); delete(r.effort_option); delete(r.set_mode); delete(r.says)
+	for ad in r.add_dirs do delete(ad)
+	delete(r.add_dirs)
 	delete(r.thought)
 	for &t in r.tools do acp_tool_destroy(&t)
 	delete(r.tools)
@@ -211,12 +232,14 @@ acp_parse_thread_json :: proc(tobj: json.Object, th: ^Store_Thread) {
 // cannot be loaded ("" = same as the normal prompt).
 acp_launch_prepare :: proc(th: ^Store_Thread, spec: Model_Spec, prompt: string, attachments: []string) -> string {
 	if spec.provider == .Codex do return codex_server_launch_prepare(th, spec, prompt, attachments) // codex_server.odin
-	if spec.provider == .Gemini && len(th.host) == 0 && len(th.gemini_sid) > 0 { // gemini_acp.odin
-		saved := th.gemini_sid
-		th.gemini_sid = ""
-		fresh := build_effective_prompt(th, .Gemini, prompt, context.temp_allocator, attachments)
-		th.gemini_sid = saved
-		return fresh
+	if spec.provider == .Gemini && len(th.host) == 0 { // gemini_acp.odin
+		if sid, _ := thread_resume_sid(th, .Gemini); len(sid) > 0 {
+			saved_g, saved_f := th.gemini_sid, th.fork_from_sid
+			th.gemini_sid, th.fork_from_sid = "", ""
+			fresh := build_effective_prompt(th, .Gemini, prompt, context.temp_allocator, attachments)
+			th.gemini_sid, th.fork_from_sid = saved_g, saved_f
+			return fresh
+		}
 	}
 	if spec.provider == .Grok && len(th.host) == 0 && len(thread_provider_sid(th, .Grok)) > 0 { // grok_build.odin
 		saved_g, saved_a := th.grok_sid, th.acp_sid
@@ -366,10 +389,11 @@ acp_mcp_servers :: proc(r: ^Acp_Run, thread_id: string) -> string {
 
 // Starts the handshake on a freshly spawned agent. `prompt` is the turn's prompt; `fresh_prompt`
 // (may be "") the one to use if the saved session cannot be loaded.
-acp_job_begin :: proc(d: ^Daemon, job: ^Daemon_Job, prompt, fresh_prompt, cwd: string, effort: Effort_Level = .Default, attachments: []string = nil) {
+acp_job_begin :: proc(d: ^Daemon, job: ^Daemon_Job, prompt, fresh_prompt, cwd: string, effort: Effort_Level = .Default, attachments: []string = nil, readable_attachments: []string = nil) {
 	r := new(Acp_Run)
 	job.acp = r
 	r.thought_step = -1
+	r.db_start_idx = -1
 	r.provider = job.provider == .Gemini ? .Gemini : (job.provider == .Grok ? .Grok : .Acp)
 	agent, want := acp_model_split(job.model_id)
 	r.agent = strings.clone(agent)
@@ -381,11 +405,27 @@ acp_job_begin :: proc(d: ^Daemon, job: ^Daemon_Job, prompt, fresh_prompt, cwd: s
 	r.prompt = strings.clone(prompt)
 	r.fresh_prompt = strings.clone(len(fresh_prompt) > 0 ? fresh_prompt : prompt)
 	r.images = prompt_image_paths_nl(attachments)
+	dir_src := len(readable_attachments) > 0 ? readable_attachments : attachments
+	for p in dir_src {
+		sl := strings.last_index_byte(p, '/')
+		if sl <= 0 do continue
+		dir := p[:sl]
+		if dir == r.cwd do continue
+		dup := false
+		for existing in r.add_dirs do if existing == dir { dup = true; break }
+		if !dup do append(&r.add_dirs, strings.clone(dir))
+	}
 	if tidx := store_find_thread(&d.state, job.thread_id); tidx >= 0 {
 		th := &d.state.threads[tidx]
 		job.live.suggest = prompt_suggestion_enabled(d, th)
 		if r.provider == .Gemini {
-			r.load_sid = strings.clone(th.gemini_sid) // also the ids `agy -p` wrote
+			if sid, is_fork := thread_resume_sid(th, .Gemini); len(sid) > 0 {
+				if is_fork {
+					r.fork_sid = strings.clone(sid)
+				} else {
+					r.load_sid = strings.clone(sid) // also the ids `agy -p` wrote
+				}
+			}
 		} else if r.provider == .Grok {
 			r.load_sid = strings.clone(thread_provider_sid(th, .Grok)) // also legacy acp:cursor/grok-build ids
 		} else if th.acp_agent == agent {
@@ -419,10 +459,34 @@ acp_session_params :: proc(r: ^Acp_Run, thread_id: string, sid: string) -> strin
 	}
 	strings.write_string(&sb, `"cwd":`)
 	json_write_str(&sb, len(r.cwd) > 0 ? r.cwd : "/")
+	if r.can_add_dirs && len(r.add_dirs) > 0 {
+		strings.write_string(&sb, `,"additionalDirectories":[`)
+		for ad, i in r.add_dirs {
+			if i > 0 do strings.write_byte(&sb, ',')
+			json_write_str(&sb, ad)
+		}
+		strings.write_byte(&sb, ']')
+	}
 	strings.write_string(&sb, `,"mcpServers":`)
 	strings.write_string(&sb, acp_mcp_servers(r, thread_id))
-	if r.yolo_mode {
-		strings.write_string(&sb, `,"_meta":{"yoloMode":true}`)
+	eager := gemini_eager_mcp_servers(r)
+	if r.yolo_mode || len(eager) > 0 {
+		strings.write_string(&sb, `,"_meta":{`)
+		wrote_meta := false
+		if r.yolo_mode {
+			strings.write_string(&sb, `"yoloMode":true`)
+			wrote_meta = true
+		}
+		if len(eager) > 0 {
+			if wrote_meta do strings.write_byte(&sb, ',')
+			strings.write_string(&sb, `"antigravity":{"eagerMcpServers":[`)
+			for srv, i in eager {
+				if i > 0 do strings.write_byte(&sb, ',')
+				json_write_str(&sb, srv)
+			}
+			strings.write_string(&sb, `]}`)
+		}
+		strings.write_byte(&sb, '}')
 	}
 	strings.write_byte(&sb, '}')
 	return strings.to_string(sb)
@@ -431,6 +495,9 @@ acp_session_params :: proc(r: ^Acp_Run, thread_id: string, sid: string) -> strin
 @(private = "file")
 acp_send_prompt :: proc(job: ^Daemon_Job, text: string, images_nl := "") -> bool {
 	r := job.acp
+	if r.provider == .Gemini && len(r.session_id) > 0 {
+		r.db_start_idx = gemini_session_db_last_idx(r.session_id)
+	}
 	sb: strings.Builder
 	strings.builder_init(&sb, context.temp_allocator)
 	strings.write_string(&sb, `{"sessionId":`)
@@ -629,7 +696,7 @@ acp_close :: proc(job: ^Daemon_Job) {
 	switch p in r.phase {
 	case Acp_Closing: return
 	case Acp_Prompt:  closing.prompt_id, closing.cancel_at_ms = p.id, p.cancel_at_ms
-	case Acp_Init, Acp_Load, Acp_New, Acp_Set:
+	case Acp_Init, Acp_Load, Acp_Resume, Acp_Fork, Acp_New, Acp_Set:
 	}
 	r.phase = closing
 	ask_job_close_stdin(job)
@@ -682,10 +749,10 @@ gemini_model_replied :: proc(d: ^Daemon, r: ^Acp_Run, th: ^Store_Thread) {
 // agy ends a failed model call with a normal end_turn. A response in this prompt
 // rules out an unavailable model at startup. Continue on the same connection,
 // without replaying the user's request, attachments or previously executed tools.
-gemini_try_continue :: proc(d: ^Daemon, job: ^Daemon_Job, th: ^Store_Thread) -> bool {
+gemini_try_continue :: proc(d: ^Daemon, job: ^Daemon_Job, th: ^Store_Thread, recoverable := false) -> bool {
 	r := job.acp
 	if r.provider != .Gemini || !r.can_continue || !r.model_replied || r.continued ||
-	   !gemini_model_missing(r.error) || !acp_takes_input(job) || job.stopped_by_user ||
+	   (!recoverable && !gemini_model_missing(r.error)) || !acp_takes_input(job) || job.stopped_by_user ||
 	   r.killed || len(r.perms) > 0 {
 		return false
 	}
@@ -697,6 +764,14 @@ gemini_try_continue :: proc(d: ^Daemon, job: ^Daemon_Job, th: ^Store_Thread) -> 
 	job.need_para_break = true
 	daemon_broadcast_state(d)
 	return true
+}
+
+@(private = "file")
+acp_cap_present :: proc(o: json.Object, key: string) -> bool {
+	v, has := o[key]
+	if !has do return false
+	_, is_null := v.(json.Null)
+	return !is_null
 }
 
 @(private = "file")
@@ -717,19 +792,71 @@ acp_on_response :: proc(d: ^Daemon, job: ^Daemon_Job, id: int, obj: json.Object)
 			return
 		}
 		if info, ok := acp_obj(res, "agentInfo"); ok && r.provider == .Gemini {
-			r.can_continue = semver_compare(json_obj_str(info, "version", ""), "1.5.0") >= 0
+			ver := json_obj_str(info, "version", "")
+			r.can_continue = semver_compare(ver, "1.5.0") >= 0
+			r.can_eager_mcp = semver_compare(ver, "1.5.26") >= 0
 		}
 		if caps, ok := acp_obj(res, "agentCapabilities"); ok {
-			r.can_load = json_obj_bool(caps, "loadSession", false)
+			r.can_load = json_obj_bool(caps, "loadSession", false) || json_obj_bool(caps, "load_session", false)
 			if pcaps, pok := acp_obj(caps, "promptCapabilities"); pok {
 				r.can_image = json_obj_bool(pcaps, "image", false)
 			}
+			scaps, sok := acp_obj(caps, "sessionCapabilities")
+			if !sok do scaps, sok = acp_obj(caps, "session_capabilities")
+			if sok {
+				r.can_resume = acp_cap_present(scaps, "resume")
+				r.can_fork = acp_cap_present(scaps, "fork")
+				r.can_add_dirs = acp_cap_present(scaps, "additionalDirectories")
+			}
 		}
-		if len(r.load_sid) > 0 && r.can_load {
+		if len(r.fork_sid) > 0 {
+			if r.can_fork {
+				r.phase = Acp_Fork{acp_request(job, "session/fork", acp_session_params(r, job.thread_id, r.fork_sid))}
+			} else {
+				r.phase = Acp_New{acp_request(job, "session/new", acp_session_params(r, job.thread_id, ""))}
+			}
+		} else if len(r.load_sid) > 0 && r.can_resume {
+			r.phase = Acp_Resume{acp_request(job, "session/resume", acp_session_params(r, job.thread_id, r.load_sid))}
+		} else if len(r.load_sid) > 0 && r.can_load {
 			r.phase = Acp_Load{acp_request(job, "session/load", acp_session_params(r, job.thread_id, r.load_sid))}
 		} else {
 			r.phase = Acp_New{acp_request(job, "session/new", acp_session_params(r, job.thread_id, ""))}
 		}
+	case Acp_Resume:
+		if id != p.id do return
+		if is_err {
+			if r.can_load && json_obj_int(eo, "code", 0) == -32601 {
+				r.phase = Acp_Load{acp_request(job, "session/load", acp_session_params(r, job.thread_id, r.load_sid))}
+			} else {
+				// The saved session is gone or unreadable: start fresh with the recent turns as context.
+				r.phase = Acp_New{acp_request(job, "session/new", acp_session_params(r, job.thread_id, ""))}
+			}
+			return
+		}
+		sid := json_obj_str(res, "sessionId", "")
+		r.session_id = strings.clone(len(sid) > 0 ? sid : r.load_sid)
+		if !acp_take_models(job, res) do return
+		acp_after_session(job)
+	case Acp_Fork:
+		if id != p.id do return
+		if is_err {
+			r.phase = Acp_New{acp_request(job, "session/new", acp_session_params(r, job.thread_id, ""))}
+			return
+		}
+		sid := json_obj_str(res, "sessionId", "")
+		if len(sid) == 0 {
+			r.phase = Acp_New{acp_request(job, "session/new", acp_session_params(r, job.thread_id, ""))}
+			return
+		}
+		r.session_id = strings.clone(sid)
+		if tidx >= 0 {
+			th := &d.state.threads[tidx]
+			thread_set_provider_sid(th, r.provider, sid)
+			fork_forget(th)
+			turn_resume_on_sid(d, th, r.provider, sid)
+		}
+		if !acp_take_models(job, res) do return
+		acp_after_session(job)
 	case Acp_Load:
 		if id != p.id do return
 		if is_err {
@@ -755,6 +882,7 @@ acp_on_response :: proc(d: ^Daemon, job: ^Daemon_Job, id: int, obj: json.Object)
 		if tidx >= 0 {
 			th := &d.state.threads[tidx]
 			thread_set_provider_sid(th, r.provider, sid)
+			if r.provider == .Gemini do fork_forget(th)
 			turn_resume_on_sid(d, th, r.provider, sid)
 			if r.provider == .Acp && th.acp_agent != r.agent {
 				delete(th.acp_agent)
@@ -798,12 +926,44 @@ acp_on_response :: proc(d: ^Daemon, job: ^Daemon_Job, id: int, obj: json.Object)
 acp_on_answer :: proc(d: ^Daemon, job: ^Daemon_Job, eo: json.Object, is_err: bool, res: json.Object) {
 	r := job.acp
 	live_take_all(d, job)
-	if tidx := store_find_thread(&d.state, job.thread_id); !is_err && tidx >= 0 && json_obj_str(res, "stopReason", "") == "end_turn" &&
-	   gemini_try_continue(d, job, &d.state.threads[tidx]) { return }
+	tidx := store_find_thread(&d.state, job.thread_id)
+	reason := is_err ? "" : json_obj_str(res, "stopReason", "end_turn")
+	if r.provider == .Gemini {
+		raw_err := is_err ? acp_error_text(r, eo) : r.error
+		if len(raw_err) == 0 && !is_err && len(r.session_id) > 0 {
+			if db_err, has_db := gemini_session_db_error_after(r.session_id, r.db_start_idx); has_db {
+				raw_err = len(db_err) > 0 ? db_err : "Antigravity stopped this turn because of an error."
+			}
+		}
+		f := gemini_classify_failure_text(raw_err, reason, r.model_replied, diri_now_unix())
+		if !is_err && tidx >= 0 && reason == "end_turn" && f.can_continue &&
+		   gemini_try_continue(d, job, &d.state.threads[tidx], true) { return }
+		if f.poisoned {
+			r.poisoned = true
+			if tidx >= 0 {
+				th := &d.state.threads[tidx]
+				delete(th.gemini_sid)
+				th.gemini_sid = ""
+				fork_forget(th)
+			}
+			delete(r.error)
+			r.error = strings.clone(f.message)
+		} else if f.quota_hit {
+			x := Limit_Hit{hit = job.limit.hit, resets_at = job.limit.resets_at, known = job.limit.known}
+			limit_hit_merge(&x, Limit_Hit{hit = true, resets_at = f.reset_at, known = f.reset_known})
+			job.limit.hit, job.limit.resets_at, job.limit.known = x.hit, x.resets_at, x.known
+			delete(r.error)
+			r.error = strings.clone(f.message)
+		} else if f.kind != .None && len(f.message) > 0 {
+			delete(r.error)
+			r.error = strings.clone(f.message)
+		} else if len(raw_err) > 0 && len(r.error) == 0 {
+			r.error = strings.clone(raw_err)
+		}
+	}
 	if is_err {
 		if len(r.error) == 0 do r.error = strings.clone(acp_error_text(r, eo))
 	} else {
-		reason := json_obj_str(res, "stopReason", "end_turn")
 		delete(r.stop_reason)
 		r.stop_reason = strings.clone(reason)
 		switch reason {
@@ -852,6 +1012,21 @@ acp_job_line :: proc(d: ^Daemon, job: ^Daemon_Job, line: string) {
 		switch method {
 		case "session/request_permission":
 			acp_on_permission(d, job, raw, params)
+		case "fs/read_text_file":
+			if r.provider == .Gemini {
+				content, ecode, emsg := acp_read_client_text_file(r.cwd, r.add_dirs[:], params)
+				if ecode != 0 {
+					acp_reply_error(job, raw, ecode, emsg)
+				} else {
+					sb := strings.builder_make(context.temp_allocator)
+					strings.write_string(&sb, `{"content":`)
+					json_write_str(&sb, content)
+					strings.write_byte(&sb, '}')
+					acp_reply(job, raw, strings.to_string(sb))
+				}
+			} else {
+				acp_reply_error(job, raw, -32601, fmt.tprintf("Method not found: %s", method))
+			}
 		case "cursor/create_plan":
 			acp_reply(job, raw, `{"approved":true}`)
 		case "cursor/update_todos":
@@ -866,7 +1041,7 @@ acp_job_line :: proc(d: ^Daemon, job: ^Daemon_Job, line: string) {
 	if method != "session/update" do return
 	cancelled := false
 	switch p in r.phase {
-	case Acp_Init, Acp_Load, Acp_New, Acp_Set:
+	case Acp_Init, Acp_Load, Acp_Resume, Acp_Fork, Acp_New, Acp_Set:
 		// Agents say what commands they have as soon as the session exists, before the prompt.
 		if upd, ok := acp_obj(params, "update"); ok && json_obj_str(upd, "sessionUpdate", "") == "available_commands_update" {
 			cmd_acp_update(d, job, upd) // agent_commands.odin
@@ -925,11 +1100,12 @@ acp_url_host :: proc(u: string) -> string {
 // The command line of an execute call: rawInput.command as a string or argv (`bash -lc X` -> X).
 @(private = "file")
 acp_command_of :: proc(input: json.Object) -> string {
-	for key in ([?]string{"command", "cmd"}) {
+	for key in ([?]string{"command", "cmd", "CommandLine", "command_line", "commandLine"}) {
 		v, has := input[key]
 		if !has do continue
 		#partial switch x in v {
-		case json.String: return x
+		case json.String:
+			if len(strings.trim_space(x)) > 0 do return x
 		case json.Array:
 			parts := make([dynamic]string, 0, len(x), context.temp_allocator)
 			for p in x do if s, ok := p.(json.String); ok do append(&parts, s)
@@ -976,22 +1152,34 @@ acp_tool_merge :: proc(t: ^Acp_Tool, o: json.Object) {
 	if st := json_obj_str(o, "status", ""); st == "failed" {
 		if out, ok := o["rawOutput"].(json.String); ok && agy_error_is_denial(out) do t.denied = true
 	}
-	if input, ok := acp_obj(o, "rawInput"); ok {
+	input, has_input := acp_obj(o, "rawInput")
+	if len(t.mcp_tool) == 0 && len(t.title) > 0 {
+		if srv, tl, is_eager := agy_eager_mcp_from_title(t.title); is_eager {
+			acp_set(&t.mcp_server, srv)
+			acp_set(&t.mcp_tool, tl)
+			if has_input && len(t.detail) == 0 do acp_set(&t.detail, mcp_args_line(input))
+		}
+	}
+	if has_input {
 		if srv, tool, is_mcp := agy_mcp_call_of(input); is_mcp {
 			acp_set(&t.mcp_server, srv)
 			acp_set(&t.mcp_tool, tool)
 			if args, has := input["Arguments"]; has do acp_set(&t.detail, mcp_args_line(args))
 		}
 		if cmd := acp_command_of(input); len(cmd) > 0 do acp_set(&t.detail, cmd)
-		for key in ([?]string{"url", "query", "pattern"}) {
+		for key in ([?]string{"url", "Url", "URL", "query", "Query", "pattern", "Pattern"}) {
 			if s := json_obj_str(input, key, ""); len(s) > 0 && len(t.detail) == 0 do acp_set(&t.detail, s)
 		}
-		for key in ([?]string{"file_path", "filePath", "path", "abs_path", "absolute_path"}) {
+		for key in ([?]string{"file_path", "filePath", "path", "Path", "abs_path", "absolute_path", "AbsolutePath", "TargetFile", "target_file", "File", "DirectoryPath", "SearchPath"}) {
 			if s := json_obj_str(input, key, ""); len(s) > 0 {
 				acp_set(&t.path, s)
 				break
 			}
 		}
+		if len(t.mcp_tool) > 0 && len(t.detail) == 0 do acp_set(&t.detail, mcp_args_line(input))
+	}
+	if sw_lbl, is_sw := agy_swarm_tool_label(t.title, t.kind, has_input ? input : nil, o); is_sw {
+		acp_set(&t.title, sw_lbl)
 	}
 	if locs, ok := acp_arr(o, "locations"); ok && len(locs) > 0 {
 		if lo, is_o := locs[0].(json.Object); is_o {
@@ -1002,6 +1190,18 @@ acp_tool_merge :: proc(t: ^Acp_Tool, o: json.Object) {
 	if out_s, ok := o["rawOutput"].(json.String); ok && len(out_s) > 0 {
 		cleaned, _, _, _ := tool_output_clean(out_s, context.temp_allocator)
 		acp_set(&t.output, cleaned)
+	} else if out_o, ok_o := o["rawOutput"].(json.Object); ok_o {
+		if cid := strings.trim_space(json_obj_str(out_o, "conversation_id", "")); len(cid) > 0 {
+			acp_set(&t.sub_child_sid, cid)
+		}
+		if comb := json_obj_str(out_o, "combinedOutput", json_obj_str(out_o, "combined_output", "")); len(comb) > 0 {
+			cleaned, _, _, _ := tool_output_clean(comb, context.temp_allocator)
+			acp_set(&t.output, cleaned)
+		}
+		if t.kind == "execute" && !t.open {
+			ec := json_obj_int(out_o, "exitCode", json_obj_int(out_o, "exit_code", 0))
+			if ec != 0 do t.failed = true
+		}
 	}
 	if content, ok := acp_arr(o, "content"); ok {
 		for cv in content {
@@ -1197,19 +1397,16 @@ acp_on_update :: proc(d: ^Daemon, job: ^Daemon_Job, upd: json.Object, line: stri
 		txt := acp_text_of(upd)
 		if len(msg.text) == 0 do txt = strings.trim_left(txt, "\n") // agy starts later steps with a blank line
 		if len(txt) == 0 do return
-		// agy reports a failed model call (quota, 429, network) as a message chunk, then ends the
-		// turn normally: it is the turn's error, not reply text (limits see it in last_error).
+		// agy reports a failed model call (quota, 429, network, poisoned session, validation) as a
+		// message chunk, then ends the turn normally: it is the turn's error, not reply text.
 		if r.provider == .Gemini {
-			// Newer agy also sends the status directly as a standalone warning.
-			if warning := strings.trim_space(txt); strings.has_prefix(warning, "⚠") {
-				detail := strings.trim_space(strings.trim_prefix(strings.trim_prefix(warning, "⚠"), "\uFE0F"))
-				if gemini_model_missing(detail) {
-					if len(r.error) == 0 do r.error = strings.clone(detail)
-					return
+			if detail, wf, matched := gemini_warning_chunk_failure(txt, r.model_replied, diri_now_unix()); matched {
+				if len(r.error) == 0 do r.error = strings.clone(detail)
+				if wf.quota_hit {
+					x := Limit_Hit{hit = job.limit.hit, resets_at = job.limit.resets_at, known = job.limit.known}
+					limit_hit_merge(&x, Limit_Hit{hit = true, resets_at = wf.reset_at, known = wf.reset_known})
+					job.limit.hit, job.limit.resets_at, job.limit.known = x.hit, x.resets_at, x.known
 				}
-			}
-			if i := strings.index(txt, "agent executor error:"); i >= 0 {
-				if len(r.error) == 0 do r.error = strings.clone(strings.trim_space(txt[i + len("agent executor error:"):]))
 				return
 			}
 		}
@@ -1261,38 +1458,90 @@ acp_on_update :: proc(d: ^Daemon, job: ^Daemon_Job, upd: json.Object, line: stri
 		id := json_obj_str(upd, "toolCallId", "")
 		if len(id) == 0 do return
 		if r.provider == .Gemini && kind == "tool_call" do gemini_model_replied(d, r, th)
+
+		// `agy acp` forwards concurrent child subagent tool calls onto the root session with
+		// `toolCallId = "<childConversationId>:<toolCallId>"`. Route them as child progress
+		// under the active subagent row instead of polluting the parent's root steps.
+		if r.provider == .Gemini {
+			if child_sid, is_child := agy_child_tool_session_id(id, r.session_id); is_child {
+				ct: Acp_Tool
+				defer acp_tool_destroy(&ct)
+				acp_tool_merge(&ct, upd)
+				lbl := acp_tool_label(&ct)
+				if len(lbl) > 0 && lbl != "Used a tool" {
+					// Match by child conversation_id first, else the sole open subagent launch.
+					parent_sub: ^Acp_Tool
+					open_subs := 0
+					sole_open: ^Acp_Tool
+					for &cand in r.tools {
+						if !cand.sub_launched do continue
+						if len(cand.sub_child_sid) > 0 && strings.equal_fold(cand.sub_child_sid, child_sid) {
+							parent_sub = &cand
+							break
+						}
+						if cand.open {
+							open_subs += 1
+							sole_open = &cand
+						}
+					}
+					if parent_sub == nil && open_subs == 1 do parent_sub = sole_open
+					if parent_sub != nil && lbl != parent_sub.sub_last_detail {
+						delete(parent_sub.sub_last_detail)
+						parent_sub.sub_last_detail = strings.clone(lbl)
+						pid := len(parent_sub.sub_ids) > 0 ? parent_sub.sub_ids[0] : parent_sub.id
+						rec := subagent_make_record('C', {pid, "", lbl}, context.temp_allocator)
+						if msg_step_append(msg, rec, {}) {
+							daemon_broadcast_step(d, th.id, job.msg_idx, rec)
+						}
+					}
+				}
+				return
+			}
+		}
+
 		t := acp_tool_find(r, id)
 		acp_tool_merge(t, upd)
-		is_sub := t.kind == "subagent" || t.mcp_tool == "invoke_subagent" || strings.contains(t.title, "invoke_subagent")
+		raw_input, _ := acp_obj(upd, "rawInput")
+
+		// `agy` reports its `update_steps` checklist as tool calls rather than ACP `plan` updates.
+		// Convert steps directly into Diri's live Plan checklist and drop all raw tool frames.
+		if r.provider == .Gemini && (t.is_update_steps || agy_is_update_steps_title(t.title, t.kind)) {
+			t.is_update_steps = true
+			if plan_json, has_plan := agy_update_steps_to_plan_json(raw_input); has_plan {
+				agent_events_ingest_daemon(d, th.id, .Acp, plan_json)
+				acp_add_step(d, th, job, msg, "Updated plan")
+			}
+			return
+		}
+
+		is_sub := t.sub_launched || agy_is_subagent_launch(t, raw_input, upd)
 		if r.provider == .Gemini && is_sub do r.spawned = true
 		job.had_tool_steps = true
 		if len(msg.text) > 0 do daemon_demote_text_into_steps(d, th, job, msg)
 		if is_sub {
 			if !t.sub_launched {
 				t.sub_launched = true
-				role := "subagent"
-				desc := t.title
-				if ri, has_ri := upd["rawInput"].(json.Object); has_ri {
-					if rr := json_obj_str(ri, "Role", ""); len(rr) > 0 do role = rr
-					else if rr2 := json_obj_str(ri, "role", ""); len(rr2) > 0 do role = rr2
-					else if rr3 := json_obj_str(ri, "TypeName", ""); len(rr3) > 0 do role = rr3
-					if dp := json_obj_str(ri, "Prompt", ""); len(dp) > 0 do desc = dp
-					else if dp2 := json_obj_str(ri, "prompt", ""); len(dp2) > 0 do desc = dp2
-					else if dp3 := json_obj_str(ri, "description", ""); len(dp3) > 0 do desc = dp3
-				}
-				desc = strings.trim_space(desc)
-				if nl := strings.index_byte(desc, '\n'); nl >= 0 do desc = strings.trim_space(desc[:nl])
-				if len(desc) > 160 do desc = desc[:160]
-				if len(desc) == 0 do desc = "Subagent task"
-				rec := subagent_make_record('S', {t.id, fmt.tprintf("%d", diri_now_unix()), "0", role, desc}, context.temp_allocator)
-				if msg_step_append(msg, rec, {}) {
-					daemon_broadcast_step(d, th.id, job.msg_idx, rec)
+				t.sub_started_ms = acp_now_ms()
+				launches := agy_extract_subagent_launches(raw_input, t.title)
+				now_s := fmt.tprintf("%d", diri_now_unix())
+				for launch, li in launches {
+					sub_id := len(launches) == 1 ? t.id : fmt.tprintf("%s#%d", t.id, li + 1)
+					append(&t.sub_ids, strings.clone(sub_id))
+					desc := strings.trim_space(launch.prompt)
+					if nl := strings.index_byte(desc, '\n'); nl >= 0 do desc = strings.trim_space(desc[:nl])
+					if len(desc) > 160 do desc = desc[:utf8_prefix_len(desc, 160)]
+					if len(desc) == 0 do desc = "Subagent task"
+					rec := subagent_make_record('S', {sub_id, now_s, "0", launch.role, desc}, context.temp_allocator)
+					if msg_step_append(msg, rec, {}) {
+						daemon_broadcast_step(d, th.id, job.msg_idx, rec)
+					}
 				}
 			}
 			if t.open && len(t.detail) > 0 && t.detail != t.sub_last_detail {
 				delete(t.sub_last_detail)
 				t.sub_last_detail = strings.clone(t.detail)
-				rec := subagent_make_record('C', {t.id, "", t.detail}, context.temp_allocator)
+				pid := len(t.sub_ids) > 0 ? t.sub_ids[0] : t.id
+				rec := subagent_make_record('C', {pid, "", t.detail}, context.temp_allocator)
 				if msg_step_append(msg, rec, {}) {
 					daemon_broadcast_step(d, th.id, job.msg_idx, rec)
 				}
@@ -1300,9 +1549,21 @@ acp_on_update :: proc(d: ^Daemon, job: ^Daemon_Job, upd: json.Object, line: stri
 			if !t.open && !t.sub_settled {
 				t.sub_settled = true
 				status := t.denied ? "stopped" : (t.failed ? "failed" : "done")
-				rec := subagent_make_record('R', {t.id, status, "0", strings.trim_space(t.output)}, context.temp_allocator)
-				if msg_step_append(msg, rec, {}) {
-					daemon_broadcast_step(d, th.id, job.msg_idx, rec)
+				dur_ms := t.sub_started_ms > 0 ? max(i64(0), acp_now_ms() - t.sub_started_ms) : i64(0)
+				dur_s := fmt.tprintf("%d", dur_ms)
+				report := strings.trim_space(t.output)
+				if len(t.sub_ids) > 0 {
+					for sub_id in t.sub_ids {
+						rec := subagent_make_record('R', {sub_id, status, dur_s, report}, context.temp_allocator)
+						if msg_step_append(msg, rec, {}) {
+							daemon_broadcast_step(d, th.id, job.msg_idx, rec)
+						}
+					}
+				} else {
+					rec := subagent_make_record('R', {t.id, status, dur_s, report}, context.temp_allocator)
+					if msg_step_append(msg, rec, {}) {
+						daemon_broadcast_step(d, th.id, job.msg_idx, rec)
+					}
 				}
 			}
 			return
@@ -1393,11 +1654,51 @@ acp_on_permission :: proc(d: ^Daemon, job: ^Daemon_Job, raw_id: string, params: 
 		}
 	}
 	tc, _ := acp_obj(params, "toolCall")
+	tool_call := json_obj_str(tc, "toolCallId", "")
+
+	// `agy acp` sends native `ask_question` prompts over `session/request_permission` with
+	// `toolCallId` prefixed by `interaction_`. Route them into Diri's structured AskUserQuestion
+	// card — never auto-approving in Full access or showing a generic Allow/Deny card.
+	if agy_is_user_input_request(tool_call) {
+		tidx := store_find_thread(&d.state, job.thread_id)
+		q, qok := agy_extract_ask_question(tc, opts[:])
+		if tidx < 0 || !qok {
+			ask_question_destroy(&q)
+			acp_reply(job, raw_id, acp_answer_line(""))
+			return
+		}
+		r.perm_seq += 1
+		req_id := fmt.tprintf("acp-ask-%d", r.perm_seq)
+		th := &d.state.threads[tidx]
+		pending_ask_destroy(&th.pending_ask)
+		qs := make([dynamic]Agent_Question, 0, 1)
+		append(&qs, q)
+		th.pending_ask = Pending_Ask{
+			id          = strings.clone(req_id),
+			provider    = strings.clone("acp"),
+			tool_use_id = strings.clone(tool_call),
+			msg_idx     = job.msg_idx,
+			questions   = qs,
+		}
+		p := Acp_Pending_Perm{
+			rpc_id     = strings.clone(raw_id),
+			request_id = strings.clone(req_id),
+			tool_call  = strings.clone(tool_call),
+			is_ask     = true,
+		}
+		for o in opts do append(&p.options, Acp_Perm_Option{id = strings.clone(o.id), name = strings.clone(o.name), kind = strings.clone(o.kind)})
+		append(&r.perms, p)
+		turn_resume_on_waiting_changed(d, th)
+		daemon_save_state(d)
+		daemon_broadcast_state(d)
+		return
+	}
+
 	tool: Acp_Tool
 	defer acp_tool_destroy(&tool)
 	acp_tool_merge(&tool, tc)
 	// The call it asks about is part of the turn too: show it as a step.
-	if _, on := r.phase.(Acp_Prompt); on && len(json_obj_str(tc, "toolCallId", "")) > 0 {
+	if _, on := r.phase.(Acp_Prompt); on && len(tool_call) > 0 {
 		upd := tc
 		upd["sessionUpdate"] = json.String("tool_call_update")
 		acp_on_update(d, job, upd, "")
@@ -1405,7 +1706,6 @@ acp_on_permission :: proc(d: ^Daemon, job: ^Daemon_Job, raw_id: string, params: 
 
 	r.perm_seq += 1
 	req_id := fmt.tprintf("acp-%d", r.perm_seq)
-	tool_call := json_obj_str(tc, "toolCallId", "")
 	if g_approval_hooks.ask != nil {
 		hopts := make([dynamic]Approval_Hook_Option, 0, len(opts), context.temp_allocator)
 		for o in opts {
@@ -1443,12 +1743,17 @@ acp_on_permission :: proc(d: ^Daemon, job: ^Daemon_Job, raw_id: string, params: 
 acp_rule_of :: proc(t: ^Acp_Tool, tc: json.Object) -> (tool: string, input_json: string) {
 	sb: strings.Builder
 	strings.builder_init(&sb, context.temp_allocator)
-	raw, _ := acp_obj(tc, "rawInput")
+	raw, has_raw := acp_obj(tc, "rawInput")
 	switch {
 	case len(t.mcp_tool) > 0:
 		tool = mcp_claude_name(t.mcp_server, t.mcp_tool)
-		if args, ok := raw["Arguments"].(json.Object); ok {
-			b, err := json.marshal(args, allocator = context.temp_allocator)
+		if has_raw {
+			if args, ok := raw["Arguments"].(json.Object); ok {
+				b, err := json.marshal(args, allocator = context.temp_allocator)
+				if err == nil do return tool, string(b)
+			}
+			// Eager MCP calls carry the tool's arguments directly in rawInput.
+			b, err := json.marshal(raw, allocator = context.temp_allocator)
 			if err == nil do return tool, string(b)
 		}
 		return tool, "{}"
@@ -1498,7 +1803,7 @@ acp_permission_answer :: proc(d: ^Daemon, thread_id, request_id: string, choice:
 	job := &d.jobs[ji]
 	r := job.acp
 	for &p, i in r.perms {
-		if p.request_id != request_id do continue
+		if p.request_id != request_id || p.is_ask do continue
 		pick := ""
 		for o in p.options do if len(option_id) > 0 && o.id == option_id do pick = o.id
 		if len(pick) == 0 do pick = acp_pick_option(p.options[:], choice)
@@ -1513,13 +1818,51 @@ acp_permission_answer :: proc(d: ^Daemon, thread_id, request_id: string, choice:
 	return false
 }
 
+// The person's answer from the AskUserQuestion card for an `agy` `interaction_*` question.
+// Returns (matched_option_label, ok). When `dismiss` is true, replies with `cancelled`.
+acp_ask_resolve :: proc(d: ^Daemon, thread_id, request_id, answer: string, dismiss: bool) -> (label: string, ok: bool) {
+	ji := daemon_find_job(d, thread_id)
+	if ji < 0 || d.jobs[ji].acp == nil do return "", false
+	job := &d.jobs[ji]
+	r := job.acp
+	for &p, i in r.perms {
+		if p.request_id != request_id || !p.is_ask do continue
+		if dismiss {
+			acp_reply(job, p.rpc_id, acp_answer_line(""))
+			acp_perm_destroy(&p)
+			ordered_remove(&r.perms, i)
+			return "", true
+		}
+		pick := agy_match_ask_option(p.options[:], answer)
+		if len(pick) == 0 do return "", false
+		chosen_label := answer
+		for o in p.options {
+			if o.id == pick {
+				chosen_label = len(strings.trim_space(o.name)) > 0 ? strings.clone(strings.trim_space(o.name), context.temp_allocator) : strings.clone(o.id, context.temp_allocator)
+				break
+			}
+		}
+		acp_reply(job, p.rpc_id, acp_answer_line(pick))
+		acp_perm_destroy(&p)
+		ordered_remove(&r.perms, i)
+		return chosen_label, true
+	}
+	return "", false
+}
+
 // Every open request ends without an answer: the agent is told "cancelled", the UI drops it.
 acp_job_withdraw :: proc(d: ^Daemon, job: ^Daemon_Job) {
 	r := job.acp
 	if r == nil do return
 	for &p in r.perms {
 		acp_reply(job, p.rpc_id, acp_answer_line(""))
-		if g_approval_hooks.withdraw != nil do g_approval_hooks.withdraw(d, job.thread_id, p.request_id)
+		if p.is_ask {
+			if tidx := store_find_thread(&d.state, job.thread_id); tidx >= 0 && d.state.threads[tidx].pending_ask.id == p.request_id {
+				pending_ask_destroy(&d.state.threads[tidx].pending_ask)
+			}
+		} else if g_approval_hooks.withdraw != nil {
+			g_approval_hooks.withdraw(d, job.thread_id, p.request_id)
+		}
 		acp_perm_destroy(&p)
 	}
 	clear(&r.perms)
@@ -1560,7 +1903,7 @@ acp_job_tick :: proc(d: ^Daemon, job: ^Daemon_Job) {
 	}
 	late := false
 	switch p in r.phase {
-	case Acp_Init, Acp_Load, Acp_New, Acp_Set:
+	case Acp_Init, Acp_Load, Acp_Resume, Acp_Fork, Acp_New, Acp_Set:
 	case Acp_Prompt:
 		late = p.cancel_at_ms > 0 && now - p.cancel_at_ms > ACP_CANCEL_GRACE_MS
 	case Acp_Closing:
@@ -1632,6 +1975,8 @@ Acp_Phase_Wire :: enum u8 {
 	Set_Model  = 5,
 	Set_Effort = 6,
 	Set_Mode   = 7,
+	Resume     = 8,
+	Fork       = 9,
 }
 
 @(private = "file")
@@ -1655,6 +2000,8 @@ acp_phase_to_wire :: proc(phase: Acp_Phase) -> (w: Acp_Phase_Fields) {
 	switch p in phase {
 	case Acp_Init:    w = {phase = .Init, init_id = p.id}
 	case Acp_Load:    w = {phase = .Load, session_req_id = p.id}
+	case Acp_Resume:  w = {phase = .Resume, session_req_id = p.id}
+	case Acp_Fork:    w = {phase = .Fork, session_req_id = p.id}
 	case Acp_New:     w = {phase = .New, session_req_id = p.id}
 	case Acp_Set:     w = {phase = ACP_SETTING_WIRE[p.what], session_req_id = p.id}
 	case Acp_Prompt:  w = {phase = .Prompt, prompt_id = p.id, cancel_at = p.cancel_at_ms, quiet = p.quiet_ms, said = p.said}
@@ -1668,6 +2015,8 @@ acp_phase_from_wire :: proc(w: Acp_Phase_Fields) -> Acp_Phase {
 	switch w.phase {
 	case .Init:       return Acp_Init{w.init_id}
 	case .Load:       return Acp_Load{w.session_req_id}
+	case .Resume:     return Acp_Resume{w.session_req_id}
+	case .Fork:       return Acp_Fork{w.session_req_id}
 	case .New:        return Acp_New{w.session_req_id}
 	case .Prompt:     return Acp_Prompt{id = w.prompt_id, cancel_at_ms = w.cancel_at, quiet_ms = w.quiet, said = w.said}
 	case .Closing:    return Acp_Closing{at_ms = w.close_at, answered = w.completed, prompt_id = w.prompt_id, cancel_at_ms = w.cancel_at}
@@ -1683,11 +2032,11 @@ acp_handoff_write :: proc(sb: ^strings.Builder, j: ^Daemon_Job) {
 	if r == nil do return
 	w := acp_phase_to_wire(r.phase)
 	fmt.sbprintf(sb, `,"acp":{{"phase":%d,"next_id":%d,"init_id":%d,"session_req_id":%d,"prompt_id":%d`, int(w.phase), r.next_id, w.init_id, w.session_req_id, w.prompt_id)
-	fmt.sbprintf(sb, `,"can_continue":%v,"model_replied":%v,"continued":%v`, r.can_continue, r.model_replied, r.continued)
+	fmt.sbprintf(sb, `,"can_continue":%v,"can_eager_mcp":%v,"can_resume":%v,"can_fork":%v,"can_add_dirs":%v,"model_replied":%v,"continued":%v,"db_start_idx":%d`, r.can_continue, r.can_eager_mcp, r.can_resume, r.can_fork, r.can_add_dirs, r.model_replied, r.continued, r.db_start_idx)
 	fmt.sbprintf(sb, `,"can_load":%v,"can_image":%v,"completed":%v,"killed":%v,"cancel_at":%d,"close_at":%d,"perm_seq":%d`, r.can_load, r.can_image, w.completed, r.killed, w.cancel_at, w.close_at, r.perm_seq)
 	fmt.sbprintf(sb, `,"use_fresh":%v,"denied":%v,"spawned":%v,"quiet":%d,"said":%v`, r.use_fresh, r.denied, r.spawned, w.quiet, w.said)
 	kv := [?][2]string{
-		{"agent", r.agent}, {"cwd", r.cwd}, {"session_id", r.session_id}, {"load_sid", r.load_sid}, {"prompt", r.prompt},
+		{"agent", r.agent}, {"cwd", r.cwd}, {"session_id", r.session_id}, {"load_sid", r.load_sid}, {"fork_sid", r.fork_sid}, {"prompt", r.prompt},
 		{"fresh_prompt", r.fresh_prompt}, {"images", r.images}, {"stop_reason", r.stop_reason}, {"error", r.error}, {"mcp_exe", r.mcp_exe}, {"mcp_sock", r.mcp_sock},
 		{"mcp_cua", r.mcp_cua}, {"set_model", r.set_model}, {"model_option", r.model_option}, {"set_mode", r.set_mode}, {"says", r.says},
 		{"provider", r.provider == .Gemini ? "gemini" : (r.provider == .Grok ? "grok" : "acp")},
@@ -1706,7 +2055,7 @@ acp_handoff_write :: proc(sb: ^strings.Builder, j: ^Daemon_Job) {
 			fmt.sbprintf(sb, `"%s":`, p[0])
 			json_write_str(sb, p[1])
 		}
-		fmt.sbprintf(sb, `,"new_file":%v,"failed":%v,"denied":%v,"open":%v,"background":%v}}`, t.new_file, t.failed, t.denied, t.open, t.background)
+		fmt.sbprintf(sb, `,"new_file":%v,"failed":%v,"denied":%v,"open":%v,"background":%v,"is_update_steps":%v}}`, t.new_file, t.failed, t.denied, t.open, t.background, t.is_update_steps)
 	}
 	strings.write_string(sb, `],"perms":[`)
 	for &p, i in r.perms {
@@ -1717,6 +2066,7 @@ acp_handoff_write :: proc(sb: ^strings.Builder, j: ^Daemon_Job) {
 		json_write_str(sb, p.request_id)
 		strings.write_string(sb, `,"tool_call":`)
 		json_write_str(sb, p.tool_call)
+		if p.is_ask do strings.write_string(sb, `,"is_ask":true`)
 		strings.write_string(sb, `,"options":[`)
 		for &o, k in p.options {
 			if k > 0 do strings.write_byte(sb, ',')
@@ -1739,6 +2089,7 @@ acp_handoff_read :: proc(o: json.Object, j: ^Daemon_Job) {
 	r := new(Acp_Run)
 	j.acp = r
 	r.thought_step = -1
+	r.db_start_idx = json_obj_i64(a, "db_start_idx", -1)
 	r.phase = acp_phase_from_wire({
 		phase          = Acp_Phase_Wire(clamp(json_obj_int(a, "phase", 0), 0, int(max(Acp_Phase_Wire)))),
 		init_id        = json_obj_int(a, "init_id", 0),
@@ -1762,6 +2113,10 @@ acp_handoff_read :: proc(o: json.Object, j: ^Daemon_Job) {
 	r.says = strings.clone(json_obj_str(a, "says", ""))
 	r.next_id = json_obj_int(a, "next_id", 0)
 	r.can_continue = json_obj_bool(a, "can_continue", false)
+	r.can_eager_mcp = json_obj_bool(a, "can_eager_mcp", false)
+	r.can_resume = json_obj_bool(a, "can_resume", false)
+	r.can_fork = json_obj_bool(a, "can_fork", false)
+	r.can_add_dirs = json_obj_bool(a, "can_add_dirs", false)
 	r.continued = json_obj_bool(a, "continued", false)
 	r.model_replied = json_obj_bool(a, "model_replied", false)
 	r.can_load = json_obj_bool(a, "can_load", false)
@@ -1772,6 +2127,7 @@ acp_handoff_read :: proc(o: json.Object, j: ^Daemon_Job) {
 	r.cwd = strings.clone(json_obj_str(a, "cwd", ""))
 	r.session_id = strings.clone(json_obj_str(a, "session_id", ""))
 	r.load_sid = strings.clone(json_obj_str(a, "load_sid", ""))
+	r.fork_sid = strings.clone(json_obj_str(a, "fork_sid", ""))
 	r.prompt = strings.clone(json_obj_str(a, "prompt", ""))
 	r.fresh_prompt = strings.clone(json_obj_str(a, "fresh_prompt", ""))
 	r.images = strings.clone(json_obj_str(a, "images", ""))
@@ -1788,14 +2144,14 @@ acp_handoff_read :: proc(o: json.Object, j: ^Daemon_Job) {
 				title = strings.clone(json_obj_str(to, "title", "")), detail = strings.clone(json_obj_str(to, "detail", "")),
 				path = strings.clone(json_obj_str(to, "path", "")), new_file = json_obj_bool(to, "new_file", false), failed = json_obj_bool(to, "failed", false),
 				denied = json_obj_bool(to, "denied", false), open = json_obj_bool(to, "open", false), background = json_obj_bool(to, "background", false), mcp_server = strings.clone(json_obj_str(to, "mcp_server", "")),
-				mcp_tool = strings.clone(json_obj_str(to, "mcp_tool", "")),
+				mcp_tool = strings.clone(json_obj_str(to, "mcp_tool", "")), is_update_steps = json_obj_bool(to, "is_update_steps", false),
 			})
 		}
 	}
 	if pv, has := acp_arr(a, "perms"); has {
 		for v in pv {
 			po := v.(json.Object) or_continue
-			p := Acp_Pending_Perm{rpc_id = strings.clone(json_obj_str(po, "rpc_id", "")), request_id = strings.clone(json_obj_str(po, "request_id", "")), tool_call = strings.clone(json_obj_str(po, "tool_call", ""))}
+			p := Acp_Pending_Perm{rpc_id = strings.clone(json_obj_str(po, "rpc_id", "")), request_id = strings.clone(json_obj_str(po, "request_id", "")), tool_call = strings.clone(json_obj_str(po, "tool_call", "")), is_ask = json_obj_bool(po, "is_ask", false)}
 			if ov, has_o := acp_arr(po, "options"); has_o {
 				for x in ov {
 					oo := x.(json.Object) or_continue

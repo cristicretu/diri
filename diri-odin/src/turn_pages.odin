@@ -1286,6 +1286,13 @@ turn_pages_draw :: proc(dl: ^Draw_List, app: ^App_State, live: ^Store_Thread, x,
 	hr := Rect{x, y, w, TP_HEAD_H}
 	hw := min(measure_text(head, hpt), w - (act != .None ? 110 : 0))
 	draw_text_ellipsized(dl, head, x, hr, hw + 1, hpt, th.text_secondary)
+	if live.running && skin_has_progress_bar(th) {
+		bx := x + hw + 12.0
+		bw := min(148.0, max(0.0, x + w - bx - (act != .None ? 110.0 : 0.0)))
+		if bw >= 48.0 {
+			_ = skin_draw_progress_bar(dl, Rect{bx, y + (TP_HEAD_H - 12.0) * 0.5, bw, 12.0}, th, app.elapsed_sec)
+		}
+	}
 	g.act = act
 	if act != .None {
 		lbl := act == .Resume ? tp_say(loc, "Resume", "Continuar", "继续", "再開", "재개") : tp_say(loc, "Try now", "Reintentar", "立即重试", "今すぐ再試行", "지금 다시 시도")
@@ -1309,7 +1316,8 @@ turn_pages_draw_leaving :: proc(dl: ^Draw_List, app: ^App_State, live: ^Store_Th
 	k := 1 - g.calm
 	if k <= 0.01 do return
 	r := Rect{x - TP_OUT, y + TP_TOP, w + 2 * TP_OUT, g.h}
-	draw_rect(dl, r, tp_rgba(surface_color(th, 2), k), TP_R, tp_rgba(th.border, k), 1)
+	tp_r := skin_surface_radius(th, 2, TP_R)
+	draw_rect(dl, r, tp_rgba(surface_color(th, 2), k), tp_r, tp_rgba(th.border, k), 1)
 }
 
 // Pages turned over the finished answer.
@@ -1393,13 +1401,14 @@ tp_draw_page :: proc(dl: ^Draw_List, app: ^App_State, live: ^Store_Thread, p: ^T
 	fill := surface_color(th, 2)
 	fill[3] = 1
 	if s.done > 0 do fill = mix_rgb(fill, sheet, 0.22 * s.done, 1)
-	draw_rect(dl, r, tp_rgba(fill, a), TP_R, tp_rgba(th.border, a), 1)
+	tp_r := skin_surface_radius(th, 2, TP_R)
+	draw_rect(dl, r, tp_rgba(fill, a), tp_r, tp_rgba(th.border, a), 1)
 	q0 := dl.count
 	strip := front ? tp_strip(p, W, H) : Step_Strip{}
 	if front && p.key != TP_TEXT do tp_draw_body(dl, live, p, Rect{r.x, r.y, r.w - strip.used, r.h}, th)
 	if strip.n > 0 {
 		q1 := dl.count
-		step_strip_draw(dl, tp_media(p), &strip, rect_inset(r, 1), TP_R - 1, false, tp_media_key(p), th)
+		step_strip_draw(dl, tp_media(p), &strip, rect_inset(r, 1), max(f32(0), tp_r - 1), false, tp_media_key(p), th)
 		for &q in dl.quads[q1:dl.count] do q.a *= s.pic
 	}
 	if s.ft > 0.01 && p.key != TP_TEXT || s.ft > 0.01 && !front {
@@ -1823,9 +1832,10 @@ turn_pages_draw_proof :: proc(dl: ^Draw_List, app: ^App_State, live: ^Store_Thre
 	g.proof_card = r
 	g.proof_page = Rect{r.x, min(r.y, g.proof_r.y), r.w, max(r.y + r.h, g.proof_r.y + g.proof_r.h) - min(r.y, g.proof_r.y)}
 	q0 := dl.count
-	draw_shadow(dl, r, TP_R, 24, 8, Color{0, 0, 0, th.dark ? 0.4 : 0.1})
+	tp_r := skin_surface_radius(th, 2, TP_R)
+	draw_shadow(dl, r, tp_r, 24, 8, Color{0, 0, 0, th.dark ? 0.4 : 0.1})
 	fill := surface_color(th, 2)
-	draw_rect(dl, r, {fill[0], fill[1], fill[2], 1}, TP_R, th.border, 1)
+	draw_rect(dl, r, {fill[0], fill[1], fill[2], 1}, tp_r, th.border, 1)
 	h := g.h
 	tp_draw_body(dl, live, p, r, th)
 	g.h = h
@@ -2215,9 +2225,10 @@ turn_open_draw :: proc(dl: ^Draw_List, app: ^App_State, live: ^Store_Thread, mi:
 		if y1 < vp.y || y0 > vp.y + vp.h do continue
 		p: ^Tp_Page = i >= lead ? &g.pages[from + i - lead] : nil
 		o := p != nil ? to_opened(v, p.key) : nil
-		up := min(2 * TP_R, y0 - top)
+		tp_r := skin_surface_radius(th, 2, TP_R)
+		up := min(2 * tp_r, y0 - top)
 		q0 := dl.count
-		draw_rect(dl, Rect{px, y0 - up, W, max(2, y1 - y0 + up)}, o != nil && o.open ? lit : quiet, TP_R, th.border, 1)
+		draw_rect(dl, Rect{px, y0 - up, W, max(2, y1 - y0 + up)}, o != nil && o.open ? lit : quiet, tp_r, th.border, 1)
 		if v.t < 0.3 do for &q in dl.quads[q0:dl.count] do q.a *= v.t / 0.3
 		q1 := dl.count
 		row := Rect{px, y0, W, TP_FOOT_H}

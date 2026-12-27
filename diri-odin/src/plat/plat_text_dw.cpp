@@ -22,6 +22,7 @@ static Style g_styles[16];
 static IDWriteTypography *g_tnum;
 static wchar_t g_term_font[256] = {0};
 static wchar_t g_code_font[256] = {0};
+static wchar_t g_ui_font[256] = {0};
 static plat_mutex g_mu = PLAT_MUTEX_INIT;
 
 static bool start(void) {
@@ -42,6 +43,15 @@ static const wchar_t *family(int32_t style) {
         UINT32 idx = 0;
         BOOL have = FALSE;
         if (SUCCEEDED(g_fonts->FindFamilyName(g_code_font, &idx, &have)) && have) return g_code_font;
+    }
+    if (style != 3 && style != 10 && style != 6 && style != 7 && g_ui_font[0]) {
+        UINT32 idx = 0;
+        BOOL have = FALSE;
+        if (SUCCEEDED(g_fonts->FindFamilyName(g_ui_font, &idx, &have)) && have) return g_ui_font;
+        // Built-in Lucida sibling on every Windows install when Lucida Grande isn't present.
+        if (_wcsicmp(g_ui_font, L"Lucida Grande") == 0) {
+            if (SUCCEEDED(g_fonts->FindFamilyName(L"Lucida Sans Unicode", &idx, &have)) && have) return L"Lucida Sans Unicode";
+        }
     }
     const wchar_t *const *l = (style == 3 || style == 10) ? mono : style == 6 ? math : style == 7 ? serif : ui;
     for (const wchar_t *const *p = l; *p; p++) {
@@ -298,6 +308,29 @@ extern "C" bool txt_set_terminal_font(const char *family_utf8) {
 
 extern "C" bool txt_set_code_font(const char *family_utf8) {
     return txt_set_style_font_dw(g_code_font, 3, family_utf8);
+}
+
+extern "C" bool txt_set_ui_font(const char *family_utf8) {
+    wchar_t next[256] = {0};
+    if (family_utf8 && family_utf8[0]) {
+        MultiByteToWideChar(CP_UTF8, 0, family_utf8, -1, next, 255);
+        next[255] = 0;
+    }
+    plat_lock(&g_mu);
+    if (wcscmp(g_ui_font, next) == 0) {
+        plat_unlock(&g_mu);
+        return false;
+    }
+    wcsncpy(g_ui_font, next, 255);
+    g_ui_font[255] = 0;
+    static const int32_t ui_styles[] = {0, 1, 2, 4, 5, 8, 9};
+    for (size_t i = 0; i < sizeof(ui_styles) / sizeof(ui_styles[0]); i++) {
+        Style *s = &g_styles[ui_styles[i]];
+        if (s->fmt) { s->fmt->Release(); s->fmt = NULL; }
+        s->ready = false;
+    }
+    plat_unlock(&g_mu);
+    return true;
 }
 
 struct DwFontItem { char *name; bool mono; };

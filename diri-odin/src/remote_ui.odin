@@ -573,9 +573,15 @@ remote_palette_layout_input :: proc(app: ^App_State, cmd_r: Rect, input_r: ^Rect
 remote_palette_draw_chip :: proc(app: ^App_State, dl: ^Draw_List, cmd_r: Rect, th: ^Theme) {
 	if !remote_palette_active(app) && !agents_page_active(app) do return
 	cw := measure_text(palette_chip(app), 11.5, .Medium) + 18
-	r := Rect{cmd_r.x + 38, cmd_r.y + 15, cw, 22}
-	draw_rect(dl, r, th.hover_fill, 11.0, th.border, 1.0)
-	draw_text_center(dl, palette_chip(app), r, 11.5, th.text_secondary, .Medium)
+	is_aero := theme_skin(th).input_style == .Aero_Box
+	r := is_aero ? Rect{cmd_r.x + 36, cmd_r.y + 15, cw, 20} : Rect{cmd_r.x + 38, cmd_r.y + 15, cw, 22}
+	if is_aero {
+		draw_rect(dl, r, rgba_hex(0xDCEBFC), 2.0, rgba_hex(0x7DA2CE), 1.0)
+		draw_text_center(dl, palette_chip(app), r, 11.0, rgba_hex(0x1E395B), .Medium)
+	} else {
+		draw_rect(dl, r, th.hover_fill, 11.0, th.border, 1.0)
+		draw_text_center(dl, palette_chip(app), r, 11.5, th.text_secondary, .Medium)
+	}
 }
 
 remote_palette_placeholder :: proc(app: ^App_State) -> string {

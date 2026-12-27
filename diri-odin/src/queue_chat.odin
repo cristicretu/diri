@@ -268,13 +268,18 @@ queue_chat_draw :: proc(
 		}
 		if own && i != held && home_send_take_bubble(live.id, i, q.prompt, br, br.x + it.dx, br.y + QCHAT_PAD_Y, it.wrap, pt, QCHAT_LH, it.disp, nil, it.fold, queued = true, filled = filled) do continue
 		hand, hand_q0 := i != held ? phone_hand_for(&g_app, live.id, q.jid) : nil, dl.count // phone_hand.odin
-		if i == held do draw_shadow(dl, br, SPLIT_BUBBLE_R, 18, 5, Color{0, 0, 0, th.dark ? 0.34 : 0.14})
+		q_rad := skin_surface_radius(th, 2, SPLIT_BUBBLE_R)
+		if i == held do draw_shadow(dl, br, q_rad, 18, 5, Color{0, 0, 0, th.dark ? 0.34 : 0.14})
 		if filled {
-			draw_surface(dl, br, 2, SPLIT_BUBBLE_R, th, 0)
+			if sp := theme_skin(th); sp.id != .Default {
+				draw_rect(dl, br, sp.user_bubble_bg, min(8.0, sp.card_radius), sp.user_bubble_border, 1.0)
+			} else {
+				draw_surface(dl, br, 2, SPLIT_BUBBLE_R, th, 0)
+			}
 		} else {
 			edge := lit ? th.text_muted : qchat_edge(th)
-			if i == held do draw_rect(dl, br, surface_color(th, 1), SPLIT_BUBBLE_R)
-			draw_dashed_outline(dl, br, SPLIT_BUBBLE_R, edge)
+			if i == held do draw_rect(dl, br, surface_color(th, 1), q_rad)
+			draw_dashed_outline(dl, br, q_rad, edge)
 		}
 		ink := th^
 		if !filled && !lit && !hov && i != held do ink.text = th.text_secondary

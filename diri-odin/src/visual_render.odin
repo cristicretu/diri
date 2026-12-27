@@ -463,8 +463,11 @@ visual_draw_tooltip :: proc(dl: ^Draw_List, tt: ^Visual_Tooltip_Pending, th: ^Th
 	ty = clamp(ty, tt.bounds.y + 4.0, max(tt.bounds.y + 4.0, tt.bounds.y + tt.bounds.h - bh - 4.0))
 
 	r := Rect{tx, ty, bw, bh}
-	draw_shadow(dl, r, 8.0, 10.0, 3.0, Color{0, 0, 0, th.dark ? 0.36 : 0.14})
-	draw_rect(dl, r, th.tooltip_bg, 8.0, th.border_strong, 0.75)
+	tip_r := skin_tooltip_radius(th, 8.0)
+	if theme_skin(th).chrome_material != .Classic_Bevel {
+		draw_shadow(dl, r, tip_r, 10.0, 3.0, Color{0, 0, 0, th.dark ? 0.36 : 0.14})
+	}
+	draw_rect(dl, r, th.tooltip_bg, tip_r, th.border_strong, theme_skin(th).id != .Default ? 1.0 : 0.75)
 	ly := ty + pad_y
 	for i in 0 ..< tt.count {
 		lx := tx + pad_x

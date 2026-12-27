@@ -32,6 +32,7 @@ Plugin_Manifest :: struct {
 	author:      string,
 	icon:        UI_Icon,
 	entry:       string, // the code behind its tab; "": it has none
+	skin:        string, // relative path to skin.json; "": not a skin plugin
 	perms:       Plugin_Perm_Spec,
 	servers:     [dynamic]Plugin_Mcp_Server,
 	unknown:     string, // a field that means nothing here
@@ -50,6 +51,7 @@ plugin_manifest_destroy :: proc(m: ^Plugin_Manifest) {
 	delete(m.description)
 	delete(m.author)
 	delete(m.entry)
+	delete(m.skin)
 	delete(m.unknown)
 	plugin_perm_spec_destroy(&m.perms)
 	for &s in m.servers {
@@ -77,7 +79,7 @@ plugin_manifest_parse :: proc(data: []u8) -> (m: Plugin_Manifest, ok: bool, err:
 
 	for key in obj {
 		switch key {
-		case "schema_version", "id", "name", "version", "description", "author", "homepage", "icon", "entry", "permissions", "mcpServers", "$schema":
+		case "schema_version", "id", "name", "version", "description", "author", "homepage", "icon", "entry", "skin", "permissions", "mcpServers", "$schema":
 		case:
 			replace_str(&m.unknown, plugin_clean_text(key, 48))
 		}
@@ -92,6 +94,8 @@ plugin_manifest_parse :: proc(data: []u8) -> (m: Plugin_Manifest, ok: bool, err:
 	if !plugin_valid_version(version) do return fail(&m, "manifest.json: \"version\" must look like 1.0.0")
 	entry := json_obj_str(obj, "entry")
 	if len(entry) > 0 && (!plugin_validate_rel_path(entry) || !strings.has_suffix(entry, ".js")) do return fail(&m, "manifest.json: \"entry\" must be a .js file in the plugin's folder")
+	skin := json_obj_str(obj, "skin")
+	if len(skin) > 0 && (!plugin_validate_rel_path(skin) || !strings.has_suffix(skin, ".json")) do return fail(&m, "manifest.json: \"skin\" must be a .json file in the plugin's folder")
 	m.icon = .Puzzle
 	if icon := json_obj_str(obj, "icon"); len(icon) > 0 {
 		i := plugin_icon_by_name(icon)
@@ -122,6 +126,7 @@ plugin_manifest_parse :: proc(data: []u8) -> (m: Plugin_Manifest, ok: bool, err:
 	m.description = strings.clone(plugin_clean_text(json_obj_str(obj, "description"), 200))
 	m.author = strings.clone(plugin_clean_text(json_obj_str(obj, "author"), 48))
 	m.entry = strings.clone(entry)
+	m.skin = strings.clone(skin)
 	return m, true, ""
 }
 

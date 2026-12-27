@@ -91,7 +91,12 @@ typedef struct { int32_t x, y, row_h; } Shelf;
 static GlyphEntry g_glyphs[GLYPHS_MAX];
 static uint16_t g_glyph_at[TABLE_CAP]; // by the key's hash: 1 + where it is in g_glyphs, 0 for none
 static uint32_t g_glyph_count, g_gen = 1;
-static Shelf g_shelf = {1, 1, 0}, g_img_shelf = {1, 1, 0};
+static Shelf g_shelf = {1, 1, 0};
+#define MAX_IMG_SHELVES 128
+typedef struct { int32_t y, h, x; } ImgShelf;
+typedef struct { ImgShelf s[MAX_IMG_SHELVES]; int32_t n, top; } ImgShelfSet;
+static ImgShelfSet g_img_shelves = { .n = 0, .top = 1 };
+static uint64_t g_img_use_serial = 0;
 static bool g_gfx;
 static bool g_prelaying; // plat_prelayout: glyphs are made, and kept until the device takes them
 static int32_t g_img_size; // the image texture's side now: 0 until there is an image, then 1024, doubled when full
@@ -151,41 +156,86 @@ static DiriGlyph coverage_put(const uint8_t *px, int32_t w, int32_t h) {
     return g;
 }
 
+static bool img_shelves_alloc(ImgShelfSet *set, int32_t pw, int32_t ph, int32_t limit, int32_t *ox, int32_t *oy) {
+    if (pw + 3 >= limit || ph + 3 >= limit) return false;
+    int best = -1;
+    int32_t best_diff = 0x7fffffff;
+    int32_t tight_cap = ph <= 64 ? 96 : ph * 2;
+    for (int i = 0; i < set->n; i++) {
+        ImgShelf *sh = &set->s[i];
+        if (sh->h >= ph && sh->h <= tight_cap && sh->x + pw + 2 < limit) {
+            int32_t diff = sh->h - ph;
+            if (diff < best_diff) { best_diff = diff; best = i; }
+        }
+    }
+    if (best >= 0) {
+        ImgShelf *sh = &set->s[best];
+        *ox = sh->x;
+        *oy = sh->y;
+        sh->x += pw + 2;
+        return true;
+    }
+    if (set->n < MAX_IMG_SHELVES && set->top + ph + 2 < limit) {
+        ImgShelf *sh = &set->s[set->n++];
+        sh->y = set->top;
+        sh->h = ph;
+        sh->x = 1 + pw + 2;
+        set->top += ph + 2;
+        *ox = 1;
+        *oy = sh->y;
+        return true;
+    }
+    for (int i = 0; i < set->n; i++) {
+        ImgShelf *sh = &set->s[i];
+        if (sh->h >= ph && sh->x + pw + 2 < limit) {
+            int32_t diff = sh->h - ph;
+            if (diff < best_diff) { best_diff = diff; best = i; }
+        }
+    }
+    if (best >= 0) {
+        ImgShelf *sh = &set->s[best];
+        *ox = sh->x;
+        *oy = sh->y;
+        sh->x += pw + 2;
+        return true;
+    }
+    return false;
+}
+
+static bool images_compact_for(int32_t new_w, int32_t new_h, int32_t *out_x, int32_t *out_y);
 static void images_forget_ready(void);
 static bool g_images_lost; // an image was put in the atlas before there was a device (plat_prelayout)
 
 // Room for w x h in the image atlas: a bigger texture while there is one to have, since 4096 x 4096
 // is 64 MB and a few project icons need 1. Places are fractions of the full size at every size, so
 // what was drawn stays where it was. false: there is no room.
-static bool image_room(int32_t w, int32_t h) {
+static bool image_room(int32_t w, int32_t h, int32_t *ax, int32_t *ay) {
     for (;;) {
-        Shelf s = g_img_shelf;
-        if (w + 3 < g_img_size && shelf_put(&s, w, h, 2, g_img_size)) { // shelf_put checks the height left, not that a row is wide enough
-            g_img_shelf = s;
-            return true;
-        }
+        if (g_img_size > 0 && img_shelves_alloc(&g_img_shelves, w, h, g_img_size, ax, ay)) return true;
         int32_t size = g_img_size ? g_img_size * 2 : 1024;
         if (size > PLAT_IMG_ATLAS || !gfx_images(size)) return false;
         g_img_size = size;
     }
 }
 
-// A full image atlas starts over at its top-left corner. Everything already in it (pictures, icons,
-// colour emoji) is about to be drawn over, so forget it all: each is read again when next drawn.
-// Keeping the old coordinates showed a pasted screenshot where a project icon used to be.
+// Allocates a spot in the shared image atlas. When full, compacts by evicting only cold LRU
+// images and re-uploading the surviving ones in place so active images never flash to placeholders.
 static void image_put(const uint8_t *rgba, int32_t w, int32_t h, float uv[4]) {
     if (!g_gfx) g_images_lost = true;
-    if (!image_room(w, h)) {
-        g_img_shelf = (Shelf){1, 1, 0};
-        images_forget_ready();
-        atlas_reset(); // colour glyphs live in the image atlas too
+    int32_t ax = 1, ay = 1;
+    if (!image_room(w, h, &ax, &ay)) {
+        if (!images_compact_for(w, h, &ax, &ay)) {
+            g_img_shelves = (ImgShelfSet){ .n = 0, .top = 1 };
+            images_forget_ready();
+            atlas_reset();
+            (void)img_shelves_alloc(&g_img_shelves, w, h, g_img_size ? g_img_size : PLAT_IMG_ATLAS, &ax, &ay);
+        }
     }
-    gfx_upload(1, g_img_shelf.x, g_img_shelf.y, w, h, rgba);
-    uv[0] = (float)g_img_shelf.x / PLAT_IMG_ATLAS;
-    uv[1] = (float)g_img_shelf.y / PLAT_IMG_ATLAS;
-    uv[2] = (float)(g_img_shelf.x + w) / PLAT_IMG_ATLAS;
-    uv[3] = (float)(g_img_shelf.y + h) / PLAT_IMG_ATLAS;
-    shelf_took(&g_img_shelf, w, h, 2);
+    gfx_upload(1, ax, ay, w, h, rgba);
+    uv[0] = (float)ax / PLAT_IMG_ATLAS;
+    uv[1] = (float)ay / PLAT_IMG_ATLAS;
+    uv[2] = (float)(ax + w) / PLAT_IMG_ATLAS;
+    uv[3] = (float)(ay + h) / PLAT_IMG_ATLAS;
 }
 
 static DiriGlyph glyph_get(uint32_t face, uint32_t id, float pt, int32_t phase) {
@@ -250,13 +300,15 @@ static Line g_lines[LINE_CAP];
 static plat_mutex g_text_mu = PLAT_MUTEX_INIT;
 static uint32_t g_term_font_gen = 1;
 static uint32_t g_code_font_gen = 1;
+static uint32_t g_ui_font_gen = 1;
 
 static uint64_t line_hash(const char *s, int32_t len, float pt, int32_t style) {
     uint64_t h = 14695981039346656037ULL;
     h = (h ^ (uint64_t)(uint32_t)(pt * 8.0f + 0.5f)) * 1099511628211ULL;
     h = (h ^ (uint64_t)(uint32_t)style) * 1099511628211ULL;
     if (style == 10) h = (h ^ (uint64_t)g_term_font_gen) * 1099511628211ULL;
-    if (style == 3)  h = (h ^ (uint64_t)g_code_font_gen) * 1099511628211ULL;
+    else if (style == 3) h = (h ^ (uint64_t)g_code_font_gen) * 1099511628211ULL;
+    else if (style != 6 && style != 7) h = (h ^ (uint64_t)g_ui_font_gen) * 1099511628211ULL;
     for (int32_t i = 0; i < len; i++) h = (h ^ (uint8_t)s[i]) * 1099511628211ULL;
     return h ? h : 1;
 }
@@ -351,6 +403,20 @@ void diri_os_set_code_font(const char *family) {
     plat_unlock(&g_text_mu);
     if (changed) diri_os_request_render();
 }
+
+void diri_os_set_ui_font(const char *family) {
+    plat_lock(&g_text_mu);
+    bool changed = txt_set_ui_font(family);
+    if (changed) {
+        g_ui_font_gen++;
+        atlas_reset();
+    }
+    plat_unlock(&g_text_mu);
+    if (changed) diri_os_request_render();
+}
+void diri_os_set_custom_traffic_lights(bool custom) { (void)custom; }
+void diri_os_set_hide_traffic_lights(bool hide) { (void)hide; }
+void diri_os_window_caption_action(int32_t action) { (void)action; }
 
 int32_t diri_os_list_fonts(char *out_buf, int32_t cap) {
     return txt_list_fonts(out_buf, cap);
@@ -1215,7 +1281,16 @@ uint8_t *plat_resize_rgba(const uint8_t *px, int32_t w, int32_t h, int32_t pw, i
 
 // ── Images ───────────────────────────────────────────────────────────────────
 
-typedef struct { char url[512]; int32_t state; float w, h, uv[4]; uint8_t *px; int32_t pw, ph; double used_ms; } ImageSlot;
+typedef struct {
+    char url[512];
+    int32_t state;
+    float w, h, uv[4];
+    uint8_t *px; // retained while state == 2 for zero-flash compaction
+    int32_t pw, ph;
+    double used_ms;
+    uint64_t last_used;
+    uint32_t last_frame;
+} ImageSlot;
 static ImageSlot g_images[64]; // state: 0 free, 1 loading, 2 ready, -1 failed
 
 static uint8_t *file_read(const char *path, size_t *len) {
@@ -1308,14 +1383,147 @@ int32_t diri_os_icon_file_to_png(const char *src, const char *dst) {
     return ok;
 }
 
+static bool image_slot_is_active(const ImageSlot *s) {
+    return g_serial > 0 && s->last_frame > 0 && s->last_frame + 1 >= g_serial;
+}
+
+static void image_slot_clear(ImageSlot *s) {
+    free(s->px);
+    *s = (ImageSlot){0};
+}
+
 static void images_forget_ready(void) {
-    for (int i = 0; i < 64; i++) if (g_images[i].state == 2) g_images[i] = (ImageSlot){0}; // read again when next drawn
+    for (int i = 0; i < 64; i++) if (g_images[i].state == 2) image_slot_clear(&g_images[i]);
     g_dirty = true;
+}
+
+typedef struct {
+    int32_t idx; // -1 = new rect
+    int32_t pw, ph;
+    int32_t nx, ny;
+    uint64_t last_used;
+} PlatPackItem;
+
+static int plat_pack_cmp(const void *a, const void *b) {
+    const PlatPackItem *pa = (const PlatPackItem *)a;
+    const PlatPackItem *pb = (const PlatPackItem *)b;
+    if (pa->ph != pb->ph) return (pb->ph > pa->ph) ? 1 : -1;
+    if (pa->idx != pb->idx) {
+        if (pa->idx == -1) return -1;
+        if (pb->idx == -1) return 1;
+    }
+    if (pa->last_used != pb->last_used) return (pb->last_used > pa->last_used) ? 1 : -1;
+    return pa->idx - pb->idx;
+}
+
+static bool images_compact_for(int32_t new_w, int32_t new_h, int32_t *out_x, int32_t *out_y) {
+    int32_t limit = g_img_size ? g_img_size : PLAT_IMG_ATLAS;
+    bool evict[64] = {0};
+    PlatPackItem items[65];
+    ImgShelfSet packed = {0};
+    int32_t item_n = 0;
+
+    for (;;) {
+        item_n = 0;
+        items[item_n++] = (PlatPackItem){ .idx = -1, .pw = new_w, .ph = new_h, .last_used = UINT64_MAX };
+        for (int32_t i = 0; i < 64; i++) {
+            if (g_images[i].state != 2 || evict[i]) continue;
+            if (!g_images[i].px || g_images[i].pw <= 0 || g_images[i].ph <= 0) { evict[i] = true; continue; }
+            items[item_n++] = (PlatPackItem){
+                .idx = i, .pw = g_images[i].pw, .ph = g_images[i].ph, .last_used = g_images[i].last_used,
+            };
+        }
+        qsort(items, (size_t)item_n, sizeof(PlatPackItem), plat_pack_cmp);
+        packed = (ImgShelfSet){ .n = 0, .top = 1 };
+        bool fit = true;
+        for (int32_t i = 0; i < item_n; i++) {
+            if (!img_shelves_alloc(&packed, items[i].pw, items[i].ph, limit, &items[i].nx, &items[i].ny)) {
+                fit = false;
+                break;
+            }
+        }
+        if (fit) {
+            if (packed.top > limit / 4) {
+                int32_t cold_vic = -1;
+                uint64_t cold_used = UINT64_MAX;
+                for (int32_t i = 0; i < 64; i++) {
+                    if (g_images[i].state != 2 || evict[i] || image_slot_is_active(&g_images[i])) continue;
+                    if (g_images[i].last_used < cold_used) { cold_used = g_images[i].last_used; cold_vic = i; }
+                }
+                if (cold_vic >= 0) { evict[cold_vic] = true; continue; }
+            }
+            break;
+        }
+
+        int32_t vic = -1;
+        uint64_t vic_used = UINT64_MAX;
+        for (int32_t i = 0; i < 64; i++) {
+            if (g_images[i].state != 2 || evict[i] || image_slot_is_active(&g_images[i])) continue;
+            if (g_images[i].last_used < vic_used) { vic_used = g_images[i].last_used; vic = i; }
+        }
+        if (vic >= 0) { evict[vic] = true; continue; }
+
+        for (;;) {
+            vic = -1;
+            vic_used = UINT64_MAX;
+            for (int32_t i = 0; i < 64; i++) {
+                if (g_images[i].state != 2 || evict[i]) continue;
+                if (g_images[i].last_used < vic_used) { vic_used = g_images[i].last_used; vic = i; }
+            }
+            if (vic < 0) return false;
+            evict[vic] = true;
+            item_n = 0;
+            items[item_n++] = (PlatPackItem){ .idx = -1, .pw = new_w, .ph = new_h, .last_used = UINT64_MAX };
+            for (int32_t i = 0; i < 64; i++) {
+                if (g_images[i].state != 2 || evict[i]) continue;
+                items[item_n++] = (PlatPackItem){
+                    .idx = i, .pw = g_images[i].pw, .ph = g_images[i].ph, .last_used = g_images[i].last_used,
+                };
+            }
+            qsort(items, (size_t)item_n, sizeof(PlatPackItem), plat_pack_cmp);
+            packed = (ImgShelfSet){ .n = 0, .top = 1 };
+            fit = true;
+            for (int32_t i = 0; i < item_n; i++) {
+                if (!img_shelves_alloc(&packed, items[i].pw, items[i].ph, limit, &items[i].nx, &items[i].ny)) {
+                    fit = false;
+                    break;
+                }
+            }
+            if (fit && packed.top <= limit / 4) break;
+        }
+        if (fit) break;
+    }
+
+    for (int32_t i = 0; i < 64; i++) {
+        if (evict[i] && g_images[i].state == 2) image_slot_clear(&g_images[i]);
+    }
+    for (int32_t i = 0; i < item_n; i++) {
+        PlatPackItem *it = &items[i];
+        if (it->idx == -1) {
+            *out_x = it->nx;
+            *out_y = it->ny;
+        } else {
+            ImageSlot *s = &g_images[it->idx];
+            gfx_upload(1, it->nx, it->ny, s->pw, s->ph, s->px);
+            s->uv[0] = (float)it->nx / PLAT_IMG_ATLAS;
+            s->uv[1] = (float)it->ny / PLAT_IMG_ATLAS;
+            s->uv[2] = (float)(it->nx + s->pw) / PLAT_IMG_ATLAS;
+            s->uv[3] = (float)(it->ny + s->ph) / PLAT_IMG_ATLAS;
+        }
+    }
+    g_img_shelves = packed;
+    bool has_color = false;
+    for (uint32_t i = 0; i < g_glyph_count; i++) {
+        if (g_glyphs[i].glyph.u0 < -0.5f) { has_color = true; break; }
+    }
+    if (has_color) atlas_reset();
+    g_dirty = true;
+    return true;
 }
 
 void plat_gfx_lost(void) {
     atlas_reset();
-    g_img_shelf = (Shelf){1, 1, 0};
+    g_img_shelves = (ImgShelfSet){ .n = 0, .top = 1 };
     g_img_size = 0; // a new device has no image texture
     images_forget_ready();
 }
@@ -1355,10 +1563,13 @@ int32_t diri_os_img_atlas_size(void) { return g_img_size; }
 static void image_done(void *ctx) {
     ImageSlot *s = ctx;
     g_img_gen++;
-    if (s->px) image_put(s->px, s->pw, s->ph, s->uv); // before it is ready: a restart forgets ready ones
-    s->state = s->px ? 2 : -1;
-    free(s->px);
-    s->px = NULL;
+    if (s->px) {
+        image_put(s->px, s->pw, s->ph, s->uv); // before it is ready: compaction only moves ready slots
+        s->last_used = ++g_img_use_serial;
+        s->state = 2;
+    } else {
+        s->state = -1;
+    }
     diri_os_request_render();
 }
 
@@ -1378,12 +1589,14 @@ int32_t diri_os_image_slot(const char *url, float *w, float *h, float *u0, float
         if (!g_images[i].state && !s) s = &g_images[i];
         if (g_images[i].state != 1 && now - g_images[i].used_ms > 2000 && (!old || g_images[i].used_ms < old->used_ms)) old = &g_images[i];
     }
-    if (!s && old) { // all taken: its place in the atlas stays as it is until the atlas starts over
+    if (!s && old) { // all taken: its place in the atlas stays as it is until the atlas compacts
         s = old;
-        *s = (ImageSlot){0};
+        image_slot_clear(s);
     }
     if (!s) return -1;
     s->used_ms = now;
+    s->last_used = ++g_img_use_serial;
+    s->last_frame = g_serial;
     if (!s->state) {
         if (strlen(url) >= sizeof s->url) return -1;
         strcpy(s->url, url);

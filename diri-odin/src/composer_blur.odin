@@ -80,7 +80,7 @@ composer_blur_frame_end :: proc() {
 }
 
 composer_blur_enabled :: proc(canvas_on: bool = false) -> bool {
-	if canvas_on || g_composer_blur_off do return false
+	if canvas_on || g_composer_blur_off || skin_is_active_opaque() do return false
 	when ODIN_TEST {
 		return true
 	} else {

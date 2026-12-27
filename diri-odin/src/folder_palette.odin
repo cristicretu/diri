@@ -836,9 +836,15 @@ folder_palette_layout_input :: proc(app: ^App_State, cmd_r: Rect, input_r: ^Rect
 folder_palette_draw_chip :: proc(app: ^App_State, dl: ^Draw_List, cmd_r: Rect, th: ^Theme) {
 	if !folder_palette_active(app) do return
 	cw := folder_chip_width(app.locale)
-	r := Rect{cmd_r.x + 38, cmd_r.y + 15, cw, 22}
-	draw_rect(dl, r, th.hover_fill, 11.0, th.border, 1.0)
-	draw_text_center(dl, tr(app.locale, .Folder_Chip), r, 11.5, th.text_secondary, .Medium)
+	is_aero := theme_skin(th).input_style == .Aero_Box
+	r := is_aero ? Rect{cmd_r.x + 36, cmd_r.y + 15, cw, 20} : Rect{cmd_r.x + 38, cmd_r.y + 15, cw, 22}
+	if is_aero {
+		draw_rect(dl, r, rgba_hex(0xDCEBFC), 2.0, rgba_hex(0x7DA2CE), 1.0)
+		draw_text_center(dl, tr(app.locale, .Folder_Chip), r, 11.0, rgba_hex(0x1E395B), .Medium)
+	} else {
+		draw_rect(dl, r, th.hover_fill, 11.0, th.border, 1.0)
+		draw_text_center(dl, tr(app.locale, .Folder_Chip), r, 11.5, th.text_secondary, .Medium)
+	}
 }
 
 folder_palette_placeholder :: proc(app: ^App_State) -> string {
@@ -856,7 +862,7 @@ draw_folder_cmd_row :: proc(dl: ^Draw_List, e: Cmd_Entry, ir: Rect, sel: bool, t
 	i := e.search_idx
 	if i < 0 || i >= g_folders.result_count do return
 	r := &g_folders.results[i]
-	icon_c := sel ? th.text : th.text_muted
+	icon_c := skin_selection_fg(th, sel, sel ? th.text : th.text_muted)
 	if !draw_project_icon(dl, folder_result_path(r), ir.x + 16, ir.y + 16, 14, th, 1, false) { // known project icon (project_icons.odin)
 		draw_ui_icon(dl, (r.flags & FOLDER_FLAG_GIT) != 0 ? .Git_Branch_02 : .Folder, ir.x + 16, ir.y + 16, 13.0, icon_c)
 	}
@@ -864,16 +870,18 @@ draw_folder_cmd_row :: proc(dl: ^Draw_List, e: Cmd_Entry, ir: Rect, sel: bool, t
 	label_x := ir.x + 32
 	avail := max(0, ir.w - (label_x - ir.x) - 12)
 	name_w := min(measure_text(name, 13.0, .Regular), avail * 0.6)
+	name_fg := skin_selection_fg(th, sel, sel ? th.text : th.text_secondary)
+	hi_fg := skin_selection_fg(th, sel, th.text)
 	if r.hl_n > 0 {
-		draw_highlighted_line(dl, name, r.hl[:r.hl_n], label_x, ir, name_w, 13.0, sel ? th.text : th.text_secondary, th.text)
+		draw_highlighted_line(dl, name, r.hl[:r.hl_n], label_x, ir, name_w, 13.0, name_fg, hi_fg)
 	} else {
-		draw_text_ellipsized(dl, name, label_x, ir, name_w, 13.0, sel ? th.text : th.text_secondary, .Regular)
+		draw_text_ellipsized(dl, name, label_x, ir, name_w, 13.0, name_fg, .Regular)
 	}
 	buf: [600]u8
 	disp := folder_display_path(folder_result_path(r), g_folders.home, buf[:])
 	px := label_x + name_w + 10
 	pw := max(0, ir.x + ir.w - 12 - px)
-	draw_text_ellipsized(dl, disp, px, ir, pw, 11.5, th.text_muted, .Regular)
+	draw_text_ellipsized(dl, disp, px, ir, pw, 11.5, skin_selection_fg(th, sel, th.text_muted), .Regular)
 }
 
 folder_entry_section :: proc(e: Cmd_Entry) -> Cmd_Section {

@@ -37,6 +37,7 @@ Chat_Error_Act :: enum u8 {
 	Toggle, // Show more / Show less
 	Copy,
 	Agents,
+	Verify,
 	Retry,
 	Dismiss,
 }
@@ -56,21 +57,21 @@ Chat_Error_Layout :: struct {
 	pt:     f32,
 	text:   string,
 	lines:  []Wrapped_Line, // the ones shown
-	btns:   [5]Chat_Error_Btn,
+	btns:   [6]Chat_Error_Btn,
 	btn_n:  int,
 	key:    u64,
 }
 
 @(private = "file")
-Cec_Str :: enum u8 {More, Less, Copy, Copied, Agents, Retry, Dismiss}
+Cec_Str :: enum u8 {More, Less, Copy, Copied, Agents, Verify, Retry, Dismiss}
 
 @(private = "file")
 CEC_STRINGS := [Locale][Cec_Str]string{
-	.EN = {.More = "Show more", .Less = "Show less", .Copy = "Copy", .Copied = "Copied", .Agents = "Check in Agents", .Retry = "Retry", .Dismiss = "Dismiss"},
-	.ES = {.More = "Mostrar más", .Less = "Mostrar menos", .Copy = "Copiar", .Copied = "Copiado", .Agents = "Revisar en Agentes", .Retry = "Reintentar", .Dismiss = "Descartar"},
-	.ZH = {.More = "展开", .Less = "收起", .Copy = "复制", .Copied = "已复制", .Agents = "在智能体设置中检查", .Retry = "重试", .Dismiss = "关闭"},
-	.JA = {.More = "もっと見る", .Less = "折りたたむ", .Copy = "コピー", .Copied = "コピー済み", .Agents = "エージェント設定を確認", .Retry = "再試行", .Dismiss = "閉じる"},
-	.KO = {.More = "더 보기", .Less = "접기", .Copy = "복사", .Copied = "복사됨", .Agents = "에이전트에서 확인", .Retry = "다시 시도", .Dismiss = "닫기"},
+	.EN = {.More = "Show more", .Less = "Show less", .Copy = "Copy", .Copied = "Copied", .Agents = "Check in Agents", .Verify = "Verify account", .Retry = "Retry", .Dismiss = "Dismiss"},
+	.ES = {.More = "Mostrar más", .Less = "Mostrar menos", .Copy = "Copiar", .Copied = "Copiado", .Agents = "Revisar en Agentes", .Verify = "Verificar cuenta", .Retry = "Reintentar", .Dismiss = "Descartar"},
+	.ZH = {.More = "展开", .Less = "收起", .Copy = "复制", .Copied = "已复制", .Agents = "在智能体设置中检查", .Verify = "验证账号", .Retry = "重试", .Dismiss = "关闭"},
+	.JA = {.More = "もっと見る", .Less = "折りたたむ", .Copy = "コピー", .Copied = "コピー済み", .Agents = "エージェント設定を確認", .Verify = "アカウントを確認", .Retry = "再試行", .Dismiss = "閉じる"},
+	.KO = {.More = "더 보기", .Less = "접기", .Copy = "복사", .Copied = "복사됨", .Agents = "에이전트에서 확인", .Verify = "계정 확인", .Retry = "다시 시도", .Dismiss = "닫기"},
 }
 
 // ── What the error is about (pure) ──────────────────────────────────────────
@@ -136,14 +137,29 @@ chat_error_clean :: proc(raw: string, allocator := context.temp_allocator) -> st
 	return strings.clone(strings.trim_space(s), allocator)
 }
 
+// Splits a verification URL off a Google account verification notice so the card shows a clean
+// sentence plus a "Verify account" button instead of wrapping a raw URL across lines.
+chat_error_verify_url :: proc(clean: string) -> (display: string, url: string) {
+	if !strings.has_prefix(clean, "Verify your Google account") do return clean, ""
+	nl := strings.index_byte(clean, '\n')
+	if nl < 0 do return clean, ""
+	cand := strings.trim_space(clean[nl + 1:])
+	if strings.has_prefix(cand, "https://") || strings.has_prefix(cand, "http://") {
+		if sp := strings.index_any(cand, " \t\n\r"); sp > 0 do cand = cand[:sp]
+		return strings.trim_space(clean[:nl]), cand
+	}
+	return clean, ""
+}
+
 // ── State ────────────────────────────────────────────────────────────────────
 
 @(private = "file")
 Cec_Wrap :: struct {
-	key:   u64,
-	text:  string,
-	lines: [dynamic]Wrapped_Line, // all of them
-	setup: bool,
+	key:        u64,
+	text:       string,
+	verify_url: string,
+	lines:      [dynamic]Wrapped_Line, // all of them
+	setup:      bool,
 }
 
 @(private = "file")
@@ -164,7 +180,7 @@ g_cec: struct {
 	open_next:    int,
 	copied:       u64,
 	copied_until: f64, // app.elapsed_sec
-	hits:         [MAX_SPLIT_PANES * 5]Cec_Hit,
+	hits:         [MAX_SPLIT_PANES * 6]Cec_Hit,
 	hit_n:        int,
 }
 
@@ -204,10 +220,14 @@ cec_wrap :: proc(raw: string, p: Agent_Provider, w, pt: f32) -> ^Cec_Wrap {
 	heap := runtime.heap_allocator() // outlives the frame, and any one test
 	if e.lines == nil do e.lines = make([dynamic]Wrapped_Line, heap)
 	delete(e.text, heap)
+	delete(e.verify_url, heap)
 	clear(&e.lines)
 	e.key = key
-	e.text = chat_error_clean(raw, heap)
-	e.setup = chat_error_needs_setup(e.text, p)
+	full_clean := chat_error_clean(raw, context.temp_allocator)
+	disp, vurl := chat_error_verify_url(full_clean)
+	e.text = strings.clone(disp, heap)
+	e.verify_url = strings.clone(vurl, heap)
+	e.setup = chat_error_needs_setup(full_clean, p)
 	buf := make([]Wrapped_Line, len(e.text) + 1, context.temp_allocator)
 	rest, at := e.text, 0
 	for line in strings.split_lines_iterator(&rest) { // one at a time: a stack trace keeps its indent
@@ -259,12 +279,16 @@ chat_error_layout :: proc(app: ^App_State, live: ^Store_Thread, w, body_pt: f32)
 	open := cec_is_open(l.key)
 	copied := g_cec.copied == l.key && app.elapsed_sec < g_cec.copied_until
 
-	// Left to right, Retry last.
-	acts: [4]Chat_Error_Btn
+	// Left to right, Retry last (or Verify account before Retry when Google verification is required).
+	acts: [5]Chat_Error_Btn
 	n := 0
 	acts[0] = {act = .Dismiss, label = words[.Dismiss], quiet = true}
 	acts[1] = {act = .Copy, label = words[copied ? .Copied : .Copy], quiet = !copied}
 	n = 2
+	if len(e.verify_url) > 0 {
+		acts[n] = {act = .Verify, label = words[.Verify]}
+		n += 1
+	}
 	if e.setup && len(live.host) == 0 { // on a host, its CLI is there, not here
 		acts[n] = {act = .Agents, label = words[.Agents]}
 		n += 1
@@ -354,9 +378,12 @@ chat_error_draw :: proc(dl: ^Draw_List, app: ^App_State, live: ^Store_Thread, x,
 		draw_text(dl, l.text[ln.start:ln.end], x + CEC_TEXT_X, ly + l.line_h * 0.5 + l.pt * 0.35, l.pt, th.text, .Regular)
 	}
 	on := !blocked && rect_contains(Rect{x - TP_OUT, y, w + 2 * TP_OUT, l.h}, mx, my) && rect_contains(vp, mx, my)
+	has_verify := false
+	for b in l.btns[:l.btn_n] do if b.act == .Verify do has_verify = true
 	for b in l.btns[:l.btn_n] {
 		r := Rect{x + b.r.x, y + b.r.y, b.r.w, b.r.h}
-		if on || !b.quiet do chat_notice_btn(dl, r, b.label, b.act == .Retry, th, on && rect_contains(r, mx, my))
+		is_main := has_verify ? b.act == .Verify : b.act == .Retry
+		if on || !b.quiet do chat_notice_btn(dl, r, b.label, is_main, th, on && rect_contains(r, mx, my))
 		hr := rect_intersect(r, vp)
 		if hr.w <= 0 || hr.h <= 0 || g_cec.hit_n >= len(g_cec.hits) do continue
 		h := &g_cec.hits[g_cec.hit_n]
@@ -422,6 +449,10 @@ chat_error_run :: proc(app: ^App_State, live: ^Store_Thread, act: Chat_Error_Act
 		app.peek_sp.target = 0
 		settings_open_tab(app, .General, dlg_r, from)
 		settings_open_sub(app, .Agents)
+	case .Verify:
+		if _, vurl := chat_error_verify_url(chat_error_clean(live.last_error)); len(vurl) > 0 {
+			diri_os_open_url(strings.clone_to_cstring(vurl, context.temp_allocator))
+		}
 	case .Retry:
 		if p := cec_unsent(app, live.id); p != nil {
 			send_instant_retry(&app.client, p)

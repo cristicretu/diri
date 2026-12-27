@@ -610,8 +610,11 @@ draw_composer_voice :: proc(
 	if out_a > 0.001 {
 		a := out_a
 		hov := !blocked && !dict_active(d) && rect_contains(slot, mx, my)
-		if hov do draw_rect(dl, slot, fade(th.hover_fill, a), btn_h * 0.5)
-		draw_ui_icon(dl, .Microphone_01, cx, cy, 14.0 * (0.85 + 0.15 * a), fade(hov ? th.text : th.text_secondary, a))
+		if !skin_draw_button(dl, rect_inset(slot, 1.0), (btn_h - 2.0) * 0.5, th, .Secondary, hov, false, -1.0) {
+			if hov do draw_rect(dl, slot, fade(th.hover_fill, a), btn_h * 0.5)
+		}
+		ic_col := (hov || theme_skin(th).button_style != .Flat) ? th.text : th.text_secondary
+		draw_ui_icon(dl, .Microphone_01, cx, cy, 14.0 * (0.85 + 0.15 * a), fade(ic_col, a))
 		if !dict_active(d) {
 			hit.mic_r = slot
 			g_cvoice.mic_r = slot
@@ -625,13 +628,18 @@ draw_composer_voice :: proc(
 	is_confirm := d.phase == .Confirm_Perm
 	if !is_err && !is_confirm {
 		d_hov := !blocked && !starting && rect_contains(slot, mx, my)
-		dbg := d_hov ? th.pressed_fill : th.hover_fill
 		ds := btn_h * (0.85 + 0.15 * in_a)
-		draw_rect(dl, Rect{cx - ds * 0.5, cy - ds * 0.5, ds, ds}, fade(dbg, in_a), ds * 0.5)
+		dr := Rect{cx - ds * 0.5, cy - ds * 0.5, ds, ds}
+		skinned_done := in_a > 0.35 && skin_draw_button(dl, rect_inset(dr, 1.0), (ds - 2.0) * 0.5, th, .Primary, d_hov, false, -1.0)
+		if !skinned_done {
+			dbg := d_hov ? th.pressed_fill : th.hover_fill
+			draw_rect(dl, dr, fade(dbg, in_a), ds * 0.5)
+		}
+		chk_col := skinned_done ? skin_primary_btn_fg(th) : th.text
 		if d.phase == .Transcribing || starting {
-			draw_matrix_loader(dl, cx, cy, now, fade(th.text_muted, in_a), 1.6, 1.2)
+			draw_matrix_loader(dl, cx, cy, now, fade(skinned_done ? skin_primary_btn_fg(th) : th.text_muted, in_a), 1.6, 1.2)
 		} else {
-			draw_ui_icon(dl, .Check, cx, cy, 12.0, fade(th.text, in_a))
+			draw_ui_icon(dl, .Check, cx, cy, 12.0, fade(chk_col, in_a))
 		}
 		if !starting {
 			hit.done_r = slot
@@ -656,7 +664,9 @@ draw_composer_voice :: proc(
 			w := min(measure_text(action, 11.5, .Medium) + 16, max(0, right - left))
 			sr := Rect{right - w, by + 1, w, btn_h - 2}
 			hov := !blocked && rect_contains(sr, mx, my)
-			draw_rect(dl, sr, fade(hov ? th.pressed_fill : th.hover_fill, e), sr.h * 0.5)
+			if !skin_draw_button(dl, sr, sr.h * 0.5, th, .Secondary, hov, false, -1.0) {
+				draw_rect(dl, sr, fade(hov ? th.pressed_fill : th.hover_fill, e), sr.h * 0.5)
+			}
 			draw_text_center(dl, action, sr, 11.5, fade(th.text, e), .Medium)
 			hit.settings_r = sr
 			g_cvoice.settings_r = sr
@@ -679,23 +689,36 @@ draw_composer_voice :: proc(
 		ts := dict_format_elapsed(d.shown_secs, tbuf[:])
 		tw := f32(len(ts)) * measure_text("0", 11.5, .Regular)
 		x := right - wave_w - 8.0 - tw - 6.0 - 7.0
-		track_left = x - 4.0
-		draw_rect(dl, Rect{x, cy - 3.5, 7.0, 7.0}, fade(starting ? th.text_muted : DICT_RED, e), 3.5)
-		x += 7.0 + 6.0
-		x += draw_tabular(dl, ts, x, box, 11.5, fade(th.text_muted, e)) + 8.0
+		track_left = x - 6.0
+		skinned_track := theme_skin(th).input_style != .Flat && e > 0.25
+		if skinned_track {
+			well := Rect{x - 7.0, by + 2.0, (right + 7.0) - (x - 7.0), btn_h - 4.0}
+			_ = skin_draw_input_well(dl, well, 3.0, th, false)
+			track_left = well.x - 4.0
+		}
+		dot_r := Rect{x, cy - 4.0, 8.0, 8.0}
+		if !starting && skin_draw_jewel_dot(dl, dot_r, rgba_hex(0xEE4B44), rgba_hex(0x8E251F), e, th) {
+		} else {
+			draw_rect(dl, Rect{x, cy - 3.5, 7.0, 7.0}, fade(starting ? th.text_muted : DICT_RED, e), 3.5)
+		}
+		x += 8.0 + 6.0
+		x += draw_tabular(dl, ts, x, box, 11.5, fade(skinned_track ? th.text_secondary : th.text_muted, e)) + 8.0
 		full_h: f32 = 13.0
+		bar_base := skinned_track ? rgba_hex(0x2B72D6) : th.text
 		for i in 0 ..< DICT_TRACK_BARS {
 			lvl := starting ? f32(0) : d.wave[DICT_WAVE_BARS - DICT_TRACK_BARS + i]
 			bh := max(3.0, max(0.2, lvl) * full_h)
-			draw_rect(dl, Rect{right - wave_w + f32(i) * (bar_w + gap), cy - bh * 0.5, bar_w, bh}, fade(th.text, e * (0.3 + lvl * 0.55)), 1.0)
+			draw_rect(dl, Rect{right - wave_w + f32(i) * (bar_w + gap), cy - bh * 0.5, bar_w, bh}, fade(bar_base, e * (0.38 + lvl * 0.55)), 1.0)
 		}
 	}
 
 	// ✕ to the left of the track (the caller fades "+" out as dictation opens).
 	cr := Rect{track_left - btn_h, by, btn_h, btn_h}
 	c_hov := !blocked && rect_contains(cr, mx, my)
-	if c_hov do draw_rect(dl, cr, fade(th.hover_fill, e), cr.h * 0.5)
-	draw_ui_icon(dl, .X_Close, cr.x + cr.w * 0.5, cr.y + cr.h * 0.5, 12.0 * (0.85 + 0.15 * in_a), fade(c_hov ? th.text : th.text_secondary, in_a))
+	if !(in_a > 0.35 && skin_draw_button(dl, rect_inset(cr, 1.0), (cr.h - 2.0) * 0.5, th, .Secondary, c_hov, false, -1.0)) {
+		if c_hov do draw_rect(dl, cr, fade(th.hover_fill, e), cr.h * 0.5)
+	}
+	draw_ui_icon(dl, .X_Close, cr.x + cr.w * 0.5, cr.y + cr.h * 0.5, 12.0 * (0.85 + 0.15 * in_a), fade((c_hov || theme_skin(th).button_style != .Flat) ? th.text : th.text_secondary, in_a))
 	hit.cancel_r = cr
 	g_cvoice.cancel_r = cr
 	return cr.x

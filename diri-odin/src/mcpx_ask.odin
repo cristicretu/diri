@@ -856,13 +856,13 @@ mcpx_ask_draw :: proc(dl: ^Draw_List, app: ^App_State, th: ^Theme, width, height
 	draw_rect(dl, Rect{0, 0, width, height}, th.backdrop)
 	under := th.surfaces[0]
 	under.a = 1 // a question about running code: nothing from behind shows through it
-	draw_rect(dl, r, under, 16.0)
+	draw_rect(dl, r, under, skin_surface_radius(th, 5, 16.0))
 	draw_surface(dl, r, 5, 16.0, th, 3)
 	old := clip_push(dl, r)
 	defer dl.clip = old
 	x, tw := r.x + 20, r.w - 40
 	y := r.y + 18
-	y += draw_text_wrapped(dl, mcpx_ask_title(app.locale, a), x, y, tw, 15, LINE_T, th.text, .Medium) + 10
+	y += draw_text_wrapped(dl, mcpx_ask_title(app.locale, a), x, y, tw, 15, LINE_T, skin_task_title_color(th), .Medium) + 10
 	if a.local && a.kind == "add" {
 		draw_text_ellipsized(dl, t[.Runs], x, Rect{x, y, tw, 18}, tw, 13.0, th.text_secondary, .Regular)
 		y += 20
@@ -878,9 +878,10 @@ mcpx_ask_draw :: proc(dl: ^Draw_List, app: ^App_State, th: ^Theme, width, height
 
 	ok_w := max(72, measure_text(t[.Allow], 12.5, .Regular) + 30)
 	no_w := max(72, measure_text(t[.Deny], 12.5, .Regular) + 30)
-	by := r.y + r.h - 18 - 30
-	u.allow_r = Rect{r.x + r.w - 18 - ok_w, by, ok_w, 30}
-	u.deny_r = Rect{u.allow_r.x - 8 - no_w, by, no_w, 30}
+	by := r.y + r.h - 14 - 28
+	skin_draw_dialog_footer(dl, r, by - 11, th)
+	u.allow_r = Rect{r.x + r.w - 18 - ok_w, by, ok_w, 28}
+	u.deny_r = Rect{u.allow_r.x - 8 - no_w, by, no_w, 28}
 	draw_ff_button(dl, u.deny_r, t[.Deny], .Outline, th, .Compact, rect_contains(u.deny_r, mx, my), false, false)
 	draw_ff_button(dl, u.allow_r, t[.Allow], .Primary, th, .Compact, rect_contains(u.allow_r, mx, my), false, false)
 	return false

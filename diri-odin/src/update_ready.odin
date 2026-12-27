@@ -546,7 +546,9 @@ un_draw_entry :: proc(dl: ^Draw_List, r: Rect, th: ^Theme, loc: Locale, mx, my: 
 un_draw_words :: proc(dl: ^Draw_List, r: Rect, tx, ty: f32, th: ^Theme, loc: Locale, mx, my: f32, blocked: bool, a, g: f32) {
 	n := &g_un
 	P := n.open_r
-	draw_rect(dl, r, un_a(th.hover_fill, a * clamp(g * 3, 0, 1)), un_mix(10, UN_RADIUS, clamp(g, 0, 1)))
+	if !skin_draw_card(dl, r, th, false, a * clamp(g * 3, 0, 1), un_mix(10, UN_RADIUS, clamp(g, 0, 1))) {
+		draw_rect(dl, r, un_a(th.hover_fill, a * clamp(g * 3, 0, 1)), un_mix(10, UN_RADIUS, clamp(g, 0, 1)))
+	}
 	old := clip_push(dl, r)
 	defer dl.clip = old
 
@@ -596,13 +598,19 @@ un_draw_buttons :: proc(dl: ^Draw_List, x, y, max_w, h: f32, th: ^Theme, loc: Lo
 	lp := n.press == .Later ? n.press_sp.value : 0
 
 	gs := rect_scale_center(gr, 1 - 0.04 * gp)
-	fill := th.active_fill
-	if ghov do fill = th.pressed_fill
-	draw_rect(dl, gs, un_a(fill, a), gs.h * 0.5)
-	draw_text_center(dl, go, gr, UN_PT, un_a(th.text, a))
+	if skin_draw_button(dl, gs, gs.h * 0.5, th, .Primary, ghov, n.press == .Restart, -1.0) {
+		draw_text_center(dl, go, gr, UN_PT, un_a(skin_primary_btn_fg(th), a), .Medium)
+	} else {
+		fill := th.active_fill
+		if ghov do fill = th.pressed_fill
+		draw_rect(dl, gs, un_a(fill, a), gs.h * 0.5)
+		draw_text_center(dl, go, gr, UN_PT, un_a(th.text, a))
+	}
 	ls := rect_scale_center(lr, 1 - 0.04 * lp)
-	if lhov do draw_rect(dl, ls, un_a(th.hover_fill, a), ls.h * 0.5)
-	draw_text_center(dl, later, lr, UN_PT, un_a(lhov ? th.text : th.text_secondary, a))
+	if !skin_draw_button(dl, ls, ls.h * 0.5, th, .Secondary, lhov, n.press == .Later, -1.0) {
+		if lhov do draw_rect(dl, ls, un_a(th.hover_fill, a), ls.h * 0.5)
+	}
+	draw_text_center(dl, later, lr, UN_PT, un_a((lhov || theme_skin(th).button_style != .Flat) ? th.text : th.text_secondary, a))
 	return lr.x + lr.w - x
 }
 

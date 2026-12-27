@@ -1572,6 +1572,7 @@ journal_push_undo :: proc(d: ^Daemon, orig_idx: int, th: Store_Thread) {
 journal_daemon_close_at :: proc(d: ^Daemon, i: int) -> (kept: bool) {
 	th := &d.state.threads[i]
 	if th.closed_bg do return true
+	bg_compact_cancel(d, th.id) // bg_compaction.odin
 	_ = auto_resume_let_go(th)
 	working := daemon_find_job(d, th.id) >= 0
 	journal_daemon_close_record(d, th, working)

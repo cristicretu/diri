@@ -193,6 +193,7 @@ daemon_handoff_write_json :: proc(d: ^Daemon, sb: ^strings.Builder) {
 	}
 	strings.write_byte(sb, ']')
 	handoff_write_closed(d, sb)
+	bg_compact_handoff_write(d, sb) // bg_compaction.odin
 	dterm_handoff_write(sb, &g_dterm_handoff_fds) // dterm_daemon.odin: terminal masters + saved screens
 	phone_handoff_write(sb) // phone_net.odin
 	strings.write_byte(sb, '}')
@@ -248,6 +249,7 @@ handoff_fds :: proc(d: ^Daemon, out: ^[dynamic]i32) {
 		if tj.stdout_fd >= 0 do append(out, tj.stdout_fd)
 		if tj.stderr_fd >= 0 do append(out, tj.stderr_fd)
 	}
+	bg_compact_handoff_fds(d, out) // bg_compaction.odin
 }
 
 // Runs `<exe> --handoff-caps` and returns the handoff version and build it reports.
@@ -516,6 +518,7 @@ daemon_handoff_adopt :: proc(d: ^Daemon, data: []u8) -> int {
 	}
 
 	if known do handoff_adopt_closed(d, root)
+	bg_compact_handoff_adopt(d, root, known, handoff_adopt_fd) // bg_compaction.odin
 	if rv, ok := root["reap_pids"].(json.Array); ok {
 		for v in rv {
 			if p, is_n := v.(json.Integer); is_n && p > 0 do append(&d.reap_pids, i32(p))
@@ -660,6 +663,7 @@ daemon_handoff_handle_op :: proc(d: ^Daemon, client_fd: i32, op: string, obj: js
 			j.stopped_by_user = true
 			diri_proc_kill_group(j.pid)
 		}
+		bg_compact_cancel(d) // bg_compaction.odin: never leave compaction forks running on shutdown
 		daemon_save_state(d, now = true)
 		if save_kept_any() do _ = save_kept_retry(now = true)
 		d.quit_requested = true

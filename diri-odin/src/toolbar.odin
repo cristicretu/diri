@@ -91,8 +91,10 @@ toolbar_git_runs :: proc(dl: ^Draw_List, g: Toolbar_Git, x, cy, max_w: f32, th: 
 	nums := (len(a) > 0 ? 8 + aw + 4 + dw : 0) + (len(p) > 0 ? 8 + pw : 0)
 	bw := min(measure_text(g.branch, TOOLBAR_GIT_PT, .Regular), max(24, max_w - 17 - nums))
 	if draw {
-		draw_ui_icon(dl, .Git_Branch_02, x + 6, cy, 13.0, th.text_muted)
-		draw_text_ellipsized(dl, g.branch, x + 17, box, bw + 1, TOOLBAR_GIT_PT, th.text_secondary, .Regular)
+		tb_sec := skin_titlebar_fg(th, th.text_secondary)
+		tb_mut := skin_toolbar_has_dark_bg(th) ? Color{tb_sec[0], tb_sec[1], tb_sec[2], 0.82} : th.text_muted
+		draw_ui_icon(dl, .Git_Branch_02, x + 6, cy, 13.0, tb_mut)
+		draw_text_ellipsized(dl, g.branch, x + 17, box, bw + 1, TOOLBAR_GIT_PT, tb_sec, .Regular)
 	}
 	cx := x + 17 + bw
 	if len(a) > 0 {
@@ -128,7 +130,9 @@ toolbar_draw_branch :: proc(dl: ^Draw_List, app: ^App_State, r: Rect, hov, open:
 		ws_pop_draw_button(dl, app, r, hov, open, links, th) // ws_popover.odin
 		return
 	}
-	if hov || open do draw_rect(dl, r, th.hover_fill, 7.0)
+	if !skin_draw_button(dl, r, r.h * 0.5, th, .Secondary, hov, open, -1.0) {
+		if hov || open do draw_rect(dl, r, th.hover_fill, 7.0)
+	}
 	_ = toolbar_git_runs(dl, g, r.x + 10, r.y + r.h * 0.5, r.w - 20, th, true)
 	if links > 0 do draw_rect(dl, Rect{r.x + r.w - 6, r.y + 4, 4, 4}, th.status_active, 2)
 	tip_hov(hov && !open, r, tr(app.locale, .Tip_Workspace))
@@ -148,16 +152,20 @@ toolbar_pane_header :: proc(
 ) -> (anim: bool) {
 	if ai < 0 || ai >= app.agent_count do return false
 	a := &app.agents[ai]
-	cy := y + h * 0.5
+	// Top-row headers share the toolbar center (toolbar_row_center_y) so icons & titles
+	// line up on the exact same vertical rail as sidebar nav buttons.
+	cy := (y <= shell_top_y() + 0.5) ? toolbar_row_center_y() : (y + h * 0.5)
 	x := x_in
 	working := row_working(a)
+	tb_fg := skin_titlebar_fg(th, focused ? th.text : th.text_muted)
+	tb_mut := skin_toolbar_has_dark_bg(th) ? Color{tb_fg[0], tb_fg[1], tb_fg[2], 0.80} : th.text_muted
 	if working {
 		// Animates in the drawn scene (mark_patterns.odin): no frames requested.
-		draw_working_mark(dl, x + 7, cy, app.elapsed_sec, focused ? th.text_secondary : th.text_muted)
+		draw_working_mark(dl, x + 7, cy, app.elapsed_sec, skin_toolbar_has_dark_bg(th) ? tb_fg : (focused ? th.text_secondary : th.text_muted))
 	} else if slot < MAX_SPLIT_PANES {
-		split_draw_mark(dl, app, ai, x + 7, cy, th, focused ? th.text : th.text_muted) // split_motion.odin
+		split_draw_mark(dl, app, ai, x + 7, cy, th, tb_fg) // split_motion.odin
 	} else {
-		draw_kind_icon(dl, app, ai, x + 7, cy, th, focused ? th.text : th.text_muted) // canvas.odin
+		draw_kind_icon(dl, app, ai, x + 7, cy, th, tb_fg) // canvas.odin
 	}
 	x += TOOLBAR_MARK_W
 	// A long name at the top of a split stops short, so there is always window to take hold of beside it.
@@ -170,18 +178,27 @@ toolbar_pane_header :: proc(
 	ebuf: [32]u8
 	label, elapsed := agent_activity_display(app, ai, ebuf[:]) // agent_activity.odin
 	ax := bc_trail_right(slot, x) + TOOLBAR_ACTIVITY_GAP
+	if skin_has_progress_bar(th) && ax + 68 <= right {
+		_ = skin_draw_progress_bar(dl, Rect{ax, cy - 5.5, 58, 11}, th, app.elapsed_sec)
+		ax += 66
+		anim = true
+	}
 	lw := measure_text(label, TOOLBAR_GIT_PT, .Regular)
 	if ax + lw > right do return
 	box := Rect{ax, cy - 10, lw + 2, 20}
-	draw_text_ellipsized(dl, label, ax, box, lw + 2, TOOLBAR_GIT_PT, th.text_muted, .Regular)
+	if theme_skin(th).titlebar_halo {
+		skin_draw_etched_text(dl, label, ax, box, lw + 2, TOOLBAR_GIT_PT, th.text, .Regular, th)
+	} else {
+		draw_text_ellipsized(dl, label, ax, box, lw + 2, TOOLBAR_GIT_PT, tb_mut, .Regular)
+	}
 	if len(elapsed) == 0 do return
 	mbuf: [40]u8
 	meta := fmt.bprintf(mbuf[:], "· %s", elapsed)
 	mx0 := ax + lw + 6
 	mw := measure_text(meta, TOOLBAR_GIT_PT, .Tabular)
 	if mx0 + mw > right do return
-	mcol := th.text_muted
-	mcol[3] *= 0.6
+	mcol := tb_mut
+	mcol[3] *= 0.72
 	draw_text_ellipsized(dl, meta, mx0, Rect{mx0, cy - 10, mw + 2, 20}, mw + 2, TOOLBAR_GIT_PT, mcol, .Tabular)
 	return
 }

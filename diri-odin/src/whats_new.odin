@@ -872,15 +872,24 @@ whats_new_draw :: proc(dl: ^Draw_List, app: ^App_State, th: ^Theme, width, heigh
 	draw_surface(dl, pr, 5, 16.0, th, 3)
 	old := clip_push(dl, pr)
 	defer dl.clip = old
+	if theme_skin(th).chrome_material == .Aero_Glass {
+		skin_draw_dialog_aero_header(dl, pr, 54.0, th)
+	}
 
-	tr_ := Rect{panel.x + WN_PAD, panel.y + 14, panel.w - WN_PAD * 2 - 44, 28}
-	draw_text_ellipsized(dl, tr(loc, .Whats_New), tr_.x, tr_, tr_.w, 17.0, th.text, .Medium)
-	g_wn.close_r = Rect{panel.x + panel.w - 46, panel.y + 17, 30, 22}
+	tr_ := Rect{panel.x + WN_PAD, panel.y + 14, panel.w - WN_PAD * 2 - 52, 28}
+	skin_draw_etched_text(dl, tr(loc, .Whats_New), tr_.x, tr_, tr_.w, 16.0, th.text, theme_skin(th).etched_chrome_text ? .Semibold : .Medium, th)
+	g_wn.close_r = Rect{panel.x + panel.w - 46, panel.y + 16, 30, 22}
 	chov := rect_contains(g_wn.close_r, mx, my)
-	draw_rect(dl, g_wn.close_r, chov ? th.active_fill : th.hover_fill, 11.0, th.border, 1.0)
-	draw_text_center(dl, "Esc", g_wn.close_r, 10.5, chov ? th.text : th.text_muted, .Regular)
+	if !skin_draw_dialog_close(dl, pr, g_wn.close_r, chov, th) {
+		if !skin_draw_button(dl, g_wn.close_r, g_wn.close_r.h * 0.5, th, .Secondary, chov, false, -1.0) {
+			draw_rect(dl, g_wn.close_r, chov ? th.active_fill : th.hover_fill, 11.0, th.border, 1.0)
+		}
+		draw_text_center(dl, "Esc", g_wn.close_r, 10.5, (chov || theme_skin(th).button_style != .Flat) ? th.text : th.text_muted, .Regular)
+	}
 	tip(g_wn.close_r, tr(loc, .Tip_Close), "Esc", 0, covered)
-	draw_rect(dl, Rect{panel.x, vp.y - 1, panel.w, 1}, th.border)
+	if theme_skin(th).chrome_material != .Aero_Glass {
+		draw_rect(dl, Rect{panel.x, vp.y - 1, panel.w, 1}, th.border)
+	}
 
 	words_interact_reset(&g_wn_wi, g_wn.scroll, vp)
 	g_wn.page_r = {}
@@ -907,7 +916,11 @@ whats_new_draw :: proc(dl: ^Draw_List, app: ^App_State, th: ^Theme, width, heigh
 		if i >= len(g_wn.tops) do break
 		y := vp.y + g_wn.tops[i] - g_wn.scroll
 		if y > vp.y + vp.h || y + g_wn.heights[i] < vp.y do continue
-		if i > 0 do draw_rect(dl, Rect{vp.x + WN_PAD, y - WN_GAP * 0.5, col, 1}, th.border)
+		if i > 0 {
+			if !skin_draw_groove(dl, vp.x + WN_PAD, y - WN_GAP * 0.5, col, th) {
+				draw_rect(dl, Rect{vp.x + WN_PAD, y - WN_GAP * 0.5, col, 1}, th.border)
+			}
+		}
 		_ = wn_release_draw(dl, app, &r, i, vp.x + WN_PAD, y, col, th, mx, my)
 	}
 	return anim

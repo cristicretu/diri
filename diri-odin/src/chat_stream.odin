@@ -212,7 +212,17 @@ chat_draw_stream :: proc(
 			carried := bh > 0 && home_send_take_bubble(live.id, mi, m.text, br, tx, br.y + 9, u_wrap, v.sm.body_pt, lh, u_disp, m.attachments[:], u_fold, view = v.vp)
 			if carried do any_pending_or_carried = true
 			if bh > 0 do cmd_names_want(app, live, m) // command_pill.odin
-			if bh > 0 && !carried do draw_surface(dl, br, 2, USER_BUBBLE_R, th, 0)
+			if bh > 0 && !carried {
+				if sp := theme_skin(th); sp.id != .Default {
+					ur := min(f32(8.0), sp.card_radius)
+					draw_rect(dl, br, sp.user_bubble_bg, ur, sp.user_bubble_border, 1.0)
+					if sp.chrome_material == .Aero_Glass && br.w > 6 && br.h > 6 {
+						draw_rect(dl, rect_inset(br, 1.0), Color{}, max(0, ur - 1.0), Color{1, 1, 1, 0.85}, 1.0)
+					}
+				} else {
+					draw_surface(dl, br, 2, USER_BUBBLE_R, th, 0)
+				}
+			}
 			if bh > 0 && !carried {
 				user_bubble_draw_content(dl, br, m.text, u_disp, m.attachments[:], ZOOM_KEY_CHAT | v.zoom << 40 | u64(mi) << 8, tx, br.y + 9, u_wrap, v.sm.body_pt, lh, u_fold, th, v.wi, v.sel, focused ? mi : -1, blocked ? -1e6 : mx, blocked ? -1e6 : my)
 			}

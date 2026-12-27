@@ -53,7 +53,11 @@ bc_metrics :: proc(tier: Size_Tier) -> Bc_Metrics {
 }
 
 // The weight each crumb's label is measured and drawn in.
-bc_style :: #force_inline proc(kind: Bc_Kind) -> Font_Style { return kind == .Current ? .Medium : .Regular }
+bc_style :: #force_inline proc(kind: Bc_Kind) -> Font_Style {
+	if kind != .Current do return .Regular
+	sp := active_skin_spec()
+	return (sp.chrome_material == .Classic_Bevel && sp.caption_bar_h <= 0.5) ? .Bold : .Medium
+}
 
 // Width of a crumb with nothing cut. Links carry the trailing slash; the current crumb keeps full
 // padding.
@@ -231,23 +235,31 @@ bc_menu_open_for :: proc(app: ^App_State, slot: int) -> bool {
 bc_draw_crumb :: proc(dl: ^Draw_List, c: ^Bc_Crumb, m: Bc_Metrics, th: ^Theme, link_t: f32, dimmed: bool) {
 	if c.r.w <= 0.5 do return
 	cy := c.r.y + c.r.h * 0.5
+	tb_text := skin_titlebar_fg(th, th.text)
+	tb_muted := skin_toolbar_has_dark_bg(th) ? Color{tb_text[0], tb_text[1], tb_text[2], 0.78} : th.text_muted
 	switch c.kind {
 	case .Current:
-		col := dimmed ? th.text_muted : th.text
+		col := dimmed ? tb_muted : tb_text
+		sp := theme_skin(th)
+		style: Font_Style = (sp.chrome_material == .Classic_Bevel && sp.caption_bar_h <= 0.5) ? .Bold : .Medium
 		label := c.label
-		if c.cut && c.agent >= 0 && int(c.agent) < g_app.agent_count do label = split_short_name(&g_app, int(c.agent), label, c.text_w, m.text_pt, .Medium) // split_motion.odin
-		draw_text_ellipsized(dl, label, c.r.x + m.pad, c.r, c.text_w, m.text_pt, col, .Medium)
+		if c.cut && c.agent >= 0 && int(c.agent) < g_app.agent_count do label = split_short_name(&g_app, int(c.agent), label, c.text_w, m.text_pt, style) // split_motion.odin
+		if theme_skin(th).titlebar_halo && !dimmed {
+			skin_draw_etched_text(dl, label, c.r.x + m.pad, c.r, c.text_w, m.text_pt, col, style, th)
+		} else {
+			draw_text_ellipsized(dl, label, c.r.x + m.pad, c.r, c.text_w, m.text_pt, col, style)
+		}
 		return
 	case .Project, .Ancestor:
-		col := bc_mix(th.text_muted, th.text, link_t)
+		col := bc_mix(tb_muted, tb_text, link_t)
 		draw_text_ellipsized(dl, c.label, c.r.x + m.pad, c.r, c.text_w, m.text_pt, col, .Regular)
 	case .Ellipsis:
-		col := bc_mix(th.text_muted, th.text, link_t)
+		col := bc_mix(tb_muted, tb_text, link_t)
 		draw_ui_icon(dl, .Dots_Horizontal, c.r.x + m.pad + m.more_sz * 0.5, cy, m.more_sz, col)
 	}
 	sw := measure_text("/", m.text_pt, .Regular)
 	sx := c.r.x + c.r.w - m.pad_sep - m.sep * 0.5 - sw * 0.5
-	draw_text_ellipsized(dl, "/", sx, c.r, sw + 2, m.text_pt, bc_alpha(th.text_muted, 0.5), .Regular)
+	draw_text_ellipsized(dl, "/", sx, c.r, sw + 2, m.text_pt, bc_alpha(tb_muted, 0.65), .Regular)
 }
 
 // Builds the trail for session `agent_idx`. Shared by the live header and the tests/probe.
@@ -504,10 +516,12 @@ bc_menu_draw :: proc(dl: ^Draw_List, app: ^App_State, th: ^Theme, roving: i32, s
 	for i in 0 ..< mn.count {
 		ir := bc_menu_item_rect(i)
 		rov := roving == i32(i)
-		if rov do draw_rect(dl, ir, th.hover_fill, 8.0)
+		if rov {
+			if !skin_draw_menu_row(dl, ir, th, true, 8.0) do draw_rect(dl, ir, th.hover_fill, 8.0)
+		}
 		ai := int(mn.agents[i])
 		if ai < 0 || ai >= app.agent_count do continue
-		draw_text_ellipsized(dl, agent_title(&app.agents[ai], app.locale), ir.x + 10, ir, max(0, ir.w - 20), m.text_pt - 1, rov ? th.text : th.text_secondary, .Regular)
+		draw_text_ellipsized(dl, agent_title(&app.agents[ai], app.locale), ir.x + 10, ir, max(0, ir.w - 20), m.text_pt - 1, skin_selection_fg(th, rov, rov ? th.text : th.text_secondary), .Regular)
 	}
 }
 
@@ -523,7 +537,9 @@ bc_draw_static :: proc(dl: ^Draw_List, x, y, h, max_w: f32, project_lbl, current
 	if name != nil && lay.n > 0 { // it can be taken hold of: it lights as the other names do
 		last := lay.crumbs[lay.n - 1].r
 		name^ = {x - TOOLBAR_MARK_W - 4, last.y, last.x + last.w - x + TOOLBAR_MARK_W + 4, last.h} // with its icon and project
-		if rect_contains(name^, mx, my) do draw_rect(dl, last, th.hover_fill, 7)
+		if rect_contains(name^, mx, my) {
+			if !skin_draw_hover_row(dl, last, 7, th) do draw_rect(dl, last, th.hover_fill, 7)
+		}
 	}
 	for i in 0 ..< lay.n do bc_draw_crumb(dl, &lay.crumbs[i], m, th, 0, dimmed)
 	return lay.n > 0 ? lay.crumbs[0].r : {}

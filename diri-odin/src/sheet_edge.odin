@@ -11,6 +11,7 @@ SHEET_RADIUS :: f32(14)
 
 // The sheet inside its outline, as drawn: past the window's edges off macOS (sheet_drawn_rect).
 sheet_inside :: proc(sheet: Rect, width, height: f32) -> Rect {
+	if skin_flush_sheet() do return sheet
 	r := sheet_drawn_rect(sheet, width, height)
 	return Rect{r.x + 1, r.y + 1, r.w - 2, r.h - 2}
 }
@@ -18,8 +19,8 @@ sheet_inside :: proc(sheet: Rect, width, height: f32) -> Rect {
 // Rounds the square fills drawn since `q0` where they reach a corner of `inside`: each becomes the
 // whole rounded shape, seen only through the fill's own rect.
 sheet_round_fills :: proc(dl: ^Draw_List, q0: i32, inside: Rect) {
-	rad := SHEET_RADIUS - 1
-	if inside.w < rad * 2 || inside.h < rad * 2 do return
+	rad := active_skin_spec().sheet_radius - 1
+	if rad <= 0 || inside.w < rad * 2 || inside.h < rad * 2 do return
 	x0, x1 := inside.x + rad, inside.x + inside.w - rad
 	y0, y1 := inside.y + rad, inside.y + inside.h - rad
 	for i in q0 ..< dl.count {

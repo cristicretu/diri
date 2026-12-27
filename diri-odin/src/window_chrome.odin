@@ -78,7 +78,9 @@ chrome_zoom :: proc() -> f32 { return (g_app.ui_zoom >= 0.70 && g_app.ui_zoom <=
 // Space around the sheet. Off macOS the sheet runs to the window's edges, as both desktops' own
 // apps do, so the buttons sit in its corner and a throw of the pointer still hits them.
 SHELL_INSET_MAC :: f32(8.0)
-shell_inset :: proc() -> f32 { return chrome_mac() ? SHELL_INSET_MAC : 0 }
+shell_inset :: proc() -> f32 { return chrome_mac() && !skin_flush_sheet() ? SHELL_INSET_MAC : 0 }
+// Top y where the sheet and sidebar toolbar start (below a dedicated OS caption bar when active).
+shell_top_y :: proc() -> f32 { return max(shell_inset(), skin_caption_bar_h()) }
 
 // ── The window's buttons ─────────────────────────────────────────────────────
 // Windows: 46 wide and as tall as the row, flush with the corner, as Terminal and Edge draw them.
@@ -89,7 +91,7 @@ CAPTION_W_LINUX :: f32(36.0)
 CAPTION_EDGE_LINUX :: f32(6.0)
 
 chrome_lane_w :: proc() -> f32 {
-	if chrome_mac() || g_chrome.count <= 0 do return 0
+	if chrome_mac() || g_chrome.count <= 0 || skin_caption_bar_h() > 0.5 do return 0
 	n := f32(g_chrome.count)
 	return (g_chrome.kind == .Windows ? n * CAPTION_W_WINDOWS : n * CAPTION_W_LINUX + CAPTION_EDGE_LINUX) / chrome_zoom()
 }
@@ -106,6 +108,18 @@ chrome_over_sidebar :: proc(side: Sidebar_Side) -> bool {
 chrome_button_rects :: proc(width: f32) -> (r: [4]Rect, n: int) {
 	if chrome_mac() do return
 	n = clamp(int(g_chrome.count), 0, 4)
+	if skin_caption_bar_h() > 0.5 {
+		mini_r, max_r, close_r := skin_caption_btn_rects(width)
+		for i in 0 ..< n {
+			switch g_chrome.order[i] {
+			case .Minimize: r[i] = mini_r
+			case .Maximize: r[i] = max_r
+			case .Close:    r[i] = close_r
+			case .None:
+			}
+		}
+		return
+	}
 	lane, h, z := chrome_lane_w(), toolbar_row_height(toolbar_row_center_y()), chrome_zoom()
 	w := (g_chrome.kind == .Windows ? CAPTION_W_WINDOWS : CAPTION_W_LINUX) / z
 	edge := g_chrome.kind == .Linux ? CAPTION_EDGE_LINUX / z : 0
@@ -123,13 +137,124 @@ chrome_draw :: proc(dl: ^Draw_List, th: ^Theme, width: f32) {
 	if chrome_mac() do return
 	rects, n := chrome_button_rects(width)
 	when ODIN_OS != .Darwin do diri_os_set_caption_rects(cast([^]f32)&rects[0], i32(n))
-	if n == 0 do return
+	if n == 0 || skin_caption_bar_h() > 0.5 do return
 	z, scale := chrome_zoom(), max(diri_os_pixel_scale(), 0.5)
 	px := max(1, math.round(scale / z)) / scale // one line of the system's own weight
 	snap :: proc(v, scale: f32) -> f32 { return math.round(v * scale) / scale }
 	old := dl.clip
 	dl.clip = {}
 	defer dl.clip = old
+	sp := theme_skin(th)
+	if sp.traffic_style == .Classic_Win95 {
+		face := sp.chrome_bg[3] > 0.01 ? sp.chrome_bg : surface_color(th, 0)
+		bw := f32(18.0) / z
+		bh := f32(16.0) / z
+		for i in 0 ..< n {
+			b, r := g_chrome.order[i], rects[i]
+			if b == .None do continue
+			cx, cy := r.x + r.w * 0.5, r.y + r.h * 0.5
+			if g_chrome.kind == .Linux {
+				w := CAPTION_W_LINUX / z
+				cx = g_chrome.left ? r.x + r.w - w * 0.5 : r.x + w * 0.5
+			}
+			br := Rect{cx - bw * 0.5, cy - bh * 0.5, bw, bh}
+			hov, down := g_chrome.hover == b, g_chrome.pressed == b
+			c := hov && !down ? Color{min(1.0, face[0] + 0.05), min(1.0, face[1] + 0.05), min(1.0, face[2] + 0.05), 1.0} : face
+			skin_draw_bevel_box(dl, br, c, sp, sunken = down)
+			ink := Color{0, 0, 0, 1}
+			switch b {
+			case .Close:
+				draw_ui_icon(dl, .X_Close, cx, cy, 9.0 / z, ink)
+			case .Minimize:
+				draw_rect(dl, Rect{cx - 4.0 / z, cy + 3.0 / z, 8.0 / z, 1.5 / z}, ink, 0)
+			case .Maximize:
+				mr := Rect{cx - 4.2 / z, cy - 3.8 / z, 8.4 / z, 7.6 / z}
+				draw_rect(dl, mr, {}, 0, ink, 1.1 / z)
+				draw_rect(dl, Rect{mr.x, mr.y, mr.w, 2.0 / z}, ink, 0)
+			case .None:
+			}
+		}
+		return
+	}
+	if sp.traffic_style == .Aero_Caption {
+		// Authentic Windows 7 Aero joined top-anchored caption capsule:
+		// Minimize (31pt), Maximize (31pt), and wider glossy Ruby-Red Close (49pt) flush with top edge.
+		h_cap := f32(21.0) / z
+		w_std := f32(31.0) / z
+		w_cls := f32(49.0) / z
+		total_w: f32 = 0
+		for i in 0 ..< n {
+			b := g_chrome.order[i]
+			if b == .None do continue
+			total_w += (b == .Close) ? w_cls : w_std
+		}
+		edge := f32(6.0) / z
+		x_cur := g_chrome.left ? edge : (width - edge - total_w)
+		aero_rects: [4]Rect
+		hov_idx, press_idx := -1, -1
+		for i in 0 ..< n {
+			b := g_chrome.order[i]
+			bw := (b == .Close) ? w_cls : w_std
+			aero_rects[i] = Rect{x_cur, 0, bw, h_cap}
+			if g_chrome.hover == b && b != .None do hov_idx = i
+			if g_chrome.pressed == b && b != .None do press_idx = i
+			x_cur += bw
+		}
+		when ODIN_OS != .Darwin do diri_os_set_caption_rects(cast([^]f32)&aero_rects[0], i32(n))
+		skin_draw_aero_caption_cluster(dl, aero_rects[:n], g_chrome.order[:n], g_chrome.active, hov_idx, press_idx, g_chrome.maximized, z, scale, flush_top = true)
+		return
+	}
+	if sp.traffic_style == .Aqua_Orb {
+		hov_any := g_chrome.hover != .None || g_chrome.pressed != .None
+		inactive_f: f32 = (g_chrome.active || hov_any) ? 0.0 : 1.0
+		diam := (sp.traffic_orb_diam > 0 ? sp.traffic_orb_diam : 15.5) / z
+		r_half := diam * 0.5
+		for i in 0 ..< n {
+			b, r := g_chrome.order[i], rects[i]
+			if b == .None do continue
+			cx, cy := r.x + r.w * 0.5, r.y + r.h * 0.5
+			if g_chrome.kind == .Linux {
+				w := CAPTION_W_LINUX / z
+				cx = g_chrome.left ? r.x + r.w - w * 0.5 : r.x + w * 0.5
+			}
+			fill, rim, sym: Color
+			switch b {
+			case .Close:
+				fill, rim, sym = rgba_hex(0xEE4B44), rgba_hex(0x8E251F), Color{0.18, 0.08, 0.06, 0.80}
+			case .Minimize:
+				fill, rim, sym = rgba_hex(0xF6B635), rgba_hex(0x9A6A16), Color{0.34, 0.22, 0.02, 0.82}
+			case .Maximize:
+				fill, rim, sym = rgba_hex(0x66C949), rgba_hex(0x2F791F), Color{0.06, 0.28, 0.04, 0.82}
+			case .None:
+				continue
+			}
+			orb_r := Rect{cx - r_half, cy - r_half, diam, diam}
+			draw_shadow(dl, orb_r, r_half, 2.0, 0.9, Color{0, 0, 0, 0.24})
+			draw_push(dl, Quad{
+				x = orb_r.x, y = orb_r.y, w = orb_r.w, h = orb_r.h,
+				r = fill[0], g = fill[1], b = fill[2], a = 1.0,
+				border_r = rim[0], border_g = rim[1], border_b = rim[2], border_a = 1.0,
+				corner_radius = r_half,
+				kind = QUAD_SKIN_GEL,
+				u0 = 3.0, v0 = inactive_f, u1 = 3.0, v1 = inactive_f,
+			})
+			if hov_any {
+				bar_w := diam * 0.48
+				bar_t := max(1.3 / z, diam * 0.105)
+				switch b {
+				case .Close:
+					draw_ui_icon(dl, .X_Close, cx, cy, diam * 0.56, sym)
+				case .Minimize:
+					draw_rect(dl, Rect{cx - bar_w * 0.5, cy - bar_t * 0.5, bar_w, bar_t}, sym, 0.5)
+				case .Maximize:
+					draw_rect(dl, Rect{cx - bar_w * 0.5, cy - bar_t * 0.5, bar_w, bar_t}, sym, 0.5)
+					draw_rect(dl, Rect{cx - bar_t * 0.5, cy - bar_w * 0.5, bar_t, bar_w}, sym, 0.5)
+				case .None:
+				}
+			}
+		}
+		return
+	}
 	for i in 0 ..< n {
 		b, r := g_chrome.order[i], rects[i]
 		hov, down := g_chrome.hover == b, g_chrome.pressed == b
@@ -210,8 +335,9 @@ traffic_lights_inset :: proc() -> f32 {
 	return right > 0 ? right + TRAFFIC_LIGHTS_GAP : 0
 }
 
-// Right edge of the macOS lights in logical points; 0 in full screen, where there are none.
+// Right edge of the macOS lights in logical points; 0 in full screen or when a dedicated caption bar owns them.
 traffic_lights_right :: proc() -> f32 {
+	if skin_caption_bar_h() > 0.5 do return 0
 	right := diri_os_traffic_lights_right()
 	// Headless or not yet positioned: where position_traffic_lights will put them.
 	if right < 0 do right = (traffic_lights_left() + TRAFFIC_LIGHTS_W) / chrome_zoom()
@@ -220,6 +346,7 @@ traffic_lights_right :: proc() -> f32 {
 
 // Where a closed left sidebar's toggle must start, clear of the buttons on that side.
 chrome_left_clear :: proc() -> f32 {
+	if skin_caption_bar_h() > 0.5 do return 8.0 // aligns 20pt bevel button (at +4px) flush with Search/New at x=12
 	if !chrome_mac() do return traffic_lights_inset()
 	right := traffic_lights_right()
 	// Full screen: the glyph starts where a header's text would, 14 into the sheet.
@@ -252,6 +379,7 @@ TITLEBAR_H_WINDOWS :: f32(40.0)
 TITLEBAR_H_LINUX :: f32(46.0)
 
 toolbar_row_center_y :: proc() -> f32 {
+	if cap_h := skin_caption_bar_h(); cap_h > 0.5 do return cap_h + 16.0
 	switch g_chrome.kind {
 	case .Mac:
 	case .Windows: return TITLEBAR_H_WINDOWS * 0.5
@@ -262,14 +390,14 @@ toolbar_row_center_y :: proc() -> f32 {
 
 // Height of the toolbar row inside the sheet: symmetric about the centre.
 toolbar_row_height :: proc(center_y: f32) -> f32 {
-	return max(32.0, (center_y - shell_inset()) * 2.0)
+	return max(32.0, (center_y - shell_top_y()) * 2.0)
 }
 
 // Top of the sidebar's first row (Search): one gap below the toolbar row, on every platform and
 // both sides. The toolbar row over the sidebar belongs to the window (its buttons and the sidebar
 // toggle), so the sidebar starts at the same height wherever it is.
 sidebar_first_row_top :: proc(side_t, row_h: f32) -> f32 {
-	return shell_inset() + toolbar_row_height(toolbar_row_center_y()) + SIDEBAR_BELOW_TOOLBAR_GAP
+	return shell_top_y() + toolbar_row_height(toolbar_row_center_y()) + SIDEBAR_BELOW_TOOLBAR_GAP
 }
 
 // Clamp a header's leading content x so the leftmost header never starts under the window's buttons.
@@ -281,6 +409,8 @@ header_content_x :: proc(want_x: f32) -> f32 {
 
 @(test)
 test_header_clear_of_traffic_lights :: proc(t: ^testing.T) {
+	sync.mutex_lock(&g_dterm_test_mu)
+	defer sync.mutex_unlock(&g_dterm_test_mu)
 	when ODIN_OS != .Darwin do return // their buttons are tested below
 	inset := traffic_lights_inset()
 	testing.expect(t, inset >= 70.0, "headless fallback reserves the traffic lights")

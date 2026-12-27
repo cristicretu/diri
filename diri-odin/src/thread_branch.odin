@@ -83,9 +83,9 @@ store_thread_branch_clone :: proc(src: ^Store_Thread, keep: int, new_id, title: 
 		claude_modes = src.claude_modes,
 	}
 	for i in 0 ..< k do append(&t.messages, store_message_clone(&src.messages[i]))
-	if sid := fork_native_sid(src, k); len(sid) > 0 {
+	if sid, prov := fork_native_sid_with_provider(src, k); len(sid) > 0 {
 		t.fork_from_sid = strings.clone(sid)
-		t.last_provider = .Claude
+		t.last_provider = prov
 	} else if csid, last_tid, rev := codex_fork_native(src, k); len(csid) > 0 {
 		t.codex_fork_from_sid = strings.clone(csid)
 		t.codex_fork_last_turn_id = strings.clone(last_tid)
@@ -187,15 +187,21 @@ codex_fork_parent_rewound :: proc(d: ^Daemon, sid: string, kept: []Store_Message
 	}
 }
 
-// The Claude conversation a copy of messages[:keep] can branch off: only one that ends where the copy
-// does, with Claude as the last to answer. "" = none.
+// The Claude or Gemini conversation a copy of messages[:keep] can branch off: only one that ends
+// where the copy does, with Claude or Gemini as the last to answer. "" = none.
 fork_native_sid :: proc(src: ^Store_Thread, keep: int) -> string {
-	if keep == 0 || keep != len(src.messages) || len(src.host) > 0 do return "" // the copy runs here, not on the host
-	if src.running do return "" // its last turn is not finished
-	if src.messages[keep - 1].from_user do return ""
-	if p, ok := src.last_provider.?; !ok || p != .Claude do return ""
-	sid, _ := thread_resume_sid(src, .Claude)
+	sid, _ := fork_native_sid_with_provider(src, keep)
 	return sid
+}
+
+fork_native_sid_with_provider :: proc(src: ^Store_Thread, keep: int) -> (string, Agent_Provider) {
+	if keep == 0 || keep != len(src.messages) || len(src.host) > 0 do return "", .Claude // the copy runs here, not on the host
+	if src.running do return "", .Claude // its last turn is not finished
+	if src.messages[keep - 1].from_user do return "", .Claude
+	p, ok := src.last_provider.?
+	if !ok || (p != .Claude && p != .Gemini) do return "", .Claude
+	sid, _ := thread_resume_sid(src, p)
+	return sid, p
 }
 
 // A line of the running turn names a conversation. A branch takes it as its own once Claude answers
@@ -362,6 +368,7 @@ daemon_handle_branch_thread :: proc(d: ^Daemon, obj: json.Object) {
 		inject_at(&d.state.threads, tidx, nt)
 		target = tidx
 	case .Rewind:
+		bg_compact_cancel(d, src.id) // bg_compaction.odin
 		// Keep the pre-rewind branch recoverable with ⌘⇧T (as its own thread).
 		d.next_seq += 1
 		snap_id := fmt.tprintf("%s-b%d", src.id, d.next_seq)

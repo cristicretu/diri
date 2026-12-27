@@ -1093,6 +1093,10 @@ test_plugins_that_come_with_diri :: proc(t: ^testing.T) {
 		if testing.expect(t, cp_idx >= 0, "create-plugin installed") {
 			testing.expect(t, !lf.entries[cp_idx].has_tab && lf.entries[cp_idx].approved && lf.entries[cp_idx].enabled)
 		}
+		w95_idx := plugin_lock_find(&lf, "windows-95-classic")
+		if testing.expect(t, w95_idx >= 0, "windows-95-classic skin plugin installed") {
+			testing.expect(t, !lf.entries[w95_idx].has_tab && lf.entries[w95_idx].has_skin && lf.entries[w95_idx].approved && lf.entries[w95_idx].enabled)
+		}
 	}
 
 	// Create a plugin exposes its skill to every agent automatically.
@@ -1328,7 +1332,7 @@ test_plugin_settings_page :: proc(t: ^testing.T) {
 	settle(&b, 500)
 	snap(&b, "settings-list-dark")
 	s := &g_plugin_set
-	testing.expect_value(t, s.rows, 3)
+	testing.expect_value(t, s.rows, 4) // 3 built-ins (github-inbox, create-plugin, windows-95-classic) + release-flow
 	click(&b, {s.add_r.x + 8, s.add_r.y + 8})
 	type_text(&b, "acme/what?")
 	frame(&b, Event{kind = .Key_Down, key = .Enter})

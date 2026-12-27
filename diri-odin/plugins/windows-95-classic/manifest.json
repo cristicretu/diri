@@ -1,0 +1,11 @@
+{
+  "schema_version": 1,
+  "id": "windows-95-classic",
+  "name": "Windows 95 Classic",
+  "version": "1.0.0",
+  "description": "Authentic Windows 95 Classic skin with 3D chiseled bevels, solid navy titlebars, sunken controls, marching block progress bars, and square window buttons.",
+  "author": "Diri",
+  "icon": "laptop",
+  "skin": "skin.json",
+  "permissions": []
+}

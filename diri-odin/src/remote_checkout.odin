@@ -328,10 +328,12 @@ ckm_draw :: proc(dl: ^Draw_List, app: ^App_State, popup: Rect, L: ^Ckm_Layout, r
 		row := ckm_row(L, i)
 		ir := ckm_item_rect(popup, L, i)
 		rov := roving == i
-		if rov do draw_rect(dl, ir, th.hover_fill, 8.0)
+		if rov {
+			if !skin_draw_menu_row(dl, ir, th, true, 8.0) do draw_rect(dl, ir, th.hover_fill, 8.0)
+		}
 		cy := ir.y + ir.h * 0.5
 		sel := ckm_row_on(app, row)
-		icol := (sel || rov) ? th.text : th.text_muted
+		icol := rov ? skin_selection_fg(th, true, th.text) : (sel ? th.text : th.text_muted)
 		lbl, detail := ckm_row_text(app, row)
 		tx := ir.x + ckm_text_x()
 		dot := Color{}
@@ -354,10 +356,12 @@ ckm_draw :: proc(dl: ^Draw_List, app: ^App_State, popup: Rect, L: ^Ckm_Layout, r
 		}
 		avail := max(16.0, ir.x + ir.w - (sel ? f32(28) : f32(8)) - tx)
 		lw := min(measure_text(lbl, 12.5, .Regular) + 1, len(detail) > 0 ? avail * 0.62 : avail)
-		draw_text_ellipsized(dl, lbl, tx, ir, lw, 12.5, (sel || rov) ? th.text : th.text_secondary, .Regular)
-		if dw := avail - lw - 10; len(detail) > 0 && dw > 24 do draw_text_ellipsized(dl, detail, tx + lw + 10, ir, dw, 11.0, th.text_muted, .Regular)
+		tcol := rov ? skin_selection_fg(th, true, th.text) : (sel ? th.text : th.text_secondary)
+		dcol := rov ? skin_selection_sub_fg(th, true, th.text_muted) : th.text_muted
+		draw_text_ellipsized(dl, lbl, tx, ir, lw, 12.5, tcol, .Regular)
+		if dw := avail - lw - 10; len(detail) > 0 && dw > 24 do draw_text_ellipsized(dl, detail, tx + lw + 10, ir, dw, 11.0, dcol, .Regular)
 		if dot.a > 0 do draw_rect(dl, Rect{tx + lw + 8, cy - 3, 6, 6}, dot, 3)
-		if sel do draw_check_icon(dl, ir.x + ir.w - 14, cy, th.text_secondary)
+		if sel do draw_check_icon(dl, ir.x + ir.w - 14, cy, rov ? skin_selection_fg(th, true, th.text_secondary) : th.text_secondary)
 	}
 }
 

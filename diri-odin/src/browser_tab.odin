@@ -576,15 +576,20 @@ draw_browser_nav_btn :: proc(
 	active: bool = false,
 ) {
 	if r.w <= 0 || r.h <= 0 do return
-	if enabled && active {
-		draw_rect(dl, r, th.active_fill, r.h * 0.5)
-	} else if enabled && hovered {
-		draw_rect(dl, r, th.hover_fill, r.h * 0.5)
+	skinned := skin_draw_button(dl, rect_inset(r, 1.5), 5.0, th, (enabled && active) ? .Primary : .Toolbar_Icon, enabled && hovered, false, -1.0)
+	if !skinned {
+		if enabled && active {
+			draw_rect(dl, r, th.active_fill, r.h * 0.5)
+		} else if enabled && hovered {
+			draw_rect(dl, r, th.hover_fill, r.h * 0.5)
+		}
 	}
 	col := th.text_muted
 	if !enabled {
 		col[3] *= 0.36
-	} else if active || hovered {
+	} else if skinned && active {
+		col = skin_primary_btn_fg(th)
+	} else if active || hovered || skinned {
 		col = th.text
 	} else {
 		col = th.text_secondary
@@ -616,8 +621,10 @@ draw_browser_toolbar :: proc(
 	defer dl.clip = old_clip
 
 	// Toolbar surface strip + crisp 1pt bottom divider
-	draw_rect(dl, geom.bar_r, surface_color(th, 1), 0)
-	draw_rect(dl, Rect{geom.bar_r.x, geom.bar_r.y + geom.bar_r.h, geom.bar_r.w, 1.0}, th.border)
+	if !skin_draw_toolbar_strip(dl, geom.bar_r, th) {
+		draw_rect(dl, geom.bar_r, surface_color(th, 1), 0)
+		draw_rect(dl, Rect{geom.bar_r.x, geom.bar_r.y + geom.bar_r.h, geom.bar_r.w, 1.0}, th.border)
+	}
 
 	can_back := bt != nil && bt.can_go_back
 	can_fwd := bt != nil && bt.can_go_forward
@@ -639,16 +646,18 @@ draw_browser_toolbar :: proc(
 		draw_browser_nav_btn(dl, geom.reload_r, BROWSER_ICON_RELOAD, bt != nil && bt.url_len > 0, rel_hov, th, 13.0)
 	}
 
-	// Editable URL pill (Fluid Functionalism capsule!)
+	// Editable URL field (recessed OS input well in classic skins; capsule pill in modern)
 	ur := geom.url_r
-	ur_rad := ur.h * 0.5
-	pill_fill := editing ? surface_color(th, 2) : (url_hov ? th.hover_fill : surface_color(th, 2))
-	if !editing && !url_hov {
-		pill_fill[3] *= 0.65
+	ur_rad := skin_input_radius(th, ur.h * 0.5)
+	if !skin_draw_input_well(dl, ur, 2.0, th, editing) {
+		pill_fill := editing ? surface_color(th, 2) : (url_hov ? th.hover_fill : surface_color(th, 2))
+		if !editing && !url_hov {
+			pill_fill[3] *= 0.65
+		}
+		pill_bdr := editing ? th.focus_ring : (url_hov ? th.border_strong : th.border)
+		pill_bw: f32 = editing ? 1.25 : 1.0
+		draw_rect(dl, ur, pill_fill, ur_rad, pill_bdr, pill_bw)
 	}
-	pill_bdr := editing ? th.focus_ring : (url_hov ? th.border_strong : th.border)
-	pill_bw: f32 = editing ? 1.25 : 1.0
-	draw_rect(dl, ur, pill_fill, ur_rad, pill_bdr, pill_bw)
 
 	cur_url := (bt != nil) ? browser_tab_url(bt) : ""
 	globe_col := th.text_muted

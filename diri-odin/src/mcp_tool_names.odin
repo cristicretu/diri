@@ -84,6 +84,7 @@ mcp_args_line :: proc(args: json.Value, max_len := 200, allocator := context.tem
 	strings.builder_init(&sb, context.temp_allocator)
 	n := 0
 	for k, v in obj {
+		if k == "toolSummary" do continue
 		low := strings.to_lower(k, context.temp_allocator)
 		val := ""
 		if strings.contains(low, "token") || strings.contains(low, "secret") || strings.contains(low, "password") || low == "api_key" {

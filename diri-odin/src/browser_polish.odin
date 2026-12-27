@@ -194,7 +194,9 @@ browser_vp_menu_draw :: proc(dl: ^Draw_List, app: ^App_State, roving: int, sc: f
 		}
 		ir := browser_vp_menu_row_rect(pr, i)
 		rov := roving == i
-		if rov do draw_rect(dl, ir, th.hover_fill, 8.0)
+		if rov {
+			if !skin_draw_menu_row(dl, ir, th, true, 8.0) do draw_rect(dl, ir, th.hover_fill, 8.0)
+		}
 
 		label := ""
 		dim_s := ""
@@ -222,11 +224,11 @@ browser_vp_menu_draw :: proc(dl: ^Draw_List, app: ^App_State, roving: int, sc: f
 			dim_s = browser_viewport_dim_label(bt.vp_preset, !bt.vp_landscape, dbuf[:])
 		}
 
-		ic := (rov || checked) ? th.text : th.text_muted
+		ic := rov ? skin_selection_fg(th, true, th.text) : (checked ? th.text : th.text_muted)
 		draw_ui_icon(dl, icon, ir.x + 15.0, ir.y + 14.0, 13.0, ic)
 		right_pad: f32 = 26.0 // reserve fixed checkmark gutter so every dimension column aligns cleanly
 		dim_w := len(dim_s) > 0 ? measure_text(dim_s, 11.0, .Tabular) + 8.0 : 0.0
-		draw_text_ellipsized(dl, label, ir.x + 30.0, ir, max(20.0, ir.w - 36.0 - right_pad - dim_w), 12.5, (rov || checked) ? th.text : th.text_secondary, .Regular)
+		draw_text_ellipsized(dl, label, ir.x + 30.0, ir, max(20.0, ir.w - 36.0 - right_pad - dim_w), 12.5, rov ? skin_selection_fg(th, true, th.text) : (checked ? th.text : th.text_secondary), .Regular)
 		if len(dim_s) > 0 {
 			draw_text_right(dl, dim_s, ir, right_pad, 11.0, th.text_muted, .Tabular)
 		}

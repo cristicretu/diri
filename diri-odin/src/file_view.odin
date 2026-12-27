@@ -699,31 +699,33 @@ fv_status_color :: proc(th: ^Theme, s: u8) -> Color {
 fv_draw_tree_row :: proc(dl: ^Draw_List, th: ^Theme, r: Rect, depth: i32, name, hint: string, is_dir, open: bool, status: u8, add, del: i32, dot, selected, hovered, guides: bool, external := false) {
 	rr := Rect{r.x + 6, r.y + 1, r.w - 12, r.h - 2}
 	if selected {
-		draw_rect(dl, rr, th.active_fill, 6)
+		if !skin_draw_selection_row(dl, rr, 6, th) do draw_rect(dl, rr, th.active_fill, 6)
 	} else if hovered {
-		draw_rect(dl, rr, th.hover_fill, 6)
+		if !skin_draw_hover_row(dl, rr, 6, th) do draw_rect(dl, rr, th.hover_fill, 6)
 	}
+	sel_gloss := selected && skin_has_classic_selection(th)
+	sel_invert := sel_gloss && skin_selection_is_dark_bg(th)
 	base_x := rr.x + 8
 	if guides {
-		gc := Color{th.text_muted[0], th.text_muted[1], th.text_muted[2], th.text_muted[3] * 0.25}
+		gc := sel_invert ? Color{1, 1, 1, 0.35} : Color{th.text_muted[0], th.text_muted[1], th.text_muted[2], th.text_muted[3] * 0.25}
 		for d in 0 ..< depth do draw_rect(dl, Rect{base_x + f32(d) * FV_INDENT + 6, r.y, 1, r.h}, gc)
 	}
 	ix := base_x + f32(depth) * FV_INDENT
 	cy := r.y + r.h * 0.5
-	col := status != 0 ? fv_status_color(th, status) : (is_dir ? th.text_secondary : th.text)
+	col := sel_gloss ? skin_selection_fg(th, true, th.text) : (status != 0 ? fv_status_color(th, status) : (is_dir ? th.text_secondary : th.text))
 	if is_dir {
-		draw_ui_icon(dl, open ? .Chevron_Down : .Chevron_Right, ix + 6, cy, 11, hovered ? th.text : th.text_muted)
+		draw_ui_icon(dl, open ? .Chevron_Down : .Chevron_Right, ix + 6, cy, 11, sel_gloss ? skin_selection_fg(th, true, th.text) : (hovered ? th.text : th.text_muted))
 	} else {
 		icon := external && hovered ? UI_Icon.Link_External_01 : UI_Icon.File_06
-		icol := status != 0 ? col : (external && hovered ? th.text_secondary : th.text_muted)
+		icol := sel_gloss ? skin_selection_fg(th, true, th.text) : (status != 0 ? col : (external && hovered ? th.text_secondary : th.text_muted))
 		draw_ui_icon(dl, icon, ix + 6, cy, 11.5, icol)
 	}
 	// Right lane.
 	right := rr.x + rr.w - 8
 	if is_dir {
 		if dot {
-			dc := fv_status_color(th, 'M')
-			dc[3] *= 0.5
+			dc := sel_invert ? Color{1, 1, 1, 0.85} : fv_status_color(th, 'M')
+			if !sel_invert do dc[3] *= 0.5
 			draw_rect(dl, Rect{right - 6, cy - 3, 6, 6}, dc, 3)
 			right -= 14
 		}
@@ -737,12 +739,12 @@ fv_draw_tree_row :: proc(dl: ^Draw_List, th: ^Theme, r: Rect, depth: i32, name, 
 			ab, db: [16]u8
 			if del > 0 {
 				ds := fmt.bprintf(db[:], "-%d", del)
-				draw_text_right(dl, ds, Rect{rr.x, r.y, right - rr.x, r.h}, 0, 11, rgba_hex(0xEF4444), .Mono)
+				draw_text_right(dl, ds, Rect{rr.x, r.y, right - rr.x, r.h}, 0, 11, sel_gloss ? Color{1, 0.82, 0.82, 1} : rgba_hex(0xEF4444), .Mono)
 				right -= measure_text(ds, 11, .Mono) + 5
 			}
 			if add > 0 {
 				as := fmt.bprintf(ab[:], "+%d", add)
-				draw_text_right(dl, as, Rect{rr.x, r.y, right - rr.x, r.h}, 0, 11, th.status_active, .Mono)
+				draw_text_right(dl, as, Rect{rr.x, r.y, right - rr.x, r.h}, 0, 11, sel_gloss ? Color{0.82, 1, 0.86, 1} : th.status_active, .Mono)
 				right -= measure_text(as, 11, .Mono) + 5
 			}
 		}
@@ -751,7 +753,8 @@ fv_draw_tree_row :: proc(dl: ^Draw_List, th: ^Theme, r: Rect, depth: i32, name, 
 	avail := max(0, right - 6 - tx)
 	nw := draw_text_ellipsized(dl, name, tx, r, avail, 12.5, col, .Regular)
 	if len(hint) > 0 && avail - nw > 30 {
-		draw_text_ellipsized(dl, hint, tx + nw + 6, r, avail - nw - 6, 11.5, th.text_muted, .Regular)
+		hcol := sel_gloss ? Color{1, 1, 1, 0.82} : th.text_muted
+		draw_text_ellipsized(dl, hint, tx + nw + 6, r, avail - nw - 6, 11.5, hcol, .Regular)
 	}
 }
 
@@ -763,7 +766,9 @@ fv_draw_side :: proc(dl: ^Draw_List, th: ^Theme, app: ^App_State, r: Rect, mx, m
 	fr := Rect{r.x + 8, r.y + 4, r.w - 16, FV_FILTER_H - 8}
 	v.filter_r = fr
 	f_on := focused && v.focus == .Filter
-	draw_rect(dl, fr, th.hover_fill, 6, f_on ? th.border_strong : th.border, 1)
+	if !skin_draw_input_well(dl, fr, 2.0, th, f_on) {
+		draw_rect(dl, fr, th.hover_fill, 6, f_on ? th.border_strong : th.border, 1)
+	}
 	draw_search_icon(dl, fr.x + 13, fr.y + fr.h * 0.5, th.text_muted)
 	_ = ff_line_draw(dl, Rect{fr.x + 26, fr.y, fr.w - 32, fr.h}, &v.filter, "Find a file", f_on && !blocked, th, &v.ime_filter, 12.5)
 	tr := Rect{r.x, r.y + FV_FILTER_H, r.w, max(0, r.h - FV_FILTER_H)}
@@ -833,22 +838,25 @@ fv_draw_toolbar :: proc(dl: ^Draw_List, th: ^Theme, tb: Rect, mx, my: f32, block
 	if d != nil {
 		v.open_r = Rect{rx - 26, tb.y + (tb.h - 26) * 0.5, 26, 26}
 		hov := !blocked && rect_contains(v.open_r, mx, my)
-		if hov do draw_rect(dl, v.open_r, th.hover_fill, 7)
-		draw_ui_icon(dl, .Link_External_01, v.open_r.x + 13, v.open_r.y + 13, 13, hov ? th.text : th.text_muted)
+		osk := skin_draw_button(dl, v.open_r, 5.0, th, .Toolbar_Icon, hov, false, -1.0)
+		if !osk && hov do draw_rect(dl, v.open_r, th.hover_fill, 7)
+		draw_ui_icon(dl, .Link_External_01, v.open_r.x + 13, v.open_r.y + 13, 13, (hov || osk) ? th.text : th.text_muted)
 		tip_hov(hov, v.open_r, tip_tr(.Tip_Open_Default_App))
 		rx = v.open_r.x - 4
 		if d.kind == .Text {
 			v.tb_find_r = Rect{rx - 26, tb.y + (tb.h - 26) * 0.5, 26, 26}
 			fh := !blocked && rect_contains(v.tb_find_r, mx, my)
-			if v.find_open || fh do draw_rect(dl, v.tb_find_r, v.find_open ? th.active_fill : th.hover_fill, 7)
-			draw_ui_icon(dl, .Search_Md, v.tb_find_r.x + 13, v.tb_find_r.y + 13, 13, v.find_open || fh ? th.text : th.text_muted)
+			fsk := skin_draw_button(dl, v.tb_find_r, 5.0, th, v.find_open ? .Primary : .Toolbar_Icon, fh, false, -1.0)
+			if !fsk && (v.find_open || fh) do draw_rect(dl, v.tb_find_r, v.find_open ? th.active_fill : th.hover_fill, 7)
+			draw_ui_icon(dl, .Search_Md, v.tb_find_r.x + 13, v.tb_find_r.y + 13, 13, (fsk && v.find_open) ? skin_primary_btn_fg(th) : ((v.find_open || fh || fsk) ? th.text : th.text_muted))
 			tip_hov(fh, v.tb_find_r, tip_tr(.Tip_Diff_Find), "⌘F")
 			rx = v.tb_find_r.x - 4
 			if file_is_markdown_path(d.rel) {
 				v.tb_read_r = Rect{rx - 26, tb.y + (tb.h - 26) * 0.5, 26, 26}
 				rh := !blocked && rect_contains(v.tb_read_r, mx, my)
-				if rh do draw_rect(dl, v.tb_read_r, th.hover_fill, 7)
-				draw_ui_icon(dl, d.reading ? .Code_Brackets : .Book_Open, v.tb_read_r.x + 13, v.tb_read_r.y + 13, 13, rh ? th.text : th.text_muted)
+				rsk := skin_draw_button(dl, v.tb_read_r, 5.0, th, .Toolbar_Icon, rh, false, -1.0)
+				if !rsk && rh do draw_rect(dl, v.tb_read_r, th.hover_fill, 7)
+				draw_ui_icon(dl, d.reading ? .Code_Brackets : .Book_Open, v.tb_read_r.x + 13, v.tb_read_r.y + 13, 13, (rh || rsk) ? th.text : th.text_muted)
 				tip_hov(rh, v.tb_read_r, tip_tr(d.reading ? .Tip_Md_Source : .Tip_Md_Reading))
 				rx = v.tb_read_r.x - 4
 			}
@@ -858,8 +866,12 @@ fv_draw_toolbar :: proc(dl: ^Draw_List, th: ^Theme, tb: Rect, mx, my: f32, block
 			w := measure_text("Save", 12, .Regular) + 22
 			v.save_r = Rect{rx - w, tb.y + (tb.h - 26) * 0.5, w, 26}
 			sh := !blocked && rect_contains(v.save_r, mx, my)
-			draw_rect(dl, v.save_r, sh ? Color{th.primary_bg[0], th.primary_bg[1], th.primary_bg[2], 0.9} : th.primary_bg, 13)
-			draw_text_center(dl, "Save", v.save_r, 12, th.primary_fg, .Regular)
+			if skin_draw_button(dl, v.save_r, 13, th, .Primary, sh, false, -1.0) {
+				draw_text_center(dl, "Save", v.save_r, 12, skin_primary_btn_fg(th), .Regular)
+			} else {
+				draw_rect(dl, v.save_r, sh ? Color{th.primary_bg[0], th.primary_bg[1], th.primary_bg[2], 0.9} : th.primary_bg, 13)
+				draw_text_center(dl, "Save", v.save_r, 12, th.primary_fg, .Regular)
+			}
 			tip_hov(sh, v.save_r, "", key_label("⌘S"))
 			rx = v.save_r.x - 8
 		}
@@ -868,9 +880,10 @@ fv_draw_toolbar :: proc(dl: ^Draw_List, th: ^Theme, tb: Rect, mx, my: f32, block
 				w := measure_text("Quote", 12, .Regular) + 34
 				v.tb_quote_r = Rect{rx - w, tb.y + (tb.h - 26) * 0.5, w, 26}
 				qh := !blocked && rect_contains(v.tb_quote_r, mx, my)
-				draw_rect(dl, v.tb_quote_r, qh ? th.active_fill : th.hover_fill, 13, th.border, 1)
-				draw_ui_icon(dl, .Text_Quote, v.tb_quote_r.x + 13, v.tb_quote_r.y + 13, 12, qh ? th.text : th.text_secondary)
-				draw_text_centered_y(dl, "Quote", v.tb_quote_r.x + 24, v.tb_quote_r, 12, qh ? th.text : th.text_secondary, .Regular)
+				qsk := skin_draw_button(dl, v.tb_quote_r, 13, th, .Secondary, qh, false, -1.0)
+				if !qsk do draw_rect(dl, v.tb_quote_r, qh ? th.active_fill : th.hover_fill, 13, th.border, 1)
+				draw_ui_icon(dl, .Text_Quote, v.tb_quote_r.x + 13, v.tb_quote_r.y + 13, 12, (qh || qsk) ? th.text : th.text_secondary)
+				draw_text_centered_y(dl, "Quote", v.tb_quote_r.x + 24, v.tb_quote_r, 12, (qh || qsk) ? th.text : th.text_secondary, .Regular)
 				tip_hov(qh, v.tb_quote_r, tip_tr(.Tip_Quote_Lines), "⇧⌘L")
 				rx = v.tb_quote_r.x - 8
 			}
@@ -1400,15 +1413,20 @@ fv_draw_quote_bar :: proc(dl: ^Draw_List, th: ^Theme, app: ^App_State, vp: Rect,
 	v.quote_ok_r = Rect{r.x + r.w - 10 - ok_w, by, ok_w, bh}
 	v.quote_cancel_r = Rect{v.quote_ok_r.x - 6 - ca_w, by, ca_w, bh}
 	oh := !blocked && rect_contains(v.quote_ok_r, mx, my)
-	draw_rect(dl, v.quote_ok_r, oh ? Color{th.primary_bg[0], th.primary_bg[1], th.primary_bg[2], 0.9} : th.primary_bg, 13)
-	draw_text_center(dl, "Quote to prompt", v.quote_ok_r, 12.0, th.primary_fg, .Regular)
+	if !skin_draw_button(dl, v.quote_ok_r, 13, th, .Primary, oh, false, -1.0) {
+		draw_rect(dl, v.quote_ok_r, oh ? Color{th.primary_bg[0], th.primary_bg[1], th.primary_bg[2], 0.9} : th.primary_bg, 13)
+	}
+	draw_text_center(dl, "Quote to prompt", v.quote_ok_r, 12.0, skin_primary_btn_fg(th), .Regular)
 	ch := !blocked && rect_contains(v.quote_cancel_r, mx, my)
-	if ch do draw_rect(dl, v.quote_cancel_r, th.hover_fill, 13)
-	draw_text_center(dl, "Cancel", v.quote_cancel_r, 12.0, ch ? th.text : th.text_secondary, .Regular)
+	ca_skin := skin_draw_button(dl, v.quote_cancel_r, 13, th, .Secondary, ch, false, -1.0)
+	if !ca_skin && ch do draw_rect(dl, v.quote_cancel_r, th.hover_fill, 13)
+	draw_text_center(dl, "Cancel", v.quote_cancel_r, 12.0, ca_skin ? th.text : (ch ? th.text : th.text_secondary), .Regular)
 
 	v.quote_field_r = Rect{r.x + 10, by, max(40, v.quote_cancel_r.x - 8 - (r.x + 10)), bh}
 	on := focused && v.focus == .Quote && !blocked
-	draw_rect(dl, v.quote_field_r, th.hover_fill, 6, on ? th.border_strong : th.border, 1)
+	if !skin_draw_input_well(dl, v.quote_field_r, 6, th, on) {
+		draw_rect(dl, v.quote_field_r, th.hover_fill, 6, on ? th.border_strong : th.border, 1)
+	}
 	_ = ff_line_draw(dl, Rect{v.quote_field_r.x + 8, v.quote_field_r.y, max(10, v.quote_field_r.w - 16), v.quote_field_r.h}, &v.quote_field, "Optional note", on, th, &v.ime_quote, 12.5)
 	if on && out_ime != nil do out_ime^ = v.ime_quote
 }

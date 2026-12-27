@@ -1,6 +1,7 @@
 package diri
 
 import "core:fmt"
+import "core:math"
 import "core:strings"
 import "core:testing"
 
@@ -226,8 +227,13 @@ WS_POP_TIP_FOLDER := [Locale]string{
 ws_pop_draw_button :: proc(dl: ^Draw_List, app: ^App_State, r: Rect, hov, open: bool, links: int, th: ^Theme) {
 	p := ws_pop_build(app, 0, 0, links, links)
 	if !ws_pop_plan_any(p.plan) do return
-	if hov || open do draw_rect(dl, r, th.hover_fill, 7.0)
-	col := (hov || open) ? th.text : th.text_muted
+	br := rect_inset(r, 2.0)
+	is_classic := theme_skin(th).chrome_material == .Classic_Bevel
+	if is_classic do br = skin_classic_titlebar_btn_rect(r, align_right = true)
+	if !skin_draw_button(dl, br, 6.0, th, .Toolbar_Icon, hov, open, -1.0) {
+		if hov || open do draw_rect(dl, r, th.hover_fill, 7.0)
+	}
+	col := is_classic ? rgba_hex(0x000000) : ((hov || open || theme_skin(th).button_style != .Flat) ? th.text : th.text_muted)
 	icon := UI_Icon.Folder
 	tip := WS_POP_TIP_FOLDER[app.locale]
 	if p.plan.git {
@@ -237,7 +243,9 @@ ws_pop_draw_button :: proc(dl: ^Draw_List, app: ^App_State, r: Rect, hov, open: 
 		icon = .Server
 		tip = remote_host_tip(app, p.host)
 	}
-	draw_ui_icon(dl, icon, r.x + r.w * 0.5, r.y + r.h * 0.5, 15.0, col)
+	icx := is_classic ? (br.x + br.w * 0.5) : (r.x + r.w * 0.5)
+	icy := is_classic ? (br.y + br.h * 0.5) : (r.y + r.h * 0.5)
+	draw_ui_icon(dl, icon, icx, icy, is_classic ? 12.0 : 15.0, col)
 	tip_hov(hov && !open, r, tip)
 	wi := &app.ws_inspect
 	if links > 0 || (p.plan.git && (wi.has_pr || wi.additions > 0 || wi.deletions > 0)) {
@@ -274,11 +282,14 @@ ws_pop_draw :: proc(dl: ^Draw_List, app: ^App_State, p: ^Ws_Pop, pr: Rect, arts:
 
 		if p.pr_r.h > 0 {
 			r := p.pr_r
-			if rect_contains(r, mx, my) do draw_rect(dl, r, th.hover_fill, 8.0)
-			draw_agent_logo(dl, .GitHub, r.x + 14, r.y + 14, 13.0, agent_logo_tint(.GitHub, th))
+			pr_hov := rect_contains(r, mx, my)
+			if pr_hov {
+				if !skin_draw_menu_row(dl, r, th, true, 8.0) do draw_rect(dl, r, th.hover_fill, 8.0)
+			}
+			draw_agent_logo(dl, .GitHub, r.x + 14, r.y + 14, 13.0, pr_hov ? skin_selection_fg(th, true, agent_logo_tint(.GitHub, th)) : agent_logo_tint(.GitHub, th))
 			nbuf: [160]u8
 			pr_ttl := fmt.bprintf(nbuf[:], "#%d  %s", wi.pr_number, string(wi.pr_title_buf[:wi.pr_title_len]))
-			draw_text_ellipsized(dl, pr_ttl, r.x + 28, Rect{r.x, r.y + 2, r.w, 22}, r.w - 36, 12.0, th.text, .Regular)
+			draw_text_ellipsized(dl, pr_ttl, r.x + 28, Rect{r.x, r.y + 2, r.w, 22}, r.w - 36, 12.0, pr_hov ? skin_selection_fg(th, true, th.text) : th.text, .Regular)
 			sub_r := Rect{r.x + 28, r.y + 22, r.w - 36, 20}
 			sl := ws_pr_state_label(wi.pr_state)
 			draw_text_ellipsized(dl, sl, sub_r.x, sub_r, 60, 11.0, ws_pr_state_color(wi.pr_state, th), .Regular)
@@ -306,10 +317,12 @@ ws_pop_draw :: proc(dl: ^Draw_List, app: ^App_State, p: ^Ws_Pop, pr: Rect, arts:
 			hov := rect_contains(ar, mx, my)
 			switch st {
 			case .Idle, .Failed:
-				fill := hov ? th.hover_fill : th.surfaces[3]
-				bd := hov ? th.border_strong : th.border
-				draw_rect(dl, ar, fill, 6.0, bd, 1.0)
-				col := hov ? th.text : th.text_secondary
+				if !skin_draw_button(dl, ar, ar.h * 0.5, th, .Secondary, hov, false, -1.0) {
+					fill := hov ? th.hover_fill : th.surfaces[3]
+					bd := hov ? th.border_strong : th.border
+					draw_rect(dl, ar, fill, 6.0, bd, 1.0)
+				}
+				col := (hov || theme_skin(th).button_style != .Flat) ? th.text : th.text_secondary
 				draw_ui_icon(dl, .Check, ar.x + 11, ar.y + ar.h * 0.5, 11.5, col)
 				draw_text_centered_y(dl, lbl, ar.x + 21, ar, 11.5, col, .Medium)
 				if st == .Failed && g_pr_approve.err_len > 0 {
@@ -338,14 +351,16 @@ ws_pop_draw :: proc(dl: ^Draw_List, app: ^App_State, p: ^Ws_Pop, pr: Rect, arts:
 		if p.pr_arts_total > 0 {
 			hr := p.pr_arts_hdr_r
 			hhov := rect_contains(hr, mx, my)
-			if hhov do draw_rect(dl, hr, th.hover_fill, 7.0)
-			draw_ui_icon(dl, .Package, hr.x + 14, hr.y + hr.h * 0.5, 12.5, hhov ? th.text : th.text_muted)
-			draw_text_ellipsized(dl, "Artifacts", hr.x + 28, hr, 140, 12.0, hhov ? th.text : th.text_secondary, .Medium)
+			if hhov {
+				if !skin_draw_menu_row(dl, hr, th, true, 7.0) do draw_rect(dl, hr, th.hover_fill, 7.0)
+			}
+			draw_ui_icon(dl, .Package, hr.x + 14, hr.y + hr.h * 0.5, 12.5, hhov ? skin_selection_fg(th, true, th.text) : th.text_muted)
+			draw_text_ellipsized(dl, "Artifacts", hr.x + 28, hr, 140, 12.0, hhov ? skin_selection_fg(th, true, th.text) : th.text_secondary, .Medium)
 			cbuf: [16]u8
 			cstr := fmt.bprintf(cbuf[:], "%d", p.pr_arts_total)
-			draw_text_right(dl, cstr, hr, 24.0, 11.0, th.text_muted, .Regular)
+			draw_text_right(dl, cstr, hr, 24.0, 11.0, hhov ? skin_selection_fg(th, true, th.text_muted) : th.text_muted, .Regular)
 			chev := g_pr_art_expanded ? UI_Icon.Chevron_Down : UI_Icon.Chevron_Right
-			draw_ui_icon(dl, chev, hr.x + hr.w - 12, hr.y + hr.h * 0.5, 11.0, th.text_muted)
+			draw_ui_icon(dl, chev, hr.x + hr.w - 12, hr.y + hr.h * 0.5, 11.0, hhov ? skin_selection_fg(th, true, th.text_muted) : th.text_muted)
 
 			if g_pr_art_expanded {
 				pr_arts := pr_artifacts_for_pr(wi)
@@ -353,33 +368,41 @@ ws_pop_draw :: proc(dl: ^Draw_List, app: ^App_State, p: ^Ws_Pop, pr: Rect, arts:
 					art := &pr_arts[ai]
 					ar := ws_pop_pr_art_rect(p, x, ai)
 					ahov := rect_contains(ar, mx, my)
-					if ahov do draw_rect(dl, ar, th.hover_fill, 6.0)
+					if ahov {
+						if !skin_draw_menu_row(dl, ar, th, true, 6.0) do draw_rect(dl, ar, th.hover_fill, 6.0)
+					}
 					aicon := UI_Icon.File_06
 					if art.kind == .Html do aicon = .Code_Brackets
 					else if art.kind == .Other do aicon = .Package
-					draw_ui_icon(dl, aicon, ar.x + 12, ar.y + ar.h * 0.5, 11.5, ahov ? th.text : th.text_muted)
+					draw_ui_icon(dl, aicon, ar.x + 12, ar.y + ar.h * 0.5, 11.5, ahov ? skin_selection_fg(th, true, th.text) : th.text_muted)
 					sbuf: [24]u8
 					sstr := pr_artifact_format_size(art.size_bytes, sbuf[:])
 					sw := len(sstr) > 0 ? measure_text(sstr, 11.0, .Regular) + 10.0 : 0
-					if sw > 0 do draw_text_right(dl, sstr, ar, 6.0, 11.0, th.text_muted, .Regular)
-					draw_text_ellipsized(dl, pr_artifact_name(art), ar.x + 24, ar, ar.w - 30 - sw, 11.5, ahov ? th.text : th.text_secondary, .Regular)
+					if sw > 0 do draw_text_right(dl, sstr, ar, 6.0, 11.0, ahov ? skin_selection_fg(th, true, th.text_muted) : th.text_muted, .Regular)
+					draw_text_ellipsized(dl, pr_artifact_name(art), ar.x + 24, ar, ar.w - 30 - sw, 11.5, ahov ? skin_selection_fg(th, true, th.text) : th.text_secondary, .Regular)
 				}
 			}
 		}
 
 		if p.create_r.h > 0 {
 			r := p.create_r
-			if rect_contains(r, mx, my) do draw_rect(dl, r, th.hover_fill, 8.0)
-			draw_ui_icon(dl, .Git_Branch_02, r.x + 14, r.y + 14, 13.0, th.text_muted)
-			draw_text_ellipsized(dl, "Create PR", r.x + 28, r, 90, 12.5, th.text_secondary, .Regular)
+			chov := rect_contains(r, mx, my)
+			if chov {
+				if !skin_draw_menu_row(dl, r, th, true, 8.0) do draw_rect(dl, r, th.hover_fill, 8.0)
+			}
+			draw_ui_icon(dl, .Git_Branch_02, r.x + 14, r.y + 14, 13.0, chov ? skin_selection_fg(th, true, th.text) : th.text_muted)
+			draw_text_ellipsized(dl, "Create PR", r.x + 28, r, 90, 12.5, chov ? skin_selection_fg(th, true, th.text) : th.text_secondary, .Regular)
 			abuf: [40]u8
-			draw_text_right(dl, fmt.bprintf(abuf[:], "%d ahead", wi.ahead), r, 8.0, 11.0, th.text_muted, .Regular)
+			draw_text_right(dl, fmt.bprintf(abuf[:], "%d ahead", wi.ahead), r, 8.0, 11.0, chov ? skin_selection_fg(th, true, th.text_muted) : th.text_muted, .Regular)
 		}
 
 		ch_r := p.changes_r
-		if !wi.pr_only && rect_contains(ch_r, mx, my) do draw_rect(dl, ch_r, th.hover_fill, 8.0)
-		draw_ui_icon(dl, .File_06, ch_r.x + 14, ch_r.y + 14, 13.0, th.text_muted)
-		draw_text_ellipsized(dl, "Changes", ch_r.x + 28, ch_r, 70, 12.5, th.text_secondary, .Regular)
+		ch_hov := !wi.pr_only && rect_contains(ch_r, mx, my)
+		if ch_hov {
+			if !skin_draw_menu_row(dl, ch_r, th, true, 8.0) do draw_rect(dl, ch_r, th.hover_fill, 8.0)
+		}
+		draw_ui_icon(dl, .File_06, ch_r.x + 14, ch_r.y + 14, 13.0, ch_hov ? skin_selection_fg(th, true, th.text) : th.text_muted)
+		draw_text_ellipsized(dl, "Changes", ch_r.x + 28, ch_r, 70, 12.5, ch_hov ? skin_selection_fg(th, true, th.text) : th.text_secondary, .Regular)
 		basis_buf: [120]u8
 		basis := wi.changes_vs_base ? fmt.bprintf(basis_buf[:], "vs %s", string(wi.base_buf[:wi.base_len])) : "uncommitted"
 		if wi.session_only do basis = "in this session"
@@ -415,39 +438,49 @@ ws_pop_draw :: proc(dl: ^Draw_List, app: ^App_State, p: ^Ws_Pop, pr: Rect, arts:
 	if p.plan.editor {
 		r := p.ed_r
 		hov := rect_contains(r, mx, my)
-		if hov do draw_rect(dl, r, th.hover_fill, 8.0)
-		draw_ui_icon(dl, .Code_Brackets, r.x + 14, r.y + 14, 13.0, hov ? th.text : th.text_muted)
-		draw_text_ellipsized(dl, string(wi.editor_label_buf[:wi.editor_label_len]), r.x + 28, r, r.w - 38, 12.5, hov ? th.text : th.text_secondary, .Regular)
+		if hov {
+			if !skin_draw_menu_row(dl, r, th, true, 8.0) do draw_rect(dl, r, th.hover_fill, 8.0)
+		}
+		draw_ui_icon(dl, .Code_Brackets, r.x + 14, r.y + 14, 13.0, hov ? skin_selection_fg(th, true, th.text) : th.text_muted)
+		draw_text_ellipsized(dl, string(wi.editor_label_buf[:wi.editor_label_len]), r.x + 28, r, r.w - 38, 12.5, hov ? skin_selection_fg(th, true, th.text) : th.text_secondary, .Regular)
 	}
 	if p.plan.finder {
 		r := p.fi_r
 		hov := rect_contains(r, mx, my)
-		if hov do draw_rect(dl, r, th.hover_fill, 8.0)
-		draw_ui_icon(dl, .Folder, r.x + 14, r.y + 14, 13.0, hov ? th.text : th.text_muted)
-		draw_text_ellipsized(dl, "Open in " + FILES_APP, r.x + 28, r, r.w - 38, 12.5, hov ? th.text : th.text_secondary, .Regular)
+		if hov {
+			if !skin_draw_menu_row(dl, r, th, true, 8.0) do draw_rect(dl, r, th.hover_fill, 8.0)
+		}
+		draw_ui_icon(dl, .Folder, r.x + 14, r.y + 14, 13.0, hov ? skin_selection_fg(th, true, th.text) : th.text_muted)
+		draw_text_ellipsized(dl, "Open in " + FILES_APP, r.x + 28, r, r.w - 38, 12.5, hov ? skin_selection_fg(th, true, th.text) : th.text_secondary, .Regular)
 	}
 	if p.plan.files {
 		r := p.files_r
 		hov := rect_contains(r, mx, my)
-		if hov do draw_rect(dl, r, th.hover_fill, 8.0)
-		draw_ui_icon(dl, .File_06, r.x + 14, r.y + 14, 13.0, hov ? th.text : th.text_muted)
-		draw_text_ellipsized(dl, "Browse files", r.x + 28, r, r.w - 38, 12.5, hov ? th.text : th.text_secondary, .Regular)
+		if hov {
+			if !skin_draw_menu_row(dl, r, th, true, 8.0) do draw_rect(dl, r, th.hover_fill, 8.0)
+		}
+		draw_ui_icon(dl, .File_06, r.x + 14, r.y + 14, 13.0, hov ? skin_selection_fg(th, true, th.text) : th.text_muted)
+		draw_text_ellipsized(dl, "Browse files", r.x + 28, r, r.w - 38, 12.5, hov ? skin_selection_fg(th, true, th.text) : th.text_secondary, .Regular)
 	}
 	if p.plan.memory {
 		r := p.memory_r
 		hov := rect_contains(r, mx, my)
-		if hov do draw_rect(dl, r, th.hover_fill, 8.0)
-		draw_ui_icon(dl, .Book_Open, r.x + 14, r.y + 14, 13.0, hov ? th.text : th.text_muted)
-		draw_text_ellipsized(dl, "Claude's memory", r.x + 28, r, r.w - 38, 12.5, hov ? th.text : th.text_secondary, .Regular)
+		if hov {
+			if !skin_draw_menu_row(dl, r, th, true, 8.0) do draw_rect(dl, r, th.hover_fill, 8.0)
+		}
+		draw_ui_icon(dl, .Book_Open, r.x + 14, r.y + 14, 13.0, hov ? skin_selection_fg(th, true, th.text) : th.text_muted)
+		draw_text_ellipsized(dl, "Claude's memory", r.x + 28, r, r.w - 38, 12.5, hov ? skin_selection_fg(th, true, th.text) : th.text_secondary, .Regular)
 	}
 
 	if p.speak_r.h > 0 {
 		r := p.speak_r
 		hov := rect_contains(r, mx, my)
-		if hov do draw_rect(dl, r, th.hover_fill, 8.0)
-		draw_ui_icon(dl, .Volume_Max, r.x + 14, r.y + 14, 13.0, hov ? th.text : th.text_muted)
+		if hov {
+			if !skin_draw_menu_row(dl, r, th, true, 8.0) do draw_rect(dl, r, th.hover_fill, 8.0)
+		}
+		draw_ui_icon(dl, .Volume_Max, r.x + 14, r.y + 14, 13.0, hov ? skin_selection_fg(th, true, th.text) : th.text_muted)
 		sw := Rect{r.x + r.w - 36, r.y + 6, 28, 16}
-		draw_text_ellipsized(dl, CVOICE_CHAT_LABEL[app.locale], r.x + 28, r, sw.x - r.x - 36, 12.5, hov ? th.text : th.text_secondary, .Regular)
+		draw_text_ellipsized(dl, CVOICE_CHAT_LABEL[app.locale], r.x + 28, r, sw.x - r.x - 36, 12.5, hov ? skin_selection_fg(th, true, th.text) : th.text_secondary, .Regular)
 		draw_settings_switch(dl, sw, voice_thread_reads_aloud(&app.voice, agent_id(&app.agents[app.active_agent])), hov, th)
 	}
 
@@ -462,14 +495,16 @@ ws_pop_draw :: proc(dl: ^Draw_List, app: ^App_State, p: ^Ws_Pop, pr: Rect, arts:
 			art := &arts[ai]
 			ar := ws_pop_link_rect(p, x, ai)
 			ahov := rect_contains(ar, mx, my)
-			if ahov do draw_rect(dl, ar, th.hover_fill, 7.0)
+			if ahov {
+				if !skin_draw_menu_row(dl, ar, th, true, 7.0) do draw_rect(dl, ar, th.hover_fill, 7.0)
+			}
 			lid := artifact_brand_logo_id(art)
 			if lid != .None {
-				draw_agent_logo(dl, lid, ar.x + 14, ar.y + 13, 13.0, agent_logo_tint(lid, th))
+				draw_agent_logo(dl, lid, ar.x + 14, ar.y + 13, 13.0, ahov ? skin_selection_fg(th, true, agent_logo_tint(lid, th)) : agent_logo_tint(lid, th))
 			} else if art.kind == .Preview {
-				draw_browser_icon(dl, ar.x + 14, ar.y + 13, th.status_active, 12.5)
+				draw_browser_icon(dl, ar.x + 14, ar.y + 13, ahov ? skin_selection_fg(th, true, th.status_active) : th.status_active, 12.5)
 			} else {
-				draw_browser_icon(dl, ar.x + 14, ar.y + 13, ahov ? th.text : th.text_muted, 12.5)
+				draw_browser_icon(dl, ar.x + 14, ar.y + 13, ahov ? skin_selection_fg(th, true, th.text) : th.text_muted, 12.5)
 			}
 			lbl := artifact_label(art)
 			state_w: f32 = 0
@@ -479,10 +514,10 @@ ws_pop_draw :: proc(dl: ^Draw_List, app: ^App_State, p: ^Ws_Pop, pr: Rect, arts:
 					lbl = fmt.bprintf(lb[:], "#%d  %s", pm.number, pr_meta_title(pm))
 					sl := ws_pr_state_label(pm.state)
 					state_w = measure_text(sl, 11.0, .Regular) + 10.0
-					draw_text_right(dl, sl, ar, 8.0, 11.0, ws_pr_state_color(pm.state, th), .Regular)
+					draw_text_right(dl, sl, ar, 8.0, 11.0, ahov ? skin_selection_fg(th, true, ws_pr_state_color(pm.state, th)) : ws_pr_state_color(pm.state, th), .Regular)
 				}
 			}
-			draw_text_ellipsized(dl, lbl, ar.x + 28, ar, ar.w - 36 - state_w, 12.0, ahov ? th.text : th.text_secondary, .Regular)
+			draw_text_ellipsized(dl, lbl, ar.x + 28, ar, ar.w - 36 - state_w, 12.0, ahov ? skin_selection_fg(th, true, th.text) : th.text_secondary, .Regular)
 		}
 	}
 }

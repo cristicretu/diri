@@ -466,7 +466,9 @@ tfp_row_draw :: proc(dl: ^Draw_List, app: ^App_State, sr: Rect, th: ^Theme, mx, 
 	p_hov := live && can_inc && rect_contains(plus_r, mx, my)
 	box_hov := live && rect_contains(box, mx, my)
 
-	draw_rect(dl, box, Color{0, 0, 0, 0}, box.h * 0.5, box_hov ? th.border_strong : th.border, 1.0)
+	if !skin_draw_button(dl, box, box.h * 0.5, th, .Secondary, box_hov, false, -1.0) {
+		draw_rect(dl, box, Color{0, 0, 0, 0}, box.h * 0.5, box_hov ? th.border_strong : th.border, 1.0)
+	}
 	if m_hov do draw_rect(dl, minus_r, th.hover_fill, minus_r.h * 0.5)
 	if p_hov do draw_rect(dl, plus_r, th.hover_fill, plus_r.h * 0.5)
 
@@ -537,21 +539,26 @@ tfp_row_click :: proc(app: ^App_State, sr: Rect, x, y, vw, vh: f32) -> bool {
 tfp_draw :: proc(dl: ^Draw_List, app: ^App_State, th: ^Theme, roving: int, sc: f32, out_ime_rect: ^[4]f32) {
 	pr := tfp_popup_rect()
 	sr := rect_scale_center(pr, sc)
+	menu_rad := skin_surface_radius(th, 4, 12.0)
 	tf_glass := glass_enabled()
 	tf_tok: Glass_Token
 	if tf_glass {
-		tf_tok = glass_surface_begin(dl, GLASS_ID_POPOVER, sr, 12.0)
+		tf_tok = glass_surface_begin(dl, GLASS_ID_POPOVER, sr, menu_rad)
 	} else {
 		draw_surface(dl, sr, 4, 12.0, th, 2)
 		fill := surface_color(th, 4)
 		fill.a = 1
-		draw_rect(dl, sr, fill, 12.0, th.border, 1.0)
+		bdr := theme_skin(th).id != .Default ? th.border_strong : th.border
+		draw_rect(dl, sr, fill, menu_rad, bdr, 1.0)
 	}
 	defer if tf_glass do glass_surface_end(dl, tf_tok)
 	old := clip_push(dl, sr)
 	defer dl.clip = old
 
 	fr := tfp_field_rect()
+	if theme_skin(th).input_style != .Flat {
+		_ = skin_draw_input_well(dl, Rect{pr.x + 8, pr.y + 8, pr.w - 16, TFP_HEAD_H - 16}, 2.0, th, app.beh.focused_id == ID_TERM_FONT_FILTER)
+	}
 	draw_ui_icon(dl, .Search_Md, pr.x + 20, fr.y + fr.h * 0.5, 13.0, th.text_muted)
 	draw_ff_text_input(dl, fr, &g_tfp.field, tfp_tr(app.locale, .Search), app.beh.focused_id == ID_TERM_FONT_FILTER, th, out_ime_rect, 0, true)
 	draw_rect(dl, Rect{pr.x, pr.y + TFP_HEAD_H - 1, pr.w, 1}, th.border)
@@ -571,12 +578,14 @@ tfp_draw :: proc(dl: ^Draw_List, app: ^App_State, th: ^Theme, roving: int, sc: f
 		ir := tfp_row_rect(i)
 		on := i == roving
 		cur := tfp_row_is_current(row)
-		if on do draw_rect(dl, ir, th.hover_fill, 8.0)
+		if on {
+			if !skin_draw_menu_row(dl, ir, th, true, 8.0) do draw_rect(dl, ir, th.hover_fill, 8.0)
+		}
 		label := tfp_row_label(row, app.locale)
-		col := (cur || on) ? th.text : th.text_secondary
+		col := on ? skin_selection_fg(th, true, th.text) : (cur ? th.text : th.text_secondary)
 		avail := max(0, ir.w - (cur ? f32(34) : f32(20)))
 		draw_text_ellipsized(dl, label, ir.x + 10, ir, avail, 12.5, col, .Regular)
-		if cur do draw_check_icon(dl, ir.x + ir.w - 14.0, ir.y + ir.h * 0.5, th.text_secondary)
+		if cur do draw_check_icon(dl, ir.x + ir.w - 14.0, ir.y + ir.h * 0.5, on ? skin_selection_fg(th, true, th.text_secondary) : th.text_secondary)
 	}
 	dl.fade = fade
 	dl.clip = list_old

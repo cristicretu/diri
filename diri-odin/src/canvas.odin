@@ -1540,14 +1540,21 @@ is_glyph :: #force_inline proc(q: ^Quad) -> bool {return q.kind > 0.5 && q.kind 
 // A session's icon where its status has nothing to say: the agent's logo, or what kind it is.
 draw_kind_icon :: proc(dl: ^Draw_List, app: ^App_State, ai: int, cx, cy: f32, th: ^Theme, color: Color) {
 	a := &app.agents[ai]
+	// When drawing on a dark caption bar (e.g. Win95 #000080 titlebar) inside a light skin,
+	// resolve agent logos against dark background polarity so monochrome marks stay white.
+	logo_th := th^
+	if !logo_th.dark && theme_skin(th).titlebar_fg[3] > 0.01 && (color[0] + color[1] + color[2]) > 2.2 {
+		logo_th.dark = true
+		logo_th.text = color
+	}
 	switch row_kind(a) {
 	case .Chat:
 		lid := app.sbg.logo[ai]
 		if lid == .None do lid = .Claude
-		draw_agent_logo(dl, lid, cx, cy, 12.0, with_alpha(agent_logo_tint(lid, th), color[3]))
+		draw_agent_logo(dl, lid, cx, cy, 12.0, with_alpha(agent_logo_tint(lid, &logo_th), color[3]))
 	case .Terminal:
 		if lid := tui_agent_logo_id(row_term_agent(a)); lid != .None {
-			draw_agent_logo(dl, lid, cx, cy, 12.0, with_alpha(agent_logo_tint(lid, th), color[3]))
+			draw_agent_logo(dl, lid, cx, cy, 12.0, with_alpha(agent_logo_tint(lid, &logo_th), color[3]))
 		} else {
 			draw_terminal_icon(dl, cx, cy, color, 12.5)
 		}

@@ -126,12 +126,15 @@ draw_usage_seg_pill :: proc(
 	active, hovered: bool,
 	th: ^Theme,
 ) {
-	if active {
-		draw_rect(dl, r, th.active_fill, r.h * 0.5)
-	} else if hovered {
-		draw_rect(dl, r, th.hover_fill, r.h * 0.5)
+	if !skin_draw_tab(dl, r, active, hovered, th, r.h * 0.5) {
+		if active {
+			draw_rect(dl, r, th.active_fill, r.h * 0.5)
+		} else if hovered {
+			draw_rect(dl, r, th.hover_fill, r.h * 0.5)
+		}
 	}
-	draw_text_center(dl, label, r, 11.5, active ? th.text : (hovered ? th.text_secondary : th.text_muted), .Regular)
+	fg := skin_tab_fg(th, active, hovered, active ? th.text : (hovered ? th.text_secondary : th.text_muted))
+	draw_text_center(dl, label, r, 11.5, fg, .Regular)
 }
 
 // Renders the complete Usage Graphs Dashboard inside the Settings right pane!
@@ -187,7 +190,7 @@ draw_usage_settings_page :: proc(
 	mx_right := px + pw
 	m_grp_w := m_ws[0] + m_ws[1] + 6.0
 	m_grp_r := Rect{mx_right - m_grp_w, top_y + 1.0, m_grp_w, pill_h + 4.0}
-	draw_rect(dl, m_grp_r, th.hover_fill, m_grp_r.h * 0.5)
+	if !skin_draw_segmented_bar(dl, m_grp_r, th) do draw_rect(dl, m_grp_r, th.hover_fill, m_grp_r.h * 0.5)
 	cx_m := m_grp_r.x + 2.0
 	for i in 0 ..< 2 {
 		rr := Rect{cx_m, m_grp_r.y + 2.0, m_ws[i], pill_h}
@@ -200,7 +203,7 @@ draw_usage_settings_page :: proc(
 
 	r_grp_w := r_ws[0] + r_ws[1] + r_ws[2] + 8.0
 	r_grp_r := Rect{m_grp_r.x - 10.0 - r_grp_w, top_y + 1.0, r_grp_w, pill_h + 4.0}
-	draw_rect(dl, r_grp_r, th.hover_fill, r_grp_r.h * 0.5)
+	if !skin_draw_segmented_bar(dl, r_grp_r, th) do draw_rect(dl, r_grp_r, th.hover_fill, r_grp_r.h * 0.5)
 	cx_r := r_grp_r.x + 2.0
 	for i in 0 ..< 3 {
 		rr := Rect{cx_r, r_grp_r.y + 2.0, r_ws[i], pill_h}

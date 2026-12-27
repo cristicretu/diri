@@ -49,11 +49,13 @@ extern int32_t diri_atomic_write_file(const char *path, const uint8_t *data, int
 #define QUAD_BUF_COUNT 3
 #define ATLAS_SIZE 2048
 #define ATLAS_BPP 2 // RG8: r = dark ink drawn on white, g = light ink drawn on black (shader.metal glyph_ink)
-#define IMG_ATLAS_SIZE 4096 // full size; shader.metal has it too
+#define IMG_ATLAS_SIZE 4096 // full width and default max height; shader.metal scales by 4096/atlas_sz
+#define IMG_ATLAS_MAX_H_ATLAS 8192 // vertical expansion only when active on-screen images overflow 4096x4096
 #define IMG_ATLAS_FIRST 1024
 #define IMG_ATLAS_MAX_W 1280.0
 #define IMG_ATLAS_MAX_H 960.0
 #define MAX_CACHED_IMAGES 64
+#define MAX_IMG_SHELVES 128
 #define GLYPH_TABLE_BITS 14 // more than the atlas holds, so running out of space is what empties it
 #define GLYPH_TABLE_CAP (1 << GLYPH_TABLE_BITS)
 
@@ -66,11 +68,18 @@ typedef struct {
 
 typedef struct {
     char url[512];
-    int32_t state; // 0 = empty, 1 = loading, 2 = ready, -1 = failed
+    int32_t state;       // 0 = empty, 1 = loading, 2 = ready, -1 = failed
+    int32_t px, py;      // pixel origin in g_img_tex
+    int32_t pw, ph;      // pixel size in g_img_tex
+    uint64_t last_used;  // monotonic touch counter for LRU eviction
+    uint32_t last_frame; // g_frame_serial when last queried
     float nat_w, nat_h;
     float u0, v0, u1, v1;
-    double used; // when it was last asked for
+    double used;         // when it was last asked for (for 2s slot reuse guard)
 } ImageCacheEntry;
+
+typedef struct { int32_t y, h, x; } ImgShelf;
+typedef struct { ImgShelf s[MAX_IMG_SHELVES]; int32_t n, top; } ImgShelfSet;
 
 static id<MTLDevice> g_device = nil;
 static id<MTLCommandQueue> g_queue = nil;
@@ -95,7 +104,8 @@ static id<MTLSamplerState> g_zoom_sampler = nil;
 static ImageCacheEntry g_img_cache[MAX_CACHED_IMAGES];
 static bool g_headless_images_inline = false; // diri_os_headless_init: local images load synchronously
 static bool g_headless_images_held = false; // or stay loading until let go (diri_os_headless_images_hold)
-static int32_t g_img_atlas_x = 1, g_img_atlas_y = 1, g_img_atlas_row_h = 0;
+static ImgShelfSet g_img_shelves = { .n = 0, .top = 1 };
+static uint64_t g_img_use_serial = 0;
 
 static GlyphEntry g_glyphs[GLYPH_TABLE_CAP];
 static int32_t g_atlas_x = 1, g_atlas_y = 1, g_atlas_row_h = 0;
@@ -265,6 +275,10 @@ static void font_cache_entry_release(FontCacheEntry *e) { // g_font_cache_lock h
 int32_t diri_os_fonts_held(void) { return atomic_load(&g_font_cache_held); } // tests
 static char g_term_font[256] = {0};
 static char g_code_font[256] = {0};
+static char g_ui_font[256] = {0};
+static bool g_custom_traffic_lights = false;
+static bool g_hide_traffic_lights = false;
+static bool g_traffic_lights_reposition = false;
 
 static CFDictionaryRef make_font_attrs(CTFontRef font) {
     if (!font) return NULL;
@@ -322,6 +336,39 @@ static CTFontDescriptorRef load_font_desc_from_path(const char *path) {
 }
 
 static CTFontRef make_ui_ct_font(float size_pt, int32_t style) { // styles 0, 1, 2, 4, 5, 8, 9; any thread
+    if (g_ui_font[0] != '\0') {
+        NSString *fam = [NSString stringWithUTF8String:g_ui_font];
+        bool bold = (style == 2 || style == 5 || style == 8);
+        bool ital = (style == 4 || style == 5);
+        NSFont *nf = nil;
+        if ([fam isEqualToString:@"Lucida Grande"]) {
+            nf = [NSFont fontWithName:(bold ? @"LucidaGrande-Bold" : @"LucidaGrande") size:size_pt];
+        }
+        if (!nf) {
+            NSFontTraitMask traits = bold ? NSBoldFontMask : 0;
+            nf = [[NSFontManager sharedFontManager] fontWithFamily:fam traits:traits weight:(bold ? 9 : 5) size:size_pt];
+        }
+        if (!nf) nf = [NSFont fontWithName:fam size:size_pt];
+        if (!nf && [fam isEqualToString:@"Segoe UI"]) {
+            // Clean macOS fallback chain when Segoe UI is not installed: Tahoma / Helvetica Neue.
+            static NSArray<NSString *> *segoeFallbacks = nil;
+            static dispatch_once_t once;
+            dispatch_once(&once, ^{ segoeFallbacks = @[@"Segoe UI", @"Selawik", @"Tahoma", @"Helvetica Neue"]; });
+            NSFontTraitMask traits = bold ? NSBoldFontMask : 0;
+            for (NSString *fb in segoeFallbacks) {
+                nf = [[NSFontManager sharedFontManager] fontWithFamily:fb traits:traits weight:(bold ? 9 : 5) size:size_pt];
+                if (nf) break;
+            }
+        }
+        if (nf) {
+            if (ital) {
+                CGAffineTransform oblique = CGAffineTransformMake(1.0, 0.0, 0.20, 1.0, 0.0, 0.0);
+                CTFontRef ct = CTFontCreateCopyWithAttributes((__bridge CTFontRef)nf, (CGFloat)size_pt, &oblique, NULL);
+                if (ct) return ct;
+            }
+            return (__bridge_retained CTFontRef)nf;
+        }
+    }
     NSFont *nf = nil;
     if (style == 4 || style == 5) {
         NSFont *base = [NSFont systemFontOfSize:size_pt weight:(style == 5) ? NSFontWeightSemibold : NSFontWeightRegular];
@@ -898,14 +945,15 @@ static void atlas_evict_color_glyphs(void) {
     shape_cache_evict_color_glyphs();
 }
 
+static int32_t g_img_atlas_size = 0; // texture width now: 0 until first image, then IMG_ATLAS_FIRST..IMG_ATLAS_SIZE
+static int32_t g_img_atlas_h = 0;    // texture height now: equals g_img_atlas_size, or 8192 when active images overflow 4096x4096
+
 static void img_atlas_ensure_nonvolatile(void) {
     if (!g_img_volatile || !g_img_tex) return;
     g_img_volatile = false;
     MTLPurgeableState st = [g_img_tex setPurgeableState:MTLPurgeableStateNonVolatile];
     if (st == MTLPurgeableStateEmpty) {
-        g_img_atlas_x = 1;
-        g_img_atlas_y = 1;
-        g_img_atlas_row_h = 0;
+        g_img_shelves = (ImgShelfSet){ .n = 0, .top = 1 };
         for (int i = 0; i < MAX_CACHED_IMAGES; i++) {
             if (g_img_cache[i].state == 2) memset(&g_img_cache[i], 0, sizeof g_img_cache[i]);
         }
@@ -915,7 +963,10 @@ static void img_atlas_ensure_nonvolatile(void) {
     }
 }
 
-static void metal_mark_atlases_volatile_if_idle(void) {
+// Only mark g_img_tex volatile when the window is off-screen/occluded: while visible, macOS memory
+// pressure can immediately purge a volatile texture and force every thumbnail/icon on screen to
+// flash back to placeholders while asynchronously re-decoding from disk.
+static void metal_mark_atlases_volatile_if_idle(bool include_img) {
     bool inflight = false;
     os_unfair_lock_lock(&g_inflight_lock);
     for (int i = 0; i < QUAD_BUF_COUNT; i++) {
@@ -928,7 +979,7 @@ static void metal_mark_atlases_volatile_if_idle(void) {
         [g_atlas_tex setPurgeableState:MTLPurgeableStateVolatile];
         g_atlas_volatile = true;
     }
-    if (g_img_tex && !g_img_volatile) {
+    if (include_img && g_img_tex && !g_img_volatile) {
         [g_img_tex setPurgeableState:MTLPurgeableStateVolatile];
         g_img_volatile = true;
     }
@@ -968,32 +1019,42 @@ static MTLStorageMode cpu_texture_mode(void) {
     return [g_device supportsFamily:MTLGPUFamilyApple1] ? MTLStorageModeShared : MTLStorageModeManaged;
 }
 
-static int32_t g_img_atlas_size = 0; // the texture's side now: 0 until there is an image, then IMG_ATLAS_FIRST, doubled when full
+static id<MTLTexture> create_img_atlas_tex(int32_t w, int32_t h) {
+    if (!g_device) return nil;
+    MTLTextureDescriptor *itd = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
+                                                                                   width:(NSUInteger)w
+                                                                                  height:(NSUInteger)h
+                                                                               mipmapped:NO];
+    itd.usage = MTLTextureUsageShaderRead;
+    itd.storageMode = cpu_texture_mode();
+    return [g_device newTextureWithDescriptor:itd];
+}
 
 // A texture of side `size` holding what the current one holds. 4096 x 4096 is 64 MB and a few
 // project icons need 4. A frame on the GPU keeps the texture it was encoded with.
 static bool img_atlas_resize(int32_t size) {
-    MTLTextureDescriptor *itd = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
-                                                                                   width:(NSUInteger)size
-                                                                                  height:(NSUInteger)size
-                                                                               mipmapped:NO];
-    itd.usage = MTLTextureUsageShaderRead;
-    itd.storageMode = cpu_texture_mode();
-    id<MTLTexture> tex = [g_device newTextureWithDescriptor:itd];
+    id<MTLTexture> tex = create_img_atlas_tex(size, size);
     if (!tex) return false;
-    int32_t used = g_img_atlas_y + g_img_atlas_row_h + 1;
-    if (used > g_img_atlas_size) used = g_img_atlas_size;
-    if (g_img_tex && used > 0) {
-        size_t stride = (size_t)g_img_atlas_size * 4;
-        uint8_t *px = malloc(stride * (size_t)used);
-        if (!px) return false;
-        MTLRegion r = MTLRegionMake2D(0, 0, (NSUInteger)g_img_atlas_size, (NSUInteger)used);
-        [g_img_tex getBytes:px bytesPerRow:stride fromRegion:r mipmapLevel:0];
-        [tex replaceRegion:r mipmapLevel:0 withBytes:px bytesPerRow:stride];
-        free(px);
+    int32_t used = g_img_shelves.top;
+    if (used > g_img_atlas_h) used = g_img_atlas_h;
+    if (g_img_tex && g_img_atlas_size > 0 && used > 0 && g_queue) {
+        id<MTLCommandBuffer> cb = [g_queue commandBuffer];
+        id<MTLBlitCommandEncoder> blit = [cb blitCommandEncoder];
+        [blit copyFromTexture:g_img_tex
+                  sourceSlice:0
+                  sourceLevel:0
+                 sourceOrigin:MTLOriginMake(0, 0, 0)
+                   sourceSize:MTLSizeMake((NSUInteger)g_img_atlas_size, (NSUInteger)used, 1)
+                    toTexture:tex
+             destinationSlice:0
+             destinationLevel:0
+            destinationOrigin:MTLOriginMake(0, 0, 0)];
+        [blit endEncoding];
+        [cb commit];
     }
     g_img_tex = tex;
     g_img_atlas_size = size;
+    g_img_atlas_h = size;
     return true;
 }
 
@@ -1002,44 +1063,319 @@ int32_t diri_os_img_atlas_size(void) { return g_img_atlas_size; }
 static void ensure_img_atlas(void) {
     img_atlas_ensure_nonvolatile();
     if (g_img_tex || !g_device) return;
+    g_img_shelves = (ImgShelfSet){ .n = 0, .top = 1 };
     (void)img_atlas_resize(IMG_ATLAS_FIRST);
 }
 
 static CGColorSpaceRef g_rgb_cs = NULL;
 
-// Moves the image atlas pen to a spot with room for pw x ph. A full atlas starts over at its top-left
-// corner, which draws over everything already there (pictures, icons, colour emoji), so all of it is
-// forgotten and read again when next drawn. Keeping the old coordinates showed a pasted screenshot
-// where a project icon used to be. Loading slots keep going: they are placed after this.
-// A smaller texture grows first: places are fractions of IMG_ATLAS_SIZE at every size, so what was
-// drawn stays where it was (shader.metal, kind 3). false: no memory for a texture that fits pw x ph.
-static bool img_atlas_make_room(int32_t pw, int32_t ph) {
+static bool img_shelves_alloc(ImgShelfSet *set, int32_t pw, int32_t ph, int32_t max_w, int32_t max_h, int32_t *ox, int32_t *oy) {
+    if (pw + 3 >= max_w || ph + 3 >= max_h) return false;
+    int best = -1;
+    int32_t best_diff = 0x7fffffff;
+    int32_t tight_cap = ph <= 64 ? 96 : ph * 2;
+    for (int i = 0; i < set->n; i++) {
+        ImgShelf *sh = &set->s[i];
+        if (sh->h >= ph && sh->h <= tight_cap && sh->x + pw + 2 < max_w) {
+            int32_t diff = sh->h - ph;
+            if (diff < best_diff) { best_diff = diff; best = i; }
+        }
+    }
+    if (best >= 0) {
+        ImgShelf *sh = &set->s[best];
+        *ox = sh->x;
+        *oy = sh->y;
+        sh->x += pw + 2;
+        return true;
+    }
+    if (set->n < MAX_IMG_SHELVES && set->top + ph + 2 < max_h) {
+        ImgShelf *sh = &set->s[set->n++];
+        sh->y = set->top;
+        sh->h = ph;
+        sh->x = 1 + pw + 2;
+        set->top += ph + 2;
+        *ox = 1;
+        *oy = sh->y;
+        return true;
+    }
+    for (int i = 0; i < set->n; i++) {
+        ImgShelf *sh = &set->s[i];
+        if (sh->h >= ph && sh->x + pw + 2 < max_w) {
+            int32_t diff = sh->h - ph;
+            if (diff < best_diff) { best_diff = diff; best = i; }
+        }
+    }
+    if (best >= 0) {
+        ImgShelf *sh = &set->s[best];
+        *ox = sh->x;
+        *oy = sh->y;
+        sh->x += pw + 2;
+        return true;
+    }
+    return false;
+}
+
+typedef struct {
+    int32_t kind; // 0 = new rect, 1 = cached image, 2 = color glyph
+    int32_t idx;
+    int32_t old_x, old_y;
+    int32_t pw, ph;
+    int32_t new_x, new_y;
+    uint64_t last_used;
+} ImgPackItem;
+
+static bool img_entry_is_active(const ImageCacheEntry *e) {
+    return g_frame_serial > 0 && e->last_frame > 0 && e->last_frame + 1 >= g_frame_serial;
+}
+
+static int img_pack_cmp(const void *a, const void *b) {
+    const ImgPackItem *pa = (const ImgPackItem *)a;
+    const ImgPackItem *pb = (const ImgPackItem *)b;
+    if (pa->ph != pb->ph) return (pb->ph > pa->ph) ? 1 : -1;
+    if (pa->kind != pb->kind) {
+        if (pa->kind == 0) return -1;
+        if (pb->kind == 0) return 1;
+    }
+    if (pa->last_used != pb->last_used) return (pb->last_used > pa->last_used) ? 1 : -1;
+    return pa->idx - pb->idx;
+}
+
+// Reclaims atlas space without wiping active on-screen images back to async reload placeholders.
+// Evicts cold LRU entries, GPU-blits surviving images and colour glyphs into a fresh texture
+// (leaving any in-flight GPU frame reading the old texture untouched), and updates UVs in place.
+// Places stay fractions of IMG_ATLAS_SIZE (4096); shader.metal scales by 4096 / atlas_sz.
+static bool img_atlas_compact(int32_t new_pw, int32_t new_ph, int32_t *out_x, int32_t *out_y) {
+    int32_t old_w = g_img_atlas_size;
+    int32_t old_h = g_img_atlas_h;
+    bool evict_img[MAX_CACHED_IMAGES] = {0};
+    int32_t glyph_indices[GLYPH_TABLE_CAP];
+    int32_t glyph_ox[GLYPH_TABLE_CAP], glyph_oy[GLYPH_TABLE_CAP];
+    int32_t glyph_w[GLYPH_TABLE_CAP], glyph_h[GLYPH_TABLE_CAP];
+    bool evict_glyph[GLYPH_TABLE_CAP] = {0};
+    int32_t glyph_n = 0;
+
+    if (g_has_color_glyphs_in_img_atlas) {
+        for (int32_t i = 0; i < GLYPH_TABLE_CAP; i++) {
+            if (!g_glyphs[i].occupied || g_glyphs[i].glyph.u0 >= -0.5f) continue;
+            DiriGlyph g = g_glyphs[i].glyph;
+            float u0 = -g.u0 - 1.0f;
+            int32_t gx = (int32_t)lroundf(u0 * (float)IMG_ATLAS_SIZE);
+            int32_t gy = (int32_t)lroundf(g.v0 * (float)IMG_ATLAS_SIZE);
+            int32_t gw = (int32_t)lroundf((g.u1 - u0) * (float)IMG_ATLAS_SIZE);
+            int32_t gh = (int32_t)lroundf((g.v1 - g.v0) * (float)IMG_ATLAS_SIZE);
+            if (gx < 0 || gy < 0 || gw <= 0 || gh <= 0 || gx + gw > old_w || gy + gh > old_h) continue;
+            glyph_indices[glyph_n] = i;
+            glyph_ox[glyph_n] = gx;
+            glyph_oy[glyph_n] = gy;
+            glyph_w[glyph_n] = gw;
+            glyph_h[glyph_n] = gh;
+            glyph_n++;
+        }
+    }
+
+    int32_t max_items = 1 + MAX_CACHED_IMAGES + glyph_n;
+    ImgPackItem *items = malloc(sizeof(ImgPackItem) * (size_t)max_items);
+    if (!items) return false;
+
+    int32_t target_h = IMG_ATLAS_SIZE;
+    ImgShelfSet packed = {0};
+    int32_t item_n = 0;
+
+    for (;;) {
+        item_n = 0;
+        items[item_n++] = (ImgPackItem){ .kind = 0, .idx = -1, .pw = new_pw, .ph = new_ph, .last_used = UINT64_MAX };
+        for (int32_t i = 0; i < MAX_CACHED_IMAGES; i++) {
+            if (g_img_cache[i].state != 2 || evict_img[i]) continue;
+            if (g_img_cache[i].pw <= 0 || g_img_cache[i].ph <= 0) { evict_img[i] = true; continue; }
+            items[item_n++] = (ImgPackItem){
+                .kind = 1, .idx = i,
+                .old_x = g_img_cache[i].px, .old_y = g_img_cache[i].py,
+                .pw = g_img_cache[i].pw, .ph = g_img_cache[i].ph,
+                .last_used = g_img_cache[i].last_used,
+            };
+        }
+        for (int32_t k = 0; k < glyph_n; k++) {
+            if (evict_glyph[k]) continue;
+            items[item_n++] = (ImgPackItem){
+                .kind = 2, .idx = k,
+                .old_x = glyph_ox[k], .old_y = glyph_oy[k],
+                .pw = glyph_w[k], .ph = glyph_h[k],
+                .last_used = (uint64_t)g_glyphs[glyph_indices[k]].last_used,
+            };
+        }
+        qsort(items, (size_t)item_n, sizeof(ImgPackItem), img_pack_cmp);
+
+        packed = (ImgShelfSet){ .n = 0, .top = 1 };
+        bool fit = true;
+        for (int32_t i = 0; i < item_n; i++) {
+            if (!img_shelves_alloc(&packed, items[i].pw, items[i].ph, IMG_ATLAS_SIZE, target_h, &items[i].new_x, &items[i].new_y)) {
+                fit = false;
+                break;
+            }
+        }
+        if (fit) {
+            if (packed.top > IMG_ATLAS_SIZE / 4) {
+                int32_t cold_vic = -1;
+                uint64_t cold_used = UINT64_MAX;
+                for (int32_t i = 0; i < MAX_CACHED_IMAGES; i++) {
+                    if (g_img_cache[i].state != 2 || evict_img[i] || img_entry_is_active(&g_img_cache[i])) continue;
+                    if (g_img_cache[i].last_used < cold_used) { cold_used = g_img_cache[i].last_used; cold_vic = i; }
+                }
+                if (cold_vic >= 0) { evict_img[cold_vic] = true; continue; }
+            }
+            break;
+        }
+
+        int32_t vic = -1;
+        uint64_t vic_used = UINT64_MAX;
+        for (int32_t i = 0; i < MAX_CACHED_IMAGES; i++) {
+            if (g_img_cache[i].state != 2 || evict_img[i] || img_entry_is_active(&g_img_cache[i])) continue;
+            if (g_img_cache[i].last_used < vic_used) { vic_used = g_img_cache[i].last_used; vic = i; }
+        }
+        if (vic >= 0) { evict_img[vic] = true; continue; }
+
+        if (target_h < IMG_ATLAS_MAX_H_ATLAS) {
+            target_h = IMG_ATLAS_MAX_H_ATLAS;
+            continue;
+        }
+
+        for (;;) {
+            vic = -1;
+            vic_used = UINT64_MAX;
+            for (int32_t i = 0; i < MAX_CACHED_IMAGES; i++) {
+                if (g_img_cache[i].state != 2 || evict_img[i]) continue;
+                if (g_img_cache[i].last_used < vic_used) { vic_used = g_img_cache[i].last_used; vic = i; }
+            }
+            if (vic < 0) break;
+            evict_img[vic] = true;
+            item_n = 0;
+            items[item_n++] = (ImgPackItem){ .kind = 0, .idx = -1, .pw = new_pw, .ph = new_ph, .last_used = UINT64_MAX };
+            for (int32_t i = 0; i < MAX_CACHED_IMAGES; i++) {
+                if (g_img_cache[i].state != 2 || evict_img[i]) continue;
+                items[item_n++] = (ImgPackItem){
+                    .kind = 1, .idx = i,
+                    .old_x = g_img_cache[i].px, .old_y = g_img_cache[i].py,
+                    .pw = g_img_cache[i].pw, .ph = g_img_cache[i].ph,
+                    .last_used = g_img_cache[i].last_used,
+                };
+            }
+            for (int32_t k = 0; k < glyph_n; k++) {
+                if (evict_glyph[k]) continue;
+                items[item_n++] = (ImgPackItem){
+                    .kind = 2, .idx = k,
+                    .old_x = glyph_ox[k], .old_y = glyph_oy[k],
+                    .pw = glyph_w[k], .ph = glyph_h[k],
+                    .last_used = (uint64_t)g_glyphs[glyph_indices[k]].last_used,
+                };
+            }
+            qsort(items, (size_t)item_n, sizeof(ImgPackItem), img_pack_cmp);
+            packed = (ImgShelfSet){ .n = 0, .top = 1 };
+            fit = true;
+            for (int32_t i = 0; i < item_n; i++) {
+                if (!img_shelves_alloc(&packed, items[i].pw, items[i].ph, IMG_ATLAS_SIZE, target_h, &items[i].new_x, &items[i].new_y)) {
+                    fit = false;
+                    break;
+                }
+            }
+            if (fit && packed.top <= IMG_ATLAS_SIZE / 4) break;
+        }
+        if (fit) break;
+
+        bool dropped_g = false;
+        for (int32_t k = 0; k < glyph_n; k++) {
+            if (!evict_glyph[k]) { evict_glyph[k] = true; dropped_g = true; break; }
+        }
+        if (!dropped_g) { free(items); return false; }
+    }
+
+    id<MTLTexture> old_tex = g_img_tex;
+    id<MTLTexture> new_tex = create_img_atlas_tex(IMG_ATLAS_SIZE, target_h);
+    if (!new_tex) { free(items); return false; }
+
+    int32_t copies = 0;
+    for (int32_t i = 0; i < item_n; i++) if (items[i].kind != 0) copies++;
+    if (copies > 0 && old_tex && g_queue) {
+        id<MTLCommandBuffer> cb = [g_queue commandBuffer];
+        id<MTLBlitCommandEncoder> blit = [cb blitCommandEncoder];
+        for (int32_t i = 0; i < item_n; i++) {
+            if (items[i].kind == 0) continue;
+            [blit copyFromTexture:old_tex
+                      sourceSlice:0
+                      sourceLevel:0
+                     sourceOrigin:MTLOriginMake((NSUInteger)items[i].old_x, (NSUInteger)items[i].old_y, 0)
+                       sourceSize:MTLSizeMake((NSUInteger)items[i].pw, (NSUInteger)items[i].ph, 1)
+                        toTexture:new_tex
+                 destinationSlice:0
+                 destinationLevel:0
+                destinationOrigin:MTLOriginMake((NSUInteger)items[i].new_x, (NSUInteger)items[i].new_y, 0)];
+        }
+        [blit endEncoding];
+        [cb commit];
+    }
+
+    for (int32_t i = 0; i < MAX_CACHED_IMAGES; i++) {
+        if (evict_img[i] && g_img_cache[i].state == 2) memset(&g_img_cache[i], 0, sizeof g_img_cache[i]);
+    }
+    bool dropped_glyph = false;
+    for (int32_t k = 0; k < glyph_n; k++) {
+        if (evict_glyph[k]) { dropped_glyph = true; break; }
+    }
+    bool color_moved = false;
+    for (int32_t i = 0; i < item_n; i++) {
+        ImgPackItem *it = &items[i];
+        if (it->kind == 0) {
+            *out_x = it->new_x;
+            *out_y = it->new_y;
+        } else if (it->kind == 1) {
+            ImageCacheEntry *e = &g_img_cache[it->idx];
+            e->px = it->new_x;
+            e->py = it->new_y;
+            e->u0 = (float)it->new_x / (float)IMG_ATLAS_SIZE;
+            e->v0 = (float)it->new_y / (float)IMG_ATLAS_SIZE;
+            e->u1 = (float)(it->new_x + it->pw) / (float)IMG_ATLAS_SIZE;
+            e->v1 = (float)(it->new_y + it->ph) / (float)IMG_ATLAS_SIZE;
+        } else if (it->kind == 2 && !dropped_glyph) {
+            DiriGlyph *g = &g_glyphs[glyph_indices[it->idx]].glyph;
+            g->u0 = -((float)it->new_x / (float)IMG_ATLAS_SIZE + 1.0f);
+            g->v0 = (float)it->new_y / (float)IMG_ATLAS_SIZE;
+            g->u1 = (float)(it->new_x + it->pw) / (float)IMG_ATLAS_SIZE;
+            g->v1 = (float)(it->new_y + it->ph) / (float)IMG_ATLAS_SIZE;
+            color_moved = true;
+        }
+    }
+
+    g_img_tex = new_tex;
+    g_img_atlas_size = IMG_ATLAS_SIZE;
+    g_img_atlas_h = target_h;
+    g_img_shelves = packed;
+    g_img_gen++;
+    if (dropped_glyph && g_has_color_glyphs_in_img_atlas) atlas_evict_color_glyphs();
+    else if (color_moved) { shape_cache_evict_color_glyphs(); g_atlas_gen++; }
+    if (g_frame_depth > 0) {
+        g_atlas_gen++;
+        diri_os_request_render();
+    }
+    free(items);
+    return true;
+}
+
+static bool img_atlas_alloc(int32_t pw, int32_t ph, int32_t *out_x, int32_t *out_y) {
     img_atlas_ensure_nonvolatile();
     for (;;) {
-        int32_t x = g_img_atlas_x, y = g_img_atlas_y, row = g_img_atlas_row_h;
-        if (x + pw + 2 >= g_img_atlas_size) {
-            x = 1;
-            y += row + 2;
-            row = 0;
-        }
-        if (x + pw + 2 < g_img_atlas_size && y + ph + 2 < g_img_atlas_size) {
-            g_img_atlas_x = x;
-            g_img_atlas_y = y;
-            g_img_atlas_row_h = row;
-            return true;
-        }
-        if (g_img_atlas_size >= IMG_ATLAS_SIZE || !img_atlas_resize(g_img_atlas_size * 2)) break;
+        if (img_shelves_alloc(&g_img_shelves, pw, ph, g_img_atlas_size, g_img_atlas_h, out_x, out_y)) return true;
+        if (g_img_atlas_size >= IMG_ATLAS_SIZE) break;
+        int32_t next = g_img_atlas_size ? g_img_atlas_size * 2 : IMG_ATLAS_FIRST;
+        if (!img_atlas_resize(next)) break;
     }
+    if (img_atlas_compact(pw, ph, out_x, out_y)) return true;
     drain_gpu_in_flight();
-    g_img_atlas_x = 1;
-    g_img_atlas_y = 1;
-    g_img_atlas_row_h = 0;
+    g_img_shelves = (ImgShelfSet){ .n = 0, .top = 1 };
     for (int i = 0; i < MAX_CACHED_IMAGES; i++) {
         if (g_img_cache[i].state == 2) memset(&g_img_cache[i], 0, sizeof g_img_cache[i]);
     }
-    if (g_has_color_glyphs_in_img_atlas) atlas_evict_color_glyphs(); // colour glyphs live in the image atlas too
-    diri_os_request_render(); // this frame may already hold the old coordinates
-    return pw + 3 < g_img_atlas_size && ph + 3 < g_img_atlas_size;
+    if (g_has_color_glyphs_in_img_atlas) atlas_evict_color_glyphs();
+    diri_os_request_render();
+    return img_shelves_alloc(&g_img_shelves, pw, ph, g_img_atlas_size, g_img_atlas_h, out_x, out_y);
 }
 
 // Persistent 128x128 RGB bitmap context + scratch buffers for zero-malloc glyph rasterization.
@@ -1193,7 +1529,8 @@ static DiriGlyph rasterize_glyph(CTFontRef font, CGGlyph glyph, float size_pt, i
 
         if (is_color) {
             ensure_img_atlas();
-            if (g_img_tex && img_atlas_make_room(px_w, px_h)) {
+            int32_t ax = 1, ay = 1;
+            if (g_img_tex && img_atlas_alloc(px_w, px_h, &ax, &ay)) {
                 if (npix * 4 > g_glyph_color_cap) {
                     uint8_t *nb = realloc(g_glyph_color_buf, npix * 4);
                     if (nb) { g_glyph_color_buf = nb; g_glyph_color_cap = npix * 4; }
@@ -1227,7 +1564,7 @@ static DiriGlyph rasterize_glyph(CTFontRef font, CGGlyph glyph, float size_pt, i
                             px[2] = (uint8_t)(b > 255u ? 255u : b);
                         }
                     }
-                    [g_img_tex replaceRegion:MTLRegionMake2D((NSUInteger)g_img_atlas_x, (NSUInteger)g_img_atlas_y, (NSUInteger)px_w, (NSUInteger)px_h)
+                    [g_img_tex replaceRegion:MTLRegionMake2D((NSUInteger)ax, (NSUInteger)ay, (NSUInteger)px_w, (NSUInteger)px_h)
                                  mipmapLevel:0
                                    withBytes:rgba_bytes
                                  bytesPerRow:(NSUInteger)(px_w * 4)];
@@ -1235,17 +1572,14 @@ static DiriGlyph rasterize_glyph(CTFontRef font, CGGlyph glyph, float size_pt, i
                 }
 
                 // Negative u0 sentinel (`< -0.5f`) flags full-color RGBA emoji in `g_img_tex` without ABI changes!
-                out.u0 = -((float)g_img_atlas_x / (float)IMG_ATLAS_SIZE + 1.0f);
-                out.v0 = (float)g_img_atlas_y / (float)IMG_ATLAS_SIZE;
-                out.u1 = (float)(g_img_atlas_x + px_w) / (float)IMG_ATLAS_SIZE;
-                out.v1 = (float)(g_img_atlas_y + px_h) / (float)IMG_ATLAS_SIZE;
+                out.u0 = -((float)ax / (float)IMG_ATLAS_SIZE + 1.0f);
+                out.v0 = (float)ay / (float)IMG_ATLAS_SIZE;
+                out.u1 = (float)(ax + px_w) / (float)IMG_ATLAS_SIZE;
+                out.v1 = (float)(ay + px_h) / (float)IMG_ATLAS_SIZE;
                 out.w = (float)px_w / sc;
                 out.h = (float)px_h / sc;
                 out.bearing_x = (float)min_x / sc;
                 out.bearing_y = (float)(min_y + px_h) / sc;
-
-                g_img_atlas_x += px_w + 2;
-                if (px_h > g_img_atlas_row_h) g_img_atlas_row_h = px_h;
                 g_has_color_glyphs_in_img_atlas = true;
             }
         } else {
@@ -2066,6 +2400,32 @@ void diri_os_set_terminal_font(const char *family) {
 
 void diri_os_set_code_font(const char *family) {
     set_custom_mono_font(g_code_font, sizeof(g_code_font), 3, family);
+}
+
+void diri_os_set_ui_font(const char *family) {
+    char next[256] = {0};
+    if (family && family[0]) {
+        strlcpy(next, family, sizeof(next));
+    }
+    if (strcmp(g_ui_font, next) == 0) return;
+    strlcpy(g_ui_font, next, sizeof(g_ui_font));
+    os_unfair_lock_lock(&g_font_cache_lock);
+    int out = 0;
+    for (int i = 0; i < g_font_cache_count; i++) {
+        uint32_t st = g_font_cache[i].key & 0xF;
+        bool is_ui = (st == 0 || st == 1 || st == 2 || st == 4 || st == 5 || st == 8 || st == 9);
+        if (is_ui) font_cache_entry_release(&g_font_cache[i]);
+        else g_font_cache[out++] = g_font_cache[i];
+    }
+    g_font_cache_count = out;
+    os_unfair_lock_unlock(&g_font_cache_lock);
+    font_color_cache_clear();
+    for (int i = 0; i < SHAPE_CACHE_CAP; i++) g_shape_cache[i].hash = 0;
+    for (int i = 0; i < WIDTH_CACHE_CAP; i++) atomic_store_explicit(&g_width_cache[i].val, 0, memory_order_relaxed);
+    for (int i = 0; i < RUN_CACHE_CAP; i++) atomic_store_explicit(&g_run_cache[i].val, 0, memory_order_relaxed);
+    if (g_atlas_tex) atlas_reset();
+    g_traffic_lights_reposition = true;
+    diri_os_request_render();
 }
 
 static bool mac_font_name_looks_terminal(NSString *fam) {
@@ -3165,7 +3525,7 @@ void diri_os_lens_prepare(void) { diri_lens_prepare(g_device); }
                 if (s->_link && s->_link.paused && !s->_needs_frame && !s->_anim_on) {
                     s->_last_relief_ms = now_ms();
                     diri_os_composer_blur_release();
-                    metal_mark_atlases_volatile_if_idle();
+                    metal_mark_atlases_volatile_if_idle([s isOffScreen]);
                     dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
                         malloc_zone_pressure_relief(NULL, 0);
                     });
@@ -3742,9 +4102,13 @@ static void wb_start(void);
     if (g_frame_depth > 0) { _needs_frame = YES; return; } // re-entered from a modal inside app_frame
     atlas_ensure_nonvolatile();
     img_atlas_ensure_nonvolatile();
-    if (fabsf(g_target_ui_zoom - g_ui_zoom) > 0.001f) {
+    if (fabsf(g_target_ui_zoom - g_ui_zoom) > 0.001f || g_traffic_lights_reposition) {
         g_ui_zoom = g_target_ui_zoom;
+        g_traffic_lights_reposition = false;
         if (self.window) position_traffic_lights(self.window);
+    } else if (self.window && ((self.window.styleMask & NSWindowStyleMaskFullScreen) == 0)) {
+        NSButton *cb = [self.window standardWindowButton:NSWindowCloseButton];
+        if (cb && cb.frame.origin.x < 12.0) position_traffic_lights(self.window);
     }
     double t_start = now_ms();
 #ifdef DIRI_WINDOW_BENCH
@@ -3819,6 +4183,11 @@ static void wb_start(void);
             if (g_vev) {
                 g_vev.material = d ? NSVisualEffectMaterialHUDWindow : NSVisualEffectMaterialSidebar;
             }
+            // Flush AppKit's appearance re-tile synchronously via displayIfNeeded, THEN re-seat
+            // traffic lights so NSTitlebarView never snaps them back to (9, 9) / y=16pt.
+            [win displayIfNeeded];
+            position_traffic_lights(win);
+            [self requestFrame];
         });
     }
 
@@ -6045,8 +6414,6 @@ static bool try_upload_svg_to_slot(int slot_idx, NSData *data) {
     int32_t pw = (int32_t)fmax(24.0, round(vb_w * sc));
     int32_t ph = (int32_t)fmax(24.0, round(vb_h * sc));
 
-    if (!img_atlas_make_room(pw, ph)) return false;
-
     uint8_t *rgba = calloc((size_t)(pw * ph * 4), 1);
     if (!rgba) return false;
 
@@ -6135,22 +6502,26 @@ static bool try_upload_svg_to_slot(int slot_idx, NSData *data) {
     }
 
     CGContextRelease(ctx);
-    [g_img_tex replaceRegion:MTLRegionMake2D((NSUInteger)g_img_atlas_x, (NSUInteger)g_img_atlas_y, (NSUInteger)pw, (NSUInteger)ph)
+    int32_t ax = 1, ay = 1;
+    if (!img_atlas_alloc(pw, ph, &ax, &ay)) { free(rgba); return false; }
+    [g_img_tex replaceRegion:MTLRegionMake2D((NSUInteger)ax, (NSUInteger)ay, (NSUInteger)pw, (NSUInteger)ph)
                  mipmapLevel:0
                    withBytes:rgba
                  bytesPerRow:(NSUInteger)(pw * 4)];
     free(rgba);
 
+    g_img_cache[slot_idx].px = ax;
+    g_img_cache[slot_idx].py = ay;
+    g_img_cache[slot_idx].pw = pw;
+    g_img_cache[slot_idx].ph = ph;
+    g_img_cache[slot_idx].last_used = ++g_img_use_serial;
     g_img_cache[slot_idx].nat_w = (float)vb_w;
     g_img_cache[slot_idx].nat_h = (float)vb_h;
-    g_img_cache[slot_idx].u0 = (float)g_img_atlas_x / (float)IMG_ATLAS_SIZE;
-    g_img_cache[slot_idx].v0 = (float)g_img_atlas_y / (float)IMG_ATLAS_SIZE;
-    g_img_cache[slot_idx].u1 = (float)(g_img_atlas_x + pw) / (float)IMG_ATLAS_SIZE;
-    g_img_cache[slot_idx].v1 = (float)(g_img_atlas_y + ph) / (float)IMG_ATLAS_SIZE;
+    g_img_cache[slot_idx].u0 = (float)ax / (float)IMG_ATLAS_SIZE;
+    g_img_cache[slot_idx].v0 = (float)ay / (float)IMG_ATLAS_SIZE;
+    g_img_cache[slot_idx].u1 = (float)(ax + pw) / (float)IMG_ATLAS_SIZE;
+    g_img_cache[slot_idx].v1 = (float)(ay + ph) / (float)IMG_ATLAS_SIZE;
     g_img_cache[slot_idx].state = 2;
-
-    g_img_atlas_x += pw + 2;
-    if (ph > g_img_atlas_row_h) g_img_atlas_row_h = ph;
     return true;
 }
 
@@ -6211,28 +6582,31 @@ static void upload_decoded_image_to_slot(int slot_idx, NSData *svg, DecodedImage
     int32_t pw = im.pw, ph = im.ph;
     float nat_w = im.nat_w, nat_h = im.nat_h;
     uint8_t *rgba = im.rgba;
-    if (!img_atlas_make_room(pw, ph)) {
+    int32_t ax = 1, ay = 1;
+    if (!img_atlas_alloc(pw, ph, &ax, &ay)) {
         free(rgba);
         g_img_cache[slot_idx].state = -1;
         return;
     }
 
-    [g_img_tex replaceRegion:MTLRegionMake2D((NSUInteger)g_img_atlas_x, (NSUInteger)g_img_atlas_y, (NSUInteger)pw, (NSUInteger)ph)
+    [g_img_tex replaceRegion:MTLRegionMake2D((NSUInteger)ax, (NSUInteger)ay, (NSUInteger)pw, (NSUInteger)ph)
                  mipmapLevel:0
                    withBytes:rgba
                  bytesPerRow:(NSUInteger)(pw * 4)];
     free(rgba);
 
+    g_img_cache[slot_idx].px = ax;
+    g_img_cache[slot_idx].py = ay;
+    g_img_cache[slot_idx].pw = pw;
+    g_img_cache[slot_idx].ph = ph;
+    g_img_cache[slot_idx].last_used = ++g_img_use_serial;
     g_img_cache[slot_idx].nat_w = (float)nat_w;
     g_img_cache[slot_idx].nat_h = (float)nat_h;
-    g_img_cache[slot_idx].u0 = (float)g_img_atlas_x / (float)IMG_ATLAS_SIZE;
-    g_img_cache[slot_idx].v0 = (float)g_img_atlas_y / (float)IMG_ATLAS_SIZE;
-    g_img_cache[slot_idx].u1 = (float)(g_img_atlas_x + pw) / (float)IMG_ATLAS_SIZE;
-    g_img_cache[slot_idx].v1 = (float)(g_img_atlas_y + ph) / (float)IMG_ATLAS_SIZE;
+    g_img_cache[slot_idx].u0 = (float)ax / (float)IMG_ATLAS_SIZE;
+    g_img_cache[slot_idx].v0 = (float)ay / (float)IMG_ATLAS_SIZE;
+    g_img_cache[slot_idx].u1 = (float)(ax + pw) / (float)IMG_ATLAS_SIZE;
+    g_img_cache[slot_idx].v1 = (float)(ay + ph) / (float)IMG_ATLAS_SIZE;
     g_img_cache[slot_idx].state = 2;
-
-    g_img_atlas_x += pw + 2;
-    if (ph > g_img_atlas_row_h) g_img_atlas_row_h = ph;
 }
 
 // ── Full-size attachment (attachment_zoom.odin) ─────────────────────────────
@@ -6450,6 +6824,8 @@ int32_t diri_os_image_slot(
     for (int i = 0; i < MAX_CACHED_IMAGES; i++) {
         if (g_img_cache[i].state != 0 && strcmp(g_img_cache[i].url, url) == 0) {
             g_img_cache[i].used = now;
+            g_img_cache[i].last_used = ++g_img_use_serial;
+            g_img_cache[i].last_frame = g_frame_serial;
             if (g_img_cache[i].state == 2) {
                 if (out_w) *out_w = g_img_cache[i].nat_w;
                 if (out_h) *out_h = g_img_cache[i].nat_h;
@@ -6466,6 +6842,8 @@ int32_t diri_os_image_slot(
     if (free_slot < 0) free_slot = image_slot_reuse(now);
     if (free_slot < 0) return -1;
     g_img_cache[free_slot].used = now;
+    g_img_cache[free_slot].last_used = ++g_img_use_serial;
+    g_img_cache[free_slot].last_frame = g_frame_serial;
 
     strncpy(g_img_cache[free_slot].url, url, sizeof(g_img_cache[free_slot].url) - 1);
     g_img_cache[free_slot].url[sizeof(g_img_cache[free_slot].url) - 1] = '\0';
@@ -6650,9 +7028,8 @@ int32_t diri_os_image_show_frame(const char *path, int32_t idx) {
         if (g_img_cache[i].state == 2 && strcmp(g_img_cache[i].url, path) == 0) { slot = i; break; }
     }
     if (slot < 0 || !g_img_tex) return e->shown;
-    int32_t x = (int32_t)lroundf(g_img_cache[slot].u0 * IMG_ATLAS_SIZE), y = (int32_t)lroundf(g_img_cache[slot].v0 * IMG_ATLAS_SIZE);
-    int32_t pw = (int32_t)lroundf((g_img_cache[slot].u1 - g_img_cache[slot].u0) * IMG_ATLAS_SIZE);
-    int32_t ph = (int32_t)lroundf((g_img_cache[slot].v1 - g_img_cache[slot].v0) * IMG_ATLAS_SIZE);
+    int32_t pw = g_img_cache[slot].pw;
+    int32_t ph = g_img_cache[slot].ph;
     if (pw <= 0 || ph <= 0) return e->shown;
     CGImageSourceRef src = (CGImageSourceRef)CFRetain(e->src);
     char *want = strdup(e->path); // freed by `put`, which runs once
@@ -6660,11 +7037,12 @@ int32_t diri_os_image_show_frame(const char *path, int32_t idx) {
     void (^put)(uint8_t *) = ^(uint8_t *rgba) {
         AnimEntry *now = anim_entry(want, false);
         if (now) now->busy = false;
-        // Still the same file in the same place: the atlas may have been reset meanwhile.
+        img_atlas_ensure_nonvolatile();
+        // Still the same file at the same decoded size (it may have moved during compaction).
         bool same = rgba && now && g_img_tex && g_img_cache[slot].state == 2 && strcmp(g_img_cache[slot].url, want) == 0 &&
-                    (int32_t)lroundf(g_img_cache[slot].u0 * IMG_ATLAS_SIZE) == x && (int32_t)lroundf(g_img_cache[slot].v0 * IMG_ATLAS_SIZE) == y;
+                    g_img_cache[slot].pw == pw && g_img_cache[slot].ph == ph;
         if (same) {
-            [g_img_tex replaceRegion:MTLRegionMake2D((NSUInteger)x, (NSUInteger)y, (NSUInteger)pw, (NSUInteger)ph)
+            [g_img_tex replaceRegion:MTLRegionMake2D((NSUInteger)g_img_cache[slot].px, (NSUInteger)g_img_cache[slot].py, (NSUInteger)pw, (NSUInteger)ph)
                          mipmapLevel:0
                            withBytes:rgba
                          bytesPerRow:(NSUInteger)pw * 4];
@@ -6725,26 +7103,25 @@ int32_t diri_os_image_update_rgba(
 
     int32_t ax = 0, ay = 0;
     bool reuse_rect = false;
-    if (g_img_cache[slot].state == 2 && strcmp(g_img_cache[slot].url, key) == 0) {
-        int32_t cur_w = (int32_t)lroundf((g_img_cache[slot].u1 - g_img_cache[slot].u0) * IMG_ATLAS_SIZE);
-        int32_t cur_h = (int32_t)lroundf((g_img_cache[slot].v1 - g_img_cache[slot].v0) * IMG_ATLAS_SIZE);
-        if (cur_w == w && cur_h == h) {
-            ax = (int32_t)lroundf(g_img_cache[slot].u0 * IMG_ATLAS_SIZE);
-            ay = (int32_t)lroundf(g_img_cache[slot].v0 * IMG_ATLAS_SIZE);
-            reuse_rect = (ax >= 0 && ay >= 0 && ax + w <= IMG_ATLAS_SIZE && ay + h <= IMG_ATLAS_SIZE);
-        }
+    if (g_img_cache[slot].state == 2 && strcmp(g_img_cache[slot].url, key) == 0 &&
+        g_img_cache[slot].pw == w && g_img_cache[slot].ph == h &&
+        g_img_cache[slot].px >= 0 && g_img_cache[slot].py >= 0 &&
+        g_img_cache[slot].px + w <= g_img_atlas_size && g_img_cache[slot].py + h <= g_img_atlas_h) {
+        ax = g_img_cache[slot].px;
+        ay = g_img_cache[slot].py;
+        reuse_rect = true;
     }
 
     if (!reuse_rect) {
-        if (!img_atlas_make_room(w, h)) return -1;
-        // img_atlas_make_room may reset g_img_cache when full; re-claim slot 0 if wiped.
+        if (!img_atlas_alloc(w, h, &ax, &ay)) return -1;
+        // Compaction may have evicted the old slot if it was cold; re-claim a free slot if needed.
         if (g_img_cache[slot].state == 0 && free_slot >= 0) slot = free_slot;
         strncpy(g_img_cache[slot].url, key, sizeof(g_img_cache[slot].url) - 1);
         g_img_cache[slot].url[sizeof(g_img_cache[slot].url) - 1] = '\0';
-        ax = g_img_atlas_x;
-        ay = g_img_atlas_y;
-        g_img_atlas_x += w + 2;
-        if (h > g_img_atlas_row_h) g_img_atlas_row_h = h;
+        g_img_cache[slot].px = ax;
+        g_img_cache[slot].py = ay;
+        g_img_cache[slot].pw = w;
+        g_img_cache[slot].ph = h;
         g_img_cache[slot].u0 = (float)ax / (float)IMG_ATLAS_SIZE;
         g_img_cache[slot].v0 = (float)ay / (float)IMG_ATLAS_SIZE;
         g_img_cache[slot].u1 = (float)(ax + w) / (float)IMG_ATLAS_SIZE;
@@ -6760,6 +7137,8 @@ int32_t diri_os_image_update_rgba(
     g_img_cache[slot].nat_h = (float)h;
     g_img_cache[slot].state = 2;
     g_img_cache[slot].used = CACurrentMediaTime();
+    g_img_cache[slot].last_used = ++g_img_use_serial;
+    g_img_cache[slot].last_frame = g_frame_serial;
 
     if (out_u0) *out_u0 = g_img_cache[slot].u0;
     if (out_v0) *out_v0 = g_img_cache[slot].v0;
@@ -6900,6 +7279,11 @@ static void position_traffic_lights(NSWindow *win) {
         f.origin.x = xs[i];
         f.origin.y = round(local_pt.y - f.size.height * 0.5);
         [btns[i] setFrameOrigin:f.origin];
+        // Use CoreAnimation layer opacity instead of NSView.alphaValue: setting alphaValue on
+        // NSWindowCloseButton triggers NSTitlebarView to snap the button back to (9, 9) on macOS 26.
+        btns[i].wantsLayer = YES;
+        btns[i].hidden = g_hide_traffic_lights ? YES : NO;
+        btns[i].layer.opacity = g_custom_traffic_lights ? 0.001f : 1.0f;
     }
     DiriMetalView *v = g_active_view;
     if (v) {
@@ -6930,6 +7314,37 @@ void diri_os_focus_return(void) {
     DiriMetalView *v = g_active_view;
     if (back && v && back.window == v.window && v.window.firstResponder == v && !back.hiddenOrHasHiddenAncestor)
         [back.window makeFirstResponder:back];
+}
+
+void diri_os_set_custom_traffic_lights(bool custom) {
+    if (g_custom_traffic_lights == custom) return;
+    g_custom_traffic_lights = custom;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (g_main_window) position_traffic_lights(g_main_window);
+        if (g_active_view) [g_active_view requestFrame];
+    });
+}
+
+void diri_os_set_hide_traffic_lights(bool hide) {
+    if (g_hide_traffic_lights == hide) return;
+    g_hide_traffic_lights = hide;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (g_main_window) position_traffic_lights(g_main_window);
+        if (g_active_view) [g_active_view requestFrame];
+    });
+}
+
+void diri_os_window_caption_action(int32_t action) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        NSWindow *win = g_main_window;
+        if (!win) return;
+        switch (action) {
+        case 1: [win performMiniaturize:nil]; break;
+        case 2: [win performZoom:nil]; break;
+        case 3: [win performClose:nil]; break;
+        default: break;
+        }
+    });
 }
 
 static void show_and_focus_main_window(void) {
@@ -7711,6 +8126,7 @@ static void diri_alerts_watch_occlusion(void) {
         if (v && (g_main_window.occlusionState & NSWindowOcclusionStateVisible)) [v requestFrame];
         else if (!(g_main_window.occlusionState & NSWindowOcclusionStateVisible)) {
             diri_os_wave_drop();
+            metal_mark_atlases_volatile_if_idle(true);
             // Hidden: hand malloc's cached free pages (freed temp arenas, scratch) back to the
             // system while nothing is drawn, so the next visible frame pays nothing for it.
             dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{ malloc_zone_pressure_relief(NULL, 0); });
