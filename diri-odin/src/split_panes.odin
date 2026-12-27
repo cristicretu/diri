@@ -241,8 +241,15 @@ split_draft_pane_layout :: proc(app: ^App_State, pr: Rect, hdr_h: f32, live_fiel
 	if col_x < pr.x + CHAT_PANE_COL_MARGIN do col_x, col_w = chat_lane_column(pr.x, pr.w, CHAT_HOME_COL_MAX, CHAT_PANE_COL_MIN, CHAT_PANE_COL_MARGIN) // a narrow pane
 	comp_h = live_field ? composer_desired_height(&app.composer_field, col_w, true, len(app.composer_attachments)) : composer_desired_height(nil, col_w, true)
 	home_block_h: f32 = 32.0 + 22.0 + 112.0 + 18.0 + (32.0 * 2 + 8.0)
+	floor := skin_page_floor(body.y + body.h) // skin_blades.odin
+	body.h = max(0, floor - body.y)
 	home_top_y = max(body.y + 42.0, body.y + (body.h - home_block_h) * 0.44)
 	comp_r = Rect{col_x, home_top_y + 54.0, col_w, comp_h}
+	if over := comp_r.y + comp_h + 6.0 - floor; over > 0 && floor < pr.y + pr.h { // a low pane: closer together, to stay off the footer band
+		up := min(over, 4.0)
+		home_top_y -= up
+		comp_r.y -= up + min(over - up, 10.0)
+	}
 	lg = compute_launchpad_geom(app, col_x, col_w, home_top_y, comp_r.y + comp_r.h)
 	// Launchers that don't fit the pane are left out; ⌘K and ⌘J start the same things.
 	bottom := pr.y + pr.h - 8.0
@@ -343,7 +350,7 @@ split_draw_draft_pane :: proc(dl: ^Draw_List, app: ^App_State, sp: ^Split_Tab, p
 	title := tr(app.locale, .Split_New_Session)
 	bc_x := split_pane_header_x(pr, sheet, sb_toggle_r)
 	bc_right := split_title_right(vis, sp, pr, sheet, vis.corner_r)
-	draw_plus_icon(dl, bc_x + 7.0, pr.y + hdr_h * 0.5, is_foc ? th.text : th.text_muted, 4.5)
+	draw_plus_icon(dl, bc_x + 7.0, pr.y + hdr_h * 0.5, skin_is_blades(th) ? skin_titlebar_fg(th, th.text) : is_foc ? th.text : th.text_muted, 4.5)
 	bc_x += 20.0
 	if pr.y <= sheet.y + 0.5 do bc_right -= SPLIT_TITLE_GAP
 	_ = bc_draw_static(dl, bc_x, pr.y, hdr_h, max(0, bc_right - bc_x), grp_lbl, title, th, app.size_tier, !is_foc, &vis.draft_name[pi], blocked ? -1e6 : mx, my)

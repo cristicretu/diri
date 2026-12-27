@@ -681,7 +681,7 @@ split_draw_title_end :: proc(dl: ^Draw_List, app: ^App_State, si, pi: int, sheet
 	if !skin_draw_button(dl, br, 5.0, th, .Toolbar_Icon, hov, false, -1.0) {
 		if hov do draw_rect(dl, r, th.hover_fill, 7)
 	}
-	draw_close_icon(dl, r.x + r.w * 0.5, r.y + r.h * 0.5, (hov || theme_skin(th).button_style != .Flat) ? th.text : th.text_muted)
+	draw_close_icon(dl, r.x + r.w * 0.5, r.y + r.h * 0.5, skin_is_blades(th) ? skin_titlebar_fg(th, th.text) : (hov || theme_skin(th).button_style != .Flat) ? th.text : th.text_muted)
 	tip_hov(hov, r, tr(app.locale, .Ctx_Close_Session), keys_symbols(.Tab_Close), pi)
 }
 

@@ -4093,7 +4093,7 @@ draw_sidebar_contents :: proc(
 
 		for g in sg.sbg.splits[:sg.sbg.split_n] {
 			q0 := dl.count
-			sbg_draw_split(dl, sg, g, app, th, blocked || is_floating ? -1e6 : lmx, lmy, vp_top, vp_bot) // sidebar_g.odin
+			sbg_draw_split(dl, sg, g, app, th, vp_top, vp_bot) // sidebar_g.odin
 			if gone := g.n > 0 ? sg.sbg.meta[g.ri].fade : 0; gone > 0 do arrive_fade_since(dl, q0, 1 - gone) // sidebar_gather.odin
 		}
 
@@ -4159,6 +4159,11 @@ draw_sidebar_contents :: proc(
 				if sg.sbg.meta[ri].fade >= 0.99 do continue // sidebar_gather.odin
 				home_draft_draw_row(dl, sg, ri, app, th, sm, lmx, lmy, blocked, is_floating, vp_top, vp_bot)
 			}
+		}
+		for g in sg.sbg.splits[:sg.sbg.split_n] { // over the rows: a skin's row light runs under its split's map
+			q0 := dl.count
+			sbg_draw_split_map(dl, sg, g, app, th, blocked || is_floating ? -1e6 : lmx, lmy, vp_top, vp_bot) // sidebar_g.odin
+			if gone := g.n > 0 ? sg.sbg.meta[g.ri].fade : 0; gone > 0 do arrive_fade_since(dl, q0, 1 - gone)
 		}
 
 		xm_lights(dl, app, sg, lv_old, th, dt) // christmas.odin
@@ -7326,7 +7331,7 @@ app_frame :: proc "c" (
 		for ri in 0 ..< active_sg.row_count {
 			if rect_contains(active_sg.rows[ri].r, sb_mx, sb_my) {
 				if !(active_sg.rows[ri].kind == .Agent && ad_dissolving(active_sg.rows[ri].agent_idx)) { // archive_dissolve.odin
-					sb_hit_r = active_sg.rows[ri].r
+					sb_hit_r = skin_row_light_rect(active_sg.rows[ri].r, active_sg.sbg.meta[ri].map_w, &th) // skin_blades.odin
 					sb_hit = true
 				}
 				break
@@ -7464,6 +7469,7 @@ app_frame :: proc "c" (
 			if sp.chrome_material == .Blades {
 				sel_r: Rect
 				for row in pinned_sg.rows[:pinned_sg.row_count] do if row.kind == .Agent && row.agent_idx == g_app.active_agent && g_app.active_agent >= 0 do sel_r = row.r
+				for s in pinned_sg.sbg.splits[:pinned_sg.sbg.split_n] do if s.si == split_active_index(&g_app) do sel_r = s.r // the whole split
 				blades_draw_rail(&dl, div_x, shell_top_y() + hdr_h + 8.0, height - sp.footer_band - 14.0, sel_r, &th)
 			} else if sp.chrome_material == .Classic_Bevel {
 				// Sunken 2px left bevel lip (#808080 outer + #000000 inner) matching the top lip of the white content well
@@ -8156,7 +8162,7 @@ app_frame :: proc "c" (
 			}
 			}
 			// Draw single-pane header ON TOP of the chat stream + top progressive blur strip.
-			_ = skin_draw_titlebar_band(&dl, Rect{sheet.x, sheet.y, sheet.w, hdr_h}, &th)
+			if active_si < 0 do _ = skin_draw_titlebar_band(&dl, Rect{sheet.x, sheet.y, sheet.w, hdr_h}, &th) // each pane of a split has its own
 			if !is_home {
 				a := &g_app.agents[g_app.active_agent]
 				bc_x := toolbar_text_x(sheet.x, sb_toggle_r) // toolbar.odin

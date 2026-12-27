@@ -233,7 +233,31 @@ skin_draw_row_rule :: proc(dl: ^Draw_List, x, y, w: f32, th: ^Theme) {
 	draw_rect(dl, Rect{x, y + 1.0, w, 1.0}, Color{1, 1, 1, 0.16})
 }
 
-// The rail down the right of the sidebar's list. It opens round the selected row, `sel`.
+// What the rows of a split stand on: a shade between two rules, no box, since the row's light and the
+// rail round it are outlines already.
+blades_draw_split_ground :: proc(dl: ^Draw_List, r: Rect, th: ^Theme) {
+	c := theme_skin(th).titlebar_right
+	draw_rect(dl, r, Color{c[0], c[1], c[2], 0.20})
+	skin_draw_row_rule(dl, r.x, r.y - 1.0, r.w, th)
+}
+
+// The light behind a selected row whose hit rect stops short of its split's map: it runs on under the map.
+skin_row_light_rect :: proc(r: Rect, map_w: f32, th: ^Theme) -> Rect {
+	return skin_is_blades(th) ? Rect{r.x, r.y, r.w + map_w, r.h} : r
+}
+
+// What a mention, a file or a command named in a message stands on: a small button of the panel's green,
+// which reads on the pale fields and bubbles it is put in. False under every other skin.
+skin_draw_chip :: proc(dl: ^Draw_List, r: Rect, th: ^Theme, hovered := false, alpha: f32 = 1) -> bool {
+	if !skin_is_blades(th) do return false
+	c := theme_skin(th).titlebar_right
+	fill := mix_rgb(surface_color(th, 1), surface_color(th, 3), 0.45, alpha)
+	r := Rect{r.x, r.y + 0.5, r.w, r.h - 1.0} // air between chips on neighbouring lines
+	blades_push(dl, r, .Button, fill, Color{c[0] * 0.62, c[1] * 0.62, c[2] * 0.62, alpha}, {min(5.0, r.h * 0.5), 0, 0}, hovered ? 1 : 0)
+	return true
+}
+
+// The rail down the right of the sidebar's list. It opens round the selected row, or its whole split, `sel`.
 blades_draw_rail :: proc(dl: ^Draw_List, x, top, bot: f32, sel: Rect, th: ^Theme) {
 	if bot - top < 20 do return
 	c := theme_skin(th).titlebar_right
@@ -281,9 +305,16 @@ skin_footer_theme :: proc(th: ^Theme, r: Rect) -> Theme {
 skin_page_rect :: proc(r: Rect) -> Rect {
 	sp := active_skin_spec()
 	if sp.footer_band <= 0.5 || r.w < 60 || r.h < 60 do return r
-	_, h := blades_window()
-	bot := min(r.y + r.h, h - sp.footer_band) - 10.0
+	bot := skin_page_floor(r.y + r.h) - 10.0
 	return Rect{r.x + 10.0, r.y + 8.0, r.w - 20.0, max(0, bot - r.y - 8.0)}
+}
+
+// Where the room above a skin's footer band ends, for what reaches down to `bottom`.
+skin_page_floor :: proc(bottom: f32) -> f32 {
+	band := active_skin_spec().footer_band
+	if band <= 0.5 do return bottom
+	_, h := blades_window()
+	return min(bottom, h - band)
 }
 
 // The page under `r`, which is what skin_page_rect gave.

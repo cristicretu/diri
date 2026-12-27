@@ -1333,7 +1333,7 @@ skin_draw_split_group :: proc(dl: ^Draw_List, r: Rect, th: ^Theme) -> bool {
 	}
 	rad := sp.group_radius
 	if sp.chrome_material == .Blades {
-		blades_draw_box(dl, r, rad, Color{1, 1, 1, 0.10}, th)
+		blades_draw_split_ground(dl, r, th) // skin_blades.odin
 		return true
 	}
 	// Authentic Mac OS X NSBox recessed group well over pinstripes (cleanly frames sharp r=2 selected rows)

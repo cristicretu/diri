@@ -56,7 +56,10 @@ cmd_pill_draw :: proc(dl: ^Draw_List, r: Rect, word: string, body_pt, alpha: f32
 	ink[3] *= alpha
 	fill[3] = (th.dark ? 0.16 : 0.11) * alpha
 	h := r.h - 1.0 // a sliver between badges on neighbouring lines
-	draw_rect(dl, Rect{r.x, r.y + 0.5, r.w, h}, fill, h * 0.5)
+	if skin_draw_chip(dl, Rect{r.x, r.y + 0.5, r.w, h}, th, alpha = alpha) { // skin_blades.odin
+		ink = th.text
+		ink[3] *= alpha
+	} else do draw_rect(dl, Rect{r.x, r.y + 0.5, r.w, h}, fill, h * 0.5)
 	draw_text_ellipsized(dl, word, r.x + CMD_PILL_PAD_X, r, max(0, r.w - CMD_PILL_PAD_X * 2.0), mention_pill_font_pt(body_pt), ink, CMD_PILL_STYLE)
 }
 
