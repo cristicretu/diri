@@ -40,6 +40,7 @@ bool txt_raster(uint32_t face, uint32_t id, float pt, float scale, int32_t phase
 float txt_line_height(float pt, int32_t style);
 bool txt_set_terminal_font(const char *family); // true when the family changed
 bool txt_set_code_font(const char *family);     // true when the family changed
+bool txt_set_ui_font(const char *family);       // true when the skin UI family changed
 int32_t txt_list_fonts(char *out_buf, int32_t cap);
 
 // ── Pixels ───────────────────────────────────────────────────────────────────

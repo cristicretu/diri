@@ -93,11 +93,13 @@ sb_draw_lifted :: proc(dl: ^Draw_List, sg: ^Sidebar_Geom, app: ^App_State, d: ^S
 	if d.src_idx < 0 || d.src_idx >= sg.group_count do return
 	if lift > 0.01 {
 		card_r := Rect{r.x - 4, r.y - 4, r.w + 8, r.h + 6}
-		draw_shadow(dl, card_r, 12.0, 18.0 * lift, 7.0 * lift, Color{0, 0, 0, (th.dark ? f32(0.46) : f32(0.16)) * lift})
-		surf, bdr := surface_color(th, 3), th.border_strong
-		surf[3] *= lift
-		bdr[3] *= lift
-		draw_rect(dl, card_r, surf, 12.0, bdr, 1.0)
+		if !skin_draw_popover_box(dl, card_r, th, level = 3, fallback_r = 12.0, alpha = lift, shadow_tier = 2) {
+			draw_shadow(dl, card_r, 12.0, 18.0 * lift, 7.0 * lift, Color{0, 0, 0, (th.dark ? f32(0.46) : f32(0.16)) * lift})
+			surf, bdr := surface_color(th, 3), th.border_strong
+			surf[3] *= lift
+			bdr[3] *= lift
+			draw_rect(dl, card_r, surf, 12.0, bdr, 1.0)
+		}
 	}
 	return sbg_draw_floating_folder(dl, sg, app, d.src_idx, d.cur_x - d.base_x, d.cur_y - sg.group_lbl_y[d.src_idx], th, sm, mx, my)
 }

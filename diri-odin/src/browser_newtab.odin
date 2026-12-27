@@ -545,12 +545,16 @@ draw_browser_page_state :: proc(dl: ^Draw_List, bt: ^Browser_Tab_State, r: Rect,
 			rr := Rect{x, y, col_w, row_h}
 			bt.sug_rects[i] = rr
 			hov := !blocked && rect_contains(rr, mx, my)
-			if i == bt.sug_sel {
-				draw_rect(dl, rr, th.active_fill, 7.0)
+			sel := i == bt.sug_sel
+			if sel {
+				if !skin_draw_selection_row(dl, rr, 7.0, th) do draw_rect(dl, rr, th.active_fill, 7.0)
 			} else if hov {
-				draw_rect(dl, rr, th.hover_fill, 7.0)
+				if !skin_draw_hover_row(dl, rr, 7.0, th) do draw_rect(dl, rr, th.hover_fill, 7.0)
 			}
-			draw_browser_icon(dl, rr.x + 16.0, rr.y + rr.h * 0.5, th.text_muted, 12.5)
+			icon_col := skin_selection_fg(th, sel, th.text_muted)
+			text_col := skin_selection_fg(th, sel, th.text)
+			det_col := skin_selection_fg(th, sel, th.text_muted)
+			draw_browser_icon(dl, rr.x + 16.0, rr.y + rr.h * 0.5, icon_col, 12.5)
 			det := browser_sug_detail(s)
 			can_stop := s.kind == .Running && s.pid > 1
 			show_stop := can_stop && hov
@@ -563,16 +567,19 @@ draw_browser_page_state :: proc(dl: ^Draw_List, bt: ^Browser_Tab_State, r: Rect,
 				shov := rect_contains(sr, mx, my)
 				sfill := shov ? th.active_fill : surface_color(th, 2)
 				sbdr := shov ? th.border_strong : th.border
-				draw_rect(dl, sr, sfill, 6.0, sbdr, 1.0)
-				scol := shov ? th.text : th.text_secondary
+				skin_btn := skin_draw_button(dl, sr, sr.h * 0.5, th, .Secondary, shov, false, -1.0)
+				if !skin_btn {
+					draw_rect(dl, sr, sfill, 6.0, sbdr, 1.0)
+				}
+				scol := skin_btn ? th.text : (shov ? th.text : th.text_secondary)
 				draw_ui_icon(dl, .Stop_Square, sr.x + 11.0, sr.y + sr.h * 0.5, 10.5, scol)
 				draw_text_centered_y(dl, lbl, sr.x + 20.0, sr, sm.micro_pt, scol, .Regular)
 				tip(sr, "Stop server", "", 420 + i, blocked)
 				stop_w = sw + 14.0
 			}
 			det_w := (!show_stop && len(det) > 0) ? measure_text(det, sm.cap_pt, .Regular) + 12.0 : 0.0
-			draw_text_ellipsized(dl, browser_url_display_compact(browser_sug_url(s)), rr.x + 32.0, rr, max(40.0, rr.w - 44.0 - det_w - stop_w), sm.body_pt, th.text, .Regular)
-			if !show_stop && len(det) > 0 do draw_text_right(dl, det, rr, 10.0, sm.cap_pt, th.text_muted, .Regular)
+			draw_text_ellipsized(dl, browser_url_display_compact(browser_sug_url(s)), rr.x + 32.0, rr, max(40.0, rr.w - 44.0 - det_w - stop_w), sm.body_pt, text_col, .Regular)
+			if !show_stop && len(det) > 0 do draw_text_right(dl, det, rr, 10.0, sm.cap_pt, det_col, .Regular)
 			y += row_h
 		}
 		return

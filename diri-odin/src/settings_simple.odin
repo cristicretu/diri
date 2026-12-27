@@ -73,6 +73,7 @@ settings_toggle_switch :: proc(app: ^App_State, k: Settings_Select_Kind) {
 }
 
 draw_settings_switch :: proc(dl: ^Draw_List, r: Rect, on, hov: bool, th: ^Theme) {
+	if skin_draw_switch(dl, r, on, hov, th) do return
 	if on {
 		fill := th.primary_bg
 		if hov do fill[3] *= 0.9
@@ -93,6 +94,7 @@ settings_row_label :: proc(app: ^App_State, k: Settings_Select_Kind) -> (title: 
 	case .Sidebar_Side: return tr(loc, .Sidebar_Side), ""
 	case .Language:     return tr(loc, .Language), ""
 	case .Theme:        return tr(loc, .Theme_Mode), ""
+	case .Skin:         return "Skin", ""
 	case .Palette:      return tr(loc, .Theme_Palette), ""
 	case .Surface_Tint: return tr(loc, .Surface_Tint), tr(loc, .Desc_Surface_Tint)
 	case .Density:      return tr(loc, .Density_Label), ""
@@ -327,7 +329,11 @@ settings_title_draw :: proc(dl: ^Draw_List, title: string, px, y, w: f32, th: ^T
 	sub := g_rsetup.open ? remote_setup_title(g_app.locale) : settings_sub_title(g_set_gen.sub)
 	if g_app.settings_tab == .Plugins do sub = plugin_review_title() // plugin_settings.odin
 	if len(sub) == 0 {
-		draw_text_ellipsized(dl, title, px, Rect{px, y, w, 24}, w, 17.0, th.text, .Medium)
+		if theme_skin(th).titlebar_halo {
+			skin_draw_etched_text(dl, title, px, Rect{px, y, w, 24}, w, 17.0, th.text, .Medium, th)
+		} else {
+			draw_text_ellipsized(dl, title, px, Rect{px, y, w, 24}, w, 17.0, th.text, .Medium)
+		}
 		return
 	}
 	g_set_gen.back_r = Rect{px - 6, y - 2, 28 + measure_text(sub, 17.0, .Medium) + 8, 28}

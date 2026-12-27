@@ -543,7 +543,7 @@ sbc_confirm_draw :: proc(dl: ^Draw_List, app: ^App_State, th: ^Theme, r: Rect, w
 	defer dl.clip = old
 	x, tw := r.x + 20, r.w - 40
 	y := r.y + 18
-	draw_text_ellipsized(dl, title, x, Rect{x, y, tw, 22}, tw, 15.0, th.text, .Medium)
+	draw_text_ellipsized(dl, title, x, Rect{x, y, tw, 22}, tw, 15.0, skin_task_title_color(th), .Medium)
 	y += 24
 	if len(name) > 0 {
 		draw_text_ellipsized(dl, name, x, Rect{x, y, tw, 20}, tw, 13.0, th.text_secondary, .Regular)
@@ -555,9 +555,10 @@ sbc_confirm_draw :: proc(dl: ^Draw_List, app: ^App_State, th: ^Theme, r: Rect, w
 	no := sbc_tr(app.locale, .Cancel)
 	ok_w := max(72, measure_text(ok, 12.5, .Regular) + 30)
 	no_w := max(72, measure_text(no, 12.5, .Regular) + 30)
-	by := r.y + r.h - 18 - 30
-	st.ok_r = Rect{r.x + r.w - 18 - ok_w, by, ok_w, 30}
-	st.no_r = Rect{st.ok_r.x - 8 - no_w, by, no_w, 30}
+	by := r.y + r.h - 14 - 28
+	skin_draw_dialog_footer(dl, dr, by - 11, th)
+	st.ok_r = Rect{r.x + r.w - 18 - ok_w, by, ok_w, 28}
+	st.no_r = Rect{st.ok_r.x - 8 - no_w, by, no_w, 28}
 	draw_ff_button(dl, st.no_r, no, .Outline, th, .Compact, top && rect_contains(st.no_r, mx, my), false, false)
 	draw_ff_button(dl, st.ok_r, ok, .Primary, th, .Compact, top && rect_contains(st.ok_r, mx, my), false, false)
 }

@@ -433,18 +433,20 @@ draw_launchpad_chip :: proc(
 	r := chip.r
 	rad := r.h * 0.5
 
-	fill := Color{0, 0, 0, 0}
-	if hov {
-		fill = th.hover_fill
+	if !skin_draw_button(dl, r, rad, th, .Secondary, hov, false, -1.0) {
+		fill := Color{0, 0, 0, 0}
+		if hov {
+			fill = th.hover_fill
+		}
+		bdr := hov ? th.border_strong : th.border
+		draw_rect(dl, r, fill, rad, bdr, 1.0)
 	}
-	bdr := hov ? th.border_strong : th.border
-	draw_rect(dl, r, fill, rad, bdr, 1.0)
 
-	ic := hov ? th.text : th.text_secondary
+	ic := (hov || theme_skin(th).button_style != .Flat) ? th.text : th.text_secondary
 	draw_launcher_item_icon(dl, chip.item, r.x + 17.0, r.y + r.h * 0.5, ic, th, 13.0)
 
 	tx := r.x + 29.0
-	tcol := hov ? th.text : th.text_secondary
+	tcol := (hov || theme_skin(th).button_style != .Flat) ? th.text : th.text_secondary
 	draw_text_ellipsized(dl, chip.item.label, tx, r, max(16.0, r.w - 38.0), 12.5, tcol, .Regular)
 }
 

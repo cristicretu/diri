@@ -158,6 +158,26 @@ plugin_view_draw :: proc(dl: ^Draw_List, inst: ^Plugin_Instance, th: ^Theme, mx,
 	if !rect_contains(inst.vp, mx, my) || plugin_view_hit(inst, mx, my) == nil do item_at = -1e9
 	image_room := f32(PLUGIN_IMAGE_ROOM)
 
+	// If the plugin draws a full-width top toolbar above a divider (e.g. GitHub Inbox y=44),
+	// paint the active OS skin's sub-toolbar strip behind it so plugins feel 100% native.
+	if theme_skin(th).chrome_material != .Flat {
+		bar_h: f32 = 0
+		scan := walk_begin(inst)
+		for sop in walk_next(&scan) {
+			sr := op_rect(&scan, sop)
+			y_rel := sr.y - inst.vp.y
+			if (sop.kind == .Divider || (sop.kind == .Rect && sr.h <= 1.5)) && y_rel >= 32 && y_rel <= 56 && sr.w >= inst.vp.w * 0.75 {
+				bar_h = y_rel + 1.0
+				break
+			}
+		}
+		if bar_h > 0 {
+			_ = skin_draw_toolbar_strip(dl, Rect{inst.vp.x, inst.vp.y, inst.vp.w, bar_h}, th)
+		}
+	}
+
+	sel_row_r: Rect
+	full_row_gloss := skin_has_classic_selection(th)
 	w := walk_begin(inst)
 	for op in walk_next(&w) {
 		dl.clip = rect_intersect(base, w.clip)
@@ -182,6 +202,9 @@ plugin_view_draw :: proc(dl: ^Draw_List, inst: ^Plugin_Instance, th: ^Theme, mx,
 			pt := op.f[3]
 			box := Rect{r.x, r.y, max_w, pt * 1.45}
 			text, col, style := plugin_frame_str(f, op.s[0]), op.c[0] != 0 ? unpack(op.c[0]) : th.text, PLUGIN_STYLES[min(int(op.n), len(PLUGIN_STYLES) - 1)]
+			if full_row_gloss && sel_row_r.w > 0 && rect_contains(sel_row_r, r.x + 2, r.y + pt * 0.5) {
+				col = skin_selection_fg(th, true, col)
+			}
 			switch op.m {
 			case 1: draw_text_center(dl, text, box, pt, col, style)
 			case 2: draw_text_right(dl, text, box, 0, pt, col, style)
@@ -191,16 +214,29 @@ plugin_view_draw :: proc(dl: ^Draw_List, inst: ^Plugin_Instance, th: ^Theme, mx,
 		case .Button:
 			label := plugin_frame_str(f, op.s[1])
 			if op.on {
-				draw_rect(dl, r, th.hover_fill, r.h * 0.5)
+				if !skin_draw_button(dl, r, r.h * 0.5, th, .Secondary, false, false, -1.0) {
+					draw_rect(dl, r, th.hover_fill, r.h * 0.5)
+				}
 				draw_text_center(dl, label, r, 13, th.text_muted)
 			} else {
 				draw_ff_button(dl, r, label, Button_Variant(min(op.n, 3)), th, .Default, hov, false, false)
 			}
 		case .Tab:
-			if op.on || hov do draw_rect(dl, r, op.on ? th.active_fill : th.hover_fill, r.h * 0.5)
-			draw_text_center(dl, plugin_frame_str(f, op.s[1]), r, 12.5, op.on ? th.text : th.text_secondary)
+			tab_on := bool(op.on)
+			if !skin_draw_tab(dl, r, tab_on, hov, th, r.h * 0.5) {
+				if tab_on || hov do draw_rect(dl, r, tab_on ? th.active_fill : th.hover_fill, r.h * 0.5)
+			}
+			draw_text_center(dl, plugin_frame_str(f, op.s[1]), r, 12.5, skin_tab_fg(th, tab_on, hov, tab_on ? th.text : th.text_secondary))
 		case .Row:
-			if op.on || hov do draw_rect(dl, r, op.on ? th.active_fill : th.hover_fill, 8)
+			if op.on {
+				sel_row_r = r
+				if !skin_draw_selection_row(dl, r, 8, th) do draw_rect(dl, r, th.active_fill, 8)
+			} else {
+				if sel_row_r.w > 0 && !rect_contains(sel_row_r, r.x + 2, r.y + r.h * 0.5) do sel_row_r = {}
+				if hov {
+					if !skin_draw_hover_row(dl, r, 8, th) do draw_rect(dl, r, th.hover_fill, 8)
+				}
+			}
 		case .Pill:
 			fg, fill := th.text_secondary, th.hover_fill
 			if op.n > 0 {
@@ -209,10 +245,10 @@ plugin_view_draw :: proc(dl: ^Draw_List, inst: ^Plugin_Instance, th: ^Theme, mx,
 				fill = {fg[0], fg[1], fg[2], th.dark ? 0.16 : 0.11}
 			}
 			pill := Rect{r.x, r.y, op.f[3], op.f[2]}
-			draw_rect(dl, pill, fill, pill.h * 0.5)
+			draw_rect(dl, pill, fill, skin_surface_radius(th, 2, pill.h * 0.5))
 			draw_text_center(dl, plugin_frame_str(f, op.s[0]), pill, 11, fg)
 		case .Divider:
-			draw_rect(dl, {r.x, r.y, r.w, 1}, th.border)
+			if !skin_draw_groove(dl, r.x, r.y, r.w, th) do draw_rect(dl, {r.x, r.y, r.w, 1}, th.border)
 		case .Input:
 			fi := plugin_field_index(inst, plugin_frame_str(f, op.s[0]), true)
 			if fi < 0 do break
@@ -222,7 +258,15 @@ plugin_view_draw :: proc(dl: ^Draw_List, inst: ^Plugin_Instance, th: ^Theme, mx,
 			inst.fields[fi].shown = true
 		case .Checkbox:
 			box := Rect{r.x + 2, r.y + 4, 16, 16}
-			if op.on {
+			if theme_skin(th).button_style == .Aero_Split && skin_draw_switch(dl, box, bool(op.on), hov, th) {
+				// Authentic 7.css 3D recessed Aero checkbox
+			} else if skin_draw_button(dl, box, 3.0, th, op.on ? .Primary : .Secondary, hov, false, -1.0) {
+				if op.on {
+					cfg := skin_primary_btn_fg(th)
+					draw_line_piece(dl, {box.x + 4, box.y + 8.5}, {box.x + 6.8, box.y + 11.2}, 1.6, 1.6, 0, 0, 0, cfg)
+					draw_line_piece(dl, {box.x + 6.8, box.y + 11.2}, {box.x + 12.2, box.y + 5.2}, 1.6, 1.6, 0, 0, 0, cfg)
+				}
+			} else if op.on {
 				draw_rect(dl, box, th.primary_bg, 4.5)
 				draw_line_piece(dl, {box.x + 4, box.y + 8.5}, {box.x + 6.8, box.y + 11.2}, 1.6, 1.6, 0, 0, 0, th.primary_fg)
 				draw_line_piece(dl, {box.x + 6.8, box.y + 11.2}, {box.x + 12.2, box.y + 5.2}, 1.6, 1.6, 0, 0, 0, th.primary_fg)
@@ -234,7 +278,9 @@ plugin_view_draw :: proc(dl: ^Draw_List, inst: ^Plugin_Instance, th: ^Theme, mx,
 				draw_text_ellipsized(dl, label, box.x + 24, {box.x + 24, box.y - 2, room, 20}, room, 13, op.on ? th.text_muted : th.text)
 			}
 		case .Metric:
-			draw_rect(dl, r, th.surfaces[1], 10, th.border, 1)
+			if !skin_draw_card(dl, r, th, false, 1.0, 10.0) {
+				draw_rect(dl, r, th.surfaces[1], 10, th.border, 1)
+			}
 			inner := r.w - 24
 			draw_text_ellipsized(dl, plugin_frame_str(f, op.s[0]), r.x + 12, {r.x + 12, r.y + 8, inner, 16}, inner, 11.5, th.text_muted)
 			draw_text_ellipsized(dl, plugin_frame_str(f, op.s[1]), r.x + 12, {r.x + 12, r.y + 24, inner, 24}, inner, 18, th.text, .Tabular)
@@ -243,10 +289,19 @@ plugin_view_draw :: proc(dl: ^Draw_List, inst: ^Plugin_Instance, th: ^Theme, mx,
 				draw_text_right(dl, delta, {r.x + 12, r.y + 27, inner, 18}, 0, 11.5, col, .Tabular)
 			}
 		case .Surface:
-			fill := th.surfaces[min(op.n, 5)]
-			draw_rect(dl, r, op.n < 3 ? fill : opaque_color(fill), op.f[4], th.border, 1) // from 3 on it is over other things
+			lvl := min(int(op.n), 5)
+			if theme_skin(th).id != .Default {
+				draw_surface(dl, r, lvl, op.f[4], th, lvl >= 3 ? 2 : 0)
+			} else {
+				fill := th.surfaces[lvl]
+				draw_rect(dl, r, op.n < 3 ? fill : opaque_color(fill), op.f[4], th.border, 1) // from 3 on it is over other things
+			}
 		case .Icon:
-			draw_ui_icon(dl, UI_Icon(op.icon), r.x + op.f[2] * 0.5, r.y + op.f[2] * 0.5, op.f[2], op.c[0] != 0 ? unpack(op.c[0]) : th.text_muted)
+			icol := op.c[0] != 0 ? unpack(op.c[0]) : th.text_muted
+			if full_row_gloss && sel_row_r.w > 0 && rect_contains(sel_row_r, r.x + op.f[2] * 0.5, r.y + op.f[2] * 0.5) {
+				icol = skin_selection_fg(th, true, icol)
+			}
+			draw_ui_icon(dl, UI_Icon(op.icon), r.x + op.f[2] * 0.5, r.y + op.f[2] * 0.5, op.f[2], icol)
 		case .Image:
 			draw_image(dl, inst, th, r, op, item_at, &image_room)
 		case .Scroll:

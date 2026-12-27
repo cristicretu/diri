@@ -1,5 +1,7 @@
 package diri
 
+import "core:math"
+
 // ── Sidebar top bar: Back / Forward visit history + Canvas toggle ────────────
 // Lives in the sidebar's top chrome strip beside the pinned sidebar toggle (window_chrome.odin).
 //
@@ -180,8 +182,9 @@ sidebar_nav_layout :: proc(lay: Shell_Layout, sb_toggle_r: Rect, side: Sidebar_S
 	}
 	avail := max(f32(0), band_r - band_l)
 	y := hdr_cy - SIDEBAR_NAV_H * 0.5
+	top_y := shell_top_y()
 	out := Sidebar_Nav_Rects{
-		clip_r = Rect{band_l, 0, avail, lay.sb_top_y},
+		clip_r = Rect{band_l, top_y, avail, max(0, lay.sb_top_y - top_y)},
 	}
 	if avail >= SIDEBAR_NAV_ALL_W {
 		out.back_r = Rect{band_l, y, SIDEBAR_NAV_CHEV_W, SIDEBAR_NAV_H}
@@ -272,8 +275,32 @@ sidebar_nav_draw :: proc(dl: ^Draw_List, app: ^App_State, nr: Sidebar_Nav_Rects,
 		enabled, active, hov, pressed: bool,
 		th: ^Theme,
 		disabled_ink: Color,
+		align_right: bool = false,
 	) {
 		if r.w <= 0 do return
+		br := rect_inset(r, 2.0)
+		is_classic := theme_skin(th).chrome_material == .Classic_Bevel
+		if is_classic do br = skin_classic_titlebar_btn_rect(r, align_right)
+		if skin_draw_button(dl, br, 6.0, th, active ? .Primary : .Toolbar_Icon, hov && enabled, pressed && enabled, -1.0) {
+			sz := (pressed && enabled) ? base_pt * 0.93 : base_pt
+			if is_classic {
+				sz = f32(12.0)
+				icx := br.x + br.w * 0.5
+				icy := br.y + br.h * 0.5
+				if !enabled {
+					// Authentic Win95 disabled emboss: 1px white highlight + #808080 shadow
+					draw_ui_icon(dl, icon, icx + 1.0, icy + 1.0, sz, Color{1, 1, 1, 0.92})
+					draw_ui_icon(dl, icon, icx, icy, sz, rgba_hex(0x808080))
+				} else {
+					ink := active ? skin_primary_btn_fg(th) : rgba_hex(0x000000)
+					draw_ui_icon(dl, icon, icx, icy, sz, ink)
+				}
+				return
+			}
+			ink := active ? skin_primary_btn_fg(th) : (!enabled ? disabled_ink : rgba_hex(0x181818))
+			draw_ui_icon(dl, icon, r.x + r.w * 0.5, r.y + r.h * 0.5, sz, ink)
+			return
+		}
 		if pressed && enabled {
 			draw_rect(dl, r, th.pressed_fill, 7.0)
 		} else if active {
@@ -290,12 +317,16 @@ sidebar_nav_draw :: proc(dl: ^Draw_List, app: ^App_State, nr: Sidebar_Nav_Rects,
 	if nr.back_r.w > 0 {
 		en := sidebar_nav_btn_enabled(app, .Back)
 		hov := interactive && rect_contains(nr.back_r, mx, my)
-		draw_btn(dl, nr.back_r, .Chevron_Left, 15.0, en, false, hov, app.nav_hist.pressed == .Back, th, disabled_ink)
+		if !skin_draw_nav_orb(dl, nr.back_r, .Chevron_Left, en, hov, app.nav_hist.pressed == .Back, th) {
+			draw_btn(dl, nr.back_r, .Chevron_Left, 15.0, en, false, hov, app.nav_hist.pressed == .Back, th, disabled_ink)
+		}
 	}
 	if nr.fwd_r.w > 0 {
 		en := sidebar_nav_btn_enabled(app, .Forward)
 		hov := interactive && rect_contains(nr.fwd_r, mx, my)
-		draw_btn(dl, nr.fwd_r, .Chevron_Right, 15.0, en, false, hov, app.nav_hist.pressed == .Forward, th, disabled_ink)
+		if !skin_draw_nav_orb(dl, nr.fwd_r, .Chevron_Right, en, hov, app.nav_hist.pressed == .Forward, th) {
+			draw_btn(dl, nr.fwd_r, .Chevron_Right, 15.0, en, false, hov, app.nav_hist.pressed == .Forward, th, disabled_ink)
+		}
 	}
 	if nr.canvas_r.w > 0 {
 		open := canvas_is_open()
@@ -304,6 +335,6 @@ sidebar_nav_draw :: proc(dl: ^Draw_List, app: ^App_State, nr: Sidebar_Nav_Rects,
 		active := canvas_live_is_small()
 		en := open || canvas_can_open(app)
 		hov := interactive && rect_contains(nr.canvas_r, mx, my)
-		draw_btn(dl, nr.canvas_r, .Grid_01, 15.0, en, active, hov, app.nav_hist.pressed == .Canvas, th, disabled_ink)
+		draw_btn(dl, nr.canvas_r, .Grid_01, 15.0, en, active, hov, app.nav_hist.pressed == .Canvas, th, disabled_ink, align_right = true)
 	}
 }

@@ -698,7 +698,7 @@ prompt_stash_draw_popover :: proc(dl: ^Draw_List, app: ^App_State, comp_r: Rect,
 	ps_tok: Glass_Token
 	if ps_glass {
 		ps_tok = glass_surface_begin(dl, GLASS_ID_STASH, sr, 12.0, alpha = alpha)
-	} else {
+	} else if !skin_draw_popover_box(dl, sr, th, 4, 12.0, alpha, 2) {
 		sh_a := (th.dark ? f32(0.46) : f32(0.12)) * alpha
 		draw_shadow(dl, sr, 12.0, 22.0, 8.0, Color{0, 0, 0, sh_a})
 		bg := surface_color(th, 4); bg[3] *= alpha

@@ -1700,19 +1700,24 @@ phone_device_menu_draw :: proc(dl: ^Draw_List, app: ^App_State, roving: int, sc:
 
 	if m.count == 0 {
 		ir := phone_device_menu_row_rect(pr, 0)
-		if roving == 0 do draw_rect(dl, ir, th.hover_fill, 8.0)
-		draw_ui_icon(dl, .Viewport_Mobile, ir.x + 15.0, ir.y + ir.h * 0.5, 13.0, th.text_muted)
-		draw_text_ellipsized(dl, "Open Simulator", ir.x + 32.0, ir, max(20.0, ir.w - 40.0), 12.5, th.text, .Regular)
+		rov := roving == 0
+		if rov {
+			if !skin_draw_menu_row(dl, ir, th, true, 8.0) do draw_rect(dl, ir, th.hover_fill, 8.0)
+		}
+		draw_ui_icon(dl, .Viewport_Mobile, ir.x + 15.0, ir.y + ir.h * 0.5, 13.0, rov ? skin_selection_fg(th, true, th.text) : th.text_muted)
+		draw_text_ellipsized(dl, "Open Simulator", ir.x + 32.0, ir, max(20.0, ir.w - 40.0), 12.5, rov ? skin_selection_fg(th, true, th.text) : th.text, .Regular)
 	} else {
 		cur_sid := pp.has_device ? phone_device_surface_id(&pp.device) : ""
 		for i in 0 ..< m.count {
 			d := &m.devices[i]
 			ir := phone_device_menu_row_rect(pr, i)
 			rov := roving == i
-			if rov do draw_rect(dl, ir, th.hover_fill, 8.0)
+			if rov {
+				if !skin_draw_menu_row(dl, ir, th, true, 8.0) do draw_rect(dl, ir, th.hover_fill, 8.0)
+			}
 
 			selected := len(cur_sid) > 0 && phone_device_surface_id(d) == cur_sid
-			ic := (rov || selected) ? th.text : th.text_muted
+			ic := rov ? skin_selection_fg(th, true, th.text) : (selected ? th.text : th.text_muted)
 			draw_ui_icon(dl, .Viewport_Mobile, ir.x + 15.0, ir.y + ir.h * 0.5, 13.0, ic)
 
 			name := phone_device_name(d)
@@ -1730,14 +1735,14 @@ phone_device_menu_draw :: proc(dl: ^Draw_List, app: ^App_State, roving: int, sc:
 			draw_text_ellipsized(
 				dl, name, ir.x + 32.0, ir,
 				max(20.0, ir.w - 38.0 - right_pad - meta_w),
-				12.5, (rov || selected) ? th.text : th.text_secondary, .Regular,
+				12.5, rov ? skin_selection_fg(th, true, th.text) : (selected ? th.text : th.text_secondary), .Regular,
 			)
 			if len(meta) > 0 {
-				mcol := (!d.booted && d.kind == .Simulator) ? th.text_secondary : th.text_muted
+				mcol := rov ? skin_selection_sub_fg(th, true, th.text_muted) : ((!d.booted && d.kind == .Simulator) ? th.text_secondary : th.text_muted)
 				draw_text_right(dl, meta, ir, right_pad, 11.0, mcol, .Regular)
 			}
 			if selected {
-				draw_ui_icon(dl, .Check, ir.x + ir.w - 13.0, ir.y + ir.h * 0.5, 12.0, th.text)
+				draw_ui_icon(dl, .Check, ir.x + ir.w - 13.0, ir.y + ir.h * 0.5, 12.0, rov ? skin_selection_fg(th, true, th.text) : th.text)
 			}
 		}
 	}
@@ -1981,13 +1986,14 @@ draw_phone_tb_icon_btn :: proc(
 	icon_sz: f32 = 13.0,
 ) {
 	if r.w <= 0 || r.h <= 0 do return
-	if enabled && hovered {
+	skinned := skin_draw_button(dl, rect_inset(r, 1.5), 5.0, th, .Toolbar_Icon, enabled && hovered, false, -1.0)
+	if !skinned && enabled && hovered {
 		draw_rect(dl, r, th.hover_fill, r.h * 0.5)
 	}
 	col := th.text_muted
 	if !enabled {
 		col[3] *= 0.36
-	} else if hovered {
+	} else if hovered || skinned {
 		col = th.text
 	} else {
 		col = th.text_secondary
@@ -1998,13 +2004,14 @@ draw_phone_tb_icon_btn :: proc(
 @(private = "file")
 draw_phone_home_btn :: proc(dl: ^Draw_List, r: Rect, enabled, hovered: bool, th: ^Theme) {
 	if r.w <= 0 || r.h <= 0 do return
-	if enabled && hovered {
+	skinned := skin_draw_button(dl, rect_inset(r, 1.5), 5.0, th, .Toolbar_Icon, enabled && hovered, false, -1.0)
+	if !skinned && enabled && hovered {
 		draw_rect(dl, r, th.hover_fill, r.h * 0.5)
 	}
 	col := th.text_muted
 	if !enabled {
 		col[3] *= 0.36
-	} else if hovered {
+	} else if hovered || skinned {
 		col = th.text
 	} else {
 		col = th.text_secondary
@@ -2041,14 +2048,19 @@ draw_phone_pane :: proc(
 	defer dl.clip = old_clip
 
 	// ── 1. Top Toolbar (38pt, identical elevation & hairline to Browser) ─────
-	draw_rect(dl, g.bar_r, surface_color(th, 1), 0)
-	draw_rect(dl, Rect{g.bar_r.x, g.bar_r.y + g.bar_r.h, g.bar_r.w, 1.0}, th.border)
+	if !skin_draw_toolbar_strip(dl, g.bar_r, th) {
+		draw_rect(dl, g.bar_r, surface_color(th, 1), 0)
+		draw_rect(dl, Rect{g.bar_r.x, g.bar_r.y + g.bar_r.h, g.bar_r.w, 1.0}, th.border)
+	}
 
-	// Device picker pill
+	// Device picker popup
 	dev_hov := !blocked && rect_contains(g.device_r, mx, my)
-	dev_fill := dev_hov ? th.hover_fill : surface_color(th, 2)
-	dev_bdr := dev_hov ? th.border_strong : th.border
-	draw_rect(dl, g.device_r, dev_fill, g.device_r.h * 0.5, dev_bdr, 1.0)
+	dev_skinned := skin_draw_button(dl, g.device_r, 5.0, th, .Select_Cap, dev_hov, false, -1.0)
+	if !dev_skinned {
+		dev_fill := dev_hov ? th.hover_fill : surface_color(th, 2)
+		dev_bdr := dev_hov ? th.border_strong : th.border
+		draw_rect(dl, g.device_r, dev_fill, g.device_r.h * 0.5, dev_bdr, 1.0)
+	}
 
 	dev_ic := pp.has_device ? (dev_hov ? th.text : th.text_secondary) : th.text_muted
 	draw_ui_icon(dl, .Viewport_Mobile, g.device_r.x + 13.0, g.device_r.y + g.device_r.h * 0.5, 12.5, dev_ic)
@@ -2057,25 +2069,32 @@ draw_phone_pane :: proc(
 	draw_text_ellipsized(
 		dl, dev_lbl,
 		g.device_r.x + 24.0, g.device_r,
-		max(18.0, g.device_r.w - 44.0),
-		12.0, pp.has_device ? th.text : th.text_muted, .Regular,
+		max(18.0, g.device_r.w - 48.0),
+		12.0, pp.has_device ? th.text : (dev_skinned ? th.text_secondary : th.text_muted), .Regular,
 	)
-	draw_ui_icon(dl, .Chevron_Down, g.device_r.x + g.device_r.w - 11.0, g.device_r.y + g.device_r.h * 0.5, 10.5, th.text_muted)
+	draw_ui_icon(dl, .Chevron_Down, g.device_r.x + g.device_r.w - 11.0, g.device_r.y + g.device_r.h * 0.5, 10.5, dev_skinned ? rgba_hex(0x0B1F3A) : th.text_muted)
 	tip_hov(dev_hov, g.device_r, "Choose phone")
 
 	// Mode segmented toggle: Interact | Pin
 	if g.seg_r.w > 0 {
-		draw_rect(dl, g.seg_r, th.hover_fill, g.seg_r.h * 0.5, th.border, 1.0)
-		sel_fill := th.dark ? th.surfaces[3] : th.surfaces[1]
-		if pp.mode == .Interact {
-			draw_rect(dl, g.interact_r, sel_fill, g.interact_r.h * 0.5, th.border, 0.5)
+		int_hov := !blocked && rect_contains(g.interact_r, mx, my)
+		pin_hov := !blocked && rect_contains(g.pin_r, mx, my)
+		if skin_draw_segmented_bar(dl, g.seg_r, th) {
+			_ = skin_draw_tab(dl, g.interact_r, pp.mode == .Interact, int_hov, th, 4.0)
+			_ = skin_draw_tab(dl, g.pin_r, pp.mode == .Pin, pin_hov, th, 4.0)
 		} else {
-			draw_rect(dl, g.pin_r, sel_fill, g.pin_r.h * 0.5, th.border, 0.5)
+			draw_rect(dl, g.seg_r, th.hover_fill, g.seg_r.h * 0.5, th.border, 1.0)
+			sel_fill := th.dark ? th.surfaces[3] : th.surfaces[1]
+			if pp.mode == .Interact {
+				draw_rect(dl, g.interact_r, sel_fill, g.interact_r.h * 0.5, th.border, 0.5)
+			} else {
+				draw_rect(dl, g.pin_r, sel_fill, g.pin_r.h * 0.5, th.border, 0.5)
+			}
 		}
-		draw_text_center(dl, "Interact", g.interact_r, 11.5, pp.mode == .Interact ? th.text : th.text_secondary, .Medium)
-		draw_text_center(dl, "Pin", g.pin_r, 11.5, pp.mode == .Pin ? th.text : th.text_secondary, .Medium)
-		tip_hov(!blocked && rect_contains(g.interact_r, mx, my), g.interact_r, "Tap and swipe directly")
-		tip_hov(!blocked && rect_contains(g.pin_r, mx, my), g.pin_r, "Pin coordinate or region to chat")
+		draw_text_center(dl, "Interact", g.interact_r, 11.5, skin_tab_fg(th, pp.mode == .Interact, int_hov, pp.mode == .Interact ? th.text : th.text_secondary), .Medium)
+		draw_text_center(dl, "Pin", g.pin_r, 11.5, skin_tab_fg(th, pp.mode == .Pin, pin_hov, pp.mode == .Pin ? th.text : th.text_secondary), .Medium)
+		tip_hov(int_hov, g.interact_r, "Tap and swipe directly")
+		tip_hov(pin_hov, g.pin_r, "Pin coordinate or region to chat")
 	}
 
 	// Quiet Reflex affordance (only rendered when Reflex is connected or actively driving — never an idle fake badge).
@@ -2124,8 +2143,14 @@ draw_phone_pane :: proc(
 		br := Rect{math.round(cx - bw * 0.5), math.round(cy + 30.0), math.round(bw), bh}
 		pp.empty_btn_r = br
 		ehov := !blocked && rect_contains(br, mx, my)
-		draw_rect(dl, br, ehov ? th.hover_fill : surface_color(th, 2), bh * 0.5, ehov ? th.border_strong : th.border, 1.0)
-		draw_text_center(dl, btn_lbl, br, 12.5, ehov ? th.text : th.text_secondary, .Medium)
+		if skin_draw_button(dl, br, bh * 0.5, th, .Primary, ehov, false, elapsed_sec) {
+			etch := skin_primary_btn_etch(th)
+			if etch[3] > 0.01 do draw_text_center(dl, btn_lbl, Rect{br.x, br.y + 0.8, br.w, br.h}, 12.5, etch, .Medium)
+			draw_text_center(dl, btn_lbl, br, 12.5, skin_primary_btn_fg(th), .Medium)
+		} else {
+			draw_rect(dl, br, ehov ? th.hover_fill : surface_color(th, 2), bh * 0.5, ehov ? th.border_strong : th.border, 1.0)
+			draw_text_center(dl, btn_lbl, br, 12.5, ehov ? th.text : th.text_secondary, .Medium)
+		}
 		return false
 	}
 

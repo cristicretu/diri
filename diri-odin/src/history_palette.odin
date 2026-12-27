@@ -679,14 +679,23 @@ history_draw :: proc(dl: ^Draw_List, app: ^App_State, th: ^Theme, width, height,
 	defer if h_glass do glass_surface_end(dl, h_tok)
 	old := clip_push(dl, pr)
 	defer dl.clip = old
+	if theme_skin(th).chrome_material == .Aero_Glass {
+		skin_draw_dialog_white_body(dl, pr, Rect{g.panel.x, g.panel.y + 50.0, g.panel.w, max(0, g.panel.h - 50.0)}, th)
+		skin_draw_dialog_aero_header(dl, pr, 50.0, th)
+		_ = skin_draw_search_pill(dl, Rect{g.panel.x + 12, g.panel.y + 12, max(80, g.panel.w - 64), 26}, th, true)
+	}
 
-	draw_search_icon(dl, g.panel.x + 22, g.panel.y + 26, th.text_muted)
+	draw_search_icon(dl, g.panel.x + 22, g.panel.y + 25, skin_search_icon_color(th))
 	draw_ff_text_input(dl, g.input, &g_hist.field, tr(loc, .History_Placeholder), true, th, out_ime_rect, 0, true)
-	esc_r := Rect{g.panel.x + g.panel.w - 42, g.panel.y + 15, 30, 22}
-	draw_rect(dl, esc_r, th.hover_fill, 11.0, th.border, 1.0)
-	draw_text_center(dl, "Esc", esc_r, 10.5, th.text_muted, .Regular)
+	esc_r := Rect{g.panel.x + g.panel.w - 46, g.panel.y + 12, 34, 26}
+	if !skin_draw_button(dl, esc_r, esc_r.h * 0.5, th, .Secondary, false, false, -1.0) {
+		draw_rect(dl, esc_r, th.hover_fill, 11.0, th.border, 1.0)
+	}
+	draw_text_center(dl, "Esc", esc_r, 10.5, theme_skin(th).button_style != .Flat ? th.text : th.text_muted, .Regular)
 	tip(esc_r, tr(loc, .Tip_Close), "Esc")
-	draw_rect(dl, Rect{g.panel.x, g.panel.y + 50, g.panel.w, 1}, th.border)
+	if theme_skin(th).chrome_material != .Aero_Glass {
+		draw_rect(dl, Rect{g.panel.x, g.panel.y + 50, g.panel.w, 1}, th.border)
+	}
 
 	v := &g_hist.view
 	if len(v.items) == 0 {

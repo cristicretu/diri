@@ -161,16 +161,19 @@ browser_srv_menu_draw :: proc(dl: ^Draw_List, app: ^App_State, roving: int, sc: 
 		r := browser_srv_row_rect(pr, i, len(own))
 		if i == len(own) && i > 0 do draw_rect(dl, Rect{pr.x + 12, r.y - 5, pr.w - 24, 1}, th.border)
 		on := roving == i
-		if on do draw_rect(dl, r, th.hover_fill, 8)
+		if on {
+			if !skin_draw_menu_row(dl, r, th, true, 8) do draw_rect(dl, r, th.hover_fill, 8)
+		}
 		hbuf: [128]u8
 		host := browser_url_host_label(browser_sug_url(s), hbuf[:])
 		here := host == current
-		w := draw_text_ellipsized(dl, host, r.x + 10, r, r.w - 40, 12.5, on || here ? th.text : th.text_secondary, .Tabular)
+		w := draw_text_ellipsized(dl, host, r.x + 10, r, r.w - 40, 12.5, on ? skin_selection_fg(th, true, th.text) : (here ? th.text : th.text_secondary), .Tabular)
 		room := r.w - 10 - w - 16 - 28
 		if f := browser_sug_folder(s); len(f) > 0 && room > 24 {
 			fw := min(room, measure_text(f, 11.5))
-			draw_text_ellipsized(dl, f, r.x + r.w - 28 - fw, r, fw + 1, 11.5, th.text_muted)
+			fcol := on ? skin_selection_sub_fg(th, true, th.text_muted) : th.text_muted
+			draw_text_ellipsized(dl, f, r.x + r.w - 28 - fw, r, fw + 1, 11.5, fcol)
 		}
-		if here do draw_ui_icon(dl, .Check, r.x + r.w - 13, r.y + 14, 12, th.text)
+		if here do draw_ui_icon(dl, .Check, r.x + r.w - 13, r.y + 14, 12, on ? skin_selection_fg(th, true, th.text) : th.text)
 	}
 }

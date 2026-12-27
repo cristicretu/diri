@@ -337,7 +337,7 @@ sb_ui_submit_form :: proc() -> bool {
 sb_ui_draw_form :: proc(dl: ^Draw_List, loc: Locale, x, y, w: f32, th: ^Theme, mx, my: f32, live: bool) -> f32 {
 	u := &g_sandbox_ui
 	cy := y
-	draw_rect(dl, Rect{x, cy, w, 1}, th.border)
+	if !skin_draw_groove(dl, x, cy, w, th) do draw_rect(dl, Rect{x, cy, w, 1}, th.border)
 	cy += 14
 
 	// Runtime segmented toggle (Apple Container / Tart)
@@ -351,10 +351,12 @@ sb_ui_draw_form :: proc(dl: ^Draw_List, loc: Locale, x, y, w: f32, th: ^Theme, m
 		u.form_rt_r[rt] = br
 		sel := u.form_rt == rt
 		hov := live && rect_contains(br, mx, my)
-		fill := sel ? th.active_fill : (hov ? th.hover_fill : Color{0, 0, 0, 0})
-		bdr := sel ? th.border_strong : th.border
-		draw_rect(dl, br, fill, 7.0, bdr, 1.0)
-		draw_text_center(dl, lbl, br, 12.5, sel || hov ? th.text : th.text_secondary, sel ? .Medium : .Regular)
+		if !skin_draw_tab(dl, br, sel, hov, th, br.h * 0.5) {
+			fill := sel ? th.active_fill : (hov ? th.hover_fill : Color{0, 0, 0, 0})
+			bdr := sel ? th.border_strong : th.border
+			draw_rect(dl, br, fill, 7.0, bdr, 1.0)
+		}
+		draw_text_center(dl, lbl, br, 12.5, skin_tab_fg(th, sel, hov, sel || hov ? th.text : th.text_secondary), sel ? .Medium : .Regular)
 		rx += bw + 8
 	}
 	cy += 38
@@ -458,14 +460,18 @@ sandbox_settings_draw :: proc(dl: ^Draw_List, app: ^App_State, pane: Rect, th: ^
 	ref_r := Rect{px + pw - 26, y - 3, 26, 24}
 	u.refresh_r = ref_r
 	ref_hov := live && rect_contains(ref_r, mx, my)
-	if ref_hov do draw_rect(dl, ref_r, th.hover_fill, 6.0)
+	if !skin_draw_button(dl, ref_r, ref_r.h * 0.5, th, .Secondary, ref_hov, false, -1.0) {
+		if ref_hov do draw_rect(dl, ref_r, th.hover_fill, 6.0)
+	}
 	draw_ui_icon(dl, .Refresh_Cw_01, ref_r.x + ref_r.w * 0.5, ref_r.y + ref_r.h * 0.5, 12.5, ref_hov ? th.text : th.text_muted)
 	tip_hov(ref_hov, ref_r, sbtr(loc, .Refresh_Tip), "", 9610)
 	y += 26
 
 	RT_ROW_H :: f32(52)
 	for rt, ri in ([2]Sandbox_Runtime{.Apple_Container, .Tart_VM}) {
-		if ri > 0 do draw_rect(dl, Rect{px, y, pw, 1}, th.border)
+		if ri > 0 {
+			if !skin_draw_groove(dl, px, y, pw, th) do draw_rect(dl, Rect{px, y, pw, 1}, th.border)
+		}
 		rr := Rect{px, y, pw, RT_ROW_H}
 		st := &g_sandbox.statuses[rt]
 		ic := rt == .Apple_Container ? UI_Icon.Package : UI_Icon.Laptop
@@ -483,7 +489,9 @@ sandbox_settings_draw :: proc(dl: ^Draw_List, app: ^App_State, pane: Rect, th: ^
 			br := Rect{rr.x + rr.w - bw, rr.y + (RT_ROW_H - 28) * 0.5, bw, 28}
 			u.copy_cmd_r[rt] = br
 			bhov := live && rect_contains(br, mx, my)
-			draw_rect(dl, br, bhov ? th.hover_fill : Color{0, 0, 0, 0}, 7.0, bhov ? th.border_strong : th.border, 1.0)
+			if !skin_draw_button(dl, br, br.h * 0.5, th, .Secondary, bhov, false, -1.0) {
+				draw_rect(dl, br, bhov ? th.hover_fill : Color{0, 0, 0, 0}, 7.0, bhov ? th.border_strong : th.border, 1.0)
+			}
 			if copied {
 				draw_ui_icon(dl, .Check, br.x + 14, br.y + br.h * 0.5, 11.5, th.text)
 				draw_text_ellipsized(dl, lbl, br.x + 25, br, br.w - 32, font_pt, th.text, .Regular)
@@ -536,7 +544,9 @@ sandbox_settings_draw :: proc(dl: ^Draw_List, app: ^App_State, pane: Rect, th: ^
 	PROF_ROW_H :: f32(52)
 	for &p, i in g_sandbox.cfg.profiles {
 		if i >= SANDBOX_UI_MAX_ROWS do break
-		if i > 0 do draw_rect(dl, Rect{px, y, pw, 1}, th.border)
+		if i > 0 {
+			if !skin_draw_groove(dl, px, y, pw, th) do draw_rect(dl, Rect{px, y, pw, 1}, th.border)
+		}
 		rr := Rect{px, y, pw, PROF_ROW_H}
 		u.prof_count = i + 1
 		u.prof_id_lens[i] = copy(u.prof_ids[i][:], p.id)
@@ -546,7 +556,10 @@ sandbox_settings_draw :: proc(dl: ^Draw_List, app: ^App_State, pane: Rect, th: ^
 		u.prof_del_r[i] = {}
 
 		hov := live && rect_contains(rr, mx, my)
-		if hov do draw_rect(dl, Rect{rr.x - 8, rr.y + 2, rr.w + 16, rr.h - 4}, th.hover_fill, 8.0)
+		if hov {
+			hr := Rect{rr.x - 8, rr.y + 2, rr.w + 16, rr.h - 4}
+			if !skin_draw_hover_row(dl, hr, 8.0, th) do draw_rect(dl, hr, th.hover_fill, 8.0)
+		}
 
 		// Right to left: Network / Offline toggle flush right, then subtle hover-only Edit & Remove icons.
 		net_lbl := p.allow_network ? sbtr(loc, .Network) : sbtr(loc, .Offline)
@@ -554,8 +567,11 @@ sandbox_settings_draw :: proc(dl: ^Draw_List, app: ^App_State, pane: Rect, th: ^
 		nr := Rect{rr.x + rr.w - nw, rr.y + (PROF_ROW_H - 24) * 0.5, nw, 24}
 		u.prof_net_r[i] = nr
 		nh := live && rect_contains(nr, mx, my)
-		draw_rect(dl, nr, nh ? th.active_fill : Color{0, 0, 0, 0}, 6.0, nh ? th.border_strong : th.border, 1.0)
-		draw_text_center(dl, net_lbl, nr, 12.0, nh ? th.text : (p.allow_network ? th.text_secondary : th.text_muted), .Regular)
+		net_skin := skin_draw_button(dl, nr, nr.h * 0.5, th, .Secondary, nh, false, -1.0)
+		if !net_skin {
+			draw_rect(dl, nr, nh ? th.active_fill : Color{0, 0, 0, 0}, 6.0, nh ? th.border_strong : th.border, 1.0)
+		}
+		draw_text_center(dl, net_lbl, nr, 12.0, net_skin ? (p.allow_network ? th.text : th.text_muted) : (nh ? th.text : (p.allow_network ? th.text_secondary : th.text_muted)), .Regular)
 
 		rx := nr.x - 8
 		if len(g_sandbox.cfg.profiles) > 1 {
@@ -563,7 +579,9 @@ sandbox_settings_draw :: proc(dl: ^Draw_List, app: ^App_State, pane: Rect, th: ^
 			u.prof_del_r[i] = dr
 			if hov {
 				dh := live && rect_contains(dr, mx, my)
-				if dh do draw_rect(dl, dr, th.active_fill, 6.0)
+				if !skin_draw_button(dl, dr, dr.h * 0.5, th, .Secondary, dh, false, -1.0) {
+					if dh do draw_rect(dl, dr, th.active_fill, 6.0)
+				}
 				draw_ui_icon(dl, .X_Close, dr.x + dr.w * 0.5, dr.y + dr.h * 0.5, 12.0, dh ? sbg_failed_color(th) : th.text_muted)
 				tip_hov(dh, dr, sbtr(loc, .Remove), "", 9650 + i)
 			}
@@ -573,7 +591,9 @@ sandbox_settings_draw :: proc(dl: ^Draw_List, app: ^App_State, pane: Rect, th: ^
 		u.prof_edit_r[i] = er
 		if hov {
 			eh := live && rect_contains(er, mx, my)
-			if eh do draw_rect(dl, er, th.active_fill, 6.0)
+			if !skin_draw_button(dl, er, er.h * 0.5, th, .Secondary, eh, false, -1.0) {
+				if eh do draw_rect(dl, er, th.active_fill, 6.0)
+			}
 			draw_ui_icon(dl, .Edit_03, er.x + er.w * 0.5, er.y + er.h * 0.5, 12.0, eh ? th.text : th.text_muted)
 			tip_hov(eh, er, sbtr(loc, .Edit), "", 9700 + i)
 		}
@@ -588,7 +608,7 @@ sandbox_settings_draw :: proc(dl: ^Draw_List, app: ^App_State, pane: Rect, th: ^
 
 	// ── 3. Auto-cleanup on archive ───────────────────────────────────────────
 	y += 10
-	draw_rect(dl, Rect{px, y, pw, 1}, th.border)
+	if !skin_draw_groove(dl, px, y, pw, th) do draw_rect(dl, Rect{px, y, pw, 1}, th.border)
 	y += 14
 	lbl_r := Rect{px, y + 4, min(pw - 60, measure_text(sbtr(loc, .Auto_Cleanup), 13.0, .Regular) + 4), 20}
 	draw_text_ellipsized(dl, sbtr(loc, .Auto_Cleanup), px, lbl_r, pw - 60, 13.0, th.text, .Regular)
@@ -606,7 +626,9 @@ sandbox_settings_draw :: proc(dl: ^Draw_List, app: ^App_State, pane: Rect, th: ^
 		INST_ROW_H :: f32(52)
 		for &inst, i in g_sandbox.cfg.instances {
 			if i >= SANDBOX_UI_MAX_ROWS do break
-			if i > 0 do draw_rect(dl, Rect{px, y, pw, 1}, th.border)
+			if i > 0 {
+				if !skin_draw_groove(dl, px, y, pw, th) do draw_rect(dl, Rect{px, y, pw, 1}, th.border)
+			}
 			rr := Rect{px, y, pw, INST_ROW_H}
 			u.inst_count = i + 1
 			u.inst_id_lens[i] = copy(u.inst_ids[i][:], inst.sandbox_id)
@@ -616,7 +638,9 @@ sandbox_settings_draw :: proc(dl: ^Draw_List, app: ^App_State, pane: Rect, th: ^
 			str := Rect{rr.x + rr.w - stw, rr.y + (INST_ROW_H - 26) * 0.5, stw, 26}
 			u.inst_stop_r[i] = str
 			shov := live && rect_contains(str, mx, my)
-			draw_rect(dl, str, shov ? th.hover_fill : Color{0, 0, 0, 0}, 7.0, shov ? th.border_strong : th.border, 1.0)
+			if !skin_draw_button(dl, str, str.h * 0.5, th, .Secondary, shov, false, -1.0) {
+				draw_rect(dl, str, shov ? th.hover_fill : Color{0, 0, 0, 0}, 7.0, shov ? th.border_strong : th.border, 1.0)
+			}
 			draw_text_center(dl, stop_lbl, str, 12.0, shov ? sbg_failed_color(th) : th.text_secondary, .Regular)
 
 			tw := max(60.0, str.x - 12 - rr.x)

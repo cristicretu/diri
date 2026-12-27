@@ -46,6 +46,7 @@ static FT_Library g_ft;
 static int32_t g_emoji = -2; // -2: not looked for, -1: none
 static char g_term_font[256] = {0};
 static char g_code_font[256] = {0};
+static char g_ui_font_override[256] = {0};
 static plat_mutex g_mu = PLAT_MUTEX_INIT; // FreeType faces belong to one thread at a time
 
 static int32_t face_add(FcPattern *p, int32_t style) {
@@ -106,6 +107,18 @@ static FcPattern *style_pattern(int32_t style) {
         FcPatternAddString(p, FC_FAMILY, (const FcChar8 *)(style == 6 ? "STIX Two Math" : "STIX Two Text"));
         FcPatternAddString(p, FC_FAMILY, (const FcChar8 *)"serif");
     } else {
+        if (g_ui_font_override[0]) {
+            FcPatternAddString(p, FC_FAMILY, (const FcChar8 *)g_ui_font_override);
+            if (strcasecmp(g_ui_font_override, "Lucida Grande") == 0) {
+                FcPatternAddString(p, FC_FAMILY, (const FcChar8 *)"Lucida Sans Unicode");
+                FcPatternAddString(p, FC_FAMILY, (const FcChar8 *)"DejaVu Sans");
+            } else if (strcasecmp(g_ui_font_override, "Segoe UI") == 0) {
+                FcPatternAddString(p, FC_FAMILY, (const FcChar8 *)"Selawik");
+                FcPatternAddString(p, FC_FAMILY, (const FcChar8 *)"Carlito");
+                FcPatternAddString(p, FC_FAMILY, (const FcChar8 *)"Liberation Sans");
+                FcPatternAddString(p, FC_FAMILY, (const FcChar8 *)"Noto Sans");
+            }
+        }
         const char *ui = plat_ui_font();
         if (ui[0]) FcPatternAddString(p, FC_FAMILY, (const FcChar8 *)ui);
         // The desktops' own fonts, for a session that names none or one that isn't installed.
@@ -373,6 +386,31 @@ bool txt_set_terminal_font(const char *family) {
 
 bool txt_set_code_font(const char *family) {
     return txt_set_style_font(g_code_font, sizeof(g_code_font), 3, family);
+}
+
+bool txt_set_ui_font(const char *family) {
+    char next[256] = {0};
+    if (family && family[0]) {
+        snprintf(next, sizeof(next), "%s", family);
+    }
+    plat_lock(&g_mu);
+    if (strcmp(g_ui_font_override, next) == 0) {
+        plat_unlock(&g_mu);
+        return false;
+    }
+    snprintf(g_ui_font_override, sizeof(g_ui_font_override), "%s", next);
+    static const int32_t ui_styles[] = {0, 1, 2, 4, 5, 8, 9};
+    for (size_t i = 0; i < sizeof(ui_styles) / sizeof(ui_styles[0]); i++) {
+        Style *s = &g_styles[ui_styles[i]];
+        if (s->rest) { FcFontSetDestroy(s->rest); s->rest = NULL; }
+        free(s->rest_face);
+        s->rest_face = NULL;
+        s->ready = false;
+        s->first = -1;
+        s->miss_n = 0;
+    }
+    plat_unlock(&g_mu);
+    return true;
 }
 
 typedef struct { char *name; bool mono; } FtFontItem;

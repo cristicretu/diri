@@ -145,6 +145,8 @@ Store_Prefs :: struct {
 	confirm_close:         bool, // Settings › General › Ask before closing a session
 	dark_mode:             bool,
 	theme_preset:          Theme_Preset,
+	skin:                  Skin_Id, // OS skin (skin.odin; 0 = Default)
+	skin_plugin:           string,  // plugin id when skin == .Plugin (skin_plugin.odin)
 	tint_surfaces:         bool,
 	full_width:            bool,
 	ui_zoom:               f32, // [UI_ZOOM_MIN, UI_ZOOM_MAX]
@@ -480,6 +482,8 @@ store_prefs_destroy :: proc(p: ^Store_Prefs) {
 	p.last_active_thread_id = ""
 	delete(p.theme_id)
 	p.theme_id = ""
+	delete(p.skin_plugin)
+	p.skin_plugin = ""
 	delete(p.notify_sounds)
 	p.notify_sounds = ""
 	delete(p.term_font_family)
@@ -683,6 +687,11 @@ json_write_prefs :: proc(sb: ^strings.Builder, p: ^Store_Prefs) {
 	strings.write_string(sb, ",\"dark_mode\":")
 	strings.write_string(sb, p.dark_mode ? "true" : "false")
 	fmt.sbprintf(sb, ",\"theme_preset\":%d", int(p.theme_preset))
+	if p.skin != .Default do fmt.sbprintf(sb, ",\"skin\":%d", int(p.skin))
+	if len(p.skin_plugin) > 0 {
+		strings.write_string(sb, ",\"skin_plugin\":")
+		json_write_str(sb, p.skin_plugin)
+	}
 	strings.write_string(sb, ",\"tint_surfaces\":")
 	strings.write_string(sb, p.tint_surfaces ? "true" : "false")
 	strings.write_string(sb, ",\"full_width\":")
@@ -1150,6 +1159,13 @@ store_prefs_from_json :: proc(obj: json.Object, p: ^Store_Prefs) {
 	p.keep_awake = json_obj_bool(obj, "keep_awake", p.keep_awake)
 	p.dark_mode = json_obj_bool(obj, "dark_mode", p.dark_mode)
 	p.theme_preset = json_obj_enum(obj, "theme_preset", p.theme_preset)
+	p.skin = json_obj_enum(obj, "skin", p.skin)
+	sp_id := json_obj_str(obj, "skin_plugin", "")
+	if sp_id != p.skin_plugin {
+		delete(p.skin_plugin)
+		p.skin_plugin = strings.clone(sp_id)
+	}
+	if len(p.skin_plugin) > 0 do p.skin = .Plugin
 	p.tint_surfaces = json_obj_bool(obj, "tint_surfaces", p.tint_surfaces)
 	p.full_width = json_obj_bool(obj, "full_width", p.full_width)
 	zoom := json_obj_f32(obj, "ui_zoom", p.ui_zoom)
@@ -1872,6 +1888,16 @@ sjp_parse_prefs :: proc(p: ^Store_Json_Parser, pr: ^Store_Prefs) -> bool {
 		case "keep_awake":           pr.keep_awake, vok = sjp_val_bool(p, pr.keep_awake)
 		case "dark_mode":            pr.dark_mode, vok = sjp_val_bool(p, pr.dark_mode)
 		case "theme_preset":         pr.theme_preset, vok = sjp_val_enum(p, pr.theme_preset)
+		case "skin":                 pr.skin, vok = sjp_val_enum(p, pr.skin)
+		case "skin_plugin":
+			s, is_s, sok := sjp_val_str_tmp(p)
+			vok = sok
+			sp_id := is_s ? s : ""
+			if sp_id != pr.skin_plugin {
+				delete(pr.skin_plugin)
+				pr.skin_plugin = strings.clone(sp_id)
+			}
+			if len(pr.skin_plugin) > 0 do pr.skin = .Plugin
 		case "tint_surfaces":        pr.tint_surfaces, vok = sjp_val_bool(p, pr.tint_surfaces)
 		case "full_width":           pr.full_width, vok = sjp_val_bool(p, pr.full_width)
 		case "ui_zoom":

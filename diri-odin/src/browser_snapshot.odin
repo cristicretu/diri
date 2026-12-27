@@ -17,7 +17,11 @@ draw_browser_snapshot :: proc(dl: ^Draw_List, r: Rect, left := false, right := f
 	}
 	old := dl.clip
 	defer dl.clip = old
-	rad := SHEET_RADIUS - 1
+	rad := active_skin_spec().sheet_radius - 1
+	if rad <= 0 {
+		snapshot_part(dl, r, 0)
+		return
+	}
 	mid := r.w * 0.5
 	parts := [3]Rect{{r.x, r.y, r.w, r.h - rad}, {r.x, r.y + r.h - rad, mid, rad}, {r.x + mid, r.y + r.h - rad, r.w - mid, rad}}
 	for p, i in parts {

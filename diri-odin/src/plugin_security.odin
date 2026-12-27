@@ -655,8 +655,27 @@ plugin_audit :: proc(files: []Plugin_File, m: ^Plugin_Manifest) -> (r: Plugin_Au
 	if len(skills) > 0 && !plugin_perm_has(&m.perms, "skills") do found(&r, .Skills_Undeclared, .Blocked)
 	if len(m.entry) > 0 {
 		if _, has := plugin_file(files, m.entry); !has do found(&r, .No_Code, .Blocked, m.entry)
-	} else if len(skills) == 0 && len(m.servers) == 0 {
+	} else if len(skills) == 0 && len(m.servers) == 0 && len(m.skin) == 0 {
 		found(&r, .No_Code, .Blocked)
+	}
+	if len(m.skin) > 0 {
+		sdata, has := plugin_file(files, m.skin)
+		if !has {
+			found(&r, .No_Code, .Blocked, m.skin)
+		} else {
+			stext := string(sdata)
+			if !utf8.valid_string(stext) {
+				found(&r, .Not_Text, .Blocked, m.skin)
+			} else {
+				for ch, at in stext do if plugin_hidden_rune(ch) || (ch == 0xFEFF && at > 0) {
+					found(&r, .Hidden_Text, .Blocked, m.skin)
+					break
+				}
+				if _, _, sok, serr := skin_plugin_parse(m.id, m.name, sdata); !sok {
+					found(&r, .Bad_Files, .Blocked, m.skin, serr)
+				}
+			}
+		}
 	}
 	for f in files {
 		js := strings.has_suffix(f.rel, ".js")

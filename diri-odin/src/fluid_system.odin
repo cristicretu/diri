@@ -126,7 +126,9 @@ Theme :: struct {
 	tok:            [Theme_Tok]Color,
 	term_ansi:      [16]u32,
 	custom:         bool,
-	grain:          f32, // film grain over the window background, 0 = none (themes.odin)
+	grain:            f32, // film grain over the window background, 0 = none (themes.odin)
+	skin:             Skin_Id, // extensible OS skin (skin.odin)
+	skin_plugin_slot: u16,     // 0 = built-in; 1..N = index+1 into g_skin_plugins.entries
 }
 
 Theme_Preset :: enum {
@@ -333,35 +335,79 @@ surface_color :: proc(th: ^Theme, level: int) -> Color {
 
 // Draw an Elevated Surface at `level` (0..7) with paired Gaussian shadow & crisp neutral hairline.
 draw_surface :: proc(dl: ^Draw_List, r: Rect, level: int, radius: f32, th: ^Theme, shadow_tier: int = 0) {
+	sp := theme_skin(th)
+	rad := skin_surface_radius(th, level, radius)
 	fill := surface_color(th, level)
+	if sp.chrome_material == .Classic_Bevel {
+		if level == 0 {
+			_ = skin_draw_chrome_backdrop(dl, r, th, 0, 1.0)
+			return
+		}
+		if level == 1 {
+			draw_rect(dl, r, fill, 0)
+			return
+		}
+		if level == 3 || level == 4 || level == 5 {
+			skin_draw_bevel_box(dl, r, fill, sp, sunken = false)
+			return
+		}
+		draw_rect(dl, r, fill, 0, sp.bevel_lo_inner, 1.0)
+		return
+	}
 	if shadow_tier == 1 {
 		// Subtle card / composer lift
 		if th.dark {
-			draw_shadow(dl, r, radius, 14.0, 4.0, Color{0, 0, 0, 0.26})
+			draw_shadow(dl, r, rad, 14.0, 4.0, Color{0, 0, 0, 0.26})
 		} else {
-			draw_shadow(dl, r, radius, 12.0, 3.0, Color{0, 0, 0, 0.04})
-			draw_shadow(dl, r, radius, 2.5, 1.0, Color{0, 0, 0, 0.03})
+			draw_shadow(dl, r, rad, 12.0, 3.0, Color{0, 0, 0, 0.04})
+			draw_shadow(dl, r, rad, 2.5, 1.0, Color{0, 0, 0, 0.03})
 		}
 	} else if shadow_tier == 2 {
 		// Popover / Dropdown / Tooltip (offset +2)
 		if th.dark {
-			draw_shadow(dl, r, radius, 20.0, 8.0, Color{0, 0, 0, 0.42})
-			draw_shadow(dl, r, radius, 4.0, 1.0, Color{0, 0, 0, 0.22})
+			draw_shadow(dl, r, rad, 20.0, 8.0, Color{0, 0, 0, 0.42})
+			draw_shadow(dl, r, rad, 4.0, 1.0, Color{0, 0, 0, 0.22})
 		} else {
-			draw_shadow(dl, r, radius, 20.0, 6.0, Color{0, 0, 0, 0.08})
-			draw_shadow(dl, r, radius, 4.0, 1.0, Color{0, 0, 0, 0.04})
+			draw_shadow(dl, r, rad, 18.0, 6.0, Color{0, 0, 0, sp.id != .Default ? 0.22 : 0.08})
+			draw_shadow(dl, r, rad, 3.5, 1.0, Color{0, 0, 0, sp.id != .Default ? 0.14 : 0.04})
 		}
 	} else if shadow_tier >= 3 {
 		// Dialog / CommandMenu (offset +4)
 		if th.dark {
-			draw_shadow(dl, r, radius, 32.0, 14.0, Color{0, 0, 0, 0.56})
-			draw_shadow(dl, r, radius, 6.0, 2.0, Color{0, 0, 0, 0.28})
+			draw_shadow(dl, r, rad, 32.0, 14.0, Color{0, 0, 0, 0.56})
+			draw_shadow(dl, r, rad, 6.0, 2.0, Color{0, 0, 0, 0.28})
 		} else {
-			draw_shadow(dl, r, radius, 30.0, 12.0, Color{0, 0, 0, 0.11})
-			draw_shadow(dl, r, radius, 5.0, 2.0, Color{0, 0, 0, 0.05})
+			draw_shadow(dl, r, rad, 28.0, 11.0, Color{0, 0, 0, sp.id != .Default ? 0.28 : 0.11})
+			draw_shadow(dl, r, rad, 5.0, 2.0, Color{0, 0, 0, sp.id != .Default ? 0.15 : 0.05})
 		}
 	}
-	draw_rect(dl, r, fill, radius, th.border, 1.0)
+	if sp.chrome_material != .Flat && (level == 0 || level == 5) {
+		_ = skin_draw_chrome_backdrop(dl, r, th, rad, 1.0)
+		return
+	}
+	if sp.id != .Default && level == 1 {
+		if sp.chrome_material == .Aero_Glass {
+			// Crisp floating Windows 7 sheet over real translucent Aero Glass: outer subtle white glass rim + dark hairline
+			draw_shadow(dl, r, rad, 14.0, 4.0, Color{0.05, 0.14, 0.28, 0.18})
+			draw_rect(dl, rect_inset(r, -1.0), Color{}, rad + 1.0, Color{1.0, 1.0, 1.0, 0.60}, 1.0)
+			draw_rect(dl, r, fill, rad, Color{0.10, 0.20, 0.34, 0.42}, 1.0)
+		} else {
+			draw_rect(dl, r, fill, rad)
+		}
+		return
+	}
+	if sp.chrome_material == .Aero_Glass && (level == 3 || level == 4) {
+		draw_rect(dl, r, fill, rad, Color{0, 0, 0, 0.42}, 1.0)
+		if r.w > 8 && r.h > 8 {
+			draw_rect(dl, rect_inset(r, 1.0), Color{}, max(0, rad - 1.0), Color{1, 1, 1, 0.85}, 1.0)
+		}
+		return
+	}
+	bdr := (sp.id != .Default && (level == 3 || level == 4)) ? th.border_strong : th.border
+	draw_rect(dl, r, fill, rad, bdr, 1.0)
+	if sp.id != .Default && (level == 3 || level == 4) && r.w > 8 && r.h > 8 {
+		draw_rect(dl, Rect{r.x + 1, r.y + 1, r.w - 2, 1}, Color{1, 1, 1, 0.72})
+	}
 }
 
 concentric_radius :: proc(inner_radius, padding: f32) -> f32 {
@@ -497,6 +543,12 @@ fluid_hover_step :: proc(fh: ^Fluid_Hover, dt: f32) -> bool {
 draw_fluid_hover :: proc(dl: ^Draw_List, fh: ^Fluid_Hover, color: Color, pill_radius: f32 = -1) {
 	if fh.opacity.value <= 0.01 || fh.w.value <= 1 || fh.h.value <= 1 do return
 	r := Rect{fh.x.value, fh.y.value, fh.w.value, fh.h.value}
+	sp := active_skin_spec()
+	if sp.selection_style != .Pill {
+		th_tmp := Theme{skin = g_app.skin, skin_plugin_slot = g_app.skin_plugin_slot}
+		rad := sp.row_radius >= 0 ? sp.row_radius : (pill_radius >= 0 ? pill_radius : r.h * 0.5)
+		if skin_draw_hover_row(dl, r, rad, &th_tmp, fh.opacity.value) do return
+	}
 	rad := pill_radius >= 0 ? pill_radius : (r.h * 0.5)
 	c := Color{color[0], color[1], color[2], color[3] * fh.opacity.value}
 	draw_rect(dl, r, c, rad)
@@ -603,7 +655,7 @@ scrollbar_step :: proc(vp: Rect, sa: ^Scroll_Area, mx, my, dt: f32) -> bool {
 		sa.last_offset = sa.offset
 		sa.moved_at = max(now, 0.001)
 	}
-	overlay := diri_os_scroller_overlay()
+	overlay := diri_os_scroller_overlay() && !active_skin_spec().always_scrollbars
 	show, wake := scrollbar_visibility(overlay, now, sa.moved_at, on_track, sa.dragging)
 	if wake > 0 do frame_wake_after(wake + 0.016) // one redraw for the fade-out
 	sa.show_t.target = show ? 1.0 : 0.0
@@ -616,6 +668,7 @@ scrollbar_step :: proc(vp: Rect, sa: ^Scroll_Area, mx, my, dt: f32) -> bool {
 }
 
 scrollbar_paint :: proc(dl: ^Draw_List, vp: Rect, sa: ^Scroll_Area, th: ^Theme) {
+	if skin_draw_scrollbar(dl, vp, sa, th) do return
 	_, thumb_r, _, _, vis := scroll_area_thumb_metrics(vp, sa)
 	if !vis || sa.show_t.value < 0.01 do return
 	w := 2.5 + sa.hover_t.value * 2.5

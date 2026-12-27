@@ -853,14 +853,18 @@ ft_draw_at :: proc(dl: ^Draw_List, at: Rect, loc: Locale, th: ^Theme, blocked: b
 	if !f.reduce do r.y += (1.0 - a) * 6.0
 	if f.press == .Card && ft_actionable(tip_id) do r = rect_scale_center(r, 1.0 - 0.015 * f.press_sp.value)
 
-	draw_rect(dl, r, ft_a(th.hover_fill, a), UN_RADIUS)
-	if !blocked && f.card_hov && !f.close_hov && ft_actionable(tip_id) do draw_rect(dl, r, ft_a(th.hover_fill, a * 0.6), UN_RADIUS)
+	hov_card := !blocked && f.card_hov && !f.close_hov && ft_actionable(tip_id)
+	if !skin_draw_card(dl, r, th, hov_card, a, UN_RADIUS) {
+		draw_rect(dl, r, ft_a(th.hover_fill, a), UN_RADIUS)
+		if hov_card do draw_rect(dl, r, ft_a(th.hover_fill, a * 0.6), UN_RADIUS)
+	}
 
 	tx := r.x + FT_PAD
 	tw, has_stage := ft_text_w(r.w)
 	if has_stage {
 		stage := Rect{tx, r.y + FT_PAD, FT_STAGE_W, FT_STAGE_H}
-		draw_rect(dl, stage, ft_a(surface_color(th, th.dark ? 1 : 0), a), FT_STAGE_R, ft_a(th.border, a * 0.65), 1.0)
+		stage_r := skin_surface_radius(th, 2, FT_STAGE_R)
+		draw_rect(dl, stage, ft_a(surface_color(th, th.dark ? 1 : (theme_skin(th).id != .Default ? 2 : 0)), a), stage_r, ft_a(th.border, a * 0.75), 1.0)
 		ft_draw_stage(dl, stage, tip_id, f.anim_phase, th, a)
 		tx += FT_STAGE_W + FT_GAP
 	}
@@ -876,7 +880,9 @@ ft_draw_at :: proc(dl: ^Draw_List, at: Rect, loc: Locale, th: ^Theme, blocked: b
 	cr := Rect{r.x + r.w - FT_CLOSE_SZ - 5.0, r.y + 5.0, FT_CLOSE_SZ, FT_CLOSE_SZ}
 	if !blocked && f.close_hov {
 		cr_s := f.press == .Close ? rect_scale_center(cr, 1.0 - 0.06 * f.press_sp.value) : cr
-		draw_rect(dl, cr_s, ft_a(th.hover_fill, a), cr_s.h * 0.5)
+		if !skin_draw_button(dl, cr_s, cr_s.h * 0.5, th, .Toolbar_Icon, true, f.press == .Close, -1.0) {
+			draw_rect(dl, cr_s, ft_a(th.hover_fill, a), cr_s.h * 0.5)
+		}
 	}
 	close_alpha: f32 = (!blocked && f.close_hov) ? 0.95 : ((!blocked && f.card_hov) ? 0.72 : 0.42)
 	close_col := (!blocked && f.close_hov) ? th.text : th.text_muted

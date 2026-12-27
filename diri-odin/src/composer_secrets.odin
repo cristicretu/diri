@@ -1061,7 +1061,7 @@ composer_secrets_draw_popover :: proc(dl: ^Draw_List, app: ^App_State, comp_r: R
 	sc_tok: Glass_Token
 	if sc_glass {
 		sc_tok = glass_surface_begin(dl, GLASS_ID_SECRET_POPOVER, sr, 12.0, alpha = alpha)
-	} else {
+	} else if !skin_draw_popover_box(dl, sr, th, 4, 12.0, alpha, 2) {
 		sh_a := (th.dark ? f32(0.46) : f32(0.12)) * alpha
 		draw_shadow(dl, sr, 12.0, 22.0, 8.0, Color{0, 0, 0, sh_a})
 		bg := surface_color(th, 4); bg[3] *= alpha
@@ -1092,7 +1092,9 @@ composer_secrets_draw_popover :: proc(dl: ^Draw_List, app: ^App_State, comp_r: R
 	if g_secret_chips.renaming {
 		in_r := Rect{hx, hy - 2.0, max(60.0, rbtn_r.x - hx - 8.0), 26.0}
 		g_secret_chips.rename_in_r = in_r
-		draw_rect(dl, in_r, th.surfaces[1], 6.0, th.border_strong, 1.0)
+		if !skin_draw_input_well(dl, in_r, 6.0, th, true) {
+			draw_rect(dl, in_r, th.surfaces[1], 6.0, th.border_strong, 1.0)
+		}
 		draw_ff_text_input(dl, Rect{in_r.x + 6.0, in_r.y, in_r.w - 12.0, in_r.h}, &g_secret_chips.rename_field, "KEY_NAME", true, th, out_ime_rect, 0, true)
 	} else {
 		lbl_r := Rect{hx, hy, max(60.0, rbtn_r.x - hx - 8.0), 22.0}

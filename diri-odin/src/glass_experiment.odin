@@ -221,6 +221,7 @@ glass_mode :: proc() -> Glass_Mode {
 }
 
 glass_enabled :: proc() -> bool {
+	if skin_is_active_opaque() do return false
 	when ODIN_OS != .Darwin {
 		return false
 	} else {

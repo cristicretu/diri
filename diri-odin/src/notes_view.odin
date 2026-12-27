@@ -2052,31 +2052,35 @@ draw_note_slash_menu :: proc(
 		if hov do over_item = true
 		is_sel := (i == ed.slash.selected)
 		if is_sel {
-			draw_rect(dl, ir, th.active_fill, 8.0)
+			if !skin_draw_selection_row(dl, ir, 8.0, th) do draw_rect(dl, ir, th.active_fill, 8.0)
 		} else if hov {
-			draw_rect(dl, ir, th.hover_fill, 8.0)
+			if !skin_draw_hover_row(dl, ir, 8.0, th) do draw_rect(dl, ir, th.hover_fill, 8.0)
 		}
 
 		tx := ir.x + 8.0
 		sc_w := len(item.shortcut) > 0 ? (measure_text(item.shortcut, ts.caption_pt, .Mono) + 8.0) : 0.0
 		avail_w := max(40.0, (ir.x + ir.w - sc_w - 6.0) - tx)
-		draw_text_ellipsized(dl, item.title, tx, ir, avail_w, ts.body_pt, th.text, is_sel ? .Semibold : .Regular)
+		title_col := skin_selection_fg(th, is_sel, th.text)
+		draw_text_ellipsized(dl, item.title, tx, ir, avail_w, ts.body_pt, title_col, is_sel ? .Semibold : .Regular)
 
 		if len(item.shortcut) > 0 {
 			sr := Rect{ir.x + ir.w - sc_w - 4.0, ir.y, sc_w, ir.h}
-			draw_text_centered_y(dl, item.shortcut, sr.x + 4.0, sr, ts.caption_pt, muted, .Mono)
+			sc_col := skin_selection_sub_fg(th, is_sel, muted)
+			draw_text_centered_y(dl, item.shortcut, sr.x + 4.0, sr, ts.caption_pt, sc_col, .Mono)
 		}
 
 		cy += item_h
 	}
 
-	// Subtle minimal scrollbar thumb when scrollable
+	// Scrollbar thumb when scrollable (skin-aware thumb or minimal overlay thumb)
 	if ed.slash.max_scroll_y > 1.0 && list_content_h > 1.0 {
 		frac := clamp(list_vis_h / list_content_h, 0.16, 1.0)
 		th_h := max(22.0, (list_vis_h - 12.0) * frac)
 		ty := list_clip.y + 6.0 + (ed.slash.scroll_y / ed.slash.max_scroll_y) * (list_vis_h - 12.0 - th_h)
-		sb_col := th.dark ? Color{1, 1, 1, 0.18} : Color{0, 0, 0, 0.16}
-		draw_rect(dl, Rect{pr.x + pr.w - 4.5, ty, 2.5, th_h}, sb_col, 1.25)
+		if !skin_draw_scrollbar_thumb(dl, Rect{pr.x + pr.w - 7.0, ty, 5.0, th_h}, th) {
+			sb_col := th.dark ? Color{1, 1, 1, 0.18} : Color{0, 0, 0, 0.16}
+			draw_rect(dl, Rect{pr.x + pr.w - 4.5, ty, 2.5, th_h}, sb_col, 1.25)
+		}
 	}
 	return over_item
 }

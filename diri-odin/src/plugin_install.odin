@@ -41,6 +41,7 @@ Plugin_Lock_Entry :: struct {
 	approved:       bool,
 	enabled:        bool,
 	has_tab:        bool,
+	has_skin:       bool,
 	risk_level:     Plugin_Risk_Level,
 	approved_perms: [dynamic]string,
 	installed_at:   i64,
@@ -235,6 +236,7 @@ plugin_lock_load :: proc() -> (lf: Plugin_Lockfile) {
 			approved     = json_obj_bool(o, "approved"),
 			enabled      = json_obj_bool(o, "enabled"),
 			has_tab      = json_obj_bool(o, "has_tab", true),
+			has_skin     = json_obj_bool(o, "has_skin", false),
 			installed_at = json_obj_i64(o, "installed_at"),
 		}
 		if len(json_obj_str(o, "icon")) == 0 do e.icon = .Puzzle
@@ -272,7 +274,9 @@ plugin_lock_save :: proc(lf: ^Plugin_Lockfile) -> bool {
 		put(&b, "tree_sha256", e.tree_sha256)
 		put(&b, "install_dir", e.install_dir)
 		put(&b, "risk_level", RISK_NAMES[e.risk_level])
-		fmt.sbprintf(&b, `,"approved":%v,"enabled":%v,"has_tab":%v,"installed_at":%d,"approved_perms":[`, e.approved, e.enabled, e.has_tab, e.installed_at)
+		fmt.sbprintf(&b, `,"approved":%v,"enabled":%v,"has_tab":%v`, e.approved, e.enabled, e.has_tab)
+		if e.has_skin do strings.write_string(&b, `,"has_skin":true`)
+		fmt.sbprintf(&b, `,"installed_at":%d,"approved_perms":[`, e.installed_at)
 		for perm, pi in e.approved_perms {
 			if pi > 0 do strings.write_byte(&b, ',')
 			json_write_str(&b, perm)
@@ -376,7 +380,7 @@ plugin_install_files :: proc(files: []Plugin_File, as: Plugin_Lock_Entry) -> (re
 	entry := as
 	entry.id, entry.name, entry.version, entry.icon = m.id, m.name, m.version, m.icon
 	entry.install_dir, entry.tree_sha256 = dir, plugin_files_digest(files)
-	entry.enabled, entry.has_tab, entry.risk_level = as.approved, len(m.entry) > 0, res.audit.level
+	entry.enabled, entry.has_tab, entry.has_skin, entry.risk_level = as.approved, len(m.entry) > 0, len(m.skin) > 0, res.audit.level
 	entry.installed_at = diri_now_unix()
 	if as.approved {
 		entry.approved_perms = m.perms.raw
@@ -511,7 +515,7 @@ plugin_approve :: proc(id, reviewed: string) -> (ok: bool, err: string) {
 	for p in e.approved_perms do delete(p)
 	clear(&e.approved_perms)
 	for p in m.perms.raw do append(&e.approved_perms, strings.clone(p))
-	e.icon, e.has_tab, e.risk_level = m.icon, len(m.entry) > 0, audit.level
+	e.icon, e.has_tab, e.has_skin, e.risk_level = m.icon, len(m.entry) > 0, len(m.skin) > 0, audit.level
 	e.approved, e.enabled = true, true
 	return plugin_lock_save(&lf), "The list of plugins couldn't be saved."
 }

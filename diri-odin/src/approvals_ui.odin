@@ -335,7 +335,10 @@ perm_ui_draw_control :: proc(dl: ^Draw_List, app: ^App_State, r: Rect, short: bo
 	eff, lbl := perm_ui_label(app, live, prov)
 	u.ctrl_r = r
 	hov := !blocked && rect_contains(r, mx, my)
-	if !u.flying do draw_text_ellipsized(dl, short ? perm_short_label(eff) : lbl, r.x + PERM_LABEL_X, r, r.w - PERM_LABEL_X, MLN_PT, (hov || u.menu_open) ? th.text : th.text_secondary, .Regular)
+	if !u.flying {
+		_ = skin_draw_button(dl, Rect{r.x, r.y + 1, r.w, r.h - 2}, (r.h - 2) * 0.5, th, .Secondary, hov, u.menu_open, -1.0)
+		draw_text_ellipsized(dl, short ? perm_short_label(eff) : lbl, r.x + PERM_LABEL_X, r, r.w - PERM_LABEL_X, MLN_PT, (hov || u.menu_open || theme_skin(th).button_style != .Flat) ? th.text : th.text_secondary, .Regular)
+	}
 	if !u.menu_open do tip(r, short ? fmt.tprintf("Permissions: %s", lbl) : "Permissions", "", 73, blocked)
 }
 
