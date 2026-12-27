@@ -43,18 +43,22 @@ Diff_Git_Status :: struct {
 	has_open_pr:    bool,
 	pr_number:      int,
 	pr_url:         string,
+	forge_kind:     Forge_Kind,
+	compare_url:    string,
 	has_gh:         bool,
+	has_glab:       bool,
 	has_claude:     bool,
 	loaded:         bool,
 }
 
 Diff_Git_Actions :: struct {
-	show_commit:  bool,
-	show_push:    bool,
-	push_set_up:  bool,
-	show_open_pr: bool,
-	show_pr_link: bool,
-	show_review:  bool, // Claude's cloud review (ultrareview.odin)
+	show_commit:      bool,
+	show_push:        bool,
+	push_set_up:      bool,
+	show_open_pr:     bool,
+	open_pr_uses_url: bool,
+	show_pr_link:     bool,
+	show_review:      bool, // Claude's cloud review (ultrareview.odin)
 }
 
 Diff_Git_Input_Mode :: enum u8 {
@@ -126,6 +130,7 @@ diff_git_status_free :: proc(s: ^Diff_Git_Status) {
 	delete(s.branch, a)
 	delete(s.upstream, a)
 	delete(s.pr_url, a)
+	delete(s.compare_url, a)
 	for k in s.file_stages do delete(k, a)
 	delete(s.file_stages)
 	s^ = {}
@@ -235,7 +240,7 @@ diff_build_hunk_patch :: proc(patch: ^Diff_Patch, file_idx, hunk_idx: int, alloc
 	return strings.to_string(sb)
 }
 
-// Derives which actions apply right now from repository + PR state.
+// Derives which actions apply right now from repository + PR/MR state.
 diff_git_derive_actions :: proc(s: Diff_Git_Status) -> Diff_Git_Actions {
 	if !s.loaded || !s.is_repo do return {}
 	a: Diff_Git_Actions
@@ -243,7 +248,10 @@ diff_git_derive_actions :: proc(s: Diff_Git_Status) -> Diff_Git_Actions {
 	needs_initial_push := len(s.upstream) == 0 && (s.ahead_base > 0 || (!s.has_base && s.has_commits))
 	a.show_push = !s.detached && len(s.branch) > 0 && s.has_remote && (s.ahead_upstream > 0 || needs_initial_push)
 	a.push_set_up = len(s.upstream) == 0
-	a.show_open_pr = !s.detached && len(s.branch) > 0 && !s.is_default && s.has_remote && s.has_gh && !s.has_open_pr && len(s.upstream) > 0 && s.ahead_upstream == 0 && s.ahead_base > 0
+	can_cli := (s.forge_kind == .GitLab && s.has_glab) || ((s.forge_kind == .GitHub || s.forge_kind == .Unknown) && s.has_gh)
+	can_url := !can_cli && len(s.compare_url) > 0 && (s.forge_kind == .GitLab || s.forge_kind == .Bitbucket || s.forge_kind == .GitHub)
+	a.show_open_pr = !s.detached && len(s.branch) > 0 && !s.is_default && s.has_remote && (can_cli || can_url) && !s.has_open_pr && len(s.upstream) > 0 && s.ahead_upstream == 0 && s.ahead_base > 0
+	a.open_pr_uses_url = a.show_open_pr && can_url
 	a.show_pr_link = s.has_open_pr && len(s.pr_url) > 0
 	a.show_review = s.has_claude && s.has_commits && (s.dirty_count > 0 || s.ahead_base > 0 || s.has_open_pr)
 	return a
@@ -315,28 +323,22 @@ diff_git_open_pr_argv :: proc(gh, title, body: string, allocator := context.temp
 	return out
 }
 
-// Extracts `https://github.com/<owner>/<repo>/pull/<n>` and `<n>` from `gh pr create` output.
-diff_git_extract_pr_url :: proc(out: string) -> (url: string, number: int) {
-	rest := out
-	for line in strings.split_lines_iterator(&rest) {
-		s := strings.trim_space(line)
-		idx := strings.index(s, "github.com/")
-		if idx < 0 do continue
-		pidx := strings.index(s[idx:], "/pull/")
-		if pidx < 0 do continue
-		after := s[idx + pidx + len("/pull/"):]
-		nend := 0
-		for nend < len(after) && after[nend] >= '0' && after[nend] <= '9' do nend += 1
-		if nend == 0 do continue
-		num, ok := strconv.parse_int(after[:nend])
-		if !ok || num <= 0 do continue
-		start := idx
-		if strings.has_prefix(s[:idx], "https://") do start = idx - len("https://")
-		else if strings.has_prefix(s[:idx], "http://") do start = idx - len("http://")
-		end := idx + pidx + len("/pull/") + nend
-		return s[start:end], num
+diff_git_open_mr_argv :: proc(glab, title, body: string, allocator := context.temp_allocator) -> []string {
+	t := strings.trim_space(title)
+	if len(t) == 0 {
+		out := make([]string, 5, allocator)
+		out[0], out[1], out[2], out[3], out[4] = glab, "mr", "create", "--fill", "--yes"
+		return out
 	}
-	return "", 0
+	out := make([]string, 8, allocator)
+	out[0], out[1], out[2], out[3], out[4], out[5], out[6], out[7] = glab, "mr", "create", "--title", t, "--description", strings.trim_space(body), "--yes"
+	return out
+}
+
+// Extracts GitHub PR, GitLab MR, or Bitbucket PR URL + number from CLI output.
+diff_git_extract_pr_url :: proc(out: string) -> (url: string, number: int) {
+	u, num, _ := forge_extract_change_request_url(out, context.temp_allocator)
+	return u, num
 }
 
 // Picks the first useful line from stderr/stdout for inline error feedback.
@@ -380,11 +382,15 @@ diff_git_probe_bg :: proc(cwd: string, a: runtime.Allocator) -> Diff_Git_Status 
 	}
 
 	_, s.has_commits = ws_run(cwd, {git, "rev-parse", "--verify", "--quiet", "HEAD"})
-	_, s.has_remote = ws_run(cwd, {git, "remote", "get-url", "origin"})
+	origin_url, has_rem := ws_run(cwd, {git, "remote", "get-url", "origin"})
+	s.has_remote = has_rem
+	remote, has_forge := forge_parse_remote(origin_url, context.temp_allocator)
+	if has_forge do s.forge_kind = remote.kind
 
+	base_short := ""
 	if base, bok := diff_resolve_base(cwd); bok && len(base) > 0 {
 		s.has_base = true
-		base_short := base
+		base_short = base
 		if sl := strings.index_byte(base, '/'); sl >= 0 do base_short = base[sl + 1:]
 		s.is_default = len(br) > 0 && br == base_short
 		if s.has_commits {
@@ -394,17 +400,39 @@ diff_git_probe_bg :: proc(cwd: string, a: runtime.Allocator) -> Diff_Git_Status 
 		}
 	}
 
+	if has_forge && !s.detached && len(br) > 0 && !s.is_default {
+		s.compare_url = forge_compare_url(remote, base_short, br, a)
+	}
+
 	s.has_claude = agent_defaults_enabled(.Claude) && len(claude_bin()) > 0
 	gh := workspace_find_bin("gh")
 	s.has_gh = len(gh) > 0
-	if s.has_gh && !s.detached && len(br) > 0 && !s.is_default && len(up) > 0 {
-		if js, jok := ws_run(cwd, {gh, "pr", "view", "--json", "number,url,state"}); jok && len(js) > 2 {
-			if val, jerr := json.parse(transmute([]u8)js, allocator = context.temp_allocator); jerr == .None {
-				if obj, is_o := val.(json.Object); is_o {
-					if pr_state_parse(json_obj_str(obj, "state", "")) == .Open {
-						s.has_open_pr = true
-						s.pr_number = json_obj_int(obj, "number", 0)
-						s.pr_url = strings.clone(json_obj_str(obj, "url", ""), a)
+	glab := workspace_find_bin("glab")
+	s.has_glab = len(glab) > 0
+
+	if !s.detached && len(br) > 0 && !s.is_default && len(up) > 0 {
+		if s.forge_kind == .GitLab && s.has_glab {
+			if js, jok := ws_run(cwd, {glab, "mr", "view", "--output", "json"}); jok && len(js) > 2 {
+				if val, jerr := json.parse(transmute([]u8)js, allocator = context.temp_allocator); jerr == .None {
+					if obj, is_o := val.(json.Object); is_o {
+						st_raw := strings.to_lower(json_obj_str(obj, "state", ""), context.temp_allocator)
+						if st_raw == "opened" || st_raw == "open" {
+							s.has_open_pr = true
+							s.pr_number = json_obj_int(obj, "iid", 0)
+							s.pr_url = strings.clone(json_obj_str(obj, "web_url", ""), a)
+						}
+					}
+				}
+			}
+		} else if (s.forge_kind == .GitHub || s.forge_kind == .Unknown) && s.has_gh {
+			if js, jok := ws_run(cwd, {gh, "pr", "view", "--json", "number,url,state"}); jok && len(js) > 2 {
+				if val, jerr := json.parse(transmute([]u8)js, allocator = context.temp_allocator); jerr == .None {
+					if obj, is_o := val.(json.Object); is_o {
+						if pr_state_parse(json_obj_str(obj, "state", "")) == .Open {
+							s.has_open_pr = true
+							s.pr_number = json_obj_int(obj, "number", 0)
+							s.pr_url = strings.clone(json_obj_str(obj, "url", ""), a)
+						}
 					}
 				}
 			}
@@ -495,6 +523,7 @@ Dga_Action_Job :: struct {
 	tid:          string,
 	arg1:         string, // commit message, branch, PR title, file path, or hunk patch
 	branch:       string, // branch checked out when the action started
+	forge_kind:   Forge_Kind,
 	set_upstream: bool,
 	staged_only:  bool,   // Commit: commit index only when files are explicitly staged; Discard_Hunk: file is staged
 	keep_staged:  bool,   // Discard_File: go back to what is staged, not to the last commit
@@ -732,22 +761,43 @@ dga_action_work :: proc "c" (_: rawptr) {
 		}
 		j.ok = true
 	case .Open_PR:
-		gh := workspace_find_bin("gh")
-		if len(gh) == 0 {
-			j.err = strings.clone("gh not found", h)
-			return
-		}
-		if gok, gout, gerr := dga_exec(j.cwd, diff_git_open_pr_argv(gh, j.arg1, "")); !gok {
-			msg := diff_git_first_error_line(gerr, gout)
-			j.err = strings.clone(len(msg) > 0 ? msg : "Could not open pull request", h)
-			return
-		} else {
-			u, num := diff_git_extract_pr_url(gout)
-			if len(u) > 0 {
-				j.pr_url = strings.clone(u, h)
-				j.pr_num = num
+		if j.forge_kind == .GitLab {
+			glab := workspace_find_bin("glab")
+			if len(glab) == 0 {
+				j.err = strings.clone("glab not found", h)
+				return
 			}
-			j.ok = true
+			if gok, gout, gerr := dga_exec(j.cwd, diff_git_open_mr_argv(glab, j.arg1, "")); !gok {
+				msg := diff_git_first_error_line(gerr, gout)
+				j.err = strings.clone(len(msg) > 0 ? msg : "Could not open merge request", h)
+				return
+			} else {
+				u, num := diff_git_extract_pr_url(gout)
+				if len(u) == 0 do u, num = diff_git_extract_pr_url(gerr)
+				if len(u) > 0 {
+					j.pr_url = strings.clone(u, h)
+					j.pr_num = num
+				}
+				j.ok = true
+			}
+		} else {
+			gh := workspace_find_bin("gh")
+			if len(gh) == 0 {
+				j.err = strings.clone("gh not found", h)
+				return
+			}
+			if gok, gout, gerr := dga_exec(j.cwd, diff_git_open_pr_argv(gh, j.arg1, "")); !gok {
+				msg := diff_git_first_error_line(gerr, gout)
+				j.err = strings.clone(len(msg) > 0 ? msg : "Could not open pull request", h)
+				return
+			} else {
+				u, num := diff_git_extract_pr_url(gout)
+				if len(u) > 0 {
+					j.pr_url = strings.clone(u, h)
+					j.pr_num = num
+				}
+				j.ok = true
+			}
 		}
 	case .None:
 	}
@@ -845,6 +895,7 @@ dga_start :: proc(op: Diff_Git_Op, cwd, tid, arg1: string, set_upstream := false
 		tid          = strings.clone(tid, h),
 		arg1         = strings.clone(arg1, h),
 		branch       = strings.clone(dga_shown_cwd() == cwd ? g_dga.status.branch : "", h),
+		forge_kind   = dga_shown_cwd() == cwd ? g_dga.status.forge_kind : .Unknown,
 		set_upstream = set_upstream,
 		staged_only  = staged_only,
 		keep_staged  = keep_staged,
@@ -942,10 +993,11 @@ diff_git_draw_bar :: proc(dl: ^Draw_List, th: ^Theme, app: ^App_State, r: Rect, 
 	}
 	cy := r.y + r.h * 0.5
 
-	// Inline Commit or Open PR input mode.
+	// Inline Commit or Open PR/MR input mode.
 	if g_dga.mode != .None && g_dga.busy_op == .None {
 		is_commit := g_dga.mode == .Commit
-		submit_lbl := is_commit ? (g_dga.status.staged_count > 0 ? "Commit staged" : "Commit") : "Create PR"
+		is_mr := g_dga.status.forge_kind == .GitLab
+		submit_lbl := is_commit ? (g_dga.status.staged_count > 0 ? "Commit staged" : "Commit") : (is_mr ? "Create MR" : "Create PR")
 		sw := measure_text(submit_lbl, 12.0, .Regular) + 22
 		cw := measure_text("Cancel", 12.0, .Regular) + 20
 		bh := f32(26)
@@ -975,7 +1027,7 @@ diff_git_draw_bar :: proc(dl: ^Draw_List, th: ^Theme, app: ^App_State, r: Rect, 
 		if !skin_draw_input_well(dl, in_r, 6, th, focused && !blocked) {
 			draw_rect(dl, in_r, th.hover_fill, 6, focused ? th.border_strong : th.border, 1)
 		}
-		ph := is_commit ? "Commit message" : "PR title (blank to fill from commits)"
+		ph := is_commit ? "Commit message" : (is_mr ? "MR title (blank to fill from commits)" : "PR title (blank to fill from commits)")
 		_ = ff_line_draw(dl, Rect{in_r.x + 8, in_r.y, max(10, in_r.w - 16), in_r.h}, &g_dga.input, ph, focused && !blocked, th, &g_dga.ime, 12.5)
 		if focused && !blocked && out_ime != nil do out_ime^ = g_dga.ime
 		return false
@@ -988,7 +1040,7 @@ diff_git_draw_bar :: proc(dl: ^Draw_List, th: ^Theme, app: ^App_State, r: Rect, 
 		#partial switch g_dga.busy_op {
 		case .Commit:       lbl = "Committing…"
 		case .Push:         lbl = "Pushing…"
-		case .Open_PR:      lbl = "Opening PR…"
+		case .Open_PR:      lbl = g_dga.status.forge_kind == .GitLab ? "Opening MR…" : "Opening PR…"
 		case .Stage_File, .Stage_Hunk:     lbl = "Staging…"
 		case .Unstage_File, .Unstage_Hunk: lbl = "Unstaging…"
 		case .Discard_File, .Discard_Hunk: lbl = "Discarding…"
@@ -1010,7 +1062,8 @@ diff_git_draw_bar :: proc(dl: ^Draw_List, th: ^Theme, app: ^App_State, r: Rect, 
 
 	if a.show_pr_link {
 		pb: [32]u8
-		lbl := s.pr_number > 0 ? fmt.bprintf(pb[:], "PR #%d", s.pr_number) : "Open PR"
+		is_mr := s.forge_kind == .GitLab
+		lbl := s.pr_number > 0 ? (is_mr ? fmt.bprintf(pb[:], "MR !%d", s.pr_number) : fmt.bprintf(pb[:], "PR #%d", s.pr_number)) : (is_mr ? "Open MR" : "Open PR")
 		w := measure_text(lbl, 12.0, .Regular) + 34
 		g_dga.pr_link_r = Rect{rx - w, by, w, bh}
 		hov := !blocked && rect_contains(g_dga.pr_link_r, mx, my)
@@ -1022,7 +1075,7 @@ diff_git_draw_bar :: proc(dl: ^Draw_List, th: ^Theme, app: ^App_State, r: Rect, 
 	}
 
 	if a.show_open_pr {
-		lbl := "Open PR"
+		lbl := s.forge_kind == .GitLab ? "Open MR" : "Open PR"
 		w := measure_text(lbl, 12.0, .Regular) + 22
 		g_dga.pr_r = Rect{rx - w, by, w, bh}
 		hov := !blocked && rect_contains(g_dga.pr_r, mx, my)
@@ -1139,7 +1192,13 @@ diff_git_mouse_down :: proc(cwd, tid: string, x, y: f32) -> bool {
 		return true
 	}
 	if g_dga.pr_r.w > 0 && rect_contains(g_dga.pr_r, x, y) {
-		diff_git_open_input(.Open_PR)
+		s := diff_git_effective_status(tid)
+		a := diff_git_derive_actions(s)
+		if a.open_pr_uses_url && len(s.compare_url) > 0 {
+			diri_os_open_url(strings.clone_to_cstring(s.compare_url, context.temp_allocator))
+		} else {
+			diff_git_open_input(.Open_PR)
+		}
 		return true
 	}
 	if g_dga.review_r.w > 0 && rect_contains(g_dga.review_r, x, y) {

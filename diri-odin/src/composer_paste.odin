@@ -126,12 +126,38 @@ composer_paste_clear :: proc() {
 	g_paste_chips.x_r = {}
 }
 
-// Applies a plain-text paste to the composer: detected secrets become reviewable chips, and
-// >= 32 KiB becomes a paste chip unless `force_inline` is set. Text that exceeds remaining
-// field capacity also chips so nothing is silently truncated.
+// If a single pasted string is a recognized forge PR/MR or issue tracker URL, attaches it as an
+// inline context chip ("!123", "ENG-412", "PROJ-88") and kicks off async metadata enrichment.
+@(private = "file")
+composer_paste_try_forge_url :: proc(app: ^App_State, text: string) -> bool {
+	trimmed := strings.trim_space(text)
+	if len(trimmed) < 12 || len(trimmed) > 512 || strings.contains_any(trimmed, " \t\r\n") do return false
+	ref, ok := forge_parse_url(trimmed, context.temp_allocator)
+	if !ok do return false
+	tok := composer_context_attach_link(ref, "", "", "", .Unknown, context.temp_allocator)
+	if len(tok) == 0 do return false
+	ins := strings.concatenate({tok, " "}, context.temp_allocator)
+	if !field_append_text(&app.composer_field, ins, true) do return false
+	cwd := mention_project_root()
+	tid := ""
+	if th := app_active_store_thread(app); th != nil {
+		tid = th.id
+		if len(th.cwd) > 0 do cwd = th.cwd
+	}
+	forge_enrich_request(ref, tok, cwd, tid)
+	return true
+}
+
+// Applies a plain-text paste to the composer: detected secrets become reviewable chips, single
+// forge/tracker URLs become compact inline chips, and >= 32 KiB becomes a paste chip unless
+// `force_inline` is set. Text that exceeds remaining field capacity also chips so nothing is
+// silently truncated.
 composer_paste_text :: proc(app: ^App_State, text: string, force_inline: bool = false) -> (chipped: bool, applied: bool) {
 	if app == nil || len(text) == 0 || len(text) > PASTE_MAX do return false, false
 	if !force_inline && composer_secrets_intercept_paste(app, text, false) {
+		return true, true
+	}
+	if !force_inline && composer_paste_try_forge_url(app, text) {
 		return true, true
 	}
 	room := FIELD_CAP - app.composer_field.len + len(field_selected_text(&app.composer_field))
@@ -166,6 +192,7 @@ composer_paste_as_file :: proc(app: ^App_State, force_inline: bool = false) -> b
 	if len(txt) == 0 do return false
 	if force_inline do return composer_paste_chip_add(txt)
 	if composer_secrets_intercept_paste(app, txt, false) do return true
+	if composer_paste_try_forge_url(app, txt) do return true
 	if n < PASTE_CHIP_THRESHOLD && n < room do return false
 	return composer_paste_chip_add(txt)
 }

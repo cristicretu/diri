@@ -1104,3 +1104,32 @@ daemon_client_events_reset_taint :: proc(c: ^Daemon_Client, thread_id: string) -
 	strings.write_byte(&sb, '}')
 	return daemon_client_write_line(c, strings.to_string(sb))
 }
+
+daemon_client_thread_link_add :: proc(c: ^Daemon_Client, thread_id: string, link: Thread_Link) -> bool {
+	if len(thread_id) == 0 || link.kind == .Unknown || len(link.key) == 0 do return false
+	sb := strings.builder_make(context.temp_allocator)
+	strings.write_string(&sb, `{"op":"thread_link_add","thread_id":`)
+	json_write_str(&sb, thread_id)
+	strings.write_string(&sb, `,"link":`)
+	l := link
+	thread_link_write_obj(&sb, &l)
+	strings.write_byte(&sb, '}')
+	return daemon_client_write_line(c, strings.to_string(sb))
+}
+
+daemon_client_thread_link_remove :: proc(c: ^Daemon_Client, thread_id: string, kind: Forge_Link_Kind, host, scope, key: string) -> bool {
+	if len(thread_id) == 0 || kind == .Unknown || len(key) == 0 do return false
+	sb := strings.builder_make(context.temp_allocator)
+	strings.write_string(&sb, `{"op":"thread_link_remove","thread_id":`)
+	json_write_str(&sb, thread_id)
+	strings.write_string(&sb, `,"kind":`)
+	json_write_str(&sb, forge_link_kind_wire(kind))
+	strings.write_string(&sb, `,"host":`)
+	json_write_str(&sb, host)
+	strings.write_string(&sb, `,"scope":`)
+	json_write_str(&sb, scope)
+	strings.write_string(&sb, `,"key":`)
+	json_write_str(&sb, key)
+	strings.write_byte(&sb, '}')
+	return daemon_client_write_line(c, strings.to_string(sb))
+}

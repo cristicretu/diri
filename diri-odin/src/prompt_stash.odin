@@ -43,6 +43,11 @@ Stash_Context :: struct {
 	pr_branch:   string,
 	pr_url:      string,
 	pr_state:    Pr_State,
+	forge_kind:  Forge_Link_Kind,
+	ref_host:    string,
+	ref_scope:   string,
+	ref_key:     string,
+	ref_status:  string,
 }
 
 Prompt_Stash_Entry :: struct {
@@ -102,6 +107,10 @@ stash_entry_free :: proc(e: ^Prompt_Stash_Entry) {
 		delete(c.pr_title, h)
 		delete(c.pr_branch, h)
 		delete(c.pr_url, h)
+		delete(c.ref_host, h)
+		delete(c.ref_scope, h)
+		delete(c.ref_key, h)
+		delete(c.ref_status, h)
 	}
 	delete(e.contexts)
 	e^ = {}
@@ -207,6 +216,7 @@ stash_parts_write :: proc(sb: ^strings.Builder, e: ^Prompt_Stash_Entry, pastes :
 			case .Thread:  k = "thread"
 			case .Project: k = "project"
 			case .PR:      k = "pr"
+			case .Issue:   k = "issue"
 			}
 			strings.write_string(sb, `{"kind":`)
 			json_write_str(sb, k)
@@ -240,6 +250,26 @@ stash_parts_write :: proc(sb: ^strings.Builder, e: ^Prompt_Stash_Entry, pastes :
 			if c.pr_state != .Unknown {
 				strings.write_string(sb, `,"pr_state":`)
 				json_write_str(sb, pr_state_wire(c.pr_state))
+			}
+			if c.forge_kind != .Unknown {
+				strings.write_string(sb, `,"forge_kind":`)
+				json_write_str(sb, forge_link_kind_wire(c.forge_kind))
+			}
+			if len(c.ref_host) > 0 {
+				strings.write_string(sb, `,"ref_host":`)
+				json_write_str(sb, c.ref_host)
+			}
+			if len(c.ref_scope) > 0 {
+				strings.write_string(sb, `,"ref_scope":`)
+				json_write_str(sb, c.ref_scope)
+			}
+			if len(c.ref_key) > 0 {
+				strings.write_string(sb, `,"ref_key":`)
+				json_write_str(sb, c.ref_key)
+			}
+			if len(c.ref_status) > 0 {
+				strings.write_string(sb, `,"ref_status":`)
+				json_write_str(sb, c.ref_status)
 			}
 			strings.write_byte(sb, '}')
 		}
@@ -303,6 +333,7 @@ stash_parts_read :: proc(o: json.Object, e: ^Prompt_Stash_Entry) {
 			k := Context_Chip_Kind.Thread
 			if ks == "project" do k = .Project
 			else if ks == "pr" do k = .PR
+			else if ks == "issue" do k = .Issue
 			tok := json_obj_str(co, "token", "")
 			if len(tok) == 0 do continue
 			append(&e.contexts, Stash_Context{
@@ -316,6 +347,11 @@ stash_parts_read :: proc(o: json.Object, e: ^Prompt_Stash_Entry) {
 				pr_branch   = strings.clone(json_obj_str(co, "pr_branch", ""), h),
 				pr_url      = strings.clone(json_obj_str(co, "pr_url", ""), h),
 				pr_state    = pr_state_parse(json_obj_str(co, "pr_state", "")),
+				forge_kind  = forge_link_kind_parse(json_obj_str(co, "forge_kind", "")),
+				ref_host    = strings.clone(json_obj_str(co, "ref_host", ""), h),
+				ref_scope   = strings.clone(json_obj_str(co, "ref_scope", ""), h),
+				ref_key     = strings.clone(json_obj_str(co, "ref_key", ""), h),
+				ref_status  = strings.clone(json_obj_str(co, "ref_status", ""), h),
 			})
 		}
 	}
@@ -399,6 +435,11 @@ stash_parts_capture :: proc(e: ^Prompt_Stash_Entry, txt: string, quotes := true,
 			pr_branch   = strings.clone(c.pr_branch, h),
 			pr_url      = strings.clone(c.pr_url, h),
 			pr_state    = c.pr_state,
+			forge_kind  = c.forge_kind,
+			ref_host    = strings.clone(c.ref_host, h),
+			ref_scope   = strings.clone(c.ref_scope, h),
+			ref_key     = strings.clone(c.ref_key, h),
+			ref_status  = strings.clone(c.ref_status, h),
 		})
 	}
 }
@@ -490,6 +531,11 @@ stash_parts_apply :: proc(app: ^App_State, e: ^Prompt_Stash_Entry, from := 0) {
 			pr_branch   = c.pr_branch,
 			pr_url      = c.pr_url,
 			pr_state    = c.pr_state,
+			forge_kind  = c.forge_kind,
+			ref_host    = c.ref_host,
+			ref_scope   = c.ref_scope,
+			ref_key     = c.ref_key,
+			ref_status  = c.ref_status,
 		})
 	}
 	if len(e.quotes) > 0 {

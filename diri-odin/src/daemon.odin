@@ -2126,6 +2126,33 @@ daemon_handle_client_line :: proc(d: ^Daemon, client_fd: i32, line: string) {
 		fmt_s := ok_t ? `{"ev":"mcp_result","ok":true}` : `{"ev":"mcp_result","ok":false}`
 		daemon_send_line(client_fd, fmt_s)
 
+	case "thread_link_add":
+		tid := strings.trim_space(json_obj_str(obj, "thread_id", ""))
+		if tidx := store_find_thread(&d.state, tid); tidx >= 0 {
+			if lv, ok := obj["link"].(json.Object); ok {
+				if link, lok := thread_link_from_json_obj(lv); lok {
+					if thread_links_upsert(&d.state.threads[tidx].links, link) {
+						daemon_save_state(d)
+						daemon_broadcast_state(d)
+					}
+					thread_link_destroy(&link)
+				}
+			}
+		}
+
+	case "thread_link_remove":
+		tid := strings.trim_space(json_obj_str(obj, "thread_id", ""))
+		if tidx := store_find_thread(&d.state, tid); tidx >= 0 {
+			kind := forge_link_kind_parse(json_obj_str(obj, "kind", ""))
+			host := json_obj_str(obj, "host", "")
+			scope := json_obj_str(obj, "scope", "")
+			key := json_obj_str(obj, "key", "")
+			if thread_links_remove(&d.state.threads[tidx].links, kind, host, scope, key) {
+				daemon_save_state(d)
+				daemon_broadcast_state(d)
+			}
+		}
+
 	case "evr_sources", "evr_routes", "evr_upsert", "evr_delete", "evr_runs", "evr_connect", "evr_update_source", "evr_delete_source", "evr_test_source": // events_mcp.odin
 		daemon_send_line(client_fd, events_mcp_handle_op(d, op, obj))
 	case "sched_state", "sched_upsert", "sched_delete", "sched_set", "sched_run_now", "sched_seen", "sched_import": // schedules_daemon.odin
