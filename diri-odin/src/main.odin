@@ -4245,6 +4245,8 @@ Settings_Geom :: struct {
 	rows_end_y:  f32,
 }
 
+SETTINGS_RAIL_W :: f32(216.0)
+
 settings_dialog_rect :: proc(width, height: f32) -> Rect {
 	w := min(width - 64.0, 960.0)
 	h := min(height - 64.0, 656.0)
@@ -4262,7 +4264,7 @@ compute_settings_geom :: proc(app: ^App_State, width, height: f32) -> Settings_G
 	sg: Settings_Geom
 	sg.dlg_r = settings_dialog_rect(width, height)
 	w, h := sg.dlg_r.w, sg.dlg_r.h
-	rail_w: f32 = 216.0
+	rail_w := SETTINGS_RAIL_W
 	sg.rail_r = Rect{sg.dlg_r.x, sg.dlg_r.y, rail_w, h}
 	sg.pane_r = Rect{sg.dlg_r.x + rail_w, sg.dlg_r.y, max(0, w - rail_w), h}
 	sg.close_r = Rect{sg.dlg_r.x + w - 40, sg.dlg_r.y + 16, 26, 26}

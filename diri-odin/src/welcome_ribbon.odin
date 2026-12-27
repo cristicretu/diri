@@ -176,7 +176,7 @@ rib_pen_dot :: proc(p: ^Rib_Pen, x, y: f32) {
 		rib_pen_flush(p)
 		return
 	}
-	EPS :: f32(0.3)
+	EPS :: f32(0.1) // more, and a run that starts in a curve sits a pixel off
 	if p.on {
 		switch p.mode {
 		case 0:

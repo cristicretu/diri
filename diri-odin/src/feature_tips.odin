@@ -779,7 +779,7 @@ feature_tips_mouse_up :: proc(app: ^App_State, win_w, win_h, x, y: f32) -> bool 
 	return true
 }
 
-@(private = "file")
+// Does what a tip is about. Help's buttons for the same things come here too (help_settings.odin).
 ft_run_action :: proc(app: ^App_State, id: Feature_Tip_Id, win_w, win_h: f32) {
 	switch id {
 	case .Pinch_Canvas:
