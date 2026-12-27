@@ -1102,6 +1102,7 @@ bg_compact_consume_for_turn :: proc(d: ^Daemon, th: ^Store_Thread, spec: Model_S
 	thread_set_provider_sid(th, .Claude, fork_sid)
 	ctx_parts_drop(d, th)
 	th.ctx_used_tokens = post_tokens
+	thread_record_provider_ctx(th, .Claude, post_tokens, th.ctx_window_tokens)
 	daemon_broadcast_context(d, th)
 	return true, pre_tokens, post_tokens
 }

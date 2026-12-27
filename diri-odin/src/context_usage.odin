@@ -168,6 +168,7 @@ ctx_daemon_reply :: proc(d: ^Daemon, job: ^Daemon_Job, r: json.Object) {
 		return
 	}
 	th.ctx_used_tokens, th.ctx_window_tokens = b.used, b.window
+	thread_record_provider_ctx(th, .Claude, b.used, b.window)
 	ctx_parts_set(th, ctx_breakdown_write(&b))
 	daemon_broadcast_context(d, th, true)
 	daemon_save_soon(d)

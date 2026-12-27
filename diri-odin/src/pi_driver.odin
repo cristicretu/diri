@@ -1062,6 +1062,7 @@ pi_job_line :: proc(d: ^Daemon, job: ^Daemon_Job, line: string) {
 			if total > 0 {
 				th.ctx_used_tokens = total
 				if r.context_window > 0 do th.ctx_window_tokens = r.context_window
+				thread_record_provider_ctx(th, .Acp, th.ctx_used_tokens, th.ctx_window_tokens)
 			}
 		}
 

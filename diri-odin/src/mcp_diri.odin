@@ -1387,10 +1387,15 @@ mcp_tool_read_session :: proc(srv: ^Mcp_Server, args: json.Object, allocator: me
 	last_n := clamp(json_obj_int(args, "last_n", 10), 1, 100)
 	include_steps := json_obj_bool(args, "include_steps", false)
 	max_chars := clamp(json_obj_int(args, "max_chars", 16000), 256, 131072)
+	has_from := "from_index" in args
+	has_to := "to_index" in args
+	from_index := max(0, json_obj_int(args, "from_index", 0))
+	to_index := max(0, json_obj_int(args, "to_index", 0))
+	fetch_last := (has_from || has_to) ? 100_000 : last_n
 
 	snap: Mcp_State_Snapshot
 	defer mcp_state_snapshot_destroy(&snap)
-	ok, err_msg := mcp_daemon_fetch_state(srv.sock_path, &snap, only = {sid}, last = last_n, reply = true)
+	ok, err_msg := mcp_daemon_fetch_state(srv.sock_path, &snap, only = {sid}, last = fetch_last, reply = true)
 	if !ok do return strings.clone(err_msg, allocator), true
 
 	ti := store_find_thread(&snap.state, sid)
@@ -1405,6 +1410,14 @@ mcp_tool_read_session :: proc(srv: ^Mcp_Server, args: json.Object, allocator: me
 	}
 
 	start_idx := max(0, len(th.messages) - last_n)
+	end_idx := len(th.messages)
+	if has_from || has_to {
+		lo := has_from ? from_index : max(0, to_index - last_n + 1)
+		hi := has_to ? to_index : (lo + last_n - 1)
+		if hi < lo do hi = lo
+		start_idx = clamp(lo - th.wire.from, 0, len(th.messages))
+		end_idx = clamp(hi - th.wire.from + 1, start_idx, len(th.messages))
+	}
 	sb: strings.Builder
 	strings.builder_init(&sb, allocator)
 	strings.write_string(&sb, "{\"session_id\":")
@@ -1428,12 +1441,12 @@ mcp_tool_read_session :: proc(srv: ^Mcp_Server, args: json.Object, allocator: me
 
 	budget := max_chars
 	emitted := 0
-	for i in start_idx ..< len(th.messages) {
+	for i in start_idx ..< end_idx {
 		m := &th.messages[i]
 		txt := m.text
 		if len(txt) > budget {
 			if budget <= 0 do break
-			txt = txt[:budget]
+			txt = txt[:utf8_prefix_len(txt, budget)]
 		}
 		budget -= len(txt)
 		if emitted > 0 do strings.write_byte(&sb, ',')
@@ -2319,7 +2332,7 @@ mcp_build_tools_list_json :: proc(allocator := context.allocator) -> string {
 		`{"name":"diri_split_pane","description":"Show an existing or new session in a split pane.","inputSchema":{"type":"object","properties":{"direction":{"type":"string","enum":["left","right","bottom"]},"session_id":{"type":"string"},"target_session_id":{"type":"string"},"kind":{"type":"string","description":"As diri_open_session."},"model_id":{"type":"string"},"effort":{"type":"string"},"extra_args":{},"cwd":{"type":"string"},"prompt":{"type":"string"}},"required":["direction"]}},` +
 		`{"name":"diri_send_message","description":"Send a prompt to an existing session.","inputSchema":{"type":"object","properties":{"session_id":{"type":"string"},"prompt":{"type":"string"},"steer":{"type":"boolean","description":"Mid-turn: deliver now, not after the turn."},"unqueue":{"type":"boolean","description":"Take back your queued ones."},"model_id":{"type":"string"},"effort":{"type":"string"},"extra_args":{},"post_to_parent":{"type":"boolean"},"reply_to_preview":{"type":"string"}},"required":["session_id","prompt"]}},` +
 		`{"name":"diri_tag_agent","description":"Ask another model (@Fast, @Claude, @Opus, @Haiku, @Codex, @Gemini, @Neon): opens a child session and posts its reply in the parent chat.","inputSchema":{"type":"object","properties":{"agent":{"type":"string"},"prompt":{"type":"string"},"effort":{"type":"string"},"extra_args":{},"parent_session_id":{"type":"string"},"cwd":{"type":"string"},"split":{"type":"string","enum":["none","left","right","bottom"]},"wait":{"type":"boolean"},"timeout_s":{"type":"number"}},"required":["agent","prompt"]}},` +
-		`{"name":"diri_read_session","description":"Read a session's latest messages, status and final reply.","inputSchema":{"type":"object","properties":{"session_id":{"type":"string"},"last_n":{"type":"integer","description":"Messages to return (default 10)."},"include_steps":{"type":"boolean"},"max_chars":{"type":"integer","description":"Default 16000."}},"required":["session_id"]}},` +
+		`{"name":"diri_read_session","description":"Read a session's messages (latest or by index range), status and final reply.","inputSchema":{"type":"object","properties":{"session_id":{"type":"string"},"last_n":{"type":"integer","description":"Messages to return (default 10)."},"from_index":{"type":"integer","description":"Optional 0-based start message index (inclusive)."},"to_index":{"type":"integer","description":"Optional 0-based end message index (inclusive)."},"include_steps":{"type":"boolean"},"max_chars":{"type":"integer","description":"Default 16000."}},"required":["session_id"]}},` +
 		`{"name":"diri_wait_for_session","description":"Wait until a session finishes its turn, then return its final reply. session_ids: until any finishes; call again with remaining.","inputSchema":{"type":"object","properties":{"session_id":{"type":"string"},"session_ids":{"type":"array","items":{"type":"string"}},"timeout_s":{"type":"number","description":"Default 300."},"poll_ms":{"type":"integer","description":"Default 120."}}}},` +
 		`{"name":"diri_whoami","description":"The calling session (ID, parent, children) and what the split panes beside it show. Call when the user says 'this' or 'here'.","inputSchema":{"type":"object","properties":{}}},` +
 		`{"name":"diri_list_children","description":"List the sessions nested under this one.","inputSchema":{"type":"object","properties":{"parent_session_id":{"type":"string","description":"Default: the calling session."},"include_archived":{"type":"boolean"}}}},` +
