@@ -160,6 +160,11 @@ inline_draw_thumb_badge :: proc(dl: ^Draw_List, thumb: Rect, idx: int, compact: 
 	br := Rect{thumb.x + inset, thumb.y + inset, bw, bh}
 	bg := Color{0.07, 0.07, 0.08, 0.84 * alpha}
 	fg := Color{0.96, 0.96, 0.97, alpha}
+	if active_skin_spec().input_style == .IOS6_Field { // Mail's count badge, ringed like the remove button
+		bg = rgba_hex(0x7E8EAE, alpha)
+		rad = br.h * 0.5
+		draw_rect(dl, rect_inset(br, -1.5), Color{1, 1, 1, alpha}, rad + 1.5)
+	}
 	draw_rect(dl, br, bg, rad)
 	draw_text_centered_y(dl, lbl, br.x + (br.w - nw) * 0.5, br, pt, fg, .Semibold)
 }
@@ -359,7 +364,9 @@ inline_draw_token :: proc(dl: ^Draw_List, key: int, x, baseline, pt: f32, color:
 // The chip itself, in the colours of the Inline_Ctx being drawn; without one, shades of `color`.
 inline_draw_chip :: proc(dl: ^Draw_List, r: Rect, num: int, pt: f32, linked: bool, color: Color) {
 	a := color[3]
-	if linked {
+	if skin_draw_token(dl, r, linked, a) {
+		// its number goes on below
+	} else if linked {
 		draw_rect(dl, r, inline_scale_alpha(g_ictx.hi_fill, a), INLINE_TOK_R)
 	} else {
 		fill := g_ictx.themed ? g_ictx.fill : Color{color[0], color[1], color[2], 0.07}

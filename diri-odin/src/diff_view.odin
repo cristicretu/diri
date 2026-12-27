@@ -1264,7 +1264,7 @@ diff_view_draw_header :: proc(dl: ^Draw_List, th: ^Theme, right, y, h, mx, my: f
 		sel := Diff_Scope(i) == v.scope
 		hov := !blocked && rect_contains(tr, mx, my)
 		if seg_sk {
-			_ = skin_draw_tab(dl, tr, sel, hov, th, 4.0)
+			_ = skin_draw_segment(dl, r, tr, i == 0, i == 3, sel, hov, th)
 		} else if sel {
 			draw_rect(dl, tr, th.dark ? th.surfaces[3] : th.surfaces[1], tr.h * 0.5, th.border, 0.5)
 		} else if hov {
@@ -1565,7 +1565,7 @@ diff_view_draw :: proc(dl: ^Draw_List, th: ^Theme, app: ^App_State, pane: Rect, 
 		on := Diff_Layout(i) == v.layout
 		lhov := !blocked && rect_contains(r, mx, my)
 		if lseg_sk {
-			_ = skin_draw_tab(dl, r, on, lhov, th, 4.0)
+			_ = skin_draw_segment(dl, seg, r, i == 0, i == 1, on, lhov, th)
 		} else if on {
 			draw_rect(dl, r, th.dark ? th.surfaces[3] : th.surfaces[1], r.h * 0.5, th.border, 0.5)
 		}

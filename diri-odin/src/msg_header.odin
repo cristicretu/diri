@@ -99,7 +99,8 @@ reply_content_pad :: proc(m: ^Store_Message, steps_drawn: bool) -> f32 {
 }
 
 reply_meta_h :: #force_inline proc(live: bool) -> f32 {
-	return live ? 0 : REPLY_META_H - REPLY_META_UP
+	if live do return 0
+	return active_skin_spec().bubble_style == .Balloon ? REPLY_META_H + SKIN_REPLY_META_GAP : REPLY_META_H - REPLY_META_UP
 }
 
 // Height-cache key salt: the head changes the block height without changing the message.

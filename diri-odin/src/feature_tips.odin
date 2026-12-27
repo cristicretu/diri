@@ -616,11 +616,17 @@ ft_dismiss :: proc(f: ^Feature_Tips) {
 
 // ── Layout & frame step ──────────────────────────────────────────────────────
 
+// A ruled skin's footer is a bar of its own, so the card stands clear of it.
+@(private = "file")
+ft_gap :: proc() -> f32 {return active_skin_spec().list_style == .Ruled ? 10.0 : 0}
+@(private = "file")
+ft_pad :: proc() -> f32 {return active_skin_spec().list_style == .Ruled ? 12.0 : FT_PAD}
+
 // What the words get beside the stage, if there is one.
 @(private = "file")
 ft_text_w :: proc(w: f32) -> (tw: f32, stage: bool) {
 	stage = w >= FT_STAGE_MIN_W
-	return max(60, w - FT_PAD * 2 - (stage ? FT_STAGE_W + FT_GAP : 0)), stage
+	return max(60, w - ft_pad() * 2 - (stage ? FT_STAGE_W + FT_GAP : 0)), stage
 }
 
 ft_height :: proc(loc: Locale, id: Feature_Tip_Id, w: f32) -> f32 {
@@ -628,13 +634,13 @@ ft_height :: proc(loc: Locale, id: Feature_Tip_Id, w: f32) -> f32 {
 	tw, stage := ft_text_w(w)
 	_, h1 := measure_text_wrapped(title, tw - FT_CLOSE_SZ + 4, FT_TITLE_PT, FT_TITLE_LINE, .Medium)
 	_, h2 := measure_text_wrapped(sub, tw, FT_SUB_PT, FT_SUB_LINE)
-	return max(stage ? FT_STAGE_H : 0, h1 + 1 + h2) + FT_PAD * 2
+	return max(stage ? FT_STAGE_H : 0, h1 + 1 + h2) + ft_pad() * 2
 }
 
 // Height it takes from the bottom of the session list.
 feature_tips_list_inset :: proc() -> f32 {
 	a := clamp(g_ftips.vis.value, 0, 1)
-	return a <= 0.004 ? 0 : (g_ftips.h + UN_GAP) * a
+	return a <= 0.004 ? 0 : (g_ftips.h + ft_gap() + UN_GAP) * a
 }
 
 // Once per frame, before the sidebar is laid out. `w` is the width its rows get; `place` = the sidebar is
@@ -836,7 +842,7 @@ feature_tips_draw :: proc(dl: ^Draw_List, sg: ^Sidebar_Geom, loc: Locale, th: ^T
 	f := &g_ftips
 	if f.vis.value <= 0.004 || f.h <= 0 do return
 	x := sg.usage_r.x
-	ft_draw_at(dl, Rect{x, sg.footer_r.y - f.h, sg.settings_r.x + sg.settings_r.w - x, f.h}, loc, th, blocked)
+	ft_draw_at(dl, Rect{x, sg.footer_r.y - f.h - ft_gap(), sg.settings_r.x + sg.settings_r.w - x, f.h}, loc, th, blocked)
 }
 
 ft_place :: proc(f: ^Feature_Tips, r: Rect) {
@@ -859,12 +865,12 @@ ft_draw_at :: proc(dl: ^Draw_List, at: Rect, loc: Locale, th: ^Theme, blocked: b
 		if hov_card do draw_rect(dl, r, ft_a(th.hover_fill, a * 0.6), UN_RADIUS)
 	}
 
-	tx := r.x + FT_PAD
+	tx := r.x + ft_pad()
 	tw, has_stage := ft_text_w(r.w)
 	if has_stage {
-		stage := Rect{tx, r.y + FT_PAD, FT_STAGE_W, FT_STAGE_H}
+		stage := Rect{tx, r.y + ft_pad(), FT_STAGE_W, FT_STAGE_H}
 		stage_r := skin_surface_radius(th, 2, FT_STAGE_R)
-		draw_rect(dl, stage, ft_a(surface_color(th, th.dark ? 1 : (theme_skin(th).id != .Default ? 2 : 0)), a), stage_r, ft_a(th.border, a * 0.75), 1.0)
+		if !skin_draw_card_icon(dl, stage, th, a) do draw_rect(dl, stage, ft_a(surface_color(th, th.dark ? 1 : (theme_skin(th).id != .Default ? 2 : 0)), a), stage_r, ft_a(th.border, a * 0.75), 1.0)
 		ft_draw_stage(dl, stage, tip_id, f.anim_phase, th, a)
 		tx += FT_STAGE_W + FT_GAP
 	}
@@ -873,7 +879,7 @@ ft_draw_at :: proc(dl: ^Draw_List, at: Rect, loc: Locale, th: ^Theme, blocked: b
 	_, h1 := measure_text_wrapped(title, tw - FT_CLOSE_SZ + 4, FT_TITLE_PT, FT_TITLE_LINE, .Medium)
 	_, h2 := measure_text_wrapped(sub, tw, FT_SUB_PT, FT_SUB_LINE)
 	ty := r.y + (r.h - h1 - h2 - 1) * 0.5
-	draw_text_wrapped(dl, title, tx, ty, tw - FT_CLOSE_SZ + 4, FT_TITLE_PT, FT_TITLE_LINE, ft_a(th.text, a), .Medium)
+	draw_text_wrapped(dl, title, tx, ty, tw - FT_CLOSE_SZ + 4, FT_TITLE_PT, FT_TITLE_LINE, ft_a(th.text, a), skin_has_ruled_lists(th) ? .Bold : .Medium)
 	draw_text_wrapped(dl, sub, tx, ty + h1 + 1, tw, FT_SUB_PT, FT_SUB_LINE, ft_a(th.text_secondary, a))
 
 	// Top-right: quiet close button (subtle at rest, crisp on hover).

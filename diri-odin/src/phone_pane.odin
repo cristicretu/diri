@@ -2091,8 +2091,8 @@ draw_phone_pane :: proc(
 		int_hov := !blocked && rect_contains(g.interact_r, mx, my)
 		pin_hov := !blocked && rect_contains(g.pin_r, mx, my)
 		if skin_draw_segmented_bar(dl, g.seg_r, th) {
-			_ = skin_draw_tab(dl, g.interact_r, pp.mode == .Interact, int_hov, th, 4.0)
-			_ = skin_draw_tab(dl, g.pin_r, pp.mode == .Pin, pin_hov, th, 4.0)
+			_ = skin_draw_segment(dl, g.seg_r, g.interact_r, true, false, pp.mode == .Interact, int_hov, th)
+			_ = skin_draw_segment(dl, g.seg_r, g.pin_r, false, true, pp.mode == .Pin, pin_hov, th)
 		} else {
 			draw_rect(dl, g.seg_r, th.hover_fill, g.seg_r.h * 0.5, th.border, 1.0)
 			sel_fill := th.dark ? th.surfaces[3] : th.surfaces[1]

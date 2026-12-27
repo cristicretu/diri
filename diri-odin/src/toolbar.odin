@@ -160,7 +160,9 @@ toolbar_pane_header :: proc(
 	if theme_skin(th).centered_titles do x += max(0, (right - x_in - TOOLBAR_MARK_W - bc_trail_natural_w(app, ai, with_project)) * 0.5)
 	tb_fg := skin_titlebar_fg(th, focused ? th.text : th.text_muted)
 	tb_mut := skin_toolbar_has_dark_bg(th) ? Color{tb_fg[0], tb_fg[1], tb_fg[2], 0.80} : th.text_muted
-	if working {
+	if right - x_in < TOOLBAR_MARK_W + 8 {
+		// no room for a mark either
+	} else if working {
 		// Animates in the drawn scene (mark_patterns.odin): no frames requested.
 		draw_working_mark(dl, x + 7, cy, app.elapsed_sec, skin_toolbar_has_dark_bg(th) ? tb_fg : (focused ? th.text_secondary : th.text_muted))
 	} else if slot < MAX_SPLIT_PANES {

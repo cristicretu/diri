@@ -121,6 +121,7 @@ Sbg_Row_Meta :: struct {
 	depth:     u8,
 	last:      bool,
 	in_folder: bool,
+	cut:       f32,  // how much narrower than the list it is, for its split's map
 	beside:    bool, // listed at this depth for the split it shares with a child, not as a child itself
 	up:        bool, // sidebar_gather.odin: listed with the active ones, above the projects
 	fade:      f32,  // on the way there or back: how much of it is gone
@@ -1334,7 +1335,7 @@ sbg_emit_split :: proc(app: ^App_State, sg: ^Sidebar_Geom, si: int, it: Sbg_Item
 		ri := sg.row_count
 		sg.rows[ri] = Sidebar_Hit_Row{p >= 0 ? .Agent : .Split, p, si, rr}
 		sg.row_close_r[ri] = {}
-		sg.sbg.meta[ri] = Sbg_Row_Meta{section = it.section, in_folder = in_folder, depth = tree[k].depth, beside = tree[k].beside}
+		sg.sbg.meta[ri] = Sbg_Row_Meta{section = it.section, in_folder = in_folder, depth = tree[k].depth, beside = tree[k].beside, cut = k == 0 ? SBG_MAP_W : 0}
 		sg.sbg.act_r[ri] = {}
 		if p >= 0 do sg.sbg.act_r[ri] = sbg_close_btn_rect(app, p, it.section, rr)
 		sg.row_count += 1
@@ -1370,8 +1371,22 @@ sbg_draw_split :: proc(dl: ^Draw_List, sg: ^Sidebar_Geom, g: Sbg_Split, app: ^Ap
 		fill[3] *= 0.6
 		draw_rect(dl, r, fill, 16)
 	}
+	if !skin_has_ruled_lists(th) do sbg_draw_split_map(dl, sg, g, r.y - g.r.y, app, th, mx, my)
+}
+
+// The split in small, on its first row. A ruled list's selection runs under it, so there it comes after the rows.
+sbg_draw_split_map :: proc(dl: ^Draw_List, sg: ^Sidebar_Geom, g: Sbg_Split, dy: f32, app: ^App_State, th: ^Theme, mx, my: f32) {
+	if g.n == 0 || sg.sbg.meta[g.ri].fade > 0.5 do return
+	th := th
+	row := sg.rows[g.ri]
+	if skin_has_ruled_lists(th) && row.kind == .Agent && row.agent_idx == app.active_agent {
+		on_sel := new_clone(th^, context.temp_allocator)
+		on_sel.text = skin_selection_fg(th, true, th.text)
+		on_sel.primary_bg = on_sel.text
+		th = on_sel
+	}
 	m := g.map_r
-	m.y += r.y - g.r.y
+	m.y += dy
 	m_hov := rect_contains(m, mx, my)
 	if !skin_draw_button(dl, m, 4.0, th, .Toolbar_Icon, m_hov, false, -1.0) {
 		if m_hov do draw_rect(dl, m, th.hover_fill, 7)
@@ -1384,8 +1399,10 @@ sbg_draw_draft_pane_row :: proc(dl: ^Draw_List, row: Sidebar_Hit_Row, m: Sbg_Row
 	sp := &app.splits[row.split_idx]
 	r := row.r
 	sel := app.active_agent < 0 && sp.focused == -1 - row.agent_idx && split_active_index(app) == row.split_idx
+	full := skin_has_ruled_lists(th) ? Rect{r.x, r.y, r.w + m.cut, r.h} : r
+	skin_draw_list_rule(dl, full, SBG_MARGIN, th)
 	if sel {
-		if !skin_draw_selection_row(dl, r, r.h * 0.5, th) do draw_rect(dl, r, th.active_fill, r.h * 0.5)
+		if !skin_draw_selection_row(dl, skin_list_row_rect(th, full, SBG_MARGIN), r.h * 0.5, th) do draw_rect(dl, r, th.active_fill, r.h * 0.5)
 	}
 	fg := skin_selection_fg(th, sel, sel ? th.text : th.text_secondary)
 	ic := skin_selection_fg(th, sel, sel ? th.text : th.text_muted)
@@ -2017,8 +2034,9 @@ sbg_draw_row :: proc(dl: ^Draw_List, r: Rect, idx: int, m: Sbg_Row_Meta, act: Re
 	} else if marked := sbsel_row_marked(app, idx); marked {
 		draw_rect(dl, r, sbsel_tint(th, sel), rad) // sidebar_select.odin: in the selection
 	} else {
-		skin_draw_list_rule(dl, r, SBG_MARGIN, th)
-		if sel && !skin_draw_selection_row(dl, skin_list_row_rect(th, r, SBG_MARGIN), rad, th) do draw_rect(dl, r, th.active_fill, rad)
+		full := skin_has_ruled_lists(th) ? Rect{r.x, r.y, r.w + m.cut, r.h} : r
+		skin_draw_list_rule(dl, full, SBG_MARGIN, th)
+		if sel && !skin_draw_selection_row(dl, skin_list_row_rect(th, full, SBG_MARGIN), rad, th) do draw_rect(dl, r, th.active_fill, rad)
 	}
 	sel_classic := sel && lifted < 0.01 && skin_has_classic_selection(th)
 	sel_invert := sel_classic && skin_selection_is_dark_bg(th)

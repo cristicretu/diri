@@ -725,6 +725,7 @@ skin_draw_user_bubble :: proc(dl: ^Draw_List, r: Rect, th: ^Theme) -> bool {
 
 SKIN_REPLY_PAD_X :: f32(14.0) // how far a reply's balloon reaches past its words
 SKIN_REPLY_MARK  :: f32(12.0) // the agent's mark moves out by this, clear of the balloon and its tail
+SKIN_REPLY_META_GAP :: f32(5.0) // from a balloon down to its hover row
 SKIN_REPLY_PAD_T :: f32(10.0)
 SKIN_REPLY_PAD_B :: f32(2.0) // the words end with a line's gap of their own
 
@@ -869,6 +870,65 @@ skin_draw_section_band :: proc(dl: ^Draw_List, r: Rect, margin: f32, hovered: bo
 	draw_rect(dl, Rect{b.x, b.y, b.w, 1.0}, Color{sp.section_top[0] * 0.78, sp.section_top[1] * 0.78, sp.section_top[2] * 0.78, 1.0})
 	draw_rect(dl, Rect{b.x, b.y + 1.0, b.w, 1.0}, Color{1, 1, 1, 0.26})
 	draw_rect(dl, Rect{b.x, b.y + b.h - 1.0, b.w, 1.0}, Color{sp.section_bot[0] * 0.80, sp.section_bot[1] * 0.80, sp.section_bot[2] * 0.80, 1.0})
+	return true
+}
+
+// One segment of a control `skin_draw_segmented_bar` drew at `bar`. iOS 6 joins them: the chosen one is
+// pushed in, the others are the bar itself with a line between.
+skin_draw_segment :: proc(dl: ^Draw_List, bar, r: Rect, first, last, active, hovered: bool, th: ^Theme, radius: f32 = 4.0, gap: f32 = 0) -> bool {
+	sp := theme_skin(th)
+	if sp.button_style != .IOS6_Bezel do return skin_draw_tab(dl, r, active, hovered, th, radius)
+	x0 := first ? bar.x : r.x - gap * 0.5
+	x1 := last ? bar.x + bar.w : r.x + r.w + gap * 0.5
+	if active {
+		old := clip_push(dl, Rect{x0, bar.y, x1 - x0, bar.h + 1.0})
+		_ = skin_draw_tab(dl, bar, true, hovered, th, sp.control_radius)
+		dl.clip = old
+	}
+	if !first do draw_rect(dl, Rect{x0, bar.y + 1.0, 1.0, max(0, bar.h - 2.0)}, rgba_hex(0x7F838D))
+	return true
+}
+
+// A name set as a token in a text, as in Mail's To field. `hot`: pointed at or linked, so chosen.
+skin_draw_token :: proc(dl: ^Draw_List, r: Rect, hot: bool, alpha: f32 = 1.0) -> bool {
+	if active_skin_spec().input_style != .IOS6_Field do return false
+	rad := r.h * 0.5
+	draw_rect(dl, r, hot ? rgba_hex(0x355EFF, alpha) : rgba_hex(0xA1BBEC, alpha), rad)
+	hi := hot ? rgba_hex(0x4F90FF, alpha) : rgba_hex(0xDDE7F8, alpha)
+	lo := hot ? rgba_hex(0x315AFF, alpha) : rgba_hex(0xBCCEF1, alpha)
+	skin_draw_ios6(dl, rect_inset(r, 1.0), IOS6_BAR, 0, hi, lo, max(0, rad - 1.0))
+	return true
+}
+
+skin_token_fg :: proc(hot: bool, fallback: Color) -> Color {
+	if !hot || active_skin_spec().input_style != .IOS6_Field do return fallback
+	return Color{1, 1, 1, fallback[3]}
+}
+
+// The round delete badge at a thumbnail's corner.
+skin_draw_remove_badge :: proc(dl: ^Draw_List, r: Rect, hovered: bool, th: ^Theme) -> bool {
+	if theme_skin(th).button_style != .IOS6_Bezel do return false
+	draw_shadow(dl, r, r.h * 0.5, 4.0, 1.0, Color{0, 0, 0, 0.45})
+	draw_rect(dl, r, hovered ? rgba_hex(0x4A4A4A) : rgba_hex(0x111111), r.h * 0.5, Color{1, 1, 1, 1}, 1.5)
+	draw_ui_icon(dl, .X_Close, r.x + r.w * 0.5, r.y + r.h * 0.5, r.h * 0.56, Color{1, 1, 1, 1})
+	return true
+}
+
+// The small picture at the left of a card, as an app's icon.
+skin_draw_card_icon :: proc(dl: ^Draw_List, r: Rect, th: ^Theme, alpha: f32) -> bool {
+	if theme_skin(th).button_style != .IOS6_Bezel do return false
+	skin_draw_ios6(dl, r, IOS6_BUTTON, 0, rgba_hex(0xFFFFFF, alpha), rgba_hex(0xD6DCE8, alpha), 9.0)
+	return true
+}
+
+// The bar a ruled sidebar's footer is on, down to the end of the clip.
+skin_draw_list_footer :: proc(dl: ^Draw_List, r: Rect, margin: f32, th: ^Theme) -> bool {
+	sp := theme_skin(th)
+	if sp.chrome_material != .IOS6_Linen || sp.list_style != .Ruled do return false
+	b := Rect{r.x - margin, r.y, r.w + margin * 2, dl.clip.y + dl.clip.h - r.y}
+	skin_draw_ios6(dl, b, IOS6_BAR, 0, sp.pinstripe_hi, sp.pinstripe_lo)
+	draw_rect(dl, Rect{b.x, b.y, b.w, 1.0}, sp.divider)
+	draw_rect(dl, Rect{b.x, b.y + 1.0, b.w, 1.0}, Color{1, 1, 1, 0.75})
 	return true
 }
 
@@ -1460,6 +1520,15 @@ skin_has_dialog_header :: #force_inline proc(th: ^Theme) -> bool {
 	return m == .Aero_Glass || m == .IOS6_Linen
 }
 
+// How tall that bar is in Settings, and how far what is on it moves for it. 0, 0 without one.
+skin_dialog_header :: proc(sp: Skin_Spec) -> (h, dy: f32) {
+	#partial switch sp.chrome_material {
+	case .Aero_Glass: return 54, 0
+	case .IOS6_Linen: return 44, -8 // a navigation bar
+	}
+	return 0, 0
+}
+
 // The fill of a 2-pane dialog's navigation rail, below its header.
 skin_draw_dialog_rail :: proc(dl: ^Draw_List, dlg_r, rail_r: Rect, th: ^Theme) {
 	sp := theme_skin(th)
@@ -1578,6 +1647,14 @@ skin_draw_card :: proc(dl: ^Draw_List, r: Rect, th: ^Theme, hovered: bool = fals
 		return true
 	}
 	rad := min(fallback_r, sp.card_radius)
+	if sp.chrome_material == .IOS6_Linen { // a grouped cell, etched into what it is on
+		draw_rect(dl, Rect{r.x, r.y + 1.0, r.w, r.h}, Color{1, 1, 1, 0.85 * alpha}, rad)
+		edge := rgba_hex(0xA6A9B1, alpha)
+		draw_rect(dl, r, edge, rad)
+		lo := hovered ? rgba_hex(0xDCE6F8, alpha) : rgba_hex(0xEEF0F4, alpha)
+		skin_draw_ios6(dl, rect_inset(r, 1.0), IOS6_BAR, 0, Color{1, 1, 1, alpha}, lo, max(0, rad - 1.0))
+		return true
+	}
 	draw_shadow(dl, r, rad, 3.0, 1.0, Color{0, 0, 0, 0.08 * alpha})
 	bg := hovered ? Color{0.93, 0.96, 1.0, 0.96 * alpha} : Color{0.985, 0.985, 0.99, 0.94 * alpha}
 	bdr := hovered ? Color{0.34, 0.56, 0.85, 0.85 * alpha} : Color{0.66, 0.66, 0.68, 0.90 * alpha}
@@ -1593,6 +1670,10 @@ skin_draw_card :: proc(dl: ^Draw_List, r: Rect, th: ^Theme, hovered: bool = fals
 skin_draw_split_group :: proc(dl: ^Draw_List, r: Rect, th: ^Theme) -> bool {
 	sp := theme_skin(th)
 	if sp.id == .Default do return false
+	if sp.list_style == .Ruled { // its rows on one tint, from edge to edge
+		draw_rect(dl, Rect{r.x - SBG_MARGIN, r.y - 1.0, r.w + SBG_MARGIN * 2, r.h + 2.0}, rgba_hex(0xE8EDF6))
+		return true
+	}
 	if sp.chrome_material == .Classic_Bevel {
 		face := sp.chrome_bg[3] > 0.01 ? sp.chrome_bg : surface_color(th, 0)
 		skin_draw_bevel_box(dl, r, face, sp, sunken = true, soft = true)
@@ -1747,6 +1828,7 @@ skin_draw_segmented_bar :: proc(dl: ^Draw_List, r: Rect, th: ^Theme) -> bool {
 		skin_draw_bevel_box(dl, r, sp.chrome_bg[3] > 0.01 ? sp.chrome_bg : surface_color(th, 0), sp, sunken = true, soft = true)
 		return true
 	}
+	if sp.button_style == .IOS6_Bezel do return skin_draw_button(dl, r, sp.control_radius, th, .Secondary, false, false, -1.0)
 	rad := min(r.h * 0.5, 6.0)
 	draw_rect(dl, r, Color{0, 0, 0, 0.04}, rad, Color{0.68, 0.68, 0.70, 0.85}, 1.0)
 	return true

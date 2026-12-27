@@ -544,12 +544,13 @@ fluid_hover_step :: proc(fh: ^Fluid_Hover, dt: f32) -> bool {
 	return anim
 }
 
-draw_fluid_hover :: proc(dl: ^Draw_List, fh: ^Fluid_Hover, color: Color, pill_radius: f32 = -1, list_margin: f32 = -1) {
+draw_fluid_hover :: proc(dl: ^Draw_List, fh: ^Fluid_Hover, color: Color, pill_radius: f32 = -1, list_margin: f32 = -1, list_w: f32 = 0) {
 	if fh.opacity.value <= 0.01 || fh.w.value <= 1 || fh.h.value <= 1 do return
 	r := Rect{fh.x.value, fh.y.value, fh.w.value, fh.h.value}
 	sp := active_skin_spec()
 	if sp.selection_style != .Pill {
 		th_tmp := Theme{skin = g_app.skin, skin_plugin_slot = g_app.skin_plugin_slot}
+		if list_w > 0 && skin_has_ruled_lists(&th_tmp) do r.w = list_w
 		if list_margin >= 0 do r = skin_list_row_rect(&th_tmp, r, list_margin)
 		rad := sp.row_radius >= 0 ? sp.row_radius : (pill_radius >= 0 ? pill_radius : r.h * 0.5)
 		if skin_draw_hover_row(dl, r, rad, &th_tmp, fh.opacity.value) do return

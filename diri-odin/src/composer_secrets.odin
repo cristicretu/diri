@@ -932,7 +932,7 @@ composer_secrets_draw :: proc(dl: ^Draw_List, box: Rect, y_off: f32, th: ^Theme,
 		base_fill := th.dark ? Color{1, 1, 1, 0.085} : Color{0, 0, 0, 0.058}
 		hov_fill := th.dark ? Color{1, 1, 1, 0.125} : Color{0, 0, 0, 0.088}
 		fill := open_here ? th.active_fill : (p_hov ? hov_fill : base_fill)
-		draw_rect(dl, pr, fill, SECRET_CHIP_H * 0.5)
+		if !skin_draw_token(dl, pr, false) do draw_rect(dl, pr, fill, SECRET_CHIP_H * 0.5)
 		mid_y := pr.y + pr.h * 0.5
 		if p_hov {
 			if x_hov do draw_rect(dl, xr, th.active_fill, btn_d * 0.5)

@@ -4074,7 +4074,7 @@ draw_sidebar_contents :: proc(
 		if !sbg_list_hit(sg, mx, my) || sbu_moving(app) || app.sbg.up.press do lmx, lmy = LAYER_AWAY, LAYER_AWAY
 
 		if !is_floating {
-			draw_fluid_hover(dl, &app.sb_hover, th.hover_fill, theme_skin(th).row_radius, list_margin = SBG_MARGIN)
+			draw_fluid_hover(dl, &app.sb_hover, th.hover_fill, theme_skin(th).row_radius, list_margin = SBG_MARGIN, list_w = sg.row_count > 0 ? sg.rows[0].r.w : 0)
 		}
 		drop_rows_draw(dl, sg, app, th) // drop_rows.odin
 		if skin_has_ruled_lists(th) && sg.row_count >= 2 && sg.rows[1].kind == .New_Chat {
@@ -4167,6 +4167,11 @@ draw_sidebar_contents :: proc(
 			}
 		}
 
+		if skin_has_ruled_lists(th) do for g in sg.sbg.splits[:sg.sbg.split_n] {
+			if split_drag_floating(&app.sb_drag) && app.sb_drag.split_idx == g.si do continue
+			if split_drag_floating(&app.sb_settle) && app.sb_settle.split_idx == g.si do continue
+			sbg_draw_split_map(dl, sg, g, 0, app, th, blocked || is_floating ? -1e6 : lmx, lmy)
+		}
 		xm_lights(dl, app, sg, lv_old, th, dt) // christmas.odin
 		dl.fade = sb_fade // lifted rows and the scrollbar stay crisp
 		// 3. Dia-style lifted floating session (when inside sidebar!) OR floating project group rendered ON TOP!
@@ -4181,7 +4186,9 @@ draw_sidebar_contents :: proc(
 	ad_draw_grains(dl, sg, app, th, sm) // archive_dissolve.odin: grains falling into the Closed count
 
 	// Footer: [Today · $XX.XX · X.XM]   [Settings gear] (No placeholder name, no dark mode toggle!)
-	_ = skin_draw_groove(dl, sg.footer_r.x + 8.0, sg.footer_r.y, max(0, sg.footer_r.w - 16.0), th)
+	if !skin_draw_list_footer(dl, sg.footer_r, SBG_MARGIN, th) {
+		_ = skin_draw_groove(dl, sg.footer_r.x + 8.0, sg.footer_r.y, max(0, sg.footer_r.w - 16.0), th)
+	}
 	u_open := behavior_is_open(&app.beh, ID_USAGE_POPOVER)
 	u_hov := !blocked && rect_contains(sg.usage_r, mx, my)
 	if u_hov || u_open {
@@ -4271,11 +4278,12 @@ compute_settings_geom :: proc(app: ^App_State, width, height: f32) -> Settings_G
 	rail_w: f32 = 216.0
 	sg.rail_r = Rect{sg.dlg_r.x, sg.dlg_r.y, rail_w, h}
 	sg.pane_r = Rect{sg.dlg_r.x + rail_w, sg.dlg_r.y, max(0, w - rail_w), h}
-	sg.close_r = Rect{sg.dlg_r.x + w - 40, sg.dlg_r.y + 16, 26, 26}
+	_, hdr_dy := skin_dialog_header(active_skin_spec())
+	sg.close_r = Rect{sg.dlg_r.x + w - 40, sg.dlg_r.y + 16 + hdr_dy, 26, 26}
 
 	for tab in Settings_Tab {
 		if !settings_tab_here(tab) do continue
-		sg.nav_rects[tab] = Rect{sg.rail_r.x + 12, sg.rail_r.y + 60 + f32(settings_nav_pos(tab)) * 36, rail_w - 24, 32}
+		sg.nav_rects[tab] = Rect{sg.rail_r.x + 12, sg.rail_r.y + 60 + hdr_dy + f32(settings_nav_pos(tab)) * 36, rail_w - 24, 32}
 	}
 
 	sel_w: f32 = 172.0
@@ -8613,15 +8621,16 @@ app_frame :: proc "c" (
 
 			// Left Navigation Sidebar Rail inside Settings (exact Fluid Functionalism 2-pane!)
 			has_hdr := skin_has_dialog_header(&th)
-			rail_div_y := has_hdr ? set_g.rail_r.y + 54.0 : set_g.rail_r.y
-			rail_div_h := has_hdr ? max(0, set_g.rail_r.h - 54.0) : set_g.rail_r.h
+			hdr_bar_h, hdr_dy := skin_dialog_header(theme_skin(&th))
+			rail_div_y := set_g.rail_r.y + hdr_bar_h
+			rail_div_h := max(0, set_g.rail_r.h - hdr_bar_h)
 			if has_hdr {
 				// The header bar, with the rail under it
-				skin_draw_dialog_rail(&dl, dr, Rect{set_g.rail_r.x, set_g.rail_r.y + 54.0, set_g.rail_r.w, max(0, set_g.rail_r.h - 54.0)}, &th)
-				skin_draw_dialog_header(&dl, dr, 54.0, &th)
+				skin_draw_dialog_rail(&dl, dr, Rect{set_g.rail_r.x, rail_div_y, set_g.rail_r.w, rail_div_h}, &th)
+				skin_draw_dialog_header(&dl, dr, hdr_bar_h, &th)
 			}
 			draw_rect(&dl, Rect{set_g.rail_r.x + set_g.rail_r.w, rail_div_y, 1, rail_div_h}, theme_skin(&th).chrome_material != .Flat ? theme_skin(&th).divider : th.border)
-			skin_draw_etched_text(&dl, tr(g_app.locale, .Settings_Title), set_g.rail_r.x + 20, Rect{set_g.rail_r.x + 20, set_g.rail_r.y + 18, set_g.rail_r.w - 32, 24}, set_g.rail_r.w - 32, 15.0, skin_title_fg(&th, th.text), theme_skin(&th).etched_chrome_text ? .Semibold : .Medium, &th)
+			skin_draw_etched_text(&dl, tr(g_app.locale, .Settings_Title), set_g.rail_r.x + 20, Rect{set_g.rail_r.x + 20, set_g.rail_r.y + 18 + hdr_dy, set_g.rail_r.w - 32, 24}, set_g.rail_r.w - 32, 15.0, skin_title_fg(&th, th.text), theme_skin(&th).etched_chrome_text ? .Semibold : .Medium, &th)
 
 			draw_fluid_hover(&dl, &g_app.settings_nav_hover, th.hover_fill, theme_skin(&th).row_radius >= 0 ? theme_skin(&th).row_radius : 16.0, list_margin = 12.0)
 			for nr, tab in set_g.nav_rects {
@@ -8648,7 +8657,7 @@ app_frame :: proc "c" (
 
 			px := set_g.pane_r.x + 28
 			pw := max(100.0, set_g.pane_r.w - 56)
-			settings_title_draw(&dl, settings_tab_title(g_app.locale, g_app.settings_tab), px, set_g.pane_r.y + 18, pw - 36, &th, mx, my, is_top) // settings_simple.odin
+			settings_title_draw(&dl, settings_tab_title(g_app.locale, g_app.settings_tab), px, set_g.pane_r.y + 18 + hdr_dy, pw - 36, &th, mx, my, is_top) // settings_simple.odin
 			if sub := settings_tab_subtitle(g_app.settings_tab); len(sub) > 0 do draw_text_ellipsized(&dl, sub, px, Rect{px, set_g.pane_r.y + 44, pw, 20}, pw, 12.5, th.text_muted, .Regular)
 
 			g_app.settings_update_btn_r = {}
@@ -8745,7 +8754,7 @@ app_frame :: proc "c" (
 						case .Backup:         end = backup_settings_draw(&dl, &g_app, px, row_base, pw, g_vp, &th, mx, my, is_top) // machine_backup_ui.odin
 						}
 					}
-					skin_group_end(&dl, group_q, Rect{px, row_base, pw, end - row_base}, &th)
+					skin_group_end(&dl, group_q, Rect{px, row_base, pw, end - row_base + (g_app.settings_tab == .General ? 14 : 0)}, &th)
 					dl.fade = rows_fade
 					dl.clip = rows_clip
 					sa := &g_app.settings_scroll

@@ -294,7 +294,9 @@ draw_events_settings_page :: proc(
 	menu_open := ev_ui.menu.open
 	row_live := interactive && !menu_open
 
-	draw_text_ellipsized(dl, EVENTS_INTRO, px, Rect{px, pane.y + 44.0, pw, 20.0}, pw, 12.5, th.text_muted, .Regular)
+	hdr_h, _ := skin_dialog_header(theme_skin(th))
+	intro_y := pane.y + max(44.0, (hdr_h + EVENTS_ADD_Y - 20.0) * 0.5) // between the bar, where there is one, and the button
+	draw_text_ellipsized(dl, EVENTS_INTRO, px, Rect{px, intro_y, pw, 20.0}, pw, 12.5, th.text_muted, .Regular)
 
 	// Add source: the page's one action.
 	add_lbl := tr(loc, .Ev_Add_Source)

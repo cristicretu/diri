@@ -107,7 +107,7 @@ update_row_draw :: proc(dl: ^Draw_List, app: ^App_State, r: Rect, th: ^Theme, mx
 		draw_text_ellipsized(dl, row.label, r.x + r.w - w, r, w + 1, pt, th.text_muted)
 		return {}
 	}
-	b := Rect{r.x + r.w - w - 12, r.y + 2, w + 24, 28} // the label lines up with the shortcut keys below
+	b := Rect{r.x + r.w - w - (skin_has_ruled_lists(th) ? 24 : 12), r.y + 2, w + 24, 28} // the label lines up with the shortcut keys below
 	draw_ff_button(dl, b, row.label, .Ghost, th, .Compact, live && rect_contains(b, mx, my), false, false)
 	return b
 }
