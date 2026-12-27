@@ -478,7 +478,7 @@ SKIN_SPECS := [Skin_Id]Skin_Spec {
 		screensaver        = .Aqua_Flurry,
 		opaque_window      = true,
 		owns_palette       = true,
-		dark               = true,
+		dark               = false,
 		flush_sheet        = true,
 		always_scrollbars  = false,
 		etched_chrome_text = false,
@@ -501,31 +501,31 @@ SKIN_SPECS := [Skin_Id]Skin_Spec {
 		idle_logo_alpha    = 1.0,
 		ui_font            = "Monda, Trebuchet MS",
 		chrome_bg          = Color{0xE5 / 255.0, 0xE5 / 255.0, 0xE5 / 255.0, 1.0},
-		panel_bg           = Color{0x2E / 255.0, 0x6A / 255.0, 0x26 / 255.0, 1.0},
+		panel_bg           = Color{0x46 / 255.0, 0x99 / 255.0, 0x3B / 255.0, 1.0},
 		pinstripe_hi       = Color{0xE5 / 255.0, 0xE5 / 255.0, 0xE5 / 255.0, 1.0},
 		pinstripe_lo       = Color{0xD9 / 255.0, 0xD9 / 255.0, 0xD9 / 255.0, 1.0},
-		titlebar_left      = Color{0x2B / 255.0, 0x62 / 255.0, 0x23 / 255.0, 1.0},
-		titlebar_right     = Color{0x1E / 255.0, 0x4D / 255.0, 0x18 / 255.0, 1.0},
+		titlebar_left      = Color{0x4D / 255.0, 0x9F / 255.0, 0x42 / 255.0, 1.0},
+		titlebar_right     = Color{0x2D / 255.0, 0x6B / 255.0, 0x24 / 255.0, 1.0},
 		titlebar_fg        = Color{0xFF / 255.0, 0xFF / 255.0, 0xFF / 255.0, 1.0},
 		bevel_hi           = Color{1.0, 1.0, 1.0, 1.0},
 		bevel_hi_inner     = Color{0xE9 / 255.0, 0xE9 / 255.0, 0xE9 / 255.0, 1.0},
 		bevel_lo_inner     = Color{0xB7 / 255.0, 0xB7 / 255.0, 0xB7 / 255.0, 1.0},
 		bevel_lo           = Color{0x6C / 255.0, 0x6C / 255.0, 0x6C / 255.0, 1.0},
-		progress_fill      = Color{0xCA / 255.0, 0xE8 / 255.0, 0xC6 / 255.0, 1.0},
-		selection_top      = Color{0xE8 / 255.0, 0xF3 / 255.0, 0xE6 / 255.0, 1.0},
-		selection_bot      = Color{0xCB / 255.0, 0xE4 / 255.0, 0xC7 / 255.0, 1.0},
-		selection_border   = Color{0xCB / 255.0, 0xE4 / 255.0, 0xC7 / 255.0, 1.0},
-		selection_fg       = Color{0x00 / 255.0, 0x18 / 255.0, 0x00 / 255.0, 1.0},
-		selection_sub_fg   = Color{0x00 / 255.0, 0x18 / 255.0, 0x00 / 255.0, 0.84},
-		hover_top          = Color{0xF4 / 255.0, 0xF4 / 255.0, 0xF4 / 255.0, 0x38 / 255.0},
-		hover_bot          = Color{0xF4 / 255.0, 0xF4 / 255.0, 0xF4 / 255.0, 0x38 / 255.0},
-		hover_border       = Color{0x4A / 255.0, 0x8F / 255.0, 0x40 / 255.0, 0.65},
-		divider            = Color{0x1E / 255.0, 0x4D / 255.0, 0x18 / 255.0, 1.0},
-		focus_halo         = Color{0x7C / 255.0, 0xE0 / 255.0, 0x6B / 255.0, 1.0},
-		text_sel_bg        = Color{0x6E / 255.0, 0xD8 / 255.0, 0x5B / 255.0, 0x66 / 255.0},
-		user_bubble_bg     = Color{0x1B / 255.0, 0x3C / 255.0, 0x17 / 255.0, 1.0},
-		user_bubble_border = Color{0x28 / 255.0, 0x57 / 255.0, 0x22 / 255.0, 1.0},
-		danger             = Color{0xFF / 255.0, 0x7B / 255.0, 0x7B / 255.0, 1.0},
+		progress_fill      = Color{0xD4 / 255.0, 0xE7 / 255.0, 0xD1 / 255.0, 1.0},
+		selection_top      = Color{0xEE / 255.0, 0xF7 / 255.0, 0xEC / 255.0, 1.0},
+		selection_bot      = Color{0xD4 / 255.0, 0xE8 / 255.0, 0xD0 / 255.0, 1.0},
+		selection_border   = Color{0xD4 / 255.0, 0xE8 / 255.0, 0xD0 / 255.0, 1.0},
+		selection_fg       = Color{0x00 / 255.0, 0x15 / 255.0, 0x00 / 255.0, 1.0},
+		selection_sub_fg   = Color{0x00 / 255.0, 0x15 / 255.0, 0x00 / 255.0, 0.84},
+		hover_top          = Color{0xF4 / 255.0, 0xF4 / 255.0, 0xF4 / 255.0, 0x4D / 255.0},
+		hover_bot          = Color{0xF4 / 255.0, 0xF4 / 255.0, 0xF4 / 255.0, 0x4D / 255.0},
+		hover_border       = Color{0x4A / 255.0, 0x7C / 255.0, 0x41 / 255.0, 0.60},
+		divider            = Color{0x2D / 255.0, 0x6B / 255.0, 0x24 / 255.0, 1.0},
+		focus_halo         = Color{0x50 / 255.0, 0xA8 / 255.0, 0x40 / 255.0, 1.0},
+		text_sel_bg        = Color{0x65 / 255.0, 0xCE / 255.0, 0x4E / 255.0, 0x73 / 255.0},
+		user_bubble_bg     = Color{0xD4 / 255.0, 0xE7 / 255.0, 0xD1 / 255.0, 1.0},
+		user_bubble_border = Color{0x39 / 255.0, 0x6E / 255.0, 0x32 / 255.0, 1.0},
+		danger             = Color{0xA1 / 255.0, 0x12 / 255.0, 0x18 / 255.0, 1.0},
 		primary_btn_fg     = Color{0xFF / 255.0, 0xFF / 255.0, 0xFF / 255.0, 1.0},
 	},
 }
@@ -923,50 +923,50 @@ skin_apply_theme :: proc(th: ^Theme, id: Skin_Id) {
 			0x6C6C6C, 0xC41A16, 0x007400, 0xAC5944, 0x2F5BC4, 0xAA0D91, 0x3F6E74, 0x1C1C1C,
 		}
 	case .Blades_05:
-		th.dark = true
+		th.dark = false
 		th.custom = true
 		th.grain = 0
 		th.surfaces = {
 			0 = rgba_hex(0xE5E5E5, 1.0),
-			1 = rgba_hex(0x2E6A26, 1.0),
-			2 = rgba_hex(0x183515, 1.0),
-			3 = rgba_hex(0x142B12, 1.0),
-			4 = rgba_hex(0x183415, 1.0),
-			5 = rgba_hex(0x2E6A26, 1.0),
-			6 = rgba_hex(0x1A3717, 1.0),
-			7 = rgba_hex(0x1A3717, 1.0),
+			1 = rgba_hex(0x46993B, 1.0),
+			2 = rgba_hex(0xD4E7D1, 1.0),
+			3 = rgba_hex(0xDFECDC, 1.0),
+			4 = rgba_hex(0xCBE2C8, 1.0),
+			5 = rgba_hex(0xD4E7D1, 1.0),
+			6 = rgba_hex(0xDFECDC, 1.0),
+			7 = rgba_hex(0xDFECDC, 1.0),
 		}
-		th.border         = rgba_hex(0x407A38)
-		th.border_strong  = rgba_hex(0x529948)
-		th.hover_fill     = Color{0xF4 / 255.0, 0xFF / 255.0, 0xF2 / 255.0, 0x24 / 255.0}
-		th.active_fill    = Color{0xCB / 255.0, 0xE4 / 255.0, 0xC7 / 255.0, 0x38 / 255.0}
-		th.pressed_fill   = Color{0xF4 / 255.0, 0xFF / 255.0, 0xF2 / 255.0, 0x38 / 255.0}
-		th.text           = rgba_hex(0xFFFFFF)
-		th.text_secondary = rgba_hex(0xE4F4E1)
-		th.text_muted     = rgba_hex(0xB9DFB3)
-		th.primary_bg     = rgba_hex(0x48B036)
+		th.border         = rgba_hex(0x4A7C41)
+		th.border_strong  = rgba_hex(0x3F7036)
+		th.hover_fill     = Color{0xF4 / 255.0, 0xF4 / 255.0, 0xF4 / 255.0, 0x4D / 255.0}
+		th.active_fill    = sp.selection_bot
+		th.pressed_fill   = Color{0xF4 / 255.0, 0xF4 / 255.0, 0xF4 / 255.0, 0x80 / 255.0}
+		th.text           = rgba_hex(0x001500)
+		th.text_secondary = rgba_hex(0x041C02)
+		th.text_muted     = rgba_hex(0x163612)
+		th.primary_bg     = rgba_hex(0x44A834)
 		th.primary_fg     = rgba_hex(0xFFFFFF)
 		th.focus_ring     = sp.focus_halo
-		th.backdrop       = Color{0, 0, 0, 0.38}
-		th.tooltip_bg     = rgba_hex(0x122410)
-		th.tooltip_fg     = rgba_hex(0xF5FAF4)
-		th.status_active  = rgba_hex(0x7CFF6B)
-		th.status_waiting = rgba_hex(0xFFD45C)
-		th.status_ready   = rgba_hex(0x8FD8FF)
+		th.backdrop       = Color{0, 0, 0, 0.28}
+		th.tooltip_bg     = rgba_hex(0x223620)
+		th.tooltip_fg     = rgba_hex(0xF5F5F5)
+		th.status_active  = rgba_hex(0x2C5E21)
+		th.status_waiting = rgba_hex(0x6E4503)
+		th.status_ready   = rgba_hex(0x0D5384)
 		th.tok = {
 			.Selection      = sp.text_sel_bg,
 			.Term_Selection = sp.text_sel_bg,
-			.Link           = rgba_hex(0x8CE3FF),
-			.Kw             = rgba_hex(0xD2AEFF),
-			.Str            = rgba_hex(0xFFD07A),
-			.Num            = rgba_hex(0xFF9494),
-			.Typ            = rgba_hex(0x7CE8D8),
-			.Fn             = rgba_hex(0x9AF27E),
-			.Tag            = rgba_hex(0xF5C96B),
+			.Link           = rgba_hex(0x002052),
+			.Kw             = rgba_hex(0x593C8C),
+			.Str            = rgba_hex(0x7B4312),
+			.Num            = rgba_hex(0xA11218),
+			.Typ            = rgba_hex(0x0D5384),
+			.Fn             = rgba_hex(0x24511A),
+			.Tag            = rgba_hex(0x6E4C04),
 		}
 		th.term_ansi = {
-			0x10200F, 0xFF6B6B, 0x6CE85A, 0xFFD166, 0x6EC1FF, 0xD29BFF, 0x5CE1E6, 0xE2F0DF,
-			0x5C7D57, 0xFF8A8A, 0x8CF57B, 0xFFE18C, 0x93D2FF, 0xE0B8FF, 0x88ECF0, 0xFFFFFF,
+			0x001500, 0xB40E1C, 0x386A2F, 0x875307, 0x0D5C9E, 0x734AA8, 0x2B5E7D, 0x665C65,
+			0x595959, 0xB00D22, 0x3D6936, 0x8B5028, 0x306090, 0x634792, 0x105D89, 0x363638,
 		}
 	}
 }
@@ -2461,7 +2461,7 @@ skin_draw_hover_row :: proc(dl: ^Draw_List, r: Rect, radius: f32, th: ^Theme, op
 		return true
 	}
 	if sp.selection_style == .Blades_Light {
-		blades_draw_row_light(dl, r, th, (th.dark ? f32(0.22) : f32(0.42)) * opacity)
+		blades_draw_row_light(dl, r, th, (th.text[0] > 0.5 ? f32(0.24) : f32(0.42)) * opacity)
 		return true
 	}
 	if sp.selection_style == .Aero_Glass_Row {
@@ -2512,7 +2512,7 @@ skin_draw_folder_badge :: proc(dl: ^Draw_List, r: Rect, label: string, th: ^Them
 		blades_push(dl, r, .Button, silver, Color{c[0] * 0.62, c[1] * 0.62, c[2] * 0.62, 1}, {3.5, 0, 0})
 		if len(label) > 0 {
 			lw := measure_text(label, 8.5, .Bold)
-			ink := th.dark ? Color{0x08 / 255.0, 0x16 / 255.0, 0x08 / 255.0, alpha} : Color{th.text[0], th.text[1], th.text[2], th.text[3] * alpha}
+			ink := Color{0x08 / 255.0, 0x16 / 255.0, 0x08 / 255.0, alpha}
 			draw_text_centered_y(dl, label, r.x + (r.w - lw) * 0.5, r, 8.5, ink, .Bold)
 		}
 		return true

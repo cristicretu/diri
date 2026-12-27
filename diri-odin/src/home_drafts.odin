@@ -590,8 +590,10 @@ home_draft_draw_row :: proc(dl: ^Draw_List, sg: ^Sidebar_Geom, ri: int, app: ^Ap
 	logo_col := sel_invert ? sel_logo : agent_logo_tint(lid, th)
 	if !sel_classic do logo_col[3] *= 0.45
 	draw_agent_logo(dl, lid, rr.x + 16, mid, 12.5, logo_col)
+	p_th := blades_panel_theme(th)
+	pth := &p_th
 	typed := d.text_len > 0 || d.att_count > 0
-	tcol := sel_classic ? skin_selection_fg(th, true, th.text) : (typed ? th.text : th.text_muted)
+	tcol := sel_classic ? skin_selection_fg(th, true, th.text) : (typed ? pth.text : pth.text_muted)
 	slot_w: f32 = hov ? 36 : 14 + measure_text(tr(app.locale, .Draft_Label), sm.cap_pt - 1.0, .Regular) + 10
 	tx := rr.x + 32
 	draw_text_ellipsized(dl, home_draft_label(app, i), tx, rr, max(0, rr.x + rr.w - slot_w - tx), sm.body_pt - 0.5, tcol, .Regular)
@@ -599,12 +601,12 @@ home_draft_draw_row :: proc(dl: ^Draw_List, sg: ^Sidebar_Geom, ri: int, app: ^Ap
 		cr := sg.row_close_r[ri]
 		cr.y = rr.y + (rr.h - cr.h) * 0.5
 		ch := rect_contains(cr, mx, my)
-		if ch do draw_rect(dl, cr, sel_invert ? (skin_selection_is_dark_bg(th) ? Color{1, 1, 1, 0.22} : Color{0, 0, 0, 0.14}) : th.hover_fill, 6.0)
-		x_col := sel_invert ? sel_logo : (ch ? th.text : th.text_secondary)
+		if ch do draw_rect(dl, cr, sel_invert ? (skin_selection_is_dark_bg(th) ? Color{1, 1, 1, 0.22} : Color{0, 0, 0, 0.14}) : pth.hover_fill, 6.0)
+		x_col := sel_invert ? sel_logo : (ch ? pth.text : pth.text_secondary)
 		draw_ui_icon(dl, .X_Close, cr.x + cr.w * 0.5, cr.y + cr.h * 0.5, 12.0, x_col)
 		tip_hov(ch, cr, tr(app.locale, .Tip_Discard_Draft), "", i)
 	} else {
-		col := sel_classic ? skin_selection_sub_fg(th, true, th.text_muted) : th.text_muted
+		col := sel_classic ? skin_selection_sub_fg(th, true, th.text_muted) : pth.text_muted
 		if !sel_classic do col[3] *= 0.8
 		draw_text_right(dl, tr(app.locale, .Draft_Label), rr, 14, sm.cap_pt - 1.0, col, .Regular)
 	}

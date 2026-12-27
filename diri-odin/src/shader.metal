@@ -540,12 +540,14 @@ static inline float4 blades(float2 local, float2 hs, float2 uv, float4 color, fl
         return float4(c, 1.0) * (cover * color.a);
     }
     if (mode < 3.5) {
-        // Selected row: light across the middle, a dark line and a shadow under it. shape.z = the
-        // shadow's room below the row; uv.y = strength.
+        // Selected row: light across the row with a brighter centre gleam, a dark line and shadow under it.
+        // shape.z = the shadow's room below the row; uv.y = strength.
         float h = sz.y - shape.z;
-        float a = saturate(1.0 - abs(n.x - 0.45) / (n.x < 0.45 ? 0.45 : 0.57));
-        a = a * a * (3.0 - 2.0 * a);
-        float ends = smoothstep(0.0, 0.05, n.x);
+        float peak = saturate(1.0 - abs(n.x - 0.45) / (n.x < 0.45 ? 0.45 : 0.57));
+        peak = peak * peak * (3.0 - 2.0 * peak);
+        float edge_fade = smoothstep(0.0, 0.04, n.x) * (1.0 - smoothstep(0.92, 1.0, n.x));
+        float a = edge_fade * mix(0.76, 0.98, peak);
+        float ends = smoothstep(0.0, 0.04, n.x);
         float in_row = blades_in(p.y - h, px);
         float al = (0.86 + 0.08 * n.y) * a * in_row;
         al = max(al, (0.30 + 0.66 * a) * ends * (blades_band(p.y, 1.0, 2.0, px) + blades_band(p.y, h - 1.2, h, px)));

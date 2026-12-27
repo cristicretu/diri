@@ -1412,8 +1412,10 @@ sbg_draw_draft_pane_row :: proc(dl: ^Draw_List, row: Sidebar_Hit_Row, m: Sbg_Row
 		sel_r := skin_has_ruled_lists(th) ? skin_list_row_rect(th, full, SBG_MARGIN) : skin_row_light_rect(r, m.map_w, th)
 		if !skin_draw_selection_row(dl, sel_r, r.h * 0.5, th) do draw_rect(dl, r, th.active_fill, r.h * 0.5)
 	} else do skin_draw_row_rule(dl, r.x, r.y + r.h, r.w + m.map_w, th) // skin_blades.odin
-	fg := skin_selection_fg(th, sel, sel ? th.text : th.text_secondary)
-	ic := skin_selection_fg(th, sel, sel ? th.text : th.text_muted)
+	p_th := blades_panel_theme(th)
+	pth := &p_th
+	fg := skin_selection_fg(pth, sel, sel ? pth.text : pth.text_secondary)
+	ic := skin_selection_fg(pth, sel, sel ? pth.text : pth.text_muted)
 	tx := r.x + 32
 	if m.depth > 0 { // as deep as the child it is beside, its mark where that one has a logo
 		tx = sbg_draw_elbow(dl, r, m, sel, th)
@@ -1724,6 +1726,8 @@ sbg_draw_chrome :: proc(dl: ^Draw_List, sg: ^Sidebar_Geom, app: ^App_State, th: 
 
 	// Project filter button (New row): the funnel, or the scoped project's icon so the scope stays visible.
 	// Hover is the sidebar's fluid pill (main.odin targets this rect); an open menu keeps it lit.
+	p_th := blades_panel_theme(th)
+	pth := &p_th
 	if visible(g.scope_r, vp_top, vp_bot) {
 		r := g.scope_r
 		menu_open := c.menu.kind == .Scope && behavior_is_open(&app.beh, ID_SBG_MENU)
@@ -1735,12 +1739,12 @@ sbg_draw_chrome :: proc(dl: ^Draw_List, sg: ^Sidebar_Geom, app: ^App_State, th: 
 		if c.scope > 0 && c.scope - 1 < app.group_count {
 			sbg_draw_tile(dl, app, c.scope - 1, cx, cy, th, 1.0)
 		} else {
-			ic := (menu_open && theme_skin(th).button_style != .Flat) ? skin_primary_btn_fg(th) : (h ? th.text_secondary : th.text_muted)
+			ic := (menu_open && theme_skin(th).button_style != .Flat) ? skin_primary_btn_fg(th) : (h ? pth.text_secondary : pth.text_muted)
 			draw_ui_icon(dl, .Filter_Lines, cx, cy, 13.0, ic)
 		}
 		tip(r, tr(app.locale, .Sbg_Tip_Filter_Project), "", 0, !hov_ok || menu_open)
 	}
-	if visible(g.sched_r, vp_top, vp_bot) do sched_button_draw(dl, app, g.sched_r, th, mx, my, hov_ok) // sched_button.odin
+	if visible(g.sched_r, vp_top, vp_bot) do sched_button_draw(dl, app, g.sched_r, pth, mx, my, hov_ok) // sched_button.odin
 
 	// Folder headers and "Show N more" / "Show less" rows (they scroll out of view separately)
 	for grp in 0 ..< sg.group_count {
@@ -1751,7 +1755,7 @@ sbg_draw_chrome :: proc(dl: ^Draw_List, sg: ^Sidebar_Geom, app: ^App_State, th: 
 		if visible(hr, vp_top, vp_bot) {
 			ga := arrive_group_alpha(grp) // welcome_arrive.odin: a first run's project shows with its first row
 			q0 := dl.count
-			if ga > 0 do sbg_draw_folder_header(dl, sg, app, grp, hr, th, sm, mx, my, hov_ok && rect_contains(hr, mx, my), 0)
+			if ga > 0 do sbg_draw_folder_header(dl, sg, app, grp, hr, pth, sm, mx, my, hov_ok && rect_contains(hr, mx, my), 0)
 			arrive_fade_since(dl, q0, ga)
 		}
 		mr := g.more_r[grp]
@@ -1759,7 +1763,7 @@ sbg_draw_chrome :: proc(dl: ^Draw_List, sg: ^Sidebar_Geom, app: ^App_State, th: 
 			mr.y += app.groups[grp].y_off_sp.value
 			if visible(mr, vp_top, vp_bot) {
 				q0 := dl.count
-				sbg_draw_folder_more(dl, app, mr, g.more_n[grp], hov_ok && rect_contains(mr, mx, my), lbl_pt, th)
+				sbg_draw_folder_more(dl, app, mr, g.more_n[grp], hov_ok && rect_contains(mr, mx, my), lbl_pt, pth)
 				arrive_fade_since(dl, q0, 1 - g.up.more_fade[grp])
 			}
 		}
@@ -1770,16 +1774,16 @@ sbg_draw_chrome :: proc(dl: ^Draw_List, sg: ^Sidebar_Geom, app: ^App_State, th: 
 		if !visible(r, vp_top, vp_bot) do continue
 		h := hov_ok && rect_contains(r, mx, my)
 		if h {
-			if !skin_draw_hover_row(dl, r, r.h * 0.5, th) do draw_rect(dl, r, th.hover_fill, r.h * 0.5)
+			if !skin_draw_hover_row(dl, r, r.h * 0.5, pth) do draw_rect(dl, r, pth.hover_fill, r.h * 0.5)
 		}
-		sbg_draw_tile(dl, app, grp, r.x + 16, r.y + r.h * 0.5, th, h ? 1.0 : 0.6)
+		sbg_draw_tile(dl, app, grp, r.x + 16, r.y + r.h * 0.5, pth, h ? 1.0 : 0.6)
 		right: f32 = 12
 		if h {
 			nr := sbg_new_word_rect(app, r)
-			sbg_draw_word(dl, app, .Sbg_New, nr, true, th)
+			sbg_draw_word(dl, app, .Sbg_New, nr, true, pth)
 			right = nr.w
 		}
-		draw_text_ellipsized(dl, group_label(&app.groups[grp], app.locale), r.x + 32, r, max(0, r.w - 32 - right), sm.body_pt - 0.5, h ? th.text : th.text_muted, .Regular)
+		draw_text_ellipsized(dl, group_label(&app.groups[grp], app.locale), r.x + 32, r, max(0, r.w - 32 - right), sm.body_pt - 0.5, h ? pth.text : pth.text_muted, .Regular)
 	}
 	more :: proc(dl: ^Draw_List, app: ^App_State, r: Rect, s: Str_Id, n: i32, h: bool, pt: f32, th: ^Theme) {
 		if h {
@@ -1788,8 +1792,8 @@ sbg_draw_chrome :: proc(dl: ^Draw_List, sg: ^Sidebar_Geom, app: ^App_State, th: 
 		buf: [64]u8
 		draw_text_ellipsized(dl, fmt.bprintf(buf[:], tr(app.locale, s), n), r.x + 32, r, max(0, r.w - 44), pt, h ? th.text : th.text_muted, .Regular)
 	}
-	if r := g.quiet_more_r; visible(r, vp_top, vp_bot) do more(dl, app, r, .Sbg_More_Projects, g.quiet_more_n, hov_ok && rect_contains(r, mx, my), lbl_pt, th)
-	if r := g.closed_more_r; visible(r, vp_top, vp_bot) && !g.closed_moving do more(dl, app, r, .Sbg_More, g.closed_more_n, hov_ok && rect_contains(r, mx, my), lbl_pt, th)
+	if r := g.quiet_more_r; visible(r, vp_top, vp_bot) do more(dl, app, r, .Sbg_More_Projects, g.quiet_more_n, hov_ok && rect_contains(r, mx, my), lbl_pt, pth)
+	if r := g.closed_more_r; visible(r, vp_top, vp_bot) && !g.closed_moving do more(dl, app, r, .Sbg_More, g.closed_more_n, hov_ok && rect_contains(r, mx, my), lbl_pt, pth)
 }
 
 @(private = "file")
@@ -1841,7 +1845,8 @@ SBG_FADE :: f32(24)
 
 @(private = "file")
 sbg_draw_word :: proc(dl: ^Draw_List, app: ^App_State, s: Str_Id, r: Rect, hov: bool, th: ^Theme) {
-	draw_text_centered_y(dl, tr(app.locale, s), r.x + 12, r, SBG_WORD_PT, hov ? th.text : th.text_muted, .Regular)
+	p_th := blades_panel_theme(th)
+	draw_text_centered_y(dl, tr(app.locale, s), r.x + 12, r, SBG_WORD_PT, hov ? p_th.text : p_th.text_muted, .Regular)
 }
 
 // Folder header: tile, project name, how many rows it puts away when folded, the word New on hover.
@@ -1918,9 +1923,11 @@ sbg_draw_agent_row_slot :: proc(dl: ^Draw_List, sg: ^Sidebar_Geom, ri: int, app:
 		return sbg_draw_row(dl, rr, idx, m, {}, sel, false, 0, app, th, sm, mx, my)
 	}
 	marked := sbsel_row_marked(app, idx)
-	q0, crumbling := ad_row_begin(dl, idx, rr, sel || marked, th) // archive_dissolve.odin
-	anim := sbg_draw_row(dl, rr, idx, m, act, sel, row_hov, 0, app, th, sm, mx, my)
-	if crumbling do ad_row_end(dl, idx, q0, rr, scroll_shown(&app.sidebar_scroll), (sel || marked) ? th.text : th.text_secondary)
+	p_th := blades_panel_theme(th)
+	pth := &p_th
+	q0, crumbling := ad_row_begin(dl, idx, rr, sel || marked, pth) // archive_dissolve.odin
+	anim := sbg_draw_row(dl, rr, idx, m, act, sel, row_hov, 0, app, pth, sm, mx, my)
+	if crumbling do ad_row_end(dl, idx, q0, rr, scroll_shown(&app.sidebar_scroll), (sel || marked) ? pth.text : pth.text_secondary)
 	return anim
 }
 

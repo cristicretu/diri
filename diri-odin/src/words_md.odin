@@ -2818,14 +2818,15 @@ words_layout_or_draw_spans :: proc(
 						}
 					}
 				}
+				b_th := blades_box_theme(th)
 				if typeset {
-					draw_rect(dl, Rect{kr.x, kr.y + 1.0, kr.w, kr.h}, th.border, 4.0)
-					draw_rect(dl, kr, surface_color(th, 1), 4.0, th.border, 1.0)
+					draw_rect(dl, Rect{kr.x, kr.y + 1.0, kr.w, kr.h}, b_th.border, 4.0)
+					draw_rect(dl, kr, surface_color(&b_th, 1), 4.0, b_th.border, 1.0)
 				} else {
-					draw_rect(dl, Rect{kr.x, kr.y + 1.0, kr.w, kr.h}, th.border_strong, 5.5)
-					draw_rect(dl, kr, surface_color(th, th.dark ? 3 : 2), 5.5, th.border_strong, 1.0)
+					draw_rect(dl, Rect{kr.x, kr.y + 1.0, kr.w, kr.h}, b_th.border_strong, 5.5)
+					draw_rect(dl, kr, surface_color(&b_th, b_th.dark ? 3 : 2), 5.5, b_th.border_strong, 1.0)
 				}
-				draw_text_center(dl, sp.text, kr, kpt, th.text, kstyle)
+				draw_text_center(dl, sp.text, kr, kpt, b_th.text, kstyle)
 				if wi != nil do wi.cur_start = run_start
 				words_record_run(wi, kr, sp.text, kpt, kstyle)
 			}
@@ -3177,6 +3178,8 @@ draw_words_code_block :: proc(
 	nth: int = 0, // which block of the text: blocks that start alike scroll on their own
 	wkey: u64 = 0, // code_wrap_key (words_code.odin); 0 = no Wrap
 ) -> (copy_btn_r: Rect) {
+	b_th := blades_box_theme(th)
+	th := &b_th
 	draw_surface(dl, r, 2, 12.0, th, 0)
 	old := clip_push(dl, r)
 	defer dl.clip = old
@@ -3445,12 +3448,13 @@ words_layout_or_draw_whole :: proc(
 			box_h := max(58.0, masc + mdesc + 32.0)
 			if dl != nil {
 				mr := Rect{bx, y, bw, box_h}
-				draw_surface(dl, mr, 2, 12.0, th, 0)
+				b_th := blades_box_theme(th)
+				draw_surface(dl, mr, 2, 12.0, &b_th, 0)
 				old := clip_push(dl, mr)
 				// Center the 2D rendered LaTeX equation cleanly inside the card!
 				mx_draw := bx + max(16.0, (bw - mw) * 0.5)
 				base_y := y + (box_h - (masc + mdesc)) * 0.5 + masc
-				math_draw_node(dl, mroot, mx_draw, base_y, mpt, body_col)
+				math_draw_node(dl, mroot, mx_draw, base_y, mpt, b_th.text)
 				// Subtle Copy LaTeX button in top-right corner
 				mkey := visual_block_key({blk.url})
 				lbl := copied || words_is_copied(wi, mkey, y + 6.0) ? copied_lbl : copy_lbl
@@ -3509,11 +3513,12 @@ words_layout_or_draw_whole :: proc(
 					card_h: f32 = 42.0
 					cr := Rect{bx, y, bw, card_h}
 					if dl != nil {
-						draw_surface(dl, cr, 2, 10.0, th, 0)
-						lcol := theme_tok(th, .Link)
+						b_th := blades_box_theme(th)
+						draw_surface(dl, cr, 2, 10.0, &b_th, 0)
+						lcol := theme_tok(&b_th, .Link)
 						tag := (st == 0) ? "Loading image…" : video ? "Video ↗" : "Image ↗"
-						draw_text_ellipsized(dl, tag, bx + 12.0, cr, 104.0, 11.5, (st == 0) ? th.text_muted : lcol, .Medium)
-						draw_text_ellipsized(dl, alt_lbl, bx + 114.0, cr, max(40.0, bw - 126.0), 12.0, th.text_secondary, .Regular)
+						draw_text_ellipsized(dl, tag, bx + 12.0, cr, 104.0, 11.5, (st == 0) ? b_th.text_muted : lcol, .Medium)
+						draw_text_ellipsized(dl, alt_lbl, bx + 114.0, cr, max(40.0, bw - 126.0), 12.0, b_th.text_secondary, .Regular)
 						words_record_link(wi, cr, blk.url)
 					}
 					y_content_end = y + card_h
