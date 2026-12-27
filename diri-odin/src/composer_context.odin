@@ -26,19 +26,25 @@ Context_Chip_Kind :: enum u8 {
 	Thread,
 	Project,
 	PR,
+	Issue,
 }
 
 Context_Chip :: struct {
 	kind:        Context_Chip_Kind,
-	token:       string, // heap: "@Fix-auth", "@dirijor", "#123"
+	token:       string, // heap: "@Fix-auth", "@dirijor", "#123", "!45", "ENG-123"
 	label:       string, // heap: human title / folder name
 	session_id:  string, // heap: .Thread
 	folder_path: string, // heap: .Project
-	pr_number:   int,    // .PR
-	pr_title:    string, // heap: .PR
+	pr_number:   int,    // .PR / numeric .Issue
+	pr_title:    string, // heap: .PR / .Issue title
 	pr_branch:   string, // heap: .PR
-	pr_url:      string, // heap: .PR
+	pr_url:      string, // heap: .PR / .Issue URL
 	pr_state:    Pr_State, // .PR
+	forge_kind:  Forge_Link_Kind, // .PR / .Issue source
+	ref_host:    string, // heap: "gitlab.com", "linear.app", "acme.atlassian.net"
+	ref_scope:   string, // heap: "group/sub/repo", "ENG", "PROJ"
+	ref_key:     string, // heap: "123", "ENG-123", "PROJ-45"
+	ref_status:  string, // heap: human status ("In Progress", "Merged", etc.)
 }
 
 Composer_Context_State :: struct {
@@ -60,6 +66,10 @@ ctx_chip_free :: proc(c: ^Context_Chip) {
 	delete(c.pr_title)
 	delete(c.pr_branch)
 	delete(c.pr_url)
+	delete(c.ref_host)
+	delete(c.ref_scope)
+	delete(c.ref_key)
+	delete(c.ref_status)
 	c^ = {}
 }
 
@@ -145,6 +155,11 @@ ctx_chip_clone :: proc(c: Context_Chip) -> Context_Chip {
 		pr_branch   = strings.clone(c.pr_branch),
 		pr_url      = strings.clone(c.pr_url),
 		pr_state    = c.pr_state,
+		forge_kind  = c.forge_kind,
+		ref_host    = strings.clone(c.ref_host),
+		ref_scope   = strings.clone(c.ref_scope),
+		ref_key     = strings.clone(c.ref_key),
+		ref_status  = strings.clone(c.ref_status),
 	}
 }
 
@@ -216,18 +231,64 @@ composer_context_attach_project :: proc(name, path: string, allocator := context
 	return strings.clone(tok, allocator)
 }
 
-// Registers a PR chip and returns its "#<number>" token.
+// Registers a PR chip and returns its "#<number>" (or "!<number>" for GitLab MR) token.
 composer_context_attach_pr :: proc(number: int, title, branch, url: string, state: Pr_State, allocator := context.temp_allocator) -> string {
+	fk := Forge_Link_Kind.GitHub_PR
+	host, scope, key := "", "", fmt.tprintf("%d", number)
 	tok := fmt.tprintf("#%d", number)
+	if len(url) > 0 {
+		if ref, rok := forge_parse_url(url, context.temp_allocator); rok && forge_link_is_change_request(ref.kind) {
+			fk = ref.kind
+			host = ref.host
+			scope = ref.scope
+			key = ref.key
+			tok = ref.display_key
+		}
+	}
 	composer_context_add(Context_Chip{
-		kind      = .PR,
-		token     = tok,
-		label     = tok,
-		pr_number = number,
-		pr_title  = title,
-		pr_branch = branch,
-		pr_url    = url,
-		pr_state  = state,
+		kind       = .PR,
+		token      = tok,
+		label      = tok,
+		pr_number  = number,
+		pr_title   = title,
+		pr_branch  = branch,
+		pr_url     = url,
+		pr_state   = state,
+		forge_kind = fk,
+		ref_host   = host,
+		ref_scope  = scope,
+		ref_key    = key,
+	})
+	return strings.clone(tok, allocator)
+}
+
+// Registers any multi-forge PR/MR or tracker issue reference (GitHub, GitLab, Bitbucket, Linear, Jira)
+// and returns its compact inline token ("!123", "#45", "ENG-123", "PROJ-456").
+composer_context_attach_link :: proc(
+	ref: Forge_Link_Ref,
+	title := "",
+	status := "",
+	branch := "",
+	pr_state: Pr_State = .Unknown,
+	allocator := context.temp_allocator,
+) -> string {
+	if ref.kind == .Unknown || len(ref.display_key) == 0 do return ""
+	tok := ref.display_key
+	is_cr := forge_link_is_change_request(ref.kind)
+	composer_context_add(Context_Chip{
+		kind       = is_cr ? .PR : .Issue,
+		token      = tok,
+		label      = tok,
+		pr_number  = ref.number,
+		pr_title   = title,
+		pr_branch  = branch,
+		pr_url     = ref.url,
+		pr_state   = pr_state,
+		forge_kind = ref.kind,
+		ref_host   = ref.host,
+		ref_scope  = ref.scope,
+		ref_key    = ref.key,
+		ref_status = status,
 	})
 	return strings.clone(tok, allocator)
 }
@@ -273,9 +334,16 @@ composer_context_compose :: proc(prompt: string, allocator := context.temp_alloc
 		case .Project:
 			fmt.sbprintf(&sb, "- Project \"%s\" (path: %s)\n", c.label, c.folder_path)
 		case .PR:
-			fmt.sbprintf(&sb, "- PR #%d", c.pr_number)
+			switch c.forge_kind {
+			case .GitLab_MR:
+				fmt.sbprintf(&sb, "- GitLab MR !%d", c.pr_number)
+			case .Bitbucket_PR:
+				fmt.sbprintf(&sb, "- Bitbucket PR #%d", c.pr_number)
+			case .GitHub_PR, .Unknown, .GitHub_Issue, .GitLab_Issue, .Linear_Issue, .Jira_Issue:
+				fmt.sbprintf(&sb, "- PR #%d", c.pr_number)
+			}
 			if len(c.pr_title) > 0 do fmt.sbprintf(&sb, " \"%s\"", c.pr_title)
-			has_meta := len(c.pr_branch) > 0 || c.pr_state != .Unknown || len(c.pr_url) > 0
+			has_meta := len(c.pr_branch) > 0 || c.pr_state != .Unknown || len(c.ref_status) > 0 || len(c.pr_url) > 0
 			if has_meta {
 				strings.write_string(&sb, " (")
 				first := true
@@ -286,6 +354,29 @@ composer_context_compose :: proc(prompt: string, allocator := context.temp_alloc
 				if c.pr_state != .Unknown {
 					if !first do strings.write_string(&sb, ", ")
 					fmt.sbprintf(&sb, "state: %s", pr_state_wire(c.pr_state))
+					first = false
+				} else if len(c.ref_status) > 0 {
+					if !first do strings.write_string(&sb, ", ")
+					fmt.sbprintf(&sb, "status: %s", c.ref_status)
+					first = false
+				}
+				if len(c.pr_url) > 0 {
+					if !first do strings.write_string(&sb, ", ")
+					fmt.sbprintf(&sb, "url: %s", c.pr_url)
+				}
+				strings.write_byte(&sb, ')')
+			}
+			strings.write_byte(&sb, '\n')
+		case .Issue:
+			src := forge_link_source_label(c.forge_kind)
+			fmt.sbprintf(&sb, "- %s %s", src, c.token)
+			if len(c.pr_title) > 0 do fmt.sbprintf(&sb, " \"%s\"", c.pr_title)
+			has_meta := len(c.ref_status) > 0 || len(c.pr_url) > 0
+			if has_meta {
+				strings.write_string(&sb, " (")
+				first := true
+				if len(c.ref_status) > 0 {
+					fmt.sbprintf(&sb, "status: %s", c.ref_status)
 					first = false
 				}
 				if len(c.pr_url) > 0 {
@@ -536,6 +627,39 @@ pr_picker_parse_gh_json :: proc(js: string, out: []Prt_PR) -> int {
 	return n
 }
 
+// Pure parser for `glab mr list --per-page 25 --output json`.
+pr_picker_parse_glab_json :: proc(js: string, out: []Prt_PR) -> int {
+	if len(js) == 0 || len(out) == 0 do return 0
+	val, err := json.parse(transmute([]u8)js, allocator = context.temp_allocator)
+	if err != .None do return 0
+	arr, is_a := val.(json.Array)
+	if !is_a do return 0
+	n := 0
+	for item in arr {
+		if n >= len(out) do break
+		obj, is_o := item.(json.Object)
+		if !is_o do continue
+		iid := json_obj_int(obj, "iid", 0)
+		url := json_obj_str(obj, "web_url", "")
+		if iid <= 0 || len(url) == 0 do continue
+		p := Prt_PR{number = iid}
+		ws_set(p.url_buf[:], &p.url_len, url)
+		ws_set(p.title_buf[:], &p.title_len, json_obj_str(obj, "title", ""))
+		ws_set(p.head_buf[:], &p.head_len, json_obj_str(obj, "source_branch", ""))
+		st_raw := strings.to_lower(json_obj_str(obj, "state", ""), context.temp_allocator)
+		is_draft := json_obj_bool(obj, "draft", false) || json_obj_bool(obj, "work_in_progress", false)
+		switch st_raw {
+		case "opened", "open": p.state = is_draft ? .Draft : .Open
+		case "merged":         p.state = .Merged
+		case "closed":         p.state = .Closed
+		case:                  p.state = .Unknown
+		}
+		out[n] = p
+		n += 1
+	}
+	return n
+}
+
 @(private = "file")
 pr_picker_fetch_request :: proc(root: string) {
 	if g_pr_fetch_busy || len(root) == 0 do return
@@ -552,11 +676,27 @@ pr_picker_work :: proc "c" (_: rawptr) {
 	res := new(Pr_Picker_Cache, h)
 	res.root = strings.clone(g_pr_fetch_req, h)
 	res.fetched_at = diri_now_unix()
-	if gh := workspace_find_bin("gh"); len(gh) > 0 {
-		cmd := []string{gh, "pr", "list", "--limit", "25", "--json", "number,title,url,state,isDraft,headRefName"}
-		st, stdout, _, err := proc_exec(os.Process_Desc{working_dir = g_pr_fetch_req, command = cmd}, context.temp_allocator)
-		if err == nil && st.exited && st.exit_code == 0 && len(stdout) > 0 {
-			res.count = pr_picker_parse_gh_json(string(stdout), res.prs[:])
+	fk := Forge_Kind.Unknown
+	if git := workspace_find_bin("git"); len(git) > 0 {
+		if orig, ok := ws_run(g_pr_fetch_req, {git, "remote", "get-url", "origin"}); ok {
+			if rem, rok := forge_parse_remote(orig, context.temp_allocator); rok do fk = rem.kind
+		}
+	}
+	if fk == .GitLab {
+		if glab := workspace_find_bin("glab"); len(glab) > 0 {
+			cmd := []string{glab, "mr", "list", "--per-page", "25", "--output", "json"}
+			st, stdout, _, err := proc_exec(os.Process_Desc{working_dir = g_pr_fetch_req, command = cmd}, context.temp_allocator)
+			if err == nil && st.exited && st.exit_code == 0 && len(stdout) > 0 {
+				res.count = pr_picker_parse_glab_json(string(stdout), res.prs[:])
+			}
+		}
+	} else if fk != .Bitbucket {
+		if gh := workspace_find_bin("gh"); len(gh) > 0 {
+			cmd := []string{gh, "pr", "list", "--limit", "25", "--json", "number,title,url,state,isDraft,headRefName"}
+			st, stdout, _, err := proc_exec(os.Process_Desc{working_dir = g_pr_fetch_req, command = cmd}, context.temp_allocator)
+			if err == nil && st.exited && st.exit_code == 0 && len(stdout) > 0 {
+				res.count = pr_picker_parse_gh_json(string(stdout), res.prs[:])
+			}
 		}
 	}
 	g_pr_fetch_out = res
@@ -701,7 +841,7 @@ pr_picker_build_candidates :: proc(prs: []Prt_PR, query: string, out: []Mention_
 		pr.branch_len = copy(pr.branch_buf[:], string(p.head_buf[:p.head_len]))
 		pr.url_len = copy(pr.url_buf[:], prt_pr_url(p))
 		c^ = Mention_Candidate{payload = pr, score = hits[k].score}
-		h := fmt.tprintf("#%d", p.number)
+		h := strings.contains(prt_pr_url(p), "/-/merge_requests/") ? fmt.tprintf("!%d", p.number) : fmt.tprintf("#%d", p.number)
 		c.handle_len = min(len(h), len(c.handle_buf))
 		copy(c.handle_buf[:c.handle_len], h[:c.handle_len])
 		title := string(p.title_buf[:p.title_len])

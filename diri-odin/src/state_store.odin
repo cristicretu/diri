@@ -430,6 +430,7 @@ Store_Thread :: struct {
 	claude_sandbox:          Claude_Sandbox,        // sandbox its Claude session started with (claude_cli.odin)
 	tool_approvals:          [dynamic]Tool_Approval, // queued permission requests (approvals.odin)
 	setup_cards:             [dynamic]Setup_Card,    // inline integration setup cards (setup_card.odin)
+	links:                   [dynamic]Thread_Link,   // linked forge MRs/PRs and tracker issues (forge_links.odin)
 	// From the daemon only, never saved (live_turns.odin); `running` = the main agent is in a turn
 	background:              bool, // ... it is not, but subagents or commands it started are
 	only_commands:           bool, // ... and those are commands only: its turn is over, something was left on
@@ -571,6 +572,7 @@ store_thread_destroy :: proc(t: ^Store_Thread) {
 	pending_ask_destroy(&t.pending_ask)
 	approvals_thread_destroy(t)
 	setup_cards_thread_destroy(t)
+	thread_links_destroy(t)
 	for &m in t.messages do store_message_destroy(&m)
 	delete(t.messages)
 	for &q in t.queued do queued_message_destroy(&q)
@@ -1042,6 +1044,7 @@ store_state_write_json :: proc(sb: ^strings.Builder, s: ^Store_State, include_ru
 		claude_modes_write_thread_json(sb, &t)
 		claude_launch_write_thread_json(sb, &t)
 		setup_cards_write_thread_json(sb, &t)
+		thread_links_write_json(sb, &t)
 		msg_from := state_tail_write(sb, &t, tail) // state_tail.odin
 		strings.write_string(sb, ",\"messages\":[")
 		for &m, mi in t.messages[msg_from:] {
@@ -1428,6 +1431,7 @@ store_state_parse_obj :: proc(root: json.Object, out: ^Store_State) -> bool {
 					claude_modes_parse_thread_json(tobj, &th)
 					claude_launch_parse_thread_json(tobj, &th)
 					setup_cards_parse_thread_json(tobj, &th)
+					thread_links_parse_json(tobj, &th)
 					state_tail_parse_thread(tobj, &th) // state_tail.odin
 					if pv, pok := tobj["parent_pending_idxs"]; pok {
 						if parr, is_pa := pv.(json.Array); is_pa {
@@ -2835,6 +2839,76 @@ sjp_parse_thread :: proc(p: ^Store_Json_Parser, th: ^Store_Thread) -> bool {
 					}
 				}
 			}
+		// thread_links_parse_json
+		case "links":
+			sjp_ws(p)
+			if p.pos >= len(p.data) do return false
+			if p.data[p.pos] != '[' {
+				vok = sjp_skip_value(p)
+			} else {
+				p.pos += 1
+				sjp_ws(p)
+				if p.pos < len(p.data) && p.data[p.pos] == ']' {
+					p.pos += 1
+				} else {
+					for {
+						sjp_ws(p)
+						if p.pos >= len(p.data) do return false
+						if p.data[p.pos] != '{' {
+							if !sjp_skip_value(p) do return false
+						} else {
+							p.pos += 1
+							sjp_ws(p)
+							lk := Thread_Link{}
+							if p.pos < len(p.data) && p.data[p.pos] == '}' {
+								p.pos += 1
+							} else {
+								for {
+									sjp_ws(p)
+									sk, skok := sjp_read_str_tmp(p)
+									if !skok { thread_link_destroy(&lk); return false }
+									sjp_ws(p)
+									if p.pos >= len(p.data) || p.data[p.pos] != ':' { thread_link_destroy(&lk); return false }
+									p.pos += 1
+									sok := true
+									switch sk {
+									case "kind":
+										s, is_s, st_ok := sjp_val_str_tmp(p)
+										sok = st_ok
+										lk.kind = forge_link_kind_parse(is_s ? s : "")
+									case "host":        sok = sjp_val_str(p, &lk.host)
+									case "scope":       sok = sjp_val_str(p, &lk.scope)
+									case "key":         sok = sjp_val_str(p, &lk.key)
+									case "display_key": sok = sjp_val_str(p, &lk.display_key)
+									case "title":       sok = sjp_val_str(p, &lk.title)
+									case "status":      sok = sjp_val_str(p, &lk.status)
+									case "url":         sok = sjp_val_str(p, &lk.url)
+									case:               sok = sjp_skip_value(p)
+									}
+									if !sok { thread_link_destroy(&lk); return false }
+									sjp_ws(p)
+									if p.pos >= len(p.data) { thread_link_destroy(&lk); return false }
+									if p.data[p.pos] == ',' { p.pos += 1; continue }
+									if p.data[p.pos] == '}' { p.pos += 1; break }
+									thread_link_destroy(&lk)
+									return false
+								}
+							}
+							if lk.kind != .Unknown && len(lk.key) > 0 {
+								if len(lk.display_key) == 0 do lk.display_key = strings.clone(lk.key)
+								append(&th.links, lk)
+							} else {
+								thread_link_destroy(&lk)
+							}
+						}
+						sjp_ws(p)
+						if p.pos >= len(p.data) do return false
+						if p.data[p.pos] == ',' { p.pos += 1; continue }
+						if p.data[p.pos] == ']' { p.pos += 1; break }
+						return false
+					}
+				}
+			}
 		// ask_parse_thread_json (rare: delegate sub-value to existing helper via temp json.parse)
 		case "pending_ask":
 			sjp_ws(p)
@@ -3607,6 +3681,26 @@ test_state_store_streaming_parity_and_edges :: proc(t: ^testing.T) {
 		needs = .Connect, oauth = true, reason = strings.clone("Read channel"),
 		state = .Pending, error_msg = strings.clone("auth needed"),
 		after_msg = 0, created_at = 1796218003, resumed = true,
+	})
+	append(&th.links, Thread_Link{
+		kind        = .GitLab_MR,
+		host        = strings.clone("gitlab.com"),
+		scope       = strings.clone("acme/platform/api"),
+		key         = strings.clone("123"),
+		display_key = strings.clone("!123"),
+		title       = strings.clone("Tighten retry backoff"),
+		status      = strings.clone("Open"),
+		url         = strings.clone("https://gitlab.com/acme/platform/api/-/merge_requests/123"),
+	})
+	append(&th.links, Thread_Link{
+		kind        = .Linear_Issue,
+		host        = strings.clone("linear.app"),
+		scope       = strings.clone("ENG"),
+		key         = strings.clone("ENG-412"),
+		display_key = strings.clone("ENG-412"),
+		title       = strings.clone("Fix offline sync"),
+		status      = strings.clone("In Progress"),
+		url         = strings.clone("https://linear.app/acme/issue/ENG-412"),
 	})
 	m := Store_Message{
 		from_user   = false,

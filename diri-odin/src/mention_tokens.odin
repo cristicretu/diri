@@ -23,6 +23,7 @@ Mention_Kind :: enum u8 {
 	Thread,
 	Project,
 	PR,
+	Issue,
 	Command, // "/code-review" in a sent bubble (command_pill.odin); never a composer token
 }
 
@@ -99,15 +100,36 @@ mention_tokens_parse :: proc(text: string, out: ^[dynamic]Mention_Token) {
 		}
 		if in_fence { i += 1; continue }
 		if text[i] == '`' { in_code = !in_code; i += 1; continue }
-		if in_code || (text[i] != '@' && text[i] != '#') { i += 1; continue }
+		if in_code { i += 1; continue }
+		ch := text[i]
+		if ch != '@' && ch != '#' && ch != '!' && !(g_ctx_chips.n > 0 && ch >= 'A' && ch <= 'Z') {
+			i += 1
+			continue
+		}
 		if i > 0 && !mt_boundary_before(text[i - 1]) && !quote_tok_at(text, i - 4) { i += 1; continue }
 
-		if text[i] == '#' {
+		if ch == '#' || ch == '!' {
 			j := i + 1
 			for j < n && text[j] >= '0' && text[j] <= '9' do j += 1
 			if j > i + 1 && (j >= n || !mt_agent_byte(text[j])) {
-				if chip := composer_context_find_token(text[i:j]); chip != nil && chip.kind == .PR {
-					append(out, Mention_Token{start = i, end = j, kind = .PR})
+				if chip := composer_context_find_token(text[i:j]); chip != nil && (chip.kind == .PR || chip.kind == .Issue) {
+					append(out, Mention_Token{start = i, end = j, kind = chip.kind == .PR ? .PR : .Issue})
+					i = j
+					continue
+				}
+			}
+			i += 1
+			continue
+		}
+
+		if ch >= 'A' && ch <= 'Z' {
+			j := i
+			for j < n && ((text[j] >= 'A' && text[j] <= 'Z') || (text[j] >= '0' && text[j] <= '9') || text[j] == '_' || text[j] == '-') {
+				j += 1
+			}
+			if j > i + 3 && (j >= n || !mt_agent_byte(text[j])) {
+				if chip := composer_context_find_token(text[i:j]); chip != nil && chip.kind == .Issue {
+					append(out, Mention_Token{start = i, end = j, kind = .Issue})
 					i = j
 					continue
 				}
@@ -182,7 +204,7 @@ mt_hash :: proc(s: string) -> u64 {
 // Tokens for `text`, parsed once per distinct text. The slice is valid until the next call
 // that misses the cache 8 times over; callers use it within the frame.
 mention_tokens_cached :: proc(text: string, known_hash: u64 = 0) -> []Mention_Token {
-	if len(text) == 0 || (strings.index_byte(text, '@') < 0 && strings.index_byte(text, '#') < 0) do return nil
+	if len(text) == 0 || (g_ctx_chips.n == 0 && strings.index_byte(text, '@') < 0 && strings.index_byte(text, '#') < 0) do return nil
 	h := known_hash != 0 ? (known_hash | 1) : mt_hash(text)
 	cgen := g_ctx_chips.gen
 	g_mt_seq += 1
@@ -214,7 +236,7 @@ composer_mention_tokens :: proc(f: ^Text_Field) -> []Mention_Token {
 	s := field_str(f)
 	known_h: u64 = 0
 	if ca := composer_text_analysis_for_field(f, s); ca != nil {
-		if !ca.has_at_or_hash do return nil
+		if !ca.has_at_or_hash && g_ctx_chips.n == 0 do return nil
 		if ca.hash == 0 do ca.hash = text_hash(s) | 1
 		known_h = ca.hash
 	}
@@ -373,8 +395,8 @@ mention_pill_display_text :: proc(full: string, t: Mention_Token, allocator := c
 	if e <= s do return ""
 	raw := full[s:e]
 	switch t.kind {
-	case .PR, .Command:
-		return raw // "#1290", "/code-review"
+	case .PR, .Issue, .Command:
+		return raw // "#1290", "!123", "ENG-412", "/code-review"
 	case .Thread:
 		if chip := composer_context_find_token(raw); chip != nil && len(chip.label) > 0 {
 			// Keep inline chips scannable: up to ~28 bytes on a word boundary.
@@ -481,7 +503,7 @@ composer_wrap_slice_for_field :: proc(f: ^Text_Field, full: string, max_w, pt: f
 	ca := composer_text_analysis_for_field(f, full)
 	known_gen := ca != nil ? ca.text_gen : u64(0)
 	append_hint := (ca != nil && ca.was_append) ? ca.same_prefix : -1
-	if ca != nil && !ca.has_at_or_hash {
+	if ca != nil && !ca.has_at_or_hash && g_ctx_chips.n == 0 {
 		return composer_wrap_lines_slice(full, max_w, pt, scratch, known_gen, append_hint)
 	}
 	toks := composer_mention_tokens(f)
@@ -682,6 +704,7 @@ draw_fluid_mention_chip :: proc(
 		case .Thread:  draw_ui_icon(dl, .Message_Chat_Circle, icx, icy, m.icon_sz, ic)
 		case .Project: draw_ui_icon(dl, .Folder, icx, icy, m.icon_sz, ic)
 		case .PR:      draw_ui_icon(dl, .Git_Branch_02, icx, icy, m.icon_sz, ic)
+		case .Issue:   draw_ui_icon(dl, .Info_Circle, icx, icy, m.icon_sz, ic)
 		case .Command:
 		case .Agent:   draw_agent_logo(dl, t.model.logo_id, icx, icy, m.icon_sz, ic)
 		}

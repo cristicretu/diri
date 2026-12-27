@@ -2556,7 +2556,8 @@ submit_prompt :: proc(app: ^App_State, prompt_in_raw: string, open_in_split: boo
 	if sched_intercept_submit(app, prompt_in_raw) do return // makes a schedule (schedules_ui.odin)
 	if from_box && chip_need_stops_send(app, typed) do return // signed out or not installed: the words stay (chip_need.odin)
 	if from_box && cloud_submit(app, prompt_in, typed, open_in_split) do return // Runs on: Cloud (remote_cloud.odin)
-	prompt := composer_context_compose(prompt_in) // @thread / @project / #PR refs (composer_context.odin)
+	pending_links := forge_collect_send_links(prompt_in, context.temp_allocator)
+	prompt := composer_context_compose(prompt_in) // @thread / @project / #PR / issue refs (composer_context.odin)
 	prompt = composer_paste_compose(prompt) // large pasted-text chips (composer_paste.odin)
 	prompt = composer_secrets_compose(prompt) // auto-secure secret chips -> path refs (composer_secrets.odin)
 	composer_context_clear()
@@ -2589,6 +2590,7 @@ submit_prompt :: proc(app: ^App_State, prompt_in_raw: string, open_in_split: boo
 			if (app.checkout.mode == .New_Worktree || app.checkout.mode == .Sandbox) && app.checkout.is_git_repo && g_remote.machine == 0 {
 				// The session shows now; the prompt goes out once the worktree exists (send_instant.odin).
 				new_tid := send_instant_start(app, gidx, mid, prompt, base_cwd, app.composer_attachments[:], effort_for_spec(model_spec_by_id(mid)), open_in_split, true)
+				forge_apply_send_links(app, new_tid, base_cwd, pending_links)
 				if !open_in_split do home_send_start(new_tid) // home_send.odin
 				chat_follow_jump(&app.chat_follow, &app.chat_scroll, Chat_End{})
 				dispatch_async_worktree_chat(app, gidx, mid, prompt, base_cwd, checkout_selected_branch(&app.checkout), new_tid)
@@ -2641,7 +2643,9 @@ submit_prompt :: proc(app: ^App_State, prompt_in_raw: string, open_in_split: boo
 			a.unread = .No
 		}
 		// Sending brings the new message into view, queued or not (chat_follow.odin).
-		chat_follow_on_send(app, len(tid) > 0 ? tid : new_tid, pre_msg_count)
+		target_tid := len(tid) > 0 ? tid : new_tid
+		forge_apply_send_links(app, target_tid, cwd, pending_links)
+		chat_follow_on_send(app, target_tid, pre_msg_count)
 		// Check if user @mentioned another agent (iMessage-style multi-agent delegation!)
 		if len(mentions) > 0 {
 			tgt := mentions[0]
@@ -6783,6 +6787,7 @@ app_frame :: proc "c" (
 				}) {
 					trigger_overlay_entrance(&g_app)
 				}
+			} else if !is_home && active_live != nil && thread_links_header_click(&g_app, active_live, ev.x, ev.y) {
 			} else if !is_home && active_live != nil && g_app.events_view.taint_hit.reset_r.w > 0 && rect_contains(g_app.events_view.taint_hit.reset_r, ev.x, ev.y) {
 				if daemon_client_connected(&g_app.client) {
 					_ = daemon_client_events_reset_taint(&g_app.client, active_live.id)
@@ -8145,6 +8150,13 @@ app_frame :: proc "c" (
 				} else {
 					g_app.events_view.taint_hit = {}
 				}
+				// Linked forge MRs/PRs and tracker issues (only shown when linked; forge_links.odin).
+				if active_live != nil && len(active_live.links) > 0 && row_kind(a) == .Chat {
+					links_max_w := max(0.0, min(320.0, bc_right - bc_x - 160.0))
+					bc_right -= thread_links_header_draw(&dl, active_live.links[:], bc_right, sheet.y, hdr_h, links_max_w, &th, mx, my, blocked)
+				} else {
+					thread_links_header_reset()
+				}
 				bc_right = update_note_toolbar_room(&g_app, bc_x, bc_right, hdr_cy, row_kind(a) == .Diff ? 400 : 160) // update_ready.odin
 				if row_kind(a) == .Diff do bc_right = diff_view_draw_header(&dl, &th, bc_right, sheet.y, hdr_h, mx, my, blocked) - 8.0
 				// The project leads the trail only when the sidebar, which names it, is hidden.
@@ -8379,7 +8391,7 @@ app_frame :: proc "c" (
 		cursor = .Pointer
 	} else if !blocked && sched_on && rect_contains(sheet, mx, my) && !rect_contains(sb_toggle_r, mx, my) {
 		cursor = sched_page_cursor(&g_app, mx, my)
-	} else if !blocked && (privacy_toolbar_hover(mx, my) || composer_secrets_hover_pointer(mx, my) || (!active_no_composer && composer_quotes_button_hovered(mx, my))) {
+	} else if !blocked && (privacy_toolbar_hover(mx, my) || thread_links_header_hover_pointer(mx, my) || composer_secrets_hover_pointer(mx, my) || (!active_no_composer && composer_quotes_button_hovered(mx, my))) {
 		cursor = .Pointer
 	} else if !blocked && plugin_tab_cursor(&g_app, mx, my) != .Arrow {
 		cursor = plugin_tab_cursor(&g_app, mx, my)
