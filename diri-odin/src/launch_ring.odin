@@ -544,6 +544,19 @@ ring_fade :: proc(dl: ^Draw_List, from: i32, alpha, scale, cx, cy: f32) {
 	}
 }
 
+// Public entry point for Help's live Launch Ring preview (help_settings.odin).
+ring_draw_wheel_sdf :: proc(
+	dl: ^Draw_List,
+	cx, cy, r_outer, r_hub, rim_w: f32,
+	track_rgb: Color,
+	alpha: f32,
+	count: int,
+	sel_turn, sel_alpha, rim_turn: f32,
+	dark, glass: bool,
+) {
+	draw_radial_ring_sdf(dl, cx, cy, r_outer, r_hub, rim_w, track_rgb, alpha, count, sel_turn, sel_alpha, rim_turn, dark, glass)
+}
+
 // Emits the single analytical GPU SDF radial wheel quad (shader.metal & plat/quad.shader kind 27).
 @(private = "file")
 draw_radial_ring_sdf :: proc(

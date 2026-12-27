@@ -18,6 +18,7 @@ Settings_Tab :: enum {
 	Mcp,
 	Sandboxes,
 	Plugins,
+	Help,
 }
 
 // Rail position of a page among the ones this system has.
@@ -53,7 +54,8 @@ settings_nav_order :: proc(tab: Settings_Tab) -> int {
 	case .Sandboxes:     return 10
 	case .Phone:         return 11
 	case .Keyboard:      return 12
-	case .About:         return 13
+	case .Help:          return 13
+	case .About:         return 14
 	}
 	return 0
 }
@@ -74,6 +76,7 @@ settings_tab_title :: proc(loc: Locale, tab: Settings_Tab) -> string {
 	case .Mcp:           return mtr(loc, .Title) // mcpx_settings.odin
 	case .Sandboxes:     return sbtr(loc, .Title) // sandbox_ui.odin
 	case .Plugins:       return pltr(loc, .Title) // plugin_settings.odin
+	case .Help:          return tr(loc, .Settings_Help) // help_settings.odin
 	}
 	return ""
 }
@@ -94,13 +97,14 @@ settings_tab_icon :: proc(dl: ^Draw_List, tab: Settings_Tab, x, y: f32, col: Col
 	case .Mcp:           draw_mcp_icon(dl, x, y, col)
 	case .Sandboxes:     draw_ui_icon(dl, .Package, x, y, 13.0, col)
 	case .Plugins:       draw_ui_icon(dl, .Puzzle, x, y, 13.0, col)
+	case .Help:          draw_ui_icon(dl, .Book_Open, x, y, 13.5, col)
 	}
 }
 
 // Pages whose content scrolls in the pane, under the title.
 settings_tab_scrolls :: proc(tab: Settings_Tab) -> bool {
 	switch tab {
-	case .General, .Appearance, .Computer_Use, .Keyboard, .Mcp, .Sandboxes, .Plugins:
+	case .General, .Appearance, .Computer_Use, .Keyboard, .Mcp, .Sandboxes, .Plugins, .Help:
 		return true
 	case .Hosts:
 		return g_rsetup.open // remote_setup.odin
@@ -140,6 +144,8 @@ settings_page_key :: proc(app: ^App_State, ev: Event) -> bool {
 		return sandbox_settings_key(app, ev) || (esc && sandbox_settings_escape(app))
 	case .Plugins:
 		return plugin_settings_key(app, ev) || (esc && plugin_settings_escape(app))
+	case .Help:
+		return help_settings_key(app, ev)
 	case .Appearance, .Usage, .About, .Accounts, .Phone, .Computer_Use, .Keyboard:
 		return false
 	}
@@ -161,7 +167,7 @@ settings_page_text :: proc(app: ^App_State, ev: Event) -> bool {
 		return plugin_settings_text(app, ev)
 	case .Hosts:
 		return remote_setup_text(app, ev)
-	case .Appearance, .Usage, .Notifications, .About, .Accounts, .Phone, .Computer_Use, .Keyboard:
+	case .Appearance, .Usage, .Notifications, .About, .Accounts, .Phone, .Computer_Use, .Keyboard, .Help:
 		return false
 	}
 	return false
@@ -201,6 +207,8 @@ settings_page_click :: proc(app: ^App_State, x, y: f32) -> bool {
 		return sandbox_settings_click(app, x, y)
 	case .Plugins:
 		return plugin_settings_click(app, x, y)
+	case .Help:
+		return help_settings_click(app, x, y)
 	case .Appearance, .About:
 		return false
 	}

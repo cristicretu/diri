@@ -287,6 +287,7 @@ Cmd_Item_Kind :: enum {
 	Toggle_Theme,
 	Flip_Sidebar,
 	Open_Settings,
+	Open_Help,
 	Open_Onboarding,
 	Import_Diri1,
 	Toggle_Full_Width,
@@ -3384,7 +3385,7 @@ build_command_entries :: proc(app: ^App_State, query: string, out: ^[48]Cmd_Entr
 	case .Root:
 	}
 	n := 0
-	actions := [14]struct {
+	actions := [?]struct {
 		kind: Cmd_Item_Kind,
 		key:  Str_Id,
 		sc:   Key_Cmd, // its keys, from keybindings.odin
@@ -3400,6 +3401,7 @@ build_command_entries :: proc(app: ^App_State, query: string, out: ^[48]Cmd_Entr
 		{.Flip_Sidebar, .Cmd_Flip_Sidebar, .Sidebar_Flip},
 		{.Show_Canvas, .Cmd_All_Sessions, .Canvas_All},
 		{.Open_Settings, .Cmd_Open_Settings, .Settings_Open},
+		{.Open_Help, .Cmd_Open_Help, .None},
 		{.Import_Diri1, .Cmd_Import_Diri1, .None},
 		{.Open_Onboarding, .Cmd_Welcome_Import, .None},
 		{.Whats_New, .Whats_New, .None},
@@ -3517,6 +3519,9 @@ execute_command :: proc(app: ^App_State, entry: Cmd_Entry, dlg_r, settings_r: Re
 		}) {
 			trigger_overlay_entrance(app)
 		}
+	case .Open_Help:
+		help_settings_on_open()
+		settings_open_tab(app, .Help, dlg_r, settings_r)
 	case .Restart_Update:
 		update_note_restart()
 	case .Whats_New:
@@ -4264,7 +4269,9 @@ compute_settings_geom :: proc(app: ^App_State, width, height: f32) -> Settings_G
 
 	for tab in Settings_Tab {
 		if !settings_tab_here(tab) do continue
-		sg.nav_rects[tab] = Rect{sg.rail_r.x + 12, sg.rail_r.y + 60 + f32(settings_nav_pos(tab)) * 36, rail_w - 24, 32}
+		ny := sg.rail_r.y + 60 + f32(settings_nav_pos(tab)) * 36
+		if tab == .Help do ny = max(ny, sg.rail_r.y + h - 48)
+		sg.nav_rects[tab] = Rect{sg.rail_r.x + 12, ny, rail_w - 24, 32}
 	}
 
 	sel_w: f32 = 172.0
@@ -4309,7 +4316,7 @@ compute_settings_geom :: proc(app: ^App_State, width, height: f32) -> Settings_G
 			sg.row_kinds[sg.row_count] = .Christmas
 			sg.row_count += 1
 		}
-	case .Usage, .Events, .Notifications, .About, .Hosts, .Accounts, .Phone, .Computer_Use, .Keyboard, .Mcp, .Sandboxes, .Plugins:
+	case .Usage, .Events, .Notifications, .About, .Hosts, .Accounts, .Phone, .Computer_Use, .Keyboard, .Mcp, .Sandboxes, .Plugins, .Help:
 		sg.row_count = 0 // pages of their own (settings_tabs.odin)
 	}
 	cur_y := settings_rows_y(app, sg.pane_r)
@@ -6467,6 +6474,7 @@ app_frame :: proc "c" (
 							for r, tab in set_g.nav_rects {
 								if rect_contains(r, ev.x, ev.y) {
 									if tab != g_app.settings_tab do g_app.settings_scroll.offset = 0
+									if tab == .Help && tab != g_app.settings_tab do help_settings_on_open()
 									g_app.settings_tab = tab
 									if tab == .Events && daemon_client_connected(&g_app.client) {
 										_ = daemon_client_events_fetch(&g_app.client)
@@ -8565,6 +8573,8 @@ app_frame :: proc "c" (
 						draw_ui_icon(&dl, .Moon_01, icx, icy, 13.0, icol)
 					case .Plugin:
 						draw_ui_icon(&dl, plugin_cmd_icon(e), icx, icy, 13.0, icol)
+					case .Open_Help:
+						draw_ui_icon(&dl, .Book_Open, icx, icy, 13.0, icol)
 					case .New_Chat, .New_Browser, .New_Phone, .New_Note, .Toggle_Theme, .Flip_Sidebar, .Open_Settings, .Open_Onboarding, .Import_Diri1,
 					     .Toggle_Full_Width, .Toggle_Auto_Speak, .Toggle_Chat_Speak, .Schedule, .Restart_Update, .Whats_New, .Check_Updates,
 					     .Rename_Session, .Add_Agent, .Move_Session, .Show_Canvas, .Canvas_Action, .Stash_Draft, .Restore_Stash:
@@ -8658,6 +8668,8 @@ app_frame :: proc "c" (
 				anim |= notify_settings_draw(&g_app, &dl, set_g.pane_r, set_g.dlg_r, &th, mx, my, is_top, dt) // notify_settings.odin
 			case .Keyboard:
 				anim |= keys_settings_draw(&dl, &g_app, set_g.pane_r, &th, mx, my, is_top, dt) // keys_settings.odin
+			case .Help:
+				anim |= help_settings_draw(&dl, &g_app, set_g.pane_r, &th, mx, my, is_top, dt) // help_settings.odin
 			case .General, .Appearance, .About:
 				// Rows: title left, select or switch right, hairline between rows.
 				pitch := settings_row_pitch(g_app.settings_tab)
