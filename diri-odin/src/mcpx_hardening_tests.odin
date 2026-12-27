@@ -158,6 +158,22 @@ test_mcpx_schema_sanitizer_t3_parity :: proc(t: ^testing.T) {
 	up := ou["properties"].(json.Object)
 	testing.expect(t, "a" in up && "b" in up)
 
+	// An array that doesn't say what it holds gets an empty `items`, wherever it is.
+	for raw in ([?]string{
+		`{"type":"object","properties":{"a":{"type":"array"}}}`,
+		`{"type":"object","properties":{"a":{"type":["array","null"]}}}`,
+		`{"type":"object","properties":{"a":{"type":["array","string"]}}}`,
+		`{"type":"object","properties":{"a":{"anyOf":[{"type":"array"},{"type":"string"}]}}}`,
+		`{"type":"object","properties":{"a":{"type":"object","properties":{"b":{"type":"array"}}}}}`,
+	}) {
+		fixed := mcpx_sanitize_input_schema_json(raw, ta)
+		defer delete(fixed, ta)
+		testing.expect(t, strings.contains(fixed, `"items":{}`), fixed)
+	}
+	kept := mcpx_sanitize_input_schema_json(`{"type":"object","properties":{"a":{"type":"array","items":{"type":"string"}}}}`, ta)
+	defer delete(kept, ta)
+	testing.expect(t, strings.contains(kept, `"items":{"type":"string"}`), kept)
+
 	// (d) mcpx_sanitize_tool_object injects default inputSchema if absent.
 	tv, _ := json.parse_string(`{"name":"ping","description":"Ping server"}`, allocator = context.temp_allocator)
 	san_tool := mcpx_sanitize_tool_object(tv.(json.Object), ta)
