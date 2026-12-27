@@ -888,6 +888,13 @@ daemon_launch_thread_turn :: proc(
 	cli_in := len(cli_prompt_override) > 0 ? cli_prompt_override : prompt
 	cli_in = mention_files_for_provider(cli_in, spec.provider) // @file in the form this agent reads (mention_tokens.odin)
 	if len(th.host) == 0 && plugin_skills_in_text(spec) do cli_in = plugin_skills_expand(cli_in) // plugin_agents.odin
+	// Snapshot previous provider's native context telemetry before switching away so round-trip
+	// switches (e.g. Claude -> Gemini -> Claude) subtract accurate prior native occupancy.
+	if prev_p, has_prev := th.last_provider.?; has_prev && prev_p != spec.provider {
+		thread_record_provider_ctx(th, prev_p, th.ctx_used_tokens, th.ctx_window_tokens)
+	}
+	if !defer_sync do agent_defaults_reload()
+	auto_compact := agent_defaults_auto_compact(spec.provider)
 	acp_fresh := acp_launch_prepare(th, spec, cli_in, attachments) // acp_driver.odin
 	bg_swapped, bg_pre_tokens, bg_post_tokens := bg_compact_consume_for_turn(d, th, spec, prompt) // bg_compaction.odin
 	cli_sid, _ := thread_resume_sid(th, spec.provider)
@@ -895,8 +902,10 @@ daemon_launch_thread_turn :: proc(
 	if spec.provider == .Codex do codex_fork_parent_moves_on(d, th.codex_sid) // thread_branch.odin
 	if spec.provider == .Gemini do fork_parent_moves_on(d, th.gemini_sid) // thread_branch.odin
 	prior_lim := (prompt_at >= 0 && prompt_at < len(th.messages) && th.messages[prompt_at].from_user && len(cli_sid) == 0) ? prompt_at : -1
-	effective_prompt := build_effective_prompt(th, spec.provider, cli_in, context.temp_allocator, attachments, prior_lim)
-	readable := handoff_attachments(th, attachments, effective_prompt, acp_fresh) // also the earlier files a handoff names
+	handoff := handoff_build(th, spec.provider, cli_in, context.temp_allocator, attachments, prior_lim, spec.id, auto_compact)
+	effective_prompt := handoff.prompt
+	native_atts := handoff.native_atts // current attachments + carried recent images/PDFs on provider switch
+	readable := handoff_attachments(th, native_atts, effective_prompt, acp_fresh) // also the earlier files a handoff names
 
 	th.running = true
 	now := diri_now_unix()
@@ -911,9 +920,8 @@ daemon_launch_thread_turn :: proc(
 	// adopt it and write the prompt to stdin BEFORE state.json disk write / broadcast so the API
 	// request is already in flight while persistence and checkpoints run.
 	launch_spec := claude_modes_spec(model_resolve_for_launch(spec), th) // claude_modes.odin
-	if !defer_sync do agent_defaults_reload()
 	extra_key := agent_defaults_effective_extra_key(launch_spec.provider, th.extra_args)
-	auto_compact := agent_defaults_auto_compact(launch_spec.provider)
+	auto_compact = agent_defaults_auto_compact(launch_spec.provider)
 	sid, fork := thread_resume_sid(th, launch_spec.provider)
 	if launch_spec.provider == .Claude do claude_session_begin(th) // claude_cli.odin
 	perm := perm_mode_resolved(perm_mode_for_thread(&d.state, th))
@@ -941,7 +949,7 @@ daemon_launch_thread_turn :: proc(
 			daemon_read_job_lines(d, job, 0) // what it said while it waited, or the next line is lost with it
 			// `initialize` was already sent during prewarm; send the user message immediately!
 			live_claude_modes(job, launch_spec.modes)
-			_ = ask_job_send_prompt(job, effective_prompt, turn_key, attachments, cwd)
+			_ = ask_job_send_prompt(job, effective_prompt, turn_key, native_atts, cwd)
 			turn_resume_on_start(d, th, msg_idx, launch_spec, cwd, now)
 
 			if !defer_sync {
@@ -970,7 +978,7 @@ daemon_launch_thread_turn :: proc(
 	}
 
 	if len(th.host) > 0 {
-		daemon_launch_remote_turn(d, th, spec, effective_prompt, msg_idx, now, attachments)
+		daemon_launch_remote_turn(d, th, spec, effective_prompt, msg_idx, now, native_atts)
 		return
 	}
 
@@ -1053,16 +1061,16 @@ daemon_launch_thread_turn :: proc(
 	cua_turn_begin(&d.jobs[len(d.jobs) - 1], launch_spec.effort) // cua_trace.odin
 	turn_resume_on_start(d, th, msg_idx, launch_spec, cwd, now)
 	if is_pi_rpc {
-		pi_job_begin(d, &d.jobs[len(d.jobs) - 1], launch_spec, effective_prompt, acp_fresh, cwd, attachments, pi_resumed)
+		pi_job_begin(d, &d.jobs[len(d.jobs) - 1], launch_spec, effective_prompt, acp_fresh, cwd, native_atts, pi_resumed)
 	} else if launch_spec.provider == .Acp || launch_spec.provider == .Gemini || launch_spec.provider == .Grok {
-		acp_job_begin(d, &d.jobs[len(d.jobs) - 1], effective_prompt, acp_fresh, cwd, launch_spec.effort, attachments, readable)
+		acp_job_begin(d, &d.jobs[len(d.jobs) - 1], effective_prompt, acp_fresh, cwd, launch_spec.effort, native_atts, readable)
 		if launch_spec.provider == .Gemini do gemini_acp_job_setup(&d.jobs[len(d.jobs) - 1], launch_spec, perm_mode_for_thread(&d.state, th)) // gemini_acp.odin
 		if launch_spec.provider == .Grok do grok_acp_job_setup(&d.jobs[len(d.jobs) - 1], launch_spec, perm_mode_for_thread(&d.state, th)) // grok_build.odin
 	} else if launch_spec.provider == .Codex {
-		codex_server_job_begin(d, &d.jobs[len(d.jobs) - 1], launch_spec, effective_prompt, acp_fresh, cwd, attachments, perm_mode_for_thread(&d.state, th))
+		codex_server_job_begin(d, &d.jobs[len(d.jobs) - 1], launch_spec, effective_prompt, acp_fresh, cwd, native_atts, perm_mode_for_thread(&d.state, th))
 	} else if stdin_prompt {
 		job := &d.jobs[len(d.jobs) - 1]
-		_ = ask_job_send_prompt(job, effective_prompt, turn_key, attachments, cwd)
+		_ = ask_job_send_prompt(job, effective_prompt, turn_key, native_atts, cwd)
 		if launch_spec.provider == .Claude do _ = live_claude_ask_commands(job)
 	}
 }

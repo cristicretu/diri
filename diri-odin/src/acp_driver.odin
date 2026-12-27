@@ -241,7 +241,7 @@ acp_launch_prepare :: proc(th: ^Store_Thread, spec: Model_Spec, prompt: string, 
 		if sid, _ := thread_resume_sid(th, .Gemini); len(sid) > 0 {
 			saved_g, saved_f := th.gemini_sid, th.fork_from_sid
 			th.gemini_sid, th.fork_from_sid = "", ""
-			fresh := build_effective_prompt(th, .Gemini, prompt, context.temp_allocator, attachments)
+			fresh := build_effective_prompt(th, .Gemini, prompt, context.temp_allocator, attachments, target_model_id = spec.id)
 			th.gemini_sid, th.fork_from_sid = saved_g, saved_f
 			return fresh
 		}
@@ -249,7 +249,7 @@ acp_launch_prepare :: proc(th: ^Store_Thread, spec: Model_Spec, prompt: string, 
 	if spec.provider == .Grok && len(th.host) == 0 && len(thread_provider_sid(th, .Grok)) > 0 { // grok_build.odin
 		saved_g, saved_a := th.grok_sid, th.acp_sid
 		th.grok_sid, th.acp_sid = "", ""
-		fresh := build_effective_prompt(th, .Grok, prompt, context.temp_allocator, attachments)
+		fresh := build_effective_prompt(th, .Grok, prompt, context.temp_allocator, attachments, target_model_id = spec.id)
 		th.grok_sid, th.acp_sid = saved_g, saved_a
 		return fresh
 	}
@@ -261,7 +261,7 @@ acp_launch_prepare :: proc(th: ^Store_Thread, spec: Model_Spec, prompt: string, 
 	if len(th.acp_sid) == 0 do return ""
 	saved := th.acp_sid
 	th.acp_sid = ""
-	fresh := build_effective_prompt(th, .Acp, prompt, context.temp_allocator, attachments)
+	fresh := build_effective_prompt(th, .Acp, prompt, context.temp_allocator, attachments, target_model_id = spec.id)
 	th.acp_sid = saved
 	return fresh
 }
@@ -1629,6 +1629,7 @@ acp_on_update :: proc(d: ^Daemon, job: ^Daemon_Job, upd: json.Object, line: stri
 			changed := th.ctx_used_tokens != used || (size > 0 && th.ctx_window_tokens != size)
 			th.ctx_used_tokens = used
 			if size > 0 do th.ctx_window_tokens = size
+			thread_record_provider_ctx(th, r.provider, th.ctx_used_tokens, th.ctx_window_tokens)
 			if changed do daemon_broadcast_context(d, th)
 		}
 
@@ -1639,6 +1640,7 @@ acp_on_update :: proc(d: ^Daemon, job: ^Daemon_Job, upd: json.Object, line: stri
 			outp := json_obj_i64(uo, "outputTokens", 0)
 			if inp + outp > 0 && th.ctx_used_tokens == 0 {
 				th.ctx_used_tokens = inp + outp
+				thread_record_provider_ctx(th, r.provider, th.ctx_used_tokens, th.ctx_window_tokens)
 				daemon_broadcast_context(d, th)
 			}
 		}

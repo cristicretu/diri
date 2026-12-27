@@ -412,132 +412,10 @@ prompt_with_attachments :: proc(user_prompt: string, attachments: []string, full
 	strings.write_string(&ax_sb, base)
 	window_ax_append_attachments(&ax_sb, attachments)
 	return strings.to_string(ax_sb)
-	}
-
-HANDOFF_BYTES      :: 24_000 // of conversation in one handoff
-HANDOFF_NEW_BYTES  :: 8_000  // of one message, for the last few
-HANDOFF_OLD_BYTES  :: 1_500  // of one message before those
-HANDOFF_NEW_COUNT  :: 4
-
-// The conversation from message `from` on. When it doesn't fit, the newest messages win and the
-// text says how many are missing; a long message keeps its start and its end.
-handoff_write_turns :: proc(sb: ^strings.Builder, t: ^Store_Thread, from: int, upto := -1) {
-	clip :: proc(s: string, cap: int) -> string {
-		if len(s) <= cap do return s
-		head := utf8_prefix_len(s, cap * 2 / 3)
-		tail := len(s) - cap / 3
-		for tail < len(s) && s[tail] & 0xC0 == 0x80 do tail += 1
-		return fmt.tprintf("%s\n[…]\n%s", s[:head], s[tail:])
-	}
-	parts := make([dynamic]string, 0, 32, context.temp_allocator)
-	left, newer, skipped := HANDOFF_BYTES, 0, 0
-	end := upto >= 0 ? min(upto, len(t.messages)) : len(t.messages)
-	for i := end - 1; i >= from; i -= 1 {
-		m := &t.messages[i]
-		text := strings.trim_space(m.text)
-		if len(text) == 0 && len(m.steps) == 0 && len(m.attachments) == 0 do continue
-		if left <= 0 {
-			skipped += 1
-			continue
-		}
-		one := strings.builder_make(context.temp_allocator)
-		role := m.from_user ? "User" : (len(m.model_id) > 0 ? model_spec_by_id(m.model_id).label : "Assistant")
-		// The files go after the clip, so a long message never loses them.
-		clipped := clip(text, min(left, newer < HANDOFF_NEW_COUNT ? HANDOFF_NEW_BYTES : HANDOFF_OLD_BYTES))
-		fmt.sbprintf(&one, "%s: %s\n", role, prompt_with_attachments(clipped, m.attachments[:], text))
-		if !m.from_user && len(m.steps) > 0 { // what it did, not only what it said
-			strings.write_string(&one, "(It did: ")
-			first := max(0, len(m.steps) - 12)
-			for st, k in m.steps[first:] {
-				if k > 0 do strings.write_string(&one, "; ")
-				strings.write_string(&one, st[:utf8_prefix_len(st, 100)])
-			}
-			strings.write_string(&one, ")\n")
-		}
-		append(&parts, strings.to_string(one))
-		left -= len(strings.to_string(one))
-		newer += 1
-	}
-	if skipped > 0 {
-		fmt.sbprintf(sb, "[%d earlier message%s left out.%s]\n", skipped, skipped == 1 ? " is" : "s are", len(t.host) == 0 ? " diri_read_session can show them." : "")
-	}
-	#reverse for p in parts do strings.write_string(sb, p)
 }
 
-// Builds the effective prompt sent to the chosen CLI.
-// - Same provider with an active native session ID -> returns raw user_prompt (native --resume!).
-// - Switching providers mid-thread (e.g. Claude -> Gemini or Claude -> Codex) ->
-//   automatically packages recent turns as a concise portable handoff so the new model continues seamlessly!
-build_effective_prompt :: proc(
-	t: ^Store_Thread,
-	target_provider: Agent_Provider,
-	user_prompt: string,
-	allocator := context.allocator,
-	attachments: []string = nil,
-	prior_limit := -1,
-) -> string {
-	existing_sid, _ := thread_resume_sid(t, target_provider)
-
-	prompt_with_att := prompt_with_attachments(user_prompt, attachments)
-
-	// Count prior messages (exclude the newly appended user prompt & empty assistant placeholder if already pushed)
-	prior_count := prior_limit >= 0 ? min(prior_limit, len(t.messages)) : len(t.messages)
-	same_provider_resume := len(existing_sid) > 0 && (t.last_provider == nil || t.last_provider == target_provider)
-	if prior_count == 0 || same_provider_resume {
-		return strings.clone(prompt_with_att, allocator)
-	}
-
-	// A model that has been here before only missed what came after its last reply.
-	from := 0
-	if len(existing_sid) > 0 {
-		for i := prior_count - 1; i >= 0; i -= 1 {
-			m := &t.messages[i]
-			if m.from_user || len(m.model_id) == 0 || model_spec_by_id(m.model_id).provider != target_provider do continue
-			from = i + 1
-			break
-		}
-	}
-
-	sb: strings.Builder
-	strings.builder_init(&sb, allocator)
-	if len(existing_sid) > 0 {
-		strings.write_string(&sb, "[Diri mid-thread sync: another model handled turns since your last reply. Recent conversation context:]\n")
-	} else {
-		strings.write_string(&sb, "[Diri mid-thread handoff: continuing an existing conversation from another model. Recent context:]\n")
-	}
-	handoff_write_turns(&sb, t, from, prior_count)
-	strings.write_string(&sb, "\nCurrent user message:\n")
-	strings.write_string(&sb, prompt_with_att)
-	return strings.to_string(sb)
-}
-
-// The turn's attachments plus those of earlier messages (and answered questions) that a prompt
-// names (or that were attached to previous answers in the session), so the agent is given access
-// to every file it is told about. Call before the turn is appended.
-handoff_attachments :: proc(t: ^Store_Thread, attachments: []string, prompts: ..string) -> []string {
-	out := make([dynamic]string, 0, len(attachments) + 4, context.temp_allocator)
-	append(&out, ..attachments)
-	add_if_new :: proc(out: ^[dynamic]string, p: string) {
-		if len(p) == 0 do return
-		for have in out do if have == p do return
-		append(out, strings.clone(p, context.temp_allocator))
-	}
-	for &m in t.messages {
-		for p in m.attachments {
-			if len(p) == 0 do continue
-			for prompt in prompts do if strings.contains(prompt, p) {
-				add_if_new(&out, p)
-				break
-			}
-		}
-		for &a in m.asked {
-			for p in a.attachments {
-				add_if_new(&out, p)
-			}
-		}
-	}
-	return out[:]
-}
+// Smart cross-provider handoff (`handoff_write_turns`, `handoff_build`, `build_effective_prompt`,
+// `handoff_attachments`) lives in handoff.odin.
 
 @(private = "file")
 append_unique_attachment_dirs :: proc(argv: ^[dynamic]cstring, attachments: []string, allocator := context.temp_allocator) {
@@ -1210,7 +1088,7 @@ test_handoff_keeps_attachments :: proc(t: ^testing.T) {
 	append(&th.messages, Store_Message{model_id = strings.clone("gemini-4-neon-high")}) // the turn failed
 	append(&th.messages, Store_Message{from_user = true}) // an image and no text
 	append(&th.messages[2].attachments, strings.clone("/tmp/other/b.png"))
-	append(&th.messages, Store_Message{from_user = true, text = strings.repeat("x", HANDOFF_NEW_BYTES * 2)})
+	append(&th.messages, Store_Message{from_user = true, text = strings.repeat("x", HANDOFF_NEW_BYTES_MAX * 2)})
 	append(&th.messages[3].attachments, strings.clone("/tmp/pasted/c.png"))
 
 	p := build_effective_prompt(&th, .Claude, "what", context.temp_allocator)
@@ -1253,9 +1131,10 @@ test_handoff_keeps_the_newest :: proc(t: ^testing.T) {
 	p := build_effective_prompt(&th, .Gemini, "go on", context.temp_allocator)
 	testing.expect(t, strings.contains(p, "<59>") && strings.contains(p, "<end 59>") && strings.contains(p, "<58>"), "the last messages, start and end")
 	testing.expect(t, strings.contains(p, "Edited src/a.odin"))
-	testing.expect(t, !strings.contains(p, "<0>") && strings.contains(p, "earlier messages are left out"))
+	testing.expect(t, !strings.contains(p, "<0>") && strings.contains(p, "earlier messages omitted (indices 0–"))
+	testing.expect(t, strings.contains(p, `diri_read_session(session_id="t-1", from_index=0, to_index=`))
 	testing.expect(t, strings.index(p, "<58>") < strings.index(p, "<59>") && strings.has_suffix(p, "go on"))
-	testing.expect(t, len(p) < HANDOFF_BYTES + 2000 && utf8.valid_string(p))
+	testing.expect(t, len(p) < HANDOFF_MAX_BYTES + 2000 && utf8.valid_string(p))
 
 	// Claude comes back: only what Gemini did since.
 	th.last_provider = .Gemini

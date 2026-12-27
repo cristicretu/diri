@@ -213,6 +213,40 @@ prompt_image_read_encoded :: proc(path: string, budget: ^int, allocator := conte
 	return mime, enc, true
 }
 
+// Lightweight check that `path` is a readable raster image within size limits, sniffing MIME
+// from only the first 12 bytes so large images are not loaded into memory just to validate.
+prompt_image_sniff_file :: proc(path: string) -> (mime: string, size: i64, ok: bool) {
+	if len(path) == 0 || !attachment_is_image(path) do return "", 0, false
+	fi, serr := os.stat(path, context.temp_allocator)
+	if serr != nil || fi.type == .Directory || fi.size <= 0 || fi.size > PROMPT_IMAGE_MAX_FILE_BYTES {
+		return "", 0, false
+	}
+	f, oerr := os.open(path)
+	if oerr != nil do return "", 0, false
+	defer os.close(f)
+	hdr: [12]u8
+	n, rerr := os.read(f, hdr[:])
+	if rerr != nil || n < 3 do return "", 0, false
+	m := prompt_image_mime_from_bytes(hdr[:n])
+	if len(m) == 0 do return "", 0, false
+	return m, fi.size, true
+}
+
+// Validates that `path` is a readable, uncompressed PDF within size and `max_pages` limits.
+prompt_pdf_validate_file :: proc(path: string, max_pages: int) -> (size: i64, pages: int, ok: bool) {
+	if len(path) == 0 || !attachment_is_pdf(path) || max_pages <= 0 do return 0, 0, false
+	fi, serr := os.stat(path, context.temp_allocator)
+	if serr != nil || fi.type == .Directory || fi.size <= 0 || fi.size > PROMPT_PDF_MAX_FILE_BYTES {
+		return 0, 0, false
+	}
+	raw, rerr := os.read_entire_file(path, context.allocator)
+	if rerr != nil do return 0, 0, false
+	defer delete(raw)
+	est_pages, pok := prompt_pdf_estimate_pages(raw)
+	if !pok || est_pages <= 0 || est_pages > max_pages do return 0, 0, false
+	return fi.size, est_pages, true
+}
+
 // Reads, validates and base64-encodes one PDF file if its page count is known and fits within
 // both `budget` (base64 bytes) and `pages_left` (<= PROMPT_PDF_MAX_PAGES).
 // Caller owns `b64` (allocated with `allocator`).

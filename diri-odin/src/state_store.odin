@@ -399,6 +399,9 @@ Store_Thread :: struct {
 	ctx_window_tokens:       i64,
 	ctx_model:               string,
 	ctx_parts:               string, // what fills it, as Claude last said (context_usage.odin)
+	// Runtime-only per-provider native context snapshots for round-trip handoff budgeting (handoff.odin)
+	provider_ctx_used:       [Agent_Provider]i64,
+	provider_ctx_window:     [Agent_Provider]i64,
 	// Chat on a host (remote_chat.odin): ssh target, host-side checkout ("" = the host finds
 	// the clone of `origin` under $HOME)
 	host:                    string,

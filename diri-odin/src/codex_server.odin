@@ -243,7 +243,7 @@ codex_server_launch_prepare :: proc(th: ^Store_Thread, spec: Model_Spec, prompt:
 	if len(th.host) > 0 || (len(th.codex_sid) == 0 && len(th.codex_fork_from_sid) == 0) do return ""
 	saved_sid, saved_fork := th.codex_sid, th.codex_fork_from_sid
 	th.codex_sid, th.codex_fork_from_sid = "", ""
-	fresh := build_effective_prompt(th, .Codex, prompt, context.temp_allocator, attachments)
+	fresh := build_effective_prompt(th, .Codex, prompt, context.temp_allocator, attachments, target_model_id = spec.id)
 	th.codex_sid, th.codex_fork_from_sid = saved_sid, saved_fork
 	return fresh
 }
@@ -1906,6 +1906,7 @@ cx_on_notification :: proc(d: ^Daemon, job: ^Daemon_Job, method: string, params:
 		if used <= 0 do return
 		th.ctx_used_tokens = used
 		if window > 0 do th.ctx_window_tokens = window
+		thread_record_provider_ctx(th, .Codex, th.ctx_used_tokens, th.ctx_window_tokens)
 		if th.ctx_model != "codex" {
 			delete(th.ctx_model)
 			th.ctx_model = strings.clone("codex")
