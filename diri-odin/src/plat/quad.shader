@@ -619,7 +619,8 @@ STATIC float4 shade(float2 local, float2 screen, float2 uv, float2 half_size, fl
             if ((1.0 - n.y) * sz.y < 1.2) rgb = float3(0.61, 0.61, 0.61);
         } else if (mode < 2.5) {
             float t = uv.y > 0.5 ? n.x : n.y;
-            rgb = saturate(float3(0.955, 0.955, 0.958) - exp(-t * 5.0) * 0.12 - exp(-(1.0 - t) * 7.0) * 0.07 + exp(-pow((t - 0.55) / 0.35, 2.0)) * 0.04);
+            float tm = (t - 0.55) / 0.35;
+            rgb = saturate(float3(0.955, 0.955, 0.958) - exp(-t * 5.0) * 0.12 - exp(-(1.0 - t) * 7.0) * 0.07 + exp(-(tm * tm)) * 0.04);
             if ((uv.y > 0.5 ? n.x * sz.x : n.y * sz.y) < 1.0) rgb = float3(0.72, 0.72, 0.74);
         } else {
             rgb = lerp(color.rgb, border.rgb, n.y);
@@ -627,6 +628,12 @@ STATIC float4 shade(float2 local, float2 screen, float2 uv, float2 half_size, fl
             if ((1.0 - n.y) * sz.y < 1.0) rgb = rgb * 0.88;
         }
         float a = color.a * cov;
+        if (shape.y > 0.0 && mode < 0.5 && border.a > 0.0) {
+            float inner_d = d + shape.y;
+            float bmask = smoothstep(-aa * 0.5, aa * 0.5, inner_d) * cov;
+            float ba = border.a * bmask;
+            return float4(float3(0.68, 0.68, 0.70) * ba + rgb * a * (1.0 - ba), ba + a * (1.0 - ba));
+        }
         return float4(rgb * a, a);
     }
     if (kind > 33.5 && kind < 34.5) { // OS skin Aqua gel (skin.odin, kind 34)
@@ -654,9 +661,16 @@ STATIC float4 shade(float2 local, float2 screen, float2 uv, float2 half_size, fl
         }
         if (variant > 1.5 && variant < 2.5) {
             float x = n.x;
-            float3 rgb = x < 0.46
-                ? lerp(float3(0.24, 0.49, 0.84), float3(0.44, 0.70, 0.95), smoothstep(0.0, 0.46, x))
-                : lerp(float3(0.36, 0.65, 0.93), float3(0.69, 0.91, 1.0), smoothstep(0.0, 0.82, (x - 0.46) / 0.54));
+            float end_d = max(0.0, abs(local.y) - max(0.0, half_size.y - half_size.x)) / max(half_size.x, 1.0);
+            float3 rgb;
+            if (x < 0.46) {
+                rgb = lerp(float3(0.24, 0.49, 0.84), float3(0.44, 0.70, 0.95), smoothstep(0.0, 0.46, x));
+            } else {
+                float u = (x - 0.46) / 0.54;
+                rgb = lerp(float3(0.36, 0.65, 0.93), float3(0.69, 0.91, 1.0), smoothstep(0.0, 0.82, u));
+                rgb = lerp(rgb, float3(0.54, 0.80, 0.97), smoothstep(0.82, 1.0, u));
+            }
+            rgb = lerp(rgb, float3(0.19, 0.42, 0.80), smoothstep(0.35, 1.0, end_d) * 0.55);
             float2 shb = max(float2(half_size.x * 0.42, half_size.y - 2.0), float2(1.0, 1.0));
             float sm = 1.0 - smoothstep(-0.6, 0.6, box(local - float2(-half_size.x * 0.34, 0.0), shb, min(shb.x, shb.y)));
             rgb = lerp(rgb, float3(1.0, 1.0, 1.0), sm * lerp(0.76, 0.22, saturate(x / 0.46)));
@@ -665,26 +679,47 @@ STATIC float4 shade(float2 local, float2 screen, float2 uv, float2 half_size, fl
             float a = color.a * cov;
             return float4(rgb * a, a);
         }
-        bool is_blue = (variant < 0.5) || (variant > 3.5 && local.x >= half_size.x - 22.0);
+        bool is_split = (variant > 3.5);
+        float cap_x = half_size.x - 22.0;
+        bool is_blue = (variant < 0.5) || (is_split && local.x >= cap_x);
         float y = n.y;
-        float pulse = (is_blue && variant < 3.5) ? saturate(uv.y) : 0.0;
+        float pulse = (is_blue && !is_split) ? saturate(uv.y) : 0.0;
         float state = !is_blue ? uv.y : 0.0;
         float3 rgb;
         if (is_blue) {
             float3 top_deep = lerp(float3(0.11, 0.36, 0.80), float3(0.07, 0.30, 0.76), pulse * 0.40);
             float3 waist = lerp(float3(0.24, 0.56, 0.90), float3(0.18, 0.52, 0.94), pulse * 0.40);
             float3 caustic = lerp(float3(0.66, 0.90, 1.0), float3(0.78, 0.96, 1.0), pulse * 0.45);
-            rgb = y < 0.47 ? lerp(top_deep, waist, smoothstep(0.0, 0.47, y)) : lerp(waist * 0.94, caustic, smoothstep(0.0, 0.84, (y - 0.47) / 0.53));
+            if (y < 0.47) {
+                rgb = lerp(top_deep, waist, smoothstep(0.0, 0.47, y));
+            } else {
+                float u = (y - 0.47) / 0.53;
+                rgb = lerp(waist * 0.94, caustic, smoothstep(0.0, 0.84, u));
+                rgb = lerp(rgb, float3(0.52, 0.80, 0.97), smoothstep(0.84, 1.0, u));
+            }
+            float side_d = is_split
+                ? max(0.0, (local.x - (half_size.x - half_size.y)) / max(half_size.y, 1.0))
+                : max(0.0, abs(local.x) - max(0.0, half_size.x - half_size.y)) / max(half_size.y, 1.0);
+            rgb = lerp(rgb, float3(0.11, 0.33, 0.75), smoothstep(0.22, 1.0, side_d) * 0.56);
         } else {
             float3 top_c = state > 1.5 ? float3(0.70, 0.81, 0.94) : (state > 0.5 ? float3(0.80, 0.88, 0.97) : float3(0.83, 0.83, 0.85));
             float3 waist_c = state > 1.5 ? float3(0.66, 0.79, 0.94) : (state > 0.5 ? float3(0.84, 0.91, 0.98) : float3(0.88, 0.88, 0.90));
             float3 bot_c = state > 1.5 ? float3(0.85, 0.93, 1.0) : (state > 0.5 ? float3(0.95, 0.98, 1.0) : float3(0.99, 0.99, 1.0));
-            rgb = y < 0.47 ? lerp(top_c, waist_c, smoothstep(0.0, 0.47, y)) : lerp(waist_c, bot_c, smoothstep(0.0, 0.82, (y - 0.47) / 0.53));
+            if (y < 0.47) {
+                rgb = lerp(top_c, waist_c, smoothstep(0.0, 0.47, y));
+            } else {
+                float u = (y - 0.47) / 0.53;
+                rgb = lerp(waist_c, bot_c, smoothstep(0.0, 0.82, u));
+                rgb = lerp(rgb, state > 0.5 ? float3(0.80, 0.88, 0.96) : float3(0.85, 0.85, 0.87), smoothstep(0.84, 1.0, u));
+            }
         }
         float inset_x = min(half_size.y * 0.30, 3.8);
         float2 cap_hb = max(float2(half_size.x - inset_x, half_size.y * 0.42), float2(1.0, 1.0));
         float cap_m = (1.0 - smoothstep(-0.6, 0.6, box(local - float2(0.0, -half_size.y * 0.46), cap_hb, min(max(shape.x - 2.0, 1.0), min(cap_hb.x, cap_hb.y))))) * (1.0 - smoothstep(0.40, 0.46, y));
         rgb = lerp(rgb, float3(1.0, 1.0, 1.0), cap_m * lerp(is_blue ? 0.90 : 0.96, is_blue ? 0.24 : 0.36, saturate(y / 0.43)));
+        if (is_split && abs(local.x - cap_x) < 0.6) {
+            rgb = lerp(rgb, float3(0.42, 0.54, 0.74), 0.88);
+        }
         float bmask = smoothstep(-aa * 0.5, aa * 0.5, d + max(shape.y, 1.0)) * cov;
         float3 bcol = is_blue ? lerp(float3(0.18, 0.34, 0.64), float3(0.38, 0.49, 0.60), y) : (state > 0.5 ? lerp(float3(0.34, 0.50, 0.72), float3(0.46, 0.60, 0.78), y) : lerp(float3(0.48, 0.48, 0.50), float3(0.60, 0.60, 0.62), y));
         rgb = lerp(rgb, bcol, bmask * 0.94);
@@ -698,7 +733,11 @@ STATIC float4 shade(float2 local, float2 screen, float2 uv, float2 half_size, fl
         float stripe = smoothstep(0.24, 0.76, 0.5 + 0.5 * sin(s * 6.28318531));
         float3 rgb = lerp(lerp(float3(0.89, 0.95, 1.0), float3(0.97, 0.99, 1.0), y), lerp(float3(0.22, 0.54, 0.92), float3(0.44, 0.76, 0.98), y), stripe);
         rgb = lerp(rgb, float3(1.0, 1.0, 1.0), (1.0 - smoothstep(0.05, 0.48, y)) * smoothstep(0.0, 0.14, y) * 0.62);
+        float wy = (y - 0.50) / 0.12;
+        float waist = exp(-(wy * wy));
+        rgb = rgb * (1.0 - waist * 0.10);
         rgb = lerp(rgb, float3(0.74, 0.93, 1.0), smoothstep(0.58, 0.90, y) * (1.0 - smoothstep(0.90, 1.0, y)) * 0.42);
+        rgb = rgb * (1.0 - exp(-y * sz.y * 0.9) * 0.18);
         float bmask = smoothstep(-aa * 0.5, aa * 0.5, d + 1.0) * cov;
         rgb = lerp(rgb, lerp(float3(0.48, 0.52, 0.58), float3(0.64, 0.66, 0.70), y), bmask * 0.92);
         float a = color.a * cov;

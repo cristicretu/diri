@@ -725,7 +725,8 @@ static inline float4 diri_shade(
             float t = in.uv.y > 0.5 ? n.x : n.y;
             float left_sh = exp(-t * 5.0) * 0.12;
             float right_sh = exp(-(1.0 - t) * 7.0) * 0.07;
-            float mid_hi = exp(-pow((t - 0.55) / 0.35, 2.0)) * 0.04;
+            float tm = (t - 0.55) / 0.35;
+            float mid_hi = exp(-(tm * tm)) * 0.04;
             rgb = saturate(float3(0.955, 0.955, 0.958) - left_sh - right_sh + mid_hi);
             float edge_px = (in.uv.y > 0.5 ? n.x * sz.x : n.y * sz.y);
             if (edge_px < 1.0) rgb = float3(0.72, 0.72, 0.74);
@@ -910,7 +911,8 @@ static inline float4 diri_shade(
         // Cylindrical Aqua glass upper reflection + mid refractive waist + lower sky caustic
         float top_gloss = (1.0 - smoothstep(0.05, 0.48, y)) * smoothstep(0.0, 0.14, y);
         rgb = mix(rgb, float3(1.0), top_gloss * 0.62);
-        float waist = exp(-pow((y - 0.50) / 0.12, 2.0));
+        float wy = (y - 0.50) / 0.12;
+        float waist = exp(-(wy * wy));
         rgb *= (1.0 - waist * 0.10);
         float bot_glow = smoothstep(0.58, 0.90, y) * (1.0 - smoothstep(0.90, 1.0, y));
         rgb = mix(rgb, float3(0.74, 0.93, 1.00), bot_glow * 0.42);

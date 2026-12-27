@@ -250,13 +250,15 @@ static Line g_lines[LINE_CAP];
 static plat_mutex g_text_mu = PLAT_MUTEX_INIT;
 static uint32_t g_term_font_gen = 1;
 static uint32_t g_code_font_gen = 1;
+static uint32_t g_ui_font_gen = 1;
 
 static uint64_t line_hash(const char *s, int32_t len, float pt, int32_t style) {
     uint64_t h = 14695981039346656037ULL;
     h = (h ^ (uint64_t)(uint32_t)(pt * 8.0f + 0.5f)) * 1099511628211ULL;
     h = (h ^ (uint64_t)(uint32_t)style) * 1099511628211ULL;
     if (style == 10) h = (h ^ (uint64_t)g_term_font_gen) * 1099511628211ULL;
-    if (style == 3)  h = (h ^ (uint64_t)g_code_font_gen) * 1099511628211ULL;
+    else if (style == 3) h = (h ^ (uint64_t)g_code_font_gen) * 1099511628211ULL;
+    else if (style != 6 && style != 7) h = (h ^ (uint64_t)g_ui_font_gen) * 1099511628211ULL;
     for (int32_t i = 0; i < len; i++) h = (h ^ (uint8_t)s[i]) * 1099511628211ULL;
     return h ? h : 1;
 }
@@ -352,7 +354,16 @@ void diri_os_set_code_font(const char *family) {
     if (changed) diri_os_request_render();
 }
 
-void diri_os_set_ui_font(const char *family) { (void)family; }
+void diri_os_set_ui_font(const char *family) {
+    plat_lock(&g_text_mu);
+    bool changed = txt_set_ui_font(family);
+    if (changed) {
+        g_ui_font_gen++;
+        atlas_reset();
+    }
+    plat_unlock(&g_text_mu);
+    if (changed) diri_os_request_render();
+}
 void diri_os_set_custom_traffic_lights(bool custom) { (void)custom; }
 
 int32_t diri_os_list_fonts(char *out_buf, int32_t cap) {

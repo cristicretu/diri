@@ -130,6 +130,58 @@ chrome_draw :: proc(dl: ^Draw_List, th: ^Theme, width: f32) {
 	old := dl.clip
 	dl.clip = {}
 	defer dl.clip = old
+	sp := theme_skin(th)
+	if sp.traffic_style == .Aqua_Orb {
+		hov_any := g_chrome.hover != .None || g_chrome.pressed != .None
+		inactive_f: f32 = (g_chrome.active || hov_any) ? 0.0 : 1.0
+		diam := (sp.traffic_orb_diam > 0 ? sp.traffic_orb_diam : 15.5) / z
+		r_half := diam * 0.5
+		for i in 0 ..< n {
+			b, r := g_chrome.order[i], rects[i]
+			if b == .None do continue
+			cx, cy := r.x + r.w * 0.5, r.y + r.h * 0.5
+			if g_chrome.kind == .Linux {
+				w := CAPTION_W_LINUX / z
+				cx = g_chrome.left ? r.x + r.w - w * 0.5 : r.x + w * 0.5
+			}
+			fill, rim, sym: Color
+			switch b {
+			case .Close:
+				fill, rim, sym = rgba_hex(0xEE4B44), rgba_hex(0x8E251F), Color{0.18, 0.08, 0.06, 0.80}
+			case .Minimize:
+				fill, rim, sym = rgba_hex(0xF6B635), rgba_hex(0x9A6A16), Color{0.34, 0.22, 0.02, 0.82}
+			case .Maximize:
+				fill, rim, sym = rgba_hex(0x66C949), rgba_hex(0x2F791F), Color{0.06, 0.28, 0.04, 0.82}
+			case .None:
+				continue
+			}
+			orb_r := Rect{cx - r_half, cy - r_half, diam, diam}
+			draw_shadow(dl, orb_r, r_half, 2.0, 0.9, Color{0, 0, 0, 0.24})
+			draw_push(dl, Quad{
+				x = orb_r.x, y = orb_r.y, w = orb_r.w, h = orb_r.h,
+				r = fill[0], g = fill[1], b = fill[2], a = 1.0,
+				border_r = rim[0], border_g = rim[1], border_b = rim[2], border_a = 1.0,
+				corner_radius = r_half,
+				kind = QUAD_SKIN_GEL,
+				u0 = 3.0, v0 = inactive_f, u1 = 3.0, v1 = inactive_f,
+			})
+			if hov_any {
+				bar_w := diam * 0.48
+				bar_t := max(1.3 / z, diam * 0.105)
+				switch b {
+				case .Close:
+					draw_ui_icon(dl, .X_Close, cx, cy, diam * 0.56, sym)
+				case .Minimize:
+					draw_rect(dl, Rect{cx - bar_w * 0.5, cy - bar_t * 0.5, bar_w, bar_t}, sym, 0.5)
+				case .Maximize:
+					draw_rect(dl, Rect{cx - bar_w * 0.5, cy - bar_t * 0.5, bar_w, bar_t}, sym, 0.5)
+					draw_rect(dl, Rect{cx - bar_t * 0.5, cy - bar_w * 0.5, bar_t, bar_w}, sym, 0.5)
+				case .None:
+				}
+			}
+		}
+		return
+	}
 	for i in 0 ..< n {
 		b, r := g_chrome.order[i], rects[i]
 		hov, down := g_chrome.hover == b, g_chrome.pressed == b
