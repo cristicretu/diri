@@ -35,7 +35,6 @@ if "--input-format" not in args:
 open(os.environ["HOME"] + "/argv.log", "a").write(json.dumps(args) + "\n")
 def out(o): sys.stdout.write(json.dumps(o, separators=(",", ":")) + "\n"); sys.stdout.flush()
 first = sys.stdin.readline()
-while '"control_request"' in first[:40]: first = sys.stdin.readline()  # Diri's own requests can come before the message
 sid = args[args.index("--resume") + 1] if "--resume" in args else "s-%d" % os.getpid()
 out({"type": "system", "subtype": "init", "session_id": sid})
 out({"type": "stream_event", "event": {"type": "message_start"}})

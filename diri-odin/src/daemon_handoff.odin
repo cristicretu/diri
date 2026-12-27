@@ -329,6 +329,7 @@ daemon_handoff_exec :: proc(d: ^Daemon, exe: string, force := false) -> (err: st
 	tr_flush(d, true) // what the next daemon reads about turns that were cut off
 	_ = daemon_greet_tick(d, all = true) // the next daemon takes every connection for greeted
 	side_daemon_end(d) // side_chat_daemon.odin: asked again from the app
+	suggest_claude_cancel(d) // suggest_claude.odin
 	daemon_out_drain_before_exec(d) // daemon_out.odin; leftovers travel as "tx"
 	dterm_handoff_park() // dterm_daemon.odin: the terminal thread saves and stops (unparked if exec fails)
 

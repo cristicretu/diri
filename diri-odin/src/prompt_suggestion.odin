@@ -77,8 +77,8 @@ prompt_suggestion_draw :: proc(dl: ^Draw_List, r: Rect, text: string, th: ^Theme
 
 // Only request predictions for interactive local chats. Recheck on delivery because a
 // queued follow-up or a pending question takes priority over a prediction.
-// A prediction is one more request that reads the whole conversation, nearly all of it from the
-// cache the reply just filled (docs/bench.md has what that costs).
+// Claude's come from a small request of their own (suggest_claude.odin). Codex's is one more request that
+// reads the whole conversation, nearly all of it from the cache.
 prompt_suggestion_enabled :: proc(d: ^Daemon, th: ^Store_Thread, provider: Agent_Provider = .Acp) -> bool {
 	if !prompt_suggestion_provider_on(&d.state.prefs, provider) do return false
 	return len(d.clients) > 0 && len(th.host) == 0 && len(th.parent_id) == 0 && !th.closed_bg &&
@@ -96,36 +96,26 @@ prompt_suggestion_provider_on :: proc(p: ^Store_Prefs, provider: Agent_Provider)
 	return true
 }
 
-// Claude's switch changed. A Claude process asks for predictions or not once, when it starts (the
-// CLI has no supported way to change it later), so a warm one that asked otherwise is ended. Off:
-// a running one is not held open for its prediction, and one that still comes is not shown.
-prompt_suggestion_prefs_changed :: proc(d: ^Daemon, before: Store_Prefs) {
-	if d.prewarm.active && d.prewarm.suggest != d.state.prefs.prompt_suggestions do prewarm_clear(d) // daemon_prewarm.odin
-	if before.prompt_suggestions && !d.state.prefs.prompt_suggestions {
-		for &job in d.jobs {
-			if job.provider != .Claude do continue
-			job.live.suggest = false
-			delete(job.live.suggestion)
-			job.live.suggestion = ""
-			if !job.live.await_suggestion do continue
-			job.live.await_suggestion = false
-			if job.live.idle && job.live.bg == 0 && live_unread(&job) == 0 do ask_job_close_stdin(&job)
-		}
-	}
+prompt_suggestion_emit :: proc(d: ^Daemon, job: ^Daemon_Job, raw: string) {
+	if job.stopped_by_user || job.limit.hit || live_unread(job) > 0 do return
+	i := store_find_thread(&d.state, job.thread_id)
+	if i < 0 || !prompt_suggestion_fits(d, &d.state.threads[i], job.provider, job.msg_idx) do return
+	prompt_suggestion_send(d, job.thread_id, job.msg_idx, raw)
 }
 
-prompt_suggestion_emit :: proc(d: ^Daemon, job: ^Daemon_Job, raw: string) {
+// Whether a prediction made after the reply at `msg_idx` still has a place in the composer.
+prompt_suggestion_fits :: proc(d: ^Daemon, th: ^Store_Thread, provider: Agent_Provider, msg_idx: int) -> bool {
+	if !prompt_suggestion_enabled(d, th, provider) || th.running || len(th.last_error) > 0 do return false
+	return msg_idx >= 0 && msg_idx == len(th.messages) - 1 && !th.messages[msg_idx].from_user
+}
+
+prompt_suggestion_send :: proc(d: ^Daemon, thread_id: string, msg_idx: int, raw: string) {
 	s := prompt_suggestion_text(raw)
-	if len(s) == 0 || job.stopped_by_user || job.limit.hit || live_unread(job) > 0 do return
-	i := store_find_thread(&d.state, job.thread_id)
-	if i < 0 do return
-	th := &d.state.threads[i]
-	if !prompt_suggestion_enabled(d, th, job.provider) || th.running || len(th.last_error) > 0 do return
-	if job.msg_idx < 0 || job.msg_idx != len(th.messages)-1 || th.messages[job.msg_idx].from_user do return
+	if len(s) == 0 do return
 	sb := strings.builder_make(context.temp_allocator)
 	strings.write_string(&sb, `{"ev":"prompt_suggestion","thread_id":`)
-	json_write_str(&sb, job.thread_id)
-	fmt.sbprintf(&sb, `,"msg_idx":%d,"text":`, job.msg_idx)
+	json_write_str(&sb, thread_id)
+	fmt.sbprintf(&sb, `,"msg_idx":%d,"text":`, msg_idx)
 	json_write_str(&sb, s)
 	strings.write_byte(&sb, '}')
 	for &c in d.clients do if daemon_client_hears(&c) do _ = daemon_send_line(c.fd, strings.to_string(sb))

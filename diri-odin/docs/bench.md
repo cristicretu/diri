@@ -144,9 +144,8 @@ What changed in PR #1311:
 - **Claude prompt suggestions opt-in (`B3`)**: `Store_Prefs.prompt_suggestions` (default `false`)
   gates `.Claude` follow-up suggestions (`src/prompt_suggestion.odin`, `src/daemon.odin`),
   removing the extra full-context `[SUGGESTION MODE]` turn (+14.5 K tokens) and 5 s process linger
-  on every prompt. Codex and ACP suggestions stay on. **On by default again since 2026-12-27**, with a
-  switch in Settings › General › Agents: see "What a suggested next message costs" below. `B3` counts
-  characters, so it goes back up by that request; what is billed is nearly all cache reads.
+  on every prompt. Codex and ACP suggestions stay on. **On by default again since 2026-12-27**, asked
+  of a small model instead: see "What a suggested next message costs" below.
 - **First-word latency (`A4`)**: `src/daemon_posix.c` sets
   `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1` and `DISABLE_AUTOUPDATER=1` (when unset) on `claude`
   spawn, and `src/daemon_prewarm.odin` pre-warms one local Claude `stream-json` process (running
@@ -1035,19 +1034,24 @@ What changed:
 
 ## What a suggested next message costs (2026-12-27)
 
-Real Claude Code 2.1.354 with Diri's flags, Opus 5.6, made-up files in a scratch folder. The cost is
-`get_usage`'s session total after the suggestion minus `result.total_cost_usd`, both the CLI's own
-numbers at API list prices.
+After a Claude reply Diri asks Sonnet, in a small process of its own, and gives it only the end of the
+chat (`src/suggest_claude.odin`). Claude Code's own suggestions (`promptSuggestions`) were measured first
+and not used. Real Claude Code 2.1.354, the CLI's own cost at API list prices:
 
-| Chat | Context | Cost | Arrived after the reply |
+| Who suggests | It reads | Cost | Time |
 |---|---|---|---|
-| Small, replies 2 and 3 | ~30K | $0.0090, $0.0092 | 1.1 s, 1.2 s |
-| Large, replies 2 and 3 | ~140K | $0.0311, $0.0314 | 2.5 s, 1.2 s |
+| Claude Code, Opus 5.6, ~30K chat | the whole chat, 98% from the cache | $0.0090, $0.0092 | 1.1 s, 1.2 s |
+| Claude Code, Opus 5.6, ~140K chat | the whole chat, 99.5% from the cache | $0.0311, $0.0314 | 2.5 s, 1.2 s |
+| **Sonnet 5.6, short chat** | 1.2K to 1.3K tokens | $0.0025 to $0.0027 | 0.7 s |
+| **Sonnet 5.6, the most it is ever given** | 3.4K tokens | $0.0068 | 0.9 s |
+| Haiku 5.5, 26 real chats | the same | $0.0002 | 1.4 s |
 
-- 98% (small) to 99.5% (large) of the input is read from the cache the reply just filled. The rest is
-  about 540 new tokens in and 10-15 out: about $0.20 per million tokens of context plus $0.003.
-- It is one more cached request, so its share shrinks as a reply takes more steps. These replies were
-  one small edit each: $0.027 and $0.030 in the small chat, $0.073 and $0.076 in the large one.
-- After a chat's first reply, two of four small chats got one; all four paid about $0.01. The large chat
-  wasn't charged for one after its first reply.
-- Diri's usage page doesn't count them: Claude's transcripts, which it reads, leave them out.
+- Sonnet's price doesn't grow with the chat. Over 26 real chats of any length it was $0.0036 on average
+  and $0.0055 at most.
+- Its time is the CLI's own; in the app a suggestion came 1.3 s and 1.5 s after the reply.
+- Haiku is 18 times cheaper still, but added requests nobody made and once sent its reasoning along.
+  Sonnet kept to what the reply had offered, or said nothing.
+- The process loads no tools, MCP servers, hooks, skills or CLAUDE.md, and doesn't write its prompt to the
+  cache: nothing reads it again, and a one-hour write costs twice as much as plain input.
+- Diri's usage page doesn't count them: Claude keeps no transcript of such a call.
+- Codex still suggests with the chat's own model and the whole chat (`thread/sample`).

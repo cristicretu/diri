@@ -29,7 +29,7 @@ import json, os, queue, re, subprocess, sys, threading, time
 if "--input-format" not in sys.argv:  # title job
     print("Fake title"); sys.exit(0)
 open(os.path.join(os.environ["HOME"], "argv.log"), "a").write("%%d %%s\n" %% (os.getpid(), json.dumps(sys.argv[1:])))
-msgs, subs, eof, ids, background, suggest = [], [], [False], [0], set(), [False]
+msgs, subs, eof, ids, background = [], [], [False], [0], set()
 lock = threading.Lock()
 def out(**o): sys.stdout.write(json.dumps(o, separators=(",", ":")) + "\n"); sys.stdout.flush()
 def nid(p): ids[0] += 1; return "%%s_%%06d" %% (p, ids[0])
@@ -43,7 +43,6 @@ def read():
         with lock:
             if o["type"] == "user": msgs.append((o.get("uuid", ""), o["message"]["content"][0]["text"], o.get("priority", "next")))
             elif o["type"] == "control_request":
-                if o["request"].get("promptSuggestions"): suggest[0] = True
                 if o["request"]["subtype"] == "background_tasks": background.add(o["request"].get("tool_use_id"))
                 out(type="control_response", response={"subtype": "success", "request_id": o["request_id"], "response": {}})
     eof[0] = True
@@ -57,7 +56,6 @@ def result(uuids, origin=None, error=None):
     if origin: o["origin"] = {"kind": origin}
     if error: o["terminal_reason"] = error
     out(**o)
-    if suggest[0] and not origin and not error: out(type="prompt_suggestion", suggestion="Go on", session_id="sess-live")
 def take():
     with lock: return msgs.pop(0) if msgs else None
 def replay(m): out(type="user", message={"role": "user", "content": [{"type": "text", "text": m[1]}]}, parent_tool_use_id=None, uuid=m[0], isReplay=True)

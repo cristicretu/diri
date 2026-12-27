@@ -1097,41 +1097,6 @@ test_live_codex_send_during_sample :: proc(t: ^testing.T) {
 	testing.expect(t, r.sample_id == 0 && r.turn_open && job.stdin_fd > 0 && !job.live.idle)
 }
 
-@(test)
-test_live_claude_prompt_suggestion :: proc(t: ^testing.T) {
-	defer free_all(context.temp_allocator)
-	l: Live_Test
-	th, job := live_test_begin(&l)
-	defer live_test_end(&l)
-	c: Daemon_Client
-	peer := ac_connect(&c)
-	if !testing.expect(t, peer >= 0) do return
-	defer daemon_client_destroy(&c)
-	defer ac_disconnect(&c, peer)
-	append(&l.d.clients, Daemon_Client_Conn{fd = peer})
-	defer delete(l.d.clients)
-
-	l.d.state.prefs.prompt_suggestions = false
-	testing.expect(t, !prompt_suggestion_enabled(&l.d, th, .Claude))
-	l.d.state.prefs.prompt_suggestions = true
-	job.live.suggest = prompt_suggestion_enabled(&l.d, th, .Claude)
-	testing.expect(t, live_claude_ask_commands(job))
-	testing.expect(t, strings.contains(live_test_written(&l), `"promptSuggestions":true`))
-	hint :: `{"type":"prompt_suggestion","suggestion":"Review the diff","session_id":"s-1"}`
-	feed(&l, replay("m-one"), says("Done."), hint, TURN_OVER)
-	testing.expect(t, job.live.idle && job.live.await_suggestion && !th.running)
-	live_sync_thread(&l.d, th)
-	testing.expect(t, job.stdin_fd > 0 && !th.background, "done, not working, while the suggestion is on its way")
-	_ = daemon_client_poll(&c)
-	if !testing.expect_value(t, len(c.state.threads), 1) do return
-	testing.expect_value(t, c.state.threads[0].suggestion, "")
-	feed(&l, hint)
-	_ = daemon_client_poll(&c)
-	testing.expect_value(t, c.state.threads[0].suggestion, "Review the diff")
-	testing.expect_value(t, th.messages[1].text, "Done.")
-	testing.expect(t, job.stdin_fd < 0 && !job.live.await_suggestion)
-}
-
 // A Claude started while you typed (daemon_prewarm.odin) has already said something, and only then is
 // the message read. The line that says so must not be joined to what was said before.
 @(test)
@@ -1224,53 +1189,6 @@ test_live_codex_suggestion_switch_off :: proc(t: ^testing.T) {
 	th.running = false
 	testing.expect(t, !prompt_suggestion_enabled(&l.d, th, .Codex))
 	testing.expect(t, prompt_suggestion_enabled(&l.d, th, .Gemini) && prompt_suggestion_enabled(&l.d, th))
-}
-
-// Claude's switch turned off while its process waits for a prediction: the process is let go at
-// once, a prediction that still arrives is not shown, and the next process is not asked for one.
-@(test)
-test_live_claude_suggestion_switch_off_midway :: proc(t: ^testing.T) {
-	defer free_all(context.temp_allocator)
-	l: Live_Test
-	th, job := live_test_begin(&l)
-	defer live_test_end(&l)
-	c: Daemon_Client
-	peer := ac_connect(&c)
-	if !testing.expect(t, peer >= 0) do return
-	defer daemon_client_destroy(&c)
-	defer ac_disconnect(&c, peer)
-	append(&l.d.clients, Daemon_Client_Conn{fd = peer})
-	defer delete(l.d.clients)
-
-	l.d.state.prefs.prompt_suggestions = true
-	job.live.suggest = prompt_suggestion_enabled(&l.d, th, .Claude)
-	feed(&l, replay("m-one"), says("Done."), TURN_OVER)
-	testing.expect(t, job.live.await_suggestion && job.stdin_fd > 0, "held open for its prediction")
-
-	daemon_handle_client_line(&l.d, -1, `{"op":"save_prefs","prefs":{"prompt_suggestions":false}}`)
-	testing.expect(t, !l.d.state.prefs.prompt_suggestions)
-	testing.expect(t, !job.live.await_suggestion && !job.live.suggest)
-	testing.expect(t, job.stdin_fd < 0, "let go without waiting")
-	feed(&l, `{"type":"prompt_suggestion","suggestion":"Review the diff","session_id":"s-1"}`)
-	_ = daemon_client_poll(&c)
-	if testing.expect_value(t, len(c.state.threads), 1) do testing.expect_value(t, c.state.threads[0].suggestion, "")
-	testing.expect(t, !prompt_suggestion_enabled(&l.d, th, .Claude))
-}
-
-// Off before the reply ends: the result does not hold the process for a prediction.
-@(test)
-test_live_claude_suggestion_off_before_result :: proc(t: ^testing.T) {
-	defer free_all(context.temp_allocator)
-	l: Live_Test
-	th, job := live_test_begin(&l)
-	defer live_test_end(&l)
-	l.d.state.prefs.prompt_suggestions = true
-	job.live.suggest = prompt_suggestion_enabled(&l.d, th, .Claude)
-	feed(&l, replay("m-one"), says("Done."))
-	daemon_handle_client_line(&l.d, -1, `{"op":"save_prefs","prefs":{"prompt_suggestions":false}}`)
-	feed(&l, TURN_OVER)
-	testing.expect(t, !job.live.await_suggestion)
-	testing.expect(t, job.stdin_fd < 0, "ends as a turn without suggestions does")
 }
 
 @(private = "file")

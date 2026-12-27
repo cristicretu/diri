@@ -492,7 +492,6 @@ import json, os, sys, time
 D = os.environ["FAKE_DIR"]
 if "--input-format" not in sys.argv: print("Fake title"); sys.exit(0)
 first = json.loads(sys.stdin.readline())
-while first.get("type") == "control_request": first = json.loads(sys.stdin.readline())  # Diri's own can come first
 text = first["message"]["content"]
 if not isinstance(text, str): text = " ".join(b.get("text", "") for b in text)
 word = text.split("\n")[-1].strip()[:60]

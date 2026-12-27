@@ -63,7 +63,7 @@ To always send straight away, set **Follow-up messages** to **Send now** in Sett
 
 After a reply from Claude or Codex, an empty box can show a suggested next message in grey. <kbd>Tab</kbd> or <kbd>→</kbd> puts it in the box, where you can edit it before sending. <kbd>Esc</kbd> hides it.
 
-Each suggestion counts toward that agent's usage. To turn them off, go to Settings › General › Agents and switch off **Suggest next message** under Claude or Codex.
+Each suggestion counts toward that agent's usage. Claude's are written by Sonnet, which reads only the end of the chat, so they cost very little even in a long one. To turn them off, go to Settings › General › Agents and switch off **Suggest next message** under Claude or Codex.
 
 ## Tag another agent
 

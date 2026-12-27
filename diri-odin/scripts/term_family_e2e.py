@@ -67,7 +67,6 @@ def run_mcp(tag, tool, a):
 if chat:
     record("chat")
     first = json.loads(sys.stdin.readline())
-    while first.get("type") == "control_request": first = json.loads(sys.stdin.readline())  # Diri's own can come first
     text = json.dumps(first)
     def out(o): sys.stdout.write(json.dumps(o, separators=(",", ":")) + "\n"); sys.stdout.flush()
     out({"type": "system", "subtype": "init", "session_id": "sess-" + str(os.getpid())})
