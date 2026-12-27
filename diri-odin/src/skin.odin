@@ -75,6 +75,7 @@ Skin_Spec :: struct {
 	selection_style:     Skin_Selection_Style,
 	traffic_style:       Skin_Traffic_Style,
 	opaque_window:       bool, // Disables modern frosted translucency / Liquid Glass / composer blur
+	owns_palette:        bool, // Skin owns its full OS color palette (hides conflicting Mode/Theme/Tint controls)
 	flush_sheet:         bool, // Flush classic panes separated by 1px dividers (no floating sheet gap)
 	always_scrollbars:   bool, // Classic non-overlay always-visible scrollbars when overflowing
 	etched_chrome_text:  bool, // Subtle 0 1px 0 white etch under chrome headers
@@ -144,6 +145,7 @@ SKIN_SPECS := [Skin_Id]Skin_Spec {
 		selection_style    = .Full_Row_Gloss,
 		traffic_style      = .Aqua_Orb,
 		opaque_window      = true,
+		owns_palette       = true,
 		flush_sheet        = true,
 		always_scrollbars  = true,
 		etched_chrome_text = true,
@@ -537,6 +539,43 @@ skin_draw_menu_row :: proc(dl: ^Draw_List, r: Rect, th: ^Theme, active: bool, fa
 		return true
 	}
 	return skin_draw_selection_row(dl, r, sp.row_radius, th)
+}
+
+// Draws a crisp secondary sub-toolbar strip (Browser, Phone, Diff/Files, Plugin toolbars).
+skin_draw_toolbar_strip :: proc(dl: ^Draw_List, r: Rect, th: ^Theme) -> bool {
+	sp := theme_skin(th)
+	if sp.chrome_material == .Flat do return false
+	_ = skin_draw_chrome_backdrop(dl, r, th, 0, 0)
+	draw_rect(dl, Rect{r.x, r.y + r.h - 1.0, r.w, 1.0}, sp.divider)
+	return true
+}
+
+// Draws a skin-styled tab / segment button (Blue Gel when active, Clear Gel when inactive/hovered).
+skin_draw_tab :: proc(dl: ^Draw_List, r: Rect, active, hovered: bool, th: ^Theme, radius: f32 = -1.0) -> bool {
+	sp := theme_skin(th)
+	if sp.button_style == .Flat do return false
+	rad := radius >= 0 ? radius : r.h * 0.5
+	if active {
+		return skin_draw_button(dl, r, rad, th, .Primary, hovered, false, -1.0)
+	}
+	return skin_draw_button(dl, r, rad, th, .Secondary, hovered, false, -1.0)
+}
+
+// High-contrast label color for skin-styled tabs/segments (crisp white on active Blue Gel, dark ink on Clear Gel).
+skin_tab_fg :: #force_inline proc(th: ^Theme, active, hovered: bool, fallback: Color) -> Color {
+	sp := theme_skin(th)
+	if sp.button_style == .Flat do return fallback
+	if active do return sp.selection_fg
+	return hovered ? th.text : th.text_secondary
+}
+
+// Outer frame for segmented controls (Interact|Pin, Unified|Split, Last turn|Uncommitted|Branch|Commits).
+skin_draw_segmented_bar :: proc(dl: ^Draw_List, r: Rect, th: ^Theme) -> bool {
+	sp := theme_skin(th)
+	if sp.button_style == .Flat do return false
+	rad := min(r.h * 0.5, 6.0)
+	draw_rect(dl, r, Color{0, 0, 0, 0.04}, rad, Color{0.68, 0.68, 0.70, 0.85}, 1.0)
+	return true
 }
 
 // Draws a glossy Aqua jewel orb dot (e.g. recording dot or status jewel) reusing Kind 34 variant 3.

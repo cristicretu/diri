@@ -1255,18 +1255,22 @@ diff_view_draw_header :: proc(dl: ^Draw_List, th: ^Theme, right, y, h, mx, my: f
 	}
 	ch: f32 = 26
 	r := Rect{right - total, y + (h - ch) * 0.5, total, ch}
-	draw_rect(dl, r, th.hover_fill, ch * 0.5, th.border, 1.0)
+	seg_sk := skin_draw_segmented_bar(dl, r, th)
+	if !seg_sk do draw_rect(dl, r, th.hover_fill, ch * 0.5, th.border, 1.0)
 	x := r.x + pad
 	for i in 0 ..< 4 {
 		tr := Rect{x, r.y + pad, ws[i], ch - pad * 2}
 		v.tab_r[i] = tr
 		sel := Diff_Scope(i) == v.scope
-		if sel {
+		hov := !blocked && rect_contains(tr, mx, my)
+		if seg_sk {
+			_ = skin_draw_tab(dl, tr, sel, hov, th, 4.0)
+		} else if sel {
 			draw_rect(dl, tr, th.dark ? th.surfaces[3] : th.surfaces[1], tr.h * 0.5, th.border, 0.5)
-		} else if !blocked && rect_contains(tr, mx, my) {
+		} else if hov {
 			draw_rect(dl, tr, th.hover_fill, tr.h * 0.5)
 		}
-		draw_text_center(dl, tabs[i], tr, 12.0, sel ? th.text : th.text_secondary, .Regular)
+		draw_text_center(dl, tabs[i], tr, 12.0, skin_tab_fg(th, sel, hov, sel ? th.text : th.text_secondary), .Regular)
 		tip(tr, tip_tr(DIFF_SCOPE_TIPS[i]), "", 0, blocked)
 		x += ws[i]
 	}
@@ -1298,8 +1302,9 @@ dv_draw_mode_tabs :: proc(dl: ^Draw_List, th: ^Theme, v: ^Diff_View, r: Rect, mx
 	if toggle {
 		v.list_tog_r = Rect{x, r.y + (r.h - 26) * 0.5, 26, 26}
 		hov := !blocked && rect_contains(v.list_tog_r, mx, my)
-		if hov do draw_rect(dl, v.list_tog_r, th.hover_fill, 7)
-		draw_ui_icon(dl, .Layout_Left, x + 13, r.y + r.h * 0.5, 13, hov ? th.text : th.text_muted)
+		tog_sk := skin_draw_button(dl, rect_inset(v.list_tog_r, 1.5), 5.0, th, .Toolbar_Icon, hov, false, -1.0)
+		if !tog_sk && hov do draw_rect(dl, v.list_tog_r, th.hover_fill, 7)
+		draw_ui_icon(dl, .Layout_Left, x + 13, r.y + r.h * 0.5, 13, (hov || tog_sk) ? th.text : th.text_muted)
 		tip_hov(hov, v.list_tog_r, tip_tr(v.list_hidden ? .Tip_List_Show : .Tip_List_Hide))
 		x += 30
 	}
@@ -1318,19 +1323,22 @@ dv_draw_mode_tabs :: proc(dl: ^Draw_List, th: ^Theme, v: ^Diff_View, r: Rect, mx
 		v.mode_r[i] = tr
 		on := Diff_Mode(i) == v.mode
 		hov := !blocked && rect_contains(tr, mx, my)
-		if on {
-			draw_rect(dl, tr, th.dark ? th.surfaces[3] : th.surfaces[1], 7, th.border, 0.5)
-		} else if hov {
-			draw_rect(dl, tr, th.hover_fill, 7)
+		tab_sk := skin_draw_tab(dl, tr, on, hov, th, tr.h * 0.5)
+		if !tab_sk {
+			if on {
+				draw_rect(dl, tr, th.dark ? th.surfaces[3] : th.surfaces[1], 7, th.border, 0.5)
+			} else if hov {
+				draw_rect(dl, tr, th.hover_fill, 7)
+			}
 		}
-		draw_text_centered_y(dl, lbl, tr.x + 10, tr, 12.5, on || hov ? th.text : th.text_secondary, .Regular)
+		draw_text_centered_y(dl, lbl, tr.x + 10, tr, 12.5, skin_tab_fg(th, on, hov, on || hov ? th.text : th.text_secondary), .Regular)
 		if len(num) > 0 {
 			nr := Rect{tr.x + tr.w - 10 - nw, tr.y + 5, nw, tr.h - 10}
-			draw_rect(dl, nr, th.hover_fill, nr.h * 0.5)
-			draw_text_center(dl, num, nr, 11, th.text_secondary, .Regular)
+			draw_rect(dl, nr, (tab_sk && on) ? Color{1, 1, 1, 0.24} : th.hover_fill, nr.h * 0.5)
+			draw_text_center(dl, num, nr, 11, (tab_sk && on) ? th.primary_fg : th.text_secondary, .Regular)
 		}
 		tip(tr, tip_tr(i == 0 ? .Tip_Files_Changes : .Tip_Files_All), "", 0, blocked)
-		x += w + 2
+		x += w + 4
 	}
 	return x - r.x
 }
@@ -1422,13 +1430,17 @@ dv_draw_files :: proc(dl: ^Draw_List, th: ^Theme, app: ^App_State, pane: Rect, m
 	if has_side {
 		sr := Rect{pane.x, pane.y, side_w, pane.h}
 		fv.side_r = sr
-		draw_rect(dl, Rect{sr.x + sr.w, sr.y, 1, sr.h}, th.border)
+		draw_rect(dl, Rect{sr.x + sr.w, sr.y, 1, sr.h}, theme_skin(th).chrome_material != .Flat ? theme_skin(th).divider : th.border)
+		if !skin_draw_toolbar_strip(dl, Rect{sr.x, sr.y, sr.w, DIFF_TOOLBAR_H}, th) {
+			draw_rect(dl, Rect{sr.x, sr.y + DIFF_TOOLBAR_H - 1, sr.w, 1}, th.border)
+		}
 		_ = dv_draw_mode_tabs(dl, th, v, Rect{sr.x, sr.y, sr.w, DIFF_TOOLBAR_H}, mx, my, blocked, nchanges, true)
-		draw_rect(dl, Rect{sr.x, sr.y + DIFF_TOOLBAR_H - 1, sr.w, 1}, th.border)
 		anim |= fv_draw_side(dl, th, app, Rect{sr.x, sr.y + DIFF_TOOLBAR_H, sr.w, sr.h - DIFF_TOOLBAR_H}, mx, my, focused, blocked, dt)
 	}
 	tb := Rect{right.x, right.y, right.w, DIFF_TOOLBAR_H}
-	draw_rect(dl, Rect{tb.x, tb.y + tb.h - 1, tb.w, 1}, th.border)
+	if !skin_draw_toolbar_strip(dl, tb, th) {
+		draw_rect(dl, Rect{tb.x, tb.y + tb.h - 1, tb.w, 1}, th.border)
+	}
 	if !has_side {
 		tw := dv_draw_mode_tabs(dl, th, v, tb, mx, my, blocked, nchanges, fits)
 		fv_draw_toolbar(dl, th, Rect{tb.x + tw, tb.y, tb.w - tw, tb.h}, mx, my, blocked, !fits)
@@ -1496,9 +1508,11 @@ diff_view_draw :: proc(dl: ^Draw_List, th: ^Theme, app: ^App_State, pane: Rect, 
 	g_dc.list_r, g_dc.bar_prev_r, g_dc.bar_next_r = {}, {}, {}
 	if list_w > 0 {
 		sr := Rect{pane.x, pane.y, list_w, pane.h}
-		draw_rect(dl, Rect{sr.x + sr.w, sr.y, 1, sr.h}, th.border)
+		draw_rect(dl, Rect{sr.x + sr.w, sr.y, 1, sr.h}, theme_skin(th).chrome_material != .Flat ? theme_skin(th).divider : th.border)
+		if !skin_draw_toolbar_strip(dl, Rect{sr.x, sr.y, sr.w, DIFF_TOOLBAR_H}, th) {
+			draw_rect(dl, Rect{sr.x, sr.y + DIFF_TOOLBAR_H - 1, sr.w, 1}, th.border)
+		}
 		_ = dv_draw_mode_tabs(dl, th, v, Rect{sr.x, sr.y, sr.w, DIFF_TOOLBAR_H}, mx, my, blocked, nfiles, true)
-		draw_rect(dl, Rect{sr.x, sr.y + DIFF_TOOLBAR_H - 1, sr.w, 1}, th.border)
 		if v.scope == .Commits {
 			lr := Rect{pane.x, pane.y + DIFF_TOOLBAR_H + 4, list_w, max(0, pane.h - DIFF_TOOLBAR_H - 10)}
 			anim |= diff_commits_draw_list(dl, th, lr, mx, my, blocked, dt)
@@ -1507,7 +1521,9 @@ diff_view_draw :: proc(dl: ^Draw_List, th: ^Theme, app: ^App_State, pane: Rect, 
 
 	// Toolbar
 	tb := Rect{right.x, right.y, right.w, DIFF_TOOLBAR_H}
-	draw_rect(dl, Rect{tb.x, tb.y + tb.h - 1, tb.w, 1}, th.border)
+	if !skin_draw_toolbar_strip(dl, tb, th) {
+		draw_rect(dl, Rect{tb.x, tb.y + tb.h - 1, tb.w, 1}, th.border)
+	}
 	// Right side: refresh, find, layout switch, send comments.
 	rx := right.x + right.w - 12
 	v.refresh_r = Rect{rx - 26, tb.y + (tb.h - 26) * 0.5, 26, 26}
@@ -1517,8 +1533,9 @@ diff_view_draw :: proc(dl: ^Draw_List, th: ^Theme, app: ^App_State, pane: Rect, 
 		anim = true
 	} else {
 		hov := !blocked && rect_contains(v.refresh_r, mx, my)
-		if hov do draw_rect(dl, v.refresh_r, th.hover_fill, 7)
-		draw_ui_icon(dl, .Refresh_Cw_01, v.refresh_r.x + 13, v.refresh_r.y + 13, 13, hov ? th.text : th.text_muted)
+		rsk := skin_draw_button(dl, rect_inset(v.refresh_r, 1.5), 5.0, th, .Toolbar_Icon, hov, false, -1.0)
+		if !rsk && hov do draw_rect(dl, v.refresh_r, th.hover_fill, 7)
+		draw_ui_icon(dl, .Refresh_Cw_01, v.refresh_r.x + 13, v.refresh_r.y + 13, 13, (hov || rsk) ? th.text : th.text_muted)
 		tip_hov(hov, v.refresh_r, tip_tr(.Tip_Refresh))
 	}
 	rx -= 4
@@ -1526,8 +1543,9 @@ diff_view_draw :: proc(dl: ^Draw_List, th: ^Theme, app: ^App_State, pane: Rect, 
 	rx -= 26
 	{
 		fhov := !blocked && rect_contains(v.find_btn_r, mx, my)
-		if g_df.open || fhov do draw_rect(dl, v.find_btn_r, g_df.open ? th.active_fill : th.hover_fill, 7)
-		draw_ui_icon(dl, .Search_Md, v.find_btn_r.x + 13, v.find_btn_r.y + 13, 13, g_df.open || fhov ? th.text : th.text_muted)
+		fsk := skin_draw_button(dl, rect_inset(v.find_btn_r, 1.5), 5.0, th, g_df.open ? .Primary : .Toolbar_Icon, fhov, false, -1.0)
+		if !fsk && (g_df.open || fhov) do draw_rect(dl, v.find_btn_r, g_df.open ? th.active_fill : th.hover_fill, 7)
+		draw_ui_icon(dl, .Search_Md, v.find_btn_r.x + 13, v.find_btn_r.y + 13, 13, (fsk && g_df.open) ? th.primary_fg : ((g_df.open || fhov || fsk) ? th.text : th.text_muted))
 		tip_hov(fhov, v.find_btn_r, tip_tr(.Tip_Diff_Find), "⌘F")
 	}
 	rx -= 8
@@ -1535,14 +1553,20 @@ diff_view_draw :: proc(dl: ^Draw_List, th: ^Theme, app: ^App_State, pane: Rect, 
 	lw: [2]f32
 	for i in 0 ..< 2 do lw[i] = measure_text(lbls[i], 12.0, .Regular) + 16
 	seg := Rect{rx - (lw[0] + lw[1] + 6), tb.y + (tb.h - 26) * 0.5, lw[0] + lw[1] + 6, 26}
-	draw_rect(dl, seg, th.hover_fill, 13, th.border, 1.0)
+	lseg_sk := skin_draw_segmented_bar(dl, seg, th)
+	if !lseg_sk do draw_rect(dl, seg, th.hover_fill, 13, th.border, 1.0)
 	sx := seg.x + 3
 	for i in 0 ..< 2 {
 		r := Rect{sx, seg.y + 3, lw[i], seg.h - 6}
 		v.layout_r[i] = r
 		on := Diff_Layout(i) == v.layout
-		if on do draw_rect(dl, r, th.dark ? th.surfaces[3] : th.surfaces[1], r.h * 0.5, th.border, 0.5)
-		draw_text_center(dl, lbls[i], r, 12.0, on ? th.text : th.text_secondary, .Regular)
+		lhov := !blocked && rect_contains(r, mx, my)
+		if lseg_sk {
+			_ = skin_draw_tab(dl, r, on, lhov, th, 4.0)
+		} else if on {
+			draw_rect(dl, r, th.dark ? th.surfaces[3] : th.surfaces[1], r.h * 0.5, th.border, 0.5)
+		}
+		draw_text_center(dl, lbls[i], r, 12.0, skin_tab_fg(th, on, lhov, on ? th.text : th.text_secondary), .Regular)
 		tip(r, tip_tr(i == 0 ? .Tip_Diff_Unified : .Tip_Diff_Split), "", 0, blocked)
 		sx += lw[i]
 	}
@@ -1938,16 +1962,22 @@ dv_draw_stage_btn :: proc(dl: ^Draw_List, th: ^Theme, v: ^Diff_View, right_x, ro
 	if filled && destructive {
 		bg := Color{red[0], red[1], red[2], hov ? (th.dark ? 0.28 : 0.20) : (th.dark ? 0.20 : 0.14)}
 		bdr := Color{red[0], red[1], red[2], 0.45}
-		draw_rect(dl, br, bg, 6, bdr, 1.0)
-		draw_text_center(dl, label, br, 11.0, red, .Regular)
-	} else {
-		if hov {
-			bg := destructive ? Color{red[0], red[1], red[2], th.dark ? 0.16 : 0.10} : th.active_fill
-			draw_rect(dl, br, bg, 6)
-		} else {
-			draw_rect(dl, br, Color{}, 6, th.border, 1.0)
+		skin_btn := skin_draw_button(dl, br, br.h * 0.5, th, .Primary, hov, false, -1.0)
+		if !skin_btn {
+			draw_rect(dl, br, bg, 6, bdr, 1.0)
 		}
-		fg := destructive ? (hov ? red : th.text_muted) : (hov ? th.text : th.text_secondary)
+		draw_text_center(dl, label, br, 11.0, skin_btn ? Color{1, 1, 1, 1} : red, .Regular)
+	} else {
+		skin_btn := skin_draw_button(dl, br, br.h * 0.5, th, .Secondary, hov, false, -1.0)
+		if !skin_btn {
+			if hov {
+				bg := destructive ? Color{red[0], red[1], red[2], th.dark ? 0.16 : 0.10} : th.active_fill
+				draw_rect(dl, br, bg, 6)
+			} else {
+				draw_rect(dl, br, Color{}, 6, th.border, 1.0)
+			}
+		}
+		fg := destructive ? (hov ? red : th.text_muted) : (skin_btn ? th.text : (hov ? th.text : th.text_secondary))
 		draw_text_center(dl, label, br, 11.0, fg, .Regular)
 	}
 	return br.x - 6

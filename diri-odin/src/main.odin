@@ -4227,17 +4227,19 @@ compute_settings_geom :: proc(app: ^App_State, width, height: f32) -> Settings_G
 		}
 	case .Appearance:
 		sg.row_kinds[0] = .Skin
-		sg.row_kinds[1] = .Theme
-		sg.row_kinds[2] = .Palette
-		sg.row_kinds[3] = .Surface_Tint
-		sg.row_kinds[4] = .Density
-		sg.row_kinds[5] = .Chat_Text_Size
-		sg.row_kinds[6] = .Code_Font
-		sg.row_kinds[7] = .Terminal_Font
-		sg.row_kinds[8] = .Working_Mark
-		sg.row_kinds[9] = .Sidebar_Side
-		sg.row_kinds[10] = .Screensaver
-		sg.row_count = 11
+		sg.row_count = 1
+		// Full-palette OS skins (e.g. Mac OS X Aqua, Win95, System 1) own their colors & chrome,
+		// so hide the Modern Mode / Color theme / Tint surfaces controls while one is active.
+		if !skin_spec(app.skin).owns_palette {
+			sg.row_kinds[sg.row_count] = .Theme; sg.row_count += 1
+			sg.row_kinds[sg.row_count] = .Palette; sg.row_count += 1
+			sg.row_kinds[sg.row_count] = .Surface_Tint; sg.row_count += 1
+		}
+		appearance_rest := [?]Settings_Select_Kind{.Density, .Chat_Text_Size, .Code_Font, .Terminal_Font, .Working_Mark, .Sidebar_Side, .Screensaver}
+		for k in appearance_rest {
+			sg.row_kinds[sg.row_count] = k
+			sg.row_count += 1
+		}
 		if xm_in_season() { // christmas.odin: that week only
 			sg.row_kinds[sg.row_count] = .Christmas
 			sg.row_count += 1
@@ -8643,17 +8645,18 @@ app_frame :: proc "c" (
 				ir := Rect{ctx_popup_r.x + 6, ctx_popup_r.y + 6 + f32(i) * 30, ctx_popup_r.w - 12, 28}
 				rov := (ov.roving_index == i32(i))
 				if rov {
-					if !item.destructive && skin_draw_selection_row(&dl, ir, 8.0, &th) {
-					} else {
+					if !skin_draw_menu_row(&dl, ir, &th, true, 8.0, item.destructive) {
 						fill := item.destructive ? Color{0.92, 0.32, 0.32, th.dark ? 0.16 : 0.11} : th.hover_fill
 						draw_rect(&dl, ir, fill, 8.0)
 					}
 				}
 				tcol := th.text_secondary
-				if item.destructive {
+				if rov && theme_skin(&th).selection_style == .Full_Row_Gloss {
+					tcol = skin_selection_fg(&th, true, th.text)
+				} else if item.destructive {
 					tcol = Color{0.92, 0.38, 0.38, 1.0}
 				} else if rov {
-					tcol = skin_selection_fg(&th, true, th.text)
+					tcol = th.text
 				}
 				draw_text_ellipsized(&dl, item.label, ir.x + 10, ir, max(0, ir.w - 20), 12.5, tcol, .Regular)
 			}

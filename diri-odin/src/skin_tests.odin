@@ -138,12 +138,32 @@ test_skin_settings_appearance_select :: proc(t: ^testing.T) {
 	app := new(App_State)
 	defer free(app)
 	app.settings_tab = .Appearance
-	sg := compute_settings_geom(app, 1280, 800)
-	found_skin := false
-	for i in 0 ..< sg.row_count {
-		if sg.row_kinds[i] == .Skin do found_skin = true
+	app.skin = .Default
+	sg_def := compute_settings_geom(app, 1280, 800)
+	found_skin, found_theme, found_palette, found_tint := false, false, false, false
+	for i in 0 ..< sg_def.row_count {
+		#partial switch sg_def.row_kinds[i] {
+		case .Skin:         found_skin = true
+		case .Theme:        found_theme = true
+		case .Palette:      found_palette = true
+		case .Surface_Tint: found_tint = true
+		}
 	}
-	testing.expect(t, found_skin, "Settings › Appearance must expose the Skin picker")
+	testing.expect(t, found_skin && found_theme && found_palette && found_tint, "Default skin must show Skin + Mode/Palette/Tint")
+
+	// When a full-palette OS skin (owns_palette = true) is active, Mode/Palette/Tint hide cleanly.
+	app.skin = .Mac_OS_X_Aqua
+	sg_aqua := compute_settings_geom(app, 1280, 800)
+	a_skin, a_theme, a_palette, a_tint := false, false, false, false
+	for i in 0 ..< sg_aqua.row_count {
+		#partial switch sg_aqua.row_kinds[i] {
+		case .Skin:         a_skin = true
+		case .Theme:        a_theme = true
+		case .Palette:      a_palette = true
+		case .Surface_Tint: a_tint = true
+		}
+	}
+	testing.expect(t, a_skin && !a_theme && !a_palette && !a_tint, "owns_palette skin must hide conflicting Mode/Palette/Tint controls")
 }
 
 // Headless high-resolution visual verification harness (opt-in via DIRI_SKIN_PNG=<dir>).

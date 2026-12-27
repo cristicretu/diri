@@ -1743,7 +1743,9 @@ sbg_draw_chrome :: proc(dl: ^Draw_List, sg: ^Sidebar_Geom, app: ^App_State, th: 
 		r := g.quiet_r[grp]
 		if !visible(r, vp_top, vp_bot) do continue
 		h := hov_ok && rect_contains(r, mx, my)
-		if h do draw_rect(dl, r, th.hover_fill, r.h * 0.5)
+		if h {
+			if !skin_draw_hover_row(dl, r, r.h * 0.5, th) do draw_rect(dl, r, th.hover_fill, r.h * 0.5)
+		}
 		sbg_draw_tile(dl, app, grp, r.x + 16, r.y + r.h * 0.5, th, h ? 1.0 : 0.6)
 		right: f32 = 12
 		if h {
@@ -1754,7 +1756,9 @@ sbg_draw_chrome :: proc(dl: ^Draw_List, sg: ^Sidebar_Geom, app: ^App_State, th: 
 		draw_text_ellipsized(dl, group_label(&app.groups[grp], app.locale), r.x + 32, r, max(0, r.w - 32 - right), sm.body_pt - 0.5, h ? th.text : th.text_muted, .Regular)
 	}
 	more :: proc(dl: ^Draw_List, app: ^App_State, r: Rect, s: Str_Id, n: i32, h: bool, pt: f32, th: ^Theme) {
-		if h do draw_rect(dl, r, th.hover_fill, r.h * 0.5)
+		if h {
+			if !skin_draw_hover_row(dl, r, r.h * 0.5, th) do draw_rect(dl, r, th.hover_fill, r.h * 0.5)
+		}
 		buf: [64]u8
 		draw_text_ellipsized(dl, fmt.bprintf(buf[:], tr(app.locale, s), n), r.x + 32, r, max(0, r.w - 44), pt, h ? th.text : th.text_muted, .Regular)
 	}
@@ -1764,7 +1768,9 @@ sbg_draw_chrome :: proc(dl: ^Draw_List, sg: ^Sidebar_Geom, app: ^App_State, th: 
 
 @(private = "file")
 sbg_draw_folder_more :: proc(dl: ^Draw_List, app: ^App_State, mr: Rect, more_n: i32, hov: bool, pt: f32, th: ^Theme) {
-	if hov do draw_rect(dl, mr, th.hover_fill, mr.h * 0.5)
+	if hov {
+		if !skin_draw_hover_row(dl, mr, mr.h * 0.5, th) do draw_rect(dl, mr, th.hover_fill, mr.h * 0.5)
+	}
 	buf: [48]u8
 	txt := more_n > 0 ? fmt.bprintf(buf[:], tr(app.locale, .Sbg_Show_More), more_n) : tr(app.locale, .Sbg_Show_Less)
 	col := hov ? th.text : th.text_muted
@@ -1780,12 +1786,16 @@ sbg_draw_closed :: proc(dl: ^Draw_List, sg: ^Sidebar_Geom, app: ^App_State, th: 
 	if g.closed_r.w <= 0 do return
 	r := g.closed_r
 	h := !blocked && !is_floating && sbg_closed_hit(sg, mx, my)
-	if h do draw_rect(dl, r, th.hover_fill, r.h * 0.5)
+	if h {
+		if !skin_draw_hover_row(dl, r, r.h * 0.5, th) do draw_rect(dl, r, th.hover_fill, r.h * 0.5)
+	}
 	name, count := h ? th.text : th.text_secondary, h ? th.text_secondary : th.text_muted
 	if glow := sbd_glow(app); glow > 0.01 { // sidebar_drop_settle.odin: a row held over it
-		fill := th.active_fill
-		fill[3] *= glow
-		draw_rect(dl, r, fill, r.h * 0.5)
+		if !skin_draw_hover_row(dl, r, r.h * 0.5, th, glow) {
+			fill := th.active_fill
+			fill[3] *= glow
+			draw_rect(dl, r, fill, r.h * 0.5)
+		}
 		for k in 0 ..< 4 do name[k] += (th.text[k] - name[k]) * glow
 	}
 	draw_ui_icon(dl, c.closed_open ? .Chevron_Down : .Chevron_Right, r.x + 16, r.y + r.h * 0.5, 11.0, h ? th.text_secondary : th.text_muted)

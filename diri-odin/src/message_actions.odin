@@ -500,10 +500,12 @@ msg_actions_selection_bar :: proc(dl: ^Draw_List, app: ^App_State, vp: Rect, th:
 		r := btn_rs[i]
 		hov := (hov_idx == i)
 		if hov {
-			draw_rect(dl, r, hov_fill, btn_rad)
+			if !skin_draw_menu_row(dl, r, th, true, btn_rad) {
+				draw_rect(dl, r, hov_fill, btn_rad)
+			}
 		}
-		icon_col := hov ? th.text : fade(th.text, 0.80)
-		text_col := hov ? th.text : fade(th.text, 0.92)
+		icon_col := hov ? skin_selection_fg(th, true, th.text) : fade(th.text, 0.80)
+		text_col := hov ? skin_selection_fg(th, true, th.text) : fade(th.text, 0.92)
 		icx := r.x + 10.0 + icon_sz * 0.5
 		icy := r.y + r.h * 0.5
 		draw_ui_icon(dl, msg_action_icon(act), icx, icy, icon_sz, icon_col)
