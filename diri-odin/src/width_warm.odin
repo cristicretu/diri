@@ -29,9 +29,10 @@ Width_Warm_Msg :: struct {
 // draws other glyphs, so either goes through it again.
 @(private = "file")
 Width_Warm_Seen :: struct {
-	sig:     u64, // how much of it there was
-	body_pt: f32,
-	scale:   f32,
+	sig:         u64, // how much of it there was
+	body_pt:     f32,
+	scale:       f32,
+	ui_font_gen: u32,
 }
 
 @(private = "file")
@@ -86,7 +87,7 @@ width_warm_next :: proc(seen: ^map[u64]Width_Warm_Seen, threads: []Store_Thread,
 		if t.running || len(t.messages) == 0 || t.load_from > 0 || t.id == active do continue
 		key := ca_mark_key_for(t.id)
 		last := &t.messages[len(t.messages) - 1]
-		now := Width_Warm_Seen{u64(len(t.messages)) << 32 | u64(len(last.text)) | 1, body_pt, scale}
+		now := Width_Warm_Seen{u64(len(t.messages)) << 32 | u64(len(last.text)) | 1, body_pt, scale, g_ui_font_gen}
 		if seen[key] == now do continue
 		seen[key] = now
 		return &t

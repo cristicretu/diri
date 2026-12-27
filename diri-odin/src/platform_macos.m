@@ -276,9 +276,26 @@ int32_t diri_os_fonts_held(void) { return atomic_load(&g_font_cache_held); } // 
 static char g_term_font[256] = {0};
 static char g_code_font[256] = {0};
 static char g_ui_font[256] = {0};
+static os_unfair_lock g_ui_font_lock = OS_UNFAIR_LOCK_INIT;
+static _Atomic uint32_t g_ui_font_gen = 1;
+static _Atomic uint64_t g_ui_font_hash = 0; // 0 for default system UI font; FNV-1a(g_ui_font) otherwise
 static bool g_custom_traffic_lights = false;
 static bool g_hide_traffic_lights = false;
 static bool g_traffic_lights_reposition = false;
+
+static inline bool font_style_is_ui(int32_t st) {
+    return st == 0 || st == 1 || st == 2 || st == 4 || st == 5 || st == 8 || st == 9;
+}
+
+static uint64_t ui_font_family_hash(const char *family) {
+    if (!family || !family[0]) return 0;
+    uint64_t h = 14695981039346656037ULL;
+    for (const char *c = family; *c; c++) {
+        h ^= (uint8_t)*c;
+        h *= 1099511628211ULL;
+    }
+    return h ? h : 1ULL;
+}
 
 static CFDictionaryRef make_font_attrs(CTFontRef font) {
     if (!font) return NULL;
@@ -335,9 +352,9 @@ static CTFontDescriptorRef load_font_desc_from_path(const char *path) {
     return out;
 }
 
-static CTFontRef make_ui_ct_font(float size_pt, int32_t style) { // styles 0, 1, 2, 4, 5, 8, 9; any thread
-    if (g_ui_font[0] != '\0') {
-        NSString *fam = [NSString stringWithUTF8String:g_ui_font];
+static CTFontRef make_ui_ct_font_family(float size_pt, int32_t style, const char *ui_family) { // styles 0, 1, 2, 4, 5, 8, 9; any thread
+    if (ui_family && ui_family[0] != '\0') {
+        NSString *fam = [NSString stringWithUTF8String:ui_family];
         bool bold = (style == 2 || style == 5 || style == 8);
         bool ital = (style == 4 || style == 5);
         NSFont *nf = nil;
@@ -382,6 +399,14 @@ static CTFontRef make_ui_ct_font(float size_pt, int32_t style) { // styles 0, 1,
         nf = [NSFont systemFontOfSize:size_pt weight:w];
     }
     return (__bridge_retained CTFontRef)nf;
+}
+
+static CTFontRef make_ui_ct_font(float size_pt, int32_t style) { // styles 0, 1, 2, 4, 5, 8, 9; any thread
+    char fam[256];
+    os_unfair_lock_lock(&g_ui_font_lock);
+    strlcpy(fam, g_ui_font, sizeof(fam));
+    os_unfair_lock_unlock(&g_ui_font_lock);
+    return make_ui_ct_font_family(size_pt, style, fam);
 }
 
 static CTFontRef resolve_mono_ct_font(const char *family, float size_pt) {
@@ -589,7 +614,8 @@ static uint32_t font_ident(CTFontRef font) {
 static void atlas_meta_record_font(CTFontRef font, CGGlyph glyph, uint8_t phase, float size_pt, DiriGlyph out) {
     if (g_atlas_y + g_atlas_row_h + 2 > ATLAS_CACHE_MAX_ROWS) return;
     uint32_t fk = font_cache_key_for_font(font), st = fk & 0xF;
-    if (fk == 0 || st == 10 || (st == 3 && g_code_font[0])) return; // a font the person picked can change before the next launch
+    if (fk == 0 || st == 10 || (st == 3 && g_code_font[0]) ||
+        (font_style_is_ui((int32_t)st) && atomic_load_explicit(&g_ui_font_hash, memory_order_relaxed) != 0)) return; // custom skin/code font can change before next launch
     uint32_t idx = atomic_fetch_add_explicit(&g_atlas_meta_n, 1, memory_order_relaxed);
     if (idx >= ATLAS_CACHE_MAX_ENTRIES) {
         atomic_store_explicit(&g_atlas_meta_n, ATLAS_CACHE_MAX_ENTRIES, memory_order_relaxed);
@@ -719,7 +745,7 @@ static void atlas_init_empty(void) {
 }
 
 static bool atlas_load_cache(void) {
-    if (!g_atlas_tex) return false;
+    if (!g_atlas_tex || atomic_load_explicit(&g_ui_font_hash, memory_order_relaxed) != 0) return false;
     char dir[PATH_MAX], path[PATH_MAX];
     if (!diri_ensure_cache_dir(dir, sizeof(dir))) return false;
     int pn = snprintf(path, sizeof(path), "%s/glyph-atlas-v3.bin", dir);
@@ -1890,7 +1916,8 @@ static void run_cache_put_arrays(uint64_t h, int32_t len, const CGGlyph *ids, co
     run_cache_insert_raw(h, v);
     os_unfair_lock_unlock(&g_run_pool_lock);
     // Record early runs into the startup mmap cache (capped at ATLAS_RUN_CACHE_MAX & 64 KB pool).
-    if (at + need <= ATLAS_RUN_POOL_MAX_U32) {
+    // Only persist default system UI font runs so glyph-atlas-v3.bin never mixes custom skin glyph IDs.
+    if (at + need <= ATLAS_RUN_POOL_MAX_U32 && atomic_load_explicit(&g_ui_font_hash, memory_order_relaxed) == 0) {
         uint32_t ridx = atomic_fetch_add_explicit(&g_atlas_runs_n, 1, memory_order_relaxed);
         if (ridx < ATLAS_RUN_CACHE_MAX) {
             float w = 0.0f;
@@ -1930,7 +1957,7 @@ bool diri_os_run_kept(const char *utf8, int32_t len, float size_pt, int32_t styl
 // Glyphs the worker's words need (shape, size and quarter-pixel step), drawn into the atlas between
 // frames: a chat's first frame otherwise draws up to 150 of them at 40 us each.
 #define GLYPHS_AHEAD_CAP 4096
-typedef struct { CGGlyph id; uint8_t phase, style; float size_pt; } GlyphAhead;
+typedef struct { CGGlyph id; uint8_t phase, style; uint32_t ui_gen; float size_pt; } GlyphAhead;
 static GlyphAhead g_ahead[GLYPHS_AHEAD_CAP];
 static uint64_t g_ahead_seen[GLYPHS_AHEAD_CAP * 2];
 static int32_t g_ahead_n = 0, g_ahead_drawn = 0;
@@ -1938,8 +1965,12 @@ static os_unfair_lock g_ahead_lock = OS_UNFAIR_LOCK_INIT; // the four above, and
 static bool g_ahead_running = false;
 static double g_last_frame_s = 0;
 
-static void glyphs_ahead_add(const float *x, const CGGlyph *ids, int32_t n, float size_pt, int32_t style) {
+static void glyphs_ahead_add(const float *x, const CGGlyph *ids, int32_t n, float size_pt, int32_t style, uint32_t ui_gen) {
     os_unfair_lock_lock(&g_ahead_lock);
+    if (atomic_load_explicit(&g_ui_font_gen, memory_order_acquire) != ui_gen) {
+        os_unfair_lock_unlock(&g_ahead_lock);
+        return;
+    }
     float sc = g_backing_scale;
     for (int32_t i = 0; i < n && g_ahead_n < GLYPHS_AHEAD_CAP; i++) {
         float px = x[i] * sc;
@@ -1949,8 +1980,15 @@ static void glyphs_ahead_add(const float *x, const CGGlyph *ids, int32_t n, floa
         while (g_ahead_seen[at] && g_ahead_seen[at] != k) at = (at + 1) & (GLYPHS_AHEAD_CAP * 2 - 1);
         if (g_ahead_seen[at]) continue;
         g_ahead_seen[at] = k;
-        g_ahead[g_ahead_n++] = (GlyphAhead){ ids[i], (uint8_t)phase, (uint8_t)style, size_pt };
+        g_ahead[g_ahead_n++] = (GlyphAhead){ ids[i], (uint8_t)phase, (uint8_t)style, ui_gen, size_pt };
     }
+    os_unfair_lock_unlock(&g_ahead_lock);
+}
+
+static void glyphs_ahead_clear(void) {
+    os_unfair_lock_lock(&g_ahead_lock);
+    memset(g_ahead_seen, 0, sizeof g_ahead_seen);
+    g_ahead_n = g_ahead_drawn = 0;
     os_unfair_lock_unlock(&g_ahead_lock);
 }
 
@@ -1980,7 +2018,9 @@ static void glyphs_ahead_slice(void) {
     if (!busy && g_atlas_tex) {
         // Half of the atlas stays free for what people open next.
         GlyphAhead a;
+        uint32_t cur_ui_gen = atomic_load_explicit(&g_ui_font_gen, memory_order_acquire);
         while (g_atlas_y < ATLAS_SIZE / 2 && CACurrentMediaTime() - now < 0.0005 && glyphs_ahead_next(&a)) {
+            if (font_style_is_ui(a.style) && a.ui_gen != cur_ui_gen) continue;
             FONT_REF f = font_get(a.size_pt, a.style);
             (void)rasterize_glyph(f.font, a.id, a.size_pt, a.phase);
         }
@@ -1995,18 +2035,25 @@ void diri_os_glyphs_ahead(void) {
     dispatch_async(dispatch_get_main_queue(), ^{ glyphs_ahead_slice(); });
 }
 
-static uint64_t shape_hash_key(const char *utf8, int32_t len, uint32_t size_q, int32_t font_style) {
+static uint64_t shape_hash_key_ui(const char *utf8, int32_t len, uint32_t size_q, int32_t font_style, uint64_t ui_hash) {
     uint64_t h = 14695981039346656037ULL;
     h ^= (uint64_t)size_q; h *= 1099511628211ULL;
     h ^= (uint64_t)(uint32_t)font_style; h *= 1099511628211ULL;
     if (font_style == 3) { // the code font can be changed, and widths are kept on disk
         for (const char *c = g_code_font; *c; c++) { h ^= (uint8_t)*c; h *= 1099511628211ULL; }
+    } else if (ui_hash != 0 && font_style_is_ui(font_style)) { // OS skins can swap the UI font family at runtime
+        h ^= ui_hash; h *= 1099511628211ULL;
     }
     for (int32_t i = 0; i < len; i++) {
         h ^= (uint8_t)utf8[i];
         h *= 1099511628211ULL;
     }
     return h ? h : 1ULL;
+}
+
+static uint64_t shape_hash_key(const char *utf8, int32_t len, uint32_t size_q, int32_t font_style) {
+    uint64_t ui_hash = font_style_is_ui(font_style) ? atomic_load_explicit(&g_ui_font_hash, memory_order_acquire) : 0;
+    return shape_hash_key_ui(utf8, len, size_q, font_style, ui_hash);
 }
 
 // One shaped glyph at x, y (points from the line's start): rasterized if it is new.
@@ -2255,14 +2302,34 @@ int32_t diri_os_shape_text(
 // With glyphs, its glyphs too. Returns false when it was there already.
 bool diri_os_width_warm(const char *utf8, int32_t len, float size_pt, int32_t style, bool glyphs) {
     if (!utf8 || len <= 0 || len > SHAPE_CACHE_MAX_BYTES || style < 0 || style > 9 || style == 3 || style == 6 || style == 7) return false;
-    uint64_t h = shape_hash_key(utf8, len, (uint32_t)(size_pt * 8.0f + 0.5f), style);
+    static _Thread_local struct { float size; int32_t style; CTFontRef font; CFDictionaryRef attrs; } fonts[8];
+    static _Thread_local int next = 0;
+    static _Thread_local uint32_t tl_ui_gen = 0;
+    static _Thread_local uint64_t tl_ui_hash = 0;
+    static _Thread_local char tl_ui_font[256] = {0};
+
+    uint32_t cur_gen = atomic_load_explicit(&g_ui_font_gen, memory_order_acquire);
+    if (tl_ui_gen != cur_gen) {
+        for (int i = 0; i < 8; i++) {
+            if (fonts[i].attrs) { CFRelease(fonts[i].attrs); fonts[i].attrs = NULL; }
+            if (fonts[i].font) { CFRelease(fonts[i].font); fonts[i].font = NULL; }
+            fonts[i].size = 0;
+            fonts[i].style = 0;
+        }
+        next = 0;
+        os_unfair_lock_lock(&g_ui_font_lock);
+        strlcpy(tl_ui_font, g_ui_font, sizeof(tl_ui_font));
+        tl_ui_hash = atomic_load_explicit(&g_ui_font_hash, memory_order_relaxed);
+        tl_ui_gen = atomic_load_explicit(&g_ui_font_gen, memory_order_relaxed);
+        os_unfair_lock_unlock(&g_ui_font_lock);
+    }
+
+    uint64_t h = shape_hash_key_ui(utf8, len, (uint32_t)(size_pt * 8.0f + 0.5f), style, tl_ui_hash);
     float rx[RUN_MAX_GLYPHS]; CGGlyph rg[RUN_MAX_GLYPHS];
     bool measured = width_cache_get(h, len, NULL);
     int32_t kept = glyphs ? run_cache_get(h, len, rx, rg) : -1;
-    if (kept > 0) glyphs_ahead_add(rx, rg, kept, size_pt, style);
+    if (kept > 0) glyphs_ahead_add(rx, rg, kept, size_pt, style, tl_ui_gen);
     if (measured && (!glyphs || kept > 0)) return false;
-    static _Thread_local struct { float size; int32_t style; CTFontRef font; CFDictionaryRef attrs; } fonts[8];
-    static _Thread_local int next = 0;
     CTFontRef font = NULL;
     CFDictionaryRef attrs = NULL;
     for (int i = 0; i < 8 && !font; i++) {
@@ -2273,7 +2340,7 @@ bool diri_os_width_warm(const char *utf8, int32_t len, float size_pt, int32_t st
     }
     if (!font) {
         @autoreleasepool {
-            font = make_ui_ct_font(font_size_drawn(size_pt), style);
+            font = make_ui_ct_font_family(font_size_drawn(size_pt), style, tl_ui_font);
             attrs = make_font_attrs(font);
         }
         if (fonts[next].attrs) CFRelease(fonts[next].attrs);
@@ -2293,11 +2360,16 @@ bool diri_os_width_warm(const char *utf8, int32_t len, float size_pt, int32_t st
     CTLineRef line = CTLineCreateWithAttributedString(cf_attr);
     CFRelease(cf_attr);
     if (!line) { CFRelease(cf_str); return false; }
+    if (atomic_load_explicit(&g_ui_font_gen, memory_order_acquire) != tl_ui_gen) {
+        CFRelease(line);
+        CFRelease(cf_str);
+        return false;
+    }
     if (!measured) width_cache_put(h, len, (float)CTLineGetTypographicBounds(line, NULL, NULL, NULL));
     if (glyphs) {
         run_cache_put(h, len, line, font);
         int32_t n = run_cache_get(h, len, rx, rg);
-        if (n > 0) glyphs_ahead_add(rx, rg, n, size_pt, style);
+        if (n > 0) glyphs_ahead_add(rx, rg, n, size_pt, style, tl_ui_gen);
     }
     CFRelease(line);
     CFRelease(cf_str);
@@ -2407,14 +2479,21 @@ void diri_os_set_ui_font(const char *family) {
     if (family && family[0]) {
         strlcpy(next, family, sizeof(next));
     }
-    if (strcmp(g_ui_font, next) == 0) return;
+    os_unfair_lock_lock(&g_ui_font_lock);
+    if (strcmp(g_ui_font, next) == 0) {
+        os_unfair_lock_unlock(&g_ui_font_lock);
+        return;
+    }
     strlcpy(g_ui_font, next, sizeof(g_ui_font));
+    atomic_store_explicit(&g_ui_font_hash, ui_font_family_hash(next), memory_order_relaxed);
+    atomic_fetch_add_explicit(&g_ui_font_gen, 1, memory_order_release);
+    os_unfair_lock_unlock(&g_ui_font_lock);
+
     os_unfair_lock_lock(&g_font_cache_lock);
     int out = 0;
     for (int i = 0; i < g_font_cache_count; i++) {
         uint32_t st = g_font_cache[i].key & 0xF;
-        bool is_ui = (st == 0 || st == 1 || st == 2 || st == 4 || st == 5 || st == 8 || st == 9);
-        if (is_ui) font_cache_entry_release(&g_font_cache[i]);
+        if (font_style_is_ui((int32_t)st)) font_cache_entry_release(&g_font_cache[i]);
         else g_font_cache[out++] = g_font_cache[i];
     }
     g_font_cache_count = out;
@@ -2422,7 +2501,14 @@ void diri_os_set_ui_font(const char *family) {
     font_color_cache_clear();
     for (int i = 0; i < SHAPE_CACHE_CAP; i++) g_shape_cache[i].hash = 0;
     for (int i = 0; i < WIDTH_CACHE_CAP; i++) atomic_store_explicit(&g_width_cache[i].val, 0, memory_order_relaxed);
+    os_unfair_lock_lock(&g_run_pool_lock);
     for (int i = 0; i < RUN_CACHE_CAP; i++) atomic_store_explicit(&g_run_cache[i].val, 0, memory_order_relaxed);
+    g_run_pool_at = 0;
+    g_run_pool_end = ATLAS_RUN_POOL_MAX_U32;
+    atomic_store_explicit(&g_atlas_runs_n, 0, memory_order_relaxed);
+    atomic_store_explicit(&g_atlas_runs_pool_u32, 0, memory_order_relaxed);
+    os_unfair_lock_unlock(&g_run_pool_lock);
+    glyphs_ahead_clear();
     if (g_atlas_tex) atlas_reset();
     g_traffic_lights_reposition = true;
     diri_os_request_render();
