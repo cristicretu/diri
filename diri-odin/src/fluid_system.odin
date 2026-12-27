@@ -369,7 +369,14 @@ draw_surface :: proc(dl: ^Draw_List, r: Rect, level: int, radius: f32, th: ^Them
 		return
 	}
 	if sp.id != .Default && level == 1 {
-		draw_rect(dl, r, fill, rad)
+		if sp.chrome_material == .Aero_Glass {
+			// Crisp floating Windows 7 sheet over real translucent Aero Glass: outer subtle white glass rim + dark hairline
+			draw_shadow(dl, r, rad, 14.0, 4.0, Color{0.05, 0.14, 0.28, 0.18})
+			draw_rect(dl, rect_inset(r, -1.0), Color{}, rad + 1.0, Color{1.0, 1.0, 1.0, 0.60}, 1.0)
+			draw_rect(dl, r, fill, rad, Color{0.10, 0.20, 0.34, 0.42}, 1.0)
+		} else {
+			draw_rect(dl, r, fill, rad)
+		}
 		return
 	}
 	if sp.chrome_material == .Aero_Glass && (level == 3 || level == 4) {

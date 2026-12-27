@@ -361,6 +361,8 @@ header_content_x :: proc(want_x: f32) -> f32 {
 
 @(test)
 test_header_clear_of_traffic_lights :: proc(t: ^testing.T) {
+	sync.mutex_lock(&g_dterm_test_mu)
+	defer sync.mutex_unlock(&g_dterm_test_mu)
 	when ODIN_OS != .Darwin do return // their buttons are tested below
 	inset := traffic_lights_inset()
 	testing.expect(t, inset >= 70.0, "headless fallback reserves the traffic lights")

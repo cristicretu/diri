@@ -62,9 +62,9 @@ test_skin_specs_complete :: proc(t: ^testing.T) {
 
 	// Windows 7 Aero declarative spec & palette checks
 	aero := skin_spec(.Windows_7_Aero)
-	testing.expect_value(t, aero.opaque_window, true)
+	testing.expect_value(t, aero.opaque_window, false)
 	testing.expect_value(t, aero.owns_palette, true)
-	testing.expect_value(t, aero.flush_sheet, true)
+	testing.expect_value(t, aero.flush_sheet, false)
 	testing.expect_value(t, aero.always_scrollbars, true)
 	testing.expect_value(t, aero.titlebar_halo, true)
 	testing.expect_value(t, aero.pulse_primary_btn, true)
@@ -82,7 +82,7 @@ test_skin_specs_complete :: proc(t: ^testing.T) {
 	skin_apply_theme(&th_aero, .Windows_7_Aero)
 	testing.expect_value(t, th_aero.skin, Skin_Id.Windows_7_Aero)
 	testing.expect_value(t, th_aero.dark, false)
-	testing.expect_value(t, th_aero.surfaces[1], rgba_hex(0xFFFFFF, 1.0))
+	testing.expect_value(t, th_aero.surfaces[1], rgba_hex(0xFFFFFF, 0.97))
 	testing.expect_value(t, th_aero.text, rgba_hex(0x000000))
 	testing.expect(t, skin_has_classic_selection(&th_aero))
 	testing.expect(t, !skin_selection_is_dark_bg(&th_aero), "Win7 Aero icy-blue selection uses dark ink, not white")
@@ -188,12 +188,12 @@ test_skin_settings_appearance_select :: proc(t: ^testing.T) {
 	testing.expect_value(t, th.skin, Skin_Id.Mac_OS_X_Aqua)
 	testing.expect(t, skin_is_opaque(&th))
 
-	// Switching live to Windows 7 Aero works and applies Aero palette.
+	// Switching live to Windows 7 Aero works and keeps real translucent glass alive.
 	apply_settings_select(&g_app, .Skin, int(Skin_Id.Windows_7_Aero))
 	testing.expect_value(t, g_app.skin, Skin_Id.Windows_7_Aero)
 	th_aero := theme_current(&g_app)
 	testing.expect_value(t, th_aero.skin, Skin_Id.Windows_7_Aero)
-	testing.expect(t, skin_is_opaque(&th_aero))
+	testing.expect(t, !skin_is_opaque(&th_aero))
 
 	// Switching back to Default must always stick and restore Default theme/skin.
 	apply_settings_select(&g_app, .Skin, int(Skin_Id.Default))
@@ -354,8 +354,8 @@ test_skin_aqua_visual_captures :: proc(t: ^testing.T) {
 		}
 		b := bg
 		if g_app.skin == .Windows_7_Aero {
-			// Simulated blurred desktop wallpaper behind real translucent Aero Glass (live macOS uses NSVisualEffectView).
-			b = Color{0.18, 0.55, 0.85, 1.0}
+			// Simulated real desktop wallpaper behind NSVisualEffectView translucent Aero Glass.
+			b = Color{0.62, 0.78, 0.92, 1.0}
 		} else {
 			b[3] = 1.0
 		}
@@ -549,8 +549,8 @@ test_skin_win7_aero_visual_captures :: proc(t: ^testing.T) {
 		}
 		b := bg
 		if g_app.skin == .Windows_7_Aero {
-			// Simulated blurred desktop wallpaper behind real translucent Aero Glass (live macOS uses NSVisualEffectView).
-			b = Color{0.18, 0.55, 0.85, 1.0}
+			// Simulated real desktop wallpaper behind NSVisualEffectView translucent Aero Glass.
+			b = Color{0.62, 0.78, 0.92, 1.0}
 		} else {
 			b[3] = 1.0
 		}
@@ -571,6 +571,10 @@ test_skin_win7_aero_visual_captures :: proc(t: ^testing.T) {
 	diri_os_set_ui_font("Segoe UI")
 	themes_bump()
 	render_to(t, png_dir, "win7_chat_working.png", quads, qcap, 120, 248)
+
+	// 2b. Chat message hover check (proves translucent hover pill never obscures message text)
+	render_to(t, png_dir, "win7_chat_hover.png", quads, qcap, 560, 210)
+	render_to(t, png_dir, "win7_chat_hover.png", quads, qcap, 560, 210)
 
 	// 3. Win7 Aero Windows-native right-anchored joined caption buttons with Close Ruby-Red hover glow!
 	g_chrome = chrome_default(.Windows)

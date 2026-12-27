@@ -6959,9 +6959,7 @@ static void position_traffic_lights(NSWindow *win) {
     CGFloat target_top = 26.0 * (CGFloat)g_ui_zoom;
     if (target_top < 20.0) target_top = 20.0;
     if (target_top > 38.0) target_top = 38.0;
-    bool aero_top = g_custom_traffic_lights && strcmp(g_ui_font, "Segoe UI") == 0;
-    CGFloat btn_top = aero_top ? 11.5 : target_top;
-    CGFloat target_win_cy = win_h - btn_top;
+    CGFloat target_win_cy = win_h - target_top;
     NSPoint local_pt = [sv convertPoint:NSMakePoint(0, target_win_cy) fromView:nil];
     NSButton *btns[3] = { close_b, mini_b, zoom_b };
     // As far in from the sheet's left edge as from its top (traffic_lights_left, window_chrome.odin).
@@ -6981,7 +6979,7 @@ static void position_traffic_lights(NSWindow *win) {
     DiriMetalView *v = g_active_view;
     if (v) {
         NSRect r = [v convertRect:close_b.frame fromView:close_b.superview];
-        float cy = aero_top ? (float)target_top : (float)(r.origin.y + r.size.height * 0.5);
+        float cy = (float)(r.origin.y + r.size.height * 0.5);
         if (cy >= 16.0f && cy <= 44.0f) g_cached_titlebar_cy = cy;
         NSButton *last_b = zoom_b ? zoom_b : (mini_b ? mini_b : close_b);
         NSRect lr = [v convertRect:last_b.frame fromView:last_b.superview];

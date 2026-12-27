@@ -7354,11 +7354,13 @@ app_frame :: proc "c" (
 			// Opaque classic #F0F0F0 .window-body strictly below hdr_h so 0..hdr_h stays real translucent Aero Glass!
 			draw_rect(&dl, Rect{lay.sidebar_clip_r.x, hdr_h, lay.sidebar_clip_r.w, max(0, lay.sidebar_clip_r.h - hdr_h)}, th.surfaces[5])
 		}
-		_ = skin_draw_titlebar_band(&dl, Rect{lay.sidebar_clip_r.x, 0, lay.sidebar_clip_r.w, hdr_h}, &th)
+		if theme_skin(&th).flush_sheet {
+			_ = skin_draw_titlebar_band(&dl, Rect{lay.sidebar_clip_r.x, 0, lay.sidebar_clip_r.w, hdr_h}, &th)
+		}
 		sb_fa, sb_aa := draw_sidebar_contents(&dl, &pinned_sg, &g_app, &th, sm, mx, my, blocked, dt)
 		anim |= sb_fa
 		ambient_anim |= sb_aa
-		if sp := theme_skin(&th); sp.chrome_material != .Flat {
+		if sp := theme_skin(&th); sp.chrome_material != .Flat && sp.flush_sheet {
 			div_x := g_app.sidebar_side == .Left ? lay.sidebar_clip_r.x + lay.sidebar_clip_r.w - 1.0 : lay.sidebar_clip_r.x
 			div_y := skin_has_glass_frame(&th) ? hdr_h : f32(0)
 			draw_rect(&dl, Rect{div_x, div_y, 1.0, max(0, lay.sidebar_clip_r.h - div_y)}, sp.divider)
@@ -7439,7 +7441,7 @@ app_frame :: proc "c" (
 				defer split_draw_title_end(&dl, &g_app, active_si, pi, sheet, hdr_h, &th, mx, my, blocked)
 				p_body := split_body_rect(vis, pi, hdr_h) // at the width it keeps while the pane moves
 				if !p_is_chat {
-					_ = skin_draw_titlebar_band(&dl, Rect{pr.x, pr.y, pr.w, hdr_h}, &th)
+					_ = skin_draw_titlebar_band(&dl, Rect{pr.x, pr.y, pr.w, hdr_h}, &th, pr.x <= sheet.x + 1.0, pr.x + pr.w >= sheet.x + sheet.w - 1.0)
 					if is_foc && ws_btn_on {
 						ws_open := behavior_is_open(&g_app.beh, ID_WORKSPACE_POPOVER)
 						toolbar_draw_branch(&dl, &g_app, ws_btn_r, !blocked && rect_contains(ws_btn_r, mx, my), ws_open, ws_art_count, &th)
@@ -7617,12 +7619,12 @@ app_frame :: proc "c" (
 				dl.clip = vp_old
 				split_body_drawn(&dl, vis, sp, pi, p_q0) // split_motion.odin: lines about to break anew
 				p_stack_top := p_vp.y + p_vp.h + COMPOSER_FLOAT_GAP_SPLIT
-				composer_blur_chat_end(&dl, p_blur, p_q0, cy, p_vp, p_comp, sheet_drawn_rect(sheet, width, height), 14.0, pr.y + pr.h, p_stack_top, g_app.size_tier, &th, COMPOSER_BLUR_LEAD_SPLIT, pane_top = pr.y, scroll_y = p_scroll_y, top_blur = p_top_blur, top_lead = COMPOSER_BLUR_TOP_LEAD_SPLIT)
+				composer_blur_chat_end(&dl, p_blur, p_q0, cy, p_vp, p_comp, sheet_drawn_rect(sheet, width, height), skin_sheet_radius(&th), pr.y + pr.h, p_stack_top, g_app.size_tier, &th, COMPOSER_BLUR_LEAD_SPLIT, pane_top = pr.y, scroll_y = p_scroll_y, top_blur = p_top_blur, top_lead = COMPOSER_BLUR_TOP_LEAD_SPLIT)
 				if p_live != nil && is_foc do msg_actions_selection_bar(&dl, &g_app, p_vp, &th, mx, my, blocked) // its rows came with the chat (chat_stream.odin)
 				if p_live != nil && is_foc && chat_find_targets(p_live) do chat_find_bar_draw(&dl, &g_app, p_vp, &th)
 				anim |= draw_overlay_scrollbar(&dl, p_vp, p_scroll, mx, my, &th, dt)
 				mx, my = p_mx, p_my // the pane's header & composer below take the real pointer
-				_ = skin_draw_titlebar_band(&dl, Rect{pr.x, pr.y, pr.w, hdr_h}, &th)
+				_ = skin_draw_titlebar_band(&dl, Rect{pr.x, pr.y, pr.w, hdr_h}, &th, pr.x <= sheet.x + 1.0, pr.x + pr.w >= sheet.x + sheet.w - 1.0)
 				if is_foc && ws_btn_on {
 					ws_open := behavior_is_open(&g_app.beh, ID_WORKSPACE_POPOVER)
 					toolbar_draw_branch(&dl, &g_app, ws_btn_r, !blocked && rect_contains(ws_btn_r, mx, my), ws_open, ws_art_count, &th)
@@ -7632,7 +7634,7 @@ app_frame :: proc "c" (
 				anim |= toolbar_pane_header(&dl, &g_app, pi, ai, bc_x, bc_right, pr.y, hdr_h, is_foc, false, &th, mx, my, blocked, dt)
 
 				// Bottom composer per pane (focused pane = full interactive composer; unfocused = quiet clickable card)
-				if sp_sk := theme_skin(&th); sp_sk.chrome_material != .Flat {
+				if sp_sk := theme_skin(&th); sp_sk.chrome_material != .Flat && sp_sk.flush_sheet {
 					tray_y := p_comp.y - 8.0
 					tray_r := Rect{pr.x, tray_y, pr.w, max(0, pr.y + pr.h - tray_y)}
 					_ = skin_draw_chrome_backdrop(&dl, tray_r, &th)
@@ -7915,7 +7917,7 @@ app_frame :: proc "c" (
 				anim |= cgo_chat_end(&dl, &g_app, chat_vp, cgo_q0, cgo_k0, cgo_k1, &th, mx, my, blocked, dt) // composer_go.odin
 				dl.fade = fade_old
 				chat_blur_vp := Rect{chat_sheet.x, chat_vp.y, chat_sheet.w, chat_vp.h}
-				composer_blur_chat_end(&dl, chat_blur, chat_q0, cy, chat_blur_vp, comp_r, sheet_drawn_rect(sheet, width, height), 14.0, sheet.y + sheet.h, stack_top, g_app.size_tier, &th, pane_top = sheet.y, scroll_y = chat_scroll_y, top_blur = chat_top_blur)
+				composer_blur_chat_end(&dl, chat_blur, chat_q0, cy, chat_blur_vp, comp_r, sheet_drawn_rect(sheet, width, height), skin_sheet_radius(&th), sheet.y + sheet.h, stack_top, g_app.size_tier, &th, pane_top = sheet.y, scroll_y = chat_scroll_y, top_blur = chat_top_blur)
 				fam_vp := Rect{chat_sheet.x, sheet.y + hdr_h + 1, chat_sheet.w, max(0, stack_top - sheet.y - hdr_h - 1)}
 				if active_live != nil {
 					anim |= fam_page_draw(&dl, &g_app, active_live, chat_q0, fam_vp, col_x, col_w, &th, mx, my, blocked, dt) // family_zoom.odin
@@ -7963,7 +7965,7 @@ app_frame :: proc "c" (
 			}
 
 			// Polished InputMessage Composer (`maJBA`) with attachments, Voice Mic/TTS, Model Switcher, Queue/Steer & Stop button
-			if !is_home && theme_skin(&th).chrome_material != .Flat {
+			if !is_home && theme_skin(&th).chrome_material != .Flat && theme_skin(&th).flush_sheet {
 				tray_y := comp_r.y - 12.0
 				tray_r := Rect{chat_sheet.x, tray_y, chat_sheet.w, max(0, sheet.y + sheet.h - tray_y)}
 				_ = skin_draw_chrome_backdrop(&dl, tray_r, &th)
@@ -8486,8 +8488,13 @@ app_frame :: proc "c" (
 			old := clip_push(&dl, dr)
 
 			// Left Navigation Sidebar Rail inside Settings (exact Fluid Functionalism 2-pane!)
-			rail_div_y := skin_has_glass_frame(&th) ? set_g.rail_r.y + 46.0 : set_g.rail_r.y
-			rail_div_h := skin_has_glass_frame(&th) ? max(0, set_g.rail_r.h - 46.0 - skin_window_frame_px()) : set_g.rail_r.h
+			is_aero_dlg := theme_skin(&th).chrome_material == .Aero_Glass
+			rail_div_y := is_aero_dlg ? set_g.rail_r.y + 54.0 : set_g.rail_r.y
+			rail_div_h := is_aero_dlg ? max(0, set_g.rail_r.h - 54.0) : set_g.rail_r.h
+			if is_aero_dlg {
+				// Clean white right content pane inside the opaque Settings dialog below the 54pt Aero Glass header
+				draw_rect(&dl, Rect{set_g.pane_r.x, set_g.pane_r.y + 54.0, set_g.pane_r.w, max(0, set_g.pane_r.h - 54.0)}, rgba_hex(0xFFFFFF, 1.0))
+			}
 			draw_rect(&dl, Rect{set_g.rail_r.x + set_g.rail_r.w, rail_div_y, 1, rail_div_h}, theme_skin(&th).chrome_material != .Flat ? theme_skin(&th).divider : th.border)
 			skin_draw_etched_text(&dl, tr(g_app.locale, .Settings_Title), set_g.rail_r.x + 20, Rect{set_g.rail_r.x + 20, set_g.rail_r.y + 18, set_g.rail_r.w - 32, 24}, set_g.rail_r.w - 32, 15.0, th.text, theme_skin(&th).etched_chrome_text ? .Semibold : .Medium, &th)
 

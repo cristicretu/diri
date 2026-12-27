@@ -741,45 +741,35 @@ static inline float4 diri_shade(
             if (n.y * sz.y < 1.0) rgb *= 0.92;
             if ((1.0 - n.y) * sz.y < 1.0) rgb *= 0.88;
         } else if (mode < 4.5) {
-            // Mode 4: Real Translucent Windows 7 DWM Aero Glass Shell (exact 7.css --w7-w-bg #4580c4 + --w7-w-grad + --w7-w-glass!)
-            // Composites premultiplied over live macOS NSVisualEffectView behind-window blur (alpha ~0.62..0.76)!
-            float3 base = in.color.rgb; // #4580c4
-            // Exact 7.css --w7-w-grad horizontal light modulation: #fff6 left -> #0001a mid -> #fff3 right
-            float left_g  = (1.0 - smoothstep(0.0, 0.45, n.x)) * 0.32;
-            float right_g = smoothstep(0.58, 1.0, n.x) * 0.22;
-            float mid_sh  = exp(-((n.x - 0.50) / 0.28) * ((n.x - 0.50) / 0.28)) * 0.12;
-            rgb = mix(base * (1.0 - mid_sh), float3(1.0), left_g + right_g);
-            // Iconic 7.css upper horizontal glass specular highlight band (transparent 20% -> #ffffffb3 40% -> transparent 41%)
+            // Mode 4: Real Translucent Windows 7 DWM Aero Glass Wash (composites cleanly over live NSVisualEffectView!)
+            // Subtle sky-cobalt glass tint + airy frosted diagonal reflection streaks; edge border only when border_width > 0.
+            float3 base = mix(in.color.rgb, in.border_color.rgb, 0.35);
+            float left_g  = (1.0 - smoothstep(0.0, 0.45, n.x)) * 0.24;
+            float right_g = smoothstep(0.58, 1.0, n.x) * 0.18;
+            rgb = mix(base, float3(1.0), left_g + right_g);
+            // Soft upper horizontal glass specular highlight
             float top_px = n.y * sz.y;
             float hy = top_px / 54.0;
-            float h_sheen = smoothstep(0.14, 0.39, hy) * (1.0 - smoothstep(0.40, 0.43, hy));
-            rgb = mix(rgb, float3(1.0), h_sheen * 0.58);
-            // Corner sky-white diagonal glares (135deg / 225deg 70px)
-            float tl_gl = 1.0 - smoothstep(0.0, 110.0, (n.x * sz.x + top_px) * 0.707);
-            float tr_gl = 1.0 - smoothstep(0.0, 110.0, ((1.0 - n.x) * sz.x + top_px) * 0.707);
-            rgb = mix(rgb, float3(1.0), (tl_gl + tr_gl) * 0.24);
+            float h_sheen = smoothstep(0.14, 0.39, hy) * (1.0 - smoothstep(0.40, 0.44, hy));
+            rgb = mix(rgb, float3(1.0), h_sheen * 0.46);
             // Authentic 54-degree DWM Aero diagonal frosted glass streaks (screen-aligned!)
             float diag = in.screen_pos.x * 0.5877 + in.screen_pos.y * 0.8090;
             float d1 = fmod(diag + 960.0, 480.0);
             float d2 = fmod(diag + 790.0, 480.0);
             float d3 = fmod(diag + 640.0, 480.0);
-            float d4 = fmod(diag + 860.0, 480.0);
-            float s1 = smoothstep(0.0, 12.0, d1) * (1.0 - smoothstep(32.0, 52.0, d1));
-            float s2 = smoothstep(0.0, 7.0, d2) * (1.0 - smoothstep(14.0, 26.0, d2));
-            float s3 = smoothstep(0.0, 18.0, d3) * (1.0 - smoothstep(56.0, 96.0, d3));
-            float sh = smoothstep(0.0, 8.0, d4) * (1.0 - smoothstep(18.0, 32.0, d4));
-            rgb = mix(rgb, float3(1.0), s1 * 0.36 + s2 * 0.28 + s3 * 0.18);
-            rgb = mix(rgb, rgb * 0.82, sh * 0.28);
-            // Crisp 1px bright white inner glass bevel (#fffd) + 1px crisp dark outer window hairline (#000000b3)
-            float inner_ring = smoothstep(-aa * 0.5, aa * 0.5, d + 2.0) * (1.0 - smoothstep(-aa * 0.5, aa * 0.5, d + 1.0));
-            float bmask = smoothstep(-aa * 0.5, aa * 0.5, d + 1.0) * cov;
-            float a = in.color.a * cov;
-            // Boost alpha along bright specular streaks and crisp glass borders so edges stay jewel-sharp over live blur!
-            a = saturate(a + (s1 * 0.14 + h_sheen * 0.18) * cov);
-            rgb = mix(rgb, float3(1.0), inner_ring * 0.88);
-            a = mix(a, 0.90, inner_ring);
-            rgb = mix(rgb, float3(0.06, 0.10, 0.16), bmask * 0.92);
-            a = mix(a, 0.86, bmask);
+            float s1 = smoothstep(0.0, 14.0, d1) * (1.0 - smoothstep(32.0, 56.0, d1));
+            float s2 = smoothstep(0.0, 8.0, d2) * (1.0 - smoothstep(14.0, 28.0, d2));
+            float s3 = smoothstep(0.0, 20.0, d3) * (1.0 - smoothstep(56.0, 98.0, d3));
+            rgb = mix(rgb, float3(1.0), s1 * 0.34 + s2 * 0.24 + s3 * 0.16);
+            float a = saturate(in.color.a * cov + (s1 * 0.12 + h_sheen * 0.14) * cov);
+            if (in.border_width > 0.5) {
+                float inner_ring = smoothstep(-aa * 0.5, aa * 0.5, d + 2.0) * (1.0 - smoothstep(-aa * 0.5, aa * 0.5, d + 1.0));
+                float bmask = smoothstep(-aa * 0.5, aa * 0.5, d + 1.0) * cov;
+                rgb = mix(rgb, float3(1.0), inner_ring * 0.80);
+                a = mix(a, 0.88, inner_ring);
+                rgb = mix(rgb, float3(0.08, 0.14, 0.22), bmask * 0.85);
+                a = mix(a, 0.84, bmask);
+            }
             return float4(saturate(rgb) * a, a);
         } else if (mode < 5.5) {
             // Mode 5: Exact 7.css #menubar periwinkle-silver sheen (#fff 20%, #f1f4fa 25..43%, #d4dbee 48%, #e6eaf6)
