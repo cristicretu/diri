@@ -13,7 +13,6 @@ package diri
 //   2. Add its declarative `Skin_Spec` entry in `SKIN_SPECS` and palette in `skin_apply_theme`
 //   3. Add any new shader material variant in Kinds 33..36 if needed.
 
-import "core:fmt"
 import "core:math"
 import "core:os"
 import "core:strings"
@@ -561,7 +560,17 @@ skin_draw_titlebar_band :: proc(dl: ^Draw_List, r: Rect, th: ^Theme, active: boo
 		if sp.caption_bar_h > 0.5 && r.y <= sp.caption_bar_h + 0.5 {
 			is_sidebar := r.x <= 1.0 && r.w < win_w - 2.0
 			draw_rect(dl, r, bg, 0)
-			if !is_sidebar {
+			// Crisp 1px top highlight makes Row 2 read as a real Windows 95 Explorer toolbar band
+			draw_rect(dl, Rect{r.x, r.y, r.w, 1.0}, sp.bevel_hi)
+			if is_sidebar {
+				// Classic 2px etched groove separating toolbar row from Search / session list below
+				draw_rect(dl, Rect{r.x, r.y + r.h - 2.0, r.w, 1.0}, sp.bevel_lo_inner)
+				draw_rect(dl, Rect{r.x, r.y + r.h - 1.0, r.w, 1.0}, sp.bevel_hi)
+				// Classic vertical 2px etched toolbar divider at the sidebar/workspace seam
+				sx := r.x + r.w - 2.0
+				draw_rect(dl, Rect{sx, r.y + 5.0, 1.0, max(0, r.h - 10.0)}, sp.bevel_lo_inner)
+				draw_rect(dl, Rect{sx + 1.0, r.y + 5.0, 1.0, max(0, r.h - 10.0)}, sp.bevel_hi)
+			} else {
 				draw_rect(dl, Rect{r.x, r.y + r.h - 2.0, r.w, 1.0}, sp.bevel_lo_inner)
 				draw_rect(dl, Rect{r.x, r.y + r.h - 1.0, r.w, 1.0}, sp.bevel_lo)
 			}
@@ -1152,13 +1161,21 @@ skin_selection_fg :: #force_inline proc(th: ^Theme, sel: bool, fallback: Color) 
 	return fallback
 }
 
-// Top-right Windows 95 caption button rects (`[_]` `[□]` `[×]`) inside the dedicated Row 1 caption bar.
+// Caption button rects (`[×]` `[_]` `[□]` on top-left on macOS; `[_]` `[□]` `[×]` on top-right on Windows/Linux).
 skin_caption_btn_rects :: proc(win_w: f32) -> (mini_r, max_r, close_r: Rect) {
 	cap_h := skin_caption_bar_h()
 	if cap_h <= 0.5 do return
 	bw := f32(18.0)
 	bh := f32(16.0)
 	by := math.round((cap_h - bh) * 0.5)
+	if chrome_mac() {
+		// Native macOS side (top-left): Close, Minimize, Maximize
+		x0 := f32(12.0)
+		close_r = Rect{x0, by, bw, bh}
+		mini_r = Rect{x0 + bw + 2.0, by, bw, bh}
+		max_r = Rect{mini_r.x + bw + 2.0, by, bw, bh}
+		return
+	}
 	cx := math.round(win_w - 8.0 - bw)
 	close_r = Rect{cx, by, bw, bh}
 	max_r = Rect{cx - 2.0 - bw, by, bw, bh}
@@ -1166,9 +1183,9 @@ skin_caption_btn_rects :: proc(win_w: f32) -> (mini_r, max_r, close_r: Rect) {
 	return
 }
 
-// Draws the dedicated Row 1 classic OS window titlebar (e.g. 26pt solid #000080 Windows 95 caption bar
-// with mini app icon + bold white window title on the left, and crisp raised [_][□] [×] on the right).
+// Draws the dedicated Row 1 classic OS window titlebar (26pt solid #000080 Windows 95 caption bar).
 skin_draw_caption_bar :: proc(dl: ^Draw_List, app: ^App_State, width: f32, th: ^Theme, mx, my: f32, blocked: bool) {
+	_ = app
 	sp := theme_skin(th)
 	if sp.caption_bar_h <= 0.5 do return
 	old_clip := dl.clip
@@ -1189,34 +1206,13 @@ skin_draw_caption_bar :: proc(dl: ^Draw_List, app: ^App_State, width: f32, th: ^
 			u0 = 4.0, v0 = 0.0, u1 = 4.0, v1 = 0.0,
 		})
 	}
+	// Subtle 1px dark bottom seam before Row 2's bright top highlight
+	draw_rect(dl, Rect{0, cap_h - 1.0, width, 1.0}, rgba_hex(0x000040))
 
 	mini_r, max_r, close_r := skin_caption_btn_rects(width)
 	fg := sp.titlebar_fg[3] > 0.01 ? sp.titlebar_fg : rgba_hex(0xFFFFFF)
 
-	// Left: crisp mini Win95 window icon + bold white "Diri — <session>" title
-	ix := f32(10.0)
-	iy := math.round((cap_h - 12.0) * 0.5)
-	// Crisp 12x12 mini Win95 application window glyph
-	draw_rect(dl, Rect{ix, iy, 12, 12}, rgba_hex(0xC0C0C0), 0)
-	draw_rect(dl, Rect{ix, iy, 12, 1}, rgba_hex(0xFFFFFF), 0)
-	draw_rect(dl, Rect{ix, iy, 1, 12}, rgba_hex(0xFFFFFF), 0)
-	draw_rect(dl, Rect{ix, iy + 11, 12, 1}, rgba_hex(0x000000), 0)
-	draw_rect(dl, Rect{ix + 11, iy, 1, 12}, rgba_hex(0x000000), 0)
-	draw_rect(dl, Rect{ix + 2, iy + 2, 8, 2}, rgba_hex(0x000080), 0)
-	draw_rect(dl, Rect{ix + 2, iy + 5, 8, 5}, rgba_hex(0xFFFFFF), 0)
-
-	title := "Diri"
-	if app != nil && !privacy_mode_active() && app.active_agent >= 0 && app.active_agent < app.agent_count {
-		s_name := agent_title(&app.agents[app.active_agent], app.locale)
-		if len(s_name) > 0 {
-			title = fmt.tprintf("Diri - %s", s_name)
-		}
-	}
-	tx := ix + 18.0
-	max_tw := max(f32(40.0), mini_r.x - tx - 12.0)
-	draw_text_ellipsized(dl, title, tx, bar, max_tw, 12.0, fg, .Bold)
-
-	// Right: authentic Windows 95 [_] [□] [×] 18x16 raised 3D caption buttons
+	// Window buttons (top-left on macOS; top-right on Windows/Linux)
 	face := sp.chrome_bg[3] > 0.01 ? sp.chrome_bg : surface_color(th, 0)
 	ink := rgba_hex(0x000000)
 	btns := [3]Rect{mini_r, max_r, close_r}
@@ -1228,21 +1224,36 @@ skin_draw_caption_bar :: proc(dl: ^Draw_List, app: ^App_State, width: f32, th: ^
 		icx := br.x + br.w * 0.5
 		icy := br.y + br.h * 0.5
 		switch i {
-		case 0: // Minimize _ (even 8x2 inside 18x16 -> 3px side & bottom inner margin)
+		case 0: // Minimize _ (even 8x2 inside 18x16)
 			mx0 := math.round(br.x + (br.w - 8.0) * 0.5)
 			my0 := math.round(br.y + br.h - 6.0)
 			draw_rect(dl, Rect{mx0, my0, 8.0, 2.0}, ink, 0)
-		case 1: // Maximize □ (even 8x8 inside 18x16 -> 2px top/bottom, 3px left/right inner margin)
+		case 1: // Maximize □ (even 8x8 inside 18x16)
 			mx0 := math.round(br.x + (br.w - 8.0) * 0.5)
 			my0 := math.round(br.y + (br.h - 8.0) * 0.5)
 			draw_rect(dl, Rect{mx0, my0, 8.0, 2.0}, ink, 0)
 			draw_rect(dl, Rect{mx0, my0 + 7.0, 8.0, 1.0}, ink, 0)
 			draw_rect(dl, Rect{mx0, my0, 1.0, 8.0}, ink, 0)
 			draw_rect(dl, Rect{mx0 + 7.0, my0, 1.0, 8.0}, ink, 0)
-		case 2: // Close × (crisp centered 11pt X_Close)
+		case 2: // Close ×
 			draw_ui_icon(dl, .X_Close, icx, icy, 11.0, ink)
 		}
 	}
+
+	// App icon + clean "Diri" title (no duplicate session title — Row 2 already shows the session breadcrumb!)
+	ix := chrome_mac() ? (max_r.x + max_r.w + 10.0) : f32(10.0)
+	iy := math.round((cap_h - 12.0) * 0.5)
+	draw_rect(dl, Rect{ix, iy, 12, 12}, rgba_hex(0xC0C0C0), 0)
+	draw_rect(dl, Rect{ix, iy, 12, 1}, rgba_hex(0xFFFFFF), 0)
+	draw_rect(dl, Rect{ix, iy, 1, 12}, rgba_hex(0xFFFFFF), 0)
+	draw_rect(dl, Rect{ix, iy + 11, 12, 1}, rgba_hex(0x000000), 0)
+	draw_rect(dl, Rect{ix + 11, iy, 1, 12}, rgba_hex(0x000000), 0)
+	draw_rect(dl, Rect{ix + 2, iy + 2, 8, 2}, rgba_hex(0x000080), 0)
+	draw_rect(dl, Rect{ix + 2, iy + 5, 8, 5}, rgba_hex(0xFFFFFF), 0)
+
+	tx := ix + 18.0
+	right_lim := chrome_mac() ? (width - 12.0) : (mini_r.x - 12.0)
+	draw_text_ellipsized(dl, "Diri", tx, bar, max(f32(40.0), right_lim - tx), 12.0, fg, .Bold)
 }
 
 // Draws custom skin traffic lights on macOS (Aqua glass orbs or Classic Win95 raised 3D square buttons)
