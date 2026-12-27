@@ -627,24 +627,17 @@ STATIC float4 shade(float2 local, float2 screen, float2 uv, float2 half_size, fl
             if (n.y * sz.y < 1.0) rgb = rgb * 0.92;
             if ((1.0 - n.y) * sz.y < 1.0) rgb = rgb * 0.88;
         } else if (mode < 4.5) {
-            // Mode 4: Real Translucent Windows 7 DWM Aero Glass Wash
-            float3 base = lerp(color.rgb, border.rgb, 0.35);
-            float left_g  = (1.0 - smoothstep(0.0, 0.45, n.x)) * 0.24;
-            float right_g = smoothstep(0.58, 1.0, n.x) * 0.18;
-            rgb = lerp(base, float3(1.0, 1.0, 1.0), left_g + right_g);
+            // Mode 4: Refined Frosted Windows 7 Aero Glass Header (Settings dialog header & non-macOS fallback)
+            float3 base = lerp(color.rgb, border.rgb, smoothstep(0.0, 1.0, n.y) * 0.55);
             float top_px = n.y * sz.y;
             float hy = top_px / 54.0;
-            float h_sheen = smoothstep(0.14, 0.39, hy) * (1.0 - smoothstep(0.40, 0.44, hy));
-            rgb = lerp(rgb, float3(1.0, 1.0, 1.0), h_sheen * 0.46);
+            float h_sheen = (1.0 - smoothstep(0.0, 0.48, hy)) * 0.28;
+            rgb = lerp(base, float3(1.0, 1.0, 1.0), h_sheen);
             float diag = screen.x * 0.5877 + screen.y * 0.8090;
-            float d1 = diag + 960.0; d1 = d1 - 480.0 * floor(d1 / 480.0);
-            float d2 = diag + 790.0; d2 = d2 - 480.0 * floor(d2 / 480.0);
-            float d3 = diag + 640.0; d3 = d3 - 480.0 * floor(d3 / 480.0);
-            float s1 = smoothstep(0.0, 14.0, d1) * (1.0 - smoothstep(32.0, 56.0, d1));
-            float s2 = smoothstep(0.0, 8.0, d2) * (1.0 - smoothstep(14.0, 28.0, d2));
-            float s3 = smoothstep(0.0, 20.0, d3) * (1.0 - smoothstep(56.0, 98.0, d3));
-            rgb = lerp(rgb, float3(1.0, 1.0, 1.0), s1 * 0.34 + s2 * 0.24 + s3 * 0.16);
-            float ag = saturate(color.a * cov + (s1 * 0.12 + h_sheen * 0.14) * cov);
+            float d1 = diag + 960.0; d1 = d1 - 560.0 * floor(d1 / 560.0);
+            float s1 = smoothstep(0.0, 28.0, d1) * (1.0 - smoothstep(48.0, 96.0, d1));
+            rgb = lerp(rgb, float3(1.0, 1.0, 1.0), s1 * 0.11);
+            float ag = saturate(color.a * cov);
             if (shape.y > 0.5) {
                 float inner_ring = smoothstep(-aa * 0.5, aa * 0.5, d + 2.0) * (1.0 - smoothstep(-aa * 0.5, aa * 0.5, d + 1.0));
                 float bmask = smoothstep(-aa * 0.5, aa * 0.5, d + 1.0) * cov;

@@ -3883,7 +3883,7 @@ static void wb_start(void);
             bool d = g_dark_chrome;
             win.appearance = [NSAppearance appearanceNamed:(d ? NSAppearanceNameDarkAqua : NSAppearanceNameAqua)];
             if (g_vev) {
-                g_vev.material = d ? NSVisualEffectMaterialHUDWindow : NSVisualEffectMaterialUnderWindowBackground;
+                g_vev.material = d ? NSVisualEffectMaterialHUDWindow : NSVisualEffectMaterialSidebar;
             }
             // Flush AppKit's appearance re-tile synchronously via displayIfNeeded, THEN re-seat
             // traffic lights so NSTitlebarView never snaps them back to (9, 9) / y=16pt.

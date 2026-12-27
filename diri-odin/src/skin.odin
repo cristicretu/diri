@@ -445,15 +445,15 @@ skin_apply_theme :: proc(th: ^Theme, id: Skin_Id) {
 		th.custom = true
 		th.grain = 0
 		// Authentic Windows 7 Aero glass layered directly onto main Diri's real macOS NSVisualEffectView
-		// behind-window blur + floating workspace sheet: frosted translucent Aero sky-blue glass shell,
-		// crisp pure-white reading sheet, opaque #F0F0F0/#FFFFFF Settings dialog, and real GPU glass popovers!
-		glass_clear_a: f32 = 1.0
+		// behind-window blur (NSVisualEffectMaterialSidebar) + floating workspace sheet:
+		// Pure 16% Aero sky-blue glass tint over 84% real live OS behind-window frosted glass (zero fake stripes!).
+		glass_tint_a: f32 = 1.0
 		when ODIN_OS == .Darwin {
-			glass_clear_a = 0.0 // Real behind-window NSVisualEffectView glass shines live through our Aero wash!
+			glass_tint_a = 0.16
 		}
 		th.surfaces = {
-			0 = Color{0xD6 / 255.0, 0xE4 / 255.0, 0xF4 / 255.0, glass_clear_a}, // Real behind-window frosted Aero Glass shell
-			1 = rgba_hex(0xFFFFFF, 0.97), // Crisp floating workspace sheet over real Aero Glass
+			0 = Color{0x74 / 255.0, 0xB8 / 255.0, 0xF0 / 255.0, glass_tint_a}, // Real NSVisualEffectView behind-window Aero Glass
+			1 = rgba_hex(0xFFFFFF, 0.96), // Crisp floating workspace sheet over real Aero Glass
 			2 = rgba_hex(0xF6F8FC, 0.98), // Subtle recessed code blocks / wells
 			3 = rgba_hex(0xFFFFFF, 0.96), // Floating peek / inputs / cards
 			4 = rgba_hex(0xF4F6FA, 0.96), // Aero menus & popovers
@@ -550,19 +550,27 @@ skin_draw_chrome_backdrop :: proc(dl: ^Draw_List, r: Rect, th: ^Theme, radius: f
 			draw_rect(dl, r, Color{}, radius, Color{0.10, 0.18, 0.28, 0.62}, 1.0)
 			return true
 		}
-		// 3. Full-window background (x==0, y==0) -> REAL translucent Windows 7 Aero Glass tint over macOS NSVisualEffectView!
-		//    Low alpha (0.36) so the live blurred desktop shines authentically through the sidebar & 8pt glass border!
+		// 3. Full-window background (x==0, y==0):
+		//    On macOS: let 100% REAL hardware NSVisualEffectView behind-window glass + pure MTLClearColor
+		//    Aero sky tint shine cleanly through with ZERO fake painted diagonal stripes!
+		//    On Windows/Linux (opaque window): draw a clean subtle sky-glass backdrop.
 		if r.x <= 0.5 && r.y <= 0.5 && r.h > 260.0 {
-			draw_push(dl, Quad{
-				x = r.x, y = r.y, w = r.w, h = r.h,
-				r = sp.pinstripe_hi[0], g = sp.pinstripe_hi[1], b = sp.pinstripe_hi[2], a = 0.36,
-				border_r = sp.pinstripe_lo[0], border_g = sp.pinstripe_lo[1], border_b = sp.pinstripe_lo[2], border_a = 1.0,
-				corner_radius = 0,
-				border_width = 0,
-				kind = QUAD_SKIN_SURFACE,
-				u0 = 4.0, v0 = 0.0, u1 = 4.0, v1 = 0.0,
-			})
-			return true
+			when ODIN_OS == .Darwin {
+				// Only a whisper-thin 1px top inner specular glass highlight; zero painted stripes!
+				draw_rect(dl, Rect{r.x, r.y, r.w, 1.0}, Color{1.0, 1.0, 1.0, 0.45})
+				return true
+			} else {
+				draw_push(dl, Quad{
+					x = r.x, y = r.y, w = r.w, h = r.h,
+					r = sp.pinstripe_hi[0], g = sp.pinstripe_hi[1], b = sp.pinstripe_hi[2], a = 1.0,
+					border_r = sp.pinstripe_lo[0], border_g = sp.pinstripe_lo[1], border_b = sp.pinstripe_lo[2], border_a = 1.0,
+					corner_radius = 0,
+					border_width = 0,
+					kind = QUAD_SKIN_SURFACE,
+					u0 = 4.0, v0 = 0.0, u1 = 4.0, v1 = 0.0,
+				})
+				return true
+			}
 		}
 		// 4. Recessed bottom tray (when flush): classic #F0F0F0 status bar with 2px etched groove
 		if !sp.flush_sheet do return false

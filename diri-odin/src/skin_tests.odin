@@ -82,7 +82,10 @@ test_skin_specs_complete :: proc(t: ^testing.T) {
 	skin_apply_theme(&th_aero, .Windows_7_Aero)
 	testing.expect_value(t, th_aero.skin, Skin_Id.Windows_7_Aero)
 	testing.expect_value(t, th_aero.dark, false)
-	testing.expect_value(t, th_aero.surfaces[1], rgba_hex(0xFFFFFF, 0.97))
+	when ODIN_OS == .Darwin {
+		testing.expect(t, th_aero.surfaces[0][3] > 0.0 && th_aero.surfaces[0][3] <= 0.25, "Win7 Aero uses low-alpha real behind-window glass tint on macOS")
+	}
+	testing.expect_value(t, th_aero.surfaces[1], rgba_hex(0xFFFFFF, 0.96))
 	testing.expect_value(t, th_aero.text, rgba_hex(0x000000))
 	testing.expect(t, skin_has_classic_selection(&th_aero))
 	testing.expect(t, !skin_selection_is_dark_bg(&th_aero), "Win7 Aero icy-blue selection uses dark ink, not white")
@@ -354,8 +357,10 @@ test_skin_aqua_visual_captures :: proc(t: ^testing.T) {
 		}
 		b := bg
 		if g_app.skin == .Windows_7_Aero {
-			// Simulated real desktop wallpaper behind NSVisualEffectView translucent Aero Glass.
-			b = Color{0.62, 0.78, 0.92, 1.0}
+			// Headless compositor preview: simulate NSVisualEffectMaterialSidebar light frosted backdrop blended under our 16% Aero sky tint.
+			vev := Color{0.84, 0.88, 0.92, 1.0}
+			a := bg[3]
+			b = Color{bg[0] * a + vev[0] * (1.0 - a), bg[1] * a + vev[1] * (1.0 - a), bg[2] * a + vev[2] * (1.0 - a), 1.0}
 		} else {
 			b[3] = 1.0
 		}
@@ -549,8 +554,10 @@ test_skin_win7_aero_visual_captures :: proc(t: ^testing.T) {
 		}
 		b := bg
 		if g_app.skin == .Windows_7_Aero {
-			// Simulated real desktop wallpaper behind NSVisualEffectView translucent Aero Glass.
-			b = Color{0.62, 0.78, 0.92, 1.0}
+			// Headless compositor preview: simulate NSVisualEffectMaterialSidebar light frosted backdrop blended under our 16% Aero sky tint.
+			vev := Color{0.84, 0.88, 0.92, 1.0}
+			a := bg[3]
+			b = Color{bg[0] * a + vev[0] * (1.0 - a), bg[1] * a + vev[1] * (1.0 - a), bg[2] * a + vev[2] * (1.0 - a), 1.0}
 		} else {
 			b[3] = 1.0
 		}
