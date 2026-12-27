@@ -16,7 +16,7 @@ import "core:unicode/utf8"
 // The routes. The shapes the shipped app decodes are Diri 1.0's (diri-web/src/api.rs, terminal.rs);
 // everything under "features" in /api/health was added for Odin and older apps never ask for it.
 
-PHONE_FEATURES :: `["messages","approvals","approvalPreview","ask","stop","sendOnce","models","projects","diffFiles","settle","upload","rowDetail","notes","projectIcons","chatModel","chatPermission","preview","todos","plan","toolDetails","subagents","history","folders","triage","usage","cuaStream","queuedControl","files","chatSpeed"]`
+PHONE_FEATURES :: `["messages","approvals","approvalPreview","ask","stop","sendOnce","models","projects","diffFiles","settle","upload","rowDetail","notes","projectIcons","chatModel","chatPermission","preview","todos","plan","toolDetails","subagents","history","folders","triage","usage","cuaStream","queuedControl","files","chatSpeed","cmdId"]`
 
 phone_body_limit :: proc(r: ^Phone_Request) -> int {
 	if r.method == .Post && r.seg_count == 2 && r.segs[0] == "api" && r.segs[1] == "upload" do return PHONE_UPLOAD_MAX
@@ -702,9 +702,47 @@ chat_model :: proc(r: ^Phone_Request, res: ^Phone_Response, id: string, surface:
 }
 
 @(private = "file")
+phone_req_cmd_id :: proc(r: ^Phone_Request, o: json.Object) -> (cid: string, ok: bool) {
+	cid = cmd_queue_extract_id(o)
+	if len(cid) == 0 do cid = strings.trim_space(phone_header(r, "x-diri-cmd-id"))
+	if len(cid) == 0 do return "", true
+	return cid, cmd_id_valid(cid)
+}
+
+@(private = "file")
+phone_cmd_ok :: proc(res: ^Phone_Response, cid: string, duplicate := false) {
+	if len(cid) == 0 {
+		phone_ok(res)
+		return
+	}
+	sb := strings.builder_make(context.temp_allocator)
+	strings.write_string(&sb, `{"ok":true,"once":true`)
+	if duplicate do strings.write_string(&sb, `,"duplicate":true`)
+	strings.write_string(&sb, `,"cmdId":`)
+	phone_json_str(&sb, cid)
+	strings.write_byte(&sb, '}')
+	phone_ok(res, strings.to_string(sb))
+}
+
+@(private = "file")
+phone_cmd_queued :: proc(res: ^Phone_Response, cid: string) {
+	sb := strings.builder_make(context.temp_allocator)
+	strings.write_string(&sb, `{"ok":true,"queued":true,"cmdId":`)
+	phone_json_str(&sb, cid)
+	strings.write_byte(&sb, '}')
+	phone_ok(res, strings.to_string(sb))
+	res.status = 202
+}
+
+@(private = "file")
 send :: proc(r: ^Phone_Request, res: ^Phone_Response, id: string, surface: Phone_Surface) {
 	o, ok := need_json(r, res)
 	if !ok do return
+	cid, cid_ok := phone_req_cmd_id(r, o)
+	if !cid_ok {
+		phone_error(res, 400, "cmd_id must be 1 to 128 letters, digits, dots, colons, slashes or dashes")
+		return
+	}
 	text := json_obj_str(o, "text", "")
 	do_submit := json_obj_bool(o, "submit", true)
 	mid := json_obj_str(o, "id", "")
@@ -727,9 +765,10 @@ send :: proc(r: ^Phone_Request, res: ^Phone_Response, id: string, surface: Phone
 		else do phone_error(res, 400, "missing text")
 		return
 	}
-	ledger := len(mid) > 0 ? fmt.tprintf("%s/send/%s", id, mid) : ""
+	ledger_key := len(cid) > 0 ? cid : mid
+	ledger := len(ledger_key) > 0 ? fmt.tprintf("%s/send/%s", id, ledger_key) : ""
 	if !once_begin(ledger) {
-		sent(res, mid)
+		sent(res, mid, cid, true)
 		return
 	}
 	defer once_end(ledger)
@@ -739,14 +778,46 @@ send :: proc(r: ^Phone_Request, res: ^Phone_Response, id: string, surface: Phone
 			type_into(res, id, surface, transmute([]u8)strings.concatenate({"\x1b[200~", text, "\x1b[201~"}, context.temp_allocator), ledger)
 			return
 		}
-		done := phone_chat_submit(id, text, mid, mode, atts)
+		done := phone_chat_submit(id, text, mid, mode, atts, cid)
 		defer delete(done.out_id)
+		if !done.reached && len(cid) > 0 {
+			sb := strings.builder_make(context.temp_allocator)
+			strings.write_string(&sb, `{"op":"send","thread_id":`)
+			phone_json_str(&sb, id)
+			strings.write_string(&sb, `,"prompt":`)
+			phone_json_str(&sb, text)
+			strings.write_string(&sb, `,"mode":`)
+			phone_json_str(&sb, len(mode) > 0 ? mode : "auto")
+			if len(mid) > 0 {
+				strings.write_string(&sb, `,"msg_id":`)
+				phone_json_str(&sb, mid)
+			}
+			strings.write_string(&sb, `,"attachments":[`)
+			for a, i in atts {
+				if i > 0 do strings.write_byte(&sb, ',')
+				phone_json_str(&sb, a)
+			}
+			strings.write_string(&sb, "]}")
+			entry := Cmd_Queue_Entry{
+				cmd_id           = cid,
+				op               = .Send,
+				thread_id        = id,
+				payload_json     = strings.to_string(sb),
+				require_existing = true,
+			}
+			if cmd_queue_append_offline(g_phone_cfg.path, entry) {
+				phone_cmd_queued(res, cid)
+				return
+			}
+			phone_unavailable(res)
+			return
+		}
 		if !done.found {
 			phone_error(res, 404, "no such session")
 			return
 		}
 		phone_ledger_add(ledger)
-		sent(res, done.out_id)
+		sent(res, done.out_id, cid, done.duplicate)
 	case .Term:
 		if len(atts) > 0 {
 			sb := strings.builder_make(context.temp_allocator)
@@ -758,7 +829,7 @@ send :: proc(r: ^Phone_Request, res: ^Phone_Response, id: string, surface: Phone
 			text = strings.to_string(sb)
 		}
 		phone_type_text(res, id, text, do_submit, ledger)
-		if res.status == 200 && len(mid) > 0 do phone_ok(res, PHONE_ONCE)
+		if res.status == 200 && len(ledger_key) > 0 do phone_ok(res, PHONE_ONCE)
 	case: phone_error(res, 400, "a note can't be messaged")
 	}
 }
@@ -784,9 +855,15 @@ phone_type_text :: proc(res: ^Phone_Response, id, text: string, submit: bool, le
 }
 
 @(private = "file")
-sent :: proc(res: ^Phone_Response, mid: string) {
+sent :: proc(res: ^Phone_Response, mid: string, cid := "", duplicate := false) {
 	sb := strings.builder_make(context.temp_allocator)
-	strings.write_string(&sb, `{"ok":true,"once":true,"messageId":`)
+	strings.write_string(&sb, `{"ok":true,"once":true`)
+	if duplicate do strings.write_string(&sb, `,"duplicate":true`)
+	if len(cid) > 0 {
+		strings.write_string(&sb, `,"cmdId":`)
+		phone_json_str(&sb, cid)
+	}
+	strings.write_string(&sb, `,"messageId":`)
 	phone_json_str(&sb, mid)
 	strings.write_byte(&sb, '}')
 	phone_ok(res, strings.to_string(sb))
@@ -1276,7 +1353,12 @@ phone_change_file :: proc(r: ^Phone_Request, res: ^Phone_Response, id: string, s
 chat_op :: proc(r: ^Phone_Request, res: ^Phone_Response, id, what: string) {
 	o, ok := need_json(r, res)
 	if !ok do return
-	q := Phone_Chat_Do{tid = id, item = json_obj_str(o, "id", "")}
+	cid, cid_ok := phone_req_cmd_id(r, o)
+	if !cid_ok {
+		phone_error(res, 400, "cmd_id must be 1 to 128 letters, digits, dots, colons, slashes or dashes")
+		return
+	}
+	q := Phone_Chat_Do{tid = id, item = json_obj_str(o, "id", ""), cmd_id = cid}
 	gone := "already answered"
 	switch what {
 	case "approval":
@@ -1315,6 +1397,39 @@ chat_op :: proc(r: ^Phone_Request, res: ^Phone_Response, id, what: string) {
 		}
 		q.keys = nil
 		if !order_answers(id, &q, named[:]) {
+			if len(cid) > 0 {
+				// If the daemon is mid-restart, queue durably instead of dropping with 409.
+				probe := Phone_Chat_Do{tid = id, op = .Answer, cmd_id = cid}
+				if !phone_on_main(&probe, proc(d: ^Daemon, p: ^Phone_Chat_Do) {
+					p.reached = true
+					p.duplicate = cmd_queue_is_processed(&d.cmd_queue, p.cmd_id)
+				}) {
+					sb := strings.builder_make(context.temp_allocator)
+					strings.write_string(&sb, `{"op":"ask_answer","thread_id":`)
+					phone_json_str(&sb, id)
+					strings.write_string(&sb, `,"id":`)
+					phone_json_str(&sb, q.item)
+					strings.write_string(&sb, `,"answers":[`)
+					for a, i in q.answers {
+						if i > 0 do strings.write_byte(&sb, ',')
+						phone_json_str(&sb, a)
+					}
+					strings.write_string(&sb, "]}")
+					if cmd_queue_append_offline(g_phone_cfg.path, Cmd_Queue_Entry{
+						cmd_id       = cid,
+						op           = .Answer,
+						thread_id    = id,
+						item_id      = q.item,
+						payload_json = strings.to_string(sb),
+					}) {
+						phone_cmd_queued(res, cid)
+						return
+					}
+				} else if probe.duplicate {
+					phone_cmd_ok(res, cid, true)
+					return
+				}
+			}
 			phone_error(res, 409, gone)
 			return
 		}
@@ -1345,12 +1460,71 @@ chat_op :: proc(r: ^Phone_Request, res: ^Phone_Response, id, what: string) {
 		gone = "no pending plan"
 	}
 	if !phone_on_main(&q, phone_chat_do) {
+		if len(cid) > 0 {
+			sb := strings.builder_make(context.temp_allocator)
+			cmd_op: Cmd_Op
+			switch what {
+			case "approval":
+				cmd_op = .Approval_Decide
+				strings.write_string(&sb, `{"op":"approval_decide","thread_id":`)
+				phone_json_str(&sb, id)
+				strings.write_string(&sb, `,"id":`)
+				phone_json_str(&sb, q.item)
+				strings.write_string(&sb, `,"decision":`)
+				phone_json_str(&sb, q.decision)
+				if len(q.text) > 0 {
+					strings.write_string(&sb, `,"note":`)
+					phone_json_str(&sb, q.text)
+				}
+				strings.write_byte(&sb, '}')
+			case "answer":
+				cmd_op = .Answer
+				strings.write_string(&sb, q.op == .Dismiss ? `{"op":"ask_dismiss","thread_id":` : `{"op":"ask_answer","thread_id":`)
+				phone_json_str(&sb, id)
+				strings.write_string(&sb, `,"id":`)
+				phone_json_str(&sb, q.item)
+				if q.op == .Answer {
+					strings.write_string(&sb, `,"answers":[`)
+					for a, i in q.answers {
+						if i > 0 do strings.write_byte(&sb, ',')
+						phone_json_str(&sb, a)
+					}
+					strings.write_byte(&sb, ']')
+				}
+				strings.write_byte(&sb, '}')
+			case "stop":
+				cmd_op = .Stop
+				strings.write_string(&sb, `{"op":"stop","thread_id":`)
+				phone_json_str(&sb, id)
+				strings.write_byte(&sb, '}')
+			case "steer":
+				cmd_op = .Steer
+				strings.write_string(&sb, `{"op":"steer_queued","thread_id":`)
+				phone_json_str(&sb, id)
+				if len(q.item) > 0 {
+					strings.write_string(&sb, `,"queue_id":`)
+					phone_json_str(&sb, q.item)
+				}
+				strings.write_byte(&sb, '}')
+			}
+			if cmd_op != .Unknown && cmd_queue_append_offline(g_phone_cfg.path, Cmd_Queue_Entry{
+				cmd_id       = cid,
+				op           = cmd_op,
+				thread_id    = id,
+				item_id      = q.item,
+				payload_json = strings.to_string(sb),
+			}) {
+				phone_cmd_queued(res, cid)
+				return
+			}
+		}
 		phone_unavailable(res)
 		return
 	}
-	if !q.found do phone_error(res, 404, "no such session")
+	if q.duplicate do phone_cmd_ok(res, cid, true)
+	else if !q.found do phone_error(res, 404, "no such session")
 	else if !q.done do phone_error(res, 409, gone)
-	else do phone_ok(res)
+	else do phone_cmd_ok(res, cid, false)
 }
 
 // Answers go back in the order the questions were asked, whatever order the phone sent them in.

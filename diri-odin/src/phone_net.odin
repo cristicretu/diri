@@ -134,6 +134,15 @@ phone_running :: #force_inline proc() -> bool {
 	return sync.atomic_load(&g_phone.started)
 }
 
+// Active HTTP bind address ("ip:port"), or "" when the phone/remote gateway is not listening.
+phone_bind_address :: proc(allocator := context.temp_allocator) -> string {
+	if !phone_running() do return ""
+	ip := sync.atomic_load(&g_phone.addr)
+	port := sync.atomic_load(&g_phone.port)
+	if ip == 0 || port <= 0 do return ""
+	return fmt.aprintf("%s:%d", phone_ip_string(ip, context.temp_allocator), port, allocator = allocator)
+}
+
 phone_wake_fd :: proc(fd: i32) {
 	b := u8(1)
 	if fd >= 0 do _ = posix.write(posix.FD(fd), &b, 1)
@@ -207,9 +216,17 @@ phone_config_save :: proc() {
 // ── Start and stop (daemon loop) ─────────────────────────────────────────────
 
 phone_boot :: proc(d: ^Daemon) {
-	if len(d.state_path) == 0 do return
+	if len(d.state_path) == 0 && !headless_phone_override_active() do return
 	if _, loop := phone_loopback_port(); loop { // a scratch daemon's tests never reach a real host either
 		if v, ok := os.lookup_env("DIRI_PHONE_SSH", context.temp_allocator); ok && len(g_remote_cfg.ssh_path) == 0 do g_remote_cfg.ssh_path = strings.clone(v)
+	}
+	if headless_phone_override_active() {
+		if !dlife_is_home_daemon(d.sock_path) && len(g_phone_dir_override) == 0 {
+			g_phone_dir_override = strings.clone(dl_private_dir(d.state_path, d.sock_path))
+		}
+		if len(d.state_path) > 0 do phone_config_load(d.state_path)
+		_ = phone_start(d)
+		return
 	}
 	phone_config_load(d.state_path)
 	if g_phone_cfg.enabled do _ = phone_start(d)
@@ -546,6 +563,19 @@ supervisor :: proc(_: ^thread.Thread) {
 @(private = "file")
 rebind :: proc(lfd: ^i32) -> (retry_ms: int) {
 	s := &g_phone
+	if hip, hport, has_headless := headless_bind_target(); has_headless {
+		if lfd^ >= 0 do return 0
+		lfd^ = diri_phone_listen(hip, i32(hport))
+		if lfd^ >= 0 {
+			sync.atomic_store(&s.addr, hip)
+			sync.atomic_store(&s.port, diri_phone_local_port(lfd^))
+			set_state(.On)
+			return 0
+		}
+		set_state(lfd^ == -2 ? .Port_Busy : .Failed)
+		lfd^ = -1
+		return 1000
+	}
 	if port, loop := phone_loopback_port(); loop {
 		if lfd^ >= 0 do return 0
 		lfd^ = diri_phone_listen(0x7F000001, i32(port))

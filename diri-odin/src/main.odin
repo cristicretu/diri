@@ -9838,6 +9838,12 @@ main :: proc() {
 		if os.args[i] == "--doctor" || (i == 1 && os.args[i] == "doctor") { // doctor.odin
 			os.exit(doctor_cli_main(os.args[1:]))
 		}
+		if i == 1 && os.args[i] == "headless" { // headless_cli.odin
+			os.exit(headless_cli_main(os.args[2:]))
+		}
+		if i == 1 && os.args[i] == "daemon" { // headless_cli.odin
+			os.exit(daemon_subcommand_cli_main(os.args[2:]))
+		}
 		if os.args[i] == "--open-url" { // term_browser.odin
 			os.exit(term_browser_cli_main(os.args[i + 1:]))
 		}
@@ -9863,6 +9869,8 @@ main :: proc() {
 		switch arg {
 		case "--daemon":
 			is_daemon = true
+		case "--headless":
+			g_daemon_headless = true
 		case "--daemon-stop":
 			is_daemon_stop = true
 		case "--hand-back": // hand_back.odin

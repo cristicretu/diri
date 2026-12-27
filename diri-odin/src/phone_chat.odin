@@ -785,6 +785,7 @@ Phone_Chat_Do :: struct {
 	op:       Phone_Chat_Op,
 	text:     string,
 	msg_id:   string, // Send: the phone's id for it; the same id twice is one message
+	cmd_id:   string, // durable command idempotency key (cmd_queue.odin)
 	mode:     string,
 	atts:     []string,
 	item:     string, // approval, question or queued message id
@@ -795,7 +796,9 @@ Phone_Chat_Do :: struct {
 	keys:     []string, // ledger entries written with it
 	// out
 	found, done: bool, // done = false with found: it was settled meanwhile
-	out_id:   string, // heap
+	duplicate:   bool, // cmd_id was already processed
+	reached:     bool, // phone_on_main reached the daemon loop
+	out_id:      string, // heap
 }
 
 phone_chat_line :: proc(d: ^Daemon, line: string) {
@@ -823,6 +826,17 @@ op_run :: proc(d: ^Daemon, sb: ^strings.Builder) {
 }
 
 phone_chat_do :: proc(d: ^Daemon, q: ^Phone_Chat_Do) {
+	q.reached = true
+	if len(q.cmd_id) > 0 && cmd_id_valid(q.cmd_id) {
+		if cmd_queue_is_processed(&d.cmd_queue, q.cmd_id) || cmd_queue_find_pending(&d.cmd_queue, q.cmd_id) >= 0 {
+			d.cmd_queue.stats_deduped += 1
+			q.found = true
+			q.done = true
+			q.duplicate = true
+			if q.op == .Send && len(q.msg_id) > 0 do q.out_id = strings.clone(q.msg_id)
+			return
+		}
+	}
 	ti := store_find_thread(&d.state, q.tid)
 	if ti < 0 || d.state.threads[ti].closed_bg do return
 	th := &d.state.threads[ti]
@@ -836,6 +850,12 @@ phone_chat_do :: proc(d: ^Daemon, q: ^Phone_Chat_Do) {
 				q.out_id = strings.clone(q.msg_id)
 				return
 			}
+		}
+		if len(q.cmd_id) > 0 && !cmd_queue_try_claim(&d.cmd_queue, q.cmd_id) {
+			q.done = true
+			q.duplicate = true
+			if len(q.msg_id) > 0 do q.out_id = strings.clone(q.msg_id)
+			return
 		}
 		spec := model_spec_by_id(th.model_id)
 		sb := op_open("send", q.tid)
@@ -858,11 +878,21 @@ phone_chat_do :: proc(d: ^Daemon, q: ^Phone_Chat_Do) {
 		q.out_id = strings.clone(mid)
 		q.done = true
 	case .Stop:
+		if len(q.cmd_id) > 0 && !cmd_queue_try_claim(&d.cmd_queue, q.cmd_id) {
+			q.done = true
+			q.duplicate = true
+			return
+		}
 		sb := op_open("stop", q.tid)
 		op_run(d, &sb)
 		q.done = true
 	case .Approve:
 		if approval_find(th, q.item) < 0 do return
+		if len(q.cmd_id) > 0 && !cmd_queue_try_claim(&d.cmd_queue, q.cmd_id) {
+			q.done = true
+			q.duplicate = true
+			return
+		}
 		sb := op_open("approval_decide", q.tid)
 		op_str(&sb, "id", q.item)
 		op_str(&sb, "decision", q.decision)
@@ -872,6 +902,11 @@ phone_chat_do :: proc(d: ^Daemon, q: ^Phone_Chat_Do) {
 		q.done = true
 	case .Answer, .Dismiss:
 		if !pending_ask_active(&th.pending_ask) || th.pending_ask.id != q.item do return
+		if len(q.cmd_id) > 0 && !cmd_queue_try_claim(&d.cmd_queue, q.cmd_id) {
+			q.done = true
+			q.duplicate = true
+			return
+		}
 		sb := op_open(q.op == .Answer ? "ask_answer" : "ask_dismiss", q.tid)
 		op_str(&sb, "id", q.item)
 		if q.op == .Answer {
@@ -902,6 +937,11 @@ phone_chat_do :: proc(d: ^Daemon, q: ^Phone_Chat_Do) {
 			}
 		}
 		if qidx < 0 do return
+		if len(q.cmd_id) > 0 && !cmd_queue_try_claim(&d.cmd_queue, q.cmd_id) {
+			q.done = true
+			q.duplicate = true
+			return
+		}
 		qid_tmp := strings.clone(th.queued[qidx].id, context.temp_allocator)
 		sb := op_open("steer_queued", q.tid)
 		op_str(&sb, "queue_id", qid_tmp)
@@ -1022,8 +1062,8 @@ phone_effort :: proc(th: ^Store_Thread, spec: Model_Spec) -> Effort_Level {
 
 // What one submitted text means: an answer when something is asked, else a message.
 @(private = "file")
-submit :: proc(st: ^Phone_Chat_State, q: ^Phone_Chat_Snap, text_in, msg_id, mode: string, atts: []string, keys: []string) -> Phone_Chat_Do {
-	do_ := Phone_Chat_Do{tid = st.id, op = .Send, text = strings.clone(text_in, context.temp_allocator), msg_id = msg_id, mode = mode, atts = atts, keys = keys}
+submit :: proc(st: ^Phone_Chat_State, q: ^Phone_Chat_Snap, text_in, msg_id, mode: string, atts: []string, keys: []string, cmd_id := "") -> Phone_Chat_Do {
+	do_ := Phone_Chat_Do{tid = st.id, op = .Send, text = strings.clone(text_in, context.temp_allocator), msg_id = msg_id, cmd_id = cmd_id, mode = mode, atts = atts, keys = keys}
 	text := strings.trim_space(do_.text)
 	if q.fresh || len(atts) > 0 {
 		_ = phone_on_main(&do_, phone_chat_do)
@@ -1107,12 +1147,12 @@ peek :: proc(st: ^Phone_Chat_State, q: ^Phone_Chat_Snap) -> bool {
 }
 
 // A whole message from the phone's composer (/send).
-phone_chat_submit :: proc(id, text, msg_id, mode: string, atts: []string) -> (do_: Phone_Chat_Do) {
+phone_chat_submit :: proc(id, text, msg_id, mode: string, atts: []string, cmd_id := "") -> (do_: Phone_Chat_Do) {
 	st := phone_chat_state(id)
 	sync.mutex_guard(&st.mu)
 	q: Phone_Chat_Snap
 	if !peek(st, &q) do return
-	do_ = submit(st, &q, text, msg_id, mode, atts, nil)
+	do_ = submit(st, &q, text, msg_id, mode, atts, nil, cmd_id)
 	phone_notify(.Chat, id)
 	return
 }

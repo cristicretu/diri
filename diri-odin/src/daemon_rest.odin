@@ -33,6 +33,7 @@ daemon_rest_busy :: proc(d: ^Daemon) -> bool {
 
 // Each loop turn. True: time to quit.
 daemon_rest_tick :: proc(d: ^Daemon, now: time.Tick) -> bool {
+	if d.headless do return false // headless server mode never triggers desktop idle-rest exit
 	r := &d.rest
 	if len(d.clients) > 0 {
 		r.seen_client, r.alone = true, false
