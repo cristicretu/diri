@@ -35,6 +35,7 @@ Ext_Conn :: struct {
 	version:     string,
 	profile:     string, // e.g. "Research", "Work", "You"
 	profile_dir: string, // e.g. "Profile 1", "Default"
+	token:       string, // the extension's own name for the profile, when its folder isn't known
 	tag:         string, // unique URL/ID-safe slug for this connection (e.g. "research", "default")
 	host_stale:  bool,
 	outdated:    bool,
@@ -72,6 +73,7 @@ ext_conn_close :: proc(c: ^Ext_Conn) {
 	delete(c.version)
 	delete(c.profile)
 	delete(c.profile_dir)
+	delete(c.token)
 	delete(c.tag)
 	c^ = {}
 }
@@ -268,6 +270,7 @@ ext_connect :: proc() -> bool {
 						c.version = strings.clone(ext_obj_str(o, "version"))
 						c.profile = strings.clone(ext_obj_str(o, "profile"))
 						c.profile_dir = strings.clone(ext_obj_str(o, "profile_dir"))
+						c.token = strings.clone(ext_obj_str(o, "profile_token"))
 						c.host_stale = stale
 						c.outdated = len(c.version) > 0 && c.version != EXT_EXPECTED_VERSION
 						if pass < 2 && c.outdated && ext_reload_due(&c) {
@@ -328,7 +331,7 @@ ext_reload_due :: proc(c: ^Ext_Conn, expected := EXT_EXPECTED_VERSION) -> bool {
 	installed := ext_installed_extension_dir()
 	_ = ext_refresh_installed(ext_bundled_extension_dir(), installed)
 	if ext_manifest_version(installed) != expected do return false
-	id := len(c.profile_dir) > 0 ? c.profile_dir : "unknown"
+	id := len(c.profile_dir) > 0 ? c.profile_dir : len(c.token) > 0 && len(c.token) <= 80 ? c.token : "unknown"
 	marker := fmt.tprintf("%s/reloaded-%s-%s-%s-%s", ext_bridge_dir(), ext_tag(c.browser), ext_tag(id), ext_tag(c.version), ext_tag(expected))
 	if os.exists(marker) do return false
 	return os.write_entire_file(marker, transmute([]u8)string("1\n")) == nil

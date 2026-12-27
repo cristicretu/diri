@@ -185,25 +185,29 @@ select_best_app_window_ex :: proc(wins: []Cua_Window_Info, pid: i32, prefer_titl
 }
 
 // The window an app opened on Linux, where the process that was started rarely owns it: a new one of
-// that app, then one it already had (a second start only raises it), then for a file whose app isn't
-// known the one with the file's name in its title. Any other new window may be the person's own.
+// that app or with the file's name in its title, then one that was there (a second start only raises
+// it), again by that name first. Any other new window may be the person's own. `sure` is false while
+// a better one could still come.
 LINUX_RUNNING_APP_MS :: f64(1200) // how long a running app gets to open another window
-linux_opened_window :: proc(wins: []Cua_Window_Info, started: i32, before: map[u32]bool, elapsed_ms: f64, file := "") -> u32 {
-	when ODIN_OS != .Linux do return 0
+linux_opened_window :: proc(wins: []Cua_Window_Info, started: i32, before: map[u32]bool, elapsed_ms: f64, file := "") -> (wid: u32, sure: bool) {
+	when ODIN_OS != .Linux do return 0, false
 	else {
-		old, stray: u32
+		fresh, named_old, old: u32
 		for &w in wins {
 			ours := cua_linux_opened_app_owns(w.pid, cstring(&w.app_name[0]), started)
 			named := window_matches_prefer_title(cstr_buf_to_string(w.title[:]), file)
 			if w.window_id not_in before {
-				if ours do return w.window_id
-				if named do stray = w.window_id
-			} else if (ours || named) && old == 0 {
-				old = w.window_id
+				if named do return w.window_id, true
+				if ours && fresh == 0 do fresh = w.window_id
+			} else {
+				if named && named_old == 0 do named_old = w.window_id
+				if ours && old == 0 do old = w.window_id
 			}
 		}
-		if elapsed_ms < LINUX_RUNNING_APP_MS do return 0
-		return stray != 0 ? stray : old
+		if fresh != 0 do return fresh, true
+		if elapsed_ms < LINUX_RUNNING_APP_MS do return 0, false
+		if named_old != 0 do return named_old, true
+		return old, false
 	}
 }
 
@@ -497,7 +501,7 @@ open_target :: proc(
 			}
 			found_wid, is_mirror, matched_title := select_best_app_window_ex(win_buf[:n], r.pid, prefer_title)
 			when ODIN_OS == .Linux {
-				if found_wid == 0 do found_wid = linux_opened_window(win_buf[:n], r.pid, before_wids, elapsed, len(app) == 0 ? prefer_title : "")
+				if found_wid == 0 do found_wid, matched_title = linux_opened_window(win_buf[:n], r.pid, before_wids, elapsed, prefer_title)
 			}
 			if !new_document && found_wid > 0 && (len(prefer_title) == 0 || matched_title || elapsed >= 2500) {
 				pref := is_mirror ? "mirror" : "win"

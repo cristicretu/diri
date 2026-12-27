@@ -25,6 +25,9 @@
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+#ifdef __linux__
+#include <sys/syscall.h>
+#endif
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/types.h>
@@ -135,6 +138,15 @@ static const char *detect_display(char *buf, size_t cap) {
     return NULL;
 }
 
+// In a child before it becomes another program: that one can live for days, and has no use for the
+// sockets this process holds open.
+static void close_inherited(void) {
+#if defined(__linux__) && defined(SYS_close_range)
+    if (!syscall(SYS_close_range, 3u, ~0u, 0u)) return;
+#endif
+    for (int fd = 3; fd < 1024; fd++) close(fd);
+}
+
 // Runs argv directly via fork+execvp (never a shell), optionally feeds stdin_data, and captures
 // stdout up to max_bytes within timeout_ms (default 5000 ms if <= 0).
 static int32_t run_argv_io_timeout(
@@ -182,6 +194,7 @@ static int32_t run_argv_io_timeout(
             if (devnull > 2) close(devnull);
         }
         if (display && display[0]) setenv("DISPLAY", display, 1);
+        close_inherited();
         execvp(argv[0], argv);
         _exit(127);
     }
@@ -2058,10 +2071,10 @@ static const char *ATSPI_DUMP_PY =
     "if local_coords:\n"
     "  tops = [(i, app.get_child_at_index(i)) for i in range(min(app.get_child_count(), 64))]\n"
     "  frames = [(i, n) for i, n in tops if n and role_of(n) in ('frame', 'window', 'dialog', 'alert', 'file chooser', 'color chooser') and (name_of(n) or role_of(n) != 'window')]\n"
-    "  frames = [f for f in frames if shown(f[1])] or frames\n"
     "  if len(frames) > 1:\n"
     "    own = [f for f in frames if title and name_of(f[1]) == title]\n"
     "    if len(own) != 1: own = [f for f in (own or frames) if frame_fits(f[1])]\n"
+    "    if len(own) > 1: own = [f for f in own if shown(f[1])]\n"
     "    keep_i = own[0][0] if len(own) == 1 else -1\n"
     "    others = set(i for i, n in frames if i != keep_i)\n"
     "max_visited = 8192 if has_query else 2048\n"
@@ -3221,7 +3234,7 @@ static bool way_paste(LinuxWmRoute wm, int32_t pid, uint32_t window_id, const ch
     }
     free(prev);
     free(now);
-    way_seat_end(seat);
+    way_action_end(seat);
     return ok;
 }
 

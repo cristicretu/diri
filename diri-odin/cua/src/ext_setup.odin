@@ -276,10 +276,12 @@ ext_default_browser :: proc() -> (app, name: string) {
 @(private = "file")
 ext_linux_is_snap :: proc(path: string) -> bool {
 	if strings.has_prefix(path, "/snap/") do return true
+	if to, lerr := os.read_link(path, context.temp_allocator); lerr == nil && (strings.has_prefix(to, "/snap/") || to == "/usr/bin/snap") do return true
 	fi, err := os.stat(path, context.temp_allocator)
 	if err != nil || fi.size > 16 * 1024 do return false
 	data, rerr := os.read_entire_file_from_path(path, context.temp_allocator)
-	return rerr == nil && strings.has_prefix(string(data), "#!") && strings.contains(string(data), "/snap/bin/")
+	text := string(data)
+	return rerr == nil && strings.has_prefix(text, "#!") && (strings.contains(text, "/snap/bin/") || strings.contains(text, "snap run "))
 }
 
 // Path of the browser's .app (macOS), exe (Windows), or executable (Linux), or "" when not installed.

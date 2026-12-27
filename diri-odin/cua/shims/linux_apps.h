@@ -261,6 +261,7 @@ static CuaOpenResult app_start(char *const argv[], const char *dir, const char *
             if (dn > 2) close(dn);
         }
         if (disp[0]) setenv("DISPLAY", disp, 1);
+        close_inherited();
         execv(bin, argv);
         _exit(127);
     }
@@ -277,19 +278,55 @@ static CuaOpenResult app_start(char *const argv[], const char *dir, const char *
 // Starts a program that may stay for hours, like a browser's first window, and doesn't wait for it.
 // It belongs to nobody here afterwards, so there is no child left to collect.
 bool cua_linux_start(char *const argv[]) {
+    char bin[1024];
+    if (!find_in_path(argv[0], bin, sizeof(bin))) return false;
     pid_t pid = fork();
     if (pid == 0) {
         setsid();
-        if (fork()) _exit(0);
+        pid_t own = fork();
+        if (own) _exit(own < 0);
         int dn = open("/dev/null", O_RDWR);
         for (int i = 0; dn >= 0 && i < 3; i++) dup2(dn, i);
-        if (dn > 2) close(dn);
-        execvp(argv[0], argv);
+        close_inherited();
+        execv(bin, argv);
         _exit(127);
     }
     int st = 1;
     while (pid > 0 && waitpid(pid, &st, 0) < 0 && errno == EINTR) {}
     return pid > 0 && !st;
+}
+
+// The classes a window of this app can have.
+static void app_remember(const DeskApp *a) {
+    char prog[256] = {0}, all[1024];
+    app_program(a->exec, prog, sizeof(prog));
+    const char *tail = strrchr(a->id, '.');
+    snprintf(all, sizeof(all), ";%s;%s;%s;%s;", a->wmclass, a->id, tail ? tail + 1 : a->id, prog);
+    app_fold(all, g_app_classes, sizeof(g_app_classes));
+}
+
+// Which app xdg-open is about to use, so that its window is known when it comes.
+static void app_expect_default(const char *target) {
+    char tool[256], kind[160], id[160];
+    if (!find_in_path("xdg-mime", tool, sizeof(tool))) return;
+    const char *scheme = strstr(target, "://");
+    for (int step = 0; step < 2; step++) {
+        if (!step && scheme) {
+            snprintf(kind, sizeof(kind), "x-scheme-handler/%.*s", (int)(scheme - target > 40 ? 40 : scheme - target), target);
+            continue;
+        }
+        char *argv[] = {tool, "query", step ? "default" : "filetype", step ? kind : (char *)target, NULL};
+        uint8_t *buf = NULL;
+        if (run_argv_io_timeout(argv, NULL, NULL, 0, 1500, &buf, 4096) <= 0 || !buf) {
+            free(buf);
+            return;
+        }
+        buf[strcspn((char *)buf, ";\r\n")] = 0;
+        copy_str(step ? id : kind, step ? sizeof(id) : sizeof(kind), (char *)buf);
+        free(buf);
+    }
+    DeskApp a;
+    if (id[0] && app_find(id, &a)) app_remember(&a);
 }
 
 static CuaOpenResult app_open(const char *target, const char *app) {
@@ -304,6 +341,7 @@ static CuaOpenResult app_open(const char *target, const char *app) {
         }
         // A file or an address goes to whatever opens it here. A bare word is an app's name.
         if (strchr(target, '/') || strstr(target, "://") || access(target, F_OK) == 0) {
+            app_expect_default(target);
             char *open_with[] = {"xdg-open", (char *)target, NULL};
             return app_start(open_with, NULL, "the default app");
         }
@@ -313,12 +351,7 @@ static CuaOpenResult app_open(const char *target, const char *app) {
     if (target && !strcmp(app, target)) target = NULL;
     DeskApp a;
     if (app[0] != '/' && app_find(app, &a)) {
-        char prog[256] = {0};
-        app_program(a.exec, prog, sizeof(prog));
-        const char *tail = strrchr(a.id, '.');
-        char all[1024];
-        snprintf(all, sizeof(all), ";%s;%s;%s;%s;", a.wmclass, a.id, tail ? tail + 1 : a.id, prog);
-        app_fold(all, g_app_classes, sizeof(g_app_classes));
+        app_remember(&a);
         int n = app_argv(&a, target, buf, sizeof(buf), argv + 2, 60);
         if (n > 0) {
             if (!a.terminal) return app_start(argv + 2, a.dir, a.name[0] ? a.name : app);
@@ -330,6 +363,7 @@ static CuaOpenResult app_open(const char *target, const char *app) {
             if (tn == 1) {
                 argv[0] = targv[0];
                 argv[1] = "-e";
+                char prog[256] = {0};
                 app_program(t.exec, prog, sizeof(prog));
                 snprintf(g_app_classes, sizeof(g_app_classes), ";%s;", prog);
                 return app_start(argv, a.dir, a.name);

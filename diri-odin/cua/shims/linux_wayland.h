@@ -1187,10 +1187,8 @@ done:
 
 // Whether another action follows straight on (session.odin).
 void cua_linux_more(bool more) { way_visit.next = more; }
-// The script is over, however it ended: gives the focus and the pointer back if an action still
-// has them.
-void cua_linux_done(void) {
-    way_visit.next = false;
+// Gives the focus and the pointer back if an action still has them. The seat is still taken.
+static void way_visit_end(void) {
     if (!way_visit.held) return;
     Way w;
     if (way_open(&w, true)) {
@@ -1198,7 +1196,17 @@ void cua_linux_done(void) {
         close(w.fd);
     }
     way_visit.held = false;
-    way_seat_end(way_visit.seat);
+}
+// The end of an action. One that needed no visit of its own, like a shortcut sent to a window by its
+// address, can still be the last of a run that has one.
+static void way_action_end(int seat) {
+    if (!way_visit.next) way_visit_end();
+    way_seat_end(seat);
+}
+// The script is over, however it ended.
+void cua_linux_done(void) {
+    way_visit.next = false;
+    if (way_visit.held) way_action_end(way_visit.seat);
 }
 
 static bool way_mouse(LinuxWmRoute wm, int pid, uint32_t wid, float nx, float ny, WayAction action, bool twice,
@@ -1206,7 +1214,7 @@ static bool way_mouse(LinuxWmRoute wm, int pid, uint32_t wid, float nx, float ny
     int seat = way_seat_begin();
     bool ok = seat == -2 ? way_fail("Another agent is using the pointer and keyboard. Try again.")
                          : way_mouse_locked(wm, pid, wid, nx, ny, action, twice, dx, dy, ms);
-    way_seat_end(seat);
+    way_action_end(seat);
     return ok;
 }
 
@@ -1448,6 +1456,6 @@ static bool way_keys(LinuxWmRoute wm, int pid, uint32_t wid, const char *text, c
     int seat = way_seat_begin();
     bool ok = seat == -2 ? way_fail("Another agent is using the pointer and keyboard. Try again.")
                          : way_keys_locked(wm, pid, wid, text, name, mods, method, cap);
-    way_seat_end(seat);
+    way_action_end(seat);
     return ok;
 }

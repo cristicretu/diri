@@ -308,6 +308,18 @@ ext_host_is_stale :: proc(h: ^Ext_Host) -> bool {
 	if posix.stat(strings.clone_to_cstring(h.exe_path, context.temp_allocator), &st) != .OK do return true
 	if h.exe_ino != 0 && u64(st.st_ino) != h.exe_ino do return true
 	if h.exe_mtime != 0 && i64(st.st_mtim.tv_sec) != h.exe_mtime do return true
+	// Nix and the AppImage leave the old copy as it was; the browser is told to start the new one.
+	if ext_versioned_copy(h.exe_path) {
+		if b, found := ext_browser_by_name(h.app); found {
+			data, err := os.read_entire_file_from_path(fmt.tprintf("%s/%s.json", ext_host_manifest_dir(b), EXT_HOST_NAME), context.temp_allocator)
+			if err != nil do return false
+			v, perr := json.parse(data, allocator = context.temp_allocator)
+			if perr != .None do return false
+			o, _ := v.(json.Object)
+			to := ext_obj_str(o, "path")
+			return to != h.exe_path && ext_versioned_copy(to) && os.exists(to)
+		}
+	}
 	return false
 }
 
@@ -473,14 +485,17 @@ ext_host_status_json :: proc(h: ^Ext_Host, allocator := context.temp_allocator) 
 	strings.write_string(&sb, len(h.hello) > 0 ? "true" : "false")
 	strings.write_string(&sb, `,"browser":`)
 	write_json_string(&sb, h.app)
-	version := ""
+	version, token := "", ""
 	if v, err := json.parse(transmute([]u8)h.hello, allocator = context.temp_allocator); err == .None {
 		if o, ok := v.(json.Object); ok {
 			if s, sok := o["version"].(json.String); sok do version = s
+			token = ext_obj_str(o, "profile_token")
 		}
 	}
 	strings.write_string(&sb, `,"version":`)
 	write_json_string(&sb, version)
+	strings.write_string(&sb, `,"profile_token":`)
+	write_json_string(&sb, token)
 	strings.write_string(&sb, `,"profile":`)
 	write_json_string(&sb, h.profile)
 	strings.write_string(&sb, `,"profile_dir":`)

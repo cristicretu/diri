@@ -553,10 +553,16 @@ test_linux_opened_window_is_never_a_stranger :: proc(t: ^testing.T) {
 		before := make(map[u32]bool, context.temp_allocator)
 		before[7] = true
 		wins := []Cua_Window_Info{named(7, "Mail"), named(8, "Chat with a friend"), named(9, "report.pdf - Viewer")}
-		testing.expect_value(t, linux_opened_window(wins[:2], -1, before, 5000, "report.pdf"), 0) // window 8 is the person's
-		testing.expect_value(t, linux_opened_window(wins, -1, before, 5000, "report.pdf"), 9)
-		testing.expect_value(t, linux_opened_window(wins, -1, before, 5000), 0)
+		check :: proc(t: ^testing.T, wins: []Cua_Window_Info, before: map[u32]bool, ms: f64, file: string, want: u32, want_sure: bool, loc := #caller_location) {
+			wid, sure := linux_opened_window(wins, -1, before, ms, file)
+			testing.expect_value(t, wid, want, loc)
+			testing.expect_value(t, sure, want_sure, loc)
+		}
+		check(t, wins[:2], before, 5000, "report.pdf", 0, false) // window 8 is the person's
+		check(t, wins, before, 10, "report.pdf", 9, true) // no need to wait
+		check(t, wins, before, 5000, "", 0, false)
 		wins[0] = named(7, "report.pdf") // opened in a window that was there
-		testing.expect_value(t, linux_opened_window(wins[:2], -1, before, 5000, "report.pdf"), 7)
+		check(t, wins[:2], before, 10, "report.pdf", 0, false)
+		check(t, wins[:2], before, 1300, "report.pdf", 7, true)
 	}
 }

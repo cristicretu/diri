@@ -374,14 +374,17 @@ ext_host_status_json :: proc(h: ^Ext_Host, allocator := context.temp_allocator) 
 	strings.write_string(&sb, len(h.hello) > 0 ? "true" : "false")
 	strings.write_string(&sb, `,"browser":`)
 	write_json_string(&sb, h.app)
-	version := ""
+	version, token := "", ""
 	if v, err := json.parse(transmute([]u8)h.hello, allocator = context.temp_allocator); err == .None {
 		if o, ok := v.(json.Object); ok {
 			if s, sok := o["version"].(json.String); sok do version = s
+			token = ext_obj_str(o, "profile_token")
 		}
 	}
 	strings.write_string(&sb, `,"version":`)
 	write_json_string(&sb, version)
+	strings.write_string(&sb, `,"profile_token":`)
+	write_json_string(&sb, token)
 	strings.write_string(&sb, `,"profile":`)
 	write_json_string(&sb, h.profile)
 	strings.write_string(&sb, `,"profile_dir":`)

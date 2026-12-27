@@ -912,6 +912,8 @@ test_ext_linux_default_browser :: proc(t: ^testing.T) {
 		// A Snap can't start Diri's host, and Ubuntu's own command only starts the Snap.
 		_ = os.write_entire_file(fmt.tprintf("%s/chromium", apps), transmute([]u8)string("#!/bin/sh\nexec /snap/bin/chromium \"$@\"\n"))
 		testing.expect_value(t, len(ext_setup("/X/diri-cua", ext, "").browsers), 2)
+		_ = os.write_entire_file(fmt.tprintf("%s/chromium", apps), transmute([]u8)string("#!/bin/sh\nexec /usr/bin/snap run chromium \"$@\"\n"))
+		testing.expect_value(t, len(ext_setup("/X/diri-cua", ext, "").browsers), 2)
 
 		// A copy in a folder of its own is deleted some time after an update: move on at once. Any
 		// other copy that is still there keeps its browser.
@@ -922,5 +924,15 @@ test_ext_linux_default_browser :: proc(t: ^testing.T) {
 		_ = ext_setup(old, ext, "")
 		testing.expect_value(t, ext_repair_to("/usr/lib/diri/cua/diri-cua"), 0)
 		testing.expect_value(t, ext_repair_to(new), 2)
+		// The host a running browser still has from the old copy asks to be replaced.
+		h := Ext_Host{app = "Helium"}
+		defer delete(h.exe_path)
+		ext_host_record_binary(&h, old)
+		testing.expect(t, !ext_host_is_stale(&h)) // the new one isn't there: nothing to change to
+		_ = os.make_directory_all(fmt.tprintf("%s/diri-odin/appimage/2/cua", root))
+		_ = os.write_entire_file(new, transmute([]u8)string("y"))
+		testing.expect(t, ext_host_is_stale(&h))
+		ext_host_record_binary(&h, new)
+		testing.expect(t, !ext_host_is_stale(&h))
 	}
 }
