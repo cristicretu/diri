@@ -15,7 +15,8 @@ import "core:slice"
 import "core:strconv"
 import "core:strings"
 
-SKIN_PLUGIN_MAX :: 32
+SKIN_PLUGIN_MAX            :: 32
+SKIN_PLUGIN_SCHEMA_VERSION :: 1
 
 Skin_Plugin_Palette :: struct {
 	dark:           bool,
@@ -186,6 +187,19 @@ skin_plugin_parse :: proc(plugin_id, fallback_name: string, data: []u8) -> (spec
 	val, perr := json.parse(data, parse_integers = true, allocator = context.temp_allocator)
 	obj, is_obj := val.(json.Object)
 	if perr != .None || !is_obj do return {}, {}, false, "skin.json must be a JSON object"
+
+	if sv_val, has_ver := obj["schema_version"]; has_ver {
+		ver: i64
+		#partial switch v in sv_val {
+		case json.Integer: ver = v
+		case json.Float:   ver = i64(v)
+		case: return {}, {}, false, "skin.json: \"schema_version\" must be an integer"
+		}
+		if ver < 1 do return {}, {}, false, "skin.json: invalid schema_version"
+		if ver > SKIN_PLUGIN_SCHEMA_VERSION {
+			return {}, {}, false, fmt.tprintf("skin.json: schema_version %d requires a newer version of Diri", ver)
+		}
+	}
 
 	// Start from Default geometry & safe light palette defaults so partial JSON stays valid.
 	spec = SKIN_SPECS[.Default]

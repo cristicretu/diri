@@ -279,20 +279,25 @@ sidebar_nav_draw :: proc(dl: ^Draw_List, app: ^App_State, nr: Sidebar_Nav_Rects,
 		if r.w <= 0 do return
 		br := rect_inset(r, 2.0)
 		is_classic := theme_skin(th).chrome_material == .Classic_Bevel
-		if is_classic {
-			// Match the 18pt height of Win95 caption buttons cleanly along the titlebar rail.
-			bw := min(r.w, f32(20.0))
-			bh := min(r.h, f32(18.0))
-			bx := align_right ? (r.x + r.w - bw) : (r.x + (r.w - bw) * 0.5)
-			br = Rect{bx, r.y + (r.h - bh) * 0.5, bw, bh}
-		}
+		if is_classic do br = skin_classic_titlebar_btn_rect(r, align_right)
 		if skin_draw_button(dl, br, 6.0, th, active ? .Primary : .Toolbar_Icon, hov && enabled, pressed && enabled, -1.0) {
-			ink := active ? skin_primary_btn_fg(th) : (!enabled ? disabled_ink : rgba_hex(0x181818))
 			sz := (pressed && enabled) ? base_pt * 0.93 : base_pt
-			if is_classic do sz = min(sz, 12.5)
-			icx := is_classic ? math.round(br.x + br.w * 0.5) : (r.x + r.w * 0.5)
-			icy := is_classic ? math.round(br.y + br.h * 0.5) : (r.y + r.h * 0.5)
-			draw_ui_icon(dl, icon, icx, icy, sz, ink)
+			if is_classic {
+				sz = f32(12.0)
+				icx := br.x + br.w * 0.5
+				icy := br.y + br.h * 0.5
+				if !enabled {
+					// Authentic Win95 disabled emboss: 1px white highlight + #808080 shadow
+					draw_ui_icon(dl, icon, icx + 1.0, icy + 1.0, sz, Color{1, 1, 1, 0.92})
+					draw_ui_icon(dl, icon, icx, icy, sz, rgba_hex(0x808080))
+				} else {
+					ink := active ? skin_primary_btn_fg(th) : rgba_hex(0x000000)
+					draw_ui_icon(dl, icon, icx, icy, sz, ink)
+				}
+				return
+			}
+			ink := active ? skin_primary_btn_fg(th) : (!enabled ? disabled_ink : rgba_hex(0x181818))
+			draw_ui_icon(dl, icon, r.x + r.w * 0.5, r.y + r.h * 0.5, sz, ink)
 			return
 		}
 		if pressed && enabled {

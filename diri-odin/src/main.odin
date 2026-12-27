@@ -8142,15 +8142,17 @@ app_frame :: proc "c" (
 		sb_t_tok := glass_sidebar_enabled() && !blocked ? glass_overlay_begin(&dl, 0) : Glass_Token{}
 		t_hov := !blocked && !g_app.resizing_sidebar && !sb_drag_active(&g_app.sb_drag) && rect_contains(sb_toggle_r, mx, my)
 		sb_btn_r := rect_inset(sb_toggle_r, 2.0)
-		if theme_skin(&th).chrome_material == .Classic_Bevel {
-			bw := min(sb_toggle_r.w, f32(20.0))
-			bh := min(sb_toggle_r.h, f32(18.0))
-			sb_btn_r = Rect{sb_toggle_r.x + (sb_toggle_r.w - bw) * 0.5, sb_toggle_r.y + (sb_toggle_r.h - bh) * 0.5, bw, bh}
-		}
+		is_classic := theme_skin(&th).chrome_material == .Classic_Bevel
+		if is_classic do sb_btn_r = skin_classic_titlebar_btn_rect(sb_toggle_r)
 		if !skin_draw_button(&dl, sb_btn_r, 6.0, &th, .Toolbar_Icon, t_hov, false, -1.0) {
 			if t_hov do draw_rect(&dl, sb_toggle_r, th.hover_fill, 7.0)
 		}
-		draw_sidebar_icon(&dl, sb_toggle_r.x + 14, sb_toggle_r.y + 14, (t_hov || theme_skin(&th).button_style == .Classic_3D_Bevel) ? th.text : th.text_muted, g_app.sidebar_side == .Right)
+		if is_classic {
+			// Match exact 12pt icon weight & pixel center of the adjacent Win95 titlebar buttons
+			draw_ui_icon(&dl, g_app.sidebar_side == .Right ? .Layout_Right : .Layout_Left, sb_btn_r.x + sb_btn_r.w * 0.5, sb_btn_r.y + sb_btn_r.h * 0.5, 12.0, rgba_hex(0x000000))
+		} else {
+			draw_sidebar_icon(&dl, sb_toggle_r.x + 14, sb_toggle_r.y + 14, t_hov ? th.text : th.text_muted, g_app.sidebar_side == .Right)
+		}
 		glass_overlay_end(&dl, sb_t_tok)
 	}
 

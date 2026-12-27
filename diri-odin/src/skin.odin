@@ -538,15 +538,10 @@ skin_draw_titlebar_band :: proc(dl: ^Draw_List, r: Rect, th: ^Theme, active: boo
 	sp := theme_skin(th)
 	if sp.chrome_material == .Flat do return false
 	if sp.chrome_material == .Classic_Bevel {
-		// Authentic Windows 95 caption bar framed cleanly inside silver chrome (continuous across sidebar + pane).
-		// Active caption uses titlebar_left..titlebar_right (solid #000080 in Win95); inactive uses classic #808080 gray.
-		bg := sp.chrome_bg[3] > 0.01 ? sp.chrome_bg : surface_color(th, 0)
-		draw_rect(dl, r, bg, 0)
-		if r.y <= 0.5 {
-			draw_rect(dl, Rect{r.x, r.y, r.w, 1.0}, sp.bevel_hi)
-		}
-		bar := Rect{r.x, r.y + 2.0, r.w, max(0, r.h - 4.0)}
-		if bar.w > 1 && bar.h > 2 {
+		// Authentic Windows 95 navy caption bar flush to the window edge (no white strip along the top)
+		// with a crisp 1px dark separator below.
+		bar := Rect{r.x, r.y, r.w, max(0, r.h - 1.0)}
+		if bar.w > 1 && bar.h > 1 {
 			// Keep all split panes inside the active window vibrant (no dull gray wash on unfocused panes).
 			_ = active
 			left_c  := sp.titlebar_left
@@ -582,6 +577,16 @@ skin_draw_titlebar_band :: proc(dl: ^Draw_List, r: Rect, th: ^Theme, active: boo
 }
 
 // Draws a skin-styled button (Aqua Gel or Classic Win95 3D Bevel).
+// Pixel-snapped 20x18 Win95 titlebar button rect, vertically locked to the exact same
+// baseline as `skin_draw_traffic_lights` (`toolbar_row_center_y()`).
+skin_classic_titlebar_btn_rect :: proc(r: Rect, align_right: bool = false) -> Rect {
+	bw := math.round(min(r.w, f32(20.0)))
+	bh := math.round(min(r.h, f32(18.0)))
+	bx := math.round(align_right ? (r.x + r.w - bw) : (r.x + (r.w - bw) * 0.5))
+	by := math.round(math.round(r.y + r.h * 0.5) - bh * 0.5)
+	return Rect{bx, by, bw, bh}
+}
+
 // Returns true if the skin rendered the button; callers fall back to flat `draw_rect` for `.Default`.
 skin_draw_button :: proc(
 	dl: ^Draw_List,
@@ -1117,26 +1122,34 @@ skin_draw_traffic_lights :: proc(dl: ^Draw_List, th: ^Theme, mx, my: f32) {
 
 	if sp.traffic_style == .Classic_Win95 {
 		face := sp.chrome_bg[3] > 0.01 ? sp.chrome_bg : surface_color(th, 0)
-		bw := f32(18.0) / z
-		bh := f32(18.0) / z
+		bw := math.round(f32(18.0) / z)
+		bh := math.round(f32(18.0) / z)
+		cy_r := math.round(cy)
+		by := math.round(cy_r - bh * 0.5)
 		for i in 0 ..< 3 {
-			cx := math.round(x0 + f32(i) * pitch)
-			cy_r := math.round(cy)
-			br := Rect{cx - bw * 0.5, cy_r - bh * 0.5, bw, bh}
+			bx := math.round(x0 + f32(i) * pitch - bw * 0.5)
+			br := Rect{bx, by, bw, bh}
+			// Optical center inside the 2px bevel (bevel is 2px TL light, 2px BR dark -> center = bx + bw/2, by + bh/2)
+			icx := bx + bw * 0.5
+			icy := by + bh * 0.5
 			hov := rect_contains(br, mx, my)
 			c := hov ? Color{min(1.0, face[0] + 0.05), min(1.0, face[1] + 0.05), min(1.0, face[2] + 0.05), 1.0} : face
 			skin_draw_bevel_box(dl, br, c, sp, sunken = false)
 			ink := Color{0, 0, 0, 1}
 			switch i {
-			case 0: // Crisp Win95 Marlett Close ×
-				draw_ui_icon(dl, .X_Close, cx, cy_r, 9.5 / z, ink)
-			case 1: // Crisp Win95 Minimize _ anchored at bottom
-				draw_rect(dl, Rect{math.round(cx - 3.5 / z), math.round(cy_r + 2.5 / z), math.round(7.0 / z), max(f32(2.0), math.round(2.0 / z))}, ink, 0)
-			case 2: // Crisp Win95 Maximize □ with 2px top caption bar
-				mw := math.round(9.0 / z)
+			case 0: // Crisp Win95 Close × at exact same 12pt icon weight as adjacent toolbar buttons
+				draw_ui_icon(dl, .X_Close, icx, icy, 12.0 / z, ink)
+			case 1: // Crisp Win95 Minimize _ (even 8x2 inside 18x18 -> exact 3px side & bottom inner margin)
+				mw := math.round(8.0 / z)
+				mh := max(f32(2.0), math.round(2.0 / z))
+				mx0 := math.round(bx + (bw - mw) * 0.5)
+				my0 := math.round(by + bh - 5.0 / z - mh)
+				draw_rect(dl, Rect{mx0, my0, mw, mh}, ink, 0)
+			case 2: // Crisp Win95 Maximize □ (even 8x8 inside 18x18 -> exact 3px inner margin on all 4 sides)
+				mw := math.round(8.0 / z)
 				mh := math.round(8.0 / z)
-				mx0 := math.round(cx - mw * 0.5)
-				my0 := math.round(cy_r - mh * 0.5)
+				mx0 := math.round(bx + (bw - mw) * 0.5)
+				my0 := math.round(by + (bh - mh) * 0.5)
 				draw_rect(dl, Rect{mx0, my0, mw, max(f32(2.0), math.round(2.0 / z))}, ink, 0)
 				draw_rect(dl, Rect{mx0, my0 + mh - 1.0, mw, 1.0}, ink, 0)
 				draw_rect(dl, Rect{mx0, my0, 1.0, mh}, ink, 0)

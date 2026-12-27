@@ -234,6 +234,112 @@ test_skin_plugin_lifecycle_install_disable_fallback :: proc(t: ^testing.T) {
 	testing.expect(t, !skin_is_opaque(&th_after))
 }
 
+@(test)
+test_skin_plugin_update_preserves_selection_and_reloads :: proc(t: ^testing.T) {
+	sync.mutex_lock(&g_dterm_test_mu)
+	defer sync.mutex_unlock(&g_dterm_test_mu)
+
+	old_home, old_data := test_home_save(), g_test_data_dir
+	tmp := fmt.aprintf("%s/../build/test-homes/skin-update-%d", #directory, os.get_pid())
+	_ = os.remove_all(tmp)
+	data_dir := strings.concatenate({tmp, "/.diri-odin"})
+	_ = os.make_directory_all(data_dir)
+	os.set_env("HOME", tmp)
+	g_test_data_dir = data_dir
+	saved_skin := g_app.skin
+	saved_slot := g_app.skin_plugin_slot
+	saved_len := g_app.skin_plugin_len
+	saved_buf := g_app.skin_plugin_buf
+	defer {
+		test_home_restore(old_home)
+		g_test_data_dir = old_data
+		_ = os.remove_all(tmp)
+		delete(tmp)
+		delete(data_dir)
+		g_app.skin = saved_skin
+		g_app.skin_plugin_slot = saved_slot
+		g_app.skin_plugin_len = saved_len
+		g_app.skin_plugin_buf = saved_buf
+		skin_plugins_clear()
+		themes_bump()
+	}
+
+	skin_plugins_clear()
+	as := Plugin_Lock_Entry{source = PLUGIN_FROM_GITHUB, source_url = "https://github.com/acme/retro-skin"}
+
+	// 1. Install v1, approve, and activate it.
+	v1_manifest := `{"schema_version":1,"id":"acme-retro","name":"Acme Retro","version":"1.0.0","skin":"skin.json","permissions":[]}`
+	v1_skin := `{"schema_version":1,"name":"Acme Retro","ui_font":"Tahoma","screensaver":"win95_mystify","materials":{"chrome":"classic_bevel","button":"classic_3d_bevel"},"colors":{"chrome_bg":"#C0C0C0","primary_bg":"#000080"}}`
+	v1_files := []Plugin_File{
+		{"manifest.json", transmute([]u8)v1_manifest},
+		{"skin.json", transmute([]u8)v1_skin},
+	}
+	res1 := plugin_install_files(v1_files, as)
+	defer plugin_install_result_destroy(&res1)
+	testing.expect(t, res1.ok, res1.err)
+	aok1, aerr1 := plugin_approve("acme-retro", res1.entry.tree_sha256)
+	testing.expect(t, aok1, aerr1)
+
+	skin_plugins_sync(force = true)
+	slot1, ok1 := skin_plugin_find("acme-retro")
+	testing.expect(t, ok1 && slot1 > 0)
+	g_app.skin = .Plugin
+	g_app.skin_plugin_slot = slot1
+	g_app.skin_plugin_len = copy(g_app.skin_plugin_buf[:], "acme-retro")
+	th1 := theme_current(&g_app)
+	testing.expect_value(t, th1.skin, Skin_Id.Plugin)
+	testing.expect_value(t, th1.primary_bg, rgba_hex(0x000080))
+	testing.expect_value(t, theme_skin(&th1).screensaver, Skin_Screensaver_Style.Win95_Mystify)
+
+	// 2. A broken or future-schema update is rejected BEFORE clobbering the working v1 install.
+	bad_manifest := `{"schema_version":1,"id":"acme-retro","name":"Acme Retro","version":"2.0.0","skin":"skin.json","permissions":[]}`
+	bad_skin := `{"schema_version":99,"name":"Acme Retro Future"}`
+	bad_files := []Plugin_File{
+		{"manifest.json", transmute([]u8)bad_manifest},
+		{"skin.json", transmute([]u8)bad_skin},
+	}
+	res_bad := plugin_install_files(bad_files, as)
+	defer plugin_install_result_destroy(&res_bad)
+	testing.expect(t, !res_bad.ok, "future schema_version must be rejected before overwriting")
+	testing.expect(t, strings.contains(res_bad.err, "newer version of Diri"), res_bad.err)
+	skin_plugins_sync(force = true)
+	th_still_v1 := theme_current(&g_app)
+	testing.expect_value(t, th_still_v1.skin, Skin_Id.Plugin)
+	testing.expect_value(t, th_still_v1.primary_bg, rgba_hex(0x000080))
+
+	// 3. Re-installing identical v1 keeps approval active (no flicker).
+	res_same := plugin_install_files(v1_files, as)
+	defer plugin_install_result_destroy(&res_same)
+	testing.expect(t, res_same.ok && res_same.entry.approved && res_same.entry.enabled)
+
+	// 4. Valid v2 update temporarily falls back to Default until re-approved without wiping
+	// the user's selected skin_plugin id, then hot-reloads v2 live upon approval.
+	v2_manifest := `{"schema_version":1,"id":"acme-retro","name":"Acme Retro","version":"1.1.0","skin":"skin.json","permissions":[]}`
+	v2_skin := `{"schema_version":1,"name":"Acme Retro v2","ui_font":"Geneva","screensaver":"win95_starfield","materials":{"chrome":"classic_bevel","button":"classic_3d_bevel"},"colors":{"chrome_bg":"#D4D0C8","primary_bg":"#123456"}}`
+	v2_files := []Plugin_File{
+		{"manifest.json", transmute([]u8)v2_manifest},
+		{"skin.json", transmute([]u8)v2_skin},
+	}
+	res2 := plugin_install_files(v2_files, as)
+	defer plugin_install_result_destroy(&res2)
+	testing.expect(t, res2.ok && !res2.entry.approved, "changed digest must require re-approval")
+	skin_plugins_sync(force = true)
+	th_pending := theme_current(&g_app)
+	testing.expect_value(t, th_pending.skin, Skin_Id.Default)
+	testing.expect_value(t, g_app.skin, Skin_Id.Plugin)
+	testing.expect_value(t, string(g_app.skin_plugin_buf[:g_app.skin_plugin_len]), "acme-retro")
+
+	aok2, aerr2 := plugin_approve("acme-retro", res2.entry.tree_sha256)
+	testing.expect(t, aok2, aerr2)
+	skin_plugins_sync(force = true)
+	th2 := theme_current(&g_app)
+	testing.expect_value(t, th2.skin, Skin_Id.Plugin)
+	testing.expect_value(t, th2.surfaces[0], rgba_hex(0xD4D0C8))
+	testing.expect_value(t, th2.primary_bg, rgba_hex(0x123456))
+	testing.expect_value(t, theme_skin(&th2).ui_font, "Geneva")
+	testing.expect_value(t, theme_skin(&th2).screensaver, Skin_Screensaver_Style.Win95_Starfield)
+}
+
 // Headless high-resolution visual capture harness for the Windows 95 Classic skin plugin
 // (opt-in via DIRI_SKIN_PNG=<dir>).
 @(test)
