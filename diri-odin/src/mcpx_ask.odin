@@ -856,7 +856,7 @@ mcpx_ask_draw :: proc(dl: ^Draw_List, app: ^App_State, th: ^Theme, width, height
 	draw_rect(dl, Rect{0, 0, width, height}, th.backdrop)
 	under := th.surfaces[0]
 	under.a = 1 // a question about running code: nothing from behind shows through it
-	draw_rect(dl, r, under, 16.0)
+	draw_rect(dl, r, under, skin_surface_radius(th, 5, 16.0))
 	draw_surface(dl, r, 5, 16.0, th, 3)
 	old := clip_push(dl, r)
 	defer dl.clip = old

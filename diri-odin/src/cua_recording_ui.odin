@@ -578,13 +578,17 @@ cua_rec_modal_draw :: proc(
 	defer dl.clip = old_clip
 
 	// Top bar (44 px).
-	hdr_h: f32 = 44.0
-	draw_text_ellipsized(dl, m.title, dlg.x + 18, Rect{dlg.x + 18, dlg.y, dlg.w - 64, hdr_h}, dlg.w - 64, 14.0, th.text, .Medium)
-	u.close_r = Rect{dlg.x + dlg.w - 38, dlg.y + 8, 28, 28}
+	hdr_h: f32 = theme_skin(th).chrome_material == .Aero_Glass ? 54.0 : 44.0
+	skin_draw_etched_text(dl, m.title, dlg.x + 18, Rect{dlg.x + 18, dlg.y, dlg.w - 72, hdr_h}, dlg.w - 72, 14.0, th.text, theme_skin(th).etched_chrome_text ? .Semibold : .Medium, th)
+	u.close_r = Rect{dlg.x + dlg.w - 44, dlg.y + (hdr_h - 28.0) * 0.5, 28, 28}
 	chov := is_top && rect_contains(u.close_r, mx, my)
-	if chov do draw_rect(dl, u.close_r, th.hover_fill, 7.0)
-	draw_ui_icon(dl, .X_Close, u.close_r.x + 14, u.close_r.y + 14, 12.0, chov ? th.text : th.text_muted)
-	draw_rect(dl, Rect{dlg.x, dlg.y + hdr_h, dlg.w, 1}, th.border)
+	if !skin_draw_dialog_close(dl, pr, u.close_r, chov, th) {
+		if chov do draw_rect(dl, u.close_r, th.hover_fill, 7.0)
+		draw_ui_icon(dl, .X_Close, u.close_r.x + 14, u.close_r.y + 14, 12.0, chov ? th.text : th.text_muted)
+	}
+	if theme_skin(th).chrome_material != .Aero_Glass {
+		draw_rect(dl, Rect{dlg.x, dlg.y + hdr_h, dlg.w, 1}, th.border)
+	}
 
 	// Two-column split: left video (~68%), right chapter sidebar (~32%).
 	side_w := clamp(dlg.w * 0.31, 240.0, 340.0)

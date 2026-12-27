@@ -8396,18 +8396,25 @@ app_frame :: proc "c" (
 				draw_surface(&dl, cr, 5, 16.0, &th, 3)
 			}
 			old := clip_push(&dl, cr)
+			if theme_skin(&th).chrome_material == .Aero_Glass {
+				// Crisp white list canvas below the 54pt frosted Aero header + recessed Windows 7 Search well inside header!
+				skin_draw_dialog_white_body(&dl, cr, Rect{cr.x, cr.y + 54.0, cr.w, max(0, cr.h - 54.0)}, &th)
+				_ = skin_draw_search_pill(&dl, Rect{cmd_r.x + 12, cmd_r.y + 14, max(80, cmd_r.w - 64), 26}, &th, g_app.beh.focused_id == ID_CMD_INPUT)
+			}
 
-			draw_search_icon(&dl, cmd_r.x + 22, cmd_r.y + 26, th.text_muted)
+			draw_search_icon(&dl, cmd_r.x + 22, cmd_r.y + 27, skin_search_icon_color(&th))
 			folder_palette_draw_chip(&g_app, &dl, cmd_r, &th)
 			remote_palette_draw_chip(&g_app, &dl, cmd_r, &th)
 			draw_ff_text_input(&dl, cmd_input_r, &g_app.cmd_field, remote_palette_placeholder(&g_app), g_app.beh.focused_id == ID_CMD_INPUT, &th, out_ime_rect, 0, true)
-			esc_r := Rect{cmd_r.x + cmd_r.w - 42, cmd_r.y + 15, 30, 22}
+			esc_r := Rect{cmd_r.x + cmd_r.w - 46, cmd_r.y + 14, 34, 26}
 			if !skin_draw_button(&dl, esc_r, esc_r.h * 0.5, &th, .Secondary, false, false, -1.0) {
 				draw_rect(&dl, esc_r, th.hover_fill, 11.0, th.border, 1.0)
 			}
-			draw_text_center(&dl, "Esc", esc_r, 10.5, theme_skin(&th).button_style != .Flat ? th.text_secondary : th.text_muted, .Regular)
+			draw_text_center(&dl, "Esc", esc_r, 10.5, theme_skin(&th).button_style != .Flat ? th.text : th.text_muted, .Regular)
 			tip(esc_r, tr(g_app.locale, .Tip_Close), "Esc", 0, !is_top)
-			draw_rect(&dl, Rect{cmd_r.x, cmd_r.y + 50, cmd_r.w, 1}, th.border)
+			if theme_skin(&th).chrome_material != .Aero_Glass {
+				draw_rect(&dl, Rect{cmd_r.x, cmd_r.y + 50, cmd_r.w, 1}, th.border)
+			}
 
 			if cmd_count == 0 {
 				er := Rect{cmd_r.x + 16, cmd_r.y + 58, cmd_r.w - 32, 30}
@@ -8496,7 +8503,7 @@ app_frame :: proc "c" (
 			rail_div_h := is_aero_dlg ? max(0, set_g.rail_r.h - 54.0) : set_g.rail_r.h
 			if is_aero_dlg {
 				// Clean white right content pane inside the opaque Settings dialog below the 54pt Aero Glass header
-				draw_rect(&dl, Rect{set_g.pane_r.x, set_g.pane_r.y + 54.0, set_g.pane_r.w, max(0, set_g.pane_r.h - 54.0)}, rgba_hex(0xFFFFFF, 1.0))
+				skin_draw_dialog_white_body(&dl, dr, Rect{set_g.pane_r.x, set_g.pane_r.y + 54.0, set_g.pane_r.w, max(0, set_g.pane_r.h - 54.0)}, &th)
 			}
 			draw_rect(&dl, Rect{set_g.rail_r.x + set_g.rail_r.w, rail_div_y, 1, rail_div_h}, theme_skin(&th).chrome_material != .Flat ? theme_skin(&th).divider : th.border)
 			skin_draw_etched_text(&dl, tr(g_app.locale, .Settings_Title), set_g.rail_r.x + 20, Rect{set_g.rail_r.x + 20, set_g.rail_r.y + 18, set_g.rail_r.w - 32, 24}, set_g.rail_r.w - 32, 15.0, th.text, theme_skin(&th).etched_chrome_text ? .Semibold : .Medium, &th)

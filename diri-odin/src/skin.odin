@@ -530,8 +530,9 @@ skin_draw_chrome_backdrop :: proc(dl: ^Draw_List, r: Rect, th: ^Theme, radius: f
 		//    and ZERO bleed-through from the page underneath.
 		if border_w > 0 {
 			draw_rect(dl, r, rgba_hex(0xF4F6FA, 1.0), radius)
-			// Top 54pt frosted Aero sky-blue glass header bar (cleanly holds "Settings", "Appearance", and Close)
-			hdr_r := Rect{r.x, r.y, r.w, min(54.0, r.h)}
+			// Top frosted Aero sky-blue glass header bar (42pt on compact confirm dialogs, 54pt on full dialogs)
+			hdr_h := r.h < 260.0 ? min(42.0, r.h) : min(54.0, r.h)
+			hdr_r := Rect{r.x, r.y, r.w, hdr_h}
 			old := clip_push(dl, hdr_r)
 			draw_push(dl, Quad{
 				x = hdr_r.x, y = hdr_r.y, w = hdr_r.w, h = hdr_r.h + radius,
@@ -864,6 +865,24 @@ skin_draw_nav_orb :: proc(dl: ^Draw_List, r: Rect, icon: UI_Icon, enabled, hov, 
 skin_search_icon_color :: #force_inline proc(th: ^Theme) -> Color {
 	if theme_skin(th).input_style == .Aero_Box do return rgba_hex(0x3B6EA5)
 	return th.text_muted
+}
+
+// Classic Windows 7 Explorer section heading navy blue (#003399) for autocomplete & listview group titles.
+skin_section_heading_color :: #force_inline proc(th: ^Theme, fallback: Color) -> Color {
+	if theme_skin(th).chrome_material == .Aero_Glass do return rgba_hex(0x1E395B)
+	return fallback
+}
+
+// Helper for crisp pure-white dialog body fill below the Aero 54pt glass header without overwriting rounded dialog corners.
+skin_draw_dialog_white_body :: proc(dl: ^Draw_List, dlg_r, body_r: Rect, th: ^Theme) {
+	sp := theme_skin(th)
+	if sp.chrome_material != .Aero_Glass do return
+	rad := max(f32(0), sp.dialog_radius - 1.0)
+	clip_r := rect_intersect(body_r, rect_inset(dlg_r, 1.0))
+	if clip_r.w <= 0 || clip_r.h <= 0 do return
+	old := clip_push(dl, clip_r)
+	draw_rect(dl, rect_inset(dlg_r, 1.0), rgba_hex(0xFFFFFF, 1.0), rad)
+	dl.clip = old
 }
 
 // Unified popover/menu/toast container for components that don't go through `draw_surface`.

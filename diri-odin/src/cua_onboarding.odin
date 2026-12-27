@@ -1166,8 +1166,10 @@ cua_onboarding_draw :: proc(app: ^App_State, dl: ^Draw_List, width, height, sc: 
 	// Top-right close icon
 	ob.close_r = Rect{dr.x + dr.w - 42, dr.y + 16, 28, 28}
 	chov := live && rect_contains(ob.close_r, mx, my)
-	if chov do draw_rect(dl, ob.close_r, th.hover_fill, 14.0)
-	draw_ui_icon(dl, .X_Close, ob.close_r.x + 14, ob.close_r.y + 14, 13.0, chov ? th.text : th.text_muted)
+	if !skin_draw_dialog_close(dl, dr, ob.close_r, chov, th) {
+		if chov do draw_rect(dl, ob.close_r, th.hover_fill, 14.0)
+		draw_ui_icon(dl, .X_Close, ob.close_r.x + 14, ob.close_r.y + 14, 13.0, chov ? th.text : th.text_muted)
+	}
 
 	// Quiet step count only when >1 setup step is active (e.g. "1 of 3")
 	if step_cur, step_tot := cua_ob_step_progress(ob); step_tot > 1 && step_cur > 0 {

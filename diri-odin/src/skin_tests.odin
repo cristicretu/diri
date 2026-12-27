@@ -592,17 +592,43 @@ test_skin_win7_aero_visual_captures :: proc(t: ^testing.T) {
 	render_to(t, png_dir, "win7_windows_caption_max_hover.png", quads, qcap, 1210, 10)
 	g_chrome = saved_chrome
 
-	// 4. Win7 Aero Settings › Appearance dialog + open Skin dropdown
+	// 4. Win7 Aero Settings › Appearance dialog + open Skin dropdown + General tab
 	g_app.settings_tab = .Appearance
 	set_g := compute_settings_geom(&g_app, W, H)
 	_ = behavior_open_overlay(&g_app.beh, Overlay_Layer{id = ID_SETTINGS_DIALOG, kind = .Modal, bounds = set_g.dlg_r})
 	render_to(t, png_dir, "win7_settings_appearance.png", quads, qcap, 500, 300)
+	g_app.settings_tab = .General
+	render_to(t, png_dir, "win7_settings_general.png", quads, qcap, 500, 300)
+	g_app.settings_tab = .Appearance
 	g_app.settings_select = .Skin
 	g_app.settings_select_r = set_g.row_sel_r[0]
 	_ = behavior_open_overlay(&g_app.beh, Overlay_Layer{id = ID_SETTINGS_SELECT_MENU, kind = .Dropdown, trigger_bounds = set_g.row_sel_r[0], roving_count = i32(len(Skin_Id)), roving_index = 2})
 	render_to(t, png_dir, "win7_settings_dropdown.png", quads, qcap, 500, 300)
 	_, _ = behavior_dismiss_top(&g_app.beh)
 	_, _ = behavior_dismiss_top(&g_app.beh)
+
+	// 4b. Win7 Aero Command Palette (⌘K)
+	_ = behavior_open_overlay(&g_app.beh, Overlay_Layer{id = ID_CMD_MENU, kind = .Modal, roving_index = 0})
+	g_app.beh.focused_id = ID_CMD_INPUT
+	render_to(t, png_dir, "win7_cmd_palette.png", quads, qcap, 500, 300)
+	_, _ = behavior_dismiss_top(&g_app.beh)
+	g_app.beh.focused_id = ID_COMPOSER_INPUT
+
+	// 4c. Win7 Aero What's New dialog
+	saved_wn := g_wn
+	g_wn.open = true
+	g_wn.tried = true
+	g_wn.busy = false
+	g_wn.failed = false
+	g_wn.reduce = true
+	g_wn.scale = spring_init(1.0)
+	wn_rel := [1]Wn_Release{{version = "2.1.0", date = "2026-12-27", body = "### Windows 7 Aero & Extensible OS Skins\n- Real behind-window Aero Glass over `NSVisualEffectView`.\n- Explorer circular glass Back/Forward orbs, scrollbar arrow caps, and 7.css controls.\n- Full macOS Metal, Linux GLES 3, and Windows D3D11 shader parity."}}
+	g_wn.releases = wn_rel[:]
+	defer g_wn.releases = saved_wn.releases
+	render_to(t, png_dir, "win7_whats_new.png", quads, qcap, 500, 300)
+	delete(g_wn.tops)
+	delete(g_wn.heights)
+	g_wn = saved_wn
 
 	// 5. Win7 Aero Split Panes + Divider Hover
 	if g_app.agent_count >= 2 {
