@@ -3463,10 +3463,10 @@ words_layout_or_draw_whole :: proc(
 				btn_w := max(48.0, measure_text(lbl, 11.0, .Regular) + 16.0)
 				cbtn := Rect{bx + bw - btn_w - 8.0, y + 6.0, btn_w, 22.0}
 				hov := !blocked && rect_contains(cbtn, mx, my)
-				draw_ff_button(dl, cbtn, lbl, .Ghost, th, .Compact, hov, false, false)
+				draw_ff_button(dl, cbtn, lbl, .Ghost, &b_th, .Compact, hov, false, false)
 				words_record_copy(wi, cbtn, blk.url, mkey)
 				words_record_run(wi, Rect{mx_draw, y + 10.0, mw, box_h - 20.0}, blk.url, 13.0, .Regular)
-				copy_sheen_card(dl, wi, mr, 12.0, mkey, y + 6.0, th) // copy_sheen.odin
+				copy_sheen_card(dl, wi, mr, 12.0, mkey, y + 6.0, &b_th) // copy_sheen.odin
 				dl.clip = old
 			}
 			y_content_end = y + box_h

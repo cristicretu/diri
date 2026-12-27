@@ -335,10 +335,10 @@ chat_draw_stream :: proc(
 			cy += bln_top
 			m_text_y = cy - msg_y_start
 			if !turn_pages_folds(m) do cy += turn_stopped_line(dl, m, rx, cy, rw, pth, app.locale) // turn_pages.odin
-			if tp_box.on { // the words on the front page
+			if tp_box.on { // the words on the front page (drawn on the pale turn-pages card)
 				sm_q0 := dl.count
 				tp_clip := clip_push(dl, tp_box.clip)
-				tp_h := words_layout_or_draw_metal(dl, m.text, is_live_run, rx, tp_box.y, rw, v.sm, pth, false, tr(app.locale, .Copy_Code), tr(app.locale, .Copied_Code), mx, my, blocked, v.wi, v.sel)
+				tp_h := words_layout_or_draw_metal(dl, m.text, is_live_run, rx, tp_box.y, rw, v.sm, th, false, tr(app.locale, .Copy_Code), tr(app.locale, .Copied_Code), mx, my, blocked, v.wi, v.sel)
 				stream_mask_apply(dl, sm_q0, live.id, mi, len(m.text), is_live_run, text_bottom = tp_box.y + tp_h, rtl = words_doc_is_rtl_cached(m.text))
 				dl.clip = tp_clip
 			} else if len(m.text) > 0 && m.text != STEERED_TEXT && !paged && m.text != TURN_STOPPED_TEXT {
@@ -372,7 +372,7 @@ chat_draw_stream :: proc(
 					if draw_dl != nil do turn_pages_answer_aside(dl, sm_q0)
 				}
 			}
-			if turn_pages_done_bound(live, mi) do turn_pages_draw_leaf(dl, app, live, rx, reply_y, rw, v.vp, pth, mx, my, blocked)
+			if turn_pages_done_bound(live, mi) do turn_pages_draw_leaf(dl, app, live, rx, reply_y, rw, v.vp, th, mx, my, blocked)
 			if gb_h, gb_anim := group_draw_block_body(dl, app, m, rx, cy, rw, v.sm, pth, mx, my, blocked, nil, v.wi, v.sel, chat_tbl_wide); gb_h > 0 {
 				cy += gb_h // a tagged agent's streaming text, its "•••", or why it couldn't reply
 				if gb_anim do ambient_anim = true
