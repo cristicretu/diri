@@ -275,7 +275,7 @@ sidebar_nav_draw :: proc(dl: ^Draw_List, app: ^App_State, nr: Sidebar_Nav_Rects,
 	) {
 		if r.w <= 0 do return
 		if skin_draw_button(dl, rect_inset(r, 2.0), 6.0, th, active ? .Primary : .Toolbar_Icon, hov && enabled, pressed && enabled, -1.0) {
-			ink := active ? rgba_hex(0xFFFFFF) : (!enabled ? disabled_ink : rgba_hex(0x181818))
+			ink := active ? skin_primary_btn_fg(th) : (!enabled ? disabled_ink : rgba_hex(0x181818))
 			sz := (pressed && enabled) ? base_pt * 0.93 : base_pt
 			draw_ui_icon(dl, icon, r.x + r.w * 0.5, r.y + r.h * 0.5, sz, ink)
 			return

@@ -7388,7 +7388,8 @@ app_frame :: proc "c" (
 		ambient_anim |= sb_aa
 		if sp := theme_skin(&th); sp.chrome_material != .Flat {
 			div_x := g_app.sidebar_side == .Left ? lay.sidebar_clip_r.x + lay.sidebar_clip_r.w - 1.0 : lay.sidebar_clip_r.x
-			draw_rect(&dl, Rect{div_x, 0, 1.0, height}, sp.divider)
+			div_y := sp.chrome_material == .Classic_Bevel ? hdr_h : f32(0)
+			draw_rect(&dl, Rect{div_x, div_y, 1.0, max(0, height - div_y)}, sp.divider)
 		}
 		dl.clip = old
 		sidebar_nav_draw(&dl, &g_app, sb_nav_r, &th, mx, my, blocked)
@@ -7461,7 +7462,7 @@ app_frame :: proc "c" (
 				defer split_draw_title_end(&dl, &g_app, active_si, pi, sheet, hdr_h, &th, mx, my, blocked)
 				p_body := split_body_rect(vis, pi, hdr_h) // at the width it keeps while the pane moves
 				if !p_is_chat {
-					_ = skin_draw_titlebar_band(&dl, Rect{pr.x, pr.y, pr.w, hdr_h}, &th)
+					_ = skin_draw_titlebar_band(&dl, Rect{pr.x, pr.y, pr.w, hdr_h}, &th, is_foc)
 					if is_foc && ws_btn_on {
 						ws_open := behavior_is_open(&g_app.beh, ID_WORKSPACE_POPOVER)
 						toolbar_draw_branch(&dl, &g_app, ws_btn_r, !blocked && rect_contains(ws_btn_r, mx, my), ws_open, ws_art_count, &th)
@@ -7644,7 +7645,7 @@ app_frame :: proc "c" (
 				if p_live != nil && is_foc && chat_find_targets(p_live) do chat_find_bar_draw(&dl, &g_app, p_vp, &th)
 				anim |= draw_overlay_scrollbar(&dl, p_vp, p_scroll, mx, my, &th, dt)
 				mx, my = p_mx, p_my // the pane's header & composer below take the real pointer
-				_ = skin_draw_titlebar_band(&dl, Rect{pr.x, pr.y, pr.w, hdr_h}, &th)
+				_ = skin_draw_titlebar_band(&dl, Rect{pr.x, pr.y, pr.w, hdr_h}, &th, is_foc)
 				if is_foc && ws_btn_on {
 					ws_open := behavior_is_open(&g_app.beh, ID_WORKSPACE_POPOVER)
 					toolbar_draw_branch(&dl, &g_app, ws_btn_r, !blocked && rect_contains(ws_btn_r, mx, my), ws_open, ws_art_count, &th)
@@ -8125,7 +8126,7 @@ app_frame :: proc "c" (
 		if !skin_draw_button(&dl, rect_inset(sb_toggle_r, 2.0), 6.0, &th, .Toolbar_Icon, t_hov, false, -1.0) {
 			if t_hov do draw_rect(&dl, sb_toggle_r, th.hover_fill, 7.0)
 		}
-		draw_sidebar_icon(&dl, sb_toggle_r.x + 14, sb_toggle_r.y + 14, t_hov ? th.text : th.text_muted, g_app.sidebar_side == .Right)
+		draw_sidebar_icon(&dl, sb_toggle_r.x + 14, sb_toggle_r.y + 14, (t_hov || theme_skin(&th).button_style == .Classic_3D_Bevel) ? th.text : th.text_muted, g_app.sidebar_side == .Right)
 		glass_overlay_end(&dl, sb_t_tok)
 	}
 

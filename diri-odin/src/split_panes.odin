@@ -336,8 +336,8 @@ split_draw_dividers :: proc(dl: ^Draw_List, sp: ^Split_Tab, vis: ^Split_Visual_S
 split_draw_draft_pane :: proc(dl: ^Draw_List, app: ^App_State, sp: ^Split_Tab, pi: int, sheet, sb_toggle_r: Rect, hdr_h, hdr_cy_off: f32, th: ^Theme, sm: Size_Metrics, mx, my: f32, blocked: bool) {
 	vis := &app.split_vis
 	pr := vis.pane_rects[pi]
-	_ = skin_draw_titlebar_band(dl, Rect{pr.x, pr.y, pr.w, hdr_h}, th)
 	is_foc := pi == sp.focused && app.active_agent < 0
+	_ = skin_draw_titlebar_band(dl, Rect{pr.x, pr.y, pr.w, hdr_h}, th, is_foc)
 	g := sp.draft_group[pi]
 	grp_lbl := (g >= 0 && g < app.group_count) ? group_label(&app.groups[g], app.locale) : tr(app.locale, .No_Project)
 	title := tr(app.locale, .Split_New_Session)

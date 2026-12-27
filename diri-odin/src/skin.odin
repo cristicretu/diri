@@ -519,22 +519,33 @@ skin_draw_chrome_backdrop :: proc(dl: ^Draw_List, r: Rect, th: ^Theme, radius: f
 }
 
 // Draws the OS titlebar/toolbar band across the top of a pane.
-skin_draw_titlebar_band :: proc(dl: ^Draw_List, r: Rect, th: ^Theme) -> bool {
+skin_draw_titlebar_band :: proc(dl: ^Draw_List, r: Rect, th: ^Theme, active: bool = true) -> bool {
 	sp := theme_skin(th)
 	if sp.chrome_material == .Flat do return false
 	if sp.chrome_material == .Classic_Bevel {
-		// Classic Windows 95/98 inset chrome bar with smooth navy-to-sky horizontal gradient (Kind 33 mode 4)
-		draw_rect(dl, r, sp.chrome_bg[3] > 0.01 ? sp.chrome_bg : surface_color(th, 0), 0)
-		bar := Rect{r.x + 2, r.y + 2, max(0, r.w - 4), max(0, r.h - 4)}
-		if bar.w > 2 && bar.h > 2 {
-			draw_push(dl, Quad{
-				x = bar.x, y = bar.y, w = bar.w, h = bar.h,
-				r = sp.titlebar_left[0], g = sp.titlebar_left[1], b = sp.titlebar_left[2], a = 1.0,
-				border_r = sp.titlebar_right[0], border_g = sp.titlebar_right[1], border_b = sp.titlebar_right[2], border_a = 1.0,
-				corner_radius = 0,
-				kind = QUAD_SKIN_SURFACE,
-				u0 = 4.0, v0 = 0.0, u1 = 4.0, v1 = 0.0,
-			})
+		// Authentic Windows 95 caption bar framed cleanly inside silver chrome (continuous across sidebar + pane).
+		// Active caption uses titlebar_left..titlebar_right (solid #000080 in Win95); inactive uses classic #808080 gray.
+		bg := sp.chrome_bg[3] > 0.01 ? sp.chrome_bg : surface_color(th, 0)
+		draw_rect(dl, r, bg, 0)
+		if r.y <= 0.5 {
+			draw_rect(dl, Rect{r.x, r.y, r.w, 1.0}, sp.bevel_hi)
+		}
+		bar := Rect{r.x, r.y + 3.0, r.w, max(0, r.h - 5.0)}
+		if bar.w > 1 && bar.h > 2 {
+			left_c  := active ? sp.titlebar_left : rgba_hex(0x808080)
+			right_c := active ? sp.titlebar_right : rgba_hex(0x808080)
+			if left_c == right_c {
+				draw_rect(dl, bar, left_c, 0)
+			} else {
+				draw_push(dl, Quad{
+					x = bar.x, y = bar.y, w = bar.w, h = bar.h,
+					r = left_c[0], g = left_c[1], b = left_c[2], a = 1.0,
+					border_r = right_c[0], border_g = right_c[1], border_b = right_c[2], border_a = 1.0,
+					corner_radius = 0,
+					kind = QUAD_SKIN_SURFACE,
+					u0 = 4.0, v0 = 0.0, u1 = 4.0, v1 = 0.0,
+				})
+			}
 		}
 		draw_rect(dl, Rect{r.x, r.y + r.h - 1.0, r.w, 1.0}, sp.bevel_lo_inner)
 		return true
@@ -582,12 +593,19 @@ skin_draw_button :: proc(
 		}
 		if kind == .Primary {
 			// Classic Win95 default button: crisp 1px black outer ring + raised 3D bevel inside
-			draw_rect(dl, r, sp.bevel_lo, 0)
+			draw_rect(dl, r, rgba_hex(0x000000), 0)
 			inner := rect_inset(r, 1.0)
 			skin_draw_bevel_box(dl, inner, face, sp, sunken = pressed)
 			return true
 		}
-		skin_draw_bevel_box(dl, r, face, sp, sunken = pressed)
+		br := r
+		if kind == .Toolbar_Icon {
+			// Compact Win95 caption/tool button scale so buttons sit neatly inside the titlebar
+			bw := min(r.w, f32(20.0))
+			bh := min(r.h, f32(19.0))
+			br = Rect{r.x + (r.w - bw) * 0.5, r.y + (r.h - bh) * 0.5, bw, bh}
+		}
+		skin_draw_bevel_box(dl, br, face, sp, sunken = pressed)
 		return true
 	}
 	rad := radius > 0 ? radius : r.h * 0.5

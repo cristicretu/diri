@@ -520,7 +520,7 @@ split_draw_mark :: proc(dl: ^Draw_List, app: ^App_State, ai: int, cx, cy: f32, t
 	#partial switch resolve_agent_status(&app.agents[ai]) {
 	case .Pending_Approval, .Awaiting_Input, .Plan_Ready: mark(dl, "?", cx, cy, th.status_waiting)
 	case .Failed:    mark(dl, "!", cx, cy, rgba_hex(TOOLBAR_DEL))
-	case .Completed: draw_rect(dl, Rect{cx - 3.5, cy - 3.5, 7, 7}, th.text, 3.5)
+	case .Completed: draw_rect(dl, Rect{cx - 3.5, cy - 3.5, 7, 7}, color, 3.5)
 	case .Working, .Connecting: draw_working_mark(dl, cx, cy, app.elapsed_sec, color)
 	case .Left_On: draw_left_on_mark(dl, cx, cy, color, 0)
 	case: draw_kind_icon(dl, app, ai, cx, cy, th, color)
