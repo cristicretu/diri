@@ -32,6 +32,7 @@ bash -n "${root}"/scripts/*.sh "${root}"/diri-odin/*.sh "${root}"/diri-odin/scri
 
 echo "==> Release feeds and simulator setup"
 python3 "${root}/diri-odin/scripts/test_appcast.py"
+python3 "${root}/diri-odin/scripts/check_update_offer.py" --self-test
 python3 "${root}/ios/scripts/test-prepare-simulator.py"
 
 echo "==> Remote helper checksums"

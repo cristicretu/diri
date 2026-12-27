@@ -32,6 +32,7 @@
 #                             the app (Gatekeeper), which is what a rehearsal expects.
 #        DIRI_FEED_BASE       feed to add the row to (default: the published one)
 #        SKIP_BUILD=1         reuse build/Diri Odin.app from an earlier run of this script
+#        DIRI_BUILT_MARK      file to create once build/Diri Odin.app can be run
 #        SKIP_CHANNEL_CHECK=1 offline rehearsal: don't look at the published feeds
 set -euo pipefail
 SELF="$(cd "$(dirname "$0")" && pwd)/$(basename "$0")"
@@ -99,7 +100,8 @@ DIRI1="$(diri1_app)"
 FEED_URL="${DIRI_UPDATE_FEED_URL:-https://github.com/cristicretu/diri/releases/download/odin-latest/diri-appcast.xml}"
 BN="${DIRI_BUILD_NUMBER:-$(date +%Y%m%d)01}"
 # Sparkle offers an update only when its build number is higher than the running one, so a second
-# release on the same day must not reuse YYYYMMDD01 (2.0.2 nearly shipped as 2.0.1's build).
+# release on the same day must not reuse YYYYMMDD01 (2.0.2 nearly shipped as 2.0.1's build). A release
+# taken back is gone from the feed but not from the Macs that run it, so withdrawn.xml counts too.
 if [[ -z "${SKIP_CHANNEL_CHECK:-}" ]]; then
     # gh reads the release asset itself; the plain URL can serve a cached, older feed for minutes.
     if [[ -z "${DIRI_UPDATE_FEED_URL:-}" ]]; then
@@ -107,7 +109,7 @@ if [[ -z "${SKIP_CHANNEL_CHECK:-}" ]]; then
     else
         feed_cmd=(curl -fsSL "${FEED_URL}")
     fi
-    PUBLISHED_BN="$("${feed_cmd[@]}" | grep -oE '<sparkle:version>[0-9]+' | grep -oE '[0-9]+$' | sort -n | tail -1)" \
+    PUBLISHED_BN="$({ "${feed_cmd[@]}" && cat scripts/withdrawn.xml; } | grep -oE '<sparkle:version>[0-9]+' | grep -oE '[0-9]+$' | sort -n | tail -1)" \
         || fail "could not read the published build numbers from ${FEED_URL}"
     if [[ -n "${PUBLISHED_BN}" ]] && (( BN <= PUBLISHED_BN )); then
         [[ -z "${DIRI_BUILD_NUMBER:-}" ]] || fail "build ${BN} must be above the published ${PUBLISHED_BN}"
@@ -129,6 +131,7 @@ fi
 BUILT="build/Diri Odin.app"
 [[ "$(pl "${BUILT}" CFBundleIdentifier)" == "${BUNDLE_ID}" ]] || fail "${BUILT} was not built as ${BUNDLE_ID}"
 [[ "$(pl "${BUILT}" CFBundleShortVersionString)" == "${VERSION}" ]] || fail "${BUILT} is not ${VERSION}"
+[[ -z "${DIRI_BUILT_MARK:-}" ]] || touch "${DIRI_BUILT_MARK}" # release.sh tries this build while it is signed
 
 skip_notarize=1
 [[ "${NOTARIZE:-}" == "1" ]] && skip_notarize=""

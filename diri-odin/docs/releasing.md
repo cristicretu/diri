@@ -20,10 +20,14 @@ It publishes the Mac half first and Linux and Windows when they are ready:
 2. A clean worktree of origin/main at that fixed commit, in a temp folder (`DIRI_RELEASE_WORK`,
    default `$TMPDIR/diri-release-<version>`), never your checkout. The Mac starts to build and
    notarize there (`package_cutover.sh --odin`, see [cutover.md](cutover.md)) while pending checks
-   finish; if they fail, the build is stopped and nothing is pushed.
-3. Once the checks pass, it pushes the `odin-v2.0.5` tag at that commit, so `odin-release.yml`
+   finish; if they fail, the build is stopped and nothing is pushed. As soon as the app is built,
+   Claude, Codex and Gemini each answer one short message in it (`scripts/agents_live_check.py`,
+   through the accounts signed in on this Mac). One that doesn't answer stops the release the same
+   way. `--skip-agent gemini` is for an outage at Google or a Mac that isn't signed in to it.
+3. Once both pass, it pushes the `odin-v2.0.5` tag at that commit, so `odin-release.yml`
    builds Linux and Windows.
-4. Mac, as soon as it is notarized: the `odin-v2.0.5` release, `diri-appcast.xml` on `odin-latest`
+4. Mac, as soon as it is notarized: `scripts/check_update_offer.py` prints which versions will be
+   offered this one, and stops if any would not. Then the `odin-v2.0.5` release, `diri-appcast.xml` on `odin-latest`
    (Diri 2 Macs), `appcast-v2.json` on `updates` (Diri 1.0 Macs), the `v2.0.5` release for Homebrew,
    then `check_release_channels.py`. If the workflow finished first, its draft gets the Mac files
    and is published instead.
@@ -41,6 +45,36 @@ draft); fix it and run again with `--resume`, which builds the tag's commit.
 `--dry-run` does every check and the Mac build (signed, not notarized; `SKIP_BUILD=1` skips it)
 and prints each publishing command instead of running it. The log is `release.log` in the work
 folder.
+
+## Taking a release back
+
+Done for 2.0.20 on 2026-12-27, the evening it went out: Google refused every Gemini chat in it.
+With 2.0.5 the bad release and 2.0.4 the one before, in this order (the first line ends the offer):
+
+```sh
+R=cristicretu/diri; cd "$(mktemp -d)"
+gh release download odin-latest --repo $R -p diri-appcast.xml -O bad.xml     # keep it for withdrawn.xml
+# diri-appcast.xml here: bad.xml without 2.0.5's <item>, or the file 2.0.4 was released with
+# ($TMPDIR/diri-release-2.0.4/out/diri-appcast.xml)
+gh release upload odin-latest --repo $R --clobber diri-appcast.xml           # Mac updates
+gh release download odin-v2.0.4 --repo $R -p odin-release.json
+gh release upload odin-latest --repo $R --clobber odin-release.json          # Linux and Windows, if they had it
+gh release edit odin-v2.0.4 --repo $R --latest                               # website, and Diri 1.0's feeds
+gh release edit odin-v2.0.5 --repo $R --prerelease                           # keep its files
+gh release delete v2.0.5 --repo $R --cleanup-tag                             # Homebrew's copy
+```
+
+Before moving "latest", check that `odin-v2.0.4` has `appcast.json` and `linux-release.json`. After,
+run `scripts/check_release_channels.py` and look at `https://telemetry.diri.sh/latest`, and at the
+version in Homebrew's cask.
+
+Then add 2.0.5's `<item>` to `scripts/withdrawn.xml` and merge that. Updates never go back, so whoever
+installed 2.0.5 stays on it until the next release, and the feed no longer says they exist. Without
+the entry a release on the same day gets 2.0.5's build number, and those Macs are never offered it;
+`release.sh` refuses to release until the entry is there.
+
+Fix the cause and release the next version. Don't finish the bad one with `--desktop-only`
+(`release.sh` refuses that too).
 
 The rest of this page covers Linux and Windows, which GitHub Actions builds.
 

@@ -2,9 +2,10 @@
 # Small updates: one Sparkle delta from each recent release to a new one, so an installed copy
 # downloads what changed (about 2 MB from the release before) instead of the whole app (22 MB).
 #
-# The published feed says which builds are out. Each one's zip is downloaded and its EdDSA signature
-# checked with the key every copy trusts. Every delta is applied here first and the result compared
-# with the new app, signature included; one that doesn't give exactly that app stops the release.
+# The published feed says which builds are out, and withdrawn.xml which ones were taken back but still
+# run on some Macs. Each one's zip is downloaded and its EdDSA signature checked with the key every
+# copy trusts. Every delta is applied here first and the result compared with the new app, signature
+# included; one that doesn't give exactly that app stops the release.
 #
 # A copy that can't use a delta (older than the last ${DIRI_DELTAS} releases, or changed on disk)
 # downloads the zip, as before: Sparkle falls back by itself. A release whose files aren't readable
@@ -15,6 +16,7 @@
 #        <enclosure> lines, which build_release_appcast.sh puts in the new entry (DIRI_DELTAS_XML)
 # Env:   DIRI_DELTAS                how many releases back (default 5; 0 = none)
 #        DIRI_DOWNLOAD_URL_PREFIX   where the deltas will be downloaded from (required)
+#        DIRI_WITHDRAWN             tests: another file than scripts/withdrawn.xml
 #        DIRI_SPARKLE_KEY_FILE      tests: sign and verify with this key instead of the keychain's
 set -euo pipefail
 umask 022 # unpacked apps keep the modes they were released with
@@ -39,18 +41,18 @@ work="$(mktemp -d "${TMPDIR:-/tmp}/diri-deltas.XXXXXX")"
 trap 'rm -rf "${work}"' EXIT
 
 # "<build> <version> <signature> <url>" for the newest releases before this one.
-python3 -I - "${FEED}" "${new_build}" "${COUNT}" > "${work}/from" <<'PY'
+python3 -I - "${FEED}" "${DIRI_WITHDRAWN:-${ROOT_DIR}/scripts/withdrawn.xml}" "${new_build}" "${COUNT}" > "${work}/from" <<'PY'
 import sys
 import xml.etree.ElementTree as ET
-feed, new, count = sys.argv[1], int(sys.argv[2]), int(sys.argv[3])
+feeds, new, count = sys.argv[1:3], int(sys.argv[3]), int(sys.argv[4])
 S = "{http://www.andymatuschak.org/xml-namespaces/sparkle}"
-rows = []
-for item in ET.parse(feed).getroot().iter("item"):
+rows = set()
+for item in (i for feed in feeds for i in ET.parse(feed).getroot().iter("item")):
     full = item.find("enclosure")
     build, short = item.findtext(S + "version", ""), item.findtext(S + "shortVersionString", "")
     if full is None or not build.isdigit() or int(build) >= new or " " in short:
         continue
-    rows.append((int(build), short, full.get(S + "edSignature"), full.get("url")))
+    rows.add((int(build), short, full.get(S + "edSignature"), full.get("url")))
 for row in sorted(rows, reverse=True)[:count]:
     print(*row)
 PY
