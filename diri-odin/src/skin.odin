@@ -578,7 +578,7 @@ skin_draw_segmented_bar :: proc(dl: ^Draw_List, r: Rect, th: ^Theme) -> bool {
 	return true
 }
 
-// Draws a glossy Aqua jewel orb dot (e.g. recording dot or status jewel) reusing Kind 34 variant 3.
+// Draws a glossy Aqua jewel orb dot (e.g. recording dot, status jewel, or color swatch) reusing Kind 34 variant 3.
 skin_draw_jewel_dot :: proc(dl: ^Draw_List, r: Rect, fill, rim: Color, alpha: f32, th: ^Theme) -> bool {
 	sp := theme_skin(th)
 	if sp.button_style == .Flat do return false
@@ -591,6 +591,39 @@ skin_draw_jewel_dot :: proc(dl: ^Draw_List, r: Rect, fill, rim: Color, alpha: f3
 		u0 = 3.0, v0 = 0.0, u1 = 3.0, v1 = 0.0,
 	})
 	return true
+}
+
+// Draws a glossy colored rounded tile (e.g. custom project folder badge or selected color icon tile).
+skin_draw_tinted_tile :: proc(dl: ^Draw_List, r: Rect, fill: Color, radius: f32, th: ^Theme, alpha: f32 = 1.0) -> bool {
+	sp := theme_skin(th)
+	if sp.button_style == .Flat do return false
+	rad := min(radius, min(r.w, r.h) * 0.32)
+	base := Color{fill[0], fill[1], fill[2], fill[3] * alpha}
+	rim  := Color{fill[0] * 0.52, fill[1] * 0.52, fill[2] * 0.52, 0.92 * alpha}
+	draw_rect(dl, r, base, rad, rim, 1.0)
+	// Upper glass specular reflection cap
+	gloss := Rect{r.x + 1.5, r.y + 1.0, max(1.0, r.w - 3.0), max(1.0, r.h * 0.44)}
+	draw_rect(dl, gloss, Color{1, 1, 1, 0.34 * alpha}, max(1.0, rad - 1.0))
+	// Subtle lower internal caustic brighten
+	bot := Rect{r.x + 2.0, r.y + r.h * 0.64, max(1.0, r.w - 4.0), max(1.0, r.h * 0.28)}
+	draw_rect(dl, bot, Color{1, 1, 1, 0.14 * alpha}, max(1.0, rad - 1.0))
+	return true
+}
+
+// Draws a skin-appropriate selection/hover halo ring around circular color swatches.
+skin_draw_swatch_ring :: proc(dl: ^Draw_List, ring: Rect, selected, hovered: bool, th: ^Theme) -> bool {
+	sp := theme_skin(th)
+	if sp.selection_style != .Full_Row_Gloss do return false
+	if selected {
+		draw_rect(dl, rect_inset(ring, -1.0), {}, (ring.w + 2.0) * 0.5, Color{sp.focus_halo[0], sp.focus_halo[1], sp.focus_halo[2], 0.50}, 2.0)
+		draw_rect(dl, ring, {}, ring.w * 0.5, sp.selection_bot, 1.5)
+		return true
+	}
+	if hovered {
+		draw_rect(dl, ring, {}, ring.w * 0.5, Color{sp.selection_bot[0], sp.selection_bot[1], sp.selection_bot[2], 0.55}, 1.5)
+		return true
+	}
+	return false
 }
 
 // Iconic 2002 Mac OS X Jaguar recessed capsule search field well (like Finder / Mail Search).

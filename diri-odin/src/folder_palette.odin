@@ -856,7 +856,7 @@ draw_folder_cmd_row :: proc(dl: ^Draw_List, e: Cmd_Entry, ir: Rect, sel: bool, t
 	i := e.search_idx
 	if i < 0 || i >= g_folders.result_count do return
 	r := &g_folders.results[i]
-	icon_c := sel ? th.text : th.text_muted
+	icon_c := skin_selection_fg(th, sel, sel ? th.text : th.text_muted)
 	if !draw_project_icon(dl, folder_result_path(r), ir.x + 16, ir.y + 16, 14, th, 1, false) { // known project icon (project_icons.odin)
 		draw_ui_icon(dl, (r.flags & FOLDER_FLAG_GIT) != 0 ? .Git_Branch_02 : .Folder, ir.x + 16, ir.y + 16, 13.0, icon_c)
 	}
@@ -864,16 +864,18 @@ draw_folder_cmd_row :: proc(dl: ^Draw_List, e: Cmd_Entry, ir: Rect, sel: bool, t
 	label_x := ir.x + 32
 	avail := max(0, ir.w - (label_x - ir.x) - 12)
 	name_w := min(measure_text(name, 13.0, .Regular), avail * 0.6)
+	name_fg := skin_selection_fg(th, sel, sel ? th.text : th.text_secondary)
+	hi_fg := skin_selection_fg(th, sel, th.text)
 	if r.hl_n > 0 {
-		draw_highlighted_line(dl, name, r.hl[:r.hl_n], label_x, ir, name_w, 13.0, sel ? th.text : th.text_secondary, th.text)
+		draw_highlighted_line(dl, name, r.hl[:r.hl_n], label_x, ir, name_w, 13.0, name_fg, hi_fg)
 	} else {
-		draw_text_ellipsized(dl, name, label_x, ir, name_w, 13.0, sel ? th.text : th.text_secondary, .Regular)
+		draw_text_ellipsized(dl, name, label_x, ir, name_w, 13.0, name_fg, .Regular)
 	}
 	buf: [600]u8
 	disp := folder_display_path(folder_result_path(r), g_folders.home, buf[:])
 	px := label_x + name_w + 10
 	pw := max(0, ir.x + ir.w - 12 - px)
-	draw_text_ellipsized(dl, disp, px, ir, pw, 11.5, th.text_muted, .Regular)
+	draw_text_ellipsized(dl, disp, px, ir, pw, 11.5, skin_selection_fg(th, sel, th.text_muted), .Regular)
 }
 
 folder_entry_section :: proc(e: Cmd_Entry) -> Cmd_Section {

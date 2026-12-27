@@ -504,10 +504,12 @@ bc_menu_draw :: proc(dl: ^Draw_List, app: ^App_State, th: ^Theme, roving: i32, s
 	for i in 0 ..< mn.count {
 		ir := bc_menu_item_rect(i)
 		rov := roving == i32(i)
-		if rov do draw_rect(dl, ir, th.hover_fill, 8.0)
+		if rov {
+			if !skin_draw_menu_row(dl, ir, th, true, 8.0) do draw_rect(dl, ir, th.hover_fill, 8.0)
+		}
 		ai := int(mn.agents[i])
 		if ai < 0 || ai >= app.agent_count do continue
-		draw_text_ellipsized(dl, agent_title(&app.agents[ai], app.locale), ir.x + 10, ir, max(0, ir.w - 20), m.text_pt - 1, rov ? th.text : th.text_secondary, .Regular)
+		draw_text_ellipsized(dl, agent_title(&app.agents[ai], app.locale), ir.x + 10, ir, max(0, ir.w - 20), m.text_pt - 1, skin_selection_fg(th, rov, rov ? th.text : th.text_secondary), .Regular)
 	}
 }
 
@@ -523,7 +525,9 @@ bc_draw_static :: proc(dl: ^Draw_List, x, y, h, max_w: f32, project_lbl, current
 	if name != nil && lay.n > 0 { // it can be taken hold of: it lights as the other names do
 		last := lay.crumbs[lay.n - 1].r
 		name^ = {x - TOOLBAR_MARK_W - 4, last.y, last.x + last.w - x + TOOLBAR_MARK_W + 4, last.h} // with its icon and project
-		if rect_contains(name^, mx, my) do draw_rect(dl, last, th.hover_fill, 7)
+		if rect_contains(name^, mx, my) {
+			if !skin_draw_hover_row(dl, last, 7, th) do draw_rect(dl, last, th.hover_fill, 7)
+		}
 	}
 	for i in 0 ..< lay.n do bc_draw_crumb(dl, &lay.crumbs[i], m, th, 0, dimmed)
 	return lay.n > 0 ? lay.crumbs[0].r : {}

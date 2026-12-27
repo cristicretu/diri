@@ -210,8 +210,10 @@ project_style_draw :: proc(dl: ^Draw_List, st: Project_Style, label: string, cx,
 	r := Rect{cx - size * 0.5, cy - size * 0.5, size, size}
 	if st.color > 0 {
 		bg := project_style_color(st.color, th)
-		bg[3] *= alpha
-		draw_rect(dl, r, bg, size * 0.28)
+		if !skin_draw_tinted_tile(dl, r, bg, size * 0.28, th, alpha) {
+			bg[3] *= alpha
+			draw_rect(dl, r, bg, size * 0.28)
+		}
 		fg := Color{1, 1, 1, alpha}
 		if st.icon > 0 {
 			draw_ui_icon(dl, UI_Icon(PS_GLYPH_BASE + i32(st.icon) - 1), cx, cy, size * 0.8, fg)
@@ -371,7 +373,9 @@ project_style_draw_trigger :: proc(dl: ^Draw_List, app: ^App_State, grp: int, hr
 	hit := project_style_tile_hit(hr)
 	open := project_style_open_path(app) == root
 	on := hov && rect_contains(hit, mx, my)
-	if on || open do draw_rect(dl, hit, th.hover_fill, 6.0)
+	if on || open {
+		if !skin_draw_hover_row(dl, hit, 6.0, th) do draw_rect(dl, hit, th.hover_fill, 6.0)
+	}
 	tip_hov(on && !open, hit, ps_str(app.locale, .Change_Icon), "", 60 + grp)
 }
 
@@ -499,17 +503,24 @@ project_style_popover_draw :: proc(dl: ^Draw_List, app: ^App_State, th: ^Theme, 
 		cx, cy := ir.x + ir.w * 0.5, ir.y + ir.h * 0.5
 		d: f32 = 16
 		sw := Rect{cx - d * 0.5, cy - d * 0.5, d, d}
-		if int(committed.color) == i {
+		sel_sw := int(committed.color) == i
+		hov_sw := p.hot == i
+		if sel_sw || hov_sw {
 			ring := Rect{cx - 11, cy - 11, 22, 22}
-			draw_rect(dl, ring, {}, 11, th.text_secondary, 1.5)
-		} else if p.hot == i {
-			ring := Rect{cx - 11, cy - 11, 22, 22}
-			draw_rect(dl, ring, {}, 11, th.border_strong, 1.5)
+			if !skin_draw_swatch_ring(dl, ring, sel_sw, hov_sw, th) {
+				draw_rect(dl, ring, {}, 11, sel_sw ? th.text_secondary : th.border_strong, 1.5)
+			}
 		}
 		if i == 0 {
-			draw_rect(dl, rect_inset(sw, 0.5), {}, d * 0.5, th.text_muted, 1.25)
+			if !skin_draw_button(dl, sw, d * 0.5, th, .Secondary, hov_sw, false, -1.0) {
+				draw_rect(dl, rect_inset(sw, 0.5), {}, d * 0.5, th.text_muted, 1.25)
+			}
 		} else {
-			draw_rect(dl, sw, project_style_color(u8(i), th), d * 0.5)
+			c := project_style_color(u8(i), th)
+			rim := Color{c[0] * 0.52, c[1] * 0.52, c[2] * 0.52, 1.0}
+			if !skin_draw_jewel_dot(dl, sw, c, rim, 1.0, th) {
+				draw_rect(dl, sw, c, d * 0.5)
+			}
 		}
 		tip_hov(!p.keyboard && p.hot == i, ir, ps_color_name(app.locale, i), "", 900 + i)
 	}
@@ -523,35 +534,46 @@ project_style_popover_draw :: proc(dl: ^Draw_List, app: ^App_State, th: ^Theme, 
 		chosen := int(eff.icon) == g + 1
 		col := p.hot == item ? th.text : th.text_secondary
 		if chosen && eff.color > 0 {
-			draw_rect(dl, cell, project_style_color(eff.color, th), 7)
+			c := project_style_color(eff.color, th)
+			if !skin_draw_tinted_tile(dl, cell, c, 6.0, th, 1.0) {
+				draw_rect(dl, cell, c, 7)
+			}
 			col = Color{1, 1, 1, 1}
 		} else if chosen {
-			draw_rect(dl, cell, th.active_fill, 7)
-			col = th.text
+			if !skin_draw_selection_row(dl, cell, 7, th) do draw_rect(dl, cell, th.active_fill, 7)
+			col = skin_selection_fg(th, true, th.text)
 		} else if p.hot == item {
-			draw_rect(dl, cell, th.hover_fill, 7)
+			if !skin_draw_hover_row(dl, cell, 7, th) do draw_rect(dl, cell, th.hover_fill, 7)
 		}
 		draw_ui_icon(dl, UI_Icon(PS_GLYPH_BASE + i32(g)), cx, cy, 15, col)
 	}
 
 	// Automatic: the detected icon or letter, as it would be drawn.
 	ar := project_style_item_rect(r, PS_ITEM_AUTO)
-	draw_rect(dl, Rect{r.x + 10, ar.y - 4.5, r.w - 20, 1}, th.border)
-	if p.hot == PS_ITEM_AUTO do draw_rect(dl, ar, th.hover_fill, 8.0)
+	if !skin_draw_groove(dl, r.x + 10, ar.y - 4.5, r.w - 20, th) {
+		draw_rect(dl, Rect{r.x + 10, ar.y - 4.5, r.w - 20, 1}, th.border)
+	}
+	auto_hot := p.hot == PS_ITEM_AUTO
+	if auto_hot {
+		if !skin_draw_menu_row(dl, ar, th, true, 8.0) do draw_rect(dl, ar, th.hover_fill, 8.0)
+	}
 	mid := ar.y + ar.h * 0.5
 	if !draw_project_icon_auto(dl, root, ar.x + 12, mid, 14, th) {
-		fill := th.text
-		fill[3] = th.dark ? 0.10 : 0.08
 		tr_ := Rect{ar.x + 5, mid - 7, 14, 14}
-		draw_rect(dl, tr_, fill, 4.0)
 		lb: [8]u8
 		l := project_style_letter(label, &lb)
-		lw := measure_text(l, 8.5, .Semibold)
-		draw_text_centered_y(dl, l, ar.x + 12 - lw * 0.5, tr_, 8.5, th.text_secondary, .Semibold)
+		if !skin_draw_folder_badge(dl, tr_, l, th, 1.0) {
+			fill := th.text
+			fill[3] = th.dark ? 0.10 : 0.08
+			draw_rect(dl, tr_, fill, 4.0)
+			lw := measure_text(l, 8.5, .Semibold)
+			draw_text_centered_y(dl, l, ar.x + 12 - lw * 0.5, tr_, 8.5, th.text_secondary, .Semibold)
+		}
 	}
 	auto_on := committed == {}
-	draw_text_ellipsized(dl, ps_str(app.locale, .Automatic), ar.x + 27, ar, ar.w - 52, 12.5, (auto_on || p.hot == PS_ITEM_AUTO) ? th.text : th.text_secondary, .Regular)
-	if auto_on do draw_ui_icon(dl, .Check, ar.x + ar.w - 14, mid, 11.5, th.text_secondary)
+	auto_fg := skin_selection_fg(th, auto_hot, (auto_on || auto_hot) ? th.text : th.text_secondary)
+	draw_text_ellipsized(dl, ps_str(app.locale, .Automatic), ar.x + 27, ar, ar.w - 52, 12.5, auto_fg, .Regular)
+	if auto_on do draw_ui_icon(dl, .Check, ar.x + ar.w - 14, mid, 11.5, skin_selection_fg(th, auto_hot, th.text_secondary))
 }
 
 // ── Copy (kept here so the shared i18n table needs no new keys) ──────────────
