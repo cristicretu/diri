@@ -128,7 +128,9 @@ toolbar_draw_branch :: proc(dl: ^Draw_List, app: ^App_State, r: Rect, hov, open:
 		ws_pop_draw_button(dl, app, r, hov, open, links, th) // ws_popover.odin
 		return
 	}
-	if hov || open do draw_rect(dl, r, th.hover_fill, 7.0)
+	if !skin_draw_button(dl, r, r.h * 0.5, th, .Secondary, hov, open, -1.0) {
+		if hov || open do draw_rect(dl, r, th.hover_fill, 7.0)
+	}
 	_ = toolbar_git_runs(dl, g, r.x + 10, r.y + r.h * 0.5, r.w - 20, th, true)
 	if links > 0 do draw_rect(dl, Rect{r.x + r.w - 6, r.y + 4, 4, 4}, th.status_active, 2)
 	tip_hov(hov && !open, r, tr(app.locale, .Tip_Workspace))
@@ -170,6 +172,11 @@ toolbar_pane_header :: proc(
 	ebuf: [32]u8
 	label, elapsed := agent_activity_display(app, ai, ebuf[:]) // agent_activity.odin
 	ax := bc_trail_right(slot, x) + TOOLBAR_ACTIVITY_GAP
+	if theme_skin(th).progress_style == .Aqua_Barber_Pole && ax + 68 <= right {
+		_ = skin_draw_progress_bar(dl, Rect{ax, cy - 5.5, 58, 11}, th, app.elapsed_sec)
+		ax += 66
+		anim = true
+	}
 	lw := measure_text(label, TOOLBAR_GIT_PT, .Regular)
 	if ax + lw > right do return
 	box := Rect{ax, cy - 10, lw + 2, 20}

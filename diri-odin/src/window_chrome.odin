@@ -78,7 +78,7 @@ chrome_zoom :: proc() -> f32 { return (g_app.ui_zoom >= 0.70 && g_app.ui_zoom <=
 // Space around the sheet. Off macOS the sheet runs to the window's edges, as both desktops' own
 // apps do, so the buttons sit in its corner and a throw of the pointer still hits them.
 SHELL_INSET_MAC :: f32(8.0)
-shell_inset :: proc() -> f32 { return chrome_mac() ? SHELL_INSET_MAC : 0 }
+shell_inset :: proc() -> f32 { return chrome_mac() && !skin_flush_sheet() ? SHELL_INSET_MAC : 0 }
 
 // ── The window's buttons ─────────────────────────────────────────────────────
 // Windows: 46 wide and as tall as the row, flush with the corner, as Terminal and Edge draw them.

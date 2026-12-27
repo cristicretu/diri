@@ -79,6 +79,7 @@ Theme_Key :: struct {
 	selected: int,
 	rev:      u32,
 	sys_dark: bool,
+	skin:     Skin_Id,
 }
 
 Theme_Store :: struct {
@@ -495,17 +496,27 @@ theme_active_mode :: proc(app: ^App_State) -> Theme_Mode {
 // The app's theme this frame. Cached: re-derived only when something it depends on changes.
 theme_current :: proc(app: ^App_State) -> Theme {
 	mode := theme_active_mode(app)
+	skin := app.skin
+	when !ODIN_TEST {
+		if env_skin, has_env := skin_from_env(); has_env {
+			skin = env_skin
+			app.skin = env_skin
+		}
+	}
+	skin_sync_platform(skin)
 	key := Theme_Key{
 		preset   = app.theme_preset,
 		tint     = app.tint_surfaces,
 		selected = g_themes.preview_on ? -2 : g_themes.selected,
 		rev      = g_themes.rev,
+		skin     = skin,
 	}
 	switch mode {
 	case .Auto:  key.sys_dark = diri_os_system_is_dark(); key.dark = key.sys_dark
 	case .Light: key.dark = false
 	case .Dark:  key.dark = true
 	}
+	if skin != .Default do key.dark = false
 	// Everything else that reads dark_mode (new terminals, onboarding) sees the resolved mode.
 	app.dark_mode = key.dark
 	if g_themes.cache_ok && key == g_themes.cache_key do return g_themes.cache
@@ -517,6 +528,7 @@ theme_current :: proc(app: ^App_State) -> Theme {
 	} else {
 		th = theme_build(app.theme_preset, key.dark, app.tint_surfaces)
 	}
+	if skin != .Default do skin_apply_theme(&th, skin)
 	g_themes.derive_us = f32(time.duration_microseconds(time.tick_since(t0)))
 	g_themes.cache = th
 	g_themes.cache_key = key

@@ -1,0 +1,594 @@
+package diri
+
+// First-class extensible OS Skin architecture.
+//
+// Skins sit cleanly on top of Theme without scattering per-skin conditionals across the UI:
+// every visual surface (chrome backdrop, titlebar, buttons, inset text fields, scrollbars,
+// indeterminate progress bars, list selections, traffic lights, typography) is described
+// declaratively by `Skin_Spec` and rendered through `skin_draw_*` helpers backed by procedural
+// shader materials (Kinds 33..36 in shader.metal and plat/quad.shader).
+//
+// Adding future OS skins (Windows XP Luna, Macintosh System 1, Windows 95, NeXTSTEP):
+//   1. Add an enum member to `Skin_Id`
+//   2. Add its declarative `Skin_Spec` entry in `SKIN_SPECS` and palette in `skin_apply_theme`
+//   3. Add any new shader material variant in Kinds 33..36 if needed.
+
+import "core:math"
+import "core:os"
+import "core:strings"
+
+Skin_Id :: enum u8 {
+	Default       = 0, // Modern Fluid Functionalism
+	Mac_OS_X_Aqua = 1, // Mac OS X 10.0–10.2 Cheetah/Jaguar Aqua (2001–2002)
+}
+
+Skin_Surface_Material :: enum u8 {
+	Flat,           // Standard translucent/solid surface
+	Aqua_Pinstripe, // Luminous 4pt-period horizontal white/pale-grey Jaguar pinstripes
+}
+
+Skin_Button_Style :: enum u8 {
+	Flat,
+	Aqua_Gel, // Multi-stop glass capsule with top specular cap, bottom caustic & pulse
+}
+
+Skin_Input_Style :: enum u8 {
+	Flat,
+	Inset_Bevel, // Pure white recessed well with top/left inner shadow + outer focus halo
+}
+
+Skin_Scrollbar_Style :: enum u8 {
+	Overlay,        // Modern slim overlay thumb
+	Aqua_Gel_Track, // Always-visible recessed track + glossy Aqua blue gel thumb capsule
+}
+
+Skin_Progress_Style :: enum u8 {
+	Matrix_Dots,      // Default animated dot pattern
+	Aqua_Barber_Pole, // Animated diagonal glossy blue-and-white glass cylinder
+}
+
+Skin_Selection_Style :: enum u8 {
+	Pill,           // Soft translucent pill highlight
+	Full_Row_Gloss, // Saturated OS selection bar with inverted crisp white text
+}
+
+Skin_Traffic_Style :: enum u8 {
+	Native_OS, // Platform default window controls
+	Aqua_Orb,  // Classic 2001 glossy red/yellow/green glass orbs with hover symbols
+}
+
+Skin_Button_Kind :: enum u8 {
+	Primary,      // Primary pulsing action (e.g. Send, OK)
+	Secondary,    // Clear/white gel button (Stop, Cancel, toolbar controls)
+	Select_Cap,   // Clear gel body with blue right-hand popup arrows cap
+	Toolbar_Icon, // Subtle chrome icon pill
+}
+
+Skin_Spec :: struct {
+	id:                  Skin_Id,
+	name:                string,
+	chrome_material:     Skin_Surface_Material,
+	button_style:        Skin_Button_Style,
+	input_style:         Skin_Input_Style,
+	scrollbar_style:     Skin_Scrollbar_Style,
+	progress_style:      Skin_Progress_Style,
+	selection_style:     Skin_Selection_Style,
+	traffic_style:       Skin_Traffic_Style,
+	opaque_window:       bool, // Disables modern frosted translucency / Liquid Glass / composer blur
+	flush_sheet:         bool, // Flush classic panes separated by 1px dividers (no floating sheet gap)
+	always_scrollbars:   bool, // Classic non-overlay always-visible scrollbars when overflowing
+	etched_chrome_text:  bool, // Subtle 0 1px 0 white etch under chrome headers
+	pulse_primary_btn:   bool, // Classic Aqua breathing primary button
+	sheet_radius:        f32,
+	dialog_radius:       f32,
+	control_radius:      f32,
+	row_radius:          f32,
+	ui_font:             string, // "" = system default; "Lucida Grande" for Aqua
+	pinstripe_hi:        Color,
+	pinstripe_lo:        Color,
+	selection_top:       Color,
+	selection_bot:       Color,
+	selection_fg:        Color,
+	divider:             Color,
+	focus_halo:          Color,
+	text_sel_bg:         Color,
+	user_bubble_bg:      Color,
+	user_bubble_border:  Color,
+}
+
+QUAD_SKIN_SURFACE     :: f32(33.0)
+QUAD_SKIN_GEL         :: f32(34.0)
+QUAD_SKIN_BARBER_POLE :: f32(35.0)
+QUAD_SKIN_INSET_WELL  :: f32(36.0)
+
+@(rodata)
+SKIN_SPECS := [Skin_Id]Skin_Spec {
+	.Default = {
+		id              = .Default,
+		name            = "Default",
+		chrome_material = .Flat,
+		button_style    = .Flat,
+		input_style     = .Flat,
+		scrollbar_style = .Overlay,
+		progress_style  = .Matrix_Dots,
+		selection_style = .Pill,
+		traffic_style   = .Native_OS,
+		sheet_radius    = 14.0,
+		dialog_radius   = 16.0,
+		control_radius  = 14.0,
+		row_radius      = -1.0, // full pill
+		ui_font         = "",
+	},
+	.Mac_OS_X_Aqua = {
+		id                 = .Mac_OS_X_Aqua,
+		name               = "Mac OS X Aqua",
+		chrome_material    = .Aqua_Pinstripe,
+		button_style       = .Aqua_Gel,
+		input_style        = .Inset_Bevel,
+		scrollbar_style    = .Aqua_Gel_Track,
+		progress_style     = .Aqua_Barber_Pole,
+		selection_style    = .Full_Row_Gloss,
+		traffic_style      = .Aqua_Orb,
+		opaque_window      = true,
+		flush_sheet        = true,
+		always_scrollbars  = true,
+		etched_chrome_text = true,
+		pulse_primary_btn  = true,
+		sheet_radius       = 0.0,
+		dialog_radius      = 8.0,
+		control_radius     = 14.0,
+		row_radius         = 3.0,
+		ui_font            = "Lucida Grande",
+		// Measured directly from genuine Mac OS X 10.2 Jaguar PNGs (512 Pixels archive):
+		pinstripe_hi       = Color{0xFD / 255.0, 0xFD / 255.0, 0xFD / 255.0, 1.0},
+		pinstripe_lo       = Color{0xEA / 255.0, 0xEA / 255.0, 0xEA / 255.0, 1.0},
+		selection_top      = Color{0x52 / 255.0, 0x90 / 255.0, 0xE3 / 255.0, 1.0},
+		selection_bot      = Color{0x38 / 255.0, 0x75 / 255.0, 0xD7 / 255.0, 1.0},
+		selection_fg       = Color{1.0, 1.0, 1.0, 1.0},
+		divider            = Color{0xA1 / 255.0, 0xA1 / 255.0, 0xA1 / 255.0, 1.0},
+		focus_halo         = Color{0x6C / 255.0, 0xA6 / 255.0, 0xEB / 255.0, 0.90},
+		text_sel_bg        = Color{0xB5 / 255.0, 0xD5 / 255.0, 0xFF / 255.0, 0.85},
+		user_bubble_bg     = Color{0xED / 255.0, 0xF4 / 255.0, 0xFC / 255.0, 1.0},
+		user_bubble_border = Color{0xBD / 255.0, 0xD2 / 255.0, 0xE8 / 255.0, 1.0},
+	},
+}
+
+skin_spec :: #force_inline proc(id: Skin_Id) -> Skin_Spec {
+	if int(id) < 0 || int(id) >= len(Skin_Id) do return SKIN_SPECS[.Default]
+	return SKIN_SPECS[id]
+}
+
+theme_skin :: #force_inline proc(th: ^Theme) -> Skin_Spec {
+	if th == nil do return SKIN_SPECS[.Default]
+	return skin_spec(th.skin)
+}
+
+skin_name :: proc(id: Skin_Id) -> string {
+	return skin_spec(id).name
+}
+
+skin_is_opaque :: #force_inline proc(th: ^Theme) -> bool {
+	return theme_skin(th).opaque_window
+}
+
+skin_is_active_opaque :: #force_inline proc() -> bool {
+	return skin_spec(g_app.skin).opaque_window
+}
+
+skin_flush_sheet :: #force_inline proc() -> bool {
+	return skin_spec(g_app.skin).flush_sheet
+}
+
+skin_sheet_radius :: #force_inline proc(th: ^Theme) -> f32 {
+	return theme_skin(th).sheet_radius
+}
+
+// Optional environment override for testing, screenshots, and recording (`DIRI_SKIN=aqua`).
+skin_from_env :: proc() -> (Skin_Id, bool) {
+	raw := os.get_env("DIRI_SKIN", context.temp_allocator)
+	if len(raw) == 0 do return .Default, false
+	return skin_parse_name(raw)
+}
+
+skin_parse_name :: proc(raw: string) -> (Skin_Id, bool) {
+	s := strings.to_lower(strings.trim_space(raw), context.temp_allocator)
+	switch s {
+	case "default", "modern", "fluid", "0":
+		return .Default, true
+	case "aqua", "macosx", "mac_os_x_aqua", "mac-os-x-aqua", "jaguar", "cheetah", "1":
+		return .Mac_OS_X_Aqua, true
+	}
+	return .Default, false
+}
+
+// Applies an OS skin's authentic palette & tokens onto a Theme (additive over theme_light/dark).
+skin_apply_theme :: proc(th: ^Theme, id: Skin_Id) {
+	th.skin = id
+	if id == .Default do return
+	sp := skin_spec(id)
+	switch id {
+	case .Default:
+		return
+	case .Mac_OS_X_Aqua:
+		th.dark = false
+		th.custom = true
+		th.grain = 0
+		// Crisp opaque 2001 Jaguar balance: luminous pinstripe chrome + pure white reading canvas.
+		th.surfaces = {
+			0 = rgba_hex(0xEFEFEF, 1.0), // Window frame / sidebar chrome (pinstriped by shader)
+			1 = rgba_hex(0xFFFFFF, 1.0), // Crisp pure-white reading canvas
+			2 = rgba_hex(0xF5F7FA, 1.0), // Subtle recessed code blocks / wells
+			3 = rgba_hex(0xFFFFFF, 1.0), // Floating peek / inputs / cards
+			4 = rgba_hex(0xFFFFFF, 0.99), // Menus / popovers (crisp white Aqua menu)
+			5 = rgba_hex(0xEFEFEF, 1.0), // Dialogs / Settings (pinstriped by shader)
+			6 = rgba_hex(0xFFFFFF, 1.0),
+			7 = rgba_hex(0xFFFFFF, 1.0),
+		}
+		th.border         = rgba_hex(0xB8B8B8)
+		th.border_strong  = rgba_hex(0x888888)
+		th.hover_fill     = Color{0.22, 0.46, 0.84, 0.11}
+		th.active_fill    = sp.selection_bot
+		th.pressed_fill   = Color{0.22, 0.46, 0.84, 0.22}
+		th.text           = rgba_hex(0x000000)
+		th.text_secondary = rgba_hex(0x2B2B2B)
+		th.text_muted     = rgba_hex(0x5E5E5E)
+		th.primary_bg     = rgba_hex(0x2B72D6)
+		th.primary_fg     = rgba_hex(0xFFFFFF)
+		th.focus_ring     = sp.focus_halo
+		th.backdrop       = Color{0, 0, 0, 0.22}
+		th.tooltip_bg     = rgba_hex(0xFFFFD8) // Classic Mac OS X pale buttercream yellow tooltip!
+		th.tooltip_fg     = rgba_hex(0x000000)
+		th.status_active  = rgba_hex(0x2EA043)
+		th.status_waiting = rgba_hex(0xD9820B)
+		th.status_ready   = rgba_hex(0x6E6E73)
+		// Authentic Aqua text selection (#B5D5FF) & high-contrast syntax colors on light code wells
+		th.tok = {
+			.Selection      = sp.text_sel_bg,
+			.Term_Selection = sp.text_sel_bg,
+			.Link           = rgba_hex(0x1655B8),
+			.Kw             = rgba_hex(0x7C218C),
+			.Str            = rgba_hex(0xA31515),
+			.Num            = rgba_hex(0x1C00CF),
+			.Typ            = rgba_hex(0x1B5E8A),
+			.Fn             = rgba_hex(0x2E5D2B),
+			.Tag            = rgba_hex(0x881280),
+		}
+		// Classic Mac OS X Terminal.app light palette (crisp ink on white)
+		th.term_ansi = {
+			0x000000, 0x990000, 0x008800, 0x996600, 0x0000B2, 0x990099, 0x008899, 0xBFBFBF,
+			0x666666, 0xD92B2B, 0x00A600, 0xB27D00, 0x1E5FD9, 0xCC00CC, 0x00A6B2, 0x222222,
+		}
+	}
+}
+
+@(private = "file")
+g_synced_skin: Skin_Id = .Default
+@(private = "file")
+g_synced_skin_init := false
+
+// Pushes skin-level platform state (UI font, custom traffic lights) only on change.
+skin_sync_platform :: proc(id: Skin_Id) {
+	if g_synced_skin_init && g_synced_skin == id do return
+	g_synced_skin = id
+	g_synced_skin_init = true
+	when !ODIN_TEST {
+		sp := skin_spec(id)
+		cfont := strings.clone_to_cstring(sp.ui_font, context.temp_allocator)
+		diri_os_set_ui_font(cfont)
+		diri_os_set_custom_traffic_lights(sp.traffic_style == .Aqua_Orb)
+	}
+}
+
+// ── Procedural Skin Drawing Primitives ───────────────────────────────────────
+
+// Draws an OS chrome surface backdrop (e.g. Aqua pinstripes). Returns true if drawn.
+skin_draw_chrome_backdrop :: proc(dl: ^Draw_List, r: Rect, th: ^Theme, radius: f32 = 0, border_w: f32 = 0) -> bool {
+	sp := theme_skin(th)
+	if sp.chrome_material == .Flat do return false
+	draw_push(dl, Quad{
+		x = r.x, y = r.y, w = r.w, h = r.h,
+		r = sp.pinstripe_hi[0], g = sp.pinstripe_hi[1], b = sp.pinstripe_hi[2], a = 1.0,
+		border_r = sp.pinstripe_lo[0], border_g = sp.pinstripe_lo[1], border_b = sp.pinstripe_lo[2], border_a = border_w > 0 ? 1.0 : 0.0,
+		corner_radius = radius,
+		border_width = border_w,
+		kind = QUAD_SKIN_SURFACE,
+		u0 = 0.0, v0 = 0.0, u1 = 0.0, v1 = 0.0,
+	})
+	return true
+}
+
+// Draws the Aqua titlebar/toolbar band across the top of a pane (pinstripes + vertical sheen + bottom divider + cast shadow).
+skin_draw_titlebar_band :: proc(dl: ^Draw_List, r: Rect, th: ^Theme) -> bool {
+	sp := theme_skin(th)
+	if sp.chrome_material == .Flat do return false
+	draw_push(dl, Quad{
+		x = r.x, y = r.y, w = r.w, h = r.h,
+		r = sp.pinstripe_hi[0], g = sp.pinstripe_hi[1], b = sp.pinstripe_hi[2], a = 1.0,
+		border_r = sp.pinstripe_lo[0], border_g = sp.pinstripe_lo[1], border_b = sp.pinstripe_lo[2], border_a = 1.0,
+		corner_radius = 0,
+		kind = QUAD_SKIN_SURFACE,
+		u0 = 1.0, v0 = 0.0, u1 = 1.0, v1 = 0.0,
+	})
+	// Subtle 2pt cast drop shadow onto the crisp white reading canvas below
+	draw_rect(dl, Rect{r.x, r.y + r.h, r.w, 1.0}, Color{0, 0, 0, 0.10})
+	draw_rect(dl, Rect{r.x, r.y + r.h + 1.0, r.w, 1.0}, Color{0, 0, 0, 0.04})
+	return true
+}
+
+// Draws a skin-styled button (Blue Aqua Gel with optional breathing pulse, Clear White Gel, or Popup Split-Cap).
+// Returns true if the skin rendered the button; callers fall back to flat `draw_rect` for `.Default`.
+skin_draw_button :: proc(
+	dl: ^Draw_List,
+	r: Rect,
+	radius: f32,
+	th: ^Theme,
+	kind: Skin_Button_Kind,
+	hovered: bool = false,
+	pressed: bool = false,
+	pulse_sec: f64 = -1.0,
+) -> bool {
+	sp := theme_skin(th)
+	if sp.button_style == .Flat do return false
+	rad := radius > 0 ? radius : r.h * 0.5
+	// Crisp 1pt Jaguar gel drop shadow beneath pill
+	draw_shadow(dl, r, rad, 2.5, 1.0, Color{0, 0, 0, kind == .Primary ? 0.24 : 0.14})
+	variant: f32
+	param: f32
+	switch kind {
+	case .Primary:
+		variant = 0.0
+		if sp.pulse_primary_btn && pulse_sec >= 0 {
+			// Authentic Jaguar ~1.65s gentle breathing sine wave
+			param = f32(0.5 + 0.5 * math.sin(pulse_sec * 3.8))
+		} else if pressed {
+			param = 1.0
+		} else if hovered {
+			param = 0.65
+		}
+	case .Secondary, .Toolbar_Icon:
+		variant = 1.0
+		param = pressed ? 2.0 : (hovered ? 1.0 : 0.0)
+	case .Select_Cap:
+		variant = 4.0
+		param = pressed ? 2.0 : (hovered ? 1.0 : 0.0)
+	}
+	draw_push(dl, Quad{
+		x = r.x, y = r.y, w = r.w, h = r.h,
+		r = 1, g = 1, b = 1, a = 1,
+		corner_radius = rad,
+		border_width = 1.0,
+		kind = QUAD_SKIN_GEL,
+		u0 = variant, v0 = param, u1 = variant, v1 = param,
+	})
+	return true
+}
+
+// Draws a crisp recessed pure-white input/composer well with top/left dark inner shadow + Aqua blue focus halo.
+skin_draw_input_well :: proc(dl: ^Draw_List, r: Rect, radius: f32, th: ^Theme, focused: bool, allow_pill: bool = false) -> bool {
+	sp := theme_skin(th)
+	if sp.input_style == .Flat do return false
+	rad := allow_pill ? radius : min(radius, 6.0)
+	draw_push(dl, Quad{
+		x = r.x, y = r.y, w = r.w, h = r.h,
+		r = 1.0, g = 1.0, b = 1.0, a = 1.0,
+		border_r = sp.focus_halo[0], border_g = sp.focus_halo[1], border_b = sp.focus_halo[2], border_a = sp.focus_halo[3],
+		corner_radius = rad,
+		border_width = focused ? 1.0 : 0.0,
+		shadow_blur = focused ? 4.0 : 0.0,
+		kind = QUAD_SKIN_INSET_WELL,
+	})
+	return true
+}
+
+// Iconic 2002 Mac OS X Jaguar recessed capsule search field well (like Finder / Mail Search).
+skin_draw_search_pill :: proc(dl: ^Draw_List, r: Rect, th: ^Theme, hovered: bool = false) -> bool {
+	return skin_draw_input_well(dl, r, r.h * 0.5, th, hovered, allow_pill = true)
+}
+
+// Draws an authentic Aqua translucent-blue glass hover highlight with hairline edge (used on list rows).
+skin_draw_hover_row :: proc(dl: ^Draw_List, r: Rect, radius: f32, th: ^Theme, opacity: f32 = 1.0) -> bool {
+	sp := theme_skin(th)
+	if sp.selection_style == .Pill do return false
+	rad := sp.row_radius >= 0 ? sp.row_radius : radius
+	fill := Color{0.22, 0.46, 0.84, 0.14 * opacity}
+	bdr  := Color{0.22, 0.46, 0.84, 0.34 * opacity}
+	draw_rect(dl, r, fill, rad, bdr, 1.0)
+	return true
+}
+
+// Draws a classic 2px etched Mac OS X horizontal groove (1px dark line + 1px white bottom highlight).
+skin_draw_groove :: proc(dl: ^Draw_List, x, y, w: f32, th: ^Theme) -> bool {
+	if theme_skin(th).chrome_material == .Flat do return false
+	draw_rect(dl, Rect{x, y, w, 1.0}, rgba_hex(0xB4B4B4))
+	draw_rect(dl, Rect{x, y + 1.0, w, 1.0}, Color{1, 1, 1, 0.82})
+	return true
+}
+
+// Draws a miniature glossy Aqua Blue Gel project badge tile (replaces flat grey letter squares in sidebar).
+skin_draw_folder_badge :: proc(dl: ^Draw_List, r: Rect, label: string, th: ^Theme, alpha: f32) -> bool {
+	sp := theme_skin(th)
+	if sp.button_style == .Flat do return false
+	draw_push(dl, Quad{
+		x = r.x, y = r.y, w = r.w, h = r.h,
+		r = 1, g = 1, b = 1, a = alpha,
+		corner_radius = 4.0,
+		border_width = 1.0,
+		kind = QUAD_SKIN_GEL,
+		u0 = 0.0, v0 = 0.25, u1 = 0.0, v1 = 0.25,
+	})
+	if len(label) > 0 {
+		lw := measure_text(label, 8.5, .Bold)
+		draw_text_centered_y(dl, label, r.x + (r.w - lw) * 0.5, Rect{r.x, r.y + 0.5, r.w, r.h}, 8.5, Color{0.06, 0.20, 0.46, 0.65 * alpha}, .Bold)
+		draw_text_centered_y(dl, label, r.x + (r.w - lw) * 0.5, r, 8.5, Color{1, 1, 1, alpha}, .Bold)
+	}
+	return true
+}
+
+// Draws an authentic Aqua recessed scrollbar track + vertical glossy Aqua Blue gel thumb capsule.
+skin_draw_scrollbar :: proc(dl: ^Draw_List, vp: Rect, sa: ^Scroll_Area, th: ^Theme) -> bool {
+	sp := theme_skin(th)
+	if sp.scrollbar_style == .Overlay do return false
+	if sa.content_h <= vp.h + 1.0 do return true
+	track_w: f32 = 15.0
+	track_r := Rect{vp.x + vp.w - track_w, vp.y, track_w, vp.h}
+	// Recessed Aqua scrollbar trough
+	draw_push(dl, Quad{
+		x = track_r.x, y = track_r.y, w = track_r.w, h = track_r.h,
+		r = 1, g = 1, b = 1, a = 1,
+		corner_radius = 0,
+		kind = QUAD_SKIN_SURFACE,
+		u0 = 2.0, v0 = 1.0, u1 = 2.0, v1 = 1.0,
+	})
+	max_scroll := max(1.0, sa.content_h - vp.h)
+	usable_h := max(1.0, vp.h - 6.0)
+	thumb_h := clamp((vp.h / sa.content_h) * usable_h, 28.0, usable_h)
+	travel := max(1.0, usable_h - thumb_h)
+	frac := clamp(sa.offset / max_scroll, 0.0, 1.0)
+	thumb_r := Rect{track_r.x + 1.5, vp.y + 3.0 + frac * travel, track_w - 3.0, thumb_h}
+	// Glossy Aqua Blue gel thumb capsule
+	draw_push(dl, Quad{
+		x = thumb_r.x, y = thumb_r.y, w = thumb_r.w, h = thumb_r.h,
+		r = 1, g = 1, b = 1, a = 1,
+		corner_radius = thumb_r.w * 0.5,
+		border_width = 1.0,
+		kind = QUAD_SKIN_GEL,
+		u0 = 2.0, v0 = 0.0, u1 = 2.0, v1 = 0.0,
+	})
+	return true
+}
+
+// Draws an animated diagonal glossy blue-and-white Aqua Barber-Pole indeterminate progress tube!
+skin_draw_progress_bar :: proc(dl: ^Draw_List, r: Rect, th: ^Theme, elapsed_sec: f64) -> bool {
+	sp := theme_skin(th)
+	if sp.progress_style != .Aqua_Barber_Pole do return false
+	rad := r.h * 0.5
+	draw_shadow(dl, r, rad, 2.0, 0.5, Color{0, 0, 0, 0.14})
+	phase := f32(math.mod(elapsed_sec, 60.0))
+	draw_push(dl, Quad{
+		x = r.x, y = r.y, w = r.w, h = r.h,
+		r = 1, g = 1, b = 1, a = 1,
+		corner_radius = rad,
+		border_width = 1.0,
+		kind = QUAD_SKIN_BARBER_POLE,
+		u0 = phase, v0 = 14.0, u1 = phase, v1 = 14.0,
+	})
+	return true
+}
+
+// Draws a classic Aqua blue gloss list selection row (#5290E3 -> #3875D7). Returns true if handled.
+skin_draw_selection_row :: proc(dl: ^Draw_List, r: Rect, radius: f32, th: ^Theme) -> bool {
+	sp := theme_skin(th)
+	if sp.selection_style == .Pill do return false
+	rad := sp.row_radius >= 0 ? sp.row_radius : radius
+	draw_push(dl, Quad{
+		x = r.x, y = r.y, w = r.w, h = r.h,
+		r = sp.selection_top[0], g = sp.selection_top[1], b = sp.selection_top[2], a = 1.0,
+		border_r = sp.selection_bot[0], border_g = sp.selection_bot[1], border_b = sp.selection_bot[2], border_a = 1.0,
+		corner_radius = rad,
+		kind = QUAD_SKIN_SURFACE,
+		u0 = 3.0, v0 = 0.0, u1 = 3.0, v1 = 0.0,
+	})
+	return true
+}
+
+// Returns crisp white text for selected rows in classic skins, or `fallback` in modern skins.
+skin_selection_fg :: #force_inline proc(th: ^Theme, sel: bool, fallback: Color) -> Color {
+	if !sel do return fallback
+	sp := theme_skin(th)
+	if sp.selection_style == .Full_Row_Gloss do return sp.selection_fg
+	return fallback
+}
+
+// Draws authentic Mac OS X 10.0–10.2 Aqua glossy red/yellow/green traffic light glass orbs
+// right at the native macOS window button positions, with hover × / − / + glyphs!
+skin_draw_traffic_lights :: proc(dl: ^Draw_List, th: ^Theme, mx, my: f32) {
+	sp := theme_skin(th)
+	if sp.traffic_style != .Aqua_Orb do return
+	if !chrome_mac() do return
+	right := traffic_lights_right()
+	if right <= 0 do return // full screen: no traffic lights
+	z := (g_app.ui_zoom >= 0.70 && g_app.ui_zoom <= 1.60) ? g_app.ui_zoom : f32(1.0)
+	cy := toolbar_row_center_y()
+	// Exact alignment with position_traffic_lights in platform_macos.m (14pt box, 20pt pitch)
+	x0 := (traffic_lights_left() + 7.0) / z
+	pitch := f32(20.0) / z
+	diam := f32(13.0) / z
+	r_half := diam * 0.5
+	cluster := Rect{x0 - r_half - 2.0, cy - r_half - 2.0, pitch * 2.0 + diam + 4.0, diam + 4.0}
+	hov_group := rect_contains(cluster, mx, my)
+	active := diri_os_window_is_key()
+	when ODIN_TEST do active = true
+	inactive_f: f32 = (active || hov_group) ? 0.0 : 1.0
+
+	orbs := [3]struct {
+		fill, rim: Color,
+	}{
+		{rgba_hex(0xEE4B44), rgba_hex(0x8E251F)}, // Close (Red jewel)
+		{rgba_hex(0xF6B635), rgba_hex(0x9A6A16)}, // Minimize (Amber/Gold jewel)
+		{rgba_hex(0x66C949), rgba_hex(0x2F791F)}, // Zoom (Emerald jewel)
+	}
+	old_clip := dl.clip
+	dl.clip = {}
+	defer dl.clip = old_clip
+
+	for i in 0 ..< 3 {
+		cx := x0 + f32(i) * pitch
+		orb_r := Rect{cx - r_half, cy - r_half, diam, diam}
+		// Subtle 1pt recessed drop shadow under each orb
+		draw_shadow(dl, orb_r, r_half, 1.8, 0.8, Color{0, 0, 0, 0.22})
+		draw_push(dl, Quad{
+			x = orb_r.x, y = orb_r.y, w = orb_r.w, h = orb_r.h,
+			r = orbs[i].fill[0], g = orbs[i].fill[1], b = orbs[i].fill[2], a = 1.0,
+			border_r = orbs[i].rim[0], border_g = orbs[i].rim[1], border_b = orbs[i].rim[2], border_a = 1.0,
+			corner_radius = r_half,
+			kind = QUAD_SKIN_GEL,
+			u0 = 3.0, v0 = inactive_f, u1 = 3.0, v1 = inactive_f,
+		})
+		if hov_group {
+			sym := Color{0.18, 0.08, 0.06, 0.78}
+			if i == 1 do sym = Color{0.34, 0.22, 0.02, 0.80}
+			if i == 2 do sym = Color{0.06, 0.28, 0.04, 0.80}
+			switch i {
+			case 0: // ×
+				draw_ui_icon(dl, .X_Close, cx, cy, 7.5 / z, sym)
+			case 1: // −
+				draw_rect(dl, Rect{cx - 3.2 / z, cy - 0.65 / z, 6.4 / z, 1.3 / z}, sym, 0.5)
+			case 2: // +
+				draw_rect(dl, Rect{cx - 3.2 / z, cy - 0.65 / z, 6.4 / z, 1.3 / z}, sym, 0.5)
+				draw_rect(dl, Rect{cx - 0.65 / z, cy - 3.2 / z, 1.3 / z, 6.4 / z}, sym, 0.5)
+			}
+		}
+	}
+}
+
+// Draws an authentic Aqua checkbox/toggle for Settings switches. Returns true if handled.
+skin_draw_switch :: proc(dl: ^Draw_List, r: Rect, on, hov: bool, th: ^Theme) -> bool {
+	sp := theme_skin(th)
+	if sp.button_style == .Flat do return false
+	rad := r.h * 0.5
+	// Glossy Aqua pill track (Blue Gel when on, Clear Gel when off)
+	_ = skin_draw_button(dl, r, rad, th, on ? .Primary : .Secondary, hov, false, -1.0)
+	// Crisp glossy silver/white knob
+	d := r.h - 4.0
+	kx := on ? r.x + r.w - 2.0 - d : r.x + 2.0
+	knob_r := Rect{kx, r.y + 2.0, d, d}
+	draw_shadow(dl, knob_r, d * 0.5, 2.0, 0.5, Color{0, 0, 0, 0.25})
+	draw_push(dl, Quad{
+		x = knob_r.x, y = knob_r.y, w = knob_r.w, h = knob_r.h,
+		r = 1, g = 1, b = 1, a = 1,
+		corner_radius = d * 0.5,
+		border_width = 1.0,
+		kind = QUAD_SKIN_GEL,
+		u0 = 1.0, v0 = 0.0, u1 = 1.0, v1 = 0.0,
+	})
+	return true
+}
+
+// Draws chrome label text with authentic 0 1px 0 white etched highlight when the skin enables it.
+skin_draw_etched_text :: proc(dl: ^Draw_List, text: string, x: f32, r: Rect, max_w, pt: f32, col: Color, style: Font_Style, th: ^Theme) {
+	if theme_skin(th).etched_chrome_text {
+		etch_r := Rect{r.x, r.y + 1.0, r.w, r.h}
+		draw_text_ellipsized(dl, text, x, etch_r, max_w, pt, Color{1, 1, 1, 0.75}, style)
+	}
+	draw_text_ellipsized(dl, text, x, r, max_w, pt, col, style)
+}

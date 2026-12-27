@@ -444,6 +444,7 @@ vertex VSOut diri_vs(
     bool soft_mask = q.kind > 24.5 && q.kind < 25.5; // Kind 25: streaming Soft Mask glyph
     bool fold_lens = q.kind > 25.5 && q.kind < 26.5; // Kind 26: glyph at a message's moving cut
     bool ring_sdf = q.kind > 26.5 && q.kind < 27.5;  // Kind 27: analytical radial launch ring
+    bool skin_quad = q.kind > 32.5 && q.kind < 36.5; // Kinds 33-36: OS skin materials (skin.odin)
     float2 orig_uv0 = float2(q.u0, q.v0), orig_uv1 = float2(q.u1, q.v1);
     float2 uv0 = orig_uv0, uv1 = orig_uv1;
     if (streak) {
@@ -477,6 +478,9 @@ vertex VSOut diri_vs(
         float2 duv = (uv1 - uv0) / max(sz, float2(1e-3));
         uv0 = orig_uv0 - pad * duv;
         uv1 = orig_uv1 + pad * duv;
+    } else if (skin_quad) {
+        float pad = (q.kind > 35.5) ? max(q.shadow_blur + 1.5, 1.5) : 1.5;
+        pos = float2(q.x - pad, q.y - pad) + c * float2(q.w + pad * 2.0, q.h + pad * 2.0);
     } else if (((q.kind > 0.5 && q.kind < 1.5) || q.kind > 2.5) && !beam && !seg && !ring_sdf) {
         // A hair past the half pixel, so letters of one word never round to different sides of it.
         float2 base = floor(float2(q.x, q.y) * u.scale + 0.502) / u.scale;
@@ -688,6 +692,269 @@ static inline float4 diri_shade(
     }
 
     if (in.kind > 31.5 && in.kind < 32.5) return copy_sheen(in.local_pos, in.half_size, in.uv, in.color.a, in.radius, in.border_width);
+
+    // ── OS Skin Materials (skin.odin, Kinds 33..36) ──────────────────────────
+    // Kind 33: OS Chrome Surface Pattern
+    //   uv.x: 0 = Aqua pinstripes, 1 = Aqua titlebar sheen + pinstripes,
+    //         2 = Aqua recessed scrollbar track (uv.y > 0.5 = vertical), 3 = Aqua selection gloss.
+    if (in.kind > 32.5 && in.kind < 33.5) {
+        float d = sd_rounded_box(in.local_pos, in.half_size, in.radius);
+        float aa = max(fwidth(d), 0.5);
+        float cov = 1.0 - smoothstep(-aa * 0.5, aa * 0.5, d);
+        if (cov < 0.002) discard_fragment();
+        float2 sz = max(in.half_size * 2.0, float2(1.0));
+        float2 n = saturate((in.local_pos + in.half_size) / sz);
+        float mode = in.uv.x;
+        float3 rgb = in.color.rgb;
+        if (mode < 0.5) {
+            // Luminous 4pt-period Jaguar pinstripes (screen-aligned so adjacent chrome never tears).
+            float wave = 0.5 + 0.5 * cos(in.screen_pos.y * 1.57079633);
+            float stripe = pow(wave, 1.35);
+            rgb = mix(in.border_color.rgb, in.color.rgb, stripe);
+        } else if (mode < 1.5) {
+            // Aqua titlebar: luminous pinstripes + subtle vertical cylinder sheen + top highlight + bottom rule.
+            float wave = 0.5 + 0.5 * cos(in.screen_pos.y * 1.57079633);
+            float stripe = pow(wave, 1.35);
+            float3 base = mix(in.border_color.rgb, in.color.rgb, stripe);
+            float sheen = mix(1.03, 0.96, smoothstep(0.0, 1.0, n.y));
+            rgb = saturate(base * sheen);
+            if (n.y * sz.y < 1.5) rgb = mix(rgb, float3(1.0), 0.65);
+            if ((1.0 - n.y) * sz.y < 1.2) rgb = float3(0.61, 0.61, 0.61);
+        } else if (mode < 2.5) {
+            // Aqua recessed scrollbar track (vertical when uv.y > 0.5).
+            float t = in.uv.y > 0.5 ? n.x : n.y;
+            float left_sh = exp(-t * 5.0) * 0.12;
+            float right_sh = exp(-(1.0 - t) * 7.0) * 0.07;
+            float mid_hi = exp(-pow((t - 0.55) / 0.35, 2.0)) * 0.04;
+            rgb = saturate(float3(0.955, 0.955, 0.958) - left_sh - right_sh + mid_hi);
+            float edge_px = (in.uv.y > 0.5 ? n.x * sz.x : n.y * sz.y);
+            if (edge_px < 1.0) rgb = float3(0.72, 0.72, 0.74);
+        } else {
+            // Aqua classic list selection highlight (#5290E3 -> #3875D7 with crisp top/bottom edges).
+            float3 top_c = in.color.rgb;
+            float3 bot_c = in.border_color.rgb;
+            rgb = mix(top_c, bot_c, smoothstep(0.0, 1.0, n.y));
+            if (n.y * sz.y < 1.0) rgb *= 0.92;
+            if ((1.0 - n.y) * sz.y < 1.0) rgb *= 0.88;
+        }
+        float a = in.color.a * cov;
+        if (in.border_width > 0.0 && mode < 0.5 && in.border_color.a > 0.0) {
+            float inner_d = d + in.border_width;
+            float bmask = smoothstep(-aa * 0.5, aa * 0.5, inner_d) * cov;
+            float ba = in.border_color.a * bmask;
+            return float4(float3(0.68, 0.68, 0.70) * ba + rgb * a * (1.0 - ba), ba + a * (1.0 - ba));
+        }
+        return float4(rgb * a, a);
+    }
+
+    // Kind 34: Aqua Optical Gel (Buttons, Scrollbar Thumb, Traffic Light Orbs, Popup Split-Cap)
+    //   uv.x: 0 = Blue Gel Pill (uv.y = pulse 0..1), 1 = Clear/White Gel Pill (uv.y = state),
+    //         2 = Vertical Aqua Scrollbar Thumb Gel, 3 = Aqua Traffic Light Orb (uv.y = inactive),
+    //         4 = Popup Split-Cap (Clear Gel body + Blue Gel right cap).
+    if (in.kind > 33.5 && in.kind < 34.5) {
+        float variant = in.uv.x;
+        float2 sz = max(in.half_size * 2.0, float2(1.0));
+        float2 n = saturate((in.local_pos + in.half_size) / sz);
+        float d = sd_rounded_box(in.local_pos, in.half_size, in.radius);
+        float aa = max(fwidth(d), 0.5);
+        float cov = 1.0 - smoothstep(-aa * 0.5, aa * 0.5, d);
+        if (cov < 0.002) discard_fragment();
+
+        if (variant > 2.5 && variant < 3.5) {
+            // Variant 3: Authentic 2001 Jaguar Traffic Light Glass Orb
+            float R = max(min(in.half_size.x, in.half_size.y), 1.0);
+            float2 p = in.local_pos / R;
+            float r = length(p);
+            float orb_cov = 1.0 - smoothstep(1.0 - aa / R, 1.0, r);
+            if (orb_cov < 0.002) discard_fragment();
+            float inactive = in.uv.y;
+            float3 base = mix(in.color.rgb, float3(0.84, 0.84, 0.85), inactive);
+            // Deep spherical jewel shading from top meniscus to luminous bottom internal caustic
+            float3 top_col = base * mix(0.62, 0.88, inactive);
+            float3 mid_col = base * mix(0.95, 0.96, inactive);
+            float3 bot_caustic = mix(base, float3(1.0, 1.0, 0.97), mix(0.66, 0.80, inactive));
+            float3 rgb = mix(top_col, mid_col, smoothstep(-0.85, 0.05, p.y));
+            float caustic_m = smoothstep(0.05, 0.72, p.y) * (1.0 - smoothstep(0.55, 0.98, abs(p.x)));
+            rgb = mix(rgb, bot_caustic, caustic_m * 0.85);
+            // Crisp dark rim shadow right inside the perimeter
+            float rim_sh = smoothstep(0.70, 0.96, r);
+            float3 rim_c = mix(base * 0.38, float3(0.42, 0.42, 0.44), max(inactive, 0.35));
+            rgb = mix(rgb, rim_c, rim_sh * 0.85);
+            // Crisp white top specular crescent drop
+            float2 sp_p = float2(p.x / 0.52, (p.y + 0.44) / 0.30);
+            float spec = (1.0 - smoothstep(0.55, 1.05, length(sp_p))) * smoothstep(0.05, -0.55, p.y);
+            rgb = mix(rgb, float3(1.0), spec * mix(0.90, 0.95, inactive));
+            // Crisp outer 1px metallic hairline
+            float border_m = smoothstep(0.84, 0.94, r);
+            float3 bcol = mix(in.border_color.rgb, float3(0.50, 0.50, 0.52), inactive);
+            rgb = mix(rgb, bcol, border_m);
+            float a = in.color.a * orb_cov;
+            return float4(rgb * a, a);
+        }
+
+        if (variant > 1.5 && variant < 2.5) {
+            // Variant 2: Vertical Aqua Blue Gel Scrollbar Thumb (90-degree rotated cylinder optics!)
+            float x = n.x;
+            float end_d = max(0.0, abs(in.local_pos.y) - max(0.0, in.half_size.y - in.half_size.x)) / max(in.half_size.x, 1.0);
+            float3 rgb;
+            if (x < 0.46) {
+                rgb = mix(float3(0.24, 0.49, 0.84), float3(0.44, 0.70, 0.95), smoothstep(0.0, 0.46, x));
+            } else {
+                float u = (x - 0.46) / 0.54;
+                rgb = mix(float3(0.36, 0.65, 0.93), float3(0.69, 0.91, 1.0), smoothstep(0.0, 0.82, u));
+                rgb = mix(rgb, float3(0.54, 0.80, 0.97), smoothstep(0.82, 1.0, u));
+            }
+            // End-cap deeper cobalt refraction
+            rgb = mix(rgb, float3(0.19, 0.42, 0.80), smoothstep(0.35, 1.0, end_d) * 0.55);
+            // Left white glass specular strip inset from rounded ends
+            float2 shb = max(float2(in.half_size.x * 0.42, in.half_size.y - 2.0), float2(1.0));
+            float2 sp = in.local_pos - float2(-in.half_size.x * 0.34, 0.0);
+            float sd = sd_rounded_box(sp, shb, min(shb.x, shb.y));
+            float sm = 1.0 - smoothstep(-0.6, 0.6, sd);
+            float gloss = sm * mix(0.76, 0.22, saturate(x / 0.46));
+            rgb = mix(rgb, float3(1.0), gloss);
+            // Crisp 1px Aqua blue border
+            float bmask = smoothstep(-aa * 0.5, aa * 0.5, d + 1.0) * cov;
+            float3 bcol = mix(float3(0.18, 0.39, 0.74), float3(0.35, 0.54, 0.78), x);
+            rgb = mix(rgb, bcol, bmask * 0.92);
+            float a = in.color.a * cov;
+            return float4(rgb * a, a);
+        }
+
+        // Variants 0 (Blue Gel), 1 (Clear White Gel), 4 (Popup Split-Cap: Clear left + Blue right)
+        bool is_blue = (variant < 0.5);
+        bool is_split = (variant > 3.5);
+        float cap_x = in.half_size.x - 22.0;
+        if (is_split && in.local_pos.x >= cap_x) is_blue = true;
+
+        float y = n.y;
+        float pulse = is_blue && !is_split ? saturate(in.uv.y) : 0.0;
+        float state = !is_blue ? in.uv.y : 0.0; // 0 rest, 1 hover, 2 pressed
+        float3 rgb;
+        if (is_blue) {
+            // Measured 10.2 Jaguar Blue Gel vertical profile:
+            // Deep cobalt meniscus -> bright inset white specular cap -> mid-gel horizon -> luminous sky caustic
+            float3 top_deep = mix(float3(0.11, 0.36, 0.80), float3(0.07, 0.30, 0.76), pulse * 0.40);
+            float3 waist    = mix(float3(0.24, 0.56, 0.90), float3(0.18, 0.52, 0.94), pulse * 0.40);
+            float3 caustic  = mix(float3(0.66, 0.90, 1.00), float3(0.78, 0.96, 1.00), pulse * 0.45);
+            if (y < 0.47) {
+                rgb = mix(top_deep, waist, smoothstep(0.0, 0.47, y));
+            } else {
+                float u = (y - 0.47) / 0.53;
+                rgb = mix(waist * 0.94, caustic, smoothstep(0.0, 0.84, u));
+                rgb = mix(rgb, float3(0.52, 0.80, 0.97), smoothstep(0.84, 1.0, u));
+            }
+            // Side capsule royal-blue meniscus refraction (classic Jaguar jelly look!)
+            float side_d = max(0.0, abs(in.local_pos.x) - max(0.0, in.half_size.x - in.half_size.y)) / max(in.half_size.y, 1.0);
+            if (is_split) side_d = max(0.0, (in.local_pos.x - (in.half_size.x - in.half_size.y)) / max(in.half_size.y, 1.0));
+            rgb = mix(rgb, float3(0.11, 0.33, 0.75), smoothstep(0.22, 1.0, side_d) * 0.56);
+        } else {
+            // Measured 10.2 Jaguar Clear / White Gel button profile (Stop / Toolbar / Chips)
+            float3 top_c   = state > 1.5 ? float3(0.70, 0.81, 0.94) : (state > 0.5 ? float3(0.80, 0.88, 0.97) : float3(0.83, 0.83, 0.85));
+            float3 waist_c = state > 1.5 ? float3(0.66, 0.79, 0.94) : (state > 0.5 ? float3(0.84, 0.91, 0.98) : float3(0.88, 0.88, 0.90));
+            float3 bot_c   = state > 1.5 ? float3(0.85, 0.93, 1.00) : (state > 0.5 ? float3(0.95, 0.98, 1.00) : float3(0.99, 0.99, 1.00));
+            if (y < 0.47) {
+                rgb = mix(top_c, waist_c, smoothstep(0.0, 0.47, y));
+            } else {
+                float u = (y - 0.47) / 0.53;
+                rgb = mix(waist_c, bot_c, smoothstep(0.0, 0.82, u));
+                rgb = mix(rgb, state > 0.5 ? float3(0.80, 0.88, 0.96) : float3(0.85, 0.85, 0.87), smoothstep(0.84, 1.0, u));
+            }
+        }
+
+        // Sharp inset white glass specular reflection cap across upper ~43% of capsule
+        float inset_x = min(in.half_size.y * 0.30, 3.8);
+        float2 cap_hb = max(float2(in.half_size.x - inset_x, in.half_size.y * 0.42), float2(1.0));
+        float2 cap_p  = in.local_pos - float2(0.0, -in.half_size.y * 0.46);
+        float cap_r = min(max(in.radius - 2.0, 1.0), min(cap_hb.x, cap_hb.y));
+        float cap_d = sd_rounded_box(cap_p, cap_hb, cap_r);
+        float cap_m = (1.0 - smoothstep(-0.6, 0.6, cap_d)) * (1.0 - smoothstep(0.40, 0.46, y));
+        float cap_k = cap_m * mix(is_blue ? 0.90 : 0.96, is_blue ? 0.24 : 0.36, saturate(y / 0.43));
+        rgb = mix(rgb, float3(1.0), cap_k);
+
+        // Split-cap seam divider for Aqua popup buttons
+        if (is_split && abs(in.local_pos.x - cap_x) < 0.6) {
+            rgb = mix(rgb, float3(0.42, 0.54, 0.74), 0.88);
+        }
+
+        // Crisp 1px outer Aqua hairline border (shifts cool Aqua blue on hover/press!)
+        float bw = max(in.border_width, 1.0);
+        float bmask = smoothstep(-aa * 0.5, aa * 0.5, d + bw) * cov;
+        float3 bcol = is_blue
+            ? mix(float3(0.18, 0.34, 0.64), float3(0.38, 0.49, 0.60), y)
+            : (state > 0.5
+                ? mix(float3(0.34, 0.50, 0.72), float3(0.46, 0.60, 0.78), y)
+                : mix(float3(0.48, 0.48, 0.50), float3(0.60, 0.60, 0.62), y));
+        rgb = mix(rgb, bcol, bmask * 0.94);
+        float a = in.color.a * cov;
+        return float4(rgb * a, a);
+    }
+
+    // Kind 35: Authentic Mac OS X Aqua Indeterminate Barber-Pole Progress Bar
+    //   uv.x = scroll phase (seconds), uv.y = stripe pitch in points (default 14.0).
+    if (in.kind > 34.5 && in.kind < 35.5) {
+        float d = sd_rounded_box(in.local_pos, in.half_size, in.radius);
+        float aa = max(fwidth(d), 0.5);
+        float cov = 1.0 - smoothstep(-aa * 0.5, aa * 0.5, d);
+        if (cov < 0.002) discard_fragment();
+        float2 sz = max(in.half_size * 2.0, float2(1.0));
+        float y = saturate((in.local_pos.y + in.half_size.y) / sz.y);
+        float pitch = max(in.uv.y, 8.0);
+        // 45-degree diagonal barber-pole stripes moving smoothly right-to-left
+        float s = (in.local_pos.x + in.local_pos.y * 0.95) / pitch + in.uv.x * 1.45;
+        float band = 0.5 + 0.5 * sin(s * 6.28318531);
+        float stripe = smoothstep(0.24, 0.76, band);
+        float3 blue_s  = mix(float3(0.22, 0.54, 0.92), float3(0.44, 0.76, 0.98), y);
+        float3 white_s = mix(float3(0.89, 0.95, 1.00), float3(0.97, 0.99, 1.00), y);
+        float3 rgb = mix(white_s, blue_s, stripe);
+        // Cylindrical Aqua glass upper reflection + mid refractive waist + lower sky caustic
+        float top_gloss = (1.0 - smoothstep(0.05, 0.48, y)) * smoothstep(0.0, 0.14, y);
+        rgb = mix(rgb, float3(1.0), top_gloss * 0.62);
+        float waist = exp(-pow((y - 0.50) / 0.12, 2.0));
+        rgb *= (1.0 - waist * 0.10);
+        float bot_glow = smoothstep(0.58, 0.90, y) * (1.0 - smoothstep(0.90, 1.0, y));
+        rgb = mix(rgb, float3(0.74, 0.93, 1.00), bot_glow * 0.42);
+        // Subtle recessed inner shadow along top edge + crisp 1px metallic border
+        float inner_top = exp(-y * sz.y * 0.9) * 0.18;
+        rgb *= (1.0 - inner_top);
+        float bmask = smoothstep(-aa * 0.5, aa * 0.5, d + 1.0) * cov;
+        float3 bcol = mix(float3(0.48, 0.52, 0.58), float3(0.64, 0.66, 0.70), y);
+        rgb = mix(rgb, bcol, bmask * 0.92);
+        float a = in.color.a * cov;
+        return float4(rgb * a, a);
+    }
+
+    // Kind 36: Aqua Inset Text/Composer Well + Soft Translucent Aqua Focus Halo
+    //   color = fill (#FFFFFF), border_color = focus halo tint (#6CA6EB),
+    //   border_width = 1.0 when focused else 0.0, shadow_blur = halo radius (e.g. 4.0).
+    if (in.kind > 35.5 && in.kind < 36.5) {
+        float d = sd_rounded_box(in.local_pos, in.half_size, in.radius);
+        float aa = max(fwidth(d), 0.5);
+        float inside = 1.0 - smoothstep(-aa * 0.5, aa * 0.5, d);
+        float focused = in.border_width > 0.5 ? 1.0 : 0.0;
+        if (d > 0.0) {
+            if (focused < 0.5 || in.shadow_blur <= 0.1) discard_fragment();
+            float k = d / max(in.shadow_blur * 0.55, 1.0);
+            float halo = exp(-k * k) * 0.72 * in.border_color.a * (1.0 - inside);
+            if (halo < 0.003) discard_fragment();
+            return float4(in.border_color.rgb * halo, halo);
+        }
+        float2 sz = max(in.half_size * 2.0, float2(1.0));
+        float top_px  = in.local_pos.y + in.half_size.y;
+        float side_px = in.half_size.x - abs(in.local_pos.x);
+        float3 rgb = in.color.rgb;
+        // Authentic 10.2 Jaguar top/left recessed inner shadow
+        float top_sh  = exp(-top_px * 0.95) * 0.24;
+        float side_sh = exp(-side_px * 1.25) * 0.10;
+        rgb *= (1.0 - top_sh - side_sh);
+        // Crisp 1px inset hairline border (tinted Aqua blue when focused)
+        float bmask = smoothstep(-aa * 0.5, aa * 0.5, d + 1.0) * inside;
+        float3 rest_b = mix(float3(0.54, 0.54, 0.56), float3(0.72, 0.72, 0.74), saturate(top_px / sz.y));
+        float3 foc_b  = mix(float3(0.36, 0.60, 0.87), float3(0.52, 0.74, 0.94), saturate(top_px / sz.y));
+        rgb = mix(rgb, mix(rest_b, foc_b, focused), bmask);
+        float a = in.color.a * inside;
+        return float4(rgb * a, a);
+    }
 
     if (in.kind > 30.5 && in.kind < 31.5) {
         float4 c = voice_rim(in.local_pos, in.half_size, in.uv, in.color, in.border_color, in.radius, in.border_width, in.shadow_blur);

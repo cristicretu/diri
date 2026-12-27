@@ -68,6 +68,24 @@ draw_ff_button :: proc(
 		fg = hovered ? th.text : th.text_secondary
 	}
 
+	if theme_skin(th).button_style != .Flat {
+		is_pri := variant == .Primary
+		if variant != .Ghost || hovered || pressed || true {
+			_ = skin_draw_button(dl, sr, rad, th, is_pri ? .Primary : .Secondary, hovered, pressed, is_pri ? g_app.elapsed_sec : -1.0)
+		}
+		if focused {
+			draw_rect(dl, rect_inset(sr, -2.0), Color{0, 0, 0, 0}, rad + 2.0, th.focus_ring, 2.0)
+		}
+		// Authentic Jaguar: dark crisp ink on clear/white gel, bright white with subtle cobalt etch on blue gel
+		if is_pri {
+			draw_text_center(dl, label, Rect{sr.x, sr.y + 0.8, sr.w, sr.h}, sm.body_pt - 1.0, Color{0.06, 0.20, 0.48, 0.65}, .Regular)
+			draw_text_center(dl, label, sr, sm.body_pt - 1.0, rgba_hex(0xFFFFFF), .Regular)
+		} else {
+			draw_text_center(dl, label, sr, sm.body_pt - 1.0, rgba_hex(0x000000), .Regular)
+		}
+		return
+	}
+
 	if fill[3] > 0.001 || bw > 0 {
 		draw_rect(dl, sr, fill, rad, border, bw)
 	}
@@ -166,6 +184,22 @@ draw_ff_thinking_indicator :: proc(
 	sm := size_metrics(tier)
 	h: f32 = 24.0
 	pt := sm.cap_pt + 0.5
+	if theme_skin(th).progress_style == .Aqua_Barber_Pole {
+		bar_w := min(116.0, max(56.0, max_w * 0.34))
+		bar_r := Rect{x, y + (h - 12.0) * 0.5, bar_w, 12.0}
+		_ = skin_draw_progress_bar(dl, bar_r, th, phase_sec)
+		tx := x + bar_w + 10.0
+		avail := max(0, max_w - (bar_w + 10.0))
+		meta_w := len(meta) > 0 ? measure_text(meta, pt, .Regular) + 6.0 : 0.0
+		lbl_w := min(measure_text(label, pt, .Regular), max(0, avail - meta_w))
+		draw_text_ellipsized(dl, label, tx, Rect{tx, y, lbl_w + 1, h}, lbl_w + 1, pt, th.text_secondary, .Regular)
+		if len(meta) > 0 && meta_w < avail {
+			mcol := th.text_muted
+			mcol[3] *= 0.85
+			draw_text_centered_y(dl, meta, tx + lbl_w + 6.0, Rect{tx + lbl_w + 6.0, y, meta_w, h}, pt, mcol, .Regular)
+		}
+		return h
+	}
 	draw_working_mark(dl, x + 7.0, y + h * 0.5, phase_sec, th.text_secondary)
 	avail := max(0, max_w - 22)
 	meta_w := len(meta) > 0 ? measure_text(meta, pt, .Regular) + 6.0 : 0.0
@@ -253,9 +287,11 @@ draw_ff_text_input :: proc(
 	size: f32 = 0, // 0 = 14.5 frameless, 13 framed
 ) {
 	if !frameless {
-		bg := th.dark ? th.surfaces[1] : th.surfaces[2]
-		border := focused ? th.border_strong : th.border
-		draw_rect(dl, r, bg, radius, border, 1.0)
+		if !skin_draw_input_well(dl, r, radius, th, focused) {
+			bg := th.dark ? th.surfaces[1] : th.surfaces[2]
+			border := focused ? th.border_strong : th.border
+			draw_rect(dl, r, bg, radius, border, 1.0)
+		}
 	}
 
 	txt := field_str(field)
@@ -292,7 +328,8 @@ draw_ff_text_input :: proc(
 			// Hugs exact line height cleanly (never a giant tall box!)
 			sx0 := dx + measure_text(txt[:sel_lo], pt, .Regular)
 			sx1 := dx + measure_text(txt[:sel_hi], pt, .Regular)
-			draw_rect(dl, Rect{sx0 - 1, line_box.y + 1, max(4.0, sx1 - sx0 + 2), line_box.h - 2}, th.dark ? FF_SEL_DARK : FF_SEL_LIGHT, 4.0)
+			sel_bg := th.skin != .Default ? theme_tok(th, .Selection) : (th.dark ? FF_SEL_DARK : FF_SEL_LIGHT)
+			draw_rect(dl, Rect{sx0 - 1, line_box.y + 1, max(4.0, sx1 - sx0 + 2), line_box.h - 2}, sel_bg, th.skin != .Default ? 1.5 : 4.0)
 		}
 		x := dx
 		if c > 0 {
@@ -602,7 +639,7 @@ draw_ff_multiline_input :: proc(
 	shown_scroll_y := composer_smooth_scroll_y(field, max_scroll, caret_moved)
 
 	if field == &g_app.composer_field do home_send_note_text(r, shown_scroll_y) // home_send.odin
-	sel_col := th.dark ? Color{0.28, 0.56, 0.98, 0.36} : Color{0.20, 0.50, 0.96, 0.24}
+	sel_col := th.skin != .Default ? theme_tok(th, .Selection) : (th.dark ? Color{0.28, 0.56, 0.98, 0.36} : Color{0.20, 0.50, 0.96, 0.24})
 
 	caret_local_x := f32(0.0)
 	caret_local_y := (line_h - caret_h) * 0.5
@@ -783,7 +820,7 @@ draw_ff_input_message :: proc(
 		glass_tok: Glass_Token
 		if use_glass {
 			glass_tok = glass_surface_begin(dl, GLASS_ID_COMPOSER, box, rad, interactive = true, merge_group = 1)
-		} else {
+		} else if !skin_draw_input_well(dl, box, rad, th, focused) {
 			if th.dark {
 				draw_shadow(dl, box, rad, 10.0, 2.0, Color{0, 0, 0, 0.14})
 			} else {
@@ -984,22 +1021,37 @@ draw_ff_input_message :: proc(
 		// Single right-hand button: Stop while running with an empty draft (in ink so it stays calm
 		// across the turn; Esc stops even with a draft), else Send.
 		s_hov := !blocked && rect_contains(send_r, mx, my)
-		sr := rect_scale_center(send_r, send_scale)
+		sr := rect_scale_center(send_r, send_scale > 0.05 ? send_scale : 1.0)
 		if field == &g_app.composer_field && sling_button_away() { // slingshot.odin
 			draw_rect(dl, send_r, th.hover_fill, send_r.h * 0.5)
 		} else if is_running && !has_text {
-			s_bg := s_hov ? mix_rgb(th.text, surface_color(th, level), 0.12, 1.0) : th.text
-			draw_rect(dl, sr, s_bg, sr.h * 0.5)
-			sq: f32 = 9.0
-			draw_rect(dl, Rect{send_r.x + (btn_h - sq) * 0.5, send_r.y + (btn_h - sq) * 0.5, sq, sq}, surface_color(th, level), 2.0)
+			if skin_draw_button(dl, sr, sr.h * 0.5, th, .Secondary, s_hov, false, -1.0) {
+				sq: f32 = 9.0
+				draw_rect(dl, Rect{send_r.x + (btn_h - sq) * 0.5, send_r.y + (btn_h - sq) * 0.5, sq, sq}, rgba_hex(0x222222), 1.5)
+			} else {
+				s_bg := s_hov ? mix_rgb(th.text, surface_color(th, level), 0.12, 1.0) : th.text
+				draw_rect(dl, sr, s_bg, sr.h * 0.5)
+				sq: f32 = 9.0
+				draw_rect(dl, Rect{send_r.x + (btn_h - sq) * 0.5, send_r.y + (btn_h - sq) * 0.5, sq, sq}, surface_color(th, level), 2.0)
+			}
 		} else if has_text && field == &g_app.composer_field && sched_composer_is_armed(&g_app) {
-			draw_rect(dl, sr, th.primary_bg, sr.h * 0.5)
+			if !skin_draw_button(dl, sr, sr.h * 0.5, th, .Primary, s_hov, false, g_app.elapsed_sec) {
+				draw_rect(dl, sr, th.primary_bg, sr.h * 0.5)
+			}
 			draw_ui_icon(dl, .Clock, send_r.x + btn_h * 0.5, send_r.y + btn_h * 0.5, 15.0, th.primary_fg)
 		} else {
-			s_bg := has_text ? th.primary_bg : (s_hov ? th.active_fill : th.hover_fill)
-			s_fg := has_text ? th.primary_fg : th.text_muted
-			draw_rect(dl, sr, s_bg, sr.h * 0.5)
-			draw_arrow_up_icon(dl, send_r.x + btn_h * 0.5, send_r.y + btn_h * 0.5, s_fg)
+			if skin_draw_button(dl, sr, sr.h * 0.5, th, .Primary, s_hov, false, has_text ? g_app.elapsed_sec : g_app.elapsed_sec * 0.65) {
+				// Crisp embossed white arrow on Aqua gel orb with subtle dark cobalt etch
+				cx, cy := send_r.x + btn_h * 0.5, send_r.y + btn_h * 0.5
+				draw_arrow_up_icon(dl, cx, cy + 0.9, Color{0.05, 0.20, 0.50, 0.72})
+				draw_arrow_up_icon(dl, cx, cy, rgba_hex(0xFFFFFF))
+				draw_arrow_up_icon(dl, cx, cy - 0.3, Color{1, 1, 1, 0.75})
+			} else {
+				s_bg := has_text ? th.primary_bg : (s_hov ? th.active_fill : th.hover_fill)
+				s_fg := has_text ? th.primary_fg : th.text_muted
+				draw_rect(dl, sr, s_bg, sr.h * 0.5)
+				draw_arrow_up_icon(dl, send_r.x + btn_h * 0.5, send_r.y + btn_h * 0.5, s_fg)
+			}
 		}
 		dl.clip = box_clip
 		if use_glass do glass_surface_end(dl, glass_tok)
@@ -1031,8 +1083,10 @@ draw_ff_input_message :: proc(
 	attach_r = has_voice_slot ? Rect{mic_slot.x - COMPOSER_META_BTN_GAP - mb, g.meta.y, mb, mb} : mic_slot
 	if voice_a := has_voice_slot ? cvoice_plus_alpha() : 1; voice_a > 0.001 {
 		a_hov := !blocked && voice_a > 0.999 && rect_contains(attach_r, mx, my)
-		if a_hov do draw_rect(dl, attach_r, th.hover_fill, mb * 0.5)
-		a_col := a_hov ? th.text : th.text_secondary
+		if !skin_draw_button(dl, rect_inset(attach_r, 1.0), (mb - 2.0) * 0.5, th, .Secondary, a_hov, false, -1.0) {
+			if a_hov do draw_rect(dl, attach_r, th.hover_fill, mb * 0.5)
+		}
+		a_col := (a_hov || theme_skin(th).button_style != .Flat) ? th.text : th.text_secondary
 		draw_ui_icon(dl, .Plus, attach_r.x + mb * 0.5, attach_r.y + mb * 0.5, 13.5 * (0.85 + 0.15 * voice_a), Color{a_col[0], a_col[1], a_col[2], a_col[3] * voice_a})
 	}
 	if field == &g_app.composer_field {
@@ -1050,6 +1104,11 @@ draw_ff_select_trigger :: proc(
 	open, hovered, focused: bool,
 	th: ^Theme,
 ) {
+	if skin_draw_button(dl, r, min(r.h * 0.5, 5.5), th, .Select_Cap, hovered, open, -1.0) {
+		draw_text_ellipsized(dl, value_label, r.x + 11, r, max(0, r.w - 34), 13.0, th.text, .Regular)
+		draw_chevron_down(dl, r.x + r.w - 11, r.y + r.h * 0.5, rgba_hex(0x0B1F3A), open)
+		return
+	}
 	rad := r.h * 0.5
 	fill := open ? th.hover_fill : (hovered ? th.hover_fill : Color{0, 0, 0, 0})
 	border := (open || hovered || focused) ? th.border_strong : th.border

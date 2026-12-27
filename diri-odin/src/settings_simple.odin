@@ -73,6 +73,7 @@ settings_toggle_switch :: proc(app: ^App_State, k: Settings_Select_Kind) {
 }
 
 draw_settings_switch :: proc(dl: ^Draw_List, r: Rect, on, hov: bool, th: ^Theme) {
+	if skin_draw_switch(dl, r, on, hov, th) do return
 	if on {
 		fill := th.primary_bg
 		if hov do fill[3] *= 0.9
@@ -93,6 +94,7 @@ settings_row_label :: proc(app: ^App_State, k: Settings_Select_Kind) -> (title: 
 	case .Sidebar_Side: return tr(loc, .Sidebar_Side), ""
 	case .Language:     return tr(loc, .Language), ""
 	case .Theme:        return tr(loc, .Theme_Mode), ""
+	case .Skin:         return "Skin", ""
 	case .Palette:      return tr(loc, .Theme_Palette), ""
 	case .Surface_Tint: return tr(loc, .Surface_Tint), tr(loc, .Desc_Surface_Tint)
 	case .Density:      return tr(loc, .Density_Label), ""

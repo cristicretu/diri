@@ -265,6 +265,8 @@ static void font_cache_entry_release(FontCacheEntry *e) { // g_font_cache_lock h
 int32_t diri_os_fonts_held(void) { return atomic_load(&g_font_cache_held); } // tests
 static char g_term_font[256] = {0};
 static char g_code_font[256] = {0};
+static char g_ui_font[256] = {0};
+static bool g_custom_traffic_lights = false;
 
 static CFDictionaryRef make_font_attrs(CTFontRef font) {
     if (!font) return NULL;
@@ -322,6 +324,28 @@ static CTFontDescriptorRef load_font_desc_from_path(const char *path) {
 }
 
 static CTFontRef make_ui_ct_font(float size_pt, int32_t style) { // styles 0, 1, 2, 4, 5, 8, 9; any thread
+    if (g_ui_font[0] != '\0') {
+        NSString *fam = [NSString stringWithUTF8String:g_ui_font];
+        bool bold = (style == 2 || style == 5 || style == 8);
+        bool ital = (style == 4 || style == 5);
+        NSFont *nf = nil;
+        if ([fam isEqualToString:@"Lucida Grande"]) {
+            nf = [NSFont fontWithName:(bold ? @"LucidaGrande-Bold" : @"LucidaGrande") size:size_pt];
+        }
+        if (!nf) {
+            NSFontTraitMask traits = bold ? NSBoldFontMask : 0;
+            nf = [[NSFontManager sharedFontManager] fontWithFamily:fam traits:traits weight:(bold ? 9 : 5) size:size_pt];
+        }
+        if (!nf) nf = [NSFont fontWithName:fam size:size_pt];
+        if (nf) {
+            if (ital) {
+                CGAffineTransform oblique = CGAffineTransformMake(1.0, 0.0, 0.20, 1.0, 0.0, 0.0);
+                CTFontRef ct = CTFontCreateCopyWithAttributes((__bridge CTFontRef)nf, (CGFloat)size_pt, &oblique, NULL);
+                if (ct) return ct;
+            }
+            return (__bridge_retained CTFontRef)nf;
+        }
+    }
     NSFont *nf = nil;
     if (style == 4 || style == 5) {
         NSFont *base = [NSFont systemFontOfSize:size_pt weight:(style == 5) ? NSFontWeightSemibold : NSFontWeightRegular];
@@ -2066,6 +2090,31 @@ void diri_os_set_terminal_font(const char *family) {
 
 void diri_os_set_code_font(const char *family) {
     set_custom_mono_font(g_code_font, sizeof(g_code_font), 3, family);
+}
+
+void diri_os_set_ui_font(const char *family) {
+    char next[256] = {0};
+    if (family && family[0]) {
+        strlcpy(next, family, sizeof(next));
+    }
+    if (strcmp(g_ui_font, next) == 0) return;
+    strlcpy(g_ui_font, next, sizeof(g_ui_font));
+    os_unfair_lock_lock(&g_font_cache_lock);
+    int out = 0;
+    for (int i = 0; i < g_font_cache_count; i++) {
+        uint32_t st = g_font_cache[i].key & 0xF;
+        bool is_ui = (st == 0 || st == 1 || st == 2 || st == 4 || st == 5 || st == 8 || st == 9);
+        if (is_ui) font_cache_entry_release(&g_font_cache[i]);
+        else g_font_cache[out++] = g_font_cache[i];
+    }
+    g_font_cache_count = out;
+    os_unfair_lock_unlock(&g_font_cache_lock);
+    font_color_cache_clear();
+    for (int i = 0; i < SHAPE_CACHE_CAP; i++) g_shape_cache[i].hash = 0;
+    for (int i = 0; i < WIDTH_CACHE_CAP; i++) atomic_store_explicit(&g_width_cache[i].val, 0, memory_order_relaxed);
+    for (int i = 0; i < RUN_CACHE_CAP; i++) atomic_store_explicit(&g_run_cache[i].val, 0, memory_order_relaxed);
+    if (g_atlas_tex) atlas_reset();
+    diri_os_request_render();
 }
 
 static bool mac_font_name_looks_terminal(NSString *fam) {
@@ -6900,6 +6949,7 @@ static void position_traffic_lights(NSWindow *win) {
         f.origin.x = xs[i];
         f.origin.y = round(local_pt.y - f.size.height * 0.5);
         [btns[i] setFrameOrigin:f.origin];
+        btns[i].alphaValue = g_custom_traffic_lights ? 0.001 : 1.0;
     }
     DiriMetalView *v = g_active_view;
     if (v) {
@@ -6930,6 +6980,14 @@ void diri_os_focus_return(void) {
     DiriMetalView *v = g_active_view;
     if (back && v && back.window == v.window && v.window.firstResponder == v && !back.hiddenOrHasHiddenAncestor)
         [back.window makeFirstResponder:back];
+}
+
+void diri_os_set_custom_traffic_lights(bool custom) {
+    if (g_custom_traffic_lights == custom) return;
+    g_custom_traffic_lights = custom;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (g_main_window) position_traffic_lights(g_main_window);
+    });
 }
 
 static void show_and_focus_main_window(void) {

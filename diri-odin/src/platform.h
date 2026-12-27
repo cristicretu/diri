@@ -343,6 +343,10 @@ float diri_os_line_height(float size_pt, int32_t font_style);
 void diri_os_set_terminal_font(const char *family);
 // Sets the custom code/diff monospace font family (UTF-8; empty or NULL restores system monospace).
 void diri_os_set_code_font(const char *family);
+// Sets the active OS skin UI font family (UTF-8; empty or NULL restores system UI font).
+void diri_os_set_ui_font(const char *family);
+// Hides native OS traffic lights while keeping hit targets when an OS skin draws custom orbs.
+void diri_os_set_custom_traffic_lights(bool custom);
 // Writes installed font families as "M\t<Family>\n" (monospace/terminal) or "P\t<Family>\n" (other).
 int32_t diri_os_list_fonts(char *out_buf, int32_t cap);
 void diri_os_get_metrics(DiriMetrics *out);

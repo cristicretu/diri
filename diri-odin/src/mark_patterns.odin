@@ -205,10 +205,13 @@ mark_tiles_draw :: proc(dl: ^Draw_List, app: ^App_State, sel_r: Rect, th: ^Theme
 		r := mark_tile_rect(sel_r, p)
 		hov := is_top && rect_contains(r, mx, my)
 		sel := p == g_mark_pattern
-		if sel do draw_rect(dl, r, th.active_fill, 8, th.border_strong, 1)
-		else if hov do draw_rect(dl, r, th.hover_fill, 8)
+		if !skin_draw_button(dl, r, 6.0, th, sel ? .Primary : .Secondary, hov, false, -1.0) {
+			if sel do draw_rect(dl, r, th.active_fill, 8, th.border_strong, 1)
+			else if hov do draw_rect(dl, r, th.hover_fill, 8)
+		}
 		g_ca_mark_key = keys[p]
-		draw_matrix_loader(dl, r.x + r.w * 0.5, r.y + r.h * 0.5, app.elapsed_sec, sel || hov ? th.text : th.text_secondary, MARK_DOT, MARK_GAP, 1.0, p)
+		dot_col := (sel && theme_skin(th).button_style != .Flat) ? rgba_hex(0xFFFFFF) : (sel || hov ? th.text : th.text_secondary)
+		draw_matrix_loader(dl, r.x + r.w * 0.5, r.y + r.h * 0.5, app.elapsed_sec, dot_col, MARK_DOT, MARK_GAP, 1.0, p)
 		tip(r, mark_pattern_name(p, app.locale), "", 950 + int(p), !is_top)
 		if hov do diri_os_set_cursor(i32(Cursor_Kind.Pointer))
 	}

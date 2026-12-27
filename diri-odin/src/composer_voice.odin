@@ -610,8 +610,11 @@ draw_composer_voice :: proc(
 	if out_a > 0.001 {
 		a := out_a
 		hov := !blocked && !dict_active(d) && rect_contains(slot, mx, my)
-		if hov do draw_rect(dl, slot, fade(th.hover_fill, a), btn_h * 0.5)
-		draw_ui_icon(dl, .Microphone_01, cx, cy, 14.0 * (0.85 + 0.15 * a), fade(hov ? th.text : th.text_secondary, a))
+		if !skin_draw_button(dl, rect_inset(slot, 1.0), (btn_h - 2.0) * 0.5, th, .Secondary, hov, false, -1.0) {
+			if hov do draw_rect(dl, slot, fade(th.hover_fill, a), btn_h * 0.5)
+		}
+		ic_col := (hov || theme_skin(th).button_style != .Flat) ? th.text : th.text_secondary
+		draw_ui_icon(dl, .Microphone_01, cx, cy, 14.0 * (0.85 + 0.15 * a), fade(ic_col, a))
 		if !dict_active(d) {
 			hit.mic_r = slot
 			g_cvoice.mic_r = slot

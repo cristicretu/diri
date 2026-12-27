@@ -84,6 +84,11 @@ STATIC float2 corner_at(float4 rect, float4 shape, float2 c) {
     bool seg = shape.w > 21.5 && shape.w < 22.5; // a piece of a line, padded like a rect
     bool soft_mask = shape.w > 24.5 && shape.w < 25.5; // streaming Soft Mask glyph
     bool ring_sdf = shape.w > 26.5 && shape.w < 27.5; // analytical radial launch ring
+    bool skin_quad = shape.w > 32.5 && shape.w < 36.5; // OS skin materials (skin.odin)
+    if (skin_quad) {
+        float pad = (shape.w > 35.5) ? max(shape.z + 1.5, 1.5) : 1.5;
+        return rect.xy - pad + c * (rect.zw + pad * 2.0);
+    }
     if (soft_mask) {
         float2 base = floor(rect.xy * scale + 0.502) / scale;
         float pad = shape.z > 0.05 ? ceil(shape.z * 1.15) : 0.0;
@@ -599,6 +604,126 @@ STATIC float4 shade(float2 local, float2 screen, float2 uv, float2 half_size, fl
     }
     if (kind > 19.5 && kind < 20.5) return breath(local, half_size, uv, color, border, shape, pixel);
     if (kind > 31.5 && kind < 32.5) return copy_sheen(local, half_size, uv, color.a, shape.x, shape.y);
+    if (kind > 32.5 && kind < 33.5) { // OS skin surface pattern (skin.odin, kind 33)
+        float2 sz = max(half_size * 2.0, float2(1.0, 1.0));
+        float2 n = saturate((local + half_size) / sz);
+        float mode = uv.x;
+        float3 rgb = color.rgb;
+        if (mode < 0.5) {
+            float stripe = pow(0.5 + 0.5 * cos(screen.y * 1.57079633), 1.35);
+            rgb = lerp(border.rgb, color.rgb, stripe);
+        } else if (mode < 1.5) {
+            float stripe = pow(0.5 + 0.5 * cos(screen.y * 1.57079633), 1.35);
+            rgb = saturate(lerp(border.rgb, color.rgb, stripe) * lerp(1.03, 0.96, n.y));
+            if (n.y * sz.y < 1.5) rgb = lerp(rgb, float3(1.0, 1.0, 1.0), 0.65);
+            if ((1.0 - n.y) * sz.y < 1.2) rgb = float3(0.61, 0.61, 0.61);
+        } else if (mode < 2.5) {
+            float t = uv.y > 0.5 ? n.x : n.y;
+            rgb = saturate(float3(0.955, 0.955, 0.958) - exp(-t * 5.0) * 0.12 - exp(-(1.0 - t) * 7.0) * 0.07 + exp(-pow((t - 0.55) / 0.35, 2.0)) * 0.04);
+            if ((uv.y > 0.5 ? n.x * sz.x : n.y * sz.y) < 1.0) rgb = float3(0.72, 0.72, 0.74);
+        } else {
+            rgb = lerp(color.rgb, border.rgb, n.y);
+            if (n.y * sz.y < 1.0) rgb = rgb * 0.92;
+            if ((1.0 - n.y) * sz.y < 1.0) rgb = rgb * 0.88;
+        }
+        float a = color.a * cov;
+        return float4(rgb * a, a);
+    }
+    if (kind > 33.5 && kind < 34.5) { // OS skin Aqua gel (skin.odin, kind 34)
+        float variant = uv.x;
+        float2 sz = max(half_size * 2.0, float2(1.0, 1.0));
+        float2 n = saturate((local + half_size) / sz);
+        if (variant > 2.5 && variant < 3.5) {
+            float R = max(min(half_size.x, half_size.y), 1.0);
+            float2 p = local / R;
+            float r = length(p);
+            float orb_cov = 1.0 - smoothstep(1.0 - aa / R, 1.0, r);
+            if (orb_cov < 0.002) return none;
+            float inactive = uv.y;
+            float3 base = lerp(color.rgb, float3(0.84, 0.84, 0.85), inactive);
+            float3 rgb = lerp(base * lerp(0.62, 0.88, inactive), base * lerp(0.95, 0.96, inactive), smoothstep(-0.85, 0.05, p.y));
+            float cm = smoothstep(0.05, 0.72, p.y) * (1.0 - smoothstep(0.55, 0.98, abs(p.x)));
+            rgb = lerp(rgb, lerp(base, float3(1.0, 1.0, 0.97), lerp(0.66, 0.80, inactive)), cm * 0.85);
+            rgb = lerp(rgb, lerp(base * 0.38, float3(0.42, 0.42, 0.44), max(inactive, 0.35)), smoothstep(0.70, 0.96, r) * 0.85);
+            float2 sp_p = float2(p.x / 0.52, (p.y + 0.44) / 0.30);
+            float spec = (1.0 - smoothstep(0.55, 1.05, length(sp_p))) * smoothstep(0.05, -0.55, p.y);
+            rgb = lerp(rgb, float3(1.0, 1.0, 1.0), spec * lerp(0.90, 0.95, inactive));
+            rgb = lerp(rgb, lerp(border.rgb, float3(0.50, 0.50, 0.52), inactive), smoothstep(0.84, 0.94, r));
+            float a = color.a * orb_cov;
+            return float4(rgb * a, a);
+        }
+        if (variant > 1.5 && variant < 2.5) {
+            float x = n.x;
+            float3 rgb = x < 0.46
+                ? lerp(float3(0.24, 0.49, 0.84), float3(0.44, 0.70, 0.95), smoothstep(0.0, 0.46, x))
+                : lerp(float3(0.36, 0.65, 0.93), float3(0.69, 0.91, 1.0), smoothstep(0.0, 0.82, (x - 0.46) / 0.54));
+            float2 shb = max(float2(half_size.x * 0.42, half_size.y - 2.0), float2(1.0, 1.0));
+            float sm = 1.0 - smoothstep(-0.6, 0.6, box(local - float2(-half_size.x * 0.34, 0.0), shb, min(shb.x, shb.y)));
+            rgb = lerp(rgb, float3(1.0, 1.0, 1.0), sm * lerp(0.76, 0.22, saturate(x / 0.46)));
+            float bmask = smoothstep(-aa * 0.5, aa * 0.5, d + 1.0) * cov;
+            rgb = lerp(rgb, lerp(float3(0.18, 0.39, 0.74), float3(0.35, 0.54, 0.78), x), bmask * 0.92);
+            float a = color.a * cov;
+            return float4(rgb * a, a);
+        }
+        bool is_blue = (variant < 0.5) || (variant > 3.5 && local.x >= half_size.x - 22.0);
+        float y = n.y;
+        float pulse = (is_blue && variant < 3.5) ? saturate(uv.y) : 0.0;
+        float state = !is_blue ? uv.y : 0.0;
+        float3 rgb;
+        if (is_blue) {
+            float3 top_deep = lerp(float3(0.11, 0.36, 0.80), float3(0.07, 0.30, 0.76), pulse * 0.40);
+            float3 waist = lerp(float3(0.24, 0.56, 0.90), float3(0.18, 0.52, 0.94), pulse * 0.40);
+            float3 caustic = lerp(float3(0.66, 0.90, 1.0), float3(0.78, 0.96, 1.0), pulse * 0.45);
+            rgb = y < 0.47 ? lerp(top_deep, waist, smoothstep(0.0, 0.47, y)) : lerp(waist * 0.94, caustic, smoothstep(0.0, 0.84, (y - 0.47) / 0.53));
+        } else {
+            float3 top_c = state > 1.5 ? float3(0.70, 0.81, 0.94) : (state > 0.5 ? float3(0.80, 0.88, 0.97) : float3(0.83, 0.83, 0.85));
+            float3 waist_c = state > 1.5 ? float3(0.66, 0.79, 0.94) : (state > 0.5 ? float3(0.84, 0.91, 0.98) : float3(0.88, 0.88, 0.90));
+            float3 bot_c = state > 1.5 ? float3(0.85, 0.93, 1.0) : (state > 0.5 ? float3(0.95, 0.98, 1.0) : float3(0.99, 0.99, 1.0));
+            rgb = y < 0.47 ? lerp(top_c, waist_c, smoothstep(0.0, 0.47, y)) : lerp(waist_c, bot_c, smoothstep(0.0, 0.82, (y - 0.47) / 0.53));
+        }
+        float inset_x = min(half_size.y * 0.30, 3.8);
+        float2 cap_hb = max(float2(half_size.x - inset_x, half_size.y * 0.42), float2(1.0, 1.0));
+        float cap_m = (1.0 - smoothstep(-0.6, 0.6, box(local - float2(0.0, -half_size.y * 0.46), cap_hb, min(max(shape.x - 2.0, 1.0), min(cap_hb.x, cap_hb.y))))) * (1.0 - smoothstep(0.40, 0.46, y));
+        rgb = lerp(rgb, float3(1.0, 1.0, 1.0), cap_m * lerp(is_blue ? 0.90 : 0.96, is_blue ? 0.24 : 0.36, saturate(y / 0.43)));
+        float bmask = smoothstep(-aa * 0.5, aa * 0.5, d + max(shape.y, 1.0)) * cov;
+        float3 bcol = is_blue ? lerp(float3(0.18, 0.34, 0.64), float3(0.38, 0.49, 0.60), y) : (state > 0.5 ? lerp(float3(0.34, 0.50, 0.72), float3(0.46, 0.60, 0.78), y) : lerp(float3(0.48, 0.48, 0.50), float3(0.60, 0.60, 0.62), y));
+        rgb = lerp(rgb, bcol, bmask * 0.94);
+        float a = color.a * cov;
+        return float4(rgb * a, a);
+    }
+    if (kind > 34.5 && kind < 35.5) { // Aqua barber-pole progress bar (skin.odin, kind 35)
+        float2 sz = max(half_size * 2.0, float2(1.0, 1.0));
+        float y = saturate((local.y + half_size.y) / sz.y);
+        float s = (local.x + local.y * 0.95) / max(uv.y, 8.0) + uv.x * 1.45;
+        float stripe = smoothstep(0.24, 0.76, 0.5 + 0.5 * sin(s * 6.28318531));
+        float3 rgb = lerp(lerp(float3(0.89, 0.95, 1.0), float3(0.97, 0.99, 1.0), y), lerp(float3(0.22, 0.54, 0.92), float3(0.44, 0.76, 0.98), y), stripe);
+        rgb = lerp(rgb, float3(1.0, 1.0, 1.0), (1.0 - smoothstep(0.05, 0.48, y)) * smoothstep(0.0, 0.14, y) * 0.62);
+        rgb = lerp(rgb, float3(0.74, 0.93, 1.0), smoothstep(0.58, 0.90, y) * (1.0 - smoothstep(0.90, 1.0, y)) * 0.42);
+        float bmask = smoothstep(-aa * 0.5, aa * 0.5, d + 1.0) * cov;
+        rgb = lerp(rgb, lerp(float3(0.48, 0.52, 0.58), float3(0.64, 0.66, 0.70), y), bmask * 0.92);
+        float a = color.a * cov;
+        return float4(rgb * a, a);
+    }
+    if (kind > 35.5 && kind < 36.5) { // Aqua inset text well + outer focus halo (skin.odin, kind 36)
+        float focused = shape.y > 0.5 ? 1.0 : 0.0;
+        if (d > 0.0) {
+            if (focused < 0.5 || shape.z <= 0.1) return none;
+            float k = d / max(shape.z * 0.55, 1.0);
+            float halo = exp(-k * k) * 0.72 * border.a * (1.0 - cov);
+            if (halo < 0.003) return none;
+            return float4(border.rgb * halo, halo);
+        }
+        float2 sz = max(half_size * 2.0, float2(1.0, 1.0));
+        float top_px = local.y + half_size.y;
+        float side_px = half_size.x - abs(local.x);
+        float3 rgb = color.rgb * (1.0 - exp(-top_px * 0.95) * 0.24 - exp(-side_px * 1.25) * 0.10);
+        float bmask = smoothstep(-aa * 0.5, aa * 0.5, d + 1.0) * cov;
+        float3 rest_b = lerp(float3(0.54, 0.54, 0.56), float3(0.72, 0.72, 0.74), saturate(top_px / sz.y));
+        float3 foc_b = lerp(float3(0.36, 0.60, 0.87), float3(0.52, 0.74, 0.94), saturate(top_px / sz.y));
+        rgb = lerp(rgb, lerp(rest_b, foc_b, focused), bmask);
+        float a = color.a * cov;
+        return float4(rgb * a, a);
+    }
 #ifdef HAS_VOICE
     if (kind > 30.5 && kind < 31.5) return voice_rim(local, half_size, uv, color, border, shape.x, shape.y, shape.z);
 #endif

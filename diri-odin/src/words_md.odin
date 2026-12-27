@@ -3182,6 +3182,9 @@ draw_words_code_block :: proc(
 	defer dl.clip = old
 
 	hdr_h: f32 = 34.0
+	if theme_skin(th).chrome_material != .Flat {
+		_ = skin_draw_chrome_backdrop(dl, Rect{r.x, r.y, r.w, hdr_h}, th)
+	}
 	draw_rect(dl, Rect{r.x, r.y + hdr_h, r.w, 1}, th.border)
 	key := visual_block_key(lines)
 	over := words_code_rows(dl, Rect{r.x, r.y + hdr_h + 10.0, r.w, max(0, r.h - hdr_h - 18.0)}, lang, lines, code_pt, code_pt + 6.0, th, mx, my, blocked, wi, sel, key ~ u64(nth) * 0x9E3779B97F4A7C15, wkey)

@@ -466,7 +466,9 @@ tfp_row_draw :: proc(dl: ^Draw_List, app: ^App_State, sr: Rect, th: ^Theme, mx, 
 	p_hov := live && can_inc && rect_contains(plus_r, mx, my)
 	box_hov := live && rect_contains(box, mx, my)
 
-	draw_rect(dl, box, Color{0, 0, 0, 0}, box.h * 0.5, box_hov ? th.border_strong : th.border, 1.0)
+	if !skin_draw_button(dl, box, box.h * 0.5, th, .Secondary, box_hov, false, -1.0) {
+		draw_rect(dl, box, Color{0, 0, 0, 0}, box.h * 0.5, box_hov ? th.border_strong : th.border, 1.0)
+	}
 	if m_hov do draw_rect(dl, minus_r, th.hover_fill, minus_r.h * 0.5)
 	if p_hov do draw_rect(dl, plus_r, th.hover_fill, plus_r.h * 0.5)
 
