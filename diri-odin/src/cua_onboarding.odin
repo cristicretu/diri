@@ -593,6 +593,15 @@ cua_ob_looking_for_browsers :: proc() -> bool {
 	return !CUA_OB_HAS_MAC_STEPS && g_bext.status == .Unknown && g_bext.in_flight && !g_bext.looked
 }
 
+cua_ob_is_unsupported_default_browser :: proc(def_br: string) -> bool {
+	if len(def_br) == 0 do return false
+	switch def_br {
+	case "Google Chrome", "Helium", "Arc", "Brave", "Microsoft Edge", "Chromium", "Vivaldi":
+		return false
+	}
+	return true
+}
+
 // The extensions page of the browser that is picked, which need not be the one Diri suggested.
 cua_ob_ext_url :: proc(ob: ^Cua_Onboarding) -> string {
 	br := cua_ob_selected_browser(ob)
@@ -1227,7 +1236,7 @@ cua_onboarding_draw :: proc(app: ^App_State, dl: ^Draw_List, width, height, sc: 
 			title := fmt.tprintf(ob_t(loc, .Br_Title), br)
 			draw_text_ellipsized(dl, title, x, Rect{x, y, w - 36, 24}, w - 36, 17.0, th.text, .Medium)
 			y += 30.0
-			if def_br == "Safari" || def_br == "Firefox" {
+			if cua_ob_is_unsupported_default_browser(def_br) {
 				note, _ := strings.replace(fmt.tprintf(ob_t(loc, .Br_Safari_Note), br), "Safari", def_br, 1, context.temp_allocator)
 				y += draw_text_wrapped(dl, note, x, y, w, 12.5, 18.0, th.text_muted, .Regular) + 10.0
 			}
@@ -1274,13 +1283,15 @@ cua_onboarding_draw :: proc(app: ^App_State, dl: ^Draw_List, width, height, sc: 
 					y += 8.0
 					url := cua_ob_ext_url(ob)
 					if len(url) == 0 do url = "chrome://extensions"
-					copy_lbl := ob.copied_url_t > 0 ? ob_t(loc, .Br_Copied) : fmt.tprintf(ob_t(loc, .Br_Copy_Url), url)
-					cw := measure_text(copy_lbl, 13.0, .Regular) + 20.0
+					url_full_lbl := fmt.tprintf(ob_t(loc, .Br_Copy_Url), url)
+					copy_lbl := ob.copied_url_t > 0 ? ob_t(loc, .Br_Copied) : url_full_lbl
+					cw := max(measure_text(copy_lbl, 13.0, .Regular), measure_text(url_full_lbl, 13.0, .Regular)) + 20.0
 					ob.tertiary_r = Rect{x - 10, y, cw, 26}
 					draw_ff_button(dl, ob.tertiary_r, copy_lbl, .Ghost, th, .Compact, live && rect_contains(ob.tertiary_r, mx, my), false, false)
 
-					path_lbl := ob.copied_dir_t > 0 ? ob_t(loc, .Br_Copied) : ob_t(loc, .Br_Copy_Path)
-					pw := measure_text(path_lbl, 13.0, .Regular) + 20.0
+					path_full_lbl := ob_t(loc, .Br_Copy_Path)
+					path_lbl := ob.copied_dir_t > 0 ? ob_t(loc, .Br_Copied) : path_full_lbl
+					pw := max(measure_text(path_lbl, 13.0, .Regular), measure_text(path_full_lbl, 13.0, .Regular)) + 20.0
 					px := ob.tertiary_r.x + ob.tertiary_r.w + 4
 					py := y
 					if px + pw > x + w + 10 {
@@ -1501,6 +1512,14 @@ test_cua_onboarding_linux_never_mac_steps :: proc(t: ^testing.T) {
 		testing.expect_value(t, cua_ob_ext_url(&g_cua_ob), "chrome://extensions")
 		cua_ob_set_selected_browser(&g_cua_ob, "Vivaldi")
 		testing.expect_value(t, cua_ob_ext_url(&g_cua_ob), "vivaldi://extensions")
+
+		testing.expect(t, cua_ob_is_unsupported_default_browser("Safari"))
+		testing.expect(t, cua_ob_is_unsupported_default_browser("Firefox"))
+		testing.expect(t, cua_ob_is_unsupported_default_browser("Zen"))
+		testing.expect(t, !cua_ob_is_unsupported_default_browser("Google Chrome"))
+		testing.expect(t, !cua_ob_is_unsupported_default_browser("Chromium"))
+		testing.expect(t, !cua_ob_is_unsupported_default_browser("Helium"))
+		testing.expect(t, !cua_ob_is_unsupported_default_browser(""))
 
 		// 4. Extension dir path display helper shortens HOME and provides fallback.
 		d1, f1 := cua_ob_ext_dir_paths("/home/sam/.local/share/diri-odin/browser-extension", "/home/sam")

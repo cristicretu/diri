@@ -375,6 +375,7 @@ static void test_wayland(const char *dir) {
         "{\"address\":\"0xbeef\",\"at\":[0,10],\"size\":[150,90],\"pid\":33,\"workspace\":{\"id\":2}}]' ;;\n"
         " monitors) echo '[{\"activeWorkspace\":{\"id\":1}}]' ;;\n"
         " devices) echo '{\"keyboards\":[{\"main\":true,\"layout\":\"us,ru\",\"variant\":\",\",\"active_layout_index\":1}]}' ;;\n"
+        " getoption) [ \"$2\" = \"input:follow_mouse\" ] && [ \"$3\" = \"-j\" ] && echo '{\"int\":1}' ;;\n"
         " dispatch) case \"$2\" in\n"
         "  'focuswindow address:0xdead'|'closewindow address:0xdead'|'sendshortcut CTRL,code:38,address:0xbeef') echo ok ;;\n"
         "  *) exit 1 ;; esac ;;\n"
@@ -393,6 +394,7 @@ static void test_wayland(const char *dir) {
               strstr(cua_linux_input_error(), "workspace"), "hidden Unicode never changes workspaces");
         CHECK(!cua_hal_post_key_named(32, win[1].window_id, "a", 8, false, NULL, 0), "stale PID refused");
     }
+    CHECK(hypr_follow() == 1, "hyprctl fallback preserves option arg with -j");
     CHECK(!hypr_address("0xdead\");") && !hypr_address("0x") && !hypr_address("0x0"), "only hex addresses");
     CHECK(!way_named("code:38", 0).code && !way_named("a\")", 0).code, "no raw key selectors");
     CHECK(way_pixel(1, 773) == 772 && way_pixel(0, 773) == 0, "edge pixels stay in the window");
@@ -446,6 +448,8 @@ static void test_apps_by_name(void) {
     write_entry(dir, "org.files.desktop", "Name=Files\nName[ru]=Файлы\nExec=sh --new %U\nMimeType=text/plain;inode/directory;\n");
     write_entry(dir, "gone.desktop", "Name=Gone\nExec=sh\nTryExec=no-such-program-here\n");
     write_entry(dir, "hidden.desktop", "Name=Secret\nExec=sh\nHidden=true\n");
+    write_entry(dir, "spaced.desktop", "Name = Spaced App\nExec=sh\n");
+    write_entry(dir, "cli.desktop", "Name=TermTool\nExec=sh -c true\nTerminal=true\n");
     char *home = getenv("HOME") ? strdup(getenv("HOME")) : NULL, *old = getenv("XDG_DATA_DIRS") ? strdup(getenv("XDG_DATA_DIRS")) : NULL;
     setenv("HOME", root, 1);
     setenv("XDG_DATA_HOME", root, 1);
@@ -455,7 +459,25 @@ static void test_apps_by_name(void) {
     CHECK(app_find("visual studio code", &a) && !strcmp(a.id, "code"), "the app, not its link handler");
     CHECK(app_find("ФАЙЛЫ", &a) && !strcmp(a.id, "org.files"), "found by its Russian name in capitals");
     CHECK(app_find("проводник", &a) && !strcmp(a.id, "org.files"), "found by what it is for");
+    CHECK(app_find("Spaced App", &a) && !strcmp(a.name, "Spaced App"), "Name with spaces around '=' is kept");
     CHECK(!app_find("Gone", &a) && !app_find("Secret", &a) && !app_find("x", &a), "missing, hidden and one-letter queries");
+    if (!app_find("terminal", &a)) {
+        CuaOpenResult no_term = app_open(NULL, "TermTool");
+        CHECK(!no_term.ok && strstr(no_term.error, "terminal"), "Terminal=true refuses to run headless without a terminal");
+    }
+    write_entry(dir, "term.desktop", "Name=T\nExec=sh -c true\nCategories=TerminalEmulator;\n");
+    CuaOpenResult with_term = app_open(NULL, "TermTool");
+    CHECK(with_term.ok && with_term.pid > 0, "Terminal=true wraps with multi-arg terminal Exec");
+    usleep(100000);
+    CuaOpenResult second = app_open(NULL, "TermTool");
+    CHECK(second.ok && second.pid > 0, "second launch reaps finished child");
+    for (int i = 0; i < 20 && waitpid(with_term.pid, NULL, WNOHANG) == 0; i++) {
+        usleep(50000);
+        app_reap(0);
+    }
+    CHECK(waitpid(with_term.pid, NULL, WNOHANG) < 0 && errno == ECHILD, "first child was reaped, no zombie");
+    for (int i = 0; i < 20 && waitpid(second.pid, NULL, WNOHANG) == 0; i++) usleep(50000);
+    app_reap(0);
     char buf[512];
     char *argv[16];
     CHECK(app_find("code", &a) && app_argv(&a, "/tmp/a b;c", buf, sizeof(buf), argv, 16) == 3 && !strcmp(argv[1], "two words") && !strcmp(argv[2], "/tmp/a b;c"),

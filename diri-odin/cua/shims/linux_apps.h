@@ -119,7 +119,7 @@ static void app_consider(const char *path, const char *file, const char *q, cons
         else if (KEY("StartupWMClass")) copy_str(a.wmclass, sizeof(a.wmclass), v);
         else if (KEY("Name") || KEY("GenericName") || KEY("Keywords")) {
             bool own = line[0] == 'N';
-            if (own && line[4] == '=') copy_str(a.name, sizeof(a.name), v);
+            if (own && line[k] != '[') copy_str(a.name, sizeof(a.name), v);
             app_fold(v, low, sizeof(low));
             int s = 0;
             if (!strcmp(low, q)) s = own ? 100 : 55;
@@ -226,7 +226,7 @@ static int app_argv(const DeskApp *a, const char *target, char *buf, size_t cap,
 }
 
 // The classes a window of the last opened app can have, folded, each between semicolons.
-static char g_app_classes[1024];
+static _Thread_local char g_app_classes[1024];
 // Whether a window belongs to it: apps start through wrappers and hand over to a running copy, so
 // the process that was started is often not the one with the window.
 bool cua_linux_opened_app_owns(int32_t pid, const char *app_class, int32_t started) {
@@ -238,6 +238,26 @@ bool cua_linux_opened_app_owns(int32_t pid, const char *app_class, int32_t start
     for (const char *p = g_app_classes; n && (p = strstr(p, low)); p++)
         if (p > g_app_classes && p[-1] == ';' && p[n] == ';') return true;
     return false;
+}
+
+static pthread_mutex_t g_app_pids_mu = PTHREAD_MUTEX_INITIALIZER;
+static pid_t g_app_pids[256];
+static void app_reap(pid_t add) {
+    pthread_mutex_lock(&g_app_pids_mu);
+    for (size_t i = 0; i < sizeof(g_app_pids) / sizeof(*g_app_pids); i++) {
+        if (g_app_pids[i] <= 0) continue;
+        pid_t done = waitpid(g_app_pids[i], NULL, WNOHANG);
+        if (done > 0 || (done < 0 && errno == ECHILD)) g_app_pids[i] = 0;
+    }
+    if (add > 0) {
+        for (size_t i = 0; i < sizeof(g_app_pids) / sizeof(*g_app_pids); i++) {
+            if (g_app_pids[i] <= 0) {
+                g_app_pids[i] = add;
+                break;
+            }
+        }
+    }
+    pthread_mutex_unlock(&g_app_pids_mu);
 }
 
 static CuaOpenResult app_start(char *const argv[], const char *dir, const char *name) {
@@ -269,6 +289,7 @@ static CuaOpenResult app_start(char *const argv[], const char *dir, const char *
         copy_str(res.error, sizeof(res.error), "fork failed");
         return res;
     }
+    app_reap(pid);
     res.ok = true;
     res.pid = pid;
     copy_str(res.app_name, sizeof(res.app_name), name);
@@ -358,16 +379,20 @@ static CuaOpenResult app_open(const char *target, const char *app) {
             // A program for the terminal needs one around it.
             DeskApp t;
             char tbuf[1024];
-            char *targv[16];
+            char *targv[16], *full[64];
             int tn = app_find("terminal", &t) && !t.terminal ? app_argv(&t, NULL, tbuf, sizeof(tbuf), targv, 14) : 0;
-            if (tn == 1) {
-                argv[0] = targv[0];
-                argv[1] = "-e";
+            if (tn > 0 && tn + n + 2 < (int)(sizeof(full) / sizeof(*full))) {
                 char prog[256] = {0};
                 app_program(t.exec, prog, sizeof(prog));
+                for (int i = 0; i < tn; i++) full[i] = targv[i];
+                full[tn] = !strcmp(prog, "gnome-terminal") ? "--" : "-e";
+                for (int i = 0; i < n; i++) full[tn + 1 + i] = argv[2 + i];
+                full[tn + 1 + n] = NULL;
                 snprintf(g_app_classes, sizeof(g_app_classes), ";%s;", prog);
-                return app_start(argv, a.dir, a.name);
+                return app_start(full, a.dir, a.name[0] ? a.name : app);
             }
+            snprintf(res.error, sizeof(res.error), "no terminal emulator is installed to run %.80s", a.name[0] ? a.name : app);
+            return res;
         }
     }
     if (find_in_path(app, bin, sizeof(bin))) {

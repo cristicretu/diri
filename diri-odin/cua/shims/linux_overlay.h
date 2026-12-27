@@ -220,6 +220,7 @@ static void ov_drop(OvLane *l) {
     if (!l->live) return;
     Way *w = &g_ov.way;
     ov_part_free(w, &l->cursor);
+    if (l->clear) WAY_SEND(w, l->clear, 0);
     WAY_SEND(w, l->view, 0);
     WAY_SEND(w, l->layer, 7);
     WAY_SEND(w, l->base, 0);
@@ -405,7 +406,7 @@ static bool ov_wanted(void) {
 static void ov_loop(void) {
     pthread_mutex_lock(&g_ov.mu);
     g_ov.wake = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
-    g_ov.running = g_ov.wake >= 0;
+    __atomic_store_n(&g_ov.running, g_ov.wake >= 0, __ATOMIC_RELEASE);
     pthread_mutex_unlock(&g_ov.mu);
     (void)atspi_is_available(); // asked once a process; better here than in the first action
     int64_t followed = 0;
@@ -414,7 +415,7 @@ static void ov_loop(void) {
         struct pollfd p[2] = {{.fd = g_ov.wake, .events = POLLIN}, {.fd = g_ov.open ? g_ov.way.fd : -1, .events = POLLIN}};
         poll(p, 2, sleep_ms);
         uint64_t rung;
-        if (read(g_ov.wake, &rung, sizeof(rung)) < 0 && errno != EAGAIN) break;
+        if (read(g_ov.wake, &rung, sizeof(rung)) < 0 && errno != EAGAIN && errno != EINTR) break;
         OvAsk asks[OV_LANES];
         pthread_mutex_lock(&g_ov.mu);
         bool quit = g_ov.quit;
@@ -450,7 +451,7 @@ static void ov_loop(void) {
     }
     ov_close();
     pthread_mutex_lock(&g_ov.mu);
-    g_ov.running = false;
+    __atomic_store_n(&g_ov.running, false, __ATOMIC_RELEASE);
     if (g_ov.wake >= 0) close(g_ov.wake);
     g_ov.wake = -1;
     pthread_mutex_unlock(&g_ov.mu);

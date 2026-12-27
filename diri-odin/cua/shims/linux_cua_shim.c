@@ -3824,7 +3824,7 @@ int32_t cua_hal_default_browser_path(char *out, int32_t cap) {
 bool    cua_hal_gui_session_available(void) { return ov_wanted(); }
 void    cua_hal_overlay_run_main_loop(void) { ov_loop(); }
 void    cua_hal_overlay_quit_main_loop(void) { ov_quit(); }
-bool    cua_hal_overlay_loop_running(void) { return __atomic_load_n(&g_ov.running, __ATOMIC_RELAXED); }
+bool    cua_hal_overlay_loop_running(void) { return __atomic_load_n(&g_ov.running, __ATOMIC_ACQUIRE); }
 void    cua_hal_cursor_overlay(const CuaCursorOverlayEvent *ev) { ov_ask(ev); }
 int32_t cua_hal_overlay_window_count(void) { return __atomic_load_n(&g_ov.count, __ATOMIC_RELAXED); }
 #else

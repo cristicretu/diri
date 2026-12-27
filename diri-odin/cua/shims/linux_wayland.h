@@ -437,7 +437,13 @@ static char *hypr_request(const char *cmd) {
         strcpy(args, cmd + (json ? 2 : 1));
         char *arg = strchr(args, ' ');
         if (arg) *arg++ = 0;
-        char *argv[] = {exe, args, json ? "-j" : arg, NULL};
+        char *argv[5];
+        int argc = 0;
+        argv[argc++] = exe;
+        argv[argc++] = args;
+        if (arg && *arg) argv[argc++] = arg;
+        if (json) argv[argc++] = "-j";
+        argv[argc] = NULL;
         uint8_t *buf = NULL;
         if (run_argv_io_timeout(argv, NULL, NULL, 0, 2000, &buf, 1024 * 1024) < 0) {
             free(buf);
@@ -1435,9 +1441,9 @@ static bool way_keys_locked(LinuxWmRoute wm, int pid, uint32_t wid, const char *
         return way_fail("The virtual keyboard is unavailable.");
     }
     WayPrior prior = way_enter(wm);
-    if (!prior.id[0] || (wm == LINUX_WM_HYPRLAND && !prior.cursor)) {
+    if (wm == LINUX_WM_HYPRLAND && !prior.cursor) {
         close(w.fd);
-        return way_fail("Focus a window before using the virtual keyboard.");
+        return way_fail("Could not read the cursor position.");
     }
     bool focus = !way_is_active(wm, e.native_handle);
     bool ok = !focus || way_control(wm, e.native_handle, false);

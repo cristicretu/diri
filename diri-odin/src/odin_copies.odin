@@ -135,7 +135,7 @@ g_copies_sock: string
 
 // Whether the running program is an installed Diri and not a build someone runs from its folder.
 linux_exe_is_installed :: proc(exe, appimage: string) -> bool {
-	return len(appimage) > 0 || strings.has_prefix(exe, "/usr/") || strings.has_prefix(exe, "/opt/") || strings.has_prefix(exe, "/nix/store/")
+	return len(appimage) > 0 || strings.has_prefix(exe, "/usr/") || strings.has_prefix(exe, "/opt/") || strings.has_prefix(exe, "/nix/store/") || strings.contains(exe, "/diri-odin/appimage/")
 }
 
 // After the first frame, once. Only an installed app on the real socket: a bare binary, a test or
@@ -196,6 +196,7 @@ test_linux_installed_app_is_told_from_a_build :: proc(t: ^testing.T) {
 	testing.expect(t, linux_exe_is_installed("/nix/store/abc-diri-2.0.0/lib/diri/diri-odin", ""))
 	testing.expect(t, linux_exe_is_installed("/usr/lib/diri/diri-odin", ""))
 	testing.expect(t, linux_exe_is_installed("/tmp/.mount_diriAb/usr/lib/diri/diri-odin", "/home/me/diri.AppImage"))
+	testing.expect(t, linux_exe_is_installed("/home/me/.local/share/diri-odin/appimage/2.0.0-g123/diri-odin", ""))
 	testing.expect(t, !linux_exe_is_installed("/home/me/src/diri/diri-odin/build/diri-odin", ""))
 }
 
