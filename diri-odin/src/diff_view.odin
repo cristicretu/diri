@@ -1545,7 +1545,7 @@ diff_view_draw :: proc(dl: ^Draw_List, th: ^Theme, app: ^App_State, pane: Rect, 
 		fhov := !blocked && rect_contains(v.find_btn_r, mx, my)
 		fsk := skin_draw_button(dl, rect_inset(v.find_btn_r, 1.5), 5.0, th, g_df.open ? .Primary : .Toolbar_Icon, fhov, false, -1.0)
 		if !fsk && (g_df.open || fhov) do draw_rect(dl, v.find_btn_r, g_df.open ? th.active_fill : th.hover_fill, 7)
-		draw_ui_icon(dl, .Search_Md, v.find_btn_r.x + 13, v.find_btn_r.y + 13, 13, (fsk && g_df.open) ? th.primary_fg : ((g_df.open || fhov || fsk) ? th.text : th.text_muted))
+		draw_ui_icon(dl, .Search_Md, v.find_btn_r.x + 13, v.find_btn_r.y + 13, 13, (fsk && g_df.open) ? skin_primary_btn_fg(th) : ((g_df.open || fhov || fsk) ? th.text : th.text_muted))
 		tip_hov(fhov, v.find_btn_r, tip_tr(.Tip_Diff_Find), "⌘F")
 	}
 	rx -= 8
@@ -1966,7 +1966,7 @@ dv_draw_stage_btn :: proc(dl: ^Draw_List, th: ^Theme, v: ^Diff_View, right_x, ro
 		if !skin_btn {
 			draw_rect(dl, br, bg, 6, bdr, 1.0)
 		}
-		draw_text_center(dl, label, br, 11.0, skin_btn ? Color{1, 1, 1, 1} : red, .Regular)
+		draw_text_center(dl, label, br, 11.0, skin_btn ? skin_primary_btn_fg(th) : red, .Regular)
 	} else {
 		skin_btn := skin_draw_button(dl, br, br.h * 0.5, th, .Secondary, hov, false, -1.0)
 		if !skin_btn {

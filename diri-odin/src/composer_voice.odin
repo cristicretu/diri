@@ -635,9 +635,9 @@ draw_composer_voice :: proc(
 			dbg := d_hov ? th.pressed_fill : th.hover_fill
 			draw_rect(dl, dr, fade(dbg, in_a), ds * 0.5)
 		}
-		chk_col := skinned_done ? th.primary_fg : th.text
+		chk_col := skinned_done ? skin_primary_btn_fg(th) : th.text
 		if d.phase == .Transcribing || starting {
-			draw_matrix_loader(dl, cx, cy, now, fade(skinned_done ? th.primary_fg : th.text_muted, in_a), 1.6, 1.2)
+			draw_matrix_loader(dl, cx, cy, now, fade(skinned_done ? skin_primary_btn_fg(th) : th.text_muted, in_a), 1.6, 1.2)
 		} else {
 			draw_ui_icon(dl, .Check, cx, cy, 12.0, fade(chk_col, in_a))
 		}

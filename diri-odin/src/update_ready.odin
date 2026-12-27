@@ -599,7 +599,7 @@ un_draw_buttons :: proc(dl: ^Draw_List, x, y, max_w, h: f32, th: ^Theme, loc: Lo
 
 	gs := rect_scale_center(gr, 1 - 0.04 * gp)
 	if skin_draw_button(dl, gs, gs.h * 0.5, th, .Primary, ghov, n.press == .Restart, -1.0) {
-		draw_text_center(dl, go, gr, UN_PT, un_a(th.primary_fg, a), .Medium)
+		draw_text_center(dl, go, gr, UN_PT, un_a(skin_primary_btn_fg(th), a), .Medium)
 	} else {
 		fill := th.active_fill
 		if ghov do fill = th.pressed_fill

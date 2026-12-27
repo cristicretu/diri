@@ -848,7 +848,7 @@ fv_draw_toolbar :: proc(dl: ^Draw_List, th: ^Theme, tb: Rect, mx, my: f32, block
 			fh := !blocked && rect_contains(v.tb_find_r, mx, my)
 			fsk := skin_draw_button(dl, rect_inset(v.tb_find_r, 1.5), 5.0, th, v.find_open ? .Primary : .Toolbar_Icon, fh, false, -1.0)
 			if !fsk && (v.find_open || fh) do draw_rect(dl, v.tb_find_r, v.find_open ? th.active_fill : th.hover_fill, 7)
-			draw_ui_icon(dl, .Search_Md, v.tb_find_r.x + 13, v.tb_find_r.y + 13, 13, (fsk && v.find_open) ? th.primary_fg : ((v.find_open || fh || fsk) ? th.text : th.text_muted))
+			draw_ui_icon(dl, .Search_Md, v.tb_find_r.x + 13, v.tb_find_r.y + 13, 13, (fsk && v.find_open) ? skin_primary_btn_fg(th) : ((v.find_open || fh || fsk) ? th.text : th.text_muted))
 			tip_hov(fh, v.tb_find_r, tip_tr(.Tip_Diff_Find), "⌘F")
 			rx = v.tb_find_r.x - 4
 			if file_is_markdown_path(d.rel) {
@@ -1411,7 +1411,7 @@ fv_draw_quote_bar :: proc(dl: ^Draw_List, th: ^Theme, app: ^App_State, vp: Rect,
 	if !skin_draw_button(dl, v.quote_ok_r, 13, th, .Primary, oh, false, -1.0) {
 		draw_rect(dl, v.quote_ok_r, oh ? Color{th.primary_bg[0], th.primary_bg[1], th.primary_bg[2], 0.9} : th.primary_bg, 13)
 	}
-	draw_text_center(dl, "Quote to prompt", v.quote_ok_r, 12.0, th.primary_fg, .Regular)
+	draw_text_center(dl, "Quote to prompt", v.quote_ok_r, 12.0, skin_primary_btn_fg(th), .Regular)
 	ch := !blocked && rect_contains(v.quote_cancel_r, mx, my)
 	ca_skin := skin_draw_button(dl, v.quote_cancel_r, 13, th, .Secondary, ch, false, -1.0)
 	if !ca_skin && ch do draw_rect(dl, v.quote_cancel_r, th.hover_fill, 13)
