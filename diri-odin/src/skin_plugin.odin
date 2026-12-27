@@ -56,6 +56,39 @@ Skin_Plugin_Registry :: struct {
 
 g_skin_plugins: Skin_Plugin_Registry
 
+SKIN_PLUGIN_FONTS :: 4
+
+// The font files a skin brings along: `"fonts": ["fonts/Name-Regular.ttf", ...]` in skin.json.
+@(private = "file")
+skin_json_fonts :: proc(obj: json.Object) -> (out: [SKIN_PLUGIN_FONTS]string, n: int, ok: bool) {
+	v, has := obj["fonts"]
+	if !has do return out, 0, true
+	arr, is_arr := v.(json.Array)
+	if !is_arr || len(arr) > SKIN_PLUGIN_FONTS do return
+	for item in arr {
+		s, is_s := item.(json.String)
+		if !is_s || !plugin_validate_rel_path(s) do return
+		if !strings.has_suffix(s, ".ttf") && !strings.has_suffix(s, ".otf") do return
+		out[n] = s
+		n += 1
+	}
+	return out, n, true
+}
+
+// Hands the platform the fonts of a skin whose files were just checked against lock.json.
+@(private = "file")
+skin_plugin_add_fonts :: proc(files: []Plugin_File, data: []u8) {
+	when !ODIN_TEST {
+		val, _ := json.parse(data, parse_integers = true, allocator = context.temp_allocator)
+		obj, is_obj := val.(json.Object)
+		if !is_obj do return
+		fonts, n, _ := skin_json_fonts(obj)
+		for rel in fonts[:n] {
+			if font, has := plugin_file(files, rel); has && len(font) > 0 do _ = diri_os_add_ui_font(raw_data(font), i32(len(font)))
+		}
+	}
+}
+
 @(private = "file")
 skin_plugin_entry_destroy :: proc(e: ^Skin_Plugin_Entry) {
 	alloc := runtime.heap_allocator()
@@ -118,6 +151,7 @@ skin_parse_surface_material :: proc(s: string) -> (Skin_Surface_Material, bool) 
 	case "classic_bevel":      return .Classic_Bevel, true
 	case "aero_glass":         return .Aero_Glass, true
 	case "ios6_linen":         return .IOS6_Linen, true
+	case "blades":             return .Blades, true
 	}
 	return .Flat, false
 }
@@ -130,6 +164,7 @@ skin_parse_button_style :: proc(s: string) -> (Skin_Button_Style, bool) {
 	case "classic_3d_bevel":   return .Classic_3D_Bevel, true
 	case "aero_split":         return .Aero_Split, true
 	case "ios6_bezel":         return .IOS6_Bezel, true
+	case "blades_gloss":       return .Blades_Gloss, true
 	}
 	return .Flat, false
 }
@@ -142,6 +177,7 @@ skin_parse_input_style :: proc(s: string) -> (Skin_Input_Style, bool) {
 	case "classic_sunken":     return .Classic_Sunken, true
 	case "aero_box":           return .Aero_Box, true
 	case "ios6_field":         return .IOS6_Field, true
+	case "blades_field":       return .Blades_Field, true
 	}
 	return .Flat, false
 }
@@ -164,6 +200,7 @@ skin_parse_progress_style :: proc(s: string) -> (Skin_Progress_Style, bool) {
 	case "aqua_barber_pole":   return .Aqua_Barber_Pole, true
 	case "classic_blocks":     return .Classic_Blocks, true
 	case "aero_green_sweep":   return .Aero_Green_Sweep, true
+	case "blades_tube":        return .Blades_Tube, true
 	}
 	return .Matrix_Dots, false
 }
@@ -175,6 +212,7 @@ skin_parse_selection_style :: proc(s: string) -> (Skin_Selection_Style, bool) {
 	case "full_row_gloss":     return .Full_Row_Gloss, true
 	case "classic_solid":      return .Classic_Solid, true
 	case "aero_glass_row":     return .Aero_Glass_Row, true
+	case "blades_light":       return .Blades_Light, true
 	}
 	return .Pill, false
 }
@@ -186,6 +224,7 @@ skin_parse_traffic_style :: proc(s: string) -> (Skin_Traffic_Style, bool) {
 	case "aqua_orb":           return .Aqua_Orb, true
 	case "classic_win95":      return .Classic_Win95, true
 	case "aero_caption":       return .Aero_Caption, true
+	case "blades_orb":         return .Blades_Orb, true
 	}
 	return .Native_OS, false
 }
@@ -219,6 +258,7 @@ skin_plugin_parse :: proc(plugin_id, fallback_name: string, data: []u8) -> (spec
 	if len(name) == 0 do name = plugin_id
 	spec.name = name
 	spec.ui_font = plugin_clean_text(json_obj_str(obj, "ui_font"), 64)
+	if _, _, fonts_ok := skin_json_fonts(obj); !fonts_ok do return {}, {}, false, "skin.json: \"fonts\" must list up to 4 .ttf or .otf files in the plugin's folder"
 	if sv, has_sv := obj["screensaver"]; has_sv {
 		s, is_s := sv.(json.String)
 		if !is_s do return {}, {}, false, "skin.json: \"screensaver\" must be a string"
@@ -309,6 +349,9 @@ skin_plugin_parse :: proc(plugin_id, fallback_name: string, data: []u8) -> (spec
 		spec.traffic_orb_diam = clamp(json_obj_f32(mo, "traffic_orb_diam", spec.traffic_orb_diam), 10, 22)
 		spec.idle_logo_alpha = clamp(json_obj_f32(mo, "idle_logo_alpha", spec.idle_logo_alpha), 0.25, 1.0)
 		spec.caption_bar_h = clamp(json_obj_f32(mo, "caption_bar_height", spec.caption_bar_h), 0, 36)
+		spec.frame_left = clamp(json_obj_f32(mo, "frame_left", spec.frame_left), 0, 200)
+		spec.frame_right = clamp(json_obj_f32(mo, "frame_right", spec.frame_right), 0, 80)
+		spec.footer_band = clamp(json_obj_f32(mo, "footer_band", spec.footer_band), 0, 80)
 	}
 
 	// Sensible default palette derived from `dark` flag before applying explicit `colors`.
@@ -402,6 +445,7 @@ skin_plugin_parse :: proc(plugin_id, fallback_name: string, data: []u8) -> (spec
 		if cok, cerr = read_col(co, "selection_fg", &spec.selection_fg); !cok do return {}, {}, false, cerr
 		pal.active_fill = spec.selection_bot
 		if cok, cerr = read_col(co, "active_fill", &pal.active_fill); !cok do return {}, {}, false, cerr
+		if cok, cerr = read_col(co, "danger", &spec.danger); !cok do return {}, {}, false, cerr
 		if cok, cerr = read_col(co, "hover_fill", &pal.hover_fill); !cok do return {}, {}, false, cerr
 		if cok, cerr = read_col(co, "pressed_fill", &pal.pressed_fill); !cok do return {}, {}, false, cerr
 		if cok, cerr = read_col(co, "text_selection", &spec.text_sel_bg); !cok do return {}, {}, false, cerr
@@ -459,6 +503,7 @@ skin_plugin_parse :: proc(plugin_id, fallback_name: string, data: []u8) -> (spec
 	spec.hover_border = Color{spec.selection_top[0], spec.selection_top[1], spec.selection_top[2], 0.38}
 	spec.primary_btn_fg = spec.button_style == .Classic_3D_Bevel ? pal.text : pal.primary_fg
 
+	spec.panel_bg = pal.surfaces[1]
 	return spec, pal, true, ""
 }
 
@@ -490,6 +535,7 @@ skin_plugins_sync :: proc(force: bool = false) {
 		if !has do continue
 		spec, pal, ok, _ := skin_plugin_parse(m.id, m.name, sdata)
 		if !ok do continue
+		skin_plugin_add_fonts(files, sdata)
 		spec.name = strings.clone(spec.name, runtime.heap_allocator())
 		spec.ui_font = strings.clone(spec.ui_font, runtime.heap_allocator())
 		if g_skin_plugins.entries == nil {

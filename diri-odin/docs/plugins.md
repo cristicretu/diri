@@ -112,15 +112,45 @@ The materials a skin names in `"materials"`:
 
 | Key | Values |
 | --- | --- |
-| `chrome` | `flat`, `aqua_pinstripe`, `classic_bevel`, `aero_glass`, `ios6_linen` |
-| `button` | `flat`, `aqua_gel`, `classic_3d_bevel`, `aero_split`, `ios6_bezel` |
-| `input` | `flat`, `inset_bevel`, `classic_sunken`, `aero_box`, `ios6_field` |
+| `chrome` | `flat`, `aqua_pinstripe`, `classic_bevel`, `aero_glass`, `ios6_linen`, `blades` |
+| `button` | `flat`, `aqua_gel`, `classic_3d_bevel`, `aero_split`, `ios6_bezel`, `blades_gloss` |
+| `input` | `flat`, `inset_bevel`, `classic_sunken`, `aero_box`, `ios6_field`, `blades_field` |
+| `progress` | `matrix_dots`, `aqua_barber_pole`, `classic_blocks`, `aero_green_sweep`, `blades_tube` |
+| `selection` | `pill`, `full_row_gloss`, `classic_solid`, `aero_glass_row`, `blades_light` |
+| `traffic` | `native_os`, `aqua_orb`, `classic_win95`, `aero_caption`, `blades_orb` |
 | `bubble` | `flat`, `balloon`: messages and replies on glossy balloons with tails |
 | `list` | `inset`, `ruled`: sidebar rows the full width of the list, with rules and section bands |
 
 `"centered_titles": true` centres pane titles. `balloon` takes `reply_bubble_bg` and
 `reply_bubble_border`, `ruled` takes `section_top` and `section_bot`, and `title_fg` colours the
 titles. `active_fill` is the fill behind small active controls (`selection_bot` when it is left out).
+
+A skin can bring its own fonts: `"fonts"` lists up to four `.ttf` or `.otf` files in the plugin's folder,
+and `ui_font` names their family. `ui_font` can also list families, best first (`"Monda, Trebuchet MS"`):
+the first one that came with the skin or is installed is used. Only macOS loads a skin's fonts; elsewhere
+the last family in the list is asked for.
+
+`colors.danger` is the ink for errors and for what removes something. A skin that leaves it out keeps the
+usual red. The same goes for every other key: what is left out has a default.
+
+### Blades
+
+`"chrome": "blades"` (`src/skin_blades.odin`, kind 37 in the shaders) draws one coloured panel across
+the window between silver blades. The blades on the left are the projects: the one on screen is the tab
+in the panel's colour, and a click on another opens its newest session. It goes with
+`blades_gloss` (button), `blades_field` (input), `blades_tube` (progress), `blades_light` (selection) and
+`blades_orb` (traffic).
+
+| Key | What it is |
+|---|---|
+| `metrics.frame_left`, `metrics.frame_right` | Room at the window's sides for the blades. Narrow windows get fewer |
+| `metrics.footer_band` | Height of the band along the bottom, which holds the sidebar's footer and the composer's settings row |
+| `colors.canvas_bg` | The panel |
+| `colors.titlebar_right`, `colors.titlebar_fg` | The header and the footer band, and the ink on them |
+| `colors.chrome_bg` | The silver of the blades |
+| `colors.selection_top` | The light on a selected row |
+
+A terminal, a note, a diff or a web page gets a page of its own on the panel, in `surface_card`'s colour.
 
 ## Tests
 

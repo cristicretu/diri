@@ -118,6 +118,8 @@ composer_footer_draw :: proc(dl: ^Draw_List, app: ^App_State, mode_r, comp_r: Re
 		g_perm_ui.ctrl_r = {}
 		return
 	}
+	row_th := skin_footer_theme(th, mode_r) // skin_blades.odin
+	th := &row_th
 	meter_t := is_home ? nil : live
 	_, perm_lbl := perm_ui_label(app, live, prov)
 	chip_full, chip_short, chip_armed, chip_ok := sched_chip_texts(app)

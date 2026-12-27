@@ -84,9 +84,9 @@ STATIC float2 corner_at(float4 rect, float4 shape, float2 c) {
     bool seg = shape.w > 21.5 && shape.w < 22.5; // a piece of a line, padded like a rect
     bool soft_mask = shape.w > 24.5 && shape.w < 25.5; // streaming Soft Mask glyph
     bool ring_sdf = shape.w > 26.5 && shape.w < 27.5; // analytical radial launch ring
-    bool skin_quad = shape.w > 32.5 && shape.w < 36.5; // OS skin materials (skin.odin)
+    bool skin_quad = shape.w > 32.5 && shape.w < 37.5; // OS skin materials (skin.odin)
     if (skin_quad) {
-        float pad = (shape.w > 35.5) ? max(shape.z + 1.5, 1.5) : 1.5;
+        float pad = (shape.w > 35.5 && shape.w < 36.5) ? max(shape.z + 1.5, 1.5) : 1.5;
         return rect.xy - pad + c * (rect.zw + pad * 2.0);
     }
     if (soft_mask) {
@@ -511,6 +511,204 @@ STATIC float4 voice_rim(float2 p, float2 half_size, float2 uv, float4 color, flo
 }
 #endif
 
+// ── Blades (skin_blades.odin, kind 37) ───────────────────────────────────────
+// The console dashboard look: a coloured panel between silver blades. The same text is in shader.metal
+// and quad.shader. Every colour comes from the skin's palette through `color` and `border`.
+//   uv.x = 0 panel, 1 blades on the left, 2 blade on the right, 3 selected row, 4 framed box,
+//          5 button, 6 text field, 7 progress, 8 round button. px = one pixel, in points.
+STATIC float blades_box(float2 p, float2 b, float r) {
+    r = min(r, min(b.x, b.y));
+    float2 q = abs(p) - b + float2(r, r);
+    return min(max(q.x, q.y), 0.0) + length(max(q, float2(0.0, 0.0))) - r;
+}
+// Inside a corner of radius r: x and y are how far past the corner's centre the point is.
+STATIC float blades_corner(float x, float y, float r) {
+    return length(max(float2(x, y), float2(0.0, 0.0))) + min(max(x, y), 0.0) - r;
+}
+STATIC float blades_in(float d, float px) { return saturate(0.5 - d / px); }
+STATIC float blades_band(float d, float a, float b, float px) { return blades_in(a - d, px) * blades_in(d - b, px); }
+// How far a blade's edge bows out at height y: furthest a little above the middle.
+STATIC float blades_bow(float y, float h, float bulge) {
+    float t = (y / max(h, 1.0) - 0.47) / 0.53;
+    return bulge * (1.0 - t * t);
+}
+STATIC float3 blades_dull(float3 c) {
+    float l = dot(c, float3(0.299, 0.587, 0.114));
+    return lerp(c, float3(l, l, l), 0.36);
+}
+STATIC float blades_arc(float r, float at, float w) { return smoothstep(at - w, at, r) * (1.0 - smoothstep(at, at + w * 0.10, r)); }
+
+STATIC float4 blades(float2 local, float2 hs, float2 uv, float4 color, float4 border, float3 shape, float px) {
+    float3 white = float3(1.0, 1.0, 1.0);
+    float2 sz = hs * 2.0, p = local + hs;
+    float2 n = p / max(sz, float2(1.0, 1.0));
+    float mode = uv.x;
+    if (mode < 0.5) {
+        // Panel. border = header colour, a = header height; shape = footer height, bow left, bow right.
+        float hh = border.a, fh = shape.x;
+        float e = min(p.x - blades_bow(p.y, sz.y, shape.y), sz.x - p.x - blades_bow(p.y, sz.y, shape.z));
+        float3 dull = blades_dull(color.rgb);
+        float v = saturate((p.y - hh) / max(sz.y - hh - fh, 1.0));
+        float3 c = lerp(color.rgb, dull, saturate(1.0 - smoothstep(0.0, 0.42, v) + smoothstep(0.68, 1.0, v)));
+        float2 a = float2((n.x - 0.12) / 0.17, (v - 0.44) / 0.27);
+        float2 b = float2((n.x - 0.56) / 0.21, (v - 0.40) / 0.23);
+        float2 d = float2((n.x - 0.92) / 0.15, (v - 0.27) / 0.20);
+        float glow = saturate(exp(-dot(a, a)) + 0.8 * exp(-dot(b, b)) + 0.8 * exp(-dot(d, d)));
+        c = lerp(c * 0.95, color.rgb * 1.13, 0.75 * glow);
+        // Wide light sweeps, sharp on their outer side.
+        float r1 = length(float2(p.x - 0.62 * sz.x, p.y - 1.30 * sz.y)) / max(sz.y, 1.0);
+        float r2 = length(float2(p.x - 0.18 * sz.x, p.y + 0.55 * sz.y)) / max(sz.y, 1.0);
+        float sweep = 0.09 * blades_arc(r1, 1.34, 0.20) + 0.06 * blades_arc(r1, 1.52, 0.14) + 0.05 * blades_arc(r1, 0.96, 0.30)
+                    - 0.07 * blades_arc(r2, 1.28, 0.26) - 0.05 * blades_arc(r2, 0.98, 0.22);
+        c *= 1.0 + sweep;
+        float side = n.x * 2.0 - 1.0;
+        if (hh > 0.5) {
+            float hd = blades_corner(14.0 - e, p.y - (hh - 14.0), 14.0);
+            float3 top = lerp(dull, border.rgb, 0.12) * (1.0 - 0.16 * side * side);
+            float3 hc = lerp(top, border.rgb, saturate(p.y / hh)) * (1.0 + sweep * 1.6);
+            c = lerp(c, lerp(color.rgb, white, 0.20), 0.75 * blades_band(hd, 0.0, 1.25, px));
+            c = lerp(c, hc, blades_in(hd, px));
+            c = lerp(c, border.rgb * 0.88, 0.85 * blades_band(hd, -1.0, 0.0, px));
+        }
+        if (fh > 0.5) {
+            float fd = blades_corner(20.0 - e, (sz.y - fh + 20.0) - p.y, 20.0);
+            float t = saturate((p.y - (sz.y - fh)) / fh);
+            float3 fc = lerp(border.rgb * 1.10, lerp(border.rgb, dull, 0.55), t);
+            fc = lerp(fc, border.rgb * 0.62, 0.85 * exp(min(fd, 0.0) / 2.6));
+            c = lerp(c, lerp(color.rgb, white, 0.26), 0.7 * blades_band(fd, 0.0, 1.25, px));
+            c = lerp(c, fc, blades_in(fd, px));
+        }
+        c = lerp(c, border.rgb * 0.42, 0.78 * exp(-max(e, 0.0) / 4.5));
+        return float4(saturate(c), 1.0) * color.a;
+    }
+    if (mode < 1.5) {
+        // Blades on the left. color = silver, border = panel colour, a = how many; shape = one blade's
+        // width, bow, where the first tab starts; uv.y = how many have a tab, counted from the panel.
+        float w = shape.x, count = border.a;
+        float s = p.x - blades_bow(p.y, sz.y, shape.y) - (sz.x - shape.y - count * w);
+        float cover = blades_in(s - count * w, px);
+        if (cover <= 0.0) return float4(0.0, 0.0, 0.0, 0.0);
+        float low = smoothstep(0.52, 0.94, n.y);
+        float3 silver = lerp(color.rgb, color.rgb * float3(0.985, 0.915, 0.980), low);
+        if (s < 0.0) {
+            float3 o = silver * (0.80 + 0.10 * saturate(1.0 + s / 60.0));
+            return float4(o * (1.0 - 0.70 * exp(s / 6.0)), 1.0) * color.a;
+        }
+        float k = min(floor(s / w), count - 1.0), f = s - k * w, j = count - 1.0 - k;
+        float strip = w - 7.0, y0 = shape.z + j * 11.0, y2 = sz.y * 0.60, y3 = sz.y * 0.755;
+        float side = strip - f; // the dark edge every blade has on its right
+        float left = lerp(4.0, strip, smoothstep(y2, y3, p.y));
+        float d = side;
+        if (j < uv.y - 0.5) {
+            float tab = blades_corner(left + 7.0 - f, y0 + 7.0 - p.y, 7.0);
+            d = max(7.0, min(side, tab)) - length(max(float2(7.0 - side, 7.0 - tab), float2(0.0, 0.0)));
+        }
+        float3 lit = silver * (1.0 - 0.05 * j) * lerp(0.60, 1.0, smoothstep(0.0, 3.5, f));
+        float3 back;
+        float fall = exp(-(w - f) / 4.6);
+        if (j < 0.5) {
+            back = lerp(blades_dull(border.rgb), border.rgb, smoothstep(0.0, 0.35, n.y) * (1.0 - 0.6 * low));
+            float gloss = 0.52 * exp(-max(p.y - y0, 0.0) / 38.0) * saturate(1.0 - f / w);
+            float lobe = smoothstep(y2 - 34.0, y2 + 6.0, p.y) * (1.0 - smoothstep(y3 - 12.0, y3 + 12.0, p.y)) * (1.0 - smoothstep(7.0, 9.5, f - left));
+            back = lerp(back, white, max(gloss, 0.42 * lobe));
+            back *= 1.0 - 0.72 * fall;
+        } else {
+            float g = lerp(0.70, 0.90, smoothstep(y0, y0 + 0.24 * sz.y, p.y));
+            back = silver * g * (1.0 - 0.05 * j) * (1.0 - 0.74 * fall);
+        }
+        float3 c = lerp(lit, back, blades_in(d, px));
+        c = lerp(c, lerp(color.rgb, white, 0.75), 0.85 * blades_band(d, 0.0, 1.4, px));
+        c = lerp(c, back * 0.42, 0.75 * blades_band(d, -0.9, 0.0, px));
+        return float4(saturate(c), 1.0) * (cover * color.a);
+    }
+    if (mode < 2.5) {
+        // The blade on the right, seen from its edge. color = silver, shape.y = bow.
+        float s = p.x - (shape.y - blades_bow(p.y, sz.y, shape.y));
+        float cover = blades_in(-s, px);
+        float3 c = color.rgb * lerp(float3(0.97, 0.97, 0.97), float3(0.955, 0.895, 0.95), smoothstep(0.55, 0.95, n.y));
+        c *= lerp(0.80, 1.0, smoothstep(6.0, 16.0, s));
+        c = lerp(c, color.rgb * 0.86, blades_band(s, 1.6, 4.6, px));
+        c = lerp(c, color.rgb * 0.36, blades_band(s, 4.6, 5.8, px));
+        c = lerp(c, color.rgb * 0.22, blades_in(s - 1.6, px));
+        return float4(c, 1.0) * (cover * color.a);
+    }
+    if (mode < 3.5) {
+        // Selected row: light across the middle, a dark line and a shadow under it. shape.z = the
+        // shadow's room below the row; uv.y = strength.
+        float h = sz.y - shape.z;
+        float a = saturate(1.0 - abs(n.x - 0.45) / (n.x < 0.45 ? 0.45 : 0.57));
+        a = a * a * (3.0 - 2.0 * a);
+        float ends = smoothstep(0.0, 0.05, n.x);
+        float in_row = blades_in(p.y - h, px);
+        float al = (0.86 + 0.08 * n.y) * a * in_row;
+        al = max(al, (0.30 + 0.66 * a) * ends * (blades_band(p.y, 1.0, 2.0, px) + blades_band(p.y, h - 1.2, h, px)));
+        float dark = ends * max(0.70 * blades_in(p.y - 1.0, px), (1.0 - in_row) * max(0.95 * blades_in(p.y - h - 1.0, px), 0.62 * exp(-(p.y - h) / 2.6)));
+        dark *= p.y > h ? 1.0 - smoothstep(sz.y - 3.0, sz.y, p.y) : 1.0;
+        al *= 1.0 - dark;
+        return float4(color.rgb * al + border.rgb * 0.45 * dark, al + dark) * (uv.y * color.a);
+    }
+    float rad = shape.x;
+    float d = blades_box(local, hs, rad);
+    float cover = blades_in(d, px);
+    if (cover <= 0.0) return float4(0.0, 0.0, 0.0, 0.0);
+    if (mode < 4.5) {
+        // Framed box: dark line, soft shadow inside it, a light line round the outside.
+        // uv.y = height of the strip its title sits on.
+        // shape.y = 1 shades it as the panel is shaded: a dialog.
+        float4 c = color;
+        if (shape.y > 0.5) {
+            float glow = exp(-dot(float2((n.x - 0.46) / 0.42, (n.y - 0.50) / 0.30), float2((n.x - 0.46) / 0.42, (n.y - 0.50) / 0.30)));
+            c.rgb = lerp(c.rgb, blades_dull(c.rgb), saturate(1.0 - smoothstep(0.0, 0.42, n.y) + smoothstep(0.68, 1.0, n.y)));
+            c.rgb = lerp(c.rgb, color.rgb * 1.12, 0.60 * glow);
+            float r1 = length(float2(p.x - 0.62 * sz.x, p.y - 1.30 * sz.y)) / max(sz.y, 1.0);
+            c.rgb *= 1.0 + 0.08 * blades_arc(r1, 1.34, 0.20) + 0.05 * blades_arc(r1, 0.96, 0.30);
+        }
+        if (uv.y > 0.5 && p.y < uv.y) c = float4(lerp(c.rgb, blades_dull(border.rgb), 0.16), c.a);
+        if (uv.y > 0.5) c.rgb = lerp(c.rgb, border.rgb, 0.30 * blades_band(p.y, uv.y - 1.0, uv.y, px));
+        float sh = 0.42 * exp((d + 1.0) / 2.4) * border.a;
+        c = float4(lerp(c.rgb, border.rgb, sh), max(c.a, sh));
+        c = lerp(c, float4(border.rgb, border.a), blades_in(-1.9 - d, px) * border.a);
+        c = lerp(c, float4(lerp(color.rgb, white, 0.35), 0.55 * border.a), blades_in(-0.9 - d, px));
+        return float4(c.rgb * c.a, c.a) * cover;
+    }
+    if (mode < 5.5) {
+        // Button: light from above, a light line inside a dark one. uv.y = 0 rest, 1 hover, 2 pressed.
+        float t = uv.y > 1.5 ? 1.0 - n.y : n.y;
+        float3 c = lerp(lerp(color.rgb, white, 0.42), color.rgb * 0.93, smoothstep(0.0, 0.95, t));
+        c = lerp(c, white, uv.y > 0.5 && uv.y < 1.5 ? 0.18 : 0.0);
+        c = lerp(c, white, 0.55 * blades_band(d, -2.1, -1.0, px));
+        c = lerp(c, border.rgb, 0.85 * blades_in(-1.0 - d, px));
+        return float4(c, 1.0) * (cover * color.a);
+    }
+    if (mode < 6.5) {
+        // Text field: pale, sunk a little. uv.y = 1 when it has the keyboard.
+        float3 c = lerp(color.rgb, white, 0.55 * n.y);
+        c = lerp(c, border.rgb, 0.34 * exp((d + 1.0) / 2.2) * (1.0 - 0.6 * n.y));
+        c = lerp(c, border.rgb, 0.92 * blades_in(-1.9 - d, px));
+        c = lerp(c, lerp(color.rgb, white, uv.y > 0.5 ? 1.0 : 0.30), (uv.y > 0.5 ? 1.0 : 0.45) * blades_in(-0.9 - d, px));
+        return float4(c, 1.0) * (cover * color.a);
+    }
+    if (mode < 7.5) {
+        // Progress: a rounded tube with a pale part running through it. uv.y = seconds.
+        float at = fract(uv.y * 0.55) * 1.5 - 0.25;
+        float run = 1.0 - smoothstep(0.0, 0.24, abs(n.x - at));
+        float3 c = lerp(border.rgb * 1.35, color.rgb, run * 0.92);
+        c = lerp(c, white, 0.30 * (1.0 - smoothstep(0.12, 0.55, n.y)));
+        c = lerp(c, border.rgb * 0.8, blades_in(-1.0 - d, px));
+        return float4(c, 1.0) * (cover * color.a);
+    }
+    // Round button: brightest low in the middle, dark rim, a white cap of light. uv.y = 1 when off.
+    float2 q = local / max(hs, float2(1.0, 1.0));
+    float r = length(q);
+    float3 c = lerp(color.rgb * 1.12, color.rgb * 0.62, smoothstep(0.25, 1.0, length(q - float2(0.0, 0.28))));
+    float2 cap = float2(q.x / 0.80, (q.y + 0.52) / 0.42);
+    c = lerp(c, white, 0.72 * (1.0 - smoothstep(0.35, 1.05, length(cap))));
+    c = lerp(c, color.rgb * 0.38, 0.75 * smoothstep(0.86, 1.0, r));
+    float grey = dot(c, float3(0.3333, 0.3333, 0.3333));
+    c = lerp(c, float3(grey, grey, grey) * 0.4 + 0.42, uv.y);
+    return float4(saturate(c), 1.0) * (cover * color.a);
+}
+// ── end of blades ──
 // A subagent's face: shader.metal's kind 23, line for line.
 // hash_u32 and hash_unit of pseudo_random.odin, bit for bit.
 STATIC uint hash_u32(uint h) {
@@ -720,6 +918,7 @@ STATIC float4 shade(float2 local, float2 screen, float2 uv, float2 half_size, fl
     if (kind > 19.5 && kind < 20.5) return breath(local, half_size, uv, color, border, shape, pixel);
     if (kind > 31.5 && kind < 32.5) return copy_sheen(local, half_size, uv, color.a, shape.x, shape.y);
     if (kind > 32.5 && kind < 36.5 && uv.x > 19.5) return ios6_shade(uv.x, uv.y, local, half_size, screen, color, border, shape.x, shape.y);
+    if (kind > 36.5 && kind < 37.5) return blades(local, half_size, uv, color, border, shape.xyz, max(fwidth(local.y), 0.01));
     if (kind > 32.5 && kind < 33.5) { // OS skin surface pattern (skin.odin, kind 33)
         float2 sz = max(half_size * 2.0, float2(1.0, 1.0));
         float2 n = saturate((local + half_size) / sz);

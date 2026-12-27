@@ -1328,7 +1328,7 @@ prt_pr_extra :: proc(w: ^Workspace_Inspect_State, th: ^Theme, buf: []u8) -> (str
 	switch string(w.pr_merge_buf[:w.pr_merge_len]) {
 	case "CONFLICTING":
 		mrg = "Conflicts"
-		col = rgba_hex(0xEF4444)
+		col = skin_danger()
 	case "MERGEABLE":
 		mrg = "Mergeable"
 	}

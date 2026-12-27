@@ -498,7 +498,7 @@ keys_settings_draw :: proc(dl: ^Draw_List, app: ^App_State, pane: Rect, th: ^The
 	if len(k.problems) > 0 {
 		for p in k.problems {
 			txt := keys_problem_text(p, loc)
-			col := p.kind == .Conflict ? th.text_secondary : rgba_hex(0xEF4444)
+			col := p.kind == .Conflict ? th.text_secondary : skin_danger()
 			draw_text_ellipsized(dl, txt, x, Rect{x, y, w, 20}, w, 12.5, col, .Regular)
 			tip(Rect{x, y, min(w, measure_text(txt, 12.5, .Regular)), 20}, txt, "", int(p.line) * 16 + int(p.kind), !live)
 			y += 22

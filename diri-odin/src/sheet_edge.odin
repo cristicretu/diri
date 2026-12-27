@@ -40,6 +40,7 @@ sheet_round_fills :: proc(dl: ^Draw_List, q0: i32, inside: Rect) {
 
 // A web page's place: off the dividers (seams.odin) and inside the outline.
 sheet_page_rect :: proc(page, sheet: Rect, width, height: f32) -> Rect {
+	if active_skin_spec().footer_band > 0.5 do return page // it is held off every edge already (skin_blades.odin)
 	return rect_intersect(seam_page_rect(page, sheet), sheet_inside(sheet, width, height))
 }
 

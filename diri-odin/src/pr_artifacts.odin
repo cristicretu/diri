@@ -609,7 +609,7 @@ pr_artifact_viewer_draw :: proc(dl: ^Draw_List, app: ^App_State, width, height: 
 		return
 	}
 	if v.err_len > 0 {
-		draw_text_center(dl, string(v.err_buf[:v.err_len]), v.body_r, 12.5, rgba_hex(0xEF4444), .Regular)
+		draw_text_center(dl, string(v.err_buf[:v.err_len]), v.body_r, 12.5, skin_danger(), .Regular)
 		v.scroll.content_h = v.body_r.h
 		return
 	}

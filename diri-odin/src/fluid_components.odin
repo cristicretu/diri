@@ -1067,6 +1067,8 @@ draw_ff_input_message :: proc(
 		if use_glass do glass_surface_end(dl, glass_tok)
 	}
 	if part == .Box do return
+	row_th := skin_footer_theme(th, g.model) // skin_blades.odin
+	th := &row_th
 
 	// Settings row under the box: model chip on the left, "+" and mic/dictation on the right;
 	// composer_footer_draw fills the span between them (permissions, schedule, context meter).

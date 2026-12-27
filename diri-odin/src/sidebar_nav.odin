@@ -264,7 +264,7 @@ sidebar_nav_draw :: proc(dl: ^Draw_List, app: ^App_State, nr: Sidebar_Nav_Rects,
 	defer dl.clip = old
 
 	interactive := !blocked && app.sidebar_open && !app.resizing_sidebar && !sb_drag_active(&app.sb_drag)
-	disabled_ink := th.text_muted
+	disabled_ink := skin_titlebar_fg(th, th.text_muted)
 	disabled_ink[3] *= 0.36
 
 	draw_btn :: proc(
@@ -297,7 +297,7 @@ sidebar_nav_draw :: proc(dl: ^Draw_List, app: ^App_State, nr: Sidebar_Nav_Rects,
 				}
 				return
 			}
-			ink := active ? skin_primary_btn_fg(th) : (!enabled ? disabled_ink : rgba_hex(0x181818))
+			ink := active ? skin_primary_btn_fg(th) : (!enabled ? disabled_ink : skin_titlebar_fg(th, rgba_hex(0x181818)))
 			draw_ui_icon(dl, icon, r.x + r.w * 0.5, r.y + r.h * 0.5, sz, ink)
 			return
 		}

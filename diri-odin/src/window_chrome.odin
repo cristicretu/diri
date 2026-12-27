@@ -316,11 +316,11 @@ CAPTION_GAP :: f32(8.0)
 // run away after a click. Window coordinates.
 sidebar_toggle_x :: proc(side: Sidebar_Side, width: f32) -> f32 {
 	if side == .Left {
-		if chrome_mac() do return chrome_left_clear()
+		if chrome_mac() do return max(chrome_left_clear(), skin_frame_left(width) + (skin_frame_left(width) > 0 ? 8.0 : 0.0))
 		lane := chrome_left_lane()
 		return lane > 0 ? lane + 6 : 10
 	}
-	lane := chrome_right_lane()
+	lane := max(chrome_right_lane(), skin_frame_right(width))
 	return width - lane - (lane > 0 ? 6 : 10) - 28
 }
 

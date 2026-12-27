@@ -940,7 +940,7 @@ mcpx_settings_draw :: proc(dl: ^Draw_List, app: ^App_State, pane: Rect, th: ^The
 			case .Rename:   lbl = mtr(loc, .Rename)
 			case .Key:      lbl = mtr(loc, len(s.command) > 0 ? .Set_Env : .Set_Key)
 			case .Sign_Out: lbl = mtr(loc, .Sign_Out)
-			case .Remove:   lbl, col = mtr(loc, .Remove), rgba_hex(0xEF4444)
+			case .Remove:   lbl, col = mtr(loc, .Remove), skin_danger()
 			}
 			draw_text_ellipsized(dl, lbl, ir.x + 10, ir, w - 24, 13.0, col, .Regular)
 		}

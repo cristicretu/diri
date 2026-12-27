@@ -272,7 +272,7 @@ ws_pop_draw_button :: proc(dl: ^Draw_List, app: ^App_State, r: Rect, hov, open: 
 	if !skin_draw_button(dl, br, 6.0, th, .Toolbar_Icon, hov, open, -1.0) {
 		if hov || open do draw_rect(dl, r, th.hover_fill, 7.0)
 	}
-	col := is_classic ? rgba_hex(0x000000) : ((hov || open || theme_skin(th).button_style != .Flat) ? th.text : th.text_muted)
+	col := is_classic ? rgba_hex(0x000000) : ((hov || open || theme_skin(th).button_style != .Flat) ? skin_titlebar_fg(th, th.text) : skin_titlebar_fg(th, th.text_muted))
 	icon := UI_Icon.Folder
 	tip := WS_POP_TIP_FOLDER[app.locale]
 	if p.plan.git {
@@ -291,7 +291,7 @@ ws_pop_draw_button :: proc(dl: ^Draw_List, app: ^App_State, r: Rect, hov, open: 
 		cue := proc_res_format_runaway_cue(p.proc_res.rss_bytes, p.proc_res.cpu_pct, p.proc_res.runaway_kind, cbuf[:])
 		tip = fmt.bprintf(tip_buf[:], "%s (%s)", proc_res_row_label(p.proc_res.runaway_kind), cue)
 		if !is_classic {
-			col = (p.proc_res.runaway_kind == .Rss || p.proc_res.runaway_kind == .Both) ? rgba_hex(0xEF4444) : rgba_hex(0xF59E0B)
+			col = (p.proc_res.runaway_kind == .Rss || p.proc_res.runaway_kind == .Both) ? skin_danger() : rgba_hex(0xF59E0B)
 		}
 	}
 	icx := is_classic ? (br.x + br.w * 0.5) : (r.x + r.w * 0.5)
@@ -302,9 +302,9 @@ ws_pop_draw_button :: proc(dl: ^Draw_List, app: ^App_State, r: Rect, hov, open: 
 	if (p.plan.process && p.proc_res.runaway) || links > 0 || (p.plan.git && (wi.has_pr || wi.additions > 0 || wi.deletions > 0)) {
 		dot_col := th.status_active
 		if p.plan.process && p.proc_res.runaway {
-			dot_col = (p.proc_res.runaway_kind == .Rss || p.proc_res.runaway_kind == .Both) ? rgba_hex(0xEF4444) : rgba_hex(0xF59E0B)
+			dot_col = (p.proc_res.runaway_kind == .Rss || p.proc_res.runaway_kind == .Both) ? skin_danger() : rgba_hex(0xF59E0B)
 		} else if p.plan.git && wi.pr_checks_failed > 0 {
-			dot_col = rgba_hex(0xEF4444)
+			dot_col = skin_danger()
 		}
 		draw_rect(dl, Rect{r.x + r.w - 7.5, r.y + 4.5, 4.5, 4.5}, dot_col, 2.25)
 	}
@@ -348,7 +348,7 @@ ws_pop_draw :: proc(dl: ^Draw_List, app: ^App_State, p: ^Ws_Pop, pr: Rect, arts:
 			case .Failing:
 				fbuf: [32]u8
 				lbl := l.checks_failed > 0 ? fmt.bprintf(fbuf[:], "%d checks failed", l.checks_failed) : "Checks failing"
-				draw_text_ellipsized(dl, lbl, cx, sub_r, chk_w, 11.0, rgba_hex(0xEF4444), .Regular)
+				draw_text_ellipsized(dl, lbl, cx, sub_r, chk_w, 11.0, skin_danger(), .Regular)
 			case .Pending:
 				pbuf: [32]u8
 				lbl := l.checks_pending > 0 ? fmt.bprintf(pbuf[:], "%d checks running", l.checks_pending) : "Checks running"
@@ -402,7 +402,7 @@ ws_pop_draw :: proc(dl: ^Draw_List, app: ^App_State, p: ^Ws_Pop, pr: Rect, arts:
 			chk_w := min(130, sub_r.x + sub_r.w - x_w - cx)
 			if wi.pr_checks_failed > 0 {
 				fbuf: [32]u8
-				draw_text_ellipsized(dl, fmt.bprintf(fbuf[:], "%d checks failed", wi.pr_checks_failed), cx, sub_r, chk_w, 11.0, rgba_hex(0xEF4444), .Regular)
+				draw_text_ellipsized(dl, fmt.bprintf(fbuf[:], "%d checks failed", wi.pr_checks_failed), cx, sub_r, chk_w, 11.0, skin_danger(), .Regular)
 			} else if wi.pr_checks_pend > 0 {
 				pbuf: [32]u8
 				draw_text_ellipsized(dl, fmt.bprintf(pbuf[:], "%d checks running", wi.pr_checks_pend), cx, sub_r, chk_w, 11.0, rgba_hex(0xF59E0B), .Regular)
@@ -444,7 +444,7 @@ ws_pop_draw :: proc(dl: ^Draw_List, app: ^App_State, p: ^Ws_Pop, pr: Rect, arts:
 					ex := ar.x + ar.w + 8
 					ew := pr.x + pr.w - 12 - ex
 					if ew > 24 {
-						draw_text_ellipsized(dl, string(g_pr_approve.err_buf[:g_pr_approve.err_len]), ex, ar, ew, 11.0, rgba_hex(0xEF4444), .Regular)
+						draw_text_ellipsized(dl, string(g_pr_approve.err_buf[:g_pr_approve.err_len]), ex, ar, ew, 11.0, skin_danger(), .Regular)
 					}
 				}
 			case .Armed:
@@ -541,7 +541,7 @@ ws_pop_draw :: proc(dl: ^Draw_List, app: ^App_State, p: ^Ws_Pop, pr: Rect, arts:
 			dstr := fmt.bprintf(dbuf[:], "-%d", wi.deletions)
 			astr := fmt.bprintf(abuf[:], "+%d", wi.additions)
 			dw := measure_text(dstr, 11.5, .Mono)
-			draw_text_right(dl, dstr, ch_r, 6.0, 11.5, rgba_hex(0xEF4444), .Mono)
+			draw_text_right(dl, dstr, ch_r, 6.0, 11.5, skin_danger(), .Mono)
 			draw_text_right(dl, astr, ch_r, dw + 14.0, 11.5, th.status_active, .Mono)
 			stats_w = dw + 8.0 + measure_text(astr, 11.5, .Mono)
 		}
@@ -590,7 +590,7 @@ ws_pop_draw :: proc(dl: ^Draw_List, app: ^App_State, p: ^Ws_Pop, pr: Rect, arts:
 	if p.plan.process {
 		r := p.proc_r
 		pr_s := p.proc_res
-		warn_col := (pr_s.runaway_kind == .Rss || pr_s.runaway_kind == .Both) ? rgba_hex(0xEF4444) : rgba_hex(0xF59E0B)
+		warn_col := (pr_s.runaway_kind == .Rss || pr_s.runaway_kind == .Both) ? skin_danger() : rgba_hex(0xF59E0B)
 		icon := pr_s.runaway ? UI_Icon.Alert_Circle : UI_Icon.Activity
 		icon_col := pr_s.runaway ? warn_col : th.text_muted
 		lbl_col := pr_s.runaway ? warn_col : th.text_secondary
@@ -613,7 +613,7 @@ ws_pop_draw :: proc(dl: ^Draw_List, app: ^App_State, p: ^Ws_Pop, pr: Rect, arts:
 			if shov {
 				if !skin_draw_menu_row(dl, sr, th, true, 8.0) do draw_rect(dl, sr, th.hover_fill, 8.0)
 			}
-			scol := shov ? skin_selection_fg(th, true, rgba_hex(0xEF4444)) : rgba_hex(0xEF4444)
+			scol := shov ? skin_selection_fg(th, true, skin_danger()) : skin_danger()
 			draw_ui_icon(dl, .X_Close, sr.x + 14, sr.y + 14, 12.5, scol)
 			draw_text_ellipsized(dl, "Stop process", sr.x + 28, sr, sr.w - 38, 12.5, scol, .Medium)
 		}

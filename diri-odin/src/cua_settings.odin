@@ -592,7 +592,7 @@ cua_settings_draw :: proc(app: ^App_State, dl: ^Draw_List, pane: Rect, th: ^Them
 	when ODIN_OS == .Darwin {
 		if button := settings_cua_action(app); len(button) > 0 {
 			line, col := tr(loc, .Tip_Computer_Use), th.text_muted
-			if err := computer_use_error(&app.computer_use); app.computer_use.status == .Error && len(err) > 0 do line, col = err, rgba_hex(0xEF4444)
+			if err := computer_use_error(&app.computer_use); app.computer_use.status == .Error && len(err) > 0 do line, col = err, skin_danger()
 			v.install_r = row(dl, x, y, w, cstr(loc, .Helper), line, "", button, col, th, mx, my, live)
 			cua_skills_settings_hide()
 			return
@@ -639,7 +639,7 @@ cua_settings_draw :: proc(app: ^App_State, dl: ^Draw_List, pane: Rect, th: ^Them
 
 	// Browser first (works on every desktop, zero OS permissions or restarts needed).
 	line, bvalue, bbutton, bad := browser_row(&g_bext, loc)
-	v.browser_r = row(dl, x, y, w, cstr(loc, .Browser), line, bvalue, bbutton, bad ? rgba_hex(0xEF4444) : th.text_muted, th, mx, my, live && !g_bext.setting_up)
+	v.browser_r = row(dl, x, y, w, cstr(loc, .Browser), line, bvalue, bbutton, bad ? skin_danger() : th.text_muted, th, mx, my, live && !g_bext.setting_up)
 	line_at(dl, x, y, w, th)
 	y += CUA_SET_PITCH
 
@@ -666,7 +666,7 @@ cua_settings_draw :: proc(app: ^App_State, dl: ^Draw_List, pane: Rect, th: ^Them
 		line_at(dl, x, y, w, th)
 		y += CUA_SET_PITCH
 		rline, rvalue, rbutton, rbad := reflex_row(&g_reflex_set, loc)
-		v.reflex_r = row(dl, x, y, w, cstr(loc, .Reflex), rline, rvalue, rbutton, rbad ? rgba_hex(0xEF4444) : th.text_muted, th, mx, my, live && !g_reflex_set.install_in_flight)
+		v.reflex_r = row(dl, x, y, w, cstr(loc, .Reflex), rline, rvalue, rbutton, rbad ? skin_danger() : th.text_muted, th, mx, my, live && !g_reflex_set.install_in_flight)
 	}
 	when HAS_DEVICE_HUB_MUTE {
 		line_at(dl, x, y, w, th)
@@ -675,7 +675,7 @@ cua_settings_draw :: proc(app: ^App_State, dl: ^Draw_List, pane: Rect, th: ^Them
 		v.mute_dh_r = sw_r
 		merr := cua_device_hub_mute_error()
 		mline := len(merr) > 0 ? merr : cstr(loc, .Mute_Device_Hub_Why)
-		mcol := len(merr) > 0 ? rgba_hex(0xEF4444) : th.text_muted
+		mcol := len(merr) > 0 ? skin_danger() : th.text_muted
 		right := w - 50.0
 		draw_text_ellipsized(dl, cstr(loc, .Mute_Device_Hub), x, Rect{x, y, right, 20}, right, 13.5, th.text, .Regular)
 		draw_text_ellipsized(dl, mline, x, Rect{x, y + 21, right, 18}, right, 12.5, mcol, .Regular)

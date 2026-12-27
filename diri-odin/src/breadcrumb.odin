@@ -246,7 +246,7 @@ bc_draw_crumb :: proc(dl: ^Draw_List, c: ^Bc_Crumb, m: Bc_Metrics, th: ^Theme, l
 		label := c.label
 		if c.cut && c.agent >= 0 && int(c.agent) < g_app.agent_count do label = split_short_name(&g_app, int(c.agent), label, c.text_w, m.text_pt, style) // split_motion.odin
 		if !dimmed do col = skin_title_fg(th, col)
-		if (sp.titlebar_halo || sp.centered_titles) && !dimmed {
+		if (sp.titlebar_halo || sp.centered_titles || sp.chrome_material == .Blades) && !dimmed {
 			skin_draw_etched_text(dl, label, c.r.x + m.pad, c.r, c.text_w, m.text_pt, col, style, th)
 		} else {
 			draw_text_ellipsized(dl, label, c.r.x + m.pad, c.r, c.text_w, m.text_pt, col, style)

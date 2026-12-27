@@ -378,7 +378,7 @@ mem_pressure_layout :: proc(sg: ^Sidebar_Geom) {
 }
 
 mem_level_color :: proc(level: Mem_Pressure_Level) -> Color {
-	return level == .Critical ? rgba_hex(0xEF4444) : rgba_hex(0xF59E0B)
+	return level == .Critical ? skin_danger() : rgba_hex(0xF59E0B)
 }
 
 mem_level_title :: proc(level: Mem_Pressure_Level, loc: Locale) -> string {
@@ -454,10 +454,10 @@ mem_pressure_draw_popup :: proc(dl: ^Draw_List, app: ^App_State, th: ^Theme, r: 
 		stop_r := Rect{row_r.x + row_r.w - stop_w - 4, row_r.y + 4, stop_w, 22.0}
 		shov := !blocked && rect_contains(stop_r, mx, my)
 		if shov {
-			red := rgba_hex(0xEF4444)
+			red := skin_danger()
 			draw_rect(dl, stop_r, Color{red[0], red[1], red[2], th.dark ? 0.16 : 0.10}, 6.0)
 		}
-		draw_text_center(dl, stop_lbl, stop_r, 11.5, shov ? rgba_hex(0xEF4444) : th.text_muted, .Medium)
+		draw_text_center(dl, stop_lbl, stop_r, 11.5, shov ? skin_danger() : th.text_muted, .Medium)
 
 		move_r: Rect
 		right_limit := stop_r.x - 6
