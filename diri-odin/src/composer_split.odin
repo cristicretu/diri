@@ -19,6 +19,7 @@ COMPOSER_META_H       :: f32(24)
 COMPOSER_META_TOTAL   :: COMPOSER_META_GAP + COMPOSER_META_H
 COMPOSER_META_BTN_GAP :: f32(4)  // gap between "+" and mic on the meta row
 COMPOSER_TEXT_GAP     :: f32(6)  // text to the right-hand buttons
+COMPOSER_KEY_GAP      :: f32(18) // the same to a keycap skin's Send, whose cell reaches further than its cap
 COMPOSER_HEIGHT_DUR   :: f32(0.22)
 
 composer_btn_h :: proc(tier: Size_Tier) -> f32 {return tier == .Compact ? 28.0 : 32.0}
@@ -76,7 +77,11 @@ composer_text_inset_l :: proc(btn_h: f32) -> f32 {
 // Room the right-hand button inside the box takes, from the box's right edge: Send, Stop, or
 // Queue/Steer all share the one slot, so the draft's width never shifts when a turn starts or ends.
 composer_text_inset_r :: proc(btn_h: f32) -> f32 {
-	return COMPOSER_PAD + btn_h + COMPOSER_TEXT_GAP
+	return COMPOSER_PAD + btn_h + composer_text_gap()
+}
+
+composer_text_gap :: proc() -> f32 {
+	return skin_spec(g_app.skin).button_style == .Keycap ? COMPOSER_KEY_GAP : COMPOSER_TEXT_GAP
 }
 
 // Width the draft wraps at in a composer `col_w` wide: the box sizes itself with this, so it must

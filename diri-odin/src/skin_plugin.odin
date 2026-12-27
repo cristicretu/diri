@@ -216,6 +216,7 @@ skin_plugin_parse :: proc(plugin_id, fallback_name: string, data: []u8) -> (spec
 	if len(name) == 0 do name = plugin_id
 	spec.name = name
 	spec.ui_font = plugin_clean_text(json_obj_str(obj, "ui_font"), 64)
+	spec.ui_font_light = json_obj_bool(obj, "ui_font_light", false)
 	if sv, has_sv := obj["screensaver"]; has_sv {
 		s, is_s := sv.(json.String)
 		if !is_s do return {}, {}, false, "skin.json: \"screensaver\" must be a string"
@@ -234,6 +235,7 @@ skin_plugin_parse :: proc(plugin_id, fallback_name: string, data: []u8) -> (spec
 	spec.always_scrollbars = json_obj_bool(obj, "always_scrollbars", false)
 	spec.etched_chrome_text = json_obj_bool(obj, "etched_chrome_text", false)
 	spec.pulse_primary_btn = json_obj_bool(obj, "pulse_primary_btn", false)
+	spec.one_accent = json_obj_bool(obj, "one_accent", false)
 
 	if mats, has := obj["materials"]; has {
 		mo, is_mo := mats.(json.Object)
@@ -269,6 +271,13 @@ skin_plugin_parse :: proc(plugin_id, fallback_name: string, data: []u8) -> (spec
 		}
 	}
 
+	// A field of its own, not a value in "materials": versions without it then fall back to the
+	// material named there instead of refusing the skin.
+	if json_obj_bool(obj, "keycaps", false) {
+		spec.button_style = .Keycap
+		spec.traffic_style = .Keycap
+	}
+
 	if radii, has := obj["radii"]; has {
 		ro, is_ro := radii.(json.Object)
 		if !is_ro do return {}, {}, false, "skin.json: \"radii\" must be an object"
@@ -283,6 +292,10 @@ skin_plugin_parse :: proc(plugin_id, fallback_name: string, data: []u8) -> (spec
 		spec.row_radius = clamp(json_obj_f32(ro, "row", spec.row_radius), -1, 24)
 		spec.group_radius = clamp(json_obj_f32(ro, "group", spec.group_radius), 0, 24)
 		spec.pane_radius = clamp(json_obj_f32(ro, "pane", spec.pane_radius), 0, 24)
+		if _, has_max := ro["max"]; has_max {
+			spec.has_radius_cap = true
+			spec.radius_cap = clamp(json_obj_f32(ro, "max", 0), 0, 24)
+		}
 	}
 
 	if met, has := obj["metrics"]; has {
@@ -426,6 +439,8 @@ skin_plugin_parse :: proc(plugin_id, fallback_name: string, data: []u8) -> (spec
 	spec.hover_top = Color{spec.selection_top[0], spec.selection_top[1], spec.selection_top[2], 0.14}
 	spec.hover_bot = spec.hover_top
 	spec.hover_border = Color{spec.selection_top[0], spec.selection_top[1], spec.selection_top[2], 0.38}
+	spec.accent = pal.primary_bg
+	if spec.one_accent do pal.primary_bg = pal.text // filled buttons are gray too: the accent only marks
 	spec.primary_btn_fg = spec.button_style == .Classic_3D_Bevel ? pal.text : pal.primary_fg
 
 	return spec, pal, true, ""

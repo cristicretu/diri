@@ -108,6 +108,20 @@ processes. Enabled skin plugins appear automatically in **Settings > Appearance 
 be toggled on/off in **Settings > Plugins**). `plugins/windows-95-classic` is the built-in reference
 skin plugin.
 
+These fields of `skin.json` apply to the whole window, so screens need no code of their own to follow
+them (`src/skin_rules.odin`):
+
+| Field | What it does |
+| --- | --- |
+| `radii.max` | No corner is rounder than this many points. Circles stay circles. |
+| `one_accent` | Everything is drawn in grays, except that errors, destructive actions, Send and `status_waiting` use `primary_bg`. Filled buttons use `text`. Images, terminal output and colors people pick for a project keep their own. |
+| `keycaps` | Buttons are round caps on square cells, and so are the window's own buttons. Send is a cell of its own at the end of the message box. Colors: `bevel_hi` for the lit edge, `bevel_hi_inner` for the cap, `bevel_lo_inner` for the cell and `bevel_lo` for the gap. Replaces `materials.button` and `materials.traffic`. |
+| `flush_sheet` | With `"chrome": "flat"`, the bar on top and the deck under the composer are filled with `chrome_bg` from edge to edge, each with a line in `divider`. On unless it is `false`, which keeps the content on a rounded sheet with a margin. |
+| `ui_font_light` | Uses the light weight of `ui_font` for text that isn't bold. macOS only. |
+
+A Diri that doesn't know a field ignores it, but refuses a skin with a `materials` value it doesn't
+know. Name a material every version has there, and add new looks as fields.
+
 ## Tests
 
 `src/plugin_tests.odin` starts real plugin processes. `test_plugin_that_hangs_leaves_the_window_alone`

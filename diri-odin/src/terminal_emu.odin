@@ -2921,6 +2921,8 @@ draw_terminal_pane :: proc(
 
 	old := clip_push(dl, vp)
 	defer dl.clip = old
+	own := skin_own_colors_begin(dl) // programs choose their colors; the skin sets the 16 they start from
+	defer skin_own_colors_end(dl, own)
 
 	// Subtle OSC 9;4 progress bar along the top edge of the terminal viewport
 	if !g_term_draw_keep_size && (ts.osc_progress_state == 1 || ts.osc_progress_state == 2 || ts.osc_progress_state == 3) {

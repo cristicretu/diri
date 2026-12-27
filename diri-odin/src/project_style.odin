@@ -206,6 +206,8 @@ project_style_letter :: proc(lbl: string, buf: ^[8]u8) -> string {
 
 // Draws `st` as a tile of side `size` centred on (cx, cy). False for the automatic style.
 project_style_draw :: proc(dl: ^Draw_List, st: Project_Style, label: string, cx, cy, size: f32, th: ^Theme, alpha: f32 = 1.0) -> bool {
+	own := skin_own_colors_begin(dl) // the color was picked for this project (skin_rules.odin)
+	defer skin_own_colors_end(dl, own)
 	if st == {} do return false
 	r := Rect{cx - size * 0.5, cy - size * 0.5, size, size}
 	if st.color > 0 {
@@ -497,6 +499,8 @@ project_style_popover_draw :: proc(dl: ^Draw_List, app: ^App_State, th: ^Theme, 
 	eff := project_style_effective(app, root)
 	label := string(p.label[:p.label_n])
 
+	own := skin_own_colors_begin(dl) // the choices show the colors they are (skin_rules.odin)
+	defer skin_own_colors_end(dl, own)
 	// Background colours: "none" is an empty ring.
 	for i in 0 ..< PS_ITEM_GLYPH0 {
 		ir := project_style_item_rect(r, i)

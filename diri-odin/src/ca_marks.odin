@@ -83,6 +83,8 @@ ca_mark_record :: proc(dl: ^Draw_List, q0: i32, cx, cy, dot, gap, speed: f32, co
 		if dl.count > q0 do g_ca_marks_unhosted += 1
 		return
 	}
+	color := color
+	if g_skin_rules.one_accent do color = skin_accent_color(color, g_skin_rules.accent) // as draw_push did for its quads
 	g_ca_marks[g_ca_mark_count] = Ca_Mark{cx = cx, cy = cy, dot = dot, gap = gap, color = color, speed = speed, pattern = pattern, q0 = q0, q1 = dl.count, dl = uintptr(dl), key = g_ca_mark_key}
 	g_ca_mark_count += 1
 }

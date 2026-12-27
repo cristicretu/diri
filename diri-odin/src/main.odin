@@ -4674,6 +4674,7 @@ app_frame :: proc "c" (
 	if g_app.onboarding.active {
 		{
 			th := theme_current(&g_app)
+			skin_rules_frame_begin(&th) // skin_rules.odin
 			out_bg_rgba^ = th.surfaces[0]
 			out_dark_chrome^ = th.dark
 			dl := Draw_List{quads = out_quads, cap = max_quads}
@@ -4696,6 +4697,7 @@ app_frame :: proc "c" (
 		out_bg_rgba^ = {0, 0, 0, 1}
 		out_dark_chrome^ = true
 		dl := Draw_List{quads = out_quads, cap = max_quads}
+		g_skin_rules = {} // the screensaver is its own picture
 		diri_os_browser_hide_all()
 		_ = ss_draw(&dl, width, height, dt)
 		composer_blur_frame_end()
@@ -7056,6 +7058,7 @@ app_frame :: proc "c" (
 	// ── Step All Springs & Compute Animated Geometry ─────────────────────────
 	canvas_apply_pending(&g_app, cfr) // canvas.odin: ⌥⌘- / ⌥⌘= / ⌥⌘0 and the palette
 	th := theme_current(&g_app)
+	skin_rules_frame_begin(&th) // skin_rules.odin
 	out_bg_rgba^ = th.surfaces[0]
 	out_dark_chrome^ = th.dark
 
@@ -7471,7 +7474,7 @@ app_frame :: proc "c" (
 		sb_fa, sb_aa := draw_sidebar_contents(&dl, &pinned_sg, &g_app, &th, sm, mx, my, blocked, dt)
 		anim |= sb_fa
 		ambient_anim |= sb_aa
-		if sp := theme_skin(&th); sp.chrome_material != .Flat && sp.flush_sheet {
+		if sp := theme_skin(&th); skin_flush_chrome(&th) {
 			div_x := g_app.sidebar_side == .Left ? lay.sidebar_clip_r.x + lay.sidebar_clip_r.w - 1.0 : lay.sidebar_clip_r.x
 			if sp.chrome_material == .Classic_Bevel {
 				// Sunken 2px left bevel lip (#808080 outer + #000000 inner) matching the top lip of the white content well
@@ -7479,7 +7482,7 @@ app_frame :: proc "c" (
 				draw_rect(&dl, Rect{div_x - 1.0, div_y, 1.0, max(0, height - div_y)}, sp.bevel_lo_inner)
 				draw_rect(&dl, Rect{div_x, div_y + 1.0, 1.0, max(0, height - div_y - 1.0)}, sp.bevel_lo)
 			} else {
-				div_y := skin_has_glass_frame(&th) ? hdr_h : f32(0)
+				div_y := skin_has_glass_frame(&th) || skin_flat_deck(sp) ? hdr_h : f32(0)
 				draw_rect(&dl, Rect{div_x, div_y, 1.0, max(0, lay.sidebar_clip_r.h - div_y)}, sp.divider)
 			}
 		}
@@ -7752,7 +7755,7 @@ app_frame :: proc "c" (
 				anim |= toolbar_pane_header(&dl, &g_app, pi, ai, bc_x, bc_right, pr.y, hdr_h, is_foc, false, &th, mx, my, blocked, dt)
 
 				// Bottom composer per pane (focused pane = full interactive composer; unfocused = quiet clickable card)
-				if sp_sk := theme_skin(&th); sp_sk.chrome_material != .Flat && sp_sk.flush_sheet {
+				if sp_sk := theme_skin(&th); skin_flush_chrome(&th) {
 					tray_y := min(p_comp.y - 8.0, p_vp.y + p_vp.h)
 					tray_r := Rect{pr.x, tray_y, pr.w, max(0, pr.y + pr.h - tray_y)}
 					_ = skin_draw_chrome_backdrop(&dl, tray_r, &th)
@@ -8057,7 +8060,7 @@ app_frame :: proc "c" (
 
 			// Classic bottom chrome tray (Aqua pinstripes / Win95 bevel bar) drawn behind any docked waiting line,
 			// approval/ask cards, and composer so its divider never slices through text above the composer.
-			if !is_home && theme_skin(&th).chrome_material != .Flat && theme_skin(&th).flush_sheet {
+			if !is_home && skin_flush_chrome(&th) {
 				tray_y := min(comp_r.y, comp_stack_top) - 12.0
 				tray_r := Rect{chat_sheet.x, tray_y, chat_sheet.w, max(0, sheet.y + sheet.h - tray_y)}
 				_ = skin_draw_chrome_backdrop(&dl, tray_r, &th)
@@ -9084,6 +9087,7 @@ app_frame :: proc "c" (
 
 	if g_ss.on { // screensaver.odin: fading in over the app
 		diri_os_browser_hide_all()
+		g_skin_rules = {} // the screensaver is its own picture
 		_ = ss_draw(&dl, width, height, dt)
 		anim = true // working marks drawn as quads, under the black, not as layers over it
 	}

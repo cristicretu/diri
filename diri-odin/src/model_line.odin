@@ -1707,7 +1707,7 @@ mln_draw_level :: proc(dl: ^Draw_List, g: Mln_Row_Geo, box: Rect, cur: int, pt: 
 // Returns the width it took.
 @(private = "file")
 mln_draw_name :: proc(dl: ^Draw_List, n: Model_Name, x0: f32, box: Rect, max_w: f32, col, dim: Color, th: ^Theme) -> (w: f32) {
-	x, room := x0, max_w
+	x, room := x0, max_w + 0.01 // often the name's own width, less what rounding took: enough not to cut it
 	ver_w := len(n.ver) > 0 ? MLN_VER_GAP + measure_text(n.ver, MLN_PT, .Regular) : 0
 	if room - ver_w < min(40, measure_text(n.name, MLN_PT, .Regular) - 1) do ver_w = 0 // the name is what it is known by
 	w = draw_text_ellipsized(dl, n.name, x, box, max(0, room - ver_w), MLN_PT, col, .Regular)

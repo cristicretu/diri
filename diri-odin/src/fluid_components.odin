@@ -218,6 +218,7 @@ draw_ff_thinking_indicator :: proc(
 
 // Brand-accurate tint for each official SVG agent & captured-link brand logo
 agent_logo_tint :: proc(logo_id: Logo_Kind, th: ^Theme) -> Color {
+	if skin_one_accent(th) do return th.text
 	switch logo_id {
 	case .Claude: return Color{0.85, 0.47, 0.34, 1.0}
 	case .Gemini: return Color{0.31, 0.56, 0.98, 1.0}
@@ -818,13 +819,15 @@ draw_ff_input_message :: proc(
 	send_r = g.send
 	if part != .Row {
 		level := th.dark ? 2 : 3
-		rad := COMPOSER_RADIUS
+		rad := skin_input_radius(th, COMPOSER_RADIUS)
 		use_glass := part == .All && glass_enabled() && !glass_workspace_covered() && field == &g_app.composer_field
 		glass_tok: Glass_Token
 		if use_glass {
 			glass_tok = glass_surface_begin(dl, GLASS_ID_COMPOSER, box, rad, interactive = true, merge_group = 1)
 		} else if !skin_draw_input_well(dl, box, rad, th, focused) {
-			if th.dark {
+			if sk := theme_skin(th); sk.button_style == .Keycap {
+				draw_rect(dl, rect_inset(box, -1), sk.bevel_lo, rad + 1) // set into the case, with the gap the keys have
+			} else if th.dark {
 				draw_shadow(dl, box, rad, 10.0, 2.0, Color{0, 0, 0, 0.14})
 			} else {
 				draw_shadow(dl, box, rad, 14.0, 3.0, Color{0, 0, 0, 0.045})
@@ -1007,7 +1010,7 @@ draw_ff_input_message :: proc(
 		if field == &g_app.composer_field && g_composer_h.live && abs(r.h - g_composer_h.sp.value) < 0.5 {
 			text_h = max(text_h, text_h + g_composer_h.target_h - r.h)
 		}
-		input_r = Rect{text_x, text_y, max(40, left_edge_x - COMPOSER_TEXT_GAP - text_x), max(COMPOSER_LINE_H, text_h)}
+		input_r = Rect{text_x, text_y, max(40, left_edge_x - composer_text_gap() - text_x), max(COMPOSER_LINE_H, text_h)}
 		if field == &g_app.composer_field do g_composer_footer.text_r = input_r
 		if text_h > vis_h + 0.5 {
 			// Growing: the line on its way in rises out of a soft edge rather than from under the border.
@@ -1026,12 +1029,24 @@ draw_ff_input_message :: proc(
 		// across the turn; Esc stops even with a draft), else Send.
 		s_hov := !blocked && rect_contains(send_r, mx, my)
 		sr := rect_scale_center(send_r, send_scale > 0.05 ? send_scale : 1.0)
-		if field == &g_app.composer_field && sling_button_away() { // slingshot.odin
+		away := field == &g_app.composer_field && sling_button_away() // slingshot.odin
+		if skin_draw_send_key(dl, box, send_r, away ? 0 : send_scale > 0.05 ? send_scale : 1.0, th, s_hov) {
+			c := [2]f32{send_r.x + btn_h * 0.5, send_r.y + btn_h * 0.5}
+			if away {
+				// only the cell: the cap is with the pointer
+			} else if is_running && !has_text {
+				draw_rect(dl, Rect{c.x - 4.5, c.y - 4.5, 9, 9}, th.text, 1)
+			} else if has_text && field == &g_app.composer_field && sched_composer_is_armed(&g_app) {
+				draw_ui_icon(dl, .Clock, c.x, c.y, 15.0, skin_send_fg(th, true))
+			} else {
+				skin_draw_send_mark(dl, c, skin_send_fg(th, has_text))
+			}
+		} else if away {
 			draw_rect(dl, send_r, th.hover_fill, send_r.h * 0.5)
 		} else if is_running && !has_text {
 			if skin_draw_button(dl, sr, sr.h * 0.5, th, .Secondary, s_hov, false, -1.0) {
 				sq: f32 = 9.0
-				draw_rect(dl, Rect{send_r.x + (btn_h - sq) * 0.5, send_r.y + (btn_h - sq) * 0.5, sq, sq}, rgba_hex(0x222222), 1.5)
+				draw_rect(dl, Rect{send_r.x + (btn_h - sq) * 0.5, send_r.y + (btn_h - sq) * 0.5, sq, sq}, skin_btn_ink(th, rgba_hex(0x222222)), 1.5)
 			} else {
 				s_bg := s_hov ? mix_rgb(th.text, surface_color(th, level), 0.12, 1.0) : th.text
 				draw_rect(dl, sr, s_bg, sr.h * 0.5)
@@ -1115,7 +1130,7 @@ draw_ff_select_trigger :: proc(
 ) {
 	if skin_draw_button(dl, r, min(r.h * 0.5, 5.5), th, .Select_Cap, hovered, open, -1.0) {
 		draw_text_ellipsized(dl, value_label, r.x + 11, r, max(0, r.w - 34), 13.0, th.text, .Regular)
-		draw_chevron_down(dl, r.x + r.w - 11, r.y + r.h * 0.5, rgba_hex(0x0B1F3A), open)
+		draw_chevron_down(dl, r.x + r.w - 11, r.y + r.h * 0.5, skin_btn_ink(th, rgba_hex(0x0B1F3A)), open)
 		return
 	}
 	rad := r.h * 0.5

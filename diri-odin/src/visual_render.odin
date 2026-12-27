@@ -247,6 +247,7 @@ visual_bar_fill_color :: proc(tone: Visual_Tone, th: ^Theme) -> Color {
 
 visual_series_color :: proc(idx: int, s: Visual_Series, th: ^Theme) -> Color {
 	if s.has_tone do return visual_tone_color(s.tone, th)
+	if skin_one_accent(th) do return skin_series_gray(idx, th)
 	dark_pal := [6]Color{
 		rgba_hex(0x60A5FA), // blue
 		rgba_hex(0x4ADE80), // emerald

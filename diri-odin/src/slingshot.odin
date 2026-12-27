@@ -350,8 +350,13 @@ sling_draw_strands :: proc(dl: ^Draw_List, g: ^Sling, to: [2]f32, alpha: f32, th
 sling_draw_button :: proc(dl: ^Draw_List, g: ^Sling, off: [2]f32, tension: f32, th: ^Theme) {
 	c := sling_place(g) + off
 	r := g.btn.w * 0.5
-	draw_rect(dl, Rect{c.x - r, c.y - r, r * 2, r * 2}, th.primary_bg, r)
 	turn := math.atan2(-g.off.x, g.off.y) * wl_smooth(clamp(tension * 4, 0, 1)) // from straight up
+	if sp := theme_skin(th); sp.button_style == .Keycap {
+		skin_draw_cap(dl, c.x, c.y, r * 2, sp.bevel_hi_inner, sp.bevel_hi, sp.bevel_lo)
+		skin_draw_send_mark(dl, c, skin_send_fg(th, true), turn)
+		return
+	}
+	draw_rect(dl, Rect{c.x - r, c.y - r, r * 2, r * 2}, th.primary_bg, r)
 	sling_draw_arrow(dl, c, turn, th.primary_fg)
 }
 
