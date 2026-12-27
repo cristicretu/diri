@@ -1302,7 +1302,7 @@ dv_draw_mode_tabs :: proc(dl: ^Draw_List, th: ^Theme, v: ^Diff_View, r: Rect, mx
 	if toggle {
 		v.list_tog_r = Rect{x, r.y + (r.h - 26) * 0.5, 26, 26}
 		hov := !blocked && rect_contains(v.list_tog_r, mx, my)
-		tog_sk := skin_draw_button(dl, rect_inset(v.list_tog_r, 1.5), 5.0, th, .Toolbar_Icon, hov, false, -1.0)
+		tog_sk := skin_draw_button(dl, v.list_tog_r, 5.0, th, .Toolbar_Icon, hov, false, -1.0)
 		if !tog_sk && hov do draw_rect(dl, v.list_tog_r, th.hover_fill, 7)
 		draw_ui_icon(dl, .Layout_Left, x + 13, r.y + r.h * 0.5, 13, (hov || tog_sk) ? th.text : th.text_muted)
 		tip_hov(hov, v.list_tog_r, tip_tr(v.list_hidden ? .Tip_List_Show : .Tip_List_Hide))
@@ -1334,8 +1334,11 @@ dv_draw_mode_tabs :: proc(dl: ^Draw_List, th: ^Theme, v: ^Diff_View, r: Rect, mx
 		draw_text_centered_y(dl, lbl, tr.x + 10, tr, 12.5, skin_tab_fg(th, on, hov, on || hov ? th.text : th.text_secondary), .Regular)
 		if len(num) > 0 {
 			nr := Rect{tr.x + tr.w - 10 - nw, tr.y + 5, nw, tr.h - 10}
-			draw_rect(dl, nr, (tab_sk && on) ? Color{1, 1, 1, 0.24} : th.hover_fill, nr.h * 0.5)
-			draw_text_center(dl, num, nr, 11, (tab_sk && on) ? th.primary_fg : th.text_secondary, .Regular)
+			dark_tab := tab_sk && on && skin_selection_is_dark_bg(th)
+			badge_bg := dark_tab ? Color{1, 1, 1, 0.24} : ((tab_sk && on) ? Color{0.10, 0.34, 0.56, 0.14} : th.hover_fill)
+			badge_fg := (tab_sk && on) ? skin_primary_btn_fg(th) : th.text_secondary
+			draw_rect(dl, nr, badge_bg, skin_input_radius(th, nr.h * 0.5))
+			draw_text_center(dl, num, nr, 11, badge_fg, .Regular)
 		}
 		tip(tr, tip_tr(i == 0 ? .Tip_Files_Changes : .Tip_Files_All), "", 0, blocked)
 		x += w + 4
@@ -1533,7 +1536,7 @@ diff_view_draw :: proc(dl: ^Draw_List, th: ^Theme, app: ^App_State, pane: Rect, 
 		anim = true
 	} else {
 		hov := !blocked && rect_contains(v.refresh_r, mx, my)
-		rsk := skin_draw_button(dl, rect_inset(v.refresh_r, 1.5), 5.0, th, .Toolbar_Icon, hov, false, -1.0)
+		rsk := skin_draw_button(dl, v.refresh_r, 5.0, th, .Toolbar_Icon, hov, false, -1.0)
 		if !rsk && hov do draw_rect(dl, v.refresh_r, th.hover_fill, 7)
 		draw_ui_icon(dl, .Refresh_Cw_01, v.refresh_r.x + 13, v.refresh_r.y + 13, 13, (hov || rsk) ? th.text : th.text_muted)
 		tip_hov(hov, v.refresh_r, tip_tr(.Tip_Refresh))
@@ -1543,9 +1546,9 @@ diff_view_draw :: proc(dl: ^Draw_List, th: ^Theme, app: ^App_State, pane: Rect, 
 	rx -= 26
 	{
 		fhov := !blocked && rect_contains(v.find_btn_r, mx, my)
-		fsk := skin_draw_button(dl, rect_inset(v.find_btn_r, 1.5), 5.0, th, g_df.open ? .Primary : .Toolbar_Icon, fhov, false, -1.0)
+		fsk := skin_draw_button(dl, v.find_btn_r, 5.0, th, g_df.open ? .Primary : .Toolbar_Icon, fhov, false, -1.0)
 		if !fsk && (g_df.open || fhov) do draw_rect(dl, v.find_btn_r, g_df.open ? th.active_fill : th.hover_fill, 7)
-		draw_ui_icon(dl, .Search_Md, v.find_btn_r.x + 13, v.find_btn_r.y + 13, 13, (fsk && g_df.open) ? th.primary_fg : ((g_df.open || fhov || fsk) ? th.text : th.text_muted))
+		draw_ui_icon(dl, .Search_Md, v.find_btn_r.x + 13, v.find_btn_r.y + 13, 13, (fsk && g_df.open) ? skin_primary_btn_fg(th) : ((g_df.open || fhov || fsk) ? th.text : th.text_muted))
 		tip_hov(fhov, v.find_btn_r, tip_tr(.Tip_Diff_Find), "⌘F")
 	}
 	rx -= 8
@@ -1592,8 +1595,12 @@ diff_view_draw :: proc(dl: ^Draw_List, th: ^Theme, app: ^App_State, pane: Rect, 
 		w := measure_text(lbl, 12.0, .Regular) + 22
 		v.send_r = Rect{rx - w, tb.y + (tb.h - 26) * 0.5, w, 26}
 		hov := !blocked && rect_contains(v.send_r, mx, my)
-		draw_rect(dl, v.send_r, hov ? Color{th.primary_bg[0], th.primary_bg[1], th.primary_bg[2], 0.9} : th.primary_bg, 13)
-		draw_text_center(dl, lbl, v.send_r, 12.0, th.primary_fg, .Regular)
+		if skin_draw_button(dl, v.send_r, 13, th, .Primary, hov, false, app.elapsed_sec) {
+			draw_text_center(dl, lbl, v.send_r, 12.0, skin_primary_btn_fg(th), .Regular)
+		} else {
+			draw_rect(dl, v.send_r, hov ? Color{th.primary_bg[0], th.primary_bg[1], th.primary_bg[2], 0.9} : th.primary_bg, 13)
+			draw_text_center(dl, lbl, v.send_r, 12.0, th.primary_fg, .Regular)
+		}
 	}
 
 	left_limit := (v.send_r.w > 0 ? v.send_r.x : seg.x) - 10
@@ -1880,11 +1887,19 @@ diff_view_draw :: proc(dl: ^Draw_List, th: ^Theme, app: ^App_State, pane: Rect, 
 			ca_w := measure_text("Cancel", 12.0, .Regular) + 24
 			v.edit_cancel_r = Rect{v.edit_ok_r.x - 6 - ca_w, v.edit_ok_r.y, ca_w, 26}
 			has_txt := len(strings.trim_space(field_str(&v.edit_field))) > 0
-			draw_rect(dl, v.edit_ok_r, has_txt ? th.primary_bg : th.hover_fill, 13)
-			draw_text_center(dl, "Comment", v.edit_ok_r, 12.0, has_txt ? th.primary_fg : th.text_muted, .Regular)
+			oh := !blocked && rect_contains(v.edit_ok_r, mx, my)
+			if has_txt && skin_draw_button(dl, v.edit_ok_r, 13, th, .Primary, oh, false, -1.0) {
+				draw_text_center(dl, "Comment", v.edit_ok_r, 12.0, skin_primary_btn_fg(th), .Regular)
+			} else if !has_txt && skin_draw_button(dl, v.edit_ok_r, 13, th, .Secondary, false, false, -1.0) {
+				draw_text_center(dl, "Comment", v.edit_ok_r, 12.0, th.text_muted, .Regular)
+			} else {
+				draw_rect(dl, v.edit_ok_r, has_txt ? th.primary_bg : th.hover_fill, 13)
+				draw_text_center(dl, "Comment", v.edit_ok_r, 12.0, has_txt ? th.primary_fg : th.text_muted, .Regular)
+			}
 			ch := !blocked && rect_contains(v.edit_cancel_r, mx, my)
-			if ch do draw_rect(dl, v.edit_cancel_r, th.hover_fill, 13)
-			draw_text_center(dl, "Cancel", v.edit_cancel_r, 12.0, th.text_secondary, .Regular)
+			csk := skin_draw_button(dl, v.edit_cancel_r, 13, th, .Secondary, ch, false, -1.0)
+			if !csk && ch do draw_rect(dl, v.edit_cancel_r, th.hover_fill, 13)
+			draw_text_center(dl, "Cancel", v.edit_cancel_r, 12.0, (csk || ch) ? th.text : th.text_secondary, .Regular)
 		}
 		// Where the last key landed: near the end of a diff that row can't reach the top.
 		if v.nav.mark && i == v.nav.row && diff_nav_live(v) do draw_rect(dl, Rect{r.x, r.y, 2, r.h - 1}, th.text_secondary)
@@ -1966,7 +1981,7 @@ dv_draw_stage_btn :: proc(dl: ^Draw_List, th: ^Theme, v: ^Diff_View, right_x, ro
 		if !skin_btn {
 			draw_rect(dl, br, bg, 6, bdr, 1.0)
 		}
-		draw_text_center(dl, label, br, 11.0, skin_btn ? Color{1, 1, 1, 1} : red, .Regular)
+		draw_text_center(dl, label, br, 11.0, skin_btn ? skin_primary_btn_fg(th) : red, .Regular)
 	} else {
 		skin_btn := skin_draw_button(dl, br, br.h * 0.5, th, .Secondary, hov, false, -1.0)
 		if !skin_btn {

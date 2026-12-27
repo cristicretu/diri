@@ -357,8 +357,7 @@ ckm_draw :: proc(dl: ^Draw_List, app: ^App_State, popup: Rect, L: ^Ckm_Layout, r
 		avail := max(16.0, ir.x + ir.w - (sel ? f32(28) : f32(8)) - tx)
 		lw := min(measure_text(lbl, 12.5, .Regular) + 1, len(detail) > 0 ? avail * 0.62 : avail)
 		tcol := rov ? skin_selection_fg(th, true, th.text) : (sel ? th.text : th.text_secondary)
-		dcol := rov ? skin_selection_fg(th, true, th.text_muted) : th.text_muted
-		if rov && skin_is_classic_selection(th) do dcol[3] = 0.82
+		dcol := rov ? skin_selection_sub_fg(th, true, th.text_muted) : th.text_muted
 		draw_text_ellipsized(dl, lbl, tx, ir, lw, 12.5, tcol, .Regular)
 		if dw := avail - lw - 10; len(detail) > 0 && dw > 24 do draw_text_ellipsized(dl, detail, tx + lw + 10, ir, dw, 11.0, dcol, .Regular)
 		if dot.a > 0 do draw_rect(dl, Rect{tx + lw + 8, cy - 3, 6, 6}, dot, 3)

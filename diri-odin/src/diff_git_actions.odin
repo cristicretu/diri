@@ -933,7 +933,9 @@ diff_git_draw_bar :: proc(dl: ^Draw_List, th: ^Theme, app: ^App_State, r: Rect, 
 	g_dga.bar_r = r
 	err_txt := dga_err_text()
 
-	draw_rect(dl, Rect{r.x, r.y, r.w, 1}, th.border)
+	if !skin_draw_groove(dl, r.x, r.y, r.w, th) {
+		draw_rect(dl, Rect{r.x, r.y, r.w, 1}, th.border)
+	}
 	if r.h > DIFF_GIT_BAR_H { // a form whose last try failed: why, over what was typed
 		dga_draw_err(dl, th, err_txt, Rect{r.x + 14, r.y + 4, r.w - 22, DIFF_GIT_ERR_H}, mx, my, blocked)
 		r = Rect{r.x, r.y + r.h - DIFF_GIT_BAR_H, r.w, DIFF_GIT_BAR_H}
@@ -953,17 +955,26 @@ diff_git_draw_bar :: proc(dl: ^Draw_List, th: ^Theme, app: ^App_State, r: Rect, 
 
 		can_submit := !is_commit || len(strings.trim_space(field_str(&g_dga.input))) > 0
 		sh := !blocked && rect_contains(g_dga.submit_r, mx, my)
-		sbg := can_submit ? (sh ? Color{th.primary_bg[0], th.primary_bg[1], th.primary_bg[2], 0.9} : th.primary_bg) : th.hover_fill
-		draw_rect(dl, g_dga.submit_r, sbg, 13)
-		draw_text_center(dl, submit_lbl, g_dga.submit_r, 12.0, can_submit ? th.primary_fg : th.text_muted, .Regular)
+		if can_submit && skin_draw_button(dl, g_dga.submit_r, 13, th, .Primary, sh, false, -1.0) {
+			draw_text_center(dl, submit_lbl, g_dga.submit_r, 12.0, skin_primary_btn_fg(th), .Regular)
+		} else if !can_submit && skin_draw_button(dl, g_dga.submit_r, 13, th, .Secondary, false, false, -1.0) {
+			draw_text_center(dl, submit_lbl, g_dga.submit_r, 12.0, th.text_muted, .Regular)
+		} else {
+			sbg := can_submit ? (sh ? Color{th.primary_bg[0], th.primary_bg[1], th.primary_bg[2], 0.9} : th.primary_bg) : th.hover_fill
+			draw_rect(dl, g_dga.submit_r, sbg, 13)
+			draw_text_center(dl, submit_lbl, g_dga.submit_r, 12.0, can_submit ? th.primary_fg : th.text_muted, .Regular)
+		}
 
 		ch := !blocked && rect_contains(g_dga.cancel_r, mx, my)
-		if ch do draw_rect(dl, g_dga.cancel_r, th.hover_fill, 13)
-		draw_text_center(dl, "Cancel", g_dga.cancel_r, 12.0, ch ? th.text : th.text_secondary, .Regular)
+		csk := skin_draw_button(dl, g_dga.cancel_r, 13, th, .Secondary, ch, false, -1.0)
+		if !csk && ch do draw_rect(dl, g_dga.cancel_r, th.hover_fill, 13)
+		draw_text_center(dl, "Cancel", g_dga.cancel_r, 12.0, (csk || ch) ? th.text : th.text_secondary, .Regular)
 
 		in_r := Rect{r.x + 12, by, max(40, g_dga.cancel_r.x - 8 - (r.x + 12)), bh}
 		g_dga.input_r = in_r
-		draw_rect(dl, in_r, th.hover_fill, 6, focused ? th.border_strong : th.border, 1)
+		if !skin_draw_input_well(dl, in_r, 6, th, focused && !blocked) {
+			draw_rect(dl, in_r, th.hover_fill, 6, focused ? th.border_strong : th.border, 1)
+		}
 		ph := is_commit ? "Commit message" : "PR title (blank to fill from commits)"
 		_ = ff_line_draw(dl, Rect{in_r.x + 8, in_r.y, max(10, in_r.w - 16), in_r.h}, &g_dga.input, ph, focused && !blocked, th, &g_dga.ime, 12.5)
 		if focused && !blocked && out_ime != nil do out_ime^ = g_dga.ime
@@ -1003,9 +1014,10 @@ diff_git_draw_bar :: proc(dl: ^Draw_List, th: ^Theme, app: ^App_State, r: Rect, 
 		w := measure_text(lbl, 12.0, .Regular) + 34
 		g_dga.pr_link_r = Rect{rx - w, by, w, bh}
 		hov := !blocked && rect_contains(g_dga.pr_link_r, mx, my)
-		draw_rect(dl, g_dga.pr_link_r, hov ? th.active_fill : th.hover_fill, 13, th.border, 1)
-		draw_text_centered_y(dl, lbl, g_dga.pr_link_r.x + 11, g_dga.pr_link_r, 12.0, hov ? th.text : th.text_secondary, .Regular)
-		draw_ui_icon(dl, .Link_External_01, g_dga.pr_link_r.x + g_dga.pr_link_r.w - 13, cy, 11.5, hov ? th.text : th.text_muted)
+		psk := skin_draw_button(dl, g_dga.pr_link_r, 13, th, .Secondary, hov, false, -1.0)
+		if !psk do draw_rect(dl, g_dga.pr_link_r, hov ? th.active_fill : th.hover_fill, 13, th.border, 1)
+		draw_text_centered_y(dl, lbl, g_dga.pr_link_r.x + 11, g_dga.pr_link_r, 12.0, (hov || psk) ? th.text : th.text_secondary, .Regular)
+		draw_ui_icon(dl, .Link_External_01, g_dga.pr_link_r.x + g_dga.pr_link_r.w - 13, cy, 11.5, (hov || psk) ? th.text : th.text_muted)
 		rx = g_dga.pr_link_r.x - 6
 	}
 
@@ -1014,8 +1026,12 @@ diff_git_draw_bar :: proc(dl: ^Draw_List, th: ^Theme, app: ^App_State, r: Rect, 
 		w := measure_text(lbl, 12.0, .Regular) + 22
 		g_dga.pr_r = Rect{rx - w, by, w, bh}
 		hov := !blocked && rect_contains(g_dga.pr_r, mx, my)
-		draw_rect(dl, g_dga.pr_r, hov ? Color{th.primary_bg[0], th.primary_bg[1], th.primary_bg[2], 0.9} : th.primary_bg, 13)
-		draw_text_center(dl, lbl, g_dga.pr_r, 12.0, th.primary_fg, .Regular)
+		if skin_draw_button(dl, g_dga.pr_r, 13, th, .Primary, hov, false, app.elapsed_sec) {
+			draw_text_center(dl, lbl, g_dga.pr_r, 12.0, skin_primary_btn_fg(th), .Regular)
+		} else {
+			draw_rect(dl, g_dga.pr_r, hov ? Color{th.primary_bg[0], th.primary_bg[1], th.primary_bg[2], 0.9} : th.primary_bg, 13)
+			draw_text_center(dl, lbl, g_dga.pr_r, 12.0, th.primary_fg, .Regular)
+		}
 		rx = g_dga.pr_r.x - 6
 	}
 
@@ -1027,11 +1043,16 @@ diff_git_draw_bar :: proc(dl: ^Draw_List, th: ^Theme, app: ^App_State, r: Rect, 
 		hov := !blocked && rect_contains(g_dga.push_r, mx, my)
 		primary := !a.show_commit && !a.show_open_pr
 		if primary {
-			draw_rect(dl, g_dga.push_r, hov ? Color{th.primary_bg[0], th.primary_bg[1], th.primary_bg[2], 0.9} : th.primary_bg, 13)
-			draw_text_center(dl, lbl, g_dga.push_r, 12.0, th.primary_fg, .Regular)
+			if skin_draw_button(dl, g_dga.push_r, 13, th, .Primary, hov, false, app.elapsed_sec) {
+				draw_text_center(dl, lbl, g_dga.push_r, 12.0, skin_primary_btn_fg(th), .Regular)
+			} else {
+				draw_rect(dl, g_dga.push_r, hov ? Color{th.primary_bg[0], th.primary_bg[1], th.primary_bg[2], 0.9} : th.primary_bg, 13)
+				draw_text_center(dl, lbl, g_dga.push_r, 12.0, th.primary_fg, .Regular)
+			}
 		} else {
-			draw_rect(dl, g_dga.push_r, hov ? th.active_fill : th.hover_fill, 13, th.border, 1)
-			draw_text_center(dl, lbl, g_dga.push_r, 12.0, hov ? th.text : th.text_secondary, .Regular)
+			psk := skin_draw_button(dl, g_dga.push_r, 13, th, .Secondary, hov, false, -1.0)
+			if !psk do draw_rect(dl, g_dga.push_r, hov ? th.active_fill : th.hover_fill, 13, th.border, 1)
+			draw_text_center(dl, lbl, g_dga.push_r, 12.0, (hov || psk) ? th.text : th.text_secondary, .Regular)
 		}
 		rx = g_dga.push_r.x - 6
 	}
@@ -1042,8 +1063,12 @@ diff_git_draw_bar :: proc(dl: ^Draw_List, th: ^Theme, app: ^App_State, r: Rect, 
 		w := measure_text(lbl, 12.0, .Regular) + 22
 		g_dga.commit_r = Rect{rx - w, by, w, bh}
 		hov := !blocked && rect_contains(g_dga.commit_r, mx, my)
-		draw_rect(dl, g_dga.commit_r, hov ? Color{th.primary_bg[0], th.primary_bg[1], th.primary_bg[2], 0.9} : th.primary_bg, 13)
-		draw_text_center(dl, lbl, g_dga.commit_r, 12.0, th.primary_fg, .Regular)
+		if skin_draw_button(dl, g_dga.commit_r, 13, th, .Primary, hov, false, app.elapsed_sec) {
+			draw_text_center(dl, lbl, g_dga.commit_r, 12.0, skin_primary_btn_fg(th), .Regular)
+		} else {
+			draw_rect(dl, g_dga.commit_r, hov ? Color{th.primary_bg[0], th.primary_bg[1], th.primary_bg[2], 0.9} : th.primary_bg, 13)
+			draw_text_center(dl, lbl, g_dga.commit_r, 12.0, th.primary_fg, .Regular)
+		}
 		rx = g_dga.commit_r.x - 6
 	}
 
@@ -1053,8 +1078,9 @@ diff_git_draw_bar :: proc(dl: ^Draw_List, th: ^Theme, app: ^App_State, r: Rect, 
 		if rx - w >= r.x + 12 {
 			g_dga.review_r = Rect{rx - w, by, w, bh}
 			hov := !blocked && rect_contains(g_dga.review_r, mx, my)
-			draw_rect(dl, g_dga.review_r, hov ? th.active_fill : th.hover_fill, 13, th.border, 1)
-			draw_text_center(dl, "Ultrareview", g_dga.review_r, 12.0, hov ? th.text : th.text_secondary, .Regular)
+			rsk := skin_draw_button(dl, g_dga.review_r, 13, th, .Secondary, hov, false, -1.0)
+			if !rsk do draw_rect(dl, g_dga.review_r, hov ? th.active_fill : th.hover_fill, 13, th.border, 1)
+			draw_text_center(dl, "Ultrareview", g_dga.review_r, 12.0, (hov || rsk) ? th.text : th.text_secondary, .Regular)
 			tip(g_dga.review_r, "Claude reviews this in the cloud. You see the price first.", "", 9401, blocked)
 			rx = g_dga.review_r.x - 6
 		}

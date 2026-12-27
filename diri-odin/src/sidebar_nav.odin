@@ -317,12 +317,16 @@ sidebar_nav_draw :: proc(dl: ^Draw_List, app: ^App_State, nr: Sidebar_Nav_Rects,
 	if nr.back_r.w > 0 {
 		en := sidebar_nav_btn_enabled(app, .Back)
 		hov := interactive && rect_contains(nr.back_r, mx, my)
-		draw_btn(dl, nr.back_r, .Chevron_Left, 15.0, en, false, hov, app.nav_hist.pressed == .Back, th, disabled_ink)
+		if !skin_draw_nav_orb(dl, nr.back_r, .Chevron_Left, en, hov, app.nav_hist.pressed == .Back, th) {
+			draw_btn(dl, nr.back_r, .Chevron_Left, 15.0, en, false, hov, app.nav_hist.pressed == .Back, th, disabled_ink)
+		}
 	}
 	if nr.fwd_r.w > 0 {
 		en := sidebar_nav_btn_enabled(app, .Forward)
 		hov := interactive && rect_contains(nr.fwd_r, mx, my)
-		draw_btn(dl, nr.fwd_r, .Chevron_Right, 15.0, en, false, hov, app.nav_hist.pressed == .Forward, th, disabled_ink)
+		if !skin_draw_nav_orb(dl, nr.fwd_r, .Chevron_Right, en, hov, app.nav_hist.pressed == .Forward, th) {
+			draw_btn(dl, nr.fwd_r, .Chevron_Right, 15.0, en, false, hov, app.nav_hist.pressed == .Forward, th, disabled_ink)
+		}
 	}
 	if nr.canvas_r.w > 0 {
 		open := canvas_is_open()

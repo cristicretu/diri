@@ -268,6 +268,7 @@ static char g_code_font[256] = {0};
 static char g_ui_font[256] = {0};
 static bool g_custom_traffic_lights = false;
 static bool g_hide_traffic_lights = false;
+static bool g_traffic_lights_reposition = false;
 
 static CFDictionaryRef make_font_attrs(CTFontRef font) {
     if (!font) return NULL;
@@ -338,6 +339,17 @@ static CTFontRef make_ui_ct_font(float size_pt, int32_t style) { // styles 0, 1,
             nf = [[NSFontManager sharedFontManager] fontWithFamily:fam traits:traits weight:(bold ? 9 : 5) size:size_pt];
         }
         if (!nf) nf = [NSFont fontWithName:fam size:size_pt];
+        if (!nf && [fam isEqualToString:@"Segoe UI"]) {
+            // Clean macOS fallback chain when Segoe UI is not installed: Tahoma / Helvetica Neue.
+            static NSArray<NSString *> *segoeFallbacks = nil;
+            static dispatch_once_t once;
+            dispatch_once(&once, ^{ segoeFallbacks = @[@"Segoe UI", @"Selawik", @"Tahoma", @"Helvetica Neue"]; });
+            NSFontTraitMask traits = bold ? NSBoldFontMask : 0;
+            for (NSString *fb in segoeFallbacks) {
+                nf = [[NSFontManager sharedFontManager] fontWithFamily:fb traits:traits weight:(bold ? 9 : 5) size:size_pt];
+                if (nf) break;
+            }
+        }
         if (nf) {
             if (ital) {
                 CGAffineTransform oblique = CGAffineTransformMake(1.0, 0.0, 0.20, 1.0, 0.0, 0.0);
@@ -2115,6 +2127,7 @@ void diri_os_set_ui_font(const char *family) {
     for (int i = 0; i < WIDTH_CACHE_CAP; i++) atomic_store_explicit(&g_width_cache[i].val, 0, memory_order_relaxed);
     for (int i = 0; i < RUN_CACHE_CAP; i++) atomic_store_explicit(&g_run_cache[i].val, 0, memory_order_relaxed);
     if (g_atlas_tex) atlas_reset();
+    g_traffic_lights_reposition = true;
     diri_os_request_render();
 }
 
@@ -3792,8 +3805,9 @@ static void wb_start(void);
     if (g_frame_depth > 0) { _needs_frame = YES; return; } // re-entered from a modal inside app_frame
     atlas_ensure_nonvolatile();
     img_atlas_ensure_nonvolatile();
-    if (fabsf(g_target_ui_zoom - g_ui_zoom) > 0.001f) {
+    if (fabsf(g_target_ui_zoom - g_ui_zoom) > 0.001f || g_traffic_lights_reposition) {
         g_ui_zoom = g_target_ui_zoom;
+        g_traffic_lights_reposition = false;
         if (self.window) position_traffic_lights(self.window);
     } else if (self.window && ((self.window.styleMask & NSWindowStyleMaskFullScreen) == 0)) {
         NSButton *cb = [self.window standardWindowButton:NSWindowCloseButton];

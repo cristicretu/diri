@@ -136,7 +136,7 @@ test_skin_plugin_expresses_full_aqua :: proc(t: ^testing.T) {
 
 @(test)
 test_skin_plugin_prefs_roundtrip_and_compat :: proc(t: ^testing.T) {
-	// 1. Plugin skin serializes both skin=2 and skin_plugin id.
+	// 1. Plugin skin serializes both skin=3 and skin_plugin id.
 	p := store_prefs_default()
 	defer store_prefs_destroy(&p)
 	p.skin = .Plugin
@@ -144,7 +144,7 @@ test_skin_plugin_prefs_roundtrip_and_compat :: proc(t: ^testing.T) {
 	sb := strings.builder_make(context.temp_allocator)
 	json_write_prefs(&sb, &p)
 	s := strings.to_string(sb)
-	testing.expect(t, strings.contains(s, `"skin":2`), "plugin skin enum must serialize")
+	testing.expect(t, strings.contains(s, `"skin":3`), "plugin skin enum must serialize")
 	testing.expect(t, strings.contains(s, `"skin_plugin":"windows-95-classic"`), "plugin skin id must serialize")
 
 	val, err := json.parse(transmute([]u8)s, allocator = context.temp_allocator)
@@ -204,18 +204,19 @@ test_skin_plugin_lifecycle_install_disable_fallback :: proc(t: ^testing.T) {
 	slot_alias, found_alias := skin_plugin_find("win95")
 	testing.expect(t, found_alias && slot_alias == slot, "win95 alias resolves to windows-95-classic")
 
-	// Settings › Appearance › Skin lists Default, Mac OS X Aqua, and Windows 95 Classic.
+	// Settings › Appearance › Skin lists Default, Mac OS X Aqua, Windows 7 Aero, and Windows 95 Classic.
 	g_app.skin = .Default
 	g_app.skin_plugin_slot = 0
 	g_app.skin_plugin_len = 0
 	opts: [SETTINGS_SELECT_MAX]string
 	n, cur := settings_select_options(.Skin, .EN, &opts)
-	testing.expect_value(t, n, 3)
+	testing.expect_value(t, n, 4)
 	testing.expect_value(t, cur, 0)
-	testing.expect_value(t, opts[2], "Windows 95 Classic")
+	testing.expect_value(t, opts[2], "Windows 7 Aero")
+	testing.expect_value(t, opts[3], "Windows 95 Classic")
 
 	// Select Windows 95 Classic via Settings dropdown.
-	apply_settings_select(&g_app, .Skin, 2)
+	apply_settings_select(&g_app, .Skin, 3)
 	testing.expect_value(t, g_app.skin, Skin_Id.Plugin)
 	testing.expect_value(t, g_app.skin_plugin_slot, slot)
 	testing.expect_value(t, string(g_app.skin_plugin_buf[:g_app.skin_plugin_len]), "windows-95-classic")

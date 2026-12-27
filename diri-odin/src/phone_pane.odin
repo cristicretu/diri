@@ -1738,8 +1738,7 @@ phone_device_menu_draw :: proc(dl: ^Draw_List, app: ^App_State, roving: int, sc:
 				12.5, rov ? skin_selection_fg(th, true, th.text) : (selected ? th.text : th.text_secondary), .Regular,
 			)
 			if len(meta) > 0 {
-				mcol := rov ? skin_selection_fg(th, true, th.text_muted) : ((!d.booted && d.kind == .Simulator) ? th.text_secondary : th.text_muted)
-				if rov && skin_is_classic_selection(th) do mcol[3] = 0.82
+				mcol := rov ? skin_selection_sub_fg(th, true, th.text_muted) : ((!d.booted && d.kind == .Simulator) ? th.text_secondary : th.text_muted)
 				draw_text_right(dl, meta, ir, right_pad, 11.0, mcol, .Regular)
 			}
 			if selected {
@@ -2145,8 +2144,9 @@ draw_phone_pane :: proc(
 		pp.empty_btn_r = br
 		ehov := !blocked && rect_contains(br, mx, my)
 		if skin_draw_button(dl, br, bh * 0.5, th, .Primary, ehov, false, elapsed_sec) {
-			draw_text_center(dl, btn_lbl, Rect{br.x, br.y + 0.8, br.w, br.h}, 12.5, Color{0.05, 0.20, 0.48, 0.65}, .Medium)
-			draw_text_center(dl, btn_lbl, br, 12.5, th.primary_fg, .Medium)
+			etch := skin_primary_btn_etch(th)
+			if etch[3] > 0.01 do draw_text_center(dl, btn_lbl, Rect{br.x, br.y + 0.8, br.w, br.h}, 12.5, etch, .Medium)
+			draw_text_center(dl, btn_lbl, br, 12.5, skin_primary_btn_fg(th), .Medium)
 		} else {
 			draw_rect(dl, br, ehov ? th.hover_fill : surface_color(th, 2), bh * 0.5, ehov ? th.border_strong : th.border, 1.0)
 			draw_text_center(dl, btn_lbl, br, 12.5, ehov ? th.text : th.text_secondary, .Medium)

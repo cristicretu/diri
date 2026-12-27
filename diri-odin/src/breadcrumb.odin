@@ -244,7 +244,11 @@ bc_draw_crumb :: proc(dl: ^Draw_List, c: ^Bc_Crumb, m: Bc_Metrics, th: ^Theme, l
 		style: Font_Style = (sp.chrome_material == .Classic_Bevel && sp.caption_bar_h <= 0.5) ? .Bold : .Medium
 		label := c.label
 		if c.cut && c.agent >= 0 && int(c.agent) < g_app.agent_count do label = split_short_name(&g_app, int(c.agent), label, c.text_w, m.text_pt, style) // split_motion.odin
-		draw_text_ellipsized(dl, label, c.r.x + m.pad, c.r, c.text_w, m.text_pt, col, style)
+		if theme_skin(th).titlebar_halo && !dimmed {
+			skin_draw_etched_text(dl, label, c.r.x + m.pad, c.r, c.text_w, m.text_pt, col, style, th)
+		} else {
+			draw_text_ellipsized(dl, label, c.r.x + m.pad, c.r, c.text_w, m.text_pt, col, style)
+		}
 		return
 	case .Project, .Ancestor:
 		col := bc_mix(tb_muted, tb_text, link_t)

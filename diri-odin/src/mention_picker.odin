@@ -279,6 +279,9 @@ draw_mention_autocomplete_popup :: proc(
 		bg := surface_color(th, 4); bg[3] *= alpha
 		bdr := th.border_strong; bdr[3] *= alpha
 		draw_rect(dl, sr, bg, 12.0, bdr, 1.0)
+	} else if theme_skin(th).chrome_material == .Aero_Glass {
+		// Authentic Windows 7 Explorer autocomplete dropdown: crisp pure-white interior list box inside #979797 frame
+		draw_rect(dl, rect_inset(sr, 2.0), Color{1.0, 1.0, 1.0, alpha}, 1.0)
 	}
 	defer if mn_glass do glass_surface_end(dl, mn_tok)
 
@@ -341,13 +344,17 @@ draw_mention_autocomplete_popup :: proc(
 			anim |= spring_step(&st.hover.h, dt, 0.035)
 			anim |= spring_step(&st.hover.opacity, dt, 0.05)
 		}
-		hc := th.active_fill; hc[3] *= alpha
-		draw_fluid_hover(dl, &st.hover, hc, 8.0)
+		if skin_has_classic_selection(th) {
+			_ = skin_draw_selection_row(dl, sel_r, 8.0, th)
+		} else {
+			hc := th.active_fill; hc[3] *= alpha
+			draw_fluid_hover(dl, &st.hover, hc, 8.0)
+		}
 	} else {
 		st.hover.active = false
 	}
 
-	hcol := th.text_muted; hcol[3] *= alpha
+	hcol := skin_section_heading_color(th, th.text_muted); hcol[3] *= alpha
 	tcol := th.text; tcol[3] *= alpha
 	scol := th.text_muted; scol[3] *= alpha
 	icol := th.text_secondary; icol[3] *= alpha
@@ -357,6 +364,9 @@ draw_mention_autocomplete_popup :: proc(
 		if has_hdr[i] {
 			hy := vp_r.y + item_top[i] - st.scroll_y
 			if hy + hdr_h > vp_r.y && hy < vp_r.y + vp_r.h {
+				if i > 0 {
+					_ = skin_draw_groove(dl, sr.x + 8.0, hy - 1.0, max(0, sr.w - 16.0), th)
+				}
 				lbl := mention_kind_section_label(g_app.locale, k)
 				draw_text_centered_y(dl, lbl, sr.x + 14.0, Rect{sr.x, hy + 2.0, sr.w, hdr_h}, 11.0, hcol, .Medium)
 			}

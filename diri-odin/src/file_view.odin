@@ -703,10 +703,11 @@ fv_draw_tree_row :: proc(dl: ^Draw_List, th: ^Theme, r: Rect, depth: i32, name, 
 	} else if hovered {
 		if !skin_draw_hover_row(dl, rr, 6, th) do draw_rect(dl, rr, th.hover_fill, 6)
 	}
-	sel_gloss := selected && skin_is_classic_selection(th)
+	sel_gloss := selected && skin_has_classic_selection(th)
+	sel_invert := sel_gloss && skin_selection_is_dark_bg(th)
 	base_x := rr.x + 8
 	if guides {
-		gc := sel_gloss ? Color{1, 1, 1, 0.35} : Color{th.text_muted[0], th.text_muted[1], th.text_muted[2], th.text_muted[3] * 0.25}
+		gc := sel_invert ? Color{1, 1, 1, 0.35} : Color{th.text_muted[0], th.text_muted[1], th.text_muted[2], th.text_muted[3] * 0.25}
 		for d in 0 ..< depth do draw_rect(dl, Rect{base_x + f32(d) * FV_INDENT + 6, r.y, 1, r.h}, gc)
 	}
 	ix := base_x + f32(depth) * FV_INDENT
@@ -723,8 +724,8 @@ fv_draw_tree_row :: proc(dl: ^Draw_List, th: ^Theme, r: Rect, depth: i32, name, 
 	right := rr.x + rr.w - 8
 	if is_dir {
 		if dot {
-			dc := sel_gloss ? Color{1, 1, 1, 0.85} : fv_status_color(th, 'M')
-			if !sel_gloss do dc[3] *= 0.5
+			dc := sel_invert ? Color{1, 1, 1, 0.85} : fv_status_color(th, 'M')
+			if !sel_invert do dc[3] *= 0.5
 			draw_rect(dl, Rect{right - 6, cy - 3, 6, 6}, dc, 3)
 			right -= 14
 		}
@@ -837,7 +838,7 @@ fv_draw_toolbar :: proc(dl: ^Draw_List, th: ^Theme, tb: Rect, mx, my: f32, block
 	if d != nil {
 		v.open_r = Rect{rx - 26, tb.y + (tb.h - 26) * 0.5, 26, 26}
 		hov := !blocked && rect_contains(v.open_r, mx, my)
-		osk := skin_draw_button(dl, rect_inset(v.open_r, 1.5), 5.0, th, .Toolbar_Icon, hov, false, -1.0)
+		osk := skin_draw_button(dl, v.open_r, 5.0, th, .Toolbar_Icon, hov, false, -1.0)
 		if !osk && hov do draw_rect(dl, v.open_r, th.hover_fill, 7)
 		draw_ui_icon(dl, .Link_External_01, v.open_r.x + 13, v.open_r.y + 13, 13, (hov || osk) ? th.text : th.text_muted)
 		tip_hov(hov, v.open_r, tip_tr(.Tip_Open_Default_App))
@@ -845,15 +846,15 @@ fv_draw_toolbar :: proc(dl: ^Draw_List, th: ^Theme, tb: Rect, mx, my: f32, block
 		if d.kind == .Text {
 			v.tb_find_r = Rect{rx - 26, tb.y + (tb.h - 26) * 0.5, 26, 26}
 			fh := !blocked && rect_contains(v.tb_find_r, mx, my)
-			fsk := skin_draw_button(dl, rect_inset(v.tb_find_r, 1.5), 5.0, th, v.find_open ? .Primary : .Toolbar_Icon, fh, false, -1.0)
+			fsk := skin_draw_button(dl, v.tb_find_r, 5.0, th, v.find_open ? .Primary : .Toolbar_Icon, fh, false, -1.0)
 			if !fsk && (v.find_open || fh) do draw_rect(dl, v.tb_find_r, v.find_open ? th.active_fill : th.hover_fill, 7)
-			draw_ui_icon(dl, .Search_Md, v.tb_find_r.x + 13, v.tb_find_r.y + 13, 13, (fsk && v.find_open) ? th.primary_fg : ((v.find_open || fh || fsk) ? th.text : th.text_muted))
+			draw_ui_icon(dl, .Search_Md, v.tb_find_r.x + 13, v.tb_find_r.y + 13, 13, (fsk && v.find_open) ? skin_primary_btn_fg(th) : ((v.find_open || fh || fsk) ? th.text : th.text_muted))
 			tip_hov(fh, v.tb_find_r, tip_tr(.Tip_Diff_Find), "⌘F")
 			rx = v.tb_find_r.x - 4
 			if file_is_markdown_path(d.rel) {
 				v.tb_read_r = Rect{rx - 26, tb.y + (tb.h - 26) * 0.5, 26, 26}
 				rh := !blocked && rect_contains(v.tb_read_r, mx, my)
-				rsk := skin_draw_button(dl, rect_inset(v.tb_read_r, 1.5), 5.0, th, .Toolbar_Icon, rh, false, -1.0)
+				rsk := skin_draw_button(dl, v.tb_read_r, 5.0, th, .Toolbar_Icon, rh, false, -1.0)
 				if !rsk && rh do draw_rect(dl, v.tb_read_r, th.hover_fill, 7)
 				draw_ui_icon(dl, d.reading ? .Code_Brackets : .Book_Open, v.tb_read_r.x + 13, v.tb_read_r.y + 13, 13, (rh || rsk) ? th.text : th.text_muted)
 				tip_hov(rh, v.tb_read_r, tip_tr(d.reading ? .Tip_Md_Source : .Tip_Md_Reading))
@@ -865,8 +866,12 @@ fv_draw_toolbar :: proc(dl: ^Draw_List, th: ^Theme, tb: Rect, mx, my: f32, block
 			w := measure_text("Save", 12, .Regular) + 22
 			v.save_r = Rect{rx - w, tb.y + (tb.h - 26) * 0.5, w, 26}
 			sh := !blocked && rect_contains(v.save_r, mx, my)
-			draw_rect(dl, v.save_r, sh ? Color{th.primary_bg[0], th.primary_bg[1], th.primary_bg[2], 0.9} : th.primary_bg, 13)
-			draw_text_center(dl, "Save", v.save_r, 12, th.primary_fg, .Regular)
+			if skin_draw_button(dl, v.save_r, 13, th, .Primary, sh, false, -1.0) {
+				draw_text_center(dl, "Save", v.save_r, 12, skin_primary_btn_fg(th), .Regular)
+			} else {
+				draw_rect(dl, v.save_r, sh ? Color{th.primary_bg[0], th.primary_bg[1], th.primary_bg[2], 0.9} : th.primary_bg, 13)
+				draw_text_center(dl, "Save", v.save_r, 12, th.primary_fg, .Regular)
+			}
 			tip_hov(sh, v.save_r, "", key_label("⌘S"))
 			rx = v.save_r.x - 8
 		}
@@ -875,9 +880,10 @@ fv_draw_toolbar :: proc(dl: ^Draw_List, th: ^Theme, tb: Rect, mx, my: f32, block
 				w := measure_text("Quote", 12, .Regular) + 34
 				v.tb_quote_r = Rect{rx - w, tb.y + (tb.h - 26) * 0.5, w, 26}
 				qh := !blocked && rect_contains(v.tb_quote_r, mx, my)
-				draw_rect(dl, v.tb_quote_r, qh ? th.active_fill : th.hover_fill, 13, th.border, 1)
-				draw_ui_icon(dl, .Text_Quote, v.tb_quote_r.x + 13, v.tb_quote_r.y + 13, 12, qh ? th.text : th.text_secondary)
-				draw_text_centered_y(dl, "Quote", v.tb_quote_r.x + 24, v.tb_quote_r, 12, qh ? th.text : th.text_secondary, .Regular)
+				qsk := skin_draw_button(dl, v.tb_quote_r, 13, th, .Secondary, qh, false, -1.0)
+				if !qsk do draw_rect(dl, v.tb_quote_r, qh ? th.active_fill : th.hover_fill, 13, th.border, 1)
+				draw_ui_icon(dl, .Text_Quote, v.tb_quote_r.x + 13, v.tb_quote_r.y + 13, 12, (qh || qsk) ? th.text : th.text_secondary)
+				draw_text_centered_y(dl, "Quote", v.tb_quote_r.x + 24, v.tb_quote_r, 12, (qh || qsk) ? th.text : th.text_secondary, .Regular)
 				tip_hov(qh, v.tb_quote_r, tip_tr(.Tip_Quote_Lines), "⇧⌘L")
 				rx = v.tb_quote_r.x - 8
 			}
@@ -1410,7 +1416,7 @@ fv_draw_quote_bar :: proc(dl: ^Draw_List, th: ^Theme, app: ^App_State, vp: Rect,
 	if !skin_draw_button(dl, v.quote_ok_r, 13, th, .Primary, oh, false, -1.0) {
 		draw_rect(dl, v.quote_ok_r, oh ? Color{th.primary_bg[0], th.primary_bg[1], th.primary_bg[2], 0.9} : th.primary_bg, 13)
 	}
-	draw_text_center(dl, "Quote to prompt", v.quote_ok_r, 12.0, th.primary_fg, .Regular)
+	draw_text_center(dl, "Quote to prompt", v.quote_ok_r, 12.0, skin_primary_btn_fg(th), .Regular)
 	ch := !blocked && rect_contains(v.quote_cancel_r, mx, my)
 	ca_skin := skin_draw_button(dl, v.quote_cancel_r, 13, th, .Secondary, ch, false, -1.0)
 	if !ca_skin && ch do draw_rect(dl, v.quote_cancel_r, th.hover_fill, 13)

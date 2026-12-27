@@ -171,8 +171,7 @@ browser_srv_menu_draw :: proc(dl: ^Draw_List, app: ^App_State, roving: int, sc: 
 		room := r.w - 10 - w - 16 - 28
 		if f := browser_sug_folder(s); len(f) > 0 && room > 24 {
 			fw := min(room, measure_text(f, 11.5))
-			fcol := on ? skin_selection_fg(th, true, th.text_muted) : th.text_muted
-			if on && skin_is_classic_selection(th) do fcol[3] = 0.82
+			fcol := on ? skin_selection_sub_fg(th, true, th.text_muted) : th.text_muted
 			draw_text_ellipsized(dl, f, r.x + r.w - 28 - fw, r, fw + 1, 11.5, fcol)
 		}
 		if here do draw_ui_icon(dl, .Check, r.x + r.w - 13, r.y + 14, 12, on ? skin_selection_fg(th, true, th.text) : th.text)

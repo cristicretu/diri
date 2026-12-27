@@ -609,10 +609,14 @@ compute_shell_layout :: proc(width, height: f32, side: Sidebar_Side, want_sb_w: 
 	open_t := clamp(open_t_in, 0.0, 1.0)
 	side_t := side_t_in >= 0 ? clamp(side_t_in, 0.0, 1.0) : (side == .Right ? f32(1.0) : f32(0.0))
 
+	fw := skin_window_frame_px() // 6pt real translucent Aero Glass outer border on Win7; 0 otherwise
+	inner_w := max(0, width - fw * 2)
+	inner_h := max(0, height - fw)
+
 	vis_w := full_sb_w * open_t
-	main_w := max(0, width - vis_w)
-	sb_clip_x := side_t * main_w
-	main_x := (1.0 - side_t) * vis_w
+	main_w := max(0, inner_w - vis_w)
+	sb_clip_x := fw + side_t * main_w
+	main_x := fw + (1.0 - side_t) * vis_w
 
 	// Fixed-width content slides cleanly under clip (ZERO text squishing!)
 	left_slide_x := sb_clip_x - (1.0 - open_t) * full_sb_w
@@ -625,16 +629,16 @@ compute_shell_layout :: proc(width, height: f32, side: Sidebar_Side, want_sb_w: 
 	right_pad := inset * ((1.0 - side_t) + side_t * (1.0 - open_t))
 	sheet_x := main_x + left_pad
 	sheet_w := max(0, main_w - left_pad - right_pad)
-	sheet_r := Rect{sheet_x, top_y, sheet_w, max(0, height - top_y - inset)}
+	sheet_r := Rect{sheet_x, top_y, sheet_w, max(0, inner_h - top_y - inset)}
 
-	seam_r := seam_grab_x(side == .Left ? sheet_x : sheet_x + sheet_w, max(SHELL_INSET_MAC, top_y) + 12, max(0, height - max(SHELL_INSET_MAC, top_y) - inset - 24)) // seams.odin
+	seam_r := seam_grab_x(side == .Left ? sheet_x : sheet_x + sheet_w, max(SHELL_INSET_MAC, top_y) + 12, max(0, inner_h - max(SHELL_INSET_MAC, top_y) - inset - 24)) // seams.odin
 
 	sb_top_y := sidebar_first_row_top(side_t, size_metrics(g_app.size_tier).row_h) // window_chrome.odin
 	// The toggle never moves with the sidebar: it sits in the window's corner row (toolbar.odin).
 	sheet_hdr_x := (sidebar_toggle_x(.Left, width) * (1.0 - side_t) + sidebar_toggle_x(.Right, width) * side_t) - sheet_x
 
 	return Shell_Layout{
-		sidebar_clip_r    = Rect{sb_clip_x, top_y, vis_w, max(0, height - top_y)},
+		sidebar_clip_r    = Rect{sb_clip_x, top_y, vis_w, max(0, inner_h - top_y)},
 		sidebar_content_x = sb_content_x,
 		sidebar_full_w    = full_sb_w,
 		resize_seam_r     = seam_r,
@@ -3598,8 +3602,9 @@ settings_select_options :: proc(kind: Settings_Select_Kind, loc: Locale, out: ^[
 		when !ODIN_TEST do skin_plugins_sync()
 		out[0] = skin_name(.Default)
 		out[1] = skin_name(.Mac_OS_X_Aqua)
-		n := 2
-		cur := g_app.skin == .Mac_OS_X_Aqua ? 1 : 0
+		out[2] = skin_name(.Windows_7_Aero)
+		n := 3
+		cur := g_app.skin == .Mac_OS_X_Aqua ? 1 : (g_app.skin == .Windows_7_Aero ? 2 : 0)
 		for &e, i in g_skin_plugins.entries {
 			if n >= SETTINGS_SELECT_MAX do break
 			out[n] = e.spec.name
@@ -3712,14 +3717,14 @@ apply_settings_select :: proc(app: ^App_State, kind: Settings_Select_Kind, idx: 
 	case .Theme:
 		themes_set_mode_index(app, idx)
 	case .Skin:
-		if idx == 0 || idx == 1 {
+		if idx >= 0 && idx <= 2 {
 			skin_mark_user_chosen()
-			app.skin = idx == 1 ? .Mac_OS_X_Aqua : .Default
+			app.skin = Skin_Id(idx)
 			app.skin_plugin_len = 0
 			app.skin_plugin_slot = 0
 			themes_bump()
-		} else if idx >= 2 {
-			slot := u16(idx - 1)
+		} else if idx >= 3 {
+			slot := u16(idx - 2)
 			if e := skin_plugin_at(slot); e != nil {
 				skin_mark_user_chosen()
 				app.skin = .Plugin
@@ -3906,7 +3911,7 @@ draw_sidebar_agent_row :: proc(
 	} else if sel {
 		if !skin_draw_selection_row(dl, r, rad, th) do draw_rect(dl, r, th.active_fill, rad)
 	}
-	sel_classic := sel && lifted < 0.01 && skin_is_classic_selection(th)
+	sel_classic := sel && lifted < 0.01 && skin_has_classic_selection(th)
 
 	icon_cx := r.x + 16.0
 	mid_y := r.y + r.h * 0.5
@@ -3953,7 +3958,7 @@ draw_sidebar_agent_row :: proc(
 	txt_col := sel_classic ? skin_selection_fg(th, true, th.text) : ((sel || lifted > 0.01) ? th.text : (a.archived ? th.text_muted : th.text_secondary))
 	draw_text_ellipsized(dl, agent_title(a, app.locale), a_txt_x, r, a_txt_max, sm.body_pt - 0.5, txt_col, .Regular)
 	if len(age) > 0 {
-		age_col := sel_classic ? Color{1, 1, 1, 0.85} : th.text_muted
+		age_col := sel_classic ? skin_selection_sub_fg(th, true, th.text_muted) : th.text_muted
 		if !sel_classic do age_col[3] *= 0.8
 		draw_text_right(dl, age, r, 14.0, age_pt, age_col, .Regular)
 	}
@@ -4109,8 +4114,10 @@ draw_sidebar_contents :: proc(
 			case .Search:
 				if row.r.y + row.r.h < vp_top || row.r.y > vp_bot do continue
 				s_hov := !blocked && !is_floating && rect_contains(row.r, lmx, lmy)
-				if skin_draw_search_pill(dl, Rect{row.r.x, row.r.y + 3.0, row.r.w, row.r.h - 6.0}, th, s_hov) {
-					draw_search_icon(dl, icon_cx, mid_y, th.text_muted)
+				s_h := min(row.r.h - 4.0, SBG_SCOPE_BTN)
+				s_r := Rect{row.r.x, row.r.y + (row.r.h - s_h) * 0.5, row.r.w, s_h}
+				if skin_draw_search_pill(dl, s_r, th, s_hov) {
+					draw_search_icon(dl, icon_cx, mid_y, skin_search_icon_color(th))
 					draw_text_ellipsized(dl, tr(app.locale, .Search_Row), txt_x, row.r, txt_max, sm.body_pt - 1.0, th.text_muted, .Regular)
 				} else {
 					draw_search_icon(dl, icon_cx, mid_y, th.text_muted)
@@ -4120,8 +4127,9 @@ draw_sidebar_contents :: proc(
 			case .New_Chat:
 				if row.r.y + row.r.h < vp_top || row.r.y > vp_bot do continue
 				new_w := sg.sbg.sched_r.w > 0 ? sg.sbg.sched_r.x - row.r.x - 4.0 : sg.sbg.scope_r.w > 0 ? sg.sbg.scope_r.x - row.r.x - 4.0 : row.r.w
-				ny := sg.sbg.scope_r.w > 0 ? sg.sbg.scope_r.y : row.r.y + 3.0
-				nh := sg.sbg.scope_r.w > 0 ? sg.sbg.scope_r.h : row.r.h - 6.0
+				def_h := min(row.r.h - 4.0, SBG_SCOPE_BTN)
+				ny := sg.sbg.scope_r.w > 0 ? sg.sbg.scope_r.y : row.r.y + (row.r.h - def_h) * 0.5
+				nh := sg.sbg.scope_r.w > 0 ? sg.sbg.scope_r.h : def_h
 				new_btn := Rect{row.r.x, ny, max(44.0, new_w), nh}
 				n_hov := !blocked && !is_floating && rect_contains(new_btn, lmx, lmy)
 				if skin_draw_button(dl, new_btn, new_btn.h * 0.5, th, .Secondary, n_hov, false, -1.0) {
@@ -7422,11 +7430,17 @@ app_frame :: proc "c" (
 			sb_tok = glass_surface_begin(&dl, GLASS_ID_SIDEBAR, sb_card, 14.0)
 		}
 		old := clip_push(&dl, lay.sidebar_clip_r)
-		_ = skin_draw_titlebar_band(&dl, Rect{lay.sidebar_clip_r.x, lay.sidebar_clip_r.y, lay.sidebar_clip_r.w, hdr_h}, &th)
+		if skin_has_glass_frame(&th) {
+			// Opaque classic #F0F0F0 .window-body strictly below hdr_h so 0..hdr_h stays real translucent Aero Glass!
+			draw_rect(&dl, Rect{lay.sidebar_clip_r.x, hdr_h, lay.sidebar_clip_r.w, max(0, lay.sidebar_clip_r.h - hdr_h)}, th.surfaces[5])
+		}
+		if theme_skin(&th).flush_sheet {
+			_ = skin_draw_titlebar_band(&dl, Rect{lay.sidebar_clip_r.x, lay.sidebar_clip_r.y, lay.sidebar_clip_r.w, hdr_h}, &th)
+		}
 		sb_fa, sb_aa := draw_sidebar_contents(&dl, &pinned_sg, &g_app, &th, sm, mx, my, blocked, dt)
 		anim |= sb_fa
 		ambient_anim |= sb_aa
-		if sp := theme_skin(&th); sp.chrome_material != .Flat {
+		if sp := theme_skin(&th); sp.chrome_material != .Flat && sp.flush_sheet {
 			div_x := g_app.sidebar_side == .Left ? lay.sidebar_clip_r.x + lay.sidebar_clip_r.w - 1.0 : lay.sidebar_clip_r.x
 			if sp.chrome_material == .Classic_Bevel {
 				// Sunken 2px left bevel lip (#808080 outer + #000000 inner) matching the top lip of the white content well
@@ -7434,7 +7448,8 @@ app_frame :: proc "c" (
 				draw_rect(&dl, Rect{div_x - 1.0, div_y, 1.0, max(0, height - div_y)}, sp.bevel_lo_inner)
 				draw_rect(&dl, Rect{div_x, div_y + 1.0, 1.0, max(0, height - div_y - 1.0)}, sp.bevel_lo)
 			} else {
-				draw_rect(&dl, Rect{div_x, 0, 1.0, height}, sp.divider)
+				div_y := skin_has_glass_frame(&th) ? hdr_h : f32(0)
+				draw_rect(&dl, Rect{div_x, div_y, 1.0, max(0, lay.sidebar_clip_r.h - div_y)}, sp.divider)
 			}
 		}
 		dl.clip = old
@@ -7463,7 +7478,12 @@ app_frame :: proc "c" (
 	}
 	comp_stack_top := comp_r.y
 	if !canvas_on || canvas_live_visible(&g_app) {
-		draw_surface(&dl, sheet_drawn_rect(sheet, width, height), 1, 14.0, &th, 0)
+		if skin_has_glass_frame(&th) {
+			// Draw opaque #FFFFFF reading canvas strictly below hdr_h so 0..hdr_h stays real translucent Aero Glass!
+			draw_surface(&dl, Rect{sheet.x, sheet.y + hdr_h, sheet.w, max(0, sheet.h - hdr_h)}, 1, 0.0, &th, 0)
+		} else {
+			draw_surface(&dl, sheet_drawn_rect(sheet, width, height), 1, 14.0, &th, 0)
+		}
 		old := clip_push(&dl, sheet)
 		defer dl.clip = old
 		edge_on := active_si < 0 || g_app.split_vis.gap_sp.value <= 0 // panes in hand are cards, apart from the sheet
@@ -7508,7 +7528,7 @@ app_frame :: proc "c" (
 				defer split_draw_title_end(&dl, &g_app, active_si, pi, sheet, hdr_h, &th, mx, my, blocked)
 				p_body := split_body_rect(vis, pi, hdr_h) // at the width it keeps while the pane moves
 				if !p_is_chat {
-					_ = skin_draw_titlebar_band(&dl, Rect{pr.x, pr.y, pr.w, hdr_h}, &th, is_foc)
+					_ = skin_draw_titlebar_band(&dl, Rect{pr.x, pr.y, pr.w, hdr_h}, &th, pr.x <= sheet.x + 1.0, pr.x + pr.w >= sheet.x + sheet.w - 1.0)
 					if is_foc && ws_btn_on {
 						ws_open := behavior_is_open(&g_app.beh, ID_WORKSPACE_POPOVER)
 						toolbar_draw_branch(&dl, &g_app, ws_btn_r, !blocked && rect_contains(ws_btn_r, mx, my), ws_open, ws_art_count, &th)
@@ -7686,12 +7706,12 @@ app_frame :: proc "c" (
 				dl.clip = vp_old
 				split_body_drawn(&dl, vis, sp, pi, p_q0) // split_motion.odin: lines about to break anew
 				p_stack_top := p_vp.y + p_vp.h + COMPOSER_FLOAT_GAP_SPLIT
-				composer_blur_chat_end(&dl, p_blur, p_q0, cy, p_vp, p_comp, sheet_drawn_rect(sheet, width, height), 14.0, pr.y + pr.h, p_stack_top, g_app.size_tier, &th, COMPOSER_BLUR_LEAD_SPLIT, pane_top = pr.y, scroll_y = p_scroll_y, top_blur = p_top_blur, top_lead = COMPOSER_BLUR_TOP_LEAD_SPLIT)
+				composer_blur_chat_end(&dl, p_blur, p_q0, cy, p_vp, p_comp, sheet_drawn_rect(sheet, width, height), skin_sheet_radius(&th), pr.y + pr.h, p_stack_top, g_app.size_tier, &th, COMPOSER_BLUR_LEAD_SPLIT, pane_top = pr.y, scroll_y = p_scroll_y, top_blur = p_top_blur, top_lead = COMPOSER_BLUR_TOP_LEAD_SPLIT)
 				if p_live != nil && is_foc do msg_actions_selection_bar(&dl, &g_app, p_vp, &th, mx, my, blocked) // its rows came with the chat (chat_stream.odin)
 				if p_live != nil && is_foc && chat_find_targets(p_live) do chat_find_bar_draw(&dl, &g_app, p_vp, &th)
 				anim |= draw_overlay_scrollbar(&dl, p_vp, p_scroll, mx, my, &th, dt)
 				mx, my = p_mx, p_my // the pane's header & composer below take the real pointer
-				_ = skin_draw_titlebar_band(&dl, Rect{pr.x, pr.y, pr.w, hdr_h}, &th, is_foc)
+				_ = skin_draw_titlebar_band(&dl, Rect{pr.x, pr.y, pr.w, hdr_h}, &th, pr.x <= sheet.x + 1.0, pr.x + pr.w >= sheet.x + sheet.w - 1.0)
 				if is_foc && ws_btn_on {
 					ws_open := behavior_is_open(&g_app.beh, ID_WORKSPACE_POPOVER)
 					toolbar_draw_branch(&dl, &g_app, ws_btn_r, !blocked && rect_contains(ws_btn_r, mx, my), ws_open, ws_art_count, &th)
@@ -7701,7 +7721,7 @@ app_frame :: proc "c" (
 				anim |= toolbar_pane_header(&dl, &g_app, pi, ai, bc_x, bc_right, pr.y, hdr_h, is_foc, false, &th, mx, my, blocked, dt)
 
 				// Bottom composer per pane (focused pane = full interactive composer; unfocused = quiet clickable card)
-				if sp_sk := theme_skin(&th); sp_sk.chrome_material != .Flat {
+				if sp_sk := theme_skin(&th); sp_sk.chrome_material != .Flat && sp_sk.flush_sheet {
 					tray_y := p_comp.y - 8.0
 					tray_r := Rect{pr.x, tray_y, pr.w, max(0, pr.y + pr.h - tray_y)}
 					_ = skin_draw_chrome_backdrop(&dl, tray_r, &th)
@@ -7984,7 +8004,7 @@ app_frame :: proc "c" (
 				anim |= cgo_chat_end(&dl, &g_app, chat_vp, cgo_q0, cgo_k0, cgo_k1, &th, mx, my, blocked, dt) // composer_go.odin
 				dl.fade = fade_old
 				chat_blur_vp := Rect{chat_sheet.x, chat_vp.y, chat_sheet.w, chat_vp.h}
-				composer_blur_chat_end(&dl, chat_blur, chat_q0, cy, chat_blur_vp, comp_r, sheet_drawn_rect(sheet, width, height), 14.0, sheet.y + sheet.h, stack_top, g_app.size_tier, &th, pane_top = sheet.y, scroll_y = chat_scroll_y, top_blur = chat_top_blur)
+				composer_blur_chat_end(&dl, chat_blur, chat_q0, cy, chat_blur_vp, comp_r, sheet_drawn_rect(sheet, width, height), skin_sheet_radius(&th), sheet.y + sheet.h, stack_top, g_app.size_tier, &th, pane_top = sheet.y, scroll_y = chat_scroll_y, top_blur = chat_top_blur)
 				fam_vp := Rect{chat_sheet.x, sheet.y + hdr_h + 1, chat_sheet.w, max(0, stack_top - sheet.y - hdr_h - 1)}
 				if active_live != nil {
 					anim |= fam_page_draw(&dl, &g_app, active_live, chat_q0, fam_vp, col_x, col_w, &th, mx, my, blocked, dt) // family_zoom.odin
@@ -8032,7 +8052,7 @@ app_frame :: proc "c" (
 			}
 
 			// Polished InputMessage Composer (`maJBA`) with attachments, Voice Mic/TTS, Model Switcher, Queue/Steer & Stop button
-			if !is_home && theme_skin(&th).chrome_material != .Flat {
+			if !is_home && theme_skin(&th).chrome_material != .Flat && theme_skin(&th).flush_sheet {
 				tray_y := comp_r.y - 12.0
 				tray_r := Rect{chat_sheet.x, tray_y, chat_sheet.w, max(0, sheet.y + sheet.h - tray_y)}
 				_ = skin_draw_chrome_backdrop(&dl, tray_r, &th)
@@ -8439,8 +8459,9 @@ app_frame :: proc "c" (
 		anim |= split_draw_card(&dl, &g_app, d, &th, sm, mx, my) // split_hold.odin
 	}
 	sbsel_draw_drag_badge(&dl, &g_app, mx, my, &th) // sidebar_select.odin: count of a multi-row drag
+	skin_draw_window_body_frame(&dl, width, height, hdr_h, &th) // skin.odin: 7.css .window-body double glass bezel
 	skin_draw_caption_bar(&dl, &g_app, width, &th, raw_mx, raw_my, blocked) // skin.odin: Row 1 classic OS window titlebar
-	skin_draw_traffic_lights(&dl, &th, raw_mx, raw_my) // skin.odin: classic OS window orbs (under modals/menus)
+	skin_draw_traffic_lights(&dl, &th, raw_mx, raw_my) // skin.odin: classic OS window orbs / Aero caption capsule
 
 	// ── 5. Active Overlay Stack (CommandMenu, 2-Pane Settings, Nested Selects) ─
 	ov_mx, ov_my := layer_paint(&g_app, .Overlays, raw_mx, raw_my)
@@ -8468,18 +8489,26 @@ app_frame :: proc "c" (
 				draw_surface(&dl, cr, 5, 16.0, &th, 3)
 			}
 			old := clip_push(&dl, cr)
+			if theme_skin(&th).chrome_material == .Aero_Glass {
+				// Exact 50pt frosted Aero header (matches CMD_LIST_TOP even when 0 results!) + crisp white body + recessed Search well
+				skin_draw_dialog_white_body(&dl, cr, Rect{cr.x, cr.y + 50.0, cr.w, max(0, cr.h - 50.0)}, &th)
+				skin_draw_dialog_aero_header(&dl, cr, 50.0, &th)
+				_ = skin_draw_search_pill(&dl, Rect{cmd_r.x + 12, cmd_r.y + 12, max(80, cmd_r.w - 64), 26}, &th, g_app.beh.focused_id == ID_CMD_INPUT)
+			}
 
-			draw_search_icon(&dl, cmd_r.x + 22, cmd_r.y + 26, th.text_muted)
+			draw_search_icon(&dl, cmd_r.x + 22, cmd_r.y + 25, skin_search_icon_color(&th))
 			folder_palette_draw_chip(&g_app, &dl, cmd_r, &th)
 			remote_palette_draw_chip(&g_app, &dl, cmd_r, &th)
 			draw_ff_text_input(&dl, cmd_input_r, &g_app.cmd_field, remote_palette_placeholder(&g_app), g_app.beh.focused_id == ID_CMD_INPUT, &th, out_ime_rect, 0, true)
-			esc_r := Rect{cmd_r.x + cmd_r.w - 42, cmd_r.y + 15, 30, 22}
+			esc_r := Rect{cmd_r.x + cmd_r.w - 46, cmd_r.y + 12, 34, 26}
 			if !skin_draw_button(&dl, esc_r, esc_r.h * 0.5, &th, .Secondary, false, false, -1.0) {
 				draw_rect(&dl, esc_r, th.hover_fill, 11.0, th.border, 1.0)
 			}
-			draw_text_center(&dl, "Esc", esc_r, 10.5, theme_skin(&th).button_style != .Flat ? th.text_secondary : th.text_muted, .Regular)
+			draw_text_center(&dl, "Esc", esc_r, 10.5, theme_skin(&th).button_style != .Flat ? th.text : th.text_muted, .Regular)
 			tip(esc_r, tr(g_app.locale, .Tip_Close), "Esc", 0, !is_top)
-			draw_rect(&dl, Rect{cmd_r.x, cmd_r.y + 50, cmd_r.w, 1}, th.border)
+			if theme_skin(&th).chrome_material != .Aero_Glass {
+				draw_rect(&dl, Rect{cmd_r.x, cmd_r.y + 50, cmd_r.w, 1}, th.border)
+			}
 
 			if cmd_count == 0 {
 				er := Rect{cmd_r.x + 16, cmd_r.y + 58, cmd_r.w - 32, 30}
@@ -8565,7 +8594,15 @@ app_frame :: proc "c" (
 			old := clip_push(&dl, dr)
 
 			// Left Navigation Sidebar Rail inside Settings (exact Fluid Functionalism 2-pane!)
-			draw_rect(&dl, Rect{set_g.rail_r.x + set_g.rail_r.w, set_g.rail_r.y, 1, set_g.rail_r.h}, theme_skin(&th).chrome_material != .Flat ? theme_skin(&th).divider : th.border)
+			is_aero_dlg := theme_skin(&th).chrome_material == .Aero_Glass
+			rail_div_y := is_aero_dlg ? set_g.rail_r.y + 54.0 : set_g.rail_r.y
+			rail_div_h := is_aero_dlg ? max(0, set_g.rail_r.h - 54.0) : set_g.rail_r.h
+			if is_aero_dlg {
+				// Clean pale-slate left rail + pure-white right pane below the 54pt frosted Aero Glass header
+				skin_draw_dialog_rail(&dl, dr, Rect{set_g.rail_r.x, set_g.rail_r.y + 54.0, set_g.rail_r.w, max(0, set_g.rail_r.h - 54.0)}, &th)
+				skin_draw_dialog_aero_header(&dl, dr, 54.0, &th)
+			}
+			draw_rect(&dl, Rect{set_g.rail_r.x + set_g.rail_r.w, rail_div_y, 1, rail_div_h}, theme_skin(&th).chrome_material != .Flat ? theme_skin(&th).divider : th.border)
 			skin_draw_etched_text(&dl, tr(g_app.locale, .Settings_Title), set_g.rail_r.x + 20, Rect{set_g.rail_r.x + 20, set_g.rail_r.y + 18, set_g.rail_r.w - 32, 24}, set_g.rail_r.w - 32, 15.0, th.text, theme_skin(&th).etched_chrome_text ? .Semibold : .Medium, &th)
 
 			draw_fluid_hover(&dl, &g_app.settings_nav_hover, th.hover_fill, theme_skin(&th).row_radius >= 0 ? theme_skin(&th).row_radius : 16.0)
@@ -8583,10 +8620,12 @@ app_frame :: proc "c" (
 
 			// Right Content Pane
 			c_hov := is_top && rect_contains(set_g.close_r, mx, my)
-			if !skin_draw_button(&dl, set_g.close_r, 13.0, &th, .Secondary, c_hov, false, -1.0) {
-				if c_hov do draw_rect(&dl, set_g.close_r, th.hover_fill, 13.0)
+			if !skin_draw_dialog_close(&dl, dr, set_g.close_r, c_hov, &th) {
+				if !skin_draw_button(&dl, set_g.close_r, 13.0, &th, .Secondary, c_hov, false, -1.0) {
+					if c_hov do draw_rect(&dl, set_g.close_r, th.hover_fill, 13.0)
+				}
+				draw_close_icon(&dl, set_g.close_r.x + 13, set_g.close_r.y + 13, (c_hov || theme_skin(&th).button_style != .Flat) ? th.text : th.text_muted)
 			}
-			draw_close_icon(&dl, set_g.close_r.x + 13, set_g.close_r.y + 13, (c_hov || theme_skin(&th).button_style != .Flat) ? th.text : th.text_muted)
 			tip_hov(c_hov, set_g.close_r, tr(g_app.locale, .Tip_Settings_Close), "Esc")
 
 			px := set_g.pane_r.x + 28
@@ -8745,8 +8784,8 @@ app_frame :: proc "c" (
 					}
 				}
 				tcol := th.text_secondary
-				if rov && skin_is_classic_selection(&th) {
-					tcol = skin_selection_fg(&th, true, th.text)
+				if rov && skin_has_classic_selection(&th) {
+					tcol = item.destructive && !skin_selection_is_dark_bg(&th) ? Color{0.78, 0.16, 0.16, 1.0} : skin_selection_fg(&th, true, th.text)
 				} else if item.destructive {
 					tcol = Color{0.92, 0.38, 0.38, 1.0}
 				} else if rov {

@@ -62,15 +62,18 @@ sched_button_draw :: proc(dl: ^Draw_List, app: ^App_State, r: Rect, th: ^Theme, 
 	if r.w <= 0 do return
 	look := sched_button_current()
 	open := sched_page_active(app)
-	if open do draw_rect(dl, r, th.hover_fill, 8.0)
 	h := open || (hov_ok && rect_contains(r, mx, my))
+	if !skin_draw_button(dl, r, 6.0, th, open ? .Primary : .Toolbar_Icon, h, open, -1.0) {
+		if open do draw_rect(dl, r, th.hover_fill, 8.0)
+	}
 	cx, cy := r.x + r.w * 0.5, r.y + r.h * 0.5
 	if look.running {
 		g_ca_mark_key = ca_mark_key_for("sched-button") // ca_marks.odin: one layer that keeps its phase
 		defer g_ca_mark_key = 0
 		draw_status_indicator(dl, .Working, cx, cy, th, app.elapsed_sec, h, 0.8)
 	} else {
-		draw_ui_icon(dl, .Clock, cx, cy, 13.0, h ? th.text_secondary : th.text_muted)
+		ic := (open && theme_skin(th).button_style != .Flat) ? skin_primary_btn_fg(th) : (h ? th.text_secondary : th.text_muted)
+		draw_ui_icon(dl, .Clock, cx, cy, 13.0, ic)
 	}
 	if look.failed {
 		d: f32 = 5

@@ -177,7 +177,7 @@ plugin_view_draw :: proc(dl: ^Draw_List, inst: ^Plugin_Instance, th: ^Theme, mx,
 	}
 
 	sel_row_r: Rect
-	full_row_gloss := skin_is_classic_selection(th)
+	full_row_gloss := skin_has_classic_selection(th)
 	w := walk_begin(inst)
 	for op in walk_next(&w) {
 		dl.clip = rect_intersect(base, w.clip)
@@ -258,10 +258,13 @@ plugin_view_draw :: proc(dl: ^Draw_List, inst: ^Plugin_Instance, th: ^Theme, mx,
 			inst.fields[fi].shown = true
 		case .Checkbox:
 			box := Rect{r.x + 2, r.y + 4, 16, 16}
-			if skin_draw_button(dl, box, 3.0, th, op.on ? .Primary : .Secondary, hov, false, -1.0) {
+			if theme_skin(th).button_style == .Aero_Split && skin_draw_switch(dl, box, bool(op.on), hov, th) {
+				// Authentic 7.css 3D recessed Aero checkbox
+			} else if skin_draw_button(dl, box, 3.0, th, op.on ? .Primary : .Secondary, hov, false, -1.0) {
 				if op.on {
-					draw_line_piece(dl, {box.x + 4, box.y + 8.5}, {box.x + 6.8, box.y + 11.2}, 1.6, 1.6, 0, 0, 0, th.primary_fg)
-					draw_line_piece(dl, {box.x + 6.8, box.y + 11.2}, {box.x + 12.2, box.y + 5.2}, 1.6, 1.6, 0, 0, 0, th.primary_fg)
+					cfg := skin_primary_btn_fg(th)
+					draw_line_piece(dl, {box.x + 4, box.y + 8.5}, {box.x + 6.8, box.y + 11.2}, 1.6, 1.6, 0, 0, 0, cfg)
+					draw_line_piece(dl, {box.x + 6.8, box.y + 11.2}, {box.x + 12.2, box.y + 5.2}, 1.6, 1.6, 0, 0, 0, cfg)
 				}
 			} else if op.on {
 				draw_rect(dl, box, th.primary_bg, 4.5)

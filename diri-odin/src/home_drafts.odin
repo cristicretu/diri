@@ -579,12 +579,13 @@ home_draft_draw_row :: proc(dl: ^Draw_List, sg: ^Sidebar_Geom, ri: int, app: ^Ap
 	if sel {
 		if !skin_draw_selection_row(dl, rr, rr.h * 0.5, th) do draw_rect(dl, rr, th.active_fill, rr.h * 0.5)
 	}
-	sel_classic := sel && skin_is_classic_selection(th)
+	sel_classic := sel && skin_has_classic_selection(th)
+	sel_invert := sel_classic && skin_selection_is_dark_bg(th)
 	mid := rr.y + rr.h * 0.5
 	// An entry, not a button: the chosen model's logo, faded because nothing has been sent yet.
 	d := &app.home_drafts.d[i]
 	lid := sel ? model_current(app).logo_id : model_spec_by_id(string(d.model_buf[:d.model_len])).logo_id
-	logo_col := sel_classic ? Color{1, 1, 1, 0.92} : agent_logo_tint(lid, th)
+	logo_col := sel_invert ? Color{1, 1, 1, 0.92} : agent_logo_tint(lid, th)
 	if !sel_classic do logo_col[3] *= 0.45
 	draw_agent_logo(dl, lid, rr.x + 16, mid, 12.5, logo_col)
 	typed := d.text_len > 0 || d.att_count > 0
@@ -596,11 +597,11 @@ home_draft_draw_row :: proc(dl: ^Draw_List, sg: ^Sidebar_Geom, ri: int, app: ^Ap
 		cr := sg.row_close_r[ri]
 		cr.y = rr.y + (rr.h - cr.h) * 0.5
 		ch := rect_contains(cr, mx, my)
-		if ch do draw_rect(dl, cr, sel_classic ? Color{1, 1, 1, 0.22} : th.hover_fill, 6.0)
-		draw_ui_icon(dl, .X_Close, cr.x + cr.w * 0.5, cr.y + cr.h * 0.5, 12.0, sel_classic ? Color{1, 1, 1, 0.95} : (ch ? th.text : th.text_secondary))
+		if ch do draw_rect(dl, cr, sel_invert ? Color{1, 1, 1, 0.22} : th.hover_fill, 6.0)
+		draw_ui_icon(dl, .X_Close, cr.x + cr.w * 0.5, cr.y + cr.h * 0.5, 12.0, sel_invert ? Color{1, 1, 1, 0.95} : (ch ? th.text : th.text_secondary))
 		tip_hov(ch, cr, tr(app.locale, .Tip_Discard_Draft), "", i)
 	} else {
-		col := sel_classic ? Color{1, 1, 1, 0.85} : th.text_muted
+		col := sel_classic ? skin_selection_sub_fg(th, true, th.text_muted) : th.text_muted
 		if !sel_classic do col[3] *= 0.8
 		draw_text_right(dl, tr(app.locale, .Draft_Label), rr, 14, sm.cap_pt - 1.0, col, .Regular)
 	}

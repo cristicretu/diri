@@ -116,6 +116,7 @@ skin_parse_surface_material :: proc(s: string) -> (Skin_Surface_Material, bool) 
 	case "", "flat":           return .Flat, true
 	case "aqua_pinstripe":     return .Aqua_Pinstripe, true
 	case "classic_bevel":      return .Classic_Bevel, true
+	case "aero_glass":         return .Aero_Glass, true
 	}
 	return .Flat, false
 }
@@ -126,6 +127,7 @@ skin_parse_button_style :: proc(s: string) -> (Skin_Button_Style, bool) {
 	case "", "flat":           return .Flat, true
 	case "aqua_gel":           return .Aqua_Gel, true
 	case "classic_3d_bevel":   return .Classic_3D_Bevel, true
+	case "aero_split":         return .Aero_Split, true
 	}
 	return .Flat, false
 }
@@ -136,6 +138,7 @@ skin_parse_input_style :: proc(s: string) -> (Skin_Input_Style, bool) {
 	case "", "flat":           return .Flat, true
 	case "inset_bevel":        return .Inset_Bevel, true
 	case "classic_sunken":     return .Classic_Sunken, true
+	case "aero_box":           return .Aero_Box, true
 	}
 	return .Flat, false
 }
@@ -146,6 +149,7 @@ skin_parse_scrollbar_style :: proc(s: string) -> (Skin_Scrollbar_Style, bool) {
 	case "", "overlay":        return .Overlay, true
 	case "aqua_gel_track":     return .Aqua_Gel_Track, true
 	case "classic_3d_track":   return .Classic_3D_Track, true
+	case "aero_track":         return .Aero_Track, true
 	}
 	return .Overlay, false
 }
@@ -156,6 +160,7 @@ skin_parse_progress_style :: proc(s: string) -> (Skin_Progress_Style, bool) {
 	case "", "matrix_dots":    return .Matrix_Dots, true
 	case "aqua_barber_pole":   return .Aqua_Barber_Pole, true
 	case "classic_blocks":     return .Classic_Blocks, true
+	case "aero_green_sweep":   return .Aero_Green_Sweep, true
 	}
 	return .Matrix_Dots, false
 }
@@ -166,6 +171,7 @@ skin_parse_selection_style :: proc(s: string) -> (Skin_Selection_Style, bool) {
 	case "", "pill":           return .Pill, true
 	case "full_row_gloss":     return .Full_Row_Gloss, true
 	case "classic_solid":      return .Classic_Solid, true
+	case "aero_glass_row":     return .Aero_Glass_Row, true
 	}
 	return .Pill, false
 }
@@ -176,6 +182,7 @@ skin_parse_traffic_style :: proc(s: string) -> (Skin_Traffic_Style, bool) {
 	case "", "native_os":      return .Native_OS, true
 	case "aqua_orb":           return .Aqua_Orb, true
 	case "classic_win95":      return .Classic_Win95, true
+	case "aero_caption":       return .Aero_Caption, true
 	}
 	return .Native_OS, false
 }
@@ -414,6 +421,12 @@ skin_plugin_parse :: proc(plugin_id, fallback_name: string, data: []u8) -> (spec
 			pal.has_term_ansi = true
 		}
 	}
+
+	spec.selection_sub_fg = Color{spec.selection_fg[0], spec.selection_fg[1], spec.selection_fg[2], 0.82}
+	spec.hover_top = Color{spec.selection_top[0], spec.selection_top[1], spec.selection_top[2], 0.14}
+	spec.hover_bot = spec.hover_top
+	spec.hover_border = Color{spec.selection_top[0], spec.selection_top[1], spec.selection_top[2], 0.38}
+	spec.primary_btn_fg = spec.button_style == .Classic_3D_Bevel ? pal.text : pal.primary_fg
 
 	return spec, pal, true, ""
 }

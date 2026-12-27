@@ -588,7 +588,7 @@ draw_browser_nav_btn :: proc(
 	if !enabled {
 		col[3] *= 0.36
 	} else if skinned && active {
-		col = th.primary_fg
+		col = skin_primary_btn_fg(th)
 	} else if active || hovered || skinned {
 		col = th.text
 	} else {

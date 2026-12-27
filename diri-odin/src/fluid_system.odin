@@ -386,7 +386,21 @@ draw_surface :: proc(dl: ^Draw_List, r: Rect, level: int, radius: f32, th: ^Them
 		return
 	}
 	if sp.id != .Default && level == 1 {
-		draw_rect(dl, r, fill, rad)
+		if sp.chrome_material == .Aero_Glass {
+			// Crisp floating Windows 7 sheet over real translucent Aero Glass: outer subtle white glass rim + dark hairline
+			draw_shadow(dl, r, rad, 14.0, 4.0, Color{0.05, 0.14, 0.28, 0.18})
+			draw_rect(dl, rect_inset(r, -1.0), Color{}, rad + 1.0, Color{1.0, 1.0, 1.0, 0.60}, 1.0)
+			draw_rect(dl, r, fill, rad, Color{0.10, 0.20, 0.34, 0.42}, 1.0)
+		} else {
+			draw_rect(dl, r, fill, rad)
+		}
+		return
+	}
+	if sp.chrome_material == .Aero_Glass && (level == 3 || level == 4) {
+		draw_rect(dl, r, fill, rad, Color{0, 0, 0, 0.42}, 1.0)
+		if r.w > 8 && r.h > 8 {
+			draw_rect(dl, rect_inset(r, 1.0), Color{}, max(0, rad - 1.0), Color{1, 1, 1, 0.85}, 1.0)
+		}
 		return
 	}
 	bdr := (sp.id != .Default && (level == 3 || level == 4)) ? th.border_strong : th.border
@@ -531,11 +545,9 @@ draw_fluid_hover :: proc(dl: ^Draw_List, fh: ^Fluid_Hover, color: Color, pill_ra
 	r := Rect{fh.x.value, fh.y.value, fh.w.value, fh.h.value}
 	sp := active_skin_spec()
 	if sp.selection_style != .Pill {
+		th_tmp := Theme{skin = g_app.skin, skin_plugin_slot = g_app.skin_plugin_slot}
 		rad := sp.row_radius >= 0 ? sp.row_radius : (pill_radius >= 0 ? pill_radius : r.h * 0.5)
-		fill := Color{sp.selection_top[0], sp.selection_top[1], sp.selection_top[2], 0.14 * fh.opacity.value}
-		bdr  := Color{sp.selection_top[0], sp.selection_top[1], sp.selection_top[2], 0.36 * fh.opacity.value}
-		draw_rect(dl, r, fill, rad, bdr, 1.0)
-		return
+		if skin_draw_hover_row(dl, r, rad, &th_tmp, fh.opacity.value) do return
 	}
 	rad := pill_radius >= 0 ? pill_radius : (r.h * 0.5)
 	c := Color{color[0], color[1], color[2], color[3] * fh.opacity.value}

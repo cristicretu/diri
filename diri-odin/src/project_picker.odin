@@ -459,7 +459,9 @@ pp_draw :: proc(dl: ^Draw_List, app: ^App_State, th: ^Theme, roving: int, sc: f3
 	}
 	draw_ui_icon(dl, .Search_Md, pr.x + 20, fr.y + fr.h * 0.5, 13.0, th.text_muted)
 	draw_ff_text_input(dl, fr, &g_pp.field, tr(app.locale, .Folder_Placeholder), app.beh.focused_id == ID_PROJECT_FILTER, th, out_ime_rect, 0, true)
-	draw_rect(dl, Rect{pr.x, pr.y + PP_HEAD_H - 1, pr.w, 1}, th.border)
+	if !skin_draw_groove(dl, pr.x + 2, pr.y + PP_HEAD_H - 1, max(0, pr.w - 4), th) {
+		draw_rect(dl, Rect{pr.x, pr.y + PP_HEAD_H - 1, pr.w, 1}, th.border)
+	}
 
 	lr := pp_list_rect()
 	if g_pp.row_count == 0 {
@@ -476,7 +478,9 @@ pp_draw :: proc(dl: ^Draw_List, app: ^App_State, th: ^Theme, roving: int, sc: f3
 	}
 
 	cr := pp_row_rect(g_pp.row_count)
-	draw_rect(dl, Rect{pr.x, pr.y + pr.h - PP_FOOT_H, pr.w, 1}, th.border)
+	if !skin_draw_groove(dl, pr.x + 2, pr.y + pr.h - PP_FOOT_H, max(0, pr.w - 4), th) {
+		draw_rect(dl, Rect{pr.x, pr.y + pr.h - PP_FOOT_H, pr.w, 1}, th.border)
+	}
 	on := roving == g_pp.row_count
 	if on {
 		if !skin_draw_menu_row(dl, cr, th, true, 8.0) do draw_rect(dl, cr, th.hover_fill, 8.0)
@@ -511,8 +515,7 @@ pp_draw_row :: proc(dl: ^Draw_List, app: ^App_State, i: int, on: bool, th: ^Them
 	name_w := min(measure_text(label, 12.5, .Regular) + 1, len(shown) > 0 ? avail * 0.62 : avail)
 	col := on ? skin_selection_fg(th, true, th.text) : (cur ? th.text : th.text_secondary)
 	hi_col := on ? skin_selection_fg(th, true, th.text) : th.text
-	sub_col := on ? skin_selection_fg(th, true, th.text_muted) : th.text_muted
-	if on && skin_is_classic_selection(th) do sub_col[3] = 0.82
+	sub_col := on ? skin_selection_sub_fg(th, true, th.text_muted) : th.text_muted
 	if row.hl.n > 0 {
 		draw_highlighted_line(dl, label, row.hl.r[:row.hl.n], tx, ir, name_w, 12.5, col, hi_col)
 	} else {

@@ -1286,7 +1286,7 @@ turn_pages_draw :: proc(dl: ^Draw_List, app: ^App_State, live: ^Store_Thread, x,
 	hr := Rect{x, y, w, TP_HEAD_H}
 	hw := min(measure_text(head, hpt), w - (act != .None ? 110 : 0))
 	draw_text_ellipsized(dl, head, x, hr, hw + 1, hpt, th.text_secondary)
-	if live.running && theme_skin(th).progress_style == .Aqua_Barber_Pole {
+	if live.running && skin_has_progress_bar(th) {
 		bx := x + hw + 12.0
 		bw := min(148.0, max(0.0, x + w - bx - (act != .None ? 110.0 : 0.0)))
 		if bw >= 48.0 {

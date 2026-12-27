@@ -2065,29 +2065,19 @@ draw_note_slash_menu :: proc(
 
 		if len(item.shortcut) > 0 {
 			sr := Rect{ir.x + ir.w - sc_w - 4.0, ir.y, sc_w, ir.h}
-			sc_col := skin_selection_fg(th, is_sel, muted)
-			if is_sel && skin_is_classic_selection(th) do sc_col[3] = 0.85
+			sc_col := skin_selection_sub_fg(th, is_sel, muted)
 			draw_text_centered_y(dl, item.shortcut, sr.x + 4.0, sr, ts.caption_pt, sc_col, .Mono)
 		}
 
 		cy += item_h
 	}
 
-	// Scrollbar thumb when scrollable (skin-aware Aqua gel thumb or minimal overlay thumb)
+	// Scrollbar thumb when scrollable (skin-aware thumb or minimal overlay thumb)
 	if ed.slash.max_scroll_y > 1.0 && list_content_h > 1.0 {
 		frac := clamp(list_vis_h / list_content_h, 0.16, 1.0)
 		th_h := max(22.0, (list_vis_h - 12.0) * frac)
 		ty := list_clip.y + 6.0 + (ed.slash.scroll_y / ed.slash.max_scroll_y) * (list_vis_h - 12.0 - th_h)
-		if theme_skin(th).scrollbar_style == .Aqua_Gel_Track {
-			draw_push(dl, Quad{
-				x = pr.x + pr.w - 7.0, y = ty, w = 5.0, h = th_h,
-				r = 1, g = 1, b = 1, a = 1,
-				corner_radius = 2.5,
-				border_width = 1.0,
-				kind = QUAD_SKIN_GEL,
-				u0 = 2.0, v0 = 0.0, u1 = 2.0, v1 = 0.0,
-			})
-		} else {
+		if !skin_draw_scrollbar_thumb(dl, Rect{pr.x + pr.w - 7.0, ty, 5.0, th_h}, th) {
 			sb_col := th.dark ? Color{1, 1, 1, 0.18} : Color{0, 0, 0, 0.16}
 			draw_rect(dl, Rect{pr.x + pr.w - 4.5, ty, 2.5, th_h}, sb_col, 1.25)
 		}

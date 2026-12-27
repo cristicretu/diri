@@ -535,7 +535,7 @@ theme_current :: proc(app: ^App_State) -> Theme {
 	case .Light: key.dark = false
 	case .Dark:  key.dark = true
 	}
-	if skin == .Mac_OS_X_Aqua {
+	if skin == .Mac_OS_X_Aqua || skin == .Windows_7_Aero {
 		key.dark = false
 	} else if skin == .Plugin && slot > 0 {
 		if e := skin_plugin_at(slot); e != nil && e.spec.owns_palette do key.dark = e.palette.dark
