@@ -392,7 +392,9 @@ CI_BUDGET_OVERRIDES = {
 PLATFORM_CI_OVERRIDES = {
     "linux": {
         "startup.first_frame_ms_min": ("<=", 45.0),
-        "startup.footprint_mb_p50": ("<=", 50.0),
+        # 50.0 until the OS skins (#1742, #1764, #1766): their code and tables add ~0.3 MB at launch after
+        # #1770 moved their shader out of the default GL program; before that it sat at 49.6-50.0 already.
+        "startup.footprint_mb_p50": ("<=", 50.5),
         "long_msgs.footprint_mb": ("<=", 56.0),
         "giant_reply.footprint_mb": ("<=", 54.0),
         "typing.footprint_mb": ("<=", 51.0),
