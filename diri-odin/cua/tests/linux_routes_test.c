@@ -465,17 +465,21 @@ static void test_apps_by_name(void) {
         CuaOpenResult no_term = app_open(NULL, "TermTool");
         CHECK(!no_term.ok && strstr(no_term.error, "terminal"), "Terminal=true refuses to run headless without a terminal");
     }
-    write_entry(dir, "term.desktop", "Name=T\nExec=sh -c true\nCategories=TerminalEmulator;\n");
+    write_entry(dir, "term.desktop", "Name=Terminal\nExec=sh -c true\nCategories=TerminalEmulator;\n");
     CuaOpenResult with_term = app_open(NULL, "TermTool");
     CHECK(with_term.ok && with_term.pid > 0, "Terminal=true wraps with multi-arg terminal Exec");
+    char *true_argv[] = {"sh", "-c", "true", NULL};
+    CuaOpenResult first = app_start(true_argv, NULL, "true");
+    CHECK(first.ok && first.pid > 0, "app_start launches child");
     usleep(100000);
-    CuaOpenResult second = app_open(NULL, "TermTool");
+    CuaOpenResult second = app_start(true_argv, NULL, "true");
     CHECK(second.ok && second.pid > 0, "second launch reaps finished child");
-    for (int i = 0; i < 20 && waitpid(with_term.pid, NULL, WNOHANG) == 0; i++) {
+    for (int i = 0; i < 20 && waitpid(first.pid, NULL, WNOHANG) == 0; i++) {
         usleep(50000);
         app_reap(0);
     }
-    CHECK(waitpid(with_term.pid, NULL, WNOHANG) < 0 && errno == ECHILD, "first child was reaped, no zombie");
+    CHECK(waitpid(first.pid, NULL, WNOHANG) < 0 && errno == ECHILD, "first child was reaped, no zombie");
+    for (int i = 0; i < 20 && waitpid(with_term.pid, NULL, WNOHANG) == 0; i++) usleep(50000);
     for (int i = 0; i < 20 && waitpid(second.pid, NULL, WNOHANG) == 0; i++) usleep(50000);
     app_reap(0);
     char buf[512];

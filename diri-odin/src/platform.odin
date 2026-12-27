@@ -214,7 +214,7 @@ HAS_BROWSER         :: ODIN_OS == .Darwin
 HAS_PHONE_PANE      :: ODIN_OS == .Darwin // native Phone pane (iOS Simulator + iPhone Mirroring)
 HAS_DEVICE_HUB_MUTE :: ODIN_OS == .Darwin // mute mirrored iPhone audio (Device Hub)
 HAS_VOICE           :: ODIN_OS == .Darwin // dictation, and replies read aloud
-HAS_COMPUTER_USE    :: ODIN_OS == .Darwin || ODIN_OS == .Linux
+HAS_COMPUTER_USE    :: ODIN_OS == .Darwin || ODIN_OS == .Linux || ODIN_OS == .Windows
 HAS_PHONE           :: ODIN_OS == .Darwin // the pairing code
 HAS_UPDATES      :: ODIN_OS == .Darwin
 HAS_LOGIN_ITEMS  :: ODIN_OS == .Darwin

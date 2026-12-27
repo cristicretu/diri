@@ -32,7 +32,7 @@ CUA_DRIVER_ARCHIVE_URL    :: "https://github.com/cristicretu/cua/releases/downlo
 CUA_DRIVER_ARCHIVE_SHA256 :: "5a249452d80cb6e5c7310eaac92298c11620a19abef8f5fb034602bbb7ec1eff"
 CUA_DRIVER_TEAM_ID        :: "A56RVNJ69X"
 CUA_DRIVER_BINARY_NAME    :: "cua-driver"
-CUA_NATIVE_BINARY_NAME    :: "diri-cua"
+CUA_NATIVE_BINARY_NAME    :: "diri-cua.exe" when ODIN_OS == .Windows else "diri-cua"
 CUA_NATIVE_TESTED_VERSION :: "0.1.0"
 CUA_MCP_SERVER_NAME       :: "diri-computer-use"
 CUA_HOST_BUNDLE_ID        :: "com.dirijor.diri"
@@ -189,12 +189,17 @@ cua_is_executable_file :: proc(path: string) -> bool {
 // 3. Legacy `<install_dir>/cua-driver` (default `~/.diri-odin/bin/cua-driver`)
 // 4. Diri 1.0 installs and standard macOS PATH locations
 computer_use_is_native_binary :: proc(path: string) -> bool {
-	return strings.has_suffix(path, "/diri-cua") || path == CUA_NATIVE_BINARY_NAME
+	when ODIN_OS == .Windows {
+		low := strings.to_lower(path, context.temp_allocator)
+		return strings.has_suffix(low, "/diri-cua.exe") || strings.has_suffix(low, "\\diri-cua.exe") || low == "diri-cua.exe"
+	} else {
+		return strings.has_suffix(path, "/diri-cua") || path == CUA_NATIVE_BINARY_NAME
+	}
 }
 
 computer_use_discover_binary :: proc(install_dir := "", allocator := context.temp_allocator) -> (string, bool) {
 	if len(install_dir) > 0 {
-		base := strings.trim_right(install_dir, "/")
+		base := strings.trim_right(install_dir, "/\\")
 		native_cand := fmt.tprintf("%s/%s", base, CUA_NATIVE_BINARY_NAME)
 		if cua_is_executable_file(native_cand) {
 			return strings.clone(native_cand, allocator), true
@@ -216,7 +221,7 @@ computer_use_discover_binary :: proc(install_dir := "", allocator := context.tem
 	exe_buf: [4096]u8
 	if n := diri_exe_path(raw_data(exe_buf[:]), i32(len(exe_buf))); n > 0 {
 		exe := string(exe_buf[:n])
-		if slash := strings.last_index_byte(exe, '/'); slash > 0 {
+		if slash := max(strings.last_index_byte(exe, '/'), strings.last_index_byte(exe, '\\')); slash > 0 {
 			exe_dir := exe[:slash]
 			bundled := [2]string{
 				fmt.tprintf("%s/cua/%s", exe_dir, CUA_NATIVE_BINARY_NAME),
@@ -229,13 +234,29 @@ computer_use_discover_binary :: proc(install_dir := "", allocator := context.tem
 			}
 		}
 	}
-	for rel in ([2]string{"build/cua/diri-cua", "diri-odin/build/cua/diri-cua"}) {
-		if cua_is_executable_file(rel) {
-			return strings.clone(rel, allocator), true
+	when ODIN_OS == .Windows {
+		for rel in ([4]string{
+			"build/windows/cua/" + CUA_NATIVE_BINARY_NAME,
+			"diri-odin/build/windows/cua/" + CUA_NATIVE_BINARY_NAME,
+			"build/cua/" + CUA_NATIVE_BINARY_NAME,
+			"diri-odin/build/cua/" + CUA_NATIVE_BINARY_NAME,
+		}) {
+			if cua_is_executable_file(rel) {
+				return strings.clone(rel, allocator), true
+			}
+		}
+	} else {
+		for rel in ([2]string{"build/cua/" + CUA_NATIVE_BINARY_NAME, "diri-odin/build/cua/" + CUA_NATIVE_BINARY_NAME}) {
+			if cua_is_executable_file(rel) {
+				return strings.clone(rel, allocator), true
+			}
 		}
 	}
 
 	home := os.get_env("HOME", context.temp_allocator)
+	when ODIN_OS == .Windows {
+		if len(home) == 0 do home = os.get_env("USERPROFILE", context.temp_allocator)
+	}
 	bin_dir := computer_use_default_bin_dir(context.temp_allocator)
 	if len(bin_dir) > 0 {
 		native_bin := fmt.tprintf("%s/%s", bin_dir, CUA_NATIVE_BINARY_NAME)
@@ -293,7 +314,7 @@ computer_use_discover_binary :: proc(install_dir := "", allocator := context.tem
 				return strings.clone(cand, allocator), true
 			}
 		}
-	} else {
+	} else when ODIN_OS == .Linux {
 		if cua_is_executable_file("/usr/local/bin/cua-driver") {
 			return strings.clone("/usr/local/bin/cua-driver", allocator), true
 		}
@@ -301,9 +322,10 @@ computer_use_discover_binary :: proc(install_dir := "", allocator := context.tem
 
 	if path_env := os.get_env("PATH", context.temp_allocator); len(path_env) > 0 {
 		rem := path_env
-		for dir in strings.split_iterator(&rem, ":") {
+		path_sep := ";" when ODIN_OS == .Windows else ":"
+		for dir in strings.split_iterator(&rem, path_sep) {
 			if len(dir) == 0 do continue
-			cand := fmt.tprintf("%s/%s", strings.trim_right(dir, "/"), CUA_DRIVER_BINARY_NAME)
+			cand := fmt.tprintf("%s/%s", strings.trim_right(dir, "/\\"), CUA_DRIVER_BINARY_NAME)
 			if cua_is_executable_file(cand) {
 				return strings.clone(cand, allocator), true
 			}

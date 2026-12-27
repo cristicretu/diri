@@ -138,15 +138,26 @@ linux_exe_is_installed :: proc(exe, appimage: string) -> bool {
 	return len(appimage) > 0 || strings.has_prefix(exe, "/usr/") || strings.has_prefix(exe, "/opt/") || strings.has_prefix(exe, "/nix/store/") || strings.contains(exe, "/diri-odin/appimage/")
 }
 
+windows_exe_is_installed :: proc(exe: string) -> bool {
+	low := strings.to_lower(exe, context.temp_allocator)
+	return strings.contains(low, "\\programs\\diri\\") || strings.contains(low, "/programs/diri/") ||
+		strings.contains(low, "\\diri\\versions\\") || strings.contains(low, "/diri/versions/")
+}
+
 // After the first frame, once. Only an installed app on the real socket: a bare binary, a test or
 // a scratch --sock never touches another copy.
 odin_copies_start :: proc(sock: string) {
 	when UPDATE_NOTE_DEV do return // update_note_dev.odin: it has nothing to do with the other copies
 	buf: [4096]u8
 	if diri_os_main_bundle(raw_data(buf[:]), i32(len(buf))) <= 0 {
-		// Linux has no bundles, and an update there leaves the browsers' extension behind the same way.
-		when ODIN_OS != .Linux do return
-		else do if !linux_exe_is_installed(daemon_self_exe(), os.get_env("APPIMAGE", context.temp_allocator)) do return
+		// Linux and Windows have no bundles, and an update leaves the browsers' extension behind the same way.
+		when ODIN_OS == .Linux {
+			if !linux_exe_is_installed(daemon_self_exe(), os.get_env("APPIMAGE", context.temp_allocator)) do return
+		} else when ODIN_OS == .Windows {
+			if !windows_exe_is_installed(daemon_self_exe()) do return
+		} else {
+			return
+		}
 	}
 	if sock != diri_default_sock_path(context.temp_allocator) || os.get_env("DIRI_OFFSCREEN", context.temp_allocator) == "1" do return
 	g_copies_sock = strings.clone(sock)
@@ -198,6 +209,9 @@ test_linux_installed_app_is_told_from_a_build :: proc(t: ^testing.T) {
 	testing.expect(t, linux_exe_is_installed("/tmp/.mount_diriAb/usr/lib/diri/diri-odin", "/home/me/diri.AppImage"))
 	testing.expect(t, linux_exe_is_installed("/home/me/.local/share/diri-odin/appimage/2.0.0-g123/diri-odin", ""))
 	testing.expect(t, !linux_exe_is_installed("/home/me/src/diri/diri-odin/build/diri-odin", ""))
+
+	testing.expect(t, windows_exe_is_installed(`C:\Users\sam\AppData\Local\Programs\Diri\versions\2.0.0\diri-odin.exe`))
+	testing.expect(t, !windows_exe_is_installed(`C:\src\diri\diri-odin\build\windows\diri-odin.exe`))
 }
 
 @(test)

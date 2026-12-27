@@ -43,6 +43,10 @@ cua_devnull_path :: proc() -> string {
 	return "NUL"
 }
 
+cua_win_close_process_handle :: proc(h: uintptr) {
+	if h != 0 do win32.CloseHandle(win32.HANDLE(h))
+}
+
 cua_chmod_owner_dir :: proc(path: string) {}
 cua_chmod_owner_file :: proc(path: string) {}
 

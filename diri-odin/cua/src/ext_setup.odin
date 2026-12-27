@@ -96,14 +96,37 @@ ext_browser_ext_url :: proc(name: string) -> string {
 	return "chrome://extensions"
 }
 
-// Human-readable name of a macOS .app path (e.g. "/System/Volumes/Preboot/.../Safari.app" -> "Safari").
+// Human-readable name of a browser path (e.g. "/.../Safari.app" -> "Safari", "C:\...\msedge.exe" -> "Microsoft Edge").
 ext_default_browser_name :: proc(default_app: string) -> string {
-	p := strings.trim_right(default_app, "/")
+	p := strings.trim_right(default_app, "/\\")
 	if len(p) == 0 do return ""
-	for b in EXT_BROWSERS do if strings.has_suffix(p, b.app) do return b.name
-	if s := strings.last_index_byte(p, '/'); s >= 0 do p = p[s + 1:]
-	if strings.has_suffix(p, ".app") do p = p[:len(p) - 4]
-	return p
+	when ODIN_OS == .Windows {
+		pn, _ := strings.replace_all(strings.to_lower(p, context.temp_allocator), "/", "\\", context.temp_allocator)
+		for b in EXT_BROWSERS {
+			bn := strings.to_lower(b.app, context.temp_allocator)
+			if strings.has_suffix(pn, bn) do return b.name
+		}
+		if s := max(strings.last_index_byte(p, '/'), strings.last_index_byte(p, '\\')); s >= 0 do p = p[s + 1:]
+		if strings.has_suffix(strings.to_lower(p, context.temp_allocator), ".exe") do p = p[:len(p) - 4]
+		return p
+	} else {
+		for b in EXT_BROWSERS do if strings.has_suffix(p, b.app) do return b.name
+		if s := strings.last_index_byte(p, '/'); s >= 0 do p = p[s + 1:]
+		if strings.has_suffix(p, ".app") do p = p[:len(p) - 4]
+		return p
+	}
+}
+
+@(private = "file")
+ext_same_app_path :: proc(a, b: string) -> bool {
+	if len(a) == 0 || len(b) == 0 do return false
+	when ODIN_OS == .Windows {
+		na, _ := strings.replace_all(strings.trim_right(a, "/\\"), "/", "\\", context.temp_allocator)
+		nb, _ := strings.replace_all(strings.trim_right(b, "/\\"), "/", "\\", context.temp_allocator)
+		return strings.equal_fold(na, nb)
+	} else {
+		return strings.trim_right(a, "/") == strings.trim_right(b, "/")
+	}
 }
 
 ext_setup_home :: proc() -> string {
@@ -287,14 +310,18 @@ ext_linux_is_snap :: proc(path: string) -> bool {
 // Path of the browser's .app (macOS), exe (Windows), or executable (Linux), or "" when not installed.
 ext_browser_app_path :: proc(b: Ext_Browser) -> string {
 	for d in ext_app_dirs() {
-		p := fmt.tprintf("%s/%s", d, b.app)
-		when ODIN_OS == .Linux {
+		when ODIN_OS == .Windows {
+			p := fmt.tprintf("%s\\%s", strings.trim_right(d, "/\\"), b.app)
+			if os.exists(p) do return p
+		} else when ODIN_OS == .Linux {
+			p := fmt.tprintf("%s/%s", d, b.app)
 			if os.exists(p) && !ext_linux_is_snap(p) do return p
 			if alt := ext_linux_alt_bin(b.app); len(alt) > 0 {
 				p2 := fmt.tprintf("%s/%s", d, alt)
 				if os.exists(p2) && !ext_linux_is_snap(p2) do return p2
 			}
 		} else {
+			p := fmt.tprintf("%s/%s", d, b.app)
 			if os.exists(p) do return p
 		}
 	}
@@ -330,7 +357,8 @@ ext_host_manifest_json :: proc(host_bin: string, allocator := context.temp_alloc
 
 ext_installed_extension_dir :: proc() -> string {
 	when ODIN_OS == .Windows {
-		return fmt.tprintf("%s/Diri Odin/browser-extension", ext_win_local_appdata())
+		la, _ := strings.replace_all(strings.trim_right(ext_win_local_appdata(), "\\/"), "/", "\\", context.temp_allocator)
+		return fmt.tprintf("%s\\Diri Odin\\browser-extension", la)
 	} else when ODIN_OS == .Darwin {
 		return fmt.tprintf("%s/Library/Application Support/Diri Odin/browser-extension", ext_setup_home())
 	} else {
@@ -428,9 +456,9 @@ ext_setup :: proc(host_bin, bundled_ext, default_app: string) -> Ext_Setup_Resul
 		}
 		append(&r.browsers, b.name)
 		if len(r.preferred) == 0 do r.preferred = b.name
-		if len(default_app) > 0 && strings.trim_right(default_app, "/") == app do r.preferred = b.name
+		if ext_same_app_path(default_app, app) do r.preferred = b.name
 	}
-	if len(r.browsers) == 0 && len(r.error) == 0 do r.error = ODIN_OS == .Darwin ? "no supported browser found (Chrome, Helium, Arc, Brave, Edge, Chromium or Vivaldi)" : "no supported browser found (Chrome, Helium, Brave, Edge, Chromium or Vivaldi)"
+	if len(r.browsers) == 0 && len(r.error) == 0 do r.error = ODIN_OS == .Darwin ? "no supported browser found (Chrome, Helium, Arc, Brave, Edge, Chromium or Vivaldi)" : ODIN_OS == .Windows ? "no supported browser found (Chrome, Edge, Brave, Chromium or Vivaldi)" : "no supported browser found (Chrome, Helium, Brave, Edge, Chromium or Vivaldi)"
 	return r
 }
 
@@ -497,9 +525,12 @@ ext_open_install_page :: proc(r: Ext_Setup_Result) {
 	cws := ext_cws_url(context.temp_allocator)
 	if len(cws) > 0 do url = cws
 	when ODIN_OS == .Windows {
-		if len(app) > 0 do _ = ext_run({app, url})
-		else if len(cws) > 0 do _ = ext_run({"explorer.exe", cws})
-		if len(cws) == 0 do _ = ext_run({"explorer.exe", r.ext_dir})
+		if len(app) > 0 do _ = ext_start({app, url})
+		else if len(cws) > 0 do _ = ext_start({"explorer.exe", cws})
+		if len(cws) == 0 {
+			win_dir, _ := strings.replace_all(r.ext_dir, "/", "\\", context.temp_allocator)
+			_ = ext_start({"explorer.exe", win_dir})
+		}
 	} else when ODIN_OS == .Darwin {
 		if len(app) > 0 do _ = ext_run({"/usr/bin/open", "-a", app, url})
 		else if len(cws) > 0 do _ = ext_run({"/usr/bin/open", cws})
@@ -511,14 +542,21 @@ ext_open_install_page :: proc(r: Ext_Setup_Result) {
 	}
 }
 
-// Starts it and goes on. A browser that wasn't running stays in the foreground on Linux for as long
-// as it is open, where macOS's `open` returns at once.
+// Starts it and goes on. A browser that wasn't running stays in the foreground on Linux and
+// Windows for as long as it is open, where macOS's `open` returns at once.
 ext_start :: proc(argv: []string) -> bool {
 	when ODIN_OS == .Linux {
 		c := make([dynamic]cstring, 0, len(argv) + 1, context.temp_allocator)
 		for a in argv do append(&c, strings.clone_to_cstring(a, context.temp_allocator))
 		append(&c, nil)
 		return cua_linux_start(raw_data(c))
+	} else when ODIN_OS == .Windows {
+		devnull, _ := os.open(cua_devnull_path(), {.Read, .Write})
+		defer if devnull != nil do os.close(devnull)
+		p, err := os.process_start(os.Process_Desc{command = argv, stdin = devnull, stdout = devnull, stderr = devnull})
+		if err != nil do return false
+		cua_win_close_process_handle(p.handle)
+		return true
 	} else do return ext_run(argv)
 }
 
@@ -543,7 +581,7 @@ ext_status_json :: proc(allocator := context.temp_allocator) -> string {
 		if len(app) == 0 do continue
 		append(&installed, b.name)
 		if len(preferred) == 0 do preferred = b.name
-		if len(def_app) > 0 && strings.trim_right(def_app, "/") == app do preferred = b.name
+		if ext_same_app_path(def_app, app) do preferred = b.name
 	}
 	sb: strings.Builder
 	strings.builder_init(&sb, allocator)
@@ -627,7 +665,14 @@ ext_repair :: proc() -> int {
 }
 
 ext_versioned_copy :: proc(path: string) -> bool {
-	return ODIN_OS == .Linux && (strings.has_prefix(path, "/nix/store/") || strings.contains(path, "/diri-odin/appimage/"))
+	when ODIN_OS == .Linux {
+		return strings.has_prefix(path, "/nix/store/") || strings.contains(path, "/diri-odin/appimage/")
+	} else when ODIN_OS == .Windows {
+		low := strings.to_lower(path, context.temp_allocator)
+		return strings.contains(low, "\\diri\\versions\\") || strings.contains(low, "/diri/versions/")
+	} else {
+		return false
+	}
 }
 
 ext_repair_to :: proc(host_bin: string, bundled_ext := "") -> (n: int) {

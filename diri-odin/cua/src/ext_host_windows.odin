@@ -254,6 +254,18 @@ ext_host_is_stale :: proc(h: ^Ext_Host) -> bool {
 	fi, err := os.stat(h.exe_path, context.temp_allocator)
 	if err != nil do return true
 	if h.exe_mtime != 0 && time.time_to_unix_nano(fi.modification_time) != h.exe_mtime do return true
+	// Per-user Windows installs keep each version under versions\<ver>\ until a later update cleans it up.
+	if ext_versioned_copy(h.exe_path) {
+		if b, found := ext_browser_by_name(h.app); found {
+			data, rerr := os.read_entire_file_from_path(fmt.tprintf("%s/%s.json", ext_host_manifest_dir(b), EXT_HOST_NAME), context.temp_allocator)
+			if rerr != nil do return false
+			v, perr := json.parse(data, allocator = context.temp_allocator)
+			if perr != .None do return false
+			o, _ := v.(json.Object)
+			to := ext_obj_str(o, "path")
+			return !strings.equal_fold(to, h.exe_path) && ext_versioned_copy(to) && os.exists(to)
+		}
+	}
 	return false
 }
 
