@@ -422,6 +422,8 @@ perm_ui_draw_menu :: proc(dl: ^Draw_List, app: ^App_State, live: ^Store_Thread, 
 	}
 	rise := still || u.fly_k > 0 ? 0 : 1 - o // after one is taken the others fade where they are
 	foot_th := skin_footer_theme(th, t) // skin_blades.odin
+	p_th := blades_panel_theme(th)
+	th := &p_th
 	for m, k in u.rows[:u.row_n] {
 		th := k == 0 ? &foot_th : th
 		lit := mln_lit(u.glow.value, k)

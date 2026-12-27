@@ -632,6 +632,8 @@ wl_herdr_source_id :: proc(h: ^Wl_Herdr_Pane) -> string {
 
 // The quiet line at the bottom of the window while imports run, and for a few seconds after.
 wl_import_draw :: proc(dl: ^Draw_List, th: ^Theme, sheet: Rect, dt: f32) -> bool {
+	p_th := blades_panel_theme(th) // skin_blades.odin
+	th := &p_th
 	if d := &g_app.d1_rows; !wl_import.running && d.waiting > 0 && d.notice_s < 12 { // once per launch
 		d.notice_s += dt
 		label := fmt.tprintf(WL_COPY[g_app.locale][.Import_No_Room], d.waiting)

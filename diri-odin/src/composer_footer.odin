@@ -148,8 +148,9 @@ composer_footer_draw :: proc(dl: ^Draw_List, app: ^App_State, mode_r, comp_r: Re
 		in_.chip_compact_w = chip_armed ? FOOTER_CHIP_COMPACT_W : SCHED_CHIP_COMPACT_OFF
 	}
 	out := composer_footer_layout(in_)
-	prompt_stash_footer_draw(dl, app, stash_r, th, mx, my, blocked)
-	draw_context_meter(dl, out.meter, meter_t, th, mx, my, blocked)
+	bare_th := blades_panel_theme(th) // what has no button round it
+	prompt_stash_footer_draw(dl, app, stash_r, &bare_th, mx, my, blocked)
+	draw_context_meter(dl, out.meter, meter_t, &bare_th, mx, my, blocked)
 	perm_ui_draw_control(dl, app, out.perm, out.perm_mode == .Icon, live, prov, th, mx, my, blocked)
-	sched_draw_chip(dl, out.chip, out.chip_mode == .Full ? chip_full : chip_short, chip_full, out.chip_mode, chip_armed, th, mx, my, blocked)
+	sched_draw_chip(dl, out.chip, out.chip_mode == .Full ? chip_full : chip_short, chip_full, out.chip_mode, chip_armed, &bare_th, mx, my, blocked)
 }

@@ -2659,13 +2659,17 @@ submit_prompt :: proc(app: ^App_State, prompt_in_raw: string, open_in_split: boo
 		} else {
 			home_prewarm_drop_local(app)
 			if live_now != nil && !live_now.running do usage_turn_start(tid) // not one its agent is already on
-			daemon_client_send_prompt(&app.client, tid, gidx, mid, prompt, cwd, app.composer_attachments[:], mode, chat_effort(live_now, model_spec_by_id(mid)), len(tid) == 0 ? remote_chat_target_new(app) : {}, queue_before = queue_edit_take(tid))
+			spec := model_spec_by_id(mid)
+			spec.effort = chat_effort(live_now, spec)
+			waits := live_now == nil || thread_enter_waits(live_now, spec, send_wants_steer(mode))
+			sent := daemon_client_send_prompt(&app.client, tid, gidx, mid, prompt, cwd, app.composer_attachments[:], mode, spec.effort, len(tid) == 0 ? remote_chat_target_new(app) : {}, queue_before = queue_edit_take(tid))
 			// A follow-up moves to its bubble too, in the chat or among the waiting ones (home_send.odin).
 			if len(tid) > 0 && live_now != nil && !open_in_split && split_active_index(app) < 0 && !text_only_atts(prompt, app.composer_attachments[:]) {
 				same := 0
 				for &q in live_now.queued do if q.prompt == prompt do same += 1
 				home_send_follow_start(tid, prompt, len(live_now.messages), same)
 			}
+			if sent && !waits do send_echo_start(&app.client, tid, app.client.sent_jid, prompt, mid, app.composer_attachments[:]) // in this frame
 		}
 		composer_clear_attachments(app)
 		field_clear(&app.composer_field)
@@ -4087,8 +4091,10 @@ draw_sidebar_contents :: proc(
 		lmx, lmy := mx, my // the pointer, for the rows
 		if !sbg_list_hit(sg, mx, my) || sbu_moving(app) || app.sbg.up.press do lmx, lmy = LAYER_AWAY, LAYER_AWAY
 
+		p_th := blades_panel_theme(th)
+		pth := &p_th
 		if !is_floating {
-			draw_fluid_hover(dl, &app.sb_hover, th.hover_fill, theme_skin(th).row_radius, list_margin = SBG_MARGIN, list_w = sg.row_count > 0 ? sg.rows[0].r.w : 0)
+			draw_fluid_hover(dl, &app.sb_hover, th.hover_fill, theme_skin(th).row_radius, list_margin = SBG_MARGIN, list_w = sg.row_count > 0 ? sg.rows[0].r.w : 0, on = pth)
 		}
 		drop_rows_draw(dl, sg, app, th) // drop_rows.odin
 		if skin_has_ruled_lists(th) && sg.row_count >= 2 && sg.rows[1].kind == .New_Chat {
@@ -4109,7 +4115,7 @@ draw_sidebar_contents :: proc(
 		vp_bot := vp.y + vp.h + 4.0
 		if g := &sg.sbg; !g.closed_bar && !g.closed_stuck && !g.closed_low && !g.closed_moving do sbg_draw_closed(dl, sg, app, th, sm, lmx, lmy, blocked, is_floating)
 		sbg_draw_chrome(dl, sg, app, th, sm, lmx, lmy, blocked, is_floating, vp_top, vp_bot)
-		sbu_draw_labels(dl, sg, app, th, sm, vp_top, vp_bot) // sidebar_gather.odin
+		sbu_draw_labels(dl, sg, app, pth, sm, vp_top, vp_bot) // sidebar_gather.odin
 
 		for g in sg.sbg.splits[:sg.sbg.split_n] {
 			q0 := dl.count
@@ -4564,6 +4570,7 @@ app_frame :: proc "c" (
 	daemon_watchdog_tick(&g_app.client) // daemon_watchdog.odin: a connected daemon that stopped answering
 	daemon_reconnect_tick() // daemon_handoff.odin: reconnects only after a lost connection
 	if len(g_app.client.provisional) > 0 do send_instant_tick(&g_app.client)
+	if len(g_app.client.echoes) > 0 do send_echoes_tick(&g_app.client) // send_echo.odin
 	if daemon_client_connected(&g_app.client) {
 		owed := g_app.sync_owed && !sb_drag_floating(&g_app.sb_drag) && !sb_drag_settling(&g_app.sb_settle) // a drop's own echo usually gets there first
 		if g_app.client.roster_version != g_app.daemon_sync_ver || owed {
@@ -7449,7 +7456,7 @@ app_frame :: proc "c" (
 	home_prewarm_tick(&g_app, is_home && active_si < 0 && !sched_on, active_si >= 0 && !sched_on) // daemon_prewarm.odin
 
 	// ── Draw Frame into Unified Zero-Copy Metal Buffer ───────────────────────
-	dl := Draw_List{quads = out_quads, cap = max_quads}
+	dl := Draw_List{quads = out_quads, cap = max_quads, ink_shadow = skin_panel_light_ink(&th)}
 	home_send_frame_begin() // home_send.odin
 	drawn_hits_begin(&g_app, active_si, width, height) // drawn_hits.odin
 	_ = skin_draw_chrome_backdrop(&dl, Rect{0, 0, width, height}, &th) // extensible OS skin window chrome
@@ -9124,7 +9131,6 @@ app_frame :: proc "c" (
 
 	anim |= arrive_frame(&g_app, &dl, &th, width, height, dt) // welcome_arrive.odin: the ribbon going to the box
 	chrome_draw(&dl, &th, width) // window_chrome.odin: over everything
-	if theme_skin(&th).pulse_primary_btn && !active_no_composer do ambient_anim = true
 	seams_publish(&g_app, lay.resize_seam_r, active_si, blocked) // seams.odin
 	// Keep native WKWebView subviews strictly synchronized & hidden whenever covered by overlays/peek/drag!
 	diri_os_browser_hide_all_except(vis_browser_slots[0], vis_browser_slots[1], vis_browser_slots[2], vis_browser_slots[3])

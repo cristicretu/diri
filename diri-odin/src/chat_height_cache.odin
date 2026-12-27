@@ -89,6 +89,7 @@ Chat_Height_Slot :: struct {
 	laid_w:        f32,
 	laid_inset:    f32,
 	laid_sm:       Size_Metrics,
+	laid_fonts:    u32, // text_fonts_gen
 	img_gen:       u32,
 	used:          u64,
 }
@@ -101,6 +102,7 @@ Chat_Height_Cache :: struct {
 	laid_w:        f32, // what the chat's whole height was last measured for (chat_place)
 	laid_inset:    f32, // the column can keep its width while only this changes
 	laid_sm:       Size_Metrics,
+	laid_fonts:    u32, // text_fonts_gen
 	img_gen:       u32, // the images its heights know of (chat_images_arrived)
 	fast:          Chat_Height_Fast,
 	pool:          [CHAT_HEIGHT_POOL_MAX]Chat_Height_Slot,
@@ -136,7 +138,7 @@ chat_height_cache_bind :: proc(c: ^Chat_Height_Cache, thread_id: string, msg_cou
 			slot.entries = c.entries
 			slot.fast = c.fast
 			slot.laid_w, slot.laid_inset = c.laid_w, c.laid_inset
-			slot.laid_sm = c.laid_sm
+			slot.laid_sm, slot.laid_fonts = c.laid_sm, c.laid_fonts
 			slot.img_gen = c.img_gen
 			c.entries = nil
 			c.fast = {}
@@ -161,7 +163,7 @@ chat_height_cache_bind :: proc(c: ^Chat_Height_Cache, thread_id: string, msg_cou
 					c.entries = s.entries
 					c.fast = s.fast
 					c.laid_w, c.laid_inset = s.laid_w, s.laid_inset
-					c.laid_sm = s.laid_sm
+					c.laid_sm, c.laid_fonts = s.laid_sm, s.laid_fonts
 					c.img_gen = s.img_gen
 					s.entries = nil
 					s.fast = {}

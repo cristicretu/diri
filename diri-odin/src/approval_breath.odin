@@ -95,7 +95,8 @@ breath_key :: proc(key: u64) -> ^Breath_Key {
 }
 
 // The row `r` waits on the person (`key` names its thread); the light gathers round `spot`.
-breath_row :: proc(dl: ^Draw_List, r: Rect, spot: [2]f32, key: u64, th: ^Theme) {
+// Under a skin the light is the row's own highlight, `band`, in the colour of waiting (skin_draw_state_band).
+breath_row :: proc(dl: ^Draw_List, r: Rect, spot: [2]f32, key: u64, th: ^Theme, band := Rect{}) {
 	if r.w < 1 || r.h < 1 do return
 	g := &g_breath
 	g.drawn += 1
@@ -104,6 +105,7 @@ breath_row :: proc(dl: ^Draw_List, r: Rect, spot: [2]f32, key: u64, th: ^Theme) 
 	k.seen = true
 	k.dx = r.x + r.w - spot.x
 	k.level = (g_marks_still ? 0.8 : breath_level(g.t) * breath_smooth((g.t - k.since) / BREATH_RISE)) * 0.5
+	if skin_draw_state_band(dl, band, r.h * 0.5, row_band_color(.Waiting, th), k.level * 2, th) do return
 	breath_quad(dl, r, k.level, spot, th)
 }
 
@@ -124,13 +126,14 @@ breath_card :: proc(dl: ^Draw_List, r: Rect, radius: f32, key: u64, th: ^Theme, 
 }
 
 // A row that doesn't wait (any more): its light settling out, if it is.
-breath_row_settle :: proc(dl: ^Draw_List, r: Rect, key: u64, th: ^Theme) {
+breath_row_settle :: proc(dl: ^Draw_List, r: Rect, key: u64, th: ^Theme, band := Rect{}) {
 	g := &g_breath
 	if g.settle_n == 0 do return
 	for &e in g.settle[:g.settle_n] {
 		if e.key != key do continue
 		g.settled += 1
 		p := clamp(e.t / BREATH_SETTLE, 0, 1)
+		if skin_draw_state_band(dl, band, r.h * 0.5, row_band_color(.Waiting, th), e.level * 2 * (1 - breath_smooth(p)), th) do return
 		breath_quad(dl, r, e.level * (1 - breath_smooth(p)), {r.x + r.w - e.dx, r.y + r.h * 0.5}, th)
 		return
 	}

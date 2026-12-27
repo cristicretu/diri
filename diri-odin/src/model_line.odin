@@ -36,6 +36,7 @@ MLN_STEP_MIN  :: f32(28)
 MLN_NAME_MIN  :: f32(60)
 MLN_NAME_ROW  :: f32(80) // a listed name is cut to this before its levels go
 MLN_REST      :: f32(0.45) // the composer's own line while another name is looked at
+MLN_REST_SKIN :: f32(0.90) // on a skin's plain grounds 0.45 is too faint to read
 MLN_WORD_W    :: f32(70) // the most a level's name takes
 MLN_NAME_MAX  :: f32(280)
 MLN_TABS      :: 16
@@ -1502,6 +1503,8 @@ model_line_draw :: proc(dl: ^Draw_List, trigger, sheet, drawn: Rect, mx, my: f32
 	rise := still || (!open && f.n > 0) ? 0 : 1 - o // after one is taken the others fade where they are
 	own := l.own
 	foot_th := skin_footer_theme(th, trigger) // skin_blades.odin
+	p_th := blades_panel_theme(th)
+	th := &p_th // the names stand on the veil, not on a menu
 
 	// The names
 	{
@@ -1589,7 +1592,7 @@ model_line_draw :: proc(dl: ^Draw_List, trigger, sheet, drawn: Rect, mx, my: f32
 
 	// The row in the composer
 	start := dl.count
-	th := &foot_th
+	th = &foot_th
 	if p.qn > 0 || mln_field().marked_len > 0 {
 		x := trigger.x + COMPOSER_CHIP_LABEL_X
 		qr := Rect{x, trigger.y, max(10, l.right - x), trigger.h}
@@ -1607,7 +1610,7 @@ model_line_draw :: proc(dl: ^Draw_List, trigger, sheet, drawn: Rect, mx, my: f32
 				if !still do foot.word = foot.beside + (foot.word - foot.beside) * o
 				s := dl.count
 				mln_draw_level(dl, foot, r, mln_step_of(opts, n, mln_saved(spec)), {-1, -1}, th, still ? 1 : o)
-				mln_fade(dl, s, MLN_REST, 0)
+				mln_fade(dl, s, mln_rest(th), 0)
 			} else if code && l.code_w > 0 {
 				mln_draw_code(dl, r.x + w, r, true, th.text_muted)
 				w += l.code_w
@@ -1673,7 +1676,7 @@ mln_draw_row :: proc(dl: ^Draw_List, l: ^Mln_Layout, cat: []Model_Spec, r: Picke
 	if !hot && !kept do return
 	start = dl.count
 	mln_draw_level(dl, g, box, cur, pt, th, o)
-	mln_fade(dl, start, kept ? MLN_REST + (1 - MLN_REST) * lit : lit, 0) // the line comes in with the highlight
+	mln_fade(dl, start, kept ? mln_rest(th) + (1 - mln_rest(th)) * lit : lit, 0) // the line comes in with the highlight
 }
 
 // What stands beside a name: Code Mode, the line, the level, then the mode words. `o`: how far it has
@@ -1704,6 +1707,9 @@ mln_draw_level :: proc(dl: ^Draw_List, g: Mln_Row_Geo, box: Rect, cur: int, pt: 
 		if !on do mln_fade(dl, start, o, 0)
 	}
 }
+
+@(private = "file")
+mln_rest :: proc(th: ^Theme) -> f32 {return theme_skin(th).chrome_material == .Flat ? MLN_REST : MLN_REST_SKIN}
 
 // Returns the width it took.
 @(private = "file")
@@ -1741,7 +1747,7 @@ mln_draw_line :: proc(dl: ^Draw_List, r: Rect, opts: [16]Effort_Level, n, k: int
 @(private = "file")
 mln_draw_mark :: proc(dl: ^Draw_List, cx, cy: f32, logo: Logo_Kind, on: bool, th: ^Theme) {
 	if logo == .None do draw_ui_icon(dl, .Terminal_Square, cx, cy, MLN_LOGO, on ? th.text : th.text_muted)
-	else do draw_agent_logo(dl, logo, cx, cy, MLN_LOGO, on ? agent_logo_tint(logo, th) : th.text_muted)
+	else do draw_agent_logo(dl, logo, cx, cy, MLN_LOGO, on ? skin_logo_tone(th, agent_logo_tint(logo, th), true) : th.text_muted)
 }
 
 mln_fade :: proc(dl: ^Draw_List, from: i32, alpha, dy: f32) {

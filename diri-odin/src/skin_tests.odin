@@ -805,3 +805,26 @@ test_skin_ui_font_switch_preserves_shaped_glyphs :: proc(t: ^testing.T) {
 		}
 	}
 }
+
+// The home page's three chips (project, machine, branch) are one kind of button under every skin.
+@(test)
+test_machine_chip_is_the_skins_button :: proc(t: ^testing.T) {
+	sync.mutex_lock(&g_dterm_test_mu)
+	defer sync.mutex_unlock(&g_dterm_test_mu)
+	defer free_all(context.temp_allocator)
+	app := new(App_State)
+	defer free(app)
+	diri_os_headless_init(2.0, 1.0) // its words need a font
+	chip, plain: [256]Quad
+	r := Rect{100, 40, 92, 24}
+	for id in SKIN_BUILTIN_ORDER {
+		th := theme_light()
+		skin_apply_theme(&th, id)
+		th.skin = id
+		a, b := Draw_List{quads = raw_data(chip[:]), cap = 256}, Draw_List{quads = raw_data(plain[:]), cap = 256}
+		remote_machine_chip_draw(&a, app, r, false, &th)
+		if !skin_draw_button(&b, r, r.h * 0.5, &th, .Secondary) do continue
+		if !testing.expectf(t, a.count > b.count, "%v: a button with its words on it", id) do continue
+		for i in 0 ..< b.count do testing.expectf(t, chip[i] == plain[i], "%v: quad %d is the skin's button's", id, i)
+	}
+}

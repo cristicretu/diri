@@ -236,8 +236,20 @@ Composer_Wrap_Kept :: struct {
 g_kept: [COMPOSER_WRAP_KEPT]Composer_Wrap_Kept
 @(private = "file")
 g_kept_clock: u64
+@(private = "file")
+g_kept_font: u32
+
+// Lines broken for another font are no use, not even as a start.
+@(private = "file")
+composer_wrap_kept_fresh :: proc() {
+	gen := font_style_gen(.Regular)
+	if g_kept_font == gen do return
+	g_kept_font = gen
+	for &k in g_kept do k.used = 0
+}
 
 composer_wrap_kept_slice :: proc(txt: string, max_w, pt: f32, known_gen: u64 = 0) -> ([]Composer_Wrapped_Line, bool) {
+	composer_wrap_kept_fresh()
 	if known_gen != 0 {
 		for &k in g_kept {
 			if k.used == 0 || k.max_w != max_w || k.pt != pt || k.text_gen != known_gen || len(k.text) != len(txt) do continue
@@ -368,6 +380,7 @@ Composer_Wrap_Reuse :: struct {
 
 composer_wrap_reuse_begin :: proc(txt: string, max_w, pt: f32, out: ^[dynamic]Composer_Wrapped_Line) -> (r: Composer_Wrap_Reuse) {
 	r.tail_from = len(txt) + 1
+	composer_wrap_kept_fresh()
 	for &k in g_kept {
 		if k.used == 0 || k.max_w != max_w || k.pt != pt do continue
 		if r.old == nil || k.used > r.old.used do r.old = &k
@@ -400,6 +413,7 @@ composer_wrap_reuse_tail :: proc(r: ^Composer_Wrap_Reuse, pos: int, out: ^[dynam
 }
 
 composer_wrap_kept_put :: proc(txt: string, max_w, pt: f32, lines: []Composer_Wrapped_Line) {
+	composer_wrap_kept_fresh()
 	slot: ^Composer_Wrap_Kept
 	for &k in g_kept {
 		if k.used != 0 && k.max_w == max_w && k.pt == pt {

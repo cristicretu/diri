@@ -178,6 +178,7 @@ note_table_key :: proc(text: string, widths: [NOTE_TBL_MAX_COLS]u16, avail, pt: 
 	for w in widths do h = (h ~ u64(w)) * 0x100000001b3
 	h = (h ~ u64(transmute(u32)avail)) * 0x100000001b3
 	h = (h ~ u64(transmute(u32)pt)) * 0x100000001b3
+	h = (h ~ u64(text_fonts_gen())) * 0x100000001b3
 	return h | 1
 }
 

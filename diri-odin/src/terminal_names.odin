@@ -884,12 +884,12 @@ term_app_icon_uv :: proc(bundle: string) -> (uv: [4]f32, ok: bool) {
 }
 
 // Sidebar row icon for a terminal: agent logo, app icon, program glyph, else the terminal glyph.
-term_row_draw_icon :: proc(dl: ^Draw_List, app: ^App_State, idx: int, cx, cy: f32, col: Color, row_a: f32, th: ^Theme) {
+term_row_draw_icon :: proc(dl: ^Draw_List, app: ^App_State, idx: int, cx, cy: f32, col: Color, row_a: f32, th: ^Theme, ink: ^Row_Ink = nil) {
 	a := &app.agents[idx]
 	td := row_terminal(a)
 	if td == nil do return
 	if lid := tui_agent_logo_id(td.agent); lid != .None {
-		draw_agent_logo(dl, lid, cx, cy, 12.5, tn_dim(agent_logo_tint(lid, th), row_a))
+		draw_agent_logo(dl, lid, cx, cy, 12.5, row_ink_logo(ink, lid, th, row_a))
 		return
 	}
 	icon := Term_Prog_Icon(td.icon) if int(td.icon) < len(Term_Prog_Icon) else .Terminal
@@ -903,7 +903,7 @@ term_row_draw_icon :: proc(dl: ^Draw_List, app: ^App_State, idx: int, cx, cy: f3
 			}
 		}
 	}
-	draw_ui_icon(dl, term_prog_ui_icon(icon), cx, cy, 13.0, tn_dim(col, row_a))
+	draw_ui_icon(dl, term_prog_ui_icon(icon), cx, cy, 13.0, row_ink(ink, tn_dim(col, row_a)))
 }
 
 @(private = "file")

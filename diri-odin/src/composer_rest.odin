@@ -82,7 +82,7 @@ composer_rest_draw :: proc(dl: ^Draw_List, app: ^App_State, pi, ai: int, live: ^
 
 	right := attach_r.x - FOOTER_GAP
 	if sw := prompt_stash_footer_w_for(!empty); sw > 0 && right - sw - FOOTER_GAP > mode_r.x + mode_r.w + PERM_CTRL_ICON_W + 16 {
-		prompt_stash_footer_mark(dl, Rect{right - sw, mode_r.y, sw, mode_r.h}, th.text_secondary)
+		prompt_stash_footer_mark(dl, Rect{right - sw, mode_r.y, sw, mode_r.h}, blades_panel_theme(th).text_secondary)
 		right -= sw + FOOTER_GAP
 	}
 	_, perm := perm_ui_label(app, live, spec.provider)
@@ -97,6 +97,7 @@ composer_rest_draw :: proc(dl: ^Draw_List, app: ^App_State, pi, ai: int, live: ^
 		chip_h      = 22,
 	})
 	row_th := skin_footer_theme(th, mode_r) // skin_blades.odin
-	draw_context_meter(dl, out.meter, live, &row_th, -1e6, -1e6, true)
+	bare_th := blades_panel_theme(&row_th)
+	draw_context_meter(dl, out.meter, live, &bare_th, -1e6, -1e6, true)
 	perm_ui_draw_control(dl, app, out.perm, out.perm_mode == .Icon, live, spec.provider, &row_th, -1e6, -1e6, true)
 }

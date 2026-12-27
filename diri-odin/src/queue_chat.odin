@@ -119,6 +119,7 @@ qc_text :: proc(q: ^Queued_Message) -> string {
 
 // The dashes' colour: more than a whole border's, as the gaps take some of it away.
 qchat_edge :: proc(th: ^Theme) -> Color {
+	if theme_skin(th).id != .Default do return skin_waiting_edge(th)
 	c := th.border_strong
 	c[3] = min(c[3] * 1.8, 1)
 	return c
@@ -244,6 +245,8 @@ queue_chat_draw :: proc(
 		s.slid_n += 1
 	}
 
+	dash, quiet := qchat_edge(th), skin_waiting_ink(th)
+	on, label_ink := skin_chat_label(th) // the word and the × are on the chat, not in a message
 	over := -1
 	for pass in 0 ..< 2 do for i in 0 ..< n {
 		if (i == held) != (pass == 1) do continue
@@ -268,17 +271,18 @@ queue_chat_draw :: proc(
 		}
 		if own && i != held && home_send_take_bubble(live.id, i, q.prompt, br, br.x + it.dx, br.y + QCHAT_PAD_Y, it.wrap, pt, QCHAT_LH, it.disp, nil, it.fold, queued = true, filled = filled) do continue
 		hand, hand_q0 := i != held ? phone_hand_for(&g_app, live.id, q.jid) : nil, dl.count // phone_hand.odin
-		q_rad := skin_surface_radius(th, 2, SPLIT_BUBBLE_R)
+		q_rad := skin_bubble_radius(th, SPLIT_BUBBLE_R)
 		if i == held do draw_shadow(dl, br, q_rad, 18, 5, Color{0, 0, 0, th.dark ? 0.34 : 0.14})
 		if filled {
 			if !skin_draw_user_bubble(dl, br, th) do draw_surface(dl, br, 2, SPLIT_BUBBLE_R, th, 0)
 		} else {
-			edge := lit ? th.text_muted : qchat_edge(th)
 			if i == held do draw_rect(dl, br, surface_color(th, 1), q_rad)
+			edge := lit ? th.text_muted : dash
+			if skin_draw_waiting_bubble(dl, br, th) && lit do edge = th.text
 			draw_dashed_outline(dl, br, q_rad, edge)
 		}
 		ink := th^
-		if !filled && !lit && !hov && i != held do ink.text = th.text_secondary
+		if !filled && !lit && !hov && i != held do ink.text = quiet
 		user_bubble_draw_content(dl, br, it.disp, it.disp, nil, 0, br.x + it.dx, br.y + QCHAT_PAD_Y, it.wrap, pt, QCHAT_LH, it.fold, &ink)
 		if hand != nil do phone_hand_note(&g_app, hand, live.id, hand_q0, br, SPLIT_BUBBLE_R, dl.clip)
 	}
@@ -326,7 +330,7 @@ queue_chat_draw :: proc(
 	if first < 0 || live.elsewhere { // T3 Code has the chat: nothing sends it sooner
 		s.word_on, s.all = false, false
 		if own do qchat_watch_shift(false)
-		qc_remove_draw(dl, hit, th, loc, on_i, on_i >= 0 ? row(s, &items[on_i], on_i, x + w) : {}, x_at, 0, mx, my, blocked)
+		qc_remove_draw(dl, hit, on.text, label_ink, loc, on_i, on_i >= 0 ? row(s, &items[on_i], on_i, x + w) : {}, x_at, 0, mx, my, blocked)
 		return
 	}
 	at_i := on_i >= 0 && !live.queued[on_i].steer ? on_i : first
@@ -350,23 +354,26 @@ queue_chat_draw :: proc(
 	hit.steer_idx = at_i
 	whov := !blocked && rect_contains(hit.steer_r, mx, my)
 	if own do qchat_watch_shift(whov && waiting > 1 && comp.busy)
-	draw_text_centered_y(dl, label, to[0] - ww + s.word[0].value, Rect{x, to[1] + y + s.word[1].value - 10, w, 20}, QCHAT_WORD_PT, whov ? th.text : th.text_muted)
+	if whov && label_ink == on.text { // no brighter ink to answer the pointer with
+		draw_rect(dl, Rect{to[0] - ww - 7 + s.word[0].value, to[1] + y + s.word[1].value - 11, ww + 14, 22}, on.hover_fill, skin_row_radius(th, 11))
+	}
+	draw_text_centered_y(dl, label, to[0] - ww + s.word[0].value, Rect{x, to[1] + y + s.word[1].value - 10, w, 20}, QCHAT_WORD_PT, whov ? on.text : label_ink)
 	if comp.busy do tip_hov(whov, hit.steer_r, tr(loc, s.all ? .Tip_Steer_All : .Tip_Steer), s.all ? "⇧⌘↵" : at_i == first ? "⌘↵" : "")
 	if !s.all { // with Shift the word means every one, and the × would look like it did too
 		dx: f32
 		if on_i == at_i do x_at, dx = hit.steer_r.x, s.word[0].value
-		qc_remove_draw(dl, hit, th, loc, on_i, on_i >= 0 ? row(s, &items[on_i], on_i, x + w) : {}, x_at, dx, mx, my, blocked)
+		qc_remove_draw(dl, hit, on.text, label_ink, loc, on_i, on_i >= 0 ? row(s, &items[on_i], on_i, x + w) : {}, x_at, dx, mx, my, blocked)
 	}
 	return
 }
 
 // The × beside message `i`, at row `br`, ending at `right`. `dx`: still travelling with the word.
 @(private = "file")
-qc_remove_draw :: proc(dl: ^Draw_List, hit: ^Composer_Followup_Hit, th: ^Theme, loc: Locale, i: int, br: Rect, right, dx, mx, my: f32, blocked: bool) {
+qc_remove_draw :: proc(dl: ^Draw_List, hit: ^Composer_Followup_Hit, ink_hov, ink: Color, loc: Locale, i: int, br: Rect, right, dx, mx, my: f32, blocked: bool) {
 	if i < 0 || blocked do return
 	hit.x_r, hit.x_idx = Rect{right - QCHAT_X_W, br.y, QCHAT_X_W, min(br.h, 38)}, i
 	hov := rect_contains(hit.x_r, mx, my)
-	draw_ui_icon(dl, .X_Close, hit.x_r.x + QCHAT_X_W - 6 + dx, hit.x_r.y + hit.x_r.h * 0.5, 12, hov ? th.text : th.text_muted)
+	draw_ui_icon(dl, .X_Close, hit.x_r.x + QCHAT_X_W - 6 + dx, hit.x_r.y + hit.x_r.h * 0.5, 12, hov ? ink_hov : ink)
 	tip_hov(hov, hit.x_r, tr(loc, .Tip_Remove))
 }
 

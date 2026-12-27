@@ -1296,7 +1296,7 @@ turn_pages_draw :: proc(dl: ^Draw_List, app: ^App_State, live: ^Store_Thread, x,
 		bx := x + hw + 12.0
 		bw := min(148.0, max(0.0, x + w - bx - (act != .None ? 110.0 : 0.0)))
 		if bw >= 48.0 {
-			_ = skin_draw_progress_bar(dl, Rect{bx, y + (TP_HEAD_H - 12.0) * 0.5, bw, 12.0}, th, app.elapsed_sec)
+			_ = skin_draw_progress_bar(dl, Rect{bx, y + (TP_HEAD_H - 12.0) * 0.5, bw, 12.0}, th)
 		}
 	}
 	g.act = act

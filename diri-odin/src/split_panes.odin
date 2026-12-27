@@ -228,7 +228,7 @@ split_draft_home_layout :: proc(app: ^App_State, si: int, hdr_h: f32) -> (col_x,
 draw_home_title :: proc(dl: ^Draw_List, app: ^App_State, r: Rect, disp: Type_Spec, th: ^Theme) {
 	s := tr(app.locale, .Home_Title)
 	w := measure_text(s, disp.size_pt, disp.style)
-	ink := th.text
+	ink := blades_panel_theme(th).text // skin_blades.odin
 	ink[3] *= 1 - clip_peek_over({r.x + (r.w - w) * 0.5, r.y, w, r.h}) // clip_peek.odin
 	draw_text_center(dl, s, r, w > r.w - 16 ? max(12.0, math.floor(disp.size_pt * (r.w - 16) / w)) : disp.size_pt, ink, disp.style)
 }

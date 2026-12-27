@@ -117,7 +117,7 @@ draw_context_meter :: proc(dl: ^Draw_List, r: Rect, t: ^Store_Thread, th: ^Theme
 	tw := measure_text(short, 11.0, .Mono)
 	x := r.x
 	frac: f32 = has_window ? min(1.0, f32(t.ctx_used_tokens) / f32(t.ctx_window_tokens)) : 0
-	col := frac >= 0.85 ? th.status_waiting : th.text_muted
+	col := frac >= 0.85 ? skin_panel_tone(th, th.status_waiting) : th.text_muted
 	g_ctx_meter.r = r
 	g_ctx_meter.tid_len = copy(g_ctx_meter.tid[:], t.id)
 	opened := g_ctx_pop.open && t.id == string(g_ctx_pop.tid[:g_ctx_pop.tid_len])

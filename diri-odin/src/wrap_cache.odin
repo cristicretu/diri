@@ -14,7 +14,15 @@ text_hash :: proc(s: string) -> u64 {
 	return len(s) == 0 ? 0x9E3779B97F4A7C15 : u64(xxhash.XXH3_64(transmute([]u8)s))
 }
 
-wrap_on_main_thread :: proc() -> bool {return pthread_main_np() != 0}
+wrap_on_main_thread :: proc() -> bool {
+	when ODIN_TEST do if g_test_as_main do return true
+	return pthread_main_np() != 0
+}
+
+// Tests run beside the main thread, where the caches of measured text are off. One that holds
+// g_dterm_test_mu can turn them on for itself.
+@(thread_local)
+g_test_as_main: bool
 
 // ── Wrap results cache ───────────────────────────────────────────────────────
 // wrap_text_lines measures the line prefix after every word, and text over 128 bytes is not in
@@ -54,7 +62,7 @@ wrap_cache_key :: proc(text: string, max_w, size_pt: f32, style: Font_Style) -> 
 // A cached result answers a call when it is complete (fewer lines than its call's capacity, so
 // nothing was cut) and fits the new buffer, or when it came from a call with the same capacity.
 wrap_cache_get :: proc(text: string, max_w, size_pt: f32, style: Font_Style, out: []Wrapped_Line) -> (int, bool) {
-	if !WRAP_CACHE_ENABLED || len(g_wrap_cache) == 0 || pthread_main_np() == 0 do return 0, false
+	if !WRAP_CACHE_ENABLED || len(g_wrap_cache) == 0 || !wrap_on_main_thread() do return 0, false
 	key := wrap_cache_key(text, max_w, size_pt, style)
 	e := &g_wrap_cache[key % WRAP_CACHE_SLOTS]
 	if e.key != key || e.text_len != len(text) do return 0, false
@@ -65,7 +73,7 @@ wrap_cache_get :: proc(text: string, max_w, size_pt: f32, style: Font_Style, out
 }
 
 wrap_cache_put :: proc(text: string, max_w, size_pt: f32, style: Font_Style, lines: []Wrapped_Line, cap: int) {
-	if !WRAP_CACHE_ENABLED || len(lines) > WRAP_CACHE_LINES || pthread_main_np() == 0 do return // main thread only: no lock
+	if !WRAP_CACHE_ENABLED || len(lines) > WRAP_CACHE_LINES || !wrap_on_main_thread() do return // main thread only: no lock
 	if len(g_wrap_cache) == 0 do g_wrap_cache = make([]Wrap_Cache_Entry, WRAP_CACHE_SLOTS)
 	key := wrap_cache_key(text, max_w, size_pt, style)
 	e := &g_wrap_cache[key % WRAP_CACHE_SLOTS]

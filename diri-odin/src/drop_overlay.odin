@@ -271,6 +271,8 @@ drop_frame :: proc(dl: ^Draw_List, app: ^App_State, th: ^Theme, sheet: Rect, hdr
 drop_draw :: proc(dl: ^Draw_List, s: ^Drop_Overlay, th: ^Theme) {
 	a := drop_alpha(s)
 	if a <= 0.001 || s.shown.kind == .None || s.shown.row do return // a row is drawn with the list (drop_rows.odin)
+	p_th := blades_panel_theme(th) // skin_blades.odin
+	th := &p_th
 	label := string(s.label[:s.label_len])
 	ring := th.focus_ring
 	ring[3] = min(1, ring[3] * 1.6) * a

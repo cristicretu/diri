@@ -2,13 +2,6 @@ package diri
 
 import "core:strings"
 
-foreign import libc_bubble { SYSTEM_LIB }
-
-@(private = "file")
-foreign libc_bubble {
-	pthread_main_np :: proc() -> i32 ---
-}
-
 // ── Sent bubble text: one layout for measure and draw ────────────────────────
 // The bubble used to be sized by measure_text_wrapped (a 32-line buffer, so a long prompt
 // measured 32 lines) and drawn by words_layout_or_draw_spans (no cap, and "\n" was not a line
@@ -127,6 +120,7 @@ Bubble_Measure :: struct {
 	n:                    int,
 	max_w, pt, lh, w, h: f32,
 	cmds:                 u64, // g_cmd_names_rev
+	fonts:                u32, // text_fonts_gen
 }
 
 @(private = "file")
@@ -138,13 +132,13 @@ g_bubble_measure_next: int
 user_text_measure :: proc(text: string, max_w, size_pt, line_h: f32) -> (used_w, h: f32) {
 	if len(text) == 0 || max_w <= 0 do return 0, 0
 	th: Theme // measuring draws nothing; the layout only reads theme tokens
-	if pthread_main_np() == 0 do return user_text_layout(nil, text, 0, 0, max_w, size_pt, line_h, Color{}, &th)
-	hh := text_hash(text)
+	if !wrap_on_main_thread() do return user_text_layout(nil, text, 0, 0, max_w, size_pt, line_h, Color{}, &th)
+	hh, fonts := text_hash(text), text_fonts_gen()
 	for &e in g_bubble_measure {
-		if e.hash == hh && e.n == len(text) && e.max_w == max_w && e.pt == size_pt && e.lh == line_h && e.cmds == g_cmd_names_rev do return e.w, e.h
+		if e.hash == hh && e.n == len(text) && e.max_w == max_w && e.pt == size_pt && e.lh == line_h && e.cmds == g_cmd_names_rev && e.fonts == fonts do return e.w, e.h
 	}
 	used_w, h = user_text_layout(nil, text, 0, 0, max_w, size_pt, line_h, Color{}, &th)
-	g_bubble_measure[g_bubble_measure_next] = Bubble_Measure{hh, len(text), max_w, size_pt, line_h, used_w, h, g_cmd_names_rev}
+	g_bubble_measure[g_bubble_measure_next] = Bubble_Measure{hh, len(text), max_w, size_pt, line_h, used_w, h, g_cmd_names_rev, fonts}
 	g_bubble_measure_next = (g_bubble_measure_next + 1) % len(g_bubble_measure)
 	return
 }

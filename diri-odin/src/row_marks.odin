@@ -44,29 +44,29 @@ mark_out :: proc(x: f32) -> f32 {
 }
 
 // Draws the mark of row `idx` centred on (cx, cy). True while the dots are turning into it.
-row_mark_draw :: proc(dl: ^Draw_List, idx: int, kind: Sbg_Slot_Kind, status: Thread_Status, cx, cy: f32, th: ^Theme, elapsed: f64, emph: bool) -> bool {
-	if kind == .Working || kind == .Setting_Up do return draw_status_indicator(dl, status, cx, cy, th, elapsed, emph)
+row_mark_draw :: proc(dl: ^Draw_List, idx: int, kind: Sbg_Slot_Kind, status: Thread_Status, cx, cy: f32, th: ^Theme, elapsed: f64, emph: bool, ink: ^Row_Ink = nil) -> bool {
+	if kind == .Working || kind == .Setting_Up do return draw_status_indicator(dl, status, cx, cy, th, elapsed, emph, ink = ink)
 	age := ROW_MARK_S
 	if idx >= 0 && idx < MAX_AGENTS && !g_marks_still && g_row_marks[idx].at >= 0 {
 		age = f32(max(g_edge.t - g_row_marks[idx].at, 0))
 	}
 	if kind == .Left_On {
 		// The nine dots stay where they are and go quiet, all but the middle one.
-		c := emph ? th.text : th.text_secondary
-		if age >= ROW_MARK_S do return draw_status_indicator(dl, .Left_On, cx, cy, th, elapsed, emph)
+		c := row_ink(ink, emph ? th.text : th.text_secondary)
+		if age >= ROW_MARK_S do return draw_status_indicator(dl, .Left_On, cx, cy, th, elapsed, emph, ink = ink)
 		u := mark_out(age / ROW_MARK_S)
 		draw_left_on_mark(dl, cx, cy, c, 1 - u)
 		return true
 	}
 	if age >= ROW_MARK_S {
-		row_mark_shape(dl, kind, cx, cy, 1, 1, th)
+		row_mark_shape(dl, kind, cx, cy, 1, 1, th, ink)
 		return false
 	}
 	if age < ROW_MARK_GATHER_S {
 		p := age / ROW_MARK_GATHER_S
 		k := 1 - p * p * (3 - 2 * p)
 		g := mark_geom(cx, cy, MARK_DOT, MARK_GAP, 0)
-		c := emph ? th.text : th.text_secondary
+		c := row_ink(ink, emph ? th.text : th.text_secondary)
 		c[3] *= 0.8 * (1 - clamp((p - 0.8) / 0.2, 0, 1))
 		for i in 0 ..< 9 {
 			x := (f32(i % 3) - 1) * (g.dot + g.gap) * k
@@ -74,13 +74,14 @@ row_mark_draw :: proc(dl: ^Draw_List, idx: int, kind: Sbg_Slot_Kind, status: Thr
 			draw_rect(dl, Rect{cx + x - g.dot * 0.5, cy + y - g.dot * 0.5, g.dot, g.dot}, c, g.dot * MARK_ROUND)
 		}
 	}
-	if u := (age - ROW_MARK_SWELL_AT) / ROW_MARK_SWELL_S; u > 0 do row_mark_shape(dl, kind, cx, cy, 0.3 + 0.7 * mark_out(u), clamp(u * 4, 0, 1), th)
+	if u := (age - ROW_MARK_SWELL_AT) / ROW_MARK_SWELL_S; u > 0 do row_mark_shape(dl, kind, cx, cy, 0.3 + 0.7 * mark_out(u), clamp(u * 4, 0, 1), th, ink)
 	return true
 }
 
 // The still mark, `s` of its size.
-row_mark_shape :: proc(dl: ^Draw_List, kind: Sbg_Slot_Kind, cx, cy, s, a: f32, th: ^Theme) {
-	c := sbg_slot_color(kind, th)
+row_mark_shape :: proc(dl: ^Draw_List, kind: Sbg_Slot_Kind, cx, cy, s, a: f32, th: ^Theme, on: ^Row_Ink = nil) {
+	c := row_ink(on, sbg_slot_color(kind, th))
+	full := c
 	c[3] *= a
 	box :: proc(dl: ^Draw_List, cx, cy, x, y, w, h, s, rad: f32, c: Color) { // around the centre, scaled with it
 		draw_rect(dl, Rect{cx + x * s, cy + y * s, w * s, h * s}, c, rad * s)
@@ -93,7 +94,13 @@ row_mark_shape :: proc(dl: ^Draw_List, kind: Sbg_Slot_Kind, cx, cy, s, a: f32, t
 		for i in 0 ..< 6 do box(dl, cx, cy, -4, 3.5 + f32(i) * 0.5, 3.2 - f32(i) * 0.5, 0.5, s, 0, c)
 	case .Failed:
 		box(dl, cx, cy, -6.5, -6.5, 13, 13, s, 6.5, c)
-		ink := surface_color(th, 0)
+		if on != nil && on.one && full != sbg_failed_color(th) { // red does not read here: a red badge in a ring of ink that does
+			full = rgba_hex(0xDC2626)
+			red := full
+			red[3] = a
+			box(dl, cx, cy, -5.1, -5.1, 10.2, 10.2, s, 5.1, red)
+		}
+		ink := row_ink_inside(on, full, on != nil && on.one ? Color{1, 1, 1, 1} : surface_color(th, 0))
 		ink[3] = a
 		box(dl, cx, cy, -0.8, -3.6, 1.6, 4.6, s, 0.8, ink)
 		box(dl, cx, cy, -0.9, 2.0, 1.8, 1.8, s, 0.9, ink)

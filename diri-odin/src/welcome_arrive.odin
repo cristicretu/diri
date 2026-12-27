@@ -394,6 +394,8 @@ first_line_draw :: proc(app: ^App_State, dl: ^Draw_List, th: ^Theme, sheet: Rect
 	}
 	x := sheet.x + (sheet.w - total) * 0.5
 	start := x
+	p_th := blades_panel_theme(th) // skin_blades.odin
+	th := &p_th
 	for p in parts {
 		x += p.gap_before
 		tw := measure_text(p.text, FL_PT)

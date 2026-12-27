@@ -769,6 +769,8 @@ split_draw_draft_row :: proc(dl: ^Draw_List, app: ^App_State, d: ^Sidebar_Drag_S
 			draw_rect(dl, r, surf, r.h * 0.5, line, 1)
 		}
 	}
+	ink := lift > 0.01 ? th^ : blades_panel_theme(th) // skin_blades.odin: lifted, it is on a card
+	th := &ink
 	draw_plus_icon(dl, r.x + 16, r.y + r.h * 0.5, th.text_muted, 4.5)
 	draw_text_ellipsized(dl, split_draft_row_label(app, d), r.x + 32, r, max(0, r.w - 44), sm.body_pt - 0.5, th.text_secondary, .Regular)
 }

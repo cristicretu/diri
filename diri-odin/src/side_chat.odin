@@ -452,6 +452,9 @@ side_chat_draw :: proc(dl: ^Draw_List, app: ^App_State, tid: string, th: ^Theme,
 	old := clip_push(dl, r)
 	defer dl.clip = old
 	x, w := r.x + SIDE_PAD, r.w - SIDE_PAD * 2
+	b_th := th // in the box
+	p_th := g.docked ? blades_panel_theme(th) : th^ // skin_blades.odin
+	th := &p_th
 
 	hdr := Rect{r.x, r.y, r.w, SIDE_HDR_H}
 	draw_text_centered_y(dl, tr(loc, .Side_Chat), x, hdr, 13, th.text, .Medium)
@@ -463,22 +466,22 @@ side_chat_draw :: proc(dl: ^Draw_List, app: ^App_State, tid: string, th: ^Theme,
 	tw := w - 24 - 34
 	field_h := ff_area_height(field_str(f), tw)
 	shown_h := min(field_h, FF_AREA_LINE * SIDE_FIELD_LINES)
-	quote_h := len(s.quote) > 0 ? side_quote_draw(nil, s.quote, 0, 0, w - 24 - 26, th) + 10 : 0
+	quote_h := len(s.quote) > 0 ? side_quote_draw(nil, s.quote, 0, 0, w - 24 - 26, b_th) + 10 : 0
 	box_h := 11 + quote_h + shown_h + 11
 	g.box_r = Rect{x - 4, r.y + r.h - (g.docked ? SIDE_BOTTOM : SIDE_BOTTOM - 8) - COMPOSER_META_TOTAL - box_h, w + 8, box_h}
 	focused := app.beh.focused_id == ID_SIDE_CHAT && app.beh.overlay_count == 0
-	ff_field_box(dl, g.box_r, focused, rect_contains(g.box_r, mx, my), th, 12)
+	ff_field_box(dl, g.box_r, focused, rect_contains(g.box_r, mx, my), b_th, 12)
 	g.unquote_r = {}
 	if quote_h > 0 {
-		_ = side_quote_draw(dl, s.quote, g.box_r.x + 14, g.box_r.y + 11, w - 24 - 26, th)
+		_ = side_quote_draw(dl, s.quote, g.box_r.x + 14, g.box_r.y + 11, w - 24 - 26, b_th)
 		g.unquote_r = Rect{g.box_r.x + g.box_r.w - 32, g.box_r.y + 7, 24, 24}
-		side_icon_btn(dl, g.unquote_r, .X_Close, 10.5, tr(loc, .Side_Remove_Quote), 9202, th, mx, my)
+		side_icon_btn(dl, g.unquote_r, .X_Close, 10.5, tr(loc, .Side_Remove_Quote), 9202, b_th, mx, my)
 	}
 	g.text_clip = Rect{g.box_r.x + 14, g.box_r.y + 11 + quote_h, tw, shown_h}
 	f.scroll_y = clamp(f.scroll_y, 0, field_h - shown_h)
 	g.text_r = Rect{g.text_clip.x, g.text_clip.y - f.scroll_y, tw, field_h}
 	fold := clip_push(dl, Rect{g.text_clip.x - 2, g.text_clip.y - 1, tw + 4, shown_h + 2})
-	caret := ff_area_draw(dl, g.text_r, f, tr(loc, .Side_Placeholder), focused, th, &g.ime)
+	caret := ff_area_draw(dl, g.text_r, f, tr(loc, .Side_Placeholder), focused, b_th, &g.ime)
 	dl.clip = fold
 	if f.shown_caret != field_cursor(f) || f.shown_len != f.len { // the caret moved: keep it in view
 		f.shown_caret, f.shown_len = field_cursor(f), f.len
@@ -493,11 +496,11 @@ side_chat_draw :: proc(dl: ^Draw_List, app: ^App_State, tid: string, th: ^Theme,
 
 	can := len(strings.trim_space(field_str(f))) > 0 && !side_waits(s)
 	g.send_r = Rect{g.box_r.x + g.box_r.w - 8 - 26, g.box_r.y + g.box_r.h - 8 - 26, 26, 26}
-	sc := th.text
+	sc := b_th.text
 	if !can do sc[3] *= 0.14
 	draw_rect(dl, g.send_r, sc, 13)
 	ic := surface_color(th, 1)
-	if !can do ic = th.text_muted
+	if !can do ic = b_th.text_muted
 	draw_ui_icon(dl, .Arrow_Up, g.send_r.x + 13, g.send_r.y + 13, 13, ic)
 
 	chip := model_chip(model_spec_by_id(side_model_id()), true, true)
@@ -505,7 +508,8 @@ side_chat_draw :: proc(dl: ^Draw_List, app: ^App_State, tid: string, th: ^Theme,
 	chip_w := COMPOSER_CHIP_LABEL_X + model_chip_fit_w(chip, g.box_r.x + g.box_r.w - chip_x - COMPOSER_CHIP_LABEL_X - COMPOSER_CHIP_CHEV_W) + COMPOSER_CHIP_CHEV_W
 	g.model_r = Rect{chip_x, g.box_r.y + g.box_r.h + COMPOSER_META_GAP, chip_w, COMPOSER_META_H}
 	choosing := g_mln.side && behavior_is_open(&app.beh, ID_MODE_MENU)
-	draw_model_chip(dl, g.model_r, chip, choosing || rect_contains(g.model_r, mx, my), th) // model_line.odin
+	foot_th := g.docked ? skin_footer_theme(b_th, g.model_r) : b_th^
+	draw_model_chip(dl, g.model_r, chip, choosing || rect_contains(g.model_r, mx, my), &foot_th) // model_line.odin
 	if !choosing do tip(g.model_r, tr(loc, .Tip_Model), "", 9203)
 
 	g.list_r = Rect{r.x + 1, r.y + SIDE_HDR_H, r.w - 2, max(0, g.box_r.y - 10 - r.y - SIDE_HDR_H)}
@@ -545,8 +549,9 @@ side_list_draw :: proc(dl: ^Draw_List, app: ^App_State, s: ^Side_Thread, x, w: f
 		quote_h := len(it.quote) > 0 ? side_quote_draw(nil, it.quote, 0, 0, tw, th) + 7 : 0
 		br := Rect{x + w - tw - 26, y, tw + 26, qh + quote_h + 16}
 		draw_surface(dl, br, 2, 14, th, 0)
-		if quote_h > 0 do _ = side_quote_draw(dl, it.quote, br.x + 13, br.y + 9, tw, th)
-		draw_text_wrapped(dl, it.question, br.x + 13, br.y + 8 + quote_h, tw + 1, SIDE_PT, SIDE_LINE, th.text, .Regular)
+		b_th := blades_box_theme(th)
+		if quote_h > 0 do _ = side_quote_draw(dl, it.quote, br.x + 13, br.y + 9, tw, &b_th)
+		draw_text_wrapped(dl, it.question, br.x + 13, br.y + 8 + quote_h, tw + 1, SIDE_PT, SIDE_LINE, b_th.text, .Regular)
 		y += br.h + 14
 		switch {
 		case len(it.answer) > 0:

@@ -558,7 +558,7 @@ STATIC float4 blades(float2 local, float2 hs, float2 uv, float4 color, float4 bo
         float2 b = float2((n.x - 0.56) / 0.21, (v - 0.40) / 0.23);
         float2 d = float2((n.x - 0.92) / 0.15, (v - 0.27) / 0.20);
         float glow = saturate(exp(-dot(a, a)) + 0.8 * exp(-dot(b, b)) + 0.8 * exp(-dot(d, d)));
-        c = lerp(c * 0.95, color.rgb * 1.13, 0.75 * glow);
+        c = lerp(c * 0.95, color.rgb * 1.06, 0.75 * glow); // no brighter: white words lie on it, and need 3 to 1
         // Wide light sweeps, sharp on their outer side.
         float r1 = length(float2(p.x - 0.62 * sz.x, p.y - 1.30 * sz.y)) / max(sz.y, 1.0);
         float r2 = length(float2(p.x - 0.18 * sz.x, p.y + 0.55 * sz.y)) / max(sz.y, 1.0);

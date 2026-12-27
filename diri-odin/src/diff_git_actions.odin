@@ -1093,7 +1093,7 @@ diff_git_draw_bar :: proc(dl: ^Draw_List, th: ^Theme, app: ^App_State, r: Rect, 
 		w := measure_text(lbl, 12.0, .Regular) + 22
 		g_dga.pr_r = Rect{rx - w, by, w, bh}
 		hov := !blocked && rect_contains(g_dga.pr_r, mx, my)
-		if skin_draw_button(dl, g_dga.pr_r, 13, th, .Primary, hov, false, app.elapsed_sec) {
+		if skin_draw_button(dl, g_dga.pr_r, 13, th, .Primary, hov, false, 1.0) {
 			draw_text_center(dl, lbl, g_dga.pr_r, 12.0, skin_primary_btn_fg(th), .Regular)
 		} else {
 			draw_rect(dl, g_dga.pr_r, hov ? Color{th.primary_bg[0], th.primary_bg[1], th.primary_bg[2], 0.9} : th.primary_bg, 13)
@@ -1110,7 +1110,7 @@ diff_git_draw_bar :: proc(dl: ^Draw_List, th: ^Theme, app: ^App_State, r: Rect, 
 		hov := !blocked && rect_contains(g_dga.push_r, mx, my)
 		primary := !a.show_commit && !a.show_open_pr
 		if primary {
-			if skin_draw_button(dl, g_dga.push_r, 13, th, .Primary, hov, false, app.elapsed_sec) {
+			if skin_draw_button(dl, g_dga.push_r, 13, th, .Primary, hov, false, 1.0) {
 				draw_text_center(dl, lbl, g_dga.push_r, 12.0, skin_primary_btn_fg(th), .Regular)
 			} else {
 				draw_rect(dl, g_dga.push_r, hov ? Color{th.primary_bg[0], th.primary_bg[1], th.primary_bg[2], 0.9} : th.primary_bg, 13)
@@ -1130,7 +1130,7 @@ diff_git_draw_bar :: proc(dl: ^Draw_List, th: ^Theme, app: ^App_State, r: Rect, 
 		w := measure_text(lbl, 12.0, .Regular) + 22
 		g_dga.commit_r = Rect{rx - w, by, w, bh}
 		hov := !blocked && rect_contains(g_dga.commit_r, mx, my)
-		if skin_draw_button(dl, g_dga.commit_r, 13, th, .Primary, hov, false, app.elapsed_sec) {
+		if skin_draw_button(dl, g_dga.commit_r, 13, th, .Primary, hov, false, 1.0) {
 			draw_text_center(dl, lbl, g_dga.commit_r, 12.0, skin_primary_btn_fg(th), .Regular)
 		} else {
 			draw_rect(dl, g_dga.commit_r, hov ? Color{th.primary_bg[0], th.primary_bg[1], th.primary_bg[2], 0.9} : th.primary_bg, 13)

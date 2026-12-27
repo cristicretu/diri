@@ -295,6 +295,16 @@ typedef struct {
 } DiriSprite;
 void diri_os_sprites_set(const DiriSprite *sprites, int32_t n);
 int32_t diri_os_sprites_count(void);
+typedef struct { // Film_Out in ca_film.odin
+    float x, y, w, h;
+    float clip[4], fade[4];
+    uint64_t look; // names the sheet of pictures it plays
+    int32_t steps;
+    float period;
+} DiriFilm;
+bool diri_os_film_ready(uint64_t look);
+bool diri_os_film_make(uint64_t look, const DiriQuad *quads, int32_t n, int32_t w, int32_t h, int32_t steps);
+void diri_os_films_set(const DiriFilm *films, int32_t n);
 bool diri_os_marks_supported(void);
 double diri_os_media_time(void); // CACurrentMediaTime: the clock of frames and events, read now
 double diri_os_frame_time(void); // the same clock, fixed for the frame being built (its vsync when one drove it); now outside a frame

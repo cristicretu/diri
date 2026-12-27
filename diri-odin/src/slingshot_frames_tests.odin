@@ -138,9 +138,9 @@ sling_test_frames :: proc(t: ^testing.T) {
 	for _ in 0 ..< 30 do frame(&r)
 	testing.expect(t, g_sling.phase == .Idle && !asks() && !home_send_playing(), "and nothing is left running")
 
-	// A follow-up in the open chat is in the air before the daemon has its message.
+	// A follow-up that waits for a busy agent is in the air before the daemon shows it.
 	live = app_active_store_thread(&g_app)
-	live.running = false
+	live.running = true
 	type(&r, "and the signup")
 	frame(&r, mouse(.Mouse_Down))
 	frame(&r, mouse(.Mouse_Move, {-140, 60}))

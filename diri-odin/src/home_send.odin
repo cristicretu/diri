@@ -399,7 +399,8 @@ hs_draw :: proc(m: ^Hs_Move, dl: ^Draw_List, th: ^Theme, dt: f32) -> bool {
 	waited := m.from_pt > 0
 	if m.thrown do k = t < XM_HIT ? 0 : 1 // the ball, then the bubble
 	box_a := m.reduce ? alpha : waited ? 1 : hs_smooth(k)
-	fill_a := m.reduce ? alpha : waited && m.from_filled ? 1 : hs_smooth(k)
+	wait_fill := theme_skin(th).id != .Default ? SKIN_WAIT_FILL : 0 // a waiting one's own (skin.odin)
+	fill_a := m.reduce ? alpha : waited && m.from_filled ? 1 : waited ? wait_fill + (1 - wait_fill) * hs_smooth(k) : hs_smooth(k)
 	b := m.br
 	box := Rect{x + (b.x - m.tx) * s * sq.x, y + (b.y - m.ty) * s * sq.y, b.w * s * sq.x, b.h * s * sq.y}
 	if slung {
@@ -422,17 +423,19 @@ hs_draw :: proc(m: ^Hs_Move, dl: ^Draw_List, th: ^Theme, dt: f32) -> bool {
 	dashed := waited && !m.from_filled && !m.reduce ? 1 - hs_smooth(k) : 0 // it waited in dashes (queue_chat.odin)
 	if m.wait_look { // over the chat it is solid; a dashed outline once it is in its place
 		set := m.reduce ? 1 : hs_smooth(clamp((slung ? home : t / HS_DUR) * 2 - 1, 0, 1))
-		fill_a *= 1 - set
+		fill_a *= 1 - set * (1 - wait_fill)
 		dashed = set
 		bord = th.border_strong
-		ink = mix_rgb(th.text, th.text_secondary, set, th.text[3] + (th.text_secondary[3] - th.text[3]) * set)
+		quiet := skin_waiting_ink(th)
+		ink = mix_rgb(th.text, quiet, set, th.text[3] + (quiet[3] - th.text[3]) * set)
 	}
 	fill := skin_fill
 	if slung do fill = hs_slung_fill(t, home, th)
 	fill[3] *= fill_a
 	bord[3] *= box_a
 	sp := theme_skin(th)
-	r0 := waited ? SPLIT_BUBBLE_R : (sp.id != .Default ? min(sp.input_radius, f32(22)) : f32(22))
+	wait_r := skin_bubble_radius(th, SPLIT_BUBBLE_R)
+	r0 := waited ? wait_r : (sp.id != .Default ? min(sp.input_radius, f32(22)) : f32(22))
 	old_clip := dl.clip
 	clip := m.thrown && t >= XM_HIT ? m.view : Rect{} // it is in its place: under the header and the composer
 	if m.thrown && t >= XM_HIT {
@@ -443,7 +446,7 @@ hs_draw :: proc(m: ^Hs_Move, dl: ^Draw_List, th: ^Theme, dt: f32) -> bool {
 	dl.clip = clip
 	if box_a > 0.002 {
 		if slung do r0 = min(box.h * 0.5, r0)
-		rad := r0 + ((m.wait_look ? SPLIT_BUBBLE_R : skin_rad) - r0) * (slung ? home : hs_smooth(k))
+		rad := r0 + ((m.wait_look ? wait_r : skin_rad) - r0) * (slung ? home : hs_smooth(k))
 		dash := qchat_edge(th)
 		dash[3] *= box_a * dashed
 		bord[3] *= 1 - dashed

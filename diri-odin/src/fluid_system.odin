@@ -554,12 +554,13 @@ fluid_hover_step :: proc(fh: ^Fluid_Hover, dt: f32) -> bool {
 	return anim
 }
 
-draw_fluid_hover :: proc(dl: ^Draw_List, fh: ^Fluid_Hover, color: Color, pill_radius: f32 = -1, list_margin: f32 = -1, list_w: f32 = 0) {
+draw_fluid_hover :: proc(dl: ^Draw_List, fh: ^Fluid_Hover, color: Color, pill_radius: f32 = -1, list_margin: f32 = -1, list_w: f32 = 0, on: ^Theme = nil) {
 	if fh.opacity.value <= 0.01 || fh.w.value <= 1 || fh.h.value <= 1 do return
 	r := Rect{fh.x.value, fh.y.value, fh.w.value, fh.h.value}
 	sp := active_skin_spec()
 	if sp.selection_style != .Pill {
 		th_tmp := Theme{skin = g_app.skin, skin_plugin_slot = g_app.skin_plugin_slot}
+		if on != nil do th_tmp.text, th_tmp.hover_fill = on.text, on.hover_fill // what the words under it are drawn with
 		if list_w > 0 && skin_has_ruled_lists(&th_tmp) do r.w = list_w
 		if list_margin >= 0 do r = skin_list_row_rect(&th_tmp, r, list_margin)
 		rad := sp.row_radius >= 0 ? sp.row_radius : (pill_radius >= 0 ? pill_radius : r.h * 0.5)
@@ -1262,7 +1263,7 @@ UI_Icon :: enum i32 {
 draw_ui_icon :: proc(dl: ^Draw_List, icon: UI_Icon, cx, cy, size_pt: f32, color: Color) {
 	g: Glyph
 	if !diri_os_ui_icon(i32(icon), size_pt, &g) do return
-	draw_push(dl, Quad{
+	draw_push_ink(dl, Quad{
 		x = math.round(cx - g.w * 0.5), y = math.round(cy - g.h * 0.5), w = g.w, h = g.h,
 		r = color[0], g = color[1], b = color[2], a = color[3],
 		kind = 1,
@@ -1419,7 +1420,7 @@ Logo_Kind :: enum i8 {
 draw_agent_logo :: proc(dl: ^Draw_List, logo_id: Logo_Kind, cx, cy, size_pt: f32, color: Color, angle: f32 = 0, scale: f32 = 1) {
 	g: Glyph
 	if !diri_os_agent_logo(i32(logo_id), size_pt, &g) do return
-	draw_push(dl, Quad{
+	draw_push_ink(dl, Quad{
 		x = cx - g.w * scale * 0.5, y = cy - g.h * scale * 0.5, w = g.w * scale, h = g.h * scale,
 		r = color[0], g = color[1], b = color[2], a = color[3],
 		kind = angle == 0 && scale == 1 ? 1 : 1.25, // turned around its middle (shader.metal)

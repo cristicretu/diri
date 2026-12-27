@@ -373,7 +373,7 @@ plugin_view_scroll_step :: proc(inst: ^Plugin_Instance, dt: f32) -> (anim: bool)
 
 // Tells the plugin what it draws by, if that changed. `under`: the ids under the pointer.
 plugin_view_send_state :: proc(inst: ^Plugin_Instance, th: ^Theme, mx, my: f32, under: []u8, visible: bool) {
-	st := Plugin_State{w = inst.vp.w, h = inst.vp.h, mx = -1, my = -1, dark = b32(th.dark), visible = b32(visible)}
+	st := Plugin_State{w = inst.vp.w, h = inst.vp.h, mx = -1, my = -1, dark = b32(th.dark), visible = b32(visible), fonts = text_fonts_gen()}
 	if .Wants_Mouse in inst.frame.head.flags && rect_contains(inst.vp, mx, my) do st.mx, st.my = mx - inst.vp.x, my - inst.vp.y
 	for &sa, i in inst.scrolls do st.scroll[i] = sa.offset
 	for i in 0 ..< PLUGIN_COLORS do st.colors[i] = plugin_pack_color(plugin_theme_color(th, i))

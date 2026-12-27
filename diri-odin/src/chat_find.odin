@@ -1021,6 +1021,7 @@ find_runs_fingerprint :: proc(runs: []Words_Text_Run, zoom_bits: u32) -> u64 {
 		return (h ~ v) * 1099511628211
 	}
 	h = mix_u64(h, (u64(zoom_bits) << 32) | u64(len(runs)))
+	h = mix_u64(h, u64(text_fonts_gen())) // the pieces have their widths
 	for &r, i in runs {
 		flags: u64 = (u64(r.style) << 2) | (r.rtl ? 2 : 0)
 		if i > 0 {

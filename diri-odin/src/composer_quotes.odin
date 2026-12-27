@@ -36,10 +36,11 @@ Composer_Quote :: struct {
 	who:       string, // heap; "" = unknown (restored from markdown)
 	prefix:    string, // heap; optional line prepended when serialized to prompt (e.g. file:line)
 	selection: bool,
-	full_h:         f32, // rendered height at full_w, full_tier and full_atlas_gen
+	full_h:         f32, // rendered height at full_w, full_tier, full_atlas_gen and full_fonts
 	full_w:         f32,
 	full_tier:      Size_Tier,
 	full_atlas_gen: u32,
+	full_fonts:     u32, // text_fonts_gen
 }
 
 Composer_Quotes :: struct {
@@ -372,11 +373,11 @@ cq_md_h :: proc(text: string, w: f32) -> f32 {
 
 // A quote's block in the message box, in a row `w` wide: how high it is now, and how high its words are.
 composer_block_size :: proc(q: ^Composer_Quote, w: f32) -> (shown, full: f32) {
-	ag := diri_os_atlas_gen()
-	if q.full_w != w || q.full_tier != g_app.size_tier || q.full_atlas_gen != ag {
+	ag, fonts := diri_os_atlas_gen(), text_fonts_gen()
+	if q.full_w != w || q.full_tier != g_app.size_tier || q.full_atlas_gen != ag || q.full_fonts != fonts {
 		words_w := max(60.0, w - uq_indent(COMPOSER_FONT_PT) - CQ_X_ROOM)
 		q.full_h = max(cq_md_h(composer_quote_words(q), words_w), inline_tok_h(COMPOSER_FONT_PT))
-		q.full_w, q.full_tier, q.full_atlas_gen = w, g_app.size_tier, ag
+		q.full_w, q.full_tier, q.full_atlas_gen, q.full_fonts = w, g_app.size_tier, ag, fonts
 	}
 	return g_cq.open == q.key ? q.full_h : min(q.full_h, CQ_BLOCK_H), q.full_h
 }

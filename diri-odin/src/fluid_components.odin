@@ -71,7 +71,7 @@ draw_ff_button :: proc(
 	if theme_skin(th).button_style != .Flat {
 		is_pri := variant == .Primary
 		if variant != .Ghost || hovered || pressed || true {
-			_ = skin_draw_button(dl, sr, rad, th, is_pri ? .Primary : .Secondary, hovered, pressed, is_pri ? g_app.elapsed_sec : -1.0)
+			_ = skin_draw_button(dl, sr, rad, th, is_pri ? .Primary : .Secondary, hovered, pressed, is_pri ? 1.0 : -1.0)
 		}
 		if focused {
 			draw_rect(dl, rect_inset(sr, -2.0), Color{0, 0, 0, 0}, rad + 2.0, th.focus_ring, 2.0)
@@ -190,7 +190,7 @@ draw_ff_thinking_indicator :: proc(
 	if skin_has_progress_bar(th) {
 		bar_w := min(116.0, max(56.0, max_w * 0.34))
 		bar_r := Rect{x, y + (h - 12.0) * 0.5, bar_w, 12.0}
-		_ = skin_draw_progress_bar(dl, bar_r, th, phase_sec)
+		_ = skin_draw_progress_bar(dl, bar_r, th)
 		tx := x + bar_w + 10.0
 		avail := max(0, max_w - (bar_w + 10.0))
 		meta_w := len(meta) > 0 ? measure_text(meta, pt, .Regular) + 6.0 : 0.0
@@ -1040,14 +1040,14 @@ draw_ff_input_message :: proc(
 				draw_rect(dl, Rect{send_r.x + (btn_h - sq) * 0.5, send_r.y + (btn_h - sq) * 0.5, sq, sq}, surface_color(th, level), 2.0)
 			}
 		} else if has_text && field == &g_app.composer_field && sched_composer_is_armed(&g_app) {
-			if skin_draw_button(dl, sr, sr.h * 0.5, th, .Primary, s_hov, false, g_app.elapsed_sec) {
+			if skin_draw_button(dl, sr, sr.h * 0.5, th, .Primary, s_hov, false, 1.0) {
 				draw_ui_icon(dl, .Clock, send_r.x + btn_h * 0.5, send_r.y + btn_h * 0.5, 15.0, skin_primary_btn_fg(th))
 			} else {
 				draw_rect(dl, sr, th.primary_bg, sr.h * 0.5)
 				draw_ui_icon(dl, .Clock, send_r.x + btn_h * 0.5, send_r.y + btn_h * 0.5, 15.0, th.primary_fg)
 			}
 		} else {
-			if skin_draw_button(dl, sr, sr.h * 0.5, th, .Primary, s_hov, false, has_text ? g_app.elapsed_sec : g_app.elapsed_sec * 0.65) {
+			if skin_draw_button(dl, sr, sr.h * 0.5, th, .Primary, s_hov, false, has_text ? 1.0 : 0.65) {
 				cx, cy := send_r.x + btn_h * 0.5, send_r.y + btn_h * 0.5
 				if theme_skin(th).button_style == .Classic_3D_Bevel {
 					draw_arrow_up_icon(dl, cx, cy, has_text ? th.text : th.text_muted)

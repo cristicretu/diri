@@ -441,7 +441,7 @@ privacy_toolbar_draw :: proc(dl: ^Draw_List, app: ^App_State, right, hdr_y, hdr_
 	fill := hov ? th.active_fill : th.hover_fill
 	draw_rect(dl, r, fill, 7.0)
 	mid_y := r.y + r.h * 0.5
-	col := hov ? th.text : th.text_secondary
+	col := skin_titlebar_fg(th, hov ? th.text : th.text_secondary)
 	draw_ui_icon(dl, .Eye_Off, r.x + 12.0, mid_y, 12.5, col)
 	draw_text_centered_y(dl, lbl, r.x + 22.0, r, 12.0, col, .Regular)
 	tip_hov(hov, r, privacy_tr_loc(app.locale, .Toolbar_Tip), keys_symbols(.Privacy_Mode), 9410)

@@ -475,6 +475,8 @@ fam_result_at :: proc(thread_id: string, mi: int) -> int {
 // "Opened A, B and C" for the sessions the reply at `mi` opened, "Sent 2 subagents: A, B" for its
 // subagents. Drawn unless dl is nil; returns the height.
 fam_sent_rows :: proc(dl: ^Draw_List, m: ^Store_Message, thread_id: string, mi: int, x, y0, w: f32, live: bool, th: ^Theme, mx, my: f32, blocked: bool) -> (h: f32) {
+	p_th := blades_panel_theme(th) // skin_blades.odin: it stands on the panel itself
+	th := &p_th
 	loc := g_app.locale
 	y := y0
 	more :: proc(names: ^[dynamic]Fam_Seg, n: int, loc: Locale) {
@@ -539,6 +541,8 @@ fam_height_key :: proc(key: u64, thread_id: string, mi: int) -> u64 {
 
 // "Recipes  Search moved into the list. recipes.html": one line for what a session brought back.
 fam_result_draw :: proc(dl: ^Draw_List, live: ^Store_Thread, mi: int, x, y, w: f32, th: ^Theme, mx, my: f32, blocked: bool) {
+	p_th := blades_panel_theme(th) // skin_blades.odin
+	th := &p_th
 	said := fam_result_at(live.id, mi)
 	if said < 0 || said >= len(live.messages) do return
 	m := &live.messages[mi]
@@ -629,6 +633,8 @@ fam_block_name :: proc(app: ^App_State, m: ^Store_Message, label: string) -> str
 // Beside a bubble, on its first line: "To Settings", or in an agent's own chat the name of the one that
 // sent it here.
 fam_bubble_name :: proc(dl: ^Draw_List, app: ^App_State, m: ^Store_Message, br: Rect, col_x: f32, th: ^Theme, mx, my: f32, blocked: bool) {
+	p_th := blades_panel_theme(th) // skin_blades.odin
+	th := &p_th
 	up := fam_is_from_parent(m)
 	ai := find_agent_idx_by_id(app, up ? m.mention.parent_thread_id : m.mention.child_thread_id)
 	if ai < 0 do return

@@ -381,7 +381,7 @@ chat_draw_stream :: proc(
 				cy += draw_reply_thinking_row(dl, app, v.ai, model_spec_by_id(live.model_id), rx, cy, rw, false, pth, blocked) + 8.0
 				idle_label_tick_seconds() // idle_ticks.odin: "Thinking · 4s" moves once a second
 			}
-			cy += ask_answered_rows(dl, m, rx, cy, rw, th, app.locale, true, ZOOM_KEY_CHAT | v.zoom << 40 | u64(mi) << 8 | 0x80) // ask_ui.odin
+			cy += ask_answered_rows(dl, m, rx, cy, rw, pth, app.locale, true, ZOOM_KEY_CHAT | v.zoom << 40 | u64(mi) << 8 | 0x80) // ask_ui.odin
 			cy += reply_meta_h(r_live || !r_ends) // reserved hover row only on the last reply of a run (msg_header.odin)
 			if !focused {
 			} else if r_ends {
@@ -425,12 +425,12 @@ chat_draw_stream :: proc(
 		// Working line in the reply's gutter slot; before the reply exists it carries the logo.
 		lm := len(live.messages) > 0 ? &live.messages[len(live.messages) - 1] : nil
 		pend := lm == nil || lm.from_user
-		if pend {
-			pk := reply_head_for(live.messages[:], live.model_id, live.model_id)
-			cy = draw_reply_head(dl, pk, cy, pk == .Named ? v.col_x + v.inset : v.col_x, pk == .Named ? v.col_w - v.inset : v.col_w, v.model.label, app.locale, th)
-		}
 		p_th := blades_panel_theme(th)
 		pth := &p_th
+		if pend {
+			pk := reply_head_for(live.messages[:], live.model_id, live.model_id)
+			cy = draw_reply_head(dl, pk, cy, pk == .Named ? v.col_x + v.inset : v.col_x, pk == .Named ? v.col_w - v.inset : v.col_w, v.model.label, app.locale, pth)
+		}
 		if turn_pages_on(live, n_msgs) { // turn_pages.odin: the reply's place, before it exists
 			tp_x := v.col_x + v.inset
 			tp_spec := model_spec_by_id(live.model_id)

@@ -231,6 +231,14 @@ bc_menu_open_for :: proc(app: ^App_State, slot: int) -> bool {
 	return g_bc.menu.slot == slot && behavior_is_open(&app.beh, ID_BC_MENU)
 }
 
+// The name a pane's header ends on, in the skin's ink for it. Also a subagent's (family_zoom.odin).
+bc_draw_title :: proc(dl: ^Draw_List, label: string, x: f32, r: Rect, w, pt: f32, style: Font_Style, th: ^Theme) {
+	sp := theme_skin(th)
+	col := skin_title_fg(th, skin_titlebar_fg(th, th.text))
+	if sp.titlebar_halo || sp.centered_titles || sp.chrome_material == .Blades do skin_draw_etched_text(dl, label, x, r, w, pt, col, style, th)
+	else do draw_text_ellipsized(dl, label, x, r, w, pt, col, style)
+}
+
 // Draws one crumb's content (label + trailing slash). `link_t` is the hover colour progress.
 // Also canvas.odin's miniatures, so a tile's header is the session's.
 bc_draw_crumb :: proc(dl: ^Draw_List, c: ^Bc_Crumb, m: Bc_Metrics, th: ^Theme, link_t: f32, dimmed: bool) {
@@ -240,17 +248,11 @@ bc_draw_crumb :: proc(dl: ^Draw_List, c: ^Bc_Crumb, m: Bc_Metrics, th: ^Theme, l
 	tb_muted := skin_toolbar_has_dark_bg(th) ? Color{tb_text[0], tb_text[1], tb_text[2], 0.78} : th.text_muted
 	switch c.kind {
 	case .Current:
-		col := dimmed ? tb_muted : tb_text
-		sp := theme_skin(th)
 		style := bc_style(.Current)
 		label := c.label
 		if c.cut && c.agent >= 0 && int(c.agent) < g_app.agent_count do label = split_short_name(&g_app, int(c.agent), label, c.text_w, m.text_pt, style) // split_motion.odin
-		if !dimmed do col = skin_title_fg(th, col)
-		if (sp.titlebar_halo || sp.centered_titles || sp.chrome_material == .Blades) && !dimmed {
-			skin_draw_etched_text(dl, label, c.r.x + m.pad, c.r, c.text_w, m.text_pt, col, style, th)
-		} else {
-			draw_text_ellipsized(dl, label, c.r.x + m.pad, c.r, c.text_w, m.text_pt, col, style)
-		}
+		if dimmed do draw_text_ellipsized(dl, label, c.r.x + m.pad, c.r, c.text_w, m.text_pt, tb_muted, style)
+		else do bc_draw_title(dl, label, c.r.x + m.pad, c.r, c.text_w, m.text_pt, style, th)
 		return
 	case .Project, .Ancestor:
 		col := bc_mix(tb_muted, tb_text, link_t)

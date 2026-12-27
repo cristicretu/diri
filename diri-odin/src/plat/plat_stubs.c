@@ -126,6 +126,9 @@ void diri_os_wave_release(void) {}
 void diri_os_wave_drop(void) {}
 bool diri_os_wave_lost(void) { return true; }
 int32_t diri_os_wave_bytes(void) { return 0; }
+bool diri_os_film_ready(uint64_t look) { (void)look; return false; }
+bool diri_os_film_make(uint64_t look, const DiriQuad *q, int32_t n, int32_t w, int32_t h, int32_t steps) { (void)look; (void)q; (void)n; (void)w; (void)h; (void)steps; return false; }
+void diri_os_films_set(const DiriFilm *f, int32_t n) { (void)f; (void)n; }
 void diri_os_marks_test_attach(float w, float h) { (void)w; (void)h; }
 int32_t diri_os_marks_frames(float *r, uint64_t *k, int32_t cap, int32_t *b) { (void)r; (void)k; (void)cap; if (b) *b = 0; return 0; }
 

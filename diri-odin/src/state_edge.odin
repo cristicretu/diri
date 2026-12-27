@@ -118,6 +118,14 @@ state_edge_done :: proc(dl: ^Draw_List, r: Rect, radius: f32, ai: int, th: ^Them
 	edge_quad(dl, r, radius, state_edge_done_color(th), alpha, EDGE_MODE_DONE, p, 0, 0, 0, th, halo_margin)
 }
 
+// The same news on a sidebar row under a skin: its highlight, `band`, comes up once and stays.
+state_edge_done_band :: proc(dl: ^Draw_List, band: Rect, radius: f32, ai: int, th: ^Theme) -> bool {
+	if !skin_measures_marks(th) do return false
+	p := min(1, state_edge_sweep(ai) * 3)
+	if p < 1 do g_edge.sweeping += 1
+	return skin_draw_state_band(dl, band, radius, row_band_color(.Done, th), p, th)
+}
+
 // How far the dots have marched by `t`. It starts over every hour: the shader takes an f32, which
 // after some days would move them in visible steps.
 state_edge_head :: proc(t: f64) -> f32 {

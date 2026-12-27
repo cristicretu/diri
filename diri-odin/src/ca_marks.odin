@@ -75,6 +75,7 @@ ca_marks_frame_begin :: proc() {
 	g_ca_mark_count = 0
 	g_ca_marks_unhosted = 0
 	g_ca_sprite_count = 0
+	g_film_count = 0
 }
 
 // Called by draw_matrix_loader after it drew quads q0 ..< dl.count.
@@ -110,6 +111,7 @@ ca_marks_finish :: proc(main: ^Draw_List, moving := false) -> bool {
 	if !g_ca_marks_force || g_ca_marks_test_view do diri_os_marks_set(raw_data(out[:]), i32(n))
 	g_ca_mark_hosted_last = n
 	ca_sprites_finish(main, can_host) // ca_sprites.odin
+	films_finish(main, can_host) // ca_film.odin
 	return g_ca_marks_unhosted > 0
 }
 
@@ -120,6 +122,7 @@ g_ca_mark_hosted_last: int // for tests and benches
 // there follow their quads; one that lost any of them is drawn as it is, unanimated. Without this,
 // their layers kept the session's full-size places and the indices of quads that had moved or gone.
 ca_marks_moved :: proc(dl: ^Draw_List, q0: i32, new_of: []i32, from, to: Rect, s: f32) {
+	films_moved(dl, q0)
 	for mi in 0 ..< g_ca_mark_count {
 		m := &g_ca_marks[mi]
 		if m.dl != uintptr(dl) || m.q1 <= q0 do continue
@@ -169,7 +172,7 @@ quad_fade :: proc(q: ^Quad) -> [4]f32 {return {q.fade_y0, q.fade_y1, q.fade_size
 // behind a dialog. A layer sits above that dimming, so its colour is dimmed instead, which looks the
 // same: dim(mark over page) = dim(mark) over dim(page).
 ca_uncovered :: proc(dl: ^Draw_List, r: Rect, from: i32, col: ^Color) -> bool {
-	if composer_blur_covers_rect(r) do return false
+	if composer_blur_covers_rect(r, from) do return false
 	// Anything drawn later over its square (a menu, a card, a drag ghost) covers it.
 	for qi in from ..< dl.count {
 		o := &dl.quads[qi]
@@ -184,6 +187,12 @@ ca_uncovered :: proc(dl: ^Draw_List, r: Rect, from: i32, col: ^Color) -> bool {
 			x1 = min(x1, o.clip_x + o.clip_w); y1 = min(y1, o.clip_y + o.clip_h)
 		}
 		if x1 > r.x && x0 < r.x + r.w && y1 > r.y && y0 < r.y + r.h {
+			// The tail of a shadow, under half a step of 255 at its closest (diri_fs, kind 2), changes nothing.
+			// The Glass sheet's reaches the sidebar's marks: they were drawn by frames for as long as an agent worked.
+			if o.kind == 2 {
+				dx, dy := max(o.x - r.x - r.w, r.x - o.x - o.w, 0), max(o.y - r.y - r.h, r.y - o.y - o.h, 0)
+				if o.a * 0.5 * math.erfc(math.sqrt(dx * dx + dy * dy) / (max(o.shadow_blur * 0.5, 0.5) * math.SQRT_TWO)) < 0.002 do continue
+			}
 			in_x, in_y := min(r.x - x0, x1 - r.x - r.w), min(r.y - y0, y1 - r.y - r.h)
 			if o.kind != 0 || o.a > 0.95 || o.fade_size > 0 || in_x < 0 || in_y < 0 || (o.corner_radius > 0 && max(in_x, in_y) < o.corner_radius) || (o.border_a > 0 && min(in_x, in_y) < o.border_width) do return false
 			for c in 0 ..< 3 do col[c] += ([3]f32{o.r, o.g, o.b}[c] - col[c]) * o.a
