@@ -105,7 +105,7 @@ echo eof > "$D/eof"
 	d.listen_fd = -1
 	store_state_init(&d.state)
 	defer ask_test_daemon_cleanup(&d)
-	append(&d.state.threads, Store_Thread{id = strings.clone("t-ask"), title = strings.clone("Ask"), model_id = strings.clone("claude-opus-5-5"), running = true})
+	append(&d.state.threads, Store_Thread{id = strings.clone("t-ask"), title = strings.clone("Ask"), model_id = strings.clone("claude-opus-5-5"), running = true, perm_mode = .Ask})
 	append(&d.state.threads[0].messages, Store_Message{from_user = true, text = strings.clone("can u ask user question?")})
 	append(&d.state.threads[0].messages, Store_Message{text = strings.clone("")})
 

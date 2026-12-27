@@ -970,6 +970,7 @@ daemon_client_tag_agent :: proc(
 		strings.write_string(&sb, ",\"effort\":")
 		json_write_str(&sb, effort_wire(effort))
 	}
+	perm_ui_write_send(&sb, c, parent_thread_id) // approvals_ui.odin: mode picked on the home composer
 	if len(all_model_ids) > 1 {
 		strings.write_string(&sb, ",\"agents\":[")
 		for id, i in all_model_ids {

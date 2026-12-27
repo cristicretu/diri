@@ -181,8 +181,8 @@ test_perm_line_frames :: proc(t: ^testing.T) {
 	sc_key(.Escape)
 	set(.Unset)
 	sc_settle(20)
-	testing.expect_value(t, perm_ui_current(&g_app, app_active_store_thread(&g_app)), Perm_Mode.Auto)
-	sc_shot("09-codex-auto")
+	testing.expect_value(t, perm_ui_current(&g_app, app_active_store_thread(&g_app)), Perm_Mode.Full)
+	sc_shot("09-codex-default")
 	sc_key(.Escape)
 	set(.Unset)
 
@@ -206,4 +206,110 @@ test_perm_line_frames :: proc(t: ^testing.T) {
 		}
 	}
 	u.menu_open = false
+}
+
+// Spawned child sessions inherit their parent's permission mode in the UI, and a fresh chat with no
+// saved default starts in Full access. DIRI_PERM_PNG=<dir> writes dark/light Metal frames.
+@(test)
+test_child_perm_inheritance_frames :: proc(t: ^testing.T) {
+	sync.mutex_lock(&g_dterm_test_mu)
+	defer sync.mutex_unlock(&g_dterm_test_mu)
+	defer free_all(context.temp_allocator)
+	context.allocator = runtime.default_allocator()
+	saved := test_home_save()
+	defer test_home_restore(saved)
+	home := fmt.aprintf("%s/../build/test-homes/child-perm-%d", #directory, os.get_pid())
+	wl_remove_tree(home)
+	_ = os.make_directory_all(fmt.tprintf("%s/.diri-odin", home))
+	defer {wl_remove_tree(home); delete(home)}
+	png, has_png := os.lookup_env("DIRI_PERM_PNG", context.allocator)
+	g_sc.png = has_png ? png : ""
+	defer if has_png do delete(png)
+	os.set_env("HOME", home)
+	diri_os_wake_owner_only(true)
+	defer {
+		diri_os_wake_owner_only(false)
+		store_state_destroy(&g_app.client.state)
+		g_app.client.state = {}
+		g_app.client.has_state = false
+		for k in g_app.ui_view.entries do delete(k, runtime.heap_allocator())
+		delete(g_app.ui_view.entries)
+		g_app.ui_view = {}
+		g_app.beh.overlay_count = 0
+		composer_blur_frame_begin()
+		g_app.dark_mode = true
+	}
+	if !testing.expect(t, diri_os_headless_init(2.0, 1.0), "Metal headless") do return
+	g_sc.quads = diri_os_headless_quad_buf(&g_sc.qcap)
+	acp_test_pin_none()
+	defer acp_test_unlock_dirs()
+
+	// 1. Daemon with Ask-first project/global default: parent is Full access, children copy it.
+	d: Daemon
+	d.listen_fd = -1
+	store_state_init(&d.state)
+	defer store_state_destroy(&d.state)
+	append(&d.state.groups, Store_Group{name = strings.clone("diri"), path = strings.clone(home), perm_mode = .Ask})
+	d.state.prefs.onboarding_completed = true
+	d.state.prefs.dark_mode = true
+	d.state.prefs.sidebar_width = 276.0
+	d.state.prefs.ui_zoom = 1.0
+	d.state.perm_default = .Ask
+	now := diri_now_unix()
+	append(&d.state.threads, Store_Thread{
+		id            = strings.clone("t-parent"),
+		group_idx     = 0,
+		title         = strings.clone("Investigate permission inheritance"),
+		cwd           = strings.clone(home),
+		model_id      = strings.clone("gemini-4-neon-high"),
+		last_provider = .Gemini,
+		perm_mode     = .Full,
+		updated_at    = now,
+	})
+	for sub in ([3]string{"Audit open_session handler", "Check tag_agent fan-out", "Update default access tests"}) {
+		daemon_handle_client_line(&d, -1, fmt.tprintf(`{{"op":"open_session","kind":"chat","parent_id":"t-parent","title":"%s","model_id":"gemini-4-neon-high"}}`, sub))
+	}
+	child_id := strings.clone(d.state.threads[0].id)
+	defer delete(child_id)
+	testing.expect_value(t, d.state.threads[0].parent_id, "t-parent")
+	testing.expect_value(t, d.state.threads[0].perm_mode, Perm_Mode.Full)
+	append(&d.state.threads[0].messages, Store_Message{
+		from_user = true,
+		text      = strings.clone("Run the permission tests and verify spawned children inherit Full access."),
+	})
+	append(&d.state.threads[0].messages, Store_Message{
+		model_id = strings.clone("gemini-4-neon-high"),
+		text     = strings.clone("Ran `git status -sb` and the permission suite without interruption.\n\n- `open_session` copies `parent.perm_mode` onto each child thread.\n- Nested grandchildren and `@mention` children keep the same mode.\n- All 14 permission and default-access tests pass."),
+	})
+	d.state.prefs.last_active_thread_id = strings.clone(child_id)
+
+	sb := strings.builder_make(context.temp_allocator)
+	store_state_write_json(&sb, &d.state, false)
+	if !sc_load(t, home, strings.to_string(sb), child_id) do return
+	g_perm_ui = {}
+	defer g_perm_ui = {}
+	for dark in ([2]bool{true, false}) {
+		g_app.dark_mode = dark
+		sc_settle(20)
+		live := app_active_store_thread(&g_app)
+		if !testing.expect(t, live != nil && live.id == child_id, "child open") do return
+		eff, lbl := perm_ui_label(&g_app, live, .Gemini)
+		testing.expect_value(t, eff, Perm_Mode.Full)
+		testing.expect_value(t, lbl, "Full access")
+		sc_shot(dark ? "child-perm-dark" : "child-perm-light")
+	}
+
+	// 2. Fresh state with no saved default: new chats start in Full access.
+	fresh := fmt.tprintf(
+		`{{"version":1,"prefs":{{"onboarding_completed":true,"dark_mode":true,"ui_zoom":1.0,"sidebar_width":276.0,"default_model":"gemini-4-neon-high"}},"groups":[{{"name":"diri","path":"%s"}}],"threads":[]}}`,
+		home)
+	if !sc_load(t, home, fresh, "") do return
+	start_new_chat_home(&g_app, 0)
+	model_select_id(&g_app, "gemini-4-neon-high")
+	g_app.dark_mode = true
+	sc_settle(20)
+	eff_def, lbl_def := perm_ui_label(&g_app, nil, .Gemini)
+	testing.expect_value(t, eff_def, Perm_Mode.Full)
+	testing.expect_value(t, lbl_def, "Full access")
+	sc_shot("default-full-dark")
 }

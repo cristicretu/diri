@@ -49,7 +49,7 @@ Perm_Mode :: enum u8 {
 	Auto,
 }
 
-PERM_MODE_DEFAULT :: Perm_Mode.Auto
+PERM_MODE_DEFAULT :: Perm_Mode.Full
 APPROVAL_TIMEOUT_SEC :: i64(60 * 60)
 APPROVAL_MAX_QUEUE :: 32
 APPROVAL_PREVIEW_MAX :: 16 * 1024
@@ -194,7 +194,7 @@ perm_mode_claude_name :: proc(m: Perm_Mode) -> string {
 	case .Plan:      return "plan"
 	case .Auto:      return "auto"
 	}
-	return "auto"
+	return perm_mode_claude_name(PERM_MODE_DEFAULT)
 }
 
 // The project a thread belongs to: its group's folder, else its own cwd.
@@ -1143,9 +1143,13 @@ approvals_daemon_handle_op :: proc(d: ^Daemon, op: string, obj: json.Object) -> 
 	return false
 }
 
-// New thread from a send: the mode the composer showed.
-approvals_daemon_new_thread :: proc(th: ^Store_Thread, obj: json.Object) {
+// New thread from a send, open_session or tag_agent: an explicit mode on the op wins; else a
+// child copies its parent's mode (a picked mode carries over; Unset keeps following the default).
+approvals_daemon_new_thread :: proc(th: ^Store_Thread, obj: json.Object, parent: ^Store_Thread = nil) {
 	th.perm_mode = perm_mode_parse(json_obj_str(obj, "perm_mode", ""))
+	if th.perm_mode == .Unset && parent != nil {
+		th.perm_mode = parent.perm_mode
+	}
 }
 
 // The job is gone (finished, stopped, steered): its requests can no longer be answered.

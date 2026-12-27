@@ -46,8 +46,8 @@ test_perm_mode_mapping :: proc(t: ^testing.T) {
 		testing.expect(t, appr_argv_has(argv, "--permission-mode", c.v), c.v)
 		testing.expect(t, appr_argv_has(argv, "--permission-prompt-tool", "stdio"))
 	}
-	// Unset is the default (Auto), never the CLI's own ask-first default.
-	testing.expect(t, appr_argv_has(build_provider_argv(cl, "", "hi", context.temp_allocator, nil, nil, true), "--permission-mode", "auto"))
+	// Unset is the default (Full access), never the CLI's own ask-first default.
+	testing.expect(t, appr_argv_has(build_provider_argv(cl, "", "hi", context.temp_allocator, nil, nil, true), "--permission-mode", "bypassPermissions"))
 
 	cx := model_spec_by_id("gpt-6.2-sol")
 	testing.expect_value(t, cx.provider, Agent_Provider.Codex)
@@ -63,7 +63,7 @@ test_perm_mode_mapping :: proc(t: ^testing.T) {
 	testing.expect(t, appr_argv_has(build_provider_argv(ag, "", "hi", context.temp_allocator, nil, nil, false, .Ask), "--mode", "plan"))
 	testing.expect(t, appr_argv_has(build_provider_argv(ag, "", "hi", context.temp_allocator, nil, nil, false, .Auto), "--mode", "plan"))
 	testing.expect(t, !appr_argv_has1(build_provider_argv(ag, "", "hi", context.temp_allocator, nil, nil, false, .Auto), "--dangerously-skip-permissions"))
-	testing.expect(t, !appr_argv_has1(build_provider_argv(ag, "", "hi", context.temp_allocator, nil, nil, false, .Unset), "--dangerously-skip-permissions"))
+	testing.expect(t, appr_argv_has1(build_provider_argv(ag, "", "hi", context.temp_allocator, nil, nil, false, .Unset), "--dangerously-skip-permissions"))
 	testing.expect(t, appr_argv_has1(build_provider_argv(ag, "", "hi", context.temp_allocator, nil, nil, false, .Full), "--dangerously-skip-permissions"))
 
 	// Support table: every provider (Claude, Codex, Gemini, Grok Build, ACP) can stop to ask.
@@ -88,8 +88,8 @@ test_perm_mode_mapping :: proc(t: ^testing.T) {
 	testing.expect_value(t, perm_mode_resolved(perm_mode_for_thread(&s, &th2)), PERM_MODE_DEFAULT)
 }
 
-// Regression test: Auto (and Unset, which defaults to Auto) must NEVER silently escalate to Full
-// access for any Agent_Provider, nor emit full-access / skip-permission flags.
+// Regression test: Auto must NEVER silently escalate to Full access for any Agent_Provider,
+// nor emit full-access / skip-permission flags.
 @(test)
 test_perm_mode_auto_never_escalates_to_full :: proc(t: ^testing.T) {
 	defer free_all(context.temp_allocator)
@@ -99,13 +99,11 @@ test_perm_mode_auto_never_escalates_to_full :: proc(t: ^testing.T) {
 
 	for p in Agent_Provider {
 		eff_auto := perm_mode_effective(p, .Auto)
-		eff_unset := perm_mode_effective(p, .Unset)
 		testing.expectf(t, eff_auto != .Full, "%v: Auto escalated to Full", p)
-		testing.expectf(t, eff_unset != .Full, "%v: Unset escalated to Full", p)
 		want := perm_mode_supported(p, .Auto) ? Perm_Mode.Auto : (perm_mode_supported(p, .Ask) ? Perm_Mode.Ask : Perm_Mode.Plan)
 		testing.expect_value(t, eff_auto, want)
-		testing.expect_value(t, eff_unset, want)
 		testing.expectf(t, approval_auto_decision(&s, "/w/p", eff_auto, "Bash", nil) != .Allow, "%v: Auto auto-allowed Bash", p)
+		testing.expect_value(t, perm_mode_effective(p, .Unset), Perm_Mode.Full)
 	}
 
 	// Providers without native Auto fall back to Ask first and say so in the menu note.
@@ -113,19 +111,16 @@ test_perm_mode_auto_never_escalates_to_full :: proc(t: ^testing.T) {
 		testing.expect(t, !perm_mode_supported(p, .Auto))
 		testing.expect(t, perm_mode_supported(p, .Ask))
 		testing.expect_value(t, perm_mode_effective(p, .Auto), Perm_Mode.Ask)
-		testing.expect_value(t, perm_mode_effective(p, .Unset), Perm_Mode.Ask)
 		testing.expect_value(t, perm_mode_menu_note(p, .Auto), "Runs as Ask first with this agent")
 	}
 
-	// Neither Gemini nor Grok Build emits skip-permission flags under Auto or Unset.
-	for m in ([2]Perm_Mode{.Auto, .Unset}) {
-		for a in perm_mode_args(.Gemini, m) do testing.expect(t, a != "--dangerously-skip-permissions")
-		testing.expect(t, !appr_argv_has1(gemini_acp_argv(nil, m), "--dangerously-skip-permissions"))
-		testing.expect(t, !appr_argv_has1(grok_acp_argv(m, nil, Grok_Cli_Info{path = "/opt/bin/grok", flavor = .Unified}), "--always-approve"))
-		gspec := Model_Spec{id = "grok-4.5", provider = .Grok}
-		testing.expect(t, !appr_argv_has1(grok_remote_argv(gspec, "", "hi", nil, m, .Unified), "--always-approve"))
-		testing.expect(t, !appr_argv_has1(grok_remote_argv(gspec, "", "hi", nil, m, .Cursor_Legacy), "-f"))
-	}
+	// Neither Gemini nor Grok Build emits skip-permission flags under Auto.
+	for a in perm_mode_args(.Gemini, .Auto) do testing.expect(t, a != "--dangerously-skip-permissions")
+	testing.expect(t, !appr_argv_has1(gemini_acp_argv(nil, .Auto), "--dangerously-skip-permissions"))
+	testing.expect(t, !appr_argv_has1(grok_acp_argv(.Auto, nil, Grok_Cli_Info{path = "/opt/bin/grok", flavor = .Unified}), "--always-approve"))
+	gspec := Model_Spec{id = "grok-4.5", provider = .Grok}
+	testing.expect(t, !appr_argv_has1(grok_remote_argv(gspec, "", "hi", nil, .Auto, .Unified), "--always-approve"))
+	testing.expect(t, !appr_argv_has1(grok_remote_argv(gspec, "", "hi", nil, .Auto, .Cursor_Legacy), "-f"))
 }
 
 @(private = "file")

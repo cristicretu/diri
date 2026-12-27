@@ -111,13 +111,13 @@ test_gemini_acp_argv_and_modes :: proc(t: ^testing.T) {
 	testing.expect_value(t, strings.join(got[:], " ", context.temp_allocator), "agy acp --add-dir /tmp/a --add-dir /tmp/b")
 	full := gemini_acp_argv(nil, .Full)
 	testing.expect_value(t, string(full[len(full) - 2]), "--dangerously-skip-permissions")
-	testing.expect_value(t, gemini_acp_mode(.Unset), "default") // Auto falls back safely to Ask first
-	testing.expect_value(t, gemini_acp_mode(.Auto), "default")
+	unset := gemini_acp_argv(nil, .Unset)
+	testing.expect_value(t, string(unset[len(unset) - 2]), "--dangerously-skip-permissions")
+	testing.expect_value(t, gemini_acp_mode(.Unset), "") // default is Full access
+	testing.expect_value(t, gemini_acp_mode(.Auto), "default") // Auto falls back safely to Ask first
 	testing.expect_value(t, gemini_acp_mode(.Auto_Edit), "accept-edits")
-	for m in ([2]Perm_Mode{.Unset, .Auto}) {
-		av := gemini_acp_argv(nil, m)
-		for a in av do testing.expect(t, a == nil || string(a) != "--dangerously-skip-permissions", "Auto/Unset must not skip permissions")
-	}
+	av := gemini_acp_argv(nil, .Auto)
+	for a in av do testing.expect(t, a == nil || string(a) != "--dangerously-skip-permissions", "Auto must not skip permissions")
 	testing.expect_value(t, gemini_acp_mode(.Ask), "default")
 	testing.expect_value(t, gemini_acp_mode(.Plan), "plan")
 	testing.expect_value(t, gemini_acp_mode(.Full), "")

@@ -215,16 +215,16 @@ test_grok_acp_permissions_and_remote_stream :: proc(t: ^testing.T) {
 	uni_auto := grok_acp_argv(.Auto, nil, Grok_Cli_Info{path = "/opt/bin/grok", flavor = .Unified})
 	testing.expect(t, !has_arg(uni_auto[:], "--always-approve"), "Auto mode falls back to Ask and omits --always-approve")
 	uni_unset := grok_acp_argv(.Unset, nil, Grok_Cli_Info{path = "/opt/bin/grok", flavor = .Unified})
-	testing.expect(t, !has_arg(uni_unset[:], "--always-approve"), "Unset mode falls back to Ask and omits --always-approve")
+	testing.expect(t, has_arg(uni_unset[:], "--always-approve"), "Unset defaults to Full access and passes --always-approve")
 
-	// ACP job setup sets yolo_mode only for explicit Full access, never Auto or Unset.
+	// ACP job setup sets yolo_mode for Full access and default (Unset), never Auto.
 	job := Daemon_Job{acp = new(Acp_Run)}
 	defer acp_run_free(&job)
 	gs := Model_Spec{id = "grok-4.5", provider = .Grok}
 	grok_acp_job_setup(&job, gs, .Auto)
 	testing.expect(t, !job.acp.yolo_mode, "Auto must not enable yolo_mode")
 	grok_acp_job_setup(&job, gs, .Unset)
-	testing.expect(t, !job.acp.yolo_mode, "Unset must not enable yolo_mode")
+	testing.expect(t, job.acp.yolo_mode, "Unset defaults to Full access and enables yolo_mode")
 	grok_acp_job_setup(&job, gs, .Full)
 	testing.expect(t, job.acp.yolo_mode, "Full enables yolo_mode")
 
