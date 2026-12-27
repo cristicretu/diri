@@ -816,7 +816,7 @@ skin_draw_tooltip :: proc(dl: ^Draw_List, r: Rect, th: ^Theme, alpha: f32) -> bo
 skin_draw_nav_orb :: proc(dl: ^Draw_List, r: Rect, icon: UI_Icon, enabled, hov, pressed: bool, th: ^Theme) -> bool {
 	sp := theme_skin(th)
 	if sp.button_style != .Aero_Split do return false
-	d := min(r.w, r.h) - 2.0
+	d := min(r.w, r.h) - 4.0 // 24pt diameter: exact pixel match with [×|_|□], [|], and [::] in the toolbar row
 	if d < 12.0 do return false
 	orb := Rect{r.x + (r.w - d) * 0.5, r.y + (r.h - d) * 0.5, d, d}
 	cx := orb.x + d * 0.5
@@ -1461,8 +1461,8 @@ skin_draw_traffic_lights :: proc(dl: ^Draw_List, th: ^Theme, mx, my: f32) {
 
 	if sp.traffic_style == .Aero_Caption {
 		// Joined Windows 7 Aero caption capsule centered cleanly on the toolbar baseline `cy`
-		// so [×|_|□] aligns pixel-for-pixel with sidebar toggle / back / forward AND macOS native button hitboxes!
-		h := f32(20.0) / z
+		// with exact 24pt height matching [|] (sb_toggle_r), (←)/(→) orbs, and [::] (canvas_r)!
+		h := f32(24.0) / z
 		top_y := cy - h * 0.5
 		w_close := f32(22.0) / z
 		w_btn := f32(19.0) / z

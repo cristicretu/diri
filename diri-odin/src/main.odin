@@ -4060,7 +4060,9 @@ draw_sidebar_contents :: proc(
 			case .Search:
 				if row.r.y + row.r.h < vp_top || row.r.y > vp_bot do continue
 				s_hov := !blocked && !is_floating && rect_contains(row.r, lmx, lmy)
-				if skin_draw_search_pill(dl, Rect{row.r.x, row.r.y + 3.0, row.r.w, row.r.h - 6.0}, th, s_hov) {
+				s_h := min(row.r.h - 4.0, SBG_SCOPE_BTN)
+				s_r := Rect{row.r.x, row.r.y + (row.r.h - s_h) * 0.5, row.r.w, s_h}
+				if skin_draw_search_pill(dl, s_r, th, s_hov) {
 					draw_search_icon(dl, icon_cx, mid_y, skin_search_icon_color(th))
 					draw_text_ellipsized(dl, tr(app.locale, .Search_Row), txt_x, row.r, txt_max, sm.body_pt - 1.0, th.text_muted, .Regular)
 				} else {
@@ -4071,7 +4073,8 @@ draw_sidebar_contents :: proc(
 			case .New_Chat:
 				if row.r.y + row.r.h < vp_top || row.r.y > vp_bot do continue
 				new_w := sg.sbg.sched_r.w > 0 ? sg.sbg.sched_r.x - row.r.x - 4.0 : sg.sbg.scope_r.w > 0 ? sg.sbg.scope_r.x - row.r.x - 4.0 : row.r.w
-				new_btn := Rect{row.r.x, row.r.y + 3.0, max(44.0, new_w), row.r.h - 6.0}
+				new_h := min(row.r.h - 4.0, SBG_SCOPE_BTN)
+				new_btn := Rect{row.r.x, row.r.y + (row.r.h - new_h) * 0.5, max(44.0, new_w), new_h}
 				n_hov := !blocked && !is_floating && rect_contains(new_btn, lmx, lmy)
 				if skin_draw_button(dl, new_btn, new_btn.h * 0.5, th, .Secondary, n_hov, false, -1.0) {
 					draw_plus_icon(dl, icon_cx, mid_y, th.text, 4.5)

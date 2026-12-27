@@ -1702,7 +1702,7 @@ sbg_draw_chrome :: proc(dl: ^Draw_List, sg: ^Sidebar_Geom, app: ^App_State, th: 
 		r := g.scope_r
 		menu_open := c.menu.kind == .Scope && behavior_is_open(&app.beh, ID_SBG_MENU)
 		h := menu_open || (hov_ok && rect_contains(r, mx, my))
-		if !skin_draw_button(dl, rect_inset(r, 2.0), 6.0, th, menu_open ? .Primary : .Toolbar_Icon, h, menu_open, -1.0) {
+		if !skin_draw_button(dl, r, 6.0, th, menu_open ? .Primary : .Toolbar_Icon, h, menu_open, -1.0) {
 			if menu_open do draw_rect(dl, r, th.hover_fill, 8.0)
 		}
 		cx, cy := r.x + r.w * 0.5, r.y + r.h * 0.5
