@@ -1765,7 +1765,9 @@ daemon_handle_client_line :: proc(d: ^Daemon, client_fd: i32, line: string) {
 		}
 		{
 			pi := len(parent_id) > 0 ? store_find_thread(&d.state, parent_id) : -1
-			remote_chat_thread_target(&th, obj, pi >= 0 ? &d.state.threads[pi] : nil)
+			parent := pi >= 0 ? &d.state.threads[pi] : nil
+			remote_chat_thread_target(&th, obj, parent)
+			approvals_daemon_new_thread(&th, obj, parent) // approvals.odin
 		}
 		if schema, serr := result_schema_arg(obj); len(schema) > 0 || len(serr) > 0 { // session_result.odin
 			if len(serr) == 0 && len(th.host) > 0 do serr = "result_schema isn't available for a session on a host yet."
