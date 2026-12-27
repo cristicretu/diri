@@ -84,12 +84,13 @@ wl_synth_sfx :: proc(kind: Wl_Sfx, index: int, detune: f32, allocator := context
 		wl_bell(out, rate, 0.28, D5 * 0.5 * detune, 0.08, 0, 0.6)
 		wl_reverb(out, rate, 0.35)
 	}
-	// Fade the last 10 ms so a cut never clicks.
+	// Fade the last 10 ms smoothly so a cut never clicks.
 	n := len(out) / 2
 	fade := int(0.01 * rate)
 	for i in 0 ..< fade {
 		k := n - 1 - i
-		gn := f32(i) / f32(fade)
+		g := f32(i) / f32(fade)
+		gn := g * g * (3 - 2 * g)
 		out[k * 2] *= gn
 		out[k * 2 + 1] *= gn
 	}

@@ -167,7 +167,8 @@ welcome_frame :: proc(dl: ^Draw_List, events: []Event, w, h, dt: f32) -> bool {
 wl_step_intro :: proc(dt: f32) -> bool {
 	if !wl.intro_on do return false
 	if !wl.audio_on && wl.intro_t == 0 && !wl.headless {
-		samples := wl_synth_intro(context.temp_allocator)
+		samples := wl_synth_intro(context.allocator)
+		defer delete(samples)
 		wl.audio_vol = wl.muted ? 0 : 1
 		wl.audio_on = diri_os_audio_play(raw_data(samples), i32(len(samples) / 2), WL_SYNTH_RATE, wl.audio_vol)
 	}
