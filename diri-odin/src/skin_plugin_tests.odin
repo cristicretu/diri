@@ -55,6 +55,7 @@ test_skin_plugin_windows95_manifest_and_audit :: proc(t: ^testing.T) {
 	testing.expect_value(t, spec.titlebar_left, rgba_hex(0x000080))
 	testing.expect_value(t, spec.titlebar_right, rgba_hex(0x000080))
 	testing.expect_value(t, spec.titlebar_fg, rgba_hex(0xFFFFFF))
+	testing.expect_value(t, spec.caption_bar_h, f32(26.0))
 	testing.expect_value(t, pal.tooltip_bg, rgba_hex(0xFFFFE1))
 
 	// Invalid skin.json must be blocked at audit time before installation.

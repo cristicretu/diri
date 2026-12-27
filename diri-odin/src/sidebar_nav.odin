@@ -182,8 +182,9 @@ sidebar_nav_layout :: proc(lay: Shell_Layout, sb_toggle_r: Rect, side: Sidebar_S
 	}
 	avail := max(f32(0), band_r - band_l)
 	y := hdr_cy - SIDEBAR_NAV_H * 0.5
+	top_y := shell_top_y()
 	out := Sidebar_Nav_Rects{
-		clip_r = Rect{band_l, 0, avail, lay.sb_top_y},
+		clip_r = Rect{band_l, top_y, avail, max(0, lay.sb_top_y - top_y)},
 	}
 	if avail >= SIDEBAR_NAV_ALL_W {
 		out.back_r = Rect{band_l, y, SIDEBAR_NAV_CHEV_W, SIDEBAR_NAV_H}

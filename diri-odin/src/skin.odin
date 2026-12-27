@@ -13,6 +13,7 @@ package diri
 //   2. Add its declarative `Skin_Spec` entry in `SKIN_SPECS` and palette in `skin_apply_theme`
 //   3. Add any new shader material variant in Kinds 33..36 if needed.
 
+import "core:fmt"
 import "core:math"
 import "core:os"
 import "core:strings"
@@ -110,6 +111,7 @@ Skin_Spec :: struct {
 	pane_radius:         f32,
 	traffic_orb_diam:    f32,
 	idle_logo_alpha:     f32,
+	caption_bar_h:       f32, // >0: dedicated classic OS window caption bar above Diri's toolbar row (e.g. 26pt Win95)
 	ui_font:             string, // "" = system default; "Lucida Grande" for Aqua
 	pinstripe_hi:        Color,
 	pinstripe_lo:        Color,
@@ -262,10 +264,18 @@ skin_is_classic_selection :: #force_inline proc(th: ^Theme) -> bool {
 	return st == .Full_Row_Gloss || st == .Classic_Solid
 }
 
-skin_titlebar_fg :: #force_inline proc(th: ^Theme, fallback: Color) -> Color {
+skin_toolbar_has_dark_bg :: #force_inline proc(th: ^Theme) -> bool {
 	sp := theme_skin(th)
-	if sp.titlebar_fg[3] > 0.01 do return sp.titlebar_fg
+	return sp.caption_bar_h <= 0.5 && sp.titlebar_fg[3] > 0.01
+}
+
+skin_titlebar_fg :: #force_inline proc(th: ^Theme, fallback: Color) -> Color {
+	if skin_toolbar_has_dark_bg(th) do return theme_skin(th).titlebar_fg
 	return fallback
+}
+
+skin_caption_bar_h :: #force_inline proc() -> f32 {
+	return active_skin_spec().caption_bar_h
 }
 
 skin_primary_btn_fg :: #force_inline proc(th: ^Theme) -> Color {
@@ -458,19 +468,24 @@ g_synced_skin_font_len: int
 @(private = "file")
 g_synced_skin_custom_tl := false
 @(private = "file")
+g_synced_skin_hide_tl := false
+@(private = "file")
 g_synced_skin_init := false
 
-// Pushes skin-level platform state (UI font, custom traffic lights) only on change.
+// Pushes skin-level platform state (UI font, custom/hidden traffic lights) only on change.
 skin_sync_platform :: proc(sp: Skin_Spec) {
-	want_tl := sp.traffic_style != .Native_OS
+	want_hide := sp.caption_bar_h > 0.5
+	want_tl := !want_hide && sp.traffic_style != .Native_OS
 	same_font := len(sp.ui_font) == g_synced_skin_font_len && string(g_synced_skin_font[:g_synced_skin_font_len]) == sp.ui_font
-	if g_synced_skin_init && same_font && g_synced_skin_custom_tl == want_tl do return
+	if g_synced_skin_init && same_font && g_synced_skin_custom_tl == want_tl && g_synced_skin_hide_tl == want_hide do return
 	g_synced_skin_font_len = copy(g_synced_skin_font[:], sp.ui_font)
 	g_synced_skin_custom_tl = want_tl
+	g_synced_skin_hide_tl = want_hide
 	g_synced_skin_init = true
 	when !ODIN_TEST {
 		cfont := strings.clone_to_cstring(sp.ui_font, context.temp_allocator)
 		diri_os_set_ui_font(cfont)
+		diri_os_set_hide_traffic_lights(want_hide)
 		diri_os_set_custom_traffic_lights(want_tl)
 	}
 }
@@ -538,8 +553,21 @@ skin_draw_titlebar_band :: proc(dl: ^Draw_List, r: Rect, th: ^Theme, active: boo
 	sp := theme_skin(th)
 	if sp.chrome_material == .Flat do return false
 	if sp.chrome_material == .Classic_Bevel {
-		is_top_window := r.y <= 0.5
 		win_w := max(f32(320.0), g_app.win_w)
+		bg := sp.chrome_bg[3] > 0.01 ? sp.chrome_bg : surface_color(th, 0)
+		// When the skin has a dedicated Row 1 classic caption bar (`caption_bar_h > 0`),
+		// Row 2 is an authentic #C0C0C0 silver toolbar (like Windows 95 Explorer): sidebar flows
+		// seamlessly into #C0C0C0, while workspace panes get the 2px sunken 3D top lip (#808080+#000000).
+		if sp.caption_bar_h > 0.5 && r.y <= sp.caption_bar_h + 0.5 {
+			is_sidebar := r.x <= 1.0 && r.w < win_w - 2.0
+			draw_rect(dl, r, bg, 0)
+			if !is_sidebar {
+				draw_rect(dl, Rect{r.x, r.y + r.h - 2.0, r.w, 1.0}, sp.bevel_lo_inner)
+				draw_rect(dl, Rect{r.x, r.y + r.h - 1.0, r.w, 1.0}, sp.bevel_lo)
+			}
+			return true
+		}
+		is_top_window := r.y <= 0.5
 		is_sidebar := is_top_window && r.x <= 1.0 && r.w < win_w - 2.0
 		draw_bar :: proc(dl: ^Draw_List, bar: Rect, sp: Skin_Spec, win_w: f32, span_window: bool) {
 			if bar.w <= 1 || bar.h <= 1 do return
@@ -568,9 +596,6 @@ skin_draw_titlebar_band :: proc(dl: ^Draw_List, r: Rect, th: ^Theme, active: boo
 		}
 		_ = active
 		if is_top_window {
-			// Main window top bar: solid #000080 flush edge-to-edge (zero gray forehead or white
-			// top line against macOS rounded corners), meeting the #C0C0C0 sidebar cleanly on the
-			// left and the 2px sunken 3D workspace lip (#808080 + #000000) on the right.
 			lip_h := is_sidebar ? f32(1.0) : f32(2.0)
 			bar := Rect{r.x, r.y, r.w, max(0, r.h - lip_h)}
 			draw_bar(dl, bar, sp, win_w, true)
@@ -583,7 +608,6 @@ skin_draw_titlebar_band :: proc(dl: ^Draw_List, r: Rect, th: ^Theme, active: boo
 			return true
 		}
 		// Floating dialogs / lower split headers: crisp #000080 bar framed inside #C0C0C0 chrome.
-		bg := sp.chrome_bg[3] > 0.01 ? sp.chrome_bg : surface_color(th, 0)
 		draw_rect(dl, r, bg, 0)
 		bar := Rect{r.x + 3.0, r.y + 3.0, max(0, r.w - 6.0), max(0, r.h - 6.0)}
 		draw_bar(dl, bar, sp, win_w, false)
@@ -1128,10 +1152,104 @@ skin_selection_fg :: #force_inline proc(th: ^Theme, sel: bool, fallback: Color) 
 	return fallback
 }
 
+// Top-right Windows 95 caption button rects (`[_]` `[□]` `[×]`) inside the dedicated Row 1 caption bar.
+skin_caption_btn_rects :: proc(win_w: f32) -> (mini_r, max_r, close_r: Rect) {
+	cap_h := skin_caption_bar_h()
+	if cap_h <= 0.5 do return
+	bw := f32(18.0)
+	bh := f32(16.0)
+	by := math.round((cap_h - bh) * 0.5)
+	cx := math.round(win_w - 8.0 - bw)
+	close_r = Rect{cx, by, bw, bh}
+	max_r = Rect{cx - 2.0 - bw, by, bw, bh}
+	mini_r = Rect{max_r.x - bw, by, bw, bh}
+	return
+}
+
+// Draws the dedicated Row 1 classic OS window titlebar (e.g. 26pt solid #000080 Windows 95 caption bar
+// with mini app icon + bold white window title on the left, and crisp raised [_][□] [×] on the right).
+skin_draw_caption_bar :: proc(dl: ^Draw_List, app: ^App_State, width: f32, th: ^Theme, mx, my: f32, blocked: bool) {
+	sp := theme_skin(th)
+	if sp.caption_bar_h <= 0.5 do return
+	old_clip := dl.clip
+	dl.clip = {}
+	defer dl.clip = old_clip
+
+	cap_h := sp.caption_bar_h
+	bar := Rect{0, 0, width, cap_h}
+	if sp.titlebar_left == sp.titlebar_right {
+		draw_rect(dl, bar, sp.titlebar_left, 0)
+	} else {
+		draw_push(dl, Quad{
+			x = bar.x, y = bar.y, w = bar.w, h = bar.h,
+			r = sp.titlebar_left[0], g = sp.titlebar_left[1], b = sp.titlebar_left[2], a = 1.0,
+			border_r = sp.titlebar_right[0], border_g = sp.titlebar_right[1], border_b = sp.titlebar_right[2], border_a = 1.0,
+			corner_radius = 0,
+			kind = QUAD_SKIN_SURFACE,
+			u0 = 4.0, v0 = 0.0, u1 = 4.0, v1 = 0.0,
+		})
+	}
+
+	mini_r, max_r, close_r := skin_caption_btn_rects(width)
+	fg := sp.titlebar_fg[3] > 0.01 ? sp.titlebar_fg : rgba_hex(0xFFFFFF)
+
+	// Left: crisp mini Win95 window icon + bold white "Diri — <session>" title
+	ix := f32(10.0)
+	iy := math.round((cap_h - 12.0) * 0.5)
+	// Crisp 12x12 mini Win95 application window glyph
+	draw_rect(dl, Rect{ix, iy, 12, 12}, rgba_hex(0xC0C0C0), 0)
+	draw_rect(dl, Rect{ix, iy, 12, 1}, rgba_hex(0xFFFFFF), 0)
+	draw_rect(dl, Rect{ix, iy, 1, 12}, rgba_hex(0xFFFFFF), 0)
+	draw_rect(dl, Rect{ix, iy + 11, 12, 1}, rgba_hex(0x000000), 0)
+	draw_rect(dl, Rect{ix + 11, iy, 1, 12}, rgba_hex(0x000000), 0)
+	draw_rect(dl, Rect{ix + 2, iy + 2, 8, 2}, rgba_hex(0x000080), 0)
+	draw_rect(dl, Rect{ix + 2, iy + 5, 8, 5}, rgba_hex(0xFFFFFF), 0)
+
+	title := "Diri"
+	if app != nil && !privacy_mode_active() && app.active_agent >= 0 && app.active_agent < app.agent_count {
+		s_name := agent_title(&app.agents[app.active_agent], app.locale)
+		if len(s_name) > 0 {
+			title = fmt.tprintf("Diri - %s", s_name)
+		}
+	}
+	tx := ix + 18.0
+	max_tw := max(f32(40.0), mini_r.x - tx - 12.0)
+	draw_text_ellipsized(dl, title, tx, bar, max_tw, 12.0, fg, .Bold)
+
+	// Right: authentic Windows 95 [_] [□] [×] 18x16 raised 3D caption buttons
+	face := sp.chrome_bg[3] > 0.01 ? sp.chrome_bg : surface_color(th, 0)
+	ink := rgba_hex(0x000000)
+	btns := [3]Rect{mini_r, max_r, close_r}
+	for i in 0 ..< 3 {
+		br := btns[i]
+		hov := !blocked && rect_contains(br, mx, my)
+		c := hov ? Color{min(1.0, face[0] + 0.05), min(1.0, face[1] + 0.05), min(1.0, face[2] + 0.05), 1.0} : face
+		skin_draw_bevel_box(dl, br, c, sp, sunken = false)
+		icx := br.x + br.w * 0.5
+		icy := br.y + br.h * 0.5
+		switch i {
+		case 0: // Minimize _ (even 8x2 inside 18x16 -> 3px side & bottom inner margin)
+			mx0 := math.round(br.x + (br.w - 8.0) * 0.5)
+			my0 := math.round(br.y + br.h - 6.0)
+			draw_rect(dl, Rect{mx0, my0, 8.0, 2.0}, ink, 0)
+		case 1: // Maximize □ (even 8x8 inside 18x16 -> 2px top/bottom, 3px left/right inner margin)
+			mx0 := math.round(br.x + (br.w - 8.0) * 0.5)
+			my0 := math.round(br.y + (br.h - 8.0) * 0.5)
+			draw_rect(dl, Rect{mx0, my0, 8.0, 2.0}, ink, 0)
+			draw_rect(dl, Rect{mx0, my0 + 7.0, 8.0, 1.0}, ink, 0)
+			draw_rect(dl, Rect{mx0, my0, 1.0, 8.0}, ink, 0)
+			draw_rect(dl, Rect{mx0 + 7.0, my0, 1.0, 8.0}, ink, 0)
+		case 2: // Close × (crisp centered 11pt X_Close)
+			draw_ui_icon(dl, .X_Close, icx, icy, 11.0, ink)
+		}
+	}
+}
+
 // Draws custom skin traffic lights on macOS (Aqua glass orbs or Classic Win95 raised 3D square buttons)
 // right at the native macOS window button positions!
 skin_draw_traffic_lights :: proc(dl: ^Draw_List, th: ^Theme, mx, my: f32) {
 	sp := theme_skin(th)
+	if sp.caption_bar_h > 0.5 do return // Row 1 caption bar draws its own top-right [_][□][×]
 	if sp.traffic_style == .Native_OS do return
 	if !chrome_mac() do return
 	right := traffic_lights_right()

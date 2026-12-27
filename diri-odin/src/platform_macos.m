@@ -267,6 +267,7 @@ static char g_term_font[256] = {0};
 static char g_code_font[256] = {0};
 static char g_ui_font[256] = {0};
 static bool g_custom_traffic_lights = false;
+static bool g_hide_traffic_lights = false;
 
 static CFDictionaryRef make_font_attrs(CTFontRef font) {
     if (!font) return NULL;
@@ -6960,6 +6961,7 @@ static void position_traffic_lights(NSWindow *win) {
         // Use CoreAnimation layer opacity instead of NSView.alphaValue: setting alphaValue on
         // NSWindowCloseButton triggers NSTitlebarView to snap the button back to (9, 9) on macOS 26.
         btns[i].wantsLayer = YES;
+        btns[i].hidden = g_hide_traffic_lights ? YES : NO;
         btns[i].layer.opacity = g_custom_traffic_lights ? 0.001f : 1.0f;
     }
     DiriMetalView *v = g_active_view;
@@ -6999,6 +7001,28 @@ void diri_os_set_custom_traffic_lights(bool custom) {
     dispatch_async(dispatch_get_main_queue(), ^{
         if (g_main_window) position_traffic_lights(g_main_window);
         if (g_active_view) [g_active_view requestFrame];
+    });
+}
+
+void diri_os_set_hide_traffic_lights(bool hide) {
+    if (g_hide_traffic_lights == hide) return;
+    g_hide_traffic_lights = hide;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (g_main_window) position_traffic_lights(g_main_window);
+        if (g_active_view) [g_active_view requestFrame];
+    });
+}
+
+void diri_os_window_caption_action(int32_t action) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        NSWindow *win = g_main_window;
+        if (!win) return;
+        switch (action) {
+        case 1: [win performMiniaturize:nil]; break;
+        case 2: [win performZoom:nil]; break;
+        case 3: [win performClose:nil]; break;
+        default: break;
+        }
     });
 }
 

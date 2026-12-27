@@ -283,6 +283,7 @@ skin_plugin_parse :: proc(plugin_id, fallback_name: string, data: []u8) -> (spec
 		if !is_mo do return {}, {}, false, "skin.json: \"metrics\" must be an object"
 		spec.traffic_orb_diam = clamp(json_obj_f32(mo, "traffic_orb_diam", spec.traffic_orb_diam), 10, 22)
 		spec.idle_logo_alpha = clamp(json_obj_f32(mo, "idle_logo_alpha", spec.idle_logo_alpha), 0.25, 1.0)
+		spec.caption_bar_h = clamp(json_obj_f32(mo, "caption_bar_height", spec.caption_bar_h), 0, 36)
 	}
 
 	// Sensible default palette derived from `dark` flag before applying explicit `colors`.

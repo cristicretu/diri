@@ -33,7 +33,8 @@
   },
   "metrics": {
     "traffic_orb_diam": 16,
-    "idle_logo_alpha": 1.0
+    "idle_logo_alpha": 1.0,
+    "caption_bar_height": 26
   },
   "colors": {
     "chrome_bg": "#C0C0C0",

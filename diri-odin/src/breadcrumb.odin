@@ -55,7 +55,8 @@ bc_metrics :: proc(tier: Size_Tier) -> Bc_Metrics {
 // The weight each crumb's label is measured and drawn in.
 bc_style :: #force_inline proc(kind: Bc_Kind) -> Font_Style {
 	if kind != .Current do return .Regular
-	return active_skin_spec().chrome_material == .Classic_Bevel ? .Bold : .Medium
+	sp := active_skin_spec()
+	return (sp.chrome_material == .Classic_Bevel && sp.caption_bar_h <= 0.5) ? .Bold : .Medium
 }
 
 // Width of a crumb with nothing cut. Links carry the trailing slash; the current crumb keeps full
@@ -235,11 +236,12 @@ bc_draw_crumb :: proc(dl: ^Draw_List, c: ^Bc_Crumb, m: Bc_Metrics, th: ^Theme, l
 	if c.r.w <= 0.5 do return
 	cy := c.r.y + c.r.h * 0.5
 	tb_text := skin_titlebar_fg(th, th.text)
-	tb_muted := theme_skin(th).titlebar_fg[3] > 0.01 ? Color{tb_text[0], tb_text[1], tb_text[2], 0.78} : th.text_muted
+	tb_muted := skin_toolbar_has_dark_bg(th) ? Color{tb_text[0], tb_text[1], tb_text[2], 0.78} : th.text_muted
 	switch c.kind {
 	case .Current:
 		col := dimmed ? tb_muted : tb_text
-		style: Font_Style = theme_skin(th).chrome_material == .Classic_Bevel ? .Bold : .Medium
+		sp := theme_skin(th)
+		style: Font_Style = (sp.chrome_material == .Classic_Bevel && sp.caption_bar_h <= 0.5) ? .Bold : .Medium
 		label := c.label
 		if c.cut && c.agent >= 0 && int(c.agent) < g_app.agent_count do label = split_short_name(&g_app, int(c.agent), label, c.text_w, m.text_pt, style) // split_motion.odin
 		draw_text_ellipsized(dl, label, c.r.x + m.pad, c.r, c.text_w, m.text_pt, col, style)

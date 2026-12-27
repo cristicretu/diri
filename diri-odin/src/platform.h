@@ -347,6 +347,10 @@ void diri_os_set_code_font(const char *family);
 void diri_os_set_ui_font(const char *family);
 // Hides native OS traffic lights while keeping hit targets when an OS skin draws custom orbs.
 void diri_os_set_custom_traffic_lights(bool custom);
+// Completely hides native macOS traffic lights (including hit targets) when a skin draws its own caption bar.
+void diri_os_set_hide_traffic_lights(bool hide);
+// Performs a native window caption action: 1=minimize, 2=maximize/zoom, 3=close.
+void diri_os_window_caption_action(int32_t action);
 // Writes installed font families as "M\t<Family>\n" (monospace/terminal) or "P\t<Family>\n" (other).
 int32_t diri_os_list_fonts(char *out_buf, int32_t cap);
 void diri_os_get_metrics(DiriMetrics *out);

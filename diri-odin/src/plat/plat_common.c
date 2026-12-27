@@ -365,6 +365,8 @@ void diri_os_set_ui_font(const char *family) {
     if (changed) diri_os_request_render();
 }
 void diri_os_set_custom_traffic_lights(bool custom) { (void)custom; }
+void diri_os_set_hide_traffic_lights(bool hide) { (void)hide; }
+void diri_os_window_caption_action(int32_t action) { (void)action; }
 
 int32_t diri_os_list_fonts(char *out_buf, int32_t cap) {
     return txt_list_fonts(out_buf, cap);

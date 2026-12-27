@@ -92,7 +92,7 @@ toolbar_git_runs :: proc(dl: ^Draw_List, g: Toolbar_Git, x, cy, max_w: f32, th: 
 	bw := min(measure_text(g.branch, TOOLBAR_GIT_PT, .Regular), max(24, max_w - 17 - nums))
 	if draw {
 		tb_sec := skin_titlebar_fg(th, th.text_secondary)
-		tb_mut := theme_skin(th).titlebar_fg[3] > 0.01 ? Color{tb_sec[0], tb_sec[1], tb_sec[2], 0.82} : th.text_muted
+		tb_mut := skin_toolbar_has_dark_bg(th) ? Color{tb_sec[0], tb_sec[1], tb_sec[2], 0.82} : th.text_muted
 		draw_ui_icon(dl, .Git_Branch_02, x + 6, cy, 13.0, tb_mut)
 		draw_text_ellipsized(dl, g.branch, x + 17, box, bw + 1, TOOLBAR_GIT_PT, tb_sec, .Regular)
 	}
@@ -152,16 +152,16 @@ toolbar_pane_header :: proc(
 ) -> (anim: bool) {
 	if ai < 0 || ai >= app.agent_count do return false
 	a := &app.agents[ai]
-	// Top-row headers share the window caption button center (toolbar_row_center_y) so icons & titles
-	// line up on the exact same vertical rail as traffic lights and sidebar nav buttons.
-	cy := (y <= shell_inset() + 0.5) ? toolbar_row_center_y() : (y + h * 0.5)
+	// Top-row headers share the toolbar center (toolbar_row_center_y) so icons & titles
+	// line up on the exact same vertical rail as sidebar nav buttons.
+	cy := (y <= shell_top_y() + 0.5) ? toolbar_row_center_y() : (y + h * 0.5)
 	x := x_in
 	working := row_working(a)
 	tb_fg := skin_titlebar_fg(th, focused ? th.text : th.text_muted)
-	tb_mut := theme_skin(th).titlebar_fg[3] > 0.01 ? Color{tb_fg[0], tb_fg[1], tb_fg[2], 0.80} : th.text_muted
+	tb_mut := skin_toolbar_has_dark_bg(th) ? Color{tb_fg[0], tb_fg[1], tb_fg[2], 0.80} : th.text_muted
 	if working {
 		// Animates in the drawn scene (mark_patterns.odin): no frames requested.
-		draw_working_mark(dl, x + 7, cy, app.elapsed_sec, theme_skin(th).titlebar_fg[3] > 0.01 ? tb_fg : (focused ? th.text_secondary : th.text_muted))
+		draw_working_mark(dl, x + 7, cy, app.elapsed_sec, skin_toolbar_has_dark_bg(th) ? tb_fg : (focused ? th.text_secondary : th.text_muted))
 	} else if slot < MAX_SPLIT_PANES {
 		split_draw_mark(dl, app, ai, x + 7, cy, th, tb_fg) // split_motion.odin
 	} else {

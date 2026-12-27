@@ -79,6 +79,8 @@ chrome_zoom :: proc() -> f32 { return (g_app.ui_zoom >= 0.70 && g_app.ui_zoom <=
 // apps do, so the buttons sit in its corner and a throw of the pointer still hits them.
 SHELL_INSET_MAC :: f32(8.0)
 shell_inset :: proc() -> f32 { return chrome_mac() && !skin_flush_sheet() ? SHELL_INSET_MAC : 0 }
+// Top y where the sheet and sidebar toolbar start (below a dedicated OS caption bar when active).
+shell_top_y :: proc() -> f32 { return max(shell_inset(), skin_caption_bar_h()) }
 
 // ── The window's buttons ─────────────────────────────────────────────────────
 // Windows: 46 wide and as tall as the row, flush with the corner, as Terminal and Edge draw them.
@@ -89,7 +91,7 @@ CAPTION_W_LINUX :: f32(36.0)
 CAPTION_EDGE_LINUX :: f32(6.0)
 
 chrome_lane_w :: proc() -> f32 {
-	if chrome_mac() || g_chrome.count <= 0 do return 0
+	if chrome_mac() || g_chrome.count <= 0 || skin_caption_bar_h() > 0.5 do return 0
 	n := f32(g_chrome.count)
 	return (g_chrome.kind == .Windows ? n * CAPTION_W_WINDOWS : n * CAPTION_W_LINUX + CAPTION_EDGE_LINUX) / chrome_zoom()
 }
@@ -106,6 +108,18 @@ chrome_over_sidebar :: proc(side: Sidebar_Side) -> bool {
 chrome_button_rects :: proc(width: f32) -> (r: [4]Rect, n: int) {
 	if chrome_mac() do return
 	n = clamp(int(g_chrome.count), 0, 4)
+	if skin_caption_bar_h() > 0.5 {
+		mini_r, max_r, close_r := skin_caption_btn_rects(width)
+		for i in 0 ..< n {
+			switch g_chrome.order[i] {
+			case .Minimize: r[i] = mini_r
+			case .Maximize: r[i] = max_r
+			case .Close:    r[i] = close_r
+			case .None:
+			}
+		}
+		return
+	}
 	lane, h, z := chrome_lane_w(), toolbar_row_height(toolbar_row_center_y()), chrome_zoom()
 	w := (g_chrome.kind == .Windows ? CAPTION_W_WINDOWS : CAPTION_W_LINUX) / z
 	edge := g_chrome.kind == .Linux ? CAPTION_EDGE_LINUX / z : 0
@@ -123,7 +137,7 @@ chrome_draw :: proc(dl: ^Draw_List, th: ^Theme, width: f32) {
 	if chrome_mac() do return
 	rects, n := chrome_button_rects(width)
 	when ODIN_OS != .Darwin do diri_os_set_caption_rects(cast([^]f32)&rects[0], i32(n))
-	if n == 0 do return
+	if n == 0 || skin_caption_bar_h() > 0.5 do return
 	z, scale := chrome_zoom(), max(diri_os_pixel_scale(), 0.5)
 	px := max(1, math.round(scale / z)) / scale // one line of the system's own weight
 	snap :: proc(v, scale: f32) -> f32 { return math.round(v * scale) / scale }
@@ -293,8 +307,9 @@ traffic_lights_inset :: proc() -> f32 {
 	return right > 0 ? right + TRAFFIC_LIGHTS_GAP : 0
 }
 
-// Right edge of the macOS lights in logical points; 0 in full screen, where there are none.
+// Right edge of the macOS lights in logical points; 0 in full screen or when a dedicated caption bar owns them.
 traffic_lights_right :: proc() -> f32 {
+	if skin_caption_bar_h() > 0.5 do return 0
 	right := diri_os_traffic_lights_right()
 	// Headless or not yet positioned: where position_traffic_lights will put them.
 	if right < 0 do right = (traffic_lights_left() + TRAFFIC_LIGHTS_W) / chrome_zoom()
@@ -303,6 +318,7 @@ traffic_lights_right :: proc() -> f32 {
 
 // Where a closed left sidebar's toggle must start, clear of the buttons on that side.
 chrome_left_clear :: proc() -> f32 {
+	if skin_caption_bar_h() > 0.5 do return 8.0 // aligns 20pt bevel button (at +4px) flush with Search/New at x=12
 	if !chrome_mac() do return traffic_lights_inset()
 	right := traffic_lights_right()
 	// Full screen: the glyph starts where a header's text would, 14 into the sheet.
@@ -335,6 +351,7 @@ TITLEBAR_H_WINDOWS :: f32(40.0)
 TITLEBAR_H_LINUX :: f32(46.0)
 
 toolbar_row_center_y :: proc() -> f32 {
+	if cap_h := skin_caption_bar_h(); cap_h > 0.5 do return cap_h + 16.0
 	switch g_chrome.kind {
 	case .Mac:
 	case .Windows: return TITLEBAR_H_WINDOWS * 0.5
@@ -345,14 +362,14 @@ toolbar_row_center_y :: proc() -> f32 {
 
 // Height of the toolbar row inside the sheet: symmetric about the centre.
 toolbar_row_height :: proc(center_y: f32) -> f32 {
-	return max(32.0, (center_y - shell_inset()) * 2.0)
+	return max(32.0, (center_y - shell_top_y()) * 2.0)
 }
 
 // Top of the sidebar's first row (Search): one gap below the toolbar row, on every platform and
 // both sides. The toolbar row over the sidebar belongs to the window (its buttons and the sidebar
 // toggle), so the sidebar starts at the same height wherever it is.
 sidebar_first_row_top :: proc(side_t, row_h: f32) -> f32 {
-	return shell_inset() + toolbar_row_height(toolbar_row_center_y()) + SIDEBAR_BELOW_TOOLBAR_GAP
+	return shell_top_y() + toolbar_row_height(toolbar_row_center_y()) + SIDEBAR_BELOW_TOOLBAR_GAP
 }
 
 // Clamp a header's leading content x so the leftmost header never starts under the window's buttons.

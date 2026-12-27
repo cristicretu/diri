@@ -620,20 +620,21 @@ compute_shell_layout :: proc(width, height: f32, side: Sidebar_Side, want_sb_w: 
 	sb_content_x := left_slide_x * (1.0 - side_t) + right_slide_x * side_t
 
 	inset := shell_inset() // window_chrome.odin
+	top_y := shell_top_y()
 	left_pad := inset * (side_t + (1.0 - side_t) * (1.0 - open_t))
 	right_pad := inset * ((1.0 - side_t) + side_t * (1.0 - open_t))
 	sheet_x := main_x + left_pad
 	sheet_w := max(0, main_w - left_pad - right_pad)
-	sheet_r := Rect{sheet_x, inset, sheet_w, max(0, height - inset * 2)}
+	sheet_r := Rect{sheet_x, top_y, sheet_w, max(0, height - top_y - inset)}
 
-	seam_r := seam_grab_x(side == .Left ? sheet_x : sheet_x + sheet_w, SHELL_INSET_MAC + 12, max(0, height - SHELL_INSET_MAC * 2 - 24)) // seams.odin
+	seam_r := seam_grab_x(side == .Left ? sheet_x : sheet_x + sheet_w, max(SHELL_INSET_MAC, top_y) + 12, max(0, height - max(SHELL_INSET_MAC, top_y) - inset - 24)) // seams.odin
 
 	sb_top_y := sidebar_first_row_top(side_t, size_metrics(g_app.size_tier).row_h) // window_chrome.odin
 	// The toggle never moves with the sidebar: it sits in the window's corner row (toolbar.odin).
 	sheet_hdr_x := (sidebar_toggle_x(.Left, width) * (1.0 - side_t) + sidebar_toggle_x(.Right, width) * side_t) - sheet_x
 
 	return Shell_Layout{
-		sidebar_clip_r    = Rect{sb_clip_x, 0, vis_w, height},
+		sidebar_clip_r    = Rect{sb_clip_x, top_y, vis_w, max(0, height - top_y)},
 		sidebar_content_x = sb_content_x,
 		sidebar_full_w    = full_sb_w,
 		resize_seam_r     = seam_r,
@@ -647,7 +648,7 @@ compute_shell_layout :: proc(width, height: f32, side: Sidebar_Side, want_sb_w: 
 // Always starts below the top toolbar row so it never covers the window's buttons or the sidebar toggle.
 compute_peek_card_rect :: proc(width, height: f32, side: Sidebar_Side, full_sb_w: f32, peek_t: f32) -> Rect {
 	pad: f32 = 10.0
-	top_y: f32 = shell_inset() + toolbar_row_height(toolbar_row_center_y()) + 6.0
+	top_y: f32 = shell_top_y() + toolbar_row_height(toolbar_row_center_y()) + 6.0
 	h := max(180.0, height - top_y - pad)
 	if side == .Left {
 		x := pad - (1.0 - peek_t) * (full_sb_w + pad + 8.0)
@@ -6471,6 +6472,27 @@ app_frame :: proc "c" (
 				continue
 			}
 
+			// Dedicated Row 1 classic OS window caption bar (when skin sets caption_bar_h > 0)
+			if cap_h := skin_caption_bar_h(); cap_h > 0.5 && ev.y < cap_h {
+				if chrome_mac() {
+					mini_r, max_r, close_r := skin_caption_btn_rects(width)
+					if rect_contains(close_r, ev.x, ev.y) {
+						diri_os_window_caption_action(3)
+						continue
+					}
+					if rect_contains(max_r, ev.x, ev.y) {
+						diri_os_window_caption_action(2)
+						continue
+					}
+					if rect_contains(mini_r, ev.x, ev.y) {
+						diri_os_window_caption_action(1)
+						continue
+					}
+				}
+				diri_os_begin_titlebar_drag()
+				continue
+			}
+
 			if update_note_mouse_down(&g_app, sb_interactive, ev.x, ev.y) do continue // update_ready.odin
 			if feature_tips_mouse_down(&g_app, sb_interactive, ev.x, ev.y) do continue // feature_tips.odin
 			if first_line_mouse_down(&g_app, ev.x, ev.y) do continue // welcome_arrive.odin: sources, backup, theme after a first run
@@ -7400,7 +7422,7 @@ app_frame :: proc "c" (
 			sb_tok = glass_surface_begin(&dl, GLASS_ID_SIDEBAR, sb_card, 14.0)
 		}
 		old := clip_push(&dl, lay.sidebar_clip_r)
-		_ = skin_draw_titlebar_band(&dl, Rect{lay.sidebar_clip_r.x, 0, lay.sidebar_clip_r.w, hdr_h}, &th)
+		_ = skin_draw_titlebar_band(&dl, Rect{lay.sidebar_clip_r.x, lay.sidebar_clip_r.y, lay.sidebar_clip_r.w, hdr_h}, &th)
 		sb_fa, sb_aa := draw_sidebar_contents(&dl, &pinned_sg, &g_app, &th, sm, mx, my, blocked, dt)
 		anim |= sb_fa
 		ambient_anim |= sb_aa
@@ -7408,7 +7430,7 @@ app_frame :: proc "c" (
 			div_x := g_app.sidebar_side == .Left ? lay.sidebar_clip_r.x + lay.sidebar_clip_r.w - 1.0 : lay.sidebar_clip_r.x
 			if sp.chrome_material == .Classic_Bevel {
 				// Sunken 2px left bevel lip (#808080 outer + #000000 inner) matching the top lip of the white content well
-				div_y := hdr_h - 2.0
+				div_y := shell_top_y() + hdr_h - 2.0
 				draw_rect(&dl, Rect{div_x - 1.0, div_y, 1.0, max(0, height - div_y)}, sp.bevel_lo_inner)
 				draw_rect(&dl, Rect{div_x, div_y + 1.0, 1.0, max(0, height - div_y - 1.0)}, sp.bevel_lo)
 			} else {
@@ -8417,6 +8439,7 @@ app_frame :: proc "c" (
 		anim |= split_draw_card(&dl, &g_app, d, &th, sm, mx, my) // split_hold.odin
 	}
 	sbsel_draw_drag_badge(&dl, &g_app, mx, my, &th) // sidebar_select.odin: count of a multi-row drag
+	skin_draw_caption_bar(&dl, &g_app, width, &th, raw_mx, raw_my, blocked) // skin.odin: Row 1 classic OS window titlebar
 	skin_draw_traffic_lights(&dl, &th, raw_mx, raw_my) // skin.odin: classic OS window orbs (under modals/menus)
 
 	// ── 5. Active Overlay Stack (CommandMenu, 2-Pane Settings, Nested Selects) ─
