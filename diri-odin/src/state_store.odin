@@ -2276,12 +2276,12 @@ sjp_parse_message :: proc(p: ^Store_Json_Parser, msg: ^Store_Message) -> bool {
 									sjp_ws(p)
 									ak, akok := sjp_read_str_tmp(p)
 									if !akok {
-										delete(aa.header); delete(aa.question); delete(aa.answer)
+										ask_answer_destroy(&aa)
 										return false
 									}
 									sjp_ws(p)
 									if p.pos >= len(p.data) || p.data[p.pos] != ':' {
-										delete(aa.header); delete(aa.question); delete(aa.answer)
+										ask_answer_destroy(&aa)
 										return false
 									}
 									p.pos += 1
@@ -2291,15 +2291,67 @@ sjp_parse_message :: proc(p: ^Store_Json_Parser, msg: ^Store_Message) -> bool {
 									case "q": aok = sjp_val_str(p, &aa.question)
 									case "a": aok = sjp_val_str(p, &aa.answer)
 									case "d": aa.denied, aok = sjp_val_bool(p, false)
+									case "p": aa.approval, aok = sjp_val_bool(p, false)
+									case "s":
+										si: i64
+										si, aok = sjp_val_i64(p, 0)
+										aa.step = max(0, int(si))
+									case "atts":
+										sjp_ws(p)
+										if p.pos >= len(p.data) {
+											aok = false
+										} else if p.data[p.pos] != '[' {
+											aok = sjp_skip_value(p)
+										} else {
+											p.pos += 1
+											sjp_ws(p)
+											if p.pos < len(p.data) && p.data[p.pos] == ']' {
+												p.pos += 1
+											} else {
+												for {
+													sjp_ws(p)
+													if p.pos >= len(p.data) {
+														aok = false
+														break
+													}
+													if p.data[p.pos] == '"' {
+														s, sok := sjp_read_str_alloc(p)
+														if !sok {
+															aok = false
+															break
+														}
+														if len(s) > 0 do append(&aa.attachments, s)
+													} else if !sjp_skip_value(p) {
+														aok = false
+														break
+													}
+													sjp_ws(p)
+													if p.pos >= len(p.data) {
+														aok = false
+														break
+													}
+													if p.data[p.pos] == ',' {
+														p.pos += 1
+														continue
+													}
+													if p.data[p.pos] == ']' {
+														p.pos += 1
+														break
+													}
+													aok = false
+													break
+												}
+											}
+										}
 									case:     aok = sjp_skip_value(p)
 									}
 									if !aok {
-										delete(aa.header); delete(aa.question); delete(aa.answer)
+										ask_answer_destroy(&aa)
 										return false
 									}
 									sjp_ws(p)
 									if p.pos >= len(p.data) {
-										delete(aa.header); delete(aa.question); delete(aa.answer)
+										ask_answer_destroy(&aa)
 										return false
 									}
 									if p.data[p.pos] == ',' {
@@ -2310,14 +2362,14 @@ sjp_parse_message :: proc(p: ^Store_Json_Parser, msg: ^Store_Message) -> bool {
 										p.pos += 1
 										break
 									}
-									delete(aa.header); delete(aa.question); delete(aa.answer)
+									ask_answer_destroy(&aa)
 									return false
 								}
 							}
-							if len(aa.question) > 0 || len(aa.answer) > 0 {
+							if len(aa.question) > 0 || len(aa.answer) > 0 || len(aa.attachments) > 0 {
 								append(&msg.asked, aa)
 							} else {
-								delete(aa.header); delete(aa.question); delete(aa.answer)
+								ask_answer_destroy(&aa)
 							}
 						}
 						sjp_ws(p)
