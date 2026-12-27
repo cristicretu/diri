@@ -2036,29 +2036,31 @@ sbg_draw_row :: proc(dl: ^Draw_List, r: Rect, idx: int, m: Sbg_Row_Meta, act: Re
 		tx = sbg_draw_elbow(dl, r, m, emph, th)
 		// Who it is: agents opened side by side are often different ones.
 		if mw := sbg_child_mark_w(app, idx); mw > 0 {
-			if row_kind(a) == .Terminal do term_row_draw_icon(dl, app, idx, tx + 6, mid, emph ? th.text : th.text_muted, row_a, th)
-			else do draw_agent_logo(dl, c.logo[idx], tx + 6, mid, 11.5, dim(agent_logo_tint(c.logo[idx], th), row_a))
+			idle_a := theme_skin(th).idle_logo_alpha > 0 ? theme_skin(th).idle_logo_alpha : SBG_LOGO_QUIET
+			if row_kind(a) == .Terminal do term_row_draw_icon(dl, app, idx, tx + 6, mid, sel_classic ? skin_selection_fg(th, true, th.text) : (emph ? th.text : th.text_muted), row_a, th)
+			else do draw_agent_logo(dl, c.logo[idx], tx + 6, mid, 11.5, sel_classic ? Color{1, 1, 1, 0.94} : dim(agent_logo_tint(c.logo[idx], th), max(row_a, idle_a)))
 			tx += mw
 		}
 	}
 	icon_col := sel_classic ? skin_selection_fg(th, true, th.text) : (emph ? th.text : th.text_muted)
+	idle_logo_a := theme_skin(th).idle_logo_alpha > 0 ? theme_skin(th).idle_logo_alpha : SBG_LOGO_QUIET
 	if sbg_tree_draw_toggle(dl, app, idx, r, m.depth, hov, emph, th) {
 		// sidebar_tree.odin: collapse chevron in the icon slot
 	} else if (m.up || !m.in_folder && m.section != .Settled) && m.depth == 0 && row_kind(a) == .Chat && a.group >= 0 && a.group < app.group_count && m.section != .Ungrouped {
-		sbg_draw_tile(dl, app, a.group, r.x + 16, mid, th, (m.up || hov || emph) ? 1.0 : 0.45)
+		sbg_draw_tile(dl, app, a.group, r.x + 16, mid, th, (m.up || hov || emph) ? 1.0 : max(f32(0.45), idle_logo_a))
 	} else if m.depth == 0 {
 		icx := r.x + 16
 		switch row_kind(a) {
 		case .Chat:
 			// Same glyph column as TUI agent rows: the thread's provider logo, else a quiet chat glyph.
 			if lid := c.logo[idx]; lid != .None {
-				lcol := sel_classic ? Color{1, 1, 1, 0.94} : dim(agent_logo_tint(lid, th), emph || kind != .None ? 1 : SBG_LOGO_QUIET)
+				lcol := sel_classic ? Color{1, 1, 1, 0.94} : dim(agent_logo_tint(lid, th), emph || kind != .None ? 1 : idle_logo_a)
 				draw_agent_logo(dl, lid, icx, mid, 12.5, lcol)
 			} else {
 				draw_ui_icon(dl, .Message_Chat_Circle, icx, mid, 13.0, dim(icon_col, row_a))
 			}
 		case .Browser:
-			draw_browser_agent_icon(dl, app, a, icx, mid, emph ? th.text : th.status_active, 13.0)
+			draw_browser_agent_icon(dl, app, a, icx, mid, sel_classic ? skin_selection_fg(th, true, th.text) : (emph ? th.text : th.status_active), 13.0)
 		case .Phone:
 			draw_phone_pane_icon(dl, icx, mid, icon_col, 13.0)
 		case .Note:

@@ -135,6 +135,13 @@ test_skin_settings_appearance_select :: proc(t: ^testing.T) {
 	testing.expect_value(t, th.skin, Skin_Id.Mac_OS_X_Aqua)
 	testing.expect(t, skin_is_opaque(&th))
 
+	// Switching back to Default must always stick and restore Default theme/skin.
+	apply_settings_select(&g_app, .Skin, int(Skin_Id.Default))
+	testing.expect_value(t, g_app.skin, Skin_Id.Default)
+	th_back := theme_current(&g_app)
+	testing.expect_value(t, th_back.skin, Skin_Id.Default)
+	testing.expect(t, !skin_is_opaque(&th_back))
+
 	app := new(App_State)
 	defer free(app)
 	app.settings_tab = .Appearance

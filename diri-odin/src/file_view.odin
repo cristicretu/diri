@@ -1407,15 +1407,20 @@ fv_draw_quote_bar :: proc(dl: ^Draw_List, th: ^Theme, app: ^App_State, vp: Rect,
 	v.quote_ok_r = Rect{r.x + r.w - 10 - ok_w, by, ok_w, bh}
 	v.quote_cancel_r = Rect{v.quote_ok_r.x - 6 - ca_w, by, ca_w, bh}
 	oh := !blocked && rect_contains(v.quote_ok_r, mx, my)
-	draw_rect(dl, v.quote_ok_r, oh ? Color{th.primary_bg[0], th.primary_bg[1], th.primary_bg[2], 0.9} : th.primary_bg, 13)
+	if !skin_draw_button(dl, v.quote_ok_r, 13, th, .Primary, oh, false, -1.0) {
+		draw_rect(dl, v.quote_ok_r, oh ? Color{th.primary_bg[0], th.primary_bg[1], th.primary_bg[2], 0.9} : th.primary_bg, 13)
+	}
 	draw_text_center(dl, "Quote to prompt", v.quote_ok_r, 12.0, th.primary_fg, .Regular)
 	ch := !blocked && rect_contains(v.quote_cancel_r, mx, my)
-	if ch do draw_rect(dl, v.quote_cancel_r, th.hover_fill, 13)
-	draw_text_center(dl, "Cancel", v.quote_cancel_r, 12.0, ch ? th.text : th.text_secondary, .Regular)
+	ca_skin := skin_draw_button(dl, v.quote_cancel_r, 13, th, .Secondary, ch, false, -1.0)
+	if !ca_skin && ch do draw_rect(dl, v.quote_cancel_r, th.hover_fill, 13)
+	draw_text_center(dl, "Cancel", v.quote_cancel_r, 12.0, ca_skin ? th.text : (ch ? th.text : th.text_secondary), .Regular)
 
 	v.quote_field_r = Rect{r.x + 10, by, max(40, v.quote_cancel_r.x - 8 - (r.x + 10)), bh}
 	on := focused && v.focus == .Quote && !blocked
-	draw_rect(dl, v.quote_field_r, th.hover_fill, 6, on ? th.border_strong : th.border, 1)
+	if !skin_draw_input_well(dl, v.quote_field_r, 6, th, on) {
+		draw_rect(dl, v.quote_field_r, th.hover_fill, 6, on ? th.border_strong : th.border, 1)
+	}
 	_ = ff_line_draw(dl, Rect{v.quote_field_r.x + 8, v.quote_field_r.y, max(10, v.quote_field_r.w - 16), v.quote_field_r.h}, &v.quote_field, "Optional note", on, th, &v.ime_quote, 12.5)
 	if on && out_ime != nil do out_ime^ = v.ime_quote
 }

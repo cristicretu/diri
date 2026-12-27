@@ -91,6 +91,8 @@ Skin_Spec :: struct {
 	row_radius:          f32,
 	group_radius:        f32,
 	pane_radius:         f32,
+	traffic_orb_diam:    f32,
+	idle_logo_alpha:     f32,
 	ui_font:             string, // "" = system default; "Lucida Grande" for Aqua
 	pinstripe_hi:        Color,
 	pinstripe_lo:        Color,
@@ -132,6 +134,8 @@ SKIN_SPECS := [Skin_Id]Skin_Spec {
 		row_radius      = -1.0, // full pill
 		group_radius    = 16.0,
 		pane_radius     = 12.0,
+		traffic_orb_diam = 12.0,
+		idle_logo_alpha = 0.50,
 		ui_font         = "",
 	},
 	.Mac_OS_X_Aqua = {
@@ -161,6 +165,8 @@ SKIN_SPECS := [Skin_Id]Skin_Spec {
 		row_radius         = 2.0,
 		group_radius       = 5.0,
 		pane_radius        = 4.0,
+		traffic_orb_diam   = 15.5,
+		idle_logo_alpha    = 0.95,
 		ui_font            = "Lucida Grande",
 		// Sampled 1:1 from genuine Mac OS X 10.2 Jaguar PNGs (light #FCFCFC / dark #EFEFF1, ~5% airy milk-glass delta):
 		pinstripe_hi       = Color{0xFC / 255.0, 0xFC / 255.0, 0xFC / 255.0, 1.0},
@@ -247,6 +253,28 @@ skin_tooltip_radius :: #force_inline proc(th: ^Theme, fallback: f32) -> f32 {
 }
 
 // Optional environment override for testing, screenshots, and recording (`DIRI_SKIN=aqua`).
+// Applied only on initial boot so the user can still switch skins live in Settings > Appearance.
+@(private = "file")
+g_skin_env_boot_done := false
+@(private = "file")
+g_skin_user_overrode := false
+
+skin_mark_user_chosen :: proc() {
+	g_skin_user_overrode = true
+	g_skin_env_boot_done = true
+}
+
+skin_apply_env_once :: proc(app: ^App_State, force_boot: bool = false) {
+	when !ODIN_TEST {
+		if g_skin_user_overrode do return
+		if !force_boot && g_skin_env_boot_done do return
+		g_skin_env_boot_done = true
+		if env_skin, has_env := skin_from_env(); has_env {
+			app.skin = env_skin
+		}
+	}
+}
+
 skin_from_env :: proc() -> (Skin_Id, bool) {
 	raw := os.get_env("DIRI_SKIN", context.temp_allocator)
 	if len(raw) == 0 do return .Default, false
@@ -758,7 +786,7 @@ skin_draw_traffic_lights :: proc(dl: ^Draw_List, th: ^Theme, mx, my: f32) {
 	// Exact alignment with position_traffic_lights in platform_macos.m (14pt box, 20pt pitch)
 	x0 := (traffic_lights_left() + 7.0) / z
 	pitch := f32(20.0) / z
-	diam := f32(13.0) / z
+	diam := (sp.traffic_orb_diam > 0 ? sp.traffic_orb_diam : 15.5) / z
 	r_half := diam * 0.5
 	cluster := Rect{x0 - r_half - 2.0, cy - r_half - 2.0, pitch * 2.0 + diam + 4.0, diam + 4.0}
 	hov_group := rect_contains(cluster, mx, my)
@@ -781,7 +809,7 @@ skin_draw_traffic_lights :: proc(dl: ^Draw_List, th: ^Theme, mx, my: f32) {
 		cx := x0 + f32(i) * pitch
 		orb_r := Rect{cx - r_half, cy - r_half, diam, diam}
 		// Subtle 1pt recessed drop shadow under each orb
-		draw_shadow(dl, orb_r, r_half, 1.8, 0.8, Color{0, 0, 0, 0.22})
+		draw_shadow(dl, orb_r, r_half, 2.0, 0.9, Color{0, 0, 0, 0.24})
 		draw_push(dl, Quad{
 			x = orb_r.x, y = orb_r.y, w = orb_r.w, h = orb_r.h,
 			r = orbs[i].fill[0], g = orbs[i].fill[1], b = orbs[i].fill[2], a = 1.0,
@@ -791,17 +819,19 @@ skin_draw_traffic_lights :: proc(dl: ^Draw_List, th: ^Theme, mx, my: f32) {
 			u0 = 3.0, v0 = inactive_f, u1 = 3.0, v1 = inactive_f,
 		})
 		if hov_group {
-			sym := Color{0.18, 0.08, 0.06, 0.78}
-			if i == 1 do sym = Color{0.34, 0.22, 0.02, 0.80}
-			if i == 2 do sym = Color{0.06, 0.28, 0.04, 0.80}
+			sym := Color{0.18, 0.08, 0.06, 0.80}
+			if i == 1 do sym = Color{0.34, 0.22, 0.02, 0.82}
+			if i == 2 do sym = Color{0.06, 0.28, 0.04, 0.82}
+			bar_w := diam * 0.48
+			bar_t := max(1.3 / z, diam * 0.105)
 			switch i {
 			case 0: // ×
-				draw_ui_icon(dl, .X_Close, cx, cy, 7.5 / z, sym)
+				draw_ui_icon(dl, .X_Close, cx, cy, diam * 0.56, sym)
 			case 1: // −
-				draw_rect(dl, Rect{cx - 3.2 / z, cy - 0.65 / z, 6.4 / z, 1.3 / z}, sym, 0.5)
+				draw_rect(dl, Rect{cx - bar_w * 0.5, cy - bar_t * 0.5, bar_w, bar_t}, sym, 0.5)
 			case 2: // +
-				draw_rect(dl, Rect{cx - 3.2 / z, cy - 0.65 / z, 6.4 / z, 1.3 / z}, sym, 0.5)
-				draw_rect(dl, Rect{cx - 0.65 / z, cy - 3.2 / z, 1.3 / z, 6.4 / z}, sym, 0.5)
+				draw_rect(dl, Rect{cx - bar_w * 0.5, cy - bar_t * 0.5, bar_w, bar_t}, sym, 0.5)
+				draw_rect(dl, Rect{cx - bar_t * 0.5, cy - bar_w * 0.5, bar_t, bar_w}, sym, 0.5)
 			}
 		}
 	}

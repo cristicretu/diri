@@ -820,6 +820,7 @@ sync_app_from_daemon :: proc(app: ^App_State) {
 		app.dark_mode = st.prefs.dark_mode
 		app.theme_preset = st.prefs.theme_preset
 		app.skin = st.prefs.skin
+		skin_apply_env_once(app, force_boot = true)
 		app.tint_surfaces = st.prefs.tint_surfaces
 		themes_apply_prefs(app, &st.prefs) // custom theme selection + auto (themes.odin)
 		app.full_width = st.prefs.full_width
@@ -3678,6 +3679,7 @@ apply_settings_select :: proc(app: ^App_State, kind: Settings_Select_Kind, idx: 
 		themes_set_mode_index(app, idx)
 	case .Skin:
 		if idx >= 0 && idx < len(Skin_Id) {
+			skin_mark_user_chosen()
 			app.skin = Skin_Id(idx)
 			themes_bump()
 		}

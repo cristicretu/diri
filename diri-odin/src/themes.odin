@@ -496,13 +496,8 @@ theme_active_mode :: proc(app: ^App_State) -> Theme_Mode {
 // The app's theme this frame. Cached: re-derived only when something it depends on changes.
 theme_current :: proc(app: ^App_State) -> Theme {
 	mode := theme_active_mode(app)
+	skin_apply_env_once(app)
 	skin := app.skin
-	when !ODIN_TEST {
-		if env_skin, has_env := skin_from_env(); has_env {
-			skin = env_skin
-			app.skin = env_skin
-		}
-	}
 	skin_sync_platform(skin)
 	key := Theme_Key{
 		preset   = app.theme_preset,
