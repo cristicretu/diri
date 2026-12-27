@@ -113,7 +113,9 @@ Acp_Run :: struct {
 	load_sid:       string, // saved session to load; "" = new
 	prompt:         string, // prompt for a loaded session
 	fresh_prompt:   string, // prompt for a new session (carries the recent turns when resuming failed)
+	images:         string, // image attachments for the initial prompt, one path per line
 	can_load:       bool,
+	can_image:      bool,   // initialize advertised agentCapabilities.promptCapabilities.image
 	can_continue:   bool, // agy 1.5+ accepts a follow-up session/prompt
 	continued:      bool, // one automatic continuation per user turn
 	model_replied:  bool, // current prompt only, excluding session/load replay
@@ -177,7 +179,7 @@ acp_run_free :: proc(j: ^Daemon_Job) {
 	r := j.acp
 	if r == nil do return
 	delete(r.agent); delete(r.cwd); delete(r.session_id); delete(r.load_sid)
-	delete(r.prompt); delete(r.fresh_prompt); delete(r.stop_reason); delete(r.error)
+	delete(r.prompt); delete(r.fresh_prompt); delete(r.images); delete(r.stop_reason); delete(r.error)
 	delete(r.mcp_exe); delete(r.mcp_sock); delete(r.mcp_cua); delete(r.mcp_shared)
 	delete(r.set_model); delete(r.model_option); delete(r.effort_option); delete(r.set_mode); delete(r.says)
 	delete(r.thought)
@@ -364,7 +366,7 @@ acp_mcp_servers :: proc(r: ^Acp_Run, thread_id: string) -> string {
 
 // Starts the handshake on a freshly spawned agent. `prompt` is the turn's prompt; `fresh_prompt`
 // (may be "") the one to use if the saved session cannot be loaded.
-acp_job_begin :: proc(d: ^Daemon, job: ^Daemon_Job, prompt, fresh_prompt, cwd: string, effort: Effort_Level = .Default) {
+acp_job_begin :: proc(d: ^Daemon, job: ^Daemon_Job, prompt, fresh_prompt, cwd: string, effort: Effort_Level = .Default, attachments: []string = nil) {
 	r := new(Acp_Run)
 	job.acp = r
 	r.thought_step = -1
@@ -378,6 +380,7 @@ acp_job_begin :: proc(d: ^Daemon, job: ^Daemon_Job, prompt, fresh_prompt, cwd: s
 	r.cwd = strings.clone(cwd)
 	r.prompt = strings.clone(prompt)
 	r.fresh_prompt = strings.clone(len(fresh_prompt) > 0 ? fresh_prompt : prompt)
+	r.images = prompt_image_paths_nl(attachments)
 	if tidx := store_find_thread(&d.state, job.thread_id); tidx >= 0 {
 		th := &d.state.threads[tidx]
 		job.live.suggest = prompt_suggestion_enabled(d, th)
@@ -426,7 +429,7 @@ acp_session_params :: proc(r: ^Acp_Run, thread_id: string, sid: string) -> strin
 }
 
 @(private = "file")
-acp_send_prompt :: proc(job: ^Daemon_Job, text: string) -> bool {
+acp_send_prompt :: proc(job: ^Daemon_Job, text: string, images_nl := "") -> bool {
 	r := job.acp
 	sb: strings.Builder
 	strings.builder_init(&sb, context.temp_allocator)
@@ -434,7 +437,12 @@ acp_send_prompt :: proc(job: ^Daemon_Job, text: string) -> bool {
 	json_write_str(&sb, r.session_id)
 	strings.write_string(&sb, `,"prompt":[{"type":"text","text":`)
 	json_write_str(&sb, text)
-	strings.write_string(&sb, "}]}")
+	strings.write_byte(&sb, '}')
+	if r.can_image && len(images_nl) > 0 {
+		budget := PROMPT_IMAGE_MAX_B64_BYTES
+		_ = prompt_images_write_acp_nl(&sb, images_nl, &budget)
+	}
+	strings.write_string(&sb, "]}")
 	delete(job.live.suggestion)
 	job.live.suggestion = ""
 	r.model_replied = false
@@ -451,8 +459,8 @@ acp_takes_input :: proc(job: ^Daemon_Job) -> bool {
 }
 
 // A second session/prompt. Agents that take one answer the first and go on with both in mind.
-acp_live_send :: proc(job: ^Daemon_Job, text: string) -> (key: string, ok: bool) {
-	if !acp_send_prompt(job, text) do return "", false
+acp_live_send :: proc(job: ^Daemon_Job, text: string, attachments: []string = nil) -> (key: string, ok: bool) {
+	if !acp_send_prompt(job, text, prompt_image_paths_nl(attachments, context.temp_allocator)) do return "", false
 	return fmt.aprintf("%d", job.acp.phase.(Acp_Prompt).id), true
 }
 
@@ -549,7 +557,7 @@ acp_after_session :: proc(job: ^Daemon_Job) {
 	case .Mode in left && len(r.set_mode) > 0:
 		set_next(job, .Mode, "session/set_mode", params(r, "modeId", r.set_mode))
 	case:
-		if acp_send_prompt(job, r.use_fresh ? r.fresh_prompt : r.prompt) {
+		if acp_send_prompt(job, r.use_fresh ? r.fresh_prompt : r.prompt, r.images) {
 			job.live.ready = true
 			for &m in job.live.msgs do m.taken = true
 		}
@@ -711,7 +719,12 @@ acp_on_response :: proc(d: ^Daemon, job: ^Daemon_Job, id: int, obj: json.Object)
 		if info, ok := acp_obj(res, "agentInfo"); ok && r.provider == .Gemini {
 			r.can_continue = semver_compare(json_obj_str(info, "version", ""), "1.5.0") >= 0
 		}
-		if caps, ok := acp_obj(res, "agentCapabilities"); ok do r.can_load = json_obj_bool(caps, "loadSession", false)
+		if caps, ok := acp_obj(res, "agentCapabilities"); ok {
+			r.can_load = json_obj_bool(caps, "loadSession", false)
+			if pcaps, pok := acp_obj(caps, "promptCapabilities"); pok {
+				r.can_image = json_obj_bool(pcaps, "image", false)
+			}
+		}
 		if len(r.load_sid) > 0 && r.can_load {
 			r.phase = Acp_Load{acp_request(job, "session/load", acp_session_params(r, job.thread_id, r.load_sid))}
 		} else {
@@ -1671,11 +1684,11 @@ acp_handoff_write :: proc(sb: ^strings.Builder, j: ^Daemon_Job) {
 	w := acp_phase_to_wire(r.phase)
 	fmt.sbprintf(sb, `,"acp":{{"phase":%d,"next_id":%d,"init_id":%d,"session_req_id":%d,"prompt_id":%d`, int(w.phase), r.next_id, w.init_id, w.session_req_id, w.prompt_id)
 	fmt.sbprintf(sb, `,"can_continue":%v,"model_replied":%v,"continued":%v`, r.can_continue, r.model_replied, r.continued)
-	fmt.sbprintf(sb, `,"can_load":%v,"completed":%v,"killed":%v,"cancel_at":%d,"close_at":%d,"perm_seq":%d`, r.can_load, w.completed, r.killed, w.cancel_at, w.close_at, r.perm_seq)
+	fmt.sbprintf(sb, `,"can_load":%v,"can_image":%v,"completed":%v,"killed":%v,"cancel_at":%d,"close_at":%d,"perm_seq":%d`, r.can_load, r.can_image, w.completed, r.killed, w.cancel_at, w.close_at, r.perm_seq)
 	fmt.sbprintf(sb, `,"use_fresh":%v,"denied":%v,"spawned":%v,"quiet":%d,"said":%v`, r.use_fresh, r.denied, r.spawned, w.quiet, w.said)
 	kv := [?][2]string{
 		{"agent", r.agent}, {"cwd", r.cwd}, {"session_id", r.session_id}, {"load_sid", r.load_sid}, {"prompt", r.prompt},
-		{"fresh_prompt", r.fresh_prompt}, {"stop_reason", r.stop_reason}, {"error", r.error}, {"mcp_exe", r.mcp_exe}, {"mcp_sock", r.mcp_sock},
+		{"fresh_prompt", r.fresh_prompt}, {"images", r.images}, {"stop_reason", r.stop_reason}, {"error", r.error}, {"mcp_exe", r.mcp_exe}, {"mcp_sock", r.mcp_sock},
 		{"mcp_cua", r.mcp_cua}, {"set_model", r.set_model}, {"model_option", r.model_option}, {"set_mode", r.set_mode}, {"says", r.says},
 		{"provider", r.provider == .Gemini ? "gemini" : (r.provider == .Grok ? "grok" : "acp")},
 	}
@@ -1752,6 +1765,7 @@ acp_handoff_read :: proc(o: json.Object, j: ^Daemon_Job) {
 	r.continued = json_obj_bool(a, "continued", false)
 	r.model_replied = json_obj_bool(a, "model_replied", false)
 	r.can_load = json_obj_bool(a, "can_load", false)
+	r.can_image = json_obj_bool(a, "can_image", false)
 	r.killed = json_obj_bool(a, "killed", false)
 	r.perm_seq = json_obj_int(a, "perm_seq", 0)
 	r.agent = strings.clone(json_obj_str(a, "agent", ""))
@@ -1760,6 +1774,7 @@ acp_handoff_read :: proc(o: json.Object, j: ^Daemon_Job) {
 	r.load_sid = strings.clone(json_obj_str(a, "load_sid", ""))
 	r.prompt = strings.clone(json_obj_str(a, "prompt", ""))
 	r.fresh_prompt = strings.clone(json_obj_str(a, "fresh_prompt", ""))
+	r.images = strings.clone(json_obj_str(a, "images", ""))
 	r.stop_reason = strings.clone(json_obj_str(a, "stop_reason", ""))
 	r.error = strings.clone(json_obj_str(a, "error", ""))
 	r.mcp_exe = strings.clone(json_obj_str(a, "mcp_exe", ""))

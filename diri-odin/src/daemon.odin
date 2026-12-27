@@ -925,7 +925,7 @@ daemon_launch_thread_turn :: proc(
 			daemon_read_job_lines(d, job, 0) // what it said while it waited, or the next line is lost with it
 			// `initialize` was already sent during prewarm; send the user message immediately!
 			live_claude_modes(job, launch_spec.modes)
-			_ = ask_job_send_prompt(job, effective_prompt, turn_key)
+			_ = ask_job_send_prompt(job, effective_prompt, turn_key, attachments)
 			turn_resume_on_start(d, th, msg_idx, launch_spec, cwd, now)
 
 			if !defer_sync {
@@ -954,7 +954,7 @@ daemon_launch_thread_turn :: proc(
 	}
 
 	if len(th.host) > 0 {
-		daemon_launch_remote_turn(d, th, spec, effective_prompt, msg_idx, now)
+		daemon_launch_remote_turn(d, th, spec, effective_prompt, msg_idx, now, attachments)
 		return
 	}
 
@@ -1039,21 +1039,21 @@ daemon_launch_thread_turn :: proc(
 	if is_pi_rpc {
 		pi_job_begin(d, &d.jobs[len(d.jobs) - 1], launch_spec, effective_prompt, acp_fresh, cwd, attachments, pi_resumed)
 	} else if launch_spec.provider == .Acp || launch_spec.provider == .Gemini || launch_spec.provider == .Grok {
-		acp_job_begin(d, &d.jobs[len(d.jobs) - 1], effective_prompt, acp_fresh, cwd, launch_spec.effort)
+		acp_job_begin(d, &d.jobs[len(d.jobs) - 1], effective_prompt, acp_fresh, cwd, launch_spec.effort, attachments)
 		if launch_spec.provider == .Gemini do gemini_acp_job_setup(&d.jobs[len(d.jobs) - 1], launch_spec, perm_mode_for_thread(&d.state, th)) // gemini_acp.odin
 		if launch_spec.provider == .Grok do grok_acp_job_setup(&d.jobs[len(d.jobs) - 1], launch_spec, perm_mode_for_thread(&d.state, th)) // grok_build.odin
 	} else if launch_spec.provider == .Codex {
 		codex_server_job_begin(d, &d.jobs[len(d.jobs) - 1], launch_spec, effective_prompt, acp_fresh, cwd, attachments, perm_mode_for_thread(&d.state, th))
 	} else if stdin_prompt {
 		job := &d.jobs[len(d.jobs) - 1]
-		_ = ask_job_send_prompt(job, effective_prompt, turn_key)
+		_ = ask_job_send_prompt(job, effective_prompt, turn_key, attachments)
 		if launch_spec.provider == .Claude do _ = live_claude_ask_commands(job)
 	}
 }
 
 // The same CLI turn on th.host (remote_chat.odin): injects remote `diri-computer-use` MCP
 // (put on the host in the background on first use) so remote Claude/Codex chats drive the host seamlessly.
-daemon_launch_remote_turn :: proc(d: ^Daemon, th: ^Store_Thread, spec: Model_Spec, prompt: string, msg_idx: int, now: i64) {
+daemon_launch_remote_turn :: proc(d: ^Daemon, th: ^Store_Thread, spec: Model_Spec, prompt: string, msg_idx: int, now: i64, attachments: []string = nil) {
 	if spec.provider == .Acp { // acp_driver.odin runs local agents only
 		th.running = false
 		th.last_error = fmt.aprintf("%s runs on this Mac only", spec.label)
@@ -1107,7 +1107,7 @@ daemon_launch_remote_turn :: proc(d: ^Daemon, th: ^Store_Thread, spec: Model_Spe
 	live_begin(&d.jobs[len(d.jobs) - 1], turn_key, launch_spec) // live_turns.odin
 	d.jobs[len(d.jobs) - 1].live.auto_compact = auto_compact
 	turn_resume_on_start(d, th, msg_idx, launch_spec, th.remote_cwd, now)
-	if stdin_prompt do _ = ask_job_send_prompt(&d.jobs[len(d.jobs) - 1], prompt, turn_key)
+	if stdin_prompt do _ = ask_job_send_prompt(&d.jobs[len(d.jobs) - 1], prompt, turn_key, attachments)
 }
 
 daemon_extract_attachments :: proc(obj: json.Object, allocator := context.temp_allocator) -> []string {
