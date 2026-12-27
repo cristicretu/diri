@@ -409,8 +409,8 @@ App_State :: struct {
 	start_in_terminal:     bool, // ⌘N opens a terminal instead of a chat (Settings › General, the welcome)
 	auto_resume_turns:     bool, // Settings › General › Resume interrupted sessions (turn_resume.odin)
 	keep_awake:            bool, // Settings › General › Prevent sleep while running (keep_awake.odin)
-	prompt_suggestions:    bool, // Settings › General › Agents › Claude › Suggest next message (prompt_suggestion.odin)
-	codex_suggestions_off: bool, // the same switch for Codex, on by default
+	prompt_suggestions:    bool, // Settings › General › Agents › Claude › Suggest next message, on by default (prompt_suggestion.odin)
+	codex_suggestions_off: bool, // the same switch for Codex, also on by default
 	pending_select_newest: bool, // row_refs.odin
 	pending_newest_known:  [dynamic]string, // sessions there were when it was asked for
 	pending_newest_until:  f64,
@@ -555,6 +555,7 @@ app_init :: proc() {
 	g_app.alerts_on = true
 	g_app.sounds_on = true
 	g_app.auto_resume_turns = true
+	g_app.prompt_suggestions = true
 	g_app.notify = Notify_Prefs{sounds = NOTIFY_DEFAULT_SOUNDS}
 	g_app.active_agent = -1
 	g_app.prev_active_agent = -1

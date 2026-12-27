@@ -1111,7 +1111,7 @@ test_live_claude_prompt_suggestion :: proc(t: ^testing.T) {
 	append(&l.d.clients, Daemon_Client_Conn{fd = peer})
 	defer delete(l.d.clients)
 
-	// Claude prompt suggestions are off by default so turns don't pay an extra full-context request.
+	l.d.state.prefs.prompt_suggestions = false
 	testing.expect(t, !prompt_suggestion_enabled(&l.d, th, .Claude))
 	l.d.state.prefs.prompt_suggestions = true
 	job.live.suggest = prompt_suggestion_enabled(&l.d, th, .Claude)

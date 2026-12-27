@@ -16,46 +16,46 @@ ps_parse :: proc(t: ^testing.T, js: string, out: ^Store_State) -> bool {
 test_prompt_suggestion_prefs_defaults_and_old_files :: proc(t: ^testing.T) {
 	defer free_all(context.temp_allocator)
 
-	// A fresh state: Claude off (each suggestion is an extra request), Codex on, as before.
+	// A fresh state: on for every agent.
 	fresh: Store_State
 	store_state_init(&fresh)
 	defer store_state_destroy(&fresh)
-	testing.expect(t, !prompt_suggestion_provider_on(&fresh.prefs, .Claude))
+	testing.expect(t, prompt_suggestion_provider_on(&fresh.prefs, .Claude))
 	testing.expect(t, prompt_suggestion_provider_on(&fresh.prefs, .Codex))
 	testing.expect(t, prompt_suggestion_provider_on(&fresh.prefs, .Gemini))
 	testing.expect(t, prompt_suggestion_provider_on(&fresh.prefs, .Acp))
 
-	// A file written before the switches: no keys, or Claude's opt-in alone.
+	// A file written before the switches has neither key (Claude's was written only when on): on.
 	none: Store_State
 	defer store_state_destroy(&none)
 	if !ps_parse(t, `{"version":1,"prefs":{"onboarding_completed":true},"groups":[],"threads":[]}`, &none) do return
-	testing.expect(t, !none.prefs.prompt_suggestions && !none.prefs.codex_suggestions_off)
-	opted: Store_State
-	defer store_state_destroy(&opted)
-	if !ps_parse(t, `{"version":1,"prefs":{"prompt_suggestions":true},"groups":[],"threads":[]}`, &opted) do return
-	testing.expect(t, opted.prefs.prompt_suggestions && !opted.prefs.codex_suggestions_off)
+	testing.expect(t, none.prefs.prompt_suggestions && !none.prefs.codex_suggestions_off)
+	off: Store_State
+	defer store_state_destroy(&off)
+	if !ps_parse(t, `{"version":1,"prefs":{"prompt_suggestions":false},"groups":[],"threads":[]}`, &off) do return
+	testing.expect(t, !off.prefs.prompt_suggestions && !off.prefs.codex_suggestions_off)
 
 	// Both keys are always written, so turning one off reaches the daemon; and they round-trip.
 	sb := strings.builder_make(context.temp_allocator)
 	store_state_write_json(&sb, &fresh, false)
 	js := strings.to_string(sb)
-	testing.expect(t, strings.contains(js, `"prompt_suggestions":false`), js)
+	testing.expect(t, strings.contains(js, `"prompt_suggestions":true`), js)
 	testing.expect(t, strings.contains(js, `"codex_suggestions_off":false`), js)
-	fresh.prefs.prompt_suggestions = true
+	fresh.prefs.prompt_suggestions = false
 	fresh.prefs.codex_suggestions_off = true
 	strings.builder_reset(&sb)
 	store_state_write_json(&sb, &fresh, false)
 	back: Store_State
 	defer store_state_destroy(&back)
 	if !ps_parse(t, strings.to_string(sb), &back) do return
-	testing.expect(t, back.prefs.prompt_suggestions && back.prefs.codex_suggestions_off)
+	testing.expect(t, !back.prefs.prompt_suggestions && back.prefs.codex_suggestions_off)
 
 	// A client that says nothing about them (an older build) leaves them as they are.
 	p := back.prefs
 	store_prefs_from_json(json_test_obj(`{"dark_mode":true}`), &p)
-	testing.expect(t, p.prompt_suggestions && p.codex_suggestions_off)
-	store_prefs_from_json(json_test_obj(`{"prompt_suggestions":false,"codex_suggestions_off":false}`), &p)
-	testing.expect(t, !p.prompt_suggestions && !p.codex_suggestions_off)
+	testing.expect(t, !p.prompt_suggestions && p.codex_suggestions_off)
+	store_prefs_from_json(json_test_obj(`{"prompt_suggestions":true,"codex_suggestions_off":false}`), &p)
+	testing.expect(t, p.prompt_suggestions && !p.codex_suggestions_off)
 }
 
 @(private = "file")

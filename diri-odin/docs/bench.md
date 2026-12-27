@@ -144,7 +144,9 @@ What changed in PR #1311:
 - **Claude prompt suggestions opt-in (`B3`)**: `Store_Prefs.prompt_suggestions` (default `false`)
   gates `.Claude` follow-up suggestions (`src/prompt_suggestion.odin`, `src/daemon.odin`),
   removing the extra full-context `[SUGGESTION MODE]` turn (+14.5 K tokens) and 5 s process linger
-  on every prompt. Codex and ACP suggestions stay on.
+  on every prompt. Codex and ACP suggestions stay on. **On by default again since 2026-12-27**, with a
+  switch in Settings › General › Agents: see "What a suggested next message costs" below. `B3` counts
+  characters, so it goes back up by that request; what is billed is nearly all cache reads.
 - **First-word latency (`A4`)**: `src/daemon_posix.c` sets
   `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1` and `DISABLE_AUTOUPDATER=1` (when unset) on `claude`
   spawn, and `src/daemon_prewarm.odin` pre-warms one local Claude `stream-json` process (running
@@ -1030,3 +1032,22 @@ What changed:
   (`models_check_acp`; 60 to 80 ms of every Windows launch).
 - **Gate**: `bg_perf.py --assert-budgets --ci` now runs in the `linux` and `windows` jobs with their own limits,
   and both screenshot scripts fail when a thinking agent costs too much.
+
+## What a suggested next message costs (2026-12-27)
+
+Real Claude Code 2.1.354 with Diri's flags, Opus 5.6, made-up files in a scratch folder. The cost is
+`get_usage`'s session total after the suggestion minus `result.total_cost_usd`, both the CLI's own
+numbers at API list prices.
+
+| Chat | Context | Cost | Arrived after the reply |
+|---|---|---|---|
+| Small, replies 2 and 3 | ~30K | $0.0090, $0.0092 | 1.1 s, 1.2 s |
+| Large, replies 2 and 3 | ~140K | $0.0311, $0.0314 | 2.5 s, 1.2 s |
+
+- 98% (small) to 99.5% (large) of the input is read from the cache the reply just filled. The rest is
+  about 540 new tokens in and 10-15 out: about $0.20 per million tokens of context plus $0.003.
+- It is one more cached request, so its share shrinks as a reply takes more steps. These replies were
+  one small edit each: $0.027 and $0.030 in the small chat, $0.073 and $0.076 in the large one.
+- After a chat's first reply, two of four small chats got one; all four paid about $0.01. The large chat
+  wasn't charged for one after its first reply.
+- Diri's usage page doesn't count them: Claude's transcripts, which it reads, leave them out.

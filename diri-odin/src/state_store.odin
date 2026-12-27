@@ -174,7 +174,7 @@ Store_Prefs :: struct {
 	screensaver_off:       bool,           // Settings › Appearance › Screensaver turned off (screensaver.odin)
 	pages_stay_closed:     bool,           // Settings › Browser › Open pages agents write, turned off (browser_written.odin)
 	cookies_until_quit:    bool,           // Settings › Browser › Keep cookies after quitting, turned off (browser_cookies.odin)
-	prompt_suggestions:    bool,   // Opt-in follow-up predictions for Claude (off by default: adds a full-context turn)
+	prompt_suggestions:    bool,   // Settings › General › Agents › Claude: Suggest next message (prompt_suggestion.odin; default true)
 	codex_suggestions_off: bool,   // Settings › General › Agents › Codex: no thread/sample after a turn (prompt_suggestion.odin)
 	auto_resume_turns:     bool,   // Settings › General › Resume interrupted sessions (turn_resume.odin; default true)
 	keep_awake:            bool,   // Settings › General › Prevent sleep while running (keep_awake.odin; default false)
@@ -468,6 +468,7 @@ store_prefs_default :: proc() -> Store_Prefs {
 		alerts_on            = true,
 		sounds_on            = true,
 		auto_resume_turns    = true,
+		prompt_suggestions   = true,
 		default_model        = strings.clone(model_default_id()),
 	}
 }
@@ -3341,7 +3342,8 @@ test_state_store_streaming_parity_and_edges :: proc(t: ^testing.T) {
 	s.prefs.cookies_until_quit = true
 	s.prefs.screensaver_off = true
 	s.prefs.christmas_off = true
-	s.prefs.prompt_suggestions = true
+	s.prefs.prompt_suggestions = false
+	s.prefs.codex_suggestions_off = true
 	s.prefs.auto_resume_turns = false
 	s.prefs.keep_awake = true
 	s.prefs.notify_bg_only = true

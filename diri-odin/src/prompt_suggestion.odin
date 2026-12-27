@@ -70,15 +70,15 @@ prompt_suggestion_clear_for :: proc(st: ^Store_State, provider: Agent_Provider) 
 prompt_suggestion_draw :: proc(dl: ^Draw_List, r: Rect, text: string, th: ^Theme) {
 	line := Rect{r.x, r.y, r.w, COMPOSER_LINE_H}
 	hint_w := measure_text("Tab", 12, .Medium)
-	x := r.x + 5
-	w := draw_text_ellipsized(dl, text, x, line, r.w - hint_w - 16, COMPOSER_FONT_PT, th.text_muted)
+	x := r.x // where typed text starts, so taking it moves nothing
+	w := draw_text_ellipsized(dl, text, x, line, r.w - hint_w - 11, COMPOSER_FONT_PT, th.text_muted)
 	draw_text_centered_y(dl, "Tab", x + w + 10, line, 12, th.text_secondary, .Medium)
 }
 
 // Only request predictions for interactive local chats. Recheck on delivery because a
 // queued follow-up or a pending question takes priority over a prediction.
-// Claude runs a full-context prediction turn (~14K tokens) and holds the CLI alive 5 s, so
-// Claude predictions are opt-in via prefs.prompt_suggestions.
+// A prediction is one more request that reads the whole conversation, nearly all of it from the
+// cache the reply just filled (docs/bench.md has what that costs).
 prompt_suggestion_enabled :: proc(d: ^Daemon, th: ^Store_Thread, provider: Agent_Provider = .Acp) -> bool {
 	if !prompt_suggestion_provider_on(&d.state.prefs, provider) do return false
 	return len(d.clients) > 0 && len(th.host) == 0 && len(th.parent_id) == 0 && !th.closed_bg &&
@@ -86,8 +86,8 @@ prompt_suggestion_enabled :: proc(d: ^Daemon, th: ^Store_Thread, provider: Agent
 	       len(th.pending_ask.id) == 0 && len(th.tool_approvals) == 0
 }
 
-// The switch in Settings › General › Agents. Claude is off unless turned on; Codex is on unless
-// turned off. ACP agents have no switch: agy 1.6 never answered the request, which costs nothing.
+// The switch in Settings › General › Agents. Both are on unless turned off. ACP agents
+// have no switch: agy 1.6 never answered the request, which costs nothing.
 prompt_suggestion_provider_on :: proc(p: ^Store_Prefs, provider: Agent_Provider) -> bool {
 	#partial switch provider {
 	case .Claude: return p.prompt_suggestions

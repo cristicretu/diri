@@ -59,6 +59,12 @@ To always send straight away, set **Follow-up messages** to **Send now** in Sett
 
 **Stop** ends the run, including any agents you tagged.
 
+## Suggested next message
+
+After a reply from Claude or Codex, an empty box can show a suggested next message in grey. <kbd>Tab</kbd> or <kbd>→</kbd> puts it in the box, where you can edit it before sending. <kbd>Esc</kbd> hides it.
+
+Each suggestion counts toward that agent's usage. To turn them off, go to Settings › General › Agents and switch off **Suggest next message** under Claude or Codex.
+
 ## Tag another agent
 
 Type `@` and a name, such as `@Codex` or `@Opus`. The agent you tag reads the recent messages and replies in the same chat. The chat's own agent stays quiet unless you tag it too.
