@@ -33,9 +33,10 @@ Diff_Row_Kind :: enum u8 {
 	Line,    // unified patch line: a = line index
 	Ctx,     // expanded context line: a = ctx line index, b = new no, c = old no
 	Split,   // side-by-side: a = left line index, b = right line index (-1 = empty)
-	Note,    // binary / too large / no textual changes
-	Comment, // a = comment index
-	Editor,  // the comment being written
+	Note,      // binary / too large / no textual changes
+	Comment,   // a = comment index
+	PR_Thread, // a = PR review thread index (pr_review_threads.odin)
+	Editor,    // the comment being written
 	Spacer,
 }
 
@@ -219,12 +220,13 @@ diff_view_tid :: proc() -> string { return string(g_dv.tid[:g_dv.tid_len]) }
 
 diff_view_has_active_text_field :: proc() -> bool {
 	if g_dv.mode == .Files do return false
-	return g_dv.editing || (g_df.open && g_df.focused) || g_dga.mode != .None
+	return g_dv.editing || pr_review_has_reply_focus() || (g_df.open && g_df.focused) || g_dga.mode != .None
 }
 
 diff_view_active_text_field :: proc() -> (f: ^Text_Field, ctx_key: i64, allow_newlines: bool) {
 	if g_dga.mode != .None do return &g_dga.input, -5, false
 	if g_df.open && g_df.focused do return &g_df.field, -4, false
+	if pr_review_has_reply_focus() do return pr_review_reply_field()
 	return &g_dv.edit_field, -3, true
 }
 
@@ -347,7 +349,9 @@ diff_view_set_filter :: proc(filter: Diff_Filter) {
 // Fresh staging state for the view's work tree. With nothing staged the filter goes back to All;
 // otherwise both halves load, so switching to one shows it at once.
 diff_view_on_git_status :: proc() {
-	if g_dv.scope != .Uncommitted || string(g_dga.cwd[:g_dga.cwd_len]) != diff_view_cwd() do return
+	if string(g_dga.cwd[:g_dga.cwd_len]) != diff_view_cwd() do return
+	pr_review_on_git_status(diff_view_cwd(), diff_view_tid())
+	if g_dv.scope != .Uncommitted do return
 	if !diff_view_filter_shown() {
 		diff_view_set_filter(.All)
 		return
@@ -564,7 +568,7 @@ dv_row_nos :: proc(v: ^Diff_View, row: Diff_Row) -> (old_no, new_no: i32) {
 		if row.b >= 0 do new_no = p.lines[row.b].new_no
 		if row.a < 0 && row.b >= 0 && p.lines[row.b].kind == .Context do old_no = p.lines[row.b].old_no
 		return
-	case .File, .Gap, .Hunk, .Note, .Comment, .Editor, .Spacer:
+	case .File, .Gap, .Hunk, .Note, .Comment, .PR_Thread, .Editor, .Spacer:
 	}
 	return 0, 0
 }
@@ -586,14 +590,14 @@ dv_push_row :: proc(v: ^Diff_View, row: Diff_Row) {
 		case .Line, .Ctx, .Split: r.h = DIFF_ROW_LINE_H
 		case .Note:    r.h = DIFF_ROW_NOTE_H
 		case .Editor:  r.h = DIFF_ROW_EDIT_H
-		case .Spacer:  r.h = DIFF_ROW_SPACE
-		case .Comment: r.h = DIFF_ROW_LINE_H
+		case .Spacer:    r.h = DIFF_ROW_SPACE
+		case .Comment, .PR_Thread: r.h = DIFF_ROW_LINE_H
 		}
 	}
 	append(&v.rows, r)
 }
 
-// After a row carrying (old, new) numbers: the comments that end there, then the editor.
+// After a row carrying (old, new) numbers: the comments that end there, PR review threads, then the editor.
 @(private = "file")
 dv_after_line :: proc(v: ^Diff_View, fi: i32, path: string, old_no, new_no: i32, comment_w: f32) {
 	for &c, ci in g_diff_comments.comments {
@@ -603,6 +607,7 @@ dv_after_line :: proc(v: ^Diff_View, fi: i32, path: string, old_no, new_no: i32,
 			dv_push_row(v, Diff_Row{kind = .Comment, file = fi, a = i32(ci), h = dv_comment_h(c.text, comment_w)})
 		}
 	}
+	pr_review_emit_after_line(v, fi, old_no, new_no, v.built_w)
 	if v.editing && string(v.edit_path[:v.edit_path_len]) == path {
 		no := v.edit_side == DIFF_SIDE_OLD ? old_no : new_no
 		if no > 0 && no == v.edit_hi do dv_push_row(v, Diff_Row{kind = .Editor, file = fi})
@@ -682,6 +687,7 @@ diff_view_build_rows :: proc(v: ^Diff_View, width: f32) {
 			dv_push_row(v, Diff_Row{kind = .Spacer, file = fi32, h = 8})
 			continue
 		}
+		pr_review_emit_file_top(v, fi32, width)
 		if f.binary || f.too_large || f.hunk_count == 0 {
 			dv_push_row(v, Diff_Row{kind = .Note, file = fi32})
 		}
@@ -955,7 +961,6 @@ dv_commit_comment :: proc(v: ^Diff_View) {
 	v.dirty = true
 }
 
-@(private = "file")
 dv_cancel_comment :: proc(v: ^Diff_View) {
 	v.editing = false
 	field_clear(&v.edit_field)
@@ -1469,6 +1474,7 @@ diff_view_draw :: proc(dl: ^Draw_List, th: ^Theme, app: ^App_State, pane: Rect, 
 	v.drawn = true
 	v.pane_r = pane
 	v.stage_hit_count = 0
+	pr_review_begin_frame()
 	if pane.w < 40 || pane.h < 40 do return false
 	old_clip := clip_push(dl, pane)
 	defer dl.clip = old_clip
@@ -1498,6 +1504,7 @@ diff_view_draw :: proc(dl: ^Draw_List, th: ^Theme, app: ^App_State, pane: Rect, 
 	}
 	v.filter_r = {}
 	fv_clear_geometry()
+	pr_review_tick(diff_view_cwd(), diff_view_tid())
 	loading := v.cwd_len > 0 && (v.scope == .Commits ? diff_commits_loading() : diff_is_loading(diff_view_cwd(), diff_view_tid(), v.scope, v.filter))
 	nfiles := v.res != nil && len(v.res.err) == 0 ? len(v.res.patch.files) : 0
 	if v.filter != .All { // the tab counts every change, whatever the filter
@@ -1603,7 +1610,12 @@ diff_view_draw :: proc(dl: ^Draw_List, th: ^Theme, app: ^App_State, pane: Rect, 
 		}
 	}
 
-	left_limit := (v.send_r.w > 0 ? v.send_r.x : seg.x) - 10
+	if v.send_r.w > 0 do rx = v.send_r.x - 8
+	if rx - (filter_on && !filter_row ? tx : right.x) > 220 {
+		rx = pr_review_draw_toolbar_toggle(dl, th, rx, tb.y, tb.h, mx, my, blocked)
+	}
+
+	left_limit := rx - 2
 	lold_tb := clip_push(dl, Rect{tx, tb.y, max(0, left_limit - tx), tb.h})
 	if v.res != nil && len(v.res.err) == 0 && len(v.res.patch.files) > 0 {
 		nb: [64]u8
@@ -1873,6 +1885,8 @@ diff_view_draw :: proc(dl: ^Draw_List, th: ^Theme, app: ^App_State, pane: Rect, 
 			if xh do draw_rect(dl, xr, th.hover_fill, 6)
 			draw_close_icon(dl, xr.x + 10, xr.y + 10, xh ? th.text : th.text_muted)
 			draw_text_wrapped(dl, c.text, cr.x + 12, cr.y + 26, cr.w - 28, 12.5, 18.0, th.text, .Regular)
+		case .PR_Thread:
+			anim |= pr_review_draw_row(dl, th, app, v, int(row.a), r, gutter, mx, my, focused, blocked, out_ime_rect)
 		case .Editor:
 			cw := min(body.w - gutter - 24, 680)
 			cr := Rect{body.x + gutter + 8, y + 6, cw, rh - 12}
@@ -2141,7 +2155,7 @@ dv_hit_line :: proc(v: ^Diff_View, x, y: f32) -> (row: int, side: u8, no: i32, o
 		side = x < v.body_r.x + v.half_w ? DIFF_SIDE_OLD : DIFF_SIDE_NEW
 		if side == DIFF_SIDE_OLD && r.a < 0 do return
 		if side == DIFF_SIDE_NEW && r.b < 0 do return
-	case .File, .Gap, .Hunk, .Note, .Comment, .Editor, .Spacer:
+	case .File, .Gap, .Hunk, .Note, .Comment, .PR_Thread, .Editor, .Spacer:
 		return
 	}
 	no = side == DIFF_SIDE_OLD ? o : n
@@ -2309,6 +2323,7 @@ diff_view_event :: proc(app: ^App_State, ev: Event) -> (consumed: bool) {
 				diff_view_refresh()
 			}
 			diff_git_status_request(diff_view_cwd())
+			pr_review_refresh(diff_view_cwd(), diff_view_tid())
 			return true
 		}
 		if v.find_btn_r.w > 0 && rect_contains(v.find_btn_r, ev.x, ev.y) {
@@ -2334,6 +2349,9 @@ diff_view_event :: proc(app: ^App_State, ev: Event) -> (consumed: bool) {
 		if v.send_r.w > 0 && rect_contains(v.send_r, ev.x, ev.y) {
 			dv_send_comments(app, v)
 			return true
+		}
+		if g_pr_rev.toggle_r.w > 0 && rect_contains(g_pr_rev.toggle_r, ev.x, ev.y) {
+			return pr_review_mouse_down(app, v, ev.x, ev.y)
 		}
 		if v.scope == .Commits {
 			if diff_commits_click_list(ev.x, ev.y) do return true
@@ -2402,6 +2420,7 @@ diff_view_event :: proc(app: ^App_State, ev: Event) -> (consumed: bool) {
 			return true
 		}
 		v.confirm_kind = .None
+		if pr_review_mouse_down(app, v, ev.x, ev.y) do return true
 		if v.editing {
 			if rect_contains(v.edit_ok_r, ev.x, ev.y) {
 				dv_commit_comment(v)
@@ -2550,6 +2569,9 @@ diff_view_event :: proc(app: ^App_State, ev: Event) -> (consumed: bool) {
 		}
 		if g_df.open && g_df.focused {
 			return diff_find_handle_key(&g_df, v, ev)
+		}
+		if pr_review_has_reply_focus() {
+			return pr_review_handle_key(v, ev)
 		}
 		if v.editing {
 			if ev.kind == .Key_Down && ev.key == .Escape {
