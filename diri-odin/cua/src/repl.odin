@@ -658,15 +658,79 @@ REPL_PRELUDE_JS :: `(() => {
         return { surface: sid, text: txt };
       }
     };
-    C.observe = (opts) => callTool('cua_observe', Object.assign({ surface: needSurface(), mode: 'tree' }, opts || {})).text;
+    C.observe = (modeOrOpts) => {
+      const o = typeof modeOrOpts === 'string' ? { mode: modeOrOpts } : (modeOrOpts || {});
+      return callTool('cua_observe', Object.assign({ surface: needSurface(), mode: 'tree' }, o)).text;
+    };
     C.snapshot = C.observe;
+    C.nodes = (snapOrOpts) => {
+      const txt = typeof snapOrOpts === 'string' ? snapOrOpts : C.observe(snapOrOpts);
+      const out = [];
+      for (const line of String(txt || '').split('\n')) {
+        const m = /^@([A-Za-z0-9_]+)\s+(\S+)\s+"((?:\\.|[^"\\])*)"/.exec(line.trim());
+        if (!m) continue;
+        const idNum = /^\d+$/.test(m[1]) ? Number(m[1]) : m[1];
+        out.push({ ref: '@' + m[1], id: idNum, role: m[2], text: m[3].replace(/\\"/g, '"'), raw: line });
+      }
+      return out;
+    };
     C.diff = () => callTool('cua_observe', { surface: needSurface(), mode: 'diff' }).text;
     C.find = (find, role) => callTool('cua_find', { surface: needSurface(), find: find || '', role: role || '' }).text;
     C.screenshot = (opts) => callTool('cua_observe', Object.assign({ surface: needSurface(), mode: 'screenshot' }, opts || {})).text;
-    C.batch = (actions, opts) => {
-      const txt = callTool('cua_act', Object.assign({ surface: needSurface(), actions }, opts || {})).text;
+    C.batch = (actionsOrOpts, opts) => {
+      let req;
+      if (actionsOrOpts && !Array.isArray(actionsOrOpts) && typeof actionsOrOpts === 'object' && Array.isArray(actionsOrOpts.actions)) {
+        req = Object.assign({ surface: needSurface() }, actionsOrOpts, opts || {});
+      } else {
+        req = Object.assign({ surface: needSurface(), actions: actionsOrOpts }, opts || {});
+      }
+      const txt = callTool('cua_act', req).text;
       try { return JSON.parse(txt); } catch { return txt; }
     };
+    C.harvest = (maxPagesOrOpts) => {
+      const o = typeof maxPagesOrOpts === 'number'
+        ? { max_pages: maxPagesOrOpts }
+        : Object.assign({ max_pages: 5 }, maxPagesOrOpts || {});
+      const userPipe = !!o.into;
+      const pipeName = o.into || ('__repl_h_' + Date.now().toString(36));
+      const hAct = Object.assign({ op: 'harvest_list', direction: 'down' }, o, { into: pipeName });
+      const steps = [
+        hAct,
+        { op: 'pipe', action: 'peek', pipe: pipeName, limit: o.limit || 500 }
+      ];
+      if (!userPipe) steps.push({ op: 'pipe', action: 'clear', pipe: pipeName });
+      const res = C.batch(steps);
+      let rows = [];
+      if (res && Array.isArray(res.pipes)) {
+        for (const p of res.pipes) {
+          if (p && p.action === 'peek' && Array.isArray(p.rows)) {
+            rows = p.rows.map((r) => (r && typeof r === 'object' && 'text' in r) ? r.text : r);
+          }
+        }
+      }
+      return { rows, count: rows.length, elapsed_ms: res && res.elapsed_ms ? res.elapsed_ms : 0, raw: res };
+    };
+    C.waitFor = (text, msOrOpts) => {
+      const sid = needSurface();
+      const isMirror = sid.startsWith('mirror:');
+      const o = typeof msOrOpts === 'number' ? { ms: msOrOpts } : (msOrOpts || {});
+      return actOne(Object.assign(
+        { op: 'wait', text: String(text), duration_ms: o.ms || o.duration_ms || 4000 },
+        isMirror && o.after_change === undefined ? { after_change: true } : {},
+        o
+      ));
+    };
+    C.swipe = (x0, y0, x1, y1, opts) => {
+      const sid = needSurface();
+      const isMirror = sid.startsWith('mirror:');
+      const base = isMirror
+        ? { op: 'swipe', px0: x0, py0: y0, px1: x1, py1: y1, duration_ms: 220, inertia: false }
+        : { op: 'swipe', x0, y0, x1, y1, duration_ms: 220 };
+      return actOne(Object.assign(base, opts || {}));
+    };
+    C.back = (opts) => actOne(Object.assign({ op: 'back', expect_change: true }, opts || {}));
+    C.mute = (muted) => actOne({ op: 'mute', muted: muted !== false });
+    C.sleep = (ms) => { sleep(ms); };
     C.click = (target, opts) => actOne(Object.assign({ op: 'click' }, resolveDesktop(target), opts || {}));
     C.doubleClick = (target) => actOne(Object.assign({ op: 'click', double: true }, resolveDesktop(target)));
     C.rightClick = (target) => actOne(Object.assign({ op: 'click', right: true }, resolveDesktop(target)));

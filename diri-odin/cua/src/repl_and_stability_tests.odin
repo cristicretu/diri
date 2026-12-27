@@ -162,5 +162,17 @@ test_cua_repl_persistent_state_computer_api_and_recovery :: proc(t: ^testing.T) 
 		)
 		testing.expect(t, ok5 && strings.contains(r5, `"isError":false`), r5)
 		testing.expect(t, strings.contains(r5, "undefined"), r5)
+
+		// Turn 6: Try-#1 REPL helpers — observe("tree"), nodes(), batch({surface, actions}), harvest(2).
+		r6, ok6 := mcp_handle_line(
+			&ctx,
+			`{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"cua_repl","arguments":{"surface":"mock:inv","code":"const tree = computer.observe('tree'); const ns = computer.nodes(tree); const b = computer.batch({ surface: 'mock:inv', actions: [{ op: 'click', ref: ns[2].ref }] }); const h = computer.harvest(2); ({ nodeCount: ns.length, btnText: ns[2].text, batchExec: b.executed, harvestCount: h.count })"}}}`,
+			context.temp_allocator,
+		)
+		testing.expect(t, ok6 && strings.contains(r6, `"isError":false`), r6)
+		testing.expect(t, strings.contains(r6, `\"nodeCount\": 3`), r6)
+		testing.expect(t, strings.contains(r6, `\"btnText\": \"Send\"`), r6)
+		testing.expect(t, strings.contains(r6, `\"batchExec\": 1`), r6)
+		testing.expect(t, strings.contains(r6, `\"harvestCount\": 3`), r6)
 	}
 }

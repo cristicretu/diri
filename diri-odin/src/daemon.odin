@@ -104,6 +104,7 @@ Daemon :: struct {
 	state_save:     State_Save, // state_save.odin
 	agents_live_sig: u64, // agents_live.odin: the agent set agents.live last listed
 	title_jobs:     [dynamic]Daemon_Title_Job,
+	suggest_jobs:   [dynamic]Suggest_Job, // next messages being suggested (suggest_claude.odin)
 	side_asks:      [dynamic]Side_Ask, // questions on the side, not answered yet (side_chat_daemon.odin)
 	prewarm:        Daemon_Prewarm, // standby local Claude process while user types a new chat (daemon_prewarm.odin)
 	save_trouble:   Save_Trouble, // what the apps were told (save_keep.odin)
@@ -921,7 +922,6 @@ daemon_launch_thread_turn :: proc(
 			job.live.modes = {} // it started without knowing them
 			limit_job_set_account(&job.limit, pw_acct)
 			cua_turn_begin(job, launch_spec.effort)
-			job.live.suggest = prompt_suggestion_enabled(d, th, launch_spec.provider)
 			daemon_read_job_lines(d, job, 0) // what it said while it waited, or the next line is lost with it
 			// `initialize` was already sent during prewarm; send the user message immediately!
 			live_claude_modes(job, launch_spec.modes)
@@ -1046,10 +1046,8 @@ daemon_launch_thread_turn :: proc(
 		codex_server_job_begin(d, &d.jobs[len(d.jobs) - 1], launch_spec, effective_prompt, acp_fresh, cwd, attachments, perm_mode_for_thread(&d.state, th))
 	} else if stdin_prompt {
 		job := &d.jobs[len(d.jobs) - 1]
-		job.live.suggest = launch_spec.provider == .Claude && prompt_suggestion_enabled(d, th, launch_spec.provider)
-		if job.live.suggest do _ = live_claude_ask_commands(job)
 		_ = ask_job_send_prompt(job, effective_prompt, turn_key)
-		if launch_spec.provider == .Claude && !job.live.suggest do _ = live_claude_ask_commands(job)
+		if launch_spec.provider == .Claude do _ = live_claude_ask_commands(job)
 	}
 }
 
@@ -2709,6 +2707,7 @@ daemon_finish_job :: proc(d: ^Daemon, job: ^Daemon_Job) -> (drain_tid: string) {
 		if job.exit_code == 0 && len(job.live.suggestion) > 0 && (job.acp == nil || job.acp.stop_reason == "end_turn") {
 			prompt_suggestion_emit(d, job, job.live.suggestion)
 		}
+		suggest_claude_start(d, job) // suggest_claude.odin
 		// Auto-drain next queued message ONLY after a natural turn completion
 		// (never immediately after user clicked Stop — queued items stay safely in the tray!).
 		// With the connection gone they stay too: each would fail the same way, one after another, and
@@ -3116,6 +3115,7 @@ DAEMON_QUIET_MS :: i64(1000)
 daemon_wait_ms :: proc(d: ^Daemon, now, busy_ms: i64, full: bool) -> i32 {
 	if len(d.title_jobs) > 0 || len(d.events.pending_debounces) > 0 || len(d.schedules.gates) > 0 do return 25
 	if d.t3.job != nil do return 1
+	for &s in d.suggest_jobs do if s.stdout_fd < 0 do return 25 // about to exit
 	if len(d.jobs) == 0 do return 250
 	if full || now - busy_ms < DAEMON_QUIET_MS do return 25
 	for &j in d.jobs do if j.stdout_fd < 0 do return 25
@@ -3189,6 +3189,7 @@ daemon_run :: proc(sock_path, state_path: string) -> int {
 		delete(d.jobs)
 		prewarm_clear(&d)
 		side_daemon_drop(&d)
+		suggest_claude_drop(&d)
 		for &tj in d.title_jobs do daemon_title_job_destroy(&tj)
 		delete(d.title_jobs)
 		delete(d.reap_pids)
@@ -3308,6 +3309,10 @@ daemon_run :: proc(sock_path, state_path: string) -> int {
 		for &tj in d.title_jobs {
 			if tj.stdout_fd >= 0 do append(&poll_fds, tj.stdout_fd)
 			if tj.stderr_fd >= 0 do append(&poll_fds, tj.stderr_fd)
+		}
+		for &s in d.suggest_jobs {
+			if s.stdout_fd >= 0 do append(&poll_fds, s.stdout_fd)
+			if s.stderr_fd >= 0 do append(&poll_fds, s.stderr_fd)
 		}
 		for &a in d.side_asks {
 			if a.stdout_fd >= 0 do append(&poll_fds, a.stdout_fd)
@@ -3521,6 +3526,7 @@ daemon_run :: proc(sock_path, state_path: string) -> int {
 		}
 
 		side_daemon_tick(&d) // side_chat_daemon.odin
+		suggest_claude_tick(&d) // suggest_claude.odin
 
 		// 5. Reactive Event Engine tick (non-blocking webhooks, Slack Socket Mode, debounces, local triggers!)
 		events_tick(&d)

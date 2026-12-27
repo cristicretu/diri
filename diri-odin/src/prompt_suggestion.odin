@@ -40,9 +40,14 @@ prompt_suggestion_visible :: proc(app: ^App_State, th: ^Store_Thread) -> bool {
 	return !answering
 }
 
+// Tab, or Right in the empty composer as in a terminal's autosuggest, puts it in the composer to
+// edit; nothing is sent. Esc dismisses it. Right only while the composer has focus: elsewhere the
+// arrow belongs to whatever is focused. The composer is empty, so its end is the caret either way.
 prompt_suggestion_key :: proc(app: ^App_State, th: ^Store_Thread, ev: Event) -> bool {
-	if ev.mods != 0 || (ev.key != .Tab && ev.key != .Escape) || !prompt_suggestion_visible(app, th) do return false
-	if ev.key == .Tab {
+	if ev.mods != 0 || !prompt_suggestion_visible(app, th) do return false
+	accept := ev.key == .Tab || ev.key == .Right && app.beh.focused_id == ID_COMPOSER_INPUT
+	if !accept && ev.key != .Escape do return false
+	if accept {
 		app.beh.focused_id = ID_COMPOSER_INPUT
 		_ = field_append_text(&app.composer_field, th.suggestion)
 	}
@@ -51,37 +56,66 @@ prompt_suggestion_key :: proc(app: ^App_State, th: ^Store_Thread, ev: Event) -> 
 	return true
 }
 
+// The switch for this agent was turned off: no suggestion of its stays on screen. A thread whose
+// last reply has no known agent loses its suggestion too.
+prompt_suggestion_clear_for :: proc(st: ^Store_State, provider: Agent_Provider) {
+	for &th in st.threads {
+		if len(th.suggestion) == 0 do continue
+		if p, known := th.last_provider.?; known && p != provider do continue
+		delete(th.suggestion)
+		th.suggestion = ""
+	}
+}
+
 prompt_suggestion_draw :: proc(dl: ^Draw_List, r: Rect, text: string, th: ^Theme) {
 	line := Rect{r.x, r.y, r.w, COMPOSER_LINE_H}
 	hint_w := measure_text("Tab", 12, .Medium)
-	x := r.x + 5
-	w := draw_text_ellipsized(dl, text, x, line, r.w - hint_w - 16, COMPOSER_FONT_PT, th.text_muted)
+	x := r.x // where typed text starts, so taking it moves nothing
+	w := draw_text_ellipsized(dl, text, x, line, r.w - hint_w - 11, COMPOSER_FONT_PT, th.text_muted)
 	draw_text_centered_y(dl, "Tab", x + w + 10, line, 12, th.text_secondary, .Medium)
 }
 
 // Only request predictions for interactive local chats. Recheck on delivery because a
 // queued follow-up or a pending question takes priority over a prediction.
-// Claude runs a full-context prediction turn (~14K tokens) and holds the CLI alive 5 s, so
-// Claude predictions are opt-in via prefs.prompt_suggestions.
+// Claude's come from a small request of their own (suggest_claude.odin). Codex's is one more request that
+// reads the whole conversation, nearly all of it from the cache.
 prompt_suggestion_enabled :: proc(d: ^Daemon, th: ^Store_Thread, provider: Agent_Provider = .Acp) -> bool {
-	if provider == .Claude && !d.state.prefs.prompt_suggestions do return false
+	if !prompt_suggestion_provider_on(&d.state.prefs, provider) do return false
 	return len(d.clients) > 0 && len(th.host) == 0 && len(th.parent_id) == 0 && !th.closed_bg &&
 	       len(th.event_route_id) == 0 && len(th.turn_by) == 0 && len(th.queued) == 0 &&
 	       len(th.pending_ask.id) == 0 && len(th.tool_approvals) == 0
 }
 
+// The switch in Settings › General › Agents. Both are on unless turned off. ACP agents
+// have no switch: agy 1.6 never answered the request, which costs nothing.
+prompt_suggestion_provider_on :: proc(p: ^Store_Prefs, provider: Agent_Provider) -> bool {
+	#partial switch provider {
+	case .Claude: return p.prompt_suggestions
+	case .Codex:  return !p.codex_suggestions_off
+	}
+	return true
+}
+
 prompt_suggestion_emit :: proc(d: ^Daemon, job: ^Daemon_Job, raw: string) {
-	s := prompt_suggestion_text(raw)
-	if len(s) == 0 || job.stopped_by_user || job.limit.hit || live_unread(job) > 0 do return
+	if job.stopped_by_user || job.limit.hit || live_unread(job) > 0 do return
 	i := store_find_thread(&d.state, job.thread_id)
-	if i < 0 do return
-	th := &d.state.threads[i]
-	if !prompt_suggestion_enabled(d, th, job.provider) || th.running || len(th.last_error) > 0 do return
-	if job.msg_idx < 0 || job.msg_idx != len(th.messages)-1 || th.messages[job.msg_idx].from_user do return
+	if i < 0 || !prompt_suggestion_fits(d, &d.state.threads[i], job.provider, job.msg_idx) do return
+	prompt_suggestion_send(d, job.thread_id, job.msg_idx, raw)
+}
+
+// Whether a prediction made after the reply at `msg_idx` still has a place in the composer.
+prompt_suggestion_fits :: proc(d: ^Daemon, th: ^Store_Thread, provider: Agent_Provider, msg_idx: int) -> bool {
+	if !prompt_suggestion_enabled(d, th, provider) || th.running || len(th.last_error) > 0 do return false
+	return msg_idx >= 0 && msg_idx == len(th.messages) - 1 && !th.messages[msg_idx].from_user
+}
+
+prompt_suggestion_send :: proc(d: ^Daemon, thread_id: string, msg_idx: int, raw: string) {
+	s := prompt_suggestion_text(raw)
+	if len(s) == 0 do return
 	sb := strings.builder_make(context.temp_allocator)
 	strings.write_string(&sb, `{"ev":"prompt_suggestion","thread_id":`)
-	json_write_str(&sb, job.thread_id)
-	fmt.sbprintf(&sb, `,"msg_idx":%d,"text":`, job.msg_idx)
+	json_write_str(&sb, thread_id)
+	fmt.sbprintf(&sb, `,"msg_idx":%d,"text":`, msg_idx)
 	json_write_str(&sb, s)
 	strings.write_byte(&sb, '}')
 	for &c in d.clients do if daemon_client_hears(&c) do _ = daemon_send_line(c.fd, strings.to_string(sb))

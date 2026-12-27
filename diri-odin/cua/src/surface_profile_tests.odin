@@ -119,3 +119,37 @@ test_write_json_string_sanitizes_invalid_utf8 :: proc(t: ^testing.T) {
 		testing.expect(t, out[i] != 0xFF, "raw 0xFF must never leak into JSON output")
 	}
 }
+
+@(test)
+test_surface_profile_format_and_append_hints :: proc(t: ^testing.T) {
+	// Canvas web app gets trusted drag + focus_click hint
+	h_ex := surface_profile_format_hint(.Browser_Tab, "https://excalidraw.com/", "", context.temp_allocator)
+	testing.expect(t, strings.contains(h_ex, "canvas=auto_trusted_drag(min_drag_ms=180,focus_click=auto)"), h_ex)
+
+	// Spreadsheet app gets atomic TSV paste hint
+	h_num := surface_profile_format_hint(.Desktop_Window, "Numbers", "", context.temp_allocator)
+	testing.expect(t, strings.contains(h_num, "table=auto_tsv_paste"), h_num)
+
+	// Presentation app gets slide placeholder double-click hint
+	h_kn := surface_profile_format_hint(.Desktop_Window, "Keynote", "", context.temp_allocator)
+	testing.expect(t, strings.contains(h_kn, "slides=auto_double_click_placeholder"), h_kn)
+
+	// Zed with Vim NORMAL status bar gets both vim=NORMAL and paste:true hint
+	h_zed := surface_profile_format_hint(.Desktop_Window, "Zed", "@28 btn \"-- NORMAL -- HTML\"", context.temp_allocator)
+	testing.expect(t, strings.contains(h_zed, "vim=NORMAL"), h_zed)
+	testing.expect(t, strings.contains(h_zed, "paste:true"), h_zed)
+
+	// Mirrored iPhone gets Device Hub / cua_repl hint
+	h_ios := surface_profile_format_hint(.Iphone_Mirror, "Device Hub", "", context.temp_allocator)
+	testing.expect(t, strings.contains(h_ios, "iphone_mirror("), h_ios)
+	testing.expect(t, strings.contains(h_ios, "cua_repl"), h_ios)
+
+	// Plain unknown website gets zero token tax ("")
+	h_plain := surface_profile_format_hint(.Browser_Tab, "https://example.org/docs", "Hello world", context.temp_allocator)
+	testing.expect_value(t, h_plain, "")
+
+	// Idempotent append (never doubles [surface_hint:])
+	once := surface_profile_append_hint("[win:1] Sheet\n@1 btn \"A1\"\n", .Desktop_Window, "Numbers", context.temp_allocator)
+	twice := surface_profile_append_hint(once, .Desktop_Window, "Numbers", context.temp_allocator)
+	testing.expect_value(t, strings.count(twice, "[surface_hint:"), 1)
+}

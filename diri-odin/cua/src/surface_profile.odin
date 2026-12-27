@@ -233,3 +233,73 @@ surface_profile_record_escalation :: proc(app_or_url: string, delta: Surface_Pro
 	surface_profile_save_locked()
 	return cur
 }
+
+// Formats a single-line `[surface_hint: ...]` footer describing actionable Try-#1 affordances
+// for the planner (canvas trusted drag, spreadsheet TSV paste, slide placeholder double-click,
+// Zed Vim/paste mode, mirrored iOS Device Hub loops). Returns "" for plain surfaces (0 token tax).
+surface_profile_format_hint :: proc(
+	kind: Surface_Kind,
+	app_or_url: string,
+	snapshot_text: string,
+	allocator := context.temp_allocator,
+) -> string {
+	prof, has_prof := surface_profile_lookup(app_or_url)
+	key := surface_profile_key(app_or_url, context.temp_allocator)
+	is_mirror := kind == .Iphone_Mirror || key == "mac:device hub" || key == "mac:iphone mirroring"
+
+	parts := make([dynamic]string, 0, 6, context.temp_allocator)
+	if is_mirror {
+		append(&parts, `iphone_mirror(physical_keys_only, harvest_list for multi-page lists, click "<" to exit video/chat, use cua_repl for N-item loops)`)
+	}
+	if has_prof {
+		if prof.trusted_canvas_drag {
+			ms := prof.min_drag_ms > 0 ? prof.min_drag_ms : 160
+			if prof.canvas_focus_click {
+				append(&parts, fmt.tprintf("canvas=auto_trusted_drag(min_drag_ms=%d,focus_click=auto)", ms))
+			} else {
+				append(&parts, fmt.tprintf("canvas=auto_trusted_drag(min_drag_ms=%d)", ms))
+			}
+		}
+		if prof.atomic_table_paste {
+			append(&parts, "table=auto_tsv_paste(pass multi-row TSV/formulas in one fill/type call)")
+		}
+		if prof.text_enter_double_click {
+			append(&parts, "slides=auto_double_click_placeholder")
+		}
+	}
+	if key == "mac:zed" {
+		low_snap := strings.to_lower(snapshot_text, context.temp_allocator)
+		// Zed's GPUI status bar renders `-- NORMAL --` (OCR occasionally reads `norf` / `normai`).
+		if strings.contains(low_snap, "normal") || strings.contains(low_snap, "norf") || strings.contains(low_snap, "normai") {
+			append(&parts, "vim=NORMAL(press 'i' before typing/pasting, Esc+Cmd+S to save)")
+		}
+		append(&parts, "gpu_editor(use paste:true for multi-line code)")
+	}
+
+	if len(parts) == 0 do return ""
+	sb := strings.builder_make(0, 192, context.temp_allocator)
+	strings.write_string(&sb, "[surface_hint: ")
+	for p, i in parts {
+		if i > 0 do strings.write_string(&sb, "; ")
+		strings.write_string(&sb, p)
+	}
+	strings.write_byte(&sb, ']')
+	return strings.clone(strings.to_string(sb), allocator)
+}
+
+// Appends `[surface_hint: ...]` to `text` when actionable hints apply and none are already present.
+surface_profile_append_hint :: proc(
+	text: string,
+	kind: Surface_Kind,
+	app_or_url: string,
+	allocator := context.allocator,
+) -> string {
+	if strings.contains(text, "[surface_hint:") do return strings.clone(text, allocator)
+	hint := surface_profile_format_hint(kind, app_or_url, text, context.temp_allocator)
+	if len(hint) == 0 do return strings.clone(text, allocator)
+	if len(text) == 0 do return strings.clone(hint, allocator)
+	if strings.has_suffix(text, "\n") {
+		return fmt.aprintf("%s%s\n", text, hint, allocator = allocator)
+	}
+	return fmt.aprintf("%s\n%s", text, hint, allocator = allocator)
+}

@@ -62,6 +62,8 @@ After you click a row in the sidebar:
 | <kbd>@</kbd> | Tag an agent or a file |
 | <kbd>Esc</kbd> | Cancel dictation or an edit |
 
+In an empty composer, <kbd>Tab</kbd> or <kbd>→</kbd> takes the suggested next message and <kbd>Esc</kbd> hides it.
+
 If **Follow-up messages** is set to **Send now** in Settings, <kbd>⌘</kbd><kbd>Return</kbd> makes the message wait instead.
 
 ## Answer an agent

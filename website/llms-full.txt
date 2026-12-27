@@ -291,6 +291,8 @@ After you click a row in the sidebar:
 | <kbd>@</kbd> | Tag an agent or a file |
 | <kbd>Esc</kbd> | Cancel dictation or an edit |
 
+In an empty composer, <kbd>Tab</kbd> or <kbd>→</kbd> takes the suggested next message and <kbd>Esc</kbd> hides it.
+
 If **Follow-up messages** is set to **Send now** in Settings, <kbd>⌘</kbd><kbd>Return</kbd> makes the message wait instead.
 
 ## Answer an agent
@@ -411,6 +413,12 @@ To always send straight away, set **Follow-up messages** to **Send now** in Sett
 
 **Stop** ends the run, including any agents you tagged.
 
+## Suggested next message
+
+After a reply from Claude or Codex, an empty box can show a suggested next message in grey. <kbd>Tab</kbd> or <kbd>→</kbd> puts it in the box, where you can edit it before sending. <kbd>Esc</kbd> hides it.
+
+Each suggestion counts toward that agent's usage. Claude's are written by Sonnet, which reads only the end of the chat, so they cost very little even in a long one. To turn them off, go to Settings › General › Agents and switch off **Suggest next message** under Claude or Codex.
+
 ## Tag another agent
 
 Type `@` and a name, such as `@Codex` or `@Opus`. The agent you tag reads the recent messages and replies in the same chat. The chat's own agent stays quiet unless you tag it too.
@@ -453,7 +461,7 @@ Hover a message, or right-click it, once the agent has stopped.
 > [!WARNING]
 > Reverting puts files back to how they were before that message. Commit anything you want to keep first.
 
-To quote part of a reply, select the text and choose **Quote**.
+To quote part of a reply, select the text and choose **Quote**. To keep it, choose **Note**: it opens as a new [note](/docs/notes/) beside the chat.
 
 ## Usage limits
 
@@ -739,6 +747,8 @@ Source: https://diri.sh/docs/notes/
 ## Make a note
 
 Press <kbd>⌘</kbd><kbd>⇧</kbd><kbd>N</kbd>. The note opens in the current project and gets its own row in the sidebar. Type a title, then start writing. Notes save as you type.
+
+To make a note from part of a chat, select the text and choose **Note**. Headings, lists, code and tables stay as they are.
 
 You can also ask an agent to write one:
 

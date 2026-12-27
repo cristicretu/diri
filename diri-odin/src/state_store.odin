@@ -174,7 +174,8 @@ Store_Prefs :: struct {
 	screensaver_off:       bool,           // Settings › Appearance › Screensaver turned off (screensaver.odin)
 	pages_stay_closed:     bool,           // Settings › Browser › Open pages agents write, turned off (browser_written.odin)
 	cookies_until_quit:    bool,           // Settings › Browser › Keep cookies after quitting, turned off (browser_cookies.odin)
-	prompt_suggestions:    bool,   // Opt-in follow-up predictions for Claude (off by default: adds a full-context turn)
+	prompt_suggestions:    bool,   // Settings › General › Agents › Claude: Suggest next message (prompt_suggestion.odin; default true)
+	codex_suggestions_off: bool,   // Settings › General › Agents › Codex: no thread/sample after a turn (prompt_suggestion.odin)
 	auto_resume_turns:     bool,   // Settings › General › Resume interrupted sessions (turn_resume.odin; default true)
 	keep_awake:            bool,   // Settings › General › Prevent sleep while running (keep_awake.odin; default false)
 }
@@ -467,6 +468,7 @@ store_prefs_default :: proc() -> Store_Prefs {
 		alerts_on            = true,
 		sounds_on            = true,
 		auto_resume_turns    = true,
+		prompt_suggestions   = true,
 		default_model        = strings.clone(model_default_id()),
 	}
 }
@@ -710,7 +712,11 @@ json_write_prefs :: proc(sb: ^strings.Builder, p: ^Store_Prefs) {
 	if p.screensaver_off do strings.write_string(sb, ",\"screensaver_off\":true")
 	if p.pages_stay_closed do strings.write_string(sb, ",\"pages_stay_closed\":true")
 	if p.cookies_until_quit do strings.write_string(sb, ",\"cookies_until_quit\":true")
-	if p.prompt_suggestions do strings.write_string(sb, ",\"prompt_suggestions\":true")
+	// Always written: a client's save_prefs leaves a missing key as it was, so "off" must be said.
+	strings.write_string(sb, ",\"prompt_suggestions\":")
+	strings.write_string(sb, p.prompt_suggestions ? "true" : "false")
+	strings.write_string(sb, ",\"codex_suggestions_off\":")
+	strings.write_string(sb, p.codex_suggestions_off ? "true" : "false")
 	strings.write_string(sb, ",\"auto_resume_turns\":")
 	strings.write_string(sb, p.auto_resume_turns ? "true" : "false")
 	// Always written: save_prefs merges, so a missing key would leave the daemon's copy on.
@@ -1139,6 +1145,7 @@ store_prefs_from_json :: proc(obj: json.Object, p: ^Store_Prefs) {
 	p.christmas_off = json_obj_bool(obj, "christmas_off", p.christmas_off)
 	p.screensaver_off = json_obj_bool(obj, "screensaver_off", p.screensaver_off)
 	p.prompt_suggestions = json_obj_bool(obj, "prompt_suggestions", p.prompt_suggestions)
+	p.codex_suggestions_off = json_obj_bool(obj, "codex_suggestions_off", p.codex_suggestions_off)
 	p.auto_resume_turns = json_obj_bool(obj, "auto_resume_turns", p.auto_resume_turns)
 	p.keep_awake = json_obj_bool(obj, "keep_awake", p.keep_awake)
 	p.dark_mode = json_obj_bool(obj, "dark_mode", p.dark_mode)
@@ -1860,6 +1867,7 @@ sjp_parse_prefs :: proc(p: ^Store_Json_Parser, pr: ^Store_Prefs) -> bool {
 		case "pages_stay_closed":    pr.pages_stay_closed, vok = sjp_val_bool(p, pr.pages_stay_closed)
 		case "cookies_until_quit":   pr.cookies_until_quit, vok = sjp_val_bool(p, pr.cookies_until_quit)
 		case "prompt_suggestions":   pr.prompt_suggestions, vok = sjp_val_bool(p, pr.prompt_suggestions)
+		case "codex_suggestions_off": pr.codex_suggestions_off, vok = sjp_val_bool(p, pr.codex_suggestions_off)
 		case "auto_resume_turns":    pr.auto_resume_turns, vok = sjp_val_bool(p, pr.auto_resume_turns)
 		case "keep_awake":           pr.keep_awake, vok = sjp_val_bool(p, pr.keep_awake)
 		case "dark_mode":            pr.dark_mode, vok = sjp_val_bool(p, pr.dark_mode)
@@ -3334,7 +3342,8 @@ test_state_store_streaming_parity_and_edges :: proc(t: ^testing.T) {
 	s.prefs.cookies_until_quit = true
 	s.prefs.screensaver_off = true
 	s.prefs.christmas_off = true
-	s.prefs.prompt_suggestions = true
+	s.prefs.prompt_suggestions = false
+	s.prefs.codex_suggestions_off = true
 	s.prefs.auto_resume_turns = false
 	s.prefs.keep_awake = true
 	s.prefs.notify_bg_only = true
