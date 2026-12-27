@@ -5,8 +5,8 @@ package diri
 // A skin plugin requires zero permissions and spawns no JavaScript process: Diri reads and
 // validates its `skin.json` once when `lock.json` changes, turns it into a `Skin_Spec` +
 // `Skin_Plugin_Palette`, and renders every surface natively at full GPU frame rate.
-// Both built-in skins (like `plugins/windows-95-classic`) and third-party GitHub/folder
-// plugins (`diri --plugin add owner/repo`) flow through this exact registry.
+// Third-party GitHub/folder skin plugins (`diri --plugin add owner/repo`) flow through this
+// registry and share the exact same declarative `skin.json` format as Diri's built-in skins.
 
 import "base:runtime"
 import "core:encoding/json"
@@ -150,6 +150,7 @@ skin_parse_surface_material :: proc(s: string) -> (Skin_Surface_Material, bool) 
 	case "aqua_pinstripe":     return .Aqua_Pinstripe, true
 	case "classic_bevel":      return .Classic_Bevel, true
 	case "aero_glass":         return .Aero_Glass, true
+	case "ios6_linen":         return .IOS6_Linen, true
 	case "blades":             return .Blades, true
 	}
 	return .Flat, false
@@ -162,6 +163,7 @@ skin_parse_button_style :: proc(s: string) -> (Skin_Button_Style, bool) {
 	case "aqua_gel":           return .Aqua_Gel, true
 	case "classic_3d_bevel":   return .Classic_3D_Bevel, true
 	case "aero_split":         return .Aero_Split, true
+	case "ios6_bezel":         return .IOS6_Bezel, true
 	case "blades_gloss":       return .Blades_Gloss, true
 	}
 	return .Flat, false
@@ -174,6 +176,7 @@ skin_parse_input_style :: proc(s: string) -> (Skin_Input_Style, bool) {
 	case "inset_bevel":        return .Inset_Bevel, true
 	case "classic_sunken":     return .Classic_Sunken, true
 	case "aero_box":           return .Aero_Box, true
+	case "ios6_field":         return .IOS6_Field, true
 	case "blades_field":       return .Blades_Field, true
 	}
 	return .Flat, false
@@ -274,6 +277,7 @@ skin_plugin_parse :: proc(plugin_id, fallback_name: string, data: []u8) -> (spec
 	spec.always_scrollbars = json_obj_bool(obj, "always_scrollbars", false)
 	spec.etched_chrome_text = json_obj_bool(obj, "etched_chrome_text", false)
 	spec.pulse_primary_btn = json_obj_bool(obj, "pulse_primary_btn", false)
+	spec.centered_titles = json_obj_bool(obj, "centered_titles", false)
 
 	if mats, has := obj["materials"]; has {
 		mo, is_mo := mats.(json.Object)
@@ -302,6 +306,20 @@ skin_plugin_parse :: proc(plugin_id, fallback_name: string, data: []u8) -> (spec
 		if s := json_obj_str(mo, "selection"); len(s) > 0 {
 			spec.selection_style, mok = skin_parse_selection_style(s)
 			if !mok do return {}, {}, false, fmt.tprintf("skin.json: unknown selection style \"%s\"", s)
+		}
+		if s := json_obj_str(mo, "bubble"); len(s) > 0 {
+			switch strings.to_lower(s, context.temp_allocator) {
+			case "flat":    spec.bubble_style = .Flat
+			case "balloon": spec.bubble_style = .Balloon
+			case: return {}, {}, false, fmt.tprintf("skin.json: unknown bubble style \"%s\"", s)
+			}
+		}
+		if s := json_obj_str(mo, "list"); len(s) > 0 {
+			switch strings.to_lower(s, context.temp_allocator) {
+			case "inset": spec.list_style = .Inset
+			case "ruled": spec.list_style = .Ruled
+			case: return {}, {}, false, fmt.tprintf("skin.json: unknown list style \"%s\"", s)
+			}
 		}
 		if s := json_obj_str(mo, "traffic"); len(s) > 0 {
 			spec.traffic_style, mok = skin_parse_traffic_style(s)
@@ -383,6 +401,12 @@ skin_plugin_parse :: proc(plugin_id, fallback_name: string, data: []u8) -> (spec
 	spec.text_sel_bg = pal.tok[.Selection]
 	spec.user_bubble_bg = pal.surfaces[2]
 	spec.user_bubble_border = pal.border
+	spec.reply_bubble_bg = pal.surfaces[3]
+	spec.reply_bubble_border = pal.border_strong
+	spec.section_top = pal.surfaces[2]
+	spec.section_bot = pal.surfaces[2]
+	spec.pinstripe_hi = pal.surfaces[0]
+	spec.pinstripe_lo = pal.surfaces[0]
 
 	if cols, has := obj["colors"]; has {
 		co, is_co := cols.(json.Object)
@@ -420,6 +444,7 @@ skin_plugin_parse :: proc(plugin_id, fallback_name: string, data: []u8) -> (spec
 		if cok, cerr = read_col(co, "selection_bot", &spec.selection_bot); !cok do return {}, {}, false, cerr
 		if cok, cerr = read_col(co, "selection_fg", &spec.selection_fg); !cok do return {}, {}, false, cerr
 		pal.active_fill = spec.selection_bot
+		if cok, cerr = read_col(co, "active_fill", &pal.active_fill); !cok do return {}, {}, false, cerr
 		if cok, cerr = read_col(co, "danger", &spec.danger); !cok do return {}, {}, false, cerr
 		if cok, cerr = read_col(co, "hover_fill", &pal.hover_fill); !cok do return {}, {}, false, cerr
 		if cok, cerr = read_col(co, "pressed_fill", &pal.pressed_fill); !cok do return {}, {}, false, cerr
@@ -431,6 +456,12 @@ skin_plugin_parse :: proc(plugin_id, fallback_name: string, data: []u8) -> (spec
 		if cok, cerr = read_col(co, "tooltip_fg", &pal.tooltip_fg); !cok do return {}, {}, false, cerr
 		if cok, cerr = read_col(co, "user_bubble_bg", &spec.user_bubble_bg); !cok do return {}, {}, false, cerr
 		if cok, cerr = read_col(co, "user_bubble_border", &spec.user_bubble_border); !cok do return {}, {}, false, cerr
+		if cok, cerr = read_col(co, "reply_bubble_bg", &spec.reply_bubble_bg); !cok do return {}, {}, false, cerr
+		if cok, cerr = read_col(co, "reply_bubble_border", &spec.reply_bubble_border); !cok do return {}, {}, false, cerr
+		if cok, cerr = read_col(co, "section_top", &spec.section_top); !cok do return {}, {}, false, cerr
+		spec.section_bot = spec.section_top
+		if cok, cerr = read_col(co, "section_bot", &spec.section_bot); !cok do return {}, {}, false, cerr
+		if cok, cerr = read_col(co, "title_fg", &spec.title_fg); !cok do return {}, {}, false, cerr
 		if cok, cerr = read_col(co, "pinstripe_hi", &spec.pinstripe_hi); !cok do return {}, {}, false, cerr
 		if cok, cerr = read_col(co, "pinstripe_lo", &spec.pinstripe_lo); !cok do return {}, {}, false, cerr
 		if cok, cerr = read_col(co, "titlebar_left", &spec.titlebar_left); !cok do return {}, {}, false, cerr
@@ -571,11 +602,6 @@ skin_plugin_at :: proc(slot: u16) -> ^Skin_Plugin_Entry {
 skin_plugin_find :: proc(raw_id: string) -> (slot: u16, ok: bool) {
 	id := strings.to_lower(strings.trim_space(raw_id), context.temp_allocator)
 	if len(id) == 0 do return 0, false
-	// Convenient short aliases for common retro OS plugin IDs (e.g. DIRI_SKIN=win95)
-	switch id {
-	case "win95", "win98", "windows95", "windows98", "windows-95", "classic":
-		id = "windows-95-classic"
-	}
 	for &e, i in g_skin_plugins.entries {
 		if strings.equal_fold(e.plugin_id, id) || strings.equal_fold(e.spec.name, id) {
 			return u16(i + 1), true

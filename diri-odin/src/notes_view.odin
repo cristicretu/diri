@@ -2117,7 +2117,7 @@ draw_note_editor :: proc(
 	defer dl.clip = old_vp_clip
 
 	// Clean workspace surface canvas
-	draw_rect(dl, vp, surface_color(th, 1), 0)
+	if !skin_draw_canvas(dl, vp, th) do draw_rect(dl, vp, surface_color(th, 1), 0)
 
 	if !ed.loaded {
 		ts0 := note_typeset_from_sm(sm)

@@ -689,14 +689,15 @@ draw_fluid_mention_chip :: proc(
 	x_hov := with_close && rect_contains(x_r, mx, my)
 
 	bg, ic := mt_pill_colors(t, th, pill_hov)
-	if !skin_draw_chip(dl, pill_r, th, pill_hov) do draw_rect(dl, pill_r, bg, rad) // skin_blades.odin
+	if !skin_draw_token(dl, pill_r, pill_hov) && !skin_draw_chip(dl, pill_r, th, pill_hov) do draw_rect(dl, pill_r, bg, rad)
+	text_col := skin_token_fg(pill_hov, text_col)
 
 	// Leading icon at rest; replaced in-place by concentric × on chip hover.
 	if pill_hov {
 		if x_hov {
-			draw_rect(dl, x_r, th.active_fill, m.btn_d * 0.5)
+			draw_rect(dl, x_r, skin_token_fg(true, th.active_fill), m.btn_d * 0.5)
 		}
-		x_col := x_hov ? th.text : th.text_secondary
+		x_col := x_hov ? th.text : skin_token_fg(true, th.text_secondary)
 		draw_ui_icon(dl, .X_Close, icx, icy, 9.5, x_col)
 	} else {
 		switch t.kind {

@@ -550,7 +550,7 @@ hs_slung_box :: proc(m: ^Hs_Move, t: f32, box: Rect) -> Rect {
 @(private = "file")
 hs_bubble_style :: proc(th: ^Theme) -> (fill, bord: Color, rad: f32) {
 	if sp := theme_skin(th); sp.id != .Default {
-		return sp.user_bubble_bg, sp.user_bubble_border, min(8.0, sp.card_radius)
+		return sp.user_bubble_bg, sp.user_bubble_border, skin_bubble_radius(th, USER_BUBBLE_R)
 	}
 	return surface_color(th, 2), th.border, USER_BUBBLE_R
 }

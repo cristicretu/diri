@@ -203,6 +203,13 @@ test_split_mouse_and_keys_frames :: proc(t: ^testing.T) {
 	x, y = sf_row(4)
 	sf_carry(x, y, 1000, 400)
 	testing.expect_value(t, sf_panes(), "ac>>d[+]")
+	// Its page is the home one, whose title bar must not go over the bars the panes drew.
+	g_app.skin = .Mac_OS_X_Aqua
+	sc_settle(3)
+	sh := g_app.split_vis.sheet
+	for q in g_sc.quads[:g_sc.qc] do testing.expectf(t, q.kind != QUAD_SKIN_SURFACE || q.h > 80 || q.w < sh.w - 4 || q.x < sh.x - 1 || q.y > sh.y + 1, "a bar over every pane (%.0f,%.0f %.0fx%.0f)", q.x, q.y, q.w, q.h)
+	g_app.skin = .Default
+	sc_settle(3)
 	sc_key(.W, MOD_CMD)
 	testing.expect_value(t, g_app.splits[split_active_index(&g_app)].pane_count, 5)
 }

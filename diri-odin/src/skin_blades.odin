@@ -157,7 +157,7 @@ skin_draw_frame :: proc(dl: ^Draw_List, app: ^App_State, width, height: f32, th:
 		blades_push(dl, Rect{0, 0, left, height}, .Stack, silver, edge, {BLADE_W, BLADE_BOW, BLADE_TAB_Y}, f32(n))
 		for i in 0 ..< n {
 			r := blades_tab_rect(width, height, i)
-			ink := th.text
+			ink := th.dark ? Color{0x08 / 255.0, 0x16 / 255.0, 0x08 / 255.0, 1.0} : th.text
 			ink[3] = i == 0 ? 0.86 : (rect_contains(r, mx, my) ? 0.92 : 0.68)
 			blades_draw_label(dl, group_label(&app.groups[tabs[i]], app.locale), r, height, ink)
 		}
@@ -327,6 +327,35 @@ skin_draw_page :: proc(dl: ^Draw_List, r: Rect, th: ^Theme) {
 skin_page_theme :: proc(th: ^Theme) -> Theme {
 	out := th^
 	if theme_skin(th).footer_band > 0.5 do out.surfaces[1] = th.surfaces[3]
+	return out
+}
+
+// White ink for prose and list labels sitting directly on the vibrant green Blades panel,
+// while keeping pale-sage cards, inputs, bubbles, code blocks, and menus on crisp dark ink.
+blades_panel_theme :: proc(th: ^Theme) -> Theme {
+	out := th^
+	if !skin_is_blades(th) || th.dark do return out
+	out.text           = Color{1.0, 1.0, 1.0, 1.0}
+	out.text_secondary = Color{0.94, 0.99, 0.93, 1.0}
+	out.text_muted     = Color{0.83, 0.94, 0.81, 1.0}
+	out.hover_fill     = Color{0.0, 0.0, 0.0, 0.22}
+	out.border         = Color{1.0, 1.0, 1.0, 0.28}
+	out.border_strong  = Color{1.0, 1.0, 1.0, 0.44}
+	out.tok[.Link]     = Color{0.84, 0.97, 1.0, 1.0}
+	return out
+}
+
+// Restores dark pale-box ink inside cards/code blocks nested within a Blades panel-themed pass.
+blades_box_theme :: proc(th: ^Theme) -> Theme {
+	out := th^
+	if !skin_is_blades(th) || th.dark || th.text[0] <= 0.5 do return out
+	out.text           = rgba_hex(0x001500)
+	out.text_secondary = rgba_hex(0x041C02)
+	out.text_muted     = rgba_hex(0x163612)
+	out.hover_fill     = Color{0xF4 / 255.0, 0xF4 / 255.0, 0xF4 / 255.0, 0x4D / 255.0}
+	out.border         = rgba_hex(0x4A7C41)
+	out.border_strong  = rgba_hex(0x3F7036)
+	out.tok[.Link]     = rgba_hex(0x002052)
 	return out
 }
 

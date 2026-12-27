@@ -1355,10 +1355,12 @@ draw_mcpx_elicit_card :: proc(
 	r := Rect{comp_r.x, comp_r.y - below_h - 8.0 - h, w, h}
 	u.card_r = r
 
-	// Elevated Fluid Functionalism card matching draw_ff_ask_card.
-	under := th.surfaces[0]
-	under.a = 1
-	draw_rect(dl, r, under, FF_ASK_CARD_RADIUS)
+	// Elevated card matching draw_ff_ask_card (Default needs an opaque under-fill for translucent glass).
+	if theme_skin(th).id == .Default {
+		under := th.surfaces[0]
+		under.a = 1
+		draw_rect(dl, r, under, FF_ASK_CARD_RADIUS)
+	}
 	draw_surface(dl, r, 5, FF_ASK_CARD_RADIUS, th, 3)
 
 	old_clip := clip_push(dl, rect_intersect(r, dl.clip))
@@ -1437,10 +1439,14 @@ draw_mcpx_elicit_card :: proc(
 					u.bool_r[fi][bi] = br
 					sel := u.bool_set[fi] && (u.bool_val[fi] == (bi == 0))
 					hov := !blocked && rect_contains(br, mx, my)
-					bg := sel ? th.active_fill : (hov ? th.hover_fill : surface_color(th, th.dark ? 1 : 2))
-					bdr := sel ? th.border_strong : th.border
-					draw_rect(dl, br, bg, 9.0, bdr, 1.0)
-					draw_text_center(dl, labels[bi], br, 12.5, sel ? th.text : (hov ? th.text : th.text_secondary), sel ? .Medium : .Regular)
+					if !skin_draw_button(dl, br, 9.0, th, sel ? .Primary : .Secondary, hov, false, -1.0) {
+						bg := sel ? th.active_fill : (hov ? th.hover_fill : surface_color(th, th.dark ? 1 : 2))
+						bdr := sel ? th.border_strong : th.border
+						draw_rect(dl, br, bg, 9.0, bdr, 1.0)
+					}
+					btn_fg := sel ? skin_primary_btn_fg(th) : (hov ? th.text : th.text_secondary)
+					if sel && theme_skin(th).button_style == .Flat do btn_fg = th.text
+					draw_text_center(dl, labels[bi], br, 12.5, btn_fg, sel ? .Medium : .Regular)
 				}
 				y += fh
 
@@ -1458,9 +1464,9 @@ draw_mcpx_elicit_card :: proc(
 					sel := f.kind == .Choice ? (u.choice_idx[fi] == oi) : (oi < 32 && (u.multi_mask[fi] & (1 << u32(oi))) != 0)
 					hov := !blocked && rect_contains(orr, mx, my)
 					if sel {
-						draw_rect(dl, orr, th.active_fill, 12.0)
+						if !skin_draw_selection_row(dl, orr, 12.0, th) do draw_rect(dl, orr, th.active_fill, 12.0)
 					} else if hov {
-						draw_rect(dl, orr, th.hover_fill, 12.0)
+						if !skin_draw_hover_row(dl, orr, 12.0, th) do draw_rect(dl, orr, th.hover_fill, 12.0)
 					}
 
 					// Indicator: radio circle for single choice, rounded square for multi-choice.
@@ -1468,25 +1474,28 @@ draw_mcpx_elicit_card :: proc(
 					ind_x := x + 2.0
 					ind_y := y + (has_desc ? 10.0 : (rh - ind_sz) * 0.5)
 					ind_r := Rect{ind_x, ind_y, ind_sz, ind_sz}
+					sel_fg := skin_selection_fg(th, sel, th.text)
+					sel_sub := skin_selection_sub_fg(th, sel, th.text_muted)
 					if f.kind == .Choice {
-						draw_rect(dl, ind_r, Color{}, ind_sz * 0.5, sel ? th.text : th.border_strong, 1.25)
+						draw_rect(dl, ind_r, Color{}, ind_sz * 0.5, sel ? sel_fg : th.border_strong, 1.25)
 						if sel {
-							draw_rect(dl, Rect{ind_x + 3.5, ind_y + 3.5, ind_sz - 7.0, ind_sz - 7.0}, th.text, (ind_sz - 7.0) * 0.5)
+							draw_rect(dl, Rect{ind_x + 3.5, ind_y + 3.5, ind_sz - 7.0, ind_sz - 7.0}, sel_fg, (ind_sz - 7.0) * 0.5)
 						}
 					} else {
-						draw_rect(dl, ind_r, sel ? th.text : Color{}, 4.0, sel ? th.text : th.border_strong, 1.25)
+						draw_rect(dl, ind_r, sel ? sel_fg : Color{}, 4.0, sel ? sel_fg : th.border_strong, 1.25)
 						if sel {
-							draw_ui_icon(dl, .Check, ind_x + ind_sz * 0.5, ind_y + ind_sz * 0.5, 9.5, th.dark ? th.surfaces[0] : Color{1, 1, 1, 1})
+							chk_col := (sel_fg[0] + sel_fg[1] + sel_fg[2] > 1.5) ? th.surfaces[3] : Color{1, 1, 1, 1}
+							draw_ui_icon(dl, .Check, ind_x + ind_sz * 0.5, ind_y + ind_sz * 0.5, 9.5, chk_col)
 						}
 					}
 
 					tx := ind_x + ind_sz + 10.0
 					tw := max(40.0, iw - (tx - x))
 					if has_desc {
-						draw_text_ellipsized(dl, o.label, tx, Rect{tx, y + 6.0, tw, 18.0}, tw, 13.0, sel ? th.text : th.text, sel ? .Medium : .Regular)
-						draw_text_ellipsized(dl, o.description, tx, Rect{tx, y + 24.0, tw, 16.0}, tw, 11.5, th.text_muted, .Regular)
+						draw_text_ellipsized(dl, o.label, tx, Rect{tx, y + 6.0, tw, 18.0}, tw, 13.0, sel ? sel_fg : th.text, sel ? .Medium : .Regular)
+						draw_text_ellipsized(dl, o.description, tx, Rect{tx, y + 24.0, tw, 16.0}, tw, 11.5, sel ? sel_sub : th.text_muted, .Regular)
 					} else {
-						draw_text_ellipsized(dl, o.label, tx, Rect{tx, y, tw, rh}, tw, 13.0, sel ? th.text : th.text_secondary, sel ? .Medium : .Regular)
+						draw_text_ellipsized(dl, o.label, tx, Rect{tx, y, tw, rh}, tw, 13.0, sel ? sel_fg : th.text_secondary, sel ? .Medium : .Regular)
 					}
 					y += rh
 				}

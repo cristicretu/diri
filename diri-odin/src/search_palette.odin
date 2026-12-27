@@ -454,7 +454,6 @@ search_palette_append_entries :: proc(app: ^App_State, query: string, out: ^[48]
 
 CMD_ROW_H      :: f32(34.0)
 CMD_HDR_H      :: f32(24.0)
-CMD_LIST_TOP   :: f32(56.0)
 CMD_LIST_MAX_H :: f32(8 * 34.0 + 2 * 24.0)
 
 Cmd_Section :: enum u8 {
@@ -518,23 +517,30 @@ cmd_layout_build :: proc(entries: []Cmd_Entry) {
 }
 
 cmd_list_height :: proc() -> f32 {
-	if g_cmd_layout.count == 0 do return CMD_ROW_H
-	return min(g_cmd_layout.content_h, CMD_LIST_MAX_H)
+	ruled := active_skin_spec().list_style == .Ruled
+	if g_cmd_layout.count == 0 do return ruled ? CMD_ROW_H * 2 : CMD_ROW_H
+	return min(g_cmd_layout.content_h, ruled ? CMD_HDR_H + CMD_ROW_H * 9 : CMD_LIST_MAX_H) // ruled: whole rows
+}
+
+// The whole palette: the bar, the list, and room for the lower corners.
+cmd_panel_height :: proc() -> f32 {
+	return skin_palette_list_top() + cmd_list_height() + (active_skin_spec().list_style == .Ruled ? 10.0 : 18.0)
 }
 
 cmd_list_rect :: proc(cmd_r: Rect) -> Rect {
-	return Rect{cmd_r.x, cmd_r.y + CMD_LIST_TOP - 4, cmd_r.w, cmd_list_height() + 4}
+	return skin_palette_clip(Rect{cmd_r.x, cmd_r.y + skin_palette_list_top(), cmd_r.w, cmd_list_height()})
 }
 
 cmd_row_rect :: proc(cmd_r: Rect, i: int) -> Rect {
 	y := (i >= 0 && i < g_cmd_layout.count) ? g_cmd_layout.row_y[i] : f32(i) * CMD_ROW_H
-	return Rect{cmd_r.x + 8, cmd_r.y + CMD_LIST_TOP + y - g_cmd_layout.scroll, cmd_r.w - 16, 32}
+	if active_skin_spec().list_style == .Ruled do y += 1 // the middle of its band
+	return Rect{cmd_r.x + 8, cmd_r.y + skin_palette_list_top() + y - g_cmd_layout.scroll, cmd_r.w - 16, 32}
 }
 
 // Row is (at least half) inside the visible list: drawable and clickable.
 cmd_row_visible :: proc(cmd_r: Rect, i: int) -> bool {
 	r := cmd_row_rect(cmd_r, i)
-	top := cmd_r.y + CMD_LIST_TOP
+	top := cmd_r.y + skin_palette_list_top()
 	bot := top + cmd_list_height()
 	mid := r.y + r.h * 0.5
 	return mid >= top && mid <= bot
@@ -579,7 +585,7 @@ cmd_layout_wheel :: proc(cmd_r: Rect, x, y, dy: f32, sel: int) -> int {
 cmd_layout_visible_sel :: proc(cmd_r: Rect, sel: int) -> int {
 	L := &g_cmd_layout
 	if L.count == 0 do return -1
-	top := cmd_r.y + CMD_LIST_TOP
+	top := cmd_r.y + skin_palette_list_top()
 	bot := top + cmd_list_height()
 	full :: proc(cmd_r: Rect, i: int, top, bot: f32) -> bool {
 		r := cmd_row_rect(cmd_r, i)
@@ -613,9 +619,9 @@ cmd_section_label :: proc(sec: Cmd_Section, loc: Locale) -> string {
 draw_cmd_section_headers :: proc(dl: ^Draw_List, cmd_r: Rect, th: ^Theme, loc: Locale) {
 	L := &g_cmd_layout
 	for i in 0 ..< L.hdr_count {
-		y := cmd_r.y + CMD_LIST_TOP + L.hdr_y[i] - L.scroll
+		y := cmd_r.y + skin_palette_list_top() + L.hdr_y[i] - L.scroll
 		hr := Rect{cmd_r.x + 20, y, cmd_r.w - 40, CMD_HDR_H - 2}
-		draw_text_ellipsized(dl, cmd_section_label(L.hdr_sec[i], loc), hr.x, hr, hr.w, 11.0, th.text_muted, .Medium)
+		skin_draw_palette_section(dl, cmd_section_label(L.hdr_sec[i], loc), Rect{cmd_r.x, y, cmd_r.w, CMD_HDR_H}, hr, th)
 	}
 }
 
@@ -648,7 +654,7 @@ draw_search_cmd_row :: proc(dl: ^Draw_List, e: Cmd_Entry, ir: Rect, sel: bool, t
 		if e.search_idx < 0 || e.search_idx >= g_search.older_shown do return
 		h = &g_search.results.older[e.search_idx]
 		lid: Logo_Kind = search_source_is_claude(h.source) ? .Claude : (h.source == SRC_GEMINI_HISTORY ? .Gemini : (h.source == SRC_OPENCODE ? .OpenCode : .Codex))
-		draw_agent_logo(dl, lid, ir.x + 16, ir.y + 16, 12.5, agent_logo_tint(lid, th))
+		draw_agent_logo(dl, lid, ir.x + 16, ir.y + 16, 12.5, skin_palette_logo_tint(lid, sel, th))
 	}
 	age_buf: [16]u8
 	age := format_relative_age(age_buf[:], diri_now_unix(), h.ts)

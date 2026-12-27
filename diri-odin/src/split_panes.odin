@@ -350,7 +350,13 @@ split_draw_draft_pane :: proc(dl: ^Draw_List, app: ^App_State, sp: ^Split_Tab, p
 	title := tr(app.locale, .Split_New_Session)
 	bc_x := split_pane_header_x(pr, sheet, sb_toggle_r)
 	bc_right := split_title_right(vis, sp, pr, sheet, vis.corner_r)
-	draw_plus_icon(dl, bc_x + 7.0, pr.y + hdr_h * 0.5, skin_is_blades(th) ? skin_titlebar_fg(th, th.text) : is_foc ? th.text : th.text_muted, 4.5)
+	if theme_skin(th).centered_titles {
+		room := bc_right - bc_x - TOOLBAR_MARK_W
+		if pr.y <= sheet.y + 0.5 do room -= SPLIT_TITLE_GAP
+		if bc_static_natural_w(grp_lbl, title, app.size_tier) > room do grp_lbl = "" // the name before its project
+		bc_x += max(0, (bc_right - bc_x - TOOLBAR_MARK_W - bc_static_natural_w(grp_lbl, title, app.size_tier)) * 0.5)
+	}
+	draw_plus_icon(dl, bc_x + 7.0, pr.y + hdr_h * 0.5, skin_is_blades(th) ? skin_titlebar_fg(th, th.text) : (is_foc ? th.text : th.text_muted), 4.5)
 	bc_x += 20.0
 	if pr.y <= sheet.y + 0.5 do bc_right -= SPLIT_TITLE_GAP
 	_ = bc_draw_static(dl, bc_x, pr.y, hdr_h, max(0, bc_right - bc_x), grp_lbl, title, th, app.size_tier, !is_foc, &vis.draft_name[pi], blocked ? -1e6 : mx, my)

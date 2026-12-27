@@ -341,20 +341,21 @@ ws_pop_draw :: proc(dl: ^Draw_List, app: ^App_State, p: ^Ws_Pop, pr: Rect, arts:
 			sub_r := Rect{r.x + 28, r.y + 22, r.w - 36, 20}
 			st_eff := l.state != .Unknown ? l.state : .Open
 			sl := ws_pr_state_label(st_eff)
-			draw_text_ellipsized(dl, sl, sub_r.x, sub_r, 60, 11.0, ws_pr_state_color(st_eff, th), .Regular)
+			sub_inv := pr_hov && skin_selection_inverts(th)
+			draw_text_ellipsized(dl, sl, sub_r.x, sub_r, 60, 11.0, sub_inv ? skin_selection_sub_fg(th, true, th.text) : ws_pr_state_color(st_eff, th), .Regular)
 			cx := sub_r.x + measure_text(sl, 11.0, .Regular) + 10.0
 			chk_w := max(0, sub_r.x + sub_r.w - cx)
 			switch l.checks {
 			case .Failing:
 				fbuf: [32]u8
 				lbl := l.checks_failed > 0 ? fmt.bprintf(fbuf[:], "%d checks failed", l.checks_failed) : "Checks failing"
-				draw_text_ellipsized(dl, lbl, cx, sub_r, chk_w, 11.0, skin_danger(), .Regular)
+				draw_text_ellipsized(dl, lbl, cx, sub_r, chk_w, 11.0, sub_inv ? skin_selection_sub_fg(th, true, skin_danger()) : skin_danger(), .Regular)
 			case .Pending:
 				pbuf: [32]u8
 				lbl := l.checks_pending > 0 ? fmt.bprintf(pbuf[:], "%d checks running", l.checks_pending) : "Checks running"
-				draw_text_ellipsized(dl, lbl, cx, sub_r, chk_w, 11.0, rgba_hex(0xF59E0B), .Regular)
+				draw_text_ellipsized(dl, lbl, cx, sub_r, chk_w, 11.0, sub_inv ? skin_selection_sub_fg(th, true, rgba_hex(0xF59E0B)) : rgba_hex(0xF59E0B), .Regular)
 			case .Passing:
-				draw_text_ellipsized(dl, "Checks passed", cx, sub_r, chk_w, 11.0, th.status_active, .Regular)
+				draw_text_ellipsized(dl, "Checks passed", cx, sub_r, chk_w, 11.0, sub_inv ? skin_selection_sub_fg(th, true, th.status_active) : th.status_active, .Regular)
 			case .None:
 			}
 			if p.watch_pr_r.h > 0 {
@@ -393,21 +394,22 @@ ws_pop_draw :: proc(dl: ^Draw_List, app: ^App_State, p: ^Ws_Pop, pr: Rect, arts:
 			draw_text_ellipsized(dl, pr_ttl, r.x + 28, Rect{r.x, r.y + 2, r.w, 22}, r.w - 36, 12.0, pr_hov ? skin_selection_fg(th, true, th.text) : th.text, .Regular)
 			sub_r := Rect{r.x + 28, r.y + 22, r.w - 36, 20}
 			sl := ws_pr_state_label(wi.pr_state)
-			draw_text_ellipsized(dl, sl, sub_r.x, sub_r, 60, 11.0, ws_pr_state_color(wi.pr_state, th), .Regular)
+			sub_inv := pr_hov && skin_selection_inverts(th)
+			draw_text_ellipsized(dl, sl, sub_r.x, sub_r, 60, 11.0, sub_inv ? skin_selection_sub_fg(th, true, th.text) : ws_pr_state_color(wi.pr_state, th), .Regular)
 			cx := sub_r.x + measure_text(sl, 11.0, .Regular) + 10.0
 			xbuf: [64]u8
 			x_lbl, x_col := prt_pr_extra(wi, th, xbuf[:]) // review decision + mergeable
 			x_w := len(x_lbl) > 0 ? measure_text(x_lbl, 11.0, .Regular) + 8.0 : 0
-			if x_w > 0 do draw_text_right(dl, x_lbl, sub_r, 0, 11.0, x_col, .Regular)
+			if x_w > 0 do draw_text_right(dl, x_lbl, sub_r, 0, 11.0, sub_inv ? skin_selection_sub_fg(th, true, x_col) : x_col, .Regular)
 			chk_w := min(130, sub_r.x + sub_r.w - x_w - cx)
 			if wi.pr_checks_failed > 0 {
 				fbuf: [32]u8
-				draw_text_ellipsized(dl, fmt.bprintf(fbuf[:], "%d checks failed", wi.pr_checks_failed), cx, sub_r, chk_w, 11.0, skin_danger(), .Regular)
+				draw_text_ellipsized(dl, fmt.bprintf(fbuf[:], "%d checks failed", wi.pr_checks_failed), cx, sub_r, chk_w, 11.0, sub_inv ? skin_selection_sub_fg(th, true, skin_danger()) : skin_danger(), .Regular)
 			} else if wi.pr_checks_pend > 0 {
 				pbuf: [32]u8
-				draw_text_ellipsized(dl, fmt.bprintf(pbuf[:], "%d checks running", wi.pr_checks_pend), cx, sub_r, chk_w, 11.0, rgba_hex(0xF59E0B), .Regular)
+				draw_text_ellipsized(dl, fmt.bprintf(pbuf[:], "%d checks running", wi.pr_checks_pend), cx, sub_r, chk_w, 11.0, sub_inv ? skin_selection_sub_fg(th, true, rgba_hex(0xF59E0B)) : rgba_hex(0xF59E0B), .Regular)
 			} else if wi.pr_checks_passed > 0 {
-				draw_text_ellipsized(dl, "Checks passed", cx, sub_r, chk_w, 11.0, th.status_active, .Regular)
+				draw_text_ellipsized(dl, "Checks passed", cx, sub_r, chk_w, 11.0, sub_inv ? skin_selection_sub_fg(th, true, th.status_active) : th.status_active, .Regular)
 			}
 		}
 

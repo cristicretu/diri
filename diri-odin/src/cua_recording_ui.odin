@@ -578,9 +578,9 @@ cua_rec_modal_draw :: proc(
 	defer dl.clip = old_clip
 
 	// Top bar (44 px, or 54 px on Aero Glass).
-	hdr_h: f32 = theme_skin(th).chrome_material == .Aero_Glass ? 54.0 : 44.0
-	if theme_skin(th).chrome_material == .Aero_Glass {
-		skin_draw_dialog_aero_header(dl, pr, hdr_h, th)
+	hdr_h: f32 = skin_has_dialog_header(th) ? 54.0 : 44.0
+	if skin_has_dialog_header(th) {
+		skin_draw_dialog_header(dl, pr, hdr_h, th)
 	}
 	skin_draw_etched_text(dl, m.title, dlg.x + 18, Rect{dlg.x + 18, dlg.y, dlg.w - 72, hdr_h}, dlg.w - 72, 14.0, th.text, theme_skin(th).etched_chrome_text ? .Semibold : .Medium, th)
 	u.close_r = Rect{dlg.x + dlg.w - 44, dlg.y + (hdr_h - 28.0) * 0.5, 28, 28}
@@ -589,7 +589,7 @@ cua_rec_modal_draw :: proc(
 		if chov do draw_rect(dl, u.close_r, th.hover_fill, 7.0)
 		draw_ui_icon(dl, .X_Close, u.close_r.x + 14, u.close_r.y + 14, 12.0, chov ? th.text : th.text_muted)
 	}
-	if theme_skin(th).chrome_material != .Aero_Glass {
+	if !skin_has_dialog_header(th) {
 		draw_rect(dl, Rect{dlg.x, dlg.y + hdr_h, dlg.w, 1}, th.border)
 	}
 

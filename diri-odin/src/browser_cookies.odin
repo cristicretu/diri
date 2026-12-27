@@ -440,13 +440,13 @@ browser_settings_draw :: proc(dl: ^Draw_List, app: ^App_State, px, y0, pw: f32, 
 		tip(Rect{px, cy + 7, min(pw - right, measure_text(title, 13.5) + 4), 20}, tip_s, "", key, !live)
 	}
 	row(dl, bw_tr(.Open_Written), bw_tr(.Open_Written_Tip), px, cy, pw, 50, th, live, 9510)
-	c.written_r = Rect{px + pw - 34, cy + 7, 34, 20}
+	c.written_r = Rect{px + pw - skin_switch_w(), cy + 7, skin_switch_w(), 20}
 	draw_settings_switch(dl, c.written_r, !g_written.off, live && rect_contains(c.written_r, mx, my), th)
 	cy += SETTINGS_GENERAL_PITCH
 
 	draw_rect(dl, Rect{px, cy - SETTINGS_GENERAL_GAP, pw, 1}, th.border)
 	row(dl, bw_tr(.Keep), bw_tr(.Keep_Tip), px, cy, pw, 50, th, live, 9511)
-	c.keep_r = Rect{px + pw - 34, cy + 7, 34, 20}
+	c.keep_r = Rect{px + pw - skin_switch_w(), cy + 7, skin_switch_w(), 20}
 	draw_settings_switch(dl, c.keep_r, !c.until_quit, live && rect_contains(c.keep_r, mx, my), th)
 	cy += SETTINGS_GENERAL_PITCH
 

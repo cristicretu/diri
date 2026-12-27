@@ -94,26 +94,73 @@ test_skin_specs_complete :: proc(t: ^testing.T) {
 	testing.expect_value(t, skin_selection_fg(&th_aero, true, th_aero.text_muted), aero.selection_fg)
 	testing.expect_value(t, skin_input_radius(&th_aero, 16.0), aero.input_radius)
 	testing.expect_value(t, skin_surface_radius(&th_aero, 5, 16.0), aero.dialog_radius)
+	// Every built-in skin display name must be strictly trademark-safe (zero third-party OS/brand names).
+	banned := [?]string{"mac os", "aqua", "jaguar", "windows", "aero", "ios", "apple", "xbox", "microsoft", "teenage", "op-1", "op-xy"}
+	for id in SKIN_BUILTIN_ORDER {
+		sp := skin_spec(id)
+		low := strings.to_lower(sp.name, context.temp_allocator)
+		for b in banned {
+			testing.expectf(t, !strings.contains(low, b), "built-in skin name %q must not contain trademark %q", sp.name, b)
+		}
+	}
+
+	c95 := skin_spec(.Classic_95)
+	testing.expect_value(t, c95.name, "Classic 95")
+	testing.expect_value(t, c95.chrome_material, Skin_Surface_Material.Classic_Bevel)
+	testing.expect_value(t, c95.caption_bar_h, f32(26.0))
+	th_c95 := theme_light()
+	skin_apply_theme(&th_c95, .Classic_95)
+	testing.expect_value(t, th_c95.surfaces[0], rgba_hex(0xC0C0C0))
+	testing.expect_value(t, th_c95.primary_bg, rgba_hex(0x000080))
+
+	l06 := skin_spec(.Linen_06)
+	testing.expect_value(t, l06.name, "Linen 06")
+	testing.expect_value(t, l06.chrome_material, Skin_Surface_Material.IOS6_Linen)
+	testing.expect_value(t, l06.bubble_style, Skin_Bubble_Style.Balloon)
+	testing.expect_value(t, l06.list_style, Skin_List_Style.Ruled)
+	testing.expect(t, l06.centered_titles)
+	th_l06 := theme_light()
+	skin_apply_theme(&th_l06, .Linen_06)
+	testing.expect_value(t, th_l06.surfaces[1], rgba_hex(0xD5D9E4))
+
+	b05 := skin_spec(.Blades_05)
+	testing.expect_value(t, b05.name, "Blades 05")
+	testing.expect_value(t, b05.chrome_material, Skin_Surface_Material.Blades)
+	testing.expect_value(t, b05.frame_left, f32(130.0))
+	testing.expect_value(t, b05.footer_band, f32(43.0))
+	testing.expect_value(t, b05.ui_font, "Monda, Trebuchet MS")
+	th_b05 := theme_light()
+	skin_apply_theme(&th_b05, .Blades_05)
+	testing.expect(t, !b05.dark)
+	testing.expect(t, !th_b05.dark)
+	testing.expect_value(t, th_b05.surfaces[1], rgba_hex(0x46993B))
+	testing.expect_value(t, th_b05.text, rgba_hex(0x001500))
+	p_b05 := blades_panel_theme(&th_b05)
+	testing.expect_value(t, p_b05.text, rgba_hex(0xFFFFFF))
 }
 
 @(test)
 test_skin_parse_name :: proc(t: ^testing.T) {
-	id, ok := skin_parse_name("aqua")
+	id, ok := skin_parse_name("pinstripe-02")
 	testing.expect(t, ok && id == .Mac_OS_X_Aqua)
-	id2, ok2 := skin_parse_name("Mac_OS_X_Aqua")
+	id2, ok2 := skin_parse_name("aqua")
 	testing.expect(t, ok2 && id2 == .Mac_OS_X_Aqua)
-	id3, ok3 := skin_parse_name("jaguar")
-	testing.expect(t, ok3 && id3 == .Mac_OS_X_Aqua)
+	id3, ok3 := skin_parse_name("classic-95")
+	testing.expect(t, ok3 && id3 == .Classic_95)
+	id3b, ok3b := skin_parse_name("windows-95-classic")
+	testing.expect(t, ok3b && id3b == .Classic_95)
 	id4, ok4 := skin_parse_name("default")
 	testing.expect(t, ok4 && id4 == .Default)
-	id5, ok5 := skin_parse_name("win7")
+	id5, ok5 := skin_parse_name("glass-09")
 	testing.expect(t, ok5 && id5 == .Windows_7_Aero)
-	id6, ok6 := skin_parse_name("aero")
+	id6, ok6 := skin_parse_name("win7")
 	testing.expect(t, ok6 && id6 == .Windows_7_Aero)
-	id7, ok7 := skin_parse_name("windows7")
-	testing.expect(t, ok7 && id7 == .Windows_7_Aero)
-	_, ok8 := skin_parse_name("nonexistent-skin")
-	testing.expect(t, !ok8)
+	id7, ok7 := skin_parse_name("linen-06")
+	testing.expect(t, ok7 && id7 == .Linen_06)
+	id8, ok8 := skin_parse_name("blades-05")
+	testing.expect(t, ok8 && id8 == .Blades_05)
+	_, ok9 := skin_parse_name("nonexistent-skin")
+	testing.expect(t, !ok9)
 }
 
 @(test)
@@ -182,27 +229,48 @@ test_skin_settings_appearance_select :: proc(t: ^testing.T) {
 	g_app.skin_plugin_len = 0
 	opts: [SETTINGS_SELECT_MAX]string
 	n, cur := settings_select_options(.Skin, .EN, &opts)
-	testing.expect(t, n >= 2, "must list at least Default and Mac OS X Aqua")
+	testing.expect(t, n >= 6, "must list all 6 built-in skins")
 	testing.expect_value(t, cur, 0)
 	testing.expect_value(t, opts[0], "Default")
-	testing.expect_value(t, opts[1], "Mac OS X Aqua")
-	testing.expect_value(t, opts[2], "Windows 7 Aero")
+	testing.expect_value(t, opts[1], "Pinstripe 02")
+	testing.expect_value(t, opts[2], "Classic 95")
+	testing.expect_value(t, opts[3], "Glass 09")
+	testing.expect_value(t, opts[4], "Linen 06")
+	testing.expect_value(t, opts[5], "Blades 05")
 
-	apply_settings_select(&g_app, .Skin, int(Skin_Id.Mac_OS_X_Aqua))
+	apply_settings_select(&g_app, .Skin, 1) // Pinstripe 02
 	testing.expect_value(t, g_app.skin, Skin_Id.Mac_OS_X_Aqua)
 	th := theme_current(&g_app)
 	testing.expect_value(t, th.skin, Skin_Id.Mac_OS_X_Aqua)
 	testing.expect(t, skin_is_opaque(&th))
 
-	// Switching live to Windows 7 Aero works and keeps real translucent glass alive.
-	apply_settings_select(&g_app, .Skin, int(Skin_Id.Windows_7_Aero))
+	apply_settings_select(&g_app, .Skin, 2) // Classic 95
+	testing.expect_value(t, g_app.skin, Skin_Id.Classic_95)
+	th_c95 := theme_current(&g_app)
+	testing.expect_value(t, th_c95.skin, Skin_Id.Classic_95)
+	testing.expect(t, skin_is_opaque(&th_c95))
+
+	// Switching live to Glass 09 keeps real translucent glass alive.
+	apply_settings_select(&g_app, .Skin, 3) // Glass 09
 	testing.expect_value(t, g_app.skin, Skin_Id.Windows_7_Aero)
 	th_aero := theme_current(&g_app)
 	testing.expect_value(t, th_aero.skin, Skin_Id.Windows_7_Aero)
 	testing.expect(t, !skin_is_opaque(&th_aero))
 
+	apply_settings_select(&g_app, .Skin, 4) // Linen 06
+	testing.expect_value(t, g_app.skin, Skin_Id.Linen_06)
+	th_l06 := theme_current(&g_app)
+	testing.expect_value(t, th_l06.skin, Skin_Id.Linen_06)
+	testing.expect(t, skin_is_opaque(&th_l06))
+
+	apply_settings_select(&g_app, .Skin, 5) // Blades 05
+	testing.expect_value(t, g_app.skin, Skin_Id.Blades_05)
+	th_b05 := theme_current(&g_app)
+	testing.expect_value(t, th_b05.skin, Skin_Id.Blades_05)
+	testing.expect(t, skin_is_opaque(&th_b05))
+
 	// Switching back to Default must always stick and restore Default theme/skin.
-	apply_settings_select(&g_app, .Skin, int(Skin_Id.Default))
+	apply_settings_select(&g_app, .Skin, 0)
 	testing.expect_value(t, g_app.skin, Skin_Id.Default)
 	th_back := theme_current(&g_app)
 	testing.expect_value(t, th_back.skin, Skin_Id.Default)

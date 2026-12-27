@@ -20,16 +20,9 @@ BUILTIN_CREATE_FILES := [?]Plugin_File{
 }
 
 @(private = "file")
-BUILTIN_WIN95_SKIN_FILES := [?]Plugin_File{
-	{"manifest.json", #load("../plugins/windows-95-classic/manifest.json")},
-	{"skin.json", #load("../plugins/windows-95-classic/skin.json")},
-}
-
-@(private = "file")
 BUILTINS := [?][]Plugin_File{
 	BUILTIN_INBOX_FILES[:],
 	BUILTIN_CREATE_FILES[:],
-	BUILTIN_WIN95_SKIN_FILES[:],
 }
 
 // Puts them in place, removes retired built-ins, and restores files if changed. An update of Diri brings its own.

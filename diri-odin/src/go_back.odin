@@ -136,7 +136,7 @@ go_back_draw :: proc(dl: ^Draw_List, app: ^App_State, r: Rect, th: ^Theme, mx, m
 		draw_ff_button(dl, b, label, v, th, .Compact, live && rect_contains(b, mx, my), false, false)
 		return b
 	}
-	right := r.x + r.w + 12 // a ghost button's label lines up with the rows below
+	right := r.x + r.w + (skin_has_ruled_lists(th) ? 0 : 12) // a ghost button's label lines up with the rows below
 	text := ""
 	switch g.phase {
 	case .Idle:

@@ -104,12 +104,28 @@ when a plugin is allowed, turned off or removed, and the daemon reads `lock.json
 A plugin can ship a complete OS skin with `"skin": "skin.json"` in `manifest.json` and no JavaScript
 entry or permissions. Diri audits `skin.json` at install time, verifies its SHA-256 digest through
 `lock.json`, and loads it directly into the native `Skin_Spec` + palette renderer with zero QuickJS
-processes. Enabled skin plugins appear automatically in **Settings > Appearance > Skin** (and can
-be toggled on/off in **Settings > Plugins**). `plugins/windows-95-classic` is the built-in reference
-skin plugin.
+processes. Enabled skin plugins appear automatically in **Settings > Appearance > Skin** alongside
+Diri's built-in skins (and can be toggled on/off in **Settings > Plugins**).
+
+The materials a skin names in `"materials"`:
+
+| Key | Values |
+| --- | --- |
+| `chrome` | `flat`, `aqua_pinstripe`, `classic_bevel`, `aero_glass`, `ios6_linen`, `blades` |
+| `button` | `flat`, `aqua_gel`, `classic_3d_bevel`, `aero_split`, `ios6_bezel`, `blades_gloss` |
+| `input` | `flat`, `inset_bevel`, `classic_sunken`, `aero_box`, `ios6_field`, `blades_field` |
+| `progress` | `matrix_dots`, `aqua_barber_pole`, `classic_blocks`, `aero_green_sweep`, `blades_tube` |
+| `selection` | `pill`, `full_row_gloss`, `classic_solid`, `aero_glass_row`, `blades_light` |
+| `traffic` | `native_os`, `aqua_orb`, `classic_win95`, `aero_caption`, `blades_orb` |
+| `bubble` | `flat`, `balloon`: messages and replies on glossy balloons with tails |
+| `list` | `inset`, `ruled`: sidebar rows the full width of the list, with rules and section bands |
+
+`"centered_titles": true` centres pane titles. `balloon` takes `reply_bubble_bg` and
+`reply_bubble_border`, `ruled` takes `section_top` and `section_bot`, and `title_fg` colours the
+titles. `active_fill` is the fill behind small active controls (`selection_bot` when it is left out).
 
 A skin can bring its own fonts: `"fonts"` lists up to four `.ttf` or `.otf` files in the plugin's folder,
-and `ui_font` names their family. `ui_font` can also list families, best first (`"Convection, Monda"`):
+and `ui_font` names their family. `ui_font` can also list families, best first (`"Monda, Trebuchet MS"`):
 the first one that came with the skin or is installed is used. Only macOS loads a skin's fonts; elsewhere
 the last family in the list is asked for.
 

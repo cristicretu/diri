@@ -19,9 +19,22 @@ import "core:strings"
 
 Skin_Id :: enum u8 {
 	Default        = 0, // Modern Fluid Functionalism
-	Mac_OS_X_Aqua  = 1, // Mac OS X 10.0–10.2 Cheetah/Jaguar Aqua (2001–2002)
-	Windows_7_Aero = 2, // Windows 7 Aero Glass (2009)
+	Mac_OS_X_Aqua  = 1, // Built-in "Pinstripe 02"
+	Windows_7_Aero = 2, // Built-in "Glass 09"
 	Plugin         = 3, // Loaded dynamically from an installed skin plugin (`skin.json`)
+	Classic_95     = 4, // Built-in "Classic 95"
+	Linen_06       = 5, // Built-in "Linen 06"
+	Blades_05      = 6, // Built-in "Blades 05"
+}
+
+// Display order in Settings > Appearance > Skin (followed by any installed skin plugins).
+SKIN_BUILTIN_ORDER :: [6]Skin_Id{
+	.Default,
+	.Mac_OS_X_Aqua,
+	.Classic_95,
+	.Windows_7_Aero,
+	.Linen_06,
+	.Blades_05,
 }
 
 Skin_Surface_Material :: enum u8 {
@@ -29,6 +42,7 @@ Skin_Surface_Material :: enum u8 {
 	Aqua_Pinstripe, // Luminous 4pt-period horizontal white/pale-grey Jaguar pinstripes
 	Classic_Bevel,  // Solid classic 3D chrome (#C0C0C0) + horizontal gradient titlebar (#000080 -> #1084D0)
 	Aero_Glass,     // Windows 7 DWM frosted sky-blue glass + Explorer navigation/command chrome
+	IOS6_Linen,     // Woven linen canvas, graded silver bars, dark-framed popovers
 	Blades,         // One coloured panel held between silver blades (skin_blades.odin)
 }
 
@@ -37,7 +51,8 @@ Skin_Button_Style :: enum u8 {
 	Aqua_Gel,         // Multi-stop glass capsule with top specular cap, bottom caustic & pulse
 	Classic_3D_Bevel, // Authentic 2px raised/sunken Win95/98 chiseled 3D button
 	Aero_Split,       // Windows 7 2-half glossy split-horizon push button with cyan hover & pulsing default glow
-	Blades_Gloss,     // Framed button lit from above; the primary one is a round gamepad button when it is round
+	IOS6_Bezel,       // Recessed bar button: graded face, dark rim, light under its lower edge
+	Blades_Gloss,     // Framed button lit from above; the primary one is a round button when it is round
 }
 
 Skin_Input_Style :: enum u8 {
@@ -45,7 +60,20 @@ Skin_Input_Style :: enum u8 {
 	Inset_Bevel,    // Pure white recessed well with top/left inner shadow + outer focus halo
 	Classic_Sunken, // Crisp 0px square pure-white well with 2px sunken 3D Win95 border
 	Aero_Box,       // Crisp 2px-radius recessed white box with asymmetric border shifting icy blue on hover/focus
+	IOS6_Field,     // White rounded field with a soft shadow under its top edge
 	Blades_Field,   // Pale field sunk into the panel, dark outline, light line when focused
+}
+
+// What a chat message sits on.
+Skin_Bubble_Style :: enum u8 {
+	Flat,    // The person's messages on a plain rounded fill; replies on the canvas
+	Balloon, // Glossy speech balloons with tails, for both sides
+}
+
+// What the sidebar's lists look like.
+Skin_List_Style :: enum u8 {
+	Inset, // Rows float inside the sidebar's margins
+	Ruled, // Rows run edge to edge with hairlines between them, under banded section headers
 }
 
 Skin_Scrollbar_Style :: enum u8 {
@@ -105,8 +133,12 @@ Skin_Spec :: struct {
 	selection_style:     Skin_Selection_Style,
 	traffic_style:       Skin_Traffic_Style,
 	screensaver:         Skin_Screensaver_Style,
+	bubble_style:        Skin_Bubble_Style,
+	list_style:          Skin_List_Style,
+	centered_titles:     bool, // A pane's title sits in the middle of its bar, in bold
 	opaque_window:       bool, // Disables modern frosted translucency / Liquid Glass / composer blur
 	owns_palette:        bool, // Skin owns its full OS color palette (hides conflicting Mode/Theme/Tint controls)
+	dark:                bool, // Skin uses a dark palette (white/light ink on dark surfaces)
 	flush_sheet:         bool, // Flush classic panes separated by 1px dividers (no floating sheet gap)
 	always_scrollbars:   bool, // Classic non-overlay always-visible scrollbars when overflowing
 	etched_chrome_text:  bool, // Subtle 0 1px 0 white etch under chrome headers
@@ -146,6 +178,11 @@ Skin_Spec :: struct {
 	text_sel_bg:         Color,
 	user_bubble_bg:      Color,
 	user_bubble_border:  Color,
+	reply_bubble_bg:     Color,
+	reply_bubble_border: Color,
+	section_top:         Color, // Ruled lists: the section headers' band
+	section_bot:         Color,
+	title_fg:            Color, // Bar titles; zero = the text colour
 	chrome_bg:           Color,
 	titlebar_left:       Color,
 	titlebar_right:      Color,
@@ -195,7 +232,7 @@ SKIN_SPECS := [Skin_Id]Skin_Spec {
 	},
 	.Mac_OS_X_Aqua = {
 		id                 = .Mac_OS_X_Aqua,
-		name               = "Mac OS X Aqua",
+		name               = "Pinstripe 02",
 		chrome_material    = .Aqua_Pinstripe,
 		button_style       = .Aqua_Gel,
 		input_style        = .Inset_Bevel,
@@ -245,7 +282,7 @@ SKIN_SPECS := [Skin_Id]Skin_Spec {
 	},
 	.Windows_7_Aero = {
 		id                 = .Windows_7_Aero,
-		name               = "Windows 7 Aero",
+		name               = "Glass 09",
 		chrome_material    = .Aero_Glass,
 		button_style       = .Aero_Split,
 		input_style        = .Aero_Box,
@@ -311,6 +348,185 @@ SKIN_SPECS := [Skin_Id]Skin_Spec {
 		pane_radius     = 12.0,
 		traffic_orb_diam = 12.0,
 		idle_logo_alpha = 0.50,
+	},
+	.Classic_95 = {
+		id                 = .Classic_95,
+		name               = "Classic 95",
+		chrome_material    = .Classic_Bevel,
+		button_style       = .Classic_3D_Bevel,
+		input_style        = .Classic_Sunken,
+		scrollbar_style    = .Classic_3D_Track,
+		progress_style     = .Classic_Blocks,
+		selection_style    = .Classic_Solid,
+		traffic_style      = .Classic_Win95,
+		screensaver        = .Win95_Mystify,
+		opaque_window      = true,
+		owns_palette       = true,
+		flush_sheet        = true,
+		always_scrollbars  = true,
+		etched_chrome_text = false,
+		pulse_primary_btn  = false,
+		sheet_radius       = 0.0,
+		dialog_radius      = 0.0,
+		menu_radius        = 0.0,
+		popover_radius     = 0.0,
+		card_radius        = 0.0,
+		tooltip_radius     = 0.0,
+		input_radius       = 0.0,
+		control_radius     = 0.0,
+		row_radius         = 0.0,
+		group_radius       = 0.0,
+		pane_radius        = 0.0,
+		traffic_orb_diam   = 16.0,
+		idle_logo_alpha    = 1.0,
+		caption_bar_h      = 26.0,
+		ui_font            = "Tahoma",
+		chrome_bg          = Color{0xC0 / 255.0, 0xC0 / 255.0, 0xC0 / 255.0, 1.0},
+		pinstripe_hi       = Color{0xC0 / 255.0, 0xC0 / 255.0, 0xC0 / 255.0, 1.0},
+		pinstripe_lo       = Color{0xC0 / 255.0, 0xC0 / 255.0, 0xC0 / 255.0, 1.0},
+		titlebar_left      = Color{0x00 / 255.0, 0x00 / 255.0, 0x80 / 255.0, 1.0},
+		titlebar_right     = Color{0x00 / 255.0, 0x00 / 255.0, 0x80 / 255.0, 1.0},
+		titlebar_fg        = Color{1.0, 1.0, 1.0, 1.0},
+		bevel_hi           = Color{1.0, 1.0, 1.0, 1.0},
+		bevel_hi_inner     = Color{0xDF / 255.0, 0xDF / 255.0, 0xDF / 255.0, 1.0},
+		bevel_lo_inner     = Color{0x80 / 255.0, 0x80 / 255.0, 0x80 / 255.0, 1.0},
+		bevel_lo           = Color{0.0, 0.0, 0.0, 1.0},
+		progress_fill      = Color{0x00 / 255.0, 0x00 / 255.0, 0x80 / 255.0, 1.0},
+		selection_top      = Color{0x00 / 255.0, 0x00 / 255.0, 0x80 / 255.0, 1.0},
+		selection_bot      = Color{0x00 / 255.0, 0x00 / 255.0, 0x80 / 255.0, 1.0},
+		selection_border   = Color{0x00 / 255.0, 0x00 / 255.0, 0x80 / 255.0, 1.0},
+		selection_fg       = Color{1.0, 1.0, 1.0, 1.0},
+		selection_sub_fg   = Color{1.0, 1.0, 1.0, 0.84},
+		hover_top          = Color{0x00 / 255.0, 0x00 / 255.0, 0x80 / 255.0, 0x1F / 255.0},
+		hover_bot          = Color{0x00 / 255.0, 0x00 / 255.0, 0x80 / 255.0, 0x1F / 255.0},
+		hover_border       = Color{0x00 / 255.0, 0x00 / 255.0, 0x80 / 255.0, 0.35},
+		divider            = Color{0x80 / 255.0, 0x80 / 255.0, 0x80 / 255.0, 1.0},
+		focus_halo         = Color{0x00 / 255.0, 0x00 / 255.0, 0x80 / 255.0, 1.0},
+		text_sel_bg        = Color{0x00 / 255.0, 0x00 / 255.0, 0x80 / 255.0, 0x3A / 255.0},
+		user_bubble_bg     = Color{0xE8 / 255.0, 0xE8 / 255.0, 0xE8 / 255.0, 1.0},
+		user_bubble_border = Color{0x80 / 255.0, 0x80 / 255.0, 0x80 / 255.0, 1.0},
+		primary_btn_fg     = Color{0.0, 0.0, 0.0, 1.0},
+	},
+	.Linen_06 = {
+		id                  = .Linen_06,
+		name                = "Linen 06",
+		chrome_material     = .IOS6_Linen,
+		button_style        = .IOS6_Bezel,
+		input_style         = .IOS6_Field,
+		scrollbar_style     = .Overlay,
+		progress_style      = .Matrix_Dots,
+		selection_style     = .Full_Row_Gloss,
+		traffic_style       = .Native_OS,
+		screensaver         = .Diri_Ribbon,
+		bubble_style        = .Balloon,
+		list_style          = .Ruled,
+		centered_titles     = true,
+		opaque_window       = true,
+		owns_palette        = true,
+		flush_sheet         = true,
+		always_scrollbars   = false,
+		etched_chrome_text  = true,
+		pulse_primary_btn   = false,
+		sheet_radius        = 0.0,
+		dialog_radius       = 8.0,
+		menu_radius         = 6.0,
+		popover_radius      = 6.0,
+		card_radius         = 8.0,
+		tooltip_radius      = 7.0,
+		input_radius        = 16.0,
+		control_radius      = 5.0,
+		row_radius          = 0.0,
+		group_radius        = 8.0,
+		pane_radius         = 0.0,
+		traffic_orb_diam    = 12.0,
+		idle_logo_alpha     = 1.0,
+		ui_font             = "Helvetica Neue",
+		chrome_bg           = Color{1.0, 1.0, 1.0, 1.0},
+		pinstripe_hi        = Color{0xF3 / 255.0, 0xF3 / 255.0, 0xF7 / 255.0, 1.0},
+		pinstripe_lo        = Color{0xAA / 255.0, 0xAC / 255.0, 0xB9 / 255.0, 1.0},
+		selection_top       = Color{0x4F / 255.0, 0x8A / 255.0, 0xF2 / 255.0, 1.0},
+		selection_bot       = Color{0x32 / 255.0, 0x62 / 255.0, 0xE2 / 255.0, 1.0},
+		selection_border    = Color{0x32 / 255.0, 0x62 / 255.0, 0xE2 / 255.0, 1.0},
+		selection_fg        = Color{1.0, 1.0, 1.0, 1.0},
+		selection_sub_fg    = Color{1.0, 1.0, 1.0, 0.84},
+		hover_top           = Color{0x4F / 255.0, 0x8A / 255.0, 0xF2 / 255.0, 0x1F / 255.0},
+		hover_bot           = Color{0x4F / 255.0, 0x8A / 255.0, 0xF2 / 255.0, 0x1F / 255.0},
+		hover_border        = Color{0x4F / 255.0, 0x8A / 255.0, 0xF2 / 255.0, 0.35},
+		divider             = Color{0x82 / 255.0, 0x84 / 255.0, 0x91 / 255.0, 1.0},
+		focus_halo          = Color{0x6E / 255.0, 0x8F / 255.0, 0xD0 / 255.0, 1.0},
+		text_sel_bg         = Color{0x55 / 255.0, 0x8E / 255.0, 0xC3 / 255.0, 0x4D / 255.0},
+		user_bubble_bg      = Color{0xA0 / 255.0, 0xC0 / 255.0, 0xFF / 255.0, 1.0},
+		user_bubble_border  = Color{0x8A / 255.0, 0x9B / 255.0, 0xC4 / 255.0, 1.0},
+		reply_bubble_bg     = Color{0xE9 / 255.0, 0xEA / 255.0, 0xEE / 255.0, 1.0},
+		reply_bubble_border = Color{0xA9 / 255.0, 0xAC / 255.0, 0xB4 / 255.0, 1.0},
+		section_top         = Color{0x90 / 255.0, 0x9F / 255.0, 0xAA / 255.0, 1.0},
+		section_bot         = Color{0xB8 / 255.0, 0xC1 / 255.0, 0xC8 / 255.0, 1.0},
+		title_fg            = Color{0x6B / 255.0, 0x72 / 255.0, 0x7C / 255.0, 1.0},
+		primary_btn_fg      = Color{1.0, 1.0, 1.0, 1.0},
+		primary_btn_etch    = Color{0.06, 0.16, 0.42, 0.65},
+	},
+	.Blades_05 = {
+		id                 = .Blades_05,
+		name               = "Blades 05",
+		chrome_material    = .Blades,
+		button_style       = .Blades_Gloss,
+		input_style        = .Blades_Field,
+		scrollbar_style    = .Overlay,
+		progress_style     = .Blades_Tube,
+		selection_style    = .Blades_Light,
+		traffic_style      = .Blades_Orb,
+		screensaver        = .Aqua_Flurry,
+		opaque_window      = true,
+		owns_palette       = true,
+		dark               = false,
+		flush_sheet        = true,
+		always_scrollbars  = false,
+		etched_chrome_text = false,
+		pulse_primary_btn  = false,
+		frame_left         = 130.0,
+		frame_right        = 36.0,
+		footer_band        = 43.0,
+		sheet_radius       = 0.0,
+		dialog_radius      = 10.0,
+		menu_radius        = 7.0,
+		popover_radius     = 8.0,
+		card_radius        = 8.0,
+		tooltip_radius     = 5.0,
+		input_radius       = 8.0,
+		control_radius     = 7.0,
+		row_radius         = 0.0,
+		group_radius       = 8.0,
+		pane_radius        = 8.0,
+		traffic_orb_diam   = 16.0,
+		idle_logo_alpha    = 1.0,
+		ui_font            = "Monda, Trebuchet MS",
+		chrome_bg          = Color{0xE5 / 255.0, 0xE5 / 255.0, 0xE5 / 255.0, 1.0},
+		panel_bg           = Color{0x46 / 255.0, 0x99 / 255.0, 0x3B / 255.0, 1.0},
+		pinstripe_hi       = Color{0xE5 / 255.0, 0xE5 / 255.0, 0xE5 / 255.0, 1.0},
+		pinstripe_lo       = Color{0xD9 / 255.0, 0xD9 / 255.0, 0xD9 / 255.0, 1.0},
+		titlebar_left      = Color{0x4D / 255.0, 0x9F / 255.0, 0x42 / 255.0, 1.0},
+		titlebar_right     = Color{0x2D / 255.0, 0x6B / 255.0, 0x24 / 255.0, 1.0},
+		titlebar_fg        = Color{0xFF / 255.0, 0xFF / 255.0, 0xFF / 255.0, 1.0},
+		bevel_hi           = Color{1.0, 1.0, 1.0, 1.0},
+		bevel_hi_inner     = Color{0xE9 / 255.0, 0xE9 / 255.0, 0xE9 / 255.0, 1.0},
+		bevel_lo_inner     = Color{0xB7 / 255.0, 0xB7 / 255.0, 0xB7 / 255.0, 1.0},
+		bevel_lo           = Color{0x6C / 255.0, 0x6C / 255.0, 0x6C / 255.0, 1.0},
+		progress_fill      = Color{0xD4 / 255.0, 0xE7 / 255.0, 0xD1 / 255.0, 1.0},
+		selection_top      = Color{0xEE / 255.0, 0xF7 / 255.0, 0xEC / 255.0, 1.0},
+		selection_bot      = Color{0xD4 / 255.0, 0xE8 / 255.0, 0xD0 / 255.0, 1.0},
+		selection_border   = Color{0xD4 / 255.0, 0xE8 / 255.0, 0xD0 / 255.0, 1.0},
+		selection_fg       = Color{0x00 / 255.0, 0x15 / 255.0, 0x00 / 255.0, 1.0},
+		selection_sub_fg   = Color{0x00 / 255.0, 0x15 / 255.0, 0x00 / 255.0, 0.84},
+		hover_top          = Color{0xF4 / 255.0, 0xF4 / 255.0, 0xF4 / 255.0, 0x4D / 255.0},
+		hover_bot          = Color{0xF4 / 255.0, 0xF4 / 255.0, 0xF4 / 255.0, 0x4D / 255.0},
+		hover_border       = Color{0x4A / 255.0, 0x7C / 255.0, 0x41 / 255.0, 0.60},
+		divider            = Color{0x2D / 255.0, 0x6B / 255.0, 0x24 / 255.0, 1.0},
+		focus_halo         = Color{0x50 / 255.0, 0xA8 / 255.0, 0x40 / 255.0, 1.0},
+		text_sel_bg        = Color{0x65 / 255.0, 0xCE / 255.0, 0x4E / 255.0, 0x73 / 255.0},
+		user_bubble_bg     = Color{0xD4 / 255.0, 0xE7 / 255.0, 0xD1 / 255.0, 1.0},
+		user_bubble_border = Color{0x39 / 255.0, 0x6E / 255.0, 0x32 / 255.0, 1.0},
+		danger             = Color{0xA1 / 255.0, 0x12 / 255.0, 0x18 / 255.0, 1.0},
+		primary_btn_fg     = Color{0xFF / 255.0, 0xFF / 255.0, 0xFF / 255.0, 1.0},
 	},
 }
 
@@ -490,10 +706,16 @@ skin_parse_name :: proc(raw: string) -> (Skin_Id, bool) {
 	switch s {
 	case "default", "modern", "fluid", "0":
 		return .Default, true
-	case "aqua", "macosx", "mac_os_x_aqua", "mac-os-x-aqua", "jaguar", "cheetah", "1":
+	case "pinstripe", "pinstripe_02", "pinstripe-02", "pinstripe 02", "aqua", "macosx", "mac_os_x_aqua", "mac-os-x-aqua", "jaguar", "cheetah", "1":
 		return .Mac_OS_X_Aqua, true
-	case "win7", "aero", "windows7", "windows_7", "windows_7_aero", "windows-7-aero", "win7_aero", "win7-aero", "2":
+	case "glass", "glass_09", "glass-09", "glass 09", "win7", "aero", "windows7", "windows_7", "windows_7_aero", "windows-7-aero", "win7_aero", "win7-aero", "2":
 		return .Windows_7_Aero, true
+	case "classic", "classic_95", "classic-95", "classic 95", "win95", "win98", "windows95", "windows98", "windows-95", "windows-95-classic", "windows_95_classic", "4":
+		return .Classic_95, true
+	case "linen", "linen_06", "linen-06", "linen 06", "ios6", "ios-6", "ios_6", "5":
+		return .Linen_06, true
+	case "blades", "blades_05", "blades-05", "blades 05", "xbox360", "xbox-360", "xbox_360", "6":
+		return .Blades_05, true
 	}
 	return .Default, false
 }
@@ -608,7 +830,159 @@ skin_apply_theme :: proc(th: ^Theme, id: Skin_Id) {
 			0x000000, 0x800000, 0x008000, 0x808000, 0x000080, 0x800080, 0x008080, 0xC0C0C0,
 			0x606060, 0xCC0000, 0x06B025, 0xB58900, 0x0066CC, 0xA020F0, 0x008B8B, 0x1E1E1E,
 		}
+	case .Classic_95:
+		th.dark = false
+		th.custom = true
+		th.grain = 0
+		th.surfaces = {
+			0 = rgba_hex(0xC0C0C0, 1.0),
+			1 = rgba_hex(0xFFFFFF, 1.0),
+			2 = rgba_hex(0xF4F4F4, 1.0),
+			3 = rgba_hex(0xC0C0C0, 1.0),
+			4 = rgba_hex(0xC0C0C0, 1.0),
+			5 = rgba_hex(0xC0C0C0, 1.0),
+			6 = rgba_hex(0xC0C0C0, 1.0),
+			7 = rgba_hex(0xC0C0C0, 1.0),
+		}
+		th.border         = rgba_hex(0x808080)
+		th.border_strong  = rgba_hex(0x000000)
+		th.hover_fill     = Color{0.0, 0.0, 0x80 / 255.0, 0x1F / 255.0}
+		th.active_fill    = sp.selection_bot
+		th.pressed_fill   = Color{0.0, 0.0, 0x80 / 255.0, 0x33 / 255.0}
+		th.text           = rgba_hex(0x000000)
+		th.text_secondary = rgba_hex(0x1A1A1A)
+		th.text_muted     = rgba_hex(0x4B4B4B)
+		th.primary_bg     = rgba_hex(0x000080)
+		th.primary_fg     = rgba_hex(0xFFFFFF)
+		th.focus_ring     = sp.focus_halo
+		th.backdrop       = Color{0, 0, 0, 0.28}
+		th.tooltip_bg     = rgba_hex(0xFFFFE1)
+		th.tooltip_fg     = rgba_hex(0x000000)
+		th.status_active  = rgba_hex(0x008000)
+		th.status_waiting = rgba_hex(0x9A6700)
+		th.status_ready   = rgba_hex(0x555555)
+		th.tok = {
+			.Selection      = sp.text_sel_bg,
+			.Term_Selection = sp.text_sel_bg,
+			.Link           = rgba_hex(0x0000EE),
+			.Kw             = rgba_hex(0x000080),
+			.Str            = rgba_hex(0x800000),
+			.Num            = rgba_hex(0x008080),
+			.Typ            = rgba_hex(0x006666),
+			.Fn             = rgba_hex(0x004080),
+			.Tag            = rgba_hex(0x800080),
+		}
+		th.term_ansi = {
+			0x000000, 0x800000, 0x008000, 0x808000, 0x000080, 0x800080, 0x008080, 0xC0C0C0,
+			0x808080, 0xFF0000, 0x00FF00, 0xFFFF00, 0x0000FF, 0xFF00FF, 0x00FFFF, 0xFFFFFF,
+		}
+	case .Linen_06:
+		th.dark = false
+		th.custom = true
+		th.grain = 0
+		th.surfaces = {
+			0 = rgba_hex(0xFFFFFF, 1.0),
+			1 = rgba_hex(0xD5D9E4, 1.0),
+			2 = rgba_hex(0xF7F7F7, 1.0),
+			3 = rgba_hex(0xFFFFFF, 1.0),
+			4 = rgba_hex(0xFFFFFF, 1.0),
+			5 = rgba_hex(0xDFE1E8, 1.0),
+			6 = rgba_hex(0xFFFFFF, 1.0),
+			7 = rgba_hex(0xFFFFFF, 1.0),
+		}
+		th.border         = rgba_hex(0xC8CBD3)
+		th.border_strong  = rgba_hex(0x8A8D97)
+		th.hover_fill     = Color{0x4F / 255.0, 0x8A / 255.0, 0xF2 / 255.0, 0x1F / 255.0}
+		th.active_fill    = Color{0x4F / 255.0, 0x8A / 255.0, 0xF2 / 255.0, 0x38 / 255.0}
+		th.pressed_fill   = Color{0x4F / 255.0, 0x8A / 255.0, 0xF2 / 255.0, 0x38 / 255.0}
+		th.text           = rgba_hex(0x000000)
+		th.text_secondary = rgba_hex(0x313131)
+		th.text_muted     = rgba_hex(0x5E6168)
+		th.primary_bg     = rgba_hex(0x2260DD)
+		th.primary_fg     = rgba_hex(0xFFFFFF)
+		th.focus_ring     = sp.focus_halo
+		th.backdrop       = Color{0, 0, 0, 0.28}
+		th.tooltip_bg     = rgba_hex(0x161616)
+		th.tooltip_fg     = rgba_hex(0xFFFFFF)
+		th.status_active  = rgba_hex(0x007400)
+		th.status_waiting = rgba_hex(0xAC5944)
+		th.status_ready   = rgba_hex(0x5E6168)
+		th.tok = {
+			.Selection      = sp.text_sel_bg,
+			.Term_Selection = sp.text_sel_bg,
+			.Link           = rgba_hex(0x2F5BC4),
+			.Kw             = rgba_hex(0xAA0D91),
+			.Str            = rgba_hex(0xC41A16),
+			.Num            = rgba_hex(0x1C00CF),
+			.Typ            = rgba_hex(0x5C2699),
+			.Fn             = rgba_hex(0x26474B),
+			.Tag            = rgba_hex(0x643820),
+		}
+		th.term_ansi = {
+			0x000000, 0xC01216, 0x024E10, 0x643820, 0x385487, 0x5C2699, 0x26474B, 0x5E6168,
+			0x6C6C6C, 0xC41A16, 0x007400, 0xAC5944, 0x2F5BC4, 0xAA0D91, 0x3F6E74, 0x1C1C1C,
+		}
+	case .Blades_05:
+		th.dark = false
+		th.custom = true
+		th.grain = 0
+		th.surfaces = {
+			0 = rgba_hex(0xE5E5E5, 1.0),
+			1 = rgba_hex(0x46993B, 1.0),
+			2 = rgba_hex(0xD4E7D1, 1.0),
+			3 = rgba_hex(0xDFECDC, 1.0),
+			4 = rgba_hex(0xCBE2C8, 1.0),
+			5 = rgba_hex(0xD4E7D1, 1.0),
+			6 = rgba_hex(0xDFECDC, 1.0),
+			7 = rgba_hex(0xDFECDC, 1.0),
+		}
+		th.border         = rgba_hex(0x4A7C41)
+		th.border_strong  = rgba_hex(0x3F7036)
+		th.hover_fill     = Color{0xF4 / 255.0, 0xF4 / 255.0, 0xF4 / 255.0, 0x4D / 255.0}
+		th.active_fill    = sp.selection_bot
+		th.pressed_fill   = Color{0xF4 / 255.0, 0xF4 / 255.0, 0xF4 / 255.0, 0x80 / 255.0}
+		th.text           = rgba_hex(0x001500)
+		th.text_secondary = rgba_hex(0x041C02)
+		th.text_muted     = rgba_hex(0x163612)
+		th.primary_bg     = rgba_hex(0x44A834)
+		th.primary_fg     = rgba_hex(0xFFFFFF)
+		th.focus_ring     = sp.focus_halo
+		th.backdrop       = Color{0, 0, 0, 0.28}
+		th.tooltip_bg     = rgba_hex(0x223620)
+		th.tooltip_fg     = rgba_hex(0xF5F5F5)
+		th.status_active  = rgba_hex(0x2C5E21)
+		th.status_waiting = rgba_hex(0x6E4503)
+		th.status_ready   = rgba_hex(0x0D5384)
+		th.tok = {
+			.Selection      = sp.text_sel_bg,
+			.Term_Selection = sp.text_sel_bg,
+			.Link           = rgba_hex(0x002052),
+			.Kw             = rgba_hex(0x593C8C),
+			.Str            = rgba_hex(0x7B4312),
+			.Num            = rgba_hex(0xA11218),
+			.Typ            = rgba_hex(0x0D5384),
+			.Fn             = rgba_hex(0x24511A),
+			.Tag            = rgba_hex(0x6E4C04),
+		}
+		th.term_ansi = {
+			0x001500, 0xB40E1C, 0x386A2F, 0x875307, 0x0D5C9E, 0x734AA8, 0x2B5E7D, 0x665C65,
+			0x595959, 0xB00D22, 0x3D6936, 0x8B5028, 0x306090, 0x634792, 0x105D89, 0x363638,
+		}
 	}
+}
+
+@(private = "file")
+BLADES_FONT_REGULAR := #load("../assets/fonts/Monda-Regular.ttf")
+@(private = "file")
+BLADES_FONT_BOLD := #load("../assets/fonts/Monda-Bold.ttf")
+@(private = "file")
+g_blades_fonts_loaded := false
+
+skin_ensure_blades_fonts :: proc() {
+	if g_blades_fonts_loaded do return
+	g_blades_fonts_loaded = true
+	_ = diri_os_add_ui_font(raw_data(BLADES_FONT_REGULAR), i32(len(BLADES_FONT_REGULAR)))
+	_ = diri_os_add_ui_font(raw_data(BLADES_FONT_BOLD), i32(len(BLADES_FONT_BOLD)))
 }
 
 @(private = "file")
@@ -622,8 +996,15 @@ g_synced_skin_hide_tl := false
 @(private = "file")
 g_synced_skin_init := false
 
+@(private = "file")
+g_synced_bubble: Skin_Bubble_Style
+
 // Pushes skin-level platform state (UI font, custom/hidden traffic lights) only on change.
 skin_sync_platform :: proc(sp: Skin_Spec) {
+	if g_synced_bubble != sp.bubble_style { // a reply on a balloon is taller: measure the chats again
+		g_synced_bubble = sp.bubble_style
+		chat_height_ui_rev_bump()
+	}
 	want_hide := sp.caption_bar_h > 0.5
 	want_tl := !want_hide && sp.traffic_style != .Native_OS
 	same_font := len(sp.ui_font) == g_synced_skin_font_len && string(g_synced_skin_font[:g_synced_skin_font_len]) == sp.ui_font
@@ -634,6 +1015,7 @@ skin_sync_platform :: proc(sp: Skin_Spec) {
 	g_synced_skin_init = true
 	if !same_font do ui_font_gen_bump()
 	when !ODIN_TEST {
+		if sp.id == .Blades_05 do skin_ensure_blades_fonts()
 		families := sp.ui_font
 		when ODIN_OS != .Darwin { // one family there: the last, which is the one most likely installed
 			families = strings.trim_space(families[strings.last_index_byte(families, ',') + 1:])
@@ -646,6 +1028,398 @@ skin_sync_platform :: proc(sp: Skin_Spec) {
 }
 
 // ── Procedural Skin Drawing Primitives ───────────────────────────────────────
+
+// iOS 6 materials: `ios6_shade` in shader.metal and plat/quad.shader, picked by uv.x.
+IOS6_LINEN   :: f32(20.0)
+IOS6_BAR     :: f32(21.0)
+IOS6_BUTTON  :: f32(22.0)
+IOS6_TRACK   :: f32(23.0)
+IOS6_BALLOON :: f32(24.0)
+IOS6_ALERT   :: f32(25.0)
+IOS6_WEAVE   :: f32(0.017) // how far a thread strays from the cloth's colour
+IOS6_TAIL    :: f32(8.0)   // room beside a balloon for its tail
+IOS6_FACE_HI :: Color{0xFD / 255.0, 0xFD / 255.0, 0xFE / 255.0, 1.0}
+IOS6_FACE_LO :: Color{0xD2 / 255.0, 0xD4 / 255.0, 0xDB / 255.0, 1.0}
+
+skin_draw_ios6 :: proc(dl: ^Draw_List, r: Rect, mode, param: f32, hi, lo: Color, radius: f32 = 0, amount: f32 = 0) {
+	if r.w <= 0 || r.h <= 0 do return
+	draw_push(dl, Quad{
+		x = r.x, y = r.y, w = r.w, h = r.h,
+		r = hi[0], g = hi[1], b = hi[2], a = hi[3],
+		border_r = lo[0], border_g = lo[1], border_b = lo[2], border_a = lo[3],
+		corner_radius = radius,
+		border_width = amount,
+		shadow_blur = mode == IOS6_BALLOON ? IOS6_TAIL : 0,
+		kind = mode == IOS6_BALLOON ? QUAD_SKIN_INSET_WELL : QUAD_SKIN_SURFACE,
+		u0 = mode, v0 = param, u1 = mode, v1 = param,
+	})
+}
+
+// The iPad's popover: a dark glossy frame around a plain page. The frame is outside `r`, so the
+// content keeps its layout.
+@(private = "file")
+skin_draw_ios6_popover :: proc(dl: ^Draw_List, r: Rect, th: ^Theme, level: int, rad, alpha: f32) {
+	f := rect_inset(r, -5.0)
+	draw_shadow(dl, f, rad + 4.0, 16.0, 7.0, Color{0, 0, 0, 0.42 * alpha})
+	skin_draw_ios6(dl, f, IOS6_BUTTON, 0, rgba_hex(0x59627A, 0.97 * alpha), rgba_hex(0x111A2E, 0.97 * alpha), rad + 4.0)
+	bg := surface_color(th, level)
+	bg[3] *= alpha
+	draw_rect(dl, r, bg, rad, Color{0, 0, 0, 0.55 * alpha}, 1.0)
+}
+
+skin_has_balloons :: #force_inline proc(th: ^Theme) -> bool {
+	return theme_skin(th).bubble_style == .Balloon
+}
+
+SKIN_BALLOON_R :: f32(14.0)
+
+// A message's corner radius, for what draws or carries one.
+skin_bubble_radius :: #force_inline proc(th: ^Theme, fallback: f32) -> f32 {
+	sp := theme_skin(th)
+	if sp.id == .Default do return fallback
+	return sp.bubble_style == .Balloon ? SKIN_BALLOON_R : min(8.0, sp.card_radius)
+}
+
+// One of the person's messages.
+skin_draw_user_bubble :: proc(dl: ^Draw_List, r: Rect, th: ^Theme) -> bool {
+	sp := theme_skin(th)
+	if sp.id == .Default do return false
+	rad := skin_bubble_radius(th, 0)
+	if sp.bubble_style == .Balloon {
+		skin_draw_ios6(dl, r, IOS6_BALLOON, 0, sp.user_bubble_bg, sp.user_bubble_border, rad, 1.0)
+		return true
+	}
+	if sp.chrome_material == .Blades {
+		blades_draw_box(dl, r, sp.card_radius, sp.user_bubble_bg, th) // skin_blades.odin
+		return true
+	}
+	draw_rect(dl, r, sp.user_bubble_bg, rad, sp.user_bubble_border, 1.0)
+	if sp.chrome_material == .Aero_Glass && r.w > 6 && r.h > 6 {
+		draw_rect(dl, rect_inset(r, 1.0), Color{}, max(0, rad - 1.0), Color{1, 1, 1, 0.85}, 1.0)
+	}
+	return true
+}
+
+SKIN_REPLY_PAD_X :: f32(14.0) // how far a reply's balloon reaches past its words
+SKIN_REPLY_MARK  :: f32(12.0) // the agent's mark moves out by this, clear of the balloon and its tail
+SKIN_REPLY_META_GAP :: f32(5.0) // from a balloon down to its hover row
+SKIN_REPLY_PAD_T :: f32(10.0)
+SKIN_REPLY_PAD_B :: f32(2.0) // the words end with a line's gap of their own
+
+// The room a reply's balloon takes above its words and below them. 0 without balloons.
+skin_reply_pad :: #force_inline proc(th: ^Theme) -> (top, bot: f32) {
+	if !skin_has_balloons(th) do return 0, 0
+	return SKIN_REPLY_PAD_T, SKIN_REPLY_PAD_B
+}
+
+// A one-line reply's balloon is as wide as its words; a longer one's takes the column.
+skin_reply_words_w :: proc(text: string, col_w, pt: f32, th: ^Theme) -> f32 {
+	if !skin_has_balloons(th) || len(text) > 200 || strings.contains_any(text, "\n`|$") do return col_w
+	return min(col_w, measure_text(text, pt, .Regular) + 4.0)
+}
+
+// A reply's balloon goes under words that are not laid out yet: keep a quad for it, then fill it in.
+skin_reply_balloon_begin :: proc(dl: ^Draw_List, th: ^Theme) -> i32 {
+	if dl == nil || !skin_has_balloons(th) do return -1
+	q := dl.count
+	draw_push(dl, Quad{x = dl.clip.x, y = dl.clip.y, w = 1, h = 1}) // inside the clip, or it is dropped
+	return dl.count > q ? q : -1
+}
+
+skin_reply_balloon_end :: proc(dl: ^Draw_List, q: i32, words: Rect, th: ^Theme) {
+	if q < 0 || dl == nil || q >= dl.count do return
+	sp := theme_skin(th)
+	r := Rect{words.x - SKIN_REPLY_PAD_X, words.y - SKIN_REPLY_PAD_T, words.w + SKIN_REPLY_PAD_X * 2, words.h + SKIN_REPLY_PAD_T + SKIN_REPLY_PAD_B}
+	b := &dl.quads[q]
+	b.x, b.y, b.w, b.h = r.x, r.y, r.w, r.h
+	b.r, b.g, b.b, b.a = sp.reply_bubble_bg[0], sp.reply_bubble_bg[1], sp.reply_bubble_bg[2], sp.reply_bubble_bg[3]
+	b.border_r, b.border_g, b.border_b, b.border_a = sp.reply_bubble_border[0], sp.reply_bubble_border[1], sp.reply_bubble_border[2], sp.reply_bubble_border[3]
+	b.corner_radius, b.border_width, b.shadow_blur = SKIN_BALLOON_R, 1.0, IOS6_TAIL
+	b.kind, b.u0, b.v0, b.u1, b.v1 = QUAD_SKIN_INSET_WELL, IOS6_BALLOON, 1.0, IOS6_BALLOON, 1.0
+}
+
+SKIN_GROUP_PAD :: f32(14.0) // how far a group reaches past its rows' words
+
+// A ruled skin sets a page's rows on one white card. Like a reply's balloon, it is under rows whose
+// height is known only once they are drawn.
+skin_group_begin :: proc(dl: ^Draw_List, th: ^Theme) -> i32 {
+	if !skin_has_ruled_lists(th) do return -1
+	q := dl.count
+	draw_push(dl, Quad{x = dl.clip.x, y = dl.clip.y, w = 1, h = 1})
+	return dl.count > q ? q : -1
+}
+
+skin_group_end :: proc(dl: ^Draw_List, q: i32, rows: Rect, th: ^Theme) {
+	if q < 0 || q >= dl.count do return
+	bg, edge := surface_color(th, 3), th.border_strong
+	b := &dl.quads[q]
+	b.x, b.y, b.w, b.h = rows.x - SKIN_GROUP_PAD, rows.y - 8.0, rows.w + SKIN_GROUP_PAD * 2, rows.h + 1.0
+	b.r, b.g, b.b, b.a = bg[0], bg[1], bg[2], bg[3]
+	b.border_r, b.border_g, b.border_b, b.border_a = edge[0], edge[1], edge[2], edge[3] * 0.8
+	b.corner_radius, b.border_width = theme_skin(th).card_radius, 1.0
+}
+
+// A small question's panel. iOS 6 asks on dark blue glass, so what goes on it is drawn with the
+// theme this returns. `opaque`: nothing from behind may show through.
+skin_draw_alert :: proc(dl: ^Draw_List, r: Rect, th: ^Theme, opaque: bool = false) -> ^Theme {
+	rad := skin_surface_radius(th, 5, 16.0)
+	if theme_skin(th).chrome_material != .IOS6_Linen {
+		if opaque {
+			under := th.surfaces[0]
+			under.a = 1
+			draw_rect(dl, r, under, rad)
+		}
+		draw_surface(dl, r, 5, 16.0, th, 3)
+		return th
+	}
+	glass := new_clone(th^, context.temp_allocator)
+	glass.dark = true
+	glass.text = Color{1, 1, 1, 1}
+	glass.text_secondary = Color{1, 1, 1, 0.92}
+	glass.text_muted = Color{1, 1, 1, 0.70}
+	glass.hover_fill = Color{0, 0, 0, 0.28} // a well for a command
+	draw_shadow(dl, r, rad, 22.0, 9.0, Color{0, 0, 0, 0.50})
+	skin_draw_ios6(dl, r, IOS6_ALERT, 0, rgba_hex(0x142346, opaque ? 1.0 : 0.93), rgba_hex(0xD7D8E2), max(rad, 10.0))
+	return glass
+}
+
+skin_on_alert :: #force_inline proc(th: ^Theme) -> bool {
+	return th.dark && theme_skin(th).chrome_material == .IOS6_Linen
+}
+
+// One line on that panel: centred on iOS 6's, where it is lit from below, else from the left.
+skin_draw_alert_line :: proc(dl: ^Draw_List, text: string, r: Rect, pt: f32, col: Color, style: Font_Style, th: ^Theme) {
+	if !skin_on_alert(th) {
+		draw_text_ellipsized(dl, text, r.x, r, r.w, pt, col, style)
+		return
+	}
+	style := style == .Medium ? Font_Style.Bold : style
+	x := r.x + max(0, r.w - measure_text(text, pt, style)) * 0.5
+	draw_text_ellipsized(dl, text, x, Rect{r.x, r.y - 1.0, r.w, r.h}, r.w, pt, Color{0, 0, 0, 0.55}, style)
+	draw_text_ellipsized(dl, text, x, r, r.w, pt, col, style)
+}
+
+// Its two answers: side by side at the right, or on iOS 6 sharing the whole width.
+skin_alert_buttons :: proc(r: Rect, no, ok: string, th: ^Theme) -> (no_r, ok_r: Rect) {
+	by := r.y + r.h - 14 - 28
+	if skin_on_alert(th) {
+		w := (r.w - 12 * 2 - 8) * 0.5
+		return Rect{r.x + 12, by - 3, w, 32}, Rect{r.x + 12 + w + 8, by - 3, w, 32}
+	}
+	ok_w := max(72, measure_text(ok, 12.5, .Regular) + 30)
+	no_w := max(72, measure_text(no, 12.5, .Regular) + 30)
+	ok_r = Rect{r.x + r.w - 18 - ok_w, by, ok_w, 28}
+	no_r = Rect{ok_r.x - 8 - no_w, by, no_w, 28}
+	return
+}
+
+// The canvas a chat is read on, where it is more than a flat colour.
+skin_draw_canvas :: proc(dl: ^Draw_List, r: Rect, th: ^Theme) -> bool {
+	sp := theme_skin(th)
+	if sp.chrome_material != .IOS6_Linen do return false
+	skin_draw_ios6(dl, r, IOS6_LINEN, 0, surface_color(th, 1), {}, sp.sheet_radius, IOS6_WEAVE)
+	return true
+}
+
+skin_has_ruled_lists :: #force_inline proc(th: ^Theme) -> bool {
+	return theme_skin(th).list_style == .Ruled
+}
+
+// A sidebar row's highlight: the whole width of the list in a ruled one, else the row itself.
+skin_list_row_rect :: #force_inline proc(th: ^Theme, r: Rect, margin: f32) -> Rect {
+	if !skin_has_ruled_lists(th) do return r
+	return Rect{r.x - margin, r.y - 1.0, r.w + margin * 2, r.h + 2.0}
+}
+
+// A palette's row under its words: the line below it, or the highlight when it is the chosen one. Returns
+// the theme for what goes on it. A dark highlight is drawn here and does not glide, as the words on it
+// are white; skins with a pale one keep draw_fluid_hover's.
+skin_palette_row :: proc(dl: ^Draw_List, r: Rect, margin: f32, sel: bool, th: ^Theme) -> ^Theme {
+	if !sel || !skin_selection_inverts(th) {
+		skin_draw_list_rule(dl, r, margin, th)
+		return th
+	}
+	_ = skin_draw_selection_row(dl, skin_list_row_rect(th, r, margin), r.h * 0.5, th)
+	on := new_clone(th^, context.temp_allocator)
+	on.dark = skin_selection_is_dark_bg(th)
+	on.text = theme_skin(th).selection_fg
+	on.text_secondary = on.text
+	on.text_muted = skin_selection_sub_fg(th, true, on.text)
+	return on
+}
+
+// An agent's mark in a palette's row.
+skin_palette_logo_tint :: proc(id: Logo_Kind, sel: bool, th: ^Theme) -> Color {
+	return sel && skin_selection_inverts(th) ? th.text : agent_logo_tint(id, th)
+}
+
+// A palette is a 50pt bar with a search field over a list. A ruled list starts at the bar.
+skin_palette_list_top :: proc() -> f32 {
+	return active_skin_spec().list_style == .Ruled ? 50.0 : 56.0
+}
+
+// A palette's list fades at its ends, unless its highlight is dark: white words would fade into white.
+skin_palette_fade_push :: proc(dl: ^Draw_List, vp: Rect, offset, content_h: f32, th: ^Theme) -> Scroll_Fade {
+	if skin_selection_inverts(th) do return dl.fade
+	return scroll_fade_push(dl, vp, offset, content_h)
+}
+
+// The list's own place in a palette: a ruled one is inside the panel's rim, others reach over the top.
+skin_palette_clip :: proc(list: Rect) -> Rect {
+	if active_skin_spec().list_style == .Ruled do return Rect{list.x + 1, list.y, list.w - 2, list.h}
+	return Rect{list.x, list.y - 4, list.w, list.h + 4}
+}
+
+// Where the words go in that field.
+skin_palette_input_rect :: proc(panel: Rect) -> Rect {
+	if active_skin_spec().input_style == .IOS6_Field do return Rect{panel.x + 38, panel.y + 7, panel.w - 100, 36}
+	return Rect{panel.x + 38, panel.y + 8, panel.w - 88, 36}
+}
+
+// The page's name in the field, before the words.
+skin_draw_palette_chip :: proc(dl: ^Draw_List, panel: Rect, label: string, w: f32, th: ^Theme) {
+	if r := (Rect{panel.x + 36, panel.y + 15, w, 20}); skin_draw_token(dl, r, false) {
+		draw_text_center(dl, label, r, 11.5, th.text, .Regular)
+	} else if theme_skin(th).input_style == .Aero_Box {
+		draw_rect(dl, r, rgba_hex(0xDCEBFC), 2.0, rgba_hex(0x7DA2CE), 1.0)
+		draw_text_center(dl, label, r, 11.0, rgba_hex(0x1E395B), .Medium)
+	} else {
+		r = Rect{panel.x + 38, panel.y + 15, w, 22}
+		draw_rect(dl, r, th.hover_fill, 11.0, th.border, 1.0)
+		draw_text_center(dl, label, r, 11.5, th.text_secondary, .Medium)
+	}
+}
+
+// A section's name in a palette's list. `r` is the full width of the list.
+skin_draw_palette_section :: proc(dl: ^Draw_List, label: string, r, words: Rect, th: ^Theme) {
+	if skin_draw_section_band(dl, Rect{r.x, r.y + 1.0, r.w, r.h - 2.0}, 0, false, th) {
+		x := r.x + 14
+		draw_text_ellipsized(dl, label, x, Rect{r.x, r.y + 1.0, r.w, r.h}, r.w - 28, 12.0, Color{0, 0, 0, 0.35}, .Semibold)
+		draw_text_ellipsized(dl, label, x, r, r.w - 28, 12.0, Color{1, 1, 1, 1}, .Semibold)
+		return
+	}
+	draw_text_ellipsized(dl, label, words.x, words, words.w, 11.0, th.text_muted, .Medium)
+}
+
+// What an empty list says: in the middle of it when the list is ruled.
+skin_draw_palette_empty :: proc(dl: ^Draw_List, text: string, panel, words: Rect, th: ^Theme) {
+	if skin_has_ruled_lists(th) {
+		draw_text_center(dl, text, Rect{panel.x, panel.y + 50.0, panel.w, panel.h - 50.0}, 15.0, th.text_muted, .Semibold)
+		return
+	}
+	draw_text_ellipsized(dl, text, words.x, words, words.w, 13.0, th.text_muted, .Regular)
+}
+
+skin_draw_list_rule :: proc(dl: ^Draw_List, r: Rect, margin: f32, th: ^Theme) {
+	if !skin_has_ruled_lists(th) do return
+	draw_rect(dl, Rect{r.x - margin, r.y + r.h + 0.5, r.w + margin * 2, 1.0}, Color{0, 0, 0, 0.12})
+}
+
+// A ruled list's section header.
+skin_draw_section_band :: proc(dl: ^Draw_List, r: Rect, margin: f32, hovered: bool, th: ^Theme) -> bool {
+	sp := theme_skin(th)
+	if sp.list_style != .Ruled do return false
+	b := skin_list_row_rect(th, r, margin)
+	k: f32 = hovered ? 0.10 : 0
+	up := proc(c: Color, k: f32) -> Color { return Color{c[0] + (1 - c[0]) * k, c[1] + (1 - c[1]) * k, c[2] + (1 - c[2]) * k, c[3]} }
+	draw_push(dl, skin_gradient_quad(b, up(sp.section_top, k), up(sp.section_bot, k)))
+	draw_rect(dl, Rect{b.x, b.y, b.w, 1.0}, Color{sp.section_top[0] * 0.78, sp.section_top[1] * 0.78, sp.section_top[2] * 0.78, 1.0})
+	draw_rect(dl, Rect{b.x, b.y + 1.0, b.w, 1.0}, Color{1, 1, 1, 0.26})
+	draw_rect(dl, Rect{b.x, b.y + b.h - 1.0, b.w, 1.0}, Color{sp.section_bot[0] * 0.80, sp.section_bot[1] * 0.80, sp.section_bot[2] * 0.80, 1.0})
+	return true
+}
+
+// One segment of a control `skin_draw_segmented_bar` drew at `bar`. iOS 6 joins them: the chosen one is
+// pushed in, the others are the bar itself with a line between.
+skin_draw_segment :: proc(dl: ^Draw_List, bar, r: Rect, first, last, active, hovered: bool, th: ^Theme, radius: f32 = 4.0, gap: f32 = 0) -> bool {
+	sp := theme_skin(th)
+	if sp.button_style != .IOS6_Bezel do return skin_draw_tab(dl, r, active, hovered, th, radius)
+	x0 := first ? bar.x : r.x - gap * 0.5
+	x1 := last ? bar.x + bar.w : r.x + r.w + gap * 0.5
+	if active {
+		old := clip_push(dl, Rect{x0, bar.y, x1 - x0, bar.h + 1.0})
+		_ = skin_draw_tab(dl, bar, true, hovered, th, sp.control_radius)
+		dl.clip = old
+	}
+	if !first do draw_rect(dl, Rect{x0, bar.y + 1.0, 1.0, max(0, bar.h - 2.0)}, rgba_hex(0x7F838D))
+	return true
+}
+
+// A name set as a token in a text, as in Mail's To field. `hot`: pointed at or linked, so chosen.
+skin_draw_token :: proc(dl: ^Draw_List, r: Rect, hot: bool, alpha: f32 = 1.0) -> bool {
+	if active_skin_spec().input_style != .IOS6_Field do return false
+	rad := r.h * 0.5
+	draw_rect(dl, r, hot ? rgba_hex(0x355EFF, alpha) : rgba_hex(0xA1BBEC, alpha), rad)
+	hi := hot ? rgba_hex(0x4F90FF, alpha) : rgba_hex(0xDDE7F8, alpha)
+	lo := hot ? rgba_hex(0x315AFF, alpha) : rgba_hex(0xBCCEF1, alpha)
+	skin_draw_ios6(dl, rect_inset(r, 1.0), IOS6_BAR, 0, hi, lo, max(0, rad - 1.0))
+	return true
+}
+
+skin_token_fg :: proc(hot: bool, fallback: Color) -> Color {
+	if !hot || active_skin_spec().input_style != .IOS6_Field do return fallback
+	return Color{1, 1, 1, fallback[3]}
+}
+
+// The round delete badge at a thumbnail's corner.
+skin_draw_remove_badge :: proc(dl: ^Draw_List, r: Rect, hovered: bool, th: ^Theme) -> bool {
+	if theme_skin(th).button_style != .IOS6_Bezel do return false
+	draw_shadow(dl, r, r.h * 0.5, 4.0, 1.0, Color{0, 0, 0, 0.45})
+	draw_rect(dl, r, hovered ? rgba_hex(0x4A4A4A) : rgba_hex(0x111111), r.h * 0.5, Color{1, 1, 1, 1}, 1.5)
+	draw_ui_icon(dl, .X_Close, r.x + r.w * 0.5, r.y + r.h * 0.5, r.h * 0.56, Color{1, 1, 1, 1})
+	return true
+}
+
+// The small picture at the left of a card, as an app's icon.
+skin_draw_card_icon :: proc(dl: ^Draw_List, r: Rect, th: ^Theme, alpha: f32) -> bool {
+	if theme_skin(th).button_style != .IOS6_Bezel do return false
+	skin_draw_ios6(dl, r, IOS6_BUTTON, 0, rgba_hex(0xFFFFFF, alpha), rgba_hex(0xD6DCE8, alpha), 9.0)
+	return true
+}
+
+// The bar a ruled sidebar's footer is on, down to the end of the clip.
+skin_draw_list_footer :: proc(dl: ^Draw_List, r: Rect, margin: f32, th: ^Theme) -> bool {
+	sp := theme_skin(th)
+	if sp.chrome_material != .IOS6_Linen || sp.list_style != .Ruled do return false
+	b := Rect{r.x - margin, r.y, r.w + margin * 2, dl.clip.y + dl.clip.h - r.y}
+	skin_draw_ios6(dl, b, IOS6_BAR, 0, sp.pinstripe_hi, sp.pinstripe_lo)
+	draw_rect(dl, Rect{b.x, b.y, b.w, 1.0}, sp.divider)
+	draw_rect(dl, Rect{b.x, b.y + 1.0, b.w, 1.0}, Color{1, 1, 1, 0.75})
+	return true
+}
+
+@(private = "file")
+skin_gradient_quad :: proc(r: Rect, top, bot: Color) -> Quad {
+	return Quad{
+		x = r.x, y = r.y, w = r.w, h = r.h,
+		r = top[0], g = top[1], b = top[2], a = top[3],
+		border_r = bot[0], border_g = bot[1], border_b = bot[2], border_a = 1.0,
+		kind = QUAD_SKIN_SURFACE, u0 = 3.0, u1 = 3.0,
+	}
+}
+
+// A switch's width: some skins write ON and OFF in theirs.
+skin_switch_w :: #force_inline proc() -> f32 {
+	return active_skin_spec().button_style == .IOS6_Bezel ? 54.0 : 34.0
+}
+
+// The bar a ruled list's search field and its New button are on, down to the first section.
+skin_draw_list_bar :: proc(dl: ^Draw_List, r: Rect, th: ^Theme) {
+	sp := theme_skin(th)
+	if sp.chrome_material != .IOS6_Linen || sp.list_style != .Ruled || r.h <= 1 do return
+	skin_draw_ios6(dl, r, IOS6_BAR, 0, sp.pinstripe_hi, sp.pinstripe_lo)
+	draw_rect(dl, Rect{r.x, r.y + r.h - 1.0, r.w, 1.0}, sp.divider)
+}
+
+skin_caret_color :: #force_inline proc(th: ^Theme) -> Color {
+	if theme_skin(th).input_style == .IOS6_Field do return rgba_hex(0x426BF2)
+	return Color{th.text[0], th.text[1], th.text[2], 0.80}
+}
+
+skin_title_fg :: #force_inline proc(th: ^Theme, fallback: Color) -> Color {
+	sp := theme_skin(th)
+	return sp.title_fg[3] > 0.01 ? sp.title_fg : fallback
+}
 
 // Crisp pixel-exact 2px chiseled 3D bevel rectangle (raised or sunken, Win95 / NeXTSTEP / Classic).
 skin_draw_bevel_box :: proc(dl: ^Draw_List, r_in: Rect, fill: Color, sp: Skin_Spec, sunken: bool = false, soft: bool = false) {
@@ -703,6 +1477,18 @@ skin_draw_chrome_backdrop :: proc(dl: ^Draw_List, r: Rect, th: ^Theme, radius: f
 			skin_draw_bevel_box(dl, r, bg, sp, sunken = false)
 		} else {
 			draw_rect(dl, r, bg, 0)
+		}
+		return true
+	}
+	if sp.chrome_material == .IOS6_Linen {
+		if border_w > 0 { // a sheet: linen, with a rim
+			skin_draw_ios6(dl, r, IOS6_LINEN, 0, surface_color(th, 5), {}, radius, IOS6_WEAVE)
+			draw_rect(dl, r, Color{}, radius, Color{0, 0, 0, 0.42}, 1.0)
+		} else if r.x <= 0.5 && r.y <= 0.5 && r.h > 260.0 { // the window: what the sidebar's list is on
+			draw_rect(dl, r, surface_color(th, 0))
+		} else {
+			skin_draw_ios6(dl, r, IOS6_BAR, 0, sp.pinstripe_hi, sp.pinstripe_lo)
+			draw_rect(dl, Rect{r.x, r.y + 1.0, r.w, 1.0}, Color{1, 1, 1, 0.80})
 		}
 		return true
 	}
@@ -862,6 +1648,13 @@ skin_draw_titlebar_band :: proc(dl: ^Draw_List, r: Rect, th: ^Theme, round_tl: b
 		draw_bar(dl, bar, sp, win_w, false)
 		return true
 	}
+	if sp.chrome_material == .IOS6_Linen {
+		skin_draw_ios6(dl, r, IOS6_BAR, 0, sp.pinstripe_hi, sp.pinstripe_lo)
+		draw_rect(dl, Rect{r.x, r.y, r.w, 1.0}, Color{1, 1, 1, 0.85})
+		draw_rect(dl, Rect{r.x, r.y + r.h - 1.0, r.w, 1.0}, sp.divider)
+		for a, i in ([3]f32{0.20, 0.09, 0.03}) do draw_rect(dl, Rect{r.x, r.y + r.h + f32(i), r.w, 1.0}, Color{0, 0, 0, a})
+		return true
+	}
 	if sp.chrome_material == .Aero_Glass {
 		if !sp.flush_sheet && sp.sheet_radius > 1.0 && r.y > 1.0 {
 			rad := max(f32(0), sp.sheet_radius - 1.0)
@@ -965,6 +1758,31 @@ skin_draw_button :: proc(
 			return true
 		}
 		skin_draw_bevel_box(dl, r, face, sp, sunken = pressed)
+		return true
+	}
+	if sp.button_style == .IOS6_Bezel {
+		rad := max(min(radius > 0 ? radius : sp.control_radius, r.h * 0.5), 0)
+		if r.w > r.h * 1.3 do rad = min(rad, sp.control_radius) // only the round ones stay round
+		down := pressed ? f32(10.0) : 0.0
+		lift := hovered && !pressed ? f32(0.05) : 0.0
+		up :: #force_inline proc(c: Color, k: f32) -> Color {
+			return Color{c[0] + (1 - c[0]) * k, c[1] + (1 - c[1]) * k, c[2] + (1 - c[2]) * k, c[3]}
+		}
+		if skin_on_alert(th) { // slate glass; the answer that does it is the paler one
+			lo := kind == .Primary ? rgba_hex(0x56628A) : rgba_hex(0x3A4668)
+			hi := kind == .Primary ? rgba_hex(0xBCC1D2) : rgba_hex(0x8E97AF)
+			skin_draw_ios6(dl, r, IOS6_BUTTON, 1.0 + down, up(hi, lift), up(lo, lift), rad)
+			return true
+		}
+		switch kind {
+		case .Primary:
+			lo := up(th.primary_bg, lift)
+			skin_draw_ios6(dl, r, IOS6_BUTTON, 1.0 + down, up(lo, 0.41), lo, rad)
+		case .Toolbar_Icon: // bare glyphs on the bar until they are pointed at
+			if hovered || pressed do skin_draw_ios6(dl, r, IOS6_BUTTON, down, IOS6_FACE_HI, IOS6_FACE_LO, rad)
+		case .Secondary, .Select_Cap:
+			skin_draw_ios6(dl, r, IOS6_BUTTON, down, up(IOS6_FACE_HI, lift * 4), up(IOS6_FACE_LO, lift * 4), rad)
+		}
 		return true
 	}
 	if sp.button_style == .Aero_Split {
@@ -1078,6 +1896,11 @@ skin_draw_input_well :: proc(dl: ^Draw_List, r: Rect, radius: f32, th: ^Theme, f
 		return true
 	}
 	rad := allow_pill ? radius : min(radius, sp.input_radius)
+	if sp.input_style == .IOS6_Field {
+		rim := focused ? sp.focus_halo : th.border_strong
+		skin_draw_ios6(dl, r, IOS6_TRACK, 1.0, rgba_hex(0xFFFFFF), rim, min(rad, r.h * 0.5))
+		return true
+	}
 	draw_push(dl, Quad{
 		x = r.x, y = r.y, w = r.w, h = r.h,
 		r = 1.0, g = 1.0, b = 1.0, a = 1.0,
@@ -1094,6 +1917,12 @@ skin_draw_input_well :: proc(dl: ^Draw_List, r: Rect, radius: f32, th: ^Theme, f
 // Draws a classic OS tooltip (7.css / Windows 7 Aero white-to-lavender-silver gradient + #767676 border + offset shadow).
 skin_draw_tooltip :: proc(dl: ^Draw_List, r: Rect, th: ^Theme, alpha: f32) -> bool {
 	sp := theme_skin(th)
+	if sp.chrome_material == .IOS6_Linen { // the black Cut | Copy | Paste callout
+		hi, lo := rgba_hex(0x6A6A6A, 0.96 * alpha), rgba_hex(0x161616, 0.96 * alpha)
+		draw_shadow(dl, r, sp.tooltip_radius, 5.0, 2.0, Color{0, 0, 0, 0.36 * alpha})
+		skin_draw_ios6(dl, r, IOS6_BUTTON, 1.0, hi, lo, sp.tooltip_radius)
+		return true
+	}
 	if sp.chrome_material != .Aero_Glass do return false
 	rad := sp.tooltip_radius
 	// Exact 7.css [role="tooltip"] drop shadow + crisp vertical #FFFFFF -> #E5E7F1 sheen + #767676 border
@@ -1195,26 +2024,50 @@ skin_draw_dialog_footer :: proc(dl: ^Draw_List, dlg_r: Rect, footer_top_y: f32, 
 	draw_rect(dl, Rect{inner.x, fy + 1.0, inner.w, 1.0}, Color{1.0, 1.0, 1.0, 0.90})
 }
 
-// Draws a clean pale-slate navigation rail fill inside a 2-pane Aero dialog (Settings left rail below header).
+// Whether a dialog with a header (Settings, the command palette, What's new) has it on a bar of its own.
+skin_has_dialog_header :: #force_inline proc(th: ^Theme) -> bool {
+	m := theme_skin(th).chrome_material
+	return m == .Aero_Glass || m == .IOS6_Linen
+}
+
+// How tall that bar is in Settings, and how far what is on it moves for it. 0, 0 without one.
+skin_dialog_header :: proc(sp: Skin_Spec) -> (h, dy: f32) {
+	#partial switch sp.chrome_material {
+	case .Aero_Glass: return 54, 0
+	case .IOS6_Linen: return 44, -8 // a navigation bar
+	}
+	return 0, 0
+}
+
+// The fill of a 2-pane dialog's navigation rail, below its header.
 skin_draw_dialog_rail :: proc(dl: ^Draw_List, dlg_r, rail_r: Rect, th: ^Theme) {
 	sp := theme_skin(th)
-	if sp.chrome_material != .Aero_Glass do return
+	if !skin_has_dialog_header(th) do return
 	inner := rect_inset(dlg_r, 1.0)
 	clip_r := rect_intersect(rail_r, inner)
 	if clip_r.w <= 0 || clip_r.h <= 0 do return
 	rad := max(f32(0), sp.dialog_radius - 1.0)
 	old := clip_push(dl, clip_r)
-	draw_rect(dl, inner, rgba_hex(0xF4F6FA, 1.0), rad)
+	draw_rect(dl, inner, sp.list_style == .Ruled ? surface_color(th, 3) : rgba_hex(0xF4F6FA, 1.0), rad)
 	dl.clip = old
 }
 
-// Draws an exact-height frosted Aero sky-blue glass header band + dialog bevel inside a level-5 modal dialog.
-skin_draw_dialog_aero_header :: proc(dl: ^Draw_List, r: Rect, hdr_h: f32, th: ^Theme) {
+// The header bar across the top of a level-5 dialog: frosted sky-blue glass on Aero, silver on iOS 6.
+skin_draw_dialog_header :: proc(dl: ^Draw_List, r: Rect, hdr_h: f32, th: ^Theme) {
 	sp := theme_skin(th)
-	if sp.chrome_material != .Aero_Glass do return
+	if !skin_has_dialog_header(th) do return
 	radius := sp.dialog_radius
 	hh := min(hdr_h, r.h)
 	hdr_r := Rect{r.x, r.y, r.w, hh}
+	if sp.chrome_material == .IOS6_Linen {
+		// Taller than the bar, so its lower corners stay square under the clip.
+		bar := clip_push(dl, hdr_r)
+		skin_draw_ios6(dl, Rect{r.x + 1.0, r.y + 1.0, max(0, r.w - 2.0), hh + radius}, IOS6_BAR, 0, sp.pinstripe_hi, sp.pinstripe_lo, max(0, radius - 1.0)) // inside the sheet's rim
+		dl.clip = bar
+		draw_rect(dl, Rect{r.x + radius, r.y + 1.0, max(0, r.w - radius * 2), 1.0}, Color{1, 1, 1, 0.85})
+		draw_rect(dl, Rect{r.x + 1.0, r.y + hh - 1.0, max(0, r.w - 2.0), 1.0}, sp.divider)
+		return
+	}
 	old := clip_push(dl, hdr_r)
 	draw_rect(dl, r, rgba_hex(0xF4F6FA, 1.0), radius)
 	draw_push(dl, Quad{
@@ -1237,7 +2090,7 @@ skin_draw_dialog_aero_header :: proc(dl: ^Draw_List, r: Rect, hdr_h: f32, th: ^T
 // Helper for crisp pure-white dialog body fill below the Aero glass header without overwriting rounded dialog corners.
 skin_draw_dialog_white_body :: proc(dl: ^Draw_List, dlg_r, body_r: Rect, th: ^Theme) {
 	sp := theme_skin(th)
-	if sp.chrome_material != .Aero_Glass do return
+	if !skin_has_dialog_header(th) do return
 	rad := max(f32(0), sp.dialog_radius - 1.0)
 	clip_r := rect_intersect(body_r, rect_inset(dlg_r, 1.0))
 	if clip_r.w <= 0 || clip_r.h <= 0 do return
@@ -1257,6 +2110,10 @@ skin_draw_popover_box :: proc(dl: ^Draw_List, r: Rect, th: ^Theme, level: int = 
 		return true
 	}
 	rad := skin_surface_radius(th, level, fallback_r)
+	if sp.chrome_material == .IOS6_Linen && shadow_tier >= 2 {
+		skin_draw_ios6_popover(dl, r, th, level, rad, alpha)
+		return true
+	}
 	if sp.chrome_material == .Blades {
 		if shadow_tier >= 1 do draw_shadow(dl, r, rad, 14.0, 4.0, Color{0, 0, 0, 0.34 * alpha})
 		blades_draw_box(dl, r, rad, surface_color(th, level), th, 0, alpha, level >= 5)
@@ -1305,6 +2162,14 @@ skin_draw_card :: proc(dl: ^Draw_List, r: Rect, th: ^Theme, hovered: bool = fals
 		return true
 	}
 	rad := min(fallback_r, sp.card_radius)
+	if sp.chrome_material == .IOS6_Linen { // a grouped cell, etched into what it is on
+		draw_rect(dl, Rect{r.x, r.y + 1.0, r.w, r.h}, Color{1, 1, 1, 0.85 * alpha}, rad)
+		edge := rgba_hex(0xA6A9B1, alpha)
+		draw_rect(dl, r, edge, rad)
+		lo := hovered ? rgba_hex(0xDCE6F8, alpha) : rgba_hex(0xEEF0F4, alpha)
+		skin_draw_ios6(dl, rect_inset(r, 1.0), IOS6_BAR, 0, Color{1, 1, 1, alpha}, lo, max(0, rad - 1.0))
+		return true
+	}
 	if sp.chrome_material == .Blades {
 		c := surface_color(th, 3)
 		c[3] = hovered ? 0.62 : 0.40
@@ -1326,6 +2191,10 @@ skin_draw_card :: proc(dl: ^Draw_List, r: Rect, th: ^Theme, hovered: bool = fals
 skin_draw_split_group :: proc(dl: ^Draw_List, r: Rect, th: ^Theme) -> bool {
 	sp := theme_skin(th)
 	if sp.id == .Default do return false
+	if sp.list_style == .Ruled { // its rows on one tint, from edge to edge
+		draw_rect(dl, Rect{r.x - SBG_MARGIN, r.y - 1.0, r.w + SBG_MARGIN * 2, r.h + 2.0}, rgba_hex(0xE8EDF6))
+		return true
+	}
 	if sp.chrome_material == .Classic_Bevel {
 		face := sp.chrome_bg[3] > 0.01 ? sp.chrome_bg : surface_color(th, 0)
 		skin_draw_bevel_box(dl, r, face, sp, sunken = true, soft = true)
@@ -1427,6 +2296,11 @@ skin_draw_menu_row :: proc(dl: ^Draw_List, r: Rect, th: ^Theme, active: bool, fa
 skin_draw_toolbar_strip :: proc(dl: ^Draw_List, r: Rect, th: ^Theme) -> bool {
 	sp := theme_skin(th)
 	if sp.chrome_material == .Flat do return false
+	if sp.chrome_material == .IOS6_Linen {
+		skin_draw_ios6(dl, r, IOS6_BAR, 0, sp.pinstripe_hi, sp.pinstripe_lo)
+		draw_rect(dl, Rect{r.x, r.y + r.h - 1.0, r.w, 1.0}, sp.divider)
+		return true
+	}
 	if sp.chrome_material == .Aero_Glass {
 		// Authentic Windows 7 Explorer glossy teal-blue/silver Command Bar (#F1F5FB -> #E4ECF7 + #CCD9EA rule)
 		top_c := rgba_hex(0xF1F5FB)
@@ -1471,6 +2345,11 @@ skin_draw_tab :: proc(dl: ^Draw_List, r: Rect, active, hovered: bool, th: ^Theme
 		return true
 	}
 	rad := radius >= 0 ? radius : r.h * 0.5
+	if sp.button_style == .IOS6_Bezel { // the chosen segment is pushed in
+		if active do skin_draw_ios6(dl, r, IOS6_BUTTON, 10.0, rgba_hex(0x949AA5), rgba_hex(0xA3A9B4), min(rad, sp.control_radius))
+		else do return skin_draw_button(dl, r, min(rad, sp.control_radius), th, .Secondary, hovered, false, -1.0)
+		return true
+	}
 	if active {
 		return skin_draw_button(dl, r, rad, th, .Primary, hovered, false, -1.0)
 	}
@@ -1481,7 +2360,7 @@ skin_draw_tab :: proc(dl: ^Draw_List, r: Rect, active, hovered: bool, th: ^Theme
 skin_tab_fg :: #force_inline proc(th: ^Theme, active, hovered: bool, fallback: Color) -> Color {
 	sp := theme_skin(th)
 	if sp.button_style == .Flat do return fallback
-	if active do return sp.primary_btn_fg
+	if active do return sp.button_style == .IOS6_Bezel ? rgba_hex(0xFFFFFF) : sp.primary_btn_fg
 	return hovered ? th.text : th.text_secondary
 }
 
@@ -1493,6 +2372,7 @@ skin_draw_segmented_bar :: proc(dl: ^Draw_List, r: Rect, th: ^Theme) -> bool {
 		skin_draw_bevel_box(dl, r, sp.chrome_bg[3] > 0.01 ? sp.chrome_bg : surface_color(th, 0), sp, sunken = true, soft = true)
 		return true
 	}
+	if sp.button_style == .IOS6_Bezel do return skin_draw_button(dl, r, sp.control_radius, th, .Secondary, false, false, -1.0)
 	rad := min(r.h * 0.5, 6.0)
 	draw_rect(dl, r, Color{0, 0, 0, 0.04}, rad, Color{0.68, 0.68, 0.70, 0.85}, 1.0)
 	return true
@@ -1581,7 +2461,7 @@ skin_draw_hover_row :: proc(dl: ^Draw_List, r: Rect, radius: f32, th: ^Theme, op
 		return true
 	}
 	if sp.selection_style == .Blades_Light {
-		blades_draw_row_light(dl, r, th, 0.42 * opacity)
+		blades_draw_row_light(dl, r, th, (th.text[0] > 0.5 ? f32(0.24) : f32(0.42)) * opacity)
 		return true
 	}
 	if sp.selection_style == .Aero_Glass_Row {
@@ -1607,7 +2487,7 @@ skin_draw_groove :: proc(dl: ^Draw_List, x, y, w: f32, th: ^Theme) -> bool {
 		if sp.footer_band <= 0.5 do skin_draw_row_rule(dl, x, y, w, th) // the footer band has its own edge
 		return true
 	}
-	line_c := sp.chrome_material == .Classic_Bevel ? sp.bevel_lo_inner : (sp.chrome_material == .Aero_Glass ? Color{0, 0, 0, 0.22} : rgba_hex(0xB4B4B4))
+	line_c := sp.chrome_material == .Classic_Bevel ? sp.bevel_lo_inner : (sp.chrome_material == .Aero_Glass ? Color{0, 0, 0, 0.22} : (sp.chrome_material == .IOS6_Linen ? th.border : rgba_hex(0xB4B4B4)))
 	draw_rect(dl, Rect{x, y, w, 1.0}, line_c)
 	draw_rect(dl, Rect{x, y + 1.0, w, 1.0}, Color{1, 1, 1, 0.90})
 	return true
@@ -1632,8 +2512,7 @@ skin_draw_folder_badge :: proc(dl: ^Draw_List, r: Rect, label: string, th: ^Them
 		blades_push(dl, r, .Button, silver, Color{c[0] * 0.62, c[1] * 0.62, c[2] * 0.62, 1}, {3.5, 0, 0})
 		if len(label) > 0 {
 			lw := measure_text(label, 8.5, .Bold)
-			ink := th.text
-			ink[3] *= alpha
+			ink := Color{0x08 / 255.0, 0x16 / 255.0, 0x08 / 255.0, alpha}
 			draw_text_centered_y(dl, label, r.x + (r.w - lw) * 0.5, r, 8.5, ink, .Bold)
 		}
 		return true
@@ -1652,6 +2531,16 @@ skin_draw_folder_badge :: proc(dl: ^Draw_List, r: Rect, label: string, th: ^Them
 		if len(label) > 0 {
 			lw := measure_text(label, 8.5, .Semibold)
 			draw_text_centered_y(dl, label, r.x + (r.w - lw) * 0.5, r, 8.5, Color{0x12 / 255.0, 0x35 / 255.0, 0x62 / 255.0, alpha}, .Semibold)
+		}
+		return true
+	}
+	if sp.button_style == .IOS6_Bezel { // a small Home screen icon
+		c := th.primary_bg
+		hi := Color{c[0] + (1 - c[0]) * 0.45, c[1] + (1 - c[1]) * 0.45, c[2] + (1 - c[2]) * 0.45, alpha}
+		skin_draw_ios6(dl, r, IOS6_BUTTON, 1.0, hi, Color{c[0], c[1], c[2], alpha}, 3.5)
+		if len(label) > 0 {
+			lw := measure_text(label, 8.5, .Bold)
+			draw_text_centered_y(dl, label, r.x + (r.w - lw) * 0.5, r, 8.5, Color{1, 1, 1, alpha}, .Bold)
 		}
 		return true
 	}
@@ -1872,10 +2761,16 @@ skin_has_classic_selection :: #force_inline proc(th: ^Theme) -> bool {
 }
 
 // True when selected rows sit on a saturated dark background (e.g. Aqua/Win95 blue) and invert glyphs/logos to white.
-// False for Windows 7 Aero where selection is translucent icy-blue (#DCEBFC -> #C1DBFC) with dark ink.
+// False for Windows 7 Aero or Blades 05 where selection is bright with dark ink.
 skin_selection_is_dark_bg :: #force_inline proc(th: ^Theme) -> bool {
 	sp := theme_skin(th)
 	return sp.selection_style != .Pill && sp.selection_fg[0] > 0.5
+}
+
+// True when a selected row flips foreground polarity relative to the surrounding theme (dark bar on a light skin, or bright beam on a dark skin).
+skin_selection_inverts :: #force_inline proc(th: ^Theme) -> bool {
+	sp := theme_skin(th)
+	return sp.selection_style != .Pill && ((sp.selection_fg[0] > 0.5) != th.dark)
 }
 
 // Returns crisp skin-authentic foreground color for selected rows (white for Aqua/Win95, dark ink for Win7 Aero).
@@ -2258,6 +3153,26 @@ skin_draw_switch :: proc(dl: ^Draw_List, r: Rect, on, hov: bool, th: ^Theme) -> 
 			draw_ui_icon(dl, .Check, cx, cy, 11.5, rgba_hex(0x2E4785))
 			draw_ui_icon(dl, .Check, cx + 0.4, cy, 11.5, rgba_hex(0x4A5F97))
 		}
+		return true
+	}
+	if sp.button_style == .IOS6_Bezel {
+		h2 := r.h * 0.5
+		skin_draw_ios6(dl, r, IOS6_TRACK, 0, on ? rgba_hex(0x007FEA) : rgba_hex(0xEEEEEE), on ? rgba_hex(0x2C5F92) : rgba_hex(0x8E8E8E), h2)
+		if r.w >= 48.0 {
+			label := on ? "ON" : "OFF"
+			lw := measure_text(label, 10.5, .Bold)
+			mid := on ? r.x + (r.w - r.h) * 0.5 + 1.5 : r.x + r.h + (r.w - r.h) * 0.5 - 2.0
+			draw_text_centered_y(dl, label, mid - lw * 0.5, r, 10.5, on ? rgba_hex(0xFFFFFF) : rgba_hex(0x6E6E6E), .Bold)
+		}
+		knob := Rect{on ? r.x + r.w - r.h : r.x, r.y, r.h, r.h}
+		draw_shadow(dl, knob, h2, 2.5, 0.5, Color{0, 0, 0, 0.34})
+		draw_push(dl, Quad{
+			x = knob.x, y = knob.y, w = knob.w, h = knob.h,
+			r = 0.80, g = 0.80, b = 0.80, a = 1, border_r = 0.99, border_g = 0.99, border_b = 0.99, border_a = 1,
+			corner_radius = h2, kind = QUAD_SKIN_SURFACE, u0 = IOS6_BAR, u1 = IOS6_BAR,
+		})
+		draw_rect(dl, rect_inset(knob, 1.0), {}, h2 - 1.0, Color{1, 1, 1, hov ? 1.0 : 0.75}, 1.0)
+		draw_rect(dl, knob, {}, h2, rgba_hex(0x7C7C7C), 1.0)
 		return true
 	}
 	rad := r.h * 0.5

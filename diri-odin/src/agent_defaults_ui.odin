@@ -309,7 +309,7 @@ agent_defaults_settings_draw :: proc(dl: ^Draw_List, app: ^App_State, px, y0, pw
 		if logo != .None do draw_agent_logo(dl, logo, px + 7, cy + 11, 13.5, agent_logo_tint(logo, th))
 		draw_text_ellipsized(dl, agent_provider_label(p), px + 23, Rect{px + 23, cy, pw - 70, 22}, pw - 70, 13.5, enabled ? th.text : th.text_muted, .Medium)
 
-		sw_r := Rect{px + pw - 34.0, cy + 1.0, 34.0, 20.0}
+		sw_r := Rect{px + pw - skin_switch_w(), cy + 1.0, skin_switch_w(), 20.0}
 		u.toggle_r[i] = sw_r
 		draw_settings_switch(dl, sw_r, enabled, live_rows && rect_contains(sw_r, mx, my), th)
 		cy += 24
@@ -371,7 +371,7 @@ agent_defaults_settings_draw :: proc(dl: ^Draw_List, app: ^App_State, px, y0, pw
 			row: f32 = 38
 			draw_text_ellipsized(dl, "Suggest next message", px, Rect{px, cy, lbl_w, 20}, lbl_w, 13.0, th.text, .Regular)
 			draw_text_ellipsized(dl, sub, px, Rect{px, cy + 19, lbl_w, 18}, lbl_w, 11.5, th.text_muted, .Regular)
-			sw_r := Rect{px + pw - 34.0, cy + (row - 20.0) * 0.5, 34.0, 20.0}
+			sw_r := Rect{px + pw - skin_switch_w(), cy + (row - 20.0) * 0.5, skin_switch_w(), 20.0}
 			u.suggest_r[i] = sw_r
 			draw_settings_switch(dl, sw_r, on, live_rows && rect_contains(sw_r, mx, my), th)
 			cy += pitch + (row - row_h)
@@ -390,7 +390,7 @@ agent_defaults_settings_draw :: proc(dl: ^Draw_List, app: ^App_State, px, y0, pw
 			if CLAUDE_HAS_SANDBOX {
 				toggle :: proc(dl: ^Draw_List, label, about: string, on: bool, px, pw: f32, cy: ^f32, live: bool, mx, my: f32, th: ^Theme) -> (r: Rect) {
 					draw_rect(dl, Rect{px, cy^ - SETTINGS_GENERAL_GAP, pw, 1}, th.border)
-					r = Rect{px + pw - 34, cy^ + 7, 34, 20}
+					r = Rect{px + pw - skin_switch_w(), cy^ + 7, skin_switch_w(), 20}
 					w := draw_text_ellipsized(dl, label, px, Rect{px, cy^, pw - 50, 34}, pw - 50, 13.0, th.text, .Regular)
 					if live do tip(Rect{px, cy^, w, 34}, about)
 					draw_settings_switch(dl, r, on, live && rect_contains(r, mx, my), th)
@@ -453,7 +453,7 @@ agent_defaults_settings_draw :: proc(dl: ^Draw_List, app: ^App_State, px, y0, pw
 			if idx > 0 do draw_rect(dl, Rect{px, cy - 6, pw, 1}, th.border)
 			on := agent_defaults_acp_enabled(m.id)
 			draw_text_ellipsized(dl, m.label, px, Rect{px, cy, pw - 50, 30}, pw - 50, 13.0, on ? th.text : th.text_muted, .Regular)
-			sw_r := Rect{px + pw - 34.0, cy + 5.0, 34.0, 20.0}
+			sw_r := Rect{px + pw - skin_switch_w(), cy + 5.0, skin_switch_w(), 20.0}
 			draw_settings_switch(dl, sw_r, on, live_rows && rect_contains(sw_r, mx, my), th)
 			u.acp_r[u.acp_n] = sw_r
 			u.acp_ids[u.acp_n] = m.id

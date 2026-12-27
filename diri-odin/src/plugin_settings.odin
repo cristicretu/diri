@@ -706,7 +706,7 @@ list_draw :: proc(dl: ^Draw_List, app: ^App_State, px, y0, pw: f32, th: ^Theme, 
 
 		right := rr.x + rr.w - 12
 		if e.approved {
-			s.switch_r[i] = {right - 34, rr.y + 15, 34, 20}
+			s.switch_r[i] = {right - skin_switch_w(), rr.y + 15, skin_switch_w(), 20}
 			draw_settings_switch(dl, s.switch_r[i], e.enabled, live && rect_contains(s.switch_r[i], mx, my), th)
 			right -= 34
 		} else {

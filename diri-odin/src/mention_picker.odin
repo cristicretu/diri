@@ -375,6 +375,12 @@ draw_mention_autocomplete_popup :: proc(
 		if ry + row_h <= vp_r.y || ry >= vp_r.y + vp_r.h do continue
 		ir := Rect{sr.x + pad, ry, row_w, row_h}
 		mid_y := ir.y + ir.h * 0.5
+		tcol, scol, icol := tcol, scol, icol
+		if i == st.selected && skin_has_classic_selection(th) { // on the skin's own selection colour
+			tcol, icol = skin_selection_fg(th, true, th.text), skin_selection_fg(th, true, th.text)
+			scol = skin_selection_sub_fg(th, true, th.text_muted)
+			tcol[3] *= alpha; icol[3] *= alpha; scol[3] *= alpha
+		}
 		switch &it in c.payload {
 		case Mention_File:
 			p := mention_path(&it)

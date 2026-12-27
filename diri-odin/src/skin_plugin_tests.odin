@@ -8,17 +8,64 @@ import "core:strings"
 import "core:sync"
 import "core:testing"
 
+@(private = "file")
+TEST_CLASSIC_PLUGIN_MANIFEST :: `{
+	"schema_version": 1,
+	"id": "retro-bevel-sample",
+	"name": "Retro Bevel Sample",
+	"version": "1.0.0",
+	"description": "Declarative sample skin plugin for audit and lifecycle tests.",
+	"icon": "laptop",
+	"skin": "skin.json",
+	"permissions": []
+}`
+
+@(private = "file")
+TEST_CLASSIC_PLUGIN_SKIN :: `{
+	"schema_version": 1,
+	"name": "Retro Bevel Sample",
+	"dark": false,
+	"owns_palette": true,
+	"opaque_window": true,
+	"flush_sheet": true,
+	"always_scrollbars": true,
+	"ui_font": "Tahoma",
+	"screensaver": "win95_mystify",
+	"materials": {
+		"chrome": "classic_bevel",
+		"button": "classic_3d_bevel",
+		"input": "classic_sunken",
+		"scrollbar": "classic_3d_track",
+		"progress": "classic_blocks",
+		"selection": "classic_solid",
+		"traffic": "classic_win95"
+	},
+	"radii": { "sheet": 0, "dialog": 0, "menu": 0, "popover": 0, "card": 0, "tooltip": 0, "input": 0, "control": 0, "row": 0, "group": 0, "pane": 0 },
+	"metrics": { "traffic_orb_diam": 16, "idle_logo_alpha": 1.0, "caption_bar_height": 26 },
+	"colors": {
+		"chrome_bg": "#C0C0C0", "canvas_bg": "#FFFFFF", "well_bg": "#F4F4F4",
+		"surface_card": "#C0C0C0", "surface_menu": "#C0C0C0", "surface_dialog": "#C0C0C0",
+		"titlebar_left": "#000080", "titlebar_right": "#000080", "titlebar_fg": "#FFFFFF",
+		"bevel_hi": "#FFFFFF", "bevel_hi_inner": "#DFDFDF", "bevel_lo_inner": "#808080", "bevel_lo": "#000000",
+		"progress_fill": "#000080", "border": "#808080", "border_strong": "#000000", "divider": "#808080",
+		"text": "#000000", "text_secondary": "#1A1A1A", "text_muted": "#4B4B4B",
+		"primary_bg": "#000080", "primary_fg": "#FFFFFF",
+		"selection_top": "#000080", "selection_bot": "#000080", "selection_fg": "#FFFFFF",
+		"tooltip_bg": "#FFFFE1", "tooltip_fg": "#000000"
+	}
+}`
+
 @(test)
 test_skin_plugin_windows95_manifest_and_audit :: proc(t: ^testing.T) {
 	files := [?]Plugin_File{
-		{"manifest.json", #load("../plugins/windows-95-classic/manifest.json")},
-		{"skin.json", #load("../plugins/windows-95-classic/skin.json")},
+		{"manifest.json", transmute([]u8)string(TEST_CLASSIC_PLUGIN_MANIFEST)},
+		{"skin.json", transmute([]u8)string(TEST_CLASSIC_PLUGIN_SKIN)},
 	}
 	m, ok, merr := plugin_files_manifest(files[:])
 	testing.expect(t, ok, merr)
 	defer plugin_manifest_destroy(&m)
-	testing.expect_value(t, m.id, "windows-95-classic")
-	testing.expect_value(t, m.name, "Windows 95 Classic")
+	testing.expect_value(t, m.id, "retro-bevel-sample")
+	testing.expect_value(t, m.name, "Retro Bevel Sample")
 	testing.expect_value(t, m.skin, "skin.json")
 	testing.expect_value(t, m.entry, "")
 	testing.expect_value(t, m.icon, UI_Icon.Laptop)
@@ -32,7 +79,7 @@ test_skin_plugin_windows95_manifest_and_audit :: proc(t: ^testing.T) {
 	spec, pal, pok, perr := skin_plugin_parse(m.id, m.name, files[1].data)
 	testing.expect(t, pok, perr)
 	testing.expect_value(t, spec.id, Skin_Id.Plugin)
-	testing.expect_value(t, spec.name, "Windows 95 Classic")
+	testing.expect_value(t, spec.name, "Retro Bevel Sample")
 	testing.expect_value(t, spec.ui_font, "Tahoma")
 	testing.expect_value(t, spec.owns_palette, true)
 	testing.expect_value(t, spec.opaque_window, true)
@@ -60,7 +107,7 @@ test_skin_plugin_windows95_manifest_and_audit :: proc(t: ^testing.T) {
 
 	// Invalid skin.json must be blocked at audit time before installation.
 	bad_files := [?]Plugin_File{
-		{"manifest.json", #load("../plugins/windows-95-classic/manifest.json")},
+		{"manifest.json", transmute([]u8)string(TEST_CLASSIC_PLUGIN_MANIFEST)},
 		{"skin.json", transmute([]u8)string(`{"materials":{"button":"nope"}}`)},
 	}
 	bad_audit := plugin_audit(bad_files[:], &m)
@@ -135,9 +182,58 @@ test_skin_plugin_expresses_full_aqua :: proc(t: ^testing.T) {
 }
 
 @(test)
+test_skin_plugin_ios6_materials :: proc(t: ^testing.T) {
+	src := `{
+		"name": "Phone", "dark": false, "owns_palette": true, "centered_titles": true,
+		"materials": { "chrome": "ios6_linen", "button": "ios6_bezel", "input": "ios6_field", "bubble": "balloon", "list": "ruled" },
+		"colors": {
+			"text": "#000000", "text_secondary": "#333333", "text_muted": "#606670",
+			"selection_bot": "#3262E2", "active_fill": "#4F8AF238",
+			"reply_bubble_bg": "#E9EAEE", "reply_bubble_border": "#A9ACB4",
+			"section_top": "#909FAA", "section_bot": "#B8C1C8", "title_fg": "#6B727C"
+		}
+	}`
+	spec, pal, ok, err := skin_plugin_parse("phone", "Phone", transmute([]u8)src)
+	testing.expect(t, ok, err)
+	testing.expect_value(t, spec.chrome_material, Skin_Surface_Material.IOS6_Linen)
+	testing.expect_value(t, spec.button_style, Skin_Button_Style.IOS6_Bezel)
+	testing.expect_value(t, spec.input_style, Skin_Input_Style.IOS6_Field)
+	testing.expect_value(t, spec.bubble_style, Skin_Bubble_Style.Balloon)
+	testing.expect_value(t, spec.list_style, Skin_List_Style.Ruled)
+	testing.expect(t, spec.centered_titles)
+	testing.expect_value(t, spec.reply_bubble_bg, rgba_hex(0xE9EAEE))
+	testing.expect_value(t, spec.section_bot, rgba_hex(0xB8C1C8))
+	testing.expect_value(t, spec.title_fg, rgba_hex(0x6B727C))
+	testing.expect(t, abs(pal.active_fill[3] - f32(0x38) / 255.0) < 0.001)
+
+	// A skin that names none of them keeps flat bubbles, inset lists and its titles on the left.
+	plain, _, pok, perr := skin_plugin_parse("plain", "Plain", transmute([]u8)string(`{"name":"Plain"}`))
+	testing.expect(t, pok, perr)
+	testing.expect_value(t, plain.bubble_style, Skin_Bubble_Style.Flat)
+	testing.expect_value(t, plain.list_style, Skin_List_Style.Inset)
+	testing.expect(t, !plain.centered_titles)
+
+	_, _, bad, _ := skin_plugin_parse("bad", "Bad", transmute([]u8)string(`{"name":"Bad","materials":{"bubble":"square"}}`))
+	testing.expect(t, !bad)
+}
+
+@(test)
+test_skin_reply_balloon_room :: proc(t: ^testing.T) {
+	for id in ([3]Skin_Id{.Default, .Mac_OS_X_Aqua, .Windows_7_Aero}) {
+		th := Theme{skin = id}
+		top, bot := skin_reply_pad(&th)
+		testing.expect_value(t, top + bot, f32(0)) // chats stay as tall as they were
+		testing.expect(t, !skin_has_balloons(&th) && !skin_has_ruled_lists(&th))
+		testing.expect_value(t, skin_reply_words_w("Done.", 600, 14, &th), f32(600))
+		r := Rect{12, 40, 200, 30}
+		testing.expect_value(t, skin_list_row_rect(&th, r, 12), r)
+	}
+}
+
+@(test)
 test_skin_plugin_parses_blades_frame_and_fonts :: proc(t: ^testing.T) {
 	src := `{
-		"ui_font": "Convection, Monda",
+		"ui_font": "Monda, Trebuchet MS",
 		"fonts": ["fonts/Monda-Regular.ttf", "fonts/Monda-Bold.ttf"],
 		"materials": {
 			"chrome": "blades", "button": "blades_gloss", "input": "blades_field", "progress": "blades_tube",
@@ -154,7 +250,7 @@ test_skin_plugin_parses_blades_frame_and_fonts :: proc(t: ^testing.T) {
 	testing.expect_value(t, spec.progress_style, Skin_Progress_Style.Blades_Tube)
 	testing.expect_value(t, spec.selection_style, Skin_Selection_Style.Blades_Light)
 	testing.expect_value(t, spec.traffic_style, Skin_Traffic_Style.Blades_Orb)
-	testing.expect_value(t, spec.ui_font, "Convection, Monda")
+	testing.expect_value(t, spec.ui_font, "Monda, Trebuchet MS")
 	testing.expect_value(t, spec.frame_left, 130)
 	testing.expect_value(t, spec.frame_right, 80) // held to its range
 	testing.expect_value(t, spec.footer_band, 0)
@@ -240,31 +336,37 @@ test_skin_plugin_lifecycle_install_disable_fallback :: proc(t: ^testing.T) {
 	}
 
 	skin_plugins_clear()
-	plugins_ensure_builtins()
+	sample_files := []Plugin_File{
+		{"manifest.json", transmute([]u8)string(TEST_CLASSIC_PLUGIN_MANIFEST)},
+		{"skin.json", transmute([]u8)string(TEST_CLASSIC_PLUGIN_SKIN)},
+	}
+	inst := plugin_install_files(sample_files, {source = PLUGIN_FROM_GITHUB, source_url = "https://github.com/acme/retro-bevel-sample"})
+	defer plugin_install_result_destroy(&inst)
+	testing.expect(t, inst.ok, inst.err)
+	aok, aerr := plugin_approve("retro-bevel-sample", inst.entry.tree_sha256)
+	testing.expect(t, aok, aerr)
 	skin_plugins_sync(force = true)
 
-	// Built-in Windows 95 Classic plugin is installed, verified, enabled, and discovered.
-	slot, found := skin_plugin_find("windows-95-classic")
-	testing.expect(t, found && slot > 0, "windows-95-classic must load from built-in plugins")
-	slot_alias, found_alias := skin_plugin_find("win95")
-	testing.expect(t, found_alias && slot_alias == slot, "win95 alias resolves to windows-95-classic")
+	// Installed third-party skin plugin is verified, enabled, and discovered alongside the 6 built-ins.
+	slot, found := skin_plugin_find("retro-bevel-sample")
+	testing.expect(t, found && slot > 0, "installed skin plugin must load")
 
-	// Settings › Appearance › Skin lists Default, Mac OS X Aqua, Windows 7 Aero, and Windows 95 Classic.
+	// Settings › Appearance › Skin lists all 6 built-ins + the installed skin plugin.
 	g_app.skin = .Default
 	g_app.skin_plugin_slot = 0
 	g_app.skin_plugin_len = 0
 	opts: [SETTINGS_SELECT_MAX]string
 	n, cur := settings_select_options(.Skin, .EN, &opts)
-	testing.expect_value(t, n, 4)
+	testing.expect_value(t, n, 7)
 	testing.expect_value(t, cur, 0)
-	testing.expect_value(t, opts[2], "Windows 7 Aero")
-	testing.expect_value(t, opts[3], "Windows 95 Classic")
+	testing.expect_value(t, opts[3], "Glass 09")
+	testing.expect_value(t, opts[6], "Retro Bevel Sample")
 
-	// Select Windows 95 Classic via Settings dropdown.
-	apply_settings_select(&g_app, .Skin, 3)
+	// Select the third-party skin plugin via Settings dropdown.
+	apply_settings_select(&g_app, .Skin, 6)
 	testing.expect_value(t, g_app.skin, Skin_Id.Plugin)
 	testing.expect_value(t, g_app.skin_plugin_slot, slot)
-	testing.expect_value(t, string(g_app.skin_plugin_buf[:g_app.skin_plugin_len]), "windows-95-classic")
+	testing.expect_value(t, string(g_app.skin_plugin_buf[:g_app.skin_plugin_len]), "retro-bevel-sample")
 
 	th := theme_current(&g_app)
 	testing.expect_value(t, th.skin, Skin_Id.Plugin)
@@ -273,12 +375,20 @@ test_skin_plugin_lifecycle_install_disable_fallback :: proc(t: ^testing.T) {
 	testing.expect_value(t, theme_skin(&th).button_style, Skin_Button_Style.Classic_3D_Bevel)
 
 	// Disabling the plugin in Settings › Plugins cleanly falls back to Default without crashing.
-	testing.expect(t, plugin_set_enabled("windows-95-classic", false))
+	testing.expect(t, plugin_set_enabled("retro-bevel-sample", false))
 	skin_plugins_sync(force = true)
 	testing.expect_value(t, skin_plugins_count(), 0)
 	th_after := theme_current(&g_app)
 	testing.expect_value(t, th_after.skin, Skin_Id.Default)
 	testing.expect(t, !skin_is_opaque(&th_after))
+
+	// Legacy saved prefs referencing the retired "windows-95-classic" plugin migrate seamlessly to Classic 95.
+	g_app.skin = .Plugin
+	g_app.skin_plugin_slot = 0
+	g_app.skin_plugin_len = copy(g_app.skin_plugin_buf[:], "windows-95-classic")
+	th_mig := theme_current(&g_app)
+	testing.expect_value(t, th_mig.skin, Skin_Id.Classic_95)
+	testing.expect_value(t, g_app.skin, Skin_Id.Classic_95)
 }
 
 @(test)
@@ -435,8 +545,6 @@ test_skin_plugin_win95_visual_captures :: proc(t: ^testing.T) {
 	skin_plugins_clear()
 	plugins_ensure_builtins()
 	skin_plugins_sync(force = true)
-	slot, ok := skin_plugin_find("windows-95-classic")
-	testing.expect(t, ok && slot > 0, "windows-95-classic plugin loaded")
 
 	testing.expect(t, diri_os_headless_init(2.0, 1.0), "headless Metal init")
 	g_app.onboarding_completed = true
@@ -498,9 +606,9 @@ test_skin_plugin_win95_visual_captures :: proc(t: ^testing.T) {
 	sync_app_from_daemon(&g_app)
 	for ai in 0 ..< g_app.agent_count do if agent_id(&g_app.agents[ai]) == "t-win95-main" do select_agent(&g_app, ai)
 
-	g_app.skin = .Plugin
-	g_app.skin_plugin_slot = slot
-	g_app.skin_plugin_len = copy(g_app.skin_plugin_buf[:], "windows-95-classic")
+	g_app.skin = .Classic_95
+	g_app.skin_plugin_slot = 0
+	g_app.skin_plugin_len = 0
 	diri_os_set_ui_font("Tahoma")
 	themes_bump()
 
@@ -540,23 +648,33 @@ test_skin_plugin_win95_visual_captures :: proc(t: ^testing.T) {
 		split_pane_close(&g_app, 0, 1)
 	}
 
-	// 3. Windows 95 Classic Settings › Appearance + Skin Dropdown showing built-ins + plugin!
+	// 3. Classic 95 Settings › Appearance + Skin Dropdown showing all 6 built-in skins!
 	g_app.settings_tab = .Appearance
 	set_g := compute_settings_geom(&g_app, W, H)
 	_ = behavior_open_overlay(&g_app.beh, Overlay_Layer{id = ID_SETTINGS_DIALOG, kind = .Modal, bounds = set_g.dlg_r})
 	g_app.settings_select = .Skin
 	g_app.settings_select_r = set_g.row_sel_r[0]
-	pr := anchor_popup(set_g.row_sel_r[0], set_g.row_sel_r[0].w, 3 * 32 + 12, W, H)
-	_ = behavior_open_overlay(&g_app.beh, Overlay_Layer{id = ID_SETTINGS_SELECT_MENU, kind = .Dropdown, bounds = pr, trigger_bounds = set_g.row_sel_r[0], roving_count = 3, roving_index = 2})
+	pr := anchor_popup(set_g.row_sel_r[0], set_g.row_sel_r[0].w, 6 * 32 + 12, W, H)
+	_ = behavior_open_overlay(&g_app.beh, Overlay_Layer{id = ID_SETTINGS_SELECT_MENU, kind = .Dropdown, bounds = pr, trigger_bounds = set_g.row_sel_r[0], roving_count = 6, roving_index = 2})
 	render_to(t, png_dir, "win95_settings_skin_dropdown.png", quads, qcap, 500, 300)
 	_, _ = behavior_dismiss_top(&g_app.beh)
-
-	// 4. Windows 95 Classic Settings › Plugins showing built-in Windows 95 Classic skin plugin!
-	g_plugin_set.loaded = false
-	g_plugin_set.drawn = false
-	g_app.settings_tab = .Plugins
-	render_to(t, png_dir, "win95_settings_plugins.png", quads, qcap, 500, 300)
 	_, _ = behavior_dismiss_top(&g_app.beh)
+
+	// 4. Built-in Linen 06 & Blades 05 active chat captures
+	g_app.skin = .Linen_06
+	diri_os_set_ui_font("Helvetica Neue")
+	themes_bump()
+	render_to(t, png_dir, "linen_06_chat.png", quads, qcap, 120, 248)
+
+	g_app.skin = .Blades_05
+	skin_ensure_blades_fonts()
+	diri_os_set_ui_font("Monda, Trebuchet MS")
+	themes_bump()
+	render_to(t, png_dir, "blades_05_chat.png", quads, qcap, 120, 248)
+
+	g_app.skin = .Classic_95
+	diri_os_set_ui_font("Tahoma")
+	themes_bump()
 
 	// 5. Skin-specific screensavers: Windows 95 Mystify & Mac OS X Aqua Flurry!
 	{
@@ -592,5 +710,27 @@ test_skin_plugin_win95_visual_captures :: proc(t: ^testing.T) {
 		g_ss.since = 195.0
 		render_ss(t, png_dir, "aqua_screensaver_flurry.png", quads, qcap)
 		ss_stop(&g_ss, 210.0)
+	}
+}
+
+// The words on a palette's chosen row are the highlight's own: white only where the highlight is dark.
+@(test)
+test_palette_row_words_match_the_highlight :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	quads: [64]Quad
+	for id in ([3]Skin_Id{.Default, .Mac_OS_X_Aqua, .Windows_7_Aero}) {
+		dl := Draw_List{quads = raw_data(quads[:]), cap = i32(len(quads))}
+		th := Theme{skin = id, text = {0, 0, 0, 1}, text_muted = {0.4, 0.4, 0.4, 1}}
+		r := Rect{8, 60, 400, 32}
+		testing.expect(t, skin_palette_row(&dl, r, 8, false, &th) == &th, "other rows keep the theme")
+		on := skin_palette_row(&dl, r, 8, true, &th)
+		if id == .Mac_OS_X_Aqua {
+			testing.expect_value(t, on.text, skin_spec(id).selection_fg)
+			testing.expect(t, on.text_muted[0] > 0.7, "the small words are light too")
+			testing.expect_value(t, dl.count, 1)
+		} else {
+			testing.expect(t, on == &th, "a pale highlight keeps dark words")
+			testing.expect_value(t, dl.count, 0)
+		}
 	}
 }

@@ -3611,11 +3611,13 @@ settings_select_options :: proc(kind: Settings_Select_Kind, loc: Locale, out: ^[
 		return 3, themes_mode_index(&g_app)
 	case .Skin:
 		when !ODIN_TEST do skin_plugins_sync()
-		out[0] = skin_name(.Default)
-		out[1] = skin_name(.Mac_OS_X_Aqua)
-		out[2] = skin_name(.Windows_7_Aero)
-		n := 3
-		cur := g_app.skin == .Mac_OS_X_Aqua ? 1 : (g_app.skin == .Windows_7_Aero ? 2 : 0)
+		builtins := SKIN_BUILTIN_ORDER
+		n := len(builtins)
+		cur := 0
+		for id, i in builtins {
+			out[i] = skin_name(id)
+			if g_app.skin == id do cur = i
+		}
 		for &e, i in g_skin_plugins.entries {
 			if n >= SETTINGS_SELECT_MAX do break
 			out[n] = e.spec.name
@@ -3728,14 +3730,15 @@ apply_settings_select :: proc(app: ^App_State, kind: Settings_Select_Kind, idx: 
 	case .Theme:
 		themes_set_mode_index(app, idx)
 	case .Skin:
-		if idx >= 0 && idx <= 2 {
+		builtins := SKIN_BUILTIN_ORDER
+		if idx >= 0 && idx < len(builtins) {
 			skin_mark_user_chosen()
-			app.skin = Skin_Id(idx)
+			app.skin = builtins[idx]
 			app.skin_plugin_len = 0
 			app.skin_plugin_slot = 0
 			themes_bump()
-		} else if idx >= 3 {
-			slot := u16(idx - 2)
+		} else if idx >= len(builtins) {
+			slot := u16(idx - len(builtins) + 1)
 			if e := skin_plugin_at(slot); e != nil {
 				skin_mark_user_chosen()
 				app.skin = .Plugin
@@ -3847,7 +3850,7 @@ compute_sidebar_geom_in_box :: proc(app: ^App_State, content_x, top_y, full_w, b
 	if clip_r.w < 1.0 do return sg
 
 	sm := size_metrics(app.size_tier)
-	pad_x: f32 = 12.0
+	pad_x := SBG_MARGIN
 	inner_x := content_x + pad_x
 	inner_w := max(80.0, full_w - pad_x * 2)
 
@@ -3920,7 +3923,7 @@ draw_sidebar_agent_row :: proc(
 			draw_rect(dl, r, fill, rad, bdr, 1.0)
 		}
 	} else if sel {
-		if !skin_draw_selection_row(dl, r, rad, th) do draw_rect(dl, r, th.active_fill, rad)
+		if !skin_draw_selection_row(dl, skin_list_row_rect(th, r, SBG_MARGIN), rad, th) do draw_rect(dl, r, th.active_fill, rad)
 	}
 	sel_classic := sel && lifted < 0.01 && skin_has_classic_selection(th)
 
@@ -4085,9 +4088,20 @@ draw_sidebar_contents :: proc(
 		if !sbg_list_hit(sg, mx, my) || sbu_moving(app) || app.sbg.up.press do lmx, lmy = LAYER_AWAY, LAYER_AWAY
 
 		if !is_floating {
-			draw_fluid_hover(dl, &app.sb_hover, th.hover_fill, theme_skin(th).row_radius)
+			draw_fluid_hover(dl, &app.sb_hover, th.hover_fill, theme_skin(th).row_radius, list_margin = SBG_MARGIN, list_w = sg.row_count > 0 ? sg.rows[0].r.w : 0)
 		}
 		drop_rows_draw(dl, sg, app, th) // drop_rows.odin
+		if skin_has_ruled_lists(th) && sg.row_count >= 2 && sg.rows[1].kind == .New_Chat {
+			top := sg.rows[0].r
+			bot := sg.rows[1].r.y + sg.rows[1].r.h + 9.0
+			for h in sg.group_hdr_r[:sg.group_count] do if h.h > 0 && h.y > sg.rows[1].r.y do bot = min(bot, h.y - 1.0)
+			bar_y := min(vp.y, top.y - 8.0) - 8.0 // over the gap above the list too
+			vp_clip := dl.clip
+			dl.clip = lv_old
+			_ = clip_push(dl, Rect{vp.x, vp.y - 8.0, vp.w, vp.h + 8.0})
+			defer dl.clip = vp_clip
+			skin_draw_list_bar(dl, Rect{top.x - SBG_MARGIN, bar_y, top.w + SBG_MARGIN * 2, bot - bar_y}, th)
+		}
 		fast_anim |= sbd_step(app, sg, mx, my, dt) // sidebar_drop_settle.odin
 
 		// 1. Project folder headers, projects with nothing open, "more" rows, Closed (sidebar_g.odin)
@@ -4171,7 +4185,6 @@ draw_sidebar_contents :: proc(
 			sbg_draw_split_map(dl, sg, g, app, th, blocked || is_floating ? -1e6 : lmx, lmy, vp_top, vp_bot) // sidebar_g.odin
 			if gone := g.n > 0 ? sg.sbg.meta[g.ri].fade : 0; gone > 0 do arrive_fade_since(dl, q0, 1 - gone)
 		}
-
 		xm_lights(dl, app, sg, lv_old, th, dt) // christmas.odin
 		dl.fade = sb_fade // lifted rows and the scrollbar stay crisp
 		// 3. Dia-style lifted floating session (when inside sidebar!) OR floating project group rendered ON TOP!
@@ -4189,7 +4202,9 @@ draw_sidebar_contents :: proc(
 	list_th := th // what floats over the list keeps the list's ink
 	foot_th := skin_footer_theme(th, sg.footer_r) // skin_blades.odin
 	th := &foot_th
-	_ = skin_draw_groove(dl, sg.footer_r.x + 8.0, sg.footer_r.y, max(0, sg.footer_r.w - 16.0), th)
+	if !skin_draw_list_footer(dl, sg.footer_r, SBG_MARGIN, th) {
+		_ = skin_draw_groove(dl, sg.footer_r.x + 8.0, sg.footer_r.y, max(0, sg.footer_r.w - 16.0), th)
+	}
 	u_open := behavior_is_open(&app.beh, ID_USAGE_POPOVER)
 	u_hov := !blocked && rect_contains(sg.usage_r, mx, my)
 	if u_hov || u_open {
@@ -4281,16 +4296,17 @@ compute_settings_geom :: proc(app: ^App_State, width, height: f32) -> Settings_G
 	rail_w := SETTINGS_RAIL_W
 	sg.rail_r = Rect{sg.dlg_r.x, sg.dlg_r.y, rail_w, h}
 	sg.pane_r = Rect{sg.dlg_r.x + rail_w, sg.dlg_r.y, max(0, w - rail_w), h}
-	sg.close_r = Rect{sg.dlg_r.x + w - 40, sg.dlg_r.y + 16, 26, 26}
+	_, hdr_dy := skin_dialog_header(active_skin_spec())
+	sg.close_r = Rect{sg.dlg_r.x + w - 40, sg.dlg_r.y + 16 + hdr_dy, 26, 26}
 
 	// In a short window the rows close up, so the last page can always be reached.
 	tabs := 0
 	for tab in Settings_Tab do tabs += int(settings_tab_here(tab))
-	pitch := min(36, (h - 60 - 12) / f32(tabs))
+	pitch := min(36, (h - 60 - hdr_dy - 12) / f32(tabs))
 	nav_h := pitch - (pitch < 30 ? 1 : 4)
 	for tab in Settings_Tab {
 		if !settings_tab_here(tab) do continue
-		ny := sg.rail_r.y + 60 + f32(settings_nav_pos(tab)) * pitch
+		ny := sg.rail_r.y + 60 + hdr_dy + f32(settings_nav_pos(tab)) * pitch
 		if tab == .Help do ny = max(ny, sg.rail_r.y + h - 16 - nav_h)
 		sg.nav_rects[tab] = Rect{sg.rail_r.x + 12, ny, rail_w - 24, nav_h}
 	}
@@ -4400,6 +4416,9 @@ measure_chat_message :: proc(live: ^Store_Thread, mi: int, col_w: f32, sm: Size_
 		cy += sh + (wa.folds ? turn_open_h(&g_app, live, mi, rw) + TP_DONE_GAP : 10.0)
 	}
 	cy += subagents_height(m, live.id, mi, 0, cy, rw, thread_subagents_live(live, mi), th)
+	pad_t, pad_b: f32
+	if len(m.text) > 0 && m.text != STEERED_TEXT && !paged && m.text != TURN_STOPPED_TEXT do pad_t, pad_b = skin_reply_pad(th)
+	cy += pad_t
 	text_y = cy
 	if !turn_pages_folds(m) do cy += turn_stopped_line(nil, m, 0, 0, rw, th, g_app.locale) // turn_pages.odin
 	if len(m.text) > 0 && m.text != STEERED_TEXT && !paged && m.text != TURN_STOPPED_TEXT {
@@ -4408,6 +4427,7 @@ measure_chat_message :: proc(live: ^Store_Thread, mi: int, col_w: f32, sm: Size_
 		cy += words_layout_or_draw_metal(nil, m.text, is_streaming_msg, 0, cy, rw, sm, th, false, "", "", 0, 0, true) + 8.0
 		g_code_wrap_text = 0
 	}
+	cy += pad_b
 	cy += ask_answered_rows(nil, m, 0, cy, rw, th, g_app.locale, true) // ask_ui.odin
 	r_ends := reply_run_ends(live.messages[:], mi, live.id, live.model_id, grp_live)
 	cy += reply_meta_h(r_live || !r_ends)
@@ -4842,9 +4862,9 @@ app_frame :: proc "c" (
 	}
 
 	cmd_w := min(width - 40, 480.0)
-	cmd_h := 52.0 + 10.0 + cmd_list_height() + 12.0
+	cmd_h := cmd_panel_height()
 	cmd_r := Rect{(width - cmd_w) * 0.5, max(56.0, height * 0.18), cmd_w, cmd_h}
-	cmd_input_r := Rect{cmd_r.x + 38, cmd_r.y + 8, cmd_r.w - 88, 36}
+	cmd_input_r := skin_palette_input_rect(cmd_r)
 	folder_palette_layout_input(&g_app, cmd_r, &cmd_input_r)
 	remote_palette_layout_input(&g_app, cmd_r, &cmd_input_r)
 
@@ -7388,9 +7408,9 @@ app_frame :: proc "c" (
 	if behavior_is_open(&g_app.beh, ID_CMD_MENU) {
 		cmd_count = build_command_entries(&g_app, field_str(&g_app.cmd_field), &cmd_entries)
 		behavior_set_roving_count(&g_app.beh, ID_CMD_MENU, i32(cmd_count))
-		cmd_h = 52.0 + 10.0 + cmd_list_height() + 12.0
+		cmd_h = cmd_panel_height()
 		cmd_r = Rect{(width - cmd_w) * 0.5, max(56.0, height * 0.18), cmd_w, cmd_h}
-		cmd_input_r = Rect{cmd_r.x + 38, cmd_r.y + 8, cmd_r.w - 88, 36}
+		cmd_input_r = skin_palette_input_rect(cmd_r)
 		folder_palette_layout_input(&g_app, cmd_r, &cmd_input_r)
 		remote_palette_layout_input(&g_app, cmd_r, &cmd_input_r)
 		behavior_set_overlay_bounds(&g_app.beh, ID_CMD_MENU, cmd_r)
@@ -8180,7 +8200,8 @@ app_frame :: proc "c" (
 			}
 			}
 			// Draw single-pane header ON TOP of the chat stream + top progressive blur strip.
-			if active_si < 0 do _ = skin_draw_titlebar_band(&dl, Rect{sheet.x, sheet.y, sheet.w, hdr_h}, &th) // each pane of a split has its own
+			// In a split this is the new-session pane's page: each pane of a split has its own header.
+			if active_si < 0 do _ = skin_draw_titlebar_band(&dl, Rect{sheet.x, sheet.y, sheet.w, hdr_h}, &th)
 			if !is_home {
 				a := &g_app.agents[g_app.active_agent]
 				bc_x := toolbar_text_x(sheet.x, sb_toggle_r) // toolbar.odin
@@ -8221,9 +8242,12 @@ app_frame :: proc "c" (
 			} else if active_si < 0 {
 				if theme_skin(&th).etched_chrome_text {
 					title_s := "Diri"
-					tw := measure_text(title_s, 13.0, .Regular)
+					centered := theme_skin(&th).centered_titles
+					title_pt: f32 = centered ? 15.5 : 13.0
+					title_st: Font_Style = centered ? .Bold : .Regular
+					tw := measure_text(title_s, title_pt, title_st)
 					tx := sheet.x + (sheet.w - tw) * 0.5
-					skin_draw_etched_text(&dl, title_s, tx, Rect{tx, sheet.y, tw + 4, hdr_h}, tw + 4, 13.0, th.text, .Regular, &th)
+					skin_draw_etched_text(&dl, title_s, tx, Rect{tx, sheet.y, tw + 4, hdr_h}, tw + 4, title_pt, skin_title_fg(&th, th.text), title_st, &th)
 				}
 				_ = privacy_toolbar_draw(&dl, &g_app, toolbar_right(sheet, width, sb_toggle_r), sheet.y, hdr_h, &th, mx, my, blocked) // privacy_mode.odin
 			}
@@ -8551,10 +8575,10 @@ app_frame :: proc "c" (
 				draw_surface(&dl, cr, 5, 16.0, &th, 3)
 			}
 			old := clip_push(&dl, cr)
-			if theme_skin(&th).chrome_material == .Aero_Glass {
-				// Exact 50pt frosted Aero header (matches CMD_LIST_TOP even when 0 results!) + crisp white body + recessed Search well
+			if skin_has_dialog_header(&th) {
+				// Exact 50pt frosted Aero header + crisp white body + recessed Search well
 				skin_draw_dialog_white_body(&dl, cr, Rect{cr.x, cr.y + 50.0, cr.w, max(0, cr.h - 50.0)}, &th)
-				skin_draw_dialog_aero_header(&dl, cr, 50.0, &th)
+				skin_draw_dialog_header(&dl, cr, 50.0, &th)
 				_ = skin_draw_search_pill(&dl, Rect{cmd_r.x + 12, cmd_r.y + 12, max(80, cmd_r.w - 64), 26}, &th, g_app.beh.focused_id == ID_CMD_INPUT)
 			}
 
@@ -8568,45 +8592,46 @@ app_frame :: proc "c" (
 			}
 			draw_text_center(&dl, "Esc", esc_r, 10.5, theme_skin(&th).button_style != .Flat ? th.text : th.text_muted, .Regular)
 			tip(esc_r, tr(g_app.locale, .Tip_Close), "Esc", 0, !is_top)
-			if theme_skin(&th).chrome_material != .Aero_Glass {
+			if !skin_has_dialog_header(&th) {
 				draw_rect(&dl, Rect{cmd_r.x, cmd_r.y + 50, cmd_r.w, 1}, th.border)
 			}
 
 			if cmd_count == 0 {
 				er := Rect{cmd_r.x + 16, cmd_r.y + 58, cmd_r.w - 32, 30}
-				draw_text_ellipsized(&dl, remote_palette_empty_text(&g_app), er.x, er, er.w, 13.0, th.text_muted, .Regular)
+				skin_draw_palette_empty(&dl, remote_palette_empty_text(&g_app), cmd_r, er, &th)
 			} else {
 				list_old := clip_push(&dl, cmd_list_rect(cmd_r))
-				cmd_fade := scroll_fade_push(&dl, cmd_list_rect(cmd_r), g_cmd_layout.scroll, g_cmd_layout.content_h + 4)
+				cmd_fade := skin_palette_fade_push(&dl, cmd_list_rect(cmd_r), g_cmd_layout.scroll, g_cmd_layout.content_h + 4, &th)
 				defer dl.fade = cmd_fade
 				draw_cmd_section_headers(&dl, cmd_r, &th, g_app.locale)
-				draw_fluid_hover(&dl, &g_app.cmd_hover, th.active_fill, 16.0)
+				if !skin_selection_inverts(&th) do draw_fluid_hover(&dl, &g_app.cmd_hover, th.active_fill, 16.0)
 				for row_i in 0 ..< cmd_count {
 					e := cmd_entries[row_i]
 					ir := cmd_row_rect(cmd_r, row_i)
-					if ir.y + ir.h < cmd_r.y + CMD_LIST_TOP - 4 || ir.y > cmd_r.y + CMD_LIST_TOP + cmd_list_height() do continue
+					if vis := cmd_list_rect(cmd_r); ir.y + ir.h < vis.y || ir.y > vis.y + vis.h do continue
 					sel := (ov.roving_index == i32(row_i))
+					row_th := skin_palette_row(&dl, ir, 8.0, sel, &th)
 					icx, icy := ir.x + 16, ir.y + 16
-					icol := sel ? th.text : th.text_muted
+					icol := sel ? row_th.text : row_th.text_muted
 					switch e.kind {
 					case .Open_Message, .Resume_Session:
-						draw_search_cmd_row(&dl, e, ir, sel, &th)
+						draw_search_cmd_row(&dl, e, ir, sel, row_th)
 						continue
 					case .Folder_Path:
-						draw_folder_cmd_row(&dl, e, ir, sel, &th)
+						draw_folder_cmd_row(&dl, e, ir, sel, row_th)
 						continue
 					case .Agent_Item:
-						agents_page_draw_row(&dl, &g_app, e, ir, sel, &th)
+						agents_page_draw_row(&dl, &g_app, e, ir, sel, row_th)
 						continue
 					case .Host_Item:
-						remote_palette_draw_row(&dl, &g_app, e, ir, sel, &th)
+						remote_palette_draw_row(&dl, &g_app, e, ir, sel, row_th)
 						continue
 					case .Select_Agent:
 						ag := &g_app.agents[e.agent_idx]
 						if ag_st := resolve_agent_status(ag); ag_st != .Idle {
-							ambient_anim |= draw_status_indicator(&dl, ag_st, icx, icy, &th, g_app.elapsed_sec, sel)
+							ambient_anim |= draw_status_indicator(&dl, ag_st, icx, icy, row_th, g_app.elapsed_sec, sel)
 						} else if row_kind(ag) == .Terminal {
-							tui_agent_icon_draw(&dl, row_term_agent(ag), icx, icy, icol, &th)
+							tui_agent_icon_draw(&dl, row_term_agent(ag), icx, icy, icol, row_th, sel)
 						} else if row_kind(ag) == .Plugin {
 							draw_ui_icon(&dl, plugin_ui_icon(row_plugin_id(ag)), icx, icy, 13.0, icol)
 						}
@@ -8614,7 +8639,7 @@ app_frame :: proc "c" (
 					case .New_Terminal, .New_Terminal_Split:
 						draw_terminal_icon(&dl, icx, icy, icol, 13.0)
 					case .Launch_Tui:
-						tui_agent_icon_draw(&dl, e.tui_agent, icx, icy, icol, &th)
+						tui_agent_icon_draw(&dl, e.tui_agent, icx, icy, icol, row_th, sel)
 					case .Open_Folder:
 						draw_ui_icon(&dl, .Folder, icx, icy, 13.0, icol)
 					case .Connect_Host:
@@ -8635,9 +8660,9 @@ app_frame :: proc "c" (
 						draw_plus_icon(&dl, icx, icy, icol, 3.8)
 					}
 					sc_w := len(e.shortcut) > 0 ? (measure_text(e.shortcut, 11.0, .Regular) + 16) : 0
-					draw_text_ellipsized(&dl, e.label, ir.x + 32, ir, max(0, ir.w - 44 - sc_w), 13.0, sel ? th.text : th.text_secondary, .Regular)
+					draw_text_ellipsized(&dl, e.label, ir.x + 32, ir, max(0, ir.w - 44 - sc_w), 13.0, sel ? row_th.text : row_th.text_secondary, .Regular)
 					if len(e.shortcut) > 0 {
-						draw_text_right(&dl, e.shortcut, ir, 12, 11.0, th.text_muted, .Regular)
+						draw_text_right(&dl, e.shortcut, ir, 12, 11.0, row_th.text_muted, .Regular)
 					}
 				}
 				dl.clip = list_old
@@ -8658,23 +8683,24 @@ app_frame :: proc "c" (
 			old := clip_push(&dl, dr)
 
 			// Left Navigation Sidebar Rail inside Settings (exact Fluid Functionalism 2-pane!)
-			is_aero_dlg := theme_skin(&th).chrome_material == .Aero_Glass
-			rail_div_y := is_aero_dlg ? set_g.rail_r.y + 54.0 : set_g.rail_r.y
-			rail_div_h := is_aero_dlg ? max(0, set_g.rail_r.h - 54.0) : set_g.rail_r.h
-			if is_aero_dlg {
-				// Clean pale-slate left rail + pure-white right pane below the 54pt frosted Aero Glass header
-				skin_draw_dialog_rail(&dl, dr, Rect{set_g.rail_r.x, set_g.rail_r.y + 54.0, set_g.rail_r.w, max(0, set_g.rail_r.h - 54.0)}, &th)
-				skin_draw_dialog_aero_header(&dl, dr, 54.0, &th)
+			has_hdr := skin_has_dialog_header(&th)
+			hdr_bar_h, hdr_dy := skin_dialog_header(theme_skin(&th))
+			rail_div_y := set_g.rail_r.y + hdr_bar_h
+			rail_div_h := max(0, set_g.rail_r.h - hdr_bar_h)
+			if has_hdr {
+				// The header bar, with the rail under it
+				skin_draw_dialog_rail(&dl, dr, Rect{set_g.rail_r.x, rail_div_y, set_g.rail_r.w, rail_div_h}, &th)
+				skin_draw_dialog_header(&dl, dr, hdr_bar_h, &th)
 			}
 			draw_rect(&dl, Rect{set_g.rail_r.x + set_g.rail_r.w, rail_div_y, 1, rail_div_h}, theme_skin(&th).chrome_material != .Flat ? theme_skin(&th).divider : th.border)
-			skin_draw_etched_text(&dl, tr(g_app.locale, .Settings_Title), set_g.rail_r.x + 20, Rect{set_g.rail_r.x + 20, set_g.rail_r.y + 18, set_g.rail_r.w - 32, 24}, set_g.rail_r.w - 32, 15.0, th.text, theme_skin(&th).etched_chrome_text ? .Semibold : .Medium, &th)
+			skin_draw_etched_text(&dl, tr(g_app.locale, .Settings_Title), set_g.rail_r.x + 20, Rect{set_g.rail_r.x + 20, set_g.rail_r.y + 18 + hdr_dy, set_g.rail_r.w - 32, 24}, set_g.rail_r.w - 32, 15.0, skin_title_fg(&th, th.text), theme_skin(&th).etched_chrome_text ? .Semibold : .Medium, &th)
 
-			draw_fluid_hover(&dl, &g_app.settings_nav_hover, th.hover_fill, theme_skin(&th).row_radius >= 0 ? theme_skin(&th).row_radius : 16.0)
+			draw_fluid_hover(&dl, &g_app.settings_nav_hover, th.hover_fill, theme_skin(&th).row_radius >= 0 ? theme_skin(&th).row_radius : 16.0, list_margin = 12.0)
 			for nr, tab in set_g.nav_rects {
 				if nr.w == 0 do continue
 				sel := tab == g_app.settings_tab
 				if sel {
-					if !skin_draw_selection_row(&dl, nr, nr.h * 0.5, &th) do draw_rect(&dl, nr, th.active_fill, nr.h * 0.5)
+					if !skin_draw_selection_row(&dl, skin_list_row_rect(&th, nr, 12.0), nr.h * 0.5, &th) do draw_rect(&dl, nr, th.active_fill, nr.h * 0.5)
 				}
 				nav_ic := sel ? skin_selection_fg(&th, true, th.text) : th.text_muted
 				nav_tx := sel ? skin_selection_fg(&th, true, th.text) : th.text_secondary
@@ -8694,7 +8720,7 @@ app_frame :: proc "c" (
 
 			px := set_g.pane_r.x + 28
 			pw := max(100.0, set_g.pane_r.w - 56)
-			settings_title_draw(&dl, settings_tab_title(g_app.locale, g_app.settings_tab), px, set_g.pane_r.y + 18, pw - 36, &th, mx, my, is_top) // settings_simple.odin
+			settings_title_draw(&dl, settings_tab_title(g_app.locale, g_app.settings_tab), px, set_g.pane_r.y + 18 + hdr_dy, pw - 36, &th, mx, my, is_top) // settings_simple.odin
 			if sub := settings_tab_subtitle(g_app.settings_tab); len(sub) > 0 do draw_text_ellipsized(&dl, sub, px, Rect{px, set_g.pane_r.y + 44, pw, 20}, pw, 12.5, th.text_muted, .Regular)
 
 			g_app.settings_update_btn_r = {}
@@ -8737,6 +8763,8 @@ app_frame :: proc "c" (
 					_ = clip_push(&dl, g_vp)
 					rows_fade = scroll_fade_push(&dl, g_vp, g_app.settings_scroll.offset, g_app.settings_scroll.content_h)
 				}
+				grouped := tab_scrolls && (g_app.settings_tab != .General || g_set_gen.sub == .None)
+				group_q := grouped ? skin_group_begin(&dl, &th) : -1
 				for ri in 0 ..< set_g.row_count {
 					rk := set_g.row_kinds[ri]
 					sr := set_g.row_sel_r[ri]
@@ -8791,6 +8819,7 @@ app_frame :: proc "c" (
 						case .Backup:         end = backup_settings_draw(&dl, &g_app, px, row_base, pw, g_vp, &th, mx, my, is_top) // machine_backup_ui.odin
 						}
 					}
+					skin_group_end(&dl, group_q, Rect{px, row_base, pw, end - row_base + (g_app.settings_tab == .General ? 14 : 0)}, &th)
 					dl.fade = rows_fade
 					dl.clip = rows_clip
 					sa := &g_app.settings_scroll
@@ -8851,7 +8880,7 @@ app_frame :: proc "c" (
 				}
 				tcol := th.text_secondary
 				if rov && skin_has_classic_selection(&th) {
-					tcol = item.destructive && !skin_selection_is_dark_bg(&th) ? skin_danger(0xC72929) : skin_selection_fg(&th, true, th.text)
+					tcol = item.destructive && !skin_selection_is_dark_bg(&th) ? (th.dark ? rgba_hex(0xA11218) : skin_danger(0xC72929)) : skin_selection_fg(&th, true, th.text)
 				} else if item.destructive {
 					tcol = skin_danger(0xEB6161)
 				} else if rov {

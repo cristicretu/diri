@@ -2818,14 +2818,15 @@ words_layout_or_draw_spans :: proc(
 						}
 					}
 				}
+				b_th := blades_box_theme(th)
 				if typeset {
-					draw_rect(dl, Rect{kr.x, kr.y + 1.0, kr.w, kr.h}, th.border, 4.0)
-					draw_rect(dl, kr, surface_color(th, 1), 4.0, th.border, 1.0)
+					draw_rect(dl, Rect{kr.x, kr.y + 1.0, kr.w, kr.h}, b_th.border, 4.0)
+					draw_rect(dl, kr, surface_color(&b_th, 1), 4.0, b_th.border, 1.0)
 				} else {
-					draw_rect(dl, Rect{kr.x, kr.y + 1.0, kr.w, kr.h}, th.border_strong, 5.5)
-					draw_rect(dl, kr, surface_color(th, th.dark ? 3 : 2), 5.5, th.border_strong, 1.0)
+					draw_rect(dl, Rect{kr.x, kr.y + 1.0, kr.w, kr.h}, b_th.border_strong, 5.5)
+					draw_rect(dl, kr, surface_color(&b_th, b_th.dark ? 3 : 2), 5.5, b_th.border_strong, 1.0)
 				}
-				draw_text_center(dl, sp.text, kr, kpt, th.text, kstyle)
+				draw_text_center(dl, sp.text, kr, kpt, b_th.text, kstyle)
 				if wi != nil do wi.cur_start = run_start
 				words_record_run(wi, kr, sp.text, kpt, kstyle)
 			}
@@ -3177,6 +3178,8 @@ draw_words_code_block :: proc(
 	nth: int = 0, // which block of the text: blocks that start alike scroll on their own
 	wkey: u64 = 0, // code_wrap_key (words_code.odin); 0 = no Wrap
 ) -> (copy_btn_r: Rect) {
+	b_th := blades_box_theme(th)
+	th := &b_th
 	draw_surface(dl, r, 2, 12.0, th, 0)
 	old := clip_push(dl, r)
 	defer dl.clip = old
@@ -3385,14 +3388,16 @@ words_layout_or_draw_whole :: proc(
 			run0 := wi != nil ? wi.run_count : 0
 			v_wide := (in_quote || blk.list_indent > 0) ? Words_Wide{left = bx, right = wide.right} : wide
 			v_opens := (first && bi == 0) || in_quote || blk.list_indent > 0
-			vh := visual_layout_or_draw(dl, clines, blk.fence_open, bx, y, bw, sm, th, copied, copy_lbl, copied_lbl, mx, my, blocked, wi, sel, v_wide, v_opens)
+			b_th := blades_box_theme(th)
+			vh := visual_layout_or_draw(dl, clines, blk.fence_open, bx, y, bw, sm, &b_th, copied, copy_lbl, copied_lbl, mx, my, blocked, wi, sel, v_wide, v_opens)
 			if dl != nil && wi != nil && wi.run_count > run0 do words_record_whole(wi, Rect{bx, y, bw, vh - 12.0}, run0, at + blk.at, false, "")
 			y_content_end = y + vh
 			y += vh
 
 		case .Mermaid:
 			clines := doc.code_lines[blk.line_start:blk.line_start + blk.line_count]
-			mh := mermaid_layout_or_draw(dl, clines, blk.fence_open, bx, y, bw, sm, th, copied, copy_lbl, copied_lbl, mx, my, blocked, wi)
+			b_th := blades_box_theme(th)
+			mh := mermaid_layout_or_draw(dl, clines, blk.fence_open, bx, y, bw, sm, &b_th, copied, copy_lbl, copied_lbl, mx, my, blocked, wi)
 			y_content_end = y + mh
 			y += mh
 
@@ -3445,22 +3450,23 @@ words_layout_or_draw_whole :: proc(
 			box_h := max(58.0, masc + mdesc + 32.0)
 			if dl != nil {
 				mr := Rect{bx, y, bw, box_h}
-				draw_surface(dl, mr, 2, 12.0, th, 0)
+				b_th := blades_box_theme(th)
+				draw_surface(dl, mr, 2, 12.0, &b_th, 0)
 				old := clip_push(dl, mr)
 				// Center the 2D rendered LaTeX equation cleanly inside the card!
 				mx_draw := bx + max(16.0, (bw - mw) * 0.5)
 				base_y := y + (box_h - (masc + mdesc)) * 0.5 + masc
-				math_draw_node(dl, mroot, mx_draw, base_y, mpt, body_col)
+				math_draw_node(dl, mroot, mx_draw, base_y, mpt, b_th.text)
 				// Subtle Copy LaTeX button in top-right corner
 				mkey := visual_block_key({blk.url})
 				lbl := copied || words_is_copied(wi, mkey, y + 6.0) ? copied_lbl : copy_lbl
 				btn_w := max(48.0, measure_text(lbl, 11.0, .Regular) + 16.0)
 				cbtn := Rect{bx + bw - btn_w - 8.0, y + 6.0, btn_w, 22.0}
 				hov := !blocked && rect_contains(cbtn, mx, my)
-				draw_ff_button(dl, cbtn, lbl, .Ghost, th, .Compact, hov, false, false)
+				draw_ff_button(dl, cbtn, lbl, .Ghost, &b_th, .Compact, hov, false, false)
 				words_record_copy(wi, cbtn, blk.url, mkey)
 				words_record_run(wi, Rect{mx_draw, y + 10.0, mw, box_h - 20.0}, blk.url, 13.0, .Regular)
-				copy_sheen_card(dl, wi, mr, 12.0, mkey, y + 6.0, th) // copy_sheen.odin
+				copy_sheen_card(dl, wi, mr, 12.0, mkey, y + 6.0, &b_th) // copy_sheen.odin
 				dl.clip = old
 			}
 			y_content_end = y + box_h
@@ -3509,11 +3515,12 @@ words_layout_or_draw_whole :: proc(
 					card_h: f32 = 42.0
 					cr := Rect{bx, y, bw, card_h}
 					if dl != nil {
-						draw_surface(dl, cr, 2, 10.0, th, 0)
-						lcol := theme_tok(th, .Link)
+						b_th := blades_box_theme(th)
+						draw_surface(dl, cr, 2, 10.0, &b_th, 0)
+						lcol := theme_tok(&b_th, .Link)
 						tag := (st == 0) ? "Loading image…" : video ? "Video ↗" : "Image ↗"
-						draw_text_ellipsized(dl, tag, bx + 12.0, cr, 104.0, 11.5, (st == 0) ? th.text_muted : lcol, .Medium)
-						draw_text_ellipsized(dl, alt_lbl, bx + 114.0, cr, max(40.0, bw - 126.0), 12.0, th.text_secondary, .Regular)
+						draw_text_ellipsized(dl, tag, bx + 12.0, cr, 104.0, 11.5, (st == 0) ? b_th.text_muted : lcol, .Medium)
+						draw_text_ellipsized(dl, alt_lbl, bx + 114.0, cr, max(40.0, bw - 126.0), 12.0, b_th.text_secondary, .Regular)
 						words_record_link(wi, cr, blk.url)
 					}
 					y_content_end = y + card_h
@@ -3740,10 +3747,16 @@ words_layout_or_draw_whole :: proc(
 
 			// 3. Draw rounded table surface, header tint, crisp grid hairlines, and rich inline spans!
 			if dl != nil {
+				t_th := blades_box_theme(th)
+				tth := &t_th
 				tr := Rect{tbl_x, y, vis_w, tbl_h}
 				run0 := wi != nil ? wi.run_count : 0
 				defer if wi != nil && wi.run_count > run0 do words_record_whole(wi, tr, run0, at + blk.at, false, cgo_begins(doc.table_cells[blk.cell_start:min(len(doc.table_cells), blk.cell_start + rows * cols)]))
-				draw_rect(dl, tr, surface_color(th, 2), 10.0)
+				if skin_is_blades(tth) {
+					draw_surface(dl, tr, 2, 10.0, tth, 0)
+				} else {
+					draw_rect(dl, tr, surface_color(tth, 2), 10.0)
+				}
 				inner_tr := rect_inset(tr, 1.0)
 				old := clip_push(dl, inner_tr)
 				// Links and selectable text scrolled out of the table can't be hit.
@@ -3754,17 +3767,18 @@ words_layout_or_draw_whole :: proc(
 				}
 				if hdr_h := max(0, row_hs[0] - 1.0); hdr_h > 0 {
 					hdr_old := clip_push(dl, Rect{inner_tr.x, inner_tr.y, inner_tr.w, hdr_h})
-					draw_rect(dl, Rect{inner_tr.x, inner_tr.y, inner_tr.w, hdr_h + 10.0}, th.hover_fill, 9.0)
+					hdr_tint := skin_is_blades(tth) ? Color{0x2D / 255.0, 0x6B / 255.0, 0x24 / 255.0, 0.16} : tth.hover_fill
+					draw_rect(dl, Rect{inner_tr.x, inner_tr.y, inner_tr.w, hdr_h + 10.0}, hdr_tint, 9.0)
 					dl.clip = hdr_old
 				}
 				// Vertical column dividers spanning full table height
 				if tbl_rtl {
 					for c_i in 0 ..< cols - 1 {
-						draw_rect(dl, Rect{col_xs[c_i], y, 1.0, tbl_h}, th.border)
+						draw_rect(dl, Rect{col_xs[c_i], y, 1.0, tbl_h}, tth.border)
 					}
 				} else {
 					for c_i in 1 ..< cols {
-						draw_rect(dl, Rect{col_xs[c_i], y, 1.0, tbl_h}, th.border)
+						draw_rect(dl, Rect{col_xs[c_i], y, 1.0, tbl_h}, tth.border)
 					}
 				}
 				scroll_off := wi != nil ? wi.scroll_off : 0
@@ -3773,10 +3787,10 @@ words_layout_or_draw_whole :: proc(
 				for r_i in 0 ..< rows {
 					rh := row_hs[r_i]
 					if r_i > 0 {
-						draw_rect(dl, Rect{tbl_x, ry, vis_w, 1.0}, th.border)
+						draw_rect(dl, Rect{tbl_x, ry, vis_w, 1.0}, tth.border)
 					}
 					st := (r_i == 0) ? Font_Style.Semibold : Font_Style.Regular
-					cl := (r_i == 0) ? body_col : th.text_secondary
+					cl := (r_i == 0) ? tth.text : tth.text_secondary
 					row_y0 := ry + scroll_off
 					row_y1 := (r_i == rows - 1 ? y + tbl_h : ry + rh) + scroll_off
 					for c_i in 0 ..< cols {
@@ -3812,7 +3826,7 @@ words_layout_or_draw_whole :: proc(
 									wi.cur_col = c_i
 									wi.cur_align = blk.align_start + c_i < len(doc.table_aligns) ? doc.table_aligns[blk.align_start + c_i] : .Left
 								}
-								_ = words_layout_or_draw_cell(dl, csp, inner_x, ry + pad_y, inner_w, cell_pt, cell_lh, st, cl, th, wi, cell_sel_ptr, cell_rtl, tbl_rtl || cell_rtl)
+								_ = words_layout_or_draw_cell(dl, csp, inner_x, ry + pad_y, inner_w, cell_pt, cell_lh, st, cl, tth, wi, cell_sel_ptr, cell_rtl, tbl_rtl || cell_rtl)
 							}
 						}
 					}
@@ -3827,13 +3841,13 @@ words_layout_or_draw_whole :: proc(
 					wi.clip_vp = old_vp
 				}
 				dl.clip = old
-				draw_rect(dl, tr, Color{0, 0, 0, 0}, 10.0, th.border, 1.0)
+				if !skin_is_blades(tth) do draw_rect(dl, tr, Color{0, 0, 0, 0}, 10.0, tth.border, 1.0)
 				if over > 0.5 {
 					// Sideways wheel target, and where the table sits in its own width while the pointer is on it.
 					hit_r := wi != nil && old_vp.w > 0 && old_vp.h > 0 ? rect_intersect(tr, old_vp) : tr
 					words_table_record_hit(dl, hit_r, tbl_key, over, sel != nil && !tbl_rtl)
 					if !blocked && rect_contains(hit_r, mx, my) {
-						words_table_thumb(dl, tr, tbl_rtl ? over - scroll_x : scroll_x, over, th)
+						words_table_thumb(dl, tr, tbl_rtl ? over - scroll_x : scroll_x, over, tth)
 					}
 				}
 			}

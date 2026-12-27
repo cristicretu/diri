@@ -835,16 +835,7 @@ folder_palette_layout_input :: proc(app: ^App_State, cmd_r: Rect, input_r: ^Rect
 
 folder_palette_draw_chip :: proc(app: ^App_State, dl: ^Draw_List, cmd_r: Rect, th: ^Theme) {
 	if !folder_palette_active(app) do return
-	cw := folder_chip_width(app.locale)
-	is_aero := theme_skin(th).input_style == .Aero_Box
-	r := is_aero ? Rect{cmd_r.x + 36, cmd_r.y + 15, cw, 20} : Rect{cmd_r.x + 38, cmd_r.y + 15, cw, 22}
-	if is_aero {
-		draw_rect(dl, r, rgba_hex(0xDCEBFC), 2.0, rgba_hex(0x7DA2CE), 1.0)
-		draw_text_center(dl, tr(app.locale, .Folder_Chip), r, 11.0, rgba_hex(0x1E395B), .Medium)
-	} else {
-		draw_rect(dl, r, th.hover_fill, 11.0, th.border, 1.0)
-		draw_text_center(dl, tr(app.locale, .Folder_Chip), r, 11.5, th.text_secondary, .Medium)
-	}
+	skin_draw_palette_chip(dl, cmd_r, tr(app.locale, .Folder_Chip), folder_chip_width(app.locale), th)
 }
 
 folder_palette_placeholder :: proc(app: ^App_State) -> string {

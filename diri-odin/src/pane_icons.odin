@@ -43,9 +43,9 @@ pane_icon_for :: proc(app: ^App_State, idx: int) -> (kind: Pane_Icon_Kind, logo:
 }
 
 // The agent's logo, or the terminal glyph for a shell.
-tui_agent_icon_draw :: proc(dl: ^Draw_List, agent: Tui_Agent_Kind, cx, cy: f32, shell_col: Color, th: ^Theme) {
+tui_agent_icon_draw :: proc(dl: ^Draw_List, agent: Tui_Agent_Kind, cx, cy: f32, shell_col: Color, th: ^Theme, sel := false) {
 	if lid := tui_agent_logo_id(agent); lid != .None {
-		draw_agent_logo(dl, lid, cx, cy, 12.5, agent_logo_tint(lid, th))
+		draw_agent_logo(dl, lid, cx, cy, 12.5, skin_palette_logo_tint(lid, sel, th))
 	} else {
 		draw_terminal_icon(dl, cx, cy, shell_col, 13.0)
 	}

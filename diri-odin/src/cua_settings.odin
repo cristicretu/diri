@@ -671,7 +671,7 @@ cua_settings_draw :: proc(app: ^App_State, dl: ^Draw_List, pane: Rect, th: ^Them
 	when HAS_DEVICE_HUB_MUTE {
 		line_at(dl, x, y, w, th)
 		y += CUA_SET_PITCH
-		sw_r := Rect{x + w - 34.0, y + 11.0, 34.0, 20.0}
+		sw_r := Rect{x + w - skin_switch_w(), y + 11.0, skin_switch_w(), 20.0}
 		v.mute_dh_r = sw_r
 		merr := cua_device_hub_mute_error()
 		mline := len(merr) > 0 ? merr : cstr(loc, .Mute_Device_Hub_Why)

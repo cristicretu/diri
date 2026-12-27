@@ -565,3 +565,27 @@ test_dterm_snapshot_rich_round_trip :: proc(t: ^testing.T) {
 	testing.expect(t, dterm_snapshot_apply(b, buf[:]), "recovers after rejected snapshots")
 	testing.expect(t, dterm_snapshots_equal(a, b), "identical after recovery")
 }
+
+// Regression test for the lost-SIGURG deadlock in diri_fd_read_stream (daemon_posix.c):
+// if rs_guard fired SIGURG before read() entered the kernel and cleared g_rs_armed, the
+// blocking read() on a quiet PTY/pipe stayed stuck forever and froze every daemon terminal.
+@(test)
+test_fd_read_stream_timeout_never_deadlocks :: proc(t: ^testing.T) {
+	when ODIN_OS != .Windows {
+		fds: [2]posix.FD
+		if !testing.expect(t, posix.pipe(&fds) == .OK, "pipe") do return
+		defer {
+			posix.close(fds[0])
+			posix.close(fds[1])
+		}
+		diri_fd_set_blocking(i32(fds[0]), 1)
+		buf: [64]u8
+		t0 := time.tick_now()
+		for i in 0 ..< 40 {
+			n := diri_fd_read_stream(i32(fds[0]), &buf[0], len(buf), 1)
+			testing.expectf(t, n == 0, "iter %d: idle blocking read should time out with 0, got %d", i, n)
+		}
+		elapsed_ms := time.duration_milliseconds(time.tick_since(t0))
+		testing.expectf(t, elapsed_ms < 2000, "40 x 1ms timeouts took %.1f ms", elapsed_ms)
+	}
+}

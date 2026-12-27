@@ -987,6 +987,7 @@ sbg_menu_draw :: proc(dl: ^Draw_List, app: ^App_State, th: ^Theme, roving: i32, 
 
 // ── Layout ──────────────────────────────────────────────────────────────────
 
+SBG_MARGIN   :: f32(12) // from the sidebar's edges to its rows (compute_sidebar_geom_in_box)
 SBG_FOLDER_H :: f32(32)
 SBG_SHELF_H  :: f32(32)
 SBG_MORE_H   :: f32(30)
@@ -1380,8 +1381,19 @@ sbg_draw_split :: proc(dl: ^Draw_List, sg: ^Sidebar_Geom, g: Sbg_Split, app: ^Ap
 sbg_draw_split_map :: proc(dl: ^Draw_List, sg: ^Sidebar_Geom, g: Sbg_Split, app: ^App_State, th: ^Theme, mx, my, vp_top, vp_bot: f32) {
 	r, ok := sbg_split_rect(sg, g, app, vp_top, vp_bot)
 	if !ok do return
+	dy := r.y - g.r.y
+	th := th
+	if g.n > 0 && skin_has_ruled_lists(th) {
+		row := sg.rows[g.ri]
+		if row.kind == .Agent && row.agent_idx == app.active_agent {
+			on_sel := new_clone(th^, context.temp_allocator)
+			on_sel.text = skin_selection_fg(th, true, th.text)
+			on_sel.primary_bg = on_sel.text
+			th = on_sel
+		}
+	}
 	m := g.map_r
-	m.y += r.y - g.r.y
+	m.y += dy
 	m_hov := rect_contains(m, mx, my)
 	if !skin_draw_button(dl, m, 4.0, th, .Toolbar_Icon, m_hov, false, -1.0) {
 		if m_hov do draw_rect(dl, m, th.hover_fill, 7)
@@ -1394,11 +1406,16 @@ sbg_draw_draft_pane_row :: proc(dl: ^Draw_List, row: Sidebar_Hit_Row, m: Sbg_Row
 	sp := &app.splits[row.split_idx]
 	r := row.r
 	sel := app.active_agent < 0 && sp.focused == -1 - row.agent_idx && split_active_index(app) == row.split_idx
+	full := skin_has_ruled_lists(th) ? Rect{r.x, r.y, r.w + m.map_w, r.h} : r
+	skin_draw_list_rule(dl, full, SBG_MARGIN, th)
 	if sel {
-		if !skin_draw_selection_row(dl, skin_row_light_rect(r, m.map_w, th), r.h * 0.5, th) do draw_rect(dl, r, th.active_fill, r.h * 0.5)
+		sel_r := skin_has_ruled_lists(th) ? skin_list_row_rect(th, full, SBG_MARGIN) : skin_row_light_rect(r, m.map_w, th)
+		if !skin_draw_selection_row(dl, sel_r, r.h * 0.5, th) do draw_rect(dl, r, th.active_fill, r.h * 0.5)
 	} else do skin_draw_row_rule(dl, r.x, r.y + r.h, r.w + m.map_w, th) // skin_blades.odin
-	fg := skin_selection_fg(th, sel, sel ? th.text : th.text_secondary)
-	ic := skin_selection_fg(th, sel, sel ? th.text : th.text_muted)
+	p_th := blades_panel_theme(th)
+	pth := &p_th
+	fg := skin_selection_fg(pth, sel, sel ? pth.text : pth.text_secondary)
+	ic := skin_selection_fg(pth, sel, sel ? pth.text : pth.text_muted)
 	tx := r.x + 32
 	if m.depth > 0 { // as deep as the child it is beside, its mark where that one has a logo
 		tx = sbg_draw_elbow(dl, r, m, sel, th)
@@ -1709,6 +1726,8 @@ sbg_draw_chrome :: proc(dl: ^Draw_List, sg: ^Sidebar_Geom, app: ^App_State, th: 
 
 	// Project filter button (New row): the funnel, or the scoped project's icon so the scope stays visible.
 	// Hover is the sidebar's fluid pill (main.odin targets this rect); an open menu keeps it lit.
+	p_th := blades_panel_theme(th)
+	pth := &p_th
 	if visible(g.scope_r, vp_top, vp_bot) {
 		r := g.scope_r
 		menu_open := c.menu.kind == .Scope && behavior_is_open(&app.beh, ID_SBG_MENU)
@@ -1720,12 +1739,12 @@ sbg_draw_chrome :: proc(dl: ^Draw_List, sg: ^Sidebar_Geom, app: ^App_State, th: 
 		if c.scope > 0 && c.scope - 1 < app.group_count {
 			sbg_draw_tile(dl, app, c.scope - 1, cx, cy, th, 1.0)
 		} else {
-			ic := (menu_open && theme_skin(th).button_style != .Flat) ? skin_primary_btn_fg(th) : (h ? th.text_secondary : th.text_muted)
+			ic := (menu_open && theme_skin(th).button_style != .Flat) ? skin_primary_btn_fg(th) : (h ? pth.text_secondary : pth.text_muted)
 			draw_ui_icon(dl, .Filter_Lines, cx, cy, 13.0, ic)
 		}
 		tip(r, tr(app.locale, .Sbg_Tip_Filter_Project), "", 0, !hov_ok || menu_open)
 	}
-	if visible(g.sched_r, vp_top, vp_bot) do sched_button_draw(dl, app, g.sched_r, th, mx, my, hov_ok) // sched_button.odin
+	if visible(g.sched_r, vp_top, vp_bot) do sched_button_draw(dl, app, g.sched_r, pth, mx, my, hov_ok) // sched_button.odin
 
 	// Folder headers and "Show N more" / "Show less" rows (they scroll out of view separately)
 	for grp in 0 ..< sg.group_count {
@@ -1736,7 +1755,7 @@ sbg_draw_chrome :: proc(dl: ^Draw_List, sg: ^Sidebar_Geom, app: ^App_State, th: 
 		if visible(hr, vp_top, vp_bot) {
 			ga := arrive_group_alpha(grp) // welcome_arrive.odin: a first run's project shows with its first row
 			q0 := dl.count
-			if ga > 0 do sbg_draw_folder_header(dl, sg, app, grp, hr, th, sm, mx, my, hov_ok && rect_contains(hr, mx, my), 0)
+			if ga > 0 do sbg_draw_folder_header(dl, sg, app, grp, hr, pth, sm, mx, my, hov_ok && rect_contains(hr, mx, my), 0)
 			arrive_fade_since(dl, q0, ga)
 		}
 		mr := g.more_r[grp]
@@ -1744,7 +1763,7 @@ sbg_draw_chrome :: proc(dl: ^Draw_List, sg: ^Sidebar_Geom, app: ^App_State, th: 
 			mr.y += app.groups[grp].y_off_sp.value
 			if visible(mr, vp_top, vp_bot) {
 				q0 := dl.count
-				sbg_draw_folder_more(dl, app, mr, g.more_n[grp], hov_ok && rect_contains(mr, mx, my), lbl_pt, th)
+				sbg_draw_folder_more(dl, app, mr, g.more_n[grp], hov_ok && rect_contains(mr, mx, my), lbl_pt, pth)
 				arrive_fade_since(dl, q0, 1 - g.up.more_fade[grp])
 			}
 		}
@@ -1755,16 +1774,16 @@ sbg_draw_chrome :: proc(dl: ^Draw_List, sg: ^Sidebar_Geom, app: ^App_State, th: 
 		if !visible(r, vp_top, vp_bot) do continue
 		h := hov_ok && rect_contains(r, mx, my)
 		if h {
-			if !skin_draw_hover_row(dl, r, r.h * 0.5, th) do draw_rect(dl, r, th.hover_fill, r.h * 0.5)
+			if !skin_draw_hover_row(dl, r, r.h * 0.5, pth) do draw_rect(dl, r, pth.hover_fill, r.h * 0.5)
 		}
-		sbg_draw_tile(dl, app, grp, r.x + 16, r.y + r.h * 0.5, th, h ? 1.0 : 0.6)
+		sbg_draw_tile(dl, app, grp, r.x + 16, r.y + r.h * 0.5, pth, h ? 1.0 : 0.6)
 		right: f32 = 12
 		if h {
 			nr := sbg_new_word_rect(app, r)
-			sbg_draw_word(dl, app, .Sbg_New, nr, true, th)
+			sbg_draw_word(dl, app, .Sbg_New, nr, true, pth)
 			right = nr.w
 		}
-		draw_text_ellipsized(dl, group_label(&app.groups[grp], app.locale), r.x + 32, r, max(0, r.w - 32 - right), sm.body_pt - 0.5, h ? th.text : th.text_muted, .Regular)
+		draw_text_ellipsized(dl, group_label(&app.groups[grp], app.locale), r.x + 32, r, max(0, r.w - 32 - right), sm.body_pt - 0.5, h ? pth.text : pth.text_muted, .Regular)
 	}
 	more :: proc(dl: ^Draw_List, app: ^App_State, r: Rect, s: Str_Id, n: i32, h: bool, pt: f32, th: ^Theme) {
 		if h {
@@ -1773,8 +1792,8 @@ sbg_draw_chrome :: proc(dl: ^Draw_List, sg: ^Sidebar_Geom, app: ^App_State, th: 
 		buf: [64]u8
 		draw_text_ellipsized(dl, fmt.bprintf(buf[:], tr(app.locale, s), n), r.x + 32, r, max(0, r.w - 44), pt, h ? th.text : th.text_muted, .Regular)
 	}
-	if r := g.quiet_more_r; visible(r, vp_top, vp_bot) do more(dl, app, r, .Sbg_More_Projects, g.quiet_more_n, hov_ok && rect_contains(r, mx, my), lbl_pt, th)
-	if r := g.closed_more_r; visible(r, vp_top, vp_bot) && !g.closed_moving do more(dl, app, r, .Sbg_More, g.closed_more_n, hov_ok && rect_contains(r, mx, my), lbl_pt, th)
+	if r := g.quiet_more_r; visible(r, vp_top, vp_bot) do more(dl, app, r, .Sbg_More_Projects, g.quiet_more_n, hov_ok && rect_contains(r, mx, my), lbl_pt, pth)
+	if r := g.closed_more_r; visible(r, vp_top, vp_bot) && !g.closed_moving do more(dl, app, r, .Sbg_More, g.closed_more_n, hov_ok && rect_contains(r, mx, my), lbl_pt, pth)
 }
 
 @(private = "file")
@@ -1826,13 +1845,15 @@ SBG_FADE :: f32(24)
 
 @(private = "file")
 sbg_draw_word :: proc(dl: ^Draw_List, app: ^App_State, s: Str_Id, r: Rect, hov: bool, th: ^Theme) {
-	draw_text_centered_y(dl, tr(app.locale, s), r.x + 12, r, SBG_WORD_PT, hov ? th.text : th.text_muted, .Regular)
+	p_th := blades_panel_theme(th)
+	draw_text_centered_y(dl, tr(app.locale, s), r.x + 12, r, SBG_WORD_PT, hov ? p_th.text : p_th.text_muted, .Regular)
 }
 
 // Folder header: tile, project name, how many rows it puts away when folded, the word New on hover.
 sbg_draw_folder_header :: proc(dl: ^Draw_List, sg: ^Sidebar_Geom, app: ^App_State, grp: int, hr: Rect, th: ^Theme, sm: Size_Metrics, mx, my: f32, hov: bool, dx: f32) -> bool {
 	g := &sg.sbg
-	if hov {
+	banded := skin_draw_section_band(dl, hr, SBG_MARGIN, hov, th)
+	if hov && !banded {
 		if !skin_draw_hover_row(dl, hr, hr.h * 0.5, th) do draw_rect(dl, hr, th.hover_fill, hr.h * 0.5)
 	}
 	if glow := sbd_folder_glow(app, grp); glow > 0.01 { // sidebar_drop_settle.odin: collapsed folder receiving row
@@ -1848,15 +1869,23 @@ sbg_draw_folder_header :: proc(dl: ^Draw_List, sg: ^Sidebar_Geom, app: ^App_Stat
 		nr := sg.group_plus_r[grp]
 		nr.x += dx
 		nr.y = hr.y
-		sbg_draw_word(dl, app, .Sbg_New, nr, rect_contains(nr, mx, my), th)
+		if banded do draw_text_centered_y(dl, tr(app.locale, .Sbg_New), nr.x + 12, nr, SBG_WORD_PT, Color{1, 1, 1, rect_contains(nr, mx, my) ? 1.0 : 0.85}, .Semibold)
+		else do sbg_draw_word(dl, app, .Sbg_New, nr, rect_contains(nr, mx, my), th)
 		right_w = nr.w
 	} else if n := g.folder_hidden[grp]; n > 0 {
 		cbuf: [12]u8
-		sbg_draw_count(dl, fmt.bprintf(cbuf[:], "%d", n), hr, sm.cap_pt, th.text_muted)
+		sbg_draw_count(dl, fmt.bprintf(cbuf[:], "%d", n), hr, sm.cap_pt, banded ? Color{1, 1, 1, 0.92} : th.text_muted)
 		right_w = 36
 	}
 	name_col := th.text
 	name_col[3] *= 0.92
+	if banded {
+		nw := max(0, hr.w - 32 - right_w)
+		label := group_label(&app.groups[grp], app.locale)
+		draw_text_ellipsized(dl, label, hr.x + 32, Rect{hr.x, hr.y + 1.0, hr.w, hr.h}, nw, sm.body_pt, Color{0.22, 0.28, 0.34, 0.60}, .Bold)
+		draw_text_ellipsized(dl, label, hr.x + 32, hr, nw, sm.body_pt, Color{1, 1, 1, 1}, .Bold)
+		return false
+	}
 	skin_draw_etched_text(dl, group_label(&app.groups[grp], app.locale), hr.x + 32, hr, max(0, hr.w - 32 - right_w), sm.body_pt - 0.5, name_col, theme_skin(th).etched_chrome_text ? .Semibold : .Medium, th)
 	return false
 }
@@ -1894,9 +1923,11 @@ sbg_draw_agent_row_slot :: proc(dl: ^Draw_List, sg: ^Sidebar_Geom, ri: int, app:
 		return sbg_draw_row(dl, rr, idx, m, {}, sel, false, 0, app, th, sm, mx, my)
 	}
 	marked := sbsel_row_marked(app, idx)
-	q0, crumbling := ad_row_begin(dl, idx, rr, sel || marked, th) // archive_dissolve.odin
-	anim := sbg_draw_row(dl, rr, idx, m, act, sel, row_hov, 0, app, th, sm, mx, my)
-	if crumbling do ad_row_end(dl, idx, q0, rr, scroll_shown(&app.sidebar_scroll), (sel || marked) ? th.text : th.text_secondary)
+	p_th := blades_panel_theme(th)
+	pth := &p_th
+	q0, crumbling := ad_row_begin(dl, idx, rr, sel || marked, pth) // archive_dissolve.odin
+	anim := sbg_draw_row(dl, rr, idx, m, act, sel, row_hov, 0, app, pth, sm, mx, my)
+	if crumbling do ad_row_end(dl, idx, q0, rr, scroll_shown(&app.sidebar_scroll), (sel || marked) ? pth.text : pth.text_secondary)
 	return anim
 }
 
@@ -2017,16 +2048,21 @@ sbg_draw_row :: proc(dl: ^Draw_List, r: Rect, idx: int, m: Sbg_Row_Meta, act: Re
 		}
 	} else if marked := sbsel_row_marked(app, idx); marked {
 		draw_rect(dl, r, sbsel_tint(th, sel), rad) // sidebar_select.odin: in the selection
-	} else if sel {
-		if !skin_draw_selection_row(dl, skin_row_light_rect(r, m.map_w, th), rad, th) do draw_rect(dl, r, th.active_fill, rad)
 	} else {
-		skin_draw_row_rule(dl, r.x, r.y + r.h, r.w + m.map_w, th) // skin_blades.odin
+		full := skin_has_ruled_lists(th) ? Rect{r.x, r.y, r.w + m.map_w, r.h} : r
+		skin_draw_list_rule(dl, full, SBG_MARGIN, th)
+		if sel {
+			sel_r := skin_has_ruled_lists(th) ? skin_list_row_rect(th, full, SBG_MARGIN) : skin_row_light_rect(r, m.map_w, th)
+			if !skin_draw_selection_row(dl, sel_r, rad, th) do draw_rect(dl, r, th.active_fill, rad)
+		} else {
+			skin_draw_row_rule(dl, r.x, r.y + r.h, r.w + m.map_w, th) // skin_blades.odin
+		}
 	}
 	sel_classic := sel && lifted < 0.01 && skin_has_classic_selection(th)
-	sel_invert := sel_classic && skin_selection_is_dark_bg(th)
+	sel_invert := sel_classic && skin_selection_inverts(th)
 	icon_th := th^
 	if sel_invert {
-		icon_th.dark = true
+		icon_th.dark = skin_selection_is_dark_bg(th)
 		icon_th.text = skin_selection_fg(th, true, th.text)
 		icon_th.text_secondary = icon_th.text
 	}
@@ -2060,7 +2096,7 @@ sbg_draw_row :: proc(dl: ^Draw_List, r: Rect, idx: int, m: Sbg_Row_Meta, act: Re
 		if mw := sbg_child_mark_w(app, idx); mw > 0 {
 			idle_a := theme_skin(th).idle_logo_alpha > 0 ? theme_skin(th).idle_logo_alpha : SBG_LOGO_QUIET
 			if row_kind(a) == .Terminal do term_row_draw_icon(dl, app, idx, tx + 6, mid, sel_classic ? skin_selection_fg(th, true, th.text) : (emph ? th.text : th.text_muted), row_a, sel_invert ? &icon_th : th)
-			else do draw_agent_logo(dl, c.logo[idx], tx + 6, mid, 11.5, sel_invert ? Color{1, 1, 1, 0.94} : dim(agent_logo_tint(c.logo[idx], th), max(row_a, idle_a)))
+			else do draw_agent_logo(dl, c.logo[idx], tx + 6, mid, 11.5, sel_invert ? (skin_selection_is_dark_bg(th) ? Color{1, 1, 1, 0.94} : agent_logo_tint(c.logo[idx], &icon_th)) : dim(agent_logo_tint(c.logo[idx], th), max(row_a, idle_a)))
 			tx += mw
 		}
 	}
@@ -2076,7 +2112,7 @@ sbg_draw_row :: proc(dl: ^Draw_List, r: Rect, idx: int, m: Sbg_Row_Meta, act: Re
 		case .Chat:
 			// Same glyph column as TUI agent rows: the thread's provider logo, else a quiet chat glyph.
 			if lid := c.logo[idx]; lid != .None {
-				lcol := sel_invert ? Color{1, 1, 1, 0.94} : dim(agent_logo_tint(lid, th), emph || kind != .None ? 1 : idle_logo_a)
+				lcol := sel_invert ? (skin_selection_is_dark_bg(th) ? Color{1, 1, 1, 0.94} : agent_logo_tint(lid, &icon_th)) : dim(agent_logo_tint(lid, th), emph || kind != .None ? 1 : idle_logo_a)
 				draw_agent_logo(dl, lid, icx, mid, 12.5, lcol)
 			} else {
 				draw_ui_icon(dl, .Message_Chat_Circle, icx, mid, 13.0, dim(icon_col, row_a))

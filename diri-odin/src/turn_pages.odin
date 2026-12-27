@@ -1289,7 +1289,9 @@ turn_pages_draw :: proc(dl: ^Draw_List, app: ^App_State, live: ^Store_Thread, x,
 	head, act := turn_pages_head(app, live, loc)
 	hr := Rect{x, y, w, TP_HEAD_H}
 	hw := min(measure_text(head, hpt), w - (act != .None ? 110 : 0))
-	draw_text_ellipsized(dl, head, x, hr, hw + 1, hpt, th.text_secondary)
+	p_th := blades_panel_theme(th)
+	b_th := blades_box_theme(th)
+	draw_text_ellipsized(dl, head, x, hr, hw + 1, hpt, p_th.text_secondary)
 	if live.running && skin_has_progress_bar(th) {
 		bx := x + hw + 12.0
 		bw := min(148.0, max(0.0, x + w - bx - (act != .None ? 110.0 : 0.0)))
@@ -1302,9 +1304,9 @@ turn_pages_draw :: proc(dl: ^Draw_List, app: ^App_State, live: ^Store_Thread, x,
 		lbl := act == .Resume ? tp_say(loc, "Resume", "Continuar", "继续", "再開", "재개") : tp_say(loc, "Try now", "Reintentar", "立即重试", "今すぐ再試行", "지금 다시 시도")
 		g.act_r = Rect{x + hw + 10, y + 1, measure_text(lbl, size_metrics(.Compact).body_pt, .Medium) + 24, 24}
 		hov := !blocked && rect_contains(g.act_r, mx, my) && rect_contains(vp, mx, my)
-		draw_ff_button(dl, g.act_r, lbl, .Outline, th, .Compact, hov, false, false)
+		draw_ff_button(dl, g.act_r, lbl, .Outline, &b_th, .Compact, hov, false, false)
 	}
-	tp_draw_pile(dl, app, live, x, y + TP_TOP, w, vp, th, mx, my, blocked)
+	tp_draw_pile(dl, app, live, x, y + TP_TOP, w, vp, &b_th, mx, my, blocked)
 	if g.front >= 0 && g.pages[g.front].key == TP_TEXT {
 		box.on = true
 		box.y = y + TP_TOP + TP_TEXT_Y

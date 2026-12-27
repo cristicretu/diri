@@ -81,6 +81,7 @@ chat_draw_stream :: proc(
 	chat_img_gen := diri_os_image_gen()
 	chat_priv := privacy_mode_active()
 	chat_tbl_wide := chat_table_room(v.vp)
+	if skin_has_balloons(th) do chat_tbl_wide = {left = v.col_x + v.inset, right = v.col_x + v.col_w} // a table stays inside its balloon
 	m_lay := chat_lay(v.cache, v.col_w, v.sm, v.split, v.inset, chat_tbl_wide)
 	m_noted := false
 	m_reading := v.follow != nil ? !chat_following(v.follow) && !chat_gliding(v.follow) && !v.scroll.dragging : !v.a.saved_follow && !v.scroll.dragging
@@ -213,16 +214,7 @@ chat_draw_stream :: proc(
 			if carried do any_pending_or_carried = true
 			if bh > 0 do cmd_names_want(app, live, m) // command_pill.odin
 			if bh > 0 && !carried {
-				if sp := theme_skin(th); sp.id != .Default {
-					ur := min(f32(8.0), sp.card_radius)
-					if sp.chrome_material == .Blades do blades_draw_box(dl, br, sp.card_radius, sp.user_bubble_bg, th) // skin_blades.odin
-					else do draw_rect(dl, br, sp.user_bubble_bg, ur, sp.user_bubble_border, 1.0)
-					if sp.chrome_material == .Aero_Glass && br.w > 6 && br.h > 6 {
-						draw_rect(dl, rect_inset(br, 1.0), Color{}, max(0, ur - 1.0), Color{1, 1, 1, 0.85}, 1.0)
-					}
-				} else {
-					draw_surface(dl, br, 2, USER_BUBBLE_R, th, 0)
-				}
+				if !skin_draw_user_bubble(dl, br, th) do draw_surface(dl, br, 2, USER_BUBBLE_R, th, 0)
 			}
 			if bh > 0 && !carried {
 				user_bubble_draw_content(dl, br, m.text, u_disp, m.attachments[:], ZOOM_KEY_CHAT | v.zoom << 40 | u64(mi) << 8, tx, br.y + 9, u_wrap, v.sm.body_pt, lh, u_fold, th, v.wi, v.sel, focused ? mi : -1, blocked ? -1e6 : mx, blocked ? -1e6 : my)
@@ -242,24 +234,31 @@ chat_draw_stream :: proc(
 			}
 		} else {
 			// Group-chat author: logo in the left gutter on the first reply of a run (msg_header.odin)
+			p_th := blades_panel_theme(th)
+			pth := &p_th
 			rx, rw := v.col_x + v.inset, v.col_w - v.inset // chat_column.odin
 			mspec := model_spec_by_id(len(m.model_id) > 0 ? m.model_id : live.model_id)
 			m_name := fam_block_name(app, m, mspec.label) // family.odin
-			cy = draw_reply_head(dl, r_head, cy, r_head == .Named ? rx : v.col_x, r_head == .Named ? rw : v.col_w, m_name, app.locale, th)
+			cy = draw_reply_head(dl, r_head, cy, r_head == .Named ? rx : v.col_x, r_head == .Named ? rw : v.col_w, m_name, app.locale, pth)
 			paged := turn_pages_on(live, mi) // turn_pages.odin
 			headed := !paged && len(m.steps) == 0 && turn_pages_head_only(m)
 			reply_y := cy
 			r_live := m_live || m.mention.pending
 			if r_head != .Continue || paged || turn_pages_done_bound(live, mi) { // a resumed turn carries the turning logo too
 				// Steady while live: the ticking "· 4s" and the sidebar's working mark (Core Animation) show the work (idle_ticks.odin)
-				draw_reply_logo(dl, mspec, r_live ? 0 : msg_timestamp(live.messages[:], mi), rx, r_head == .Named ? cy - REPLY_NAME_H : cy, paged && turn_pages_breathes(mspec), app.elapsed_sec, th, blocked, paged ? turn_pages_mark(mspec, th) : Reply_Mark{scale = 1})
+				logo_y := r_head == .Named ? cy - REPLY_NAME_H : cy
+				if r_head != .Named && !paged && !headed && len(m.steps) == 0 && len(m.text) > 0 {
+					pad_t, _ := skin_reply_pad(th)
+					logo_y += pad_t // level with the words in the balloon
+				}
+				draw_reply_logo(dl, mspec, r_live ? 0 : msg_timestamp(live.messages[:], mi), rx, logo_y, paged && turn_pages_breathes(mspec), app.elapsed_sec, pth, blocked, paged ? turn_pages_mark(mspec, pth) : Reply_Mark{scale = 1})
 			}
 			if focused && r_head == .Named do group_register_name_hit(app, m, rx, cy, m_name)
 			cy += reply_content_pad(m, paged || headed || len(m.steps) > 0)
 
 			// iMessage-style cross-agent reply attribution bar (click jumps to child session!)
 			if m.mention.is_cross_agent && len(m.mention.reply_to_sender) > 0 && !group_is_block(m) {
-				rbar_r, rbar_h, _ := draw_reply_quote_bar(dl, rx, cy, rw, &m.mention, th, mx, my, blocked)
+				rbar_r, rbar_h, _ := draw_reply_quote_bar(dl, rx, cy, rw, &m.mention, pth, mx, my, blocked)
 				if focused && app.reply_hit_count < len(app.reply_hits) && len(m.mention.child_thread_id) > 0 {
 					rh := &app.reply_hits[app.reply_hit_count]
 					rh^ = Reply_Bar_Hit{r = rbar_r}
@@ -277,13 +276,13 @@ chat_draw_stream :: proc(
 			tp_box: Tp_Text_Box
 			if paged {
 				last_had_steps = true
-				tp_box = turn_pages_draw(dl, app, live, rx, cy, rw, v.vp, th, mx, my, blocked)
+				tp_box = turn_pages_draw(dl, app, live, rx, cy, rw, v.vp, pth, mx, my, blocked)
 				cy += turn_pages_h()
 			} else if headed {
 				hd_args := Work_Log_Args{worked_secs = m.worked_secs, locale = app.locale, still = true, head = turn_pages_head_words(m, app.locale)}
 				if lh := turn_pages_done_bound(live, mi) ? turn_pages_leaf_head(live, app.locale) : ""; len(lh) > 0 do hd_args.head = lh
-				if turn_pages_done_bound(live, mi) do turn_pages_draw_leaving(dl, app, live, rx, reply_y, rw, v.vp, th)
-				_ = draw_work_log(dl, Rect{rx, cy, rw, WL_HEAD_H}, nil, nil, hd_args, nil, 0, app.elapsed_sec, th, app.size_tier, mx, my, blocked)
+				if turn_pages_done_bound(live, mi) do turn_pages_draw_leaving(dl, app, live, rx, reply_y, rw, v.vp, pth)
+				_ = draw_work_log(dl, Rect{rx, cy, rw, WL_HEAD_H}, nil, nil, hd_args, nil, 0, app.elapsed_sec, pth, app.size_tier, mx, my, blocked)
 				cy += WL_HEAD_H + TP_DONE_GAP
 			} else if len(psteps) > 0 {
 				if is_last do last_had_steps = true
@@ -304,12 +303,12 @@ chat_draw_stream :: proc(
 				}
 				if turn_pages_done_bound(live, mi) {
 					if lh := turn_pages_leaf_head(live, app.locale); len(lh) > 0 do wl_args.head = lh
-					turn_pages_draw_leaving(dl, app, live, rx, reply_y, rw, v.vp, th)
+					turn_pages_draw_leaving(dl, app, live, rx, reply_y, rw, v.vp, pth)
 				}
 				sh, wl_content_h, _ := measure_work_log(psteps, pmetas, rw, wl_args, app.size_tier, wl_sm.open_groups[:])
 				steps_sa := is_open && !wl_args.folds ? steps_list_follow(m, live.id, mi, wl_content_h, is_live_run) : nil
 				wl_args.scroll_y = m.steps_scroll_y
-				wl := draw_work_log(dl, Rect{rx, cy, rw, sh}, psteps, pmetas, wl_args, wl_sm, wl_key, app.elapsed_sec, th, app.size_tier, mx, my, blocked, steps_sa) // work_log.odin
+				wl := draw_work_log(dl, Rect{rx, cy, rw, sh}, psteps, pmetas, wl_args, wl_sm, wl_key, app.elapsed_sec, pth, app.size_tier, mx, my, blocked, steps_sa) // work_log.odin
 				tog_r, lst_r, max_sy := wl.toggle_r, wl.list_r, wl.max_scroll_y
 				if wl.animating do ambient_anim = true // one pass of the shimmer over a new step
 				if focused && app.steps_hit_count < len(app.steps_hits) {
@@ -329,9 +328,14 @@ chat_draw_stream :: proc(
 				cy += sa_h
 				if sa_anim do ambient_anim = true
 			}
+			// A reply's words on a balloon of their own (skin.odin); the steps above stay on the canvas.
+			balloon := !paged && len(m.text) > 0 && m.text != STEERED_TEXT && m.text != TURN_STOPPED_TEXT && skin_has_balloons(th)
+			bln_top, bln_bot: f32
+			if balloon do bln_top, bln_bot = skin_reply_pad(th)
+			cy += bln_top
 			m_text_y = cy - msg_y_start
-			if !turn_pages_folds(m) do cy += turn_stopped_line(dl, m, rx, cy, rw, th, app.locale) // turn_pages.odin
-			if tp_box.on { // the words on the front page
+			if !turn_pages_folds(m) do cy += turn_stopped_line(dl, m, rx, cy, rw, pth, app.locale) // turn_pages.odin
+			if tp_box.on { // the words on the front page (drawn on the pale turn-pages card)
 				sm_q0 := dl.count
 				tp_clip := clip_push(dl, tp_box.clip)
 				tp_h := words_layout_or_draw_metal(dl, m.text, is_live_run, rx, tp_box.y, rw, v.sm, th, false, tr(app.locale, .Copy_Code), tr(app.locale, .Copied_Code), mx, my, blocked, v.wi, v.sel)
@@ -344,39 +348,44 @@ chat_draw_stream :: proc(
 				leafing := turn_pages_done_bound(live, mi) && turn_pages_leafing()
 				draw_dl := leafing && turn_pages_leaf_hidden() ? nil : dl
 				tbl_hits0 := words_tables_hit_count()
+				bln_q := balloon ? skin_reply_balloon_begin(draw_dl, th) : -1
 				if focused && !leafing { // composer_go.odin: the focused chat's lines can be answered
 					cgo_t, cgo_my := cgo_text_begin(dl, v.wi, v.sel, mi, cy, my)
-					cgo_h := words_layout_or_draw_metal(dl, m.text, is_live_run, rx, cy, rw, v.sm, th, false, tr(app.locale, .Copy_Code), tr(app.locale, .Copied_Code), mx, cgo_my, blocked, v.wi, &cgo_t.sel, chat_tbl_wide) + 8.0
+					cgo_h := words_layout_or_draw_metal(dl, m.text, is_live_run, rx, cy, rw, v.sm, pth, false, tr(app.locale, .Copy_Code), tr(app.locale, .Copied_Code), mx, cgo_my, blocked, v.wi, &cgo_t.sel, chat_tbl_wide) + 8.0
 					cy += cgo_h
 					g_code_wrap_text = 0
 					stream_mask_apply(dl, sm_q0, live.id, mi, len(m.text), is_live_run, text_bottom = cy - 8.0, rtl = words_doc_is_rtl_cached(m.text))
 					m_cgo = cgo_text_end(dl, v.wi, &cgo_t, cgo_h)
 					cy += m_cgo
 				} else {
-					cy += words_layout_or_draw_metal(draw_dl, m.text, is_live_run, rx, cy, rw, v.sm, th, false, tr(app.locale, .Copy_Code), tr(app.locale, .Copied_Code), mx, my, blocked || leafing, nil, nil, chat_tbl_wide) + 8.0
+					cy += words_layout_or_draw_metal(draw_dl, m.text, is_live_run, rx, cy, rw, v.sm, pth, false, tr(app.locale, .Copy_Code), tr(app.locale, .Copied_Code), mx, my, blocked || leafing, nil, nil, chat_tbl_wide) + 8.0
 					g_code_wrap_text = 0
 					if draw_dl != nil do stream_mask_apply(dl, sm_q0, live.id, mi, len(m.text), is_live_run, text_bottom = cy - 8.0, rtl = words_doc_is_rtl_cached(m.text))
 				}
+				if balloon {
+					skin_reply_balloon_end(draw_dl, bln_q, Rect{rx, tp_y0, skin_reply_words_w(m.text, rw, v.sm.body_pt, th), max(0, cy - 8.0 - tp_y0)}, th)
+					cy += bln_bot
+				}
 				if leafing do words_tables_truncate_hits(tbl_hits0)
 				if turn_pages_done_bound(live, mi) {
-					if focused && !leafing do turn_pages_proofs(dl, app, live, Rect{rx, tp_y0, rw, cy - 8.0 - tp_y0}, tp_run0, v.vp, th, mx, my, blocked)
+					if focused && !leafing do turn_pages_proofs(dl, app, live, Rect{rx, tp_y0, rw, cy - 8.0 - tp_y0}, tp_run0, v.vp, pth, mx, my, blocked)
 					if draw_dl != nil do turn_pages_answer_aside(dl, sm_q0)
 				}
 			}
 			if turn_pages_done_bound(live, mi) do turn_pages_draw_leaf(dl, app, live, rx, reply_y, rw, v.vp, th, mx, my, blocked)
-			if gb_h, gb_anim := group_draw_block_body(dl, app, m, rx, cy, rw, v.sm, th, mx, my, blocked, nil, v.wi, v.sel, chat_tbl_wide); gb_h > 0 {
+			if gb_h, gb_anim := group_draw_block_body(dl, app, m, rx, cy, rw, v.sm, pth, mx, my, blocked, nil, v.wi, v.sel, chat_tbl_wide); gb_h > 0 {
 				cy += gb_h // a tagged agent's streaming text, its "•••", or why it couldn't reply
 				if gb_anim do ambient_anim = true
 			}
 			if grp_inline && m_live && !last_had_steps {
-				cy += draw_reply_thinking_row(dl, app, v.ai, model_spec_by_id(live.model_id), rx, cy, rw, false, th, blocked) + 8.0
+				cy += draw_reply_thinking_row(dl, app, v.ai, model_spec_by_id(live.model_id), rx, cy, rw, false, pth, blocked) + 8.0
 				idle_label_tick_seconds() // idle_ticks.odin: "Thinking · 4s" moves once a second
 			}
 			cy += ask_answered_rows(dl, m, rx, cy, rw, th, app.locale, true, ZOOM_KEY_CHAT | v.zoom << 40 | u64(mi) << 8 | 0x80) // ask_ui.odin
 			cy += reply_meta_h(r_live || !r_ends) // reserved hover row only on the last reply of a run (msg_header.odin)
 			if !focused {
 			} else if r_ends {
-				msg_actions_assistant_row(dl, app, live, mi, Rect{rx, run_y_start, rw, cy - run_y_start}, cy - REPLY_META_H, rx, rw, v.vp, th, mx, my, blocked)
+				msg_actions_assistant_row(dl, app, live, mi, Rect{rx, run_y_start, rw, cy - run_y_start}, cy - REPLY_META_H, rx, rw, v.vp, pth, mx, my, blocked)
 			} else {
 				_, end_mi := reply_run_bounds(live.messages[:], mi, live.id, live.model_id, grp_live)
 				msg_actions_register_row(Rect{rx, msg_y_start, rw, cy - msg_y_start}, end_mi, false)
@@ -420,14 +429,16 @@ chat_draw_stream :: proc(
 			pk := reply_head_for(live.messages[:], live.model_id, live.model_id)
 			cy = draw_reply_head(dl, pk, cy, pk == .Named ? v.col_x + v.inset : v.col_x, pk == .Named ? v.col_w - v.inset : v.col_w, v.model.label, app.locale, th)
 		}
+		p_th := blades_panel_theme(th)
+		pth := &p_th
 		if turn_pages_on(live, n_msgs) { // turn_pages.odin: the reply's place, before it exists
 			tp_x := v.col_x + v.inset
 			tp_spec := model_spec_by_id(live.model_id)
-			if pend do draw_reply_logo(dl, tp_spec, 0, tp_x, cy, turn_pages_breathes(tp_spec), app.elapsed_sec, th, blocked, turn_pages_mark(tp_spec, th))
-			_ = turn_pages_draw(dl, app, live, tp_x, cy, v.col_w - v.inset, v.vp, th, mx, my, blocked)
+			if pend do draw_reply_logo(dl, tp_spec, 0, tp_x, cy, turn_pages_breathes(tp_spec), app.elapsed_sec, pth, blocked, turn_pages_mark(tp_spec, pth))
+			_ = turn_pages_draw(dl, app, live, tp_x, cy, v.col_w - v.inset, v.vp, pth, mx, my, blocked)
 			cy += turn_pages_h()
 		} else {
-			cy += draw_reply_thinking_row(dl, app, v.ai, model_spec_by_id(live.model_id), v.col_x + v.inset, cy, v.col_w - v.inset, pend, th, blocked)
+			cy += draw_reply_thinking_row(dl, app, v.ai, model_spec_by_id(live.model_id), v.col_x + v.inset, cy, v.col_w - v.inset, pend, pth, blocked)
 		}
 		idle_label_tick_seconds() // idle_ticks.odin; the breathing logo runs in Core Animation
 	}

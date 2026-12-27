@@ -564,7 +564,7 @@ mcpx_palette_draw :: proc(dl: ^Draw_List, app: ^App_State, th: ^Theme, width, he
 					draw_ff_button(dl, br, bl, .Outline, th, .Compact, rect_contains(br, mx, my), false, false)
 					right_edge = br.x - 10
 				} else {
-					sw := Rect{right_edge - 34, rr.y + 13, 34, 20}
+					sw := Rect{right_edge - skin_switch_w(), rr.y + 13, skin_switch_w(), 20}
 					row.action_r = sw
 					draw_settings_switch(dl, sw, s.enabled, rect_contains(sw, mx, my), th)
 					right_edge = sw.x - 10

@@ -633,12 +633,14 @@ STATIC float4 blades(float2 local, float2 hs, float2 uv, float4 color, float4 bo
         return float4(c, 1.0) * (cover * color.a);
     }
     if (mode < 3.5) {
-        // Selected row: light across the middle, a dark line and a shadow under it. shape.z = the
-        // shadow's room below the row; uv.y = strength.
+        // Selected row: light across the row with a brighter centre gleam, a dark line and shadow under it.
+        // shape.z = the shadow's room below the row; uv.y = strength.
         float h = sz.y - shape.z;
-        float a = saturate(1.0 - abs(n.x - 0.45) / (n.x < 0.45 ? 0.45 : 0.57));
-        a = a * a * (3.0 - 2.0 * a);
-        float ends = smoothstep(0.0, 0.05, n.x);
+        float peak = saturate(1.0 - abs(n.x - 0.45) / (n.x < 0.45 ? 0.45 : 0.57));
+        peak = peak * peak * (3.0 - 2.0 * peak);
+        float edge_fade = smoothstep(0.0, 0.04, n.x) * (1.0 - smoothstep(0.92, 1.0, n.x));
+        float a = edge_fade * lerp(0.76, 0.98, peak);
+        float ends = smoothstep(0.0, 0.04, n.x);
         float in_row = blades_in(p.y - h, px);
         float al = (0.86 + 0.08 * n.y) * a * in_row;
         al = max(al, (0.30 + 0.66 * a) * ends * (blades_band(p.y, 1.0, 2.0, px) + blades_band(p.y, h - 1.2, h, px)));
@@ -674,15 +676,19 @@ STATIC float4 blades(float2 local, float2 hs, float2 uv, float4 color, float4 bo
     if (mode < 5.5) {
         // Button: light from above, a light line inside a dark one. uv.y = 0 rest, 1 hover, 2 pressed.
         float t = uv.y > 1.5 ? 1.0 - n.y : n.y;
-        float3 c = lerp(lerp(color.rgb, white, 0.42), color.rgb * 0.93, smoothstep(0.0, 0.95, t));
-        c = lerp(c, white, uv.y > 0.5 && uv.y < 1.5 ? 0.18 : 0.0);
-        c = lerp(c, white, 0.55 * blades_band(d, -2.1, -1.0, px));
+        float lum = dot(color.rgb, float3(0.299, 0.587, 0.114));
+        float light_k = smoothstep(0.20, 0.55, lum);
+        float3 c = lerp(lerp(color.rgb, white, lerp(0.16, 0.42, light_k)), color.rgb * lerp(0.88, 0.93, light_k), smoothstep(0.0, 0.95, t));
+        c = lerp(c, white, uv.y > 0.5 && uv.y < 1.5 ? lerp(0.10, 0.18, light_k) : 0.0);
+        c = lerp(c, white, lerp(0.28, 0.55, light_k) * blades_band(d, -2.1, -1.0, px));
         c = lerp(c, border.rgb, 0.85 * blades_in(-1.0 - d, px));
         return float4(c, 1.0) * (cover * color.a);
     }
     if (mode < 6.5) {
-        // Text field: pale, sunk a little. uv.y = 1 when it has the keyboard.
-        float3 c = lerp(color.rgb, white, 0.55 * n.y);
+        // Text field: sunk a little. uv.y = 1 when it has the keyboard.
+        float lum = dot(color.rgb, float3(0.299, 0.587, 0.114));
+        float light_k = smoothstep(0.20, 0.55, lum);
+        float3 c = lerp(color.rgb, white, lerp(0.08, 0.55, light_k) * n.y);
         c = lerp(c, border.rgb, 0.34 * exp((d + 1.0) / 2.2) * (1.0 - 0.6 * n.y));
         c = lerp(c, border.rgb, 0.92 * blades_in(-1.9 - d, px));
         c = lerp(c, lerp(color.rgb, white, uv.y > 0.5 ? 1.0 : 0.30), (uv.y > 0.5 ? 1.0 : 0.45) * blades_in(-0.9 - d, px));
@@ -775,6 +781,121 @@ STATIC float4 copy_sheen(float2 p, float2 hs, float2 uv, float level, float radi
     return float4(float3(0.20, 0.27, 0.42), 1.0) * 0.055 * k;
 }
 
+// ── iOS 6 materials (skin.odin, kinds 33, 34 and 36, uv.x from 20) ──────────
+// The same words as the other shader file (shader.metal / plat/quad.shader): change both.
+STATIC float ios6_hash(float2 p) {
+    float2 q = fract(p * float2(0.1031, 0.1030));
+    q += dot(q, q.yx + 33.33);
+    return fract((q.x + q.y) * q.x * 7.13);
+}
+// One set of threads: each `row` is a thread, lighter and darker along its length.
+STATIC float ios6_thread(float along, float row) {
+    float x = along + ios6_hash(float2(row, 7.0)) * 91.0;
+    float i = floor(x), f = x - i;
+    f = f * f * (3.0 - 2.0 * f);
+    return lerp(ios6_hash(float2(i, row)), ios6_hash(float2(i + 1.0, row)), f) - 0.5;
+}
+STATIC float ios6_linen(float2 p) {
+    float2 c = floor(p);
+    float w = ios6_thread(p.x / 34.0, c.y) + ios6_thread(p.y / 34.0, c.x + 4096.0);
+    w += 0.55 * (ios6_thread(p.x / 9.0, c.y + 811.0) + ios6_thread(p.y / 9.0, c.x + 9001.0));
+    return w;
+}
+STATIC float ios6_box(float2 p, float2 b, float r) {
+    r = min(r, min(b.x, b.y));
+    float2 q = abs(p) - b + r;
+    return length(max(q, float2(0.0, 0.0))) + min(max(q.x, q.y), 0.0) - r;
+}
+// A balloon with its tail at the bottom right (tail > 0.5): the body, and the sliver between two circles.
+STATIC float ios6_balloon(float2 p, float2 b, float r, float tail) {
+    float d = ios6_box(p, b, r);
+    if (tail < 0.5) return d;
+    float2 q = p - b; // from the body's bottom right corner
+    float lower = length(q - float2(1.0, -14.5)) - 14.2;
+    float upper = 10.2 - length(q - float2(10.0, -11.2));
+    return min(d, max(max(lower, upper), max(-12.0 - q.y, -11.0 - q.x)));
+}
+STATIC float4 ios6_shade(float mode, float param, float2 local, float2 hs, float2 screen, float4 color, float4 border, float radius, float amount) {
+    float2 white2 = float2(1.0, 1.0);
+    float3 white = float3(1.0, 1.0, 1.0);
+    float3 black = float3(0.0, 0.0, 0.0);
+    float2 sz = max(hs * 2.0, white2);
+    float2 n = saturate((local + hs) / sz);
+    float top = local.y + hs.y, bot = hs.y - local.y;
+    bool balloon = mode > 23.5 && mode < 24.5;
+    float2 at = float2((balloon && param > 0.5 && param < 1.5) ? -local.x : local.x, local.y);
+    float tail = (balloon && param < 1.5) ? 1.0 : 0.0;
+    float d = balloon ? ios6_balloon(at, hs, radius, tail) : ios6_box(local, hs, radius);
+    float aa = max(fwidth(d), 0.35);
+    float cov = 1.0 - smoothstep(-aa * 0.5, aa * 0.5, d);
+    float3 rgb = color.rgb;
+
+    if (mode < 20.5) { // linen, woven in screen space so it stays still under a scrolling chat
+        rgb = saturate(rgb + ios6_linen(screen) * amount);
+        float a = color.a * cov;
+        return float4(rgb * a, a);
+    }
+    if (mode < 21.5) { // a bar: pale for its first fifth, then down to its lower colour
+        rgb = lerp(rgb, border.rgb, smoothstep(0.15, 1.05, n.y));
+        float a = color.a * cov;
+        return float4(rgb * a, a);
+    }
+
+    // The rest stand out from what is under them: a hairline of light (or of shadow) below the edge.
+    float under = balloon ? ios6_balloon(at - float2(0.0, 1.0), hs, radius, tail) : ios6_box(local - float2(0.0, 1.0), hs, radius);
+    float below = (1.0 - smoothstep(-aa * 0.5, aa * 0.5, under)) * (1.0 - cov);
+    float edge = smoothstep(-aa * 0.5, aa * 0.5, d + 1.0);
+
+    if (mode < 22.5) { // a button. param: 0 plain gradient, 1 split gloss, + 10 while pressed
+        bool down = param > 9.5;
+        float gloss = down ? param - 10.0 : param;
+        float3 lo = border.rgb;
+        if (gloss > 0.5) rgb = n.y < 0.5 ? lerp(rgb, lerp(rgb, lo, 0.72), n.y * 2.0) : lo;
+        else rgb = lerp(rgb, lo, n.y);
+        if (down) rgb *= 0.78 - 0.16 * exp(-top * 0.35);
+        else rgb = lerp(rgb, white, exp(-max(top - 1.0, 0.0) * 1.6) * 0.30);
+        float3 rim = lo * lerp(0.56, 0.66, n.y);
+        rgb = lerp(rgb, rim, edge);
+        float a = color.a * cov;
+        float b = 0.55 * color.a * below;
+        return float4(rgb * a + white * b, a + b);
+    }
+    if (mode < 23.5) { // a switch's track, or a recessed field (param 1)
+        bool field = param > 0.5;
+        if (!field) { // the lower half catches the light, inside a capsule of its own
+            float inner = ios6_box(local - float2(0.0, hs.y * 0.5), float2(hs.x - 2.5, hs.y * 0.5), hs.y * 0.5);
+            float lit = 1.0 - smoothstep(-aa * 0.5, aa * 0.5, inner);
+            rgb = lerp(rgb, white, lit * lerp(0.10, 0.42, saturate(n.y * 2.0 - 1.0)));
+        }
+        rgb *= 1.0 - (field ? 0.26 : 0.42) * exp(-max(top - 1.0, 0.0) * (field ? 0.62 : 0.48));
+        float3 rim = lerp(border.rgb * 0.78, border.rgb, n.y);
+        rgb = lerp(rgb, rim, edge);
+        float a = color.a * cov;
+        float b = 0.60 * color.a * below;
+        return float4(rgb * a + white * b, a + b);
+    }
+    if (mode < 24.5) { // a balloon: a gloss cap under its top edge, and light pooled along the bottom
+        float cap_h = min(12.5, hs.y * 0.95);
+        float cap = ios6_box(local - float2(0.0, -hs.y + 1.5 + cap_h * 0.5), float2(hs.x - 3.5, cap_h * 0.5), min(max(radius - 3.0, 2.0), cap_h * 0.5));
+        float in_cap = 1.0 - smoothstep(-1.1, 0.6, cap);
+        rgb = lerp(rgb, white, in_cap * lerp(0.74, 0.26, saturate((top - 1.5) / cap_h)) * amount);
+        float pool = saturate(1.0 - (bot - 1.0) / 6.5);
+        rgb = lerp(rgb, white, pool * pool * 0.62 * amount);
+        rgb = lerp(rgb, border.rgb * lerp(1.0, 0.76, smoothstep(0.0, 1.0, n.y)), edge);
+        float a = color.a * cov;
+        float b = 0.20 * color.a * below;
+        return float4(rgb * a, a + b);
+    }
+    // An alert: deep blue glass, light over its top where a wide arc ends, and a pale rim.
+    float arc = length((local - float2(0.0, -hs.y - hs.x * 2.2 + min(46.0, hs.y * 0.62))) / float2(1.0, 1.0)) - hs.x * 2.2;
+    float sheen = 1.0 - smoothstep(-0.7, 0.7, arc);
+    rgb = lerp(rgb, white, sheen * lerp(0.52, 0.16, saturate(top / 46.0)));
+    float rim_in = smoothstep(-aa * 0.5, aa * 0.5, d + 2.0);
+    rgb = lerp(rgb, border.rgb, rim_in);
+    float a = lerp(color.a, 1.0, rim_in * 0.9) * cov;
+    return float4(rgb * a, a);
+}
+
 STATIC float4 shade(float2 local, float2 screen, float2 uv, float2 half_size, float4 color, float4 border, float4 shape, float2 pixel, float4 uv_bounds) {
     float kind = shape.w;
     float4 none = float4(0.0, 0.0, 0.0, 0.0);
@@ -802,6 +923,7 @@ STATIC float4 shade(float2 local, float2 screen, float2 uv, float2 half_size, fl
     }
     if (kind > 19.5 && kind < 20.5) return breath(local, half_size, uv, color, border, shape, pixel);
     if (kind > 31.5 && kind < 32.5) return copy_sheen(local, half_size, uv, color.a, shape.x, shape.y);
+    if (kind > 32.5 && kind < 36.5 && uv.x > 19.5) return ios6_shade(uv.x, uv.y, local, half_size, screen, color, border, shape.x, shape.y);
     if (kind > 36.5 && kind < 37.5) return blades(local, half_size, uv, color, border, shape.xyz, max(fwidth(local.y), 0.01));
     if (kind > 32.5 && kind < 33.5) { // OS skin surface pattern (skin.odin, kind 33)
         float2 sz = max(half_size * 2.0, float2(1.0, 1.0));
