@@ -87,7 +87,9 @@ if ($needCua) {
     # A hashtable: `if` unrolls an array to one string (or $null), and splatting a string passes its letters.
     $cuaArgs = @{}
     if ($Release) { $cuaArgs.Release = $true }
-    & .\cua\build.ps1 @cuaArgs
+    # cua\build.ps1 moves into cua\ and stays there, so come back for the copies below.
+    Push-Location $PSScriptRoot
+    try { & .\cua\build.ps1 @cuaArgs } finally { Pop-Location }
     if ($LASTEXITCODE -ne 0) { throw "cua\build.ps1 failed ($LASTEXITCODE)" }
     Remove-Item -Force $cuaStamp -ErrorAction SilentlyContinue
     if (Test-Path "$out\cua") { Remove-Item -Recurse -Force "$out\cua" }
