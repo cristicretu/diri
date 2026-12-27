@@ -57,7 +57,7 @@ settings_simplify_geom :: proc(sg: ^Settings_Geom) {
 	for i in 0 ..< sg.row_count {
 		if !settings_kind_is_switch(sg.row_kinds[i]) do continue
 		r := sg.row_sel_r[i]
-		sg.row_sel_r[i] = Rect{r.x + r.w - 34.0, r.y + (r.h - 20.0) * 0.5, 34.0, 20.0}
+		sg.row_sel_r[i] = Rect{r.x + r.w - skin_switch_w(), r.y + (r.h - 20.0) * 0.5, skin_switch_w(), 20.0}
 	}
 }
 
@@ -329,7 +329,10 @@ settings_title_draw :: proc(dl: ^Draw_List, title: string, px, y, w: f32, th: ^T
 	sub := g_rsetup.open ? remote_setup_title(g_app.locale) : settings_sub_title(g_set_gen.sub)
 	if g_app.settings_tab == .Plugins do sub = plugin_review_title() // plugin_settings.odin
 	if len(sub) == 0 {
-		if theme_skin(th).titlebar_halo {
+		if theme_skin(th).centered_titles {
+			tw := measure_text(title, 17.0, .Bold)
+			skin_draw_etched_text(dl, title, px + max(0, w - tw) * 0.5, Rect{px, y, w, 24}, w, 17.0, skin_title_fg(th, th.text), .Bold, th)
+		} else if theme_skin(th).titlebar_halo {
 			skin_draw_etched_text(dl, title, px, Rect{px, y, w, 24}, w, 17.0, th.text, .Medium, th)
 		} else {
 			draw_text_ellipsized(dl, title, px, Rect{px, y, w, 24}, w, 17.0, th.text, .Medium)
@@ -338,7 +341,9 @@ settings_title_draw :: proc(dl: ^Draw_List, title: string, px, y, w: f32, th: ^T
 	}
 	g_set_gen.back_r = Rect{px - 6, y - 2, 28 + measure_text(sub, 17.0, .Medium) + 8, 28}
 	hov := live && rect_contains(g_set_gen.back_r, mx, my)
-	if hov do draw_rect(dl, g_set_gen.back_r, th.hover_fill, 8.0)
+	if theme_skin(th).centered_titles {
+		_ = skin_draw_button(dl, g_set_gen.back_r, 8.0, th, .Secondary, hov, false, -1.0)
+	} else if hov do draw_rect(dl, g_set_gen.back_r, th.hover_fill, 8.0)
 	draw_ui_icon(dl, .Chevron_Left, px + 6, y + 12, 13.0, hov ? th.text : th.text_secondary)
 	draw_text_ellipsized(dl, sub, px + 22, Rect{px + 22, y, w - 22, 24}, w - 22, 17.0, th.text, .Medium)
 	tip(g_set_gen.back_r, title, "Esc", 9500, !live)

@@ -346,6 +346,7 @@ chat_msg_height_key_cached :: proc(c: ^Chat_Height_Cache, mi: int, m: ^Store_Mes
 	h = mix(h, u64(g_code_font_gen)) // custom code font change (term_font.odin)
 	h = mix(h, u64(g_app.locale) << 8 | u64(g_app.size_tier)) // the work log's words and sizes
 	h = mix(h, privacy_mode_active() ? 31 : 37) // privacy_mode.odin
+	if active_skin_spec().bubble_style == .Balloon do h = mix(h, 41) // a reply's balloon needs room (skin.odin)
 	return h | 1 // never 0, so 0 means "not measured"
 }
 

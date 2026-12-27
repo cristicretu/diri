@@ -108,6 +108,20 @@ processes. Enabled skin plugins appear automatically in **Settings > Appearance 
 be toggled on/off in **Settings > Plugins**). `plugins/windows-95-classic` is the built-in reference
 skin plugin.
 
+The materials a skin names in `"materials"`:
+
+| Key | Values |
+| --- | --- |
+| `chrome` | `flat`, `aqua_pinstripe`, `classic_bevel`, `aero_glass`, `ios6_linen` |
+| `button` | `flat`, `aqua_gel`, `classic_3d_bevel`, `aero_split`, `ios6_bezel` |
+| `input` | `flat`, `inset_bevel`, `classic_sunken`, `aero_box`, `ios6_field` |
+| `bubble` | `flat`, `balloon`: messages and replies on glossy balloons with tails |
+| `list` | `inset`, `ruled`: sidebar rows the full width of the list, with rules and section bands |
+
+`"centered_titles": true` centres pane titles. `balloon` takes `reply_bubble_bg` and
+`reply_bubble_border`, `ruled` takes `section_top` and `section_bot`, and `title_fg` colours the
+titles. `active_fill` is the fill behind small active controls (`selection_bot` when it is left out).
+
 ## Tests
 
 `src/plugin_tests.odin` starts real plugin processes. `test_plugin_that_hangs_leaves_the_window_alone`

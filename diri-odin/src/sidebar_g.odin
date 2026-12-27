@@ -986,6 +986,7 @@ sbg_menu_draw :: proc(dl: ^Draw_List, app: ^App_State, th: ^Theme, roving: i32, 
 
 // ── Layout ──────────────────────────────────────────────────────────────────
 
+SBG_MARGIN   :: f32(12) // from the sidebar's edges to its rows (compute_sidebar_geom_in_box)
 SBG_FOLDER_H :: f32(32)
 SBG_SHELF_H  :: f32(32)
 SBG_MORE_H   :: f32(30)
@@ -1821,7 +1822,8 @@ sbg_draw_word :: proc(dl: ^Draw_List, app: ^App_State, s: Str_Id, r: Rect, hov: 
 // Folder header: tile, project name, how many rows it puts away when folded, the word New on hover.
 sbg_draw_folder_header :: proc(dl: ^Draw_List, sg: ^Sidebar_Geom, app: ^App_State, grp: int, hr: Rect, th: ^Theme, sm: Size_Metrics, mx, my: f32, hov: bool, dx: f32) -> bool {
 	g := &sg.sbg
-	if hov {
+	banded := skin_draw_section_band(dl, hr, SBG_MARGIN, hov, th)
+	if hov && !banded {
 		if !skin_draw_hover_row(dl, hr, hr.h * 0.5, th) do draw_rect(dl, hr, th.hover_fill, hr.h * 0.5)
 	}
 	if glow := sbd_folder_glow(app, grp); glow > 0.01 { // sidebar_drop_settle.odin: collapsed folder receiving row
@@ -1837,15 +1839,23 @@ sbg_draw_folder_header :: proc(dl: ^Draw_List, sg: ^Sidebar_Geom, app: ^App_Stat
 		nr := sg.group_plus_r[grp]
 		nr.x += dx
 		nr.y = hr.y
-		sbg_draw_word(dl, app, .Sbg_New, nr, rect_contains(nr, mx, my), th)
+		if banded do draw_text_centered_y(dl, tr(app.locale, .Sbg_New), nr.x + 12, nr, SBG_WORD_PT, Color{1, 1, 1, rect_contains(nr, mx, my) ? 1.0 : 0.85}, .Semibold)
+		else do sbg_draw_word(dl, app, .Sbg_New, nr, rect_contains(nr, mx, my), th)
 		right_w = nr.w
 	} else if n := g.folder_hidden[grp]; n > 0 {
 		cbuf: [12]u8
-		sbg_draw_count(dl, fmt.bprintf(cbuf[:], "%d", n), hr, sm.cap_pt, th.text_muted)
+		sbg_draw_count(dl, fmt.bprintf(cbuf[:], "%d", n), hr, sm.cap_pt, banded ? Color{1, 1, 1, 0.92} : th.text_muted)
 		right_w = 36
 	}
 	name_col := th.text
 	name_col[3] *= 0.92
+	if banded {
+		nw := max(0, hr.w - 32 - right_w)
+		label := group_label(&app.groups[grp], app.locale)
+		draw_text_ellipsized(dl, label, hr.x + 32, Rect{hr.x, hr.y + 1.0, hr.w, hr.h}, nw, sm.body_pt, Color{0.22, 0.28, 0.34, 0.60}, .Bold)
+		draw_text_ellipsized(dl, label, hr.x + 32, hr, nw, sm.body_pt, Color{1, 1, 1, 1}, .Bold)
+		return false
+	}
 	skin_draw_etched_text(dl, group_label(&app.groups[grp], app.locale), hr.x + 32, hr, max(0, hr.w - 32 - right_w), sm.body_pt - 0.5, name_col, theme_skin(th).etched_chrome_text ? .Semibold : .Medium, th)
 	return false
 }
@@ -2006,8 +2016,9 @@ sbg_draw_row :: proc(dl: ^Draw_List, r: Rect, idx: int, m: Sbg_Row_Meta, act: Re
 		}
 	} else if marked := sbsel_row_marked(app, idx); marked {
 		draw_rect(dl, r, sbsel_tint(th, sel), rad) // sidebar_select.odin: in the selection
-	} else if sel {
-		if !skin_draw_selection_row(dl, r, rad, th) do draw_rect(dl, r, th.active_fill, rad)
+	} else {
+		skin_draw_list_rule(dl, r, SBG_MARGIN, th)
+		if sel && !skin_draw_selection_row(dl, skin_list_row_rect(th, r, SBG_MARGIN), rad, th) do draw_rect(dl, r, th.active_fill, rad)
 	}
 	sel_classic := sel && lifted < 0.01 && skin_has_classic_selection(th)
 	sel_invert := sel_classic && skin_selection_is_dark_bg(th)

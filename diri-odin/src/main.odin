@@ -3836,7 +3836,7 @@ compute_sidebar_geom_in_box :: proc(app: ^App_State, content_x, top_y, full_w, b
 	if clip_r.w < 1.0 do return sg
 
 	sm := size_metrics(app.size_tier)
-	pad_x: f32 = 12.0
+	pad_x := SBG_MARGIN
 	inner_x := content_x + pad_x
 	inner_w := max(80.0, full_w - pad_x * 2)
 
@@ -3909,7 +3909,7 @@ draw_sidebar_agent_row :: proc(
 			draw_rect(dl, r, fill, rad, bdr, 1.0)
 		}
 	} else if sel {
-		if !skin_draw_selection_row(dl, r, rad, th) do draw_rect(dl, r, th.active_fill, rad)
+		if !skin_draw_selection_row(dl, skin_list_row_rect(th, r, SBG_MARGIN), rad, th) do draw_rect(dl, r, th.active_fill, rad)
 	}
 	sel_classic := sel && lifted < 0.01 && skin_has_classic_selection(th)
 
@@ -4074,9 +4074,20 @@ draw_sidebar_contents :: proc(
 		if !sbg_list_hit(sg, mx, my) || sbu_moving(app) || app.sbg.up.press do lmx, lmy = LAYER_AWAY, LAYER_AWAY
 
 		if !is_floating {
-			draw_fluid_hover(dl, &app.sb_hover, th.hover_fill, theme_skin(th).row_radius)
+			draw_fluid_hover(dl, &app.sb_hover, th.hover_fill, theme_skin(th).row_radius, list_margin = SBG_MARGIN)
 		}
 		drop_rows_draw(dl, sg, app, th) // drop_rows.odin
+		if skin_has_ruled_lists(th) && sg.row_count >= 2 && sg.rows[1].kind == .New_Chat {
+			top := sg.rows[0].r
+			bot := sg.rows[1].r.y + sg.rows[1].r.h + 9.0
+			for h in sg.group_hdr_r[:sg.group_count] do if h.h > 0 && h.y > sg.rows[1].r.y do bot = min(bot, h.y - 1.0)
+			bar_y := min(vp.y, top.y - 8.0) - 8.0 // over the gap above the list too
+			vp_clip := dl.clip
+			dl.clip = lv_old
+			_ = clip_push(dl, Rect{vp.x, vp.y - 8.0, vp.w, vp.h + 8.0})
+			defer dl.clip = vp_clip
+			skin_draw_list_bar(dl, Rect{top.x - SBG_MARGIN, bar_y, top.w + SBG_MARGIN * 2, bot - bar_y}, th)
+		}
 		fast_anim |= sbd_step(app, sg, mx, my, dt) // sidebar_drop_settle.odin
 
 		// 1. Project folder headers, projects with nothing open, "more" rows, Closed (sidebar_g.odin)
@@ -4372,6 +4383,9 @@ measure_chat_message :: proc(live: ^Store_Thread, mi: int, col_w: f32, sm: Size_
 		cy += sh + (wa.folds ? turn_open_h(&g_app, live, mi, rw) + TP_DONE_GAP : 10.0)
 	}
 	cy += subagents_height(m, live.id, mi, 0, cy, rw, thread_subagents_live(live, mi), th)
+	pad_t, pad_b: f32
+	if len(m.text) > 0 && m.text != STEERED_TEXT && !paged && m.text != TURN_STOPPED_TEXT do pad_t, pad_b = skin_reply_pad(th)
+	cy += pad_t
 	text_y = cy
 	if !turn_pages_folds(m) do cy += turn_stopped_line(nil, m, 0, 0, rw, th, g_app.locale) // turn_pages.odin
 	if len(m.text) > 0 && m.text != STEERED_TEXT && !paged && m.text != TURN_STOPPED_TEXT {
@@ -4380,6 +4394,7 @@ measure_chat_message :: proc(live: ^Store_Thread, mi: int, col_w: f32, sm: Size_
 		cy += words_layout_or_draw_metal(nil, m.text, is_streaming_msg, 0, cy, rw, sm, th, false, "", "", 0, 0, true) + 8.0
 		g_code_wrap_text = 0
 	}
+	cy += pad_b
 	cy += ask_answered_rows(nil, m, 0, cy, rw, th, g_app.locale, true) // ask_ui.odin
 	r_ends := reply_run_ends(live.messages[:], mi, live.id, live.model_id, grp_live)
 	cy += reply_meta_h(r_live || !r_ends)
@@ -8160,9 +8175,12 @@ app_frame :: proc "c" (
 			} else if active_si < 0 {
 				if theme_skin(&th).etched_chrome_text {
 					title_s := "Diri"
-					tw := measure_text(title_s, 13.0, .Regular)
+					centered := theme_skin(&th).centered_titles
+					title_pt: f32 = centered ? 15.5 : 13.0
+					title_st: Font_Style = centered ? .Bold : .Regular
+					tw := measure_text(title_s, title_pt, title_st)
 					tx := sheet.x + (sheet.w - tw) * 0.5
-					skin_draw_etched_text(&dl, title_s, tx, Rect{tx, sheet.y, tw + 4, hdr_h}, tw + 4, 13.0, th.text, .Regular, &th)
+					skin_draw_etched_text(&dl, title_s, tx, Rect{tx, sheet.y, tw + 4, hdr_h}, tw + 4, title_pt, skin_title_fg(&th, th.text), title_st, &th)
 				}
 				_ = privacy_toolbar_draw(&dl, &g_app, toolbar_right(sheet, width, sb_toggle_r), sheet.y, hdr_h, &th, mx, my, blocked) // privacy_mode.odin
 			}
@@ -8489,10 +8507,10 @@ app_frame :: proc "c" (
 				draw_surface(&dl, cr, 5, 16.0, &th, 3)
 			}
 			old := clip_push(&dl, cr)
-			if theme_skin(&th).chrome_material == .Aero_Glass {
+			if skin_has_dialog_header(&th) {
 				// Exact 50pt frosted Aero header (matches CMD_LIST_TOP even when 0 results!) + crisp white body + recessed Search well
 				skin_draw_dialog_white_body(&dl, cr, Rect{cr.x, cr.y + 50.0, cr.w, max(0, cr.h - 50.0)}, &th)
-				skin_draw_dialog_aero_header(&dl, cr, 50.0, &th)
+				skin_draw_dialog_header(&dl, cr, 50.0, &th)
 				_ = skin_draw_search_pill(&dl, Rect{cmd_r.x + 12, cmd_r.y + 12, max(80, cmd_r.w - 64), 26}, &th, g_app.beh.focused_id == ID_CMD_INPUT)
 			}
 
@@ -8506,7 +8524,7 @@ app_frame :: proc "c" (
 			}
 			draw_text_center(&dl, "Esc", esc_r, 10.5, theme_skin(&th).button_style != .Flat ? th.text : th.text_muted, .Regular)
 			tip(esc_r, tr(g_app.locale, .Tip_Close), "Esc", 0, !is_top)
-			if theme_skin(&th).chrome_material != .Aero_Glass {
+			if !skin_has_dialog_header(&th) {
 				draw_rect(&dl, Rect{cmd_r.x, cmd_r.y + 50, cmd_r.w, 1}, th.border)
 			}
 
@@ -8594,23 +8612,23 @@ app_frame :: proc "c" (
 			old := clip_push(&dl, dr)
 
 			// Left Navigation Sidebar Rail inside Settings (exact Fluid Functionalism 2-pane!)
-			is_aero_dlg := theme_skin(&th).chrome_material == .Aero_Glass
-			rail_div_y := is_aero_dlg ? set_g.rail_r.y + 54.0 : set_g.rail_r.y
-			rail_div_h := is_aero_dlg ? max(0, set_g.rail_r.h - 54.0) : set_g.rail_r.h
-			if is_aero_dlg {
-				// Clean pale-slate left rail + pure-white right pane below the 54pt frosted Aero Glass header
+			has_hdr := skin_has_dialog_header(&th)
+			rail_div_y := has_hdr ? set_g.rail_r.y + 54.0 : set_g.rail_r.y
+			rail_div_h := has_hdr ? max(0, set_g.rail_r.h - 54.0) : set_g.rail_r.h
+			if has_hdr {
+				// The header bar, with the rail under it
 				skin_draw_dialog_rail(&dl, dr, Rect{set_g.rail_r.x, set_g.rail_r.y + 54.0, set_g.rail_r.w, max(0, set_g.rail_r.h - 54.0)}, &th)
-				skin_draw_dialog_aero_header(&dl, dr, 54.0, &th)
+				skin_draw_dialog_header(&dl, dr, 54.0, &th)
 			}
 			draw_rect(&dl, Rect{set_g.rail_r.x + set_g.rail_r.w, rail_div_y, 1, rail_div_h}, theme_skin(&th).chrome_material != .Flat ? theme_skin(&th).divider : th.border)
-			skin_draw_etched_text(&dl, tr(g_app.locale, .Settings_Title), set_g.rail_r.x + 20, Rect{set_g.rail_r.x + 20, set_g.rail_r.y + 18, set_g.rail_r.w - 32, 24}, set_g.rail_r.w - 32, 15.0, th.text, theme_skin(&th).etched_chrome_text ? .Semibold : .Medium, &th)
+			skin_draw_etched_text(&dl, tr(g_app.locale, .Settings_Title), set_g.rail_r.x + 20, Rect{set_g.rail_r.x + 20, set_g.rail_r.y + 18, set_g.rail_r.w - 32, 24}, set_g.rail_r.w - 32, 15.0, skin_title_fg(&th, th.text), theme_skin(&th).etched_chrome_text ? .Semibold : .Medium, &th)
 
-			draw_fluid_hover(&dl, &g_app.settings_nav_hover, th.hover_fill, theme_skin(&th).row_radius >= 0 ? theme_skin(&th).row_radius : 16.0)
+			draw_fluid_hover(&dl, &g_app.settings_nav_hover, th.hover_fill, theme_skin(&th).row_radius >= 0 ? theme_skin(&th).row_radius : 16.0, list_margin = 12.0)
 			for nr, tab in set_g.nav_rects {
 				if nr.w == 0 do continue
 				sel := tab == g_app.settings_tab
 				if sel {
-					if !skin_draw_selection_row(&dl, nr, nr.h * 0.5, &th) do draw_rect(&dl, nr, th.active_fill, nr.h * 0.5)
+					if !skin_draw_selection_row(&dl, skin_list_row_rect(&th, nr, 12.0), nr.h * 0.5, &th) do draw_rect(&dl, nr, th.active_fill, nr.h * 0.5)
 				}
 				nav_ic := sel ? skin_selection_fg(&th, true, th.text) : th.text_muted
 				nav_tx := sel ? skin_selection_fg(&th, true, th.text) : th.text_secondary
@@ -8671,6 +8689,8 @@ app_frame :: proc "c" (
 					_ = clip_push(&dl, g_vp)
 					rows_fade = scroll_fade_push(&dl, g_vp, g_app.settings_scroll.offset, g_app.settings_scroll.content_h)
 				}
+				grouped := tab_scrolls && (g_app.settings_tab != .General || g_set_gen.sub == .None)
+				group_q := grouped ? skin_group_begin(&dl, &th) : -1
 				for ri in 0 ..< set_g.row_count {
 					rk := set_g.row_kinds[ri]
 					sr := set_g.row_sel_r[ri]
@@ -8725,6 +8745,7 @@ app_frame :: proc "c" (
 						case .Backup:         end = backup_settings_draw(&dl, &g_app, px, row_base, pw, g_vp, &th, mx, my, is_top) // machine_backup_ui.odin
 						}
 					}
+					skin_group_end(&dl, group_q, Rect{px, row_base, pw, end - row_base}, &th)
 					dl.fade = rows_fade
 					dl.clip = rows_clip
 					sa := &g_app.settings_scroll

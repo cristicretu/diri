@@ -679,9 +679,9 @@ history_draw :: proc(dl: ^Draw_List, app: ^App_State, th: ^Theme, width, height,
 	defer if h_glass do glass_surface_end(dl, h_tok)
 	old := clip_push(dl, pr)
 	defer dl.clip = old
-	if theme_skin(th).chrome_material == .Aero_Glass {
+	if skin_has_dialog_header(th) {
 		skin_draw_dialog_white_body(dl, pr, Rect{g.panel.x, g.panel.y + 50.0, g.panel.w, max(0, g.panel.h - 50.0)}, th)
-		skin_draw_dialog_aero_header(dl, pr, 50.0, th)
+		skin_draw_dialog_header(dl, pr, 50.0, th)
 		_ = skin_draw_search_pill(dl, Rect{g.panel.x + 12, g.panel.y + 12, max(80, g.panel.w - 64), 26}, th, true)
 	}
 
@@ -693,7 +693,7 @@ history_draw :: proc(dl: ^Draw_List, app: ^App_State, th: ^Theme, width, height,
 	}
 	draw_text_center(dl, "Esc", esc_r, 10.5, theme_skin(th).button_style != .Flat ? th.text : th.text_muted, .Regular)
 	tip(esc_r, tr(loc, .Tip_Close), "Esc")
-	if theme_skin(th).chrome_material != .Aero_Glass {
+	if !skin_has_dialog_header(th) {
 		draw_rect(dl, Rect{g.panel.x, g.panel.y + 50, g.panel.w, 1}, th.border)
 	}
 

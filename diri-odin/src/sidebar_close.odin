@@ -538,27 +538,23 @@ sbc_confirm_draw :: proc(dl: ^Draw_List, app: ^App_State, th: ^Theme, r: Rect, w
 	title, name, line, ok := sbc_facts(app)
 	draw_rect(dl, Rect{0, 0, width, height}, th.backdrop)
 	dr := rect_scale_center(r, sc)
-	draw_surface(dl, dr, 5, 16.0, th, 3)
+	th := skin_draw_alert(dl, dr, th)
 	old := clip_push(dl, dr)
 	defer dl.clip = old
 	x, tw := r.x + 20, r.w - 40
 	y := r.y + 18
-	draw_text_ellipsized(dl, title, x, Rect{x, y, tw, 22}, tw, 15.0, skin_task_title_color(th), .Medium)
+	skin_draw_alert_line(dl, title, Rect{x, y, tw, 22}, 15.0, skin_task_title_color(th), .Medium, th)
 	y += 24
 	if len(name) > 0 {
-		draw_text_ellipsized(dl, name, x, Rect{x, y, tw, 20}, tw, 13.0, th.text_secondary, .Regular)
+		skin_draw_alert_line(dl, name, Rect{x, y, tw, 20}, 13.0, th.text_secondary, .Regular, th)
 		y += 22
 	}
 	if len(line) > 0 {
-		draw_text_ellipsized(dl, line, x, Rect{x, y, tw, 20}, tw, 13.0, th.text_secondary, .Regular)
+		skin_draw_alert_line(dl, line, Rect{x, y, tw, 20}, 13.0, th.text_secondary, .Regular, th)
 	}
 	no := sbc_tr(app.locale, .Cancel)
-	ok_w := max(72, measure_text(ok, 12.5, .Regular) + 30)
-	no_w := max(72, measure_text(no, 12.5, .Regular) + 30)
-	by := r.y + r.h - 14 - 28
-	skin_draw_dialog_footer(dl, dr, by - 11, th)
-	st.ok_r = Rect{r.x + r.w - 18 - ok_w, by, ok_w, 28}
-	st.no_r = Rect{st.ok_r.x - 8 - no_w, by, no_w, 28}
+	st.no_r, st.ok_r = skin_alert_buttons(r, no, ok, th)
+	skin_draw_dialog_footer(dl, dr, st.ok_r.y - 11, th)
 	draw_ff_button(dl, st.no_r, no, .Outline, th, .Compact, top && rect_contains(st.no_r, mx, my), false, false)
 	draw_ff_button(dl, st.ok_r, ok, .Primary, th, .Compact, top && rect_contains(st.ok_r, mx, my), false, false)
 }

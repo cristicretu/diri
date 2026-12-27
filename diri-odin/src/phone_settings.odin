@@ -410,7 +410,7 @@ phone_settings_draw :: proc(app: ^App_State, dl: ^Draw_List, pane: Rect, th: ^Th
 	hot :: proc(r: Rect, mx, my: f32, live: bool) -> bool {return live && rect_contains(r, mx, my)}
 
 	draw_text_ellipsized(dl, pstr(loc, .On), px, Rect{px, y + 7, pw - 60, 20}, pw - 60, 13.5, th.text, .Regular)
-	v.on_r = Rect{px + pw - 34, y + 7, 34, 20}
+	v.on_r = Rect{px + pw - skin_switch_w(), y + 7, skin_switch_w(), 20}
 	draw_settings_switch(dl, v.on_r, v.enabled, hot(v.on_r, mx, my, live), th)
 	draw_rect(dl, Rect{px, y + 47, pw, 1}, th.border)
 	y += SETTINGS_ROW_PITCH
@@ -463,7 +463,7 @@ phone_settings_draw :: proc(app: ^App_State, dl: ^Draw_List, pane: Rect, th: ^Th
 	tr_ := Rect{px, y + 5, min(pw - 60, measure_text(pstr(loc, .Each), 13.5, .Regular) + 4), 20}
 	draw_text_ellipsized(dl, pstr(loc, .Each), px, tr_, pw - 60, 13.5, th.text, .Regular)
 	tip(tr_, pstr(loc, .Tip_Each), "", 9300, !live)
-	v.each_r = Rect{px + pw - 34, y + 5, 34, 20}
+	v.each_r = Rect{px + pw - skin_switch_w(), y + 5, skin_switch_w(), 20}
 	draw_settings_switch(dl, v.each_r, v.tailnet, hot(v.each_r, mx, my, live), th)
 	y += 44
 

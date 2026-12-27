@@ -161,7 +161,7 @@ sched_list_draw :: proc(dl: ^Draw_List, app: ^App_State, x, y0, w: f32, vp: Rect
 		sched_hit(.Row, r, si)
 		if k != 0 && k != active do ff_card_divider(dl, r, r.y, &fh, th)
 
-		sw := Rect{r.x + r.w - FF_CARD_PAD - 34, r.y + (r.h - 20) * 0.5, 34, 20}
+		sw := Rect{r.x + r.w - FF_CARD_PAD - skin_switch_w(), r.y + (r.h - 20) * 0.5, skin_switch_w(), 20}
 		sw_hov := live && rect_contains(vp, mx, my) && rect_contains(sw, mx, my)
 		draw_settings_switch(dl, sw, !s.paused, sw_hov, th)
 		tip_hov(sw_hov, sw, sched_tr(loc, s.paused ? .Turn_On : .Turn_Off), "", 120 + si)

@@ -323,7 +323,7 @@ detail_draw :: proc(dl: ^Draw_List, app: ^App_State, si: int, x, y0, w: f32, vp:
 	y := y0
 
 	// Name, Run now and the switch
-	sw := Rect{x + w - 34, y + 5, 34, 20}
+	sw := Rect{x + w - skin_switch_w(), y + 5, skin_switch_w(), 20}
 	sw_hov := live && rect_contains(sw, mx, my)
 	draw_settings_switch(dl, sw, !s.paused, sw_hov, th)
 	tip_hov(sw_hov, sw, sched_tr(loc, s.paused ? .Turn_On : .Turn_Off), "", 119)

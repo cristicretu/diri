@@ -386,7 +386,7 @@ sb_ui_draw_form :: proc(dl: ^Draw_List, loc: Locale, x, y, w: f32, th: ^Theme, m
 	u.form_field_r[3] = Rect{x + small_w + 12, cy, small_w, 32}
 	draw_ff_text_input(dl, u.form_field_r[2], &g_sandbox_fields[2], "4", u.form_focus == 2, th, &ime, 8.0)
 	draw_ff_text_input(dl, u.form_field_r[3], &g_sandbox_fields[3], "4G", u.form_focus == 3, th, &ime, 8.0)
-	u.form_net_sw_r = Rect{net_x, cy + 6, 34, 20}
+	u.form_net_sw_r = Rect{net_x, cy + 6, skin_switch_w(), 20}
 	draw_settings_switch(dl, u.form_net_sw_r, u.form_network, live && rect_contains(u.form_net_sw_r, mx, my), th)
 	cy += 42
 
@@ -613,7 +613,7 @@ sandbox_settings_draw :: proc(dl: ^Draw_List, app: ^App_State, pane: Rect, th: ^
 	lbl_r := Rect{px, y + 4, min(pw - 60, measure_text(sbtr(loc, .Auto_Cleanup), 13.0, .Regular) + 4), 20}
 	draw_text_ellipsized(dl, sbtr(loc, .Auto_Cleanup), px, lbl_r, pw - 60, 13.0, th.text, .Regular)
 	tip_hov(live && rect_contains(lbl_r, mx, my), lbl_r, sbtr(loc, .Auto_Cleanup_Tip), "", 9630)
-	sw_r := Rect{px + pw - 34, y + 4, 34, 20}
+	sw_r := Rect{px + pw - skin_switch_w(), y + 4, skin_switch_w(), 20}
 	u.cleanup_sw_r = sw_r
 	draw_settings_switch(dl, sw_r, g_sandbox.cfg.auto_cleanup, live && rect_contains(sw_r, mx, my), th)
 	y += 38

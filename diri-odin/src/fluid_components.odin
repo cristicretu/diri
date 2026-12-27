@@ -81,10 +81,10 @@ draw_ff_button :: proc(
 			if etch[3] > 0.01 {
 				draw_text_center(dl, label, Rect{sr.x, sr.y + 0.8, sr.w, sr.h}, sm.body_pt - 1.0, etch, .Regular)
 			}
-			fstyle: Font_Style = theme_skin(th).button_style == .Classic_3D_Bevel ? .Bold : .Regular
+			fstyle: Font_Style = theme_skin(th).button_style == .Classic_3D_Bevel || skin_on_alert(th) ? .Bold : .Regular
 			draw_text_center(dl, label, sr, sm.body_pt - 1.0, skin_primary_btn_fg(th), fstyle)
 		} else {
-			draw_text_center(dl, label, sr, sm.body_pt - 1.0, th.text, .Regular)
+			draw_text_center(dl, label, sr, sm.body_pt - 1.0, th.text, skin_on_alert(th) ? .Bold : .Regular)
 		}
 		return
 	}
@@ -300,7 +300,7 @@ draw_ff_text_input :: proc(
 	txt := field_str(field)
 	marked := field_marked(field)
 	tx := r.x + (frameless ? 0.0 : 12.0)
-	caret_col := Color{th.text[0], th.text[1], th.text[2], 0.80}
+	caret_col := skin_caret_color(th)
 	inner := Rect{r.x + (frameless ? 0.0 : 6.0), r.y, max(0, r.w - (frameless ? 0.0 : 12.0)), max(0, r.h)}
 	old := clip_push(dl, inner)
 	defer dl.clip = old
@@ -548,7 +548,7 @@ draw_ff_multiline_input :: proc(
 	marked := field_marked(field)
 	pt := COMPOSER_FONT_PT
 	line_h := COMPOSER_LINE_H
-	caret_col := Color{th.text[0], th.text[1], th.text[2], 0.80}
+	caret_col := skin_caret_color(th)
 	caret_h: f32 = 18.0
 
 	old := clip_push(dl, composer_text_clip(field, r))

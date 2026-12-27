@@ -47,15 +47,16 @@ Bc_Metrics :: struct {
 // so the toolbar sits behind the content instead of competing with it.
 bc_metrics :: proc(tier: Size_Tier) -> Bc_Metrics {
 	if tier == .Compact {
-		return Bc_Metrics{h = 24, pad = 6, gap = 5, sep = 8, pad_sep = 0, link_max = 160, more_sz = 14, text_pt = 12}
+		return Bc_Metrics{h = 24, pad = 6, gap = 5, sep = 8, pad_sep = 0, link_max = 160, more_sz = 14, text_pt = active_skin_spec().centered_titles ? 14 : 12}
 	}
-	return Bc_Metrics{h = 28, pad = 8, gap = 6, sep = 8, pad_sep = 0, link_max = 192, more_sz = 16, text_pt = 13}
+	return Bc_Metrics{h = 28, pad = 8, gap = 6, sep = 8, pad_sep = 0, link_max = 192, more_sz = 16, text_pt = active_skin_spec().centered_titles ? 15.5 : 13}
 }
 
 // The weight each crumb's label is measured and drawn in.
 bc_style :: #force_inline proc(kind: Bc_Kind) -> Font_Style {
 	if kind != .Current do return .Regular
 	sp := active_skin_spec()
+	if sp.centered_titles do return .Bold
 	return (sp.chrome_material == .Classic_Bevel && sp.caption_bar_h <= 0.5) ? .Bold : .Medium
 }
 
@@ -241,10 +242,11 @@ bc_draw_crumb :: proc(dl: ^Draw_List, c: ^Bc_Crumb, m: Bc_Metrics, th: ^Theme, l
 	case .Current:
 		col := dimmed ? tb_muted : tb_text
 		sp := theme_skin(th)
-		style: Font_Style = (sp.chrome_material == .Classic_Bevel && sp.caption_bar_h <= 0.5) ? .Bold : .Medium
+		style := bc_style(.Current)
 		label := c.label
 		if c.cut && c.agent >= 0 && int(c.agent) < g_app.agent_count do label = split_short_name(&g_app, int(c.agent), label, c.text_w, m.text_pt, style) // split_motion.odin
-		if theme_skin(th).titlebar_halo && !dimmed {
+		if !dimmed do col = skin_title_fg(th, col)
+		if (sp.titlebar_halo || sp.centered_titles) && !dimmed {
 			skin_draw_etched_text(dl, label, c.r.x + m.pad, c.r, c.text_w, m.text_pt, col, style, th)
 		} else {
 			draw_text_ellipsized(dl, label, c.r.x + m.pad, c.r, c.text_w, m.text_pt, col, style)
@@ -286,6 +288,17 @@ bc_build_steps :: proc(app: ^App_State, agent_idx: int, steps: ^[BC_MAX_STEPS]Bc
 	n += 1
 	for i in 0 ..< n do text_ws[i] = measure_text(steps[i].label, m.text_pt, bc_style(steps[i].kind))
 	return n
+}
+
+// How wide the trail is with nothing cut.
+bc_trail_natural_w :: proc(app: ^App_State, agent_idx: int, with_project: bool) -> (w: f32) {
+	if agent_idx < 0 || agent_idx >= app.agent_count do return 0
+	m := bc_metrics(app.size_tier)
+	steps: [BC_MAX_STEPS]Bc_Crumb
+	text_ws: [BC_MAX_STEPS]f32
+	n := bc_build_steps(app, agent_idx, &steps, &text_ws, m, with_project)
+	for i in 0 ..< n do w += bc_natural_w(steps[i].kind, text_ws[i], m)
+	return
 }
 
 // The live pane titlebar trail. Returns true while anything is still animating.

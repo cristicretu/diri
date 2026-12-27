@@ -218,23 +218,19 @@ chip_confirm_draw :: proc(dl: ^Draw_List, th: ^Theme, r: Rect, width, height, sc
 	c := &g_chip
 	draw_rect(dl, Rect{0, 0, width, height}, th.backdrop)
 	dr := rect_scale_center(r, sc)
-	draw_surface(dl, dr, 5, 16.0, th, 3)
+	th := skin_draw_alert(dl, dr, th)
 	old := clip_push(dl, dr)
 	defer dl.clip = old
 	x, tw := r.x + 20, r.w - 40
 	y := r.y + 18
-	draw_text_ellipsized(dl, chip_confirm_title(), x, Rect{x, y, tw, 22}, tw, 15.0, skin_task_title_color(th), .Medium)
+	skin_draw_alert_line(dl, chip_confirm_title(), Rect{x, y, tw, 22}, 15.0, skin_task_title_color(th), .Medium, th)
 	y += 22 + 10
 	// The command in full: it is what runs, so nothing of it is cut.
 	y += draw_text_wrapped(dl, chip_install_command(c.install), x, y, tw, CHIP_CMD_PT, CHIP_CMD_LH, th.text, .Mono) + 8
-	draw_text_ellipsized(dl, "It runs in a new terminal tab.", x, Rect{x, y, tw, 20}, tw, 13.0, th.text_secondary, .Regular)
+	skin_draw_alert_line(dl, "It runs in a new terminal tab.", Rect{x, y, tw, 20}, 13.0, th.text_secondary, .Regular, th)
 	ok, no := "Install", "Cancel"
-	ok_w := max(72, measure_text(ok, 12.5, .Regular) + 30)
-	no_w := max(72, measure_text(no, 12.5, .Regular) + 30)
-	by := r.y + r.h - 14 - 28
-	skin_draw_dialog_footer(dl, dr, by - 11, th)
-	c.ok_r = Rect{r.x + r.w - 18 - ok_w, by, ok_w, 28}
-	c.no_r = Rect{c.ok_r.x - 8 - no_w, by, no_w, 28}
+	c.no_r, c.ok_r = skin_alert_buttons(r, no, ok, th)
+	skin_draw_dialog_footer(dl, dr, c.ok_r.y - 11, th)
 	draw_ff_button(dl, c.no_r, no, .Outline, th, .Compact, top && rect_contains(c.no_r, mx, my), false, false)
 	draw_ff_button(dl, c.ok_r, ok, .Primary, th, .Compact, top && rect_contains(c.ok_r, mx, my), false, false)
 }

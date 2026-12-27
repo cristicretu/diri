@@ -610,6 +610,121 @@ static inline float4 dis_mask(float4 c, float2 sp, float4 rect, float progress, 
     return float4(mix(c.rgb * (a / max(c.a, 1e-4)), ember.rgb * a, h), a);
 }
 
+// ── iOS 6 materials (skin.odin, kinds 33, 34 and 36, uv.x from 20) ──────────
+// The same words as the other shader file (shader.metal / plat/quad.shader): change both.
+static inline float ios6_hash(float2 p) {
+    float2 q = fract(p * float2(0.1031, 0.1030));
+    q += dot(q, q.yx + 33.33);
+    return fract((q.x + q.y) * q.x * 7.13);
+}
+// One set of threads: each `row` is a thread, lighter and darker along its length.
+static inline float ios6_thread(float along, float row) {
+    float x = along + ios6_hash(float2(row, 7.0)) * 91.0;
+    float i = floor(x), f = x - i;
+    f = f * f * (3.0 - 2.0 * f);
+    return mix(ios6_hash(float2(i, row)), ios6_hash(float2(i + 1.0, row)), f) - 0.5;
+}
+static inline float ios6_linen(float2 p) {
+    float2 c = floor(p);
+    float w = ios6_thread(p.x / 34.0, c.y) + ios6_thread(p.y / 34.0, c.x + 4096.0);
+    w += 0.55 * (ios6_thread(p.x / 9.0, c.y + 811.0) + ios6_thread(p.y / 9.0, c.x + 9001.0));
+    return w;
+}
+static inline float ios6_box(float2 p, float2 b, float r) {
+    r = min(r, min(b.x, b.y));
+    float2 q = abs(p) - b + r;
+    return length(max(q, float2(0.0, 0.0))) + min(max(q.x, q.y), 0.0) - r;
+}
+// A balloon with its tail at the bottom right (tail > 0.5): the body, and the sliver between two circles.
+static inline float ios6_balloon(float2 p, float2 b, float r, float tail) {
+    float d = ios6_box(p, b, r);
+    if (tail < 0.5) return d;
+    float2 q = p - b; // from the body's bottom right corner
+    float lower = length(q - float2(1.0, -14.5)) - 14.2;
+    float upper = 10.2 - length(q - float2(10.0, -11.2));
+    return min(d, max(max(lower, upper), max(-12.0 - q.y, -11.0 - q.x)));
+}
+static inline float4 ios6_shade(float mode, float param, float2 local, float2 hs, float2 screen, float4 color, float4 border, float radius, float amount) {
+    float2 white2 = float2(1.0, 1.0);
+    float3 white = float3(1.0, 1.0, 1.0);
+    float3 black = float3(0.0, 0.0, 0.0);
+    float2 sz = max(hs * 2.0, white2);
+    float2 n = saturate((local + hs) / sz);
+    float top = local.y + hs.y, bot = hs.y - local.y;
+    bool balloon = mode > 23.5 && mode < 24.5;
+    float2 at = float2((balloon && param > 0.5 && param < 1.5) ? -local.x : local.x, local.y);
+    float tail = (balloon && param < 1.5) ? 1.0 : 0.0;
+    float d = balloon ? ios6_balloon(at, hs, radius, tail) : ios6_box(local, hs, radius);
+    float aa = max(fwidth(d), 0.35);
+    float cov = 1.0 - smoothstep(-aa * 0.5, aa * 0.5, d);
+    float3 rgb = color.rgb;
+
+    if (mode < 20.5) { // linen, woven in screen space so it stays still under a scrolling chat
+        rgb = saturate(rgb + ios6_linen(screen) * amount);
+        float a = color.a * cov;
+        return float4(rgb * a, a);
+    }
+    if (mode < 21.5) { // a bar: pale for its first fifth, then down to its lower colour
+        rgb = mix(rgb, border.rgb, smoothstep(0.15, 1.05, n.y));
+        float a = color.a * cov;
+        return float4(rgb * a, a);
+    }
+
+    // The rest stand out from what is under them: a hairline of light (or of shadow) below the edge.
+    float under = balloon ? ios6_balloon(at - float2(0.0, 1.0), hs, radius, tail) : ios6_box(local - float2(0.0, 1.0), hs, radius);
+    float below = (1.0 - smoothstep(-aa * 0.5, aa * 0.5, under)) * (1.0 - cov);
+    float edge = smoothstep(-aa * 0.5, aa * 0.5, d + 1.0);
+
+    if (mode < 22.5) { // a button. param: 0 plain gradient, 1 split gloss, + 10 while pressed
+        bool down = param > 9.5;
+        float gloss = down ? param - 10.0 : param;
+        float3 lo = border.rgb;
+        if (gloss > 0.5) rgb = n.y < 0.5 ? mix(rgb, mix(rgb, lo, 0.72), n.y * 2.0) : lo;
+        else rgb = mix(rgb, lo, n.y);
+        if (down) rgb *= 0.78 - 0.16 * exp(-top * 0.35);
+        else rgb = mix(rgb, white, exp(-max(top - 1.0, 0.0) * 1.6) * 0.30);
+        float3 rim = lo * mix(0.56, 0.66, n.y);
+        rgb = mix(rgb, rim, edge);
+        float a = color.a * cov;
+        float b = 0.55 * color.a * below;
+        return float4(rgb * a + white * b, a + b);
+    }
+    if (mode < 23.5) { // a switch's track, or a recessed field (param 1)
+        bool field = param > 0.5;
+        if (!field) { // the lower half catches the light, inside a capsule of its own
+            float inner = ios6_box(local - float2(0.0, hs.y * 0.5), float2(hs.x - 2.5, hs.y * 0.5), hs.y * 0.5);
+            float lit = 1.0 - smoothstep(-aa * 0.5, aa * 0.5, inner);
+            rgb = mix(rgb, white, lit * mix(0.10, 0.42, saturate(n.y * 2.0 - 1.0)));
+        }
+        rgb *= 1.0 - (field ? 0.26 : 0.42) * exp(-max(top - 1.0, 0.0) * (field ? 0.62 : 0.48));
+        float3 rim = mix(border.rgb * 0.78, border.rgb, n.y);
+        rgb = mix(rgb, rim, edge);
+        float a = color.a * cov;
+        float b = 0.60 * color.a * below;
+        return float4(rgb * a + white * b, a + b);
+    }
+    if (mode < 24.5) { // a balloon: a gloss cap under its top edge, and light pooled along the bottom
+        float cap_h = min(12.5, hs.y * 0.95);
+        float cap = ios6_box(local - float2(0.0, -hs.y + 1.5 + cap_h * 0.5), float2(hs.x - 3.5, cap_h * 0.5), min(max(radius - 3.0, 2.0), cap_h * 0.5));
+        float in_cap = 1.0 - smoothstep(-1.1, 0.6, cap);
+        rgb = mix(rgb, white, in_cap * mix(0.74, 0.26, saturate((top - 1.5) / cap_h)) * amount);
+        float pool = saturate(1.0 - (bot - 1.0) / 6.5);
+        rgb = mix(rgb, white, pool * pool * 0.62 * amount);
+        rgb = mix(rgb, border.rgb * mix(1.0, 0.76, smoothstep(0.0, 1.0, n.y)), edge);
+        float a = color.a * cov;
+        float b = 0.20 * color.a * below;
+        return float4(rgb * a, a + b);
+    }
+    // An alert: deep blue glass, light over its top where a wide arc ends, and a pale rim.
+    float arc = length((local - float2(0.0, -hs.y - hs.x * 2.2 + min(46.0, hs.y * 0.62))) / float2(1.0, 1.0)) - hs.x * 2.2;
+    float sheen = 1.0 - smoothstep(-0.7, 0.7, arc);
+    rgb = mix(rgb, white, sheen * mix(0.52, 0.16, saturate(top / 46.0)));
+    float rim_in = smoothstep(-aa * 0.5, aa * 0.5, d + 2.0);
+    rgb = mix(rgb, border.rgb, rim_in);
+    float a = mix(color.a, 1.0, rim_in * 0.9) * cov;
+    return float4(rgb * a, a);
+}
+
 static inline float4 diri_shade(
     VSOut in,
     texture2d<float> atlas,
@@ -694,6 +809,11 @@ static inline float4 diri_shade(
     if (in.kind > 31.5 && in.kind < 32.5) return copy_sheen(in.local_pos, in.half_size, in.uv, in.color.a, in.radius, in.border_width);
 
     // ── OS Skin Materials (skin.odin, Kinds 33..36) ──────────────────────────
+    if (in.kind > 32.5 && in.kind < 36.5 && in.uv.x > 19.5) {
+        float4 c = ios6_shade(in.uv.x, in.uv.y, in.local_pos, in.half_size, in.screen_pos, in.color, in.border_color, in.radius, in.border_width);
+        if (c.a < 0.002) discard_fragment();
+        return c;
+    }
     // Kind 33: OS Chrome Surface Pattern
     //   uv.x: 0 = Aqua pinstripes, 1 = Aqua titlebar sheen + pinstripes,
     //         2 = Aqua recessed scrollbar track (uv.y > 0.5 = vertical), 3 = Aqua selection gloss,

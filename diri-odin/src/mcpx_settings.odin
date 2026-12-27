@@ -794,7 +794,7 @@ mcpx_settings_draw :: proc(dl: ^Draw_List, app: ^App_State, pane: Rect, th: ^The
 		if hov || menu_here do draw_rect(dl, rr, th.hover_fill, 10.0)
 
 		// Right to left: the switch, the ⋯ slot, then Sign in when it needs one.
-		sw := Rect{rr.x + rr.w - 12 - 34, rr.y + 15, 34, 20}
+		sw := Rect{rr.x + rr.w - 12 - skin_switch_w(), rr.y + 15, skin_switch_w(), 20}
 		p.switch_r[i] = sw
 		draw_settings_switch(dl, sw, s.enabled, live && rect_contains(sw, mx, my), th)
 		more := Rect{sw.x - 10 - 26, rr.y + 13, 26, 24}
@@ -851,7 +851,7 @@ mcpx_settings_draw :: proc(dl: ^Draw_List, app: ^App_State, pane: Rect, th: ^The
 			t_r := Rect{x, y + 5, min(w - 60, measure_text(label, 13.5, .Regular) + 4), 20}
 			draw_text_ellipsized(dl, label, x, t_r, w - 60, 13.5, th.text, .Regular)
 			tip(t_r, tip_s, "", key, !live)
-			r := Rect{x + w - 12 - 34, y + 5, 34, 20}
+			r := Rect{x + w - 12 - skin_switch_w(), y + 5, skin_switch_w(), 20}
 			draw_settings_switch(dl, r, on, live && rect_contains(r, mx, my), th)
 			return r
 		}

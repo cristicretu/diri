@@ -240,7 +240,7 @@ wtc_settings_draw :: proc(dl: ^Draw_List, app: ^App_State, px, y, pw: f32, vp: R
 		draw_text_ellipsized(dl, row.label, px, lr, pw - sel_w - 16, 13.5, th.text, .Regular)
 		if len(row.tip_s) > 0 do tip(lr, row.tip_s, "", 9401 + i, !live_rows)
 		if row.is_switch {
-			row.rect^ = Rect{px + pw - 34, cy + 7, 34, 20}
+			row.rect^ = Rect{px + pw - skin_switch_w(), cy + 7, skin_switch_w(), 20}
 			draw_settings_switch(dl, row.rect^, row.on, hot(row.rect^, mx, my, live_rows), th)
 		} else {
 			row.rect^ = Rect{px + pw - sel_w, cy, sel_w, 34}
