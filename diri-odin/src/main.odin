@@ -7406,8 +7406,14 @@ app_frame :: proc "c" (
 		ambient_anim |= sb_aa
 		if sp := theme_skin(&th); sp.chrome_material != .Flat {
 			div_x := g_app.sidebar_side == .Left ? lay.sidebar_clip_r.x + lay.sidebar_clip_r.w - 1.0 : lay.sidebar_clip_r.x
-			div_y := sp.chrome_material == .Classic_Bevel ? hdr_h : f32(0)
-			draw_rect(&dl, Rect{div_x, div_y, 1.0, max(0, height - div_y)}, sp.divider)
+			if sp.chrome_material == .Classic_Bevel {
+				// Sunken 2px left bevel lip (#808080 outer + #000000 inner) matching the top lip of the white content well
+				div_y := hdr_h - 2.0
+				draw_rect(&dl, Rect{div_x - 1.0, div_y, 1.0, max(0, height - div_y)}, sp.bevel_lo_inner)
+				draw_rect(&dl, Rect{div_x, div_y + 1.0, 1.0, max(0, height - div_y - 1.0)}, sp.bevel_lo)
+			} else {
+				draw_rect(&dl, Rect{div_x, 0, 1.0, height}, sp.divider)
+			}
 		}
 		dl.clip = old
 		sidebar_nav_draw(&dl, &g_app, sb_nav_r, &th, mx, my, blocked)

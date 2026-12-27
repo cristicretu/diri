@@ -538,16 +538,17 @@ skin_draw_titlebar_band :: proc(dl: ^Draw_List, r: Rect, th: ^Theme, active: boo
 	sp := theme_skin(th)
 	if sp.chrome_material == .Flat do return false
 	if sp.chrome_material == .Classic_Bevel {
-		// Authentic 98.css / React95 titlebar: compact 26pt #000080 -> #1084D0 horizontal gradient
-		// caption bar nested cleanly inside #C0C0C0 window chrome (no white top strip along macOS
-		// rounded corners), with a crisp etched groove separating the header chrome from content.
+		// Authentic Windows 95 caption bar: crisp solid #000080 rectangle tightly framed inside
+		// #C0C0C0 window chrome (4px frame, zero white line along macOS rounded corners, no groove
+		// cutting across the sidebar). Above the white workspace canvas, the bottom edge becomes
+		// the crisp 2px sunken 3D top lip (#808080 + #000000) of the content well.
 		bg := sp.chrome_bg[3] > 0.01 ? sp.chrome_bg : surface_color(th, 0)
 		draw_rect(dl, r, bg, 0)
 		is_top_window := r.y <= 0.5
 		win_w := max(f32(320.0), g_app.win_w)
-		inset_l := (is_top_window && r.x <= 1.0) ? f32(6.0) : f32(0.0)
-		inset_r := (is_top_window && r.x + r.w >= win_w - 1.5) ? f32(6.0) : f32(0.0)
-		bar_h := is_top_window ? min(f32(26.0), max(f32(18.0), r.h - 10.0)) : max(f32(18.0), r.h - 6.0)
+		inset_l := (is_top_window && r.x <= 1.0) ? f32(4.0) : f32(0.0)
+		inset_r := (is_top_window && r.x + r.w >= win_w - 1.5) ? f32(4.0) : f32(0.0)
+		bar_h := is_top_window ? min(f32(28.0), max(f32(18.0), r.h - 10.0)) : max(f32(18.0), r.h - 6.0)
 		cy := is_top_window ? math.round(toolbar_row_center_y()) : math.round(r.y + r.h * 0.5)
 		bar_y := math.round(cy - bar_h * 0.5)
 		bar := Rect{r.x + inset_l, bar_y, max(0, r.w - inset_l - inset_r), bar_h}
@@ -561,10 +562,9 @@ skin_draw_titlebar_band :: proc(dl: ^Draw_List, r: Rect, th: ^Theme, active: boo
 				c0 := left_c
 				c1 := right_c
 				if is_top_window {
-					// Interpolate seamlessly across full window width so sidebar + pane share one smooth gradient.
-					span := max(f32(1.0), win_w - 12.0)
-					t0 := clamp((bar.x - 6.0) / span, f32(0.0), f32(1.0))
-					t1 := clamp((bar.x + bar.w - 6.0) / span, f32(0.0), f32(1.0))
+					span := max(f32(1.0), win_w - 8.0)
+					t0 := clamp((bar.x - 4.0) / span, f32(0.0), f32(1.0))
+					t1 := clamp((bar.x + bar.w - 4.0) / span, f32(0.0), f32(1.0))
 					lerp_c :: #force_inline proc(a, b: Color, t: f32) -> Color {
 						return Color{a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t, 1.0}
 					}
@@ -581,9 +581,11 @@ skin_draw_titlebar_band :: proc(dl: ^Draw_List, r: Rect, th: ^Theme, active: boo
 				})
 			}
 		}
-		// Classic 2px etched groove at bottom of the silver titlebar frame
-		draw_rect(dl, Rect{r.x, r.y + r.h - 2.0, r.w, 1.0}, sp.bevel_lo_inner)
-		draw_rect(dl, Rect{r.x, r.y + r.h - 1.0, r.w, 1.0}, sp.bevel_hi)
+		// Sunken 2px top bevel lip ONLY over workspace/content panes (never cut across the #C0C0C0 sidebar).
+		if !(is_top_window && r.x <= 1.0 && r.w < win_w - 2.0) {
+			draw_rect(dl, Rect{r.x, r.y + r.h - 2.0, r.w, 1.0}, sp.bevel_lo_inner)
+			draw_rect(dl, Rect{r.x, r.y + r.h - 1.0, r.w, 1.0}, sp.bevel_lo)
+		}
 		return true
 	}
 	draw_push(dl, Quad{
