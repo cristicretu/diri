@@ -36,6 +36,7 @@ Skin_Button_Style :: enum u8 {
 	Aqua_Gel,         // Multi-stop glass capsule with top specular cap, bottom caustic & pulse
 	Classic_3D_Bevel, // Authentic 2px raised/sunken Win95/98 chiseled 3D button
 	Aero_Split,       // Windows 7 2-half glossy split-horizon push button with cyan hover & pulsing default glow
+	Keycap,           // Round cap on a square cell; the bare cell for a label (skin_rules.odin)
 }
 
 Skin_Input_Style :: enum u8 {
@@ -71,6 +72,7 @@ Skin_Traffic_Style :: enum u8 {
 	Aqua_Orb,      // Classic 2001 glossy red/yellow/green glass orbs with hover symbols
 	Classic_Win95, // Classic raised 3D square bevelled [ _ ] [ □ ] [ × ] caption buttons
 	Aero_Caption,  // Joined Windows 7 Aero glass Minimize/Maximize + wider Ruby-Red Close capsule
+	Keycap,        // Three small round caps in the skin's own grays
 }
 
 Skin_Screensaver_Style :: enum u8 {
@@ -118,10 +120,15 @@ Skin_Spec :: struct {
 	row_radius:          f32,
 	group_radius:        f32,
 	pane_radius:         f32,
+	has_radius_cap:      bool, // no corner in the window is rounder than radius_cap (skin_rules.odin)
+	radius_cap:          f32,
+	one_accent:          bool, // grays and `accent` only (skin_rules.odin)
+	accent:              Color,
 	traffic_orb_diam:    f32,
 	idle_logo_alpha:     f32,
 	caption_bar_h:       f32, // >0: dedicated classic OS window caption bar above Diri's toolbar row (e.g. 26pt Win95)
 	ui_font:             string, // "" = system default; "Lucida Grande" for Aqua; "Segoe UI" for Win7
+	ui_font_light:       bool,   // the family's light weight, bold text aside (macOS)
 	pinstripe_hi:        Color,
 	pinstripe_lo:        Color,
 	selection_top:       Color,
@@ -404,7 +411,7 @@ skin_surface_radius :: #force_inline proc(th: ^Theme, level: int, fallback: f32)
 
 skin_input_radius :: #force_inline proc(th: ^Theme, fallback: f32) -> f32 {
 	sp := theme_skin(th)
-	return sp.input_style != .Flat ? min(fallback, sp.input_radius) : fallback
+	return sp.id != .Default ? min(fallback, sp.input_radius) : fallback
 }
 
 skin_row_radius :: #force_inline proc(th: ^Theme, fallback: f32) -> f32 {
@@ -600,25 +607,36 @@ g_synced_skin_font: [64]u8
 @(private = "file")
 g_synced_skin_font_len: int
 @(private = "file")
+g_synced_skin_font_light: bool
+@(private = "file")
 g_synced_skin_custom_tl := false
 @(private = "file")
 g_synced_skin_hide_tl := false
 @(private = "file")
 g_synced_skin_init := false
 
+// The family as the platform takes it: macOS reads a ":light" after the name.
+skin_ui_font_cstring :: proc(sp: Skin_Spec) -> cstring {
+	when ODIN_OS == .Darwin {
+		if sp.ui_font_light && len(sp.ui_font) > 0 do return strings.clone_to_cstring(strings.concatenate({sp.ui_font, ":light"}, context.temp_allocator), context.temp_allocator)
+	}
+	return strings.clone_to_cstring(sp.ui_font, context.temp_allocator)
+}
+
 // Pushes skin-level platform state (UI font, custom/hidden traffic lights) only on change.
 skin_sync_platform :: proc(sp: Skin_Spec) {
 	want_hide := sp.caption_bar_h > 0.5
 	want_tl := !want_hide && sp.traffic_style != .Native_OS
-	same_font := len(sp.ui_font) == g_synced_skin_font_len && string(g_synced_skin_font[:g_synced_skin_font_len]) == sp.ui_font
+	same_font := sp.ui_font_light == g_synced_skin_font_light && len(sp.ui_font) == g_synced_skin_font_len && string(g_synced_skin_font[:g_synced_skin_font_len]) == sp.ui_font
 	if g_synced_skin_init && same_font && g_synced_skin_custom_tl == want_tl && g_synced_skin_hide_tl == want_hide do return
 	g_synced_skin_font_len = copy(g_synced_skin_font[:], sp.ui_font)
+	g_synced_skin_font_light = sp.ui_font_light
 	g_synced_skin_custom_tl = want_tl
 	g_synced_skin_hide_tl = want_hide
 	g_synced_skin_init = true
 	if !same_font do ui_font_gen_bump()
 	when !ODIN_TEST {
-		cfont := strings.clone_to_cstring(sp.ui_font, context.temp_allocator)
+		cfont := skin_ui_font_cstring(sp)
 		diri_os_set_ui_font(cfont)
 		diri_os_set_hide_traffic_lights(want_hide)
 		diri_os_set_custom_traffic_lights(want_tl)
@@ -881,6 +899,10 @@ skin_draw_button :: proc(
 ) -> bool {
 	sp := theme_skin(th)
 	if sp.button_style == .Flat do return false
+	if sp.button_style == .Keycap {
+		skin_draw_keycap(dl, r, th, kind, hovered, pressed)
+		return true
+	}
 	if sp.button_style == .Classic_3D_Bevel {
 		face := sp.chrome_bg[3] > 0.01 ? sp.chrome_bg : surface_color(th, 0)
 		if hovered && !pressed {
@@ -1208,7 +1230,7 @@ skin_draw_popover_box :: proc(dl: ^Draw_List, r: Rect, th: ^Theme, level: int = 
 	bdr[3] *= alpha
 	draw_rect(dl, r, bg, rad, bdr, 1.0)
 	// Subtle crisp inner white highlight along top edge for classic Aqua/OS polish
-	if r.w > 8 && r.h > 8 {
+	if !th.dark && r.w > 8 && r.h > 8 {
 		draw_rect(dl, Rect{r.x + 1, r.y + 1, r.w - 2, 1}, Color{1, 1, 1, 0.72 * alpha})
 	}
 	return true
@@ -1226,6 +1248,14 @@ skin_draw_card :: proc(dl: ^Draw_List, r: Rect, th: ^Theme, hovered: bool = fals
 		return true
 	}
 	rad := min(fallback_r, sp.card_radius)
+	if th.dark {
+		bg := surface_color(th, hovered ? 4 : 3)
+		bdr := hovered ? th.border_strong : th.border
+		bg[3] *= alpha
+		bdr[3] *= alpha
+		draw_rect(dl, r, bg, rad, bdr, 1.0)
+		return true
+	}
 	draw_shadow(dl, r, rad, 3.0, 1.0, Color{0, 0, 0, 0.08 * alpha})
 	bg := hovered ? Color{0.93, 0.96, 1.0, 0.96 * alpha} : Color{0.985, 0.985, 0.99, 0.94 * alpha}
 	bdr := hovered ? Color{0.34, 0.56, 0.85, 0.85 * alpha} : Color{0.66, 0.66, 0.68, 0.90 * alpha}
@@ -1247,6 +1277,10 @@ skin_draw_split_group :: proc(dl: ^Draw_List, r: Rect, th: ^Theme) -> bool {
 		return true
 	}
 	rad := sp.group_radius
+	if th.dark {
+		draw_rect(dl, r, th.hover_fill, rad, th.border, 1.0)
+		return true
+	}
 	// Authentic Mac OS X NSBox recessed group well over pinstripes (cleanly frames sharp r=2 selected rows)
 	draw_rect(dl, r, Color{0, 0, 0, 0.045}, rad, Color{0.72, 0.72, 0.75, 0.85}, 1.0)
 	if r.w > 8 && r.h > 6 {
@@ -1279,7 +1313,8 @@ skin_draw_split_divider :: proc(dl: ^Draw_List, ln: Rect, is_col, active, hovere
 	line_col := active ? sp.focus_halo : (hovered ? rgba_hex(0x6C6C70) : sp.divider)
 	draw_rect(dl, ln, line_col)
 	// Subtle bright bevel edge beside the 1px divider rule
-	if is_col {
+	if th.dark {
+	} else if is_col {
 		draw_rect(dl, Rect{ln.x, ln.y + 1.0, ln.w, 1.0}, Color{1, 1, 1, 0.65})
 	} else {
 		draw_rect(dl, Rect{ln.x + 1.0, ln.y, 1.0, ln.h}, Color{1, 1, 1, 0.65})
@@ -1290,7 +1325,7 @@ skin_draw_split_divider :: proc(dl: ^Draw_List, ln: Rect, is_col, active, hovere
 	cy := ln.y + ln.h * 0.5
 	pill := is_col ? Rect{cx - 18.0, cy - 3.0, 36.0, 6.0} : Rect{cx - 3.0, cy - 18.0, 6.0, 36.0}
 	_ = skin_draw_button(dl, pill, 3.0, th, active ? .Primary : .Secondary, hovered, active, -1.0)
-	dot_col := active ? skin_primary_btn_fg(th) : Color{0.36, 0.36, 0.40, 0.85}
+	dot_col := active ? skin_primary_btn_fg(th) : (th.dark ? th.text_muted : Color{0.36, 0.36, 0.40, 0.85})
 	for off in ([3]f32{-6.0, 0.0, 6.0}) {
 		dx := is_col ? cx + off - 1.0 : cx - 1.0
 		dy := is_col ? cy - 1.0 : cy + off - 1.0
@@ -1362,6 +1397,11 @@ skin_draw_tab :: proc(dl: ^Draw_List, r: Rect, active, hovered: bool, th: ^Theme
 		}
 		return true
 	}
+	if sp.button_style == .Keycap {
+		if active do draw_rect(dl, r, th.text, sp.control_radius)
+		else if hovered do draw_rect(dl, r, th.hover_fill, sp.control_radius)
+		return true
+	}
 	rad := radius >= 0 ? radius : r.h * 0.5
 	if active {
 		return skin_draw_button(dl, r, rad, th, .Primary, hovered, false, -1.0)
@@ -1386,6 +1426,10 @@ skin_draw_segmented_bar :: proc(dl: ^Draw_List, r: Rect, th: ^Theme) -> bool {
 		return true
 	}
 	rad := min(r.h * 0.5, 6.0)
+	if sp.button_style == .Keycap {
+		draw_rect(dl, r, sp.bevel_lo_inner, sp.control_radius, th.border, 1.0)
+		return true
+	}
 	draw_rect(dl, r, Color{0, 0, 0, 0.04}, rad, Color{0.68, 0.68, 0.70, 0.85}, 1.0)
 	return true
 }
@@ -1393,7 +1437,7 @@ skin_draw_segmented_bar :: proc(dl: ^Draw_List, r: Rect, th: ^Theme) -> bool {
 // Draws a glossy Aqua jewel orb dot (e.g. recording dot, status jewel, or color swatch) reusing Kind 34 variant 3.
 skin_draw_jewel_dot :: proc(dl: ^Draw_List, r: Rect, fill, rim: Color, alpha: f32, th: ^Theme) -> bool {
 	sp := theme_skin(th)
-	if sp.button_style == .Flat do return false
+	if sp.button_style == .Flat || sp.button_style == .Keycap do return false
 	draw_push(dl, Quad{
 		x = r.x, y = r.y, w = r.w, h = r.h,
 		r = fill[0], g = fill[1], b = fill[2], a = alpha,
@@ -1408,7 +1452,7 @@ skin_draw_jewel_dot :: proc(dl: ^Draw_List, r: Rect, fill, rim: Color, alpha: f3
 // Draws a glossy colored rounded tile (e.g. custom project folder badge or selected color icon tile).
 skin_draw_tinted_tile :: proc(dl: ^Draw_List, r: Rect, fill: Color, radius: f32, th: ^Theme, alpha: f32 = 1.0) -> bool {
 	sp := theme_skin(th)
-	if sp.button_style == .Flat do return false
+	if sp.button_style == .Flat || sp.button_style == .Keycap do return false
 	rad := min(radius, min(r.w, r.h) * 0.32)
 	base := Color{fill[0], fill[1], fill[2], fill[3] * alpha}
 	rim  := Color{fill[0] * 0.52, fill[1] * 0.52, fill[2] * 0.52, 0.92 * alpha}
@@ -1500,7 +1544,7 @@ skin_draw_groove :: proc(dl: ^Draw_List, x, y, w: f32, th: ^Theme) -> bool {
 // Draws a project badge tile (Aqua Blue Gel, Classic Win95 3D folder badge, or Win7 Aero sky tile).
 skin_draw_folder_badge :: proc(dl: ^Draw_List, r: Rect, label: string, th: ^Theme, alpha: f32) -> bool {
 	sp := theme_skin(th)
-	if sp.button_style == .Flat do return false
+	if sp.button_style == .Flat || sp.button_style == .Keycap do return false
 	if sp.button_style == .Classic_3D_Bevel {
 		skin_draw_bevel_box(dl, r, rgba_hex(0xE8C96A, alpha), sp, sunken = false, soft = true)
 		if len(label) > 0 {
@@ -2048,23 +2092,29 @@ skin_draw_traffic_lights :: proc(dl: ^Draw_List, th: ^Theme, mx, my: f32) {
 		{rgba_hex(0x66C949), rgba_hex(0x2F791F)}, // Zoom (Emerald jewel)
 	}
 
+	keycap := sp.traffic_style == .Keycap
 	for i in 0 ..< 3 {
 		cx := x0 + f32(i) * pitch
 		orb_r := Rect{cx - r_half, cy - r_half, diam, diam}
-		// Subtle 1pt recessed drop shadow under each orb
-		draw_shadow(dl, orb_r, r_half, 2.0, 0.9, Color{0, 0, 0, 0.24})
-		draw_push(dl, Quad{
-			x = orb_r.x, y = orb_r.y, w = orb_r.w, h = orb_r.h,
-			r = orbs[i].fill[0], g = orbs[i].fill[1], b = orbs[i].fill[2], a = 1.0,
-			border_r = orbs[i].rim[0], border_g = orbs[i].rim[1], border_b = orbs[i].rim[2], border_a = 1.0,
-			corner_radius = r_half,
-			kind = QUAD_SKIN_GEL,
-			u0 = 3.0, v0 = inactive_f, u1 = 3.0, v1 = inactive_f,
-		})
+		if keycap {
+			skin_draw_keycap_orb(dl, cx, cy, diam, th, active || hov_group)
+		} else {
+			// Subtle 1pt recessed drop shadow under each orb
+			draw_shadow(dl, orb_r, r_half, 2.0, 0.9, Color{0, 0, 0, 0.24})
+			draw_push(dl, Quad{
+				x = orb_r.x, y = orb_r.y, w = orb_r.w, h = orb_r.h,
+				r = orbs[i].fill[0], g = orbs[i].fill[1], b = orbs[i].fill[2], a = 1.0,
+				border_r = orbs[i].rim[0], border_g = orbs[i].rim[1], border_b = orbs[i].rim[2], border_a = 1.0,
+				corner_radius = r_half,
+				kind = QUAD_SKIN_GEL,
+				u0 = 3.0, v0 = inactive_f, u1 = 3.0, v1 = inactive_f,
+			})
+		}
 		if hov_group {
 			sym := Color{0.18, 0.08, 0.06, 0.80}
 			if i == 1 do sym = Color{0.34, 0.22, 0.02, 0.82}
 			if i == 2 do sym = Color{0.06, 0.28, 0.04, 0.82}
+			if keycap do sym = th.text
 			bar_w := diam * 0.48
 			bar_t := max(1.3 / z, diam * 0.105)
 			switch i {
@@ -2084,6 +2134,10 @@ skin_draw_traffic_lights :: proc(dl: ^Draw_List, th: ^Theme, mx, my: f32) {
 skin_draw_switch :: proc(dl: ^Draw_List, r: Rect, on, hov: bool, th: ^Theme) -> bool {
 	sp := theme_skin(th)
 	if sp.button_style == .Flat do return false
+	if sp.button_style == .Keycap {
+		skin_draw_keycap_switch(dl, r, on, hov, th)
+		return true
+	}
 	if sp.button_style == .Classic_3D_Bevel {
 		sz := min(f32(15.0), r.h)
 		box := Rect{r.x + r.w - sz, r.y + (r.h - sz) * 0.5, sz, sz}

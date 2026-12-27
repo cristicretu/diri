@@ -692,6 +692,7 @@ Draw_List :: struct {
 	cap:   i32,
 	clip:  Rect,
 	fade:  Scroll_Fade, // active scroll-edge mask, stamped like clip (scroll_fade.odin)
+	own_colors: bool,   // what is drawn now keeps its colors whatever the skin (skin_rules.odin)
 }
 
 // Counts every quad handed to the draw list and each frame's scratch memory, for tests and
@@ -726,6 +727,7 @@ draw_push :: proc(dl: ^Draw_List, q: Quad) {
 	if item.fade_size == 0 && dl.fade.size > 0 {
 		item.fade_y0, item.fade_y1, item.fade_size, item.fade_ab = dl.fade.y0, dl.fade.y1, dl.fade.size, dl.fade.ab
 	}
+	if g_skin_rules.on do skin_rules_apply(&item, dl.own_colors) // skin_rules.odin
 	dl.quads[dl.count] = item
 	dl.count += 1
 }

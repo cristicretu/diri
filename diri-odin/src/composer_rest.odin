@@ -82,7 +82,9 @@ composer_rest_draw :: proc(dl: ^Draw_List, app: ^App_State, pi, ai: int, live: ^
 
 	right := attach_r.x - FOOTER_GAP
 	if sw := prompt_stash_footer_w_for(!empty); sw > 0 && right - sw - FOOTER_GAP > mode_r.x + mode_r.w + PERM_CTRL_ICON_W + 16 {
-		prompt_stash_footer_mark(dl, Rect{right - sw, mode_r.y, sw, mode_r.h}, th.text_secondary)
+		stash_r := Rect{right - sw, mode_r.y, sw, mode_r.h}
+		key := prompt_stash_footer_key(dl, stash_r, th, false, false)
+		prompt_stash_footer_mark(dl, stash_r, key ? th.text : th.text_secondary)
 		right -= sw + FOOTER_GAP
 	}
 	_, perm := perm_ui_label(app, live, spec.provider)

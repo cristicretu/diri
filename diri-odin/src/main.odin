@@ -4659,6 +4659,7 @@ app_frame :: proc "c" (
 	if g_app.onboarding.active {
 		{
 			th := theme_current(&g_app)
+			skin_rules_frame_begin(&th) // skin_rules.odin
 			out_bg_rgba^ = th.surfaces[0]
 			out_dark_chrome^ = th.dark
 			dl := Draw_List{quads = out_quads, cap = max_quads}
@@ -4681,6 +4682,7 @@ app_frame :: proc "c" (
 		out_bg_rgba^ = {0, 0, 0, 1}
 		out_dark_chrome^ = true
 		dl := Draw_List{quads = out_quads, cap = max_quads}
+		g_skin_rules = {} // the screensaver is its own picture
 		diri_os_browser_hide_all()
 		_ = ss_draw(&dl, width, height, dt)
 		composer_blur_frame_end()
@@ -7038,6 +7040,7 @@ app_frame :: proc "c" (
 	// ── Step All Springs & Compute Animated Geometry ─────────────────────────
 	canvas_apply_pending(&g_app, cfr) // canvas.odin: ⌥⌘- / ⌥⌘= / ⌥⌘0 and the palette
 	th := theme_current(&g_app)
+	skin_rules_frame_begin(&th) // skin_rules.odin
 	out_bg_rgba^ = th.surfaces[0]
 	out_dark_chrome^ = th.dark
 
@@ -9062,6 +9065,7 @@ app_frame :: proc "c" (
 
 	if g_ss.on { // screensaver.odin: fading in over the app
 		diri_os_browser_hide_all()
+		g_skin_rules = {} // the screensaver is its own picture
 		_ = ss_draw(&dl, width, height, dt)
 		anim = true // working marks drawn as quads, under the black, not as layers over it
 	}

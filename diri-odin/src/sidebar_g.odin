@@ -1372,7 +1372,8 @@ sbg_draw_split :: proc(dl: ^Draw_List, sg: ^Sidebar_Geom, g: Sbg_Split, app: ^Ap
 	m := g.map_r
 	m.y += r.y - g.r.y
 	m_hov := rect_contains(m, mx, my)
-	if !skin_draw_button(dl, m, 4.0, th, .Toolbar_Icon, m_hov, false, -1.0) {
+	// The map is a picture of the panes: a round cap behind it would read as one of them.
+	if theme_skin(th).button_style == .Keycap || !skin_draw_button(dl, m, 4.0, th, .Toolbar_Icon, m_hov, false, -1.0) {
 		if m_hov do draw_rect(dl, m, th.hover_fill, 7)
 	}
 	split_draw_map(dl, app, g.si, Rect{m.x + 4, m.y + 4, m.w - 8, m.h - 8}, th, -1e6, -1e6)

@@ -204,7 +204,8 @@ chrome_draw :: proc(dl: ^Draw_List, th: ^Theme, width: f32) {
 		skin_draw_aero_caption_cluster(dl, aero_rects[:n], g_chrome.order[:n], g_chrome.active, hov_idx, press_idx, g_chrome.maximized, z, scale, flush_top = true)
 		return
 	}
-	if sp.traffic_style == .Aqua_Orb {
+	if sp.traffic_style == .Aqua_Orb || sp.traffic_style == .Keycap {
+		keycap := sp.traffic_style == .Keycap
 		hov_any := g_chrome.hover != .None || g_chrome.pressed != .None
 		inactive_f: f32 = (g_chrome.active || hov_any) ? 0.0 : 1.0
 		diam := (sp.traffic_orb_diam > 0 ? sp.traffic_orb_diam : 15.5) / z
@@ -229,15 +230,20 @@ chrome_draw :: proc(dl: ^Draw_List, th: ^Theme, width: f32) {
 				continue
 			}
 			orb_r := Rect{cx - r_half, cy - r_half, diam, diam}
-			draw_shadow(dl, orb_r, r_half, 2.0, 0.9, Color{0, 0, 0, 0.24})
-			draw_push(dl, Quad{
-				x = orb_r.x, y = orb_r.y, w = orb_r.w, h = orb_r.h,
-				r = fill[0], g = fill[1], b = fill[2], a = 1.0,
-				border_r = rim[0], border_g = rim[1], border_b = rim[2], border_a = 1.0,
-				corner_radius = r_half,
-				kind = QUAD_SKIN_GEL,
-				u0 = 3.0, v0 = inactive_f, u1 = 3.0, v1 = inactive_f,
-			})
+			if keycap {
+				sym = th.text
+				skin_draw_keycap_orb(dl, cx, cy, diam, th, g_chrome.active || hov_any)
+			} else {
+				draw_shadow(dl, orb_r, r_half, 2.0, 0.9, Color{0, 0, 0, 0.24})
+				draw_push(dl, Quad{
+					x = orb_r.x, y = orb_r.y, w = orb_r.w, h = orb_r.h,
+					r = fill[0], g = fill[1], b = fill[2], a = 1.0,
+					border_r = rim[0], border_g = rim[1], border_b = rim[2], border_a = 1.0,
+					corner_radius = r_half,
+					kind = QUAD_SKIN_GEL,
+					u0 = 3.0, v0 = inactive_f, u1 = 3.0, v1 = inactive_f,
+				})
+			}
 			if hov_any {
 				bar_w := diam * 0.48
 				bar_t := max(1.3 / z, diam * 0.105)

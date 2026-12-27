@@ -549,3 +549,28 @@ test_skin_plugin_win95_visual_captures :: proc(t: ^testing.T) {
 		ss_stop(&g_ss, 210.0)
 	}
 }
+
+// `keycaps`, `one_accent` and `radii.max` are fields of their own, so a version without them reads
+// the same file and falls back to the materials it names.
+@(test)
+test_skin_plugin_window_rules_and_keycaps :: proc(t: ^testing.T) {
+	spec, pal, ok, err := skin_plugin_parse("s", "S", transmute([]u8)string(`{
+		"dark": true, "keycaps": true, "one_accent": true, "ui_font": "Helvetica Neue", "ui_font_light": true,
+		"materials": {"button": "flat", "traffic": "native_os"},
+		"radii": {"max": 0},
+		"colors": {"primary_bg": "#FC2D11", "text": "#F7F5F5"}
+	}`))
+	testing.expect(t, ok, err)
+	testing.expect_value(t, spec.button_style, Skin_Button_Style.Keycap)
+	testing.expect_value(t, spec.traffic_style, Skin_Traffic_Style.Keycap)
+	testing.expect(t, spec.has_radius_cap && spec.radius_cap == 0, "a cap of 0 is a cap")
+	testing.expect_value(t, spec.accent, rgba_hex(0xFC2D11))
+	testing.expect_value(t, pal.primary_bg, rgba_hex(0xF7F5F5)) // filled buttons stay gray
+	testing.expect(t, spec.ui_font_light)
+
+	plain, plain_pal, pok, perr := skin_plugin_parse("s", "S", transmute([]u8)string(`{"radii": {"card": 4}, "colors": {"primary_bg": "#FC2D11"}}`))
+	testing.expect(t, pok, perr)
+	testing.expect_value(t, plain.button_style, Skin_Button_Style.Flat)
+	testing.expect(t, !plain.has_radius_cap && !plain.one_accent && !plain.ui_font_light)
+	testing.expect_value(t, plain_pal.primary_bg, rgba_hex(0xFC2D11))
+}

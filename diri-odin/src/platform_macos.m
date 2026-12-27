@@ -355,6 +355,11 @@ static CTFontDescriptorRef load_font_desc_from_path(const char *path) {
 static CTFontRef make_ui_ct_font_family(float size_pt, int32_t style, const char *ui_family) { // styles 0, 1, 2, 4, 5, 8, 9; any thread
     if (ui_family && ui_family[0] != '\0') {
         NSString *fam = [NSString stringWithUTF8String:ui_family];
+        int book = 5; // NSFontManager's regular; a ":light" after the family asks for 3 (skin.odin)
+        if ([fam hasSuffix:@":light"]) {
+            fam = [fam substringToIndex:fam.length - 6];
+            book = 3;
+        }
         bool bold = (style == 2 || style == 5 || style == 8);
         bool ital = (style == 4 || style == 5);
         NSFont *nf = nil;
@@ -363,7 +368,7 @@ static CTFontRef make_ui_ct_font_family(float size_pt, int32_t style, const char
         }
         if (!nf) {
             NSFontTraitMask traits = bold ? NSBoldFontMask : 0;
-            nf = [[NSFontManager sharedFontManager] fontWithFamily:fam traits:traits weight:(bold ? 9 : 5) size:size_pt];
+            nf = [[NSFontManager sharedFontManager] fontWithFamily:fam traits:traits weight:(bold ? 9 : book) size:size_pt];
         }
         if (!nf) nf = [NSFont fontWithName:fam size:size_pt];
         if (!nf && [fam isEqualToString:@"Segoe UI"]) {

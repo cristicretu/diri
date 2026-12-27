@@ -405,7 +405,7 @@ draw_surface :: proc(dl: ^Draw_List, r: Rect, level: int, radius: f32, th: ^Them
 	}
 	bdr := (sp.id != .Default && (level == 3 || level == 4)) ? th.border_strong : th.border
 	draw_rect(dl, r, fill, rad, bdr, 1.0)
-	if sp.id != .Default && (level == 3 || level == 4) && r.w > 8 && r.h > 8 {
+	if sp.id != .Default && !th.dark && (level == 3 || level == 4) && r.w > 8 && r.h > 8 {
 		draw_rect(dl, Rect{r.x + 1, r.y + 1, r.w - 2, 1}, Color{1, 1, 1, 0.72})
 	}
 }

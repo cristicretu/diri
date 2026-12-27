@@ -218,6 +218,7 @@ draw_ff_thinking_indicator :: proc(
 
 // Brand-accurate tint for each official SVG agent & captured-link brand logo
 agent_logo_tint :: proc(logo_id: Logo_Kind, th: ^Theme) -> Color {
+	if skin_one_accent(th) do return th.text
 	switch logo_id {
 	case .Claude: return Color{0.85, 0.47, 0.34, 1.0}
 	case .Gemini: return Color{0.31, 0.56, 0.98, 1.0}
@@ -818,7 +819,7 @@ draw_ff_input_message :: proc(
 	send_r = g.send
 	if part != .Row {
 		level := th.dark ? 2 : 3
-		rad := COMPOSER_RADIUS
+		rad := skin_input_radius(th, COMPOSER_RADIUS)
 		use_glass := part == .All && glass_enabled() && !glass_workspace_covered() && field == &g_app.composer_field
 		glass_tok: Glass_Token
 		if use_glass {
@@ -1031,7 +1032,7 @@ draw_ff_input_message :: proc(
 		} else if is_running && !has_text {
 			if skin_draw_button(dl, sr, sr.h * 0.5, th, .Secondary, s_hov, false, -1.0) {
 				sq: f32 = 9.0
-				draw_rect(dl, Rect{send_r.x + (btn_h - sq) * 0.5, send_r.y + (btn_h - sq) * 0.5, sq, sq}, rgba_hex(0x222222), 1.5)
+				draw_rect(dl, Rect{send_r.x + (btn_h - sq) * 0.5, send_r.y + (btn_h - sq) * 0.5, sq, sq}, skin_btn_ink(th, rgba_hex(0x222222)), 1.5)
 			} else {
 				s_bg := s_hov ? mix_rgb(th.text, surface_color(th, level), 0.12, 1.0) : th.text
 				draw_rect(dl, sr, s_bg, sr.h * 0.5)
@@ -1039,21 +1040,21 @@ draw_ff_input_message :: proc(
 				draw_rect(dl, Rect{send_r.x + (btn_h - sq) * 0.5, send_r.y + (btn_h - sq) * 0.5, sq, sq}, surface_color(th, level), 2.0)
 			}
 		} else if has_text && field == &g_app.composer_field && sched_composer_is_armed(&g_app) {
-			if skin_draw_button(dl, sr, sr.h * 0.5, th, .Primary, s_hov, false, g_app.elapsed_sec) {
-				draw_ui_icon(dl, .Clock, send_r.x + btn_h * 0.5, send_r.y + btn_h * 0.5, 15.0, skin_primary_btn_fg(th))
+			if skin_draw_send_button(dl, sr, th, s_hov, g_app.elapsed_sec) {
+				draw_ui_icon(dl, .Clock, send_r.x + btn_h * 0.5, send_r.y + btn_h * 0.5, 15.0, skin_send_fg(th, true))
 			} else {
 				draw_rect(dl, sr, th.primary_bg, sr.h * 0.5)
 				draw_ui_icon(dl, .Clock, send_r.x + btn_h * 0.5, send_r.y + btn_h * 0.5, 15.0, th.primary_fg)
 			}
 		} else {
-			if skin_draw_button(dl, sr, sr.h * 0.5, th, .Primary, s_hov, false, has_text ? g_app.elapsed_sec : g_app.elapsed_sec * 0.65) {
+			if skin_draw_send_button(dl, sr, th, s_hov, has_text ? g_app.elapsed_sec : g_app.elapsed_sec * 0.65) {
 				cx, cy := send_r.x + btn_h * 0.5, send_r.y + btn_h * 0.5
 				if theme_skin(th).button_style == .Classic_3D_Bevel {
 					draw_arrow_up_icon(dl, cx, cy, has_text ? th.text : th.text_muted)
 				} else {
 					etch := skin_primary_btn_etch(th)
 					if etch[3] > 0.01 do draw_arrow_up_icon(dl, cx, cy + 0.9, etch)
-					draw_arrow_up_icon(dl, cx, cy, skin_primary_btn_fg(th))
+					draw_arrow_up_icon(dl, cx, cy, skin_send_fg(th, has_text))
 				}
 			} else {
 				s_bg := has_text ? th.primary_bg : (s_hov ? th.active_fill : th.hover_fill)
@@ -1115,7 +1116,7 @@ draw_ff_select_trigger :: proc(
 ) {
 	if skin_draw_button(dl, r, min(r.h * 0.5, 5.5), th, .Select_Cap, hovered, open, -1.0) {
 		draw_text_ellipsized(dl, value_label, r.x + 11, r, max(0, r.w - 34), 13.0, th.text, .Regular)
-		draw_chevron_down(dl, r.x + r.w - 11, r.y + r.h * 0.5, rgba_hex(0x0B1F3A), open)
+		draw_chevron_down(dl, r.x + r.w - 11, r.y + r.h * 0.5, skin_btn_ink(th, rgba_hex(0x0B1F3A)), open)
 		return
 	}
 	rad := r.h * 0.5

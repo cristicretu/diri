@@ -32,6 +32,7 @@ usage_view_init :: proc(uv: ^Usage_View_State) {
 }
 
 usage_provider_chart_color :: proc(p: Usage_Provider, th: ^Theme) -> Color {
+	if skin_one_accent(th) do return skin_series_gray(int(p), th)
 	switch p {
 	case .Claude:   return rgba_hex(0xCF876D) // Official Diri 1.0 warm terracotta
 	case .Codex:    return th.dark ? rgba_hex(0x60A5FA) : rgba_hex(0x2563EB)
