@@ -165,13 +165,13 @@ test_skin_parse_name :: proc(t: ^testing.T) {
 
 @(test)
 test_skin_prefs_json_roundtrip_and_compat :: proc(t: ^testing.T) {
-	// 1. Default skin omits "skin" key (additive backwards-compatible format).
+	// 1. The default skin is written too: a save leaves a missing key as it was (prefs_back_tests.odin).
 	def := store_prefs_default()
 	defer store_prefs_destroy(&def)
 	sb0 := strings.builder_make(context.temp_allocator)
 	json_write_prefs(&sb0, &def)
 	s0 := strings.to_string(sb0)
-	testing.expect(t, !strings.contains(s0, `"skin"`), "default skin should not bloat older prefs JSON")
+	testing.expect(t, strings.contains(s0, `"skin"`), "the default skin is saved too, or the last one comes back")
 
 	// 2. Mac OS X Aqua round-trips through store_prefs_from_json.
 	aqua := store_prefs_default()
