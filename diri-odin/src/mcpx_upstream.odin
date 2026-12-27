@@ -78,9 +78,10 @@ Mcpx_Up :: struct {
 	pending:    [dynamic]^Mcpx_Wait,
 	pid:        int,
 	proc_h:     os.Process,
-	in_f:       ^os.File, // stdin of a local server; its stdout belongs to the reader thread
-	last_used:  i64, // ms
-	busy:       int,
+	in_f:         ^os.File, // stdin of a local server; its stdout belongs to the reader thread
+	last_used:    i64, // ms
+	busy:         int,
+	last_session: string, // heap: most recent caller session id (for elicitation UI)
 }
 
 // ── Messages ─────────────────────────────────────────────────────────────────
@@ -169,6 +170,7 @@ mcpx_up_reset :: proc(up: ^Mcpx_Up, keep_status := false) {
 	replace_str(&up.sse_post, "")
 	up.sse_stop = true
 	replace_str(&up.tools, "")
+	replace_str(&up.last_session, "")
 	pid, in_f, ph := up.pid, up.in_f, up.proc_h
 	up.pid, up.in_f = 0, nil
 	fail_pending_locked(up)
@@ -194,6 +196,7 @@ mcpx_up_reset :: proc(up: ^Mcpx_Up, keep_status := false) {
 			}
 		}
 	}
+	mcpx_elicit_withdraw_upstream(up)
 	mcpx_changed()
 }
 
@@ -245,7 +248,12 @@ mcpx_up_incoming :: proc(up: ^Mcpx_Up, msg: string, want: i64 = -1, reply_fn: pr
 		return false
 	}
 	if _, is_req := obj["id"]; is_req {
-		if reply_fn != nil do reply_fn(up, mcpx_server_request_reply(obj))
+		if reply_fn != nil {
+			if method == "elicitation/create" && mcpx_elicit_from_upstream(up, obj, reply_fn) {
+				return false
+			}
+			reply_fn(up, mcpx_server_request_reply(obj))
+		}
 		return false
 	}
 	if method == "notifications/tools/list_changed" {
@@ -270,11 +278,12 @@ Mcpx_Err :: enum u8 {
 
 // One request on `up`'s connection, starting it when needed. `resp` is the whole JSON-RPC
 // message (heap, the caller deletes it). `params` is JSON or "".
-mcpx_up_request :: proc(up: ^Mcpx_Up, method, params: string, timeout_ms: i64 = MCPX_CALL_MS) -> (resp: string, err: Mcpx_Err, detail: string) {
+mcpx_up_request :: proc(up: ^Mcpx_Up, method, params: string, timeout_ms: i64 = MCPX_CALL_MS, session := "") -> (resp: string, err: Mcpx_Err, detail: string) {
 	context.allocator = runtime.heap_allocator() // shared with other threads: one allocator for all of it
 	sync.mutex_lock(&up.mu)
 	up.busy += 1
 	up.last_used = dterm_now_ms()
+	if len(session) > 0 do replace_str(&up.last_session, session)
 	sync.mutex_unlock(&up.mu)
 	defer {
 		sync.mutex_lock(&up.mu)
@@ -326,7 +335,7 @@ mcpx_up_ensure :: proc(up: ^Mcpx_Up) -> (Mcpx_Err, string) {
 
 @(private = "file")
 init_params :: proc() -> string {
-	return `{"protocolVersion":"` + MCPX_PROTOCOL + `","capabilities":{"roots":{"listChanged":false}},"clientInfo":{"name":"Diri","version":"` + MCP_SERVER_VERSION + `"}}`
+	return `{"protocolVersion":"` + MCPX_PROTOCOL + `","capabilities":{"roots":{"listChanged":false},"elicitation":{}},"clientInfo":{"name":"Diri","version":"` + MCP_SERVER_VERSION + `"}}`
 }
 
 @(private = "file")

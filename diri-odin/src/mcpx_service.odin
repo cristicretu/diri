@@ -82,6 +82,7 @@ mcpx_shutdown :: proc() {
 	if !s.loaded do return
 	mcpx_cb_stop()
 	mcpx_gateway_stop()
+	mcpx_elicit_shutdown()
 	for up in s.ups do mcpx_up_reset(up)
 	sync.mutex_lock(&s.mu)
 	mcpx_config_destroy(&s.cfg)
@@ -153,6 +154,7 @@ mcpx_daemon_tick :: proc(d: ^Daemon) {
 		daemon_broadcast_line(d, mcpx_state_event())
 		setup_cards_reconcile_mcp(d)
 	}
+	mcpx_elicit_daemon_tick(d)
 }
 
 // ── The gateway's key and the tokens agents get ──────────────────────────────

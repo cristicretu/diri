@@ -22,7 +22,7 @@ final class NewController: UIViewController {
     private var models: [DiriClient.Model] = []
     private var chosen: DiriClient.Model?
     private var chosenEffort: String?
-    private var permission = Permission.auto
+    private var permission = Permission.full
     private var features: Set<String> = []
     private var keyboard: CGFloat = 0
     /// One id per message, so trying again can't start two chats.
@@ -57,7 +57,7 @@ final class NewController: UIViewController {
         super.init(nibName: nil, bundle: nil)
         folder = path ?? id.flatMap { model.projects[$0]?.root }
         if let path { UserDefaults.standard.set(path, forKey: Keys.folder) }
-        permission = UserDefaults.standard.string(forKey: Keys.permission).flatMap(Permission.init) ?? .auto
+        permission = UserDefaults.standard.string(forKey: Keys.permission).flatMap(Permission.init) ?? .full
     }
 
     @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }

@@ -368,6 +368,17 @@ models_claude_add_other :: proc(out: ^[dynamic]Model_Entry, start: int, family: 
 	inject_at(out, have == 0 ? at[0] + 1 : at[1], add)
 }
 
+@(private = "file")
+models_codex_supports_audio :: proc(m: json.Object) -> bool {
+	if json_obj_bool(m, "supportsAudioInput", false) || json_obj_bool(m, "supports_audio_input", false) do return true
+	for key in ([2]string{"inputModalities", "input_modalities"}) {
+		if arr, ok := m[key].(json.Array); ok {
+			for v in arr do if s, is_s := v.(json.String); is_s && string(s) == "audio" do return true
+		}
+	}
+	return false
+}
+
 // Codex: `~/.codex/models_cache.json` (`models[]` with slug, display_name, visibility,
 // supported_reasoning_levels and default_reasoning_level).
 models_parse_codex_cache :: proc(text: string, out: ^[dynamic]Model_Entry, allocator := context.allocator) -> bool {
@@ -396,10 +407,13 @@ models_parse_codex_cache :: proc(text: string, out: ^[dynamic]Model_Entry, alloc
 				}
 			}
 		}
+		supports: Model_Supports
+		if models_codex_supports_audio(m) do supports += {.Audio}
 		append(out, Model_Entry{
 			id = strings.clone(slug, allocator), label = strings.clone(name, allocator), short = strings.clone(name, allocator),
 			provider = .Codex, listed = json_obj_str(m, "visibility", "list") == "list", efforts = efforts,
 			tiers = codex_tiers_parse(m, "service_tiers", allocator),
+			supports = supports,
 			cli_effort = models_codex_default_effort(json_obj_str(m, "default_reasoning_level", ""), efforts),
 		})
 	}
@@ -452,10 +466,13 @@ models_parse_codex_appserver :: proc(text: string, out: ^[dynamic]Model_Entry, a
 					}
 				}
 				if len(name) == 0 do name = slug
+				supports: Model_Supports
+				if models_codex_supports_audio(m) do supports += {.Audio}
 				append(out, Model_Entry{
 					id = strings.clone(slug, allocator), label = strings.clone(name, allocator), short = strings.clone(name, allocator),
 					provider = .Codex, listed = !json_obj_bool(m, "hidden", false), efforts = efforts,
 					tiers = codex_tiers_parse(m, "serviceTiers", allocator),
+					supports = supports,
 					cli_effort = models_codex_default_effort(json_obj_str(m, "defaultReasoningEffort", ""), efforts),
 				})
 			}
@@ -635,7 +652,8 @@ models_cache_encode :: proc(b: ^Model_Bank, allocator := context.allocator) -> s
 				json_write_str(&sb, effort_wire(s.cli_effort))
 			}
 			// Always there for Claude, also when empty: a list without it is from an older Diri.
-			if p == .Claude {
+			// Written for Codex too when non-empty (e.g. "audio").
+			if p == .Claude || s.supports != {} {
 				strings.write_string(&sb, `,"supports":[`)
 				sf := true
 				for name, k in MODEL_SUPPORT_NAMES {

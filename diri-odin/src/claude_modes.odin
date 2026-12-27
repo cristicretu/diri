@@ -25,10 +25,10 @@ Claude_Mode :: enum u8 {Ultracode, Fast}
 Claude_Modes :: bit_set[Claude_Mode; u8]
 
 // What the CLI reports a model can do (model_catalog.odin).
-Model_Support :: enum u8 {Ultracode, Fast, Auto, Thinking_Off}
+Model_Support :: enum u8 {Ultracode, Fast, Auto, Thinking_Off, Audio}
 Model_Supports :: bit_set[Model_Support; u8]
 
-MODEL_SUPPORT_NAMES := [Model_Support]string{.Ultracode = "ultracode", .Fast = "fast", .Auto = "auto", .Thinking_Off = "thinking_off"}
+MODEL_SUPPORT_NAMES := [Model_Support]string{.Ultracode = "ultracode", .Fast = "fast", .Auto = "auto", .Thinking_Off = "thinking_off", .Audio = "audio"}
 
 // Why Claude turned Fast off in this chat.
 Fast_Off :: enum u8 {None, Credits, Plan, Organization, Other}

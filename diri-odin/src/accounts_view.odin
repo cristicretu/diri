@@ -161,6 +161,7 @@ acc_live_windows :: proc(p: Agent_Provider, now: i64) -> string {
 	#partial switch p {
 	case .Claude: pl = &g_limits.claude
 	case .Codex:  pl = &g_limits.codex
+	case .Gemini: pl = &g_limits.gemini
 	case .Grok:   pl = &g_limits.grok
 	case:         return ""
 	}

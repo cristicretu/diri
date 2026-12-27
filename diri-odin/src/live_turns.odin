@@ -85,6 +85,7 @@ Live_Msg :: struct {
 	by:        string, // with `no_resend`: the session that sent it, told when it wasn't read
 	text:      string, // Codex: sent again when the turn ended before it was read
 	images:    string,
+	audio:     string,
 	model:     string,
 	effort:    Effort_Level,
 }
@@ -123,7 +124,7 @@ live_now_ms :: proc() -> i64 {
 
 @(private = "file")
 live_msg_destroy :: proc(m: ^Live_Msg) {
-	delete(m.key); delete(m.by); delete(m.text); delete(m.images); delete(m.model)
+	delete(m.key); delete(m.by); delete(m.text); delete(m.images); delete(m.audio); delete(m.model)
 	m^ = {}
 }
 
@@ -508,10 +509,11 @@ live_send :: proc(d: ^Daemon, tidx: int, spec: Model_Spec, prompt, cwd: string, 
 	case .None:
 	case .Claude_Stdin:
 		m.key = strings.clone(d.journal.pending_jid)
-		sent = live_claude_write(job, launch_spec, cli, m.key, atts)
+		sent = live_claude_write(job, launch_spec, cli, m.key, atts, len(th.host) == 0 ? daemon_thread_cwd(d, th, cwd) : "")
 	case .Codex_Turn:
 		m.text = strings.clone(cli)
 		m.images = codex_server_images(atts)
+		m.audio = codex_server_audio(atts)
 		sent = codex_server_live_send(d, job, &m, was_busy)
 	case .Acp_Prompt:
 		m.key, sent = acp_live_send(job, cli, atts)
@@ -883,7 +885,7 @@ live_claude_modes :: proc(job: ^Daemon_Job, modes: Claude_Modes) -> bool {
 }
 
 @(private = "file")
-live_claude_write :: proc(job: ^Daemon_Job, spec: Model_Spec, prompt, key: string, attachments: []string = nil) -> bool {
+live_claude_write :: proc(job: ^Daemon_Job, spec: Model_Spec, prompt, key: string, attachments: []string = nil, cwd := "") -> bool {
 	l := &job.live
 	if spec.id != job.model_id {
 		sb := strings.builder_make(context.temp_allocator)
@@ -897,7 +899,9 @@ live_claude_write :: proc(job: ^Daemon_Job, spec: Model_Spec, prompt, key: strin
 	}
 	live_claude_modes(job, spec.modes) or_return
 	in_tool := !l.idle && len(l.tools) > 0
-	ask_job_write(job, ask_claude_user_message(prompt, key, l.idle || in_tool ? "" : "now", attachments)) or_return
+	skills: []Claude_Skill_Target
+	if len(job.remote_host) == 0 && len(cwd) > 0 do skills = cmd_claude_skills_for(cwd)
+	ask_job_write(job, ask_claude_user_message(prompt, key, l.idle || in_tool ? "" : "now", attachments, skills)) or_return
 	if in_tool {
 		l.want_bg = true
 		for id in l.tools do live_claude_background(job, id)
@@ -1108,6 +1112,10 @@ live_write_msgs :: proc(sb: ^strings.Builder, job: ^Daemon_Job) {
 		json_write_str(sb, m.taken ? "" : m.text)
 		strings.write_string(sb, `,"images":`)
 		json_write_str(sb, m.taken ? "" : m.images)
+		if !m.taken && len(m.audio) > 0 {
+			strings.write_string(sb, `,"audio":`)
+			json_write_str(sb, m.audio)
+		}
 		strings.write_byte(sb, '}')
 	}
 	strings.write_byte(sb, ']')
@@ -1123,6 +1131,7 @@ live_read_msgs :: proc(o: json.Object, job: ^Daemon_Job) {
 			effort = Effort_Level(clamp(json_obj_int(mo, "effort", 0), 0, int(max(Effort_Level)))),
 			key = strings.clone(json_obj_str(mo, "key", "")), model = strings.clone(json_obj_str(mo, "model", "")),
 			text = strings.clone(json_obj_str(mo, "text", "")), images = strings.clone(json_obj_str(mo, "images", "")),
+			audio = strings.clone(json_obj_str(mo, "audio", "")),
 		})
 	}
 }

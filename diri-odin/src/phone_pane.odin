@@ -1491,6 +1491,17 @@ phone_attach_pin_to_composer :: proc(app: ^App_State, pp: ^Phone_Pane_State, pin
 				strings.clone_to_cstring(p, context.temp_allocator),
 			) {
 				img_path = p
+				if pp.device.window_id > 0 {
+					owner := string(pp.device.owner_buf[:pp.device.owner_len])
+					wcx, wcy, wcw, wch := phone_window_crop_rect(owner, pp.device.win_w, pp.device.win_h)
+					ax_x := wcx + cx * wcw
+					ax_y := wcy + cy * wch
+					ax_w := cw * wcw
+					ax_h := ch * wch
+					crop_px_w := max(i32(1), i32(f32(pp.frame_w) * cw))
+					crop_px_h := max(i32(1), i32(f32(pp.frame_h) * ch))
+					_ = window_ax_capture_and_save_sidecar(p, pp.device.window_id, pp.device.pid, crop_px_w, crop_px_h, ax_x, ax_y, ax_w, ax_h)
+				}
 			}
 		}
 		sync.mutex_unlock(&pp.frame_mu)

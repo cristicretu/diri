@@ -407,9 +407,11 @@ test_codex_server_policy_and_commands :: proc(t: ^testing.T) {
 	defer free_all(context.temp_allocator)
 	ap, sb := codex_server_policy(.Ask)
 	testing.expect(t, ap == "untrusted" && sb == "read-only")
-	ap, sb = codex_server_policy(.Unset) // the default (Auto) is "Approve for me": Codex's reviewer
+	ap, sb = codex_server_policy(.Unset) // the default is Full access
+	testing.expect(t, ap == "never" && sb == "danger-full-access")
+	testing.expect_value(t, codex_server_reviewer(.Unset), "user")
+	ap, sb = codex_server_policy(.Auto) // Auto is "Approve for me": Codex's reviewer
 	testing.expect(t, ap == "on-request" && sb == "workspace-write")
-	testing.expect_value(t, codex_server_reviewer(.Unset), "guardian_subagent")
 	testing.expect_value(t, codex_server_reviewer(.Auto), "guardian_subagent")
 	testing.expect_value(t, codex_server_reviewer(.Auto_Edit), "user")
 	testing.expect_value(t, codex_server_reviewer(.Full), "user")
@@ -814,9 +816,9 @@ test_codex_server_plan_mode_and_approval :: proc(t: ^testing.T) {
 	// Approve and implement: the send op takes the plan along (daemon_handle_send).
 	plan := strings.clone(ev.plan, context.temp_allocator)
 	codex_server_approve_plan(&d, th, model_spec_by_id(th.model_id), plan)
-	testing.expect_value(t, th.perm_mode, Perm_Mode.Unset) // the chat's usual mode: Auto here
+	testing.expect_value(t, th.perm_mode, Perm_Mode.Unset) // the chat's usual mode: Full access by default
 	testing.expect_value(t, th.codex_plan, plan)
-	testing.expect_value(t, perm_mode_effective(.Codex, perm_mode_for_thread(&d.state, th)), Perm_Mode.Auto)
+	testing.expect_value(t, perm_mode_effective(.Codex, perm_mode_for_thread(&d.state, th)), Perm_Mode.Full)
 
 	cxt_turn(t, &d, dir, "Implement the plan.")
 	testing.expect_value(t, d.state.threads[0].codex_plan, "") // the turn took it
@@ -830,8 +832,8 @@ test_codex_server_plan_mode_and_approval :: proc(t: ^testing.T) {
 	starts = cxt_requests(log, "thread/start")
 	testing.expect_value(t, len(starts), 2)
 	if len(starts) == 2 {
-		testing.expect_value(t, json_obj_str(cxt_params(starts[1]), "sandbox", ""), "workspace-write")
-		testing.expect_value(t, json_obj_str(cxt_params(starts[1]), "approvalsReviewer", ""), codex_server_reviewer(.Auto))
+		testing.expect_value(t, json_obj_str(cxt_params(starts[1]), "sandbox", ""), "danger-full-access")
+		testing.expect_value(t, json_obj_str(cxt_params(starts[1]), "approvalsReviewer", ""), codex_server_reviewer(.Full))
 	}
 	preps := cxt_requests(log, "thread/prepareApprovedPlan")
 	testing.expect_value(t, len(preps), 1)

@@ -483,6 +483,10 @@ daemon_client_apply_line :: proc(c: ^Daemon_Client, line: string) -> bool {
 		mcpx_ask_client_apply(obj)
 		c.dirty_version += 1
 		return true
+	case "mcpx_elicit": // mcpx_elicit.odin
+		mcpx_elicit_client_apply(obj)
+		c.dirty_version += 1
+		return true
 	case "mcpx", "mcpx_imports", "mcpx_open": // mcpx_settings.odin
 		if mcpx_client_apply(c, obj) {
 			c.dirty_version += 1
@@ -970,6 +974,7 @@ daemon_client_tag_agent :: proc(
 		strings.write_string(&sb, ",\"effort\":")
 		json_write_str(&sb, effort_wire(effort))
 	}
+	perm_ui_write_send(&sb, c, parent_thread_id) // approvals_ui.odin: mode picked on the home composer
 	if len(all_model_ids) > 1 {
 		strings.write_string(&sb, ",\"agents\":[")
 		for id, i in all_model_ids {

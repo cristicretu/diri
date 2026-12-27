@@ -554,6 +554,13 @@ bool diri_os_phone_post_swipe(uint32_t wid, float x0_norm, float y0_norm, float 
 bool diri_os_phone_post_text(uint32_t wid, const char *utf8);
 bool diri_os_phone_post_shortcut(uint32_t wid, uint16_t keycode, uint32_t mod_flags);
 
+// Window screenshot Accessibility element tree bridge (src/window_ax_bridge.m)
+int32_t diri_os_capture_window_ax(
+    uint32_t wid, int32_t pid, int32_t img_w, int32_t img_h,
+    float crop_x, float crop_y, float crop_w, float crop_h,
+    uint8_t *out_json, int32_t cap
+);
+
 // Hardware-decoded AVPlayer video playback bridge (src/video_bridge.m)
 bool    diri_os_video_open(const char *path);
 void    diri_os_video_close(void);

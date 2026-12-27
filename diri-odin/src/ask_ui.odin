@@ -423,6 +423,7 @@ ask_ui_handle_key :: proc(app: ^App_State, ev: Event) -> bool {
 	// The "/" and "@" menu owns arrows, Tab, Enter and Esc while it is open (mention_popup_handle_key).
 	if app.mention_popup.open do return false
 	if approval_ui_handle_key(app, ev) do return true // approvals_ui.odin: the card nearest the composer answers first
+	if mcpx_elicit_ui_handle_key(app, ev) do return true // mcpx_elicit.odin: interactive MCP elicitation form
 	if app.beh.overlay_count > 0 do return false
 	live, p := ask_ui_pending(app)
 	if p == nil do return events_approval_handle_key(app, ev) // events_view.odin
@@ -497,6 +498,7 @@ ask_keys_owner :: proc(app: ^App_State) -> Ask_Keys_Owner {
 // that option (a single-choice question answers, a multiple-choice one toggles); Space picks the
 // question's highlighted row. Anything else, and every key once the composer has text, stays text.
 ask_ui_handle_text :: proc(app: ^App_State, ev: Event) -> bool {
+	if mcpx_elicit_ui_handle_text(app, ev) do return true // mcpx_elicit.odin: typing into elicitation inputs
 	if ev.kind != .Text || ev.text_len != 1 || (ev.mods & (MOD_CMD | MOD_CTRL | MOD_ALT)) != 0 do return false
 	switch ask_keys_owner(app) {
 	case .None:
@@ -529,6 +531,7 @@ ask_ui_wheel :: proc(x, y, dy: f32, phase: i32) -> bool {
 }
 
 ask_ui_click :: proc(app: ^App_State, mx, my: f32) -> bool {
+	if mcpx_elicit_ui_click(app, mx, my) do return true // mcpx_elicit.odin
 	u := &g_ask_ui
 	if u.hit.card_r.w <= 0 || !rect_contains(u.hit.card_r, mx, my) do return false
 	live, p := ask_ui_pending(app)
@@ -624,9 +627,11 @@ ask_card_height :: proc(p: ^Pending_Ask, w: f32, loc: Locale = .EN, compact: boo
 // Space the docked card takes above the composer (0 when no question is open).
 ask_dock_pad :: proc(app: ^App_State, comp_w: f32) -> f32 {
 	ap := approval_dock_pad(app, comp_w) // approvals_ui.odin: tool approvals dock under the question
+	el := mcpx_elicit_dock_pad(app, comp_w) // mcpx_elicit.odin: MCP form elicitations
+	base := ap + el
 	_, p := ask_ui_pending(app)
-	if p == nil do return ap > 0 ? ap : fam_ask_pad(app, comp_w) // family_ask.odin: a question of an agent it sent
-	return ap + ask_card_height(p, max(160.0, comp_w), app.locale, app.size_tier == .Compact, ask_ui_max_h(&g_ask_ui, ap)) + 8.0
+	if p == nil do return base > 0 ? base : fam_ask_pad(app, comp_w) // family_ask.odin: a question of an agent it sent
+	return base + ask_card_height(p, max(160.0, comp_w), app.locale, app.size_tier == .Compact, ask_ui_max_h(&g_ask_ui, base)) + 8.0
 }
 
 // Draws the card above the composer stack. `below_in` is what already sits between the card and
@@ -634,19 +639,20 @@ ask_dock_pad :: proc(app: ^App_State, comp_w: f32) -> f32 {
 // animation needs another frame.
 draw_ask_card :: proc(dl: ^Draw_List, app: ^App_State, comp_r: Rect, below_in: f32, th: ^Theme, mx, my: f32, blocked: bool, dt: f32 = 0.016) -> bool {
 	appr_h, appr_anim := draw_approval_card(dl, app, comp_r, below_in, th, mx, my, blocked, dt) // approvals_ui.odin
-	below_h := below_in + appr_h
+	el_h, el_anim := draw_mcpx_elicit_card(dl, app, comp_r, below_in + appr_h, th, mx, my, blocked || appr_h > 0, dt) // mcpx_elicit.odin
+	below_h := below_in + appr_h + el_h
 	u := &g_ask_ui
 	u.hit = {}
-	animating := appr_anim || ask_ui_tick(app)
+	animating := appr_anim || el_anim || ask_ui_tick(app)
 	live, p := ask_ui_pending(app)
-	if p == nil do return animating || fam_ask_draw(dl, app, comp_r, below_h, th, mx, my, blocked || appr_h > 0, dt)
+	if p == nil do return animating || fam_ask_draw(dl, app, comp_r, below_h, th, mx, my, blocked || appr_h > 0 || el_h > 0, dt)
 
 	compact := app.size_tier == .Compact
 	opts: [FF_ASK_MAX_OPTS]FF_Ask_Option
 	spec := ask_ui_build_spec(u, p, app.locale, compact, &opts)
 	spec.submit_ready |= spec.multi && len(ask_ui_words(app, live)) > 0 // Next sends them too
 	spec.hide_keys = ask_keys_owner(app) != .Question
-	spec.max_h = ask_ui_max_h(u, appr_h)
+	spec.max_h = ask_ui_max_h(u, appr_h + el_h)
 	w := max(160.0, comp_r.w)
 	h := ff_ask_card_height(&spec, w)
 	r := Rect{comp_r.x, comp_r.y - below_h - 8.0 - h, w, h}

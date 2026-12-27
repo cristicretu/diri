@@ -940,7 +940,7 @@ daemon_launch_thread_turn :: proc(
 			daemon_read_job_lines(d, job, 0) // what it said while it waited, or the next line is lost with it
 			// `initialize` was already sent during prewarm; send the user message immediately!
 			live_claude_modes(job, launch_spec.modes)
-			_ = ask_job_send_prompt(job, effective_prompt, turn_key, attachments)
+			_ = ask_job_send_prompt(job, effective_prompt, turn_key, attachments, cwd)
 			turn_resume_on_start(d, th, msg_idx, launch_spec, cwd, now)
 
 			if !defer_sync {
@@ -1061,7 +1061,7 @@ daemon_launch_thread_turn :: proc(
 		codex_server_job_begin(d, &d.jobs[len(d.jobs) - 1], launch_spec, effective_prompt, acp_fresh, cwd, attachments, perm_mode_for_thread(&d.state, th))
 	} else if stdin_prompt {
 		job := &d.jobs[len(d.jobs) - 1]
-		_ = ask_job_send_prompt(job, effective_prompt, turn_key, attachments)
+		_ = ask_job_send_prompt(job, effective_prompt, turn_key, attachments, cwd)
 		if launch_spec.provider == .Claude do _ = live_claude_ask_commands(job)
 	}
 }
@@ -1082,7 +1082,10 @@ daemon_launch_remote_turn :: proc(d: ^Daemon, th: ^Store_Thread, spec: Model_Spe
 	agent_defaults_reload()
 	sid := thread_provider_sid(th, launch_spec.provider)
 	// Claude takes the prompt on stdin so AskUserQuestion can be answered (ask_user.odin).
-	stdin_prompt := launch_spec.provider == .Claude
+	// Remote Codex turns with image attachments run `codex app-server` over piped stdin so
+	// pasted Mac screenshots are inlined as `data:<mime>;base64,...` image URLs (codex_server.odin).
+	remote_codex_appserver := launch_spec.provider == .Codex && len(prompt_image_paths_nl(attachments, context.temp_allocator)) > 0
+	stdin_prompt := launch_spec.provider == .Claude || remote_codex_appserver
 	remote_extra_cua := remote_chat_cua_extra_args(th.host, launch_spec.provider, th.title, model_is_fast_executor(launch_spec.id, launch_spec.effort), context.temp_allocator)
 	remote_extra := make([dynamic]string, 0, len(remote_extra_cua) + 8, context.temp_allocator)
 	for ea in remote_extra_cua do append(&remote_extra, ea)
@@ -1092,7 +1095,13 @@ daemon_launch_remote_turn :: proc(d: ^Daemon, th: ^Store_Thread, spec: Model_Spe
 	cl: Claude_Launch
 	if launch_spec.provider == .Claude do cl = claude_launch_for(th.claude_style, .Off, len(sid) > 0, "", remote = true)
 	cl.auto_compact = auto_compact
-	argv := remote_chat_argv(build_provider_argv(launch_spec, sid, prompt, context.temp_allocator, nil, remote_extra[:], stdin_prompt, perm_mode_resolved(perm_mode_for_thread(&d.state, th)), th.code_mode, cl)[:])
+	perm_eff := perm_mode_for_thread(&d.state, th)
+	argv: []string
+	if remote_codex_appserver {
+		argv = remote_chat_argv(codex_server_argv(remote_extra[:], perm_eff)[:])
+	} else {
+		argv = remote_chat_argv(build_provider_argv(launch_spec, sid, prompt, context.temp_allocator, nil, remote_extra[:], stdin_prompt, perm_mode_resolved(perm_eff), th.code_mode, cl)[:])
+	}
 	rsid := remote_new_sid()
 	fd, ok := remote_chat_start(th.host, rsid, provider_name(launch_spec.provider), th.title, argv, th.remote_cwd, th.origin, stdin_prompt, launch_spec.provider)
 	if !ok {
@@ -1122,7 +1131,11 @@ daemon_launch_remote_turn :: proc(d: ^Daemon, th: ^Store_Thread, spec: Model_Spe
 	live_begin(&d.jobs[len(d.jobs) - 1], turn_key, launch_spec) // live_turns.odin
 	d.jobs[len(d.jobs) - 1].live.auto_compact = auto_compact
 	turn_resume_on_start(d, th, msg_idx, launch_spec, th.remote_cwd, now)
-	if stdin_prompt do _ = ask_job_send_prompt(&d.jobs[len(d.jobs) - 1], prompt, turn_key, attachments)
+	if remote_codex_appserver {
+		codex_server_job_begin(d, &d.jobs[len(d.jobs) - 1], launch_spec, prompt, "", th.remote_cwd, attachments, perm_eff)
+	} else if stdin_prompt {
+		_ = ask_job_send_prompt(&d.jobs[len(d.jobs) - 1], prompt, turn_key, attachments)
+	}
 }
 
 daemon_extract_attachments :: proc(obj: json.Object, allocator := context.temp_allocator) -> []string {
@@ -1771,7 +1784,9 @@ daemon_handle_client_line :: proc(d: ^Daemon, client_fd: i32, line: string) {
 		}
 		{
 			pi := len(parent_id) > 0 ? store_find_thread(&d.state, parent_id) : -1
-			remote_chat_thread_target(&th, obj, pi >= 0 ? &d.state.threads[pi] : nil)
+			parent := pi >= 0 ? &d.state.threads[pi] : nil
+			remote_chat_thread_target(&th, obj, parent)
+			approvals_daemon_new_thread(&th, obj, parent) // approvals.odin
 		}
 		if schema, serr := result_schema_arg(obj); len(schema) > 0 || len(serr) > 0 { // session_result.odin
 			if len(serr) == 0 && len(th.host) > 0 do serr = "result_schema isn't available for a session on a host yet."
@@ -2146,6 +2161,8 @@ daemon_handle_client_line :: proc(d: ^Daemon, client_fd: i32, line: string) {
 		mcpx_tool_op(d, client_fd, obj)
 	case "mcpx_answer":
 		mcpx_answer_op(d, client_fd, obj)
+	case "mcpx_elicit_answer": // mcpx_elicit.odin
+		mcpx_elicit_answer_op(d, client_fd, obj)
 	case "setup_search", "setup_request": // setup_card.odin
 		daemon_send_line(client_fd, setup_mcp_handle_op(d, op, obj))
 	case "setup_card_action": // setup_card.odin
@@ -2300,7 +2317,7 @@ daemon_process_job_line :: proc(d: ^Daemon, job: ^Daemon_Job, raw_line: string) 
 		return
 	}
 	if job.codex != nil {
-		codex_server_job_line(d, job, raw_line) // JSON-RPC (codex_server.odin)
+		codex_server_job_line(d, job, len(job.remote_host) > 0 ? remote_chat_clean_line(raw_line) : raw_line) // JSON-RPC (codex_server.odin)
 		return
 	}
 	line := raw_line

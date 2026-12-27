@@ -35,10 +35,11 @@ import "core:sync"
 import "core:time"
 
 Agent_Command :: struct {
-	name, desc, hint: string,
-	path:             string, // Codex: the skill's SKILL.md (sent with the turn)
-	builtin:          bool,   // Claude: one of the CLI's own commands
-	skill:            bool,   // Claude: the init line lists it as a skill
+	name, desc, hint:     string,
+	path:                 string, // Codex & Claude: the skill's SKILL.md (sent with the turn / fallback path)
+	builtin:              bool,   // Claude: one of the CLI's own commands
+	skill:                bool,   // Claude: the init line lists it as a skill
+	user_invocation_only: bool,   // Claude: frontmatter disable-model-invocation: true
 }
 
 Agent_Cmd_Entry :: struct {
@@ -160,17 +161,18 @@ cmd_has :: proc(items: []Agent_Command, name: string) -> bool {
 }
 
 @(private = "file")
-cmd_add :: proc(items: ^[dynamic]Agent_Command, name, desc, hint, path: string, builtin := false) {
+cmd_add :: proc(items: ^[dynamic]Agent_Command, name, desc, hint, path: string, builtin := false, user_invocation_only := false) {
 	n := strings.trim_space(name)
 	if strings.has_prefix(n, "/") do n = n[1:]
 	if len(n) == 0 || len(items^) >= CMD_MAX_ITEMS || cmd_has(items[:], n) do return
 	for i in 0 ..< len(n) do if !cmd_name_byte(n[i]) do return
 	append(items, Agent_Command{
-		name    = strings.clone(n),
-		desc    = strings.clone(cmd_one_line(desc)),
-		hint    = strings.clone(cmd_one_line(hint)),
-		path    = strings.clone(path),
-		builtin = builtin,
+		name                 = strings.clone(n),
+		desc                 = strings.clone(cmd_one_line(desc)),
+		hint                 = strings.clone(cmd_one_line(hint)),
+		path                 = strings.clone(path),
+		builtin              = builtin,
+		user_invocation_only = user_invocation_only,
 	})
 }
 
@@ -317,20 +319,31 @@ cmd_from_acp :: proc(upd: json.Object) -> [dynamic]Agent_Command {
 
 // ── Disk ─────────────────────────────────────────────────────────────────────
 
-// name / description / argument-hint from a file's YAML front matter. Reads the head of the file
-// only; the body is never looked at.
-cmd_frontmatter :: proc(path: string) -> (name, desc, hint: string, ok: bool) {
+// Front matter including `disable-model-invocation` (Claude's user-only skill flag).
+cmd_frontmatter_full :: proc(path: string) -> (name, desc, hint: string, user_only: bool, ok: bool) {
 	f, err := os.open(path)
 	if err != nil do return
 	defer os.close(f)
 	buf: [CMD_HEAD_BYTES]u8
 	n, _ := os.read(f, buf[:])
 	if n <= 0 do return
-	return cmd_frontmatter_parse(string(buf[:n]))
+	return cmd_frontmatter_parse_full(string(buf[:n]))
+}
+
+// name / description / argument-hint from a file's YAML front matter. Reads the head of the file
+// only; the body is never looked at.
+cmd_frontmatter :: proc(path: string) -> (name, desc, hint: string, ok: bool) {
+	n, d, h, _, ok_f := cmd_frontmatter_full(path)
+	return n, d, h, ok_f
 }
 
 // Strings point into `text` or the temp allocator.
 cmd_frontmatter_parse :: proc(text: string) -> (name, desc, hint: string, ok: bool) {
+	n, d, h, _, ok_f := cmd_frontmatter_parse_full(text)
+	return n, d, h, ok_f
+}
+
+cmd_frontmatter_parse_full :: proc(text: string) -> (name, desc, hint: string, user_only: bool, ok: bool) {
 	rest := text
 	if strings.has_prefix(rest, "\xef\xbb\xbf") do rest = rest[3:]
 	first, _ := strings.split_lines_iterator(&rest)
@@ -338,13 +351,14 @@ cmd_frontmatter_parse :: proc(text: string) -> (name, desc, hint: string, ok: bo
 	ok = true
 	key, block: string
 	parts := make([dynamic]string, 0, 4, context.temp_allocator)
-	flush :: proc(key: string, parts: []string, name, desc, hint: ^string) {
+	flush :: proc(key: string, parts: []string, name, desc, hint: ^string, user_only: ^bool) {
 		if len(key) == 0 || len(parts) == 0 do return
 		v := strings.join(parts, " ", context.temp_allocator)
 		switch key {
-		case "name":          name^ = v
-		case "description":   desc^ = v
-		case "argument-hint": hint^ = v
+		case "name":                     name^ = v
+		case "description":              desc^ = v
+		case "argument-hint":            hint^ = v
+		case "disable-model-invocation": user_only^ = strings.equal_fold(strings.trim_space(v), "true")
 		}
 	}
 	for line in strings.split_lines_iterator(&rest) {
@@ -355,7 +369,7 @@ cmd_frontmatter_parse :: proc(text: string) -> (name, desc, hint: string, ok: bo
 				if t := strings.trim_space(l); len(t) > 0 do append(&parts, t)
 				continue
 			}
-			flush(block, parts[:], &name, &desc, &hint)
+			flush(block, parts[:], &name, &desc, &hint, &user_only)
 			block = ""
 			clear(&parts)
 		}
@@ -370,9 +384,9 @@ cmd_frontmatter_parse :: proc(text: string) -> (name, desc, hint: string, ok: bo
 		}
 		if len(v) >= 2 && ((v[0] == '"' && v[len(v) - 1] == '"') || (v[0] == '\'' && v[len(v) - 1] == '\'')) do v = v[1:len(v) - 1]
 		vs := [1]string{v}
-		flush(key, vs[:], &name, &desc, &hint)
+		flush(key, vs[:], &name, &desc, &hint, &user_only)
 	}
-	flush(block, parts[:], &name, &desc, &hint)
+	flush(block, parts[:], &name, &desc, &hint, &user_only)
 	return
 }
 
@@ -420,11 +434,11 @@ cmd_scan_skills_ns :: proc(items: ^[dynamic]Agent_Command, dir, ns: string, keep
 		if fi.name[0] == '.' do continue
 		entry_dir := fmt.tprintf("%s/%s", dir, fi.name)
 		p := fmt.tprintf("%s/SKILL.md", entry_dir)
-		name, desc, _, ok := cmd_frontmatter(p)
+		name, desc, _, user_only, ok := cmd_frontmatter_full(p)
 		if ok || os.exists(p) {
 			if len(name) == 0 do name = fi.name
 			full := len(ns) > 0 ? fmt.tprintf("%s:%s", ns, name) : name
-			cmd_add(items, full, desc, "", keep_path ? p : "")
+			cmd_add(items, full, desc, "", keep_path ? p : "", false, user_only)
 			continue
 		}
 		// Plugin skill folders may group skills in nested subdirectories (e.g. skills/sub/deep/SKILL.md).
@@ -727,8 +741,8 @@ cmd_scan_claude_commands :: proc(items: ^[dynamic]Agent_Command, dir, ns: string
 		}
 		if !strings.has_suffix(fi.name, ".md") do continue
 		stem := fi.name[:len(fi.name) - 3]
-		_, desc, hint, _ := cmd_frontmatter(fi.fullpath)
-		cmd_add(items, len(ns) > 0 ? fmt.tprintf("%s:%s", ns, stem) : stem, desc, hint, "")
+		_, desc, hint, user_only, _ := cmd_frontmatter_full(fi.fullpath)
+		cmd_add(items, len(ns) > 0 ? fmt.tprintf("%s:%s", ns, stem) : stem, desc, hint, fi.fullpath, false, user_only)
 	}
 }
 
@@ -747,11 +761,11 @@ cmd_scan_disk_in :: proc(agent, cwd, home, claude_dir, codex_home: string) -> [d
 		user := claude_dir
 		if len(user) == 0 && len(home) > 0 do user = fmt.tprintf("%s/.claude", home)
 		for d in dirs {
-			cmd_scan_skills(&items, fmt.tprintf("%s/.claude/skills", d), false)
+			cmd_scan_skills(&items, fmt.tprintf("%s/.claude/skills", d), true)
 			cmd_scan_claude_commands(&items, fmt.tprintf("%s/.claude/commands", d), "", 0)
 		}
 		if len(user) > 0 {
-			cmd_scan_skills(&items, fmt.tprintf("%s/skills", user), false)
+			cmd_scan_skills(&items, fmt.tprintf("%s/skills", user), true)
 			cmd_scan_claude_commands(&items, fmt.tprintf("%s/commands", user), "", 0)
 		}
 	case "codex":
@@ -988,6 +1002,43 @@ cmd_codex_skills_in :: proc(text, cwd: string) -> []Agent_Command {
 		}
 		// A plugin's, before Codex has listed it.
 		if c, ok := plugin_skill_find(want); ok do append(&out, Agent_Command{name = strings.clone(c.name, context.temp_allocator), path = strings.clone(c.path, context.temp_allocator)})
+	}
+	return out[:]
+}
+
+// The Claude skills & custom slash commands known in `cwd` (for mid-message `/skill` dispatch
+// in ask_user.odin). Excludes Claude's own built-in CLI commands (like `/compact`, `/goal`),
+// which Claude only executes when they open the prompt.
+cmd_claude_skills_for :: proc(cwd: string, allocator := context.temp_allocator) -> []Claude_Skill_Target {
+	out := make([dynamic]Claude_Skill_Target, 0, 16, allocator)
+	has_name :: proc(list: []Claude_Skill_Target, name: string) -> bool {
+		for &it in list do if it.name == name do return true
+		return false
+	}
+	{
+		context.allocator = runtime.heap_allocator()
+		sync.guard(&g_cmd_daemon.mu)
+		e := cmd_daemon_list("claude", cwd)
+		if e != nil {
+			for &it in e.items {
+				if it.builtin && !it.skill do continue
+				if len(it.name) == 0 || has_name(out[:], it.name) do continue
+				append(&out, Claude_Skill_Target{
+					name                 = strings.clone(it.name, allocator),
+					path                 = strings.clone(it.path, allocator),
+					user_invocation_only = it.user_invocation_only,
+				})
+			}
+		}
+	}
+	for &s in plugin_skills_each() {
+		for &it in s.list {
+			if len(it.name) == 0 || has_name(out[:], it.name) do continue
+			append(&out, Claude_Skill_Target{
+				name = strings.clone(it.name, allocator),
+				path = strings.clone(it.path, allocator),
+			})
+		}
 	}
 	return out[:]
 }
