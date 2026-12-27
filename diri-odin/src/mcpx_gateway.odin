@@ -309,7 +309,8 @@ route :: proc(r: ^Phone_Request) -> Reply {
 		if status == 202 do return {status = 202}
 		return {status = status, body = body}
 	}
-	status, body := mcpx_rpc(session, slug, string(r.body))
+	exposure := phone_header(r, MCPX_EXPOSURE_HEADER)
+	status, body := mcpx_rpc(session, slug, string(r.body), exposure)
 	if status == 202 do return {status = 202}
 	return {status = status, body = body}
 }
@@ -362,7 +363,7 @@ mcpx_err_text :: proc(name: string, e: Mcpx_Err, detail: string) -> string {
 }
 
 // One message from an agent. Returns the HTTP status and the JSON to send (202: nothing).
-mcpx_rpc :: proc(session, slug, body: string) -> (status: int, reply: string) {
+mcpx_rpc :: proc(session, slug, body: string, exposure := "") -> (status: int, reply: string) {
 	context.allocator = runtime.heap_allocator() // shared with other threads: one allocator for all of it
 	v, perr := json.parse(transmute([]u8)body, parse_integers = true, allocator = context.temp_allocator) // see mcpx_raw
 	if perr != .None do return 400, rpc_error("", -32700, "Parse error")
@@ -406,7 +407,7 @@ mcpx_rpc :: proc(session, slug, body: string) -> (status: int, reply: string) {
 		return 200, rpc_error(idv, -32601, "Method not found")
 	}
 
-	if compact do return 200, compact_rpc(session, idv, method, po)
+	if compact do return 200, compact_rpc(session, idv, method, po, exposure)
 
 	up := mcpx_up_for(id)
 	if method == "tools/list" {
@@ -465,19 +466,30 @@ compact_instructions :: proc() -> string {
 
 COMPACT_TOOLS :: `[{"name":"find_tools","description":"Search the tools of the MCP servers Diri shares. Returns matching tools with their servers and, for a short list, their input schemas.","inputSchema":{"type":"object","properties":{"query":{"type":"string","description":"Words to look for in tool names and descriptions. Empty lists every tool."},"server":{"type":"string","description":"Only this server."}}}},{"name":"call_tool","description":"Run a tool found with find_tools.","inputSchema":{"type":"object","properties":{"server":{"type":"string"},"name":{"type":"string"},"arguments":{"type":"object"}},"required":["server","name"]}}]`
 
+DEFERRED_TOOLS :: `[{"name":"tool_search","description":"Search deferred tools across Diri's shared MCP servers by keyword. Returns ranked tools with sanitized input schemas within an 8 KB response budget.","inputSchema":{"type":"object","properties":{"query":{"type":"string","description":"Keywords to match against tool names, server slugs, and descriptions."},"server":{"type":"string","description":"Optional server slug or display name filter."}}}},{"name":"tool_call","description":"Run a tool discovered via tool_search.","inputSchema":{"type":"object","properties":{"server":{"type":"string"},"name":{"type":"string"},"arguments":{"type":"object"}},"required":["server","name"]}}]`
+
 @(private = "file")
-compact_rpc :: proc(session, idv, method: string, po: json.Object) -> string {
+compact_rpc :: proc(session, idv, method: string, po: json.Object, exposure := "") -> string {
 	switch method {
 	case "tools/list":
+		if strings.equal_fold(exposure, "deferred") || strings.equal_fold(exposure, "deferred-proxy") {
+			return rpc_result(idv, `{"tools":` + DEFERRED_TOOLS + `}`)
+		}
 		return rpc_result(idv, `{"tools":` + COMPACT_TOOLS + `}`)
 	case "tools/call":
 		args, _ := po["arguments"].(json.Object)
 		switch json_obj_str(po, "name") {
-		case "find_tools":
-			return rpc_result(idv, tool_text(compact_find(json_obj_str(args, "query"), json_obj_str(args, "server")), false))
-		case "call_tool":
+		case "find_tools", "tool_search":
+			return rpc_result(idv, tool_text(compact_find(session, json_obj_str(args, "query"), json_obj_str(args, "server")), false))
+		case "call_tool", "tool_call":
 			slug := json_obj_str(args, "server")
 			tool := json_obj_str(args, "name", json_obj_str(args, "tool")) // agents guess "tool" too
+			if len(slug) == 0 {
+				if slash := strings.index_byte(tool, '/'); slash > 0 && slash + 1 < len(tool) {
+					slug = tool[:slash]
+					tool = tool[slash + 1:]
+				}
+			}
 			id, name, ok := lookup(slug, by_name = true)
 			if !ok do return rpc_result(idv, tool_text(fmt.tprintf("No server named %s. Servers: %s.", slug, strings.join(compact_names(), ", ", context.temp_allocator)), true))
 			sb := strings.builder_make(context.temp_allocator)
@@ -496,26 +508,24 @@ compact_rpc :: proc(session, idv, method: string, po: json.Object) -> string {
 			}
 			return forward(idv, resp, session, id, tool, dterm_now_ms() - t0)
 		}
-		return rpc_result(idv, tool_text("Unknown tool. Use find_tools or call_tool.", true))
+		return rpc_result(idv, tool_text("Unknown tool. Use find_tools/tool_search or call_tool/tool_call.", true))
 	}
 	return rpc_error(idv, -32601, fmt.tprintf("Method not found: %s", method))
 }
 
-// Tools whose server, name or description has every word of `query`, server by server.
+// Ranked, byte-budgeted tool search across enabled servers (matching T3 Code's McpToolExposure).
 @(private = "file")
-compact_find :: proc(query, only: string) -> string {
+compact_find :: proc(session, query, only: string) -> string {
 	Srv :: struct {id, slug, name: string}
 	list := make([dynamic]Srv, 0, 8, context.temp_allocator)
 	sync.mutex_lock(&g_mcpx.mu)
-	for &s in g_mcpx.cfg.servers do if s.enabled && (len(only) == 0 || s.slug == only || strings.equal_fold(s.name, only)) {
+	for &s in g_mcpx.cfg.servers do if s.enabled && !s.plugin_off && (len(only) == 0 || s.slug == only || strings.equal_fold(s.name, only)) {
 		append(&list, Srv{strings.clone(s.id, context.temp_allocator), strings.clone(s.slug, context.temp_allocator), strings.clone(s.name, context.temp_allocator)})
 	}
 	sync.mutex_unlock(&g_mcpx.mu)
 	problems := make([dynamic]string, 0, 2, context.temp_allocator)
 	if len(only) > 0 && len(list) == 0 do append(&problems, fmt.tprintf("No server named %s. Servers: %s.", only, strings.join(compact_names(), ", ", context.temp_allocator)))
-	words := strings.fields(strings.to_lower(query, context.temp_allocator), context.temp_allocator)
-	Hit :: struct {server: string, tool: json.Object}
-	hits := make([dynamic]Hit, 0, 16, context.temp_allocator)
+	searchable := make([dynamic]Mcpx_Searchable_Tool, 0, 32, context.temp_allocator)
 	for s in list {
 		tools, e, d := mcpx_up_tools(mcpx_up_for(s.id))
 		if e != .None {
@@ -528,44 +538,22 @@ compact_find :: proc(query, only: string) -> string {
 		for t in arr {
 			to, is_o := t.(json.Object)
 			if !is_o do continue
-			hay := strings.to_lower(strings.concatenate({s.slug, " ", s.name, " ", json_obj_str(to, "name"), " ", json_obj_str(to, "title"), " ", json_obj_str(to, "description")}, context.temp_allocator), context.temp_allocator)
-			match := true
-			for w in words do if !strings.contains(hay, w) do match = false
-			if match do append(&hits, Hit{s.slug, to})
+			schema := mcpx_raw(to, "inputSchema")
+			append(&searchable, Mcpx_Searchable_Tool{
+				server            = s.slug,
+				server_name       = s.name,
+				name              = json_obj_str(to, "name"),
+				title             = json_obj_str(to, "title"),
+				description       = json_obj_str(to, "description"),
+				input_schema_json = len(schema) > 0 ? schema : `{"type":"object","properties":{}}`,
+			})
 		}
 	}
-	sb := strings.builder_make(context.temp_allocator)
-	strings.write_string(&sb, `{"tools":[`)
-	with_schema := len(hits) <= 8
-	for h, i in hits {
-		if i >= MCPX_FIND_MAX do break
-		if i > 0 do strings.write_byte(&sb, ',')
-		strings.write_string(&sb, `{"server":`)
-		json_write_str(&sb, h.server)
-		strings.write_string(&sb, `,"name":`)
-		json_write_str(&sb, json_obj_str(h.tool, "name"))
-		strings.write_string(&sb, `,"description":`)
-		json_write_str(&sb, phone_clip(json_obj_str(h.tool, "description"), 300))
-		if with_schema {
-			strings.write_string(&sb, `,"inputSchema":`)
-			schema := mcpx_raw(h.tool, "inputSchema")
-			strings.write_string(&sb, len(schema) > 0 ? schema : "{}")
-		}
-		strings.write_byte(&sb, '}')
+	result_json, matched_keys := mcpx_exposure_search_json(searchable[:], query, problems[:], allocator = context.temp_allocator)
+	if len(session) > 0 && len(matched_keys) > 0 {
+		mcpx_exposure_store_record(&g_mcpx.exposure, session, matched_keys)
 	}
-	strings.write_byte(&sb, ']')
-	if len(hits) > MCPX_FIND_MAX do fmt.sbprintf(&sb, `,"more":%d`, len(hits) - MCPX_FIND_MAX)
-	if !with_schema do strings.write_string(&sb, `,"note":"Search again with more words, or with server, to get the input schemas."`)
-	if len(problems) > 0 {
-		strings.write_string(&sb, `,"unavailable":[`)
-		for p, i in problems {
-			if i > 0 do strings.write_byte(&sb, ',')
-			json_write_str(&sb, p)
-		}
-		strings.write_byte(&sb, ']')
-	}
-	strings.write_byte(&sb, '}')
-	return strings.to_string(sb)
+	return result_json
 }
 
 _ :: time

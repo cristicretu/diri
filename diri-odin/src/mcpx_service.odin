@@ -54,6 +54,7 @@ Mcpx_Service :: struct {
 	activity:          [dynamic]Mcpx_Activity,
 	refresh_states:    [dynamic]Mcpx_Refresh_State, // proactive OAuth refresh scheduling & backoff (mcpx_oauth.odin)
 	last_refresh_scan: i64,                         // unix seconds of last proactive refresh scan
+	exposure:          Mcpx_Exposure_Store,         // per-session deferred tool_search discovery state
 	gw:                Mcpx_Gateway,
 }
 
@@ -83,6 +84,7 @@ mcpx_shutdown :: proc() {
 	mcpx_cb_stop()
 	mcpx_gateway_stop()
 	mcpx_elicit_shutdown()
+	mcpx_exposure_store_destroy(&s.exposure)
 	for up in s.ups do mcpx_up_reset(up)
 	sync.mutex_lock(&s.mu)
 	mcpx_config_destroy(&s.cfg)
@@ -271,6 +273,18 @@ mcpx_up_find :: proc(id: string) -> ^Mcpx_Up {
 	return nil
 }
 
+mcpx_record_server_tools :: proc(id: string, count: int) {
+	context.allocator = runtime.heap_allocator()
+	s := &g_mcpx
+	if !s.loaded || len(id) == 0 do return
+	sync.mutex_lock(&s.mu)
+	defer sync.mutex_unlock(&s.mu)
+	if srv := mcpx_find(&s.cfg, id); srv != nil && srv.cached_tools != count {
+		srv.cached_tools = max(0, count)
+		save_cfg()
+	}
+}
+
 mcpx_record_call :: proc(session, server, tool: string, ms: i64, ok: bool) {
 	context.allocator = runtime.heap_allocator() // shared with other threads: one allocator for all of it
 	s := &g_mcpx
@@ -302,22 +316,32 @@ mcpx_state_event :: proc(allocator := context.temp_allocator) -> string {
 	context.allocator = runtime.heap_allocator() // shared with other threads: one allocator for all of it
 	s := &g_mcpx
 	Row :: struct {
-		json:   string, // the server's fields, without the closing brace
-		id:     string,
-		signed: bool,
+		json:         string, // the server's fields, without the closing brace
+		id:           string,
+		signed:       bool,
+		enabled:      bool,
+		cached_tools: int,
 	}
 	rows := make([dynamic]Row, 0, 8, context.temp_allocator)
-	head := strings.builder_make(context.temp_allocator)
 	tail := strings.builder_make(context.temp_allocator)
 	sync.mutex_lock(&s.mu)
-	fmt.sbprintf(&head, `{{"ev":"mcpx","only_diri":%v,"compact":%v,"port":%d,"servers":[`, s.cfg.only_diri, s.cfg.compact, sync.atomic_load(&s.gw.port))
+	only_diri := s.cfg.only_diri
+	cfg_compact := s.cfg.compact
+	cfg_compact_manual := s.cfg.compact_manual
+	gw_port := sync.atomic_load(&s.gw.port)
 	for &srv in s.cfg.servers {
 		if srv.plugin_off do continue
 		one := strings.builder_make(context.temp_allocator)
 		mcpx_write_server_json(&one, &srv)
 		j := strings.to_string(one)
 		sec := mcpx_secret_for(&s.secrets, srv.id)
-		append(&rows, Row{json = j[:len(j) - 1], id = strings.clone(srv.id, context.temp_allocator), signed = sec != nil && len(sec.token.access) > 0})
+		append(&rows, Row{
+			json         = j[:len(j) - 1],
+			id           = strings.clone(srv.id, context.temp_allocator),
+			signed       = sec != nil && len(sec.token.access) > 0,
+			enabled      = srv.enabled,
+			cached_tools = srv.cached_tools,
+		})
 	}
 	strings.write_string(&tail, "]")
 	if len(s.notice) > 0 {
@@ -340,17 +364,30 @@ mcpx_state_event :: proc(allocator := context.temp_allocator) -> string {
 	strings.write_string(&tail, "]}")
 	sync.mutex_unlock(&s.mu)
 	// Each connection's state, read after the list's lock is let go (upstream locks come second).
-	out := strings.builder_make(allocator)
-	strings.write_string(&out, strings.to_string(head))
+	total_tools := 0
+	row_states := make([dynamic]struct{st: Mcpx_Status, err: string, tools: int}, len(rows), context.temp_allocator)
 	for r, i in rows {
-		if i > 0 do strings.write_byte(&out, ',')
 		st: Mcpx_Status = .Idle
 		err := ""
 		tools := 0
 		if up := mcpx_up_find(r.id); up != nil do st, err, tools = mcpx_up_status(up)
+		row_states[i] = {st, err, tools}
+		if r.enabled {
+			tc := tools > 0 ? tools : r.cached_tools
+			if tc > 0 do total_tools += tc
+		}
+	}
+	tmp_cfg := Mcpx_Config{compact = cfg_compact, compact_manual = cfg_compact_manual}
+	_, compact_auto := mcpx_exposure_effective(&tmp_cfg, total_tools)
+	out := strings.builder_make(allocator)
+	fmt.sbprintf(&out, `{{"ev":"mcpx","only_diri":%v,"compact":%v,"compact_manual":%v,"compact_auto":%v,"total_tools":%d,"tool_threshold":%d,"port":%d,"servers":[`,
+		only_diri, cfg_compact, cfg_compact_manual, compact_auto, total_tools, MCPX_TOOL_EXPOSURE_THRESHOLD, gw_port)
+	for r, i in rows {
+		if i > 0 do strings.write_byte(&out, ',')
+		rs := row_states[i]
 		strings.write_string(&out, r.json)
-		fmt.sbprintf(&out, `,"signed_in":%v,"status":"%s","tools":%d,"error":`, r.signed, mcpx_status_name(st), tools)
-		json_write_str(&out, err)
+		fmt.sbprintf(&out, `,"signed_in":%v,"status":"%s","tools":%d,"error":`, r.signed, mcpx_status_name(rs.st), rs.tools)
+		json_write_str(&out, rs.err)
 		strings.write_byte(&out, '}')
 	}
 	strings.write_string(&out, strings.to_string(tail))
@@ -537,7 +574,11 @@ mcpx_daemon_handle_op :: proc(d: ^Daemon, client_fd: i32, op: string, obj: json.
 	case "mcpx_settings":
 		sync.mutex_lock(&s.mu)
 		if v, ok := obj["only_diri"].(json.Boolean); ok do s.cfg.only_diri = v
-		if v, ok := obj["compact"].(json.Boolean); ok do s.cfg.compact = v
+		if v, ok := obj["compact"].(json.Boolean); ok {
+			s.cfg.compact = v
+			s.cfg.compact_manual = true
+		}
+		if v, ok := obj["compact_manual"].(json.Boolean); ok do s.cfg.compact_manual = v
 		save_cfg()
 		sync.mutex_unlock(&s.mu)
 

@@ -132,6 +132,8 @@ Acp_Run :: struct {
 	can_add_dirs:   bool,   // initialize advertised sessionCapabilities.additionalDirectories
 	can_image:      bool,   // initialize advertised agentCapabilities.promptCapabilities.image
 	can_audio:      bool,   // initialize advertised agentCapabilities.promptCapabilities.audio
+	can_mcp_http:   bool,   // initialize advertised agentCapabilities.mcpCapabilities.http
+	can_mcp_sse:    bool,   // initialize advertised agentCapabilities.mcpCapabilities.sse
 	can_continue:   bool,   // agy 1.5+ accepts a follow-up session/prompt
 	can_eager_mcp:  bool,   // agy 1.5.26+ accepts _meta.antigravity.eagerMcpServers
 	continued:      bool,   // one automatic continuation per user turn
@@ -149,8 +151,9 @@ Acp_Run :: struct {
 	perm_seq:       int,
 	mcp_exe:        string, // Diri MCP server offered in session/new|load ("" = none)
 	mcp_sock:       string,
-	mcp_cua:        string, // cua binary offered as diri-computer-use ("" = not installed)
-	mcp_shared:     string, // `,{…}` entries for Diri's shared MCP servers (mcpx_acp_entries); not handed off, it holds a token
+	mcp_cua:         string, // cua binary offered as diri-computer-use ("" = not installed)
+	mcp_shared:      string, // `,{…}` stdio-bridged entries for Diri's shared MCP servers; not handed off, it holds a token
+	mcp_shared_http: string, // `,{…}` native HTTP entries used only when agent advertises mcpCapabilities.http: true
 	provider:       Agent_Provider, // .Acp, .Gemini (`agy acp`), or .Grok (`grok agent stdio` / `cursor-agent acp`)
 	yolo_mode:      bool,           // Grok Build: pass _meta.yoloMode=true in session/new|load for Full access
 	set_model:      string, // sent as session/set_model before the prompt ("" = none)
@@ -201,7 +204,7 @@ acp_run_free :: proc(j: ^Daemon_Job) {
 	if r == nil do return
 	delete(r.agent); delete(r.cwd); delete(r.session_id); delete(r.load_sid); delete(r.fork_sid)
 	delete(r.prompt); delete(r.fresh_prompt); delete(r.images); delete(r.audio); delete(r.stop_reason); delete(r.error)
-	delete(r.mcp_exe); delete(r.mcp_sock); delete(r.mcp_cua); delete(r.mcp_shared)
+	delete(r.mcp_exe); delete(r.mcp_sock); delete(r.mcp_cua); delete(r.mcp_shared); delete(r.mcp_shared_http)
 	delete(r.set_model); delete(r.model_option); delete(r.effort_option); delete(r.set_mode); delete(r.says)
 	for ad in r.add_dirs do delete(ad)
 	delete(r.add_dirs)
@@ -381,7 +384,11 @@ acp_mcp_servers :: proc(r: ^Acp_Run, thread_id: string) -> string {
 		}
 		strings.write_string(&sb, "]}")
 	}
-	strings.write_string(&sb, r.mcp_shared) // Linear, Sentry, … when the person shares them in Settings > MCP
+	if r.can_mcp_http && len(r.mcp_shared_http) > 0 {
+		strings.write_string(&sb, r.mcp_shared_http) // native Streamable HTTP when agent advertised mcpCapabilities.http: true
+	} else {
+		strings.write_string(&sb, r.mcp_shared) // bridged through --mcp-proxy stdio for stdio-only ACP agents
+	}
 	strings.write_byte(&sb, ']')
 	return strings.to_string(sb)
 }
@@ -442,8 +449,12 @@ acp_job_begin :: proc(d: ^Daemon, job: ^Daemon_Job, prompt, fresh_prompt, cwd: s
 		r.mcp_exe = strings.clone(mcp_resolve_exe_path(""))
 		r.mcp_sock = strings.clone(d.sock_path)
 		if cua, found := computer_use_discover_binary("", context.temp_allocator); found do r.mcp_cua = strings.clone(cua)
-		// Diri's shared servers, the way every other agent gets them (mcpx_inject.odin).
-		if plan, has := mcpx_inject_plan(job.thread_id); has && len(r.mcp_exe) > 0 do r.mcp_shared = strings.clone(mcpx_acp_entries(&plan, r.mcp_exe))
+		// Diri's shared servers: prepare both native HTTP (for agents advertising mcpCapabilities.http)
+		// and stdio-bridged `--mcp-proxy` entries (fallback for stdio-only ACP agents).
+		if plan, has := mcpx_inject_plan(job.thread_id); has {
+			if len(r.mcp_exe) > 0 do r.mcp_shared = strings.clone(mcpx_acp_entries(&plan, r.mcp_exe))
+			r.mcp_shared_http = strings.clone(mcpx_acp_http_entries(&plan))
+		}
 	}
 	suggestions := job.live.suggest ? `,"session":{"promptSuggestions":{}}` : ""
 	id := acp_request(job, "initialize", fmt.tprintf(
@@ -820,6 +831,12 @@ acp_on_response :: proc(d: ^Daemon, job: ^Daemon_Job, id: int, obj: json.Object)
 				r.can_resume = acp_cap_present(scaps, "resume")
 				r.can_fork = acp_cap_present(scaps, "fork")
 				r.can_add_dirs = acp_cap_present(scaps, "additionalDirectories")
+			}
+			mcaps, mok := acp_obj(caps, "mcpCapabilities")
+			if !mok do mcaps, mok = acp_obj(caps, "mcp_capabilities")
+			if mok {
+				r.can_mcp_http = json_obj_bool(mcaps, "http", false)
+				r.can_mcp_sse = json_obj_bool(mcaps, "sse", false)
 			}
 		}
 		if len(r.fork_sid) > 0 {
@@ -2068,7 +2085,7 @@ acp_handoff_write :: proc(sb: ^strings.Builder, j: ^Daemon_Job) {
 	if r == nil do return
 	w := acp_phase_to_wire(r.phase)
 	fmt.sbprintf(sb, `,"acp":{{"phase":%d,"next_id":%d,"init_id":%d,"session_req_id":%d,"prompt_id":%d`, int(w.phase), r.next_id, w.init_id, w.session_req_id, w.prompt_id)
-	fmt.sbprintf(sb, `,"can_continue":%v,"can_eager_mcp":%v,"can_resume":%v,"can_fork":%v,"can_add_dirs":%v,"model_replied":%v,"continued":%v,"db_start_idx":%d`, r.can_continue, r.can_eager_mcp, r.can_resume, r.can_fork, r.can_add_dirs, r.model_replied, r.continued, r.db_start_idx)
+	fmt.sbprintf(sb, `,"can_continue":%v,"can_eager_mcp":%v,"can_resume":%v,"can_fork":%v,"can_add_dirs":%v,"can_mcp_http":%v,"can_mcp_sse":%v,"model_replied":%v,"continued":%v,"db_start_idx":%d`, r.can_continue, r.can_eager_mcp, r.can_resume, r.can_fork, r.can_add_dirs, r.can_mcp_http, r.can_mcp_sse, r.model_replied, r.continued, r.db_start_idx)
 	fmt.sbprintf(sb, `,"can_load":%v,"can_image":%v,"can_audio":%v,"completed":%v,"killed":%v,"cancel_at":%d,"close_at":%d,"perm_seq":%d`, r.can_load, r.can_image, r.can_audio, w.completed, r.killed, w.cancel_at, w.close_at, r.perm_seq)
 	fmt.sbprintf(sb, `,"use_fresh":%v,"denied":%v,"spawned":%v,"quiet":%d,"said":%v`, r.use_fresh, r.denied, r.spawned, w.quiet, w.said)
 	kv := [?][2]string{
@@ -2153,6 +2170,8 @@ acp_handoff_read :: proc(o: json.Object, j: ^Daemon_Job) {
 	r.can_resume = json_obj_bool(a, "can_resume", false)
 	r.can_fork = json_obj_bool(a, "can_fork", false)
 	r.can_add_dirs = json_obj_bool(a, "can_add_dirs", false)
+	r.can_mcp_http = json_obj_bool(a, "can_mcp_http", false)
+	r.can_mcp_sse = json_obj_bool(a, "can_mcp_sse", false)
 	r.continued = json_obj_bool(a, "continued", false)
 	r.model_replied = json_obj_bool(a, "model_replied", false)
 	r.can_load = json_obj_bool(a, "can_load", false)

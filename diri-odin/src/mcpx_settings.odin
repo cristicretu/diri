@@ -35,9 +35,12 @@ Mcpx_Ui :: struct {
 	have:        bool,
 	servers:     [dynamic]Mcpx_Ui_Server,
 	imports:     [dynamic]Mcpx_Ui_Import,
-	only_diri:   bool,
-	compact:     bool,
-	notice:      string,
+	only_diri:      bool,
+	compact:        bool,
+	compact_manual: bool,
+	compact_auto:   bool,
+	total_tools:    int,
+	notice:         string,
 	// After adding: the next event's new row signs in (a service with its own sign-in) or connects once.
 	after_add:   bool,
 	count_added: int, // rows before the add
@@ -134,6 +137,7 @@ Mcpx_Str :: enum u8 {
 	Tip_Only_Diri,
 	Compact,
 	Tip_Compact,
+	Compact_Auto,
 	Import_N,
 	And,
 }
@@ -175,6 +179,7 @@ MCPX_STRINGS := [Locale][Mcpx_Str]string{
 		.Tip_Only_Diri = "Agents skip the MCP servers in their own settings",
 		.Compact       = "Search tools instead of listing them",
 		.Tip_Compact   = "Agents get two tools that find and run any server's tools, which keeps their context small",
+		.Compact_Auto  = "On automatically for %d tools",
 		.Import_N      = "Import %d from %s",
 		.And           = " and ",
 	},
@@ -214,6 +219,7 @@ MCPX_STRINGS := [Locale][Mcpx_Str]string{
 		.Tip_Only_Diri = "Los agentes ignoran los servidores MCP de su propia configuración",
 		.Compact       = "Buscar herramientas en vez de listarlas",
 		.Tip_Compact   = "Los agentes reciben dos herramientas que buscan y ejecutan las de cualquier servidor, así su contexto ocupa poco",
+		.Compact_Auto  = "Activado automáticamente para %d herramientas",
 		.Import_N      = "Importar %d de %s",
 		.And           = " y ",
 	},
@@ -253,6 +259,7 @@ MCPX_STRINGS := [Locale][Mcpx_Str]string{
 		.Tip_Only_Diri = "智能体不加载其自身设置中的 MCP 服务器",
 		.Compact       = "搜索工具，而不是全部列出",
 		.Tip_Compact   = "智能体得到两个工具，用来查找并运行任一服务器的工具，上下文因此更小",
+		.Compact_Auto  = "已为 %d 个工具自动开启",
 		.Import_N      = "导入 %d 个（来自 %s）",
 		.And           = "和",
 	},
@@ -292,6 +299,7 @@ MCPX_STRINGS := [Locale][Mcpx_Str]string{
 		.Tip_Only_Diri   = "エージェント自身の設定にある MCP サーバーを無視します",
 		.Compact         = "一覧表示の代わりにツールを検索",
 		.Tip_Compact     = "エージェントは任意のサーバーのツールを検索・実行する 2 つのツールのみ受け取り、コンテキストを小さく保ちます",
+		.Compact_Auto    = "%d 個のツールのため自動的にオン",
 		.Import_N        = "%d 件を読み込む（%s）",
 		.And             = "と",
 	},
@@ -331,6 +339,7 @@ MCPX_STRINGS := [Locale][Mcpx_Str]string{
 		.Tip_Only_Diri   = "에이전트가 자체 설정에 있는 MCP 서버를 건너뜁니다",
 		.Compact         = "도구 목록 대신 검색 사용",
 		.Tip_Compact     = "에이전트가 모든 서버의 도구를 찾고 실행하는 두 가지 도구만 받아 컨텍스트를 작게 유지합니다",
+		.Compact_Auto    = "도구 %d개에 대해 자동으로 켜짐",
 		.Import_N        = "%d개 가져오기 (%s)",
 		.And             = " 및 ",
 	},
@@ -379,6 +388,9 @@ mcpx_ui_parse :: proc(u: ^Mcpx_Ui, obj: json.Object) {
 	u.have = true
 	u.only_diri = json_obj_bool(obj, "only_diri")
 	u.compact = json_obj_bool(obj, "compact")
+	u.compact_manual = json_obj_bool(obj, "compact_manual")
+	u.compact_auto = json_obj_bool(obj, "compact_auto")
+	u.total_tools = json_obj_int(obj, "total_tools", 0)
 	u.notice = strings.clone(json_obj_str(obj, "notice", ""), a)
 	arr, _ := obj["servers"].(json.Array)
 	for v in arr {
@@ -857,8 +869,15 @@ mcpx_settings_draw :: proc(dl: ^Draw_List, app: ^App_State, pane: Rect, th: ^The
 		}
 		p.only_r = switch_row(dl, mtr(loc, .Only_Diri), mtr(loc, .Tip_Only_Diri), u.only_diri, px + 14, y, pw - 14, th, mx, my, live, 7390)
 		y += 36
-		p.compact_r = switch_row(dl, mtr(loc, .Compact), mtr(loc, .Tip_Compact), u.compact, px + 14, y, pw - 14, th, mx, my, live, 7391)
-		y += 36
+		compact_on := u.compact || u.compact_auto
+		p.compact_r = switch_row(dl, mtr(loc, .Compact), mtr(loc, .Tip_Compact), compact_on, px + 14, y, pw - 14, th, mx, my, live, 7391)
+		if u.compact_auto && !u.compact_manual && u.total_tools > 0 {
+			auto_lbl := fmt.tprintf(mtr(loc, .Compact_Auto), u.total_tools)
+			draw_text_ellipsized(dl, auto_lbl, px + 14, Rect{px + 14, y + 25, pw - 74, 18}, pw - 74, 12.0, th.text_muted, .Regular)
+			y += 50
+		} else {
+			y += 36
+		}
 	}
 
 	dl.fade = old_fade
@@ -1102,8 +1121,11 @@ mcpx_settings_click :: proc(app: ^App_State, x, y: f32) -> bool {
 		return true
 	}
 	if hit(p.compact_r, x, y) {
-		u.compact = !u.compact
-		_ = daemon_client_write_line(c, fmt.tprintf(`{{"op":"mcpx_settings","compact":%v}}`, u.compact))
+		next := !(u.compact || u.compact_auto)
+		u.compact = next
+		u.compact_auto = false
+		u.compact_manual = true
+		_ = daemon_client_write_line(c, fmt.tprintf(`{{"op":"mcpx_settings","compact":%v,"compact_manual":true}}`, next))
 		return true
 	}
 	return false

@@ -87,7 +87,7 @@ mr_type :: proc(s: string) {
 	mr_frame({e}, 1.0 / 60)
 }
 
-MR_LIST :: `{"ev":"mcpx","only_diri":false,"compact":false,"port":49321,"servers":[` +
+MR_LIST :: `{"ev":"mcpx","only_diri":false,"compact":false,"compact_manual":false,"compact_auto":true,"total_tools":54,"tool_threshold":24,"port":49321,"servers":[` +
 	`{"id":"m1","name":"Slack — Team A","slug":"slack-team-a","preset":"slack","url":"https://mcp.slack.com/mcp","enabled":true,"auth":"oauth","signed_in":true,"status":"ready","tools":23,"error":""},` +
 	`{"id":"m2","name":"Slack — Team B","slug":"slack-team-b","preset":"slack","url":"https://mcp.slack.com/mcp","enabled":true,"auth":"oauth","signed_in":false,"status":"idle","tools":0,"error":""},` +
 	`{"id":"m3","name":"Linear","slug":"linear","preset":"linear","url":"https://mcp.linear.app/mcp","enabled":true,"auth":"oauth","signed_in":true,"status":"ready","tools":31,"error":""},` +

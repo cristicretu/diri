@@ -41,12 +41,14 @@ Mcpx_Server :: struct {
 	plugin:        string, // "acme-review/linear": the plugin that brought it, and its name for it
 	plugin_off:    bool,   // that plugin is off, so this is too, and isn't shown
 	plugin_was_on: bool,   // turn it on again with the plugin
+	cached_tools:  int,    // last discovered tool count (additive, used for >24 auto-compact gating)
 }
 
 Mcpx_Config :: struct {
-	servers:   [dynamic]Mcpx_Server,
-	only_diri: bool, // agents see only these servers, not the ones in their own settings
-	compact:   bool, // agents see two tools (find, call) instead of every server's list
+	servers:        [dynamic]Mcpx_Server,
+	only_diri:      bool, // agents see only these servers, not the ones in their own settings
+	compact:        bool, // agents see compact search/call tools instead of every server's list
+	compact_manual: bool, // user explicitly set `compact` (overrides automatic >24 tool gating)
 }
 
 Mcpx_Preset :: struct {
@@ -118,6 +120,7 @@ mcpx_server_clone :: proc(s: Mcpx_Server, allocator := context.allocator) -> Mcp
 		plugin        = strings.clone(s.plugin, allocator),
 		plugin_off    = s.plugin_off,
 		plugin_was_on = s.plugin_was_on,
+		cached_tools  = s.cached_tools,
 	}
 	c.args = make([dynamic]string, 0, len(s.args), allocator)
 	for a in s.args do append(&c.args, strings.clone(a, allocator))
@@ -273,12 +276,24 @@ mcpx_write_server_json :: proc(sb: ^strings.Builder, s: ^Mcpx_Server) {
 		json_write_str(sb, s.plugin)
 		if s.plugin_off do fmt.sbprintf(sb, `,"plugin_off":true,"plugin_was_on":%v`, s.plugin_was_on)
 	}
+	if s.cached_tools > 0 do fmt.sbprintf(sb, `,"cached_tools":%d`, s.cached_tools)
 	strings.write_byte(sb, '}')
+}
+
+mcpx_config_enabled_tools :: proc(c: ^Mcpx_Config) -> int {
+	if c == nil do return 0
+	total := 0
+	for &s in c.servers {
+		if s.enabled && !s.plugin_off && s.cached_tools > 0 do total += s.cached_tools
+	}
+	return total
 }
 
 mcpx_config_json :: proc(c: ^Mcpx_Config, allocator := context.temp_allocator) -> string {
 	sb := strings.builder_make(allocator)
-	fmt.sbprintf(&sb, `{{"version":%d,"only_diri":%v,"compact":%v,"servers":[`, STORE_VERSION[.Mcp_Servers], c.only_diri, c.compact)
+	fmt.sbprintf(&sb, `{{"version":%d,"only_diri":%v,"compact":%v`, STORE_VERSION[.Mcp_Servers], c.only_diri, c.compact)
+	if c.compact_manual do strings.write_string(&sb, `,"compact_manual":true`)
+	strings.write_string(&sb, `,"servers":[`)
 	for &s, i in c.servers {
 		if i > 0 do strings.write_byte(&sb, ',')
 		mcpx_write_server_json(&sb, &s)
@@ -303,6 +318,7 @@ mcpx_parse_server :: proc(o: json.Object, allocator := context.allocator) -> Mcp
 		plugin        = strings.clone(json_obj_str(o, "plugin"), allocator),
 		plugin_off    = json_obj_bool(o, "plugin_off"),
 		plugin_was_on = json_obj_bool(o, "plugin_was_on"),
+		cached_tools  = max(0, json_obj_int(o, "cached_tools", 0)),
 	}
 	if len(s.plugin) == 0 {
 		s.plugin_off = false
@@ -326,6 +342,7 @@ mcpx_config_load :: proc(dir: string, out: ^Mcpx_Config, allocator := context.al
 	if root == nil do return false
 	out.only_diri = json_obj_bool(root, "only_diri")
 	out.compact = json_obj_bool(root, "compact")
+	out.compact_manual = json_obj_bool(root, "compact_manual")
 	if arr, is_a := root["servers"].(json.Array); is_a {
 		for e in arr {
 			o, is_o := e.(json.Object)
