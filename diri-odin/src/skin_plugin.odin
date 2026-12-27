@@ -5,8 +5,8 @@ package diri
 // A skin plugin requires zero permissions and spawns no JavaScript process: Diri reads and
 // validates its `skin.json` once when `lock.json` changes, turns it into a `Skin_Spec` +
 // `Skin_Plugin_Palette`, and renders every surface natively at full GPU frame rate.
-// Both built-in skins (like `plugins/windows-95-classic`) and third-party GitHub/folder
-// plugins (`diri --plugin add owner/repo`) flow through this exact registry.
+// Third-party GitHub/folder skin plugins (`diri --plugin add owner/repo`) flow through this
+// registry and share the exact same declarative `skin.json` format as Diri's built-in skins.
 
 import "base:runtime"
 import "core:encoding/json"
@@ -602,11 +602,6 @@ skin_plugin_at :: proc(slot: u16) -> ^Skin_Plugin_Entry {
 skin_plugin_find :: proc(raw_id: string) -> (slot: u16, ok: bool) {
 	id := strings.to_lower(strings.trim_space(raw_id), context.temp_allocator)
 	if len(id) == 0 do return 0, false
-	// Convenient short aliases for common retro OS plugin IDs (e.g. DIRI_SKIN=win95)
-	switch id {
-	case "win95", "win98", "windows95", "windows98", "windows-95", "classic":
-		id = "windows-95-classic"
-	}
 	for &e, i in g_skin_plugins.entries {
 		if strings.equal_fold(e.plugin_id, id) || strings.equal_fold(e.spec.name, id) {
 			return u16(i + 1), true

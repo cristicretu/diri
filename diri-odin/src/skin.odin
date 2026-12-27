@@ -19,9 +19,22 @@ import "core:strings"
 
 Skin_Id :: enum u8 {
 	Default        = 0, // Modern Fluid Functionalism
-	Mac_OS_X_Aqua  = 1, // Mac OS X 10.0–10.2 Cheetah/Jaguar Aqua (2001–2002)
-	Windows_7_Aero = 2, // Windows 7 Aero Glass (2009)
+	Mac_OS_X_Aqua  = 1, // Built-in "Pinstripe 02"
+	Windows_7_Aero = 2, // Built-in "Glass 09"
 	Plugin         = 3, // Loaded dynamically from an installed skin plugin (`skin.json`)
+	Classic_95     = 4, // Built-in "Classic 95"
+	Linen_06       = 5, // Built-in "Linen 06"
+	Blades_05      = 6, // Built-in "Blades 05"
+}
+
+// Display order in Settings > Appearance > Skin (followed by any installed skin plugins).
+SKIN_BUILTIN_ORDER :: [6]Skin_Id{
+	.Default,
+	.Mac_OS_X_Aqua,
+	.Classic_95,
+	.Windows_7_Aero,
+	.Linen_06,
+	.Blades_05,
 }
 
 Skin_Surface_Material :: enum u8 {
@@ -218,7 +231,7 @@ SKIN_SPECS := [Skin_Id]Skin_Spec {
 	},
 	.Mac_OS_X_Aqua = {
 		id                 = .Mac_OS_X_Aqua,
-		name               = "Mac OS X Aqua",
+		name               = "Pinstripe 02",
 		chrome_material    = .Aqua_Pinstripe,
 		button_style       = .Aqua_Gel,
 		input_style        = .Inset_Bevel,
@@ -268,7 +281,7 @@ SKIN_SPECS := [Skin_Id]Skin_Spec {
 	},
 	.Windows_7_Aero = {
 		id                 = .Windows_7_Aero,
-		name               = "Windows 7 Aero",
+		name               = "Glass 09",
 		chrome_material    = .Aero_Glass,
 		button_style       = .Aero_Split,
 		input_style        = .Aero_Box,
@@ -334,6 +347,184 @@ SKIN_SPECS := [Skin_Id]Skin_Spec {
 		pane_radius     = 12.0,
 		traffic_orb_diam = 12.0,
 		idle_logo_alpha = 0.50,
+	},
+	.Classic_95 = {
+		id                 = .Classic_95,
+		name               = "Classic 95",
+		chrome_material    = .Classic_Bevel,
+		button_style       = .Classic_3D_Bevel,
+		input_style        = .Classic_Sunken,
+		scrollbar_style    = .Classic_3D_Track,
+		progress_style     = .Classic_Blocks,
+		selection_style    = .Classic_Solid,
+		traffic_style      = .Classic_Win95,
+		screensaver        = .Win95_Mystify,
+		opaque_window      = true,
+		owns_palette       = true,
+		flush_sheet        = true,
+		always_scrollbars  = true,
+		etched_chrome_text = false,
+		pulse_primary_btn  = false,
+		sheet_radius       = 0.0,
+		dialog_radius      = 0.0,
+		menu_radius        = 0.0,
+		popover_radius     = 0.0,
+		card_radius        = 0.0,
+		tooltip_radius     = 0.0,
+		input_radius       = 0.0,
+		control_radius     = 0.0,
+		row_radius         = 0.0,
+		group_radius       = 0.0,
+		pane_radius        = 0.0,
+		traffic_orb_diam   = 16.0,
+		idle_logo_alpha    = 1.0,
+		caption_bar_h      = 26.0,
+		ui_font            = "Tahoma",
+		chrome_bg          = Color{0xC0 / 255.0, 0xC0 / 255.0, 0xC0 / 255.0, 1.0},
+		pinstripe_hi       = Color{0xC0 / 255.0, 0xC0 / 255.0, 0xC0 / 255.0, 1.0},
+		pinstripe_lo       = Color{0xC0 / 255.0, 0xC0 / 255.0, 0xC0 / 255.0, 1.0},
+		titlebar_left      = Color{0x00 / 255.0, 0x00 / 255.0, 0x80 / 255.0, 1.0},
+		titlebar_right     = Color{0x00 / 255.0, 0x00 / 255.0, 0x80 / 255.0, 1.0},
+		titlebar_fg        = Color{1.0, 1.0, 1.0, 1.0},
+		bevel_hi           = Color{1.0, 1.0, 1.0, 1.0},
+		bevel_hi_inner     = Color{0xDF / 255.0, 0xDF / 255.0, 0xDF / 255.0, 1.0},
+		bevel_lo_inner     = Color{0x80 / 255.0, 0x80 / 255.0, 0x80 / 255.0, 1.0},
+		bevel_lo           = Color{0.0, 0.0, 0.0, 1.0},
+		progress_fill      = Color{0x00 / 255.0, 0x00 / 255.0, 0x80 / 255.0, 1.0},
+		selection_top      = Color{0x00 / 255.0, 0x00 / 255.0, 0x80 / 255.0, 1.0},
+		selection_bot      = Color{0x00 / 255.0, 0x00 / 255.0, 0x80 / 255.0, 1.0},
+		selection_border   = Color{0x00 / 255.0, 0x00 / 255.0, 0x80 / 255.0, 1.0},
+		selection_fg       = Color{1.0, 1.0, 1.0, 1.0},
+		selection_sub_fg   = Color{1.0, 1.0, 1.0, 0.84},
+		hover_top          = Color{0x00 / 255.0, 0x00 / 255.0, 0x80 / 255.0, 0x1F / 255.0},
+		hover_bot          = Color{0x00 / 255.0, 0x00 / 255.0, 0x80 / 255.0, 0x1F / 255.0},
+		hover_border       = Color{0x00 / 255.0, 0x00 / 255.0, 0x80 / 255.0, 0.35},
+		divider            = Color{0x80 / 255.0, 0x80 / 255.0, 0x80 / 255.0, 1.0},
+		focus_halo         = Color{0x00 / 255.0, 0x00 / 255.0, 0x80 / 255.0, 1.0},
+		text_sel_bg        = Color{0x00 / 255.0, 0x00 / 255.0, 0x80 / 255.0, 0x3A / 255.0},
+		user_bubble_bg     = Color{0xE8 / 255.0, 0xE8 / 255.0, 0xE8 / 255.0, 1.0},
+		user_bubble_border = Color{0x80 / 255.0, 0x80 / 255.0, 0x80 / 255.0, 1.0},
+		primary_btn_fg     = Color{0.0, 0.0, 0.0, 1.0},
+	},
+	.Linen_06 = {
+		id                  = .Linen_06,
+		name                = "Linen 06",
+		chrome_material     = .IOS6_Linen,
+		button_style        = .IOS6_Bezel,
+		input_style         = .IOS6_Field,
+		scrollbar_style     = .Overlay,
+		progress_style      = .Matrix_Dots,
+		selection_style     = .Full_Row_Gloss,
+		traffic_style       = .Native_OS,
+		screensaver         = .Diri_Ribbon,
+		bubble_style        = .Balloon,
+		list_style          = .Ruled,
+		centered_titles     = true,
+		opaque_window       = true,
+		owns_palette        = true,
+		flush_sheet         = true,
+		always_scrollbars   = false,
+		etched_chrome_text  = true,
+		pulse_primary_btn   = false,
+		sheet_radius        = 0.0,
+		dialog_radius       = 8.0,
+		menu_radius         = 6.0,
+		popover_radius      = 6.0,
+		card_radius         = 8.0,
+		tooltip_radius      = 7.0,
+		input_radius        = 16.0,
+		control_radius      = 5.0,
+		row_radius          = 0.0,
+		group_radius        = 8.0,
+		pane_radius         = 0.0,
+		traffic_orb_diam    = 12.0,
+		idle_logo_alpha     = 1.0,
+		ui_font             = "Helvetica Neue",
+		chrome_bg           = Color{1.0, 1.0, 1.0, 1.0},
+		pinstripe_hi        = Color{0xF3 / 255.0, 0xF3 / 255.0, 0xF7 / 255.0, 1.0},
+		pinstripe_lo        = Color{0xAA / 255.0, 0xAC / 255.0, 0xB9 / 255.0, 1.0},
+		selection_top       = Color{0x4F / 255.0, 0x8A / 255.0, 0xF2 / 255.0, 1.0},
+		selection_bot       = Color{0x32 / 255.0, 0x62 / 255.0, 0xE2 / 255.0, 1.0},
+		selection_border    = Color{0x32 / 255.0, 0x62 / 255.0, 0xE2 / 255.0, 1.0},
+		selection_fg        = Color{1.0, 1.0, 1.0, 1.0},
+		selection_sub_fg    = Color{1.0, 1.0, 1.0, 0.84},
+		hover_top           = Color{0x4F / 255.0, 0x8A / 255.0, 0xF2 / 255.0, 0x1F / 255.0},
+		hover_bot           = Color{0x4F / 255.0, 0x8A / 255.0, 0xF2 / 255.0, 0x1F / 255.0},
+		hover_border        = Color{0x4F / 255.0, 0x8A / 255.0, 0xF2 / 255.0, 0.35},
+		divider             = Color{0x82 / 255.0, 0x84 / 255.0, 0x91 / 255.0, 1.0},
+		focus_halo          = Color{0x6E / 255.0, 0x8F / 255.0, 0xD0 / 255.0, 1.0},
+		text_sel_bg         = Color{0x55 / 255.0, 0x8E / 255.0, 0xC3 / 255.0, 0x4D / 255.0},
+		user_bubble_bg      = Color{0xA0 / 255.0, 0xC0 / 255.0, 0xFF / 255.0, 1.0},
+		user_bubble_border  = Color{0x8A / 255.0, 0x9B / 255.0, 0xC4 / 255.0, 1.0},
+		reply_bubble_bg     = Color{0xE9 / 255.0, 0xEA / 255.0, 0xEE / 255.0, 1.0},
+		reply_bubble_border = Color{0xA9 / 255.0, 0xAC / 255.0, 0xB4 / 255.0, 1.0},
+		section_top         = Color{0x90 / 255.0, 0x9F / 255.0, 0xAA / 255.0, 1.0},
+		section_bot         = Color{0xB8 / 255.0, 0xC1 / 255.0, 0xC8 / 255.0, 1.0},
+		title_fg            = Color{0x6B / 255.0, 0x72 / 255.0, 0x7C / 255.0, 1.0},
+		primary_btn_fg      = Color{1.0, 1.0, 1.0, 1.0},
+		primary_btn_etch    = Color{0.06, 0.16, 0.42, 0.65},
+	},
+	.Blades_05 = {
+		id                 = .Blades_05,
+		name               = "Blades 05",
+		chrome_material    = .Blades,
+		button_style       = .Blades_Gloss,
+		input_style        = .Blades_Field,
+		scrollbar_style    = .Overlay,
+		progress_style     = .Blades_Tube,
+		selection_style    = .Blades_Light,
+		traffic_style      = .Blades_Orb,
+		screensaver        = .Aqua_Flurry,
+		opaque_window      = true,
+		owns_palette       = true,
+		flush_sheet        = true,
+		always_scrollbars  = false,
+		etched_chrome_text = false,
+		pulse_primary_btn  = false,
+		frame_left         = 130.0,
+		frame_right        = 36.0,
+		footer_band        = 43.0,
+		sheet_radius       = 0.0,
+		dialog_radius      = 10.0,
+		menu_radius        = 7.0,
+		popover_radius     = 8.0,
+		card_radius        = 8.0,
+		tooltip_radius     = 5.0,
+		input_radius       = 8.0,
+		control_radius     = 7.0,
+		row_radius         = 0.0,
+		group_radius       = 8.0,
+		pane_radius        = 8.0,
+		traffic_orb_diam   = 16.0,
+		idle_logo_alpha    = 1.0,
+		ui_font            = "Monda, Trebuchet MS",
+		chrome_bg          = Color{0xE5 / 255.0, 0xE5 / 255.0, 0xE5 / 255.0, 1.0},
+		panel_bg           = Color{0x5B / 255.0, 0xB1 / 255.0, 0x4E / 255.0, 1.0},
+		pinstripe_hi       = Color{0xE5 / 255.0, 0xE5 / 255.0, 0xE5 / 255.0, 1.0},
+		pinstripe_lo       = Color{0xD9 / 255.0, 0xD9 / 255.0, 0xD9 / 255.0, 1.0},
+		titlebar_left      = Color{0x62 / 255.0, 0x9F / 255.0, 0x58 / 255.0, 1.0},
+		titlebar_right     = Color{0x3B / 255.0, 0x7E / 255.0, 0x31 / 255.0, 1.0},
+		titlebar_fg        = Color{0xF4 / 255.0, 0xF4 / 255.0, 0xF4 / 255.0, 1.0},
+		bevel_hi           = Color{1.0, 1.0, 1.0, 1.0},
+		bevel_hi_inner     = Color{0xE9 / 255.0, 0xE9 / 255.0, 0xE9 / 255.0, 1.0},
+		bevel_lo_inner     = Color{0xB7 / 255.0, 0xB7 / 255.0, 0xB7 / 255.0, 1.0},
+		bevel_lo           = Color{0x6C / 255.0, 0x6C / 255.0, 0x6C / 255.0, 1.0},
+		progress_fill      = Color{0xCA / 255.0, 0xE1 / 255.0, 0xC7 / 255.0, 1.0},
+		selection_top      = Color{0xE6 / 255.0, 0xF0 / 255.0, 0xE4 / 255.0, 1.0},
+		selection_bot      = Color{0xCA / 255.0, 0xE1 / 255.0, 0xC7 / 255.0, 1.0},
+		selection_border   = Color{0xCA / 255.0, 0xE1 / 255.0, 0xC7 / 255.0, 1.0},
+		selection_fg       = Color{0x00 / 255.0, 0x15 / 255.0, 0x00 / 255.0, 1.0},
+		selection_sub_fg   = Color{0x00 / 255.0, 0x15 / 255.0, 0x00 / 255.0, 0.84},
+		hover_top          = Color{0xF4 / 255.0, 0xF4 / 255.0, 0xF4 / 255.0, 0x4D / 255.0},
+		hover_bot          = Color{0xF4 / 255.0, 0xF4 / 255.0, 0xF4 / 255.0, 0x4D / 255.0},
+		hover_border       = Color{0x4A / 255.0, 0x7C / 255.0, 0x41 / 255.0, 0.60},
+		divider            = Color{0x3B / 255.0, 0x7E / 255.0, 0x31 / 255.0, 1.0},
+		focus_halo         = Color{0x50 / 255.0, 0xA8 / 255.0, 0x40 / 255.0, 1.0},
+		text_sel_bg        = Color{0x65 / 255.0, 0xCE / 255.0, 0x4E / 255.0, 0x73 / 255.0},
+		user_bubble_bg     = Color{0xCA / 255.0, 0xE1 / 255.0, 0xC7 / 255.0, 1.0},
+		user_bubble_border = Color{0x3F / 255.0, 0x70 / 255.0, 0x36 / 255.0, 1.0},
+		danger             = Color{0xA1 / 255.0, 0x12 / 255.0, 0x18 / 255.0, 1.0},
+		primary_btn_fg     = Color{0x00 / 255.0, 0x15 / 255.0, 0x00 / 255.0, 1.0},
 	},
 }
 
@@ -513,10 +704,16 @@ skin_parse_name :: proc(raw: string) -> (Skin_Id, bool) {
 	switch s {
 	case "default", "modern", "fluid", "0":
 		return .Default, true
-	case "aqua", "macosx", "mac_os_x_aqua", "mac-os-x-aqua", "jaguar", "cheetah", "1":
+	case "pinstripe", "pinstripe_02", "pinstripe-02", "pinstripe 02", "aqua", "macosx", "mac_os_x_aqua", "mac-os-x-aqua", "jaguar", "cheetah", "1":
 		return .Mac_OS_X_Aqua, true
-	case "win7", "aero", "windows7", "windows_7", "windows_7_aero", "windows-7-aero", "win7_aero", "win7-aero", "2":
+	case "glass", "glass_09", "glass-09", "glass 09", "win7", "aero", "windows7", "windows_7", "windows_7_aero", "windows-7-aero", "win7_aero", "win7-aero", "2":
 		return .Windows_7_Aero, true
+	case "classic", "classic_95", "classic-95", "classic 95", "win95", "win98", "windows95", "windows98", "windows-95", "windows-95-classic", "windows_95_classic", "4":
+		return .Classic_95, true
+	case "linen", "linen_06", "linen-06", "linen 06", "ios6", "ios-6", "ios_6", "5":
+		return .Linen_06, true
+	case "blades", "blades_05", "blades-05", "blades 05", "xbox360", "xbox-360", "xbox_360", "6":
+		return .Blades_05, true
 	}
 	return .Default, false
 }
@@ -631,7 +828,159 @@ skin_apply_theme :: proc(th: ^Theme, id: Skin_Id) {
 			0x000000, 0x800000, 0x008000, 0x808000, 0x000080, 0x800080, 0x008080, 0xC0C0C0,
 			0x606060, 0xCC0000, 0x06B025, 0xB58900, 0x0066CC, 0xA020F0, 0x008B8B, 0x1E1E1E,
 		}
+	case .Classic_95:
+		th.dark = false
+		th.custom = true
+		th.grain = 0
+		th.surfaces = {
+			0 = rgba_hex(0xC0C0C0, 1.0),
+			1 = rgba_hex(0xFFFFFF, 1.0),
+			2 = rgba_hex(0xF4F4F4, 1.0),
+			3 = rgba_hex(0xC0C0C0, 1.0),
+			4 = rgba_hex(0xC0C0C0, 1.0),
+			5 = rgba_hex(0xC0C0C0, 1.0),
+			6 = rgba_hex(0xC0C0C0, 1.0),
+			7 = rgba_hex(0xC0C0C0, 1.0),
+		}
+		th.border         = rgba_hex(0x808080)
+		th.border_strong  = rgba_hex(0x000000)
+		th.hover_fill     = Color{0.0, 0.0, 0x80 / 255.0, 0x1F / 255.0}
+		th.active_fill    = sp.selection_bot
+		th.pressed_fill   = Color{0.0, 0.0, 0x80 / 255.0, 0x33 / 255.0}
+		th.text           = rgba_hex(0x000000)
+		th.text_secondary = rgba_hex(0x1A1A1A)
+		th.text_muted     = rgba_hex(0x4B4B4B)
+		th.primary_bg     = rgba_hex(0x000080)
+		th.primary_fg     = rgba_hex(0xFFFFFF)
+		th.focus_ring     = sp.focus_halo
+		th.backdrop       = Color{0, 0, 0, 0.28}
+		th.tooltip_bg     = rgba_hex(0xFFFFE1)
+		th.tooltip_fg     = rgba_hex(0x000000)
+		th.status_active  = rgba_hex(0x008000)
+		th.status_waiting = rgba_hex(0x9A6700)
+		th.status_ready   = rgba_hex(0x555555)
+		th.tok = {
+			.Selection      = sp.text_sel_bg,
+			.Term_Selection = sp.text_sel_bg,
+			.Link           = rgba_hex(0x0000EE),
+			.Kw             = rgba_hex(0x000080),
+			.Str            = rgba_hex(0x800000),
+			.Num            = rgba_hex(0x008080),
+			.Typ            = rgba_hex(0x006666),
+			.Fn             = rgba_hex(0x004080),
+			.Tag            = rgba_hex(0x800080),
+		}
+		th.term_ansi = {
+			0x000000, 0x800000, 0x008000, 0x808000, 0x000080, 0x800080, 0x008080, 0xC0C0C0,
+			0x808080, 0xFF0000, 0x00FF00, 0xFFFF00, 0x0000FF, 0xFF00FF, 0x00FFFF, 0xFFFFFF,
+		}
+	case .Linen_06:
+		th.dark = false
+		th.custom = true
+		th.grain = 0
+		th.surfaces = {
+			0 = rgba_hex(0xFFFFFF, 1.0),
+			1 = rgba_hex(0xD5D9E4, 1.0),
+			2 = rgba_hex(0xF7F7F7, 1.0),
+			3 = rgba_hex(0xFFFFFF, 1.0),
+			4 = rgba_hex(0xFFFFFF, 1.0),
+			5 = rgba_hex(0xDFE1E8, 1.0),
+			6 = rgba_hex(0xFFFFFF, 1.0),
+			7 = rgba_hex(0xFFFFFF, 1.0),
+		}
+		th.border         = rgba_hex(0xC8CBD3)
+		th.border_strong  = rgba_hex(0x8A8D97)
+		th.hover_fill     = Color{0x4F / 255.0, 0x8A / 255.0, 0xF2 / 255.0, 0x1F / 255.0}
+		th.active_fill    = Color{0x4F / 255.0, 0x8A / 255.0, 0xF2 / 255.0, 0x38 / 255.0}
+		th.pressed_fill   = Color{0x4F / 255.0, 0x8A / 255.0, 0xF2 / 255.0, 0x38 / 255.0}
+		th.text           = rgba_hex(0x000000)
+		th.text_secondary = rgba_hex(0x313131)
+		th.text_muted     = rgba_hex(0x5E6168)
+		th.primary_bg     = rgba_hex(0x2260DD)
+		th.primary_fg     = rgba_hex(0xFFFFFF)
+		th.focus_ring     = sp.focus_halo
+		th.backdrop       = Color{0, 0, 0, 0.28}
+		th.tooltip_bg     = rgba_hex(0x161616)
+		th.tooltip_fg     = rgba_hex(0xFFFFFF)
+		th.status_active  = rgba_hex(0x007400)
+		th.status_waiting = rgba_hex(0xAC5944)
+		th.status_ready   = rgba_hex(0x5E6168)
+		th.tok = {
+			.Selection      = sp.text_sel_bg,
+			.Term_Selection = sp.text_sel_bg,
+			.Link           = rgba_hex(0x2F5BC4),
+			.Kw             = rgba_hex(0xAA0D91),
+			.Str            = rgba_hex(0xC41A16),
+			.Num            = rgba_hex(0x1C00CF),
+			.Typ            = rgba_hex(0x5C2699),
+			.Fn             = rgba_hex(0x26474B),
+			.Tag            = rgba_hex(0x643820),
+		}
+		th.term_ansi = {
+			0x000000, 0xC01216, 0x024E10, 0x643820, 0x385487, 0x5C2699, 0x26474B, 0x5E6168,
+			0x6C6C6C, 0xC41A16, 0x007400, 0xAC5944, 0x2F5BC4, 0xAA0D91, 0x3F6E74, 0x1C1C1C,
+		}
+	case .Blades_05:
+		th.dark = false
+		th.custom = true
+		th.grain = 0
+		th.surfaces = {
+			0 = rgba_hex(0xE5E5E5, 1.0),
+			1 = rgba_hex(0x5BB14E, 1.0),
+			2 = rgba_hex(0xCAE1C7, 1.0),
+			3 = rgba_hex(0xD4E1CF, 1.0),
+			4 = rgba_hex(0xBAD9B6, 1.0),
+			5 = rgba_hex(0x5BB14E, 1.0),
+			6 = rgba_hex(0xD4E1CF, 1.0),
+			7 = rgba_hex(0xD4E1CF, 1.0),
+		}
+		th.border         = rgba_hex(0x4A7C41)
+		th.border_strong  = rgba_hex(0x3F7036)
+		th.hover_fill     = Color{0xF4 / 255.0, 0xF4 / 255.0, 0xF4 / 255.0, 0x4D / 255.0}
+		th.active_fill    = sp.selection_bot
+		th.pressed_fill   = Color{0xF4 / 255.0, 0xF4 / 255.0, 0xF4 / 255.0, 0x80 / 255.0}
+		th.text           = rgba_hex(0x001500)
+		th.text_secondary = rgba_hex(0x041C02)
+		th.text_muted     = rgba_hex(0x0B2905)
+		th.primary_bg     = rgba_hex(0x4FAF3C)
+		th.primary_fg     = rgba_hex(0x001500)
+		th.focus_ring     = sp.focus_halo
+		th.backdrop       = Color{0, 0, 0, 0.28}
+		th.tooltip_bg     = rgba_hex(0x363638)
+		th.tooltip_fg     = rgba_hex(0xF5F5F5)
+		th.status_active  = rgba_hex(0x2C5E21)
+		th.status_waiting = rgba_hex(0x6E4503)
+		th.status_ready   = rgba_hex(0x0D5384)
+		th.tok = {
+			.Selection      = sp.text_sel_bg,
+			.Term_Selection = sp.text_sel_bg,
+			.Link           = rgba_hex(0x002052),
+			.Kw             = rgba_hex(0x593C8C),
+			.Str            = rgba_hex(0x7B4312),
+			.Num            = rgba_hex(0xA11218),
+			.Typ            = rgba_hex(0x0D5384),
+			.Fn             = rgba_hex(0x24511A),
+			.Tag            = rgba_hex(0x6E4C04),
+		}
+		th.term_ansi = {
+			0x001500, 0xB40E1C, 0x386A2F, 0x875307, 0x0D5C9E, 0x734AA8, 0x2B5E7D, 0x665C65,
+			0x595959, 0xB00D22, 0x3D6936, 0x8B5028, 0x306090, 0x634792, 0x105D89, 0x363638,
+		}
 	}
+}
+
+@(private = "file")
+BLADES_FONT_REGULAR := #load("../assets/fonts/Monda-Regular.ttf")
+@(private = "file")
+BLADES_FONT_BOLD := #load("../assets/fonts/Monda-Bold.ttf")
+@(private = "file")
+g_blades_fonts_loaded := false
+
+skin_ensure_blades_fonts :: proc() {
+	if g_blades_fonts_loaded do return
+	g_blades_fonts_loaded = true
+	_ = diri_os_add_ui_font(raw_data(BLADES_FONT_REGULAR), i32(len(BLADES_FONT_REGULAR)))
+	_ = diri_os_add_ui_font(raw_data(BLADES_FONT_BOLD), i32(len(BLADES_FONT_BOLD)))
 }
 
 @(private = "file")
@@ -664,6 +1013,7 @@ skin_sync_platform :: proc(sp: Skin_Spec) {
 	g_synced_skin_init = true
 	if !same_font do ui_font_gen_bump()
 	when !ODIN_TEST {
+		if sp.id == .Blades_05 do skin_ensure_blades_fonts()
 		families := sp.ui_font
 		when ODIN_OS != .Darwin { // one family there: the last, which is the one most likely installed
 			families = strings.trim_space(families[strings.last_index_byte(families, ',') + 1:])

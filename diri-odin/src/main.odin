@@ -3611,11 +3611,13 @@ settings_select_options :: proc(kind: Settings_Select_Kind, loc: Locale, out: ^[
 		return 3, themes_mode_index(&g_app)
 	case .Skin:
 		when !ODIN_TEST do skin_plugins_sync()
-		out[0] = skin_name(.Default)
-		out[1] = skin_name(.Mac_OS_X_Aqua)
-		out[2] = skin_name(.Windows_7_Aero)
-		n := 3
-		cur := g_app.skin == .Mac_OS_X_Aqua ? 1 : (g_app.skin == .Windows_7_Aero ? 2 : 0)
+		builtins := SKIN_BUILTIN_ORDER
+		n := len(builtins)
+		cur := 0
+		for id, i in builtins {
+			out[i] = skin_name(id)
+			if g_app.skin == id do cur = i
+		}
 		for &e, i in g_skin_plugins.entries {
 			if n >= SETTINGS_SELECT_MAX do break
 			out[n] = e.spec.name
@@ -3728,14 +3730,15 @@ apply_settings_select :: proc(app: ^App_State, kind: Settings_Select_Kind, idx: 
 	case .Theme:
 		themes_set_mode_index(app, idx)
 	case .Skin:
-		if idx >= 0 && idx <= 2 {
+		builtins := SKIN_BUILTIN_ORDER
+		if idx >= 0 && idx < len(builtins) {
 			skin_mark_user_chosen()
-			app.skin = Skin_Id(idx)
+			app.skin = builtins[idx]
 			app.skin_plugin_len = 0
 			app.skin_plugin_slot = 0
 			themes_bump()
-		} else if idx >= 3 {
-			slot := u16(idx - 2)
+		} else if idx >= len(builtins) {
+			slot := u16(idx - len(builtins) + 1)
 			if e := skin_plugin_at(slot); e != nil {
 				skin_mark_user_chosen()
 				app.skin = .Plugin

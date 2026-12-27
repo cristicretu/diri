@@ -104,9 +104,8 @@ when a plugin is allowed, turned off or removed, and the daemon reads `lock.json
 A plugin can ship a complete OS skin with `"skin": "skin.json"` in `manifest.json` and no JavaScript
 entry or permissions. Diri audits `skin.json` at install time, verifies its SHA-256 digest through
 `lock.json`, and loads it directly into the native `Skin_Spec` + palette renderer with zero QuickJS
-processes. Enabled skin plugins appear automatically in **Settings > Appearance > Skin** (and can
-be toggled on/off in **Settings > Plugins**). `plugins/windows-95-classic` is the built-in reference
-skin plugin.
+processes. Enabled skin plugins appear automatically in **Settings > Appearance > Skin** alongside
+Diri's built-in skins (and can be toggled on/off in **Settings > Plugins**).
 
 The materials a skin names in `"materials"`:
 

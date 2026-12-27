@@ -845,7 +845,6 @@ static inline float ios6_balloon(float2 p, float2 b, float r, float tail) {
 static inline float4 ios6_shade(float mode, float param, float2 local, float2 hs, float2 screen, float4 color, float4 border, float radius, float amount) {
     float2 white2 = float2(1.0, 1.0);
     float3 white = float3(1.0, 1.0, 1.0);
-    float3 black = float3(0.0, 0.0, 0.0);
     float2 sz = max(hs * 2.0, white2);
     float2 n = saturate((local + hs) / sz);
     float top = local.y + hs.y, bot = hs.y - local.y;

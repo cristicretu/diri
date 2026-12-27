@@ -509,6 +509,13 @@ theme_current :: proc(app: ^App_State) -> Theme {
 		if found_slot, ok := skin_plugin_find(pid); ok {
 			slot = found_slot
 			app.skin_plugin_slot = found_slot
+		} else if migrated, ok_m := skin_parse_name(pid); ok_m && migrated != .Default {
+			// Retired built-in skin plugin (e.g. windows-95-classic) upgraded to a first-class built-in skin.
+			skin = migrated
+			app.skin = migrated
+			app.skin_plugin_len = 0
+			slot = 0
+			app.skin_plugin_slot = 0
 		} else {
 			// Installed skin plugin was disabled or removed: fall back cleanly to Default.
 			skin = .Default
@@ -535,7 +542,7 @@ theme_current :: proc(app: ^App_State) -> Theme {
 	case .Light: key.dark = false
 	case .Dark:  key.dark = true
 	}
-	if skin == .Mac_OS_X_Aqua || skin == .Windows_7_Aero {
+	if skin != .Default && skin != .Plugin && active_sp.owns_palette {
 		key.dark = false
 	} else if skin == .Plugin && slot > 0 {
 		if e := skin_plugin_at(slot); e != nil && e.spec.owns_palette do key.dark = e.palette.dark
