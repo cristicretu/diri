@@ -3868,6 +3868,15 @@ static void wb_start(void);
             if (g_vev) {
                 g_vev.material = d ? NSVisualEffectMaterialHUDWindow : NSVisualEffectMaterialSidebar;
             }
+            // Changing win.appearance causes AppKit's NSThemeFrame to re-tile the titlebar and snap
+            // traffic lights back to y=16pt; flush layout synchronously, then re-seat them.
+            [win layoutIfNeeded];
+            position_traffic_lights(win);
+            [self requestFrame];
+            dispatch_async(dispatch_get_main_queue(), ^{
+                if (win) position_traffic_lights(win);
+                [self requestFrame];
+            });
         });
     }
 
@@ -6987,6 +6996,7 @@ void diri_os_set_custom_traffic_lights(bool custom) {
     g_custom_traffic_lights = custom;
     dispatch_async(dispatch_get_main_queue(), ^{
         if (g_main_window) position_traffic_lights(g_main_window);
+        if (g_active_view) [g_active_view requestFrame];
     });
 }
 

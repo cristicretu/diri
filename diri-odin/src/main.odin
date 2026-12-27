@@ -6969,6 +6969,8 @@ app_frame :: proc "c" (
 
 	sm = size_metrics(g_app.size_tier)
 	chat_sm := size_metrics_chat(g_app.size_tier)
+	hdr_cy = toolbar_row_center_y()
+	hdr_h = toolbar_row_height(hdr_cy)
 	lay = compute_shell_layout(width, height, g_app.sidebar_side, g_app.sidebar_width, g_app.sidebar_open_sp.value, g_app.sidebar_side_sp.value)
 	peek_r = compute_peek_card_rect(width, height, g_app.sidebar_side, lay.sidebar_full_w, g_app.peek_sp.value)
 
