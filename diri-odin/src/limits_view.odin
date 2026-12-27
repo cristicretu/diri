@@ -5,7 +5,7 @@ package diri
 LIMITS_PROVIDER_ROW_H :: f32(24.0)
 LIMITS_WINDOW_ROW_H   :: f32(30.0)
 
-LIMITS_PROVIDER_COUNT :: 3
+LIMITS_PROVIDER_COUNT :: 4
 
 // The usage popover: everything in it starts and ends USAGE_POP_PAD from its sides. Only the
 // footer button's hover fill reaches further, to USAGE_POP_GAP from the sides and the bottom.
@@ -21,6 +21,7 @@ limits_section_provider :: proc(i: int) -> (^Provider_Limits, Usage_Provider) {
 	switch i {
 	case 0: return &g_limits.claude, .Claude
 	case 1: return &g_limits.codex, .Codex
+	case 2: return &g_limits.gemini, .Gemini
 	case:   return &g_limits.grok, .Grok
 	}
 }
@@ -58,9 +59,11 @@ draw_usage_limits_section :: proc(dl: ^Draw_List, popup: Rect, y: f32, th: ^Them
 			if !limit_window_live(w, now) do continue
 			rr := Rect{body.x, ry, body.w, 20.0}
 			warn := w.limited || w.used_pct >= 90
-			draw_text_ellipsized(dl, limit_window_label(w), rr.x + USAGE_POP_TEXT_X, rr, 96.0, 11.5, th.text_secondary, .Regular)
 			dbuf: [64]u8
-			draw_text_right(dl, limits_window_detail(dbuf[:], w, now), rr, 0.0, 11.0, warn ? th.status_waiting : th.text_muted, .Regular)
+			detail := limits_window_detail(dbuf[:], w, now)
+			dw := measure_text(detail, 11.0, .Regular) + 8.0
+			draw_text_ellipsized(dl, limit_window_label(w), rr.x + USAGE_POP_TEXT_X, rr, max(48.0, rr.w - USAGE_POP_TEXT_X - dw), 11.5, th.text_secondary, .Regular)
+			draw_text_right(dl, detail, rr, 0.0, 11.0, warn ? th.status_waiting : th.text_muted, .Regular)
 			track := Rect{rr.x + USAGE_POP_TEXT_X, ry + 22.0, rr.w - USAGE_POP_TEXT_X, 3.0}
 			draw_rect(dl, track, th.border, 1.5)
 			frac := w.limited ? 1.0 : f32(max(0, w.used_pct) / 100.0)

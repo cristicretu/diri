@@ -415,7 +415,7 @@ mcpx_rpc :: proc(session, slug, body: string) -> (status: int, reply: string) {
 		return 200, rpc_result(idv, fmt.tprintf(`{{"tools":%s}}`, tools))
 	}
 	t0 := dterm_now_ms()
-	resp, e, d := mcpx_up_request(up, method, params)
+	resp, e, d := mcpx_up_request(up, method, params, session = session)
 	defer delete(resp)
 	tool := method == "tools/call" ? json_obj_str(po, "name") : ""
 	if e != .None {
@@ -488,7 +488,7 @@ compact_rpc :: proc(session, idv, method: string, po: json.Object) -> string {
 			strings.write_string(&sb, len(a) > 0 && a != "null" ? a : "{}")
 			strings.write_byte(&sb, '}')
 			t0 := dterm_now_ms()
-			resp, e, d := mcpx_up_request(mcpx_up_for(id), "tools/call", strings.to_string(sb))
+			resp, e, d := mcpx_up_request(mcpx_up_for(id), "tools/call", strings.to_string(sb), session = session)
 			defer delete(resp)
 			if e != .None {
 				mcpx_record_call(session, id, tool, dterm_now_ms() - t0, false)

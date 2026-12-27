@@ -483,6 +483,10 @@ daemon_client_apply_line :: proc(c: ^Daemon_Client, line: string) -> bool {
 		mcpx_ask_client_apply(obj)
 		c.dirty_version += 1
 		return true
+	case "mcpx_elicit": // mcpx_elicit.odin
+		mcpx_elicit_client_apply(obj)
+		c.dirty_version += 1
+		return true
 	case "mcpx", "mcpx_imports", "mcpx_open": // mcpx_settings.odin
 		if mcpx_client_apply(c, obj) {
 			c.dirty_version += 1

@@ -453,7 +453,23 @@ ask_daemon_claude_line :: proc(d: ^Daemon, job: ^Daemon_Job, line: string) -> bo
 			_ = ask_job_write(job, ask_claude_control_error(rid, "Malformed request"))
 			return true
 		}
-		if json_obj_str(req, "subtype", "") != "can_use_tool" {
+		subtype := json_obj_str(req, "subtype", "")
+		if subtype == "elicitation" {
+			mode := json_obj_str(req, "mode", "")
+			srv := json_obj_str(req, "mcp_server_name", json_obj_str(req, "server_name", "MCP server"))
+			msg := json_obj_str(req, "message", "")
+			schema_raw := mcpx_raw(req, "requested_schema")
+			if len(schema_raw) == 0 do schema_raw = mcpx_raw(req, "requestedSchema")
+			if mode != "url" && mcpx_elicit_from_claude(d, job, rid, srv, msg, schema_raw) {
+				return true
+			}
+			sb := strings.builder_make(context.temp_allocator)
+			ask_response_head(&sb, rid)
+			strings.write_string(&sb, `{"action":"decline"}}}`)
+			_ = ask_job_write(job, strings.to_string(sb))
+			return true
+		}
+		if subtype != "can_use_tool" {
 			_ = ask_job_write(job, ask_claude_control_error(rid, "Unsupported control request"))
 			return true
 		}

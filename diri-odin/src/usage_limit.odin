@@ -562,10 +562,19 @@ limit_parse_reset :: proc(text, low: string, now: i64, tz := "") -> (i64, bool) 
 	if i := strings.index(low, "quotaresetdelay"); i >= 0 {
 		if at, ok := gemini_reset_at_from(text[i:], now); ok do return at, true
 	}
-	// Absolute: "resets 3pm (Europe/Bucharest)", "try again at Dec 9th, 2026 3:05 PM".
+	// Absolute: "resets 3pm (Europe/Bucharest)", "try again at Dec 9th, 2026 3:05 PM", or RFC3339 "resets at 2026-12-27T21:00:00Z".
 	for key in ([?]string{"try again at ", "resets at ", "reset at ", "resets ", "reset: ", "available again at "}) {
 		i := strings.index(low, key)
 		if i < 0 do continue
+		rest := strings.trim_space(text[i + len(key):])
+		if len(rest) >= 19 && rest[4] == '-' && rest[7] == '-' && (rest[10] == 'T' || rest[10] == 't') {
+			end := 19
+			for end < len(rest) && rest[end] != ' ' && rest[end] != ',' && rest[end] != ')' && rest[end] != '"' {
+				if rest[end] == '.' && (end + 1 >= len(rest) || !lim_is_digit(rest[end + 1])) do break
+				end += 1
+			}
+			if u, uok := usage_parse_rfc3339_unix(rest[:end]); uok && u > 0 do return u, true
+		}
 		if c, ok := limit_parse_clock(text, low, i + len(key)); ok {
 			if u, uok := limit_clock_to_unix(c, now, tz); uok do return u, true
 		}
@@ -663,6 +672,9 @@ limit_daemon_on_finish :: proc(d: ^Daemon, th: ^Store_Thread, job: ^Daemon_Job) 
 	l.switching = false
 	l.reset_known = job.limit.known && reset > 0
 	l.resume_at = l.reset_known ? max(reset + LIMIT_RESUME_GRACE, now) : now + LIMIT_UNKNOWN_RETRY
+	if job.provider == .Gemini {
+		daemon_broadcast_rate_limit_line(d, "gemini", fmt.tprintf(`{{"limited":true,"resets_at":%d}}`, reset))
+	}
 	if name, ok := accounts_daemon_on_limit(d, job.provider, limit_job_account(&job.limit), reset, now); ok {
 		l.switching = true
 		l.resume_at = now

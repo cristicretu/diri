@@ -241,3 +241,7 @@ bool diri_os_phone_post_click(uint32_t wid, float wx, float wy) { (void)wid; (vo
 bool diri_os_phone_post_swipe(uint32_t wid, float x0, float y0, float x1, float y1, int32_t dur) { (void)wid; (void)x0; (void)y0; (void)x1; (void)y1; (void)dur; return false; }
 bool diri_os_phone_post_text(uint32_t wid, const char *utf8) { (void)wid; (void)utf8; return false; }
 bool diri_os_phone_post_shortcut(uint32_t wid, uint16_t keycode, uint32_t mods) { (void)wid; (void)keycode; (void)mods; return false; }
+int32_t diri_os_capture_window_ax(uint32_t wid, int32_t pid, int32_t img_w, int32_t img_h, float cx, float cy, float cw, float ch, uint8_t *out_json, int32_t cap) {
+    (void)wid; (void)pid; (void)img_w; (void)img_h; (void)cx; (void)cy; (void)cw; (void)ch; (void)out_json; (void)cap;
+    return 0;
+}

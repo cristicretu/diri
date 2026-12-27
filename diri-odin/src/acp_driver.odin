@@ -283,7 +283,6 @@ acp_request :: proc(job: ^Daemon_Job, method: string, params: string) -> int {
 	return id
 }
 
-@(private = "file")
 acp_reply :: proc(job: ^Daemon_Job, raw_id: string, result: string) {
 	_ = acp_send(job, fmt.tprintf(`{{"jsonrpc":"2.0","id":%s,"result":%s}}`, raw_id, result))
 }
@@ -1027,6 +1026,15 @@ acp_job_line :: proc(d: ^Daemon, job: ^Daemon_Job, line: string) {
 			} else {
 				acp_reply_error(job, raw, -32601, fmt.tprintf("Method not found: %s", method))
 			}
+		case "elicitation/create", "session/elicitation/create":
+			if params != nil && json_obj_str(params, "mode", "") != "url" {
+				srv := json_obj_str(params, "serverName", "")
+				if len(srv) == 0 do srv = len(r.agent) > 0 ? r.agent : "MCP server"
+				msg := json_obj_str(params, "message", "")
+				schema_raw := mcpx_raw(params, "requestedSchema")
+				if mcpx_elicit_from_acp(d, job, raw, srv, msg, schema_raw) do return
+			}
+			acp_reply(job, raw, `{"action":"decline"}`)
 		case "cursor/create_plan":
 			acp_reply(job, raw, `{"approved":true}`)
 		case "cursor/update_todos":
@@ -1852,6 +1860,7 @@ acp_ask_resolve :: proc(d: ^Daemon, thread_id, request_id, answer: string, dismi
 
 // Every open request ends without an answer: the agent is told "cancelled", the UI drops it.
 acp_job_withdraw :: proc(d: ^Daemon, job: ^Daemon_Job) {
+	mcpx_elicit_withdraw_session(d, job.thread_id)
 	r := job.acp
 	if r == nil do return
 	for &p in r.perms {

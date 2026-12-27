@@ -2140,6 +2140,8 @@ daemon_handle_client_line :: proc(d: ^Daemon, client_fd: i32, line: string) {
 		mcpx_tool_op(d, client_fd, obj)
 	case "mcpx_answer":
 		mcpx_answer_op(d, client_fd, obj)
+	case "mcpx_elicit_answer": // mcpx_elicit.odin
+		mcpx_elicit_answer_op(d, client_fd, obj)
 	case "setup_search", "setup_request": // setup_card.odin
 		daemon_send_line(client_fd, setup_mcp_handle_op(d, op, obj))
 	case "setup_card_action": // setup_card.odin

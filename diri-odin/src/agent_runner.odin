@@ -398,7 +398,13 @@ prompt_with_attachments :: proc(user_prompt: string, attachments: []string, full
 		if len(p) == 0 do continue
 		fmt.sbprintf(&ab, "%d. %s\n", inline_att_num(i, quotes), p)
 	}
-	return strings.trim_right(strings.to_string(ab), "\n")
+	base := strings.trim_right(strings.to_string(ab), "\n")
+	// Optionally append bounded, compacted Accessibility element-tree context for captured
+	// window screenshots carrying `<image.png>.ax.json` sidecars (window_ax.odin).
+	ax_sb := strings.builder_make(context.temp_allocator)
+	strings.write_string(&ax_sb, base)
+	window_ax_append_attachments(&ax_sb, attachments)
+	return strings.to_string(ax_sb)
 	}
 
 HANDOFF_BYTES      :: 24_000 // of conversation in one handoff

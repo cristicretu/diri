@@ -473,8 +473,80 @@ draw_usage_settings_page :: proc(
 		}
 	}
 
+	// ── 3b. Plan Limits & Reset Countdowns (Claude, Codex, Gemini/Antigravity, Grok) ──
+	// Appears only when at least one provider has live quota readings.
+	tbl_y := kpi_y + kpi_h + 18.0
+	now_u := diri_now_unix()
+	Lim_Col :: struct {
+		pl:   ^Provider_Limits,
+		prov: Usage_Provider,
+		n:    int,
+	}
+	lim_cols: [4]Lim_Col
+	lim_col_n := 0
+	max_lim_rows := 0
+	lim_provs := [4]struct { pl: ^Provider_Limits, prov: Usage_Provider }{
+		{&g_limits.claude, .Claude},
+		{&g_limits.codex, .Codex},
+		{&g_limits.gemini, .Gemini},
+		{&g_limits.grok, .Grok},
+	}
+	for lp in lim_provs {
+		ln := limits_live_count(lp.pl, now_u)
+		if ln <= 0 do continue
+		lim_cols[lim_col_n] = Lim_Col{pl = lp.pl, prov = lp.prov, n = min(ln, 3)}
+		if lim_cols[lim_col_n].n > max_lim_rows do max_lim_rows = lim_cols[lim_col_n].n
+		lim_col_n += 1
+	}
+	if lim_col_n > 0 {
+		draw_text_ellipsized(dl, "Plan limits", px, Rect{px, tbl_y, pw, 16}, pw, 11.0, th.text_muted, .Regular)
+		draw_rect(dl, Rect{px, tbl_y + 20.0, pw, 1.0}, th.border)
+		ly := tbl_y + 28.0
+		col_gap: f32 = 22.0
+		lcol_w := (pw - col_gap * f32(lim_col_n - 1)) / f32(lim_col_n)
+		for ci in 0 ..< lim_col_n {
+			lc := lim_cols[ci]
+			cx := px + f32(ci) * (lcol_w + col_gap)
+			pcol := usage_provider_chart_color(lc.prov, th)
+			if lid := usage_provider_logo_id(lc.prov); lid != .None {
+				draw_agent_logo(dl, lid, cx + 6.0, ly + 8.0, 11.5, pcol)
+			}
+			draw_text_ellipsized(dl, usage_provider_name(lc.prov), cx + 18.0, Rect{cx + 18.0, ly, max(40, lcol_w - 18.0), 16.0}, max(40, lcol_w - 18.0), 12.0, th.text, .Medium)
+
+			wy := ly + 22.0
+			drawn_w := 0
+			for wi in 0 ..< lc.pl.count {
+				if drawn_w >= 3 do break
+				w := &lc.pl.windows[wi]
+				if !limit_window_live(w, now_u) do continue
+				warn := w.limited || w.used_pct >= 90
+				wr := Rect{cx, wy, lcol_w, 16.0}
+				dbuf: [48]u8
+				detail := limits_window_countdown_detail(dbuf[:], w, now_u)
+				dw := measure_text(detail, 11.0, .Mono) + 12.0
+				draw_text_ellipsized(dl, limit_window_label(w), cx, wr, max(36.0, lcol_w - dw), 11.5, th.text_secondary, .Regular)
+				draw_text_right(dl, detail, wr, 0.0, 11.0, warn ? th.status_waiting : th.text_muted, .Mono)
+				if w.resets_at > now_u {
+					rbuf: [32]u8
+					rs := limits_format_reset(rbuf[:], w.resets_at, now_u)
+					if len(rs) > 0 {
+						tip(Rect{cx, wy, lcol_w, 24.0}, fmt.tprintf("Resets %s", rs), "", 8800 + ci * 8 + drawn_w, !interactive)
+					}
+				}
+				track := Rect{cx, wy + 18.0, lcol_w, 3.0}
+				draw_rect(dl, track, th.border, 1.5)
+				frac := w.limited ? 1.0 : f32(max(0.0, w.used_pct) / 100.0)
+				if frac > 0.001 {
+					draw_rect(dl, Rect{track.x, track.y, max(3.0, track.w * frac), track.h}, warn ? th.status_waiting : pcol, 1.5)
+				}
+				wy += 28.0
+				drawn_w += 1
+			}
+		}
+		tbl_y = ly + 22.0 + f32(max_lim_rows) * 28.0 + 14.0
+	}
+
 	// ── 4. Top Models Breakdown Table ──
-	tbl_y := kpi_y + kpi_h + 20.0
 
 	// Aggregate & sort top models for the selected range
 	Model_Agg :: struct {
