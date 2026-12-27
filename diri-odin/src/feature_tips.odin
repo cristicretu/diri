@@ -803,8 +803,14 @@ ft_run_action :: proc(app: ^App_State, id: Feature_Tip_Id, win_w, win_h: f32) {
 		_ = terminal_open_here(app, true)
 	case .Tag_Agent:
 		// The @ goes in the message box, and the names come up under it.
-		_ = field_append_text(&app.composer_field, "@", true)
+		app.beh.focused_id = ID_COMPOSER_INPUT
+		cur := field_str(&app.composer_field)
+		at := clamp(field_cursor(&app.composer_field), 0, len(cur))
+		need_space := at > 0 && cur[at - 1] != ' ' && cur[at - 1] != '\n'
+		_ = field_append_text(&app.composer_field, need_space ? " @" : "@", true)
+		mention_popup_sync(&app.mention_popup, field_str(&app.composer_field), field_cursor(&app.composer_field))
 	case .Many_Agents:
+		app.beh.focused_id = ID_COMPOSER_INPUT
 		_ = field_append_text(&app.composer_field, ft_many_prompt(app.locale), true)
 	case .Events:
 		settings_open_tab(app, .Events, compute_settings_geom(app, win_w, win_h).dlg_r, g_ftips.card_r)

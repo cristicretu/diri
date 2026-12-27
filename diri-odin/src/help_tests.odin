@@ -167,6 +167,9 @@ test_help_page :: proc(t: ^testing.T) {
 	// All of it is on the page: nothing to scroll in a window of the usual size.
 	testing.expect(t, g_app.settings_scroll.content_h <= g_help.vp.h, "Help fits without scrolling")
 	for id in Help_Topic do testing.expectf(t, (g_help.row_r[id].w > 0) == help_topic_here(id), "%v", id)
+	// Adjacent column pills keep a gutter between them.
+	testing.expectf(t, g_help.row_r[.Canvas].x - (g_help.row_r[.Chat].x + g_help.row_r[.Chat].w) >= 4, "column pill gutter")
+	testing.expectf(t, g_help.row_r[.Schedule].x - (g_help.row_r[.Canvas].x + g_help.row_r[.Canvas].w) >= 4, "column pill gutter")
 
 	// At rest it asks for no frames.
 	testing.expect(t, help_ribbon_resting(&g_help.ribbon))
@@ -200,6 +203,9 @@ test_help_page :: proc(t: ^testing.T) {
 		}
 	}
 	f.film = false
+	// Park pointer out of the topic list before clean screenshots.
+	frame(&f, Event{kind = .Mouse_Move, x = 5, y = 5})
+	run(&f, 15)
 
 	// Every figure stays on its stage, up and down.
 	for id in Help_Topic {
@@ -249,11 +255,22 @@ test_help_page :: proc(t: ^testing.T) {
 			run(&f, 130)
 			save(&f, fmt.tprintf("size-%dx%d", int(f.w), int(f.h)))
 		}
+		f.w, f.h = 640, 420
+		for id in ([5]Help_Topic{.Chat, .Permission, .Changes, .Undo, .Notes}) {
+			help_pick(&g_help, id)
+			run(&f, 130)
+			save(&f, fmt.tprintf("small-640x420-%v", id))
+		}
+		g_app.locale = .ES
+		help_pick(&g_help, .Permission)
+		run(&f, 130)
+		save(&f, "small-640x420-ES-Permission")
+		g_app.locale = .EN
 		f.w, f.h = 1100, 760
 		run(&f, 3)
 	}
 
-	// Keys: down the column, and ⏎ does what the button does.
+	// Keys: down the column, and ⏎ does what the button does (focuses composer & opens @ menu).
 	help_pick(&g_help, .Chat)
 	run(&f, 2)
 	frame(&f, Event{kind = .Key_Down, key = .Down})
@@ -261,7 +278,22 @@ test_help_page :: proc(t: ^testing.T) {
 	frame(&f)
 	frame(&f, Event{kind = .Key_Down, key = .Enter})
 	testing.expect_value(t, g_app.beh.overlay_count, 0)
+	testing.expect_value(t, g_app.beh.focused_id, ID_COMPOSER_INPUT)
 	testing.expect(t, strings.has_suffix(field_str(&g_app.composer_field), "@"), "the @ is in the message box")
+	testing.expect(t, g_app.mention_popup.open, "the @ mention popup opens")
+
+	// With existing draft text, Ask one now separates @ with a space so mentions still trigger.
+	field_clear(&g_app.composer_field)
+	_ = field_append_text(&g_app.composer_field, "check this", true)
+	mention_popup_close(&g_app.mention_popup)
+	open(&f)
+	help_pick(&g_help, .Ask_Another)
+	run(&f, 2)
+	click(&f, g_help.act_r)
+	testing.expect_value(t, field_str(&g_app.composer_field), "check this @")
+	testing.expect(t, g_app.mention_popup.open, "mention popup opens after existing draft text")
+	field_clear(&g_app.composer_field)
+	mention_popup_close(&g_app.mention_popup)
 
 	// Buttons that lead to a page of Settings stay in Settings.
 	pages := [?]struct {
@@ -277,11 +309,34 @@ test_help_page :: proc(t: ^testing.T) {
 		testing.expect(t, behavior_is_open(&g_app.beh, ID_SETTINGS_DIALOG))
 	}
 
-	// Nothing to open without a project: no button.
+	// Nothing to open without a project or session: no dead buttons.
 	open(&f)
 	help_pick(&g_help, .Changes)
 	run(&f, 2)
 	testing.expect_value(t, g_help.act_r.w, f32(0))
+	help_pick(&g_help, .Side_By_Side)
+	run(&f, 2)
+	testing.expect_value(t, g_help.act_r.w, f32(0))
+
+	// Long localized description on a small window pushes the button down instead of colliding with it.
+	g_app.locale = .ES
+	f.w, f.h = 640, 420
+	help_pick(&g_help, .Permission)
+	run(&f, 2)
+	testing.expect(t, g_help.act_r.y + g_help.act_r.h <= g_help.row_r[.Chat].y - HELP_HEAD_H, "button stays above topic columns")
+	g_app.locale = .EN
+	f.w, f.h = 1100, 760
+	run(&f, 2)
+
+	// Reopening Settings while already on Help resets the ribbon draw-in.
+	help_pick(&g_help, .Tools)
+	run(&f, 10)
+	testing.expect(t, g_help.ribbon.drawn)
+	for g_app.beh.overlay_count > 0 do behavior_dismiss_top(&g_app.beh)
+	frame(&f, Event{kind = .Key_Down, key = .Comma, mods = MOD_CMD})
+	testing.expect(t, behavior_is_open(&g_app.beh, ID_SETTINGS_DIALOG))
+	testing.expect_value(t, g_app.settings_tab, Settings_Tab.Help)
+	testing.expect(t, !g_help.ribbon.drawn, "reopening Settings onto Help replays draw-in")
 
 	// The links.
 	click(&f, g_help.link_r[.Keys])

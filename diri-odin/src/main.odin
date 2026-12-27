@@ -3517,6 +3517,7 @@ execute_command :: proc(app: ^App_State, entry: Cmd_Entry, dlg_r, settings_r: Re
 			trigger_id = ID_SETTINGS_TRIG, initial_focus_id = ID_SETTINGS_CLOSE,
 			trap_focus = true,
 		}) {
+			if app.settings_tab == .Help do help_settings_on_open()
 			trigger_overlay_entrance(app)
 		}
 	case .Open_Help:
@@ -5877,6 +5878,7 @@ app_frame :: proc "c" (
 					trigger_id = ID_SETTINGS_TRIG, initial_focus_id = ID_SETTINGS_CLOSE,
 					trap_focus = true,
 				}) {
+					if g_app.settings_tab == .Help do help_settings_on_open()
 					trigger_overlay_entrance(&g_app)
 				}
 				continue
@@ -6537,6 +6539,7 @@ app_frame :: proc "c" (
 					trigger_id = ID_SETTINGS_TRIG, initial_focus_id = ID_SETTINGS_CLOSE,
 					trap_focus = true,
 				}) {
+					if g_app.settings_tab == .Help do help_settings_on_open()
 					trigger_overlay_entrance(&g_app)
 				}
 				continue

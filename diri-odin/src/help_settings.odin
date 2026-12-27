@@ -18,8 +18,8 @@ HELP_LINE_H   :: f32(22)
 HELP_ROW_H    :: f32(30)
 HELP_ROW_PT   :: f32(13.5)
 HELP_HEAD_H   :: f32(28)
-HELP_COL_GAP  :: f32(20)
-HELP_IN       :: f32(10)  // how far a row's pill reaches past its words
+HELP_COL_GAP  :: f32(24)
+HELP_IN       :: f32(8)   // how far a row's pill reaches past its words
 HELP_GAP      :: f32(24)  // between the picture's words, the topics and the links
 
 Help_State :: struct {
@@ -27,7 +27,6 @@ Help_State :: struct {
 	pill:     Fluid_Hover, // the topic picked, gliding
 	hover:    Fluid_Hover,
 	words:    f32, // 0..1, the sentence coming in
-	press_sp: Spring,
 	keyed:    bool, // moved by key: the button shows it takes ⏎
 	reduce:   bool,
 
@@ -77,9 +76,17 @@ help_changes_cwd :: proc(app: ^App_State) -> string {
 	return active_session_cwd(app)
 }
 
+// Whether Split the window can open a split pane right now.
+@(private = "file")
+help_can_split :: proc(app: ^App_State) -> bool {
+	if split_active_index(app) >= 0 do return !split_full(app)
+	return app.active_agent >= 0 && app.active_agent < app.agent_count && split_free(app) >= 0
+}
+
 // The button's words, "" when there is nothing to do from here.
 help_action_label :: proc(app: ^App_State, id: Help_Topic) -> string {
 	if id == .Changes && len(help_changes_cwd(app)) == 0 do return ""
+	if id == .Side_By_Side && !help_can_split(app) do return ""
 	return help_topic_action(app.locale, id)
 }
 
@@ -123,11 +130,17 @@ help_settings_draw :: proc(dl: ^Draw_List, app: ^App_State, pane: Rect, th: ^The
 		col_h[c] += HELP_HEAD_H + f32(n_in[g]) * HELP_ROW_H
 	}
 	list_h := max(col_h[0], col_h[1], col_h[2])
-	// Two lines are always kept for the sentence (three on a narrow page), so nothing moves with it. With
-	// fewer columns the button goes under.
+	// Two lines are always kept for the sentence (three on a narrow page), expanding if a longer
+	// translation wraps further so nothing collides. With fewer columns the button goes under.
+	id := h.ribbon.id
+	act := help_action_label(app, id)
 	wide := cols == HELP_GROUPS
-	words_h := HELP_LINE_H * (w >= 460 ? 2 : 3)
-	rest := HELP_TOP + 14 + words_h + (wide ? 0 : 42) + HELP_GAP + list_h + HELP_GAP + HELP_ROW_H + 18
+	bw := len(act) > 0 ? min(w, measure_text(act, 13, .Regular) + 28) : 0
+	words_w := wide && bw > 0 ? max(120, w - bw - HELP_GAP) : w
+	line := help_topic_line(loc, id)
+	words_h := max(HELP_LINE_H * (w >= 460 ? 2 : 3), help_words_height(line, words_w))
+	btn_under := !wide && bw > 0
+	rest := HELP_TOP + 14 + words_h + (btn_under ? 42 : 0) + HELP_GAP + list_h + HELP_GAP + HELP_ROW_H + 18
 	h.stage = Rect{x, y, w, math.floor(clamp(vp.h - rest, HELP_STAGE_MIN, HELP_STAGE_H))}
 
 	// The picture.
@@ -135,24 +148,19 @@ help_settings_draw :: proc(dl: ^Draw_List, app: ^App_State, pane: Rect, th: ^The
 	y += h.stage.h + 14
 
 	// What it says, and doing it.
-	id := h.ribbon.id
 	if h.words < 1 {
 		h.words = h.reduce ? 1 : min(1, h.words + clamp(dt, 0, 0.05) / 0.14)
 		anim |= h.words < 1
 	}
-	words_w := w
-	if act := help_action_label(app, id); len(act) > 0 {
-		bw := measure_text(act, 13, .Regular) + 28
+	if bw > 0 {
 		h.act_r = wide ? Rect{x + w - bw, y + (words_h - 32) * 0.5, bw, 32} : Rect{x, y + words_h + 10, bw, 32}
-		if wide do words_w -= bw + HELP_GAP
-		anim |= spring_step(&h.press_sp, dt, 0.11)
 		hov := live && rect_contains(h.act_r, mx, my)
-		draw_ff_button(dl, h.act_r, act, .Primary, th, .Compact, hov, false, h.keyed, 1 - 0.03 * h.press_sp.value)
+		draw_ff_button(dl, h.act_r, act, .Primary, th, .Compact, hov, false, h.keyed, 1)
 	}
 	ink := th.text
 	ink[3] *= h.words
-	help_words_draw(dl, help_topic_line(loc, id), Rect{x, y, words_w, words_h}, wide, ink)
-	y += words_h + (wide ? 0 : 42) + HELP_GAP
+	help_words_draw(dl, line, Rect{x, y, words_w, words_h}, wide, ink)
+	y += words_h + (btn_under ? 42 : 0) + HELP_GAP
 
 	// The topics.
 	col_w := (w - HELP_COL_GAP * f32(cols - 1)) / f32(cols)
@@ -222,6 +230,17 @@ help_settings_draw :: proc(dl: ^Draw_List, app: ^App_State, pane: Rect, th: ^The
 	return draw_overlay_scrollbar(dl, vp, sa, mx, my, th, dt) || anim
 }
 
+// Height needed for `text` inside `max_w`, matching help_words_draw.
+@(private = "file")
+help_words_height :: proc(text: string, max_w: f32) -> f32 {
+	fits := true
+	for part in strings.split_lines(text, context.temp_allocator) do fits &&= measure_text(part, HELP_LINE_PT) <= max_w
+	if fits do return f32(strings.count(text, "\n") + 1) * HELP_LINE_H
+	run, _ := strings.replace_all(text, "\n", " ", context.temp_allocator)
+	_, h := measure_text_wrapped(run, max_w, HELP_LINE_PT, HELP_LINE_H)
+	return h
+}
+
 // A sentence to a line where they fit, or one after the other; `mid` puts them level with the button.
 @(private = "file")
 help_words_draw :: proc(dl: ^Draw_List, text: string, r: Rect, mid: bool, c: Color) {
@@ -286,7 +305,7 @@ help_run :: proc(app: ^App_State, id: Help_Topic) {
 	case .Ring:
 		ft_run_action(app, .Launch_Ring, win_w, win_h)
 	case .Terminal:
-		_ = terminal_open_here(app, true)
+		_ = terminal_open_here(app, !split_full(app))
 	case .Notes:
 		execute_launcher_item(app, Launcher_Item{kind = .Notes, id = "tool:notes"}, -2, false)
 	case .Mark_Up:

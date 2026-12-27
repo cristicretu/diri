@@ -205,7 +205,7 @@ help_topic_line :: proc(loc: Locale, id: Help_Topic) -> string {
 		case .Chat:         return "Choose a project and an agent, then say what you want done.\nNew worktree gives it its own copy to work in."
 		case .Ask_Another:  return "Type @ and a name.\nThat agent reads the chat and answers in it."
 		case .Split_Job:    return "Ask for several agents.\nEach takes a part, in its own session under yours."
-		case .Permission:   return "Claude and Codex ask before risky steps.\nAllow it once, always, or deny it and say why."
+		case .Permission:   return "Agents ask before risky steps.\nAllow it once, always, or deny it and say why."
 		case .Changes:      return "Read every line that changed, and comment on the ones you want done differently."
 		case .Undo:         return "Point at a message you sent and choose Revert.\nThe files and the chat go back to before it."
 		case .Canvas:       return pinch ? "Pinch with two fingers until every session fits.\nClick one to go in." : "Zoom out until every session fits.\nClick one to go in."
@@ -226,7 +226,7 @@ help_topic_line :: proc(loc: Locale, id: Help_Topic) -> string {
 		case .Chat:         return "Elige un proyecto y un agente, y di qué quieres.\nCon un worktree nuevo trabaja en su propia copia."
 		case .Ask_Another:  return "Escribe @ y un nombre.\nEse agente lee el chat y responde en él."
 		case .Split_Job:    return "Pide varios agentes.\nCada uno hace una parte, en su propia sesión debajo de la tuya."
-		case .Permission:   return "Claude y Codex preguntan antes de algo arriesgado.\nPermítelo una vez, siempre, o recházalo y di por qué."
+		case .Permission:   return "Los agentes preguntan antes de algo arriesgado.\nPermítelo una vez, siempre, o recházalo y di por qué."
 		case .Changes:      return "Lee cada línea que cambió y comenta las que quieras de otra forma."
 		case .Undo:         return "Señala un mensaje tuyo y elige Revert.\nLos archivos y el chat vuelven a como estaban antes."
 		case .Canvas:       return pinch ? "Pellizca con dos dedos hasta ver todas las sesiones.\nHaz clic en una para entrar." : "Aleja hasta ver todas las sesiones.\nHaz clic en una para entrar."
@@ -247,7 +247,7 @@ help_topic_line :: proc(loc: Locale, id: Help_Topic) -> string {
 		case .Chat:         return "选择项目和智能体，说出你想做的事。\n新建工作树会给它一份单独的副本。"
 		case .Ask_Another:  return "输入 @ 和名字。\n那个智能体会阅读对话并在其中回答。"
 		case .Split_Job:    return "让它使用多个智能体。\n每个负责一部分，各有自己的会话，列在你的会话下面。"
-		case .Permission:   return "Claude 和 Codex 会在有风险的步骤前询问。\n可以允许一次、始终允许，或拒绝并说明原因。"
+		case .Permission:   return "智能体会在有风险的步骤前询问。\n可以允许一次、始终允许，或拒绝并说明原因。"
 		case .Changes:      return "逐行查看改了什么，并在想改的地方留下评论。"
 		case .Undo:         return "指向你发送的一条消息并选择 Revert。\n文件和对话都会回到那之前。"
 		case .Canvas:       return pinch ? "双指捏合，直到看到全部会话。\n点击一个即可进入。" : "缩小，直到看到全部会话。\n点击一个即可进入。"
@@ -268,7 +268,7 @@ help_topic_line :: proc(loc: Locale, id: Help_Topic) -> string {
 		case .Chat:         return "プロジェクトとエージェントを選び、してほしいことを書きます。\n新規ワークツリーなら専用のコピーで作業します。"
 		case .Ask_Another:  return "@ と名前を入力します。\nそのエージェントがチャットを読み、その中で答えます。"
 		case .Split_Job:    return "複数のエージェントに頼みます。\nそれぞれが自分のセッションで一部を受け持ちます。"
-		case .Permission:   return "Claude と Codex は危険な操作の前に確認します。\n一度だけ、常に許可、または理由を添えて拒否できます。"
+		case .Permission:   return "エージェントは危険な操作の前に確認します。\n一度だけ、常に許可、または理由を添えて拒否できます。"
 		case .Changes:      return "変わった行をすべて読み、直してほしいところにコメントします。"
 		case .Undo:         return "送ったメッセージにポインタを合わせ、Revert を選びます。\nファイルとチャットがその前に戻ります。"
 		case .Canvas:       return pinch ? "2 本指でピンチすると全セッションが見えます。\nクリックすると中に入ります。" : "縮小すると全セッションが見えます。\nクリックすると中に入ります。"
@@ -289,7 +289,7 @@ help_topic_line :: proc(loc: Locale, id: Help_Topic) -> string {
 		case .Chat:         return "프로젝트와 에이전트를 고르고 원하는 일을 말하세요.\n새 워크트리에서는 별도 사본으로 작업합니다."
 		case .Ask_Another:  return "@와 이름을 입력하세요.\n그 에이전트가 채팅을 읽고 그 안에서 답합니다."
 		case .Split_Job:    return "여러 에이전트를 요청하세요.\n각자 자기 세션에서 한 부분을 맡습니다."
-		case .Permission:   return "Claude와 Codex는 위험한 단계 전에 묻습니다.\n한 번만, 항상 허용하거나 이유를 적어 거부하세요."
+		case .Permission:   return "에이전트는 위험한 단계 전에 묻습니다.\n한 번만, 항상 허용하거나 이유를 적어 거부하세요."
 		case .Changes:      return "바뀐 줄을 모두 읽고, 고치고 싶은 곳에 댓글을 남기세요."
 		case .Undo:         return "보낸 메시지를 가리키고 Revert를 선택하세요.\n파일과 채팅이 그 이전으로 돌아갑니다."
 		case .Canvas:       return pinch ? "두 손가락으로 핀치하면 모든 세션이 보입니다.\n클릭하면 들어갑니다." : "축소하면 모든 세션이 보입니다.\n클릭하면 들어갑니다."
@@ -338,7 +338,7 @@ help_topic_action :: proc(loc: Locale, id: Help_Topic) -> string {
 	case .Events:       return L(loc, "Set up an event", "Configurar un evento", "设置事件", "イベントを設定", "이벤트 설정")
 	case .Computer:     return L(loc, "Add a computer", "Añadir un ordenador", "添加电脑", "コンピュータを追加", "컴퓨터 추가")
 	case .Use_Apps:     return L(loc, "Set it up", "Configurarlo", "开始设置", "設定する", "설정하기")
-	case .Tools:        return L(loc, "Connect a tool", "Conectar una", "连接工具", "ツールをつなぐ", "도구 연결")
+	case .Tools:        return L(loc, "Connect a tool", "Conectar herramienta", "连接工具", "ツールをつなぐ", "도구 연결")
 	case .Phone:        return L(loc, "Connect your iPhone", "Conectar tu iPhone", "连接 iPhone", "iPhone をつなぐ", "iPhone 연결")
 	}
 	return ""
