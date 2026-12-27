@@ -1098,6 +1098,7 @@ prt_apply_active :: proc(app: ^App_State) {
 	if app.active_agent < 0 || app.active_agent >= app.agent_count do return
 	st := app_store_thread_for_agent(app, app.active_agent)
 	if st == nil do return
+	defer pr_watch_sync_inspect(app)
 	w := &app.ws_inspect
 	tid := prt_hash(st.id)
 	if w.prt_gen == g_prt_gen && w.prt_tid == tid do return

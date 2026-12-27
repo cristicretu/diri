@@ -414,6 +414,7 @@ Store_Thread :: struct {
 	limit:                   Thread_Limit, // paused for a usage limit (usage_limit.odin)
 	auto:                    Auto_Resume,  // its agent was killed: continues by itself (auto_resume.odin)
 	turn_resume:             Thread_Turn_Resume, // crash/reboot/OOM/update auto-resume state (turn_resume.odin)
+	pr:                      Thread_PR_Link,     // auto-linked PR metadata & Watch PR state (pr_watch.odin)
 	acp_agent:               string, // ACP agent model ID that owns acp_sid (acp_driver.odin)
 	acp_sid:                 string, // that agent's ACP sessionId, for session/load
 	perm_mode:               Perm_Mode,             // approvals.odin; Unset = project default
@@ -566,6 +567,7 @@ store_thread_destroy :: proc(t: ^Store_Thread) {
 	delete(t.main_pending_idxs)
 	delete(t.from_id)
 	pending_ask_destroy(&t.pending_ask)
+	pr_link_destroy(&t.pr)
 	approvals_thread_destroy(t)
 	setup_cards_thread_destroy(t)
 	for &m in t.messages do store_message_destroy(&m)
@@ -1032,6 +1034,7 @@ store_state_write_json :: proc(sb: ^strings.Builder, s: ^Store_State, include_ru
 		ask_write_thread_json(sb, &t)
 		limit_write_thread_json(sb, &t) // usage_limit.odin
 		turn_resume_write_thread_json(sb, &t) // turn_resume.odin
+		pr_link_write_thread_json(sb, &t) // pr_watch.odin
 		acp_write_thread_json(sb, &t) // acp_driver.odin
 		approvals_write_thread_json(sb, &t, for_clients)
 		code_mode_write_thread_json(sb, &t)
@@ -1418,6 +1421,7 @@ store_state_parse_obj :: proc(root: json.Object, out: ^Store_State) -> bool {
 					ask_parse_thread_json(tobj, &th)
 					limit_parse_thread_json(tobj, &th) // usage_limit.odin
 					turn_resume_parse_thread_json(tobj, &th) // turn_resume.odin
+					pr_link_parse_thread_json(tobj, &th) // pr_watch.odin
 					acp_parse_thread_json(tobj, &th) // acp_driver.odin
 					approvals_parse_thread_json(tobj, &th)
 					code_mode_parse_thread_json(tobj, &th)
@@ -2584,6 +2588,33 @@ sjp_parse_thread :: proc(p: ^Store_Json_Parser, th: ^Store_Thread) -> bool {
 			th.limit.rotated_len = copy(th.limit.rotated_buf[:], is_s ? s : "")
 		// turn_resume_parse_thread_json
 		case "turn_resume":             vok = sjp_parse_turn_resume(p, &th.turn_resume)
+		// pr_link_parse_thread_json (pr_watch.odin)
+		case "pr_number":               th.pr.number, vok = sjp_val_int(p, 0)
+		case "pr_url":                  vok = sjp_val_str(p, &th.pr.url)
+		case "pr_title":                vok = sjp_val_str(p, &th.pr.title)
+		case "pr_branch":               vok = sjp_val_str(p, &th.pr.branch)
+		case "pr_head_sha":             vok = sjp_val_str(p, &th.pr.head_sha)
+		case "pr_state":
+			s, is_s, sok := sjp_val_str_tmp(p)
+			vok = sok
+			th.pr.state = pr_state_parse(is_s ? s : "")
+		case "pr_checks":
+			s, is_s, sok := sjp_val_str_tmp(p)
+			vok = sok
+			th.pr.checks = pr_checks_state_parse(is_s ? s : "")
+		case "pr_review":
+			s, is_s, sok := sjp_val_str_tmp(p)
+			vok = sok
+			th.pr.review = pr_review_state_parse(is_s ? s : "")
+		case "pr_checks_failed":        th.pr.checks_failed, vok = sjp_val_int(p, 0)
+		case "pr_checks_passed":        th.pr.checks_passed, vok = sjp_val_int(p, 0)
+		case "pr_checks_pending":       th.pr.checks_pending, vok = sjp_val_int(p, 0)
+		case "pr_watch":                th.pr.watch, vok = sjp_val_bool(p, false)
+		case "pr_watch_handled_sha":    vok = sjp_val_str(p, &th.pr.watch_handled_sha)
+		case "pr_watch_handled_checks": vok = sjp_val_str(p, &th.pr.watch_handled_checks)
+		case "pr_watch_handled_review_id": vok = sjp_val_str(p, &th.pr.watch_handled_review_id)
+		case "pr_watch_wake_count":     th.pr.watch_wake_count, vok = sjp_val_int(p, 0)
+		case "pr_polled_at":            th.pr.polled_at, vok = sjp_val_i64(p, 0)
 		// acp_parse_thread_json
 		case "acp_agent":               vok = sjp_val_str(p, &th.acp_agent)
 		case "acp_sid":                 vok = sjp_val_str(p, &th.acp_sid)

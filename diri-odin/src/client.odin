@@ -442,6 +442,7 @@ daemon_client_apply_line :: proc(c: ^Daemon_Client, line: string) -> bool {
 			if p, ok := provider_from_name(json_obj_str(obj, "last_provider", "")); ok do th.last_provider = p
 			limit_parse_thread_json(obj, th) // usage_limit.odin
 			turn_resume_parse_thread_json(obj, th) // turn_resume.odin
+			pr_link_parse_thread_json(obj, th) // pr_watch.odin
 			ran := midx >= 0 && midx < len(th.messages) && len(th.messages[midx].model_id) > 0 ? th.messages[midx].model_id : th.model_id
 			usage_turn_done(tid, th.last_error, limit_paused(&th.limit), model_spec_by_id(ran).provider) // analytics_usage.odin
 			c.dirty_version += 1

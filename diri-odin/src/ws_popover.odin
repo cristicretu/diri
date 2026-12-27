@@ -55,11 +55,13 @@ ws_pop_plan_any :: proc(p: Ws_Pop_Plan) -> bool {
 
 Ws_Pop :: struct {
 	plan:          Ws_Pop_Plan,
+	has_linked_pr: bool, // Store_Thread.pr is linked even when local git repo isn't probed
 	host:          string,
 	cwd:           string, // folder the editor / Finder / Changes rows act on
 	host_r:        Rect,
 	git_y:         f32,
 	pr_r:          Rect,
+	watch_pr_r:    Rect, // opt-in "Watch PR" switch row; zero when no open/draft PR on chat
 	approve_r:     Rect,
 	approve_shown: bool,
 	pr_arts_hdr_r: Rect,
@@ -128,6 +130,11 @@ ws_pop_build :: proc(app: ^App_State, x, y: f32, link_vis, link_total: int) -> (
 		p.plan.process = true
 		p.proc_res = pr
 	}
+	if !p.plan.git && row_kind(a) == .Chat {
+		if st := app_store_thread_for_agent(app, app.active_agent); st != nil && pr_link_has(&st.pr) {
+			p.has_linked_pr = true
+		}
+	}
 
 	cy := y + 6.0
 	section :: proc(p: ^Ws_Pop, cy: ^f32, top: f32) {
@@ -143,6 +150,15 @@ ws_pop_build :: proc(app: ^App_State, x, y: f32, link_vis, link_total: int) -> (
 		p.host_r = row(x, cy)
 		cy += WS_POP_ROW
 	}
+	if p.has_linked_pr {
+		section(&p, &cy, y)
+		p.pr_r = Rect{x + 8, cy, WS_POP_W - 16, 46}
+		cy += WS_PR_ROW_H
+		if st := app_store_thread_for_agent(app, app.active_agent); st != nil && pr_link_is_active(&st.pr) {
+			p.watch_pr_r = Rect{x + 8, cy, WS_POP_W - 16, 28}
+			cy += WS_POP_ROW
+		}
+	}
 	if p.plan.git {
 		section(&p, &cy, y)
 		p.git_y = cy
@@ -152,6 +168,12 @@ ws_pop_build :: proc(app: ^App_State, x, y: f32, link_vis, link_total: int) -> (
 			pr_approve_sync_pr(&g_pr_approve, string(wi.pr_url_buf[:wi.pr_url_len]), wi.pr_number)
 			p.pr_r = Rect{x + 8, ry, WS_POP_W - 16, 46}
 			ry += pr_h
+			if row_kind(a) == .Chat {
+				if st := app_store_thread_for_agent(app, app.active_agent); st != nil && pr_link_has(&st.pr) && pr_link_is_active(&st.pr) {
+					p.watch_pr_r = Rect{x + 8, ry, WS_POP_W - 16, 28}
+					ry += WS_POP_ROW
+				}
+			}
 			if ws_pop_approve_visible(wi) {
 				p.approve_shown = true
 				lbl := ws_pop_approve_label(g_pr_approve.stage)
@@ -230,7 +252,7 @@ ws_pop_link_rect :: proc(p: ^Ws_Pop, x: f32, i: int) -> Rect {
 // Header button: hidden when the popover would be empty.
 ws_pop_button_shown :: proc(app: ^App_State) -> bool {
 	p := ws_pop_build(app, 0, 0, 0, 0)
-	return ws_pop_plan_any(p.plan)
+	return ws_pop_plan_any(p.plan) || p.has_linked_pr
 }
 
 WS_POP_TIP_FOLDER := [Locale]string{
@@ -304,6 +326,51 @@ ws_pop_draw :: proc(dl: ^Draw_List, app: ^App_State, p: ^Ws_Pop, pr: Rect, arts:
 		}
 	}
 
+	if p.has_linked_pr && p.pr_r.h > 0 {
+		if st := app_store_thread_for_agent(app, app.active_agent); st != nil && pr_link_has(&st.pr) {
+			l := &st.pr
+			r := p.pr_r
+			pr_hov := rect_contains(r, mx, my)
+			if pr_hov {
+				if !skin_draw_menu_row(dl, r, th, true, 8.0) do draw_rect(dl, r, th.hover_fill, 8.0)
+			}
+			draw_agent_logo(dl, .GitHub, r.x + 14, r.y + 14, 13.0, pr_hov ? skin_selection_fg(th, true, agent_logo_tint(.GitHub, th)) : agent_logo_tint(.GitHub, th))
+			nbuf: [160]u8
+			pr_ttl := len(l.title) > 0 ? fmt.bprintf(nbuf[:], "#%d  %s", l.number, l.title) : fmt.bprintf(nbuf[:], "Pull request #%d", l.number)
+			draw_text_ellipsized(dl, pr_ttl, r.x + 28, Rect{r.x, r.y + 2, r.w, 22}, r.w - 36, 12.0, pr_hov ? skin_selection_fg(th, true, th.text) : th.text, .Regular)
+			sub_r := Rect{r.x + 28, r.y + 22, r.w - 36, 20}
+			st_eff := l.state != .Unknown ? l.state : .Open
+			sl := ws_pr_state_label(st_eff)
+			draw_text_ellipsized(dl, sl, sub_r.x, sub_r, 60, 11.0, ws_pr_state_color(st_eff, th), .Regular)
+			cx := sub_r.x + measure_text(sl, 11.0, .Regular) + 10.0
+			chk_w := max(0, sub_r.x + sub_r.w - cx)
+			switch l.checks {
+			case .Failing:
+				fbuf: [32]u8
+				lbl := l.checks_failed > 0 ? fmt.bprintf(fbuf[:], "%d checks failed", l.checks_failed) : "Checks failing"
+				draw_text_ellipsized(dl, lbl, cx, sub_r, chk_w, 11.0, rgba_hex(0xEF4444), .Regular)
+			case .Pending:
+				pbuf: [32]u8
+				lbl := l.checks_pending > 0 ? fmt.bprintf(pbuf[:], "%d checks running", l.checks_pending) : "Checks running"
+				draw_text_ellipsized(dl, lbl, cx, sub_r, chk_w, 11.0, rgba_hex(0xF59E0B), .Regular)
+			case .Passing:
+				draw_text_ellipsized(dl, "Checks passed", cx, sub_r, chk_w, 11.0, th.status_active, .Regular)
+			case .None:
+			}
+			if p.watch_pr_r.h > 0 {
+				wr := p.watch_pr_r
+				whov := rect_contains(wr, mx, my)
+				if whov {
+					if !skin_draw_menu_row(dl, wr, th, true, 8.0) do draw_rect(dl, wr, th.hover_fill, 8.0)
+				}
+				draw_ui_icon(dl, .Eye, wr.x + 14, wr.y + 14, 13.0, whov ? skin_selection_fg(th, true, th.text) : th.text_muted)
+				sw := Rect{wr.x + wr.w - 36, wr.y + 6, 28, 16}
+				draw_text_ellipsized(dl, "Watch PR", wr.x + 28, wr, sw.x - wr.x - 36, 12.5, whov ? skin_selection_fg(th, true, th.text) : th.text_secondary, .Regular)
+				draw_settings_switch(dl, sw, l.watch, whov, th)
+			}
+		}
+	}
+
 	if p.plan.git {
 		gy := p.git_y
 		br_r := Rect{x + 8, gy, pr.w - 16, 28}
@@ -342,6 +409,20 @@ ws_pop_draw :: proc(dl: ^Draw_List, app: ^App_State, p: ^Ws_Pop, pr: Rect, arts:
 			} else if wi.pr_checks_passed > 0 {
 				draw_text_ellipsized(dl, "Checks passed", cx, sub_r, chk_w, 11.0, th.status_active, .Regular)
 			}
+		}
+
+		if p.watch_pr_r.h > 0 {
+			wr := p.watch_pr_r
+			whov := rect_contains(wr, mx, my)
+			if whov {
+				if !skin_draw_menu_row(dl, wr, th, true, 8.0) do draw_rect(dl, wr, th.hover_fill, 8.0)
+			}
+			draw_ui_icon(dl, .Eye, wr.x + 14, wr.y + 14, 13.0, whov ? skin_selection_fg(th, true, th.text) : th.text_muted)
+			sw := Rect{wr.x + wr.w - 36, wr.y + 6, 28, 16}
+			draw_text_ellipsized(dl, "Watch PR", wr.x + 28, wr, sw.x - wr.x - 36, 12.5, whov ? skin_selection_fg(th, true, th.text) : th.text_secondary, .Regular)
+			watching := false
+			if st := app_store_thread_for_agent(app, app.active_agent); st != nil do watching = st.pr.watch
+			draw_settings_switch(dl, sw, watching, whov, th)
 		}
 
 		if p.approve_shown {
@@ -618,10 +699,26 @@ ws_pop_click :: proc(app: ^App_State, p: ^Ws_Pop, pr: Rect, arts: []Captured_Art
 		_ = cvoice_toggle_thread_speak(app, agent_id(&app.agents[app.active_agent]))
 		return false // stays open so the switch is seen to move
 	}
+	if p.has_linked_pr {
+		if p.pr_r.h > 0 && rect_contains(p.pr_r, x, y) {
+			if st := app_store_thread_for_agent(app, app.active_agent); st != nil && len(st.pr.url) > 0 {
+				open_clicked_link(st.pr.url, mods)
+				return true
+			}
+		}
+		if p.watch_pr_r.h > 0 && rect_contains(p.watch_pr_r, x, y) {
+			_ = pr_watch_toggle_client(app, agent_id(&app.agents[app.active_agent]))
+			return false
+		}
+	}
 	if p.plan.git {
 		if p.pr_r.h > 0 && rect_contains(p.pr_r, x, y) && wi.pr_url_len > 0 {
 			open_clicked_link(string(wi.pr_url_buf[:wi.pr_url_len]), mods)
 			return true
+		}
+		if p.watch_pr_r.h > 0 && rect_contains(p.watch_pr_r, x, y) {
+			_ = pr_watch_toggle_client(app, agent_id(&app.agents[app.active_agent]))
+			return false // stay open so the switch is seen to move
 		}
 		if p.approve_shown && rect_contains(p.approve_r, x, y) {
 			url := string(wi.pr_url_buf[:wi.pr_url_len])

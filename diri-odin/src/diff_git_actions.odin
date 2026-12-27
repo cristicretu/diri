@@ -801,6 +801,20 @@ dga_action_done :: proc "c" (_: rawptr) {
 				g_dga.status.pr_url = strings.clone(pr_url, h)
 			}
 			if len(tid) > 0 {
+				// Auto-link created PR to Store_Thread on the daemon (pr_watch_daemon.odin).
+				if daemon_client_connected(&g_app.client) {
+					sb := strings.builder_make(context.temp_allocator)
+					strings.write_string(&sb, `{"op":"pr_link","thread_id":`)
+					json_write_str(&sb, tid)
+					fmt.sbprintf(&sb, `,"pr_number":%d,"pr_url":`, pr_num)
+					json_write_str(&sb, pr_url)
+					if len(branch) > 0 {
+						strings.write_string(&sb, `,"pr_branch":`)
+						json_write_str(&sb, branch)
+					}
+					strings.write_byte(&sb, '}')
+					_ = daemon_client_write_line(&g_app.client, strings.to_string(sb))
+				}
 				if r := prt_find(tid); r != nil {
 					p := Prt_PR{number = pr_num, created = true}
 					ws_set(p.url_buf[:], &p.url_len, pr_url)
