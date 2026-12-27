@@ -96,5 +96,5 @@ if ($needCua) {
     New-Item -ItemType Directory -Force "$out\cua" | Out-Null
     Copy-Item build\cua\diri-cua.exe "$out\cua\diri-cua.exe"
     Copy-Item -Recurse build\cua\browser-extension "$out\cua\browser-extension"
-    Set-Content -NoNewline $cuaStamp "$cuaMode`n"
+    Set-Content -LiteralPath "$out\.cua-build-mode" -Value $cuaMode # named: in CI the positional form got "release" as its path
 }
