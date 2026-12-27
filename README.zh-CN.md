@@ -213,6 +213,8 @@ Mac 版同时支持 Apple Silicon 与 Intel；Linux 版需要 glibc 2.35 及以�
 
 [开源协议](LICENSE)
 
+[商标政策](TRADEMARK.md)
+
 <br clear="all">
 
 ## Code signing policy
@@ -225,4 +227,4 @@ Free code signing provided by [SignPath.io](https://signpath.io), certificate by
 
 欢迎提交缺陷修复、改进文档或适配新的编程 Agent。
 
-Copyright 2026 Cristian Crețu and the Diri contributors. Licensed under [AGPL-3.0](LICENSE), with [notices](NOTICE).
+Copyright 2025-2026 Cristian Crețu and the Diri contributors. 基于 [Apache-2.0](LICENSE) 协议开源，详见 [声明与归属](NOTICE) 与 [商标政策](TRADEMARK.md)。

@@ -56,7 +56,7 @@ while IFS=$'\t' read -r _ _ _ file; do
     install -m 0755 "build/host/${file}" "${lib}/host/${file}"
 done < build/host/manifest.tsv
 install -m 0644 build/host/manifest.tsv "${lib}/host/manifest.tsv"
-install -m 0644 ../LICENSE ../NOTICE ../docs/third-party/*.txt "${lib}/licenses/"
+install -m 0644 ../LICENSE ../NOTICE ../TRADEMARK.md ../docs/third-party/*.txt "${lib}/licenses/"
 install -m 0644 ../LICENSE "${root}/usr/share/doc/diri/copyright"
 printf '%s-%s\n' "${VERSION}" "${DIRI_BUILD_TAG}" > "${lib}/build-id"
 chmod 0644 "${lib}/build-id"

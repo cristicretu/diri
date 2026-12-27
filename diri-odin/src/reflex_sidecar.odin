@@ -12,7 +12,7 @@ import "core:time"
 // ═════════════════════════════════════════════════════════════════════════════
 // OPTIONAL REFLEX SIDECAR INTEGRATION SEAM (`diri-reflex`)
 //
-// Clean OS-process IPC boundary between AGPL-3.0 Diri and the optional signed
+// Clean OS-process IPC boundary between Apache-2.0 Diri and the optional signed
 // proprietary `diri-reflex` macOS sidecar binary:
 // - Discovers `~/.diri-odin/bin/diri-reflex` (or `DIRI_REFLEX_BIN` override).
 // - Downloads official releases via SHA-256 verification + strict Apple

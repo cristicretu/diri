@@ -1,6 +1,6 @@
 # Diri
 
-> Diri is a free, open-source (AGPL-3.0) native app for macOS, Linux, and Windows—with an iPhone companion app over Tailscale—that runs 21 coding agents (Claude Code, Codex, Gemini CLI, OpenCode, and others) side by side in chats and real terminals on your own accounts. Available in five UI languages (en, es, zh, ja, ko), opens in 80 ms, uses 114.5 MB GUI memory at rest (138.0 MB with daemon), and requires no Diri account and no hosted relay.
+> Diri is a free, open-source (Apache-2.0) native app for macOS, Linux, and Windows—with an iPhone companion app over Tailscale—that runs 21 coding agents (Claude Code, Codex, Gemini CLI, OpenCode, and others) side by side in chats and real terminals on your own accounts. Available in five UI languages (en, es, zh, ja, ko), opens in 80 ms, uses 114.5 MB GUI memory at rest (138.0 MB with daemon), and requires no Diri account and no hosted relay.
 
 Overview in Markdown: https://diri.sh/index.md. Each page is available as Markdown at the URL below or via `Accept: text/markdown`. The Diri 2.0 docs are concatenated in https://diri.sh/llms-full.txt. A read-only docs MCP server is at https://diri.sh/mcp (server card: https://diri.sh/.well-known/mcp/server-card.json).
 
@@ -99,4 +99,4 @@ Overview in Markdown: https://diri.sh/index.md. Each page is available as Markdo
 - [Remote hosts](https://diri.sh/docs/1.0/remote-hosts.md): Run agents on your own servers over SSH. diri reuses your OpenSSH setup and needs no tmux, sudo or remote service. Learn what survives a dropped connection.
 - [Security model](https://diri.sh/docs/1.0/security.md): What diri protects and what it does not. Agent privileges, MCP and CLI authority, lineage rules, remote trust, diagnostics and privacy, and how to report a vulnerability.
 - [Troubleshooting](https://diri.sh/docs/1.0/troubleshooting.md): Diagnose diri problems with dirijor doctor, find logs and state on macOS and Linux, fix common agent and remote issues, and file a useful bug report.
-- [Source code](https://github.com/cristicretu/diri): AGPL-3.0.
+- [Source code](https://github.com/cristicretu/diri): Apache-2.0.

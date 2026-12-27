@@ -213,6 +213,8 @@ Cursor、GitHub Copilot、OpenCode、Pi、Amp を含む [21 種類のエージ�
 
 [ライセンス](LICENSE)
 
+[商標ポリシー](TRADEMARK.md)
+
 <br clear="all">
 
 ## Code signing policy
@@ -225,4 +227,4 @@ Free code signing provided by [SignPath.io](https://signpath.io), certificate by
 
 バグ修正、ドキュメントの改善、新しいエージェントへの対応など、コントリビューションを歓迎します。
 
-Copyright 2026 Cristian Crețu and the Diri contributors. Licensed under [AGPL-3.0](LICENSE), with [notices](NOTICE).
+Copyright 2025-2026 Cristian Crețu and the Diri contributors. [Apache-2.0](LICENSE) ライセンスで公開されています（[帰属表示](NOTICE)・[商標ポリシー](TRADEMARK.md)）。
