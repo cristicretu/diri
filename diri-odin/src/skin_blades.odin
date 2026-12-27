@@ -157,7 +157,7 @@ skin_draw_frame :: proc(dl: ^Draw_List, app: ^App_State, width, height: f32, th:
 		blades_push(dl, Rect{0, 0, left, height}, .Stack, silver, edge, {BLADE_W, BLADE_BOW, BLADE_TAB_Y}, f32(n))
 		for i in 0 ..< n {
 			r := blades_tab_rect(width, height, i)
-			ink := th.text
+			ink := th.dark ? Color{0x08 / 255.0, 0x16 / 255.0, 0x08 / 255.0, 1.0} : th.text
 			ink[3] = i == 0 ? 0.86 : (rect_contains(r, mx, my) ? 0.92 : 0.68)
 			blades_draw_label(dl, group_label(&app.groups[tabs[i]], app.locale), r, height, ink)
 		}

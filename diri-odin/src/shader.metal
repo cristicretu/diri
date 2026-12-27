@@ -581,15 +581,19 @@ static inline float4 blades(float2 local, float2 hs, float2 uv, float4 color, fl
     if (mode < 5.5) {
         // Button: light from above, a light line inside a dark one. uv.y = 0 rest, 1 hover, 2 pressed.
         float t = uv.y > 1.5 ? 1.0 - n.y : n.y;
-        float3 c = mix(mix(color.rgb, white, 0.42), color.rgb * 0.93, smoothstep(0.0, 0.95, t));
-        c = mix(c, white, uv.y > 0.5 && uv.y < 1.5 ? 0.18 : 0.0);
-        c = mix(c, white, 0.55 * blades_band(d, -2.1, -1.0, px));
+        float lum = dot(color.rgb, float3(0.299, 0.587, 0.114));
+        float light_k = smoothstep(0.20, 0.55, lum);
+        float3 c = mix(mix(color.rgb, white, mix(0.16, 0.42, light_k)), color.rgb * mix(0.88, 0.93, light_k), smoothstep(0.0, 0.95, t));
+        c = mix(c, white, uv.y > 0.5 && uv.y < 1.5 ? mix(0.10, 0.18, light_k) : 0.0);
+        c = mix(c, white, mix(0.28, 0.55, light_k) * blades_band(d, -2.1, -1.0, px));
         c = mix(c, border.rgb, 0.85 * blades_in(-1.0 - d, px));
         return float4(c, 1.0) * (cover * color.a);
     }
     if (mode < 6.5) {
-        // Text field: pale, sunk a little. uv.y = 1 when it has the keyboard.
-        float3 c = mix(color.rgb, white, 0.55 * n.y);
+        // Text field: sunk a little. uv.y = 1 when it has the keyboard.
+        float lum = dot(color.rgb, float3(0.299, 0.587, 0.114));
+        float light_k = smoothstep(0.20, 0.55, lum);
+        float3 c = mix(color.rgb, white, mix(0.08, 0.55, light_k) * n.y);
         c = mix(c, border.rgb, 0.34 * exp((d + 1.0) / 2.2) * (1.0 - 0.6 * n.y));
         c = mix(c, border.rgb, 0.92 * blades_in(-1.9 - d, px));
         c = mix(c, mix(color.rgb, white, uv.y > 0.5 ? 1.0 : 0.30), (uv.y > 0.5 ? 1.0 : 0.45) * blades_in(-0.9 - d, px));

@@ -8604,7 +8604,7 @@ app_frame :: proc "c" (
 				cmd_fade := skin_palette_fade_push(&dl, cmd_list_rect(cmd_r), g_cmd_layout.scroll, g_cmd_layout.content_h + 4, &th)
 				defer dl.fade = cmd_fade
 				draw_cmd_section_headers(&dl, cmd_r, &th, g_app.locale)
-				if !skin_selection_is_dark_bg(&th) do draw_fluid_hover(&dl, &g_app.cmd_hover, th.active_fill, 16.0)
+				if !skin_selection_inverts(&th) do draw_fluid_hover(&dl, &g_app.cmd_hover, th.active_fill, 16.0)
 				for row_i in 0 ..< cmd_count {
 					e := cmd_entries[row_i]
 					ir := cmd_row_rect(cmd_r, row_i)
@@ -8880,7 +8880,7 @@ app_frame :: proc "c" (
 				}
 				tcol := th.text_secondary
 				if rov && skin_has_classic_selection(&th) {
-					tcol = item.destructive && !skin_selection_is_dark_bg(&th) ? skin_danger(0xC72929) : skin_selection_fg(&th, true, th.text)
+					tcol = item.destructive && !skin_selection_is_dark_bg(&th) ? (th.dark ? rgba_hex(0xA11218) : skin_danger(0xC72929)) : skin_selection_fg(&th, true, th.text)
 				} else if item.destructive {
 					tcol = skin_danger(0xEB6161)
 				} else if rov {

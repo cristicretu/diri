@@ -543,7 +543,7 @@ theme_current :: proc(app: ^App_State) -> Theme {
 	case .Dark:  key.dark = true
 	}
 	if skin != .Default && skin != .Plugin && active_sp.owns_palette {
-		key.dark = false
+		key.dark = active_sp.dark
 	} else if skin == .Plugin && slot > 0 {
 		if e := skin_plugin_at(slot); e != nil && e.spec.owns_palette do key.dark = e.palette.dark
 	}

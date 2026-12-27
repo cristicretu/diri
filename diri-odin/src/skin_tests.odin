@@ -131,7 +131,10 @@ test_skin_specs_complete :: proc(t: ^testing.T) {
 	testing.expect_value(t, b05.ui_font, "Monda, Trebuchet MS")
 	th_b05 := theme_light()
 	skin_apply_theme(&th_b05, .Blades_05)
-	testing.expect_value(t, th_b05.surfaces[1], rgba_hex(0x5BB14E))
+	testing.expect(t, b05.dark)
+	testing.expect(t, th_b05.dark)
+	testing.expect_value(t, th_b05.surfaces[1], rgba_hex(0x2E6A26))
+	testing.expect_value(t, th_b05.text, rgba_hex(0xFFFFFF))
 }
 
 @(test)

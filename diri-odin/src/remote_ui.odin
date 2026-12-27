@@ -710,7 +710,7 @@ remote_palette_draw_row :: proc(dl: ^Draw_List, app: ^App_State, e: Cmd_Entry, i
 	name_w := min(measure_text(e.label, 13.0, .Regular), (ir.w - 44) * 0.5)
 	draw_text_ellipsized(dl, e.label, label_x, ir, name_w, 13.0, sel ? th.text : th.text_secondary, .Regular)
 	px := label_x + name_w + 10
-	if sel && skin_selection_is_dark_bg(th) do dcol = th.text_muted
+	if sel && skin_selection_inverts(th) do dcol = th.text_muted
 	draw_text_ellipsized(dl, detail, px, ir, max(0, ir.x + ir.w - 12 - px), 11.5, dcol, .Regular)
 }
 
