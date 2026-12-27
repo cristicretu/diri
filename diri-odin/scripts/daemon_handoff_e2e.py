@@ -30,6 +30,7 @@ args = sys.argv[1:]
 if "--input-format" not in args:  # title job
     print("Fake title"); sys.exit(0)
 first = sys.stdin.readline()
+while '"control_request"' in first[:40]: first = sys.stdin.readline()  # Diri's own requests can come before the message
 open(os.path.join(D, "agent.pid"), "w").write(str(os.getpid()))
 def out(o, raw=None):
     sys.stdout.write(raw if raw is not None else json.dumps(o, separators=(",", ":")) + "\n"); sys.stdout.flush()

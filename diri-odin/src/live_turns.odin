@@ -272,9 +272,15 @@ live_sync_thread :: proc(d: ^Daemon, th: ^Store_Thread) {
 	if live_main_busy(job) {
 		th.steer_ok = live_choose(d, th, spec, "", true) != .Queue
 	} else {
-		th.background = (!job.live.warm && job.stdin_fd > 0) || live_may_lose(th, job)
+		th.background = (!job.live.warm && job.stdin_fd > 0 && !live_only_suggesting(job)) || live_may_lose(th, job)
 		th.only_commands = th.background && live_only_commands(th, job)
 	}
+}
+
+// The turn is over and the process stays only to suggest the next message (prompt_suggestion.odin): the
+// chat is done, not working.
+live_only_suggesting :: proc(job: ^Daemon_Job) -> bool {
+	return job.codex != nil ? job.codex.sample_id != 0 : job.live.await_suggestion
 }
 
 // Claude's turn is over and all it left running are commands (a dev server, a build): nothing of the

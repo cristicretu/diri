@@ -45,6 +45,7 @@ def ask(name, inp):
         m = json.loads(l)
         if m.get("type") == "control_response": return m["response"]["response"]
 first = sys.stdin.readline()
+while '"control_request"' in first[:40]: first = sys.stdin.readline()  # Diri's own requests can come before the message
 content = json.loads(first)["message"]["content"]
 text = content if isinstance(content, str) else "".join(c.get("text", "") for c in content)
 out({"type": "system", "subtype": "init", "session_id": "s-%d" % os.getpid()})

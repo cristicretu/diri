@@ -70,6 +70,8 @@ class Env(code_mode.Env):
     def install_agent(self):
         os.makedirs(self.home + "/.diri-odin", exist_ok=True)
         json.dump(models_cache(), open(self.home + "/.diri-odin/model-cache.json", "w"))
+        # A process held for a suggestion would take the next message; these checks want a new one each time.
+        json.dump({"version": 1, "prefs": {"prompt_suggestions": False}, "groups": [], "threads": []}, open(self.state, "w"))
         super().install_agent()
         if not self.real:
             open(self.home + "/.local/bin/claude", "w").write(FAKE)

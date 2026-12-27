@@ -33,6 +33,7 @@ import json, sys, time
 if "--input-format" not in sys.argv: print("Title"); sys.exit(0)
 def out(o): sys.stdout.write(json.dumps(o, separators=(",", ":")) + "\\n"); sys.stdout.flush()
 t = sys.stdin.readline()
+while "control_request" in t[:40]: t = sys.stdin.readline()
 out({"type": "system", "subtype": "init", "session_id": "s-%f" % time.time()})
 if "ask" in t:
     out({"type": "control_request", "request_id": "r1", "request": {"subtype": "can_use_tool", "tool_name": "Bash", "input": {"command": "make deploy"}, "tool_use_id": "t1"}})

@@ -1120,6 +1120,8 @@ test_live_claude_prompt_suggestion :: proc(t: ^testing.T) {
 	hint :: `{"type":"prompt_suggestion","suggestion":"Review the diff","session_id":"s-1"}`
 	feed(&l, replay("m-one"), says("Done."), hint, TURN_OVER)
 	testing.expect(t, job.live.idle && job.live.await_suggestion && !th.running)
+	live_sync_thread(&l.d, th)
+	testing.expect(t, job.stdin_fd > 0 && !th.background, "done, not working, while the suggestion is on its way")
 	_ = daemon_client_poll(&c)
 	if !testing.expect_value(t, len(c.state.threads), 1) do return
 	testing.expect_value(t, c.state.threads[0].suggestion, "")
@@ -1178,6 +1180,8 @@ test_live_codex_slow_sample_still_shown :: proc(t: ^testing.T) {
 		`{"method":"turn/completed","params":{"threadId":"main","turn":{"id":"t1","status":"completed"}}}`,
 	)
 	if !testing.expect(t, r.sample_id == 11) do return
+	live_sync_thread(&l.d, &l.d.state.threads[0])
+	testing.expect(t, job.stdin_fd > 0 && !l.d.state.threads[0].background, "done, not working, meanwhile")
 	r.sample_until -= 6300 // as if 6.3 s went by
 	feed(&l, `{"id":11,"result":{"text":"Ship it"}}`)
 	_ = daemon_client_poll(&c)
