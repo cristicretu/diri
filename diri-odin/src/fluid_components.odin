@@ -1010,7 +1010,7 @@ draw_ff_input_message :: proc(
 		if field == &g_app.composer_field && g_composer_h.live && abs(r.h - g_composer_h.sp.value) < 0.5 {
 			text_h = max(text_h, text_h + g_composer_h.target_h - r.h)
 		}
-		input_r = Rect{text_x, text_y, max(40, left_edge_x - COMPOSER_TEXT_GAP - text_x), max(COMPOSER_LINE_H, text_h)}
+		input_r = Rect{text_x, text_y, max(40, left_edge_x - composer_text_gap() - text_x), max(COMPOSER_LINE_H, text_h)}
 		if field == &g_app.composer_field do g_composer_footer.text_r = input_r
 		if text_h > vis_h + 0.5 {
 			// Growing: the line on its way in rises out of a soft edge rather than from under the border.
@@ -1029,7 +1029,19 @@ draw_ff_input_message :: proc(
 		// across the turn; Esc stops even with a draft), else Send.
 		s_hov := !blocked && rect_contains(send_r, mx, my)
 		sr := rect_scale_center(send_r, send_scale > 0.05 ? send_scale : 1.0)
-		if field == &g_app.composer_field && sling_button_away() { // slingshot.odin
+		away := field == &g_app.composer_field && sling_button_away() // slingshot.odin
+		if skin_draw_send_key(dl, box, send_r, away ? 0 : send_scale > 0.05 ? send_scale : 1.0, th, s_hov) {
+			c := [2]f32{send_r.x + btn_h * 0.5, send_r.y + btn_h * 0.5}
+			if away {
+				// only the cell: the cap is with the pointer
+			} else if is_running && !has_text {
+				draw_rect(dl, Rect{c.x - 4.5, c.y - 4.5, 9, 9}, th.text, 1)
+			} else if has_text && field == &g_app.composer_field && sched_composer_is_armed(&g_app) {
+				draw_ui_icon(dl, .Clock, c.x, c.y, 15.0, skin_send_fg(th, true))
+			} else {
+				skin_draw_send_mark(dl, c, skin_send_fg(th, has_text))
+			}
+		} else if away {
 			draw_rect(dl, send_r, th.hover_fill, send_r.h * 0.5)
 		} else if is_running && !has_text {
 			if skin_draw_button(dl, sr, sr.h * 0.5, th, .Secondary, s_hov, false, -1.0) {
@@ -1042,21 +1054,21 @@ draw_ff_input_message :: proc(
 				draw_rect(dl, Rect{send_r.x + (btn_h - sq) * 0.5, send_r.y + (btn_h - sq) * 0.5, sq, sq}, surface_color(th, level), 2.0)
 			}
 		} else if has_text && field == &g_app.composer_field && sched_composer_is_armed(&g_app) {
-			if skin_draw_send_button(dl, sr, th, s_hov, g_app.elapsed_sec) {
-				draw_ui_icon(dl, .Clock, send_r.x + btn_h * 0.5, send_r.y + btn_h * 0.5, 15.0, skin_send_fg(th, true))
+			if skin_draw_button(dl, sr, sr.h * 0.5, th, .Primary, s_hov, false, g_app.elapsed_sec) {
+				draw_ui_icon(dl, .Clock, send_r.x + btn_h * 0.5, send_r.y + btn_h * 0.5, 15.0, skin_primary_btn_fg(th))
 			} else {
 				draw_rect(dl, sr, th.primary_bg, sr.h * 0.5)
 				draw_ui_icon(dl, .Clock, send_r.x + btn_h * 0.5, send_r.y + btn_h * 0.5, 15.0, th.primary_fg)
 			}
 		} else {
-			if skin_draw_send_button(dl, sr, th, s_hov, has_text ? g_app.elapsed_sec : g_app.elapsed_sec * 0.65) {
+			if skin_draw_button(dl, sr, sr.h * 0.5, th, .Primary, s_hov, false, has_text ? g_app.elapsed_sec : g_app.elapsed_sec * 0.65) {
 				cx, cy := send_r.x + btn_h * 0.5, send_r.y + btn_h * 0.5
 				if theme_skin(th).button_style == .Classic_3D_Bevel {
 					draw_arrow_up_icon(dl, cx, cy, has_text ? th.text : th.text_muted)
 				} else {
 					etch := skin_primary_btn_etch(th)
 					if etch[3] > 0.01 do draw_arrow_up_icon(dl, cx, cy + 0.9, etch)
-					draw_arrow_up_icon(dl, cx, cy, skin_send_fg(th, has_text))
+					draw_arrow_up_icon(dl, cx, cy, skin_primary_btn_fg(th))
 				}
 			} else {
 				s_bg := has_text ? th.primary_bg : (s_hov ? th.active_fill : th.hover_fill)

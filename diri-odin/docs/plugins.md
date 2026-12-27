@@ -115,7 +115,7 @@ them (`src/skin_rules.odin`):
 | --- | --- |
 | `radii.max` | No corner is rounder than this many points. Circles stay circles. |
 | `one_accent` | Everything is drawn in grays, except that errors, destructive actions, Send and `status_waiting` use `primary_bg`. Filled buttons use `text`. Images, terminal output and colors people pick for a project keep their own. |
-| `keycaps` | Buttons are round caps on square cells, and so are the window's own buttons. Colors: `bevel_hi` for the lit edge, `bevel_hi_inner` for the cap, `bevel_lo_inner` for the cell and `bevel_lo` for the gap. Replaces `materials.button` and `materials.traffic`. |
+| `keycaps` | Buttons are round caps on square cells, and so are the window's own buttons. Send is a cell of its own at the end of the message box. Colors: `bevel_hi` for the lit edge, `bevel_hi_inner` for the cap, `bevel_lo_inner` for the cell and `bevel_lo` for the gap. Replaces `materials.button` and `materials.traffic`. |
 | `flush_sheet` | With `"chrome": "flat"`, the bar on top and the deck under the composer are filled with `chrome_bg` from edge to edge, each with a line in `divider`. On unless it is `false`, which keeps the content on a rounded sheet with a margin. |
 | `ui_font_light` | Uses the light weight of `ui_font` for text that isn't bold. macOS only. |
 

@@ -131,12 +131,19 @@ skin_draw_keycap :: proc(dl: ^Draw_List, r: Rect, th: ^Theme, kind: Skin_Button_
 	}
 	draw_rect(dl, r, sp.bevel_lo, rad)
 	draw_rect(dl, rect_inset(r, 1), sp.bevel_lo_inner, max(rad - 1, 0))
-	skin_draw_cap(dl, r.x + r.w * 0.5, r.y + r.h * 0.5, (min(r.w, r.h) - 2) * 0.86, face, edge, sp.bevel_lo, pressed)
+	skin_draw_cap(dl, r.x + r.w * 0.5, r.y + r.h * 0.5, (min(r.w, r.h) - 2) * 0.82, face, edge, sp.bevel_lo, pressed)
 }
 
-// The cap itself: light from above catches its top edge, and its shadow falls below it.
-skin_draw_cap :: proc(dl: ^Draw_List, cx, cy, d: f32, face, edge, gap: Color, pressed: bool = false) {
+// The cap itself, standing in a dark ring: light from above catches its top edge, and its shadow falls below it.
+skin_draw_cap :: proc(dl: ^Draw_List, cx, cy, d: f32, face, edge, gap: Color, pressed: bool = false, cell: Color = {}) {
 	r := Rect{cx - d * 0.5, cy - d * 0.5, d, d}
+	if cell[3] > 0 { // the cell dips around the cap: its far lip catches the light, then it falls into the dark
+		lip := rect_inset(r, -d * 0.15)
+		draw_rect(dl, Rect{lip.x, lip.y - 0.75, lip.w, lip.h}, mix_rgb(cell, edge, 0.2, 1), lip.w * 0.5)
+		draw_rect(dl, lip, cell, lip.w * 0.5)
+		draw_shadow(dl, rect_inset(r, -1), d * 0.5 + 1, d * 0.11, d * 0.03, gap)
+		draw_shadow(dl, rect_inset(r, -1), d * 0.5 + 1, d * 0.06, d * 0.03, gap)
+	}
 	draw_rect(dl, rect_inset(r, -1), gap, d * 0.5 + 1)
 	if pressed {
 		draw_rect(dl, r, face, d * 0.5)
@@ -153,15 +160,37 @@ skin_btn_ink :: #force_inline proc(th: ^Theme, on_light: Color) -> Color {
 	return th.dark ? th.text : on_light
 }
 
-// Send is the record key: a dark cap with a red mark. Other skins keep their primary button.
-skin_draw_send_button :: proc(dl: ^Draw_List, r: Rect, th: ^Theme, hovered: bool, pulse_sec: f64) -> bool {
-	if theme_skin(th).button_style != .Keycap do return skin_draw_button(dl, r, r.h * 0.5, th, .Primary, hovered, false, pulse_sec)
-	skin_draw_keycap(dl, r, th, .Secondary, hovered, false)
+// Send (or Stop) in a keycap skin is a key beside the writing box, not in it: a square cell in the box's
+// bottom right corner, as tall as a box of one line, with the box ending at the gap. `send` is where
+// other skins have their button; the cap is as big.
+skin_send_cell :: proc(box, send: Rect) -> Rect {
+	side := 2 * (box.x + box.w - (send.x + send.w * 0.5))
+	return Rect{box.x + box.w - side, box.y + box.h - side, side, side}
+}
+
+skin_draw_send_key :: proc(dl: ^Draw_List, box, send: Rect, scale: f32, th: ^Theme, hovered: bool) -> bool {
+	sp := theme_skin(th)
+	if sp.button_style != .Keycap do return false
+	GAP :: f32(1.5)
+	cell := skin_send_cell(box, send)
+	top := cell.y - box.y > 1 ? GAP : 0
+	draw_rect(dl, Rect{cell.x - GAP, cell.y - top, cell.w + GAP, cell.h + top}, sp.bevel_lo, 0)
+	draw_rect(dl, cell, sp.bevel_lo_inner, min(sp.control_radius, sp.input_radius), th.border, 1)
+	if scale <= 0 do return true // its cap is somewhere else
+	face := hovered ? mix_rgb(sp.bevel_hi_inner, sp.bevel_hi, 0.3, 1) : sp.bevel_hi_inner
+	skin_draw_cap(dl, send.x + send.w * 0.5, send.y + send.h * 0.5, send.w * scale, face, sp.bevel_hi, sp.bevel_lo, cell = sp.bevel_lo_inner)
 	return true
 }
 
+// The solid triangle of a play key, pointing where the message goes; `turn` is in radians from up. Turned,
+// it stretches: with sides this even it would seem to point three ways.
+skin_draw_send_mark :: proc(dl: ^Draw_List, c: [2]f32, ink: Color, turn: f32 = 0) {
+	way := [2]f32{math.sin(turn), -math.cos(turn)}
+	k := clamp(abs(turn) * 2, 0, 1)
+	draw_line_piece(dl, c - way * (4.5 + 1.5 * k), c + way * (6 + 3 * k), 12 - 2.5 * k, 0, 0, 0, 0, ink)
+}
+
 skin_send_fg :: #force_inline proc(th: ^Theme, ready: bool) -> Color {
-	if theme_skin(th).button_style != .Keycap do return skin_primary_btn_fg(th)
 	sp := theme_skin(th)
 	return ready ? (sp.one_accent ? sp.accent : th.primary_bg) : th.text_muted
 }
@@ -264,4 +293,20 @@ test_skin_flat_deck_needs_flush_panes_and_a_color :: proc(t: ^testing.T) {
 		testing.expectf(t, !skin_flat_deck(other), "change %d still has a deck", change)
 	}
 	testing.expect(t, !skin_flat_deck(skin_spec(.Default)), "Diri's own look has no deck")
+}
+
+@(test)
+test_skin_send_cell_is_square_and_clear_of_the_draft :: proc(t: ^testing.T) {
+	for tier in ([?]Size_Tier{.Compact, .Default}) {
+		btn := composer_btn_h(tier)
+		for grow in ([?]f32{0, 60}) {
+			g := composer_geom(Rect{100, 200, 640, btn + COMPOSER_PAD * 2 + COMPOSER_META_TOTAL + grow}, tier, 60)
+			cell := skin_send_cell(g.box, g.send)
+			testing.expect_value(t, cell.w, cell.h)
+			testing.expect_value(t, cell.h, btn + COMPOSER_PAD * 2) // a box of one line, however tall this one is
+			testing.expect_value(t, cell.x + cell.w, g.box.x + g.box.w)
+			testing.expect_value(t, cell.y + cell.h, g.box.y + g.box.h)
+			testing.expect(t, g.send.x - COMPOSER_KEY_GAP < cell.x - 2, "the draft runs into the key")
+		}
+	}
 }
