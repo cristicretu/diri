@@ -6804,7 +6804,7 @@ app_frame :: proc "c" (
 					continue
 				}
 				active_scroll := chat_active_scroll(&g_app)
-				if !fam_page_up && (active_si >= 0 || !g_app.msg_scroller.overflowing) && scroll_area_pointer_down(active_scroll, chat_vp, ev.x, ev.y) {
+				if !fam_page_up && (active_si >= 0 || !g_app.msg_scroller.overflowing || skin_spec(g_app.skin).always_scrollbars) && scroll_area_pointer_down(active_scroll, chat_vp, ev.x, ev.y) {
 					continue
 				}
 				handled_chat := queue_chat_mouse_down(&g_app, active_live, comp, cev.x, cev.y, ev.mods) // queue_chat.odin
@@ -7911,14 +7911,10 @@ app_frame :: proc "c" (
 				// Codex-inspired Preview Rail (hover pyramid + gliding preview card) + Jump-to-Latest (`↓`)!
 				// A subagent's page has its own scrollbar.
 				if active_live == nil || !fam_page_on(&g_app) {
-					if theme_skin(&th).scrollbar_style == .Aqua_Gel_Track {
+					ms_anim, _ := draw_message_scroller_overlay(&dl, &g_app.msg_scroller, chat_vp, &g_app.chat_scroll, &th, mx, my, blocked, dt, chat_gliding(&g_app.chat_follow))
+					anim |= ms_anim
+					if !g_app.msg_scroller.overflowing || theme_skin(&th).always_scrollbars {
 						anim |= draw_overlay_scrollbar(&dl, chat_vp, &g_app.chat_scroll, mx, my, &th, dt)
-					} else {
-						ms_anim, _ := draw_message_scroller_overlay(&dl, &g_app.msg_scroller, chat_vp, &g_app.chat_scroll, &th, mx, my, blocked, dt, chat_gliding(&g_app.chat_follow))
-						anim |= ms_anim
-						if !g_app.msg_scroller.overflowing {
-							anim |= draw_overlay_scrollbar(&dl, chat_vp, &g_app.chat_scroll, mx, my, &th, dt)
-						}
 					}
 				}
 			}

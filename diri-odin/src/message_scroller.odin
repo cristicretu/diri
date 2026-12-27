@@ -950,14 +950,15 @@ msg_scroller_layout :: proc(ms: ^Message_Scroller_State, vp: Rect, content_h: f3
 		y0 := vp.y + (vp.h - total_h) * 0.5
 		ms.tick_step = step
 		ms.tick_y0 = y0
-		// A 30 pt wide column to aim at, against the right edge of the chat
-		ms.rail_rect = Rect{vp.x + vp.w - 32.0, y0 - 8.0, 30.0, total_h + 16.0}
+		// A 30 pt wide column to aim at, clear of any classic non-overlay scrollbar track
+		right_edge := vp.x + vp.w - (ms.overflowing ? skin_scrollbar_gutter() : 0.0)
+		ms.rail_rect = Rect{right_edge - 32.0, y0 - 8.0, 30.0, total_h + 16.0}
 	}
 
 	// Floating circular 32x32 Jump-to-Latest button centered at bottom of chat viewport!
 	btn_sz: f32 = 32.0
 	ms.jump_btn_r = Rect{
-		vp.x + (vp.w - btn_sz) * 0.5,
+		vp.x + (vp.w - (ms.overflowing ? skin_scrollbar_gutter() : 0.0) - btn_sz) * 0.5,
 		vp.y + vp.h - btn_sz - 4.0, // just above the floating composer stack (vp ends 12 pt above it)
 		btn_sz,
 		btn_sz,
@@ -1078,7 +1079,10 @@ draw_message_scroller_overlay :: proc(
 		active_mark := msg_rail_mark_of_item(ms.active_idx, n_items, ms.mark_count)
 		shown_mark := ms.hovered_idx >= 0 ? msg_rail_mark_of_item(ms.hovered_idx, n_items, ms.mark_count) : active_mark
 		max_tick_w: f32 = 18.0
-		tick_right_x := vp.x + vp.w - 10.0
+		right_edge := vp.x + vp.w - (ms.overflowing ? skin_scrollbar_gutter() : 0.0)
+		tick_right_x := right_edge - 10.0
+		sp := theme_skin(th)
+		classic_rail := sp.selection_style == .Full_Row_Gloss
 
 		for i in 0 ..< ms.mark_count {
 			ms.tick_scale_sp[i].target = msg_rail_tick_target_scale(i, shown_mark)
@@ -1095,15 +1099,15 @@ draw_message_scroller_overlay :: proc(
 			if is_hi do t_bright = 1.0
 			else if is_act do t_bright = max(t_bright, 0.55)
 
-			base_c := th.text_muted
-			hi_c := th.text
+			base_c := classic_rail ? Color{0.40, 0.45, 0.52, 1.0} : th.text_muted
+			hi_c := classic_rail ? sp.selection_bot : th.text
 			col := Color{
 				base_c[0] + (hi_c[0] - base_c[0]) * t_bright,
 				base_c[1] + (hi_c[1] - base_c[1]) * t_bright,
 				base_c[2] + (hi_c[2] - base_c[2]) * t_bright,
-				(0.38 + 0.62 * t_bright) * rail_alpha,
+				((classic_rail ? f32(0.48) : f32(0.38)) + (classic_rail ? f32(0.52) : f32(0.62)) * t_bright) * rail_alpha,
 			}
-			tick_h: f32 = is_hi ? 2.0 : 1.5
+			tick_h: f32 = is_hi ? (classic_rail ? 2.5 : 2.0) : 1.5
 			draw_rect(dl, Rect{tick_right_x - tw, math.round(ty - tick_h * 0.5), tw, tick_h}, col, tick_h * 0.5)
 		}
 
@@ -1131,25 +1135,26 @@ draw_message_scroller_overlay :: proc(
 
 			slide_x := (1.0 - card_alpha) * 6.0
 			card_r := Rect{
-				vp.x + vp.w - 36.0 - card_w + slide_x,
+				right_edge - 36.0 - card_w + slide_x,
 				ms.card_y_sp.value,
 				card_w,
 				card_h,
 			}
 
 			// Elevated translucent floating card (`bg-card border-border rounded-2xl shadow-sm`)
+			card_rad := skin_surface_radius(th, 3, 14.0)
 			card_glass := glass_enabled() && !glass_workspace_covered()
 			card_tok: Glass_Token
 			if card_glass {
-				card_tok = glass_surface_begin(dl, GLASS_ID_PREVIEW_CARD, card_r, 14.0, alpha = card_alpha, merge_group = 1)
+				card_tok = glass_surface_begin(dl, GLASS_ID_PREVIEW_CARD, card_r, card_rad, alpha = card_alpha, merge_group = 1)
 			} else {
-				sh_a := (th.dark ? f32(0.42) : f32(0.11)) * card_alpha
-				draw_shadow(dl, card_r, 14.0, 22.0, 7.0, Color{0, 0, 0, sh_a})
-				card_fill := surface_color(th, th.dark ? 3 : 2)
+				sh_a := (th.dark ? f32(0.42) : (classic_rail ? f32(0.20) : f32(0.11))) * card_alpha
+				draw_shadow(dl, card_r, card_rad, classic_rail ? 14.0 : 22.0, classic_rail ? 4.0 : 7.0, Color{0, 0, 0, sh_a})
+				card_fill := surface_color(th, (th.dark || classic_rail) ? 3 : 2)
 				card_fill[3] = card_alpha // opaque: it sits over chat text
 				bdr_col := th.border_strong
 				bdr_col[3] *= card_alpha
-				draw_rect(dl, card_r, card_fill, 14.0, bdr_col, 1.0)
+				draw_rect(dl, card_r, card_fill, card_rad, bdr_col, 1.0)
 			}
 
 			// Which prompt this is, top right ("3 / 12")
@@ -1200,7 +1205,7 @@ draw_message_scroller_overlay :: proc(
 		jump_tok: Glass_Token
 		if jump_glass {
 			jump_tok = glass_surface_begin(dl, GLASS_ID_JUMP_BTN, br, rad, alpha = jump_a, interactive = true, merge_group = 1)
-		} else {
+		} else if !skin_draw_button(dl, br, rad, th, .Secondary, ms.jump_hovered, false, -1.0) {
 			sh_a := (th.dark ? f32(0.22) : f32(0.08)) * jump_a
 			draw_shadow(dl, br, rad, 8.0, 2.0, Color{0, 0, 0, sh_a})
 			btn_fill := surface_color(th, ms.jump_hovered ? 4 : 3)

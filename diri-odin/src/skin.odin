@@ -208,6 +208,11 @@ skin_flush_sheet :: #force_inline proc() -> bool {
 	return skin_spec(g_app.skin).flush_sheet
 }
 
+// Width of the classic non-overlay scrollbar track reserved on the right edge (0 for overlay skins).
+skin_scrollbar_gutter :: #force_inline proc() -> f32 {
+	return skin_spec(g_app.skin).always_scrollbars ? 15.0 : 0.0
+}
+
 skin_sheet_radius :: #force_inline proc(th: ^Theme) -> f32 {
 	return theme_skin(th).sheet_radius
 }
