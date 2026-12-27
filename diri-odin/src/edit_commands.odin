@@ -381,22 +381,24 @@ field_history_redo :: proc(h: ^Field_History, now: f64) -> bool {
 
 // ── Text_Field commands ──────────────────────────────────────────────────────
 
+field_copy_text :: proc(f: ^Text_Field, text: string) {
+	if f == &g_app.composer_field {
+		_ = composer_inline_copy(text)
+	} else {
+		diri_os_clipboard_set(raw_data(text), i32(len(text)))
+	}
+}
+
 // Applies `cmd` to a plain Text_Field. Copy/Cut return handled=false when there is no selection so
 // callers can fall back (the composer falls back to the chat selection).
 edit_field_apply :: proc(f: ^Text_Field, cmd: Edit_Cmd, allow_newlines: bool, h: ^Field_History, now: f64) -> (handled, changed: bool) {
 	if f == nil do return false, false
 	#partial switch cmd {
-	case .Copy:
+	case .Copy, .Cut:
 		sel := field_selected_text(f)
 		if len(sel) == 0 do return false, false
-		if f == &g_app.composer_field do sel = composer_inline_copy(sel) // images as their paths (inline_images.odin)
-		diri_os_clipboard_set(raw_data(sel), i32(len(sel)))
-		return true, false
-	case .Cut:
-		sel := field_selected_text(f)
-		if len(sel) == 0 do return false, false
-		if f == &g_app.composer_field do sel = composer_inline_copy(sel)
-		diri_os_clipboard_set(raw_data(sel), i32(len(sel)))
+		field_copy_text(f, sel)
+		if cmd == .Copy do return true, false
 		g_cdust.armed = true // composer_dust.odin
 		_ = field_delete_selection(f)
 		composer_dust_disarm()

@@ -1,6 +1,7 @@
 package diri
 
 import "base:runtime"
+import "core:strings"
 
 // What a selection in the chat holds, also where it is out of view.
 //
@@ -31,6 +32,7 @@ keep_add :: proc(k: ^Words_Keep, run: Words_Text_Run) {
 	append(&k.text, run.text)
 	append(&k.text, run.url)
 	append(&k.text, run.block.lang)
+	append(&k.text, run.image_paths)
 	append(&k.runs, run) // its text is pointed at the copy once that stops moving (keep_point)
 }
 
@@ -38,7 +40,7 @@ keep_add :: proc(k: ^Words_Keep, run: Words_Text_Run) {
 keep_point :: proc(k: ^Words_Keep) {
 	at := 0
 	for &r in k.runs {
-		for s in ([]^string{&r.text, &r.url, &r.block.lang}) {
+		for s in ([]^string{&r.text, &r.url, &r.block.lang, &r.image_paths}) {
 			s^ = string(k.text[at:at + len(s^)])
 			at += len(s^)
 		}
@@ -225,6 +227,35 @@ keep_lay :: proc(k: ^Words_Keep, wi: ^Words_Interact, app: ^App_State, live: ^St
 chat_selected_text :: proc(app: ^App_State, allocator := context.temp_allocator) -> string {
 	words_keep_sync(app)
 	return inline_runes_to_text(words_markdown_runs(g_keep.runs[:], &app.words_sel, allocator), allocator)
+}
+
+// Markdown adds formatting around the selected runs. Locate the anchors in that
+// result in reading order, since two bubbles can both contain an image numbered 1.
+chat_copy_words :: proc(app: ^App_State) -> bool {
+	words_keep_sync(app)
+	rich := words_markdown_runs(g_keep.runs[:], &app.words_sel)
+	if len(rich) == 0 do return false
+	images: Copied_Images
+	next := 0
+	for &r in g_keep.runs {
+		if len(r.image_paths) == 0 do continue
+		lo, hi, _, _, hit := words_run_sel_slice(&r, &app.words_sel)
+		if !hit do continue
+		paths := r.image_paths
+		for _, at in r.text {
+			key, ok := inline_tok_at(r.text, at)
+			if !ok || key <= 0 || key >= INLINE_TOK_COMPOSER do continue
+			path, _ := strings.split_iterator(&paths, "\x00")
+			if at < lo || at >= hi do continue
+			offset := strings.index(rich[next:], r.text[at:at + 4])
+			if offset < 0 do continue
+			next += offset
+			if len(path) > 0 && len(images) < cap(images) do append(&images, Copied_Image{next, path})
+			next += 4
+		}
+	}
+	inline_clip_write(inline_runes_to_text(rich), rich, images[:])
+	return true
 }
 
 // The same as bare words, to be read out, quoted or looked up.

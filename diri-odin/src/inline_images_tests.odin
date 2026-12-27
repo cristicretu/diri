@@ -58,6 +58,17 @@ ii_type :: proc(s: string) {
 	_ = field_append_text(&g_app.composer_field, s, true)
 }
 
+ii_clip_begin :: proc() {
+	sync.mutex_lock(&g_clip_test_mu)
+	diri_os_clipboard_use_private(true)
+}
+
+ii_clip_end :: proc() {
+	inline_clip_clear()
+	diri_os_clipboard_use_private(false)
+	sync.mutex_unlock(&g_clip_test_mu)
+}
+
 // Fresh composer: no text, no attachments, no placed images.
 @(private = "file")
 ii_reset_composer :: proc() {
@@ -260,6 +271,20 @@ test_inline_images_render :: proc(t: ^testing.T) {
 		ii_settle()
 	}
 
+	// The message's Copy button and a paste after switching conversations.
+	ii_clip_begin()
+	defer ii_clip_end()
+	msg_actions_run(&g_app, .Copy, 0)
+	for ai in 0 ..< g_app.agent_count do if agent_id(&g_app.agents[ai]) == "t-other" do select_agent(&g_app, ai)
+	testing.expect_value(t, app_active_thread_id(&g_app), "t-other")
+	g_app.beh.focused_id = ID_COMPOSER_INPUT
+	ii_frame([]Event{{kind = .Key_Down, key = .V, mods = MOD_CMD}})
+	ii_settle()
+	testing.expect_value(t, len(g_app.composer_attachments), 2)
+	testing.expect_value(t, g_cinline.prev_n, 2)
+	ii_shot("pasted-message")
+	ii_reset_composer()
+
 	// The same message in a split pane.
 	g_ii.mx, g_ii.my = 10, 10 // keep pointer off the split thumbnails for a clean resting shot
 	layout_restore_from_bytes(&g_app, transmute([]u8)string(`{"version":1,"splits":[{"focused":1,"panes":[{"k":"chat","id":"t-inline"},{"k":"chat","id":"t-other"}],"tree":{"d":"row","r":0.5,"a":{"p":0},"b":{"p":1}}}]}`))
@@ -312,6 +337,8 @@ test_inline_token_codec :: proc(t: ^testing.T) {
 test_inline_tokens_edit_like_one_character :: proc(t: ^testing.T) {
 	sync.mutex_lock(&g_dterm_test_mu)
 	defer sync.mutex_unlock(&g_dterm_test_mu)
+	ii_clip_begin()
+	defer ii_clip_end()
 	context.allocator = runtime.default_allocator() // g_app's lists outlive the test
 	dir, derr := os.make_directory_temp("", "diri-inline-*", context.temp_allocator)
 	if derr != nil do return
@@ -860,6 +887,8 @@ test_inline_removed_image_is_gone_end_to_end :: proc(t: ^testing.T) {
 test_inline_removal_keeps_single_spaces :: proc(t: ^testing.T) {
 	sync.mutex_lock(&g_dterm_test_mu)
 	defer sync.mutex_unlock(&g_dterm_test_mu)
+	ii_clip_begin()
+	defer ii_clip_end()
 	context.allocator = runtime.default_allocator()
 	dir, derr := os.make_directory_temp("", "diri-inline-*", context.temp_allocator)
 	if derr != nil do return
@@ -1051,6 +1080,9 @@ test_inline_home_draft_round_trip :: proc(t: ^testing.T) {
 test_inline_selection_toolbar_exports_refs :: proc(t: ^testing.T) {
 	sync.mutex_lock(&g_dterm_test_mu)
 	defer sync.mutex_unlock(&g_dterm_test_mu)
+	ii_clip_begin()
+	defer ii_clip_end()
+	defer edit_history_reset_all()
 	defer free_all(context.temp_allocator)
 	context.allocator = runtime.default_allocator()
 
@@ -1061,7 +1093,11 @@ test_inline_selection_toolbar_exports_refs :: proc(t: ^testing.T) {
 
 	th := theme_dark()
 	m := Store_Message{from_user = true, att_refs = ATT_REFS_V1, text = "check [Image 1] please"}
-	append(&m.attachments, "/tmp/shot.png")
+	dir, err := os.make_directory_temp("", "diri-selection-*", context.temp_allocator)
+	if !testing.expect(t, err == nil) do return
+	defer os.remove_all(dir)
+	a, b, _ := ii_files(t, dir)
+	append(&m.attachments, a, b)
 	defer delete(m.attachments)
 	disp := user_msg_display_text(&m)
 	testing.expect(t, inline_has_tok(disp))
@@ -1093,6 +1129,29 @@ test_inline_selection_toolbar_exports_refs :: proc(t: ^testing.T) {
 		copied := string(cbuf[:cn])
 		testing.expect(t, !inline_has_tok(copied), "Sel_Copy must never leak raw PUA runes")
 		testing.expect(t, strings.contains(copied, "[Image 1]"), "Sel_Copy exports [Image 1]")
+	}
+	ii_reset_composer()
+	defer ii_reset_composer()
+	ii_type(composer_inline_paste(string(cbuf[:cn])))
+	composer_inline_sync(&g_app)
+	if testing.expect_value(t, len(g_app.composer_attachments), 1) {
+		testing.expect_value(t, g_app.composer_attachments[0], a)
+	}
+
+	// Both bubbles number their first image 1. A keyboard copy across the two
+	// must keep the paths distinct and renumber in selection order.
+	ii_reset_composer()
+	ictx = inline_ctx_set(inline_ctx_make(&th, m.attachments[1:], ZOOM_KEY_CHAT | u64(2) << 8))
+	_, _ = user_text_layout(&dl, disp, 10, 40, 400, 14, 20, th.text, &th, &app.words_wi, &app.words_sel)
+	inline_ctx_restore(ictx)
+	app.words_sel = Words_Selection{active = true, ax = 0, ay = 10, fx = 500, fy = 58}
+	testing.expect(t, edit_dispatch(app, .Copy, {}).handled)
+	cn = int(diri_os_clipboard_get(raw_data(cbuf[:]), i32(len(cbuf))))
+	ii_type(composer_inline_paste(string(cbuf[:cn])))
+	composer_inline_sync(&g_app)
+	if testing.expect_value(t, len(g_app.composer_attachments), 2) {
+		testing.expect_value(t, g_app.composer_attachments[0], a)
+		testing.expect_value(t, g_app.composer_attachments[1], b)
 	}
 }
 
@@ -1221,4 +1280,101 @@ test_model_switch_keeps_images_end_to_end :: proc(t: ^testing.T) {
 	testing.expect_value(t, len(th.messages), 4)
 	testing.expect_value(t, th.messages[2].text, "what") // the chat keeps what the person typed
 	testing.expect_value(t, len(th.messages[2].attachments), 0)
+}
+
+@(test)
+test_copy_message_images_between_chats :: proc(t: ^testing.T) {
+	sync.mutex_lock(&g_dterm_test_mu)
+	defer sync.mutex_unlock(&g_dterm_test_mu)
+	context.allocator = runtime.default_allocator()
+	ii_clip_begin()
+	defer ii_clip_end()
+	defer edit_history_reset_all()
+	dir, err := os.make_directory_temp("", "diri-copy-*", context.temp_allocator)
+	if !testing.expect(t, err == nil) do return
+	defer os.remove_all(dir)
+	a, b, notes := ii_files(t, dir)
+	src := new(App_State)
+	defer free(src)
+	src.client.has_state = true
+	app_set_active_thread_id(src, "source")
+	append(&src.client.state.threads, Store_Thread{id = "source"})
+	defer delete(src.client.state.threads)
+	msgs := &src.client.state.threads[0].messages
+	append(msgs, Store_Message{from_user = true, text = "compare [Image 1] and [Image 3]", att_refs = ATT_REFS_V1})
+	defer delete(msgs^)
+	m := &msgs^[0]
+	append(&m.attachments, a, notes, b)
+	defer delete(m.attachments)
+	msg_actions_run(src, .Copy, 0)
+
+	ii_reset_composer()
+	defer ii_reset_composer()
+	g_app.beh.focused_id = ID_COMPOSER_INPUT
+	ii_type("please ")
+	testing.expect(t, edit_dispatch(&g_app, .Paste, {}).handled)
+	composer_inline_sync(&g_app)
+	if testing.expect_value(t, len(g_app.composer_attachments), 2) {
+		testing.expect_value(t, g_app.composer_attachments[0], a)
+		testing.expect_value(t, g_app.composer_attachments[1], b)
+	}
+	testing.expect_value(t, composer_inline_export(&g_app, field_str(&g_app.composer_field)), "please compare [Image 1] and [Image 2]")
+
+	// A later copy of identical text has no images.
+	ii_reset_composer()
+	diri_os_clipboard_set(raw_data(m.text), i32(len(m.text)))
+	_ = edit_dispatch(&g_app, .Paste, {})
+	composer_inline_sync(&g_app)
+	testing.expect_value(t, len(g_app.composer_attachments), 0)
+	testing.expect_value(t, field_str(&g_app.composer_field), m.text)
+
+	// A draft can also be copied across a reset, when the old keys no longer exist.
+	ii_reset_composer()
+	ii_type("draft ")
+	_ = composer_add_attachment(&g_app, b)
+	_ = edit_dispatch(&g_app, .Select_All, {})
+	_ = edit_dispatch(&g_app, .Copy, {})
+	ii_reset_composer()
+	_ = edit_dispatch(&g_app, .Paste, {})
+	composer_inline_sync(&g_app)
+	testing.expect_value(t, composer_inline_export(&g_app, field_str(&g_app.composer_field)), "draft [Image 1]")
+	if testing.expect_value(t, len(g_app.composer_attachments), 1) {
+		testing.expect_value(t, g_app.composer_attachments[0], b)
+	}
+
+	// The first number belongs to a quote. Only the reference outside it is live.
+	ii_reset_composer()
+	m.text = "> [1]\n> see [Image 2]\n\nhere [Image 2]"
+	m.att_refs = ATT_REFS_V3
+	msg_actions_run(src, .Copy, 0)
+	_ = edit_dispatch(&g_app, .Paste, {})
+	composer_inline_sync(&g_app)
+	pasted := field_str(&g_app.composer_field)
+	testing.expect(t, strings.has_prefix(pasted, "> [1]\n> see [Image 2]\n\nhere "))
+	testing.expect_value(t, composer_inline_key_for(a) >= INLINE_TOK_COMPOSER, true)
+	testing.expect_value(t, composer_inline_export(&g_app, pasted), m.text)
+	testing.expect_value(t, len(g_app.composer_attachments), 2)
+
+	// Large pastes go directly to a text chip, bypassing normal field insertion.
+	ii_reset_composer()
+	composer_paste_clear()
+	defer composer_paste_clear()
+	m.text = strings.repeat("a", PASTE_CHIP_THRESHOLD, context.temp_allocator)
+	msg_actions_run(src, .Copy, 0)
+	_ = edit_dispatch(&g_app, .Paste, {})
+	testing.expect_value(t, g_paste_chips.n, 1)
+	testing.expect_value(t, len(g_app.composer_attachments), 2)
+	composer_paste_clear()
+
+	// Older messages can have thumbnails with no inline references or even no text.
+	for text in ([]string{"old [Image 1]", ""}) {
+		ii_reset_composer()
+		m.text = text
+		m.att_refs = 0
+		msg_actions_run(src, .Copy, 0)
+		_ = edit_dispatch(&g_app, .Paste, {})
+		composer_inline_sync(&g_app)
+		testing.expect_value(t, len(g_app.composer_attachments), 2)
+		testing.expect_value(t, field_str(&g_app.composer_field), text)
+	}
 }

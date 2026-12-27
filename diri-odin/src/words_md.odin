@@ -148,6 +148,7 @@ Words_Text_Run :: struct {
 	y_doc:     f32,  // Content-space Y (screen y + scroll_offset) so selection survives scrolling!
 	size_pt:   f32,
 	text:      string,
+	image_paths: string, // one per image token, in order, separated by NUL
 	style:     Font_Style,
 	vis_x0:    f32, // what shows of it: a wide table or code block hides the rest
 	vis_x1:    f32,
@@ -401,6 +402,18 @@ words_record_run :: proc(wi: ^Words_Interact, r: Rect, txt: string, size_pt: f32
 		cont     = cont,
 		cell_rtl = wi.cur_cell_rtl,
 		cell     = wi.cur_cell,
+	}
+	// The message's attachment numbers are meaningful only in its drawing context.
+	if inline_has_tok(txt) {
+		paths := strings.builder_make(context.temp_allocator)
+		for _, at in txt {
+			if key, ok := inline_tok_at(txt, at); ok && key > 0 && key < INLINE_TOK_COMPOSER {
+				path := inline_tok_path(key)
+				if att_is_image_path(path) do strings.write_string(&paths, path)
+				strings.write_byte(&paths, 0)
+			}
+		}
+		wi.runs[wi.run_count].image_paths = words_arena_intern(wi, strings.to_string(paths))
 	}
 	wi.run_count += 1
 }

@@ -97,6 +97,8 @@ static bool clip_open(void) { // another program may hold it for a moment
     return false;
 }
 
+uint64_t win_clip_revision(void) { return GetClipboardSequenceNumber(); }
+
 void win_clip_set(const char *s, int32_t len) {
     char *z = malloc((size_t)len * 2 + 1);
     if (!z) return;

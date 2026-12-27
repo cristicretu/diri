@@ -1620,6 +1620,11 @@ int32_t diri_os_image_slot(const char *url, float *w, float *h, float *u0, float
 
 static bool g_private_clip;
 static char *g_private_text;
+static uint64_t g_private_revision;
+
+int64_t diri_os_clipboard_change(void) {
+    return !g_private_clip && g_window_loop ? win_clip_revision() : g_private_revision;
+}
 
 void plat_clip_private(bool on) { g_private_clip = on; }
 void diri_os_clipboard_use_private(bool on) { g_private_clip = on; free(g_private_text); g_private_text = NULL; }
@@ -1633,6 +1638,7 @@ static char *clip_text(int32_t *len) {
 void diri_os_clipboard_set(const char *s, int32_t len) {
     if (!s || len < 0) return;
     if (!g_private_clip && g_window_loop) { win_clip_set(s, len); return; }
+    g_private_revision++;
     free(g_private_text);
     g_private_text = malloc((size_t)len + 1);
     memcpy(g_private_text, s, (size_t)len);

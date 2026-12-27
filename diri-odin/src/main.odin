@@ -5988,13 +5988,11 @@ app_frame :: proc "c" (
 				if dst_f.len > 0 {
 					sel_f := field_selected_text(dst_f)
 					if len(sel_f) > 0 {
-						if dst_f == &g_app.composer_field do sel_f = composer_inline_copy(sel_f) // inline_images.odin
-						diri_os_clipboard_set(raw_data(sel_f), i32(len(sel_f)))
+						field_copy_text(dst_f, sel_f)
 						_ = field_delete_selection(dst_f)
 					} else {
 						ct := field_str(dst_f)
-						if dst_f == &g_app.composer_field do ct = composer_inline_copy(ct)
-						diri_os_clipboard_set(raw_data(ct), i32(len(ct)))
+						field_copy_text(dst_f, ct)
 						field_clear(dst_f)
 					}
 					if dst_f == &g_app.cmd_field {
@@ -6021,8 +6019,7 @@ app_frame :: proc "c" (
 				}
 				if !chat_copy_selection(&g_app) && g_app.beh.focused_id == ID_COMPOSER_INPUT && g_app.composer_field.len > 0 {
 					sel_f := field_selected_text(&g_app.composer_field)
-					ct := composer_inline_copy(len(sel_f) > 0 ? sel_f : field_str(&g_app.composer_field)) // inline_images.odin
-					diri_os_clipboard_set(raw_data(ct), i32(len(ct)))
+					_ = composer_inline_copy(len(sel_f) > 0 ? sel_f : field_str(&g_app.composer_field))
 				}
 				continue
 			}

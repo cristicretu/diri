@@ -190,11 +190,17 @@ composer_paste_as_file :: proc(app: ^App_State, force_inline: bool = false) -> b
 	txt := clip_text(context.allocator)
 	defer delete(txt)
 	if len(txt) == 0 do return false
-	if force_inline do return composer_paste_chip_add(txt)
-	if composer_secrets_intercept_paste(app, txt, false) do return true
-	if composer_paste_try_forge_url(app, txt) do return true
-	if n < PASTE_CHIP_THRESHOLD && n < room do return false
-	return composer_paste_chip_add(txt)
+	if !force_inline {
+		if composer_secrets_intercept_paste(app, txt, false) do return true
+		if composer_paste_try_forge_url(app, txt) do return true
+		if n < PASTE_CHIP_THRESHOLD && n < room do return false
+	}
+	if !composer_paste_chip_add(txt) do return false
+	// A chip bypasses the field paste. Its images still belong in the attachment strip.
+	if inline_clip_matches(txt) {
+		for img in g_image_clip.images do _ = composer_add_attachment(app, img.path, false)
+	}
+	return true
 }
 
 // ── Send payload expansion & sent-bubble splitting ───────────────────────────

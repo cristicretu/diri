@@ -749,8 +749,6 @@ Composer_Inline :: struct {
 	hit_n:      int,
 	prev:       [COMPOSER_MAX_ATTACHMENTS]Inline_Hit, // and last frame, for the pointer
 	prev_n:     int,
-	clip_plain:   string, // the last copy out of the box, as it went to the clipboard
-	clip_rich:    string, // and with its tokens
 	last:         [dynamic]u8, // the text as the last sync left it (kept only when inline tokens are present)
 	last_hash:    u64,
 	last_len:     int,
@@ -1245,48 +1243,149 @@ inline_drop_quote_marks :: proc(text: string, quotes: []Stash_Quote) -> string {
 	return text
 }
 
-// Copy / cut out of the box: the clipboard gets file paths where the tokens were; a paste of
-// that same text back into the box brings the attachments with it.
+// The system clipboard gets readable text. Keep paths by byte offset independently of
+// the draft and the source thread, both of which may be gone by the time we paste.
+Copied_Image :: struct {
+	at:   int, // token in the copied text, or -1 for a thumbnail without an anchor
+	path: string,
+}
+
+Copied_Images :: [dynamic; COMPOSER_MAX_ATTACHMENTS]Copied_Image
+
+g_image_clip: struct {
+	revision: i64,
+	draft:    bool,
+	plain:    string,
+	rich:     string,
+	images:   Copied_Images,
+}
+
+inline_clip_clear :: proc() {
+	delete(g_image_clip.plain, ci_alloc())
+	delete(g_image_clip.rich, ci_alloc())
+	for img in g_image_clip.images do delete(img.path, ci_alloc())
+	g_image_clip = {}
+}
+
+inline_clip_write :: proc(plain, rich: string, images: []Copied_Image, draft := false) {
+	if len(plain) == 0 do return
+	inline_clip_clear()
+	keep := len(images) > 0 || (draft && inline_has_tok(rich))
+	before := keep ? diri_os_clipboard_change() : 0
+	if draft {
+		diri_os_clipboard_set(raw_data(plain), i32(len(plain)))
+	} else {
+		clip_set_markdown(plain, typed = true)
+	}
+	if !keep do return
+	rev := diri_os_clipboard_change()
+	if rev == 0 || rev == before do return
+	g_image_clip.revision = rev
+	g_image_clip.draft = draft
+	g_image_clip.plain = strings.clone(plain, ci_alloc())
+	g_image_clip.rich = strings.clone(rich, ci_alloc())
+	for img in images do append(&g_image_clip.images, Copied_Image{img.at, strings.clone(img.path, ci_alloc())})
+}
+
+inline_clip_matches :: proc(clip: string) -> bool {
+	if g_image_clip.revision == 0 do return false
+	// Identical text copied later, even in another app, must never attach old images.
+	if diri_os_clipboard_change() != g_image_clip.revision {
+		inline_clip_clear()
+		return false
+	}
+	return clip == g_image_clip.plain
+}
+
+inline_copy_message :: proc(m: ^Store_Message) {
+	plain := prompt_strip_side(m.text)
+	rich := plain
+	if m.att_refs >= ATT_REFS_V1 do rich = inline_refs_to_runes(plain, m.attachments[:], m.att_refs)
+	quotes := user_msg_quote_mask(m)
+	images: Copied_Images
+	for path, i in m.attachments {
+		if len(images) == cap(images) do break
+		if !att_is_image_path(path) do continue
+		at := -1
+		if n := inline_att_num(i, quotes); m.att_refs >= ATT_REFS_V1 && n < INLINE_TOK_COMPOSER {
+			tok := inline_tok_bytes(n)
+			at = strings.index(rich, string(tok[:]))
+		}
+		append(&images, Copied_Image{at, path})
+	}
+	if len(plain) == 0 && len(images) > 0 {
+		sb := strings.builder_make(context.temp_allocator)
+		for _, i in images {
+			if i > 0 do strings.write_byte(&sb, ' ')
+			strings.write_string(&sb, inline_ref_text(.Image, i + 1))
+		}
+		plain = strings.to_string(sb)
+	}
+	inline_clip_write(plain, rich, images[:])
+}
+
+// Draft copies still give other apps file paths. A different draft can restore the
+// images even after the original draft's token keys have been recycled.
 composer_inline_copy :: proc(sel: string) -> string {
-	if !inline_has_tok(sel) do return sel
+	images: Copied_Images
+	if inline_has_tok(sel) {
+		for _, at in sel {
+			if len(images) == cap(images) do break
+			if key, ok := inline_tok_at(sel, at); ok && inline_key_is_draft(key) {
+				if path := inline_tok_path(key); att_is_image_path(path) do append(&images, Copied_Image{at, path})
+			}
+		}
+	}
 	plain := inline_runes_to_text(sel)
-	delete(g_cinline.clip_plain, ci_alloc())
-	delete(g_cinline.clip_rich, ci_alloc())
-	g_cinline.clip_plain = strings.clone(plain, ci_alloc())
-	g_cinline.clip_rich = strings.clone(sel, ci_alloc())
+	inline_clip_write(plain, sel, images[:], draft = true)
 	return plain
 }
 
-// What a paste of `clip` puts in the box. Plain text never becomes a token: any token-like rune
-// in it is dropped. The box's own copy comes back with its attachments: one cut (parked) returns as
-// itself, one still in the text comes back as its path.
 composer_inline_paste :: proc(clip: string, allocator := context.temp_allocator) -> string {
-	rich := len(g_cinline.clip_rich) > 0 && clip == g_cinline.clip_plain
-	src := rich ? g_cinline.clip_rich : clip
-	if !inline_has_tok(src) do return clip
+	src := clip
+	images: []Copied_Image
+	rich := inline_clip_matches(clip)
+	if rich {
+		src = g_image_clip.rich
+		images = g_image_clip.images[:]
+		for img in images {
+			if img.at < 0 do _ = composer_add_attachment(&g_app, img.path, false)
+		}
+	}
+	if !inline_has_tok(src) do return src
 	sb := strings.builder_make_len_cap(0, len(src), allocator)
 	p := 0
-	i := 0
-	for i < len(src) {
-		j := strings.index_byte(src[i:], 0xF4)
-		if j < 0 do break
-		at := i + j
-		if key, ok := inline_tok_at(src, at); ok {
-			strings.write_string(&sb, src[p:at])
-			if rich {
-				ei := ci_entry(key)
-				if ei >= 0 && g_cinline.entries[ei].parked {
-					b := src[at:at + 4]
-					strings.write_string(&sb, b)
-				} else if ei >= 0 {
-					strings.write_string(&sb, inline_runes_to_text(src[at:at + 4]))
-				}
+	for _, at in src {
+		key, ok := inline_tok_at(src, at)
+		if !ok do continue
+		strings.write_string(&sb, src[p:at])
+		p = at + 4
+		// Private runes in arbitrary clipboard text are never draft tokens.
+		if !rich || (inline_key_is_draft(key) && !g_image_clip.draft) do continue
+		path := ""
+		for img in images do if img.at == at { path = img.path; break }
+		if len(path) == 0 {
+			// A cut quote or file still belongs to this draft.
+			if ei := ci_entry(key); ei >= 0 && g_cinline.entries[ei].parked {
+				strings.write_string(&sb, src[at:p])
+			} else {
+				strings.write_string(&sb, inline_runes_to_text(src[at:p]))
 			}
-			p = at + 4
-			i = p
-		} else {
-			i = at + 1
+			continue
 		}
+		if composer_add_attachment(&g_app, path, false) {
+			// A cut within the same draft can reuse its parked key (including for undo).
+			k := -1
+			for e in g_cinline.entries do if e.parked && e.path == path { k = int(e.key); break }
+			if k < 0 do k = ci_new_key(path)
+			if k >= 0 {
+				b := inline_tok_bytes(k)
+				strings.write_bytes(&sb, b[:])
+				continue
+			}
+		}
+		// Repeated reference, missing file or full attachment strip.
+		strings.write_string(&sb, inline_key_is_draft(key) ? path : inline_ref_text(.Image, key))
 	}
 	strings.write_string(&sb, src[p:])
 	return strings.to_string(sb)

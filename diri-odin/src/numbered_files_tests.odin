@@ -48,6 +48,8 @@ nf_msg :: proc(text: string, atts: []string, refs: int) -> Store_Message {
 test_numbered_files_share_one_numbering :: proc(t: ^testing.T) {
 	sync.mutex_lock(&g_dterm_test_mu)
 	defer sync.mutex_unlock(&g_dterm_test_mu)
+	ii_clip_begin()
+	defer ii_clip_end()
 	context.allocator = runtime.default_allocator() // g_app's lists outlive the test
 	dir, img, doc, img2, ok := nf_make(t)
 	if !ok do return

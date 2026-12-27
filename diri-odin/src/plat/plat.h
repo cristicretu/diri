@@ -102,6 +102,7 @@ void plat_drop_paths(char **paths, int32_t n); // takes the strings
 void plat_clip_private(bool on);
 
 // System clipboard (window backends). get: malloc'd UTF-8 or NULL.
+uint64_t win_clip_revision(void);
 void win_clip_set(const char *utf8, int32_t len);
 char *win_clip_get(int32_t *len);
 uint8_t *win_clip_image(int32_t *len, const char **ext); // an encoded image, malloc'd
