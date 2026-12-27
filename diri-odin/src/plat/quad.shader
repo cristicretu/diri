@@ -511,6 +511,8 @@ STATIC float4 voice_rim(float2 p, float2 half_size, float2 uv, float4 color, flo
 }
 #endif
 
+// GL builds this in with the first of them drawn (plat_gl.c): 1.7 MB that no other skin has a use for.
+#if defined(HLSL) || defined(HAS_BLADES)
 // ── Blades (skin_blades.odin, kind 37) ───────────────────────────────────────
 // The console dashboard look: a coloured panel between silver blades. The same text is in shader.metal
 // and quad.shader. Every colour comes from the skin's palette through `color` and `border`.
@@ -709,6 +711,7 @@ STATIC float4 blades(float2 local, float2 hs, float2 uv, float4 color, float4 bo
     return float4(saturate(c), 1.0) * (cover * color.a);
 }
 // ── end of blades ──
+#endif
 // A subagent's face: shader.metal's kind 23, line for line.
 // hash_u32 and hash_unit of pseudo_random.odin, bit for bit.
 STATIC uint hash_u32(uint h) {
@@ -802,7 +805,9 @@ STATIC float4 shade(float2 local, float2 screen, float2 uv, float2 half_size, fl
     }
     if (kind > 19.5 && kind < 20.5) return breath(local, half_size, uv, color, border, shape, pixel);
     if (kind > 31.5 && kind < 32.5) return copy_sheen(local, half_size, uv, color.a, shape.x, shape.y);
+#if defined(HLSL) || defined(HAS_BLADES)
     if (kind > 36.5 && kind < 37.5) return blades(local, half_size, uv, color, border, shape.xyz, max(fwidth(local.y), 0.01));
+#endif
     if (kind > 32.5 && kind < 33.5) { // OS skin surface pattern (skin.odin, kind 33)
         float2 sz = max(half_size * 2.0, float2(1.0, 1.0));
         float2 n = saturate((local + half_size) / sz);

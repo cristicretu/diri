@@ -118,6 +118,32 @@ static void quads_from(int32_t first) { // the next draw's quads start here (ES 
     for (GLuint i = 0; i < 7; i++) glVertexAttribPointer(i, 4, GL_FLOAT, GL_FALSE, sizeof(DiriQuad), (void *)((uintptr_t)first * sizeof(DiriQuad) + i * 16));
 }
 
+static bool quads_program(const char *fs) { // the one before stays when this one doesn't work
+    GLuint p = program("#version 300 es\n#define VERTEX\n", fs, k_quad_shader);
+    if (!p) return false;
+    if (g_prog) glDeleteProgram(g_prog);
+    g_prog = p;
+    glUseProgram(g_prog);
+    g_u_view = glGetUniformLocation(g_prog, "u_view");
+    g_u_cut = glGetUniformLocation(g_prog, "u_cut");
+    g_u_origin = glGetUniformLocation(g_prog, "u_origin");
+    glUniform1i(glGetUniformLocation(g_prog, "atlas"), 0);
+    glUniform1i(glGetUniformLocation(g_prog, "images"), 1);
+    return true;
+}
+
+// The Blades skin's part of the shader comes with the first quad of it (kind 37).
+static void blades_program(const DiriQuad *q, int32_t n) {
+    static bool tried;
+    if (tried) return;
+    for (int32_t i = 0; i < n; i++) {
+        if (q[i].kind < 36.5f) continue;
+        tried = true;
+        quads_program("#version 300 es\n#define HAS_BLADES\n");
+        return;
+    }
+}
+
 bool gfx_init(void) {
     if (g_prog) return true;
     if (!display_open()) return false;
@@ -145,14 +171,7 @@ bool gfx_init(void) {
     const char *name = (const char *)glGetString(GL_RENDERER);
     g_software = name && (strstr(name, "llvmpipe") || strstr(name, "softpipe"));
 
-    g_prog = program("#version 300 es\n#define VERTEX\n", "#version 300 es\n", k_quad_shader);
-    if (!g_prog) return false;
-    glUseProgram(g_prog);
-    g_u_view = glGetUniformLocation(g_prog, "u_view");
-    g_u_cut = glGetUniformLocation(g_prog, "u_cut");
-    g_u_origin = glGetUniformLocation(g_prog, "u_origin");
-    glUniform1i(glGetUniformLocation(g_prog, "atlas"), 0);
-    glUniform1i(glGetUniformLocation(g_prog, "images"), 1);
+    if (!quads_program("#version 300 es\n")) return false;
 
     glGenVertexArrays(1, &g_vao);
     glBindVertexArray(g_vao);
@@ -352,6 +371,7 @@ static void draw(GLuint to, const DiriQuad *q, int32_t n, float lw, float lh, fl
     float view[4] = {lw, lh, scale, g_img_size ? (float)PLAT_IMG_ATLAS / (float)g_img_size : 1};
     memcpy(g_view, view, sizeof view);
     if (n > 0) {
+        blades_program(q, n);
         glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)sizeof(DiriQuad) * n, q, GL_STREAM_DRAW);
         blur_pictures(q, n);
     }
