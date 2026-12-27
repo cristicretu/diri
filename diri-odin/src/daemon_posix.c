@@ -191,13 +191,25 @@ int32_t diri_fd_read_nonblock(int32_t fd, uint8_t *buf, int32_t cap) {
 static pthread_mutex_t g_rs_mu = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t g_rs_cv = PTHREAD_COND_INITIALIZER;
 static bool g_rs_started, g_rs_armed, g_rs_waiting_idle;
+static volatile sig_atomic_t g_rs_fired;
 static pthread_t g_rs_target;
 static struct timespec g_rs_deadline;
 
-static void rs_urg(int sig) { (void)sig; }
+static void rs_urg(int sig) {
+    (void)sig;
+    g_rs_fired = 1;
+}
 
 static bool rs_before(const struct timespec *a, const struct timespec *b) {
     return a->tv_sec < b->tv_sec || (a->tv_sec == b->tv_sec && a->tv_nsec < b->tv_nsec);
+}
+
+static void rs_add_ms(struct timespec *ts, long ms) {
+    ts->tv_nsec += ms * 1000000L;
+    while (ts->tv_nsec >= 1000000000L) {
+        ts->tv_sec += 1;
+        ts->tv_nsec -= 1000000000L;
+    }
 }
 
 static void *rs_guard(void *arg) {
@@ -213,8 +225,14 @@ static void *rs_guard(void *arg) {
         struct timespec now;
         clock_gettime(CLOCK_REALTIME, &now);
         if (!rs_before(&now, &g_rs_deadline)) {
+            // Keep g_rs_armed true until diri_fd_read_stream exits read(): if this SIGURG lands
+            // right before read() enters the kernel, retrying 1 ms later guarantees EINTR instead
+            // of leaving dt_loop permanently blocked on /dev/ptmx.
             pthread_kill(g_rs_target, SIGURG);
-            g_rs_armed = false;
+            g_rs_deadline = now;
+            rs_add_ms(&g_rs_deadline, 1);
+            struct timespec dl = g_rs_deadline;
+            pthread_cond_timedwait(&g_rs_cv, &g_rs_mu, &dl);
             continue;
         }
         struct timespec dl = g_rs_deadline;
@@ -247,20 +265,24 @@ int32_t diri_fd_read_stream(int32_t fd, uint8_t *buf, int32_t cap, int32_t wait_
         g_rs_started = true;
     }
     clock_gettime(CLOCK_REALTIME, &g_rs_deadline);
-    g_rs_deadline.tv_nsec += (long)wait_ms * 1000000L;
-    while (g_rs_deadline.tv_nsec >= 1000000000L) {
-        g_rs_deadline.tv_sec += 1;
-        g_rs_deadline.tv_nsec -= 1000000000L;
-    }
+    rs_add_ms(&g_rs_deadline, wait_ms > 0 ? (long)wait_ms : 1L);
     g_rs_target = pthread_self();
+    g_rs_fired = 0;
     g_rs_armed = true;
     if (g_rs_waiting_idle) pthread_cond_signal(&g_rs_cv);
     pthread_mutex_unlock(&g_rs_mu);
-    ssize_t n = read(fd, buf, (size_t)cap);
-    int e = errno;
+    bool did_read = false;
+    ssize_t n = 0;
+    int e = EINTR;
+    if (!g_rs_fired) {
+        did_read = true;
+        n = read(fd, buf, (size_t)cap);
+        e = errno;
+    }
     pthread_mutex_lock(&g_rs_mu);
     g_rs_armed = false;
     pthread_mutex_unlock(&g_rs_mu);
+    if (!did_read) return 0;
     if (n > 0) return (int32_t)n;
     if (n == 0) return -1;
     if (e == EINTR || e == EAGAIN || e == EWOULDBLOCK) return 0;
