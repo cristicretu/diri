@@ -459,7 +459,9 @@ pp_draw :: proc(dl: ^Draw_List, app: ^App_State, th: ^Theme, roving: int, sc: f3
 	}
 	draw_ui_icon(dl, .Search_Md, pr.x + 20, fr.y + fr.h * 0.5, 13.0, th.text_muted)
 	draw_ff_text_input(dl, fr, &g_pp.field, tr(app.locale, .Folder_Placeholder), app.beh.focused_id == ID_PROJECT_FILTER, th, out_ime_rect, 0, true)
-	draw_rect(dl, Rect{pr.x, pr.y + PP_HEAD_H - 1, pr.w, 1}, th.border)
+	if !skin_draw_groove(dl, pr.x + 2, pr.y + PP_HEAD_H - 1, max(0, pr.w - 4), th) {
+		draw_rect(dl, Rect{pr.x, pr.y + PP_HEAD_H - 1, pr.w, 1}, th.border)
+	}
 
 	lr := pp_list_rect()
 	if g_pp.row_count == 0 {
@@ -476,7 +478,9 @@ pp_draw :: proc(dl: ^Draw_List, app: ^App_State, th: ^Theme, roving: int, sc: f3
 	}
 
 	cr := pp_row_rect(g_pp.row_count)
-	draw_rect(dl, Rect{pr.x, pr.y + pr.h - PP_FOOT_H, pr.w, 1}, th.border)
+	if !skin_draw_groove(dl, pr.x + 2, pr.y + pr.h - PP_FOOT_H, max(0, pr.w - 4), th) {
+		draw_rect(dl, Rect{pr.x, pr.y + pr.h - PP_FOOT_H, pr.w, 1}, th.border)
+	}
 	on := roving == g_pp.row_count
 	if on {
 		if !skin_draw_menu_row(dl, cr, th, true, 8.0) do draw_rect(dl, cr, th.hover_fill, 8.0)

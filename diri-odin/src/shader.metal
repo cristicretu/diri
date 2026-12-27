@@ -1152,16 +1152,16 @@ static inline float4 diri_shade(
             float edge_px = min(n.x * sz.x, (1.0 - n.x) * sz.x);
             trough *= (1.0 - exp(-edge_px * 0.14) * 0.16);
             // 2. Glossy #0BD82C emerald-green marquee fill gliding across the trough
-            float sweep_c = fract(in.uv.x * 0.42) * 1.5 - 0.25;
-            float fill_m = 1.0 - smoothstep(0.26, 0.36, abs(n.x - sweep_c));
+            float sweep_c = fract(in.uv.x * 0.38) * 1.6 - 0.30;
+            float fill_m = 1.0 - smoothstep(0.30, 0.44, abs(n.x - sweep_c));
             float3 gr_base = float3(0.043, 0.847, 0.173); // #0bd82c
-            float3 gr_top = mix(float3(0.72, 0.96, 0.76), float3(0.45, 0.90, 0.52), saturate(y / 0.42));
-            float3 gr_bot = mix(gr_base, float3(0.30, 0.92, 0.40), smoothstep(0.58, 1.0, y));
+            float3 gr_top = mix(float3(0.76, 0.98, 0.80), float3(0.42, 0.91, 0.50), saturate(y / 0.42));
+            float3 gr_bot = mix(gr_base, float3(0.32, 0.94, 0.42), smoothstep(0.55, 1.0, y));
             float3 green = mix(gr_top, gr_bot, split);
             // Sweeping bright white highlight pulse inside the emerald green bar
-            float core_dx = (n.x - sweep_c) / 0.11;
+            float core_dx = (n.x - sweep_c) / 0.14;
             float core = exp(-(core_dx * core_dx));
-            green = mix(green, float3(0.94, 1.0, 0.95), core * 0.54);
+            green = mix(green, float3(0.95, 1.0, 0.96), core * 0.60);
             float3 rgb = mix(trough, green, fill_m);
             // Crisp inner #F3F3F3 rim + #8E8F8F outer border
             float inner_ring = smoothstep(-aa * 0.5, aa * 0.5, d + 2.0) * (1.0 - smoothstep(-aa * 0.5, aa * 0.5, d + 1.0));

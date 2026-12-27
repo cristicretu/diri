@@ -3183,7 +3183,7 @@ draw_words_code_block :: proc(
 
 	hdr_h: f32 = 34.0
 	if theme_skin(th).chrome_material != .Flat {
-		_ = skin_draw_chrome_backdrop(dl, Rect{r.x, r.y, r.w, hdr_h}, th)
+		_ = skin_draw_chrome_backdrop(dl, Rect{r.x + 1.0, r.y + 1.0, max(0, r.w - 2.0), hdr_h - 1.0}, th)
 	}
 	draw_rect(dl, Rect{r.x, r.y + hdr_h, r.w, 1}, th.border)
 	key := visual_block_key(lines)

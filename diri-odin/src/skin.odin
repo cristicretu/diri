@@ -456,7 +456,7 @@ skin_apply_theme :: proc(th: ^Theme, id: Skin_Id) {
 			1 = rgba_hex(0xFFFFFF, 0.96), // Crisp floating workspace sheet over real Aero Glass
 			2 = rgba_hex(0xF6F8FC, 0.98), // Subtle recessed code blocks / wells
 			3 = rgba_hex(0xFFFFFF, 0.96), // Floating peek / inputs / cards
-			4 = rgba_hex(0xF4F6FA, 0.96), // Aero menus & popovers
+			4 = rgba_hex(0xF0F0F0, 0.99), // Exact 7.css --w7-surface (#F0F0F0) menus & popovers
 			5 = rgba_hex(0xF0F0F0, 1.0),  // Settings dialog: 100% opaque so background never bleeds through
 			6 = rgba_hex(0xFFFFFF, 0.98),
 			7 = rgba_hex(0xFFFFFF, 0.99),
@@ -789,6 +789,81 @@ skin_draw_input_well :: proc(dl: ^Draw_List, r: Rect, radius: f32, th: ^Theme, f
 		u0 = 0.0, v0 = 0.0, u1 = 0.0, v1 = 0.0,
 	})
 	return true
+}
+
+// Draws a classic OS tooltip (7.css / Windows 7 Aero white-to-lavender-silver gradient + #767676 border + offset shadow).
+skin_draw_tooltip :: proc(dl: ^Draw_List, r: Rect, th: ^Theme, alpha: f32) -> bool {
+	sp := theme_skin(th)
+	if sp.chrome_material != .Aero_Glass do return false
+	rad := sp.tooltip_radius
+	// Exact 7.css [role="tooltip"] drop shadow + crisp vertical #FFFFFF -> #E5E7F1 sheen + #767676 border
+	draw_shadow(dl, Rect{r.x + 2.0, r.y + 2.0, r.w, r.h}, rad, 5.0, 2.0, Color{0, 0, 0, 0.30 * alpha})
+	draw_rect(dl, r, Color{0xE5 / 255.0, 0xE7 / 255.0, 0xF1 / 255.0, alpha}, rad)
+	// Upper bright white sheen half
+	top_h := max(1.0, r.h * 0.52)
+	old := clip_push(dl, Rect{r.x, r.y, r.w, top_h})
+	draw_rect(dl, r, Color{1.0, 1.0, 1.0, 0.92 * alpha}, rad)
+	dl.clip = old
+	// Inner 1px crisp white bevel + outer 1px #767676 hairline
+	if r.w > 6 && r.h > 6 {
+		draw_rect(dl, rect_inset(r, 1.0), Color{}, max(0, rad - 1.0), Color{1.0, 1.0, 1.0, 0.90 * alpha}, 1.0)
+	}
+	draw_rect(dl, r, Color{}, rad, Color{0x76 / 255.0, 0x76 / 255.0, 0x76 / 255.0, alpha}, 1.0)
+	return true
+}
+
+// Draws iconic Windows 7 Explorer circular blue glass Back / Forward navigation orbs.
+skin_draw_nav_orb :: proc(dl: ^Draw_List, r: Rect, icon: UI_Icon, enabled, hov, pressed: bool, th: ^Theme) -> bool {
+	sp := theme_skin(th)
+	if sp.button_style != .Aero_Split do return false
+	d := min(r.w, r.h) - 2.0
+	if d < 12.0 do return false
+	orb := Rect{r.x + (r.w - d) * 0.5, r.y + (r.h - d) * 0.5, d, d}
+	cx := orb.x + d * 0.5
+	cy := orb.y + d * 0.5
+	// Authentic Windows 7 Explorer Back/Forward orbs use horizontal stem arrows (← / →)
+	orb_icon := icon
+	if icon == .Chevron_Left do orb_icon = .Arrow_Left
+	else if icon == .Chevron_Right do orb_icon = .Arrow_Right
+	if enabled {
+		if hov {
+			draw_shadow(dl, orb, d * 0.5, 6.0, 0.5, Color{0.25, 0.72, 0.98, 0.55})
+		} else {
+			draw_shadow(dl, orb, d * 0.5, 2.5, 0.8, Color{0.05, 0.16, 0.34, 0.28})
+		}
+		fill := pressed ? rgba_hex(0x1E5CA8) : (hov ? rgba_hex(0x3B9DF2) : rgba_hex(0x2878CE))
+		rim  := pressed ? rgba_hex(0x123868) : (hov ? rgba_hex(0x1C5A9C) : rgba_hex(0x194B84))
+		draw_push(dl, Quad{
+			x = orb.x, y = orb.y, w = d, h = d,
+			r = fill[0], g = fill[1], b = fill[2], a = 1.0,
+			border_r = rim[0], border_g = rim[1], border_b = rim[2], border_a = 1.0,
+			corner_radius = d * 0.5,
+			kind = QUAD_SKIN_GEL,
+			u0 = 3.0, v0 = 0.0, u1 = 3.0, v1 = 0.0,
+		})
+		isz := pressed ? f32(13.0) : f32(14.0)
+		draw_ui_icon(dl, orb_icon, cx, cy + 0.8, isz, Color{0.05, 0.16, 0.36, 0.72})
+		draw_ui_icon(dl, orb_icon, cx - 0.3, cy, isz, rgba_hex(0xFFFFFF))
+		draw_ui_icon(dl, orb_icon, cx + 0.3, cy, isz, rgba_hex(0xFFFFFF))
+	} else {
+		// Disabled Windows 7 Explorer frosted silver-glass circular orb
+		draw_push(dl, Quad{
+			x = orb.x, y = orb.y, w = d, h = d,
+			r = 0.86, g = 0.90, b = 0.94, a = 0.78,
+			border_r = 0.54, border_g = 0.60, border_b = 0.68, border_a = 0.82,
+			corner_radius = d * 0.5,
+			kind = QUAD_SKIN_GEL,
+			u0 = 3.0, v0 = 1.0, u1 = 3.0, v1 = 1.0,
+		})
+		draw_ui_icon(dl, orb_icon, cx, cy, 13.5, Color{0.44, 0.50, 0.58, 0.72})
+	}
+	return true
+}
+
+// Classic Windows 7 Explorer steel-blue search magnifying glass ink (#3B6EA5).
+skin_search_icon_color :: #force_inline proc(th: ^Theme) -> Color {
+	if theme_skin(th).input_style == .Aero_Box do return rgba_hex(0x3B6EA5)
+	return th.text_muted
 }
 
 // Unified popover/menu/toast container for components that don't go through `draw_surface`.
@@ -1125,14 +1200,15 @@ skin_draw_scrollbar_thumb :: proc(dl: ^Draw_List, thumb_r: Rect, th: ^Theme, hov
 	return false
 }
 
-// Draws an authentic classic scrollbar track + thumb (Aqua Gel or Windows 7 Aero metallic/cyan-hover thumb).
+// Draws an authentic classic scrollbar track + thumb (Aqua Gel or Windows 7 Aero metallic/cyan-hover thumb + ▲/▼ end-caps).
 skin_draw_scrollbar :: proc(dl: ^Draw_List, vp: Rect, sa: ^Scroll_Area, th: ^Theme) -> bool {
 	sp := theme_skin(th)
 	if sp.scrollbar_style == .Overlay do return false
 	if sa.content_h <= vp.h + 1.0 do return true
-	track_w: f32 = 15.0
+	is_aero := sp.scrollbar_style == .Aero_Track
+	track_w: f32 = is_aero ? 16.0 : 15.0
 	track_r := Rect{vp.x + vp.w - track_w, vp.y, track_w, vp.h}
-	track_mode := sp.scrollbar_style == .Aero_Track ? f32(7.0) : f32(2.0)
+	track_mode := is_aero ? f32(7.0) : f32(2.0)
 	draw_push(dl, Quad{
 		x = track_r.x, y = track_r.y, w = track_r.w, h = track_r.h,
 		r = 1, g = 1, b = 1, a = 1,
@@ -1140,13 +1216,41 @@ skin_draw_scrollbar :: proc(dl: ^Draw_List, vp: Rect, sa: ^Scroll_Area, th: ^The
 		kind = QUAD_SKIN_SURFACE,
 		u0 = track_mode, v0 = 1.0, u1 = track_mode, v1 = 1.0,
 	})
+	cap_h: f32 = (is_aero && vp.h >= 72.0) ? 16.0 : 0.0
+	if cap_h > 0 {
+		// Exact 7.css Windows 7 scrollbar up/down arrow end-cap buttons
+		top_cap := Rect{track_r.x + 1.0, vp.y + 1.0, track_w - 2.0, cap_h - 1.0}
+		bot_cap := Rect{track_r.x + 1.0, vp.y + vp.h - cap_h, track_w - 2.0, cap_h - 1.0}
+		if sa.hover_t.value > 0.08 {
+			ha := clamp(sa.hover_t.value, 0.0, 1.0)
+			cap_bg := Color{0xEA / 255.0, 0xF6 / 255.0, 0xFD / 255.0, 0.72 * ha}
+			cap_bd := Color{0x3C / 255.0, 0x7F / 255.0, 0xB1 / 255.0, 0.62 * ha}
+			draw_rect(dl, top_cap, cap_bg, 2.0, cap_bd, 1.0)
+			draw_rect(dl, bot_cap, cap_bg, 2.0, cap_bd, 1.0)
+		}
+		arr_col := sa.hover_t.value > 0.25 ? rgba_hex(0x1E395B) : rgba_hex(0x525A62)
+		cx := math.round(track_r.x + track_w * 0.5)
+		// Crisp pixel-snapped Windows 7 ▲ triangle (top cap)
+		ty := math.round(top_cap.y + top_cap.h * 0.5) - 2.0
+		draw_rect(dl, Rect{cx - 0.5, ty, 1.0, 1.0}, arr_col)
+		draw_rect(dl, Rect{cx - 1.5, ty + 1.0, 3.0, 1.0}, arr_col)
+		draw_rect(dl, Rect{cx - 2.5, ty + 2.0, 5.0, 1.0}, arr_col)
+		draw_rect(dl, Rect{cx - 3.5, ty + 3.0, 7.0, 1.0}, arr_col)
+		// Crisp pixel-snapped Windows 7 ▼ triangle (bottom cap)
+		by := math.round(bot_cap.y + bot_cap.h * 0.5) - 2.0
+		draw_rect(dl, Rect{cx - 3.5, by, 7.0, 1.0}, arr_col)
+		draw_rect(dl, Rect{cx - 2.5, by + 1.0, 5.0, 1.0}, arr_col)
+		draw_rect(dl, Rect{cx - 1.5, by + 2.0, 3.0, 1.0}, arr_col)
+		draw_rect(dl, Rect{cx - 0.5, by + 3.0, 1.0, 1.0}, arr_col)
+	}
 	max_scroll := max(1.0, sa.content_h - vp.h)
-	usable_h := max(1.0, vp.h - 6.0)
+	pad_y := cap_h > 0 ? cap_h + 1.0 : f32(3.0)
+	usable_h := max(1.0, vp.h - pad_y * 2.0)
 	thumb_h := clamp((vp.h / sa.content_h) * usable_h, 28.0, usable_h)
 	travel := max(1.0, usable_h - thumb_h)
 	frac := clamp(sa.offset / max_scroll, 0.0, 1.0)
-	inset_x := sp.scrollbar_style == .Aero_Track ? f32(1.0) : f32(1.5)
-	thumb_r := Rect{track_r.x + inset_x, vp.y + 3.0 + frac * travel, track_w - inset_x * 2.0, thumb_h}
+	inset_x := is_aero ? f32(1.0) : f32(1.5)
+	thumb_r := Rect{track_r.x + inset_x, vp.y + pad_y + frac * travel, track_w - inset_x * 2.0, thumb_h}
 	_ = skin_draw_scrollbar_thumb(dl, thumb_r, th, sa.hover_t.value, sa.dragging)
 	return true
 }

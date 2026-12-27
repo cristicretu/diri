@@ -4061,7 +4061,7 @@ draw_sidebar_contents :: proc(
 				if row.r.y + row.r.h < vp_top || row.r.y > vp_bot do continue
 				s_hov := !blocked && !is_floating && rect_contains(row.r, lmx, lmy)
 				if skin_draw_search_pill(dl, Rect{row.r.x, row.r.y + 3.0, row.r.w, row.r.h - 6.0}, th, s_hov) {
-					draw_search_icon(dl, icon_cx, mid_y, th.text_muted)
+					draw_search_icon(dl, icon_cx, mid_y, skin_search_icon_color(th))
 					draw_text_ellipsized(dl, tr(app.locale, .Search_Row), txt_x, row.r, txt_max, sm.body_pt - 1.0, th.text_muted, .Regular)
 				} else {
 					draw_search_icon(dl, icon_cx, mid_y, th.text_muted)

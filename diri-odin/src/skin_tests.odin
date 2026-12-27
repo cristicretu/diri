@@ -532,6 +532,7 @@ test_skin_win7_aero_visual_captures :: proc(t: ^testing.T) {
 	append(&st.threads, Store_Thread{id = strings.clone("t-win7-prog"), group_idx = 1, title = strings.clone("Emerald progress sheen sweep"), cwd = strings.clone("/tmp/dwm-compositor"), model_id = strings.clone("claude-sonnet-4-6"), last_provider = .Claude, updated_at = now - 9600})
 	g_app.client.has_state = true
 	sync_app_from_daemon(&g_app)
+	for ai in 0 ..< g_app.agent_count do if agent_id(&g_app.agents[ai]) == "t-win7-dwm" do select_agent(&g_app, ai)
 	for ai in 0 ..< g_app.agent_count do if agent_id(&g_app.agents[ai]) == "t-win7-main" do select_agent(&g_app, ai)
 
 	g_app.beh.focused_id = ID_COMPOSER_INPUT

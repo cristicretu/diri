@@ -275,7 +275,7 @@ sidebar_nav_draw :: proc(dl: ^Draw_List, app: ^App_State, nr: Sidebar_Nav_Rects,
 	) {
 		if r.w <= 0 do return
 		if skin_draw_button(dl, rect_inset(r, 2.0), 6.0, th, active ? .Primary : .Toolbar_Icon, hov && enabled, pressed && enabled, -1.0) {
-			ink := active ? rgba_hex(0xFFFFFF) : (!enabled ? disabled_ink : rgba_hex(0x181818))
+			ink := active ? skin_primary_btn_fg(th) : (!enabled ? disabled_ink : rgba_hex(0x181818))
 			sz := (pressed && enabled) ? base_pt * 0.93 : base_pt
 			draw_ui_icon(dl, icon, r.x + r.w * 0.5, r.y + r.h * 0.5, sz, ink)
 			return
@@ -296,12 +296,16 @@ sidebar_nav_draw :: proc(dl: ^Draw_List, app: ^App_State, nr: Sidebar_Nav_Rects,
 	if nr.back_r.w > 0 {
 		en := sidebar_nav_btn_enabled(app, .Back)
 		hov := interactive && rect_contains(nr.back_r, mx, my)
-		draw_btn(dl, nr.back_r, .Chevron_Left, 15.0, en, false, hov, app.nav_hist.pressed == .Back, th, disabled_ink)
+		if !skin_draw_nav_orb(dl, nr.back_r, .Chevron_Left, en, hov, app.nav_hist.pressed == .Back, th) {
+			draw_btn(dl, nr.back_r, .Chevron_Left, 15.0, en, false, hov, app.nav_hist.pressed == .Back, th, disabled_ink)
+		}
 	}
 	if nr.fwd_r.w > 0 {
 		en := sidebar_nav_btn_enabled(app, .Forward)
 		hov := interactive && rect_contains(nr.fwd_r, mx, my)
-		draw_btn(dl, nr.fwd_r, .Chevron_Right, 15.0, en, false, hov, app.nav_hist.pressed == .Forward, th, disabled_ink)
+		if !skin_draw_nav_orb(dl, nr.fwd_r, .Chevron_Right, en, hov, app.nav_hist.pressed == .Forward, th) {
+			draw_btn(dl, nr.fwd_r, .Chevron_Right, 15.0, en, false, hov, app.nav_hist.pressed == .Forward, th, disabled_ink)
+		}
 	}
 	if nr.canvas_r.w > 0 {
 		open := canvas_is_open()
