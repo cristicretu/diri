@@ -53,7 +53,10 @@ bc_metrics :: proc(tier: Size_Tier) -> Bc_Metrics {
 }
 
 // The weight each crumb's label is measured and drawn in.
-bc_style :: #force_inline proc(kind: Bc_Kind) -> Font_Style { return kind == .Current ? .Medium : .Regular }
+bc_style :: #force_inline proc(kind: Bc_Kind) -> Font_Style {
+	if kind != .Current do return .Regular
+	return active_skin_spec().chrome_material == .Classic_Bevel ? .Bold : .Medium
+}
 
 // Width of a crumb with nothing cut. Links carry the trailing slash; the current crumb keeps full
 // padding.
@@ -236,9 +239,10 @@ bc_draw_crumb :: proc(dl: ^Draw_List, c: ^Bc_Crumb, m: Bc_Metrics, th: ^Theme, l
 	switch c.kind {
 	case .Current:
 		col := dimmed ? tb_muted : tb_text
+		style: Font_Style = theme_skin(th).chrome_material == .Classic_Bevel ? .Bold : .Medium
 		label := c.label
-		if c.cut && c.agent >= 0 && int(c.agent) < g_app.agent_count do label = split_short_name(&g_app, int(c.agent), label, c.text_w, m.text_pt, .Medium) // split_motion.odin
-		draw_text_ellipsized(dl, label, c.r.x + m.pad, c.r, c.text_w, m.text_pt, col, .Medium)
+		if c.cut && c.agent >= 0 && int(c.agent) < g_app.agent_count do label = split_short_name(&g_app, int(c.agent), label, c.text_w, m.text_pt, style) // split_motion.odin
+		draw_text_ellipsized(dl, label, c.r.x + m.pad, c.r, c.text_w, m.text_pt, col, style)
 		return
 	case .Project, .Ancestor:
 		col := bc_mix(tb_muted, tb_text, link_t)
