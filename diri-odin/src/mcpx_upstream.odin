@@ -876,7 +876,11 @@ mcpx_up_tools :: proc(up: ^Mcpx_Up) -> (tools: string, err: Mcpx_Err, detail: st
 		if !has_res do return "", .Protocol, "The server's tool list wasn't MCP."
 		if arr, is_a := res["tools"].(json.Array); is_a {
 			for t in arr {
-				data, merr := json.marshal(t, allocator = context.temp_allocator)
+				sanitized: json.Value = t
+				if to, is_o := t.(json.Object); is_o {
+					sanitized = mcpx_sanitize_tool_object(to, context.temp_allocator)
+				}
+				data, merr := json.marshal(sanitized, allocator = context.temp_allocator)
 				if merr != nil do continue
 				if count > 0 do strings.write_byte(&all, ',')
 				strings.write_string(&all, string(data))
@@ -894,6 +898,9 @@ mcpx_up_tools :: proc(up: ^Mcpx_Up) -> (tools: string, err: Mcpx_Err, detail: st
 	changed := up.tool_count != count
 	up.tool_count = count
 	sync.mutex_unlock(&up.mu)
-	if changed do mcpx_changed()
+	if changed {
+		mcpx_record_server_tools(up.id, count)
+		mcpx_changed()
+	}
 	return out, .None, ""
 }
