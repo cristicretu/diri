@@ -10,11 +10,21 @@ package diri
 // so nothing can write to the parent's conversation through the fork. If the parent takes another
 // turn first, the branch would carry that turn too: the fork uses the handoff instead.
 //
-// Other agents, and a cut before the end, cannot resume at that message. A rewound or forked thread
-// then has no native session: its next turn starts a fresh CLI session that receives the kept
-// history as a handoff transcript (build_effective_prompt). Before an in-place
-// rewind the full thread is pushed onto the closed-thread undo stack, so ⌘⇧T brings the old
-// branch back as its own thread.
+// A local Codex chat rewinds and forks natively over `codex app-server`:
+//   - Rewind (edit / retry / revert in place) keeps `codex_sid` and records the kept turn ID
+//     (`codex_revert_to_turn_id`) and dropped turn count (`codex_revert_turns`). On the next turn,
+//     after `thread/resume`, `codex_server.odin` locates `beforeTurnId` via `thread/turns/list`
+//     and calls `thread/revert` so tool outputs and KV prompt cache stay intact.
+//   - Fork sets `codex_fork_from_sid` (+ `codex_fork_last_turn_id` when known). On the fork's
+//     first turn, `codex_server.odin` calls `thread/fork` (with `lastTurnId` when recorded, or
+//     trims trailing turns on the new fork), keeping the parent untouched.
+// If any native revert or fork call fails, `codex_server.odin` falls back to a fresh session with
+// the handoff transcript so a turn never gets stuck.
+//
+// Other agents, remote sessions, and cuts before the first Codex reply start a fresh CLI session
+// that receives the kept history as a handoff transcript (build_effective_prompt). Before an
+// in-place rewind the full thread is pushed onto the closed-thread undo stack, so ⌘⇧T brings the
+// old branch back as its own thread.
 
 import "core:encoding/json"
 import "core:fmt"
@@ -28,12 +38,13 @@ Branch_Mode :: enum u8 {
 
 store_message_clone :: proc(m: ^Store_Message) -> Store_Message {
 	c := Store_Message{
-		from_user   = m.from_user,
-		model_id    = strings.clone(m.model_id),
-		text        = strings.clone(m.text),
-		started_at  = m.started_at,
-		worked_secs = m.worked_secs,
-		mention     = Message_Mention_Info{
+		from_user     = m.from_user,
+		model_id      = strings.clone(m.model_id),
+		text          = strings.clone(m.text),
+		started_at    = m.started_at,
+		worked_secs   = m.worked_secs,
+		codex_turn_id = strings.clone(m.codex_turn_id),
+		mention       = Message_Mention_Info{
 			sender_model_id  = strings.clone(m.mention.sender_model_id),
 			target_model_id  = strings.clone(m.mention.target_model_id),
 			reply_to_sender  = strings.clone(m.mention.reply_to_sender),
@@ -75,8 +86,105 @@ store_thread_branch_clone :: proc(src: ^Store_Thread, keep: int, new_id, title: 
 	if sid, prov := fork_native_sid_with_provider(src, k); len(sid) > 0 {
 		t.fork_from_sid = strings.clone(sid)
 		t.last_provider = prov
+	} else if csid, last_tid, rev := codex_fork_native(src, k); len(csid) > 0 {
+		t.codex_fork_from_sid = strings.clone(csid)
+		t.codex_fork_last_turn_id = strings.clone(last_tid)
+		t.codex_revert_turns = rev
+		t.last_provider = .Codex
 	}
 	return t
+}
+
+@(private = "file")
+msg_is_codex_reply :: proc(m: ^Store_Message, fallback_provider: Maybe(Agent_Provider)) -> bool {
+	if m.from_user || m.mention.is_cross_agent do return false
+	if len(m.codex_turn_id) > 0 do return true
+	if len(m.model_id) > 0 do return model_spec_by_id(m.model_id).provider == .Codex
+	if p, ok := fallback_provider.?; ok do return p == .Codex
+	return false
+}
+
+@(private = "file")
+codex_count_turns :: proc(msgs: []Store_Message, fallback_provider: Maybe(Agent_Provider)) -> int {
+	n := 0
+	for &m in msgs {
+		if !msg_is_codex_reply(&m, fallback_provider) do continue
+		if len(m.codex_turn_id) > 0 || len(strings.trim_space(m.text)) > 0 || len(m.steps) > 0 do n += 1
+	}
+	return n
+}
+
+codex_revert_clear :: proc(th: ^Store_Thread) {
+	delete(th.codex_revert_to_turn_id)
+	th.codex_revert_to_turn_id = ""
+	th.codex_revert_turns = 0
+}
+
+codex_fork_forget :: proc(th: ^Store_Thread) {
+	delete(th.codex_fork_from_sid)
+	th.codex_fork_from_sid = ""
+	delete(th.codex_fork_last_turn_id)
+	th.codex_fork_last_turn_id = ""
+}
+
+// The Codex thread a copy of messages[:keep] can natively branch off via `thread/fork`.
+// With a recorded `codex_turn_id`, `lastTurnId` pins the fork point anywhere in the thread.
+// Without one (pre-upgrade threads), `revert_turns` trims trailing turns on the new fork.
+codex_fork_native :: proc(src: ^Store_Thread, keep: int) -> (sid, last_turn_id: string, revert_turns: int) {
+	if keep <= 0 || keep > len(src.messages) || len(src.host) > 0 || src.running do return "", "", 0
+	last := &src.messages[keep - 1]
+	if !msg_is_codex_reply(last, src.last_provider) do return "", "", 0
+	src_sid := len(src.codex_sid) > 0 ? src.codex_sid : src.codex_fork_from_sid
+	if len(src_sid) == 0 do return "", "", 0
+	if len(last.codex_turn_id) > 0 do return src_sid, last.codex_turn_id, 0
+	dropped := keep < len(src.messages) ? codex_count_turns(src.messages[keep:], src.last_provider) : 0
+	if len(src.codex_sid) > 0 do return src_sid, "", src.codex_revert_turns + dropped
+	if len(src.codex_fork_last_turn_id) > 0 {
+		if keep == len(src.messages) do return src_sid, src.codex_fork_last_turn_id, src.codex_revert_turns
+		return "", "", 0
+	}
+	return src_sid, "", src.codex_revert_turns + dropped
+}
+
+// Codex thread `sid` is about to take another turn: unpinned forks (no `lastTurnId`) would carry
+// the new turn too, so they fall back to handoff. Pinned forks (`lastTurnId`) stay valid.
+codex_fork_parent_moves_on :: proc(d: ^Daemon, sid: string) {
+	if len(sid) == 0 do return
+	for &t in d.state.threads {
+		if t.codex_fork_from_sid == sid && len(t.codex_fork_last_turn_id) == 0 {
+			codex_fork_forget(&t)
+			if len(t.codex_sid) == 0 do codex_revert_clear(&t)
+		}
+	}
+	for &u in d.closed_undo {
+		if u.thread.codex_fork_from_sid == sid && len(u.thread.codex_fork_last_turn_id) == 0 {
+			codex_fork_forget(&u.thread)
+			if len(u.thread.codex_sid) == 0 do codex_revert_clear(&u.thread)
+		}
+	}
+}
+
+// Codex thread `sid` was rewound in place: any waiting fork whose target turn was dropped (or
+// unpinned) can no longer fork off `sid` after `thread/revert` deletes those turns.
+codex_fork_parent_rewound :: proc(d: ^Daemon, sid: string, kept: []Store_Message) {
+	if len(sid) == 0 do return
+	has_turn :: proc(msgs: []Store_Message, tid: string) -> bool {
+		if len(tid) == 0 do return false
+		for &m in msgs do if m.codex_turn_id == tid do return true
+		return false
+	}
+	for &t in d.state.threads {
+		if t.codex_fork_from_sid == sid && !has_turn(kept, t.codex_fork_last_turn_id) {
+			codex_fork_forget(&t)
+			if len(t.codex_sid) == 0 do codex_revert_clear(&t)
+		}
+	}
+	for &u in d.closed_undo {
+		if u.thread.codex_fork_from_sid == sid && !has_turn(kept, u.thread.codex_fork_last_turn_id) {
+			codex_fork_forget(&u.thread)
+			if len(u.thread.codex_sid) == 0 do codex_revert_clear(&u.thread)
+		}
+	}
 }
 
 // The Claude or Gemini conversation a copy of messages[:keep] can branch off: only one that ends
@@ -124,18 +232,54 @@ fork_parent_gone :: proc(th: ^Store_Thread, err: string) {
 	if len(th.fork_from_sid) > 0 && strings.contains(err, "No conversation found") do fork_forget(th)
 }
 
-// Drops messages[keep:] and every native session id (the CLI session still holds the dropped turns).
+// Drops messages[keep:] and drops non-Codex native session ids. For a local Codex thread rewound
+// onto an earlier Codex reply, keeps `codex_sid` (or pending `codex_fork_from_sid`) and records
+// the pending native revert boundary so `codex_server.odin` calls `thread/revert` on next resume.
 store_thread_rewind :: proc(t: ^Store_Thread, keep: int) {
-	k := clamp(keep, 0, len(t.messages))
-	for i in k ..< len(t.messages) do store_message_destroy(&t.messages[i])
+	orig_len := len(t.messages)
+	k := clamp(keep, 0, orig_len)
+	keep_codex_sid := len(t.host) == 0 && len(t.codex_sid) > 0 && k > 0 && msg_is_codex_reply(&t.messages[k - 1], t.last_provider)
+	keep_codex_fork := !keep_codex_sid && len(t.host) == 0 && len(t.codex_fork_from_sid) > 0 && k > 0 && msg_is_codex_reply(&t.messages[k - 1], t.last_provider)
+	dropped_codex := k < orig_len ? codex_count_turns(t.messages[k:], t.last_provider) : 0
+	kept_tid := k > 0 ? strings.clone(t.messages[k - 1].codex_turn_id, context.temp_allocator) : ""
+
+	for i in k ..< orig_len do store_message_destroy(&t.messages[i])
 	resize(&t.messages, k)
 	delete(t.claude_sid); t.claude_sid = ""
 	fork_forget(t)
-	delete(t.codex_sid); t.codex_sid = ""
 	delete(t.gemini_sid); t.gemini_sid = ""
 	delete(t.grok_sid); t.grok_sid = ""
 	delete(t.acp_sid); t.acp_sid = ""
-	t.last_provider = nil
+	switch {
+	case keep_codex_sid:
+		codex_fork_forget(t)
+		t.last_provider = .Codex
+		if k < orig_len {
+			delete(t.codex_revert_to_turn_id)
+			t.codex_revert_to_turn_id = len(kept_tid) > 0 ? strings.clone(kept_tid) : ""
+			t.codex_revert_turns += dropped_codex
+		}
+	case keep_codex_fork:
+		t.last_provider = .Codex
+		if k < orig_len {
+			if len(kept_tid) > 0 {
+				delete(t.codex_fork_last_turn_id)
+				t.codex_fork_last_turn_id = strings.clone(kept_tid)
+				codex_revert_clear(t)
+			} else if len(t.codex_fork_last_turn_id) > 0 {
+				codex_fork_forget(t)
+				codex_revert_clear(t)
+				t.last_provider = nil
+			} else {
+				t.codex_revert_turns += dropped_codex
+			}
+		}
+	case:
+		delete(t.codex_sid); t.codex_sid = ""
+		codex_revert_clear(t)
+		codex_fork_forget(t)
+		t.last_provider = nil
+	}
 	delete(t.last_error); t.last_error = ""
 	t.auto = {}
 	t.parent_synced_msg_count = min(t.parent_synced_msg_count, k)
@@ -196,7 +340,9 @@ daemon_handle_branch_thread :: proc(d: ^Daemon, obj: json.Object) {
 	src := &d.state.threads[tidx]
 	if src.running || t3_has_it(d, src) do return // never rewrite a live turn
 	if ji := daemon_find_job(d, src.id); ji >= 0 {
-		if d.jobs[ji].live.warm && d.jobs[ji].live.idle && !live_may_lose(src, &d.jobs[ji]) {
+		j := &d.jobs[ji]
+		can_supersede := j.live.idle && !live_may_lose(src, j) && (j.live.warm || (j.codex != nil && j.codex.sample_id > 0 && !codex_server_holds_open(j)))
+		if can_supersede {
 			_ = daemon_supersede_active_job(d, src.id)
 		} else {
 			return
@@ -227,6 +373,13 @@ daemon_handle_branch_thread :: proc(d: ^Daemon, obj: json.Object) {
 		d.next_seq += 1
 		snap_id := fmt.tprintf("%s-b%d", src.id, d.next_seq)
 		snap := store_thread_branch_clone(src, len(src.messages), snap_id, fmt.tprintf("%s (before edit)", len(src.title) > 0 ? src.title : "Untitled"))
+		// `src.codex_sid` is about to be reverted in place: the pre-rewind undo snapshot must not
+		// lazily fork off it later (those trailing turns will be gone).
+		if len(src.codex_sid) > 0 && snap.codex_fork_from_sid == src.codex_sid {
+			codex_fork_forget(&snap)
+			codex_revert_clear(&snap)
+			snap.last_provider = nil
+		}
 		if len(d.closed_undo) >= 16 {
 			store_thread_destroy(&d.closed_undo[0].thread)
 			ordered_remove(&d.closed_undo, 0)
@@ -244,6 +397,7 @@ daemon_handle_branch_thread :: proc(d: ^Daemon, obj: json.Object) {
 		} else {
 			store_thread_rewind(src, keep)
 		}
+		if len(src.codex_sid) > 0 do codex_fork_parent_rewound(d, src.codex_sid, src.messages[:])
 		branch_clamp_children_sync(&d.state, src.id, keep)
 	}
 
@@ -392,4 +546,120 @@ test_branch_rewind_truncates_and_drops_sessions :: proc(t: ^testing.T) {
 	p := build_effective_prompt(&th, .Claude, "again", context.temp_allocator)
 	testing.expect_value(t, p, "again") // empty history: plain prompt, fresh session
 	delete(p, context.temp_allocator)
+}
+
+@(private = "file")
+branch_codex_test_thread :: proc() -> Store_Thread {
+	t := Store_Thread{id = strings.clone("t-cx-1"), title = strings.clone("Codex chat"), cwd = strings.clone("/tmp/x"), model_id = strings.clone("codex")}
+	t.codex_sid = strings.clone("thr-1")
+	t.last_provider = .Codex
+	turns := [3][3]string{
+		{"first prompt", "first reply", "turn-1"},
+		{"second prompt", "second reply", "turn-2"},
+		{"third prompt", "third reply", "turn-3"},
+	}
+	for row, i in turns {
+		append(&t.messages, Store_Message{from_user = true, text = strings.clone(row[0]), model_id = strings.clone("codex"), started_at = i64(1000 + i * 2)})
+		append(&t.messages, Store_Message{from_user = false, text = strings.clone(row[1]), model_id = strings.clone("codex"), codex_turn_id = strings.clone(row[2]), started_at = i64(1001 + i * 2)})
+	}
+	return t
+}
+
+@(test)
+test_branch_codex_rewind_preserves_session_and_tracks_revert :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	th := branch_codex_test_thread()
+	defer store_thread_destroy(&th)
+
+	// Rewind to before 3rd prompt (keep 4): keeps codex_sid and records kept turn-2 + 1 dropped turn.
+	store_thread_rewind(&th, 4)
+	testing.expect_value(t, len(th.messages), 4)
+	testing.expect_value(t, th.codex_sid, "thr-1")
+	testing.expect_value(t, th.last_provider, Agent_Provider.Codex)
+	testing.expect_value(t, th.codex_revert_to_turn_id, "turn-2")
+	testing.expect_value(t, th.codex_revert_turns, 1)
+	// Next turn sends only the edited prompt (no 24 KB handoff!).
+	testing.expect_value(t, build_effective_prompt(&th, .Codex, "third edited", context.temp_allocator), "third edited")
+
+	// Consecutive rewind before a turn runs: updates kept turn to turn-1 and accumulates count to 2.
+	store_thread_rewind(&th, 2)
+	testing.expect_value(t, len(th.messages), 2)
+	testing.expect_value(t, th.codex_sid, "thr-1")
+	testing.expect_value(t, th.codex_revert_to_turn_id, "turn-1")
+	testing.expect_value(t, th.codex_revert_turns, 2)
+
+	// Rewind to keep=0 drops codex_sid cleanly (nothing kept to preserve).
+	store_thread_rewind(&th, 0)
+	testing.expect_value(t, th.codex_sid, "")
+	testing.expect_value(t, th.codex_revert_to_turn_id, "")
+	testing.expect_value(t, th.codex_revert_turns, 0)
+	testing.expect_value(t, th.last_provider, nil)
+
+	// Remote Codex thread drops codex_sid (remote runs codex exec, not app-server).
+	remote := branch_codex_test_thread()
+	defer store_thread_destroy(&remote)
+	remote.host = strings.clone("devbox")
+	store_thread_rewind(&remote, 4)
+	testing.expect_value(t, remote.codex_sid, "")
+	testing.expect_value(t, remote.codex_revert_to_turn_id, "")
+	testing.expect_value(t, remote.codex_revert_turns, 0)
+
+	// Mixed provider: rewinding onto a Claude reply drops codex_sid.
+	mixed := branch_codex_test_thread()
+	defer store_thread_destroy(&mixed)
+	delete(mixed.messages[1].model_id); mixed.messages[1].model_id = strings.clone("claude-opus-5-5")
+	delete(mixed.messages[1].codex_turn_id); mixed.messages[1].codex_turn_id = ""
+	store_thread_rewind(&mixed, 2)
+	testing.expect_value(t, mixed.codex_sid, "")
+	testing.expect_value(t, mixed.codex_revert_to_turn_id, "")
+}
+
+@(test)
+test_branch_codex_fork_native_and_invalidation :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	src := branch_codex_test_thread()
+	defer store_thread_destroy(&src)
+
+	// Mid-thread fork pins lastTurnId to turn-2 without copying codex_sid.
+	mid := store_thread_branch_clone(&src, 4, "t-fork-mid", "Codex chat (fork)")
+	defer store_thread_destroy(&mid)
+	testing.expect_value(t, mid.codex_sid, "")
+	testing.expect_value(t, mid.codex_fork_from_sid, "thr-1")
+	testing.expect_value(t, mid.codex_fork_last_turn_id, "turn-2")
+	testing.expect_value(t, mid.codex_revert_turns, 0)
+	testing.expect_value(t, mid.last_provider, Agent_Provider.Codex)
+	testing.expect_value(t, build_effective_prompt(&mid, .Codex, "branch question", context.temp_allocator), "branch question")
+	// Rewinding a pending fork further updates its pinned lastTurnId.
+	store_thread_rewind(&mid, 2)
+	testing.expect_value(t, mid.codex_fork_from_sid, "thr-1")
+	testing.expect_value(t, mid.codex_fork_last_turn_id, "turn-1")
+
+	// Legacy thread without recorded turn IDs records rollback count for the fork.
+	legacy := branch_codex_test_thread()
+	defer store_thread_destroy(&legacy)
+	for &m in legacy.messages {
+		delete(m.codex_turn_id)
+		m.codex_turn_id = ""
+	}
+	lf := store_thread_branch_clone(&legacy, 4, "t-fork-leg", "Legacy (fork)")
+	defer store_thread_destroy(&lf)
+	testing.expect_value(t, lf.codex_fork_from_sid, "thr-1")
+	testing.expect_value(t, lf.codex_fork_last_turn_id, "")
+	testing.expect_value(t, lf.codex_revert_turns, 1)
+
+	// Parent moving on invalidates unpinned forks but keeps pinned forks intact.
+	d: Daemon
+	store_state_init(&d.state)
+	defer store_state_destroy(&d.state)
+	append(&d.state.threads, store_thread_branch_clone(&src, 4, "t-p1", "pinned"))
+	append(&d.state.threads, store_thread_branch_clone(&legacy, 6, "t-u1", "unpinned"))
+	codex_fork_parent_moves_on(&d, "thr-1")
+	testing.expect_value(t, d.state.threads[0].codex_fork_from_sid, "thr-1")
+	testing.expect_value(t, d.state.threads[0].codex_fork_last_turn_id, "turn-2")
+	testing.expect_value(t, d.state.threads[1].codex_fork_from_sid, "")
+
+	// Parent rewinding past turn-2 invalidates the fork pinned to turn-2.
+	codex_fork_parent_rewound(&d, "thr-1", src.messages[:2])
+	testing.expect_value(t, d.state.threads[0].codex_fork_from_sid, "")
+	testing.expect_value(t, d.state.threads[0].codex_fork_last_turn_id, "")
 }

@@ -1,5 +1,6 @@
 package diri
 
+import "base:runtime"
 import "core:encoding/json"
 import "core:fmt"
 import "core:os"
@@ -330,6 +331,14 @@ test_codex_server_handoff_roundtrip :: proc(t: ^testing.T) {
 	r.turn_id = strings.clone("turn-3")
 	r.next_id = 7
 	r.has_plan_mode, r.prepare_id, r.turn_wait = true, 6, true
+	r.fork_from_sid = strings.clone("thr-parent")
+	r.fork_last_turn_id = strings.clone("turn-1")
+	r.revert_to_turn_id = strings.clone("turn-2")
+	r.revert_before_turn_id = strings.clone("turn-3")
+	r.revert_turns = 2
+	r.revert_remaining = 1
+	r.revert_req_id = 8
+	append(&r.revert_cursors, strings.clone("off:2"), strings.clone("off:4"))
 	r.thread_collab = strings.clone("plan")
 	r.thread_model = strings.clone("gpt-5")
 	r.approved_plan = strings.clone("1. Do it")
@@ -362,6 +371,18 @@ test_codex_server_handoff_roundtrip :: proc(t: ^testing.T) {
 	testing.expect_value(t, r2.turn_id, "turn-3")
 	testing.expect_value(t, r2.next_id, 7)
 	testing.expect(t, r2.has_plan_mode && r2.turn_wait)
+	testing.expect_value(t, r2.fork_from_sid, "thr-parent")
+	testing.expect_value(t, r2.fork_last_turn_id, "turn-1")
+	testing.expect_value(t, r2.revert_to_turn_id, "turn-2")
+	testing.expect_value(t, r2.revert_before_turn_id, "turn-3")
+	testing.expect_value(t, r2.revert_turns, 2)
+	testing.expect_value(t, r2.revert_remaining, 1)
+	testing.expect_value(t, r2.revert_req_id, 8)
+	testing.expect_value(t, len(r2.revert_cursors), 2)
+	if len(r2.revert_cursors) == 2 {
+		testing.expect_value(t, r2.revert_cursors[0], "off:2")
+		testing.expect_value(t, r2.revert_cursors[1], "off:4")
+	}
 	testing.expect_value(t, r2.prepare_id, 6)
 	testing.expect_value(t, r2.thread_collab, "plan")
 	testing.expect_value(t, r2.thread_model, "gpt-5")
@@ -1288,4 +1309,638 @@ test_codex_server_model_rerouted :: proc(t: ^testing.T) {
 	sb := strings.builder_make(context.temp_allocator)
 	store_message_write_json(&sb, &th.messages[1])
 	testing.expect(t, strings.contains(strings.to_string(sb), `"model_id":"gpt-6.2-sol"`), strings.to_string(sb))
+}
+
+// ── Native thread/revert and thread/fork ─────────────────────────────────────
+
+// Runs a turn on a chosen thread index (not only threads[0]) against the fake app-server.
+@(private = "file")
+cxt_turn_at :: proc(t: ^testing.T, d: ^Daemon, tidx: int, dir, prompt: string) {
+	th := &d.state.threads[tidx]
+	spec := model_spec_by_id(th.model_id)
+	fresh := acp_launch_prepare(th, spec, prompt, nil)
+	effective := build_effective_prompt(th, .Codex, prompt, context.temp_allocator)
+	append(&th.messages, Store_Message{from_user = true, model_id = strings.clone(th.model_id), text = strings.clone(prompt)})
+	append(&th.messages, Store_Message{model_id = strings.clone(th.model_id), text = strings.clone("")})
+	th.running = true
+	argv := codex_server_argv(nil, th.perm_mode)
+	argv[0] = strings.clone_to_cstring(fmt.tprintf("%s/codex", dir), context.temp_allocator)
+	pid, in_fd, out_fd, err_fd: i32 = -1, -1, -1, -1
+	testing.expect_value(t, diri_proc_spawn_argv_stdin(raw_data(argv), "", &pid, &in_fd, &out_fd, &err_fd), 0)
+	append(&d.jobs, Daemon_Job{thread_id = strings.clone(th.id), msg_idx = len(th.messages) - 1, provider = .Codex, model_id = strings.clone(th.model_id), pid = pid, stdout_fd = out_fd, stderr_fd = err_fd, stdin_fd = in_fd, started_at = diri_now_unix()})
+	codex_server_job_begin(d, &d.jobs[len(d.jobs) - 1], spec, effective, fresh, th.cwd, nil, th.perm_mode)
+}
+
+// Rewinding a Codex thread keeps codex_sid, locates beforeTurnId via thread/turns/list, calls
+// thread/revert, and sends the edited prompt directly on the same native thread without handoff.
+@(test)
+test_codex_server_native_revert_and_turn_ids :: proc(t: ^testing.T) {
+	when ODIN_OS == .Windows do return
+	defer free_all(context.temp_allocator)
+	dir, log := cxt_setup("revert")
+	defer os.remove_all(dir)
+	d: Daemon
+	cxt_daemon(&d, dir, .Auto_Edit)
+	defer cxt_cleanup(&d)
+
+	cxt_turn(t, &d, dir, "one")
+	testing.expect(t, cxt_pump(&d, nil), "turn 1")
+	cxt_turn(t, &d, dir, "two")
+	testing.expect(t, cxt_pump(&d, nil), "turn 2")
+	cxt_turn(t, &d, dir, "three")
+	testing.expect(t, cxt_pump(&d, nil), "turn 3")
+
+	th := &d.state.threads[0]
+	testing.expect_value(t, th.codex_sid, "thr-1")
+	testing.expect_value(t, th.messages[1].codex_turn_id, "turn-1")
+	testing.expect_value(t, th.messages[3].codex_turn_id, "turn-2")
+	testing.expect_value(t, th.messages[5].codex_turn_id, "turn-3")
+
+	// Edit/retry prompt 2 (keep 2: keep turn-1, drop turn-2 and turn-3).
+	store_thread_rewind(th, 2)
+	testing.expect_value(t, th.codex_sid, "thr-1")
+	testing.expect_value(t, th.codex_revert_to_turn_id, "turn-1")
+	testing.expect_value(t, th.codex_revert_turns, 2)
+
+	// Persist and reload through state.json before running the reverted turn.
+	state_path := fmt.tprintf("%s/state.json", dir)
+	testing.expect(t, store_state_save_atomic(state_path, &d.state), "save state")
+	reloaded: Store_State
+	defer store_state_destroy(&reloaded)
+	testing.expect(t, store_state_load(state_path, &reloaded), "load state")
+	testing.expect_value(t, reloaded.threads[0].codex_sid, "thr-1")
+	testing.expect_value(t, reloaded.threads[0].codex_revert_to_turn_id, "turn-1")
+	testing.expect_value(t, reloaded.threads[0].codex_revert_turns, 2)
+	testing.expect_value(t, reloaded.threads[0].messages[1].codex_turn_id, "turn-1")
+
+	// Next turn resumes thr-1, reverts before turn-2, and sends only the new prompt (no handoff).
+	cxt_turn(t, &d, dir, "history? two-edited")
+	testing.expect(t, cxt_pump(&d, nil), "reverted turn finishes")
+	th = &d.state.threads[0]
+	testing.expect_value(t, th.last_error, "")
+	testing.expect_value(t, th.codex_sid, "thr-1")
+	testing.expect_value(t, th.codex_revert_to_turn_id, "")
+	testing.expect_value(t, th.codex_revert_turns, 0)
+	testing.expect_value(t, th.messages[3].text, "History:[turn-1] Got: history? two-edited")
+	testing.expect_value(t, th.messages[3].codex_turn_id, "turn-4")
+
+	lists := cxt_requests(log, "thread/turns/list")
+	reverts := cxt_requests(log, "thread/revert")
+	starts := cxt_requests(log, "thread/start")
+	turns := cxt_requests(log, "turn/start")
+	testing.expect_value(t, len(starts), 1) // same native thread, never restarted
+	testing.expect_value(t, len(lists), 1)
+	if len(lists) == 1 {
+		lp := cxt_params(lists[0])
+		testing.expect_value(t, json_obj_str(lp, "threadId", ""), "thr-1")
+		testing.expect_value(t, json_obj_str(lp, "sortDirection", ""), "desc")
+		testing.expect_value(t, json_obj_str(lp, "itemsView", ""), "summary")
+		testing.expect_value(t, json_obj_int(lp, "limit", 0), 3) // expected(2) + 1
+	}
+	testing.expect_value(t, len(reverts), 1)
+	if len(reverts) == 1 {
+		rp := cxt_params(reverts[0])
+		testing.expect_value(t, json_obj_str(rp, "threadId", ""), "thr-1")
+		testing.expect_value(t, json_obj_str(rp, "beforeTurnId", ""), "turn-2")
+	}
+	if len(turns) == 4 {
+		in0, _ := cxt_params(turns[3])["input"].(json.Array)
+		if len(in0) > 0 do testing.expect_value(t, json_obj_str(in0[0].(json.Object), "text", ""), "history? two-edited")
+	}
+}
+
+// Multi-page thread/turns/list pagination finds kept_turn_id across pages, and retrying when
+// kept_turn_id is already the newest turn is an idempotent no-op (zero thread/revert calls).
+@(test)
+test_codex_server_revert_pagination_and_idempotent_retry :: proc(t: ^testing.T) {
+	when ODIN_OS == .Windows do return
+	defer free_all(context.temp_allocator)
+	dir, log := cxt_setup("revpage")
+	defer os.remove_all(dir)
+	// Force page size 2 in the fake wrapper so 6 turns require 3 pages.
+	wrapper := fmt.tprintf("%s/codex", dir)
+	script := fmt.tprintf("%s/fake_codex_app_server.py", dir)
+	_ = os.write_entire_file(wrapper, fmt.tprintf("#!/bin/sh\nCODEX_FAKE_PAGE_SIZE=2 CODEX_FAKE_LOG='%s' exec /usr/bin/python3 '%s'\n", log, script))
+	_ = os.chmod(wrapper, os.Permissions_Read_All + os.Permissions_Execute_All + {.Write_User})
+
+	d: Daemon
+	cxt_daemon(&d, dir, .Auto_Edit)
+	defer cxt_cleanup(&d)
+
+	for i in 1 ..= 6 {
+		cxt_turn(t, &d, dir, fmt.tprintf("msg-%d", i))
+		testing.expect(t, cxt_pump(&d, nil), "turn finishes")
+	}
+	th := &d.state.threads[0]
+	testing.expect_value(t, th.codex_sid, "thr-1")
+	testing.expect_value(t, th.messages[1].codex_turn_id, "turn-1")
+
+	// Rewind all the way back to turn-1 (drops turn-2..turn-6 across 3 pages of size 2).
+	store_thread_rewind(th, 2)
+	testing.expect_value(t, th.codex_revert_to_turn_id, "turn-1")
+	testing.expect_value(t, th.codex_revert_turns, 5)
+
+	cxt_turn(t, &d, dir, "history? after-paged")
+	testing.expect(t, cxt_pump(&d, nil), "paged revert turn finishes")
+	th = &d.state.threads[0]
+	testing.expect_value(t, th.last_error, "")
+	testing.expect_value(t, th.codex_sid, "thr-1")
+	testing.expect_value(t, th.messages[3].text, "History:[turn-1] Got: history? after-paged")
+	testing.expect_value(t, th.messages[3].codex_turn_id, "turn-7")
+	testing.expect_value(t, len(cxt_requests(log, "thread/turns/list")), 3) // 6 turns / 2 per page = 3 pages
+	reverts := cxt_requests(log, "thread/revert")
+	testing.expect_value(t, len(reverts), 1)
+	if len(reverts) == 1 do testing.expect_value(t, json_obj_str(cxt_params(reverts[0]), "beforeTurnId", ""), "turn-2")
+
+	// Idempotent retry: simulate pending revert pointing to turn-7, which is ALREADY newest on server.
+	th.codex_revert_to_turn_id = strings.clone("turn-7")
+	th.codex_revert_turns = 1
+	cxt_turn(t, &d, dir, "history? idempotent")
+	testing.expect(t, cxt_pump(&d, nil), "idempotent turn finishes")
+	th = &d.state.threads[0]
+	testing.expect_value(t, th.last_error, "")
+	testing.expect_value(t, th.codex_sid, "thr-1")
+	testing.expect_value(t, th.codex_revert_to_turn_id, "")
+	testing.expect_value(t, th.codex_revert_turns, 0)
+	testing.expect_value(t, th.messages[5].text, "History:[turn-1,turn-7] Got: history? idempotent")
+	// One extra list call, ZERO extra revert calls!
+	testing.expect_value(t, len(cxt_requests(log, "thread/turns/list")), 4)
+	testing.expect_value(t, len(cxt_requests(log, "thread/revert")), 1)
+}
+
+// Pre-upgrade thread without codex_turn_id on messages still reverts cleanly by turn count.
+@(test)
+test_codex_server_revert_count_fallback_legacy :: proc(t: ^testing.T) {
+	when ODIN_OS == .Windows do return
+	defer free_all(context.temp_allocator)
+	dir, log := cxt_setup("revcount")
+	defer os.remove_all(dir)
+	d: Daemon
+	cxt_daemon(&d, dir, .Auto_Edit)
+	defer cxt_cleanup(&d)
+
+	cxt_turn(t, &d, dir, "first")
+	testing.expect(t, cxt_pump(&d, nil), "turn 1")
+	cxt_turn(t, &d, dir, "second")
+	testing.expect(t, cxt_pump(&d, nil), "turn 2")
+	cxt_turn(t, &d, dir, "third")
+	testing.expect(t, cxt_pump(&d, nil), "turn 3")
+
+	th := &d.state.threads[0]
+	for &m in th.messages {
+		delete(m.codex_turn_id)
+		m.codex_turn_id = ""
+	}
+	store_thread_rewind(th, 2)
+	testing.expect_value(t, th.codex_sid, "thr-1")
+	testing.expect_value(t, th.codex_revert_to_turn_id, "")
+	testing.expect_value(t, th.codex_revert_turns, 2)
+
+	cxt_turn(t, &d, dir, "history? count-reverted")
+	testing.expect(t, cxt_pump(&d, nil), "count revert finishes")
+	th = &d.state.threads[0]
+	testing.expect_value(t, th.last_error, "")
+	testing.expect_value(t, th.codex_sid, "thr-1")
+	testing.expect_value(t, th.codex_revert_turns, 0)
+	testing.expect_value(t, th.messages[3].text, "History:[turn-1] Got: history? count-reverted")
+	testing.expect_value(t, len(cxt_requests(log, "thread/revert")), 1)
+	testing.expect_value(t, len(cxt_requests(log, "thread/start")), 1)
+}
+
+// Revert failures (RPC error, repeated pagination cursor, missing kept_turn_id, gone rollout)
+// fall back cleanly to a fresh session with handoff context so a turn never gets stuck.
+@(test)
+test_codex_server_revert_error_and_loop_fallbacks :: proc(t: ^testing.T) {
+	when ODIN_OS == .Windows do return
+	defer free_all(context.temp_allocator)
+	cases := [?][2]string{
+		{"thr-revert-fail", "turn-1"}, // thread/revert RPC error
+		{"thr-list-fail", "turn-1"},   // thread/turns/list RPC error
+		{"thr-loop-cursor", "turn-1"}, // repeated cursor loop guard
+		{"thr-missing", "turn-999"},   // kept_turn_id not found in thread
+		{"gone-99", "turn-1"},         // thread/resume fails (rollout gone)
+	}
+	for tc in cases {
+		dir, log := cxt_setup(tc[0])
+		defer os.remove_all(dir)
+		// Seed thr-revert-fail / thr-missing with two turns in the fake's state file.
+		if tc[0] == "thr-revert-fail" || tc[0] == "thr-missing" {
+			_ = os.write_entire_file(fmt.tprintf("%s.state.json", log), fmt.tprintf(`{{"threads":{{"%s":{{"turns":["turn-1","turn-2"],"next_turn":2}}}},"next_thread":0}}`, tc[0]))
+		}
+		d: Daemon
+		cxt_daemon(&d, dir, .Auto_Edit)
+		defer cxt_cleanup(&d)
+		th := &d.state.threads[0]
+		th.codex_sid = strings.clone(tc[0])
+		th.last_provider = .Codex
+		th.codex_revert_to_turn_id = strings.clone(tc[1])
+		th.codex_revert_turns = 1
+		append(&th.messages, Store_Message{from_user = true, model_id = strings.clone("codex"), text = strings.clone("Keep this context")})
+		append(&th.messages, Store_Message{model_id = strings.clone("codex"), text = strings.clone("Kept reply"), codex_turn_id = strings.clone(tc[1])})
+
+		cxt_turn(t, &d, dir, "retry prompt")
+		testing.expectf(t, cxt_pump(&d, nil, 15_000), "%s: fallback turn finishes", tc[0])
+		th = &d.state.threads[0]
+		testing.expectf(t, len(th.last_error) == 0, "%s: no error, got %q", tc[0], th.last_error)
+		testing.expectf(t, th.codex_sid != tc[0] && len(th.codex_sid) > 0, "%s: switched to fresh thread, got %q", tc[0], th.codex_sid)
+		testing.expect_value(t, th.codex_revert_to_turn_id, "")
+		testing.expect_value(t, th.codex_revert_turns, 0)
+		testing.expect_value(t, th.messages[3].text, "Got: retry prompt")
+		wire := cxt_read(log)
+		testing.expectf(t, strings.contains(wire, `"method":"thread/start"`), "%s: fell back to thread/start", tc[0])
+		testing.expectf(t, strings.contains(wire, "Keep this context"), "%s: fresh thread got handoff history", tc[0])
+		if tc[0] == "thr-loop-cursor" {
+			// Stopped immediately on repeated cursor instead of looping forever.
+			testing.expect_value(t, len(cxt_requests(log, "thread/turns/list")), 2)
+		}
+	}
+}
+
+// Native thread/fork for mode:"fork": forks mid-thread via lastTurnId without touching the parent,
+// trims legacy forks via thread/revert on the new thread, and falls back to handoff on error.
+@(test)
+test_codex_server_native_fork_and_fallback :: proc(t: ^testing.T) {
+	when ODIN_OS == .Windows do return
+	defer free_all(context.temp_allocator)
+	dir, log := cxt_setup("fork")
+	defer os.remove_all(dir)
+	d: Daemon
+	cxt_daemon(&d, dir, .Auto_Edit)
+	defer cxt_cleanup(&d)
+
+	cxt_turn(t, &d, dir, "first")
+	testing.expect(t, cxt_pump(&d, nil), "turn 1")
+	cxt_turn(t, &d, dir, "second")
+	testing.expect(t, cxt_pump(&d, nil), "turn 2")
+	testing.expect_value(t, d.state.threads[0].codex_sid, "thr-1")
+
+	// Fork mid-thread at keep=2 (through turn-1).
+	nt := store_thread_branch_clone(&d.state.threads[0], 2, "t-fork", "Codex (fork)")
+	append(&d.state.threads, nt)
+	testing.expect_value(t, d.state.threads[1].codex_sid, "")
+	testing.expect_value(t, d.state.threads[1].codex_fork_from_sid, "thr-1")
+	testing.expect_value(t, d.state.threads[1].codex_fork_last_turn_id, "turn-1")
+
+	cxt_turn_at(t, &d, 1, dir, "history? forked-q")
+	testing.expect(t, cxt_pump(&d, nil), "fork turn finishes")
+	ft := &d.state.threads[1]
+	testing.expect_value(t, ft.last_error, "")
+	testing.expect(t, len(ft.codex_sid) > 0 && ft.codex_sid != "thr-1", "fork got its own thread id")
+	testing.expect_value(t, ft.codex_fork_from_sid, "")
+	testing.expect_value(t, ft.codex_fork_last_turn_id, "")
+	testing.expect_value(t, ft.messages[3].text, "History:[turn-1] Got: history? forked-q")
+	forks := cxt_requests(log, "thread/fork")
+	testing.expect_value(t, len(forks), 1)
+	if len(forks) == 1 {
+		fp := cxt_params(forks[0])
+		testing.expect_value(t, json_obj_str(fp, "threadId", ""), "thr-1")
+		testing.expect_value(t, json_obj_str(fp, "lastTurnId", ""), "turn-1")
+		testing.expect(t, json_obj_bool(fp, "excludeTurns", false), "excludeTurns")
+	}
+	// Parent still has both turn-1 and turn-2 untouched!
+	cxt_turn_at(t, &d, 0, dir, "history? parent-still-intact")
+	testing.expect(t, cxt_pump(&d, nil), "parent turn finishes")
+	testing.expect_value(t, d.state.threads[0].messages[5].text, "History:[turn-1,turn-2] Got: history? parent-still-intact")
+
+	// Legacy mid-thread fork without recorded codex_turn_id: thread/fork then thread/revert on the fork.
+	legacy_src := store_thread_branch_clone(&d.state.threads[0], 4, "t-leg-src", "Legacy src")
+	legacy_src.codex_sid = strings.clone("thr-1")
+	for &m in legacy_src.messages {
+		delete(m.codex_turn_id)
+		m.codex_turn_id = ""
+	}
+	leg_idx := len(d.state.threads)
+	leg_fork := store_thread_branch_clone(&legacy_src, 2, "t-leg-fork", "Legacy (fork)")
+	store_thread_destroy(&legacy_src)
+	testing.expect_value(t, leg_fork.codex_fork_from_sid, "thr-1")
+	testing.expect_value(t, leg_fork.codex_fork_last_turn_id, "")
+	testing.expect_value(t, leg_fork.codex_revert_turns, 1)
+	append(&d.state.threads, leg_fork)
+	cxt_turn_at(t, &d, leg_idx, dir, "history? legacy-fork-trimmed")
+	testing.expect(t, cxt_pump(&d, nil), "legacy fork turn finishes")
+	lf := &d.state.threads[leg_idx]
+	testing.expect_value(t, lf.last_error, "")
+	testing.expect(t, len(lf.codex_sid) > 0 && lf.codex_sid != "thr-1")
+	testing.expect_value(t, lf.codex_fork_from_sid, "")
+	testing.expect_value(t, lf.codex_revert_turns, 0)
+	// thr-1 had [turn-1, turn-2, turn-3]; trimming 1 turn on the fork leaves [turn-1, turn-2].
+	testing.expect_value(t, lf.messages[3].text, "History:[turn-1,turn-2] Got: history? legacy-fork-trimmed")
+
+	// Fallback when thread/fork fails or echoes parent id.
+	for bad_sid in ([2]string{"thr-fork-fail", "thr-fork-same"}) {
+		idx := len(d.state.threads)
+		bad := Store_Thread{
+			id = strings.clone(fmt.tprintf("t-%s", bad_sid)), title = strings.clone("Bad fork"),
+			cwd = strings.clone(dir), model_id = strings.clone("codex"), group_idx = -1,
+			perm_mode = .Auto_Edit, last_provider = .Codex,
+			codex_fork_from_sid = strings.clone(bad_sid), codex_fork_last_turn_id = strings.clone("turn-1"),
+		}
+		append(&bad.messages, Store_Message{from_user = true, model_id = strings.clone("codex"), text = strings.clone("Fork context")})
+		append(&bad.messages, Store_Message{model_id = strings.clone("codex"), text = strings.clone("Fork reply"), codex_turn_id = strings.clone("turn-1")})
+		append(&d.state.threads, bad)
+		cxt_turn_at(t, &d, idx, dir, "after-fail")
+		testing.expect(t, cxt_pump(&d, nil), "fork fallback finishes")
+		res := &d.state.threads[idx]
+		testing.expect_value(t, res.last_error, "")
+		testing.expect(t, len(res.codex_sid) > 0 && res.codex_sid != bad_sid, "got fresh thread id")
+		testing.expect_value(t, res.codex_fork_from_sid, "")
+		testing.expect_value(t, res.codex_fork_last_turn_id, "")
+		testing.expect_value(t, res.messages[3].text, "Got: after-fail")
+		testing.expect(t, strings.contains(cxt_read(log), "Fork context"), "fallback carried handoff context")
+	}
+}
+
+// End-to-end daemon `branch_thread` op for both rewind (edit/retry) and fork on a Codex thread,
+// verifying undo snapshot isolation and native Codex session preservation through daemon_launch_thread_turn.
+@(test)
+test_codex_server_branch_thread_op_end_to_end :: proc(t: ^testing.T) {
+	when ODIN_OS == .Windows do return
+	defer free_all(context.temp_allocator)
+	dir, log := cxt_setup("branchop")
+	defer os.remove_all(dir)
+	acp_test_lock_dirs(dir)
+	defer acp_test_unlock_dirs()
+	g_ask_agent_bin_override[.Codex] = fmt.tprintf("%s/codex", dir)
+	defer g_ask_agent_bin_override[.Codex] = ""
+
+	d: Daemon
+	cxt_daemon(&d, dir, .Auto_Edit)
+	defer {
+		for &u in d.closed_undo do store_thread_destroy(&u.thread)
+		delete(d.closed_undo)
+		cxt_cleanup(&d)
+	}
+
+	cxt_turn(t, &d, dir, "first")
+	testing.expect(t, cxt_pump(&d, nil), "turn 1")
+	cxt_turn(t, &d, dir, "second")
+	testing.expect(t, cxt_pump(&d, nil), "turn 2")
+	testing.expect_value(t, d.state.threads[0].codex_sid, "thr-1")
+	testing.expect_value(t, d.state.threads[0].messages[1].codex_turn_id, "turn-1")
+	testing.expect_value(t, d.state.threads[0].messages[3].codex_turn_id, "turn-2")
+
+	// Daemon op: branch_thread rewind (edit turn 2 in place).
+	daemon_handle_client_line(&d, -1, `{"op":"branch_thread","thread_id":"t-cx","mode":"rewind","keep":2,"prompt":"history? edited-2","model_id":"codex"}`)
+	testing.expect_value(t, len(d.closed_undo), 1)
+	if len(d.closed_undo) == 1 {
+		// Pre-rewind undo snapshot must NOT lazily fork off the reverted thr-1.
+		testing.expect_value(t, d.closed_undo[0].thread.codex_fork_from_sid, "")
+		testing.expect_value(t, d.closed_undo[0].thread.codex_sid, "")
+	}
+	testing.expect(t, cxt_pump(&d, nil), "branch_thread rewind turn finishes")
+	th := &d.state.threads[0]
+	testing.expect_value(t, th.last_error, "")
+	testing.expect_value(t, th.codex_sid, "thr-1")
+	testing.expect_value(t, th.codex_revert_to_turn_id, "")
+	testing.expect_value(t, th.codex_revert_turns, 0)
+	testing.expect_value(t, th.messages[3].text, "History:[turn-1] Got: history? edited-2")
+	testing.expect_value(t, th.messages[3].codex_turn_id, "turn-3")
+	testing.expect_value(t, len(cxt_requests(log, "thread/revert")), 1)
+	testing.expect_value(t, len(cxt_requests(log, "thread/start")), 1)
+
+	// Daemon op: branch_thread fork at keep=4 (pinned to turn-3) and send immediately.
+	daemon_handle_client_line(&d, -1, `{"op":"branch_thread","thread_id":"t-cx","mode":"fork","keep":4,"new_thread_id":"t-cx-fork","prompt":"history? fork-q","model_id":"codex"}`)
+	testing.expect(t, cxt_pump(&d, nil), "branch_thread fork turn finishes")
+	fi := store_find_thread(&d.state, "t-cx-fork")
+	if !testing.expect(t, fi >= 0, "forked thread created") do return
+	ft := &d.state.threads[fi]
+	testing.expect_value(t, ft.last_error, "")
+	testing.expect(t, len(ft.codex_sid) > 0 && ft.codex_sid != "thr-1", "fork got new native codex thread")
+	testing.expect_value(t, ft.codex_fork_from_sid, "")
+	testing.expect_value(t, ft.messages[5].text, "History:[turn-1,turn-3] Got: history? fork-q")
+	testing.expect_value(t, len(cxt_requests(log, "thread/fork")), 1)
+}
+
+// Writer-lock conflict on thread/resume (e.g. a superseded app-server releasing its lock) retries
+// cleanly and completes native thread/revert without falling back to a fresh session; also verifies
+// branch_thread supersedes an idle thread/sample job instead of dropping the rewind.
+@(test)
+test_codex_server_writer_conflict_retry_and_sample_supersede :: proc(t: ^testing.T) {
+	when ODIN_OS == .Windows do return
+	defer free_all(context.temp_allocator)
+	dir, log := cxt_setup("writer-retry")
+	defer os.remove_all(dir)
+	_ = os.write_entire_file(fmt.tprintf("%s.state.json", log), `{"threads":{"thr-writer-busy":{"turns":["turn-1","turn-2"],"next_turn":2}},"next_thread":0}`)
+
+	d: Daemon
+	cxt_daemon(&d, dir, .Auto_Edit)
+	defer cxt_cleanup(&d)
+	th := &d.state.threads[0]
+	th.codex_sid = strings.clone("thr-writer-busy")
+	th.last_provider = .Codex
+	th.codex_revert_to_turn_id = strings.clone("turn-1")
+	th.codex_revert_turns = 1
+	append(&th.messages, Store_Message{from_user = true, model_id = strings.clone("codex"), text = strings.clone("Keep me")})
+	append(&th.messages, Store_Message{model_id = strings.clone("codex"), text = strings.clone("Kept"), codex_turn_id = strings.clone("turn-1")})
+
+	cxt_turn(t, &d, dir, "history? after-lock-release")
+	testing.expect(t, cxt_pump(&d, nil, 15_000), "retried resume + revert finishes")
+	th = &d.state.threads[0]
+	testing.expect_value(t, th.last_error, "")
+	testing.expect_value(t, th.codex_sid, "thr-writer-busy") // preserved, no fresh fallback!
+	testing.expect_value(t, th.codex_revert_to_turn_id, "")
+	testing.expect_value(t, th.messages[3].text, "History:[turn-1] Got: history? after-lock-release")
+	testing.expect_value(t, len(cxt_requests(log, "thread/resume")), 2) // 1 conflict + 1 success
+	testing.expect_value(t, len(cxt_requests(log, "thread/revert")), 1)
+	testing.expect_value(t, len(cxt_requests(log, "thread/start")), 0)
+
+	// Idle thread/sample job must be superseded by branch_thread so immediate edit/retry works.
+	sample_job := Daemon_Job{thread_id = strings.clone(th.id), provider = .Codex, stdin_fd = -1, stdout_fd = -1, stderr_fd = -1}
+	sample_job.live.idle = true
+	sample_job.codex = new(Codex_Run)
+	sample_job.codex.sample_id = 42
+	append(&d.jobs, sample_job)
+	defer {
+		for &u in d.closed_undo do store_thread_destroy(&u.thread)
+		delete(d.closed_undo)
+	}
+	daemon_handle_client_line(&d, -1, `{"op":"branch_thread","thread_id":"t-cx","mode":"rewind","keep":2}`)
+	testing.expect_value(t, len(d.jobs), 0)
+	testing.expect_value(t, len(d.state.threads[0].messages), 2)
+	testing.expect_value(t, d.state.threads[0].codex_sid, "thr-writer-busy")
+	testing.expect_value(t, d.state.threads[0].codex_revert_to_turn_id, "turn-1")
+}
+
+when ODIN_OS == .Darwin {
+// Headless Metal visual end-to-end check: drives real app_frame + real daemon + fake codex
+// app-server across Edit (native thread/revert) and Fork (native thread/fork).
+// DIRI_CODEX_REVERT_PNG=<dir> writes PNG screenshots for visual inspection.
+@(test)
+test_codex_revert_visual_frames :: proc(t: ^testing.T) {
+	sync.mutex_lock(&g_dterm_test_mu)
+	defer sync.mutex_unlock(&g_dterm_test_mu)
+	defer free_all(context.temp_allocator)
+	context.allocator = runtime.default_allocator()
+	saved := test_home_save()
+	defer test_home_restore(saved)
+
+	png, has_png := os.lookup_env("DIRI_CODEX_REVERT_PNG", context.allocator)
+	defer if has_png do delete(png)
+	if has_png do _ = os.make_directory_all(png)
+
+	dir_t, log_t := cxt_setup("visual")
+	dir, log := strings.clone(dir_t), strings.clone(log_t)
+	defer {os.remove_all(dir); delete(dir); delete(log)}
+	home := fmt.aprintf("%s/home", dir)
+	repo := fmt.aprintf("%s/parser", dir)
+	_ = os.make_directory_all(fmt.tprintf("%s/.diri-odin", home))
+	_ = os.make_directory_all(repo)
+	defer {delete(home); delete(repo)}
+	os.set_env("HOME", home)
+	codex_override := fmt.aprintf("%s/codex", dir)
+	defer delete(codex_override)
+	g_ask_agent_bin_override[.Codex] = codex_override
+	defer g_ask_agent_bin_override[.Codex] = ""
+	diri_os_wake_owner_only(true)
+	defer {
+		diri_os_wake_owner_only(false)
+		g_msg_act.edit_mi = -1
+		g_msg_act.hov_mi = -1
+		g_msg_act.alpha = 0
+		g_app.dark_mode = true
+	}
+	if !testing.expect(t, diri_os_headless_init(2.0, 1.0), "Metal headless") do return
+
+	F :: struct {
+		quads: [^]Quad,
+		cap:   i32,
+		qc:    i32,
+		bg:    [4]f32,
+		w, h:  f32,
+	}
+	frame :: proc(f: ^F, events: ..Event) -> bool {
+		dark: bool
+		ime: [4]f32
+		diri_os_headless_frame_tick()
+		return app_frame(raw_data(events), i32(len(events)), f.w, f.h, 1.0 / 60, f.quads, f.cap, &f.qc, &f.bg, &dark, &ime)
+	}
+	settle :: proc(f: ^F, n := 20) {for _ in 0 ..< n do _ = frame(f)}
+	shot :: proc(f: ^F, png: string, has_png: bool, name: string) {
+		if !has_png do return
+		bg := f.bg
+		bg[3] = 1
+		_ = diri_os_headless_render_png(fmt.ctprintf("%s/%s.png", png, name), f.qc, f.w, f.h, &bg[0])
+	}
+
+	d: Daemon
+	d.listen_fd = -1
+	store_state_init(&d.state)
+	append(&d.state.groups, Store_Group{name = strings.clone("parser"), path = strings.clone(repo)})
+	append(&d.state.threads, Store_Thread{
+		id = strings.clone("t-cx"), title = strings.clone("Parser fix"),
+		model_id = strings.clone("codex"), cwd = strings.clone(repo),
+		group_idx = 0, perm_mode = .Auto_Edit, named = true,
+	})
+	defer {
+		for &u in d.closed_undo do store_thread_destroy(&u.thread)
+		delete(d.closed_undo)
+		cxt_cleanup(&d)
+	}
+
+	f := F{w = 1120, h = 760}
+	f.quads = diri_os_headless_quad_buf(&f.cap)
+	app_init()
+	g_app.onboarding.active = false
+	g_app.dark_mode = true
+
+	peer := ac_connect(&g_app.client)
+	if !testing.expect(t, peer >= 0) do return
+	defer ac_disconnect(&g_app.client, peer)
+
+	sync_ui :: proc(d: ^Daemon, f: ^F) {
+		sb := strings.builder_make(context.temp_allocator)
+		strings.write_string(&sb, `{"ev":"state","state":`)
+		store_state_write_json(&sb, &d.state, true, true)
+		strings.write_byte(&sb, '}')
+		_ = daemon_client_apply_line(&g_app.client, strings.to_string(sb))
+		settle(f, 12)
+	}
+	drain_ops :: proc(d: ^Daemon, peer: i32) {
+		raw := ac_drain(peer)
+		for line in strings.split_lines_iterator(&raw) {
+			if len(strings.trim_space(line)) > 0 do daemon_handle_client_line(d, -1, line)
+		}
+	}
+
+	// Run two Codex turns through fake app-server (establishing thr-1, turn-1, turn-2).
+	cxt_turn(t, &d, dir, "Inspect src/parser.odin and fix the off-by-one bug.")
+	testing.expect(t, cxt_pump(&d, nil), "turn 1")
+	th := &d.state.threads[0]
+	append(&th.messages[1].steps, strings.clone("Read src/parser.odin"), strings.clone("Edited src/parser.odin"), strings.clone("Run odin test src"))
+	append(&th.messages[1].step_meta, Step_Meta{kind = .Read, status = .Done}, Step_Meta{kind = .Edit, add = 4, del = 2, status = .Done}, Step_Meta{kind = .Command, status = .Done})
+	delete(th.messages[1].text)
+	th.messages[1].text = strings.clone("Fixed the slice bound in `parse_chunk` (`i < len(buf)` instead of `i <= len(buf)`) and verified `odin test src` passes.")
+	th.messages[1].worked_secs = 6
+	th.ctx_used_tokens = 18_400
+	th.ctx_window_tokens = 258_000
+
+	cxt_turn(t, &d, dir, "Add JSON streaming output too.")
+	testing.expect(t, cxt_pump(&d, nil), "turn 2")
+	th = &d.state.threads[0]
+	delete(th.messages[3].text)
+	th.messages[3].text = strings.clone("Added a streaming JSON writer for parsed chunks.")
+	th.messages[3].worked_secs = 4
+	testing.expect_value(t, th.codex_sid, "thr-1")
+	testing.expect_value(t, th.messages[1].codex_turn_id, "turn-1")
+	testing.expect_value(t, th.messages[3].codex_turn_id, "turn-2")
+
+	sync_ui(&d, &f)
+	app_set_active_thread_id(&g_app, "t-cx")
+	settle(&f, 16)
+	// Hover Turn 2's prompt row so its message actions bar (Edit, Retry, Fork, Copy) is shown.
+	for i in 0 ..< g_msg_act.row_count {
+		row := g_msg_act.rows[i]
+		if row.mi == 2 {
+			cx := row.r.x + row.r.w * 0.5
+			cy := row.r.y + row.r.h * 0.5
+			for _ in 0 ..< 16 do _ = frame(&f, Event{kind = .Mouse_Move, x = cx, y = cy})
+			break
+		}
+	}
+	shot(&f, png, has_png, "01-before-edit")
+
+	// Start editing Turn 2 in the composer and capture the Editing banner.
+	prev_model := strings.clone(model_selected_id())
+	defer {model_select_id(&g_app, prev_model); delete(prev_model)}
+	model_select_id(&g_app, "codex")
+	msg_actions_run(&g_app, .Edit, 2)
+	composer_load_prompt(&g_app, "Instead, add a regression test for empty input.", nil)
+	settle(&f, 16)
+	shot(&f, png, has_png, "02-editing-turn")
+
+	// Submit the edit -> app sends branch_thread(rewind) -> daemon runs native thread/revert on thr-1!
+	testing.expect(t, msg_edit_submit(&g_app, "Instead, add a regression test for empty input."), "edit submit")
+	drain_ops(&d, peer)
+	testing.expect(t, cxt_pump(&d, nil), "native revert turn finishes")
+	th = &d.state.threads[0]
+	testing.expect_value(t, th.codex_sid, "thr-1") // same native Codex thread preserved!
+	testing.expect_value(t, th.codex_revert_to_turn_id, "")
+	testing.expect_value(t, len(cxt_requests(log, "thread/revert")), 1)
+	testing.expect_value(t, len(cxt_requests(log, "thread/start")), 1)
+	delete(th.messages[3].text)
+	th.messages[3].text = strings.clone("Added `test_parse_chunk_empty` for zero-length buffers and verified `odin test src` passes.")
+	append(&th.messages[3].steps, strings.clone("Edited src/parser_tests.odin"), strings.clone("Run odin test src"))
+	append(&th.messages[3].step_meta, Step_Meta{kind = .Edit, add = 14, del = 0, status = .Done}, Step_Meta{kind = .Command, status = .Done})
+	th.messages[3].worked_secs = 3
+	sync_ui(&d, &f)
+	g_msg_act.hov_mi = -1
+	settle(&f, 16)
+	shot(&f, png, has_png, "03-after-native-revert")
+
+	// Fork Turn 1 natively via branch_thread(fork) and run a branched follow-up.
+	daemon_handle_client_line(&d, -1, `{"op":"branch_thread","thread_id":"t-cx","mode":"fork","keep":2,"new_thread_id":"t-cx-fork","prompt":"Compare recursive descent vs state machine for parse_chunk.","model_id":"codex"}`)
+	testing.expect(t, cxt_pump(&d, nil), "native fork turn finishes")
+	fi := store_find_thread(&d.state, "t-cx-fork")
+	if !testing.expect(t, fi >= 0, "fork thread present") do return
+	ft := &d.state.threads[fi]
+	testing.expect(t, len(ft.codex_sid) > 0 && ft.codex_sid != "thr-1", "fork got new native thread id")
+	testing.expect_value(t, len(cxt_requests(log, "thread/fork")), 1)
+	delete(ft.messages[3].text)
+	ft.messages[3].text = strings.clone("Recursive descent keeps `parse_chunk` compact; a table-driven state machine avoids stack depth on deeply nested payloads.")
+	ft.messages[3].worked_secs = 4
+	app_set_active_thread_id(&g_app, "t-cx-fork")
+	sync_ui(&d, &f)
+	settle(&f, 16)
+	shot(&f, png, has_png, "04-after-native-fork")
+}
 }

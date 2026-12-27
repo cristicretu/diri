@@ -571,6 +571,11 @@ daemon_supersede_active_job :: proc(d: ^Daemon, thread_id: string) -> bool {
 	// A local job marked exited was reaped and its pid may belong to another process now (a remote
 	// job's local pid is not reaped until it finishes).
 	if job.pid > 0 && (!job.exited || len(job.remote_host) > 0) {
+		if job.codex != nil && job.live.idle && len(job.remote_host) == 0 && len(job.live.children) == 0 && !codex_server_holds_open(job) {
+			// An idle app-server (e.g. running thread/sample) holds an exclusive thread-store
+			// writer lock; SIGTERM can wait seconds on MCP/HTTP teardown, blocking immediate resume.
+			diri_proc_kill_group_hard(job.pid)
+		}
 		diri_proc_kill_group(job.pid)
 		ec: i32 = 0
 		if diri_proc_wait_nonblock(job.pid, &ec) == 0 {
@@ -886,6 +891,7 @@ daemon_launch_thread_turn :: proc(
 	bg_swapped, bg_pre_tokens, bg_post_tokens := bg_compact_consume_for_turn(d, th, spec, prompt) // bg_compaction.odin
 	cli_sid, _ := thread_resume_sid(th, spec.provider)
 	if spec.provider == .Claude do fork_parent_moves_on(d, th.claude_sid) // thread_branch.odin
+	if spec.provider == .Codex do codex_fork_parent_moves_on(d, th.codex_sid) // thread_branch.odin
 	if spec.provider == .Gemini do fork_parent_moves_on(d, th.gemini_sid) // thread_branch.odin
 	prior_lim := (prompt_at >= 0 && prompt_at < len(th.messages) && th.messages[prompt_at].from_user && len(cli_sid) == 0) ? prompt_at : -1
 	effective_prompt := build_effective_prompt(th, spec.provider, cli_in, context.temp_allocator, attachments, prior_lim)
