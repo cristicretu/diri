@@ -69,6 +69,10 @@ import "core:time"
 
 CODEX_SERVER_CANCEL_GRACE_MS :: 4000
 CODEX_SERVER_CLOSE_GRACE_MS  :: 2000
+// How long a finished turn's thread/sample may take. Measured on codex-cli 0.177: 2.9 to 6.3 s, so
+// 5 s threw away answers whose tokens were already spent. The turn is settled meanwhile: the composer
+// is free and a new message supersedes the sample; only the idle app-server stays up.
+CODEX_SAMPLE_WAIT_MS         :: 10_000
 CODEX_SERVER_MAX_ITEMS       :: 128
 CODEX_SERVER_GOAL_WAIT_MS    :: 5000 // a turn ended with the goal active: the next one starts by then
 CODEX_SERVER_THOUGHT_LABEL   :: 72
@@ -1904,7 +1908,7 @@ cx_sample_next :: proc(d: ^Daemon, job: ^Daemon_Job, turn: string) -> bool {
 	i := store_find_thread(&d.state, job.thread_id)
 	if i < 0 do return false
 	th := &d.state.threads[i]
-	if !prompt_suggestion_enabled(d, th) do return false
+	if !prompt_suggestion_enabled(d, th, .Codex) do return false
 	if job.msg_idx < 0 || job.msg_idx != len(th.messages)-1 || len(strings.trim_space(th.messages[job.msg_idx].text)) == 0 do return false
 
 	sb := strings.builder_make(context.temp_allocator)
@@ -1914,7 +1918,7 @@ cx_sample_next :: proc(d: ^Daemon, job: ^Daemon_Job, turn: string) -> bool {
 	json_write_str(&sb, turn)
 	strings.write_string(&sb, `,"effort":"low","prompt":"Write only the user's most likely next message in their language and style, under 20 words. Use no tools. Return empty text if the next step is unclear."}`)
 	r.sample_id = cx_request(job, "thread/sample", strings.to_string(sb))
-	r.sample_until = cx_now_ms() + 5000
+	r.sample_until = cx_now_ms() + CODEX_SAMPLE_WAIT_MS
 	return job.stdin_fd > 0
 }
 

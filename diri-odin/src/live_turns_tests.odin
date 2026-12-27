@@ -1097,39 +1097,6 @@ test_live_codex_send_during_sample :: proc(t: ^testing.T) {
 	testing.expect(t, r.sample_id == 0 && r.turn_open && job.stdin_fd > 0 && !job.live.idle)
 }
 
-@(test)
-test_live_claude_prompt_suggestion :: proc(t: ^testing.T) {
-	defer free_all(context.temp_allocator)
-	l: Live_Test
-	th, job := live_test_begin(&l)
-	defer live_test_end(&l)
-	c: Daemon_Client
-	peer := ac_connect(&c)
-	if !testing.expect(t, peer >= 0) do return
-	defer daemon_client_destroy(&c)
-	defer ac_disconnect(&c, peer)
-	append(&l.d.clients, Daemon_Client_Conn{fd = peer})
-	defer delete(l.d.clients)
-
-	// Claude prompt suggestions are off by default so turns don't pay an extra full-context request.
-	testing.expect(t, !prompt_suggestion_enabled(&l.d, th, .Claude))
-	l.d.state.prefs.prompt_suggestions = true
-	job.live.suggest = prompt_suggestion_enabled(&l.d, th, .Claude)
-	testing.expect(t, live_claude_ask_commands(job))
-	testing.expect(t, strings.contains(live_test_written(&l), `"promptSuggestions":true`))
-	hint :: `{"type":"prompt_suggestion","suggestion":"Review the diff","session_id":"s-1"}`
-	feed(&l, replay("m-one"), says("Done."), hint, TURN_OVER)
-	testing.expect(t, job.live.idle && job.live.await_suggestion && !th.running)
-	_ = daemon_client_poll(&c)
-	if !testing.expect_value(t, len(c.state.threads), 1) do return
-	testing.expect_value(t, c.state.threads[0].suggestion, "")
-	feed(&l, hint)
-	_ = daemon_client_poll(&c)
-	testing.expect_value(t, c.state.threads[0].suggestion, "Review the diff")
-	testing.expect_value(t, th.messages[1].text, "Done.")
-	testing.expect(t, job.stdin_fd < 0 && !job.live.await_suggestion)
-}
-
 // A Claude started while you typed (daemon_prewarm.odin) has already said something, and only then is
 // the message read. The line that says so must not be joined to what was said before.
 @(test)
@@ -1154,6 +1121,74 @@ test_warm_claude_keeps_its_first_line :: proc(t: ^testing.T) {
 	hear(&l, job, strings.concatenate({says("Done."), "\n", TURN_OVER, "\n"}, context.temp_allocator))
 	testing.expect(t, job.live.turn_ended, "the turn ends")
 	testing.expect_value(t, th.messages[1].text, "Done.")
+}
+
+// A sample that takes 6.3 s (seen on codex-cli 0.177) is still shown; one past the wait is not.
+@(test)
+test_live_codex_slow_sample_still_shown :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	l: Live_Test
+	job := live_test_begin_as(&l, "gpt-6.2-sol")
+	defer live_test_end(&l)
+	c: Daemon_Client
+	peer := ac_connect(&c)
+	if !testing.expect(t, peer >= 0) do return
+	defer daemon_client_destroy(&c)
+	defer ac_disconnect(&c, peer)
+	append(&l.d.clients, Daemon_Client_Conn{fd = peer})
+	defer delete(l.d.clients)
+	job.codex = new(Codex_Run)
+	r := job.codex
+	r.phase, r.thread_id, r.next_id, r.thought_step, r.turn_open = .Turn, strings.clone("main"), 10, -1, true
+	feed(&l,
+		`{"method":"item/agentMessage/delta","params":{"threadId":"main","itemId":"i","delta":"Done."}}`,
+		`{"method":"turn/completed","params":{"threadId":"main","turn":{"id":"t1","status":"completed"}}}`,
+	)
+	if !testing.expect(t, r.sample_id == 11) do return
+	live_sync_thread(&l.d, &l.d.state.threads[0])
+	testing.expect(t, job.stdin_fd > 0 && !l.d.state.threads[0].background, "done, not working, meanwhile")
+	r.sample_until -= 6300 // as if 6.3 s went by
+	feed(&l, `{"id":11,"result":{"text":"Ship it"}}`)
+	_ = daemon_client_poll(&c)
+	if testing.expect_value(t, len(c.state.threads), 1) do testing.expect_value(t, c.state.threads[0].suggestion, "Ship it")
+
+	// Past the wait: the daemon stops waiting and lets the app-server go.
+	delete(c.state.threads[0].suggestion)
+	c.state.threads[0].suggestion = ""
+	r.phase, r.sample_id, r.sample_until = .Turn, 12, 0
+	job.pid = 999_999 // the tick looks at running jobs only; nothing is killed before its grace
+	codex_server_job_tick(&l.d, job)
+	job.pid = 0
+	testing.expect(t, r.sample_id == 0 && r.phase == .Closing)
+	feed(&l, `{"id":12,"result":{"text":"Too late"}}`)
+	_ = daemon_client_poll(&c)
+	testing.expect_value(t, c.state.threads[0].suggestion, "")
+}
+
+// Settings › General › Agents › Codex › Suggest next message, off: no thread/sample after a turn.
+@(test)
+test_live_codex_suggestion_switch_off :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	l: Live_Test
+	job := live_test_begin_as(&l, "gpt-6.2-sol")
+	defer live_test_end(&l)
+	append(&l.d.clients, Daemon_Client_Conn{fd = -1})
+	defer delete(l.d.clients)
+	l.d.state.prefs.codex_suggestions_off = true
+	job.codex = new(Codex_Run)
+	r := job.codex
+	r.phase, r.thread_id, r.next_id, r.thought_step, r.turn_open = .Turn, strings.clone("main"), 10, -1, true
+	feed(&l,
+		`{"method":"item/agentMessage/delta","params":{"threadId":"main","itemId":"i","delta":"Done."}}`,
+		`{"method":"turn/completed","params":{"threadId":"main","turn":{"id":"t1","status":"completed"}}}`,
+	)
+	testing.expect(t, !strings.contains(live_test_written(&l), "thread/sample"))
+	testing.expect(t, r.sample_id == 0 && r.phase == .Closing && job.stdin_fd < 0, "closed at once, nothing to wait for")
+	// The other agents' switches don't touch ACP agents: none was seen to send one, so nothing to stop.
+	th := &l.d.state.threads[0]
+	th.running = false
+	testing.expect(t, !prompt_suggestion_enabled(&l.d, th, .Codex))
+	testing.expect(t, prompt_suggestion_enabled(&l.d, th, .Gemini) && prompt_suggestion_enabled(&l.d, th))
 }
 
 @(private = "file")

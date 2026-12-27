@@ -51,6 +51,7 @@ Agent_Def_UI :: struct {
 	style_r:       Rect, // Claude's (claude_cli.odin), like the two below
 	sandbox_r:     Rect,
 	strict_r:      Rect,
+	suggest_r:     [4]Rect, // Suggest next message; only agents that send predictions (prompt_suggestion.odin)
 	field_r:       [4 * AGENT_DEF_FIELDS_PER]Rect,
 	field_tx:      [4 * AGENT_DEF_FIELDS_PER]f32,
 	acp_r:         [AGENT_DEF_ACP_MAX]Rect,
@@ -147,6 +148,29 @@ adui_send_acp_toggle :: proc(app: ^App_State, acp_id: string, on: bool) {
 	strings.write_string(&sb, on ? "true" : "false")
 	strings.write_byte(&sb, '}')
 	_ = daemon_client_write_line(&app.client, strings.to_string(sb))
+}
+
+// Whether this agent has the switch, and where it stands (Store_Prefs: prompt_suggestions,
+// codex_suggestions_off).
+@(private = "file")
+adui_suggest_on :: proc(app: ^App_State, p: Agent_Provider) -> (on, has: bool) {
+	#partial switch p {
+	case .Claude: return app.prompt_suggestions, true
+	case .Codex:  return !app.codex_suggestions_off, true
+	}
+	return false, false
+}
+
+// Off also takes away a suggestion already showing for that agent; on applies from the next reply.
+@(private = "file")
+adui_suggest_set :: proc(app: ^App_State, p: Agent_Provider, on: bool) {
+	#partial switch p {
+	case .Claude: app.prompt_suggestions = on
+	case .Codex:  app.codex_suggestions_off = !on
+	case:         return
+	}
+	if !on do prompt_suggestion_clear_for(&app.client.state, p) // prompt_suggestion.odin
+	persist_prefs_to_daemon(app)
 }
 
 @(private = "file")
@@ -258,7 +282,7 @@ agent_defaults_settings_draw :: proc(dl: ^Draw_List, app: ^App_State, px, y0, pw
 	u := &g_adui
 	if !u.synced do agent_defaults_ui_sync()
 	for i in 0 ..< len(AGENT_DEF_PROVS) {
-		u.toggle_r[i], u.check_r[i], u.model_r[i], u.effort_r[i] = {}, {}, {}, {}
+		u.toggle_r[i], u.check_r[i], u.model_r[i], u.effort_r[i], u.suggest_r[i] = {}, {}, {}, {}, {}
 	}
 	u.style_r, u.sandbox_r, u.strict_r = {}, {}, {}
 	for k in 0 ..< len(u.field_r) do u.field_r[k] = {}
@@ -335,6 +359,22 @@ agent_defaults_settings_draw :: proc(dl: ^Draw_List, app: ^App_State, px, y0, pw
 			e_open := u.menu == .Effort && u.menu_idx == i
 			draw_ff_select_trigger(dl, er, adui_effort_label(p), e_open, live_rows && rect_contains(er, mx, my), false, th)
 			cy += pitch
+		}
+
+		// Suggest next message: the agents whose CLI was seen to send one (Claude, Codex)
+		if on, has := adui_suggest_on(app, p); has {
+			draw_rect(dl, Rect{px, cy - SETTINGS_GENERAL_GAP, pw, 1}, th.border)
+			// Each one is another full-context request on the chat's own model (measured: Claude about
+			// the conversation's size in cache reads, Codex the same in cached input).
+			sub := p == .Claude ? "Each suggestion counts toward your Claude usage" : "Each suggestion counts toward your Codex usage"
+			lbl_w := pw - 50
+			row: f32 = 38
+			draw_text_ellipsized(dl, "Suggest next message", px, Rect{px, cy, lbl_w, 20}, lbl_w, 13.0, th.text, .Regular)
+			draw_text_ellipsized(dl, sub, px, Rect{px, cy + 19, lbl_w, 18}, lbl_w, 11.5, th.text_muted, .Regular)
+			sw_r := Rect{px + pw - 34.0, cy + (row - 20.0) * 0.5, 34.0, 20.0}
+			u.suggest_r[i] = sw_r
+			draw_settings_switch(dl, sw_r, on, live_rows && rect_contains(sw_r, mx, my), th)
+			cy += pitch + (row - row_h)
 		}
 
 		// Claude's output style and sandbox, for sessions started from now on
@@ -524,6 +564,12 @@ agent_defaults_settings_click :: proc(app: ^App_State, x, y: f32) -> bool {
 			u.focus_slot = -1
 			agent_defaults_set_enabled(p, !agent_defaults_enabled(p))
 			adui_send_daemon(app, p, send_enabled = true)
+			return true
+		}
+		if hit(u.suggest_r[i], x, y) {
+			u.focus_slot = -1
+			on, _ := adui_suggest_on(app, p)
+			adui_suggest_set(app, p, !on)
 			return true
 		}
 		if hit(u.check_r[i], x, y) {
