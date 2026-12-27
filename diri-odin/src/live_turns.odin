@@ -441,9 +441,20 @@ daemon_submit :: proc(
 	if prompt_at < 0 && len(cli_prompt) == 0 && len(th.parent_id) == 0 {
 		cli_prompt = group_main_context_prompt(th, prompt, context.temp_allocator, &main_sync_to, &main_pend)
 	}
+	// If a prepared background compaction is ready and valid for this Claude turn, close any idle
+	// warm standby process so the turn launches with the compacted fork session ID (bg_compaction.odin).
+	if bg_compact_ready_valid(d, th, spec, prompt) {
+		if ji := daemon_find_job(d, th.id); ji >= 0 && d.jobs[ji].live.warm && d.jobs[ji].live.idle && !live_may_lose(th, &d.jobs[ji]) {
+			live_close_standby(&d.jobs[ji])
+			_ = daemon_supersede_active_job(d, th.id)
+		}
+	}
 	choice := live_choose(d, th, spec, cwd, steer)
 	if steer || choice == .Live {
 		reflex_sidecar_abort_for_thread(th.id)
+	}
+	if choice == .Live {
+		bg_compact_cancel(d, th.id)
 	}
 	turn_by := fam_turn_by(d, th, by, steer)
 	// Replies posted here for this agent go in front of what it is sent (group_chat.odin).
@@ -755,6 +766,9 @@ live_settle :: proc(d: ^Daemon, job: ^Daemon_Job, next_is_new: bool) {
 	daemon_broadcast_done(d, th, job.msg_idx)
 	daemon_state_soon(d)
 	suggest_claude_start(d, job) // suggest_claude.odin
+	if job.provider == .Claude && job.live.warm && !job.stopped_by_user && !job.failed && !job.limit.hit && !l.drain && l.bg == 0 && live_unread(job) == 0 {
+		bg_compact_maybe_start(d, tidx) // bg_compaction.odin
+	}
 }
 
 // The process of a turn that already ended is gone: only what waited for it is left to do.
@@ -776,6 +790,9 @@ live_finish :: proc(d: ^Daemon, job: ^Daemon_Job) -> (drain_tid: string) {
 	daemon_broadcast_done(d, th, job.msg_idx)
 	daemon_state_soon(d)
 	if !job.stopped_by_user && len(th.queued) > 0 && th.limit.resume_at == 0 && !auto_resume_holds_queue(th, job) do drain_tid = strings.clone(th.id, context.temp_allocator)
+	if job.provider == .Claude && !job.stopped_by_user && !job.failed && !job.limit.hit && len(drain_tid) == 0 {
+		bg_compact_maybe_start(d, tidx, job) // bg_compaction.odin
+	}
 	return drain_tid
 }
 

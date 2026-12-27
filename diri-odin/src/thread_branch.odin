@@ -216,6 +216,7 @@ daemon_handle_branch_thread :: proc(d: ^Daemon, obj: json.Object) {
 		inject_at(&d.state.threads, tidx, nt)
 		target = tidx
 	case .Rewind:
+		bg_compact_cancel(d, src.id) // bg_compaction.odin
 		// Keep the pre-rewind branch recoverable with ⌘⇧T (as its own thread).
 		d.next_seq += 1
 		snap_id := fmt.tprintf("%s-b%d", src.id, d.next_seq)

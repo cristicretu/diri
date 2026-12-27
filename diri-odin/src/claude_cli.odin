@@ -233,6 +233,7 @@ Claude_Launch :: struct {
 	remote:         bool,   // and on a host it can't be read from here
 	auto_compact:   i64,    // tokens to compact at, 0 = Auto (context_usage.odin)
 	modes:          Claude_Modes, // Ultracode and Fast (claude_modes.odin)
+	no_bg_compact:  bool,   // background compaction fork: disable nested precomputeCompactionEnabled (bg_compaction.odin)
 }
 
 // The style and sandbox a chat's Claude session starts with are Settings' at that moment; the chat
@@ -288,8 +289,8 @@ claude_launch_write_thread_json :: proc(sb: ^strings.Builder, th: ^Store_Thread)
 
 // Diri's part of the settings, "" when it has nothing to say.
 claude_settings_own :: proc(l: Claude_Launch, code_mode: bool, allocator := context.temp_allocator) -> string {
-	if !code_mode && len(l.style) == 0 && l.sandbox == .Off && l.modes == {} do return ""
-	if code_mode && len(l.style) == 0 && l.sandbox == .Off && l.modes == {} do return CODE_MODE_SETTINGS
+	if !code_mode && len(l.style) == 0 && l.sandbox == .Off && l.modes == {} && !l.no_bg_compact do return ""
+	if code_mode && len(l.style) == 0 && l.sandbox == .Off && l.modes == {} && !l.no_bg_compact do return CODE_MODE_SETTINGS
 	sb := strings.builder_make(allocator)
 	strings.write_byte(&sb, '{')
 	if code_mode do strings.write_string(&sb, CODE_MODE_SETTINGS[1:len(CODE_MODE_SETTINGS) - 1])
@@ -307,6 +308,10 @@ claude_settings_own :: proc(l: Claude_Launch, code_mode: bool, allocator := cont
 	for m in Claude_Mode do if m in l.modes {
 		if strings.builder_len(sb) > 1 do strings.write_byte(&sb, ',')
 		strings.write_string(&sb, m == .Ultracode ? `"ultracode":true` : `"fastMode":true`)
+	}
+	if l.no_bg_compact {
+		if strings.builder_len(sb) > 1 do strings.write_byte(&sb, ',')
+		strings.write_string(&sb, `"precomputeCompactionEnabled":false`)
 	}
 	strings.write_byte(&sb, '}')
 	return strings.to_string(sb)

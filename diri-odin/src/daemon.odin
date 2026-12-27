@@ -103,9 +103,11 @@ Daemon :: struct {
 	fleet:          Daemon_Fleet, // daemon_fleet.odin
 	state_save:     State_Save, // state_save.odin
 	agents_live_sig: u64, // agents_live.odin: the agent set agents.live last listed
-	title_jobs:     [dynamic]Daemon_Title_Job,
-	suggest_jobs:   [dynamic]Suggest_Job, // next messages being suggested (suggest_claude.odin)
-	side_asks:      [dynamic]Side_Ask, // questions on the side, not answered yet (side_chat_daemon.odin)
+	title_jobs:          [dynamic]Daemon_Title_Job,
+	suggest_jobs:        [dynamic]Suggest_Job, // next messages being suggested (suggest_claude.odin)
+	bg_compacts:         [dynamic]Bg_Compact_Job, // non-blocking Claude background compactions (bg_compaction.odin)
+	bg_compact_attempts: [dynamic]Bg_Compact_Attempt, // last failed cut-point per thread (bg_compaction.odin)
+	side_asks:           [dynamic]Side_Ask, // questions on the side, not answered yet (side_chat_daemon.odin)
 	prewarm:        Daemon_Prewarm, // standby local Claude process while user types a new chat (daemon_prewarm.odin)
 	save_trouble:   Save_Trouble, // what the apps were told (save_keep.odin)
 	rest:           Daemon_Rest, // quits when the app is closed and nothing is left to do (daemon_rest.odin)
@@ -511,6 +513,7 @@ daemon_find_job :: proc(d: ^Daemon, thread_id: string) -> int {
 
 daemon_stop_thread :: proc(d: ^Daemon, thread_id: string) {
 	reflex_sidecar_abort_for_thread(thread_id)
+	bg_compact_cancel(d, thread_id) // bg_compaction.odin
 	ji := daemon_find_job(d, thread_id)
 	if ji >= 0 {
 		d.jobs[ji].stopped_by_user = true
@@ -549,6 +552,7 @@ daemon_supersede_active_job :: proc(d: ^Daemon, thread_id: string) -> bool {
 	ji := daemon_find_job(d, thread_id)
 	if ji < 0 do return false
 	job := &d.jobs[ji]
+	if !(job.live.warm && job.live.idle) do bg_compact_cancel(d, thread_id) // bg_compaction.odin
 	tidx := store_find_thread(&d.state, thread_id)
 	if tidx >= 0 && job.msg_idx >= 0 && job.msg_idx < len(d.state.threads[tidx].messages) {
 		msg := &d.state.threads[tidx].messages[job.msg_idx]
@@ -879,6 +883,7 @@ daemon_launch_thread_turn :: proc(
 	cli_in = mention_files_for_provider(cli_in, spec.provider) // @file in the form this agent reads (mention_tokens.odin)
 	if len(th.host) == 0 && plugin_skills_in_text(spec) do cli_in = plugin_skills_expand(cli_in) // plugin_agents.odin
 	acp_fresh := acp_launch_prepare(th, spec, cli_in, attachments) // acp_driver.odin
+	bg_swapped, bg_pre_tokens, bg_post_tokens := bg_compact_consume_for_turn(d, th, spec, prompt) // bg_compaction.odin
 	cli_sid, _ := thread_resume_sid(th, spec.provider)
 	if spec.provider == .Claude do fork_parent_moves_on(d, th.claude_sid) // thread_branch.odin
 	prior_lim := (prompt_at >= 0 && prompt_at < len(th.messages) && th.messages[prompt_at].from_user && len(cli_sid) == 0) ? prompt_at : -1
@@ -888,6 +893,9 @@ daemon_launch_thread_turn :: proc(
 	th.running = true
 	now := diri_now_unix()
 	msg_idx := daemon_append_turn(d, th, spec, prompt, req_cwd, attachments, user_mention, true, prompt_at)
+	if bg_swapped {
+		compaction_end(d, th, msg_idx, bg_pre_tokens, bg_post_tokens, false)
+	}
 	turn_key := turn_prompt_key(th, msg_idx)
 	cwd := daemon_thread_cwd(d, th, req_cwd)
 
@@ -1588,7 +1596,10 @@ daemon_handle_client_line :: proc(d: ^Daemon, client_fd: i32, line: string) {
 			}
 			if _, has_a := obj["archived"]; has_a {
 				th.archived = json_obj_bool(obj, "archived", th.archived)
-				if th.archived do th.pinned = false
+				if th.archived {
+					th.pinned = false
+					bg_compact_cancel(d, th.id) // bg_compaction.odin
+				}
 			}
 			if _, has_n := obj["named"]; has_n do th.named = json_obj_bool(obj, "named", th.named) // session_rename.odin
 			if nt := strings.trim_space(json_obj_str(obj, "title", "")); len(nt) > 0 && nt != th.title {
@@ -2715,6 +2726,9 @@ daemon_finish_job :: proc(d: ^Daemon, job: ^Daemon_Job) -> (drain_tid: string) {
 		if !job.stopped_by_user && !auto_resume_holds_queue(th, job) && len(th.queued) > 0 && th.limit.resume_at == 0 && th.auto.at == 0 {
 			drain_tid = strings.clone(th.id, context.temp_allocator)
 		}
+		if job.provider == .Claude && !job.stopped_by_user && !job.failed && job.exit_code == 0 && !job.limit.hit && live_unread(job) == 0 && len(drain_tid) == 0 {
+			bg_compact_maybe_start(d, tidx, job) // bg_compaction.odin
+		}
 	}
 	return drain_tid
 }
@@ -3116,6 +3130,7 @@ daemon_wait_ms :: proc(d: ^Daemon, now, busy_ms: i64, full: bool) -> i32 {
 	if len(d.title_jobs) > 0 || len(d.events.pending_debounces) > 0 || len(d.schedules.gates) > 0 do return 25
 	if d.t3.job != nil do return 1
 	for &s in d.suggest_jobs do if s.stdout_fd < 0 do return 25 // about to exit
+	for &bc in d.bg_compacts do if bc.status == .Running && bc.stdout_fd < 0 do return 25 // about to exit
 	if len(d.jobs) == 0 do return 250
 	if full || now - busy_ms < DAEMON_QUIET_MS do return 25
 	for &j in d.jobs do if j.stdout_fd < 0 do return 25
@@ -3190,6 +3205,7 @@ daemon_run :: proc(sock_path, state_path: string) -> int {
 		prewarm_clear(&d)
 		side_daemon_drop(&d)
 		suggest_claude_drop(&d)
+		bg_compact_drop(&d) // bg_compaction.odin
 		for &tj in d.title_jobs do daemon_title_job_destroy(&tj)
 		delete(d.title_jobs)
 		delete(d.reap_pids)
@@ -3313,6 +3329,11 @@ daemon_run :: proc(sock_path, state_path: string) -> int {
 		for &s in d.suggest_jobs {
 			if s.stdout_fd >= 0 do append(&poll_fds, s.stdout_fd)
 			if s.stderr_fd >= 0 do append(&poll_fds, s.stderr_fd)
+		}
+		for &bc in d.bg_compacts {
+			if bc.status != .Running do continue
+			if bc.stdout_fd >= 0 do append(&poll_fds, bc.stdout_fd)
+			if bc.stderr_fd >= 0 do append(&poll_fds, bc.stderr_fd)
 		}
 		for &a in d.side_asks {
 			if a.stdout_fd >= 0 do append(&poll_fds, a.stdout_fd)
@@ -3527,6 +3548,7 @@ daemon_run :: proc(sock_path, state_path: string) -> int {
 
 		side_daemon_tick(&d) // side_chat_daemon.odin
 		suggest_claude_tick(&d) // suggest_claude.odin
+		bg_compact_tick(&d) // bg_compaction.odin
 
 		// 5. Reactive Event Engine tick (non-blocking webhooks, Slack Socket Mode, debounces, local triggers!)
 		events_tick(&d)
