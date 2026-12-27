@@ -539,12 +539,19 @@ bc_menu_draw :: proc(dl: ^Draw_List, app: ^App_State, th: ^Theme, roving: i32, s
 }
 
 // Static trail for panes without a session yet (split draft: project › New session).
+bc_static_natural_w :: proc(project_lbl, current_lbl: string, tier: Size_Tier) -> f32 {
+	m := bc_metrics(tier)
+	project_w := len(project_lbl) > 0 ? bc_natural_w(.Project, measure_text(project_lbl, m.text_pt, .Regular), m) : 0
+	return project_w + bc_natural_w(.Current, measure_text(current_lbl, m.text_pt, bc_style(.Current)), m)
+}
+
 bc_draw_static :: proc(dl: ^Draw_List, x, y, h, max_w: f32, project_lbl, current_lbl: string, th: ^Theme, tier: Size_Tier, dimmed: bool, name: ^Rect = nil, mx: f32 = -1e6, my: f32 = -1e6) -> Rect {
 	m := bc_metrics(tier)
 	steps := [2]Bc_Crumb{{kind = .Project, agent = -1, label = project_lbl}, {kind = .Current, agent = -1, label = current_lbl}}
-	tws := [2]f32{measure_text(project_lbl, m.text_pt, .Regular), measure_text(current_lbl, m.text_pt, .Medium)}
+	tws := [2]f32{measure_text(project_lbl, m.text_pt, .Regular), measure_text(current_lbl, m.text_pt, bc_style(.Current))}
 	lay: Bc_Layout
-	bc_layout(steps[:], tws[:], x, y, h, max_w, m, &lay)
+	from := len(project_lbl) > 0 ? 0 : 1
+	bc_layout(steps[from:], tws[from:], x, y, h, max_w, m, &lay)
 	old := clip_push(dl, Rect{x, y, max_w, h})
 	defer dl.clip = old
 	if name != nil && lay.n > 0 { // it can be taken hold of: it lights as the other names do

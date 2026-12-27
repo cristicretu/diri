@@ -8165,7 +8165,8 @@ app_frame :: proc "c" (
 			}
 			}
 			// Draw single-pane header ON TOP of the chat stream + top progressive blur strip.
-			_ = skin_draw_titlebar_band(&dl, Rect{sheet.x, sheet.y, sheet.w, hdr_h}, &th)
+			// In a split this is the new-session pane's page: the panes have drawn their own headers.
+			if active_si < 0 do _ = skin_draw_titlebar_band(&dl, Rect{sheet.x, sheet.y, sheet.w, hdr_h}, &th)
 			if !is_home {
 				a := &g_app.agents[g_app.active_agent]
 				bc_x := toolbar_text_x(sheet.x, sb_toggle_r) // toolbar.odin
