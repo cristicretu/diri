@@ -708,7 +708,7 @@ json_write_prefs :: proc(sb: ^strings.Builder, p: ^Store_Prefs) {
 	strings.write_string(sb, ",\"dark_mode\":")
 	strings.write_string(sb, p.dark_mode ? "true" : "false")
 	fmt.sbprintf(sb, ",\"theme_preset\":%d", int(p.theme_preset))
-	if p.skin != .Default do fmt.sbprintf(sb, ",\"skin\":%d", int(p.skin))
+	fmt.sbprintf(sb, ",\"skin\":%d", int(p.skin)) // Default too, or the last skin comes back
 	if len(p.skin_plugin) > 0 {
 		strings.write_string(sb, ",\"skin_plugin\":")
 		json_write_str(sb, p.skin_plugin)
@@ -736,13 +736,9 @@ json_write_prefs :: proc(sb: ^strings.Builder, p: ^Store_Prefs) {
 		json_write_str(sb, p.last_active_thread_id)
 	}
 	if p.theme_auto do strings.write_string(sb, ",\"theme_auto\":true")
-	if p.start_in_terminal do strings.write_string(sb, ",\"start_in_terminal\":true")
-	if p.confirm_close do strings.write_string(sb, ",\"confirm_close\":true")
-	if p.christmas_off do strings.write_string(sb, ",\"christmas_off\":true")
-	if p.screensaver_off do strings.write_string(sb, ",\"screensaver_off\":true")
-	if p.pages_stay_closed do strings.write_string(sb, ",\"pages_stay_closed\":true")
-	if p.cookies_until_quit do strings.write_string(sb, ",\"cookies_until_quit\":true")
 	// Always written: a client's save_prefs leaves a missing key as it was, so "off" must be said.
+	fmt.sbprintf(sb, `,"start_in_terminal":%t,"confirm_close":%t,"christmas_off":%t`, p.start_in_terminal, p.confirm_close, p.christmas_off)
+	fmt.sbprintf(sb, `,"screensaver_off":%t,"pages_stay_closed":%t,"cookies_until_quit":%t`, p.screensaver_off, p.pages_stay_closed, p.cookies_until_quit)
 	strings.write_string(sb, ",\"prompt_suggestions\":")
 	strings.write_string(sb, p.prompt_suggestions ? "true" : "false")
 	strings.write_string(sb, ",\"codex_suggestions_off\":")
