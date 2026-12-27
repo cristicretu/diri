@@ -267,6 +267,7 @@ static char g_term_font[256] = {0};
 static char g_code_font[256] = {0};
 static char g_ui_font[256] = {0};
 static bool g_custom_traffic_lights = false;
+static bool g_traffic_lights_reposition = false;
 
 static CFDictionaryRef make_font_attrs(CTFontRef font) {
     if (!font) return NULL;
@@ -2125,6 +2126,7 @@ void diri_os_set_ui_font(const char *family) {
     for (int i = 0; i < WIDTH_CACHE_CAP; i++) atomic_store_explicit(&g_width_cache[i].val, 0, memory_order_relaxed);
     for (int i = 0; i < RUN_CACHE_CAP; i++) atomic_store_explicit(&g_run_cache[i].val, 0, memory_order_relaxed);
     if (g_atlas_tex) atlas_reset();
+    g_traffic_lights_reposition = true;
     diri_os_request_render();
 }
 
@@ -3802,8 +3804,9 @@ static void wb_start(void);
     if (g_frame_depth > 0) { _needs_frame = YES; return; } // re-entered from a modal inside app_frame
     atlas_ensure_nonvolatile();
     img_atlas_ensure_nonvolatile();
-    if (fabsf(g_target_ui_zoom - g_ui_zoom) > 0.001f) {
+    if (fabsf(g_target_ui_zoom - g_ui_zoom) > 0.001f || g_traffic_lights_reposition) {
         g_ui_zoom = g_target_ui_zoom;
+        g_traffic_lights_reposition = false;
         if (self.window) position_traffic_lights(self.window);
     } else if (self.window && ((self.window.styleMask & NSWindowStyleMaskFullScreen) == 0)) {
         NSButton *cb = [self.window standardWindowButton:NSWindowCloseButton];
@@ -3880,7 +3883,7 @@ static void wb_start(void);
             bool d = g_dark_chrome;
             win.appearance = [NSAppearance appearanceNamed:(d ? NSAppearanceNameDarkAqua : NSAppearanceNameAqua)];
             if (g_vev) {
-                g_vev.material = d ? NSVisualEffectMaterialHUDWindow : NSVisualEffectMaterialSidebar;
+                g_vev.material = d ? NSVisualEffectMaterialHUDWindow : NSVisualEffectMaterialUnderWindowBackground;
             }
             // Flush AppKit's appearance re-tile synchronously via displayIfNeeded, THEN re-seat
             // traffic lights so NSTitlebarView never snaps them back to (9, 9) / y=16pt.
@@ -6956,7 +6959,9 @@ static void position_traffic_lights(NSWindow *win) {
     CGFloat target_top = 26.0 * (CGFloat)g_ui_zoom;
     if (target_top < 20.0) target_top = 20.0;
     if (target_top > 38.0) target_top = 38.0;
-    CGFloat target_win_cy = win_h - target_top;
+    bool aero_top = g_custom_traffic_lights && strcmp(g_ui_font, "Segoe UI") == 0;
+    CGFloat btn_top = aero_top ? 11.5 : target_top;
+    CGFloat target_win_cy = win_h - btn_top;
     NSPoint local_pt = [sv convertPoint:NSMakePoint(0, target_win_cy) fromView:nil];
     NSButton *btns[3] = { close_b, mini_b, zoom_b };
     // As far in from the sheet's left edge as from its top (traffic_lights_left, window_chrome.odin).
@@ -6976,7 +6981,7 @@ static void position_traffic_lights(NSWindow *win) {
     DiriMetalView *v = g_active_view;
     if (v) {
         NSRect r = [v convertRect:close_b.frame fromView:close_b.superview];
-        float cy = (float)(r.origin.y + r.size.height * 0.5);
+        float cy = aero_top ? (float)target_top : (float)(r.origin.y + r.size.height * 0.5);
         if (cy >= 16.0f && cy <= 44.0f) g_cached_titlebar_cy = cy;
         NSButton *last_b = zoom_b ? zoom_b : (mini_b ? mini_b : close_b);
         NSRect lr = [v convertRect:last_b.frame fromView:last_b.superview];

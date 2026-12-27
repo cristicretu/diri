@@ -372,6 +372,13 @@ draw_surface :: proc(dl: ^Draw_List, r: Rect, level: int, radius: f32, th: ^Them
 		draw_rect(dl, r, fill, rad)
 		return
 	}
+	if sp.chrome_material == .Aero_Glass && (level == 3 || level == 4) {
+		draw_rect(dl, r, fill, rad, Color{0, 0, 0, 0.42}, 1.0)
+		if r.w > 8 && r.h > 8 {
+			draw_rect(dl, rect_inset(r, 1.0), Color{}, max(0, rad - 1.0), Color{1, 1, 1, 0.85}, 1.0)
+		}
+		return
+	}
 	bdr := (sp.id != .Default && (level == 3 || level == 4)) ? th.border_strong : th.border
 	draw_rect(dl, r, fill, rad, bdr, 1.0)
 	if sp.id != .Default && (level == 3 || level == 4) && r.w > 8 && r.h > 8 {

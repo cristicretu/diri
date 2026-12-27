@@ -353,7 +353,12 @@ test_skin_aqua_visual_captures :: proc(t: ^testing.T) {
 			_ = app_frame(&ev, 1, W, H, 1.0 / 60.0, quads, qcap, &qn, &bg, &dark, &ime)
 		}
 		b := bg
-		b[3] = 1.0
+		if g_app.skin == .Windows_7_Aero {
+			// Simulated blurred desktop wallpaper behind real translucent Aero Glass (live macOS uses NSVisualEffectView).
+			b = Color{0.18, 0.55, 0.85, 1.0}
+		} else {
+			b[3] = 1.0
+		}
 		path := fmt.aprintf("%s/%s", dir, name)
 		defer delete(path)
 		cpath := strings.clone_to_cstring(path, context.temp_allocator)
@@ -473,7 +478,7 @@ test_skin_win7_aero_visual_captures :: proc(t: ^testing.T) {
 	g_app.sidebar_width = 248.0
 	g_app.dark_mode = false
 	g_app.theme_preset = .Neutral
-	g_app.elapsed_sec = 3.15 // positions sweeping green highlight dead-center in the progress bar!
+	g_app.elapsed_sec = 3.65 // positions glowing green marquee mid-trough in the Aero progress bar!
 
 	g_app.ws_inspect.is_git_repo = true
 	copy(g_app.ws_inspect.branch_buf[:], "feat/os-skins-win7-aero")
@@ -543,7 +548,12 @@ test_skin_win7_aero_visual_captures :: proc(t: ^testing.T) {
 			_ = app_frame(&ev, 1, W, H, 1.0 / 60.0, quads, qcap, &qn, &bg, &dark, &ime)
 		}
 		b := bg
-		b[3] = 1.0
+		if g_app.skin == .Windows_7_Aero {
+			// Simulated blurred desktop wallpaper behind real translucent Aero Glass (live macOS uses NSVisualEffectView).
+			b = Color{0.18, 0.55, 0.85, 1.0}
+		} else {
+			b[3] = 1.0
+		}
 		path := fmt.aprintf("%s/%s", dir, name)
 		defer delete(path)
 		cpath := strings.clone_to_cstring(path, context.temp_allocator)

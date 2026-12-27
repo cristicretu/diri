@@ -180,7 +180,11 @@ toolbar_pane_header :: proc(
 	lw := measure_text(label, TOOLBAR_GIT_PT, .Regular)
 	if ax + lw > right do return
 	box := Rect{ax, cy - 10, lw + 2, 20}
-	draw_text_ellipsized(dl, label, ax, box, lw + 2, TOOLBAR_GIT_PT, th.text_muted, .Regular)
+	if theme_skin(th).titlebar_halo {
+		skin_draw_etched_text(dl, label, ax, box, lw + 2, TOOLBAR_GIT_PT, th.text, .Regular, th)
+	} else {
+		draw_text_ellipsized(dl, label, ax, box, lw + 2, TOOLBAR_GIT_PT, th.text_muted, .Regular)
+	}
 	if len(elapsed) == 0 do return
 	mbuf: [40]u8
 	meta := fmt.bprintf(mbuf[:], "· %s", elapsed)

@@ -627,48 +627,58 @@ STATIC float4 shade(float2 local, float2 screen, float2 uv, float2 half_size, fl
             if (n.y * sz.y < 1.0) rgb = rgb * 0.92;
             if ((1.0 - n.y) * sz.y < 1.0) rgb = rgb * 0.88;
         } else if (mode < 4.5) {
-            // Mode 4: Windows 7 DWM Aero Sky-Blue Frosted Glass Titlebar
-            float3 sky_base = lerp(border.rgb, color.rgb, smoothstep(0.0, 1.0, n.y));
-            float hx = sin(screen.x * 0.0035 + 0.5) * 0.5 + 0.5;
-            rgb = lerp(sky_base, border.rgb * 1.03, hx * 0.38);
-            float diag = screen.x * 0.5877 + screen.y * 0.8090;
-            float m1 = diag + 840.0; m1 = m1 - 420.0 * floor(m1 / 420.0);
-            float m2 = diag + 680.0; m2 = m2 - 420.0 * floor(m2 / 420.0);
-            float m3 = diag + 520.0; m3 = m3 - 420.0 * floor(m3 / 420.0);
-            float m4 = diag + 740.0; m4 = m4 - 420.0 * floor(m4 / 420.0);
-            float s1 = smoothstep(0.0, 14.0, m1) * (1.0 - smoothstep(26.0, 56.0, m1));
-            float s2 = smoothstep(0.0, 8.0, m2) * (1.0 - smoothstep(14.0, 30.0, m2));
-            float s3 = smoothstep(0.0, 20.0, m3) * (1.0 - smoothstep(46.0, 92.0, m3));
-            float db = smoothstep(0.0, 10.0, m4) * (1.0 - smoothstep(18.0, 34.0, m4));
-            rgb = lerp(rgb, float3(1.0, 1.0, 1.0), s1 * 0.34 + s2 * 0.24 + s3 * 0.14);
-            rgb = lerp(rgb, rgb * 0.90, db * 0.28);
-            rgb = lerp(rgb, float3(1.0, 1.0, 1.0), (1.0 - smoothstep(0.0, 0.52, n.y)) * 0.26);
+            // Mode 4: Real Translucent Windows 7 DWM Aero Glass Shell (7.css #4580c4 + glass reflections)
+            float3 base = color.rgb;
+            float left_g  = (1.0 - smoothstep(0.0, 0.45, n.x)) * 0.32;
+            float right_g = smoothstep(0.58, 1.0, n.x) * 0.22;
+            float xm = (n.x - 0.50) / 0.28;
+            float mid_sh  = exp(-(xm * xm)) * 0.12;
+            rgb = lerp(base * (1.0 - mid_sh), float3(1.0, 1.0, 1.0), left_g + right_g);
             float top_px = n.y * sz.y;
-            float bot_px = (1.0 - n.y) * sz.y;
-            if (top_px < 1.0) rgb = float3(0.36, 0.47, 0.58);
-            else if (top_px < 2.2) rgb = lerp(rgb, float3(1.0, 1.0, 1.0), 0.82);
-            if (bot_px < 1.1) rgb = float3(0.50, 0.61, 0.72);
-            rgb = saturate(rgb);
+            float hy = top_px / 54.0;
+            float h_sheen = smoothstep(0.14, 0.39, hy) * (1.0 - smoothstep(0.40, 0.43, hy));
+            rgb = lerp(rgb, float3(1.0, 1.0, 1.0), h_sheen * 0.58);
+            float tl_gl = 1.0 - smoothstep(0.0, 110.0, (n.x * sz.x + top_px) * 0.707);
+            float tr_gl = 1.0 - smoothstep(0.0, 110.0, ((1.0 - n.x) * sz.x + top_px) * 0.707);
+            rgb = lerp(rgb, float3(1.0, 1.0, 1.0), (tl_gl + tr_gl) * 0.24);
+            float diag = screen.x * 0.5877 + screen.y * 0.8090;
+            float d1 = diag + 960.0; d1 = d1 - 480.0 * floor(d1 / 480.0);
+            float d2 = diag + 790.0; d2 = d2 - 480.0 * floor(d2 / 480.0);
+            float d3 = diag + 640.0; d3 = d3 - 480.0 * floor(d3 / 480.0);
+            float d4 = diag + 860.0; d4 = d4 - 480.0 * floor(d4 / 480.0);
+            float s1 = smoothstep(0.0, 12.0, d1) * (1.0 - smoothstep(32.0, 52.0, d1));
+            float s2 = smoothstep(0.0, 7.0, d2) * (1.0 - smoothstep(14.0, 26.0, d2));
+            float s3 = smoothstep(0.0, 18.0, d3) * (1.0 - smoothstep(56.0, 96.0, d3));
+            float sh = smoothstep(0.0, 8.0, d4) * (1.0 - smoothstep(18.0, 32.0, d4));
+            rgb = lerp(rgb, float3(1.0, 1.0, 1.0), s1 * 0.36 + s2 * 0.28 + s3 * 0.18);
+            rgb = lerp(rgb, rgb * 0.82, sh * 0.28);
+            float inner_ring = smoothstep(-aa * 0.5, aa * 0.5, d + 2.0) * (1.0 - smoothstep(-aa * 0.5, aa * 0.5, d + 1.0));
+            float bmask = smoothstep(-aa * 0.5, aa * 0.5, d + 1.0) * cov;
+            float ag = saturate(color.a * cov + (s1 * 0.14 + h_sheen * 0.18) * cov);
+            rgb = lerp(rgb, float3(1.0, 1.0, 1.0), inner_ring * 0.88);
+            ag = lerp(ag, 0.90, inner_ring);
+            rgb = lerp(rgb, float3(0.06, 0.10, 0.16), bmask * 0.92);
+            ag = lerp(ag, 0.86, bmask);
+            return float4(saturate(rgb) * ag, ag);
         } else if (mode < 5.5) {
-            // Mode 5: Windows 7 Explorer Glossy Command Bar
-            if (n.y < 0.48) {
-                rgb = lerp(float3(0.969, 0.980, 0.996), color.rgb, smoothstep(0.0, 0.48, n.y));
+            // Mode 5: Exact 7.css #menubar periwinkle-silver sheen
+            float y = n.y;
+            if (y < 0.22) {
+                rgb = lerp(float3(1.0, 1.0, 1.0), float3(0.945, 0.957, 0.980), smoothstep(0.18, 0.25, y));
+            } else if (y < 0.46) {
+                rgb = float3(0.945, 0.957, 0.980);
             } else {
-                float u = (n.y - 0.48) / 0.52;
-                rgb = lerp(border.rgb, float3(0.863, 0.902, 0.957), smoothstep(0.0, 0.80, u));
-                rgb = lerp(rgb, float3(0.922, 0.949, 0.984), smoothstep(0.80, 1.0, u));
+                rgb = lerp(float3(0.831, 0.859, 0.933), float3(0.902, 0.918, 0.965), saturate((y - 0.46) / 0.54));
             }
-            if (n.y * sz.y < 1.1) rgb = lerp(rgb, float3(1.0, 1.0, 1.0), 0.85);
-            if ((1.0 - n.y) * sz.y < 1.1) rgb = float3(0.77, 0.83, 0.90);
+            if ((1.0 - n.y) * sz.y < 1.1) rgb = float3(0.71, 0.74, 0.80);
         } else if (mode < 6.5) {
-            // Mode 6: Windows 7 Aero Explorer Selection / Hover Pill
             bool is_hov = uv.y >= 0.5;
             rgb = lerp(color.rgb, border.rgb, smoothstep(0.0, 1.0, n.y));
-            rgb = lerp(rgb, float3(1.0, 1.0, 1.0), (1.0 - smoothstep(0.0, 0.45, n.y)) * 0.24);
+            rgb = lerp(rgb, float3(1.0, 1.0, 1.0), (1.0 - smoothstep(0.0, 0.45, n.y)) * 0.30);
             float inner_ring = smoothstep(-aa * 0.5, aa * 0.5, d + 2.0) * (1.0 - smoothstep(-aa * 0.5, aa * 0.5, d + 1.0));
-            rgb = lerp(rgb, float3(1.0, 1.0, 1.0), inner_ring * (is_hov ? 0.72 : 0.84));
+            rgb = lerp(rgb, float3(1.0, 1.0, 1.0), inner_ring * (is_hov ? 0.80 : 0.90));
             float bmask = smoothstep(-aa * 0.5, aa * 0.5, d + 1.0) * cov;
-            float3 bcol = is_hov ? float3(0.722, 0.839, 0.984) : float3(0.490, 0.635, 0.808);
+            float3 bcol = is_hov ? float3(0.667, 0.867, 0.980) : float3(0.490, 0.635, 0.808);
             rgb = lerp(rgb, bcol, bmask * 0.96);
         } else if (mode < 7.5) {
             // Mode 7: Windows 7 Aero Recessed Light-Silver Scrollbar Track
@@ -798,43 +808,38 @@ STATIC float4 shade(float2 local, float2 screen, float2 uv, float2 half_size, fl
             bool is_drop = variant > 5.5;
             float st = uv.y;
             float y = n.y;
-            float split = smoothstep(0.46, 0.50, y);
+            float split = smoothstep(0.442, 0.458, y);
             float3 top_c, bot_c, bcol;
             float pulse = 0.0;
             bool is_pri = st >= 2.5;
             bool is_pressed = (st >= 1.5 && st < 2.5);
             bool is_hov = (st >= 0.5 && st < 1.5) || st >= 4.5;
             if (is_pressed) {
-                top_c = lerp(float3(0.898, 0.957, 0.988), float3(0.769, 0.898, 0.965), saturate(y / 0.48));
-                bot_c = lerp(float3(0.596, 0.820, 0.937), float3(0.408, 0.702, 0.859), saturate((y - 0.48) / 0.52));
-                bcol  = float3(0.173, 0.384, 0.545);
-            } else if (is_hov) {
-                top_c = lerp(float3(0.918, 0.965, 0.992), float3(0.851, 0.941, 0.988), saturate(y / 0.48));
-                bot_c = lerp(float3(0.745, 0.902, 0.992), float3(0.655, 0.851, 0.961), saturate((y - 0.48) / 0.52));
-                bcol  = float3(0.235, 0.498, 0.694);
-                if (is_pri) pulse = saturate(st - 5.0);
-            } else if (is_pri) {
-                pulse = saturate(st - 3.0);
-                top_c = lerp(float3(0.933, 0.969, 0.992), float3(0.882, 0.945, 0.988), saturate(y / 0.48));
-                bot_c = lerp(float3(0.804, 0.910, 0.980), float3(0.718, 0.875, 0.969), saturate((y - 0.48) / 0.52));
-                bcol  = float3(0.235, 0.498, 0.694);
+                top_c = lerp(float3(0.898, 0.957, 0.988), float3(0.769, 0.898, 0.965), saturate(y / 0.45));
+                bot_c = lerp(float3(0.596, 0.820, 0.937), float3(0.408, 0.702, 0.859), saturate((y - 0.45) / 0.55));
+                bcol  = float3(0.427, 0.569, 0.671);
+            } else if (is_hov || is_pri) {
+                if (is_pri) pulse = saturate(is_hov ? st - 5.0 : st - 3.0);
+                top_c = float3(0.918, 0.965, 0.992);
+                bot_c = lerp(float3(0.745, 0.902, 0.992), float3(0.655, 0.851, 0.961), saturate((y - 0.45) / 0.55));
+                bcol  = is_hov ? float3(0.235, 0.498, 0.694) : float3(0.333, 0.525, 0.639);
             } else {
-                top_c = lerp(float3(0.949, 0.949, 0.949), float3(0.922, 0.922, 0.922), saturate(y / 0.48));
-                bot_c = lerp(float3(0.867, 0.867, 0.867), float3(0.812, 0.812, 0.812), saturate((y - 0.48) / 0.52));
-                bcol  = float3(0.439, 0.439, 0.439);
+                top_c = float3(0.949, 0.949, 0.949);
+                bot_c = lerp(float3(0.922, 0.922, 0.922), float3(0.812, 0.812, 0.812), saturate((y - 0.45) / 0.55));
+                bcol  = float3(0.557, 0.561, 0.561);
             }
             float3 rgb = lerp(top_c, bot_c, split);
             if (is_pressed) {
-                rgb = rgb * (1.0 - exp(-(n.y * sz.y) * 1.1) * 0.16 - exp(-(n.x * sz.x) * 1.2) * 0.08);
+                rgb = rgb * (1.0 - exp(-(n.y * sz.y) * 1.1) * 0.18 - exp(-(n.x * sz.x) * 1.2) * 0.08);
             } else {
                 float inner_ring = smoothstep(-aa * 0.5, aa * 0.5, d + 2.0) * (1.0 - smoothstep(-aa * 0.5, aa * 0.5, d + 1.0));
                 rgb = lerp(rgb, float3(1.0, 1.0, 1.0), inner_ring * 0.88);
             }
             if (is_pri) {
-                float glow_reach = lerp(1.8, 3.8, pulse);
+                float glow_reach = lerp(2.2, 4.4, pulse);
                 float edge_in = max(0.0, -(d + 1.0));
-                float glow = exp(-edge_in / glow_reach) * lerp(0.48, 0.86, pulse);
-                rgb = lerp(rgb, float3(0.204, 0.871, 1.0), glow * 0.72);
+                float glow = exp(-edge_in / glow_reach) * lerp(0.68, 0.96, pulse);
+                rgb = lerp(rgb, float3(0.204, 0.871, 1.0), glow * 0.88);
             }
             if (is_drop && (is_hov || is_pressed) && abs(local.x - (half_size.x - 20.0)) < 0.6) {
                 rgb = lerp(rgb, float3(0.235, 0.498, 0.694), 0.55);
@@ -935,25 +940,25 @@ STATIC float4 shade(float2 local, float2 screen, float2 uv, float2 half_size, fl
         float2 n = saturate((local + half_size) / sz);
         float y = n.y;
         if (uv.y < 0.0) {
-            float split = smoothstep(0.42, 0.47, y);
-            float3 top_g = lerp(float3(0.46, 0.94, 0.54), float3(0.20, 0.84, 0.32), saturate(y / 0.45));
-            float3 bot_g = lerp(float3(0.024, 0.690, 0.145), float3(0.118, 0.820, 0.255), saturate((y - 0.45) / 0.55));
-            float3 rgb = lerp(top_g, bot_g, split);
-            rgb = lerp(rgb, float3(1.0, 1.0, 1.0), (1.0 - smoothstep(0.05, 0.46, y)) * 0.42);
-            rgb = lerp(rgb, float3(0.66, 1.0, 0.74), smoothstep(0.62, 0.92, y) * (1.0 - smoothstep(0.92, 1.0, y)) * 0.42);
+            float split = smoothstep(0.39, 0.43, y);
+            float3 tr_top = lerp(float3(0.953, 0.953, 0.953), float3(0.859, 0.859, 0.859), smoothstep(0.15, 0.40, y));
+            float3 tr_bot = lerp(float3(0.792, 0.792, 0.792), float3(0.835, 0.835, 0.835), saturate((y - 0.40) / 0.60));
+            float3 trough = lerp(tr_top, tr_bot, split);
             float edge_px = min(n.x * sz.x, (1.0 - n.x) * sz.x);
-            rgb = rgb * (1.0 - exp(-edge_px * 0.16) * 0.18);
-            float sweep_x = fract(uv.x * 0.48) * 1.6 - 0.3;
-            float dx = (n.x - sweep_x) / 0.22;
-            float beam = exp(-(dx * dx));
-            float core_dx = (n.x - sweep_x) / 0.09;
+            trough = trough * (1.0 - exp(-edge_px * 0.14) * 0.16);
+            float sweep_c = fract(uv.x * 0.42) * 1.5 - 0.25;
+            float fill_m = 1.0 - smoothstep(0.26, 0.36, abs(n.x - sweep_c));
+            float3 gr_top = lerp(float3(0.72, 0.96, 0.76), float3(0.45, 0.90, 0.52), saturate(y / 0.42));
+            float3 gr_bot = lerp(float3(0.043, 0.847, 0.173), float3(0.30, 0.92, 0.40), smoothstep(0.58, 1.0, y));
+            float3 green = lerp(gr_top, gr_bot, split);
+            float core_dx = (n.x - sweep_c) / 0.11;
             float core = exp(-(core_dx * core_dx));
-            rgb = lerp(rgb, float3(0.76, 1.0, 0.82), beam * 0.58);
-            rgb = lerp(rgb, float3(0.96, 1.0, 0.97), core * 0.52);
+            green = lerp(green, float3(0.94, 1.0, 0.95), core * 0.54);
+            float3 rgb = lerp(trough, green, fill_m);
             float inner_ring = smoothstep(-aa * 0.5, aa * 0.5, d + 2.0) * (1.0 - smoothstep(-aa * 0.5, aa * 0.5, d + 1.0));
-            rgb = lerp(rgb, float3(0.902, 0.902, 0.902), inner_ring * 0.78);
+            rgb = lerp(rgb, float3(0.953, 0.953, 0.953), inner_ring * 0.55);
             float bmask = smoothstep(-aa * 0.5, aa * 0.5, d + 1.0) * cov;
-            rgb = lerp(rgb, float3(0.557, 0.561, 0.561), bmask * 0.94);
+            rgb = lerp(rgb, float3(0.557, 0.561, 0.561), bmask * 0.96);
             float a = color.a * cov;
             return float4(rgb * a, a);
         }

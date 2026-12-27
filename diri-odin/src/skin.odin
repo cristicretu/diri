@@ -87,8 +87,9 @@ Skin_Spec :: struct {
 	flush_sheet:         bool, // Flush classic panes separated by 1px dividers (no floating sheet gap)
 	always_scrollbars:   bool, // Classic non-overlay always-visible scrollbars when overflowing
 	etched_chrome_text:  bool, // Subtle 0 1px 0 white etch under chrome headers
-	titlebar_halo:       bool, // Soft white DWM Aero glass glow halo behind dark titlebar text
+	titlebar_halo:       bool, // Strong soft white DWM Aero glass glow cloud behind dark titlebar text
 	pulse_primary_btn:   bool, // Classic breathing/pulsing primary button
+	window_frame_px:     f32,  // Outer translucent OS glass frame width (6pt for Windows 7 Aero; 0 otherwise)
 	sheet_radius:        f32,
 	dialog_radius:       f32,
 	menu_radius:         f32,
@@ -220,6 +221,7 @@ SKIN_SPECS := [Skin_Id]Skin_Spec {
 		etched_chrome_text = false,
 		titlebar_halo      = true,
 		pulse_primary_btn  = true,
+		window_frame_px    = 6.0, // Exact 7.css --w7-w-space: 6px translucent Aero Glass outer border
 		sheet_radius       = 0.0,
 		dialog_radius      = 6.0,
 		menu_radius        = 2.0,
@@ -234,24 +236,24 @@ SKIN_SPECS := [Skin_Id]Skin_Spec {
 		traffic_orb_diam   = 18.0,
 		idle_logo_alpha    = 0.92,
 		ui_font            = "Segoe UI",
-		// Sampled 1:1 from genuine Windows 7 Aero (2009) Explorer, Control Panel, and DWM captures:
-		pinstripe_hi       = Color{0xB9 / 255.0, 0xD1 / 255.0, 0xEA / 255.0, 1.0}, // DWM Aero Sky-Blue Glass
-		pinstripe_lo       = Color{0xD6 / 255.0, 0xE5 / 255.0, 0xF5 / 255.0, 1.0}, // DWM Aero Glass highlight tint
-		selection_top      = Color{0xDC / 255.0, 0xEB / 255.0, 0xFC / 255.0, 1.0},
-		selection_bot      = Color{0xC1 / 255.0, 0xDB / 255.0, 0xFC / 255.0, 1.0},
+		// Exact 7.css + genuine Windows 7 Aero (2009) optical colors:
+		pinstripe_hi       = Color{0x45 / 255.0, 0x80 / 255.0, 0xC4 / 255.0, 1.0}, // --w7-w-bg: #4580c4 DWM Aero Glass
+		pinstripe_lo       = Color{0x7A / 255.0, 0xB2 / 255.0, 0xE8 / 255.0, 1.0}, // Aero Glass sky highlight tint
+		selection_top      = Color{0xE5 / 255.0, 0xF3 / 255.0, 0xFF / 255.0, 1.0},
+		selection_bot      = Color{0xC4 / 255.0, 0xDF / 255.0, 0xFA / 255.0, 1.0},
 		selection_border   = Color{0x7D / 255.0, 0xA2 / 255.0, 0xCE / 255.0, 1.0},
-		selection_fg       = Color{0.0, 0.0, 0.0, 1.0}, // Authentic dark ink on icy-blue Aero selection
+		selection_fg       = Color{0.0, 0.0, 0.0, 1.0}, // Dark ink on icy-blue Aero selection
 		selection_sub_fg   = Color{0x2B / 255.0, 0x3B / 255.0, 0x4E / 255.0, 0.92},
-		hover_top          = Color{0xF2 / 255.0, 0xF7 / 255.0, 0xFE / 255.0, 1.0},
-		hover_bot          = Color{0xE5 / 255.0, 0xF1 / 255.0, 0xFD / 255.0, 1.0},
-		hover_border       = Color{0xB8 / 255.0, 0xD6 / 255.0, 0xFB / 255.0, 1.0},
-		divider            = Color{0xCC / 255.0, 0xD9 / 255.0, 0xEA / 255.0, 1.0},
-		focus_halo         = Color{0x3D / 255.0, 0x7B / 255.0, 0xAD / 255.0, 0.92},
-		text_sel_bg        = Color{0x33 / 255.0, 0x99 / 255.0, 0xFF / 255.0, 0.32},
+		hover_top          = Color{0xF5 / 255.0, 0xFA / 255.0, 0xFF / 255.0, 1.0},
+		hover_bot          = Color{0xE6 / 255.0, 0xEC / 255.0, 0xF5 / 255.0, 1.0},
+		hover_border       = Color{0xAA / 255.0, 0xDD / 255.0, 0xFA / 255.0, 1.0}, // --w7-li-bd-hl: #aaddfa
+		divider            = Color{0xC8 / 255.0, 0xC8 / 255.0, 0xC8 / 255.0, 1.0},
+		focus_halo         = Color{0x3C / 255.0, 0x7F / 255.0, 0xB1 / 255.0, 0.95},
+		text_sel_bg        = Color{0x33 / 255.0, 0x99 / 255.0, 0xFF / 255.0, 0.34},
 		user_bubble_bg     = Color{0xEE / 255.0, 0xF5 / 255.0, 0xFD / 255.0, 1.0},
-		user_bubble_border = Color{0xB8 / 255.0, 0xD2 / 255.0, 0xEE / 255.0, 1.0},
-		primary_btn_fg     = Color{0x0C / 255.0, 0x22 / 255.0, 0x3E / 255.0, 1.0},
-		primary_btn_etch   = Color{1.0, 1.0, 1.0, 0.72},
+		user_bubble_border = Color{0xA8 / 255.0, 0xC8 / 255.0, 0xE8 / 255.0, 1.0},
+		primary_btn_fg     = Color{0x0A / 255.0, 0x20 / 255.0, 0x3B / 255.0, 1.0},
+		primary_btn_etch   = Color{1.0, 1.0, 1.0, 0.78},
 	},
 }
 
@@ -279,6 +281,15 @@ skin_is_active_opaque :: #force_inline proc() -> bool {
 
 skin_flush_sheet :: #force_inline proc() -> bool {
 	return skin_spec(g_app.skin).flush_sheet
+}
+
+// Outer translucent OS glass frame margin (6pt for Windows 7 Aero; 0 otherwise).
+skin_window_frame_px :: #force_inline proc() -> f32 {
+	return skin_spec(g_app.skin).window_frame_px
+}
+
+skin_has_glass_frame :: #force_inline proc(th: ^Theme) -> bool {
+	return theme_skin(th).window_frame_px > 0.5
 }
 
 // Width of the classic non-overlay scrollbar track reserved on the right edge (0 for overlay skins).
@@ -433,41 +444,45 @@ skin_apply_theme :: proc(th: ^Theme, id: Skin_Id) {
 		th.dark = false
 		th.custom = true
 		th.grain = 0
-		// Authentic Windows 7 Aero (2009) Explorer / Control Panel palette:
-		// pale sky-tinted navigation pane (#F4F7FC), pure crisp white reading canvas (#FFFFFF),
-		// classic #F0F0F0 dialog interior, crisp #707070 / #CCD9EA hairlines.
+		// Authentic Windows 7 Aero (2009) + 7.css palette:
+		// Real behind-window translucent Aero Glass frame (#4580c4 over NSVisualEffectView on macOS),
+		// classic #F0F0F0 .window-body / status bar / menus, and pure crisp #FFFFFF reading canvas.
+		glass_clear_a: f32 = 1.0
+		when ODIN_OS == .Darwin {
+			glass_clear_a = 0.0 // Clear to transparent so macOS NSVisualEffectView blurs desktop live behind Aero Glass!
+		}
 		th.surfaces = {
-			0 = rgba_hex(0xF4F7FC, 1.0), // Explorer Navigation Pane / window chrome
+			0 = Color{0x45 / 255.0, 0x80 / 255.0, 0xC4 / 255.0, glass_clear_a}, // Real translucent DWM Aero Glass shell
 			1 = rgba_hex(0xFFFFFF, 1.0), // Pure crisp white reading canvas for chat/code/diff
-			2 = rgba_hex(0xF5F8FC, 1.0), // Subtle recessed code blocks / wells
+			2 = rgba_hex(0xF6F8FC, 1.0), // Subtle recessed code blocks / wells
 			3 = rgba_hex(0xFFFFFF, 1.0), // Floating peek / inputs / cards
-			4 = rgba_hex(0xF8FAFD, 0.99), // Crisp Windows 7 Aero menus & popovers
-			5 = rgba_hex(0xF0F0F0, 1.0), // Classic Windows 7 Control Panel / Dialog surface
+			4 = rgba_hex(0xF0F0F0, 1.0), // Exact 7.css [role="menu"] #F0F0F0 surface
+			5 = rgba_hex(0xF0F0F0, 1.0), // Exact 7.css --w7-surface: #F0F0F0 (.window-body / sidebar / status-bar)
 			6 = rgba_hex(0xFFFFFF, 1.0),
 			7 = rgba_hex(0xFFFFFF, 1.0),
 		}
-		th.border         = rgba_hex(0xCCD9EA)
-		th.border_strong  = rgba_hex(0x707070)
-		th.hover_fill     = rgba_hex(0xE5F1FD, 0.85)
+		th.border         = rgba_hex(0xCFCFCF)
+		th.border_strong  = rgba_hex(0x8E8F8F) // Exact 7.css --w7-el-bd: #8e8f8f
+		th.hover_fill     = rgba_hex(0xE6ECF5, 0.85)
 		th.active_fill    = sp.selection_bot
 		th.pressed_fill   = rgba_hex(0xC4E5F6, 0.92)
 		th.text           = rgba_hex(0x000000)
-		th.text_secondary = rgba_hex(0x1E2A38)
-		th.text_muted     = rgba_hex(0x596775)
+		th.text_secondary = rgba_hex(0x222222)
+		th.text_muted     = rgba_hex(0x5A5A5A)
 		th.primary_bg     = rgba_hex(0x3399FF)
 		th.primary_fg     = rgba_hex(0xFFFFFF)
 		th.focus_ring     = sp.focus_halo
-		th.backdrop       = Color{0.05, 0.10, 0.18, 0.24}
-		th.tooltip_bg     = rgba_hex(0xF3F5FA) // Authentic Windows 7 Aero pale silver-blue tooltip
+		th.backdrop       = Color{0.02, 0.06, 0.12, 0.30}
+		th.tooltip_bg     = rgba_hex(0xF3F5FA) // Windows 7 Aero pale silver-blue tooltip
 		th.tooltip_fg     = rgba_hex(0x000000)
-		th.status_active  = rgba_hex(0x06B025) // Iconic Windows 7 Aero emerald green
-		th.status_waiting = rgba_hex(0xD9820B)
-		th.status_ready   = rgba_hex(0x596775)
+		th.status_active  = rgba_hex(0x0BD82C) // Exact 7.css --w7-pg-bg: #0bd82c
+		th.status_waiting = rgba_hex(0xE6DF1B) // Exact 7.css --w7-pg-bg-paused
+		th.status_ready   = rgba_hex(0x646464)
 		th.tok = {
 			.Selection      = sp.text_sel_bg,
 			.Term_Selection = sp.text_sel_bg,
-			.Link           = rgba_hex(0x0066CC), // Authentic Windows 7 Aero link blue
-			.Kw             = rgba_hex(0x0000FF), // Classic Visual Studio 2010 / Windows 7 syntax blue
+			.Link           = rgba_hex(0x0066CC),
+			.Kw             = rgba_hex(0x0000FF),
 			.Str            = rgba_hex(0xA31515),
 			.Num            = rgba_hex(0x098658),
 			.Typ            = rgba_hex(0x2B91AF),
@@ -501,42 +516,55 @@ skin_sync_platform :: proc(id: Skin_Id) {
 
 // ── Procedural Skin Drawing Primitives ───────────────────────────────────────
 
-// Draws an OS chrome surface backdrop (Aqua pinstripes or Win7 Explorer navigation/dialog surface).
+// Draws an OS chrome surface backdrop (Aqua pinstripes or real translucent Win7 Aero Glass shell / .window-body).
 skin_draw_chrome_backdrop :: proc(dl: ^Draw_List, r: Rect, th: ^Theme, radius: f32 = 0, border_w: f32 = 0) -> bool {
 	sp := theme_skin(th)
 	if sp.chrome_material == .Flat do return false
 	if sp.chrome_material == .Aero_Glass {
-		// Short strips (e.g. code-block header bars) use the glossy Aero Command Bar gradient;
-		// dialogs (border_w > 0) use the classic #F0F0F0 Windows 7 window interior with crisp outer frame;
-		// full chrome / navigation panes use the whisper-light Explorer pale ice-white gradient.
+		// 1. Short horizontal strips (code-block headers) -> exact 7.css #menubar periwinkle-silver sheen!
 		if r.h <= 42.0 && border_w == 0 {
 			return skin_draw_toolbar_strip(dl, r, th)
 		}
+		// 2. Dialogs (level == 5, border_w > 0) -> real Windows 7 Aero Glass window shell wrapping an inset #F0F0F0 .window-body!
 		if border_w > 0 {
-			top_c := rgba_hex(0xF5F7FA)
-			bot_c := rgba_hex(0xECEFF4)
+			glass_a: f32 = 0.86
 			draw_push(dl, Quad{
 				x = r.x, y = r.y, w = r.w, h = r.h,
-				r = top_c[0], g = top_c[1], b = top_c[2], a = 1.0,
-				border_r = bot_c[0], border_g = bot_c[1], border_b = bot_c[2], border_a = 1.0,
+				r = sp.pinstripe_hi[0], g = sp.pinstripe_hi[1], b = sp.pinstripe_hi[2], a = glass_a,
+				border_r = sp.pinstripe_lo[0], border_g = sp.pinstripe_lo[1], border_b = sp.pinstripe_lo[2], border_a = 1.0,
 				corner_radius = radius,
-				border_width = border_w,
+				border_width = 1.0,
 				kind = QUAD_SKIN_SURFACE,
-				u0 = 8.0, v0 = 1.0, u1 = 8.0, v1 = 1.0,
+				u0 = 4.0, v0 = 1.0, u1 = 4.0, v1 = 1.0,
+			})
+			// Inset classic #F0F0F0 .window-body framed by 1px #fff9 outer glow + 1px #000000b3 border
+			fw := sp.window_frame_px
+			tb_h: f32 = 46.0
+			if r.w > fw * 2 + 20 && r.h > tb_h + fw + 20 {
+				body := Rect{r.x + fw, r.y + tb_h, r.w - fw * 2, r.h - tb_h - fw}
+				draw_rect(dl, rect_inset(body, -1.0), Color{}, 0, Color{1, 1, 1, 0.62}, 1.0)
+				draw_rect(dl, body, rgba_hex(0xF0F0F0, 1.0), 0, Color{0, 0, 0, 0.70}, 1.0)
+			}
+			return true
+		}
+		// 3. Full-window background (x==0, y==0) -> REAL translucent Windows 7 Aero Glass over NSVisualEffectView!
+		if r.x <= 0.5 && r.y <= 0.5 && r.h > 260.0 {
+			glass_a: f32 = 0.62
+			draw_push(dl, Quad{
+				x = r.x, y = r.y, w = r.w, h = r.h,
+				r = sp.pinstripe_hi[0], g = sp.pinstripe_hi[1], b = sp.pinstripe_hi[2], a = glass_a,
+				border_r = sp.pinstripe_lo[0], border_g = sp.pinstripe_lo[1], border_b = sp.pinstripe_lo[2], border_a = 1.0,
+				corner_radius = 0,
+				border_width = 1.0,
+				kind = QUAD_SKIN_SURFACE,
+				u0 = 4.0, v0 = 1.0, u1 = 4.0, v1 = 1.0,
 			})
 			return true
 		}
-		top_c := rgba_hex(0xF6F9FE)
-		bot_c := rgba_hex(0xEEF3FA)
-		draw_push(dl, Quad{
-			x = r.x, y = r.y, w = r.w, h = r.h,
-			r = top_c[0], g = top_c[1], b = top_c[2], a = 1.0,
-			border_r = bot_c[0], border_g = bot_c[1], border_b = bot_c[2], border_a = 0.0,
-			corner_radius = radius,
-			border_width = 0,
-			kind = QUAD_SKIN_SURFACE,
-			u0 = 8.0, v0 = 0.0, u1 = 8.0, v1 = 0.0,
-		})
+		// 4. Recessed bottom tray / composer footer -> exact 7.css .window-footer / #status-bar (#F0F0F0 + 2px etched top groove!)
+		draw_rect(dl, r, rgba_hex(0xF0F0F0, 1.0))
+		draw_rect(dl, Rect{r.x, r.y, r.w, 1.0}, Color{0, 0, 0, 0.28})
+		draw_rect(dl, Rect{r.x, r.y + 1.0, r.w, 1.0}, Color{1, 1, 1, 0.92})
 		return true
 	}
 	draw_push(dl, Quad{
@@ -551,22 +579,48 @@ skin_draw_chrome_backdrop :: proc(dl: ^Draw_List, r: Rect, th: ^Theme, radius: f
 	return true
 }
 
-// Draws the OS titlebar/toolbar band across the top of a pane (Aqua pinstripes or Win7 DWM Aero Glass).
+// Draws the iconic 7.css .window-body crisp double bezel (outer 1px #fff9 white glass rim + inner 1px #000000b3 border)
+// separating the real translucent 6px Aero Glass shell from the opaque client interior.
+skin_draw_window_body_frame :: proc(dl: ^Draw_List, width, height, hdr_h: f32, th: ^Theme) {
+	sp := theme_skin(th)
+	if sp.window_frame_px <= 0.5 do return
+	fw := sp.window_frame_px
+	body := Rect{fw, hdr_h, max(0, width - fw * 2), max(0, height - hdr_h - fw)}
+	if body.w <= 4 || body.h <= 4 do return
+	old := dl.clip
+	dl.clip = {}
+	defer dl.clip = old
+	// Outer luminous white glass rim (`box-shadow: 0 0 0 1px #fff9`) + crisp inner dark border (`1px solid #000000b3`)
+	draw_rect(dl, rect_inset(body, -1.0), Color{}, 0, Color{1, 1, 1, 0.62}, 1.0)
+	draw_rect(dl, body, Color{}, 0, Color{0, 0, 0, 0.70}, 1.0)
+}
+
+// Draws a classic Windows 7 Aero Glass dialog close button (flush top-right Ruby-Red capsule) inside modals like Settings.
+skin_draw_dialog_close :: proc(dl: ^Draw_List, dlg_r, close_r: Rect, hov: bool, th: ^Theme) -> bool {
+	sp := theme_skin(th)
+	if sp.traffic_style != .Aero_Caption do return false
+	z := (g_app.ui_zoom >= 0.70 && g_app.ui_zoom <= 1.60) ? g_app.ui_zoom : f32(1.0)
+	scale := max(diri_os_pixel_scale(), 1.0)
+	w_cls := max(f32(46.0), close_r.w + 18.0)
+	h_cls := f32(21.0)
+	rx := min(dlg_r.x + dlg_r.w - 6.0 - w_cls, close_r.x + close_r.w - w_cls)
+	cap_r := [1]Rect{{rx, dlg_r.y + 1.0, w_cls, h_cls}}
+	ord := [1]Caption_Button{.Close}
+	skin_draw_aero_caption_cluster(dl, cap_r[:], ord[:], true, hov ? 0 : -1, -1, false, z, scale, flush_top = true)
+	return true
+}
+
+// Draws the OS titlebar/toolbar band across the top of a pane (Aqua pinstripes, or lets real translucent Aero Glass shine!).
 skin_draw_titlebar_band :: proc(dl: ^Draw_List, r: Rect, th: ^Theme) -> bool {
 	sp := theme_skin(th)
 	if sp.chrome_material == .Flat do return false
 	if sp.chrome_material == .Aero_Glass {
-		draw_push(dl, Quad{
-			x = r.x, y = r.y, w = r.w, h = r.h,
-			r = sp.pinstripe_hi[0], g = sp.pinstripe_hi[1], b = sp.pinstripe_hi[2], a = 1.0,
-			border_r = sp.pinstripe_lo[0], border_g = sp.pinstripe_lo[1], border_b = sp.pinstripe_lo[2], border_a = 1.0,
-			corner_radius = 0,
-			kind = QUAD_SKIN_SURFACE,
-			u0 = 4.0, v0 = 0.0, u1 = 4.0, v1 = 0.0,
-		})
-		// Subtle 1pt crisp white bevel + hairline glow directly below the DWM glass seam
-		draw_rect(dl, Rect{r.x, r.y + r.h, r.w, 1.0}, Color{1.0, 1.0, 1.0, 0.70})
-		return true
+		// Top row (y <= 1): the real translucent Aero Glass shell is ALREADY underneath (showing live desktop blur!);
+		// for nested lower split-pane headers (y > 1), draw the iconic 7.css #menubar periwinkle-silver sheen!
+		if r.y <= 1.0 {
+			return true
+		}
+		return skin_draw_toolbar_strip(dl, r, th)
 	}
 	draw_push(dl, Quad{
 		x = r.x, y = r.y, w = r.w, h = r.h,
@@ -708,6 +762,19 @@ skin_draw_popover_box :: proc(dl: ^Draw_List, r: Rect, th: ^Theme, level: int = 
 	sp := theme_skin(th)
 	if sp.id == .Default do return false
 	rad := skin_surface_radius(th, level, fallback_r)
+	if sp.chrome_material == .Aero_Glass {
+		// Exact 7.css [role="menu"]: #F0F0F0 surface, crisp 1px #0006 border, classic drop shadow 4px 4px 3px
+		if shadow_tier >= 1 {
+			draw_shadow(dl, Rect{r.x + 2.0, r.y + 2.0, r.w, r.h}, rad, 5.0, 2.0, Color{0, 0, 0, 0.34 * alpha})
+		}
+		bg := surface_color(th, level)
+		bg[3] *= alpha
+		draw_rect(dl, r, bg, rad, Color{0, 0, 0, 0.42 * alpha}, 1.0)
+		if r.w > 8 && r.h > 8 {
+			draw_rect(dl, rect_inset(r, 1.0), Color{}, max(0, rad - 1.0), Color{1, 1, 1, 0.85 * alpha}, 1.0)
+		}
+		return true
+	}
 	if shadow_tier >= 2 {
 		draw_shadow(dl, r, rad, 18.0, 6.0, Color{0, 0, 0, 0.22 * alpha})
 		draw_shadow(dl, r, rad, 3.0, 1.0, Color{0, 0, 0, 0.12 * alpha})
@@ -950,9 +1017,9 @@ skin_draw_hover_row :: proc(dl: ^Draw_List, r: Rect, radius: f32, th: ^Theme, op
 skin_draw_groove :: proc(dl: ^Draw_List, x, y, w: f32, th: ^Theme) -> bool {
 	sp := theme_skin(th)
 	if sp.chrome_material == .Flat do return false
-	line_c := sp.chrome_material == .Aero_Glass ? sp.divider : rgba_hex(0xB4B4B4)
+	line_c := sp.chrome_material == .Aero_Glass ? Color{0, 0, 0, 0.22} : rgba_hex(0xB4B4B4)
 	draw_rect(dl, Rect{x, y, w, 1.0}, line_c)
-	draw_rect(dl, Rect{x, y + 1.0, w, 1.0}, Color{1, 1, 1, 0.82})
+	draw_rect(dl, Rect{x, y + 1.0, w, 1.0}, Color{1, 1, 1, 0.90})
 	return true
 }
 
@@ -1225,12 +1292,11 @@ skin_draw_aero_caption_cluster :: proc(
 				draw_rect(dl, Rect{bx, by, sw, px * 2.2}, fg, 0)
 			}
 		case .Close:
-			isz := f32(11.0) / z
-			// Crisp bolder Windows 7 white X with dark 1px outline (matching genuine DWM caption glyph)
-			for off in ([4][2]f32{{-px * 0.85, 0}, {px * 0.85, 0}, {0, -px * 0.85}, {0, px * 0.85}}) {
-				draw_ui_icon(dl, .X_Close, cx + off[0], cy + off[1], isz, sh)
-			}
-			draw_ui_icon(dl, .X_Close, cx, cy, isz, fg)
+			isz := f32(11.5) / z
+			// Crisp bright white Windows 7 X with clean dark drop outline (matching 7.css close.png)
+			draw_ui_icon(dl, .X_Close, cx, cy + px * 0.9, isz, Color{0.12, 0.04, 0.02, 0.72})
+			draw_ui_icon(dl, .X_Close, cx - px * 0.35, cy, isz, fg)
+			draw_ui_icon(dl, .X_Close, cx + px * 0.35, cy, isz, fg)
 		case .None:
 		}
 	}
@@ -1257,13 +1323,13 @@ skin_draw_traffic_lights :: proc(dl: ^Draw_List, th: ^Theme, mx, my: f32) {
 	defer dl.clip = old_clip
 
 	if sp.traffic_style == .Aero_Caption {
-		// Joined Windows 7 Aero caption capsule aligned 1:1 over macOS native Close/Min/Zoom hitboxes
-		// (so every native click works accurately and sidebar_toggle_x stays cleanly clear).
-		h := f32(19.0) / z
-		top_y := cy - h * 0.5
-		w_close := f32(23.0) / z
+		// Joined Windows 7 Aero caption capsule hanging flush from the top glass edge (y = 1)
+		// aligned cleanly over macOS native Close/Min/Zoom buttons.
+		h := f32(21.0) / z
+		top_y := f32(1.0) / z
+		w_close := f32(25.0) / z
 		w_btn := f32(19.0) / z
-		left_x := x0 - w_close * 0.5
+		left_x := max(f32(6.0) / z, x0 - w_close * 0.5)
 		rects := [3]Rect{
 			{left_x, top_y, w_close, h},
 			{left_x + w_close, top_y, w_btn, h},
@@ -1278,7 +1344,7 @@ skin_draw_traffic_lights :: proc(dl: ^Draw_List, th: ^Theme, mx, my: f32) {
 			}
 		}
 		scale := max(diri_os_pixel_scale(), 1.0)
-		skin_draw_aero_caption_cluster(dl, rects[:], order[:], active, hov_idx, -1, false, z, scale, flush_top = false)
+		skin_draw_aero_caption_cluster(dl, rects[:], order[:], active, hov_idx, -1, false, z, scale, flush_top = true)
 		return
 	}
 
@@ -1328,24 +1394,29 @@ skin_draw_traffic_lights :: proc(dl: ^Draw_List, th: ^Theme, mx, my: f32) {
 	}
 }
 
-// Draws a classic OS toggle/switch for Settings switches (Aqua gel pill or Windows 7 Aero glossy toggle).
+// Draws a classic OS toggle/checkbox for Settings switches (Aqua gel pill or exact 7.css 3D recessed Aero checkbox).
 skin_draw_switch :: proc(dl: ^Draw_List, r: Rect, on, hov: bool, th: ^Theme) -> bool {
 	sp := theme_skin(th)
 	if sp.button_style == .Flat do return false
 	if sp.button_style == .Aero_Split {
-		rad := sp.control_radius
-		_ = skin_draw_button(dl, r, rad, th, on ? .Primary : .Secondary, hov, false, -1.0)
-		d := r.h - 4.0
-		kx := on ? r.x + r.w - 2.0 - d : r.x + 2.0
-		knob_r := Rect{kx, r.y + 2.0, d, d}
-		draw_push(dl, Quad{
-			x = knob_r.x, y = knob_r.y, w = knob_r.w, h = knob_r.h,
-			r = 1, g = 1, b = 1, a = 1,
-			corner_radius = 2.0,
-			border_width = 1.0,
-			kind = QUAD_SKIN_GEL,
-			u0 = 5.0, v0 = hov ? 1.0 : 0.0, u1 = 5.0, v1 = hov ? 1.0 : 0.0,
-		})
+		// Exact 7.css 14x14 square 3D recessed Aero checkbox (_checkbox.scss)
+		cb_sz: f32 = 15.0
+		cb_r := Rect{r.x + r.w - cb_sz, r.y + (r.h - cb_sz) * 0.5, cb_sz, cb_sz}
+		bg := hov ? rgba_hex(0xE9F7FE) : rgba_hex(0xF6F6F6)
+		bdr := hov ? rgba_hex(0x3C7FB1) : rgba_hex(0x8E8F8F)
+		draw_rect(dl, cb_r, bg, 1.0, bdr, 1.0)
+		// Authentic 3D recessed inner top/left shadow bevel + light bottom/right bevel
+		in_top := hov ? rgba_hex(0x79C6F9) : rgba_hex(0xAEAEAE)
+		in_bot := hov ? rgba_hex(0xC6E9FC) : rgba_hex(0xDDDDDD)
+		draw_rect(dl, Rect{cb_r.x + 2, cb_r.y + 2, cb_r.w - 4, 1.0}, in_top)
+		draw_rect(dl, Rect{cb_r.x + 2, cb_r.y + 2, 1.0, cb_r.h - 4}, in_top)
+		draw_rect(dl, Rect{cb_r.x + 2, cb_r.y + cb_r.h - 3, cb_r.w - 4, 1.0}, in_bot)
+		draw_rect(dl, Rect{cb_r.x + cb_r.w - 3, cb_r.y + 2, 1.0, cb_r.h - 4}, in_bot)
+		if on {
+			cx, cy := cb_r.x + cb_r.w * 0.5, cb_r.y + cb_r.h * 0.5
+			draw_ui_icon(dl, .Check, cx, cy, 11.5, rgba_hex(0x2E4785))
+			draw_ui_icon(dl, .Check, cx + 0.4, cy, 11.5, rgba_hex(0x4A5F97))
+		}
 		return true
 	}
 	rad := r.h * 0.5
@@ -1367,11 +1438,17 @@ skin_draw_switch :: proc(dl: ^Draw_List, r: Rect, on, hov: bool, th: ^Theme) -> 
 	return true
 }
 
-// Draws chrome label text with Aqua's 0 1px 0 white etch OR Windows 7 Aero's soft white DWM glass halo.
+// Draws chrome label text with Aqua's 0 1px 0 white etch OR Windows 7 Aero's iconic luminous white DWM glass cloud halo.
 skin_draw_etched_text :: proc(dl: ^Draw_List, text: string, x: f32, r: Rect, max_w, pt: f32, col: Color, style: Font_Style, th: ^Theme) {
 	sp := theme_skin(th)
-	if sp.titlebar_halo {
-		halo := Color{1.0, 1.0, 1.0, 0.55}
+	if sp.titlebar_halo && len(text) > 0 {
+		// Exact 7.css .title-bar-text strong luminous white DWM cloud (`text-shadow: 0 0 10px #fff` stacked!)
+		tw := min(max_w, measure_text(text, pt, style))
+		cy := r.y + r.h * 0.5
+		glow_r := Rect{x - 4.0, cy - pt * 0.42, max(8.0, tw + 8.0), pt * 0.84}
+		draw_shadow(dl, glow_r, pt * 0.42, 11.0, 0.0, Color{1.0, 1.0, 1.0, 0.92})
+		draw_shadow(dl, glow_r, pt * 0.42, 5.5, 0.0, Color{1.0, 1.0, 1.0, 0.88})
+		halo := Color{1.0, 1.0, 1.0, 0.72}
 		for off in ([4][2]f32{{-1.0, 0.0}, {1.0, 0.0}, {0.0, -1.0}, {0.0, 1.0}}) {
 			hr := Rect{r.x + off[0], r.y + off[1], r.w, r.h}
 			draw_text_ellipsized(dl, text, x + off[0], hr, max_w, pt, halo, style)

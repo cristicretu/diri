@@ -605,10 +605,14 @@ compute_shell_layout :: proc(width, height: f32, side: Sidebar_Side, want_sb_w: 
 	open_t := clamp(open_t_in, 0.0, 1.0)
 	side_t := side_t_in >= 0 ? clamp(side_t_in, 0.0, 1.0) : (side == .Right ? f32(1.0) : f32(0.0))
 
+	fw := skin_window_frame_px() // 6pt real translucent Aero Glass outer border on Win7; 0 otherwise
+	inner_w := max(0, width - fw * 2)
+	inner_h := max(0, height - fw)
+
 	vis_w := full_sb_w * open_t
-	main_w := max(0, width - vis_w)
-	sb_clip_x := side_t * main_w
-	main_x := (1.0 - side_t) * vis_w
+	main_w := max(0, inner_w - vis_w)
+	sb_clip_x := fw + side_t * main_w
+	main_x := fw + (1.0 - side_t) * vis_w
 
 	// Fixed-width content slides cleanly under clip (ZERO text squishing!)
 	left_slide_x := sb_clip_x - (1.0 - open_t) * full_sb_w
@@ -620,16 +624,16 @@ compute_shell_layout :: proc(width, height: f32, side: Sidebar_Side, want_sb_w: 
 	right_pad := inset * ((1.0 - side_t) + side_t * (1.0 - open_t))
 	sheet_x := main_x + left_pad
 	sheet_w := max(0, main_w - left_pad - right_pad)
-	sheet_r := Rect{sheet_x, inset, sheet_w, max(0, height - inset * 2)}
+	sheet_r := Rect{sheet_x, inset, sheet_w, max(0, inner_h - inset * 2)}
 
-	seam_r := seam_grab_x(side == .Left ? sheet_x : sheet_x + sheet_w, SHELL_INSET_MAC + 12, max(0, height - SHELL_INSET_MAC * 2 - 24)) // seams.odin
+	seam_r := seam_grab_x(side == .Left ? sheet_x : sheet_x + sheet_w, SHELL_INSET_MAC + 12, max(0, inner_h - SHELL_INSET_MAC * 2 - 24)) // seams.odin
 
 	sb_top_y := sidebar_first_row_top(side_t, size_metrics(g_app.size_tier).row_h) // window_chrome.odin
 	// The toggle never moves with the sidebar: it sits in the window's corner row (toolbar.odin).
 	sheet_hdr_x := (sidebar_toggle_x(.Left, width) * (1.0 - side_t) + sidebar_toggle_x(.Right, width) * side_t) - sheet_x
 
 	return Shell_Layout{
-		sidebar_clip_r    = Rect{sb_clip_x, 0, vis_w, height},
+		sidebar_clip_r    = Rect{sb_clip_x, 0, vis_w, inner_h},
 		sidebar_content_x = sb_content_x,
 		sidebar_full_w    = full_sb_w,
 		resize_seam_r     = seam_r,
@@ -7346,13 +7350,18 @@ app_frame :: proc "c" (
 			sb_tok = glass_surface_begin(&dl, GLASS_ID_SIDEBAR, sb_card, 14.0)
 		}
 		old := clip_push(&dl, lay.sidebar_clip_r)
+		if skin_has_glass_frame(&th) {
+			// Opaque classic #F0F0F0 .window-body strictly below hdr_h so 0..hdr_h stays real translucent Aero Glass!
+			draw_rect(&dl, Rect{lay.sidebar_clip_r.x, hdr_h, lay.sidebar_clip_r.w, max(0, lay.sidebar_clip_r.h - hdr_h)}, th.surfaces[5])
+		}
 		_ = skin_draw_titlebar_band(&dl, Rect{lay.sidebar_clip_r.x, 0, lay.sidebar_clip_r.w, hdr_h}, &th)
 		sb_fa, sb_aa := draw_sidebar_contents(&dl, &pinned_sg, &g_app, &th, sm, mx, my, blocked, dt)
 		anim |= sb_fa
 		ambient_anim |= sb_aa
 		if sp := theme_skin(&th); sp.chrome_material != .Flat {
 			div_x := g_app.sidebar_side == .Left ? lay.sidebar_clip_r.x + lay.sidebar_clip_r.w - 1.0 : lay.sidebar_clip_r.x
-			draw_rect(&dl, Rect{div_x, 0, 1.0, height}, sp.divider)
+			div_y := skin_has_glass_frame(&th) ? hdr_h : f32(0)
+			draw_rect(&dl, Rect{div_x, div_y, 1.0, max(0, lay.sidebar_clip_r.h - div_y)}, sp.divider)
 		}
 		dl.clip = old
 		sidebar_nav_draw(&dl, &g_app, sb_nav_r, &th, mx, my, blocked)
@@ -7380,7 +7389,12 @@ app_frame :: proc "c" (
 	}
 	comp_stack_top := comp_r.y
 	if !canvas_on || canvas_live_visible(&g_app) {
-		draw_surface(&dl, sheet_drawn_rect(sheet, width, height), 1, 14.0, &th, 0)
+		if skin_has_glass_frame(&th) {
+			// Draw opaque #FFFFFF reading canvas strictly below hdr_h so 0..hdr_h stays real translucent Aero Glass!
+			draw_surface(&dl, Rect{sheet.x, sheet.y + hdr_h, sheet.w, max(0, sheet.h - hdr_h)}, 1, 0.0, &th, 0)
+		} else {
+			draw_surface(&dl, sheet_drawn_rect(sheet, width, height), 1, 14.0, &th, 0)
+		}
 		old := clip_push(&dl, sheet)
 		defer dl.clip = old
 		edge_on := active_si < 0 || g_app.split_vis.gap_sp.value <= 0 // panes in hand are cards, apart from the sheet
@@ -8348,7 +8362,8 @@ app_frame :: proc "c" (
 		anim |= split_draw_card(&dl, &g_app, d, &th, sm, mx, my) // split_hold.odin
 	}
 	sbsel_draw_drag_badge(&dl, &g_app, mx, my, &th) // sidebar_select.odin: count of a multi-row drag
-	skin_draw_traffic_lights(&dl, &th, raw_mx, raw_my) // skin.odin: classic OS window orbs (under modals/menus)
+	skin_draw_window_body_frame(&dl, width, height, hdr_h, &th) // skin.odin: 7.css .window-body double glass bezel
+	skin_draw_traffic_lights(&dl, &th, raw_mx, raw_my) // skin.odin: classic OS window orbs / Aero caption capsule
 
 	// ── 5. Active Overlay Stack (CommandMenu, 2-Pane Settings, Nested Selects) ─
 	ov_mx, ov_my := layer_paint(&g_app, .Overlays, raw_mx, raw_my)
@@ -8471,7 +8486,9 @@ app_frame :: proc "c" (
 			old := clip_push(&dl, dr)
 
 			// Left Navigation Sidebar Rail inside Settings (exact Fluid Functionalism 2-pane!)
-			draw_rect(&dl, Rect{set_g.rail_r.x + set_g.rail_r.w, set_g.rail_r.y, 1, set_g.rail_r.h}, theme_skin(&th).chrome_material != .Flat ? theme_skin(&th).divider : th.border)
+			rail_div_y := skin_has_glass_frame(&th) ? set_g.rail_r.y + 46.0 : set_g.rail_r.y
+			rail_div_h := skin_has_glass_frame(&th) ? max(0, set_g.rail_r.h - 46.0 - skin_window_frame_px()) : set_g.rail_r.h
+			draw_rect(&dl, Rect{set_g.rail_r.x + set_g.rail_r.w, rail_div_y, 1, rail_div_h}, theme_skin(&th).chrome_material != .Flat ? theme_skin(&th).divider : th.border)
 			skin_draw_etched_text(&dl, tr(g_app.locale, .Settings_Title), set_g.rail_r.x + 20, Rect{set_g.rail_r.x + 20, set_g.rail_r.y + 18, set_g.rail_r.w - 32, 24}, set_g.rail_r.w - 32, 15.0, th.text, theme_skin(&th).etched_chrome_text ? .Semibold : .Medium, &th)
 
 			draw_fluid_hover(&dl, &g_app.settings_nav_hover, th.hover_fill, theme_skin(&th).row_radius >= 0 ? theme_skin(&th).row_radius : 16.0)
@@ -8489,10 +8506,12 @@ app_frame :: proc "c" (
 
 			// Right Content Pane
 			c_hov := is_top && rect_contains(set_g.close_r, mx, my)
-			if !skin_draw_button(&dl, set_g.close_r, 13.0, &th, .Secondary, c_hov, false, -1.0) {
-				if c_hov do draw_rect(&dl, set_g.close_r, th.hover_fill, 13.0)
+			if !skin_draw_dialog_close(&dl, dr, set_g.close_r, c_hov, &th) {
+				if !skin_draw_button(&dl, set_g.close_r, 13.0, &th, .Secondary, c_hov, false, -1.0) {
+					if c_hov do draw_rect(&dl, set_g.close_r, th.hover_fill, 13.0)
+				}
+				draw_close_icon(&dl, set_g.close_r.x + 13, set_g.close_r.y + 13, (c_hov || theme_skin(&th).button_style != .Flat) ? th.text : th.text_muted)
 			}
-			draw_close_icon(&dl, set_g.close_r.x + 13, set_g.close_r.y + 13, (c_hov || theme_skin(&th).button_style != .Flat) ? th.text : th.text_muted)
 			tip_hov(c_hov, set_g.close_r, tr(g_app.locale, .Tip_Settings_Close), "Esc")
 
 			px := set_g.pane_r.x + 28
