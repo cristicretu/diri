@@ -873,12 +873,12 @@ test_phone_triage_subagents_and_usage :: proc(t: ^testing.T) {
 	pump := test_pump_start(&d)
 	defer test_pump_stop(pump)
 
-	// 2. Sessions include rich approval preview + permMode.
+	// 2. Sessions include rich approval preview + permMode (unset resolves to the Full access default).
 	sres := phone_test_dispatch("GET", "/api/sessions")
 	defer delete(sres.body)
 	testing.expect_value(t, sres.status, 200)
 	testing.expect(t, strings.contains(string(sres.body[:]), `"previewPath":"src/auth.odin"`))
-	testing.expect(t, strings.contains(string(sres.body[:]), `"permMode":"auto"`))
+	testing.expect(t, strings.contains(string(sres.body[:]), fmt.tprintf(`"permMode":"%s"`, perm_mode_wire(PERM_MODE_DEFAULT))))
 
 	// 3. Pin, rename, permission mode, snooze, wake, unread endpoints.
 	for tc in ([?]struct{path, body: string}{

@@ -22,6 +22,11 @@ static EGLSurface g_surf = EGL_NO_SURFACE;
 static EGLConfig g_cfg;
 static GLuint g_prog, g_vao, g_vbo, g_tex[2], g_fbo, g_rbo;
 static GLint g_u_view, g_u_cut, g_u_origin;
+// g_prog is one of these two. The OS skins' kinds (33 to 37) are most of the shader, and llvmpipe keeps
+// megabytes for each program it builds, so they get their own one, built the first frame that has one.
+typedef struct { GLuint prog; GLint view, cut, origin; } QuadProg;
+static QuadProg g_plain, g_skins;
+static bool g_skins_failed;
 static uint64_t g_puts;  // writes to the textures so far
 static bool g_software;  // Mesa draws on the processor
 static int32_t g_img_size;
@@ -67,6 +72,33 @@ static GLuint program(const char *vs, const char *fs, const char *body) { // 0: 
     fprintf(stderr, "diri: shader link: %s\n", log);
     glDeleteProgram(p);
     return 0;
+}
+
+static bool quad_prog(QuadProg *q, const char *fs_head) {
+    GLuint p = program("#version 300 es\n#define VERTEX\n", fs_head, k_quad_shader);
+    if (!p) return false;
+    glUseProgram(p);
+    *q = (QuadProg){p, glGetUniformLocation(p, "u_view"), glGetUniformLocation(p, "u_cut"), glGetUniformLocation(p, "u_origin")};
+    glUniform1i(glGetUniformLocation(p, "atlas"), 0);
+    glUniform1i(glGetUniformLocation(p, "images"), 1);
+    return true;
+}
+
+static void use_quad_prog(const QuadProg *q) {
+    g_prog = q->prog;
+    g_u_view = q->view;
+    g_u_cut = q->cut;
+    g_u_origin = q->origin;
+    glUseProgram(g_prog);
+}
+
+// The program for these quads: the skins' one only when one of them needs it.
+static void pick_quad_prog(const DiriQuad *q, int32_t n) {
+    bool skin = false;
+    for (int32_t i = 0; i < n && !skin; i++) skin = q[i].kind > 32.5f && q[i].kind < 37.5f;
+    if (skin && !g_skins.prog && !g_skins_failed) g_skins_failed = !quad_prog(&g_skins, "#version 300 es\n#define HAS_SKINS\n");
+    const QuadProg *want = skin && g_skins.prog ? &g_skins : &g_plain;
+    if (want->prog != g_prog) use_quad_prog(want);
 }
 
 static bool display_open(void) {
@@ -145,14 +177,8 @@ bool gfx_init(void) {
     const char *name = (const char *)glGetString(GL_RENDERER);
     g_software = name && (strstr(name, "llvmpipe") || strstr(name, "softpipe"));
 
-    g_prog = program("#version 300 es\n#define VERTEX\n", "#version 300 es\n", k_quad_shader);
-    if (!g_prog) return false;
-    glUseProgram(g_prog);
-    g_u_view = glGetUniformLocation(g_prog, "u_view");
-    g_u_cut = glGetUniformLocation(g_prog, "u_cut");
-    g_u_origin = glGetUniformLocation(g_prog, "u_origin");
-    glUniform1i(glGetUniformLocation(g_prog, "atlas"), 0);
-    glUniform1i(glGetUniformLocation(g_prog, "images"), 1);
+    if (!quad_prog(&g_plain, "#version 300 es\n")) return false;
+    use_quad_prog(&g_plain);
 
     glGenVertexArrays(1, &g_vao);
     glBindVertexArray(g_vao);
@@ -352,6 +378,7 @@ static void draw(GLuint to, const DiriQuad *q, int32_t n, float lw, float lh, fl
     float view[4] = {lw, lh, scale, g_img_size ? (float)PLAT_IMG_ATLAS / (float)g_img_size : 1};
     memcpy(g_view, view, sizeof view);
     if (n > 0) {
+        pick_quad_prog(q, n);
         glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)sizeof(DiriQuad) * n, q, GL_STREAM_DRAW);
         blur_pictures(q, n);
     }

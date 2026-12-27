@@ -404,15 +404,20 @@ test_image_atlas_chat_thumbnails_stay_rendered_on_wrap :: proc(t: ^testing.T) {
 	dir := fmt.tprintf("%s/.diri-odin", home)
 	_ = os.make_directory_all(dir)
 
+	// The paths go in as JSON strings: on Windows they hold backslashes, which a bare %s turns into
+	// escapes the parser stops at, so the group path no longer matched the icon's key.
+	pj := strings.builder_make(context.temp_allocator)
+	json_write_str(&pj, proj)
+	proj_json := strings.to_string(pj)
 	b := strings.builder_make(context.temp_allocator)
-	fmt.sbprintf(&b, `{{"version":1,"prefs":{{"onboarding_completed":true,"dark_mode":true,"ui_zoom":1.0,"sidebar_width":244.0,"alerts_on":false,"sounds_on":false,"default_model":"claude-opus-5-5","last_active_thread_id":"t-atlas"}},"groups":[{{"name":"diri","path":"%s"}}],"threads":[`, proj)
-	fmt.sbprintf(&b, `{{"id":"t-atlas","group_idx":0,"title":"Image atlas stability","cwd":"%s","model_id":"claude-opus-5-5","last_provider":"claude","running":false,"updated_at":%d,"messages":[`, proj, diri_now_unix())
+	fmt.sbprintf(&b, `{{"version":1,"prefs":{{"onboarding_completed":true,"dark_mode":true,"ui_zoom":1.0,"sidebar_width":244.0,"alerts_on":false,"sounds_on":false,"default_model":"claude-opus-5-5","last_active_thread_id":"t-atlas"}},"groups":[{{"name":"diri","path":%s}}],"threads":[`, proj_json)
+	fmt.sbprintf(&b, `{{"id":"t-atlas","group_idx":0,"title":"Image atlas stability","cwd":%s,"model_id":"claude-opus-5-5","last_provider":"claude","running":false,"updated_at":%d,"messages":[`, proj_json, diri_now_unix())
 	strings.write_string(&b, `{"from_user":true,"model_id":"claude-opus-5-5","text":"Check the diagnostics panel spacing in this screenshot.","attachments":[`)
 	json_write_str(&b, img1)
 	strings.write_string(&b, `],"steps":[]},{"from_user":false,"model_id":"claude-opus-5-5","text":"The header padding is 4 px tighter than the sidebar. I updated it to match.","steps":[]},{"from_user":true,"model_id":"claude-opus-5-5","text":"Does the downloads page look aligned now too?","attachments":[`)
 	json_write_str(&b, img2)
 	strings.write_string(&b, `],"steps":[]},{"from_user":false,"model_id":"claude-opus-5-5","text":"Yes, both columns align on the 8 px grid and the download cards keep their aspect ratio.","steps":[]}]}`)
-	fmt.sbprintf(&b, `,{{"id":"t-other","group_idx":0,"title":"Release notes","cwd":"%s","model_id":"claude-opus-5-5","last_provider":"claude","running":false,"updated_at":%d,"messages":[{{"from_user":true,"model_id":"claude-opus-5-5","text":"Draft notes for this release.","steps":[]}}]}}]}}`, proj, diri_now_unix() - 120)
+	fmt.sbprintf(&b, `,{{"id":"t-other","group_idx":0,"title":"Release notes","cwd":%s,"model_id":"claude-opus-5-5","last_provider":"claude","running":false,"updated_at":%d,"messages":[{{"from_user":true,"model_id":"claude-opus-5-5","text":"Draft notes for this release.","steps":[]}}]}}]}}`, proj_json, diri_now_unix() - 120)
 
 	state_path := fmt.tprintf("%s/state.json", dir)
 	if !testing.expect(t, os.write_entire_file(state_path, transmute([]u8)strings.to_string(b)) == nil) do return
