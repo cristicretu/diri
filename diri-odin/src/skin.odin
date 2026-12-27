@@ -20,41 +20,49 @@ import "core:strings"
 Skin_Id :: enum u8 {
 	Default       = 0, // Modern Fluid Functionalism
 	Mac_OS_X_Aqua = 1, // Mac OS X 10.0–10.2 Cheetah/Jaguar Aqua (2001–2002)
+	Plugin        = 2, // Loaded dynamically from an installed skin plugin (`skin.json`)
 }
 
 Skin_Surface_Material :: enum u8 {
 	Flat,           // Standard translucent/solid surface
 	Aqua_Pinstripe, // Luminous 4pt-period horizontal white/pale-grey Jaguar pinstripes
+	Classic_Bevel,  // Solid classic 3D chrome (#C0C0C0) + horizontal gradient titlebar (#000080 -> #1084D0)
 }
 
 Skin_Button_Style :: enum u8 {
 	Flat,
-	Aqua_Gel, // Multi-stop glass capsule with top specular cap, bottom caustic & pulse
+	Aqua_Gel,         // Multi-stop glass capsule with top specular cap, bottom caustic & pulse
+	Classic_3D_Bevel, // Authentic 2px raised/sunken Win95/98 chiseled 3D button
 }
 
 Skin_Input_Style :: enum u8 {
 	Flat,
-	Inset_Bevel, // Pure white recessed well with top/left inner shadow + outer focus halo
+	Inset_Bevel,    // Pure white recessed well with top/left inner shadow + outer focus halo
+	Classic_Sunken, // Crisp 0px square pure-white well with 2px sunken 3D Win95 border
 }
 
 Skin_Scrollbar_Style :: enum u8 {
-	Overlay,        // Modern slim overlay thumb
-	Aqua_Gel_Track, // Always-visible recessed track + glossy Aqua blue gel thumb capsule
+	Overlay,          // Modern slim overlay thumb
+	Aqua_Gel_Track,   // Always-visible recessed track + glossy Aqua blue gel thumb capsule
+	Classic_3D_Track, // Classic dithered track + raised 3D bevel thumb + square arrow caps
 }
 
 Skin_Progress_Style :: enum u8 {
 	Matrix_Dots,      // Default animated dot pattern
 	Aqua_Barber_Pole, // Animated diagonal glossy blue-and-white glass cylinder
+	Classic_Blocks,   // Sunken 3D trough with animated marching navy-blue blocks
 }
 
 Skin_Selection_Style :: enum u8 {
 	Pill,           // Soft translucent pill highlight
 	Full_Row_Gloss, // Saturated OS selection bar with inverted crisp white text
+	Classic_Solid,  // Crisp 0px solid OS selection bar (Win95 #000080 navy + white ink)
 }
 
 Skin_Traffic_Style :: enum u8 {
-	Native_OS, // Platform default window controls
-	Aqua_Orb,  // Classic 2001 glossy red/yellow/green glass orbs with hover symbols
+	Native_OS,     // Platform default window controls
+	Aqua_Orb,      // Classic 2001 glossy red/yellow/green glass orbs with hover symbols
+	Classic_Win95, // Classic raised 3D square bevelled [ _ ] [ □ ] [ × ] caption buttons
 }
 
 Skin_Button_Kind :: enum u8 {
@@ -104,6 +112,15 @@ Skin_Spec :: struct {
 	text_sel_bg:         Color,
 	user_bubble_bg:      Color,
 	user_bubble_border:  Color,
+	chrome_bg:           Color,
+	titlebar_left:       Color,
+	titlebar_right:      Color,
+	titlebar_fg:         Color,
+	bevel_hi:            Color,
+	bevel_hi_inner:      Color,
+	bevel_lo_inner:      Color,
+	bevel_lo:            Color,
+	progress_fill:       Color,
 }
 
 QUAD_SKIN_SURFACE     :: f32(33.0)
@@ -180,16 +197,70 @@ SKIN_SPECS := [Skin_Id]Skin_Spec {
 		user_bubble_bg     = Color{0xED / 255.0, 0xF4 / 255.0, 0xFC / 255.0, 1.0},
 		user_bubble_border = Color{0xBD / 255.0, 0xD2 / 255.0, 0xE8 / 255.0, 1.0},
 	},
+	.Plugin = {
+		id              = .Default,
+		name            = "Default",
+		sheet_radius    = 14.0,
+		dialog_radius   = 16.0,
+		menu_radius     = 12.0,
+		popover_radius  = 12.0,
+		card_radius     = 12.0,
+		tooltip_radius  = 7.0,
+		input_radius    = 16.0,
+		control_radius  = 14.0,
+		row_radius      = -1.0,
+		group_radius    = 16.0,
+		pane_radius     = 12.0,
+		traffic_orb_diam = 12.0,
+		idle_logo_alpha = 0.50,
+	},
 }
 
 skin_spec :: #force_inline proc(id: Skin_Id) -> Skin_Spec {
+	if id == .Plugin {
+		if e := skin_plugin_at(g_app.skin_plugin_slot); e != nil do return e.spec
+		return SKIN_SPECS[.Default]
+	}
 	if int(id) < 0 || int(id) >= len(Skin_Id) do return SKIN_SPECS[.Default]
 	return SKIN_SPECS[id]
 }
 
+active_skin_spec :: #force_inline proc() -> Skin_Spec {
+	return app_skin_spec(&g_app)
+}
+
+app_skin_spec :: #force_inline proc(app: ^App_State) -> Skin_Spec {
+	if app == nil do return SKIN_SPECS[.Default]
+	if app.skin == .Plugin {
+		if e := skin_plugin_at(app.skin_plugin_slot); e != nil do return e.spec
+		return SKIN_SPECS[.Default]
+	}
+	return skin_spec(app.skin)
+}
+
 theme_skin :: #force_inline proc(th: ^Theme) -> Skin_Spec {
 	if th == nil do return SKIN_SPECS[.Default]
+	if th.skin == .Plugin {
+		if e := skin_plugin_at(th.skin_plugin_slot); e != nil do return e.spec
+		return SKIN_SPECS[.Default]
+	}
 	return skin_spec(th.skin)
+}
+
+skin_is_classic_selection :: #force_inline proc(th: ^Theme) -> bool {
+	st := theme_skin(th).selection_style
+	return st == .Full_Row_Gloss || st == .Classic_Solid
+}
+
+skin_titlebar_fg :: #force_inline proc(th: ^Theme, fallback: Color) -> Color {
+	sp := theme_skin(th)
+	if sp.titlebar_fg[3] > 0.01 do return sp.titlebar_fg
+	return fallback
+}
+
+skin_primary_btn_fg :: #force_inline proc(th: ^Theme) -> Color {
+	if theme_skin(th).button_style == .Classic_3D_Bevel do return th.text
+	return th.primary_fg
 }
 
 skin_name :: proc(id: Skin_Id) -> string {
@@ -274,8 +345,21 @@ skin_apply_env_once :: proc(app: ^App_State, force_boot: bool = false) {
 		if g_skin_user_overrode do return
 		if !force_boot && g_skin_env_boot_done do return
 		g_skin_env_boot_done = true
-		if env_skin, has_env := skin_from_env(); has_env {
+		raw := os.get_env("DIRI_SKIN", context.temp_allocator)
+		if len(raw) == 0 do return
+		if env_skin, has_env := skin_parse_name(raw); has_env {
 			app.skin = env_skin
+			app.skin_plugin_len = 0
+			app.skin_plugin_slot = 0
+			return
+		}
+		skin_plugins_sync()
+		if slot, ok := skin_plugin_find(raw); ok {
+			if e := skin_plugin_at(slot); e != nil {
+				app.skin = .Plugin
+				app.skin_plugin_slot = slot
+				app.skin_plugin_len = copy(app.skin_plugin_buf[:], e.plugin_id)
+			}
 		}
 	}
 }
@@ -303,7 +387,7 @@ skin_apply_theme :: proc(th: ^Theme, id: Skin_Id) {
 	if id == .Default do return
 	sp := skin_spec(id)
 	switch id {
-	case .Default:
+	case .Default, .Plugin:
 		return
 	case .Mac_OS_X_Aqua:
 		th.dark = false
@@ -358,29 +442,70 @@ skin_apply_theme :: proc(th: ^Theme, id: Skin_Id) {
 }
 
 @(private = "file")
-g_synced_skin: Skin_Id = .Default
+g_synced_skin_font: [64]u8
+@(private = "file")
+g_synced_skin_font_len: int
+@(private = "file")
+g_synced_skin_custom_tl := false
 @(private = "file")
 g_synced_skin_init := false
 
 // Pushes skin-level platform state (UI font, custom traffic lights) only on change.
-skin_sync_platform :: proc(id: Skin_Id) {
-	if g_synced_skin_init && g_synced_skin == id do return
-	g_synced_skin = id
+skin_sync_platform :: proc(sp: Skin_Spec) {
+	want_tl := sp.traffic_style != .Native_OS
+	same_font := len(sp.ui_font) == g_synced_skin_font_len && string(g_synced_skin_font[:g_synced_skin_font_len]) == sp.ui_font
+	if g_synced_skin_init && same_font && g_synced_skin_custom_tl == want_tl do return
+	g_synced_skin_font_len = copy(g_synced_skin_font[:], sp.ui_font)
+	g_synced_skin_custom_tl = want_tl
 	g_synced_skin_init = true
 	when !ODIN_TEST {
-		sp := skin_spec(id)
 		cfont := strings.clone_to_cstring(sp.ui_font, context.temp_allocator)
 		diri_os_set_ui_font(cfont)
-		diri_os_set_custom_traffic_lights(sp.traffic_style == .Aqua_Orb)
+		diri_os_set_custom_traffic_lights(want_tl)
 	}
 }
 
 // ── Procedural Skin Drawing Primitives ───────────────────────────────────────
 
-// Draws an OS chrome surface backdrop (e.g. Aqua pinstripes). Returns true if drawn.
+// Crisp pixel-exact 2px chiseled 3D bevel rectangle (raised or sunken, Win95/98 / NeXTSTEP / Classic).
+skin_draw_bevel_box :: proc(dl: ^Draw_List, r: Rect, fill: Color, sp: Skin_Spec, sunken: bool = false, soft: bool = false) {
+	if r.w < 2 || r.h < 2 do return
+	draw_rect(dl, r, fill, 0)
+	tl_out := sunken ? sp.bevel_lo_inner : sp.bevel_hi
+	tl_in  := sunken ? sp.bevel_lo : sp.bevel_hi_inner
+	br_in  := sunken ? sp.bevel_hi_inner : sp.bevel_lo_inner
+	br_out := sunken ? sp.bevel_hi : sp.bevel_lo
+	if soft {
+		tl_in = sunken ? sp.bevel_lo_inner : sp.bevel_hi
+		br_out = sunken ? sp.bevel_hi : sp.bevel_lo_inner
+	}
+	// Outer 1px frame
+	draw_rect(dl, Rect{r.x, r.y, r.w, 1}, tl_out)
+	draw_rect(dl, Rect{r.x, r.y, 1, r.h}, tl_out)
+	draw_rect(dl, Rect{r.x, r.y + r.h - 1, r.w, 1}, br_out)
+	draw_rect(dl, Rect{r.x + r.w - 1, r.y, 1, r.h}, br_out)
+	// Inner 1px bevel
+	if !soft && r.w > 4 && r.h > 4 {
+		draw_rect(dl, Rect{r.x + 1, r.y + 1, r.w - 2, 1}, tl_in)
+		draw_rect(dl, Rect{r.x + 1, r.y + 1, 1, r.h - 2}, tl_in)
+		draw_rect(dl, Rect{r.x + 1, r.y + r.h - 2, r.w - 2, 1}, br_in)
+		draw_rect(dl, Rect{r.x + r.w - 2, r.y + 1, 1, r.h - 2}, br_in)
+	}
+}
+
+// Draws an OS chrome surface backdrop (e.g. Aqua pinstripes or Classic 3D grey). Returns true if drawn.
 skin_draw_chrome_backdrop :: proc(dl: ^Draw_List, r: Rect, th: ^Theme, radius: f32 = 0, border_w: f32 = 0) -> bool {
 	sp := theme_skin(th)
 	if sp.chrome_material == .Flat do return false
+	if sp.chrome_material == .Classic_Bevel {
+		bg := sp.chrome_bg[3] > 0.01 ? sp.chrome_bg : surface_color(th, 0)
+		if border_w > 0 {
+			skin_draw_bevel_box(dl, r, bg, sp, sunken = false)
+		} else {
+			draw_rect(dl, r, bg, 0)
+		}
+		return true
+	}
 	draw_push(dl, Quad{
 		x = r.x, y = r.y, w = r.w, h = r.h,
 		r = sp.pinstripe_hi[0], g = sp.pinstripe_hi[1], b = sp.pinstripe_hi[2], a = 1.0,
@@ -393,10 +518,27 @@ skin_draw_chrome_backdrop :: proc(dl: ^Draw_List, r: Rect, th: ^Theme, radius: f
 	return true
 }
 
-// Draws the Aqua titlebar/toolbar band across the top of a pane (pinstripes + vertical sheen + bottom divider + cast shadow).
+// Draws the OS titlebar/toolbar band across the top of a pane.
 skin_draw_titlebar_band :: proc(dl: ^Draw_List, r: Rect, th: ^Theme) -> bool {
 	sp := theme_skin(th)
 	if sp.chrome_material == .Flat do return false
+	if sp.chrome_material == .Classic_Bevel {
+		// Classic Windows 95/98 inset chrome bar with smooth navy-to-sky horizontal gradient (Kind 33 mode 4)
+		draw_rect(dl, r, sp.chrome_bg[3] > 0.01 ? sp.chrome_bg : surface_color(th, 0), 0)
+		bar := Rect{r.x + 2, r.y + 2, max(0, r.w - 4), max(0, r.h - 4)}
+		if bar.w > 2 && bar.h > 2 {
+			draw_push(dl, Quad{
+				x = bar.x, y = bar.y, w = bar.w, h = bar.h,
+				r = sp.titlebar_left[0], g = sp.titlebar_left[1], b = sp.titlebar_left[2], a = 1.0,
+				border_r = sp.titlebar_right[0], border_g = sp.titlebar_right[1], border_b = sp.titlebar_right[2], border_a = 1.0,
+				corner_radius = 0,
+				kind = QUAD_SKIN_SURFACE,
+				u0 = 4.0, v0 = 0.0, u1 = 4.0, v1 = 0.0,
+			})
+		}
+		draw_rect(dl, Rect{r.x, r.y + r.h - 1.0, r.w, 1.0}, sp.bevel_lo_inner)
+		return true
+	}
 	draw_push(dl, Quad{
 		x = r.x, y = r.y, w = r.w, h = r.h,
 		r = sp.pinstripe_hi[0], g = sp.pinstripe_hi[1], b = sp.pinstripe_hi[2], a = 1.0,
@@ -411,7 +553,7 @@ skin_draw_titlebar_band :: proc(dl: ^Draw_List, r: Rect, th: ^Theme) -> bool {
 	return true
 }
 
-// Draws a skin-styled button (Blue Aqua Gel with optional breathing pulse, Clear White Gel, or Popup Split-Cap).
+// Draws a skin-styled button (Aqua Gel or Classic Win95 3D Bevel).
 // Returns true if the skin rendered the button; callers fall back to flat `draw_rect` for `.Default`.
 skin_draw_button :: proc(
 	dl: ^Draw_List,
@@ -425,6 +567,29 @@ skin_draw_button :: proc(
 ) -> bool {
 	sp := theme_skin(th)
 	if sp.button_style == .Flat do return false
+	if sp.button_style == .Classic_3D_Bevel {
+		face := sp.chrome_bg[3] > 0.01 ? sp.chrome_bg : surface_color(th, 0)
+		if hovered && !pressed {
+			face = Color{min(1.0, face[0] + 0.03), min(1.0, face[1] + 0.03), min(1.0, face[2] + 0.03), 1.0}
+		}
+		if kind == .Select_Cap {
+			// Classic Win95 combo box: crisp sunken white box + raised 3D square arrow button on right
+			skin_draw_bevel_box(dl, r, rgba_hex(0xFFFFFF), sp, sunken = true)
+			cw := min(f32(18.0), max(12.0, r.h - 4.0))
+			cap := Rect{r.x + r.w - cw - 2.0, r.y + 2.0, cw, max(4.0, r.h - 4.0)}
+			skin_draw_bevel_box(dl, cap, face, sp, sunken = pressed)
+			return true
+		}
+		if kind == .Primary {
+			// Classic Win95 default button: crisp 1px black outer ring + raised 3D bevel inside
+			draw_rect(dl, r, sp.bevel_lo, 0)
+			inner := rect_inset(r, 1.0)
+			skin_draw_bevel_box(dl, inner, face, sp, sunken = pressed)
+			return true
+		}
+		skin_draw_bevel_box(dl, r, face, sp, sunken = pressed)
+		return true
+	}
 	rad := radius > 0 ? radius : r.h * 0.5
 	// Crisp 1pt Jaguar gel drop shadow beneath pill
 	draw_shadow(dl, r, rad, 2.5, 1.0, Color{0, 0, 0, kind == .Primary ? 0.24 : 0.14})
@@ -459,10 +624,17 @@ skin_draw_button :: proc(
 	return true
 }
 
-// Draws a crisp recessed pure-white input/composer well with top/left dark inner shadow + Aqua blue focus halo.
+// Draws a crisp recessed pure-white input/composer well (Aqua inset well or Win95 2px sunken 3D well).
 skin_draw_input_well :: proc(dl: ^Draw_List, r: Rect, radius: f32, th: ^Theme, focused: bool, allow_pill: bool = false) -> bool {
 	sp := theme_skin(th)
 	if sp.input_style == .Flat do return false
+	if sp.input_style == .Classic_Sunken {
+		skin_draw_bevel_box(dl, r, rgba_hex(0xFFFFFF), sp, sunken = true)
+		if focused && r.w > 4 && r.h > 4 {
+			draw_rect(dl, rect_inset(r, 1.0), {}, 0, sp.focus_halo, 1.0)
+		}
+		return true
+	}
 	rad := allow_pill ? radius : min(radius, sp.input_radius)
 	draw_push(dl, Quad{
 		x = r.x, y = r.y, w = r.w, h = r.h,
@@ -480,6 +652,12 @@ skin_draw_input_well :: proc(dl: ^Draw_List, r: Rect, radius: f32, th: ^Theme, f
 skin_draw_popover_box :: proc(dl: ^Draw_List, r: Rect, th: ^Theme, level: int = 4, fallback_r: f32 = 12.0, alpha: f32 = 1.0, shadow_tier: int = 2) -> bool {
 	sp := theme_skin(th)
 	if sp.id == .Default do return false
+	if sp.chrome_material == .Classic_Bevel {
+		bg := surface_color(th, level)
+		bg[3] *= alpha
+		skin_draw_bevel_box(dl, r, bg, sp, sunken = false)
+		return true
+	}
 	rad := skin_surface_radius(th, level, fallback_r)
 	if shadow_tier >= 2 {
 		draw_shadow(dl, r, rad, 18.0, 6.0, Color{0, 0, 0, 0.22 * alpha})
@@ -503,6 +681,13 @@ skin_draw_popover_box :: proc(dl: ^Draw_List, r: Rect, th: ^Theme, level: int = 
 skin_draw_card :: proc(dl: ^Draw_List, r: Rect, th: ^Theme, hovered: bool = false, alpha: f32 = 1.0, fallback_r: f32 = 12.0) -> bool {
 	sp := theme_skin(th)
 	if sp.id == .Default do return false
+	if sp.chrome_material == .Classic_Bevel {
+		bg := sp.chrome_bg[3] > 0.01 ? sp.chrome_bg : surface_color(th, 0)
+		if hovered do bg = Color{min(1.0, bg[0] + 0.04), min(1.0, bg[1] + 0.04), min(1.0, bg[2] + 0.04), alpha}
+		else do bg[3] = alpha
+		skin_draw_bevel_box(dl, r, bg, sp, sunken = false)
+		return true
+	}
 	rad := min(fallback_r, sp.card_radius)
 	draw_shadow(dl, r, rad, 3.0, 1.0, Color{0, 0, 0, 0.08 * alpha})
 	bg := hovered ? Color{0.93, 0.96, 1.0, 0.96 * alpha} : Color{0.985, 0.985, 0.99, 0.94 * alpha}
@@ -519,6 +704,11 @@ skin_draw_card :: proc(dl: ^Draw_List, r: Rect, th: ^Theme, hovered: bool = fals
 skin_draw_split_group :: proc(dl: ^Draw_List, r: Rect, th: ^Theme) -> bool {
 	sp := theme_skin(th)
 	if sp.id == .Default do return false
+	if sp.chrome_material == .Classic_Bevel {
+		face := sp.chrome_bg[3] > 0.01 ? sp.chrome_bg : surface_color(th, 0)
+		skin_draw_bevel_box(dl, r, face, sp, sunken = true, soft = true)
+		return true
+	}
 	rad := sp.group_radius
 	// Authentic Mac OS X NSBox recessed group well over pinstripes (cleanly frames sharp r=2 selected rows)
 	draw_rect(dl, r, Color{0, 0, 0, 0.045}, rad, Color{0.72, 0.72, 0.75, 0.85}, 1.0)
@@ -528,10 +718,27 @@ skin_draw_split_group :: proc(dl: ^Draw_List, r: Rect, th: ^Theme) -> bool {
 	return true
 }
 
-// Draws a classic OS split-pane divider + authentic Aqua NSSplitView recessed dimple handle on hover/drag.
+// Draws a classic OS split-pane divider + authentic handle on hover/drag.
 skin_draw_split_divider :: proc(dl: ^Draw_List, ln: Rect, is_col, active, hovered: bool, th: ^Theme) -> bool {
 	sp := theme_skin(th)
 	if sp.id == .Default do return false
+	if sp.chrome_material == .Classic_Bevel {
+		line_col := active ? sp.selection_top : (hovered ? sp.bevel_lo : sp.bevel_lo_inner)
+		draw_rect(dl, ln, line_col)
+		if is_col {
+			draw_rect(dl, Rect{ln.x, ln.y + 1.0, ln.w, 1.0}, sp.bevel_hi)
+		} else {
+			draw_rect(dl, Rect{ln.x + 1.0, ln.y, 1.0, ln.h}, sp.bevel_hi)
+		}
+		if active || hovered {
+			cx := ln.x + ln.w * 0.5
+			cy := ln.y + ln.h * 0.5
+			grip := is_col ? Rect{cx - 16.0, cy - 3.0, 32.0, 6.0} : Rect{cx - 3.0, cy - 16.0, 6.0, 32.0}
+			face := sp.chrome_bg[3] > 0.01 ? sp.chrome_bg : surface_color(th, 0)
+			skin_draw_bevel_box(dl, grip, active ? sp.selection_top : face, sp, sunken = active, soft = true)
+		}
+		return true
+	}
 	line_col := active ? rgba_hex(0x3875D7) : (hovered ? rgba_hex(0x6C6C70) : sp.divider)
 	draw_rect(dl, ln, line_col)
 	// Subtle bright bevel edge beside the 1px divider rule
@@ -562,16 +769,16 @@ skin_draw_sidebar_seam_grip :: proc(dl: ^Draw_List, x, height: f32, active: bool
 	return skin_draw_split_divider(dl, Rect{x, 0, 1.0, height}, false, active, true, th)
 }
 
-// Unified menu/popover row highlight (uses full-row glossy selection bar for classic skins).
+// Unified menu/popover row highlight (uses full-row selection bar for classic skins).
 skin_draw_menu_row :: proc(dl: ^Draw_List, r: Rect, th: ^Theme, active: bool, fallback_r: f32 = 8.0, destructive: bool = false) -> bool {
 	if !active do return false
 	sp := theme_skin(th)
-	if sp.selection_style != .Full_Row_Gloss do return false
+	if sp.selection_style == .Pill do return false
 	if destructive {
-		draw_rect(dl, r, Color{0.85, 0.20, 0.20, 0.92}, sp.row_radius)
+		draw_rect(dl, r, Color{0.80, 0.16, 0.16, 0.96}, max(f32(0), sp.row_radius))
 		return true
 	}
-	return skin_draw_selection_row(dl, r, sp.row_radius, th)
+	return skin_draw_selection_row(dl, r, max(f32(0), sp.row_radius), th)
 }
 
 // Draws a crisp secondary sub-toolbar strip (Browser, Phone, Diff/Files, Plugin toolbars).
@@ -579,14 +786,27 @@ skin_draw_toolbar_strip :: proc(dl: ^Draw_List, r: Rect, th: ^Theme) -> bool {
 	sp := theme_skin(th)
 	if sp.chrome_material == .Flat do return false
 	_ = skin_draw_chrome_backdrop(dl, r, th, 0, 0)
-	draw_rect(dl, Rect{r.x, r.y + r.h - 1.0, r.w, 1.0}, sp.divider)
+	if !skin_draw_groove(dl, r.x, r.y + r.h - 2.0, r.w, th) {
+		draw_rect(dl, Rect{r.x, r.y + r.h - 1.0, r.w, 1.0}, sp.divider)
+	}
 	return true
 }
 
-// Draws a skin-styled tab / segment button (Blue Gel when active, Clear Gel when inactive/hovered).
+// Draws a skin-styled tab / segment button.
 skin_draw_tab :: proc(dl: ^Draw_List, r: Rect, active, hovered: bool, th: ^Theme, radius: f32 = -1.0) -> bool {
 	sp := theme_skin(th)
 	if sp.button_style == .Flat do return false
+	if sp.button_style == .Classic_3D_Bevel {
+		if active {
+			draw_rect(dl, r, sp.selection_top, 0)
+			skin_draw_bevel_box(dl, r, sp.selection_top, sp, sunken = true, soft = true)
+		} else {
+			face := sp.chrome_bg[3] > 0.01 ? sp.chrome_bg : surface_color(th, 0)
+			if hovered do face = Color{min(1.0, face[0] + 0.04), min(1.0, face[1] + 0.04), min(1.0, face[2] + 0.04), 1.0}
+			skin_draw_bevel_box(dl, r, face, sp, sunken = false)
+		}
+		return true
+	}
 	rad := radius >= 0 ? radius : r.h * 0.5
 	if active {
 		return skin_draw_button(dl, r, rad, th, .Primary, hovered, false, -1.0)
@@ -594,7 +814,7 @@ skin_draw_tab :: proc(dl: ^Draw_List, r: Rect, active, hovered: bool, th: ^Theme
 	return skin_draw_button(dl, r, rad, th, .Secondary, hovered, false, -1.0)
 }
 
-// High-contrast label color for skin-styled tabs/segments (crisp white on active Blue Gel, dark ink on Clear Gel).
+// High-contrast label color for skin-styled tabs/segments.
 skin_tab_fg :: #force_inline proc(th: ^Theme, active, hovered: bool, fallback: Color) -> Color {
 	sp := theme_skin(th)
 	if sp.button_style == .Flat do return fallback
@@ -606,6 +826,10 @@ skin_tab_fg :: #force_inline proc(th: ^Theme, active, hovered: bool, fallback: C
 skin_draw_segmented_bar :: proc(dl: ^Draw_List, r: Rect, th: ^Theme) -> bool {
 	sp := theme_skin(th)
 	if sp.button_style == .Flat do return false
+	if sp.button_style == .Classic_3D_Bevel {
+		skin_draw_bevel_box(dl, r, sp.chrome_bg[3] > 0.01 ? sp.chrome_bg : surface_color(th, 0), sp, sunken = true, soft = true)
+		return true
+	}
 	rad := min(r.h * 0.5, 6.0)
 	draw_rect(dl, r, Color{0, 0, 0, 0.04}, rad, Color{0.68, 0.68, 0.70, 0.85}, 1.0)
 	return true
@@ -646,7 +870,7 @@ skin_draw_tinted_tile :: proc(dl: ^Draw_List, r: Rect, fill: Color, radius: f32,
 // Draws a skin-appropriate selection/hover halo ring around circular color swatches.
 skin_draw_swatch_ring :: proc(dl: ^Draw_List, ring: Rect, selected, hovered: bool, th: ^Theme) -> bool {
 	sp := theme_skin(th)
-	if sp.selection_style != .Full_Row_Gloss do return false
+	if sp.selection_style == .Pill do return false
 	if selected {
 		draw_rect(dl, rect_inset(ring, -1.0), {}, (ring.w + 2.0) * 0.5, Color{sp.focus_halo[0], sp.focus_halo[1], sp.focus_halo[2], 0.50}, 2.0)
 		draw_rect(dl, ring, {}, ring.w * 0.5, sp.selection_bot, 1.5)
@@ -659,34 +883,55 @@ skin_draw_swatch_ring :: proc(dl: ^Draw_List, ring: Rect, selected, hovered: boo
 	return false
 }
 
-// Iconic 2002 Mac OS X Jaguar recessed capsule search field well (like Finder / Mail Search).
+// Iconic 2002 Mac OS X Jaguar recessed capsule search field well (like Finder / Mail Search),
+// or crisp sunken classic search input for square-bevel skins.
 skin_draw_search_pill :: proc(dl: ^Draw_List, r: Rect, th: ^Theme, hovered: bool = false) -> bool {
+	sp := theme_skin(th)
+	if sp.input_style == .Classic_Sunken {
+		return skin_draw_input_well(dl, r, 0, th, hovered, allow_pill = false)
+	}
 	return skin_draw_input_well(dl, r, r.h * 0.5, th, hovered, allow_pill = true)
 }
 
-// Draws an authentic Aqua translucent-blue glass hover highlight with hairline edge (used on list rows).
+// Draws a skin-styled hover highlight with hairline edge (used on list rows).
 skin_draw_hover_row :: proc(dl: ^Draw_List, r: Rect, radius: f32, th: ^Theme, opacity: f32 = 1.0) -> bool {
 	sp := theme_skin(th)
 	if sp.selection_style == .Pill do return false
 	rad := sp.row_radius >= 0 ? sp.row_radius : radius
+	if sp.selection_style == .Classic_Solid {
+		fill := Color{sp.selection_top[0], sp.selection_top[1], sp.selection_top[2], 0.14 * opacity}
+		bdr  := Color{sp.selection_top[0], sp.selection_top[1], sp.selection_top[2], 0.42 * opacity}
+		draw_rect(dl, r, fill, rad, bdr, 1.0)
+		return true
+	}
 	fill := Color{0.22, 0.46, 0.84, 0.14 * opacity}
 	bdr  := Color{0.22, 0.46, 0.84, 0.34 * opacity}
 	draw_rect(dl, r, fill, rad, bdr, 1.0)
 	return true
 }
 
-// Draws a classic 2px etched Mac OS X horizontal groove (1px dark line + 1px white bottom highlight).
+// Draws a classic 2px etched horizontal groove (1px dark line + 1px white bottom highlight).
 skin_draw_groove :: proc(dl: ^Draw_List, x, y, w: f32, th: ^Theme) -> bool {
-	if theme_skin(th).chrome_material == .Flat do return false
-	draw_rect(dl, Rect{x, y, w, 1.0}, rgba_hex(0xB4B4B4))
-	draw_rect(dl, Rect{x, y + 1.0, w, 1.0}, Color{1, 1, 1, 0.82})
+	sp := theme_skin(th)
+	if sp.chrome_material == .Flat do return false
+	dark := sp.chrome_material == .Classic_Bevel ? sp.bevel_lo_inner : rgba_hex(0xB4B4B4)
+	draw_rect(dl, Rect{x, y, w, 1.0}, dark)
+	draw_rect(dl, Rect{x, y + 1.0, w, 1.0}, Color{1, 1, 1, 0.85})
 	return true
 }
 
-// Draws a miniature glossy Aqua Blue Gel project badge tile (replaces flat grey letter squares in sidebar).
+// Draws a project badge tile (Aqua Blue Gel or Classic Win95 3D folder badge).
 skin_draw_folder_badge :: proc(dl: ^Draw_List, r: Rect, label: string, th: ^Theme, alpha: f32) -> bool {
 	sp := theme_skin(th)
 	if sp.button_style == .Flat do return false
+	if sp.button_style == .Classic_3D_Bevel {
+		skin_draw_bevel_box(dl, r, rgba_hex(0xE8C96A, alpha), sp, sunken = false, soft = true)
+		if len(label) > 0 {
+			lw := measure_text(label, 8.5, .Bold)
+			draw_text_centered_y(dl, label, r.x + (r.w - lw) * 0.5, r, 8.5, Color{0, 0, 0, alpha}, .Bold)
+		}
+		return true
+	}
 	draw_push(dl, Quad{
 		x = r.x, y = r.y, w = r.w, h = r.h,
 		r = 1, g = 1, b = 1, a = alpha,
@@ -703,13 +948,35 @@ skin_draw_folder_badge :: proc(dl: ^Draw_List, r: Rect, label: string, th: ^Them
 	return true
 }
 
-// Draws an authentic Aqua recessed scrollbar track + vertical glossy Aqua Blue gel thumb capsule.
+// Draws an authentic Aqua or Classic Win95 3D scrollbar track + thumb.
 skin_draw_scrollbar :: proc(dl: ^Draw_List, vp: Rect, sa: ^Scroll_Area, th: ^Theme) -> bool {
 	sp := theme_skin(th)
 	if sp.scrollbar_style == .Overlay do return false
 	if sa.content_h <= vp.h + 1.0 do return true
 	track_w: f32 = 15.0
 	track_r := Rect{vp.x + vp.w - track_w, vp.y, track_w, vp.h}
+	if sp.scrollbar_style == .Classic_3D_Track {
+		// Classic Win95 light-dithered trough + raised 3D square arrow caps + raised 3D thumb
+		draw_rect(dl, track_r, sp.bevel_hi_inner, 0)
+		draw_rect(dl, Rect{track_r.x, track_r.y, 1, track_r.h}, sp.bevel_lo_inner)
+		cap_h := min(track_w, vp.h * 0.25)
+		top_cap := Rect{track_r.x, track_r.y, track_w, cap_h}
+		bot_cap := Rect{track_r.x, track_r.y + track_r.h - cap_h, track_w, cap_h}
+		face := sp.chrome_bg[3] > 0.01 ? sp.chrome_bg : surface_color(th, 0)
+		skin_draw_bevel_box(dl, top_cap, face, sp, sunken = false)
+		skin_draw_bevel_box(dl, bot_cap, face, sp, sunken = false)
+		draw_ui_icon(dl, .Chevron_Up, top_cap.x + top_cap.w * 0.5, top_cap.y + top_cap.h * 0.5, 9.0, th.text)
+		draw_ui_icon(dl, .Chevron_Down, bot_cap.x + bot_cap.w * 0.5, bot_cap.y + bot_cap.h * 0.5, 9.0, th.text)
+		inner_y := track_r.y + cap_h
+		usable_h := max(1.0, track_r.h - cap_h * 2.0)
+		max_scroll := max(1.0, sa.content_h - vp.h)
+		thumb_h := clamp((vp.h / sa.content_h) * usable_h, 24.0, usable_h)
+		travel := max(1.0, usable_h - thumb_h)
+		frac := clamp(sa.offset / max_scroll, 0.0, 1.0)
+		thumb_r := Rect{track_r.x, inner_y + frac * travel, track_w, thumb_h}
+		skin_draw_bevel_box(dl, thumb_r, face, sp, sunken = false)
+		return true
+	}
 	// Recessed Aqua scrollbar trough
 	draw_push(dl, Quad{
 		x = track_r.x, y = track_r.y, w = track_r.w, h = track_r.h,
@@ -736,10 +1003,29 @@ skin_draw_scrollbar :: proc(dl: ^Draw_List, vp: Rect, sa: ^Scroll_Area, th: ^The
 	return true
 }
 
-// Draws an animated diagonal glossy blue-and-white Aqua Barber-Pole indeterminate progress tube!
+// Draws an animated indeterminate progress bar (Aqua Barber-Pole or Win95 Marching Blocks).
 skin_draw_progress_bar :: proc(dl: ^Draw_List, r: Rect, th: ^Theme, elapsed_sec: f64) -> bool {
 	sp := theme_skin(th)
-	if sp.progress_style != .Aqua_Barber_Pole do return false
+	if sp.progress_style == .Matrix_Dots do return false
+	if sp.progress_style == .Classic_Blocks {
+		// Authentic Windows 95/98 sunken 3D progress trough with marching navy-blue blocks
+		skin_draw_bevel_box(dl, r, sp.chrome_bg[3] > 0.01 ? sp.chrome_bg : surface_color(th, 0), sp, sunken = true, soft = true)
+		inner := rect_inset(r, 2.0)
+		if inner.w <= 4 || inner.h <= 2 do return true
+		old := clip_push(dl, inner)
+		defer dl.clip = old
+		blk_w: f32 = 8.0
+		gap: f32 = 2.0
+		pitch := blk_w + gap
+		span := inner.w + 4.0 * pitch
+		head := f32(math.mod(elapsed_sec * 68.0, f64(span))) - 4.0 * pitch
+		fill := sp.progress_fill[3] > 0.01 ? sp.progress_fill : rgba_hex(0x000080)
+		for k in 0 ..< 4 {
+			bx := inner.x + head + f32(k) * pitch
+			draw_rect(dl, Rect{bx, inner.y, blk_w, inner.h}, fill, 0)
+		}
+		return true
+	}
 	rad := r.h * 0.5
 	draw_shadow(dl, r, rad, 2.0, 0.5, Color{0, 0, 0, 0.14})
 	phase := f32(math.mod(elapsed_sec, 60.0))
@@ -754,11 +1040,15 @@ skin_draw_progress_bar :: proc(dl: ^Draw_List, r: Rect, th: ^Theme, elapsed_sec:
 	return true
 }
 
-// Draws a classic Aqua blue gloss list selection row (#5290E3 -> #3875D7). Returns true if handled.
+// Draws a classic OS list selection row (Aqua blue gloss or Win95 crisp solid navy). Returns true if handled.
 skin_draw_selection_row :: proc(dl: ^Draw_List, r: Rect, radius: f32, th: ^Theme) -> bool {
 	sp := theme_skin(th)
 	if sp.selection_style == .Pill do return false
 	rad := sp.row_radius >= 0 ? sp.row_radius : radius
+	if sp.selection_style == .Classic_Solid {
+		draw_rect(dl, r, sp.selection_top, rad)
+		return true
+	}
 	draw_push(dl, Quad{
 		x = r.x, y = r.y, w = r.w, h = r.h,
 		r = sp.selection_top[0], g = sp.selection_top[1], b = sp.selection_top[2], a = 1.0,
@@ -770,19 +1060,19 @@ skin_draw_selection_row :: proc(dl: ^Draw_List, r: Rect, radius: f32, th: ^Theme
 	return true
 }
 
-// Returns crisp white text for selected rows in classic skins, or `fallback` in modern skins.
+// Returns crisp inverted text for selected rows in classic skins, or `fallback` in modern skins.
 skin_selection_fg :: #force_inline proc(th: ^Theme, sel: bool, fallback: Color) -> Color {
 	if !sel do return fallback
 	sp := theme_skin(th)
-	if sp.selection_style == .Full_Row_Gloss do return sp.selection_fg
+	if sp.selection_style != .Pill do return sp.selection_fg
 	return fallback
 }
 
-// Draws authentic Mac OS X 10.0–10.2 Aqua glossy red/yellow/green traffic light glass orbs
-// right at the native macOS window button positions, with hover × / − / + glyphs!
+// Draws custom skin traffic lights on macOS (Aqua glass orbs or Classic Win95 raised 3D square buttons)
+// right at the native macOS window button positions!
 skin_draw_traffic_lights :: proc(dl: ^Draw_List, th: ^Theme, mx, my: f32) {
 	sp := theme_skin(th)
-	if sp.traffic_style != .Aqua_Orb do return
+	if sp.traffic_style == .Native_OS do return
 	if !chrome_mac() do return
 	right := traffic_lights_right()
 	if right <= 0 do return // full screen: no traffic lights
@@ -793,6 +1083,35 @@ skin_draw_traffic_lights :: proc(dl: ^Draw_List, th: ^Theme, mx, my: f32) {
 	pitch := f32(20.0) / z
 	diam := (sp.traffic_orb_diam > 0 ? sp.traffic_orb_diam : 15.5) / z
 	r_half := diam * 0.5
+	old_clip := dl.clip
+	dl.clip = {}
+	defer dl.clip = old_clip
+
+	if sp.traffic_style == .Classic_Win95 {
+		face := sp.chrome_bg[3] > 0.01 ? sp.chrome_bg : surface_color(th, 0)
+		bw := f32(16.0) / z
+		bh := f32(15.0) / z
+		for i in 0 ..< 3 {
+			cx := x0 + f32(i) * pitch
+			br := Rect{cx - bw * 0.5, cy - bh * 0.5, bw, bh}
+			hov := rect_contains(br, mx, my)
+			c := hov ? Color{min(1.0, face[0] + 0.05), min(1.0, face[1] + 0.05), min(1.0, face[2] + 0.05), 1.0} : face
+			skin_draw_bevel_box(dl, br, c, sp, sunken = false)
+			ink := Color{0, 0, 0, 1}
+			switch i {
+			case 0: // Close ×
+				draw_ui_icon(dl, .X_Close, cx, cy, 8.5 / z, ink)
+			case 1: // Minimize _
+				draw_rect(dl, Rect{cx - 3.5 / z, cy + 2.5 / z, 7.0 / z, 1.5 / z}, ink, 0)
+			case 2: // Maximize □
+				mr := Rect{cx - 3.8 / z, cy - 3.5 / z, 7.6 / z, 7.0 / z}
+				draw_rect(dl, mr, {}, 0, ink, 1.1 / z)
+				draw_rect(dl, Rect{mr.x, mr.y, mr.w, 2.0 / z}, ink, 0)
+			}
+		}
+		return
+	}
+
 	cluster := Rect{x0 - r_half - 2.0, cy - r_half - 2.0, pitch * 2.0 + diam + 4.0, diam + 4.0}
 	hov_group := rect_contains(cluster, mx, my)
 	active := diri_os_window_is_key()
@@ -806,9 +1125,6 @@ skin_draw_traffic_lights :: proc(dl: ^Draw_List, th: ^Theme, mx, my: f32) {
 		{rgba_hex(0xF6B635), rgba_hex(0x9A6A16)}, // Minimize (Amber/Gold jewel)
 		{rgba_hex(0x66C949), rgba_hex(0x2F791F)}, // Zoom (Emerald jewel)
 	}
-	old_clip := dl.clip
-	dl.clip = {}
-	defer dl.clip = old_clip
 
 	for i in 0 ..< 3 {
 		cx := x0 + f32(i) * pitch
@@ -842,10 +1158,20 @@ skin_draw_traffic_lights :: proc(dl: ^Draw_List, th: ^Theme, mx, my: f32) {
 	}
 }
 
-// Draws an authentic Aqua checkbox/toggle for Settings switches. Returns true if handled.
+// Draws a skin-styled toggle switch (Aqua gel pill or Classic Win95 3D sunken checkbox).
 skin_draw_switch :: proc(dl: ^Draw_List, r: Rect, on, hov: bool, th: ^Theme) -> bool {
 	sp := theme_skin(th)
 	if sp.button_style == .Flat do return false
+	if sp.button_style == .Classic_3D_Bevel {
+		// Authentic Windows 95 square sunken 3D checkbox aligned right inside switch rect
+		sz := min(f32(15.0), r.h)
+		box := Rect{r.x + r.w - sz, r.y + (r.h - sz) * 0.5, sz, sz}
+		skin_draw_bevel_box(dl, box, hov ? rgba_hex(0xF8F8F8) : rgba_hex(0xFFFFFF), sp, sunken = true)
+		if on {
+			draw_ui_icon(dl, .Check, box.x + box.w * 0.5, box.y + box.h * 0.5, 10.5, Color{0, 0, 0, 1})
+		}
+		return true
+	}
 	rad := r.h * 0.5
 	// Glossy Aqua pill track (Blue Gel when on, Clear Gel when off)
 	_ = skin_draw_button(dl, r, rad, th, on ? .Primary : .Secondary, hov, false, -1.0)

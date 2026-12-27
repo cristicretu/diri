@@ -18,7 +18,7 @@ Plugin_Str :: enum {
 	// The list
 	Trust_Note, Add, Add_Ph, Add_Btn, Adding, Cancel, Needs_Approval, Review, Open, What_It_Can_Do, Update, Looking, Newest, Remove,
 	// The page of one
-	Review_Caution, Allow, Ask_Agent, Version, From_Diri, From_Github, From_Folder, It_Can, It_Can_Nothing, Worth_Checking, Changed,
+	Review_Caution, Allow, Ask_Agent, Version, From_Diri, From_Github, From_Folder, It_Can, It_Can_Nothing, It_Can_Skin, Worth_Checking, Changed,
 	// Its tab, when it isn't running
 	Tab_Missing, Tab_Needs_Review, Tab_Off, Stop_Changed, Stop_Error, Stop_Too_Long, Stop_Crashed, Stop_Refused, Stop_Updated,
 	Tab_Open_Settings, Turn_On, Start_Again,
@@ -57,6 +57,7 @@ PLUGIN_STRINGS := [Locale][Plugin_Str]string{
 		.From_Folder         = "Runs from %s, so its code can change without asking you again",
 		.It_Can              = "It can",
 		.It_Can_Nothing      = "It only draws its own tab and keeps its own data.",
+		.It_Can_Skin         = "Styles Diri's appearance with a custom OS skin. No code runs.",
 		.Worth_Checking      = "Worth checking",
 		.Changed             = "Its files changed since you allowed it.",
 		.Tab_Missing         = "%s is no longer installed.",
@@ -126,6 +127,7 @@ PLUGIN_STRINGS := [Locale][Plugin_Str]string{
 		.From_Folder         = "Se ejecuta desde %s, así que su código puede cambiar sin volver a preguntarte",
 		.It_Can              = "Puede",
 		.It_Can_Nothing      = "Solo dibuja su propia pestaña y guarda sus propios datos.",
+		.It_Can_Skin         = "Cambia el aspecto de Diri con un tema de sistema. No ejecuta código.",
 		.Worth_Checking      = "Conviene mirar",
 		.Changed             = "Sus archivos cambiaron desde que lo permitiste.",
 		.Tab_Missing         = "%s ya no está instalado.",
@@ -195,6 +197,7 @@ PLUGIN_STRINGS := [Locale][Plugin_Str]string{
 		.From_Folder         = "从 %s 运行，代码改动后不会再次询问你",
 		.It_Can              = "它可以",
 		.It_Can_Nothing      = "它只绘制自己的标签页，并保存自己的数据。",
+		.It_Can_Skin         = "使用自定义系统外观样式美化 Diri，不运行任何代码。",
 		.Worth_Checking      = "值得留意",
 		.Changed             = "你允许之后，它的文件有改动。",
 		.Tab_Missing         = "%s 已不再安装。",
@@ -264,6 +267,7 @@ PLUGIN_STRINGS := [Locale][Plugin_Str]string{
 		.From_Folder         = "%s から実行されるため、再確認なしでコードが変更される場合があります",
 		.It_Can              = "許可される操作",
 		.It_Can_Nothing      = "自分のタブを描画し、自身のデータを保存するだけです。",
+		.It_Can_Skin         = "カスタム OS スキンで Diri の外観を変更します。コードは実行されません。",
 		.Worth_Checking      = "確認をおすすめします",
 		.Changed             = "許可した後にファイルが変更されました。",
 		.Tab_Missing         = "%s はインストールされていません。",
@@ -333,6 +337,7 @@ PLUGIN_STRINGS := [Locale][Plugin_Str]string{
 		.From_Folder         = "%s에서 실행되므로 다시 묻지 않고 코드가 바뀔 수 있습니다",
 		.It_Can              = "허용되는 작업",
 		.It_Can_Nothing      = "자체 탭만 표시하고 자체 데이터만 보관합니다.",
+		.It_Can_Skin         = "사용자 지정 OS 스킨으로 Diri의 외관을 변경합니다. 코드는 실행되지 않습니다.",
 		.Worth_Checking      = "확인이 필요한 항목",
 		.Changed             = "허용한 이후 파일이 변경되었습니다.",
 		.Tab_Missing         = "%s 플러그인이 더 이상 설치되어 있지 않습니다.",
@@ -473,6 +478,7 @@ plugin_settings_refresh :: proc() {
 	for &e in old do plugin_lock_entry_destroy(&e)
 	delete(old)
 	for id in restart do plugin_page_invalidate(id)
+	skin_plugins_sync(force = true)
 }
 
 @(private = "file")
@@ -696,7 +702,7 @@ list_draw :: proc(dl: ^Draw_List, app: ^App_State, px, y0, pw: f32, th: ^Theme, 
 		s.row_r[i], s.switch_r[i], s.review_r[i] = rr, {}, {}
 		menu_here := s.menu == i
 		hov := live && rect_contains(rr, mx, my)
-		if hov || menu_here do draw_rect(dl, rr, th.hover_fill, 10)
+		if hov || menu_here do draw_rect(dl, rr, th.hover_fill, skin_row_radius(th, 10))
 
 		right := rr.x + rr.w - 12
 		if e.approved {
@@ -714,7 +720,7 @@ list_draw :: proc(dl: ^Draw_List, app: ^App_State, px, y0, pw: f32, th: ^Theme, 
 		s.more_r[i] = more
 		if hov || menu_here {
 			mh := live && rect_contains(more, mx, my)
-			if mh || menu_here do draw_rect(dl, more, menu_here ? th.active_fill : th.hover_fill, 6)
+			if mh || menu_here do draw_rect(dl, more, menu_here ? th.active_fill : th.hover_fill, skin_row_radius(th, 6))
 			draw_ui_icon(dl, .Dots_Horizontal, more.x + 13, more.y + 12, 13, mh || menu_here ? th.text : th.text_muted)
 			tip_hov(mh, more, tr(loc, .Ev_More), "", 7500 + i)
 		}
@@ -806,7 +812,7 @@ review_draw :: proc(dl: ^Draw_List, app: ^App_State, px, y0, pw: f32, th: ^Theme
 	y += 16
 	perms := r.manifest.perms.raw[:]
 	if len(perms) == 0 {
-		y = para(dl, pltr(loc, .It_Can_Nothing), px, y, pw, th.text)
+		y = para(dl, pltr(loc, (r.entry.has_skin && !r.entry.has_tab) ? .It_Can_Skin : .It_Can_Nothing), px, y, pw, th.text)
 	} else {
 		draw_text_ellipsized(dl, pltr(loc, .It_Can), px, {px, y, pw, 20}, pw, 13, th.text, .Medium)
 		y += 26

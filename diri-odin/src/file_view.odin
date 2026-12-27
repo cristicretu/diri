@@ -703,7 +703,7 @@ fv_draw_tree_row :: proc(dl: ^Draw_List, th: ^Theme, r: Rect, depth: i32, name, 
 	} else if hovered {
 		if !skin_draw_hover_row(dl, rr, 6, th) do draw_rect(dl, rr, th.hover_fill, 6)
 	}
-	sel_gloss := selected && theme_skin(th).selection_style == .Full_Row_Gloss
+	sel_gloss := selected && skin_is_classic_selection(th)
 	base_x := rr.x + 8
 	if guides {
 		gc := sel_gloss ? Color{1, 1, 1, 0.35} : Color{th.text_muted[0], th.text_muted[1], th.text_muted[2], th.text_muted[3] * 0.25}

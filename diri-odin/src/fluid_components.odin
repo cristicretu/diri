@@ -76,12 +76,17 @@ draw_ff_button :: proc(
 		if focused {
 			draw_rect(dl, rect_inset(sr, -2.0), Color{0, 0, 0, 0}, rad + 2.0, th.focus_ring, 2.0)
 		}
-		// Authentic Jaguar: dark crisp ink on clear/white gel, bright white with subtle cobalt etch on blue gel
+		// Authentic Jaguar: dark crisp ink on clear/white gel, bright white with subtle cobalt etch on blue gel.
+		// Classic 3D bevel (Win95): crisp black ink on raised grey bevel even for primary buttons.
 		if is_pri {
-			draw_text_center(dl, label, Rect{sr.x, sr.y + 0.8, sr.w, sr.h}, sm.body_pt - 1.0, Color{0.06, 0.20, 0.48, 0.65}, .Regular)
-			draw_text_center(dl, label, sr, sm.body_pt - 1.0, rgba_hex(0xFFFFFF), .Regular)
+			if theme_skin(th).button_style == .Classic_3D_Bevel {
+				draw_text_center(dl, label, sr, sm.body_pt - 1.0, th.text, .Bold)
+			} else {
+				draw_text_center(dl, label, Rect{sr.x, sr.y + 0.8, sr.w, sr.h}, sm.body_pt - 1.0, Color{0.06, 0.20, 0.48, 0.65}, .Regular)
+				draw_text_center(dl, label, sr, sm.body_pt - 1.0, rgba_hex(0xFFFFFF), .Regular)
+			}
 		} else {
-			draw_text_center(dl, label, sr, sm.body_pt - 1.0, rgba_hex(0x000000), .Regular)
+			draw_text_center(dl, label, sr, sm.body_pt - 1.0, th.text, .Regular)
 		}
 		return
 	}
@@ -1042,11 +1047,15 @@ draw_ff_input_message :: proc(
 			draw_ui_icon(dl, .Clock, send_r.x + btn_h * 0.5, send_r.y + btn_h * 0.5, 15.0, th.primary_fg)
 		} else {
 			if skin_draw_button(dl, sr, sr.h * 0.5, th, .Primary, s_hov, false, has_text ? g_app.elapsed_sec : g_app.elapsed_sec * 0.65) {
-				// Crisp embossed white arrow on Aqua gel orb with subtle dark cobalt etch
 				cx, cy := send_r.x + btn_h * 0.5, send_r.y + btn_h * 0.5
-				draw_arrow_up_icon(dl, cx, cy + 0.9, Color{0.05, 0.20, 0.50, 0.72})
-				draw_arrow_up_icon(dl, cx, cy, rgba_hex(0xFFFFFF))
-				draw_arrow_up_icon(dl, cx, cy - 0.3, Color{1, 1, 1, 0.75})
+				if theme_skin(th).button_style == .Classic_3D_Bevel {
+					draw_arrow_up_icon(dl, cx, cy, has_text ? th.text : th.text_muted)
+				} else {
+					// Crisp embossed white arrow on Aqua gel orb with subtle dark cobalt etch
+					draw_arrow_up_icon(dl, cx, cy + 0.9, Color{0.05, 0.20, 0.50, 0.72})
+					draw_arrow_up_icon(dl, cx, cy, rgba_hex(0xFFFFFF))
+					draw_arrow_up_icon(dl, cx, cy - 0.3, Color{1, 1, 1, 0.75})
+				}
 			} else {
 				s_bg := has_text ? th.primary_bg : (s_hov ? th.active_fill : th.hover_fill)
 				s_fg := has_text ? th.primary_fg : th.text_muted

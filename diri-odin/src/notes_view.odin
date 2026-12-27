@@ -2066,7 +2066,7 @@ draw_note_slash_menu :: proc(
 		if len(item.shortcut) > 0 {
 			sr := Rect{ir.x + ir.w - sc_w - 4.0, ir.y, sc_w, ir.h}
 			sc_col := skin_selection_fg(th, is_sel, muted)
-			if is_sel && theme_skin(th).selection_style == .Full_Row_Gloss do sc_col[3] = 0.85
+			if is_sel && skin_is_classic_selection(th) do sc_col[3] = 0.85
 			draw_text_centered_y(dl, item.shortcut, sr.x + 4.0, sr, ts.caption_pt, sc_col, .Mono)
 		}
 

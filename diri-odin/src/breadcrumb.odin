@@ -231,23 +231,25 @@ bc_menu_open_for :: proc(app: ^App_State, slot: int) -> bool {
 bc_draw_crumb :: proc(dl: ^Draw_List, c: ^Bc_Crumb, m: Bc_Metrics, th: ^Theme, link_t: f32, dimmed: bool) {
 	if c.r.w <= 0.5 do return
 	cy := c.r.y + c.r.h * 0.5
+	tb_text := skin_titlebar_fg(th, th.text)
+	tb_muted := theme_skin(th).titlebar_fg[3] > 0.01 ? Color{tb_text[0], tb_text[1], tb_text[2], 0.78} : th.text_muted
 	switch c.kind {
 	case .Current:
-		col := dimmed ? th.text_muted : th.text
+		col := dimmed ? tb_muted : tb_text
 		label := c.label
 		if c.cut && c.agent >= 0 && int(c.agent) < g_app.agent_count do label = split_short_name(&g_app, int(c.agent), label, c.text_w, m.text_pt, .Medium) // split_motion.odin
 		draw_text_ellipsized(dl, label, c.r.x + m.pad, c.r, c.text_w, m.text_pt, col, .Medium)
 		return
 	case .Project, .Ancestor:
-		col := bc_mix(th.text_muted, th.text, link_t)
+		col := bc_mix(tb_muted, tb_text, link_t)
 		draw_text_ellipsized(dl, c.label, c.r.x + m.pad, c.r, c.text_w, m.text_pt, col, .Regular)
 	case .Ellipsis:
-		col := bc_mix(th.text_muted, th.text, link_t)
+		col := bc_mix(tb_muted, tb_text, link_t)
 		draw_ui_icon(dl, .Dots_Horizontal, c.r.x + m.pad + m.more_sz * 0.5, cy, m.more_sz, col)
 	}
 	sw := measure_text("/", m.text_pt, .Regular)
 	sx := c.r.x + c.r.w - m.pad_sep - m.sep * 0.5 - sw * 0.5
-	draw_text_ellipsized(dl, "/", sx, c.r, sw + 2, m.text_pt, bc_alpha(th.text_muted, 0.5), .Regular)
+	draw_text_ellipsized(dl, "/", sx, c.r, sw + 2, m.text_pt, bc_alpha(tb_muted, 0.65), .Regular)
 }
 
 // Builds the trail for session `agent_idx`. Shared by the live header and the tests/probe.

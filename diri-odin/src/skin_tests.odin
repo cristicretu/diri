@@ -10,9 +10,10 @@ import "core:testing"
 @(test)
 test_skin_specs_complete :: proc(t: ^testing.T) {
 	for id in Skin_Id {
+		if id == .Plugin do continue // plugin skins resolve dynamically via skin_plugin.odin
 		sp := skin_spec(id)
 		testing.expect_value(t, sp.id, id)
-		testing.expect(t, len(sp.name) > 0, "every Skin_Id must have a display name")
+		testing.expect(t, len(sp.name) > 0, "every built-in Skin_Id must have a display name")
 	}
 
 	def := skin_spec(.Default)
@@ -122,9 +123,11 @@ test_skin_settings_appearance_select :: proc(t: ^testing.T) {
 	}
 
 	g_app.skin = .Default
+	g_app.skin_plugin_slot = 0
+	g_app.skin_plugin_len = 0
 	opts: [SETTINGS_SELECT_MAX]string
 	n, cur := settings_select_options(.Skin, .EN, &opts)
-	testing.expect_value(t, n, len(Skin_Id))
+	testing.expect(t, n >= 2, "must list at least Default and Mac OS X Aqua")
 	testing.expect_value(t, cur, 0)
 	testing.expect_value(t, opts[0], "Default")
 	testing.expect_value(t, opts[1], "Mac OS X Aqua")

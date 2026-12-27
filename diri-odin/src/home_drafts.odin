@@ -579,7 +579,7 @@ home_draft_draw_row :: proc(dl: ^Draw_List, sg: ^Sidebar_Geom, ri: int, app: ^Ap
 	if sel {
 		if !skin_draw_selection_row(dl, rr, rr.h * 0.5, th) do draw_rect(dl, rr, th.active_fill, rr.h * 0.5)
 	}
-	sel_classic := sel && theme_skin(th).selection_style == .Full_Row_Gloss
+	sel_classic := sel && skin_is_classic_selection(th)
 	mid := rr.y + rr.h * 0.5
 	// An entry, not a button: the chosen model's logo, faded because nothing has been sent yet.
 	d := &app.home_drafts.d[i]

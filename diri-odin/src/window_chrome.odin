@@ -131,6 +131,37 @@ chrome_draw :: proc(dl: ^Draw_List, th: ^Theme, width: f32) {
 	dl.clip = {}
 	defer dl.clip = old
 	sp := theme_skin(th)
+	if sp.traffic_style == .Classic_Win95 {
+		face := sp.chrome_bg[3] > 0.01 ? sp.chrome_bg : surface_color(th, 0)
+		bw := f32(18.0) / z
+		bh := f32(16.0) / z
+		for i in 0 ..< n {
+			b, r := g_chrome.order[i], rects[i]
+			if b == .None do continue
+			cx, cy := r.x + r.w * 0.5, r.y + r.h * 0.5
+			if g_chrome.kind == .Linux {
+				w := CAPTION_W_LINUX / z
+				cx = g_chrome.left ? r.x + r.w - w * 0.5 : r.x + w * 0.5
+			}
+			br := Rect{cx - bw * 0.5, cy - bh * 0.5, bw, bh}
+			hov, down := g_chrome.hover == b, g_chrome.pressed == b
+			c := hov && !down ? Color{min(1.0, face[0] + 0.05), min(1.0, face[1] + 0.05), min(1.0, face[2] + 0.05), 1.0} : face
+			skin_draw_bevel_box(dl, br, c, sp, sunken = down)
+			ink := Color{0, 0, 0, 1}
+			switch b {
+			case .Close:
+				draw_ui_icon(dl, .X_Close, cx, cy, 9.0 / z, ink)
+			case .Minimize:
+				draw_rect(dl, Rect{cx - 4.0 / z, cy + 3.0 / z, 8.0 / z, 1.5 / z}, ink, 0)
+			case .Maximize:
+				mr := Rect{cx - 4.2 / z, cy - 3.8 / z, 8.4 / z, 7.6 / z}
+				draw_rect(dl, mr, {}, 0, ink, 1.1 / z)
+				draw_rect(dl, Rect{mr.x, mr.y, mr.w, 2.0 / z}, ink, 0)
+			case .None:
+			}
+		}
+		return
+	}
 	if sp.traffic_style == .Aqua_Orb {
 		hov_any := g_chrome.hover != .None || g_chrome.pressed != .None
 		inactive_f: f32 = (g_chrome.active || hov_any) ? 0.0 : 1.0

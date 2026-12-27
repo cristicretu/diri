@@ -2007,7 +2007,7 @@ sbg_draw_row :: proc(dl: ^Draw_List, r: Rect, idx: int, m: Sbg_Row_Meta, act: Re
 	} else if sel {
 		if !skin_draw_selection_row(dl, r, rad, th) do draw_rect(dl, r, th.active_fill, rad)
 	}
-	sel_classic := sel && lifted < 0.01 && theme_skin(th).selection_style == .Full_Row_Gloss
+	sel_classic := sel && lifted < 0.01 && skin_is_classic_selection(th)
 	emph := sel || lifted > 0.01 || sbsel_row_marked(app, idx)
 	mid := r.y + r.h * 0.5
 	status := resolve_agent_status(a)

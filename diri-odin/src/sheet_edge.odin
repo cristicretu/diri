@@ -18,7 +18,7 @@ sheet_inside :: proc(sheet: Rect, width, height: f32) -> Rect {
 // Rounds the square fills drawn since `q0` where they reach a corner of `inside`: each becomes the
 // whole rounded shape, seen only through the fill's own rect.
 sheet_round_fills :: proc(dl: ^Draw_List, q0: i32, inside: Rect) {
-	rad := skin_spec(g_app.skin).sheet_radius - 1
+	rad := active_skin_spec().sheet_radius - 1
 	if rad <= 0 || inside.w < rad * 2 || inside.h < rad * 2 do return
 	x0, x1 := inside.x + rad, inside.x + inside.w - rad
 	y0, y1 := inside.y + rad, inside.y + inside.h - rad

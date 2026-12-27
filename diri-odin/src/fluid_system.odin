@@ -126,8 +126,9 @@ Theme :: struct {
 	tok:            [Theme_Tok]Color,
 	term_ansi:      [16]u32,
 	custom:         bool,
-	grain:          f32, // film grain over the window background, 0 = none (themes.odin)
-	skin:           Skin_Id, // extensible OS skin (skin.odin)
+	grain:            f32, // film grain over the window background, 0 = none (themes.odin)
+	skin:             Skin_Id, // extensible OS skin (skin.odin)
+	skin_plugin_slot: u16,     // 0 = built-in; 1..N = index+1 into g_skin_plugins.entries
 }
 
 Theme_Preset :: enum {
@@ -337,6 +338,22 @@ draw_surface :: proc(dl: ^Draw_List, r: Rect, level: int, radius: f32, th: ^Them
 	sp := theme_skin(th)
 	rad := skin_surface_radius(th, level, radius)
 	fill := surface_color(th, level)
+	if sp.chrome_material == .Classic_Bevel {
+		if level == 0 {
+			_ = skin_draw_chrome_backdrop(dl, r, th, 0, 1.0)
+			return
+		}
+		if level == 1 {
+			draw_rect(dl, r, fill, 0)
+			return
+		}
+		if level == 3 || level == 4 || level == 5 {
+			skin_draw_bevel_box(dl, r, fill, sp, sunken = false)
+			return
+		}
+		draw_rect(dl, r, fill, 0, sp.bevel_lo_inner, 1.0)
+		return
+	}
 	if shadow_tier == 1 {
 		// Subtle card / composer lift
 		if th.dark {
@@ -512,11 +529,11 @@ fluid_hover_step :: proc(fh: ^Fluid_Hover, dt: f32) -> bool {
 draw_fluid_hover :: proc(dl: ^Draw_List, fh: ^Fluid_Hover, color: Color, pill_radius: f32 = -1) {
 	if fh.opacity.value <= 0.01 || fh.w.value <= 1 || fh.h.value <= 1 do return
 	r := Rect{fh.x.value, fh.y.value, fh.w.value, fh.h.value}
-	sp := skin_spec(g_app.skin)
-	if sp.selection_style == .Full_Row_Gloss {
+	sp := active_skin_spec()
+	if sp.selection_style != .Pill {
 		rad := sp.row_radius >= 0 ? sp.row_radius : (pill_radius >= 0 ? pill_radius : r.h * 0.5)
-		fill := Color{0.22, 0.46, 0.84, 0.14 * fh.opacity.value}
-		bdr  := Color{0.22, 0.46, 0.84, 0.34 * fh.opacity.value}
+		fill := Color{sp.selection_top[0], sp.selection_top[1], sp.selection_top[2], 0.14 * fh.opacity.value}
+		bdr  := Color{sp.selection_top[0], sp.selection_top[1], sp.selection_top[2], 0.36 * fh.opacity.value}
 		draw_rect(dl, r, fill, rad, bdr, 1.0)
 		return
 	}
@@ -626,7 +643,7 @@ scrollbar_step :: proc(vp: Rect, sa: ^Scroll_Area, mx, my, dt: f32) -> bool {
 		sa.last_offset = sa.offset
 		sa.moved_at = max(now, 0.001)
 	}
-	overlay := diri_os_scroller_overlay() && !skin_spec(g_app.skin).always_scrollbars
+	overlay := diri_os_scroller_overlay() && !active_skin_spec().always_scrollbars
 	show, wake := scrollbar_visibility(overlay, now, sa.moved_at, on_track, sa.dragging)
 	if wake > 0 do frame_wake_after(wake + 0.016) // one redraw for the fade-out
 	sa.show_t.target = show ? 1.0 : 0.0

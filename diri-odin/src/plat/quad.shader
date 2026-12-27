@@ -622,10 +622,12 @@ STATIC float4 shade(float2 local, float2 screen, float2 uv, float2 half_size, fl
             float tm = (t - 0.55) / 0.35;
             rgb = saturate(float3(0.955, 0.955, 0.958) - exp(-t * 5.0) * 0.12 - exp(-(1.0 - t) * 7.0) * 0.07 + exp(-(tm * tm)) * 0.04);
             if ((uv.y > 0.5 ? n.x * sz.x : n.y * sz.y) < 1.0) rgb = float3(0.72, 0.72, 0.74);
-        } else {
+        } else if (mode < 3.5) {
             rgb = lerp(color.rgb, border.rgb, n.y);
             if (n.y * sz.y < 1.0) rgb = rgb * 0.92;
             if ((1.0 - n.y) * sz.y < 1.0) rgb = rgb * 0.88;
+        } else {
+            rgb = lerp(color.rgb, border.rgb, n.x);
         }
         float a = color.a * cov;
         if (shape.y > 0.0 && mode < 0.5 && border.a > 0.0) {

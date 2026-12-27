@@ -78,8 +78,10 @@ Theme_Key :: struct {
 	tint:     bool,
 	selected: int,
 	rev:      u32,
-	sys_dark: bool,
-	skin:     Skin_Id,
+	sys_dark:         bool,
+	skin:             Skin_Id,
+	skin_plugin_slot: u16,
+	skin_plugin_rev:  u32,
 }
 
 Theme_Store :: struct {
@@ -496,22 +498,48 @@ theme_active_mode :: proc(app: ^App_State) -> Theme_Mode {
 // The app's theme this frame. Cached: re-derived only when something it depends on changes.
 theme_current :: proc(app: ^App_State) -> Theme {
 	mode := theme_active_mode(app)
+	when !ODIN_TEST {
+		skin_plugins_sync()
+	}
 	skin_apply_env_once(app)
 	skin := app.skin
-	skin_sync_platform(skin)
+	slot := app.skin_plugin_slot
+	if skin == .Plugin {
+		pid := string(app.skin_plugin_buf[:app.skin_plugin_len])
+		if found_slot, ok := skin_plugin_find(pid); ok {
+			slot = found_slot
+			app.skin_plugin_slot = found_slot
+		} else {
+			// Installed skin plugin was disabled or removed: fall back cleanly to Default.
+			skin = .Default
+			slot = 0
+			app.skin_plugin_slot = 0
+		}
+	} else {
+		slot = 0
+		app.skin_plugin_slot = 0
+	}
+	active_sp := skin == .Plugin && slot > 0 ? skin_plugin_at(slot).spec : skin_spec(skin)
+	skin_sync_platform(active_sp)
 	key := Theme_Key{
-		preset   = app.theme_preset,
-		tint     = app.tint_surfaces,
-		selected = g_themes.preview_on ? -2 : g_themes.selected,
-		rev      = g_themes.rev,
-		skin     = skin,
+		preset           = app.theme_preset,
+		tint             = app.tint_surfaces,
+		selected         = g_themes.preview_on ? -2 : g_themes.selected,
+		rev              = g_themes.rev,
+		skin             = skin,
+		skin_plugin_slot = slot,
+		skin_plugin_rev  = g_skin_plugins.rev,
 	}
 	switch mode {
 	case .Auto:  key.sys_dark = diri_os_system_is_dark(); key.dark = key.sys_dark
 	case .Light: key.dark = false
 	case .Dark:  key.dark = true
 	}
-	if skin != .Default do key.dark = false
+	if skin == .Mac_OS_X_Aqua {
+		key.dark = false
+	} else if skin == .Plugin && slot > 0 {
+		if e := skin_plugin_at(slot); e != nil && e.spec.owns_palette do key.dark = e.palette.dark
+	}
 	// Everything else that reads dark_mode (new terminals, onboarding) sees the resolved mode.
 	app.dark_mode = key.dark
 	if g_themes.cache_ok && key == g_themes.cache_key do return g_themes.cache
@@ -523,7 +551,11 @@ theme_current :: proc(app: ^App_State) -> Theme {
 	} else {
 		th = theme_build(app.theme_preset, key.dark, app.tint_surfaces)
 	}
-	if skin != .Default do skin_apply_theme(&th, skin)
+	if skin == .Plugin && slot > 0 {
+		skin_plugin_apply_theme(&th, slot)
+	} else if skin != .Default {
+		skin_apply_theme(&th, skin)
+	}
 	g_themes.derive_us = f32(time.duration_microseconds(time.tick_since(t0)))
 	g_themes.cache = th
 	g_themes.cache_key = key

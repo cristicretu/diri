@@ -37,6 +37,7 @@ program that is running:
 | `src/plugin_storage.odin` | What plugins save |
 | `src/plugin_builtins.odin` | The plugins that come with Diri |
 | `src/plugin_settings.odin` | Settings > Plugins |
+| `src/skin_plugin.odin` | Declarative OS skin plugins (`manifest.json` `"skin": "skin.json"`) |
 
 ## One frame
 
@@ -97,6 +98,15 @@ servers of a plugin as ordinary ones that can be removed.
 
 `plugins_changed` is the one message that was added between the app and the daemon. The app sends it
 when a plugin is allowed, turned off or removed, and the daemon reads `lock.json` again.
+
+## Declarative OS skins
+
+A plugin can ship a complete OS skin with `"skin": "skin.json"` in `manifest.json` and no JavaScript
+entry or permissions. Diri audits `skin.json` at install time, verifies its SHA-256 digest through
+`lock.json`, and loads it directly into the native `Skin_Spec` + palette renderer with zero QuickJS
+processes. Enabled skin plugins appear automatically in **Settings > Appearance > Skin** (and can
+be toggled on/off in **Settings > Plugins**). `plugins/windows-95-classic` is the built-in reference
+skin plugin.
 
 ## Tests
 

@@ -17,7 +17,7 @@ draw_browser_snapshot :: proc(dl: ^Draw_List, r: Rect, left := false, right := f
 	}
 	old := dl.clip
 	defer dl.clip = old
-	rad := skin_spec(g_app.skin).sheet_radius - 1
+	rad := active_skin_spec().sheet_radius - 1
 	if rad <= 0 {
 		snapshot_part(dl, r, 0)
 		return

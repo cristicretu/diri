@@ -1,0 +1,404 @@
+package diri
+
+import "base:runtime"
+import "core:encoding/json"
+import "core:fmt"
+import "core:os"
+import "core:strings"
+import "core:sync"
+import "core:testing"
+
+@(test)
+test_skin_plugin_windows95_manifest_and_audit :: proc(t: ^testing.T) {
+	files := [?]Plugin_File{
+		{"manifest.json", #load("../plugins/windows-95-classic/manifest.json")},
+		{"skin.json", #load("../plugins/windows-95-classic/skin.json")},
+	}
+	m, ok, merr := plugin_files_manifest(files[:])
+	testing.expect(t, ok, merr)
+	defer plugin_manifest_destroy(&m)
+	testing.expect_value(t, m.id, "windows-95-classic")
+	testing.expect_value(t, m.name, "Windows 95 Classic")
+	testing.expect_value(t, m.skin, "skin.json")
+	testing.expect_value(t, m.entry, "")
+	testing.expect_value(t, m.icon, UI_Icon.Laptop)
+	testing.expect_value(t, len(m.perms.raw), 0)
+
+	audit := plugin_audit(files[:], &m)
+	defer plugin_audit_report_destroy(&audit)
+	testing.expect_value(t, audit.level, Plugin_Risk_Level.Low)
+	testing.expect_value(t, len(audit.findings), 0)
+
+	spec, pal, pok, perr := skin_plugin_parse(m.id, m.name, files[1].data)
+	testing.expect(t, pok, perr)
+	testing.expect_value(t, spec.id, Skin_Id.Plugin)
+	testing.expect_value(t, spec.name, "Windows 95 Classic")
+	testing.expect_value(t, spec.ui_font, "Tahoma")
+	testing.expect_value(t, spec.owns_palette, true)
+	testing.expect_value(t, spec.opaque_window, true)
+	testing.expect_value(t, spec.flush_sheet, true)
+	testing.expect_value(t, spec.always_scrollbars, true)
+	testing.expect_value(t, spec.chrome_material, Skin_Surface_Material.Classic_Bevel)
+	testing.expect_value(t, spec.button_style, Skin_Button_Style.Classic_3D_Bevel)
+	testing.expect_value(t, spec.input_style, Skin_Input_Style.Classic_Sunken)
+	testing.expect_value(t, spec.scrollbar_style, Skin_Scrollbar_Style.Classic_3D_Track)
+	testing.expect_value(t, spec.progress_style, Skin_Progress_Style.Classic_Blocks)
+	testing.expect_value(t, spec.selection_style, Skin_Selection_Style.Classic_Solid)
+	testing.expect_value(t, spec.traffic_style, Skin_Traffic_Style.Classic_Win95)
+	testing.expect_value(t, spec.sheet_radius, f32(0))
+	testing.expect_value(t, spec.dialog_radius, f32(0))
+	testing.expect_value(t, pal.surfaces[0], rgba_hex(0xC0C0C0))
+	testing.expect_value(t, pal.surfaces[1], rgba_hex(0xFFFFFF))
+	testing.expect_value(t, spec.titlebar_left, rgba_hex(0x000080))
+	testing.expect_value(t, spec.titlebar_right, rgba_hex(0x1084D0))
+	testing.expect_value(t, spec.titlebar_fg, rgba_hex(0xFFFFFF))
+	testing.expect_value(t, pal.tooltip_bg, rgba_hex(0xFFFFE1))
+
+	// Invalid skin.json must be blocked at audit time before installation.
+	bad_files := [?]Plugin_File{
+		{"manifest.json", #load("../plugins/windows-95-classic/manifest.json")},
+		{"skin.json", transmute([]u8)string(`{"materials":{"button":"nope"}}`)},
+	}
+	bad_audit := plugin_audit(bad_files[:], &m)
+	defer plugin_audit_report_destroy(&bad_audit)
+	testing.expect_value(t, bad_audit.level, Plugin_Risk_Level.Blocked)
+}
+
+// Proves that the declarative `skin.json` format is expressive enough to represent the entire
+// built-in Mac OS X Aqua skin (materials, metrics, radii, font, and palette) without Odin code.
+@(test)
+test_skin_plugin_expresses_full_aqua :: proc(t: ^testing.T) {
+	aqua_json := `{
+		"name": "Mac OS X Aqua (Plugin)",
+		"dark": false,
+		"owns_palette": true,
+		"opaque_window": true,
+		"flush_sheet": true,
+		"always_scrollbars": true,
+		"etched_chrome_text": true,
+		"pulse_primary_btn": true,
+		"ui_font": "Lucida Grande",
+		"materials": {
+			"chrome": "aqua_pinstripe",
+			"button": "aqua_gel",
+			"input": "inset_bevel",
+			"scrollbar": "aqua_gel_track",
+			"progress": "aqua_barber_pole",
+			"selection": "full_row_gloss",
+			"traffic": "aqua_orb"
+		},
+		"radii": {
+			"sheet": 0, "dialog": 6, "menu": 3, "popover": 6, "card": 6,
+			"tooltip": 3, "input": 4, "control": 10, "row": 2, "group": 4, "pane": 0
+		},
+		"metrics": { "traffic_orb_diam": 15.5, "idle_logo_alpha": 1.0 },
+		"colors": {
+			"chrome_bg": "#EFEFEF", "canvas_bg": "#FFFFFF", "well_bg": "#F5F7FA",
+			"border": "#B8B8B8", "border_strong": "#888888", "divider": "#A1A1A1",
+			"text": "#000000", "text_secondary": "#2B2B2B", "text_muted": "#5E5E5E",
+			"primary_bg": "#2B72D6", "primary_fg": "#FFFFFF",
+			"selection_top": "#5290E3", "selection_bot": "#3875D7", "selection_fg": "#FFFFFF",
+			"focus_halo": "#6CA6EBE6", "text_selection": "#B5D5FFD9",
+			"user_bubble_bg": "#EDF4FC", "user_bubble_border": "#BDD2E8",
+			"pinstripe_hi": "#FBFBFB", "pinstripe_lo": "#EFEFF1",
+			"tooltip_bg": "#FFFFD8", "tooltip_fg": "#000000"
+		}
+	}`
+	spec, pal, ok, err := skin_plugin_parse("aqua-plugin", "Aqua", transmute([]u8)aqua_json)
+	testing.expect(t, ok, err)
+
+	ref := skin_spec(.Mac_OS_X_Aqua)
+	testing.expect_value(t, spec.owns_palette, ref.owns_palette)
+	testing.expect_value(t, spec.opaque_window, ref.opaque_window)
+	testing.expect_value(t, spec.flush_sheet, ref.flush_sheet)
+	testing.expect_value(t, spec.always_scrollbars, ref.always_scrollbars)
+	testing.expect_value(t, spec.etched_chrome_text, ref.etched_chrome_text)
+	testing.expect_value(t, spec.pulse_primary_btn, ref.pulse_primary_btn)
+	testing.expect_value(t, spec.ui_font, ref.ui_font)
+	testing.expect_value(t, spec.chrome_material, ref.chrome_material)
+	testing.expect_value(t, spec.button_style, ref.button_style)
+	testing.expect_value(t, spec.input_style, ref.input_style)
+	testing.expect_value(t, spec.scrollbar_style, ref.scrollbar_style)
+	testing.expect_value(t, spec.progress_style, ref.progress_style)
+	testing.expect_value(t, spec.selection_style, ref.selection_style)
+	testing.expect_value(t, spec.traffic_style, ref.traffic_style)
+	testing.expect_value(t, spec.dialog_radius, ref.dialog_radius)
+	testing.expect_value(t, spec.menu_radius, ref.menu_radius)
+	testing.expect_value(t, spec.row_radius, ref.row_radius)
+	testing.expect_value(t, spec.traffic_orb_diam, ref.traffic_orb_diam)
+	testing.expect_value(t, pal.surfaces[1], rgba_hex(0xFFFFFF))
+	testing.expect_value(t, pal.tooltip_bg, rgba_hex(0xFFFFD8))
+}
+
+@(test)
+test_skin_plugin_prefs_roundtrip_and_compat :: proc(t: ^testing.T) {
+	// 1. Plugin skin serializes both skin=2 and skin_plugin id.
+	p := store_prefs_default()
+	defer store_prefs_destroy(&p)
+	p.skin = .Plugin
+	p.skin_plugin = strings.clone("windows-95-classic")
+	sb := strings.builder_make(context.temp_allocator)
+	json_write_prefs(&sb, &p)
+	s := strings.to_string(sb)
+	testing.expect(t, strings.contains(s, `"skin":2`), "plugin skin enum must serialize")
+	testing.expect(t, strings.contains(s, `"skin_plugin":"windows-95-classic"`), "plugin skin id must serialize")
+
+	val, err := json.parse(transmute([]u8)s, allocator = context.temp_allocator)
+	testing.expect(t, err == .None)
+	parsed := store_prefs_default()
+	defer store_prefs_destroy(&parsed)
+	store_prefs_from_json(val.(json.Object), &parsed)
+	testing.expect_value(t, parsed.skin, Skin_Id.Plugin)
+	testing.expect_value(t, parsed.skin_plugin, "windows-95-classic")
+
+	// 2. Non-plugin skins omit skin_plugin so older formats stay clean.
+	a := store_prefs_default()
+	defer store_prefs_destroy(&a)
+	a.skin = .Mac_OS_X_Aqua
+	sb2 := strings.builder_make(context.temp_allocator)
+	json_write_prefs(&sb2, &a)
+	testing.expect(t, !strings.contains(strings.to_string(sb2), `"skin_plugin"`))
+}
+
+@(test)
+test_skin_plugin_lifecycle_install_disable_fallback :: proc(t: ^testing.T) {
+	sync.mutex_lock(&g_dterm_test_mu)
+	defer sync.mutex_unlock(&g_dterm_test_mu)
+
+	old_home, old_data := test_home_save(), g_test_data_dir
+	tmp := fmt.aprintf("%s/../build/test-homes/skin-plugin-%d", #directory, os.get_pid())
+	_ = os.remove_all(tmp)
+	data_dir := strings.concatenate({tmp, "/.diri-odin"})
+	_ = os.make_directory_all(data_dir)
+	os.set_env("HOME", tmp)
+	g_test_data_dir = data_dir
+	saved_skin := g_app.skin
+	saved_slot := g_app.skin_plugin_slot
+	saved_len := g_app.skin_plugin_len
+	saved_buf := g_app.skin_plugin_buf
+	defer {
+		test_home_restore(old_home)
+		g_test_data_dir = old_data
+		_ = os.remove_all(tmp)
+		delete(tmp)
+		delete(data_dir)
+		g_app.skin = saved_skin
+		g_app.skin_plugin_slot = saved_slot
+		g_app.skin_plugin_len = saved_len
+		g_app.skin_plugin_buf = saved_buf
+		skin_plugins_clear()
+		themes_bump()
+	}
+
+	skin_plugins_clear()
+	plugins_ensure_builtins()
+	skin_plugins_sync(force = true)
+
+	// Built-in Windows 95 Classic plugin is installed, verified, enabled, and discovered.
+	slot, found := skin_plugin_find("windows-95-classic")
+	testing.expect(t, found && slot > 0, "windows-95-classic must load from built-in plugins")
+	slot_alias, found_alias := skin_plugin_find("win95")
+	testing.expect(t, found_alias && slot_alias == slot, "win95 alias resolves to windows-95-classic")
+
+	// Settings › Appearance › Skin lists Default, Mac OS X Aqua, and Windows 95 Classic.
+	g_app.skin = .Default
+	g_app.skin_plugin_slot = 0
+	g_app.skin_plugin_len = 0
+	opts: [SETTINGS_SELECT_MAX]string
+	n, cur := settings_select_options(.Skin, .EN, &opts)
+	testing.expect_value(t, n, 3)
+	testing.expect_value(t, cur, 0)
+	testing.expect_value(t, opts[2], "Windows 95 Classic")
+
+	// Select Windows 95 Classic via Settings dropdown.
+	apply_settings_select(&g_app, .Skin, 2)
+	testing.expect_value(t, g_app.skin, Skin_Id.Plugin)
+	testing.expect_value(t, g_app.skin_plugin_slot, slot)
+	testing.expect_value(t, string(g_app.skin_plugin_buf[:g_app.skin_plugin_len]), "windows-95-classic")
+
+	th := theme_current(&g_app)
+	testing.expect_value(t, th.skin, Skin_Id.Plugin)
+	testing.expect_value(t, th.surfaces[0], rgba_hex(0xC0C0C0))
+	testing.expect_value(t, th.primary_bg, rgba_hex(0x000080))
+	testing.expect_value(t, theme_skin(&th).button_style, Skin_Button_Style.Classic_3D_Bevel)
+
+	// Disabling the plugin in Settings › Plugins cleanly falls back to Default without crashing.
+	testing.expect(t, plugin_set_enabled("windows-95-classic", false))
+	skin_plugins_sync(force = true)
+	testing.expect_value(t, skin_plugins_count(), 0)
+	th_after := theme_current(&g_app)
+	testing.expect_value(t, th_after.skin, Skin_Id.Default)
+	testing.expect(t, !skin_is_opaque(&th_after))
+}
+
+// Headless high-resolution visual capture harness for the Windows 95 Classic skin plugin
+// (opt-in via DIRI_SKIN_PNG=<dir>).
+@(test)
+test_skin_plugin_win95_visual_captures :: proc(t: ^testing.T) {
+	png_dir, has_dir := os.lookup_env("DIRI_SKIN_PNG", context.allocator)
+	defer if has_dir do delete(png_dir)
+	if !has_dir || len(png_dir) == 0 do return
+	when ODIN_OS != .Darwin do return
+
+	sync.mutex_lock(&g_dterm_test_mu)
+	defer sync.mutex_unlock(&g_dterm_test_mu)
+
+	_ = os.make_directory_all(png_dir)
+	old_home, old_data := test_home_save(), g_test_data_dir
+	tmp := fmt.aprintf("%s/../build/test-homes/skin-win95-vis-%d", #directory, os.get_pid())
+	_ = os.remove_all(tmp)
+	data_dir := strings.concatenate({tmp, "/.diri-odin"})
+	_ = os.make_directory_all(data_dir)
+	os.set_env("HOME", tmp)
+	g_test_data_dir = data_dir
+
+	saved_app := new(App_State)
+	defer free(saved_app)
+	saved_app^ = g_app
+	defer {
+		diri_os_set_ui_font("")
+		store_state_destroy(&g_app.client.state)
+		g_app = saved_app^
+		test_home_restore(old_home)
+		g_test_data_dir = old_data
+		_ = os.remove_all(tmp)
+		delete(tmp)
+		delete(data_dir)
+		{
+			context = runtime.default_context()
+			for &e in g_plugin_set.entries do plugin_lock_entry_destroy(&e)
+			delete(g_plugin_set.entries)
+			g_plugin_set.entries = nil
+			g_plugin_set.loaded = false
+			g_plugin_set.drawn = false
+		}
+		skin_plugins_clear()
+		themes_bump()
+	}
+
+	skin_plugins_clear()
+	plugins_ensure_builtins()
+	skin_plugins_sync(force = true)
+	slot, ok := skin_plugin_find("windows-95-classic")
+	testing.expect(t, ok && slot > 0, "windows-95-classic plugin loaded")
+
+	testing.expect(t, diri_os_headless_init(2.0, 1.0), "headless Metal init")
+	g_app.onboarding_completed = true
+	g_app.onboarding.active = false
+	g_app.sidebar_open = true
+	g_app.sidebar_open_sp = spring_init(1.0)
+	g_app.send_btn_scale = spring_init(1.0)
+	g_app.overlay_scale = spring_init(1.0)
+	g_app.sidebar_width = 248.0
+	g_app.dark_mode = false
+	g_app.theme_preset = .Neutral
+	g_app.elapsed_sec = 4.95
+
+	g_app.ws_inspect.is_git_repo = true
+	copy(g_app.ws_inspect.branch_buf[:], "feat/skin-plugins")
+	g_app.ws_inspect.branch_len = len("feat/skin-plugins")
+	g_app.ws_inspect.additions = 620
+	g_app.ws_inspect.deletions = 18
+
+	now := diri_now_unix()
+	st := &g_app.client.state
+	store_state_destroy(st)
+	st^ = {}
+	st.prefs = store_prefs_default()
+	st.prefs.onboarding_completed = true
+	append(&st.groups, Store_Group{name = strings.clone("diri-odin"), path = strings.clone("/tmp/diri-odin")})
+	append(&st.groups, Store_Group{name = strings.clone("win95-skin-plugin"), path = strings.clone("/tmp/win95-skin-plugin")})
+
+	th_live := Store_Thread{
+		id            = strings.clone("t-win95-main"),
+		group_idx     = 0,
+		title         = strings.clone("Declarative Skin Plugins (Windows 95 Classic)"),
+		cwd           = strings.clone("/tmp/diri-odin"),
+		model_id      = strings.clone("claude-opus-4-6"),
+		last_provider = .Claude,
+		running       = true,
+		updated_at    = now - 6,
+	}
+	append(&th_live.messages, Store_Message{
+		from_user = true,
+		model_id  = strings.clone("claude-opus-4-6"),
+		text      = strings.clone("Make OS skins installable as zero-permission declarative plugins via manifest.json, and ship a Windows 95 / 98 Classic plugin to prove it."),
+	})
+	append(&th_live.messages, Store_Message{
+		from_user = false,
+		model_id  = strings.clone("claude-opus-4-6"),
+		text      = strings.clone("Done! Any plugin can now declare `\"skin\": \"skin.json\"` in `manifest.json` with **zero permissions** and **no QuickJS process**. Diri verifies its SHA-256 tree digest through `lock.json`, audits `skin.json`, and renders every surface natively on Metal, OpenGL, and Direct3D 11.\n\n### Windows 95 Classic Plugin (`plugins/windows-95-classic`)\n- **3D Chiseled Bevels:** `#FFFFFF / #DFDFDF / #808080 / #000000` outer+inner raised buttons, sunken edit wells, recessed scroll trough, and crisp 0px square geometry.\n- **Classic Titlebar:** Smooth `#000080 -> #1084D0` horizontal gradient with square raised `[×] [—] [□]` window buttons.\n- **Marching Blocks Progress:** Sunken trough with animated `#000080` blocks whenever an agent is running.\n\n```json\n{\n  \"schema_version\": 1,\n  \"id\": \"windows-95-classic\",\n  \"name\": \"Windows 95 Classic\",\n  \"skin\": \"skin.json\",\n  \"permissions\": []\n}\n```"),
+	})
+	append(&th_live.messages, Store_Message{
+		from_user = true,
+		model_id  = strings.clone("claude-opus-4-6"),
+		text      = strings.clone("Check Settings > Appearance > Skin, Settings > Plugins, split panes, and hover states."),
+	})
+	append(&st.threads, th_live)
+	append(&st.threads, Store_Thread{id = strings.clone("t-win95-audit"), group_idx = 0, title = strings.clone("Plugin manifest & SHA-256 audit"), cwd = strings.clone("/tmp/diri-odin"), model_id = strings.clone("claude-sonnet-4-6"), last_provider = .Claude, updated_at = now - 420})
+	append(&st.threads, Store_Thread{id = strings.clone("t-win95-bevel"), group_idx = 0, title = strings.clone("3D bevel buttons & scrollbars"), cwd = strings.clone("/tmp/diri-odin"), model_id = strings.clone("claude-opus-4-6"), last_provider = .Claude, updated_at = now - 1800})
+	append(&st.threads, Store_Thread{id = strings.clone("t-win95-json"), group_idx = 1, title = strings.clone("skin.json palette & tokens"), cwd = strings.clone("/tmp/win95-skin-plugin"), model_id = strings.clone("claude-sonnet-4-6"), last_provider = .Claude, updated_at = now - 4200})
+	g_app.client.has_state = true
+	sync_app_from_daemon(&g_app)
+	for ai in 0 ..< g_app.agent_count do if agent_id(&g_app.agents[ai]) == "t-win95-main" do select_agent(&g_app, ai)
+
+	g_app.skin = .Plugin
+	g_app.skin_plugin_slot = slot
+	g_app.skin_plugin_len = copy(g_app.skin_plugin_buf[:], "windows-95-classic")
+	diri_os_set_ui_font("Tahoma")
+	themes_bump()
+
+	g_app.beh.focused_id = ID_COMPOSER_INPUT
+	field_clear(&g_app.composer_field)
+	_ = field_append_text(&g_app.composer_field, "Install a NeXTSTEP or Windows XP Luna skin plugin next", true)
+
+	qcap: i32
+	quads := diri_os_headless_quad_buf(&qcap)
+	W, H :: f32(1280.0), f32(820.0)
+
+	render_to :: proc(t: ^testing.T, dir, name: string, quads: [^]Quad, qcap: i32, mx, my: f32) {
+		ev := Event{kind = .Mouse_Move, x = mx, y = my}
+		qn: i32
+		bg: [4]f32
+		dark: bool
+		ime: [4]f32
+		for _ in 0 ..< 24 {
+			diri_os_headless_frame_tick()
+			_ = app_frame(&ev, 1, W, H, 1.0 / 60.0, quads, qcap, &qn, &bg, &dark, &ime)
+		}
+		b := bg
+		b[3] = 1.0
+		path := fmt.aprintf("%s/%s", dir, name)
+		defer delete(path)
+		cpath := strings.clone_to_cstring(path, context.temp_allocator)
+		testing.expect(t, diri_os_headless_render_png(cpath, qn, W, H, &b[0]), path)
+	}
+
+	// 1. Windows 95 Classic active working chat (navy-to-sky titlebar, square window controls, marching blocks, 3D scrollbar)
+	render_to(t, png_dir, "win95_chat_working.png", quads, qcap, 120, 248)
+
+	// 2. Windows 95 Classic Split Panes
+	if g_app.agent_count >= 2 {
+		_ = split_put(&g_app, 1, 0, .Right)
+		render_to(t, png_dir, "win95_split_panes.png", quads, qcap, 764, 410)
+		split_pane_close(&g_app, 0, 1)
+	}
+
+	// 3. Windows 95 Classic Settings › Appearance + Skin Dropdown showing built-ins + plugin!
+	g_app.settings_tab = .Appearance
+	set_g := compute_settings_geom(&g_app, W, H)
+	_ = behavior_open_overlay(&g_app.beh, Overlay_Layer{id = ID_SETTINGS_DIALOG, kind = .Modal, bounds = set_g.dlg_r})
+	g_app.settings_select = .Skin
+	g_app.settings_select_r = set_g.row_sel_r[0]
+	pr := anchor_popup(set_g.row_sel_r[0], set_g.row_sel_r[0].w, 3 * 32 + 12, W, H)
+	_ = behavior_open_overlay(&g_app.beh, Overlay_Layer{id = ID_SETTINGS_SELECT_MENU, kind = .Dropdown, bounds = pr, trigger_bounds = set_g.row_sel_r[0], roving_count = 3, roving_index = 2})
+	render_to(t, png_dir, "win95_settings_skin_dropdown.png", quads, qcap, 500, 300)
+	_, _ = behavior_dismiss_top(&g_app.beh)
+
+	// 4. Windows 95 Classic Settings › Plugins showing built-in Windows 95 Classic skin plugin!
+	g_plugin_set.loaded = false
+	g_plugin_set.drawn = false
+	g_app.settings_tab = .Plugins
+	render_to(t, png_dir, "win95_settings_plugins.png", quads, qcap, 500, 300)
+	_, _ = behavior_dismiss_top(&g_app.beh)
+}

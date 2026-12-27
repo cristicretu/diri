@@ -1739,7 +1739,7 @@ phone_device_menu_draw :: proc(dl: ^Draw_List, app: ^App_State, roving: int, sc:
 			)
 			if len(meta) > 0 {
 				mcol := rov ? skin_selection_fg(th, true, th.text_muted) : ((!d.booted && d.kind == .Simulator) ? th.text_secondary : th.text_muted)
-				if rov && theme_skin(th).selection_style == .Full_Row_Gloss do mcol[3] = 0.82
+				if rov && skin_is_classic_selection(th) do mcol[3] = 0.82
 				draw_text_right(dl, meta, ir, right_pad, 11.0, mcol, .Regular)
 			}
 			if selected {

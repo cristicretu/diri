@@ -332,6 +332,9 @@ App_State :: struct {
 	dark_mode:          bool,
 	theme_preset:       Theme_Preset,
 	skin:               Skin_Id, // extensible OS skin (skin.odin)
+	skin_plugin_buf:    [64]u8,  // active skin plugin id when skin == .Plugin
+	skin_plugin_len:    int,
+	skin_plugin_slot:   u16,     // 1-based slot in g_skin_plugins (0 = none)
 	tint_surfaces:      bool,
 	full_width:         bool,
 	full_width_sp:      Spring, // Smooth Notion-style centered (0) <-> full width (1) glide!
@@ -713,6 +716,7 @@ app_build_prefs_snapshot :: proc(app: ^App_State) -> Store_Prefs {
 		dark_mode            = app.dark_mode,
 		theme_preset         = app.theme_preset,
 		skin                 = app.skin,
+		skin_plugin          = app.skin == .Plugin && app.skin_plugin_len > 0 ? string(app.skin_plugin_buf[:app.skin_plugin_len]) : "",
 		tint_surfaces        = app.tint_surfaces,
 		full_width           = app.full_width,
 		ui_zoom              = app.ui_zoom,
@@ -820,6 +824,15 @@ sync_app_from_daemon :: proc(app: ^App_State) {
 		app.dark_mode = st.prefs.dark_mode
 		app.theme_preset = st.prefs.theme_preset
 		app.skin = st.prefs.skin
+		app.skin_plugin_len = 0
+		app.skin_plugin_slot = 0
+		if app.skin == .Plugin && len(st.prefs.skin_plugin) > 0 {
+			app.skin_plugin_len = copy(app.skin_plugin_buf[:], st.prefs.skin_plugin)
+			when !ODIN_TEST do skin_plugins_sync()
+			if slot, ok := skin_plugin_find(string(app.skin_plugin_buf[:app.skin_plugin_len])); ok {
+				app.skin_plugin_slot = slot
+			}
+		}
 		skin_apply_env_once(app, force_boot = true)
 		app.tint_surfaces = st.prefs.tint_surfaces
 		themes_apply_prefs(app, &st.prefs) // custom theme selection + auto (themes.odin)
@@ -3573,8 +3586,20 @@ settings_select_options :: proc(kind: Settings_Select_Kind, loc: Locale, out: ^[
 		out[2] = te_tr(loc, .Auto)
 		return 3, themes_mode_index(&g_app)
 	case .Skin:
-		for s in Skin_Id do out[int(s)] = skin_name(s)
-		return len(Skin_Id), int(g_app.skin)
+		when !ODIN_TEST do skin_plugins_sync()
+		out[0] = skin_name(.Default)
+		out[1] = skin_name(.Mac_OS_X_Aqua)
+		n := 2
+		cur := g_app.skin == .Mac_OS_X_Aqua ? 1 : 0
+		for &e, i in g_skin_plugins.entries {
+			if n >= SETTINGS_SELECT_MAX do break
+			out[n] = e.spec.name
+			if g_app.skin == .Plugin && g_app.skin_plugin_slot == u16(i + 1) {
+				cur = n
+			}
+			n += 1
+		}
+		return n, cur
 	case .Palette:
 		out[0] = tr(loc, .Preset_Neutral)
 		out[1] = tr(loc, .Preset_Rose_Pine)
@@ -3678,10 +3703,21 @@ apply_settings_select :: proc(app: ^App_State, kind: Settings_Select_Kind, idx: 
 	case .Theme:
 		themes_set_mode_index(app, idx)
 	case .Skin:
-		if idx >= 0 && idx < len(Skin_Id) {
+		if idx == 0 || idx == 1 {
 			skin_mark_user_chosen()
-			app.skin = Skin_Id(idx)
+			app.skin = idx == 1 ? .Mac_OS_X_Aqua : .Default
+			app.skin_plugin_len = 0
+			app.skin_plugin_slot = 0
 			themes_bump()
+		} else if idx >= 2 {
+			slot := u16(idx - 1)
+			if e := skin_plugin_at(slot); e != nil {
+				skin_mark_user_chosen()
+				app.skin = .Plugin
+				app.skin_plugin_slot = slot
+				app.skin_plugin_len = copy(app.skin_plugin_buf[:], e.plugin_id)
+				themes_bump()
+			}
 		}
 	case .Palette:
 		if idx >= 0 && idx < 6 do themes_select_builtin(app, Theme_Preset(idx))
@@ -3859,7 +3895,7 @@ draw_sidebar_agent_row :: proc(
 	} else if sel {
 		if !skin_draw_selection_row(dl, r, rad, th) do draw_rect(dl, r, th.active_fill, rad)
 	}
-	sel_classic := sel && lifted < 0.01 && theme_skin(th).selection_style == .Full_Row_Gloss
+	sel_classic := sel && lifted < 0.01 && skin_is_classic_selection(th)
 
 	icon_cx := r.x + 16.0
 	mid_y := r.y + r.h * 0.5
@@ -3869,12 +3905,12 @@ draw_sidebar_agent_row :: proc(
 		anim = draw_status_indicator(dl, status, icon_cx, mid_y, th, app.elapsed_sec, sel || lifted > 0.01)
 		a_txt_x = r.x + 30.0
 	} else {
-		icon_col := (sel || lifted > 0.01) ? th.text : th.text_muted
+		icon_col := sel_classic ? skin_selection_fg(th, true, th.text) : ((sel || lifted > 0.01) ? th.text : th.text_muted)
 		kind := row_kind(a)
 		switch kind {
 		case .Chat: // the name alone
 		case .Browser:
-			draw_browser_agent_icon(dl, app, a, icon_cx, mid_y, (sel || lifted > 0.01) ? th.text : th.status_active, 13.0)
+			draw_browser_agent_icon(dl, app, a, icon_cx, mid_y, sel_classic ? skin_selection_fg(th, true, th.text) : ((sel || lifted > 0.01) ? th.text : th.status_active), 13.0)
 		case .Phone:
 			draw_phone_pane_icon(dl, icon_cx, mid_y, icon_col, 13.0)
 		case .Note:
@@ -4232,7 +4268,7 @@ compute_settings_geom :: proc(app: ^App_State, width, height: f32) -> Settings_G
 		sg.row_count = 1
 		// Full-palette OS skins (e.g. Mac OS X Aqua, Win95, System 1) own their colors & chrome,
 		// so hide the Modern Mode / Color theme / Tint surfaces controls while one is active.
-		if !skin_spec(app.skin).owns_palette {
+		if !app_skin_spec(app).owns_palette {
 			sg.row_kinds[sg.row_count] = .Theme; sg.row_count += 1
 			sg.row_kinds[sg.row_count] = .Palette; sg.row_count += 1
 			sg.row_kinds[sg.row_count] = .Surface_Tint; sg.row_count += 1
@@ -6804,7 +6840,7 @@ app_frame :: proc "c" (
 					continue
 				}
 				active_scroll := chat_active_scroll(&g_app)
-				if !fam_page_up && (active_si >= 0 || !g_app.msg_scroller.overflowing || skin_spec(g_app.skin).always_scrollbars) && scroll_area_pointer_down(active_scroll, chat_vp, ev.x, ev.y) {
+				if !fam_page_up && (active_si >= 0 || !g_app.msg_scroller.overflowing || active_skin_spec().always_scrollbars) && scroll_area_pointer_down(active_scroll, chat_vp, ev.x, ev.y) {
 					continue
 				}
 				handled_chat := queue_chat_mouse_down(&g_app, active_live, comp, cev.x, cev.y, ev.mods) // queue_chat.odin
@@ -8651,7 +8687,7 @@ app_frame :: proc "c" (
 					}
 				}
 				tcol := th.text_secondary
-				if rov && theme_skin(&th).selection_style == .Full_Row_Gloss {
+				if rov && skin_is_classic_selection(&th) {
 					tcol = skin_selection_fg(&th, true, th.text)
 				} else if item.destructive {
 					tcol = Color{0.92, 0.38, 0.38, 1.0}

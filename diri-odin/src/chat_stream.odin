@@ -214,7 +214,7 @@ chat_draw_stream :: proc(
 			if bh > 0 do cmd_names_want(app, live, m) // command_pill.odin
 			if bh > 0 && !carried {
 				if sp := theme_skin(th); sp.id != .Default {
-					draw_rect(dl, br, sp.user_bubble_bg, 8.0, sp.user_bubble_border, 1.0)
+					draw_rect(dl, br, sp.user_bubble_bg, min(8.0, sp.card_radius), sp.user_bubble_border, 1.0)
 				} else {
 					draw_surface(dl, br, 2, USER_BUBBLE_R, th, 0)
 				}

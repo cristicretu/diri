@@ -443,7 +443,7 @@ diff_commits_draw_list :: proc(dl: ^Draw_List, th: ^Theme, lr: Rect, mx, my: f32
 		} else if hov {
 			if !skin_draw_hover_row(dl, rr, 6, th) do draw_rect(dl, rr, th.hover_fill, 6)
 		}
-		sel_gloss := sel && theme_skin(th).selection_style == .Full_Row_Gloss
+		sel_gloss := sel && skin_is_classic_selection(th)
 		tx := rr.x + 10
 		avail := max(0, rr.w - 20)
 		top_r := Rect{tx, rr.y + 4, avail, 18}

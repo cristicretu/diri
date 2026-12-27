@@ -512,7 +512,7 @@ pp_draw_row :: proc(dl: ^Draw_List, app: ^App_State, i: int, on: bool, th: ^Them
 	col := on ? skin_selection_fg(th, true, th.text) : (cur ? th.text : th.text_secondary)
 	hi_col := on ? skin_selection_fg(th, true, th.text) : th.text
 	sub_col := on ? skin_selection_fg(th, true, th.text_muted) : th.text_muted
-	if on && theme_skin(th).selection_style == .Full_Row_Gloss do sub_col[3] = 0.82
+	if on && skin_is_classic_selection(th) do sub_col[3] = 0.82
 	if row.hl.n > 0 {
 		draw_highlighted_line(dl, label, row.hl.r[:row.hl.n], tx, ir, name_w, 12.5, col, hi_col)
 	} else {

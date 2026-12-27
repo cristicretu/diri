@@ -1082,7 +1082,7 @@ draw_message_scroller_overlay :: proc(
 		right_edge := vp.x + vp.w - (ms.overflowing ? skin_scrollbar_gutter() : 0.0)
 		tick_right_x := right_edge - 10.0
 		sp := theme_skin(th)
-		classic_rail := sp.selection_style == .Full_Row_Gloss
+		classic_rail := skin_is_classic_selection(th)
 
 		for i in 0 ..< ms.mark_count {
 			ms.tick_scale_sp[i].target = msg_rail_tick_target_scale(i, shown_mark)

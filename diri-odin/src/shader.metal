@@ -730,13 +730,16 @@ static inline float4 diri_shade(
             rgb = saturate(float3(0.955, 0.955, 0.958) - left_sh - right_sh + mid_hi);
             float edge_px = (in.uv.y > 0.5 ? n.x * sz.x : n.y * sz.y);
             if (edge_px < 1.0) rgb = float3(0.72, 0.72, 0.74);
-        } else {
+        } else if (mode < 3.5) {
             // Aqua classic list selection highlight (#5290E3 -> #3875D7 with crisp top/bottom edges).
             float3 top_c = in.color.rgb;
             float3 bot_c = in.border_color.rgb;
             rgb = mix(top_c, bot_c, smoothstep(0.0, 1.0, n.y));
             if (n.y * sz.y < 1.0) rgb *= 0.92;
             if ((1.0 - n.y) * sz.y < 1.0) rgb *= 0.88;
+        } else {
+            // Mode 4: Classic horizontal OS titlebar gradient (e.g. Win98 #000080 -> #1084D0).
+            rgb = mix(in.color.rgb, in.border_color.rgb, n.x);
         }
         float a = in.color.a * cov;
         if (in.border_width > 0.0 && mode < 0.5 && in.border_color.a > 0.0) {
