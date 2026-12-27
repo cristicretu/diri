@@ -860,6 +860,7 @@ accounts_daemon_broadcast :: proc(d: ^Daemon) {
 
 accounts_daemon_on_limit :: proc(d: ^Daemon, p: Agent_Provider, account: string, reset, now: i64) -> (string, bool) {
 	name, ok := accounts_on_limit(&g_accounts, p, account, reset, now)
+	if ok && d.prewarm.active && d.prewarm.provider == p do prewarm_clear(d)
 	if len(account) > 0 do accounts_daemon_broadcast(d)
 	return name, ok
 }
@@ -874,6 +875,7 @@ accounts_daemon_handle_op :: proc(d: ^Daemon, client_fd: i32, op: string, obj: j
 		return true
 	case "accounts_refresh":
 		if accounts_refresh(s) {
+			if d.prewarm.active do prewarm_clear(d)
 			_ = accounts_save(s)
 			accounts_daemon_broadcast(d)
 		}
@@ -886,6 +888,7 @@ accounts_daemon_handle_op :: proc(d: ^Daemon, client_fd: i32, op: string, obj: j
 	case "accounts_use":
 		_ = accounts_refresh(s)
 		if a := accounts_find(s, json_obj_str(obj, "id", "")); a != nil && accounts_activate(s, a) {
+			if d.prewarm.active && d.prewarm.provider == a.provider do prewarm_clear(d)
 			if a.limited_until <= diri_now_unix() do limit_daemon_resume_provider(d, a.provider)
 		}
 		accounts_daemon_broadcast(d)
@@ -917,10 +920,15 @@ accounts_daemon_handle_op :: proc(d: ^Daemon, client_fd: i32, op: string, obj: j
 		accounts_daemon_broadcast(d)
 		return true
 	case "accounts_import_diri1": // diri1_accounts.odin: once per Diri 1.0 profile
-		if accounts_import_diri1_home(s, accounts_home(s)) > 0 do accounts_daemon_broadcast(d)
+		if accounts_import_diri1_home(s, accounts_home(s)) > 0 {
+			if d.prewarm.active do prewarm_clear(d)
+			accounts_daemon_broadcast(d)
+		}
 		return true
 	case "accounts_remove":
-		_ = accounts_remove(s, json_obj_str(obj, "id", ""))
+		if accounts_remove(s, json_obj_str(obj, "id", "")) {
+			if d.prewarm.active do prewarm_clear(d)
+		}
 		accounts_daemon_broadcast(d)
 		return true
 	case "accounts_host_set":

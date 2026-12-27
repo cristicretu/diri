@@ -407,9 +407,20 @@ acp_add_readable_dirs :: proc(r: ^Acp_Run, attachments: []string) {
 	}
 }
 
-// Starts the handshake on a freshly spawned agent. `prompt` is the turn's prompt; `fresh_prompt`
-// (may be "") the one to use if the saved session cannot be loaded.
-acp_job_begin :: proc(d: ^Daemon, job: ^Daemon_Job, prompt, fresh_prompt, cwd: string, effort: Effort_Level = .Default, attachments: []string = nil, readable_attachments: []string = nil) {
+// JSON-RPC `initialize` request (id=1) shared by cold start and speculative prewarm.
+acp_initialize_line :: proc(suggest: bool, allocator := context.temp_allocator) -> string {
+	suggestions := suggest ? `,"session":{"promptSuggestions":{}}` : ""
+	return fmt.aprintf(
+		`{{"jsonrpc":"2.0","id":1,"method":"initialize","params":{{"protocolVersion":%d,"clientCapabilities":{{"fs":{{"readTextFile":false,"writeTextFile":false}},"terminal":false%s}},"clientInfo":{{"name":"diri","title":"Diri","version":"%s"}}}}}}`,
+		ACP_PROTOCOL_VERSION, suggestions, len(DIRI_BUILD_TAG) > 0 ? DIRI_BUILD_TAG : "dev",
+		allocator = allocator,
+	)
+}
+
+// Starts the handshake on a freshly spawned agent (or adopts a prewarmed process that already
+// sent `initialize` with id=1 when `init_sent` is true). `prompt` is the turn's prompt;
+// `fresh_prompt` (may be "") the one to use if the saved session cannot be loaded.
+acp_job_begin :: proc(d: ^Daemon, job: ^Daemon_Job, prompt, fresh_prompt, cwd: string, effort: Effort_Level = .Default, attachments: []string = nil, readable_attachments: []string = nil, init_sent: bool = false) {
 	r := new(Acp_Run)
 	job.acp = r
 	r.thought_step = -1
@@ -456,12 +467,11 @@ acp_job_begin :: proc(d: ^Daemon, job: ^Daemon_Job, prompt, fresh_prompt, cwd: s
 			r.mcp_shared_http = strings.clone(mcpx_acp_http_entries(&plan))
 		}
 	}
-	suggestions := job.live.suggest ? `,"session":{"promptSuggestions":{}}` : ""
-	id := acp_request(job, "initialize", fmt.tprintf(
-		`{{"protocolVersion":%d,"clientCapabilities":{{"fs":{{"readTextFile":false,"writeTextFile":false}},"terminal":false%s}},"clientInfo":{{"name":"diri","title":"Diri","version":"%s"}}}}`,
-		ACP_PROTOCOL_VERSION, suggestions, len(DIRI_BUILD_TAG) > 0 ? DIRI_BUILD_TAG : "dev",
-	))
-	r.phase = Acp_Init{id}
+	r.next_id = 1
+	if !init_sent {
+		_ = acp_send(job, acp_initialize_line(job.live.suggest))
+	}
+	r.phase = Acp_Init{1}
 }
 
 @(private = "file")

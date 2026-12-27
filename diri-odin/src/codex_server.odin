@@ -357,9 +357,19 @@ cx_marshal :: proc(v: json.Value, fallback := "{}") -> string {
 
 // ── Turn ─────────────────────────────────────────────────────────────────────
 
-// Starts the handshake on a freshly spawned `codex app-server`. `fresh_prompt` (may be "") is the
-// prompt to use if the saved thread cannot be resumed.
-codex_server_job_begin :: proc(d: ^Daemon, job: ^Daemon_Job, spec: Model_Spec, prompt, fresh_prompt, cwd: string, attachments: []string, mode: Perm_Mode) {
+// JSON-RPC `initialize` request (id=1) shared by cold start and speculative prewarm.
+codex_server_initialize_line :: proc(allocator := context.temp_allocator) -> string {
+	return fmt.aprintf(
+		`{{"jsonrpc":"2.0","id":1,"method":"initialize","params":{{"clientInfo":{{"name":"diri","title":"Diri","version":"%s"}},"capabilities":{{"experimentalApi":true,"optOutNotificationMethods":["remoteControl/status/changed"]}}}}}}`,
+		len(DIRI_BUILD_TAG) > 0 ? DIRI_BUILD_TAG : "dev",
+		allocator = allocator,
+	)
+}
+
+// Starts the handshake on a freshly spawned `codex app-server` (or adopts a prewarmed server
+// that already sent `initialize` with id=1 when `init_sent` is true). `fresh_prompt` (may be "")
+// is the prompt to use if the saved thread cannot be resumed.
+codex_server_job_begin :: proc(d: ^Daemon, job: ^Daemon_Job, spec: Model_Spec, prompt, fresh_prompt, cwd: string, attachments: []string, mode: Perm_Mode, init_sent: bool = false) {
 	r := new(Codex_Run)
 	job.codex = r
 	r.thought_step = -1
@@ -387,10 +397,12 @@ codex_server_job_begin :: proc(d: ^Daemon, job: ^Daemon_Job, spec: Model_Spec, p
 		r.service_tier = strings.clone(speed_wire_for_model(r.model, th)) // the chat's speed
 	}
 	// Keep output and reasoning deltas enabled so expanded tool cards stream live output & diffs.
-	r.init_id = cx_request(job, "initialize", fmt.tprintf(
-		`{{"clientInfo":{{"name":"diri","title":"Diri","version":"%s"}},"capabilities":{{"experimentalApi":true,"optOutNotificationMethods":["remoteControl/status/changed"]}}}}`,
-		len(DIRI_BUILD_TAG) > 0 ? DIRI_BUILD_TAG : "dev",
-	))
+	r.next_id = 1
+	r.init_id = 1
+	r.phase = .Init
+	if !init_sent {
+		_ = cx_send(job, codex_server_initialize_line())
+	}
 }
 
 @(private = "file")
