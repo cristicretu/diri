@@ -74,6 +74,7 @@ Bg_Compact_Job :: struct {
 	notified:     bool,
 	pre_tokens:   i64,
 	post_tokens:  i64,
+	refresh_lock: Claude_Refresh_Lock, // claude_refresh_lock.odin
 }
 
 // Remembers the last failed or rejected cut-point per thread so a failing transcript does not
@@ -623,7 +624,7 @@ bg_compact_find :: proc(d: ^Daemon, thread_id: string) -> int {
 }
 
 bg_compact_running_count :: proc(d: ^Daemon) -> int {
-	n := 0
+	n := claude_refresh_gate_pending_bg_compact_count(d)
 	for &j in d.bg_compacts {
 		if j.status == .Running do n += 1
 	}
@@ -643,7 +644,6 @@ bg_compact_attempt_seen :: proc(d: ^Daemon, tid, sid: string, msg_count: int) ->
 	return false
 }
 
-@(private = "file")
 bg_compact_attempt_record :: proc(d: ^Daemon, tid, sid: string, msg_count: int) {
 	for &a in d.bg_compact_attempts {
 		if a.thread_id != tid do continue
@@ -682,12 +682,15 @@ bg_compact_cut_destroy :: proc(c: ^Bg_Compact_Cut) {
 @(private = "file")
 bg_compact_job_destroy :: proc(d: ^Daemon, j: ^Bg_Compact_Job, keep_fork_file := false) {
 	if j.pid > 0 && !j.exited {
-		diri_proc_kill_group(j.pid)
-		ec: i32 = 0
-		if diri_proc_wait_nonblock(j.pid, &ec) == 0 {
-			append(&d.reap_pids, j.pid)
+		if !claude_refresh_defer_kill(d, j.pid, j.refresh_lock.config_dir) {
+			diri_proc_kill_group(j.pid)
+			ec: i32 = 0
+			if diri_proc_wait_nonblock(j.pid, &ec) == 0 {
+				append(&d.reap_pids, j.pid)
+			}
 		}
 	}
+	claude_refresh_lock_release(&j.refresh_lock)
 	if j.stdin_fd > 0 do daemon_job_drop_stdin(j.stdin_fd)
 	if j.stdout_fd >= 0 do diri_fd_close(j.stdout_fd)
 	if j.stderr_fd >= 0 do diri_fd_close(j.stderr_fd)
@@ -705,6 +708,7 @@ bg_compact_job_destroy :: proc(d: ^Daemon, j: ^Bg_Compact_Job, keep_fork_file :=
 
 // Cancels and discards any running or ready background compaction for `thread_id` ("" = all).
 bg_compact_cancel :: proc(d: ^Daemon, thread_id := "") {
+	claude_refresh_gate_cancel_pending_bg_compact(d, thread_id)
 	#reverse for &j, i in d.bg_compacts {
 		if len(thread_id) > 0 && j.thread_id != thread_id do continue
 		bg_compact_job_destroy(d, &j, keep_fork_file = false)
@@ -717,6 +721,7 @@ bg_compact_cancel :: proc(d: ^Daemon, thread_id := "") {
 
 // Daemon shutdown: kills every running worker, closes every fd, and frees all memory.
 bg_compact_drop :: proc(d: ^Daemon) {
+	claude_refresh_gate_cancel_pending_bg_compact(d)
 	for &j in d.bg_compacts {
 		bg_compact_job_destroy(d, &j, keep_fork_file = false)
 	}
@@ -773,6 +778,7 @@ bg_compact_maybe_start :: proc(d: ^Daemon, tidx: int, finishing: ^Daemon_Job = n
 		ordered_remove(&d.bg_compacts, existing)
 	}
 
+	if claude_refresh_gate_has_pending_bg_compact(d, th.id) do return false
 	if bg_compact_running_count(d) >= BG_COMPACT_MAX_CONCURRENT do return false
 
 	cwd := daemon_thread_cwd(d, th, "")
@@ -808,13 +814,31 @@ bg_compact_maybe_start :: proc(d: ^Daemon, tidx: int, finishing: ^Daemon_Job = n
 		claude_mcp_wait_argv(&argv, launch_spec.id, claude_config_dir(), cwd)
 	}
 
+	cut := Bg_Compact_Cut{
+		source_sid        = th.claude_sid,
+		msg_count         = msg_count,
+		last_msg_jid      = bg_compact_last_jid(th),
+		model_id          = launch_spec.id,
+		transcript_path   = tpath,
+		transcript_size   = snap.size,
+		transcript_sha256 = snap.sha256,
+		cut_uuid          = snap.cut_uuid,
+	}
+	rlock, cfg_dir, is_def, acc_key, wait := claude_refresh_gate_try_start(d, argv[:])
+	if wait {
+		claude_refresh_gate_enqueue_bg_compact(d, acc_key, cfg_dir, is_def, th.id, cut, cwd, th.ctx_used_tokens, msg_count, argv[:])
+		return true
+	}
+
 	ccwd := len(cwd) > 0 ? strings.clone_to_cstring(cwd, context.temp_allocator) : cstring("")
 	pid, in_fd, out_fd, err_fd: i32 = -1, -1, -1, -1
 	if diri_proc_spawn_argv_stdin(raw_data(argv), ccwd, &pid, &in_fd, &out_fd, &err_fd) != 0 {
+		claude_refresh_lock_release(&rlock)
 		bg_compact_attempt_record(d, th.id, th.claude_sid, msg_count)
 		return false
 	}
 	if !daemon_job_send_line(in_fd, ask_claude_user_message("/compact")) {
+		claude_refresh_lock_release(&rlock)
 		daemon_job_drop_stdin(in_fd)
 		if out_fd >= 0 do diri_fd_close(out_fd)
 		if err_fd >= 0 do diri_fd_close(err_fd)
@@ -838,13 +862,14 @@ bg_compact_maybe_start :: proc(d: ^Daemon, tidx: int, finishing: ^Daemon_Job = n
 			transcript_sha256 = snap.sha256,
 			cut_uuid          = strings.clone(snap.cut_uuid),
 		},
-		cwd        = strings.clone(cwd),
-		pid        = pid,
-		stdin_fd   = in_fd,
-		stdout_fd  = out_fd,
-		stderr_fd  = err_fd,
-		started_ms = live_now_ms(),
-		pre_tokens = th.ctx_used_tokens,
+		cwd          = strings.clone(cwd),
+		pid          = pid,
+		stdin_fd     = in_fd,
+		stdout_fd    = out_fd,
+		stderr_fd    = err_fd,
+		started_ms   = live_now_ms(),
+		pre_tokens   = th.ctx_used_tokens,
+		refresh_lock = rlock,
 	})
 	return true
 }
@@ -910,6 +935,7 @@ bg_compact_parse_line :: proc(j: ^Bg_Compact_Job, line: string) {
 			}
 		}
 	case "result":
+		claude_refresh_lock_on_progress(&j.refresh_lock)
 		ok := json_obj_str(obj, "subtype", "") == "success" && !json_obj_bool(obj, "is_error", false)
 		// An inherited background task notification runs as its own turn before `/compact`.
 		if j.notified && !j.saw_boundary && ok {

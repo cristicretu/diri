@@ -342,6 +342,48 @@ int32_t diri_proc_wait_nonblock(int32_t pid, int32_t *code) { return pid <= 0 ? 
 void diri_proc_kill_group(int32_t pid) { if (pid > 0) win_proc_kill_tree(pid); }
 int32_t diri_proc_stop_owned(int32_t pid) { (void)pid; return 0; }
 
+// Non-blocking exclusive lock on a regular owner-only file (non-inheritable, refuses reparse points).
+// Returns handle >= 0 on success, -1 if currently held, -2 on filesystem/reparse/permission error.
+int32_t diri_lock_file_try(const char *path) {
+    if (!path || !path[0]) return -2;
+    wchar_t *w = win_wide_path(path);
+    if (!w) return -2;
+    SECURITY_ATTRIBUTES sa = {sizeof sa, priv_ready() ? g_priv_sd : NULL, FALSE};
+    HANDLE h = CreateFileW(
+        w,
+        GENERIC_READ | GENERIC_WRITE,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+        &sa,
+        OPEN_ALWAYS,
+        FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT,
+        NULL
+    );
+    free(w);
+    if (h == INVALID_HANDLE_VALUE) return -2;
+    BY_HANDLE_FILE_INFORMATION info;
+    if (!GetFileInformationByHandle(h, &info) || (info.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) != 0) {
+        CloseHandle(h);
+        return -2;
+    }
+    OVERLAPPED ov;
+    memset(&ov, 0, sizeof ov);
+    if (LockFileEx(h, LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY, 0, 1, 0, &ov)) {
+        return (int32_t)(intptr_t)h;
+    }
+    DWORD err = GetLastError();
+    CloseHandle(h);
+    return err == ERROR_LOCK_VIOLATION ? -1 : -2;
+}
+
+void diri_lock_file_release(int32_t fd) {
+    if (fd < 0) return;
+    HANDLE h = fd_handle(fd);
+    OVERLAPPED ov;
+    memset(&ov, 0, sizeof ov);
+    (void)UnlockFileEx(h, 0, 1, 0, &ov);
+    CloseHandle(h);
+}
+
 // ── Terminals ────────────────────────────────────────────────────────────────
 
 // Three threads per console share one Pty: pty_read (output), pty_write (input) and pty_wait (the

@@ -75,16 +75,18 @@ Daemon_Job :: struct {
 	pi:                  ^Pi_Run, // `pi --mode rpc` turn state (pi_driver.odin); nil otherwise
 	live:                Live, // messages sent into the running process, background work (live_turns.odin)
 	typing:              Turn_Typing, // the tool call or thinking being typed right now (turn_stream.odin)
+	refresh_lock:        Claude_Refresh_Lock, // startup OAuth refresh serialization (claude_refresh_lock.odin)
 }
 
 Daemon_Title_Job :: struct {
-	thread_id: string,
-	pid:       i32,
-	stdout_fd: i32,
-	stderr_fd: i32,
-	out_buf:   [dynamic]u8,
-	exited:    bool,
-	exit_code: i32,
+	thread_id:    string,
+	pid:          i32,
+	stdout_fd:    i32,
+	stderr_fd:    i32,
+	out_buf:      [dynamic]u8,
+	exited:       bool,
+	exit_code:    i32,
+	refresh_lock: Claude_Refresh_Lock, // claude_refresh_lock.odin
 }
 
 Closed_Thread_Entry :: struct {
@@ -109,6 +111,7 @@ Daemon :: struct {
 	bg_compact_attempts: [dynamic]Bg_Compact_Attempt, // last failed cut-point per thread (bg_compaction.odin)
 	side_asks:           [dynamic]Side_Ask, // questions on the side, not answered yet (side_chat_daemon.odin)
 	prewarm:        Daemon_Prewarm, // standby local Claude/Gemini/Codex process while user types (daemon_prewarm.odin)
+	refresh_gate:   Claude_Refresh_Gate, // non-blocking Claude OAuth refresh serialization (claude_refresh_lock.odin)
 	save_trouble:   Save_Trouble, // what the apps were told (save_keep.odin)
 	rest:           Daemon_Rest, // quits when the app is closed and nothing is left to do (daemon_rest.odin)
 	queue_pump_ms:  i64, // followup_queue.odin
@@ -133,6 +136,7 @@ Daemon :: struct {
 }
 
 daemon_title_job_destroy :: proc(j: ^Daemon_Title_Job) {
+	claude_refresh_lock_release(&j.refresh_lock)
 	if j.stdout_fd >= 0 do diri_fd_close(j.stdout_fd)
 	if j.stderr_fd >= 0 do diri_fd_close(j.stderr_fd)
 	delete(j.thread_id)
@@ -268,10 +272,21 @@ daemon_spawn_title_job :: proc(d: ^Daemon, thread_id: string, prompt: string) {
 		nil,
 	)
 	has_claude := cli_resolve_local_argv(&argv, "claude", context.temp_allocator)
+	title_cwd := diri_ensure_data_dir()
+	rlock: Claude_Refresh_Lock
+	if has_claude {
+		l, cfg_dir, is_def, acc_key, wait := claude_refresh_gate_try_start(d, argv[:])
+		if wait {
+			claude_refresh_gate_enqueue_title(d, acc_key, cfg_dir, is_def, thread_id, title_prompt, title_cwd, argv[:])
+			return
+		}
+		rlock = l
+	}
 	pid: i32 = -1
 	out_fd: i32 = -1
 	err_fd: i32 = -1
-	if !has_claude || diri_proc_spawn_argv(raw_data(argv[:]), strings.clone_to_cstring(diri_ensure_data_dir(), context.temp_allocator), &pid, &out_fd, &err_fd) != 0 {
+	if !has_claude || diri_proc_spawn_argv(raw_data(argv[:]), strings.clone_to_cstring(title_cwd, context.temp_allocator), &pid, &out_fd, &err_fd) != 0 {
+		claude_refresh_lock_release(&rlock)
 		// Fallback to Antigravity CLI print mode if `claude` is unavailable
 		argv2 := make([dynamic]cstring, 0, 6, context.temp_allocator)
 		append(&argv2,
@@ -286,14 +301,16 @@ daemon_spawn_title_job :: proc(d: ^Daemon, thread_id: string, prompt: string) {
 		}
 	}
 	append(&d.title_jobs, Daemon_Title_Job{
-		thread_id = strings.clone(thread_id),
-		pid       = pid,
-		stdout_fd = out_fd,
-		stderr_fd = err_fd,
+		thread_id    = strings.clone(thread_id),
+		pid          = pid,
+		stdout_fd    = out_fd,
+		stderr_fd    = err_fd,
+		refresh_lock = rlock,
 	})
 }
 
 daemon_job_destroy :: proc(j: ^Daemon_Job) {
+	claude_refresh_lock_release(&j.refresh_lock)
 	daemon_job_drop_stdin(j.stdin_fd) // daemon_out.odin
 	if j.stdout_fd >= 0 do diri_fd_close(j.stdout_fd)
 	if j.stderr_fd >= 0 do diri_fd_close(j.stderr_fd)
@@ -516,6 +533,7 @@ daemon_find_job :: proc(d: ^Daemon, thread_id: string) -> int {
 daemon_stop_thread :: proc(d: ^Daemon, thread_id: string) {
 	reflex_sidecar_abort_for_thread(thread_id)
 	bg_compact_cancel(d, thread_id) // bg_compaction.odin
+	_ = claude_refresh_gate_cancel_pending_turn(d, thread_id, mark_stopped = true)
 	ji := daemon_find_job(d, thread_id)
 	if ji >= 0 {
 		d.jobs[ji].stopped_by_user = true
@@ -552,7 +570,9 @@ daemon_stop_thread :: proc(d: ^Daemon, thread_id: string) {
 // and queues its PID for async non-blocking reaping (zero zombies!).
 daemon_supersede_active_job :: proc(d: ^Daemon, thread_id: string) -> bool {
 	ji := daemon_find_job(d, thread_id)
-	if ji < 0 do return false
+	if ji < 0 {
+		return claude_refresh_gate_cancel_pending_turn(d, thread_id, mark_steered = true)
+	}
 	job := &d.jobs[ji]
 	if !(job.live.warm && job.live.idle) do bg_compact_cancel(d, thread_id) // bg_compaction.odin
 	tidx := store_find_thread(&d.state, thread_id)
@@ -878,7 +898,7 @@ daemon_launch_thread_turn :: proc(
 	th := &d.state.threads[tidx]
 	fam_turn_started(th, turn_by)
 	t3_turn_starts(d, th) // t3_import.odin
-	if daemon_find_job(d, th.id) >= 0 {
+	if daemon_find_job(d, th.id) >= 0 || claude_refresh_gate_has_pending_turn(d, th.id) {
 		_ = daemon_supersede_active_job(d, th.id)
 	}
 	plugins_daemon_sync(d) // plugin_agents.odin
@@ -946,22 +966,23 @@ daemon_launch_thread_turn :: proc(
 		}
 		if pw_eligible {
 			pw_acct_want := prewarm_active_account(launch_spec.provider)
-			if pw_pid, pw_in, pw_out, pw_err, pw_acct, pw_buf, pw_ok := prewarm_take(
+			if pw_pid, pw_in, pw_out, pw_err, pw_acct, pw_buf, pw_lock, pw_ok := prewarm_take(
 				d, launch_spec.provider, th.id, launch_spec, perm, cwd, pw_extra,
 				pw_acct_want, th.parent_id, auto_compact, pw_suggest,
 			); pw_ok {
 				append(&d.jobs, Daemon_Job{
-					thread_id  = strings.clone(th.id),
-					msg_idx    = msg_idx,
-					provider   = launch_spec.provider,
-					model_id   = strings.clone(launch_spec.id),
-					extra_args = strings.clone(extra_key),
-					pid        = pw_pid,
-					stdout_fd  = pw_out,
-					stderr_fd  = pw_err,
-					out_buf    = pw_buf,
-					started_at = now,
-					stdin_fd   = pw_in,
+					thread_id    = strings.clone(th.id),
+					msg_idx      = msg_idx,
+					provider     = launch_spec.provider,
+					model_id     = strings.clone(launch_spec.id),
+					extra_args   = strings.clone(extra_key),
+					pid          = pw_pid,
+					stdout_fd    = pw_out,
+					stderr_fd    = pw_err,
+					out_buf      = pw_buf,
+					started_at   = now,
+					stdin_fd     = pw_in,
+					refresh_lock = pw_lock,
 				})
 				job := &d.jobs[len(d.jobs) - 1]
 				live_begin(job, turn_key, launch_spec)
@@ -1068,6 +1089,19 @@ daemon_launch_thread_turn :: proc(
 		}
 	}
 	if launch_spec.provider == .Claude do claude_mcp_wait_argv(&argv, launch_spec.id, claude_config_dir(), cwd) // claude_startup.odin
+	rlock: Claude_Refresh_Lock
+	if launch_spec.provider == .Claude {
+		l, cfg_dir, is_def, acc_key, wait := claude_refresh_gate_try_start(d, argv[:])
+		if wait {
+			claude_refresh_gate_enqueue_turn(
+				d, acc_key, cfg_dir, is_def, th.id, msg_idx, launch_spec,
+				extra_key, acct, turn_key, effective_prompt, cwd, attachments,
+				auto_compact, now, stdin_prompt, argv[:],
+			)
+			return
+		}
+		rlock = l
+	}
 	ccwd := len(cwd) > 0 ? strings.clone_to_cstring(cwd, context.temp_allocator) : cstring("")
 
 	pid: i32 = -1
@@ -1076,6 +1110,7 @@ daemon_launch_thread_turn :: proc(
 	in_fd: i32 = -1
 	spawn_rc := stdin_prompt ? diri_proc_spawn_argv_stdin(raw_data(argv), ccwd, &pid, &in_fd, &out_fd, &err_fd) : diri_proc_spawn_argv(raw_data(argv), ccwd, &pid, &out_fd, &err_fd)
 	if spawn_rc != 0 {
+		claude_refresh_lock_release(&rlock)
 		th.running = false
 		th.last_error = strings.clone(len(cwd) > 0 && !os.exists(cwd) ? fmt.tprintf("This session's folder no longer exists: %s", cwd) : fmt.tprintf("Failed to launch %s CLI", launch_spec.label)) // a worktree cleaned up (worktree_cleanup.odin)
 		_ = group_settle_child_turn(&d.state, th.id, "", 0, th.last_error) // group_chat.odin
@@ -1088,16 +1123,17 @@ daemon_launch_thread_turn :: proc(
 	}
 
 	append(&d.jobs, Daemon_Job{
-		thread_id  = strings.clone(th.id),
-		msg_idx    = msg_idx,
-		provider   = launch_spec.provider,
-		model_id   = strings.clone(launch_spec.id),
-		extra_args = strings.clone(extra_key),
-		pid        = pid,
-		stdout_fd  = out_fd,
-		stderr_fd  = err_fd,
-		started_at = now,
-		stdin_fd   = in_fd,
+		thread_id    = strings.clone(th.id),
+		msg_idx      = msg_idx,
+		provider     = launch_spec.provider,
+		model_id     = strings.clone(launch_spec.id),
+		extra_args   = strings.clone(extra_key),
+		pid          = pid,
+		stdout_fd    = out_fd,
+		stderr_fd    = err_fd,
+		started_at   = now,
+		stdin_fd     = in_fd,
+		refresh_lock = rlock,
 	})
 	live_begin(&d.jobs[len(d.jobs) - 1], turn_key, launch_spec) // live_turns.odin
 	d.jobs[len(d.jobs) - 1].live.auto_compact = auto_compact
@@ -2434,6 +2470,9 @@ daemon_process_job_line :: proc(d: ^Daemon, job: ^Daemon_Job, raw_line: string) 
 	agent_events_ingest_daemon(d, job.thread_id, job.provider, line)
 	if !ev.subagent_only && (len(ev.text_delta) > 0 || ev.tool_use_count > 0 || len(ev.step_label) > 0 || len(ev.final_result_text) > 0 || len(ev.fallback_full_text) > 0 || len(ev.error_text) > 0) {
 		live_on_output(d, job)
+		if job.provider == .Claude do claude_refresh_lock_on_progress(&job.refresh_lock)
+	} else if job.provider == .Claude && (ev.is_done || len(ev.thinking_text) > 0 || ev.has_tool_use) {
+		claude_refresh_lock_on_progress(&job.refresh_lock)
 	}
 
 	tidx := store_find_thread_near(&d.state, job.thread_id, &job.thread_at)
@@ -3241,7 +3280,7 @@ DAEMON_QUIET_MS :: i64(1000)
 // it streams, and an agent that closed its output and is about to exit. `full`: some agents may
 // have had no room in the poll list, so nothing wakes the loop for them.
 daemon_wait_ms :: proc(d: ^Daemon, now, busy_ms: i64, full: bool) -> i32 {
-	if len(d.title_jobs) > 0 || len(d.events.pending_debounces) > 0 || len(d.schedules.gates) > 0 do return 25
+	if len(d.title_jobs) > 0 || len(d.events.pending_debounces) > 0 || len(d.schedules.gates) > 0 || claude_refresh_gate_active(d) do return 25
 	if d.t3.job != nil do return 1
 	for &s in d.suggest_jobs do if s.stdout_fd < 0 do return 25 // about to exit
 	for &bc in d.bg_compacts do if bc.status == .Running && bc.stdout_fd < 0 do return 25 // about to exit
@@ -3322,6 +3361,7 @@ daemon_run :: proc(sock_path, state_path: string) -> int {
 		bg_compact_drop(&d) // bg_compaction.odin
 		for &tj in d.title_jobs do daemon_title_job_destroy(&tj)
 		delete(d.title_jobs)
+		claude_refresh_gate_destroy(&d) // claude_refresh_lock.odin
 		delete(d.reap_pids)
 		for &u in d.closed_undo do store_thread_destroy(&u.thread)
 		delete(d.closed_undo)
@@ -3610,6 +3650,7 @@ daemon_run :: proc(sock_path, state_path: string) -> int {
 				for {
 					n := diri_fd_read_nonblock(tj.stdout_fd, raw_data(rx_tmp[:]), i32(len(rx_tmp)))
 					if n > 0 {
+						claude_refresh_lock_on_progress(&tj.refresh_lock)
 						if len(tj.out_buf) < 512 {
 							take := min(int(n), 512 - len(tj.out_buf))
 							append(&tj.out_buf, ..rx_tmp[:take])
@@ -3666,6 +3707,7 @@ daemon_run :: proc(sock_path, state_path: string) -> int {
 		side_daemon_tick(&d) // side_chat_daemon.odin
 		suggest_claude_tick(&d) // suggest_claude.odin
 		bg_compact_tick(&d) // bg_compaction.odin
+		claude_refresh_gate_tick(&d) // claude_refresh_lock.odin
 
 		// 5. Reactive Event Engine tick (non-blocking webhooks, Slack Socket Mode, debounces, local triggers!)
 		events_tick(&d)

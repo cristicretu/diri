@@ -569,6 +569,8 @@ when NATIVE_PLATFORM {
 		diri_net_addrs             :: proc(out: [^]u64, cap: i32) -> i32 ---
 		diri_person_awake          :: proc() -> i32 ---
 		diri_lock_file_wait        :: proc(path: cstring, wait_ms: i32) -> i32 --- // daemon_run
+		diri_lock_file_try         :: proc(path: cstring) -> i32 --- // claude_refresh_lock.odin
+		diri_lock_file_release     :: proc(fd: i32) --- // claude_refresh_lock.odin
 		diri_unlink_file           :: proc(path: cstring) ---
 		diri_now_unix              :: proc() -> i64 ---
 		diri_open_append_0600      :: proc(path: cstring) -> i32 ---
