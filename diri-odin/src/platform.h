@@ -437,7 +437,7 @@ bool diri_os_clipboard_set_picture(const char *path); // the picture, and its fi
 int32_t diri_os_clipboard_text_len(void);
 int32_t diri_os_clipboard_get(char *out_buf, int32_t cap);
 int32_t diri_os_clipboard_extract_files(const char *save_dir, char *out_buf, int32_t cap);
-// clip_peek.odin. Elsewhere than macOS: no change count (-1) and nothing to show.
+// clip_peek.odin. Linux and Windows track changes for paste but don't preview pictures.
 int64_t diri_os_clipboard_change(void);
 bool diri_os_clipboard_peek_begin(void);
 void diri_os_clipboard_peek_end(void);

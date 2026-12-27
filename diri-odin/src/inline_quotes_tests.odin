@@ -44,6 +44,8 @@ IQ_SENT :: "Make [Image 1] match\n\n> [2]\n> Rows are 8 px apart.\n\nbut see [Fi
 test_inline_quotes_compose :: proc(t: ^testing.T) {
 	sync.mutex_lock(&g_dterm_test_mu)
 	defer sync.mutex_unlock(&g_dterm_test_mu)
+	ii_clip_begin()
+	defer ii_clip_end()
 	defer free_all(context.temp_allocator)
 	context.allocator = runtime.default_allocator() // g_app's lists outlive the test
 	img, doc := iq_file(t, "a.png"), iq_file(t, "notes.md")
@@ -290,6 +292,8 @@ test_inline_quotes_render :: proc(t: ^testing.T) {
 	if !os.exists(img) do return
 	sync.mutex_lock(&g_dterm_test_mu) // swaps HOME and app-wide state: one at a time
 	defer sync.mutex_unlock(&g_dterm_test_mu)
+	ii_clip_begin()
+	defer ii_clip_end()
 	defer free_all(context.temp_allocator)
 	context.allocator = runtime.default_allocator()
 	saved := test_home_save()
@@ -572,6 +576,8 @@ iq_key :: proc(k: Key_Code, mods: u32 = 0) {
 test_inline_quotes_block_editing :: proc(t: ^testing.T) {
 	sync.mutex_lock(&g_dterm_test_mu)
 	defer sync.mutex_unlock(&g_dterm_test_mu)
+	ii_clip_begin()
+	defer ii_clip_end()
 	defer free_all(context.temp_allocator)
 	context.allocator = runtime.default_allocator()
 	iq_reset()

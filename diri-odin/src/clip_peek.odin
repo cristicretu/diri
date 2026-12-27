@@ -18,7 +18,7 @@ import "core:strings"
 //
 // Cost: frames while it comes, goes and lands; one timed frame when its time is up; then nothing.
 // Reduce Motion: it fades in place, and an attached picture is simply there.
-// Linux and Windows: no change count, so never anything.
+// Linux and Windows: no picture preview.
 
 CLIP_PEEK_START :: f64(0.5) // after the first frame
 CLIP_PEEK_SEC :: f64(4.5) // on screen
@@ -68,6 +68,7 @@ g_clip_peek: Clip_Peek
 
 // Start of app_frame. `key`: the window has the keys.
 clip_peek_frame_begin :: proc(app: ^App_State, key: bool) {
+	when ODIN_OS != .Darwin do return
 	g := &g_clip_peek
 	came, went := key && !g.key, g.key && !key
 	g.key = key

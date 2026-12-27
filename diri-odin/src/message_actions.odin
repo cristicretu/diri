@@ -149,6 +149,9 @@ msg_actions_for :: proc(m: ^Store_Message, mi, count: int, running, streaming_th
 		if !running do add(out, &n, .Edit)
 		if !running do add(out, &n, .Retry)
 		if !running do add(out, &n, .Fork)
+		if !has_text {
+			for path in m.attachments do if att_is_image_path(path) { has_text = true; break }
+		}
 		if has_text do add(out, &n, .Copy)
 	} else {
 		if has_text do add(out, &n, .Copy)
@@ -703,8 +706,11 @@ msg_actions_run :: proc(app: ^App_State, act: Msg_Action, mi: int) {
 	switch act {
 	case .None, .Time, .Edit_Cancel, .Sel_Quote, .Sel_Copy, .Sel_Note, .Sel_Read:
 	case .Copy:
-		txt := m.from_user ? prompt_strip_side(m.text) : reply_run_text(st.messages[:], mi, st.id, st.model_id, group_live_idx(st)) // side_panes.odin, msg_header.odin
-		clip_set_markdown(txt, typed = m.from_user) // words_copy.odin
+		if m.from_user {
+			inline_copy_message(m)
+		} else {
+			clip_set_markdown(reply_run_text(st.messages[:], mi, st.id, st.model_id, group_live_idx(st)))
+		}
 		a.copied_mi = mi
 		a.copied_t = 1.4
 	case .Edit:

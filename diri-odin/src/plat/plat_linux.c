@@ -374,7 +374,14 @@ static void read_state(void) {
 static char *g_clip;
 static int32_t g_clip_len;
 
+static uint64_t g_clip_revision;
+
+uint64_t win_clip_revision(void) {
+    return XGetSelectionOwner(g_x, CLIPBOARD) == g_win ? g_clip_revision : 0;
+}
+
 void win_clip_set(const char *s, int32_t len) {
+    g_clip_revision++;
     free(g_clip);
     g_clip = malloc((size_t)len + 1);
     memcpy(g_clip, s, (size_t)len);
