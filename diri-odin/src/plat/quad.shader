@@ -823,10 +823,10 @@ STATIC float4 shade(float2 local, float2 screen, float2 uv, float2 half_size, fl
                 rgb = lerp(rgb, float3(1.0, 1.0, 1.0), inner_ring * 0.88);
             }
             if (is_pri) {
-                float glow_reach = lerp(2.2, 4.4, pulse);
+                float glow_reach = lerp(1.4, 2.6, pulse);
                 float edge_in = max(0.0, -(d + 1.0));
-                float glow = exp(-edge_in / glow_reach) * lerp(0.68, 0.96, pulse);
-                rgb = lerp(rgb, float3(0.204, 0.871, 1.0), glow * 0.88);
+                float glow = exp(-edge_in / glow_reach) * lerp(0.45, 0.72, pulse);
+                rgb = lerp(rgb, float3(0.204, 0.871, 1.0), glow * 0.65);
             }
             if (is_drop && (is_hov || is_pressed) && abs(local.x - (half_size.x - 20.0)) < 0.6) {
                 rgb = lerp(rgb, float3(0.235, 0.498, 0.694), 0.55);

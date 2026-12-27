@@ -633,6 +633,20 @@ test_skin_win7_aero_visual_captures :: proc(t: ^testing.T) {
 	delete(g_wn.heights)
 	g_wn = saved_wn
 
+	// 4d. Win7 Aero Task Dialog (Close Confirm: white body, #003399 instruction, recessed #F0F0F0 footer)
+	saved_sbc := g_app.sbc
+	g_app.sbc.ids_n = 1
+	g_app.sbc.run_n = 1
+	g_app.sbc.run_len = copy(g_app.sbc.run_buf[:], "Claude Code")
+	if g_app.agent_count > 0 {
+		id_s := agent_id(&g_app.agents[0])
+		g_app.sbc.ids[0].n = copy(g_app.sbc.ids[0].buf[:], id_s)
+	}
+	_ = behavior_open_overlay(&g_app.beh, Overlay_Layer{id = ID_CLOSE_CONFIRM, kind = .Modal, initial_focus_id = ID_CLOSE_CONFIRM})
+	render_to(t, png_dir, "win7_close_confirm.png", quads, qcap, 500, 300)
+	_, _ = behavior_dismiss_top(&g_app.beh)
+	g_app.sbc = saved_sbc
+
 	// 5. Win7 Aero Split Panes + Divider Hover
 	if g_app.agent_count >= 2 {
 		_ = split_put(&g_app, 1, 0, .Right)

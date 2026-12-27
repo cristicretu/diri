@@ -193,7 +193,7 @@ sched_d1_prompt_draw :: proc(dl: ^Draw_List, sheet: Rect, loc: Locale, th: ^Them
 	defer dl.clip = old
 	x := sr.x + pad
 	y := sr.y + pad
-	draw_text_ellipsized(dl, fmt.tprintf(w[.Title], s.name), x, Rect{x, y, cw, 24}, cw, 15, th.text, .Medium)
+	draw_text_ellipsized(dl, fmt.tprintf(w[.Title], s.name), x, Rect{x, y, cw, 24}, cw, 15, skin_task_title_color(th), .Medium)
 	y += 34
 	y += draw_text_wrapped(dl, body, x, y, cw, 13.5, 19, th.text_secondary, .Regular)
 	if len(err) > 0 {
@@ -201,12 +201,13 @@ sched_d1_prompt_draw :: proc(dl: ^Draw_List, sheet: Rect, loc: Locale, th: ^Them
 		y += draw_text_wrapped(dl, err, x, y, cw, 12.5, 18, sbg_failed_color(th), .Regular)
 	}
 	if l.stage != .Ask do return
-	by := sr.y + sr.h - pad - 32
+	by := sr.y + sr.h - 14 - 28
+	skin_draw_dialog_footer(dl, sr, by - 11, th)
 	bx := sr.x + sr.w - pad
 	{
 		lbl := w[.Pause]
 		bw := measure_text(lbl, 13, .Medium) + 32
-		r := Rect{bx - bw, by, bw, 32}
+		r := Rect{bx - bw, by, bw, 28}
 		l.pause_r = r
 		draw_ff_button(dl, r, lbl, .Primary, th, .Compact, rect_contains(r, mx, my), false, false)
 		bx -= bw + 8
@@ -214,7 +215,7 @@ sched_d1_prompt_draw :: proc(dl: ^Draw_List, sheet: Rect, loc: Locale, th: ^Them
 	{
 		lbl := w[.Both]
 		bw := measure_text(lbl, 13, .Regular) + 28
-		r := Rect{bx - bw, by, bw, 32}
+		r := Rect{bx - bw, by, bw, 28}
 		l.both_r = r
 		draw_ff_button(dl, r, lbl, .Outline, th, .Compact, rect_contains(r, mx, my), false, false)
 		bx -= bw + 8
@@ -222,7 +223,7 @@ sched_d1_prompt_draw :: proc(dl: ^Draw_List, sheet: Rect, loc: Locale, th: ^Them
 	{
 		lbl := sched_tr(loc, .Cancel)
 		bw := measure_text(lbl, 13, .Regular) + 28
-		r := Rect{bx - bw, by, bw, 32}
+		r := Rect{bx - bw, by, bw, 28}
 		l.cancel_r = r
 		draw_ff_button(dl, r, lbl, .Ghost, th, .Compact, rect_contains(r, mx, my), false, false)
 	}

@@ -8503,8 +8503,9 @@ app_frame :: proc "c" (
 			rail_div_y := is_aero_dlg ? set_g.rail_r.y + 54.0 : set_g.rail_r.y
 			rail_div_h := is_aero_dlg ? max(0, set_g.rail_r.h - 54.0) : set_g.rail_r.h
 			if is_aero_dlg {
-				// Clean white right content pane inside the opaque Settings dialog below the 54pt Aero Glass header
-				skin_draw_dialog_white_body(&dl, dr, Rect{set_g.pane_r.x, set_g.pane_r.y + 54.0, set_g.pane_r.w, max(0, set_g.pane_r.h - 54.0)}, &th)
+				// Clean pale-slate left rail + pure-white right pane below the 54pt frosted Aero Glass header
+				skin_draw_dialog_rail(&dl, dr, Rect{set_g.rail_r.x, set_g.rail_r.y + 54.0, set_g.rail_r.w, max(0, set_g.rail_r.h - 54.0)}, &th)
+				skin_draw_dialog_aero_header(&dl, dr, 54.0, &th)
 			}
 			draw_rect(&dl, Rect{set_g.rail_r.x + set_g.rail_r.w, rail_div_y, 1, rail_div_h}, theme_skin(&th).chrome_material != .Flat ? theme_skin(&th).divider : th.border)
 			skin_draw_etched_text(&dl, tr(g_app.locale, .Settings_Title), set_g.rail_r.x + 20, Rect{set_g.rail_r.x + 20, set_g.rail_r.y + 18, set_g.rail_r.w - 32, 24}, set_g.rail_r.w - 32, 15.0, th.text, theme_skin(&th).etched_chrome_text ? .Semibold : .Medium, &th)

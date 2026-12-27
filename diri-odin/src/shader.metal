@@ -980,12 +980,12 @@ static inline float4 diri_shade(
                 float inner_ring = smoothstep(-aa * 0.5, aa * 0.5, d + 2.0) * (1.0 - smoothstep(-aa * 0.5, aa * 0.5, d + 1.0));
                 rgb = mix(rgb, float3(1.0), inner_ring * 0.88);
             }
-            // Exact 7.css default button pulsing electric cyan inner border glow (`inset 0 0 3px 1px #34deffdd`)!
+            // Refined 7.css default button pulsing cyan inner border glow (`inset 0 0 2px 1px #34deffaa`)
             if (is_pri) {
-                float glow_reach = mix(2.2, 4.4, pulse);
+                float glow_reach = mix(1.4, 2.6, pulse);
                 float edge_in = max(0.0, -(d + 1.0));
-                float glow = exp(-edge_in / glow_reach) * mix(0.68, 0.96, pulse);
-                rgb = mix(rgb, float3(0.204, 0.871, 1.0), glow * 0.88);
+                float glow = exp(-edge_in / glow_reach) * mix(0.45, 0.72, pulse);
+                rgb = mix(rgb, float3(0.204, 0.871, 1.0), glow * 0.65);
             }
             if (is_drop && (is_hov || is_pressed)) {
                 float sep_x = in.half_size.x - 20.0;

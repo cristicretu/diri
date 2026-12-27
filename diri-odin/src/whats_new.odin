@@ -873,7 +873,7 @@ whats_new_draw :: proc(dl: ^Draw_List, app: ^App_State, th: ^Theme, width, heigh
 	old := clip_push(dl, pr)
 	defer dl.clip = old
 	if theme_skin(th).chrome_material == .Aero_Glass {
-		skin_draw_dialog_white_body(dl, pr, Rect{panel.x, panel.y + 54.0, panel.w, max(0, panel.h - 54.0)}, th)
+		skin_draw_dialog_aero_header(dl, pr, 54.0, th)
 	}
 
 	tr_ := Rect{panel.x + WN_PAD, panel.y + 14, panel.w - WN_PAD * 2 - 52, 28}

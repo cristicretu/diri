@@ -525,14 +525,13 @@ skin_draw_chrome_backdrop :: proc(dl: ^Draw_List, r: Rect, th: ^Theme, radius: f
 		if r.h <= 42.0 && border_w == 0 {
 			return skin_draw_toolbar_strip(dl, r, th)
 		}
-		// 2. Settings / Modal Dialog (level == 5, border_w > 0): 100% opaque clean Windows 7 Aero window
-		//    with a balanced 54pt frosted Aero sky-glass top bar, crisp #F0F0F0 rail + #FFFFFF pane body,
-		//    and ZERO bleed-through from the page underneath.
+		// 2. Modal Dialog / Task Dialog (level == 5, border_w > 0): 100% opaque clean Windows 7 Task Dialog shell
+		//    (#FFFFFF crisp bright interior, 1px inner white bevel, 1px Aero dark hairline). Dialogs with a
+		//    titlebar explicitly call `skin_draw_dialog_aero_header`; task dialogs call `skin_draw_dialog_footer`.
 		if border_w > 0 {
-			draw_rect(dl, r, rgba_hex(0xF4F6FA, 1.0), radius)
-			// Top frosted Aero sky-blue glass header bar (42pt on compact confirm dialogs, 54pt on full dialogs)
-			hdr_h := r.h < 260.0 ? min(42.0, r.h) : min(54.0, r.h)
-			skin_draw_dialog_aero_header(dl, r, hdr_h, th)
+			draw_rect(dl, r, rgba_hex(0xFFFFFF, 1.0), radius)
+			draw_rect(dl, rect_inset(r, 1.0), Color{}, max(0, radius - 1.0), Color{1, 1, 1, 0.85}, 1.0)
+			draw_rect(dl, r, Color{}, radius, Color{0.10, 0.18, 0.28, 0.62}, 1.0)
 			return true
 		}
 		// 3. Full-window background (x==0, y==0):
@@ -855,6 +854,42 @@ skin_search_icon_color :: #force_inline proc(th: ^Theme) -> Color {
 skin_section_heading_color :: #force_inline proc(th: ^Theme, fallback: Color) -> Color {
 	if theme_skin(th).chrome_material == .Aero_Glass do return rgba_hex(0x1E395B)
 	return fallback
+}
+
+// Classic Windows 7 Task Dialog main instruction heading blue (#003399).
+skin_task_title_color :: #force_inline proc(th: ^Theme) -> Color {
+	if theme_skin(th).chrome_material == .Aero_Glass do return rgba_hex(0x003399)
+	return th.text
+}
+
+// Draws a classic Windows 7 Task Dialog recessed #F0F0F0 footer tray (`7.css` `.window.is-bright footer`)
+// rounded cleanly inside the dialog's bottom corners.
+skin_draw_dialog_footer :: proc(dl: ^Draw_List, dlg_r: Rect, footer_top_y: f32, th: ^Theme) {
+	sp := theme_skin(th)
+	if sp.chrome_material != .Aero_Glass do return
+	inner := rect_inset(dlg_r, 1.0)
+	fy := max(inner.y, footer_top_y)
+	fh := (inner.y + inner.h) - fy
+	if fh <= 2.0 do return
+	rad := max(f32(0), sp.dialog_radius - 1.0)
+	old := clip_push(dl, Rect{inner.x, fy, inner.w, fh})
+	draw_rect(dl, inner, rgba_hex(0xF0F0F0, 1.0), rad)
+	dl.clip = old
+	draw_rect(dl, Rect{inner.x, fy, inner.w, 1.0}, rgba_hex(0xDFDFDF))
+	draw_rect(dl, Rect{inner.x, fy + 1.0, inner.w, 1.0}, Color{1.0, 1.0, 1.0, 0.90})
+}
+
+// Draws a clean pale-slate navigation rail fill inside a 2-pane Aero dialog (Settings left rail below header).
+skin_draw_dialog_rail :: proc(dl: ^Draw_List, dlg_r, rail_r: Rect, th: ^Theme) {
+	sp := theme_skin(th)
+	if sp.chrome_material != .Aero_Glass do return
+	inner := rect_inset(dlg_r, 1.0)
+	clip_r := rect_intersect(rail_r, inner)
+	if clip_r.w <= 0 || clip_r.h <= 0 do return
+	rad := max(f32(0), sp.dialog_radius - 1.0)
+	old := clip_push(dl, clip_r)
+	draw_rect(dl, inner, rgba_hex(0xF4F6FA, 1.0), rad)
+	dl.clip = old
 }
 
 // Draws an exact-height frosted Aero sky-blue glass header band + dialog bevel inside a level-5 modal dialog.

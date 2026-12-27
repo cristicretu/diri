@@ -577,8 +577,11 @@ cua_rec_modal_draw :: proc(
 	old_clip := clip_push(dl, pr)
 	defer dl.clip = old_clip
 
-	// Top bar (44 px).
+	// Top bar (44 px, or 54 px on Aero Glass).
 	hdr_h: f32 = theme_skin(th).chrome_material == .Aero_Glass ? 54.0 : 44.0
+	if theme_skin(th).chrome_material == .Aero_Glass {
+		skin_draw_dialog_aero_header(dl, pr, hdr_h, th)
+	}
 	skin_draw_etched_text(dl, m.title, dlg.x + 18, Rect{dlg.x + 18, dlg.y, dlg.w - 72, hdr_h}, dlg.w - 72, 14.0, th.text, theme_skin(th).etched_chrome_text ? .Semibold : .Medium, th)
 	u.close_r = Rect{dlg.x + dlg.w - 44, dlg.y + (hdr_h - 28.0) * 0.5, 28, 28}
 	chov := is_top && rect_contains(u.close_r, mx, my)
