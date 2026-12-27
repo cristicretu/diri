@@ -598,3 +598,25 @@ test_skin_plugin_win95_visual_captures :: proc(t: ^testing.T) {
 		ss_stop(&g_ss, 210.0)
 	}
 }
+
+// The words on a palette's chosen row are the highlight's own: white only where the highlight is dark.
+@(test)
+test_palette_row_words_match_the_highlight :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	quads: [64]Quad
+	for id in ([3]Skin_Id{.Default, .Mac_OS_X_Aqua, .Windows_7_Aero}) {
+		dl := Draw_List{quads = raw_data(quads[:]), cap = i32(len(quads))}
+		th := Theme{skin = id, text = {0, 0, 0, 1}, text_muted = {0.4, 0.4, 0.4, 1}}
+		r := Rect{8, 60, 400, 32}
+		testing.expect(t, skin_palette_row(&dl, r, 8, false, &th) == &th, "other rows keep the theme")
+		on := skin_palette_row(&dl, r, 8, true, &th)
+		if id == .Mac_OS_X_Aqua {
+			testing.expect_value(t, on.text, skin_spec(id).selection_fg)
+			testing.expect(t, on.text_muted[0] > 0.7, "the small words are light too")
+			testing.expect_value(t, dl.count, 1)
+		} else {
+			testing.expect(t, on == &th, "a pale highlight keeps dark words")
+			testing.expect_value(t, dl.count, 0)
+		}
+	}
+}

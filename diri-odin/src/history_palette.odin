@@ -80,7 +80,6 @@ History_State :: struct {
 
 g_hist: History_State
 
-HIST_PANEL_TOP  :: f32(56.0)
 HIST_MAX_FTS    :: 400
 
 history_is_open :: proc() -> bool {
@@ -379,16 +378,17 @@ history_geom :: proc(width, height: f32) -> Hist_Geom {
 	w := min(width - 40, 600.0)
 	top := max(56.0, height * 0.14)
 	max_list := clamp(height - top - 96, HIST_ROW_H * 3, 11 * HIST_ROW_H + 2 * HIST_HDR_H)
-	g.list_h = len(g_hist.view.items) == 0 ? 44.0 : min(g_hist.view.content_h, max_list)
-	h := HIST_PANEL_TOP + g.list_h + 10.0
+	g.list_h = len(g_hist.view.items) == 0 ? (active_skin_spec().list_style == .Ruled ? 68.0 : 44.0) : min(g_hist.view.content_h, max_list)
+	h := skin_palette_list_top() + g.list_h + 10.0
 	g.panel = Rect{(width - w) * 0.5, top, w, h}
-	g.input = Rect{g.panel.x + 38, g.panel.y + 8, g.panel.w - 88, 36}
-	g.list = Rect{g.panel.x, g.panel.y + HIST_PANEL_TOP, g.panel.w, g.list_h}
+	g.input = skin_palette_input_rect(g.panel)
+	g.list = Rect{g.panel.x, g.panel.y + skin_palette_list_top(), g.panel.w, g.list_h}
 	return g
 }
 
 history_row_rect :: proc(g: ^Hist_Geom, i: int) -> Rect {
 	y := g.list.y + g_hist.view.item_y[i] - g_hist.scroll
+	if active_skin_spec().list_style == .Ruled do y += 1 // the middle of its band
 	return Rect{g.panel.x + 8, y, g.panel.w - 16, HIST_ROW_H - 2}
 }
 
@@ -706,15 +706,15 @@ history_draw :: proc(dl: ^Draw_List, app: ^App_State, th: ^Theme, width, height,
 			msg = tr(loc, .History_Loading)
 		}
 		er := Rect{g.panel.x + 20, g.list.y + 2, g.panel.w - 40, 30}
-		draw_text_ellipsized(dl, msg, er.x, er, er.w, 13.0, th.text_muted, .Regular)
+		skin_draw_palette_empty(dl, msg, g.panel, er, th)
 		fluid_hover_target(&g_hist.hover, {}, false)
 		anim |= fluid_hover_step(&g_hist.hover, dt)
 		return anim
 	}
 
-	list_clip := clip_push(dl, Rect{g.list.x, g.list.y - 4, g.list.w, g.list.h + 4})
+	list_clip := clip_push(dl, skin_palette_clip(g.list))
 	defer dl.clip = list_clip
-	hist_fade := scroll_fade_push(dl, g.list, g_hist.scroll, g_hist.view.content_h)
+	hist_fade := skin_palette_fade_push(dl, g.list, g_hist.scroll, g_hist.view.content_h, th)
 	defer dl.fade = hist_fade
 
 	// Section headers
@@ -722,7 +722,7 @@ history_draw :: proc(dl: ^Draw_List, app: ^App_State, th: ^Theme, width, height,
 		y := g.list.y + v.hdr_y[hi] - g_hist.scroll
 		if y + HIST_HDR_H < g.list.y || y > g.list.y + g.list.h do continue
 		hr := Rect{g.panel.x + 20, y + 2, g.panel.w - 40, HIST_HDR_H - 4}
-		draw_text_ellipsized(dl, history_section_label(v.hdr_sec[hi], loc), hr.x, hr, hr.w, 11.0, th.text_muted, .Medium)
+		skin_draw_palette_section(dl, history_section_label(v.hdr_sec[hi], loc), Rect{g.panel.x, y, g.panel.w, HIST_HDR_H}, hr, th)
 	}
 
 	// Selection pill
@@ -733,7 +733,7 @@ history_draw :: proc(dl: ^Draw_List, app: ^App_State, th: ^Theme, width, height,
 		fluid_hover_target(&g_hist.hover, {}, false)
 	}
 	anim |= fluid_hover_step(&g_hist.hover, dt)
-	draw_fluid_hover(dl, &g_hist.hover, th.active_fill, 16.0)
+	if !skin_selection_is_dark_bg(th) do draw_fluid_hover(dl, &g_hist.hover, th.active_fill, 16.0)
 
 	// Visible rows only
 	first := max(0, history_item_at(&g, g.list.x + 10, g.list.y))
@@ -745,7 +745,7 @@ history_draw :: proc(dl: ^Draw_List, app: ^App_State, th: ^Theme, width, height,
 	for i in first ..< len(v.items) {
 		ir := history_row_rect(&g, i)
 		if ir.y > g.list.y + g.list.h do break
-		history_draw_row(dl, app, &g_hist.rows[v.items[i].row], &v.items[i], ir, i == g_hist.sel, th, now)
+		history_draw_row(dl, app, &g_hist.rows[v.items[i].row], &v.items[i], ir, i == g_hist.sel, skin_palette_row(dl, ir, 8.0, i == g_hist.sel, th), now)
 	}
 
 	if g_hist.measure_draw {
@@ -760,7 +760,7 @@ history_draw_row :: proc(dl: ^Draw_List, app: ^App_State, r: ^Hist_Row, it: ^His
 	cx, cy := ir.x + 16, ir.y + ir.h * 0.5
 	lid := tui_agent_logo_id(r.agent)
 	if lid != .None {
-		draw_agent_logo(dl, lid, cx, cy, 12.5, agent_logo_tint(lid, th))
+		draw_agent_logo(dl, lid, cx, cy, 12.5, skin_palette_logo_tint(lid, sel, th))
 	} else if r.origin == .Gui {
 		draw_chat_icon(dl, cx, cy, sel ? th.text : th.text_muted, 13.0)
 	} else {

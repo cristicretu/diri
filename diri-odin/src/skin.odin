@@ -855,6 +855,84 @@ skin_list_row_rect :: #force_inline proc(th: ^Theme, r: Rect, margin: f32) -> Re
 	return Rect{r.x - margin, r.y - 1.0, r.w + margin * 2, r.h + 2.0}
 }
 
+// A palette's row under its words: the line below it, or the highlight when it is the chosen one. Returns
+// the theme for what goes on it. A dark highlight is drawn here and does not glide, as the words on it
+// are white; skins with a pale one keep draw_fluid_hover's.
+skin_palette_row :: proc(dl: ^Draw_List, r: Rect, margin: f32, sel: bool, th: ^Theme) -> ^Theme {
+	if !sel || !skin_selection_is_dark_bg(th) {
+		skin_draw_list_rule(dl, r, margin, th)
+		return th
+	}
+	_ = skin_draw_selection_row(dl, skin_list_row_rect(th, r, margin), r.h * 0.5, th)
+	on := new_clone(th^, context.temp_allocator)
+	on.text = theme_skin(th).selection_fg
+	on.text_secondary = on.text
+	on.text_muted = skin_selection_sub_fg(th, true, on.text)
+	return on
+}
+
+// An agent's mark in a palette's row.
+skin_palette_logo_tint :: proc(id: Logo_Kind, sel: bool, th: ^Theme) -> Color {
+	return sel && skin_selection_is_dark_bg(th) ? th.text : agent_logo_tint(id, th)
+}
+
+// A palette is a 50pt bar with a search field over a list. A ruled list starts at the bar.
+skin_palette_list_top :: proc() -> f32 {
+	return active_skin_spec().list_style == .Ruled ? 50.0 : 56.0
+}
+
+// A palette's list fades at its ends, unless its highlight is dark: white words would fade into white.
+skin_palette_fade_push :: proc(dl: ^Draw_List, vp: Rect, offset, content_h: f32, th: ^Theme) -> Scroll_Fade {
+	if skin_selection_is_dark_bg(th) do return dl.fade
+	return scroll_fade_push(dl, vp, offset, content_h)
+}
+
+// The list's own place in a palette: a ruled one is inside the panel's rim, others reach over the top.
+skin_palette_clip :: proc(list: Rect) -> Rect {
+	if active_skin_spec().list_style == .Ruled do return Rect{list.x + 1, list.y, list.w - 2, list.h}
+	return Rect{list.x, list.y - 4, list.w, list.h + 4}
+}
+
+// Where the words go in that field.
+skin_palette_input_rect :: proc(panel: Rect) -> Rect {
+	if active_skin_spec().input_style == .IOS6_Field do return Rect{panel.x + 38, panel.y + 7, panel.w - 100, 36}
+	return Rect{panel.x + 38, panel.y + 8, panel.w - 88, 36}
+}
+
+// The page's name in the field, before the words.
+skin_draw_palette_chip :: proc(dl: ^Draw_List, panel: Rect, label: string, w: f32, th: ^Theme) {
+	if r := (Rect{panel.x + 36, panel.y + 15, w, 20}); skin_draw_token(dl, r, false) {
+		draw_text_center(dl, label, r, 11.5, th.text, .Regular)
+	} else if theme_skin(th).input_style == .Aero_Box {
+		draw_rect(dl, r, rgba_hex(0xDCEBFC), 2.0, rgba_hex(0x7DA2CE), 1.0)
+		draw_text_center(dl, label, r, 11.0, rgba_hex(0x1E395B), .Medium)
+	} else {
+		r = Rect{panel.x + 38, panel.y + 15, w, 22}
+		draw_rect(dl, r, th.hover_fill, 11.0, th.border, 1.0)
+		draw_text_center(dl, label, r, 11.5, th.text_secondary, .Medium)
+	}
+}
+
+// A section's name in a palette's list. `r` is the full width of the list.
+skin_draw_palette_section :: proc(dl: ^Draw_List, label: string, r, words: Rect, th: ^Theme) {
+	if skin_draw_section_band(dl, Rect{r.x, r.y + 1.0, r.w, r.h - 2.0}, 0, false, th) {
+		x := r.x + 14
+		draw_text_ellipsized(dl, label, x, Rect{r.x, r.y + 1.0, r.w, r.h}, r.w - 28, 12.0, Color{0, 0, 0, 0.35}, .Semibold)
+		draw_text_ellipsized(dl, label, x, r, r.w - 28, 12.0, Color{1, 1, 1, 1}, .Semibold)
+		return
+	}
+	draw_text_ellipsized(dl, label, words.x, words, words.w, 11.0, th.text_muted, .Medium)
+}
+
+// What an empty list says: in the middle of it when the list is ruled.
+skin_draw_palette_empty :: proc(dl: ^Draw_List, text: string, panel, words: Rect, th: ^Theme) {
+	if skin_has_ruled_lists(th) {
+		draw_text_center(dl, text, Rect{panel.x, panel.y + 50.0, panel.w, panel.h - 50.0}, 15.0, th.text_muted, .Semibold)
+		return
+	}
+	draw_text_ellipsized(dl, text, words.x, words, words.w, 13.0, th.text_muted, .Regular)
+}
+
 skin_draw_list_rule :: proc(dl: ^Draw_List, r: Rect, margin: f32, th: ^Theme) {
 	if !skin_has_ruled_lists(th) do return
 	draw_rect(dl, Rect{r.x - margin, r.y + r.h + 0.5, r.w + margin * 2, 1.0}, Color{0, 0, 0, 0.12})
@@ -1553,10 +1631,10 @@ skin_draw_dialog_header :: proc(dl: ^Draw_List, r: Rect, hdr_h: f32, th: ^Theme)
 	if sp.chrome_material == .IOS6_Linen {
 		// Taller than the bar, so its lower corners stay square under the clip.
 		bar := clip_push(dl, hdr_r)
-		skin_draw_ios6(dl, Rect{r.x, r.y, r.w, hh + radius}, IOS6_BAR, 0, sp.pinstripe_hi, sp.pinstripe_lo, radius)
+		skin_draw_ios6(dl, Rect{r.x + 1.0, r.y + 1.0, max(0, r.w - 2.0), hh + radius}, IOS6_BAR, 0, sp.pinstripe_hi, sp.pinstripe_lo, max(0, radius - 1.0)) // inside the sheet's rim
 		dl.clip = bar
 		draw_rect(dl, Rect{r.x + radius, r.y + 1.0, max(0, r.w - radius * 2), 1.0}, Color{1, 1, 1, 0.85})
-		draw_rect(dl, Rect{r.x, r.y + hh - 1.0, r.w, 1.0}, sp.divider)
+		draw_rect(dl, Rect{r.x + 1.0, r.y + hh - 1.0, max(0, r.w - 2.0), 1.0}, sp.divider)
 		return
 	}
 	old := clip_push(dl, hdr_r)

@@ -4841,9 +4841,9 @@ app_frame :: proc "c" (
 	}
 
 	cmd_w := min(width - 40, 480.0)
-	cmd_h := 52.0 + 10.0 + cmd_list_height() + 12.0
+	cmd_h := cmd_panel_height()
 	cmd_r := Rect{(width - cmd_w) * 0.5, max(56.0, height * 0.18), cmd_w, cmd_h}
-	cmd_input_r := Rect{cmd_r.x + 38, cmd_r.y + 8, cmd_r.w - 88, 36}
+	cmd_input_r := skin_palette_input_rect(cmd_r)
 	folder_palette_layout_input(&g_app, cmd_r, &cmd_input_r)
 	remote_palette_layout_input(&g_app, cmd_r, &cmd_input_r)
 
@@ -7383,9 +7383,9 @@ app_frame :: proc "c" (
 	if behavior_is_open(&g_app.beh, ID_CMD_MENU) {
 		cmd_count = build_command_entries(&g_app, field_str(&g_app.cmd_field), &cmd_entries)
 		behavior_set_roving_count(&g_app.beh, ID_CMD_MENU, i32(cmd_count))
-		cmd_h = 52.0 + 10.0 + cmd_list_height() + 12.0
+		cmd_h = cmd_panel_height()
 		cmd_r = Rect{(width - cmd_w) * 0.5, max(56.0, height * 0.18), cmd_w, cmd_h}
-		cmd_input_r = Rect{cmd_r.x + 38, cmd_r.y + 8, cmd_r.w - 88, 36}
+		cmd_input_r = skin_palette_input_rect(cmd_r)
 		folder_palette_layout_input(&g_app, cmd_r, &cmd_input_r)
 		remote_palette_layout_input(&g_app, cmd_r, &cmd_input_r)
 		behavior_set_overlay_bounds(&g_app.beh, ID_CMD_MENU, cmd_r)
@@ -8539,7 +8539,7 @@ app_frame :: proc "c" (
 			}
 			old := clip_push(&dl, cr)
 			if skin_has_dialog_header(&th) {
-				// Exact 50pt frosted Aero header (matches CMD_LIST_TOP even when 0 results!) + crisp white body + recessed Search well
+				// Exact 50pt frosted Aero header + crisp white body + recessed Search well
 				skin_draw_dialog_white_body(&dl, cr, Rect{cr.x, cr.y + 50.0, cr.w, max(0, cr.h - 50.0)}, &th)
 				skin_draw_dialog_header(&dl, cr, 50.0, &th)
 				_ = skin_draw_search_pill(&dl, Rect{cmd_r.x + 12, cmd_r.y + 12, max(80, cmd_r.w - 64), 26}, &th, g_app.beh.focused_id == ID_CMD_INPUT)
@@ -8561,39 +8561,40 @@ app_frame :: proc "c" (
 
 			if cmd_count == 0 {
 				er := Rect{cmd_r.x + 16, cmd_r.y + 58, cmd_r.w - 32, 30}
-				draw_text_ellipsized(&dl, remote_palette_empty_text(&g_app), er.x, er, er.w, 13.0, th.text_muted, .Regular)
+				skin_draw_palette_empty(&dl, remote_palette_empty_text(&g_app), cmd_r, er, &th)
 			} else {
 				list_old := clip_push(&dl, cmd_list_rect(cmd_r))
-				cmd_fade := scroll_fade_push(&dl, cmd_list_rect(cmd_r), g_cmd_layout.scroll, g_cmd_layout.content_h + 4)
+				cmd_fade := skin_palette_fade_push(&dl, cmd_list_rect(cmd_r), g_cmd_layout.scroll, g_cmd_layout.content_h + 4, &th)
 				defer dl.fade = cmd_fade
 				draw_cmd_section_headers(&dl, cmd_r, &th, g_app.locale)
-				draw_fluid_hover(&dl, &g_app.cmd_hover, th.active_fill, 16.0)
+				if !skin_selection_is_dark_bg(&th) do draw_fluid_hover(&dl, &g_app.cmd_hover, th.active_fill, 16.0)
 				for row_i in 0 ..< cmd_count {
 					e := cmd_entries[row_i]
 					ir := cmd_row_rect(cmd_r, row_i)
-					if ir.y + ir.h < cmd_r.y + CMD_LIST_TOP - 4 || ir.y > cmd_r.y + CMD_LIST_TOP + cmd_list_height() do continue
+					if vis := cmd_list_rect(cmd_r); ir.y + ir.h < vis.y || ir.y > vis.y + vis.h do continue
 					sel := (ov.roving_index == i32(row_i))
+					row_th := skin_palette_row(&dl, ir, 8.0, sel, &th)
 					icx, icy := ir.x + 16, ir.y + 16
-					icol := sel ? th.text : th.text_muted
+					icol := sel ? row_th.text : row_th.text_muted
 					switch e.kind {
 					case .Open_Message, .Resume_Session:
-						draw_search_cmd_row(&dl, e, ir, sel, &th)
+						draw_search_cmd_row(&dl, e, ir, sel, row_th)
 						continue
 					case .Folder_Path:
-						draw_folder_cmd_row(&dl, e, ir, sel, &th)
+						draw_folder_cmd_row(&dl, e, ir, sel, row_th)
 						continue
 					case .Agent_Item:
-						agents_page_draw_row(&dl, &g_app, e, ir, sel, &th)
+						agents_page_draw_row(&dl, &g_app, e, ir, sel, row_th)
 						continue
 					case .Host_Item:
-						remote_palette_draw_row(&dl, &g_app, e, ir, sel, &th)
+						remote_palette_draw_row(&dl, &g_app, e, ir, sel, row_th)
 						continue
 					case .Select_Agent:
 						ag := &g_app.agents[e.agent_idx]
 						if ag_st := resolve_agent_status(ag); ag_st != .Idle {
-							ambient_anim |= draw_status_indicator(&dl, ag_st, icx, icy, &th, g_app.elapsed_sec, sel)
+							ambient_anim |= draw_status_indicator(&dl, ag_st, icx, icy, row_th, g_app.elapsed_sec, sel)
 						} else if row_kind(ag) == .Terminal {
-							tui_agent_icon_draw(&dl, row_term_agent(ag), icx, icy, icol, &th)
+							tui_agent_icon_draw(&dl, row_term_agent(ag), icx, icy, icol, row_th, sel)
 						} else if row_kind(ag) == .Plugin {
 							draw_ui_icon(&dl, plugin_ui_icon(row_plugin_id(ag)), icx, icy, 13.0, icol)
 						}
@@ -8601,7 +8602,7 @@ app_frame :: proc "c" (
 					case .New_Terminal, .New_Terminal_Split:
 						draw_terminal_icon(&dl, icx, icy, icol, 13.0)
 					case .Launch_Tui:
-						tui_agent_icon_draw(&dl, e.tui_agent, icx, icy, icol, &th)
+						tui_agent_icon_draw(&dl, e.tui_agent, icx, icy, icol, row_th, sel)
 					case .Open_Folder:
 						draw_ui_icon(&dl, .Folder, icx, icy, 13.0, icol)
 					case .Connect_Host:
@@ -8620,9 +8621,9 @@ app_frame :: proc "c" (
 						draw_plus_icon(&dl, icx, icy, icol, 3.8)
 					}
 					sc_w := len(e.shortcut) > 0 ? (measure_text(e.shortcut, 11.0, .Regular) + 16) : 0
-					draw_text_ellipsized(&dl, e.label, ir.x + 32, ir, max(0, ir.w - 44 - sc_w), 13.0, sel ? th.text : th.text_secondary, .Regular)
+					draw_text_ellipsized(&dl, e.label, ir.x + 32, ir, max(0, ir.w - 44 - sc_w), 13.0, sel ? row_th.text : row_th.text_secondary, .Regular)
 					if len(e.shortcut) > 0 {
-						draw_text_right(&dl, e.shortcut, ir, 12, 11.0, th.text_muted, .Regular)
+						draw_text_right(&dl, e.shortcut, ir, 12, 11.0, row_th.text_muted, .Regular)
 					}
 				}
 				dl.clip = list_old
