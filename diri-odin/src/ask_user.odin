@@ -263,12 +263,17 @@ ask_parse_message_json :: proc(mobj: json.Object, msg: ^Store_Message) {
 // ── Claude control protocol (wire encoding) ──────────────────────────────────
 
 // `key` is echoed back when Claude reads the message (live_turns.odin); `priority` "" = its default.
-ask_claude_user_message :: proc(prompt: string, key := "", priority := "", allocator := context.temp_allocator) -> string {
+ask_claude_user_message :: proc(prompt: string, key := "", priority := "", attachments: []string = nil, allocator := context.temp_allocator) -> string {
 	sb: strings.Builder
 	strings.builder_init(&sb, allocator)
 	strings.write_string(&sb, `{"type":"user","message":{"role":"user","content":[{"type":"text","text":`)
 	json_write_str(&sb, prompt)
-	strings.write_string(&sb, `}]},"parent_tool_use_id":null`)
+	strings.write_byte(&sb, '}')
+	if len(attachments) > 0 {
+		budget := PROMPT_IMAGE_MAX_B64_BYTES
+		_ = prompt_images_write_claude(&sb, attachments, &budget)
+	}
+	strings.write_string(&sb, `]},"parent_tool_use_id":null`)
 	if len(key) > 0 {
 		strings.write_string(&sb, `,"uuid":`)
 		json_write_str(&sb, key)
@@ -376,8 +381,8 @@ ask_job_close_stdin :: proc(job: ^Daemon_Job) {
 }
 
 // Claude stdin is the prompt (stream-json) and later the permission answers.
-ask_job_send_prompt :: proc(job: ^Daemon_Job, prompt: string, key := "") -> bool {
-	return ask_job_write(job, ask_claude_user_message(prompt, key))
+ask_job_send_prompt :: proc(job: ^Daemon_Job, prompt: string, key := "", attachments: []string = nil) -> bool {
+	return ask_job_write(job, ask_claude_user_message(prompt, key, "", attachments))
 }
 
 @(private = "file")

@@ -497,13 +497,13 @@ live_send :: proc(d: ^Daemon, tidx: int, spec: Model_Spec, prompt, cwd: string, 
 	case .None:
 	case .Claude_Stdin:
 		m.key = strings.clone(d.journal.pending_jid)
-		sent = live_claude_write(job, launch_spec, cli, m.key)
+		sent = live_claude_write(job, launch_spec, cli, m.key, atts)
 	case .Codex_Turn:
 		m.text = strings.clone(cli)
 		m.images = codex_server_images(atts)
 		sent = codex_server_live_send(d, job, &m, was_busy)
 	case .Acp_Prompt:
-		m.key, sent = acp_live_send(job, cli)
+		m.key, sent = acp_live_send(job, cli, atts)
 	case .Pi_Rpc:
 		m.text = strings.clone(cli)
 		m.images = pi_pack_images(atts)
@@ -866,7 +866,7 @@ live_claude_modes :: proc(job: ^Daemon_Job, modes: Claude_Modes) -> bool {
 }
 
 @(private = "file")
-live_claude_write :: proc(job: ^Daemon_Job, spec: Model_Spec, prompt, key: string) -> bool {
+live_claude_write :: proc(job: ^Daemon_Job, spec: Model_Spec, prompt, key: string, attachments: []string = nil) -> bool {
 	l := &job.live
 	if spec.id != job.model_id {
 		sb := strings.builder_make(context.temp_allocator)
@@ -880,7 +880,7 @@ live_claude_write :: proc(job: ^Daemon_Job, spec: Model_Spec, prompt, key: strin
 	}
 	live_claude_modes(job, spec.modes) or_return
 	in_tool := !l.idle && len(l.tools) > 0
-	ask_job_write(job, ask_claude_user_message(prompt, key, l.idle || in_tool ? "" : "now")) or_return
+	ask_job_write(job, ask_claude_user_message(prompt, key, l.idle || in_tool ? "" : "now", attachments)) or_return
 	if in_tool {
 		l.want_bg = true
 		for id in l.tools do live_claude_background(job, id)
