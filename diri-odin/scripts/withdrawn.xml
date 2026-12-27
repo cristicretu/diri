@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Releases taken back from the Mac feed (docs/releasing.md, "Taking a release back"). Some Macs run
+     them, and the published feed no longer says so. The next release reads this file so that its build
+     number is above theirs, or Sparkle never offers it to them, and so that they get a small update.
+     Each entry is the release's own <item>, without its <sparkle:deltas>. Nothing is offered from here.
+     Keep the zip on its GitHub release. -->
+<rss version="2.0" xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle">
+  <channel>
+    <title>Withdrawn</title>
+    <item>
+      <title>diri 2.0.20</title>
+      <pubDate>Sun, 27 Dec 2026 20:43:52 +0000</pubDate>
+      <sparkle:version>2026122701</sparkle:version>
+      <sparkle:shortVersionString>2.0.20</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
+      <enclosure url="https://github.com/cristicretu/diri/releases/download/odin-v2.0.20/diri-2.0.20-mac.zip" sparkle:edSignature="B5GLvcktRJOc7oOfeio5sr9MHqta04uv834pC3Z5P98mVtvMgqfPTG9+R4LbxLKP12hZbCmioMF8tcvX0WswCQ==" length="26877584" type="application/octet-stream"/>
+    </item>
+  </channel>
+</rss>

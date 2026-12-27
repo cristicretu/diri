@@ -164,6 +164,10 @@ DIRI_SPARKLE_KEY_FILE="${work}/key.txt" DIRI_DOWNLOAD_URL_PREFIX="http://127.0.0
     scripts/make_deltas.sh "${work}/new/${name}.app" "${work}/before.xml" "${work}/deltas" >"${work}/deltas.log" 2>&1 || cat "${work}/deltas.log"
 small="diri-2.0.201-from-2.0.200.delta"
 check "a small update is made for the last release" "$(ls "${work}/deltas" | paste -sd' ' -)" "deltas.xml ${small}"
+printf '<rss><channel/></rss>' > "${work}/empty.xml"
+DIRI_WITHDRAWN="${work}/before.xml" DIRI_SPARKLE_KEY_FILE="${work}/key.txt" DIRI_DOWNLOAD_URL_PREFIX="http://127.0.0.1:${port}/" \
+    scripts/make_deltas.sh "${work}/new/${name}.app" "${work}/empty.xml" "${work}/deltas2" >"${work}/deltas2.log" 2>&1 || cat "${work}/deltas2.log"
+check "  and for one that was taken back" "$(ls "${work}/deltas2" | paste -sd' ' -)" "deltas.xml ${small}"
 cp "${work}/deltas/${small}" "${work}/feed/"
 lines="<sparkle:deltas>$(cat "${work}/deltas/deltas.xml")</sparkle:deltas>"
 fetched() { grep -oE 'GET /[^ ]+' "${work}/server.log" | grep -v appcast | sed 's|GET /||' | paste -sd' ' -; }

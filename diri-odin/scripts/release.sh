@@ -11,6 +11,9 @@
 #                                                  the tag's commit and release it
 # options: --dry-run    check and build everything locally, print every publishing command, run none
 #          --allow-red  release even if the Odin checks on main failed (prints a warning)
+#          --skip-agent claude|codex|gemini
+#                       release although that agent wasn't asked (its service is down, or this Mac
+#                       isn't signed in to it); never because it failed
 # env:     DIRI1_APP    a published Diri 1.0 diri.app (0.12 or later); its bin/ goes into the Mac app.
 #                       Required except with --desktop-only.
 #          SKIP_BUILD=1 with --dry-run: don't build the Mac app, only print the command
@@ -23,13 +26,15 @@
 #  2. A new worktree of origin/main at that fixed commit, in a temp folder (never your checkout). This
 #     Mac starts to build, sign and notarize there (~4 min, package_cutover.sh --odin: the slim build;
 #     Diri 1.0 stays pinned to 2.0.4 and Sparkle takes it on from there, docs/cutover.md) while the
-#     checks above finish. Nothing leaves this Mac but Apple's notarization until they have passed.
+#     checks above finish. As soon as it is built, Claude, Codex and Gemini each answer one message in
+#     it (agents_live_check.py). Nothing leaves this Mac but Apple's notarization until both passed.
 #  3. Once they have, the odin-vX.Y.Z tag is pushed to that commit, so odin-release.yml builds Linux
 #     and Windows (~7 min).
-#  4. Mac, as soon as it is notarized: the odin-vX.Y.Z release (or the draft the workflow made, if it
-#     was first), 1.0's feeds copied forward and the release made GitHub's latest, diri-appcast.xml
-#     on odin-latest (the moment Mac installs are offered it), the vX.Y.Z release for Homebrew,
-#     check_release_channels.py. appcast-v2.json (Diri 1.0's offer) is never touched.
+#  4. Mac, as soon as it is notarized: every copy that is out, those of a release that was taken back
+#     (withdrawn.xml) too, must be offered it (check_update_offer.py). Then the odin-vX.Y.Z release
+#     (or the draft the workflow made, if it was first), 1.0's feeds copied forward and the release
+#     made GitHub's latest, diri-appcast.xml on odin-latest (the moment Mac installs are offered it),
+#     the vX.Y.Z release for Homebrew, check_release_channels.py. appcast-v2.json (Diri 1.0's offer) is never touched.
 #  5. Linux and Windows: waits for the workflow, checks every file odin-release.json names against
 #     the release (size, SHA-256, URL) and SHA256SUMS-linux-windows, then uploads odin-release.json
 #     to odin-latest. If the workflow failed, the Mac release stays, odin-release.json is not
@@ -46,14 +51,15 @@ REQUIRED_CHECKS="linux macos windows" # jobs of .github/workflows/odin-platforms
 
 fail() { echo "error: $*" >&2; exit 1; }
 say() { echo "==> $*"; }
-usage() { sed -n '2,18p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
+usage() { sed -n '2,21p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
 
-VERSION=""; NOTES=""; DRY=""; ALLOW_RED=""; MODE=full
+VERSION=""; NOTES=""; DRY=""; ALLOW_RED=""; SKIP_AGENTS=(); MODE=full
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --notes) NOTES="${2:?--notes needs a file}"; shift ;;
         --dry-run) DRY=1 ;;
         --allow-red) ALLOW_RED=1 ;;
+        --skip-agent) SKIP_AGENTS+=(--skip "${2:?--skip-agent needs claude, codex or gemini}"); shift ;;
         --desktop-only) MODE=desktop ;;
         --resume) MODE=resume ;;
         -h|--help) usage ;;
@@ -79,6 +85,7 @@ mkdir -p "${WORK}"
 exec > >(tee -a "${WORK}/release.log") 2>&1
 START=$(date +%s)
 MAC_BUILD="" # the Mac build's process, while it runs
+BUILT_MARK="" # the file it leaves once the app can be run
 stamp() { local s=$(( $(date +%s) - START )); printf '%d:%02d' $((s / 60)) $((s % 60)); }
 
 # Publishing goes through here: with --dry-run it is printed, never run.
@@ -120,6 +127,9 @@ if [[ "${MODE}" != desktop ]]; then
         | python3 -I -c 'import sys; v = sorted((tuple(map(int, l.split("."))) for l in sys.stdin.read().split()), reverse=True); print(".".join(map(str, v[0])) if v else "0.0.0")')"
     ver_gt "${VERSION}" "${PUBLISHED}" || fail "${VERSION} is not above the published ${PUBLISHED}"
     say "${VERSION} is above the published ${PUBLISHED}"
+    # A release that was taken back has left the feed, but not the Macs that run it.
+    gh release download odin-latest --repo "${REPO}" -p diri-appcast.xml -O "${WORK}/published.xml" --clobber \
+        || fail "could not read diri-appcast.xml on odin-latest"
 
     [[ -z "$(remote_tag_sha "${BREW_TAG}")" ]] || fail "tag ${BREW_TAG} already exists"
     tag_sha="$(remote_tag_sha "${TAG}")"
@@ -309,6 +319,8 @@ summary() {
 if [[ "${MODE}" == desktop ]]; then
     draft="$(release_json "${TAG}" isDraft .isDraft || true)"
     [[ "${draft}" == false ]] || fail "${TAG} is not released yet (${draft:-no release}); release the Mac half first"
+    ! grep -qF "<sparkle:shortVersionString>${VERSION}</sparkle:shortVersionString>" "${SCRIPTS}/withdrawn.xml" \
+        || fail "${VERSION} was taken back (scripts/withdrawn.xml); release the next version instead"
     current="$(desktop_published || echo 0.0.0)"
     if ! ver_gt "${VERSION}" "${current}"; then
         [[ -n "${DRY}" ]] || fail "Linux and Windows are already on ${current}"
@@ -329,6 +341,11 @@ rm -rf "${SRC}"
 git -C "${REPO_DIR}" worktree add -q --detach "${SRC}" "${SHA}"
 cleanup() { git -C "${REPO_DIR}" worktree remove --force "${SRC}" 2>/dev/null || true; }
 say "Clean checkout of ${SHA:0:12} in ${SRC}"
+for f in withdrawn.xml check_update_offer.py agents_live_check.py; do
+    [[ -f "${SRC}/diri-odin/scripts/${f}" ]] || fail "${SHA:0:12} has no scripts/${f}"
+done
+[[ "${PUBLISHED}" == 0.0.0 ]] || python3 -I "${SRC}/diri-odin/scripts/check_update_offer.py" --known "${PUBLISHED}" "${WORK}/published.xml" \
+    || fail "${PUBLISHED} is released, but it is neither in the Mac feed nor in scripts/withdrawn.xml at ${SHA:0:12}, so Macs on it might never be offered ${VERSION}. Add it (docs/releasing.md, \"Taking a release back\")"
 
 TAGGED=""; [[ "${MODE}" != resume ]] || TAGGED=1
 mac_failed() {
@@ -353,8 +370,9 @@ if [[ -n "${DRY}" && -n "${SKIP_BUILD:-}" ]]; then
 else
     say "[$(stamp)] Building, signing and notarizing the Mac app (package_cutover.sh ${VERSION} --odin)"
     notarize=1; [[ -z "${DRY}" ]] || notarize="" # a dry run signs but doesn't notarize
+    BUILT_MARK="${WORK}/built"; rm -f "${BUILT_MARK}"
     set -m
-    (cd "${SRC}/diri-odin" && NOTARIZE="${notarize}" DIRI1_APP="${DIRI1_APP}" DIRI_CUTOVER_OUT="${OUT}" \
+    (cd "${SRC}/diri-odin" && DIRI_BUILT_MARK="${BUILT_MARK}" NOTARIZE="${notarize}" DIRI1_APP="${DIRI1_APP}" DIRI_CUTOVER_OUT="${OUT}" \
         exec scripts/package_cutover.sh "${VERSION}" --odin) </dev/null &
     MAC_BUILD=$!
     set +m
@@ -363,6 +381,18 @@ else
 fi
 
 check_main_green
+
+# 2.0.20 went out with every Gemini chat refused by Google; no test talks to the real thing.
+if [[ -n "${BUILT_MARK}" ]]; then
+    while [[ ! -f "${BUILT_MARK}" ]]; do
+        [[ -n "${MAC_BUILD}" ]] && kill -0 "${MAC_BUILD}" 2>/dev/null || mac_failed
+        sleep 2
+    done
+    say "[$(stamp)] Asking Claude, Codex and Gemini in the new build"
+    python3 -I "${SRC}/diri-odin/scripts/agents_live_check.py" "${SRC}/diri-odin/build/Diri Odin.app/Contents/MacOS/diri-odin" \
+        "${SKIP_AGENTS[@]+"${SKIP_AGENTS[@]}"}" \
+        || fail "an agent doesn't answer in this build (above); nothing is released. Fix it in main and run this again"
+fi
 
 # --- 3. The tag: Linux and Windows start building now ------------------------------------------
 
@@ -383,6 +413,10 @@ if [[ -z "${DRY}" || -z "${SKIP_BUILD:-}" ]]; then
     [[ -n "${DRY}" ]] || need+=("${OUT}/diri-appcast.xml")
     for f in "${need[@]}"; do [[ -s "${f}" ]] || { echo "error: package_cutover.sh left out ${f}" >&2; mac_failed; }; done
     say "[$(stamp)] Mac packages are in ${OUT}"
+    if [[ -s "${OUT}/diri-appcast.xml" ]]; then
+        python3 -I "${SRC}/diri-odin/scripts/check_update_offer.py" "${OUT}/diri-appcast.xml" --version "${VERSION}" \
+            || { echo "error: some copies would not be offered ${VERSION} (above)" >&2; mac_failed; }
+    fi
 fi
 
 say "[$(stamp)] Releasing the Mac app"
@@ -423,7 +457,7 @@ publish gh release create "${BREW_TAG}" --repo "${REPO}" --target "${SHA}" --lat
     --title "diri ${VERSION} (Homebrew)" --notes "Same app as ${TAG}, named for Homebrew." "${BREW_DMG}"
 if [[ -z "${DRY}" ]]; then
     python3 -I "${SRC}/diri-odin/scripts/check_release_channels.py" --tag "${TAG}" \
-        || fail "the release channels are unsafe (above). To withdraw the Mac offer, upload the previous release's diri-appcast.xml to odin-latest again"
+        || fail "the release channels are unsafe (above). To take it back: docs/releasing.md, \"Taking a release back\""
 else
     publish python3 -I scripts/check_release_channels.py --tag "${TAG}"
 fi

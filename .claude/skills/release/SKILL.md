@@ -89,6 +89,14 @@ Then release:
 - the failure is a test problem (stale or leaking test) and the app being shipped is fine: release now with `--allow-red`, say why it was safe, and land the fix PR in parallel;
 - the app itself is broken: fix it, merge the fix, then release from the new main.
 
+## When an agent doesn't answer
+
+release.sh asks Claude, Codex and Gemini one question in the build before it pushes anything, and stops with `FAIL  gemini: <what came back>`. It exists because 2.0.20 shipped with every Gemini chat refused.
+
+Ask the released app the same thing: `python3 scripts/agents_live_check.py /Applications/diri.app/Contents/MacOS/diri-odin`.
+- The released app answers: this build broke it. Fix it in main and release from there. Never `--skip-agent`.
+- The released app fails too: the service is down, this Mac is signed out, or the provider now refuses something Diri always sent, which is a bug to fix. Only for the first two, release with `--skip-agent <name>` and tell the owner that agent wasn't checked.
+
 ## 5. Watching it
 
 Watch milestones, not the build log (compiler warnings are noise):
@@ -99,10 +107,16 @@ tail -n +1 -f <output> | grep -E --line-buffered '^error|^==> \[.*(live|failed)|
 
 Report Mac live, then Linux and Windows live, then `curl -s https://telemetry.diri.sh/latest` showing the new version. Installed copies pick it up within about 15 minutes.
 
+The line `X.Y.Z is offered to …` before publishing names every version that will get the update; the last release and any that was taken back must be in it.
+
 If Linux or Windows fails, Mac stays released and the script prints a `--desktop-only` command; fix the cause and hand that command over.
+
+## Taking a release back
+
+Follow "Taking a release back" in `diri-odin/docs/releasing.md`, and only when the owner asks. The part that is easy to forget: add the release to `diri-odin/scripts/withdrawn.xml` and merge it, or the people already on it may never be offered the next one.
 
 ## Never
 
 - Touch `appcast-v2.json` (Diri 1.0 stays pinned to 2.0.4; release.sh doesn't touch it either).
 - Reuse a published version or build number; release.sh refuses, don't work around it.
-- Publish, tag, or upload feeds by hand around release.sh; everything goes through the script and the commands it prints.
+- Publish, tag, or upload feeds by hand around release.sh, except to take a release back; everything goes through the script and the commands it prints.
