@@ -643,6 +643,8 @@ daemon_handoff_handle_op :: proc(d: ^Daemon, client_fd: i32, op: string, obj: js
 		exe := json_obj_str(obj, "exe", "")
 		if ci := daemon_client_index(d, client_fd); ci >= 0 do d.clients[ci].is_app = true
 		mcpx_asks_send(client_fd) // mcpx_ask.odin: questions waiting for the person
+		mcpx_elicit_daemon_sync_apps(d)
+		mcpx_elicit_send(client_fd) // mcpx_elicit.odin: pending MCP form elicitations
 		if len(build) > 0 && build != d.build_id && len(exe) > 0 && (exe == d.exe_path || daemon_newer_install(exe, d.exe_path)) {
 			if err, _ := daemon_handoff_exec(d, exe); len(err) > 0 {
 				dlog("automatic upgrade failed: %s", err)

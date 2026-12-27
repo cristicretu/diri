@@ -286,7 +286,6 @@ cx_request :: proc(job: ^Daemon_Job, method, params: string) -> int {
 	return r.next_id
 }
 
-@(private = "file")
 cx_reply :: proc(job: ^Daemon_Job, raw_id, result: string) {
 	_ = cx_send(job, fmt.tprintf(`{{"jsonrpc":"2.0","id":%s,"result":%s}}`, raw_id, result))
 }
@@ -2078,16 +2077,24 @@ cx_on_server_request :: proc(d: ^Daemon, job: ^Daemon_Job, raw_id, method: strin
 			cx_reply(job, raw_id, `{"action":"cancel"}`)
 			return
 		}
+		meta, _ := cx_obj(params, "_meta")
+		server := cx_mcp_server(json_obj_str(params, "serverName", ""))
 		schema, _ := cx_obj(params, "requestedSchema")
+		is_tool_approval := json_obj_str(meta, "codex_approval_kind", "") == "mcp_tool_call"
+		if !is_tool_approval {
+			// Interactive MCP form elicitation: prompt the user in Diri's window when connected.
+			schema_raw := mcpx_raw(params, "requestedSchema")
+			if mcpx_elicit_from_codex(d, job, raw_id, mcp_server_display(server), json_obj_str(params, "message", ""), schema_raw) {
+				return
+			}
+		}
 		content, fillable := cx_form_content(schema)
 		if !fillable {
 			cx_reply(job, raw_id, `{"action":"cancel"}`)
 			return
 		}
-		meta, _ := cx_obj(params, "_meta")
-		server := cx_mcp_server(json_obj_str(params, "serverName", ""))
 		a := Cx_Ask{kind = .Mcp, echo = content, tool_kind = "other"}
-		if json_obj_str(meta, "codex_approval_kind", "") == "mcp_tool_call" {
+		if is_tool_approval {
 			tool := json_obj_str(meta, "tool_name", "")
 			args, _ := cx_obj(meta, "tool_params")
 			a.rule_tool = mcp_claude_name(server, tool)
@@ -2163,6 +2170,7 @@ codex_server_permission_answer :: proc(d: ^Daemon, thread_id, request_id: string
 
 // Every open request ends without an answer: Codex is told "cancel", the card is dropped.
 codex_server_job_withdraw :: proc(d: ^Daemon, job: ^Daemon_Job) {
+	mcpx_elicit_withdraw_session(d, job.thread_id)
 	r := job.codex
 	if r == nil do return
 	for &p in r.perms {

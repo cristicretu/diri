@@ -7740,7 +7740,7 @@ app_frame :: proc "c" (
 					if p_live != nil && cgo_loose() { // the box is in the chat, or on its way: the same as the single chat
 						_, pc_att_r, pc_mode_r, _ = draw_ff_input_message(
 							&dl, p_comp, &g_app.composer_field, p_ph, model_trigger_label(cur_model, app_active_store_thread(&g_app)), cur_model.logo_id, comp.stop,
-							!blocked && g_app.beh.focused_id == ID_COMPOSER_INPUT,
+							!blocked && !mcpx_elicit_holds_focus(&g_app) && g_app.beh.focused_id == ID_COMPOSER_INPUT,
 							behavior_is_open(&g_app.beh, ID_MODE_MENU) && !g_mln.side,
 							g_app.send_btn_scale.value,
 							&th, g_app.size_tier, mx, my, blocked, out_ime_rect,
@@ -7766,7 +7766,7 @@ app_frame :: proc "c" (
 					} else {
 						_, pc_att_r, pc_mode_r, pc_send_r = draw_ff_input_message(
 							&dl, p_comp, &g_app.composer_field, p_ph, model_trigger_label(cur_model, app_active_store_thread(&g_app)), cur_model.logo_id, comp.stop && !cgo_has_notes(),
-							!blocked && g_app.beh.focused_id == ID_COMPOSER_INPUT,
+							!blocked && !mcpx_elicit_holds_focus(&g_app) && g_app.beh.focused_id == ID_COMPOSER_INPUT,
 							behavior_is_open(&g_app.beh, ID_MODE_MENU) && !g_mln.side,
 							g_app.send_btn_scale.value,
 							&th, g_app.size_tier, mx, my, blocked, out_ime_rect,
@@ -8074,7 +8074,7 @@ app_frame :: proc "c" (
 			if !is_home && active_si < 0 && cgo_loose() { // the box is in the chat, or on its way
 				_, c_att_r, drawn_mode_r, _ = draw_ff_input_message(
 					&dl, comp_r, &g_app.composer_field, ph, model_trigger_label(cur_model, app_active_store_thread(&g_app)), cur_model.logo_id, comp.stop,
-					!blocked && g_app.beh.focused_id == ID_COMPOSER_INPUT,
+					!blocked && !mcpx_elicit_holds_focus(&g_app) && g_app.beh.focused_id == ID_COMPOSER_INPUT,
 					behavior_is_open(&g_app.beh, ID_MODE_MENU) && !g_mln.side,
 					g_app.send_btn_scale.value,
 					&th, g_app.size_tier, mx, my, blocked, out_ime_rect,
@@ -8100,7 +8100,7 @@ app_frame :: proc "c" (
 			} else {
 				input_r, c_att_r, drawn_mode_r, c_send_r = draw_ff_input_message(
 					&dl, comp_r, &g_app.composer_field, ph, model_trigger_label(cur_model, app_active_store_thread(&g_app)), cur_model.logo_id, comp.stop && !cgo_has_notes(),
-					!blocked && g_app.beh.focused_id == ID_COMPOSER_INPUT,
+					!blocked && !mcpx_elicit_holds_focus(&g_app) && g_app.beh.focused_id == ID_COMPOSER_INPUT,
 					behavior_is_open(&g_app.beh, ID_MODE_MENU) && !g_mln.side,
 					g_app.send_btn_scale.value,
 					&th, g_app.size_tier, mx, my, blocked, out_ime_rect,

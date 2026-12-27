@@ -40,6 +40,7 @@ Provider_Limits :: struct {
 Limits_State :: struct {
 	claude:          Provider_Limits,
 	codex:           Provider_Limits,
+	gemini:          Provider_Limits,
 	grok:            Provider_Limits,
 	fetch_in_flight: bool,
 	last_fetch_unix: i64,
@@ -509,6 +510,212 @@ limits_window_detail :: proc(buf: []u8, w: ^Limit_Window, now: i64) -> string {
 	return fmt.bprintf(buf, "%d%%", int(w.used_pct + 0.5))
 }
 
+// Compact countdown until `reset` relative to `now`: "45m", "2h 14m", "3d 4h" ("" if unknown/past).
+limits_format_countdown :: proc(buf: []u8, reset, now: i64) -> string {
+	if reset <= 0 || reset <= now do return ""
+	rem := reset - now
+	if rem < 60 do return fmt.bprintf(buf, "<1m")
+	mins := (rem + 30) / 60
+	if mins < 60 do return fmt.bprintf(buf, "%dm", mins)
+	hrs := mins / 60
+	rm := mins % 60
+	if hrs < 24 {
+		if rm == 0 do return fmt.bprintf(buf, "%dh", hrs)
+		return fmt.bprintf(buf, "%dh %dm", hrs, rm)
+	}
+	days := hrs / 24
+	rh := hrs % 24
+	if rh == 0 do return fmt.bprintf(buf, "%dd", days)
+	return fmt.bprintf(buf, "%dd %dh", days, rh)
+}
+
+// Compact readout for the Settings > Usage limits strip: "38% · 2h 14m" / "Limited · 45m".
+limits_window_countdown_detail :: proc(buf: []u8, w: ^Limit_Window, now: i64) -> string {
+	cbuf: [24]u8
+	cd := limits_format_countdown(cbuf[:], w.resets_at, now)
+	if w.limited {
+		if len(cd) > 0 do return fmt.bprintf(buf, "Limited · %s", cd)
+		return fmt.bprintf(buf, "Limited")
+	}
+	if len(cd) > 0 do return fmt.bprintf(buf, "%d%% · %s", int(w.used_pct + 0.5), cd)
+	return fmt.bprintf(buf, "%d%%", int(w.used_pct + 0.5))
+}
+
+// ── Antigravity / Gemini (`agy usage --json`) ───────────────────────────────
+
+@(private = "file")
+agy_trim_models_suffix :: proc(name: string) -> string {
+	t := strings.trim_space(name)
+	low := strings.to_lower(t, context.temp_allocator)
+	if low == "gemini models" do return "Gemini"
+	if low == "claude and gpt models" do return "Claude and GPT"
+	if strings.has_suffix(low, " models") && len(t) > 7 {
+		return strings.trim_space(t[:len(t) - 7])
+	}
+	return t
+}
+
+@(private = "file")
+agy_window_order :: proc(key: string) -> int {
+	switch key {
+	case "gemini-5h":     return 0
+	case "gemini-weekly": return 1
+	case "3p-5h":         return 2
+	case "3p-weekly":     return 3
+	}
+	if strings.has_prefix(key, "gemini-") do return 10
+	if strings.has_prefix(key, "3p-") do return 20
+	return 30
+}
+
+// Parses `agy usage --json` output into `pl` (mirrors t3code antigravityUsageLimits.ts).
+// `managed_admin` is true when Google reports an enterprise/managed account with admin-only quota.
+limits_parse_antigravity_usage_output :: proc(out: string, pl: ^Provider_Limits, now: i64) -> (ok: bool, managed_admin: bool) {
+	trimmed := strings.trim_space(out)
+	if len(trimmed) == 0 do return false, false
+
+	// Find the JSON object payload (handles any leading CLI log lines before `{`).
+	json_str := trimmed
+	if !strings.has_prefix(json_str, "{") {
+		if i := strings.index_byte(json_str, '{'); i >= 0 {
+			json_str = json_str[i:]
+		} else {
+			return false, false
+		}
+	}
+
+	val, err := json.parse(transmute([]u8)json_str, allocator = context.temp_allocator)
+	if err != .None do return false, false
+	root, is_o := val.(json.Object)
+	if !is_o || json_obj_str(root, "status", "") != "SUCCESS" do return false, false
+	cmd, has_cmd := lim_obj(root, "command")
+	if !has_cmd || json_obj_str(cmd, "name", "") != "usage" do return false, false
+	data, has_data := lim_obj(cmd, "data")
+	if !has_data do return false, false
+	groups, has_g := data["groups"].(json.Array)
+	if !has_g do return false, false
+
+	all_empty := true
+	admin_hint := false
+	for gv in groups {
+		go, is_go := gv.(json.Object)
+		if !is_go do continue
+		if barr, has_b := go["buckets"].(json.Array); has_b && len(barr) > 0 {
+			all_empty = false
+		}
+		if desc := json_obj_str(go, "description", ""); len(desc) > 0 {
+			if strings.contains(strings.to_lower(desc, context.temp_allocator), "contact your administrator for usage details") {
+				admin_hint = true
+			}
+		}
+	}
+	if all_empty && admin_hint {
+		pl^ = {checked_at = now}
+		return true, true
+	}
+
+	Parsed_Win :: struct {
+		key:      string,
+		label:    string,
+		used_pct: f64,
+		resets:   i64,
+		limited:  bool,
+		order:    int,
+	}
+	wins := make([dynamic]Parsed_Win, 0, LIMIT_MAX_WINDOWS, context.temp_allocator)
+
+	for gv in groups {
+		go, is_go := gv.(json.Object)
+		if !is_go do continue
+		gname := agy_trim_models_suffix(json_obj_str(go, "name", ""))
+		barr, has_b := go["buckets"].(json.Array)
+		if !has_b do continue
+		for bv in barr {
+			bo, is_bo := bv.(json.Object)
+			if !is_bo do continue
+			bid := strings.trim_space(json_obj_str(bo, "id", ""))
+			if len(bid) == 0 do continue
+			frac, has_f := lim_num(bo, "remaining_fraction")
+			if !has_f || frac != frac do continue
+			frac = clamp(frac, 0.0, 1.0)
+			used_pct := clamp((1.0 - frac) * 100.0, 0.0, 100.0)
+
+			win_kind := strings.trim_space(json_obj_str(bo, "window", ""))
+			win_lbl := ""
+			switch win_kind {
+			case "5h":     win_lbl = "5-hour"
+			case "weekly": win_lbl = "Weekly"
+			}
+			family := gname
+			if len(family) == 0 {
+				if strings.has_prefix(bid, "gemini-") do family = "Gemini"
+				else if strings.has_prefix(bid, "3p-") do family = "Claude and GPT"
+				else do family = "Antigravity"
+			}
+			label := ""
+			if len(win_lbl) > 0 && strings.equal_fold(family, "gemini") {
+				label = win_lbl
+			} else if len(win_lbl) > 0 {
+				short_fam := strings.equal_fold(family, "claude and gpt") ? "Claude & GPT" : family
+				short_win := win_kind == "5h" ? "5h" : (win_kind == "weekly" ? "7d" : win_lbl)
+				label = fmt.tprintf("%s · %s", short_fam, short_win)
+			} else if bn := strings.trim_space(json_obj_str(bo, "name", "")); len(bn) > 0 {
+				label = strings.equal_fold(family, "gemini") ? bn : fmt.tprintf("%s · %s", family, bn)
+			} else {
+				label = family
+			}
+
+			// An untouched bucket reports the Unix epoch ("1970-01-01T00:00:00Z"): no reset yet.
+			resets_at: i64 = 0
+			if rt := strings.trim_space(json_obj_str(bo, "reset_time", "")); len(rt) > 0 {
+				if ts, tok := usage_parse_rfc3339_unix(rt); tok && ts > 0 {
+					resets_at = ts
+				}
+			}
+
+			append(&wins, Parsed_Win{
+				key      = bid,
+				label    = label,
+				used_pct = used_pct,
+				resets   = resets_at,
+				limited  = frac <= 0.0,
+				order    = agy_window_order(bid),
+			})
+		}
+	}
+
+	if len(wins) == 0 do return false, false
+	// Insertion sort by deterministic priority order (Gemini 5-hour, Weekly, then 3p).
+	for i := 1; i < len(wins); i += 1 {
+		key := wins[i]
+		j := i - 1
+		for j >= 0 && wins[j].order > key.order {
+			wins[j + 1] = wins[j]
+			j -= 1
+		}
+		wins[j + 1] = key
+	}
+
+	next := Provider_Limits{checked_at = now}
+	for w in wins {
+		limits_set_window(&next, w.key, w.label, w.used_pct, w.resets, w.limited)
+	}
+	pl^ = next
+	return next.count > 0, false
+}
+
+// Applies a live quota-limit event broadcast from a Gemini/Antigravity turn (`usage_limit.odin`).
+limits_apply_gemini_limit_line :: proc(pl: ^Provider_Limits, line: string, now: i64) -> bool {
+	val, err := json.parse(transmute([]u8)line, allocator = context.temp_allocator)
+	if err != .None do return false
+	o, is_o := val.(json.Object)
+	if !is_o || !json_obj_bool(o, "limited", false) do return false
+	reset := json_obj_i64(o, "resets_at", 0)
+	limits_set_window(pl, "gemini-quota", "Quota", 100.0, reset, true)
+	pl.checked_at = now
+	return true
+}
+
 // ── Context meter text ───────────────────────────────────────────────────────
 
 limits_format_ctx_tokens :: proc(buf: []u8, n: i64) -> string {
@@ -769,6 +976,11 @@ limits_apply_broadcast :: proc(provider, line: string) -> bool {
 			g_limits.version += 1
 			return true
 		}
+	case "gemini":
+		if limits_apply_gemini_limit_line(&g_limits.gemini, line, now) {
+			g_limits.version += 1
+			return true
+		}
 	}
 	return false
 }
@@ -876,6 +1088,18 @@ limits_probe_codex :: proc(pl: ^Provider_Limits, now: i64) -> bool {
 	return tc.has_limits
 }
 
+limits_probe_gemini :: proc(pl: ^Provider_Limits, now: i64) -> bool {
+	home := os.get_env("HOME", context.temp_allocator)
+	if len(home) == 0 || !os.exists(gemini_token_path(home)) do return false
+	bin := cli_find_bin("agy", wait_shell = true)
+	if len(bin) == 0 do return false
+	argv := []string{bin, "usage", "--json"}
+	out, _ := limits_run_cli(argv, lim_probe_env(lim_dir_of(bin)), "", `"usage"`, true, 20_000)
+	if len(out) == 0 do return false
+	ok, _ := limits_parse_antigravity_usage_output(out, pl, now)
+	return ok
+}
+
 @(private = "file")
 lim_dir_of :: proc(p: string) -> string {
 	if i := strings.last_index_byte(p, '/'); i > 0 do return p[:i]
@@ -887,9 +1111,11 @@ g_lim_bg_claude: Provider_Limits
 @(private = "file")
 g_lim_bg_codex: Provider_Limits
 @(private = "file")
+g_lim_bg_gemini: Provider_Limits
+@(private = "file")
 g_lim_bg_grok: Provider_Limits
 @(private = "file")
-g_lim_bg_ok: [3]bool
+g_lim_bg_ok: [4]bool
 
 @(private = "file")
 lim_bg_work :: proc "c" (_: rawptr) {
@@ -898,10 +1124,12 @@ lim_bg_work :: proc "c" (_: rawptr) {
 	now := diri_now_unix()
 	g_lim_bg_claude = {}
 	g_lim_bg_codex = {}
+	g_lim_bg_gemini = {}
 	g_lim_bg_grok = {}
 	g_lim_bg_ok[0] = limits_probe_claude(&g_lim_bg_claude, now)
 	g_lim_bg_ok[1] = limits_probe_codex(&g_lim_bg_codex, now)
-	g_lim_bg_ok[2] = limits_probe_grok(&g_lim_bg_grok, now)
+	g_lim_bg_ok[2] = limits_probe_gemini(&g_lim_bg_gemini, now)
+	g_lim_bg_ok[3] = limits_probe_grok(&g_lim_bg_grok, now)
 }
 
 @(private = "file")
@@ -910,7 +1138,8 @@ lim_bg_done :: proc "c" (_: rawptr) {
 	g_limits.fetch_in_flight = false
 	if g_lim_bg_ok[0] do g_limits.claude = g_lim_bg_claude
 	if g_lim_bg_ok[1] do g_limits.codex = g_lim_bg_codex
-	if g_lim_bg_ok[2] do g_limits.grok = g_lim_bg_grok
+	if g_lim_bg_ok[2] do g_limits.gemini = g_lim_bg_gemini
+	if g_lim_bg_ok[3] do g_limits.grok = g_lim_bg_grok
 	g_limits.version += 1
 	diri_os_request_render()
 }

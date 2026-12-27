@@ -441,6 +441,9 @@ when NATIVE_PLATFORM {
 		diri_os_phone_post_text      :: proc(wid: u32, utf8: cstring) -> bool ---
 		diri_os_phone_post_shortcut  :: proc(wid: u32, keycode: u16, mod_flags: u32) -> bool ---
 
+		// Window screenshot Accessibility element tree bridge (window_ax_bridge.m)
+		diri_os_capture_window_ax    :: proc(wid: u32, pid, img_w, img_h: i32, crop_x, crop_y, crop_w, crop_h: f32, out_json: [^]u8, cap: i32) -> i32 ---
+
 		// Native AVPlayer -> Metal video bridge (video_bridge.m)
 		diri_os_video_open        :: proc(path: cstring) -> bool ---
 		diri_os_video_close       :: proc() ---
