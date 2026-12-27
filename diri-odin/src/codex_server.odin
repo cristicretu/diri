@@ -126,6 +126,7 @@ Codex_Run :: struct {
 	prompt:        string, // for a resumed thread
 	fresh_prompt:  string, // for a new thread (carries the recent turns when resuming failed)
 	images:        string, // image attachments, one path per line
+	audio:         string, // audio attachments, one path per line
 	error:         string,
 	mode:          Perm_Mode,
 	use_fresh:     bool,
@@ -194,7 +195,7 @@ codex_server_run_free :: proc(j: ^Daemon_Job) {
 	r := j.codex
 	if r == nil do return
 	delete(r.thread_id); delete(r.turn_id); delete(r.load_sid); delete(r.cwd); delete(r.model)
-	delete(r.effort); delete(r.prompt); delete(r.fresh_prompt); delete(r.images); delete(r.error)
+	delete(r.effort); delete(r.prompt); delete(r.fresh_prompt); delete(r.images); delete(r.audio); delete(r.error)
 	delete(r.service_tier)
 	delete(r.thought_item); delete(r.thought); delete(r.ask_id); delete(r.ask_json); delete(r.last_subagent)
 	delete(r.plan_effort); delete(r.thread_model); delete(r.thread_collab); delete(r.approved_plan); delete(r.plan_item); delete(r.plan_text)
@@ -350,6 +351,7 @@ codex_server_job_begin :: proc(d: ^Daemon, job: ^Daemon_Job, spec: Model_Spec, p
 	if spec.effort != .Default do r.effort = strings.clone(effort_wire(spec.effort))
 	r.mode = perm_mode_effective(.Codex, mode)
 	r.images = codex_server_images(attachments)
+	r.audio = codex_server_audio(attachments)
 	if tidx := store_find_thread(&d.state, job.thread_id); tidx >= 0 {
 		th := &d.state.threads[tidx]
 		r.load_sid = strings.clone(th.codex_sid)
@@ -414,6 +416,11 @@ codex_server_images :: proc(attachments: []string) -> string {
 	return strings.clone(strings.to_string(sb))
 }
 
+// Audio attachments, one path per line.
+codex_server_audio :: proc(attachments: []string) -> string {
+	return prompt_codex_audio_paths_nl(attachments, context.allocator)
+}
+
 @(private = "file")
 cx_start_turn :: proc(job: ^Daemon_Job) {
 	r := job.codex
@@ -423,7 +430,7 @@ cx_start_turn :: proc(job: ^Daemon_Job) {
 	}
 	job.live.ready = true
 	for &m in job.live.msgs do m.taken = true
-	_ = cx_send_input(job, "turn/start", r.use_fresh ? r.fresh_prompt : r.prompt, r.images)
+	_ = cx_send_input(job, "turn/start", r.use_fresh ? r.fresh_prompt : r.prompt, r.images, r.audio)
 	cx_set(&r.approved_plan, "") // handed over: the thread has it now
 }
 
@@ -555,12 +562,19 @@ cx_plan_step :: proc(d: ^Daemon, job: ^Daemon_Job, item_id, text: string) {
 	})
 }
 
+@(private = "file")
+cx_model_supports_audio :: proc(r: ^Codex_Run) -> bool {
+	model := len(r.model) > 0 ? r.model : r.thread_model
+	if len(model) == 0 do return false
+	return .Audio in model_spec_by_id(model).supports
+}
+
 // turn/start, or turn/steer into the turn that is running.
 @(private = "file")
-cx_send_input :: proc(job: ^Daemon_Job, method, text, images: string) -> bool {
+cx_send_input :: proc(job: ^Daemon_Job, method, text, images: string, audio := "") -> bool {
 	r := job.codex
 	steer := method == "turn/steer"
-	if !steer && len(r.thread_id) > 0 && len(images) == 0 && codex_is_compact_command(text) {
+	if !steer && len(r.thread_id) > 0 && len(images) == 0 && len(audio) == 0 && codex_is_compact_command(text) {
 		// /compact is Codex's own command, not a prompt: it runs as a turn of its own.
 		ps := strings.builder_make(context.temp_allocator)
 		strings.write_string(&ps, `{"threadId":`)
@@ -585,19 +599,30 @@ cx_send_input :: proc(job: ^Daemon_Job, method, text, images: string) -> bool {
 	strings.write_string(&sb, `,"input":[{"type":"text","text":`)
 	json_write_str(&sb, text)
 	strings.write_byte(&sb, '}')
-	for sk in cmd_codex_skills_in(text, r.cwd) { // each "/name" of a skill: run it (agent_commands.odin)
-		strings.write_string(&sb, `,{"type":"skill","name":`)
-		json_write_str(&sb, sk.name)
-		strings.write_string(&sb, `,"path":`)
-		json_write_str(&sb, sk.path)
-		strings.write_byte(&sb, '}')
+	if len(job.remote_host) == 0 {
+		for sk in cmd_codex_skills_in(text, r.cwd) { // each "/name" of a skill: run it (agent_commands.odin)
+			strings.write_string(&sb, `,{"type":"skill","name":`)
+			json_write_str(&sb, sk.name)
+			strings.write_string(&sb, `,"path":`)
+			json_write_str(&sb, sk.path)
+			strings.write_byte(&sb, '}')
+		}
 	}
-	rest := images
-	for p in strings.split_lines_iterator(&rest) {
-		if len(p) == 0 do continue
-		strings.write_string(&sb, `,{"type":"localImage","path":`)
-		json_write_str(&sb, p)
-		strings.write_byte(&sb, '}')
+	if len(job.remote_host) > 0 {
+		// Remote SSH Codex turns cannot open local Mac paths; inline images as data URLs instead.
+		img_budget := PROMPT_IMAGE_MAX_B64_BYTES
+		_ = prompt_images_write_codex_data_urls_nl(&sb, images, &img_budget)
+	} else {
+		rest := images
+		for p in strings.split_lines_iterator(&rest) {
+			if len(p) == 0 do continue
+			strings.write_string(&sb, `,{"type":"localImage","path":`)
+			json_write_str(&sb, p)
+			strings.write_byte(&sb, '}')
+		}
+		if len(audio) > 0 && cx_model_supports_audio(r) {
+			_ = prompt_audio_write_codex_nl(&sb, audio)
+		}
 	}
 	strings.write_byte(&sb, ']')
 	if !steer && len(r.effort) > 0 {
@@ -700,7 +725,7 @@ codex_server_live_send :: proc(d: ^Daemon, job: ^Daemon_Job, m: ^Live_Msg, busy:
 	r := job.codex
 	if r.turn_open && len(r.turn_id) > 0 {
 		m.key = strings.clone("steer")
-		return cx_send_input(job, "turn/steer", m.text, m.images)
+		return cx_send_input(job, "turn/steer", m.text, m.images, m.audio)
 	}
 	if busy do return false // between turns: the message before this one is starting it
 	return cx_live_start(d, job, m)
@@ -712,7 +737,7 @@ cx_live_start :: proc(d: ^Daemon, job: ^Daemon_Job, m: ^Live_Msg) -> bool {
 	cx_set(&job.codex.model, model_is_cli_default(m.model) ? "" : m.model)
 	cx_set(&job.codex.effort, effort_wire(m.effort))
 	if ti := store_find_thread(&d.state, job.thread_id); ti >= 0 do cx_set(&job.codex.service_tier, speed_wire_for_model(job.codex.model, &d.state.threads[ti]))
-	return cx_send_input(job, "turn/start", m.text, m.images)
+	return cx_send_input(job, "turn/start", m.text, m.images, m.audio)
 }
 
 // Messages the ended turn never read start the next one. Tool steers (`no_resend`) are dropped
@@ -2310,7 +2335,7 @@ codex_server_handoff_write :: proc(sb: ^strings.Builder, j: ^Daemon_Job) {
 	fmt.sbprintf(sb, `,"modes_id":%d,"has_plan_mode":%v,"turn_wait":%v,"prepare_id":%d,"plan_shown":%d`, r.modes_id, r.has_plan_mode, r.turn_wait, r.prepare_id, r.plan_shown)
 	kv := [?][2]string{
 		{"thread_id", r.thread_id}, {"turn_id", r.turn_id}, {"load_sid", r.load_sid}, {"cwd", r.cwd}, {"model", r.model},
-		{"effort", r.effort}, {"prompt", r.prompt}, {"fresh_prompt", r.fresh_prompt}, {"images", r.images}, {"error", r.error},
+		{"effort", r.effort}, {"prompt", r.prompt}, {"fresh_prompt", r.fresh_prompt}, {"images", r.images}, {"audio", r.audio}, {"error", r.error},
 		{"ask_id", r.ask_id}, {"ask_json", r.ask_json}, {"service_tier", r.service_tier},
 		{"plan_effort", r.plan_effort}, {"thread_model", r.thread_model}, {"thread_collab", r.thread_collab},
 		{"approved_plan", r.approved_plan}, {"plan_item", r.plan_item}, {"plan_text", string(r.plan_text[:])},
@@ -2373,7 +2398,7 @@ codex_server_handoff_read :: proc(o: json.Object, j: ^Daemon_Job) {
 	str :: proc(a: json.Object, k: string) -> string { return strings.clone(json_obj_str(a, k, "")) }
 	r.thread_id = str(a, "thread_id"); r.turn_id = str(a, "turn_id"); r.load_sid = str(a, "load_sid")
 	r.cwd = str(a, "cwd"); r.model = str(a, "model"); r.effort = str(a, "effort"); r.prompt = str(a, "prompt")
-	r.fresh_prompt = str(a, "fresh_prompt"); r.images = str(a, "images"); r.error = str(a, "error")
+	r.fresh_prompt = str(a, "fresh_prompt"); r.images = str(a, "images"); r.audio = str(a, "audio"); r.error = str(a, "error")
 	r.ask_id = str(a, "ask_id"); r.ask_json = str(a, "ask_json")
 	r.service_tier = str(a, "service_tier")
 	r.persistent = json_obj_bool(a, "persistent", false)
