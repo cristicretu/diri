@@ -97,6 +97,149 @@ row_pr_shape :: proc(dl: ^Draw_List, cx, cy, p: f32, c: Color) {
 	}
 }
 
+// ── Linked PR indicator & Watch PR client helpers (pr_watch.odin) ────────────
+
+// Status dot color for a linked PR (restrained: communicates pass/fail/pending/review/merged).
+pr_status_dot_color :: proc(state: Pr_State, checks: Pr_Checks_State, review: Pr_Review_State, th: ^Theme) -> Color {
+	switch state {
+	case .Merged: return ws_pr_state_color(.Merged, th)
+	case .Closed: return th.text_muted
+	case .Open, .Draft, .Unknown:
+		if checks == .Failing || review == .Changes_Requested do return rgba_hex(0xEF4444)
+		if checks == .Pending do return rgba_hex(0xF59E0B)
+		if checks == .Passing || review == .Approved do return th.status_active
+		return th.text_muted
+	}
+	return th.text_muted
+}
+
+// Plain-English tooltip summary for a linked PR in the toolbar.
+pr_status_tooltip :: proc(number: int, state: Pr_State, checks: Pr_Checks_State, review: Pr_Review_State, watch: bool, buf: []u8) -> string {
+	detail := ""
+	switch state {
+	case .Merged: detail = "Merged"
+	case .Closed: detail = "Closed"
+	case .Open, .Draft, .Unknown:
+		switch {
+		case checks == .Failing && review == .Changes_Requested: detail = "Checks failing · Changes requested"
+		case checks == .Failing:                                 detail = "Checks failing"
+		case review == .Changes_Requested:                       detail = "Changes requested"
+		case checks == .Pending:                                 detail = "Checks running"
+		case checks == .Passing && review == .Approved:          detail = "Checks passing · Approved"
+		case checks == .Passing:                                 detail = "Checks passing"
+		case review == .Approved:                                detail = "Approved"
+		case state == .Draft:                                    detail = "Draft"
+		case:                                                    detail = "Open"
+		}
+	}
+	if watch && (state == .Open || state == .Draft || state == .Unknown) {
+		return fmt.bprintf(buf, "PR #%d · %s · Watching", number, detail)
+	}
+	return fmt.bprintf(buf, "PR #%d · %s", number, detail)
+}
+
+// Syncs Store_Thread.pr onto Workspace_Inspect_State so popover & toolbar agree immediately.
+pr_watch_sync_inspect :: proc(app: ^App_State) {
+	if app == nil || app.active_agent < 0 || app.active_agent >= app.agent_count do return
+	st := app_store_thread_for_agent(app, app.active_agent)
+	if st == nil || !pr_link_has(&st.pr) do return
+	w := &app.ws_inspect
+	l := &st.pr
+	w.has_pr = true
+	w.pr_number = l.number
+	if len(l.url) > 0 do ws_set(w.pr_url_buf[:], &w.pr_url_len, l.url)
+	if len(l.title) > 0 do ws_set(w.pr_title_buf[:], &w.pr_title_len, l.title)
+	if l.state != .Unknown do w.pr_state = l.state
+	else if w.pr_state == .Unknown do w.pr_state = .Open
+	if len(l.head_sha) > 0 do ws_set(w.pr_head_oid_buf[:], &w.pr_head_oid_len, l.head_sha)
+	if l.checks != .None || l.checks_failed > 0 || l.checks_passed > 0 || l.checks_pending > 0 {
+		w.pr_checks_failed = l.checks_failed
+		w.pr_checks_passed = l.checks_passed
+		w.pr_checks_pend = l.checks_pending
+		if l.checks == .Failing && w.pr_checks_failed == 0 do w.pr_checks_failed = 1
+		if l.checks == .Pending && w.pr_checks_pend == 0 do w.pr_checks_pend = 1
+		if l.checks == .Passing && w.pr_checks_passed == 0 do w.pr_checks_passed = 1
+	}
+	switch l.review {
+	case .Approved:          ws_set(w.pr_review_buf[:], &w.pr_review_len, "APPROVED")
+	case .Changes_Requested: ws_set(w.pr_review_buf[:], &w.pr_review_len, "CHANGES_REQUESTED")
+	case .None:
+	}
+	if pr_link_is_active(l) do w.can_create_pr = false
+}
+
+// Toggles opt-in "Watch PR" for a thread optimistically and notifies the daemon.
+pr_watch_toggle_client :: proc(app: ^App_State, thread_id: string) -> bool {
+	if app == nil || len(thread_id) == 0 do return false
+	ti := store_find_thread(&app.client.state, thread_id)
+	if ti < 0 do return false
+	th := &app.client.state.threads[ti]
+	if !pr_link_is_active(&th.pr) do return false
+	want := !th.pr.watch
+	th.pr.watch = want
+	if want do th.pr.watch_wake_count = 0
+	if daemon_client_connected(&app.client) {
+		sb := strings.builder_make(context.temp_allocator)
+		strings.write_string(&sb, `{"op":"pr_watch_set","thread_id":`)
+		json_write_str(&sb, thread_id)
+		fmt.sbprintf(&sb, `,"watch":%v}}`, want)
+		_ = daemon_client_write_line(&app.client, strings.to_string(sb))
+	}
+	return want
+}
+
+// Active (open/draft) linked PR on a sidebar chat row, or nil when the thread has none.
+row_pr_linked :: proc(app: ^App_State, idx: int) -> ^Thread_PR_Link {
+	if app == nil || idx < 0 || idx >= app.agent_count do return nil
+	st := app_store_thread_for_agent(app, idx)
+	if st == nil || !pr_link_has(&st.pr) || !pr_link_is_active(&st.pr) do return nil
+	return &st.pr
+}
+
+// Quiet, restrained PR indicator at the right end of a sidebar row: `● #1746`.
+// Draws nothing when `pr` is nil; returns the right-edge width reserved so the title ellipsizes cleanly.
+row_pr_linked_draw :: proc(
+	dl: ^Draw_List,
+	pr: ^Thread_PR_Link,
+	r: Rect,
+	mid: f32,
+	th: ^Theme,
+	sm: Size_Metrics,
+	emph, sel_classic: bool,
+) -> f32 {
+	if pr == nil || pr.number <= 0 do return 0
+	nbuf: [20]u8
+	num_str := fmt.bprintf(nbuf[:], "#%d", pr.number)
+	pt := sm.cap_pt
+	num_w := measure_text(num_str, pt, .Mono)
+	dot_d := f32(5.0)
+	dot_gap := f32(5.0)
+	right_pad := f32(10.0)
+
+	total_w := dot_d + dot_gap + num_w
+	x := r.x + r.w - right_pad - total_w
+	if x < r.x + 88 do return 0 // never crowd out a narrow sidebar title
+
+	failing := pr.checks == .Failing || pr.review == .Changes_Requested
+	num_col := sel_classic ? skin_selection_fg(th, true, th.text) : (emph ? th.text_secondary : th.text_muted)
+	if !sel_classic && failing {
+		num_col = rgba_hex(0xEF4444)
+		if !emph {
+			bg := surface_color(th, 0)
+			for k in 0 ..< 3 do num_col[k] += (bg[k] - num_col[k]) * 0.22
+		}
+	}
+	dot_col := sel_classic ? skin_selection_fg(th, true, th.text) : pr_status_dot_color(pr.state, pr.checks, pr.review, th)
+	if !sel_classic && !emph && !failing {
+		bg := surface_color(th, 0)
+		for k in 0 ..< 3 do dot_col[k] += (bg[k] - dot_col[k]) * 0.18
+	}
+
+	draw_rect(dl, Rect{x, mid - dot_d * 0.5, dot_d, dot_d}, dot_col, dot_d * 0.5)
+	draw_text_centered_y(dl, num_str, x + dot_d + dot_gap, r, pt, num_col, .Mono)
+	return right_pad + total_w + 4.0
+}
+
 @(private = "file")
 rp_put :: proc(id: string, states: ..Pr_State, merged_at: f64 = 0) {
 	r := &g_prt[g_prt_count]

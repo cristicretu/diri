@@ -379,7 +379,7 @@ chat_draw_stream :: proc(
 				cy += draw_reply_thinking_row(dl, app, v.ai, model_spec_by_id(live.model_id), rx, cy, rw, false, th, blocked) + 8.0
 				idle_label_tick_seconds() // idle_ticks.odin: "Thinking · 4s" moves once a second
 			}
-			cy += ask_answered_rows(dl, m, rx, cy, rw, th, app.locale, true) // ask_ui.odin
+			cy += ask_answered_rows(dl, m, rx, cy, rw, th, app.locale, true, ZOOM_KEY_CHAT | v.zoom << 40 | u64(mi) << 8 | 0x80) // ask_ui.odin
 			cy += reply_meta_h(r_live || !r_ends) // reserved hover row only on the last reply of a run (msg_header.odin)
 			if !focused {
 			} else if r_ends {
@@ -412,6 +412,7 @@ chat_draw_stream :: proc(
 		f.tool_det_rev = chat_td_rev
 		f.cmd_names_rev = g_cmd_names_rev
 		f.code_font_gen = g_code_font_gen
+		f.ui_font_gen = g_ui_font_gen
 		f.img_gen = chat_img_gen
 		f.ui_rev = g_chat_height_ui_rev
 		f.total_h = cy - base_y

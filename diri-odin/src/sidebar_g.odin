@@ -2144,6 +2144,8 @@ sbg_draw_row :: proc(dl: ^Draw_List, r: Rect, idx: int, m: Sbg_Row_Meta, act: Re
 	} else if pr := row_pr_merged(app, idx); pr != nil && m.section != .Settled && m.section != .Archived {
 		anim |= row_pr_draw(dl, pr, r.x + r.w - SBG_SLOT_DOT_INSET, mid, th, emph) // row_pr.odin
 		slot_w = SBG_SLOT_DOT_INSET + 8
+	} else if lpr := row_pr_linked(app, idx); lpr != nil && m.section != .Settled && m.section != .Archived {
+		slot_w = row_pr_linked_draw(dl, lpr, r, mid, th, sm, emph, sel_classic) // row_pr.odin
 	} else if m.section == .Settled && m.depth == 0 && a.group >= 0 {
 		sbg_draw_tile(dl, app, a.group, r.x + r.w - SBG_SLOT_DOT_INSET, mid, th, 0.8)
 		slot_w = SBG_SLOT_DOT_INSET + 8

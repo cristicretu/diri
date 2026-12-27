@@ -21,23 +21,28 @@ package diri
 // text, before it would land in the composer (ask_ui_handle_text), and only while the composer is
 // empty. One card owns the keys (ask_keys_owner); only that card shows its numbers.
 
+import "base:runtime"
 import "core:fmt"
 import "core:strings"
 import "core:sync"
 import "core:testing"
 
 ASK_UI_ADVANCE_DELAY :: 0.2 // auto-advance after a single-select pick
+ASK_UI_SAVED_MAX     :: 16
 
 Ask_UI :: struct {
 	key_buf:    [160]u8, // thread id + request id the state belongs to
 	key_len:    int,
 	q_index:    int,
 	selected:   [ASK_MAX_QUESTIONS]u32, // option bitmask per question
-	custom:     [ASK_MAX_QUESTIONS]string, // free-text answer per question (heap)
-	typed:      [ASK_MAX_QUESTIONS]string, // typed for a question not on screen, not sent (heap)
+	custom:     [ASK_MAX_QUESTIONS]string, // free-text answer per question (heap; exported inline refs)
+	typed:      [ASK_MAX_QUESTIONS]string, // typed for a question not on screen, not sent (heap; exported inline refs)
+	atts:       [ASK_MAX_QUESTIONS][dynamic]string, // committed attachments per question (heap)
+	typed_atts: [ASK_MAX_QUESTIONS][dynamic]string, // unsent draft attachments per question (heap)
 	shown:      string, // what the card put in the composer (heap); "" = nothing
-	mine:       bool, // the composer's text is the card's: it was empty since the card came or other text was put in it
-	restore:    bool, // the question's text is not in the composer: put it back once that is empty
+	shown_atts: bool,   // true when the card placed attachments in the composer
+	mine:       bool, // the composer's text/attachments are the card's: it was empty since the card came or other text was put in it
+	restore:    bool, // the question's text/attachments are not in the composer: put them back once that is empty
 	anim:       FF_Ask_Anim, // Fluid_Hover + submit arrow springs + keyboard highlight
 	advance_at: f64, // elapsed_sec deadline of a pending auto-advance; 0 = none
 	sent:       bool,
@@ -45,21 +50,184 @@ Ask_UI :: struct {
 	room:       f32, // from the top of the chat to what the cards sit on, this frame (0 = not known)
 }
 
+Ask_UI_Saved :: struct {
+	key:        string,
+	q_index:    int,
+	selected:   [ASK_MAX_QUESTIONS]u32,
+	custom:     [ASK_MAX_QUESTIONS]string,
+	typed:      [ASK_MAX_QUESTIONS]string,
+	atts:       [ASK_MAX_QUESTIONS][dynamic]string,
+	typed_atts: [ASK_MAX_QUESTIONS][dynamic]string,
+	mine:       bool,
+	restore:    bool,
+}
+
 ASK_UI_MAX_SHARE :: f32(0.6) // of the room above the composer: the rest shows what the question is about
 
 g_ask_ui: Ask_UI
+@(private = "file")
+g_ask_saved: [dynamic]Ask_UI_Saved
+
+@(private = "file")
+ask_att_clear :: proc(dst: ^[dynamic]string) {
+	h := runtime.heap_allocator()
+	for p in dst do delete(p, h)
+	clear(dst)
+}
+
+@(private = "file")
+ask_att_destroy :: proc(dst: ^[dynamic]string) {
+	h := runtime.heap_allocator()
+	for p in dst do delete(p, h)
+	delete(dst^)
+	dst^ = nil
+}
+
+@(private = "file")
+ask_att_replace :: proc(dst: ^[dynamic]string, src: []string) {
+	ask_att_clear(dst)
+	if len(src) == 0 do return
+	h := runtime.heap_allocator()
+	if dst^ == nil do dst^ = make([dynamic]string, 0, len(src), h)
+	for p in src do if len(p) > 0 do append(dst, strings.clone(p, h))
+}
+
+@(private = "file")
+ask_att_equal :: proc(a: []string, b: []string) -> bool {
+	if len(a) != len(b) do return false
+	for p, i in a do if p != b[i] do return false
+	return true
+}
+
+@(private = "file")
+ask_saved_destroy :: proc(s: ^Ask_UI_Saved) {
+	h := runtime.heap_allocator()
+	delete(s.key, h)
+	for &c in s.custom {
+		delete(c, h)
+		c = ""
+	}
+	for &c in s.typed {
+		delete(c, h)
+		c = ""
+	}
+	for &a in s.atts do ask_att_destroy(&a)
+	for &a in s.typed_atts do ask_att_destroy(&a)
+	s^ = {}
+}
+
+ask_ui_saved_clear_all :: proc() {
+	for &s in g_ask_saved do ask_saved_destroy(&s)
+	delete(g_ask_saved)
+	g_ask_saved = nil
+}
+
+@(private = "file")
+ask_ui_saved_drop_key :: proc(key: string) {
+	if len(key) == 0 do return
+	#reverse for &s, i in g_ask_saved {
+		if s.key == key {
+			ask_saved_destroy(&s)
+			ordered_remove(&g_ask_saved, i)
+		}
+	}
+}
+
+@(private = "file")
+ask_ui_saved_drop_thread :: proc(thread_id: string, keep_req_id := "") {
+	if len(thread_id) == 0 do return
+	#reverse for &s, i in g_ask_saved {
+		if len(s.key) > len(thread_id) && s.key[len(thread_id)] == '|' && strings.has_prefix(s.key, thread_id) {
+			if len(keep_req_id) > 0 && s.key[len(thread_id) + 1:] == keep_req_id do continue
+			ask_saved_destroy(&s)
+			ordered_remove(&g_ask_saved, i)
+		}
+	}
+}
+
+@(private = "file")
+ask_ui_has_draft_state :: proc(u: ^Ask_UI) -> bool {
+	if u.q_index > 0 do return true
+	for m in u.selected do if m != 0 do return true
+	for c in u.custom do if len(c) > 0 do return true
+	for c in u.typed do if len(c) > 0 do return true
+	for a in u.atts do if len(a) > 0 do return true
+	for a in u.typed_atts do if len(a) > 0 do return true
+	return false
+}
+
+@(private = "file")
+ask_ui_save_current :: proc(u: ^Ask_UI) {
+	if u.key_len == 0 || u.sent || !ask_ui_has_draft_state(u) do return
+	key := string(u.key_buf[:u.key_len])
+	ask_ui_saved_drop_key(key)
+	h := runtime.heap_allocator()
+	if g_ask_saved == nil do g_ask_saved = make([dynamic]Ask_UI_Saved, 0, 4, h)
+	if len(g_ask_saved) >= ASK_UI_SAVED_MAX {
+		ask_saved_destroy(&g_ask_saved[0])
+		ordered_remove(&g_ask_saved, 0)
+	}
+	append(&g_ask_saved, Ask_UI_Saved{})
+	dst := &g_ask_saved[len(g_ask_saved) - 1]
+	dst.key = strings.clone(key, h)
+	dst.q_index = u.q_index
+	dst.selected = u.selected
+	dst.mine = u.mine
+	dst.restore = u.restore
+	for i in 0 ..< ASK_MAX_QUESTIONS {
+		if len(u.custom[i]) > 0 do dst.custom[i] = strings.clone(u.custom[i], h)
+		if len(u.typed[i]) > 0 do dst.typed[i] = strings.clone(u.typed[i], h)
+		ask_att_replace(&dst.atts[i], u.atts[i][:])
+		ask_att_replace(&dst.typed_atts[i], u.typed_atts[i][:])
+	}
+}
+
+@(private = "file")
+ask_ui_restore_saved :: proc(u: ^Ask_UI, key: string) -> bool {
+	for &s, i in g_ask_saved {
+		if s.key != key do continue
+		u.q_index = s.q_index
+		u.selected = s.selected
+		u.mine = s.mine
+		u.restore = s.restore
+		for qi in 0 ..< ASK_MAX_QUESTIONS {
+			u.custom[qi] = s.custom[qi]
+			s.custom[qi] = ""
+			u.typed[qi] = s.typed[qi]
+			s.typed[qi] = ""
+			u.atts[qi] = s.atts[qi]
+			s.atts[qi] = nil
+			u.typed_atts[qi] = s.typed_atts[qi]
+			s.typed_atts[qi] = nil
+		}
+		if len(u.typed[clamp(u.q_index, 0, ASK_MAX_QUESTIONS - 1)]) > 0 ||
+		   len(u.typed_atts[clamp(u.q_index, 0, ASK_MAX_QUESTIONS - 1)]) > 0 ||
+		   len(u.custom[clamp(u.q_index, 0, ASK_MAX_QUESTIONS - 1)]) > 0 ||
+		   len(u.atts[clamp(u.q_index, 0, ASK_MAX_QUESTIONS - 1)]) > 0 {
+			u.restore = true
+		}
+		ask_saved_destroy(&s)
+		ordered_remove(&g_ask_saved, i)
+		return true
+	}
+	return false
+}
 
 ask_ui_reset :: proc(u: ^Ask_UI) {
+	h := runtime.heap_allocator()
 	for &c in u.custom {
-		delete(c)
+		delete(c, h)
 		c = ""
 	}
 	for &c in u.typed {
-		delete(c)
+		delete(c, h)
 		c = ""
 	}
-	delete(u.shown)
+	for &a in u.atts do ask_att_destroy(&a)
+	for &a in u.typed_atts do ask_att_destroy(&a)
+	delete(u.shown, h)
 	u.shown = ""
+	u.shown_atts = false
 	u.mine, u.restore = false, false
 	u.q_index = 0
 	u.selected = {}
@@ -68,14 +236,19 @@ ask_ui_reset :: proc(u: ^Ask_UI) {
 	u.sent = false
 }
 
-// Binds the UI state to the thread's current request; a new request starts fresh.
+// Binds the UI state to the thread's current request; switches preserve per-request drafts across threads.
 ask_ui_bind :: proc(u: ^Ask_UI, thread_id: string, p: ^Pending_Ask) {
 	kb: [160]u8
 	k := fmt.bprintf(kb[:], "%s|%s", thread_id, p.id)
 	if k == string(u.key_buf[:u.key_len]) do return
+	if u == &g_ask_ui {
+		ask_ui_save_current(u)
+		ask_ui_saved_drop_thread(thread_id, p.id)
+	}
 	ask_ui_reset(u)
 	n := copy(u.key_buf[:], k)
 	u.key_len = n
+	if u == &g_ask_ui do _ = ask_ui_restore_saved(u, k)
 }
 
 @(private = "file")
@@ -84,46 +257,81 @@ ask_ui_for_thread :: proc(u: ^Ask_UI, thread_id: string) -> bool {
 	return len(k) > len(thread_id) && k[len(thread_id)] == '|' && strings.has_prefix(k, thread_id)
 }
 
-// The composer holds `thread_id`'s words (thread_drafts.odin), and no image the card would split up.
+// The composer holds `thread_id`'s words and attachments (thread_drafts.odin).
 @(private = "file")
 ask_ui_composer_is :: proc(app: ^App_State, thread_id: string) -> bool {
 	b := &app.thread_drafts.bound
-	return string(b.buf[:b.len]) == thread_id && !inline_has_tok(field_str(&app.composer_field))
+	return string(b.buf[:b.len]) == thread_id
+}
+
+@(private = "file")
+ask_composer_empty :: proc(app: ^App_State) -> bool {
+	return len(strings.trim_space(field_str(&app.composer_field))) == 0 && len(app.composer_attachments) == 0
 }
 
 // The card went away or another request replaced it: what it put in the composer goes too.
 @(private = "file")
 ask_ui_release :: proc(app: ^App_State, thread_id: string) {
 	u := &g_ask_ui
+	ask_ui_saved_drop_thread(thread_id)
 	if !ask_ui_for_thread(u, thread_id) do return
 	u.restore = false
-	if len(u.shown) == 0 do return
-	if ask_ui_composer_is(app, thread_id) do field_clear(&app.composer_field)
-	delete(u.shown)
+	holds := !u.sent && (len(u.shown) > 0 || u.shown_atts || (u.mine && !ask_composer_empty(app)))
+	u.mine = false
+	if !holds do return
+	if ask_ui_composer_is(app, thread_id) {
+		field_clear(&app.composer_field)
+		composer_clear_attachments(app)
+	}
+	delete(u.shown, runtime.heap_allocator())
 	u.shown = ""
+	u.shown_atts = false
 }
 
-// Puts what question `qi` has in the composer, caret at the end: text typed for it but not sent,
-// else its typed answer.
+// Puts what question `qi` has in the composer, caret at the end: text/attachments drafted for it
+// but not sent, else its committed answer and attachments.
 @(private = "file")
 ask_ui_put :: proc(app: ^App_State, u: ^Ask_UI, qi: int) {
-	t := len(u.typed[qi]) > 0 ? u.typed[qi] : strings.trim_space(u.custom[qi])
-	if len(t) == 0 do return
-	_ = field_append_text(&app.composer_field, t, true)
-	u.shown = strings.clone(t)
-	delete(u.typed[qi]) // in the composer now
+	has_typed := len(u.typed[qi]) > 0 || len(u.typed_atts[qi]) > 0
+	t := has_typed ? u.typed[qi] : strings.trim_space(u.custom[qi])
+	atts := has_typed ? u.typed_atts[qi][:] : u.atts[qi][:]
+	if len(t) == 0 && len(atts) == 0 do return
+	h := runtime.heap_allocator()
+	if len(atts) > 0 {
+		composer_load_prompt(app, t, atts)
+	} else {
+		_ = field_append_text(&app.composer_field, t, true)
+	}
+	delete(u.shown, h)
+	u.shown = strings.clone(t, h)
+	u.shown_atts = len(atts) > 0
+	delete(u.typed[qi], h) // in the composer now
 	u.typed[qi] = ""
+	ask_att_clear(&u.typed_atts[qi])
 }
 
-// Takes the composer's text out and keeps it with question `qi`, unless it is that question's answer.
+// Takes the composer's text and attachments out and keeps them with question `qi`, unless they
+// match that question's already committed answer and attachments.
 @(private = "file")
 ask_ui_take :: proc(app: ^App_State, u: ^Ask_UI, qi: int) {
-	cur := strings.trim_space(field_str(&app.composer_field))
-	delete(u.typed[qi])
-	u.typed[qi] = cur != strings.trim_space(u.custom[qi]) ? strings.clone(cur) : ""
+	if inline_has_tok(field_str(&app.composer_field)) || len(app.composer_attachments) > 0 {
+		composer_inline_sync(app)
+	}
+	h := runtime.heap_allocator()
+	cur := strings.trim_space(composer_inline_export(app, field_str(&app.composer_field)))
+	same := cur == strings.trim_space(u.custom[qi]) && ask_att_equal(app.composer_attachments[:], u.atts[qi][:])
+	delete(u.typed[qi], h)
+	u.typed[qi] = !same && len(cur) > 0 ? strings.clone(cur, h) : ""
+	if !same {
+		ask_att_replace(&u.typed_atts[qi], app.composer_attachments[:])
+	} else {
+		ask_att_clear(&u.typed_atts[qi])
+	}
 	field_clear(&app.composer_field)
-	delete(u.shown)
+	composer_clear_attachments(app)
+	delete(u.shown, h)
 	u.shown = ""
+	u.shown_atts = false
 }
 
 // What is in the composer for the question on screen. "" when the text there is not the card's, or
@@ -131,7 +339,13 @@ ask_ui_take :: proc(app: ^App_State, u: ^Ask_UI, qi: int) {
 ask_ui_words :: proc(app: ^App_State, live: ^Store_Thread) -> string {
 	if !g_ask_ui.mine || !ask_ui_composer_is(app, live.id) do return ""
 	if _, a := approval_ui_pending(app); a != nil do return ""
-	return strings.trim_space(field_str(&app.composer_field))
+	return strings.trim_space(composer_inline_export(app, field_str(&app.composer_field)))
+}
+
+ask_ui_has_composer_atts :: proc(app: ^App_State, live: ^Store_Thread) -> bool {
+	if !g_ask_ui.mine || !ask_ui_composer_is(app, live.id) do return false
+	if _, a := approval_ui_pending(app); a != nil do return false
+	return len(app.composer_attachments) > 0
 }
 
 // Before other text is put in the composer (a queued message to edit, a stashed prompt): that text
@@ -140,41 +354,50 @@ ask_ui_composer_taken :: proc(app: ^App_State) {
 	u := &g_ask_ui
 	live := app_active_store_thread(app)
 	if live == nil || !u.mine || u.sent || !ask_ui_for_thread(u, live.id) do return
-	if len(ask_ui_words(app, live)) > 0 do ask_ui_take(app, u, clamp(u.q_index, 0, ASK_MAX_QUESTIONS - 1))
-	delete(u.shown)
+	if len(ask_ui_words(app, live)) > 0 || ask_ui_has_composer_atts(app, live) {
+		ask_ui_take(app, u, clamp(u.q_index, 0, ASK_MAX_QUESTIONS - 1))
+	}
+	delete(u.shown, runtime.heap_allocator())
 	u.shown = ""
+	u.shown_atts = false
 	u.mine, u.restore = false, true
 }
 
 // The composer as the card sees it, before anything acts on it.
 @(private = "file")
 ask_ui_sync :: proc(app: ^App_State, u: ^Ask_UI, live: ^Store_Thread, p: ^Pending_Ask) {
-	if !ask_ui_composer_is(app, live.id) || len(strings.trim_space(field_str(&app.composer_field))) > 0 do return
+	if !ask_ui_composer_is(app, live.id) || !ask_composer_empty(app) do return
 	u.mine = true
 	qi := clamp(u.q_index, 0, len(p.questions) - 1)
-	if len(u.shown) > 0 { // emptied by hand: the question has no typed answer now
-		delete(u.custom[qi])
+	if len(u.shown) > 0 || u.shown_atts { // emptied by hand: the question has no typed answer or attachments now
+		h := runtime.heap_allocator()
+		delete(u.custom[qi], h)
 		u.custom[qi] = ""
-		delete(u.typed[qi])
+		delete(u.typed[qi], h)
 		u.typed[qi] = ""
-		delete(u.shown)
+		ask_att_clear(&u.atts[qi])
+		ask_att_clear(&u.typed_atts[qi])
+		delete(u.shown, h)
 		u.shown = ""
+		u.shown_atts = false
 	}
 	if u.restore {
 		u.restore = false
 		field_clear(&app.composer_field)
+		composer_clear_attachments(app)
 		ask_ui_put(app, u, qi)
 	}
 }
 
-// The composer's text under `key` is the card's (thread_drafts.odin keeps it out of the draft).
+// The composer's text/attachments under `key` belong to the card (thread_drafts.odin keeps them out of the draft).
 ask_ui_holds_composer :: proc(app: ^App_State, key: string) -> bool {
 	u := &g_ask_ui
-	return len(u.shown) > 0 && !u.sent && ask_ui_for_thread(u, key) && ask_ui_composer_is(app, key)
+	if u.sent || u.restore || !ask_ui_for_thread(u, key) || !ask_ui_composer_is(app, key) do return false
+	return len(u.shown) > 0 || u.shown_atts || (u.mine && !ask_composer_empty(app))
 }
 
-// Before the composer is put away under `key` (thread_drafts.odin): the card's text stays with the
-// card and comes back with the chat.
+// Before the composer is put away under `key` (thread_drafts.odin): the card's text and attachments
+// stay with the card and come back with the chat.
 ask_ui_composer_leave :: proc(app: ^App_State, key: string) {
 	u := &g_ask_ui
 	if !ask_ui_holds_composer(app, key) do return
@@ -182,8 +405,8 @@ ask_ui_composer_leave :: proc(app: ^App_State, key: string) {
 	u.restore = true
 }
 
-// Shows question `to`: the composer's text stays with the question it was typed for. `carry`: it was
-// typed while a pick was about to move on, so it is for `to`.
+// Shows question `to`: the composer's text and attachments stay with the question they were made for.
+// `carry`: they were typed while a pick was about to move on, so they are for `to`.
 @(private = "file")
 ask_ui_goto :: proc(app: ^App_State, live: ^Store_Thread, p: ^Pending_Ask, to: int, carry := false) {
 	u := &g_ask_ui
@@ -193,40 +416,66 @@ ask_ui_goto :: proc(app: ^App_State, live: ^Store_Thread, p: ^Pending_Ask, to: i
 	u.advance_at = 0
 	_, appr := approval_ui_pending(app)
 	if !u.mine || appr != nil || !ask_ui_composer_is(app, live.id) {
-		delete(u.shown)
+		delete(u.shown, runtime.heap_allocator())
 		u.shown = ""
+		u.shown_atts = false
 		u.restore = true
 		return
 	}
 	u.restore = false
 	if carry {
-		if len(u.typed[to]) == 0 && len(u.custom[to]) == 0 do return
-		typed := strings.clone(field_str(&app.composer_field), context.temp_allocator)
+		if len(u.typed[to]) == 0 && len(u.custom[to]) == 0 && len(u.typed_atts[to]) == 0 && len(u.atts[to]) == 0 do return
+		if inline_has_tok(field_str(&app.composer_field)) || len(app.composer_attachments) > 0 do composer_inline_sync(app)
+		typed := strings.clone(composer_inline_export(app, field_str(&app.composer_field)), context.temp_allocator)
+		carried_atts := make([dynamic]string, 0, len(app.composer_attachments), context.temp_allocator)
+		for a in app.composer_attachments do append(&carried_atts, strings.clone(a, context.temp_allocator))
 		field_clear(&app.composer_field)
+		composer_clear_attachments(app)
 		ask_ui_put(app, u, to)
-		_ = field_append_text(&app.composer_field, typed, true)
+		for a in carried_atts do _ = composer_add_attachment(app, a, false)
+		if len(typed) > 0 do _ = field_append_text(&app.composer_field, typed, true)
 		return
 	}
 	ask_ui_take(app, u, from)
 	ask_ui_put(app, u, to)
 }
 
-// Next or ⌘↵ on a multiple-choice question: the box is part of the answer. An answer shown again is
-// replaced by it as edited; new words follow the picks.
+// Next or ⌘↵ on a multiple-choice question: the box (words and/or attachments) is part of the
+// answer. An answer shown again is replaced by it as edited; new words follow the picks; attachments
+// alone supplement the picked options.
 @(private = "file")
 ask_ui_commit_words :: proc(app: ^App_State, live: ^Store_Thread, p: ^Pending_Ask, qi: int) {
 	u := &g_ask_ui
-	words := ask_ui_words(app, live)
-	if len(words) == 0 do return
-	picks := len(strings.trim_space(u.custom[qi])) == 0 ? ask_ui_answer_for(u, &p.questions[qi], qi) : ""
-	answer := len(picks) > 0 ? strings.concatenate({picks, ", ", words}) : strings.clone(words)
-	delete(u.custom[qi])
-	u.custom[qi] = answer
-	u.selected[qi] = 0
+	if !u.mine || !ask_ui_composer_is(app, live.id) do return
+	if _, a := approval_ui_pending(app); a != nil do return
+	if inline_has_tok(field_str(&app.composer_field)) || len(app.composer_attachments) > 0 {
+		composer_inline_sync(app)
+	}
+	has_atts := len(app.composer_attachments) > 0
+	words := strings.trim_space(composer_inline_export(app, field_str(&app.composer_field)))
+	if len(words) == 0 && !has_atts do return
+	h := runtime.heap_allocator()
+	only_atts := has_atts && (len(words) == 0 || text_only_atts(words, app.composer_attachments[:]))
+	if has_atts {
+		ask_att_replace(&u.atts[qi], app.composer_attachments[:])
+	} else {
+		ask_att_clear(&u.atts[qi])
+	}
+	if !only_atts && len(words) > 0 {
+		picks := len(strings.trim_space(u.custom[qi])) == 0 ? ask_ui_answer_for(u, &p.questions[qi], qi) : ""
+		answer := len(picks) > 0 ? strings.concatenate({picks, ", ", words}, h) : strings.clone(words, h)
+		delete(u.custom[qi], h)
+		u.custom[qi] = answer
+		u.selected[qi] = 0
+	} else if u.selected[qi] == 0 && len(words) > 0 {
+		delete(u.custom[qi], h)
+		u.custom[qi] = strings.clone(words, h)
+	}
 	ask_ui_take(app, u, qi)
-	delete(u.typed[qi])
+	delete(u.typed[qi], h)
 	u.typed[qi] = ""
-	ask_ui_put(app, u, qi) // the whole answer, in case it cannot be sent yet
+	ask_att_clear(&u.typed_atts[qi])
+	ask_ui_put(app, u, qi) // the whole answer (and attachments), in case it cannot be sent yet
 }
 
 // The active chat's open question, if the card should show.
@@ -263,7 +512,7 @@ ask_ui_answer_for :: proc(u: ^Ask_UI, q: ^Agent_Question, qi: int, allocator := 
 	return strings.to_string(sb)
 }
 
-daemon_client_ask_answer :: proc(c: ^Daemon_Client, thread_id, id: string, answers: []string) -> bool {
+daemon_client_ask_answer :: proc(c: ^Daemon_Client, thread_id, id: string, answers: []string, attachments: [][]string = nil) -> bool {
 	sb: strings.Builder
 	strings.builder_init(&sb, context.temp_allocator)
 	strings.write_string(&sb, `{"op":"ask_answer","thread_id":`)
@@ -275,7 +524,23 @@ daemon_client_ask_answer :: proc(c: ^Daemon_Client, thread_id, id: string, answe
 		if i > 0 do strings.write_byte(&sb, ',')
 		json_write_str(&sb, a)
 	}
-	strings.write_string(&sb, `]}`)
+	strings.write_byte(&sb, ']')
+	has_any_att := false
+	for group in attachments do if len(group) > 0 { has_any_att = true; break }
+	if has_any_att {
+		strings.write_string(&sb, `,"attachments":[`)
+		for group, i in attachments {
+			if i > 0 do strings.write_byte(&sb, ',')
+			strings.write_byte(&sb, '[')
+			for p, j in group {
+				if j > 0 do strings.write_byte(&sb, ',')
+				json_write_str(&sb, p)
+			}
+			strings.write_byte(&sb, ']')
+		}
+		strings.write_byte(&sb, ']')
+	}
+	strings.write_byte(&sb, '}')
 	return daemon_client_write_line(c, strings.to_string(sb))
 }
 
@@ -291,34 +556,53 @@ daemon_client_ask_dismiss :: proc(c: ^Daemon_Client, thread_id, id: string) -> b
 }
 
 @(private = "file")
+ask_ui_has_answer :: proc(u: ^Ask_UI, q: ^Agent_Question, qi: int) -> bool {
+	return len(ask_ui_answer_for(u, q, qi)) > 0 || (qi < len(u.atts) && len(u.atts[qi]) > 0)
+}
+
+@(private = "file")
 ask_ui_submit :: proc(app: ^App_State, live: ^Store_Thread, p: ^Pending_Ask) {
 	u := &g_ask_ui
 	answers := make([]string, len(p.questions), context.temp_allocator)
-	for &q, qi in p.questions do answers[qi] = ask_ui_answer_for(u, &q, qi)
+	atts := make([][]string, len(p.questions), context.temp_allocator)
+	for &q, qi in p.questions {
+		answers[qi] = ask_ui_answer_for(u, &q, qi)
+		if qi < len(u.atts) do atts[qi] = u.atts[qi][:]
+	}
 	u.advance_at = 0
 	// Hidden only once the answer is on its way: offline, the card stays to be answered again.
-	if daemon_client_connected(&app.client) && daemon_client_ask_answer(&app.client, live.id, p.id, answers) {
+	if daemon_client_connected(&app.client) && daemon_client_ask_answer(&app.client, live.id, p.id, answers, atts) {
 		ask_ui_release(app, live.id)
 		u.sent = true
-		// Words typed for a question that was answered with a pick were not sent: they are not lost.
+		// Words and attachments drafted for a question that was answered with a pick were not sent: they are not lost.
 		f := &app.composer_field
 		for w, qi in u.typed {
-			if len(w) == 0 || len(u.custom[qi]) > 0 do continue
-			f.cursor, f.sel_anchor = f.len, -1
-			if f.len > 0 do _ = field_append_text(f, "\n", true)
-			_ = field_append_text(f, w, true)
+			if len(u.custom[qi]) > 0 do continue
+			has_w := len(w) > 0
+			has_a := len(u.typed_atts[qi]) > 0 && len(u.atts[qi]) == 0
+			if !has_w && !has_a do continue
+			if has_a && f.len == 0 && len(app.composer_attachments) == 0 {
+				composer_load_prompt(app, w, u.typed_atts[qi][:])
+				continue
+			}
+			if has_a do for a in u.typed_atts[qi] do _ = composer_add_attachment(app, a, false)
+			if has_w {
+				f.cursor, f.sel_anchor = f.len, -1
+				if f.len > 0 do _ = field_append_text(f, "\n", true)
+				_ = field_append_text(f, w, true)
+			}
 		}
-	} else if app.composer_field.len == 0 {
-		u.restore = true // the card stays, and so do the words
+	} else if ask_composer_empty(app) {
+		u.restore = true // the card stays, and so do the words and attachments
 	}
 }
 
-// Next question, or submit after the last one. Needs an answer for the current question.
+// Next question, or submit after the last one. Needs an answer (text, option, or attachment) for the current question.
 ask_ui_advance :: proc(app: ^App_State, live: ^Store_Thread, p: ^Pending_Ask, carry := false) -> bool {
 	u := &g_ask_ui
 	u.advance_at = 0
 	qi := clamp(u.q_index, 0, len(p.questions) - 1)
-	if len(ask_ui_answer_for(u, &p.questions[qi], qi)) == 0 do return false
+	if !ask_ui_has_answer(u, &p.questions[qi], qi) do return false
 	if qi < len(p.questions) - 1 {
 		ask_ui_goto(app, live, p, qi + 1, carry)
 		return true
@@ -332,16 +616,36 @@ ask_ui_pick :: proc(app: ^App_State, live: ^Store_Thread, p: ^Pending_Ask, oi: i
 	qi := clamp(u.q_index, 0, len(p.questions) - 1)
 	q := &p.questions[qi]
 	if oi < 0 || oi >= len(q.options) || oi >= 32 do return
+	h := runtime.heap_allocator()
 	if len(strings.trim_space(u.custom[qi])) > 0 {
-		delete(u.custom[qi])
+		delete(u.custom[qi], h)
 		u.custom[qi] = ""
-		if len(u.shown) > 0 && ask_ui_composer_is(app, live.id) { // the typed answer it showed goes with it
+		ask_att_clear(&u.atts[qi])
+		if (len(u.shown) > 0 || u.shown_atts) && ask_ui_composer_is(app, live.id) { // the typed answer it showed goes with it
 			field_clear(&app.composer_field)
-			delete(u.shown)
+			composer_clear_attachments(app)
+			delete(u.shown, h)
 			u.shown = ""
+			u.shown_atts = false
 		}
-	} else if !q.multi_select && u.advance_at <= 0 && len(ask_ui_words(app, live)) > 0 {
-		ask_ui_take(app, u, qi) // not sent: kept with this question. What is typed from here on is for the next.
+	} else if !q.multi_select && u.advance_at <= 0 {
+		has_atts := ask_ui_has_composer_atts(app, live)
+		words := ask_ui_words(app, live)
+		if has_atts && (len(words) == 0 || text_only_atts(words, app.composer_attachments[:]) || p.provider == "acp") {
+			// Supplement the picked option with the attached files/images.
+			if inline_has_tok(field_str(&app.composer_field)) || len(app.composer_attachments) > 0 do composer_inline_sync(app)
+			ask_att_replace(&u.atts[qi], app.composer_attachments[:])
+			field_clear(&app.composer_field)
+			composer_clear_attachments(app)
+			delete(u.shown, h)
+			u.shown = ""
+			u.shown_atts = false
+			delete(u.typed[qi], h)
+			u.typed[qi] = ""
+			ask_att_clear(&u.typed_atts[qi])
+		} else if len(words) > 0 || has_atts {
+			ask_ui_take(app, u, qi) // not sent: kept with this question. What is typed from here on is for the next.
+		}
 	}
 	u.anim.highlight = oi
 	if q.multi_select {
@@ -372,22 +676,44 @@ ask_ui_tick :: proc(app: ^App_State) -> bool {
 	return u.advance_at > 0
 }
 
-// Composer submit while a question is open: the text answers the current question.
-ask_ui_intercept_submit :: proc(app: ^App_State, text: string) -> bool {
+// Composer submit while a question is open: the text (and any attached files) answers the current question.
+ask_ui_intercept_submit :: proc(app: ^App_State, text: string, raw_with_paths := "") -> bool {
 	if cgo_sending() do return false // composer_go.odin
-	if approval_ui_intercept_submit(app, text) do return true // approvals_ui.odin
+	if approval_ui_intercept_submit(app, len(raw_with_paths) > 0 ? raw_with_paths : text) do return true // approvals_ui.odin
 	live, p := ask_ui_pending(app)
 	if p == nil do return false
 	tr_txt := strings.trim_space(text)
-	if len(tr_txt) == 0 do return true
+	has_atts := len(app.composer_attachments) > 0
+	if len(tr_txt) == 0 && !has_atts do return true
 	u := &g_ask_ui
 	qi := clamp(u.q_index, 0, len(p.questions) - 1)
+	h := runtime.heap_allocator()
 	if p.provider == "acp" {
-		// `agy` interaction_* prompts accept only one of the offered optionIds, not free text.
+		// `agy` interaction_* prompts accept only one of the offered optionIds, optionally supplemented by attachments.
 		q := &p.questions[qi]
+		clean := tr_txt
+		if has_atts {
+			// Strip inline attachment refs like "[Image 1]" when matching an option label.
+			sb := strings.builder_make(context.temp_allocator)
+			pos := 0
+			ref, ok := inline_ref_next(tr_txt, 0, app.composer_attachments[:])
+			for ok {
+				strings.write_string(&sb, tr_txt[pos:ref.at])
+				pos = ref.end
+				ref, ok = inline_ref_next(tr_txt, pos, app.composer_attachments[:])
+			}
+			strings.write_string(&sb, tr_txt[pos:])
+			clean = strings.trim_space(strings.to_string(sb))
+		}
 		for &o, oi in q.options {
-			if strings.equal_fold(strings.trim_space(o.label), tr_txt) {
+			if strings.equal_fold(strings.trim_space(o.label), clean) {
+				if has_atts do ask_att_replace(&u.atts[qi], app.composer_attachments[:])
+				else do ask_att_clear(&u.atts[qi])
 				field_clear(&app.composer_field)
+				composer_clear_attachments(app)
+				delete(u.shown, h)
+				u.shown = ""
+				u.shown_atts = false
 				ask_ui_pick(app, live, p, oi)
 				_ = ask_ui_advance(app, live, p)
 				return true
@@ -395,15 +721,23 @@ ask_ui_intercept_submit :: proc(app: ^App_State, text: string) -> bool {
 		}
 		return false
 	}
-	delete(u.custom[qi])
-	u.custom[qi] = strings.clone(tr_txt)
+	delete(u.custom[qi], h)
+	u.custom[qi] = strings.clone(tr_txt, h)
+	if has_atts {
+		ask_att_replace(&u.atts[qi], app.composer_attachments[:])
+	} else {
+		ask_att_clear(&u.atts[qi])
+	}
 	u.selected[qi] = 0
-	delete(u.typed[qi])
+	delete(u.typed[qi], h)
 	u.typed[qi] = ""
-	delete(u.shown)
+	ask_att_clear(&u.typed_atts[qi])
+	delete(u.shown, h)
 	u.shown = ""
+	u.shown_atts = false
 	u.restore = false
 	field_clear(&app.composer_field)
+	composer_clear_attachments(app)
 	_ = ask_ui_advance(app, live, p)
 	return true
 }
@@ -433,13 +767,13 @@ ask_ui_handle_key :: proc(app: ^App_State, ev: Event) -> bool {
 	// ⌘↵ / Ctrl+↵ commits multi-select from anywhere in the chat.
 	if ev.key == .Enter && (ev.mods & (MOD_CMD | MOD_CTRL)) != 0 && (ev.mods & MOD_ALT) == 0 && q.multi_select {
 		ask_ui_commit_words(app, live, p, qi)
-		if len(ask_ui_answer_for(u, q, qi)) > 0 {
+		if ask_ui_has_answer(u, q, qi) {
 			_ = ask_ui_advance(app, live, p)
 			return true
 		}
 	}
 	if (ev.mods & (MOD_CMD | MOD_CTRL | MOD_ALT)) != 0 do return false
-	empty := app.composer_field.len == 0
+	empty := ask_composer_empty(app)
 	#partial switch ev.key {
 	case .Escape:
 		ask_ui_dismiss(app, live, p)
@@ -460,7 +794,7 @@ ask_ui_handle_key :: proc(app: ^App_State, ev: Event) -> bool {
 	case .Enter:
 		if !empty || (ev.mods & MOD_SHIFT) != 0 do return false
 		if q.multi_select {
-			if len(ask_ui_answer_for(u, q, qi)) == 0 && u.anim.highlight >= 0 {
+			if !ask_ui_has_answer(u, q, qi) && u.anim.highlight >= 0 {
 				ask_ui_pick(app, live, p, u.anim.highlight)
 			} else {
 				_ = ask_ui_advance(app, live, p)
@@ -478,7 +812,7 @@ ask_ui_handle_key :: proc(app: ^App_State, ev: Event) -> bool {
 
 // Which card the keys belong to: the tool approval, else the question, else the outbound message
 // approval (the same order ask_ui_handle_key tries them in). .None while the composer has text or
-// something is open over the chat: digits are text then, and no card shows numbers.
+// attachments, or something is open over the chat: digits are text then, and no card shows numbers.
 Ask_Keys_Owner :: enum u8 {
 	None,
 	Approval,
@@ -487,7 +821,7 @@ Ask_Keys_Owner :: enum u8 {
 }
 
 ask_keys_owner :: proc(app: ^App_State) -> Ask_Keys_Owner {
-	if app.composer_field.len > 0 || app.beh.overlay_count > 0 do return .None
+	if !ask_composer_empty(app) || app.beh.overlay_count > 0 do return .None
 	if _, a := approval_ui_pending(app); a != nil do return .Approval
 	if _, p := ask_ui_pending(app); p != nil do return .Question
 	if events_approval_keys_live(app) do return .Outbound // events_view.odin
@@ -603,7 +937,7 @@ ask_ui_build_spec :: proc(u: ^Ask_UI, p: ^Pending_Ask, loc: Locale, compact: boo
 		back_label   = tr(loc, .Ask_Back),
 		show_submit  = q.multi_select,
 		submit_label = qi < len(p.questions) - 1 ? tr(loc, .Q_Next) : tr(loc, .Q_Submit),
-		submit_ready = len(ask_ui_answer_for(u, q, qi)) > 0,
+		submit_ready = ask_ui_has_answer(u, q, qi),
 		submit_key   = "⌘↵",
 		compact      = compact,
 		wrap_titles  = true,
@@ -650,7 +984,7 @@ draw_ask_card :: proc(dl: ^Draw_List, app: ^App_State, comp_r: Rect, below_in: f
 	compact := app.size_tier == .Compact
 	opts: [FF_ASK_MAX_OPTS]FF_Ask_Option
 	spec := ask_ui_build_spec(u, p, app.locale, compact, &opts)
-	spec.submit_ready |= spec.multi && len(ask_ui_words(app, live)) > 0 // Next sends them too
+	spec.submit_ready |= spec.multi && (len(ask_ui_words(app, live)) > 0 || ask_ui_has_composer_atts(app, live)) // Next sends them too
 	spec.hide_keys = ask_keys_owner(app) != .Question
 	spec.max_h = ask_ui_max_h(u, appr_h + el_h)
 	w := max(160.0, comp_r.w)
@@ -667,16 +1001,24 @@ draw_ask_card :: proc(dl: ^Draw_List, app: ^App_State, comp_r: Rect, below_in: f
 // An answer is a step of the turn: its page (turn_pages.odin) and its line in the work log say it. Only
 // what no step tells is drawn under the reply.
 
-ASK_ROW_H :: f32(22.0)
+ASK_ROW_H   :: f32(22.0)
+ASK_ATT_H   :: f32(36.0)
+ASK_ATT_GAP :: f32(6.0)
+ASK_ATT_TOP :: f32(4.0)
 
 ask_words_answered :: proc(loc: Locale) -> string {return tp_say(loc, "You answered", "Respondiste", "你回答了", "回答:", "답변:")}
 
 // What the person answered to step `key`, "" when they didn't.
 ask_step_answer :: proc(m: ^Store_Message, key: int, allocator := context.temp_allocator) -> string {
 	sb := strings.builder_make(allocator)
-	for &a in m.asked do if ask_answers_step(m, &a, key) && len(a.answer) > 0 {
+	for &a in m.asked do if ask_answers_step(m, &a, key) {
+		part := a.answer
+		if len(a.attachments) > 0 && (len(part) == 0 || text_only_atts(part, a.attachments[:])) {
+			part = len(a.attachments) == 1 ? att_base_name(a.attachments[0]) : fmt.tprintf("%s +%d", att_base_name(a.attachments[0]), len(a.attachments) - 1)
+		}
+		if len(part) == 0 do continue
 		if strings.builder_len(sb) > 0 do strings.write_string(&sb, ", ")
-		strings.write_string(&sb, a.answer)
+		strings.write_string(&sb, part)
 	}
 	return strings.to_string(sb)
 }
@@ -726,27 +1068,90 @@ ask_row_left :: proc(m: ^Store_Message, a: ^Message_Ask_Answer, steps_shown: boo
 		if steps_shown do for s in m.step_meta do if s.status == .Denied do return false
 		return true
 	}
+	if len(a.attachments) > 0 do return true // compact thumbnails show under the reply
 	if steps_shown do for _, i in m.steps do if ask_answers_step(m, a, i) do return false
 	return true
 }
 
+// Left-aligned compact thumbnail / file chip row matching Diri's composer attachment strip
+// (36pt tiles, 10pt radius, no remove badge). Returns its height (0 when empty).
+@(private = "file")
+ask_answered_atts_draw :: proc(dl: ^Draw_List, atts: []string, x, y, w: f32, th: ^Theme, zoom_key: u64 = 0) -> f32 {
+	if len(atts) == 0 do return 0
+	max_w := max(ASK_ATT_H, w)
+	ax := x
+	ay := y
+	rows := 1
+	outline := th != nil ? (th.dark ? Color{1, 1, 1, 0.10} : Color{0, 0, 0, 0.10}) : Color{}
+	for p, ai in atts {
+		is_img := attachment_is_image(p)
+		is_vid := !is_img && attachment_is_video(p)
+		is_media := is_img || is_vid
+		tile_w: f32 = is_media ? ASK_ATT_H : min(max(72.0, measure_text(att_base_name(p), 11.5, .Regular) + 36.0), min(180.0, max_w))
+		if ax > x && ax + tile_w > x + max_w {
+			ax = x
+			ay += ASK_ATT_H + ASK_ATT_GAP
+			rows += 1
+		}
+		pr := Rect{ax, ay, tile_w, ASK_ATT_H}
+		ax += tile_w + ASK_ATT_GAP
+		if dl == nil || th == nil do continue
+		draw_rect(dl, pr, th.surfaces[1], 10.0, outline, 1.0)
+		if is_media {
+			ir := rect_inset(pr, 1.0)
+			iw, ih, u0, v0, u1, v1: f32
+			cp := strings.clone_to_cstring(p, context.temp_allocator)
+			st := diri_os_image_slot(cp, &iw, &ih, &u0, &v0, &u1, &v1)
+			lifted := zoom_key != 0 && zoom_thumb(dl, ir, p, zoom_key | u64(ai), true, 9.0, is_video = is_vid)
+			if !lifted {
+				if st == 1 {
+					cu0, cv0, cu1, cv1 := zoom_cover_uv_for(ir, iw, ih, u0, v0, u1, v1)
+					draw_image_rect(dl, ir, cu0, cv0, cu1, cv1, 9.0)
+					if is_vid do zoom_draw_play_badge(dl, ir, true)
+				} else if is_vid {
+					draw_rect(dl, ir, th.surfaces[2], 9.0)
+					zoom_draw_play_badge(dl, ir, true)
+				} else {
+					draw_ui_icon(dl, .File_06, pr.x + pr.w * 0.5, pr.y + pr.h * 0.5, 13.0, th.text_muted)
+				}
+			}
+		} else {
+			draw_ui_icon(dl, att_icon(p), pr.x + 14.0, pr.y + ASK_ATT_H * 0.5, 12.5, th.text_muted)
+			draw_text_ellipsized(dl, att_base_name(p), pr.x + 25.0, pr, max(12.0, pr.w - 34.0), 11.5, th.text_secondary, .Regular)
+		}
+	}
+	return f32(rows) * ASK_ATT_H + f32(max(0, rows - 1)) * ASK_ATT_GAP
+}
+
 // Height of the rows (and draws them when dl != nil).
-ask_answered_rows :: proc(dl: ^Draw_List, m: ^Store_Message, x, y, w: f32, th: ^Theme, locale: Locale, steps_shown := false) -> f32 {
+ask_answered_rows :: proc(dl: ^Draw_List, m: ^Store_Message, x, y, w: f32, th: ^Theme, locale: Locale, steps_shown := false, zoom_key: u64 = 0) -> f32 {
 	cy := y
-	for &a in m.asked {
+	for &a, ai in m.asked {
 		if !ask_row_left(m, &a, steps_shown) do continue
+		has_atts := len(a.attachments) > 0
 		if dl != nil {
 			row := Rect{x, cy, w, ASK_ROW_H}
-			lead, what := ask_words_answered(locale), len(a.answer) > 0 ? a.answer : tr(locale, .Ask_No_Answer)
+			only_atts := has_atts && (len(a.answer) == 0 || text_only_atts(a.answer, a.attachments[:]))
+			lead, what := ask_words_answered(locale), only_atts ? "" : (len(a.answer) > 0 ? a.answer : tr(locale, .Ask_No_Answer))
 			if a.denied {
 				label := len(a.header) > 0 ? a.header : a.question
 				lead, what = a.answer, label
 			}
 			lw := min(measure_text(lead, 13.0), w * 0.6)
 			draw_text_ellipsized(dl, lead, x, row, lw + 1, 13.0, th.text_muted)
-			draw_text_ellipsized(dl, what, x + lw + 5, row, max(0, w - lw - 5), 13.0, th.text_secondary)
+			if len(what) > 0 {
+				disp := has_atts ? inline_refs_to_runes(what, a.attachments[:]) : what
+				old_ctx := inline_ctx_set(inline_ctx_make(th, a.attachments[:]))
+				draw_text_ellipsized(dl, disp, x + lw + 5, row, max(0, w - lw - 5), 13.0, th.text_secondary)
+				inline_ctx_restore(old_ctx)
+			}
 		}
 		cy += ASK_ROW_H
+		if has_atts {
+			zk := zoom_key != 0 ? (zoom_key | u64((ai & 7) << 4)) : 0
+			ah := ask_answered_atts_draw(dl, a.attachments[:], x, cy + ASK_ATT_TOP, w, th, zk)
+			cy += ASK_ATT_TOP + ah + 4.0
+		}
 	}
 	return cy > y ? cy - y + 8.0 : 0
 }
@@ -791,8 +1196,8 @@ test_ask_ui_select_flows :: proc(t: ^testing.T) {
 
 	// Free text replaces the picked options for that question.
 	ask_ui_pick(app, &th, p, 0)
-	delete(u.custom[1])
-	u.custom[1] = strings.clone("  Purple ")
+	delete(u.custom[1], runtime.heap_allocator())
+	u.custom[1] = strings.clone("  Purple ", runtime.heap_allocator())
 	testing.expect_value(t, ask_ui_answer_for(u, &p.questions[1], 1), "Purple")
 	testing.expect(t, ask_ui_advance(app, &th, p))
 	testing.expect(t, u.sent, "last question submits")

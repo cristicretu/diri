@@ -74,6 +74,7 @@ Chat_Height_Fast :: struct {
 	tool_det_rev:  u64,
 	cmd_names_rev: u64,
 	code_font_gen: u32,
+	ui_font_gen:   u32,
 	img_gen:       u32,
 	ui_rev:        u64,
 	total_h:       f32,
@@ -249,6 +250,7 @@ chat_height_cache_fast_ok :: proc(
 		f.tool_det_rev == td_rev &&
 		f.cmd_names_rev == g_cmd_names_rev &&
 		f.code_font_gen == g_code_font_gen &&
+		f.ui_font_gen == g_ui_font_gen &&
 		f.img_gen == img_gen &&
 		f.ui_rev == g_chat_height_ui_rev
 }
@@ -344,6 +346,7 @@ chat_msg_height_key_cached :: proc(c: ^Chat_Height_Cache, mi: int, m: ^Store_Mes
 	h = mix(h, code_wrap_rev()) // Wrap on code blocks (words_code.odin)
 	h = mix(h, tool_details_rev()) // live tool detail updates (tool_details.odin)
 	h = mix(h, u64(g_code_font_gen)) // custom code font change (term_font.odin)
+	h = mix(h, u64(g_ui_font_gen)) // OS skin UI font change (skin.odin)
 	h = mix(h, u64(g_app.locale) << 8 | u64(g_app.size_tier)) // the work log's words and sizes
 	h = mix(h, privacy_mode_active() ? 31 : 37) // privacy_mode.odin
 	if active_skin_spec().bubble_style == .Balloon do h = mix(h, 41) // a reply's balloon needs room (skin.odin)
@@ -452,6 +455,7 @@ test_chat_height_cache_lru_pool_and_invalidation :: proc(t: ^testing.T) {
 			tool_det_rev  = td,
 			cmd_names_rev = g_cmd_names_rev,
 			code_font_gen = g_code_font_gen,
+			ui_font_gen   = g_ui_font_gen,
 			img_gen       = ig,
 			ui_rev        = g_chat_height_ui_rev,
 			total_h       = 200,

@@ -399,6 +399,9 @@ Store_Thread :: struct {
 	ctx_window_tokens:       i64,
 	ctx_model:               string,
 	ctx_parts:               string, // what fills it, as Claude last said (context_usage.odin)
+	// Runtime-only per-provider native context snapshots for round-trip handoff budgeting (handoff.odin)
+	provider_ctx_used:       [Agent_Provider]i64,
+	provider_ctx_window:     [Agent_Provider]i64,
 	// Chat on a host (remote_chat.odin): ssh target, host-side checkout ("" = the host finds
 	// the clone of `origin` under $HOME)
 	host:                    string,
@@ -414,6 +417,7 @@ Store_Thread :: struct {
 	limit:                   Thread_Limit, // paused for a usage limit (usage_limit.odin)
 	auto:                    Auto_Resume,  // its agent was killed: continues by itself (auto_resume.odin)
 	turn_resume:             Thread_Turn_Resume, // crash/reboot/OOM/update auto-resume state (turn_resume.odin)
+	pr:                      Thread_PR_Link,     // auto-linked PR metadata & Watch PR state (pr_watch.odin)
 	acp_agent:               string, // ACP agent model ID that owns acp_sid (acp_driver.odin)
 	acp_sid:                 string, // that agent's ACP sessionId, for session/load
 	perm_mode:               Perm_Mode,             // approvals.odin; Unset = project default
@@ -427,6 +431,7 @@ Store_Thread :: struct {
 	claude_sandbox:          Claude_Sandbox,        // sandbox its Claude session started with (claude_cli.odin)
 	tool_approvals:          [dynamic]Tool_Approval, // queued permission requests (approvals.odin)
 	setup_cards:             [dynamic]Setup_Card,    // inline integration setup cards (setup_card.odin)
+	links:                   [dynamic]Thread_Link,   // linked forge MRs/PRs and tracker issues (forge_links.odin)
 	// From the daemon only, never saved (live_turns.odin); `running` = the main agent is in a turn
 	background:              bool, // ... it is not, but subagents or commands it started are
 	only_commands:           bool, // ... and those are commands only: its turn is over, something was left on
@@ -435,6 +440,11 @@ Store_Thread :: struct {
 	queue_held:              bool, // queued messages wait for the person (followup_queue.odin)
 	live_from:               int,  // first message of the running process, -1 = none
 	live_pid:                i32,  // local daemon agent process pid (transient, never saved; memory_pressure.odin)
+	res_rss_bytes:           u64,                 // live process tree RSS bytes (transient, never saved; proc_resources.odin)
+	res_cpu_pct:             f32,                 // live process tree CPU% (transient, never saved)
+	res_proc_count:          i32,                 // live process count in job subtree (transient, never saved)
+	res_runaway:             bool,                // crossed runaway RSS/CPU threshold (transient, never saved)
+	res_runaway_kind:        Proc_Runaway_Reason, // .Rss / .Cpu / .Both (transient, never saved)
 	commands:                string, // commands its agent left running (live_commands_write)
 	turn_by:                 string, // session that started the latest turn; "" = the person, a schedule or an event (term_family.odin)
 	task_by:                 string, // who gave its agent the work it is on: "" = the person, or its parent session (group_chat.odin)
@@ -561,8 +571,10 @@ store_thread_destroy :: proc(t: ^Store_Thread) {
 	delete(t.main_pending_idxs)
 	delete(t.from_id)
 	pending_ask_destroy(&t.pending_ask)
+	pr_link_destroy(&t.pr)
 	approvals_thread_destroy(t)
 	setup_cards_thread_destroy(t)
+	thread_links_destroy(t)
 	for &m in t.messages do store_message_destroy(&m)
 	delete(t.messages)
 	for &q in t.queued do queued_message_destroy(&q)
@@ -913,6 +925,10 @@ store_state_write_json :: proc(sb: ^strings.Builder, s: ^Store_State, include_ru
 		if include_running && thread_working(&t) {
 			fmt.sbprintf(sb, ",\"background\":%v,\"live_ok\":%v,\"steer_ok\":%v,\"live_from\":%d,\"queue_held\":%v", t.background, t.live_ok, t.steer_ok, t.live_from, t.queue_held)
 			if t.live_pid > 0 do fmt.sbprintf(sb, ",\"live_pid\":%d", t.live_pid)
+			if t.res_rss_bytes > 0 || t.res_proc_count > 0 {
+				fmt.sbprintf(sb, ",\"res_rss_bytes\":%d,\"res_cpu_pct\":%.1f,\"res_proc_count\":%d", t.res_rss_bytes, t.res_cpu_pct, t.res_proc_count)
+				if t.res_runaway do fmt.sbprintf(sb, ",\"res_runaway\":true,\"res_runaway_kind\":%d", int(t.res_runaway_kind))
+			}
 			if t.only_commands do strings.write_string(sb, ",\"only_commands\":true")
 			if len(t.commands) > 0 {
 				strings.write_string(sb, ",\"commands\":")
@@ -1023,6 +1039,7 @@ store_state_write_json :: proc(sb: ^strings.Builder, s: ^Store_State, include_ru
 		ask_write_thread_json(sb, &t)
 		limit_write_thread_json(sb, &t) // usage_limit.odin
 		turn_resume_write_thread_json(sb, &t) // turn_resume.odin
+		pr_link_write_thread_json(sb, &t) // pr_watch.odin
 		acp_write_thread_json(sb, &t) // acp_driver.odin
 		approvals_write_thread_json(sb, &t, for_clients)
 		code_mode_write_thread_json(sb, &t)
@@ -1030,6 +1047,7 @@ store_state_write_json :: proc(sb: ^strings.Builder, s: ^Store_State, include_ru
 		claude_modes_write_thread_json(sb, &t)
 		claude_launch_write_thread_json(sb, &t)
 		setup_cards_write_thread_json(sb, &t)
+		thread_links_write_json(sb, &t)
 		msg_from := state_tail_write(sb, &t, tail) // state_tail.odin
 		strings.write_string(sb, ",\"messages\":[")
 		for &m, mi in t.messages[msg_from:] {
@@ -1365,6 +1383,11 @@ store_state_parse_obj :: proc(root: json.Object, out: ^Store_State) -> bool {
 						queue_held    = json_obj_bool(tobj, "queue_held", false),
 						live_from     = json_obj_int(tobj, "live_from", -1),
 						live_pid      = i32(json_obj_i64(tobj, "live_pid", 0)),
+						res_rss_bytes = u64(max(i64(0), json_obj_i64(tobj, "res_rss_bytes", 0))),
+						res_cpu_pct   = json_obj_f32(tobj, "res_cpu_pct", 0),
+						res_proc_count = i32(max(i64(0), json_obj_i64(tobj, "res_proc_count", 0))),
+						res_runaway   = json_obj_bool(tobj, "res_runaway", false),
+						res_runaway_kind = Proc_Runaway_Reason(clamp(json_obj_int(tobj, "res_runaway_kind", 0), 0, int(Proc_Runaway_Reason.Both))),
 						commands      = strings.clone(json_obj_str(tobj, "commands", "")),
 						pinned        = json_obj_bool(tobj, "pinned", false),
 						archived      = json_obj_bool(tobj, "archived", false),
@@ -1404,6 +1427,7 @@ store_state_parse_obj :: proc(root: json.Object, out: ^Store_State) -> bool {
 					ask_parse_thread_json(tobj, &th)
 					limit_parse_thread_json(tobj, &th) // usage_limit.odin
 					turn_resume_parse_thread_json(tobj, &th) // turn_resume.odin
+					pr_link_parse_thread_json(tobj, &th) // pr_watch.odin
 					acp_parse_thread_json(tobj, &th) // acp_driver.odin
 					approvals_parse_thread_json(tobj, &th)
 					code_mode_parse_thread_json(tobj, &th)
@@ -1411,6 +1435,7 @@ store_state_parse_obj :: proc(root: json.Object, out: ^Store_State) -> bool {
 					claude_modes_parse_thread_json(tobj, &th)
 					claude_launch_parse_thread_json(tobj, &th)
 					setup_cards_parse_thread_json(tobj, &th)
+					thread_links_parse_json(tobj, &th)
 					state_tail_parse_thread(tobj, &th) // state_tail.odin
 					if pv, pok := tobj["parent_pending_idxs"]; pok {
 						if parr, is_pa := pv.(json.Array); is_pa {
@@ -2310,12 +2335,12 @@ sjp_parse_message :: proc(p: ^Store_Json_Parser, msg: ^Store_Message) -> bool {
 									sjp_ws(p)
 									ak, akok := sjp_read_str_tmp(p)
 									if !akok {
-										delete(aa.header); delete(aa.question); delete(aa.answer)
+										ask_answer_destroy(&aa)
 										return false
 									}
 									sjp_ws(p)
 									if p.pos >= len(p.data) || p.data[p.pos] != ':' {
-										delete(aa.header); delete(aa.question); delete(aa.answer)
+										ask_answer_destroy(&aa)
 										return false
 									}
 									p.pos += 1
@@ -2325,15 +2350,67 @@ sjp_parse_message :: proc(p: ^Store_Json_Parser, msg: ^Store_Message) -> bool {
 									case "q": aok = sjp_val_str(p, &aa.question)
 									case "a": aok = sjp_val_str(p, &aa.answer)
 									case "d": aa.denied, aok = sjp_val_bool(p, false)
+									case "p": aa.approval, aok = sjp_val_bool(p, false)
+									case "s":
+										si: i64
+										si, aok = sjp_val_i64(p, 0)
+										aa.step = max(0, int(si))
+									case "atts":
+										sjp_ws(p)
+										if p.pos >= len(p.data) {
+											aok = false
+										} else if p.data[p.pos] != '[' {
+											aok = sjp_skip_value(p)
+										} else {
+											p.pos += 1
+											sjp_ws(p)
+											if p.pos < len(p.data) && p.data[p.pos] == ']' {
+												p.pos += 1
+											} else {
+												for {
+													sjp_ws(p)
+													if p.pos >= len(p.data) {
+														aok = false
+														break
+													}
+													if p.data[p.pos] == '"' {
+														s, sok := sjp_read_str_alloc(p)
+														if !sok {
+															aok = false
+															break
+														}
+														if len(s) > 0 do append(&aa.attachments, s)
+													} else if !sjp_skip_value(p) {
+														aok = false
+														break
+													}
+													sjp_ws(p)
+													if p.pos >= len(p.data) {
+														aok = false
+														break
+													}
+													if p.data[p.pos] == ',' {
+														p.pos += 1
+														continue
+													}
+													if p.data[p.pos] == ']' {
+														p.pos += 1
+														break
+													}
+													aok = false
+													break
+												}
+											}
+										}
 									case:     aok = sjp_skip_value(p)
 									}
 									if !aok {
-										delete(aa.header); delete(aa.question); delete(aa.answer)
+										ask_answer_destroy(&aa)
 										return false
 									}
 									sjp_ws(p)
 									if p.pos >= len(p.data) {
-										delete(aa.header); delete(aa.question); delete(aa.answer)
+										ask_answer_destroy(&aa)
 										return false
 									}
 									if p.data[p.pos] == ',' {
@@ -2344,14 +2421,14 @@ sjp_parse_message :: proc(p: ^Store_Json_Parser, msg: ^Store_Message) -> bool {
 										p.pos += 1
 										break
 									}
-									delete(aa.header); delete(aa.question); delete(aa.answer)
+									ask_answer_destroy(&aa)
 									return false
 								}
 							}
-							if len(aa.question) > 0 || len(aa.answer) > 0 {
+							if len(aa.question) > 0 || len(aa.answer) > 0 || len(aa.attachments) > 0 {
 								append(&msg.asked, aa)
 							} else {
-								delete(aa.header); delete(aa.question); delete(aa.answer)
+								ask_answer_destroy(&aa)
 							}
 						}
 						sjp_ws(p)
@@ -2458,6 +2535,22 @@ sjp_parse_thread :: proc(p: ^Store_Json_Parser, th: ^Store_Thread) -> bool {
 			v: i64
 			v, vok = sjp_val_i64(p, 0)
 			th.live_pid = i32(v)
+		case "res_rss_bytes":
+			v: i64
+			v, vok = sjp_val_i64(p, 0)
+			th.res_rss_bytes = u64(max(i64(0), v))
+		case "res_cpu_pct":
+			th.res_cpu_pct, vok = sjp_val_f32(p, 0)
+		case "res_proc_count":
+			v: i64
+			v, vok = sjp_val_i64(p, 0)
+			th.res_proc_count = i32(max(i64(0), v))
+		case "res_runaway":
+			th.res_runaway, vok = sjp_val_bool(p, false)
+		case "res_runaway_kind":
+			v: int
+			v, vok = sjp_val_int(p, 0)
+			th.res_runaway_kind = Proc_Runaway_Reason(clamp(v, 0, int(Proc_Runaway_Reason.Both)))
 		case "commands":                vok = sjp_val_str(p, &th.commands)
 		case "pinned":                  th.pinned, vok = sjp_val_bool(p, false)
 		case "archived":                th.archived, vok = sjp_val_bool(p, false)
@@ -2554,6 +2647,33 @@ sjp_parse_thread :: proc(p: ^Store_Json_Parser, th: ^Store_Thread) -> bool {
 			th.limit.rotated_len = copy(th.limit.rotated_buf[:], is_s ? s : "")
 		// turn_resume_parse_thread_json
 		case "turn_resume":             vok = sjp_parse_turn_resume(p, &th.turn_resume)
+		// pr_link_parse_thread_json (pr_watch.odin)
+		case "pr_number":               th.pr.number, vok = sjp_val_int(p, 0)
+		case "pr_url":                  vok = sjp_val_str(p, &th.pr.url)
+		case "pr_title":                vok = sjp_val_str(p, &th.pr.title)
+		case "pr_branch":               vok = sjp_val_str(p, &th.pr.branch)
+		case "pr_head_sha":             vok = sjp_val_str(p, &th.pr.head_sha)
+		case "pr_state":
+			s, is_s, sok := sjp_val_str_tmp(p)
+			vok = sok
+			th.pr.state = pr_state_parse(is_s ? s : "")
+		case "pr_checks":
+			s, is_s, sok := sjp_val_str_tmp(p)
+			vok = sok
+			th.pr.checks = pr_checks_state_parse(is_s ? s : "")
+		case "pr_review":
+			s, is_s, sok := sjp_val_str_tmp(p)
+			vok = sok
+			th.pr.review = pr_review_state_parse(is_s ? s : "")
+		case "pr_checks_failed":        th.pr.checks_failed, vok = sjp_val_int(p, 0)
+		case "pr_checks_passed":        th.pr.checks_passed, vok = sjp_val_int(p, 0)
+		case "pr_checks_pending":       th.pr.checks_pending, vok = sjp_val_int(p, 0)
+		case "pr_watch":                th.pr.watch, vok = sjp_val_bool(p, false)
+		case "pr_watch_handled_sha":    vok = sjp_val_str(p, &th.pr.watch_handled_sha)
+		case "pr_watch_handled_checks": vok = sjp_val_str(p, &th.pr.watch_handled_checks)
+		case "pr_watch_handled_review_id": vok = sjp_val_str(p, &th.pr.watch_handled_review_id)
+		case "pr_watch_wake_count":     th.pr.watch_wake_count, vok = sjp_val_int(p, 0)
+		case "pr_polled_at":            th.pr.polled_at, vok = sjp_val_i64(p, 0)
 		// acp_parse_thread_json
 		case "acp_agent":               vok = sjp_val_str(p, &th.acp_agent)
 		case "acp_sid":                 vok = sjp_val_str(p, &th.acp_sid)
@@ -2740,6 +2860,76 @@ sjp_parse_thread :: proc(p: ^Store_Json_Parser, th: ^Store_Thread) -> bool {
 								append(&th.setup_cards, sc)
 							} else {
 								setup_card_destroy(&sc)
+							}
+						}
+						sjp_ws(p)
+						if p.pos >= len(p.data) do return false
+						if p.data[p.pos] == ',' { p.pos += 1; continue }
+						if p.data[p.pos] == ']' { p.pos += 1; break }
+						return false
+					}
+				}
+			}
+		// thread_links_parse_json
+		case "links":
+			sjp_ws(p)
+			if p.pos >= len(p.data) do return false
+			if p.data[p.pos] != '[' {
+				vok = sjp_skip_value(p)
+			} else {
+				p.pos += 1
+				sjp_ws(p)
+				if p.pos < len(p.data) && p.data[p.pos] == ']' {
+					p.pos += 1
+				} else {
+					for {
+						sjp_ws(p)
+						if p.pos >= len(p.data) do return false
+						if p.data[p.pos] != '{' {
+							if !sjp_skip_value(p) do return false
+						} else {
+							p.pos += 1
+							sjp_ws(p)
+							lk := Thread_Link{}
+							if p.pos < len(p.data) && p.data[p.pos] == '}' {
+								p.pos += 1
+							} else {
+								for {
+									sjp_ws(p)
+									sk, skok := sjp_read_str_tmp(p)
+									if !skok { thread_link_destroy(&lk); return false }
+									sjp_ws(p)
+									if p.pos >= len(p.data) || p.data[p.pos] != ':' { thread_link_destroy(&lk); return false }
+									p.pos += 1
+									sok := true
+									switch sk {
+									case "kind":
+										s, is_s, st_ok := sjp_val_str_tmp(p)
+										sok = st_ok
+										lk.kind = forge_link_kind_parse(is_s ? s : "")
+									case "host":        sok = sjp_val_str(p, &lk.host)
+									case "scope":       sok = sjp_val_str(p, &lk.scope)
+									case "key":         sok = sjp_val_str(p, &lk.key)
+									case "display_key": sok = sjp_val_str(p, &lk.display_key)
+									case "title":       sok = sjp_val_str(p, &lk.title)
+									case "status":      sok = sjp_val_str(p, &lk.status)
+									case "url":         sok = sjp_val_str(p, &lk.url)
+									case:               sok = sjp_skip_value(p)
+									}
+									if !sok { thread_link_destroy(&lk); return false }
+									sjp_ws(p)
+									if p.pos >= len(p.data) { thread_link_destroy(&lk); return false }
+									if p.data[p.pos] == ',' { p.pos += 1; continue }
+									if p.data[p.pos] == '}' { p.pos += 1; break }
+									thread_link_destroy(&lk)
+									return false
+								}
+							}
+							if lk.kind != .Unknown && len(lk.key) > 0 {
+								if len(lk.display_key) == 0 do lk.display_key = strings.clone(lk.key)
+								append(&th.links, lk)
+							} else {
+								thread_link_destroy(&lk)
 							}
 						}
 						sjp_ws(p)
@@ -3522,6 +3712,26 @@ test_state_store_streaming_parity_and_edges :: proc(t: ^testing.T) {
 		needs = .Connect, oauth = true, reason = strings.clone("Read channel"),
 		state = .Pending, error_msg = strings.clone("auth needed"),
 		after_msg = 0, created_at = 1796218003, resumed = true,
+	})
+	append(&th.links, Thread_Link{
+		kind        = .GitLab_MR,
+		host        = strings.clone("gitlab.com"),
+		scope       = strings.clone("acme/platform/api"),
+		key         = strings.clone("123"),
+		display_key = strings.clone("!123"),
+		title       = strings.clone("Tighten retry backoff"),
+		status      = strings.clone("Open"),
+		url         = strings.clone("https://gitlab.com/acme/platform/api/-/merge_requests/123"),
+	})
+	append(&th.links, Thread_Link{
+		kind        = .Linear_Issue,
+		host        = strings.clone("linear.app"),
+		scope       = strings.clone("ENG"),
+		key         = strings.clone("ENG-412"),
+		display_key = strings.clone("ENG-412"),
+		title       = strings.clone("Fix offline sync"),
+		status      = strings.clone("In Progress"),
+		url         = strings.clone("https://linear.app/acme/issue/ENG-412"),
 	})
 	m := Store_Message{
 		from_user   = false,

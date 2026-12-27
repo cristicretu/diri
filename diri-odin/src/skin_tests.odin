@@ -385,6 +385,22 @@ test_skin_aqua_visual_captures :: proc(t: ^testing.T) {
 	themes_bump()
 	render_to(t, png_dir, "aqua_chat_working.png", quads, qcap, 120, 248)
 
+	// 2b. Mac OS X Aqua with "Waiting for 2 sessions · 3m" docked above the composer (must not be clipped by pinstripe tray!)
+	if g_app.agent_count >= 3 {
+		saved_r1, saved_r2 := st.threads[1].running, st.threads[2].running
+		saved_p1, saved_p2 := st.threads[1].parent_id, st.threads[2].parent_id
+		saved_u1, saved_u2 := st.threads[1].updated_at, st.threads[2].updated_at
+		st.threads[1].running, st.threads[2].running = true, true
+		st.threads[1].parent_id, st.threads[2].parent_id = "t-aqua-main", "t-aqua-main"
+		st.threads[1].updated_at, st.threads[2].updated_at = now - 185, now - 120
+		sync_app_from_daemon(&g_app)
+		render_to(t, png_dir, "aqua_waiting_line.png", quads, qcap, 120, 248)
+		st.threads[1].running, st.threads[2].running = saved_r1, saved_r2
+		st.threads[1].parent_id, st.threads[2].parent_id = saved_p1, saved_p2
+		st.threads[1].updated_at, st.threads[2].updated_at = saved_u1, saved_u2
+		sync_app_from_daemon(&g_app)
+	}
+
 	// 3. Mac OS X Aqua Settings › Appearance dialog + open Skin dropdown (Images 5 & 6)
 	g_app.settings_tab = .Appearance
 	set_g := compute_settings_geom(&g_app, W, H)
@@ -665,4 +681,59 @@ test_skin_win7_aero_visual_captures :: proc(t: ^testing.T) {
 	pp_open(&g_app, Rect{580, 180, 110, 26}, W, H)
 	render_to(t, png_dir, "win7_project_picker.png", quads, qcap, 600, 420)
 	_, _ = behavior_dismiss_top(&g_app.beh)
+}
+
+// Switching OS skins swaps the UI font (e.g. SF Pro -> Lucida Grande). The background width/run
+// warmer's thread-local CTFontRef cache, g_run_cache, g_width_cache, and g_ahead queue must all
+// reset so SF Pro CGGlyph IDs are never rasterized through Lucida Grande (which produces garbled
+// Arabic/diacritic glyphs).
+@(test)
+test_skin_ui_font_switch_preserves_shaped_glyphs :: proc(t: ^testing.T) {
+	when ODIN_OS == .Darwin {
+		sync.mutex_lock(&g_dterm_test_mu)
+		defer sync.mutex_unlock(&g_dterm_test_mu)
+		if !diri_os_headless_init(2.0, 1.0) do return
+		defer diri_os_set_ui_font("")
+
+		// 1. Warm words under Default (SF Pro) so width_warm caches SF Pro CTFontRef in thread-local storage.
+		diri_os_set_ui_font("")
+		words := [?]string{"rebased", "finishing", "benchmarks", "https://github.com/cristicretu/diri/pull/1748"}
+		for w in words {
+			_ = diri_os_width_warm(raw_data(w), i32(len(w)), 14.0, i32(Font_Style.Regular), true)
+		}
+		testing.expect(t, diri_os_glyphs_ahead_count() > 0, "glyphs_ahead populated under SF Pro")
+
+		// 2. Switch to Aqua's Lucida Grande: stale SF Pro ahead queue must clear immediately.
+		diri_os_set_ui_font("Lucida Grande")
+		testing.expect_value(t, diri_os_glyphs_ahead_count(), i32(0))
+
+		// 3. Warm words again under Lucida Grande, then shape via the run_cache fast path.
+		warm_n: [len(words)]i32
+		warm_w: [len(words)]f32
+		warm_g: [len(words)][64]Shaped_Glyph
+		for w, wi in words {
+			_ = diri_os_width_warm(raw_data(w), i32(len(w)), 14.0, i32(Font_Style.Regular), true)
+			warm_n[wi] = diri_os_shape_text(raw_data(w), i32(len(w)), 14.0, i32(Font_Style.Regular), 0, raw_data(warm_g[wi][:]), len(warm_g[wi]), &warm_w[wi])
+			testing.expect(t, warm_n[wi] > 0, "shaped glyphs non-empty")
+		}
+
+		// 4. Flush caches and shape directly with Lucida Grande (no width_warm), then assert 1:1 parity.
+		diri_os_set_ui_font("")
+		diri_os_set_ui_font("Lucida Grande")
+		for w, wi in words {
+			cold_w: f32
+			cold_g: [64]Shaped_Glyph
+			cold_n := diri_os_shape_text(raw_data(w), i32(len(w)), 14.0, i32(Font_Style.Regular), 0, raw_data(cold_g[:]), len(cold_g), &cold_w)
+			testing.expect_value(t, warm_n[wi], cold_n)
+			testing.expectf(t, abs(warm_w[wi] - cold_w) < 0.05, "%q width mismatch: warm=%.3f cold=%.3f", w, warm_w[wi], cold_w)
+			for gi in 0 ..< min(warm_n[wi], cold_n) {
+				a, b := warm_g[wi][gi], cold_g[gi]
+				testing.expectf(t,
+					abs(a.x - b.x) < 0.05 && abs(a.y - b.y) < 0.05 && abs(a.w - b.w) < 0.05 && abs(a.h - b.h) < 0.05,
+					"%q glyph %d mismatch (stale font glyph ID!): warm=(%.2f,%.2f %.2fx%.2f) cold=(%.2f,%.2f %.2fx%.2f)",
+					w, gi, a.x, a.y, a.w, a.h, b.x, b.y, b.w, b.h,
+				)
+			}
+		}
+	}
 }

@@ -2543,21 +2543,21 @@ submit_prompt :: proc(app: ^App_State, prompt_in_raw: string, open_in_split: boo
 	if from_box && msg_edit_waits(app) do return // message_actions.odin
 	// Ending an edit below puts the draft back into the box, under a prompt that still points there.
 	if g_msg_act.edit_mi >= 0 do prompt_in_raw = strings.clone(prompt_in_raw, context.temp_allocator)
-	// An answer and a schedule go out without this box's attachments: their text names each one by its
-	// path (inline_images.odin).
+	// An approval note or schedule goes out without this box's attachments: their text names each
+	// one by its path (inline_images.odin). An AskUserQuestion answer carries its attachments
+	// alongside its exported text (ask_ui.odin).
 	with_paths := inline_runes_to_text(prompt_in_raw)
 	typed := composer_inline_typed(prompt_in_raw) // without the quoted words
-	if ask_ui_intercept_submit(app, with_paths) do return // answers an open agent question (ask_ui.odin)
-	// Anything else: attachments in the text become "[Image N]" / "[File N]" and
-	// quotes their words.
 	prompt_in := composer_inline_export(app, prompt_in_raw)
+	if ask_ui_intercept_submit(app, prompt_in, with_paths) do return // answers an open agent question (ask_ui.odin)
 	if from_box && side_intercept_submit(app, prompt_in) do return // /btw, a question on the side (side_chat.odin)
 	if mcpx_intercept_submit(app, prompt_in) do return // /mcp quick-connect palette (mcpx_palette.odin)
 	if from_box && ultrareview_intercept_submit(app, prompt_in) do return // Claude asks its price in a terminal (ultrareview.odin)
 	if sched_intercept_submit(app, prompt_in_raw) do return // makes a schedule (schedules_ui.odin)
 	if from_box && chip_need_stops_send(app, typed) do return // signed out or not installed: the words stay (chip_need.odin)
 	if from_box && cloud_submit(app, prompt_in, typed, open_in_split) do return // Runs on: Cloud (remote_cloud.odin)
-	prompt := composer_context_compose(prompt_in) // @thread / @project / #PR refs (composer_context.odin)
+	pending_links := forge_collect_send_links(prompt_in, context.temp_allocator)
+	prompt := composer_context_compose(prompt_in) // @thread / @project / #PR / issue refs (composer_context.odin)
 	prompt = composer_paste_compose(prompt) // large pasted-text chips (composer_paste.odin)
 	prompt = composer_secrets_compose(prompt) // auto-secure secret chips -> path refs (composer_secrets.odin)
 	composer_context_clear()
@@ -2590,6 +2590,7 @@ submit_prompt :: proc(app: ^App_State, prompt_in_raw: string, open_in_split: boo
 			if (app.checkout.mode == .New_Worktree || app.checkout.mode == .Sandbox) && app.checkout.is_git_repo && g_remote.machine == 0 {
 				// The session shows now; the prompt goes out once the worktree exists (send_instant.odin).
 				new_tid := send_instant_start(app, gidx, mid, prompt, base_cwd, app.composer_attachments[:], effort_for_spec(model_spec_by_id(mid)), open_in_split, true)
+				forge_apply_send_links(app, new_tid, base_cwd, pending_links)
 				if !open_in_split do home_send_start(new_tid) // home_send.odin
 				chat_follow_jump(&app.chat_follow, &app.chat_scroll, Chat_End{})
 				dispatch_async_worktree_chat(app, gidx, mid, prompt, base_cwd, checkout_selected_branch(&app.checkout), new_tid)
@@ -2642,7 +2643,9 @@ submit_prompt :: proc(app: ^App_State, prompt_in_raw: string, open_in_split: boo
 			a.unread = .No
 		}
 		// Sending brings the new message into view, queued or not (chat_follow.odin).
-		chat_follow_on_send(app, len(tid) > 0 ? tid : new_tid, pre_msg_count)
+		target_tid := len(tid) > 0 ? tid : new_tid
+		forge_apply_send_links(app, target_tid, cwd, pending_links)
+		chat_follow_on_send(app, target_tid, pre_msg_count)
 		// Check if user @mentioned another agent (iMessage-style multi-agent delegation!)
 		if len(mentions) > 0 {
 			tgt := mentions[0]
@@ -2652,6 +2655,7 @@ submit_prompt :: proc(app: ^App_State, prompt_in_raw: string, open_in_split: boo
 		} else if len(new_tid) > 0 || send_instant_hold_followup(&app.client, tid, prompt) {
 			// already sent by send_instant_start, or held until its worktree exists
 		} else {
+			home_prewarm_drop_local(app)
 			if live_now != nil && !live_now.running do usage_turn_start(tid) // not one its agent is already on
 			daemon_client_send_prompt(&app.client, tid, gidx, mid, prompt, cwd, app.composer_attachments[:], mode, chat_effort(live_now, model_spec_by_id(mid)), len(tid) == 0 ? remote_chat_target_new(app) : {}, queue_before = queue_edit_take(tid))
 			// A follow-up moves to its bubble too, in the chat or among the waiting ones (home_send.odin).
@@ -6729,6 +6733,10 @@ app_frame :: proc "c" (
 				}
 				if split_map_click(&g_app, active_si, sheet, ev.x, ev.y) do continue // one pane is big: its map
 				if ws_btn_on && rect_contains(ws_btn_r, ev.x, ev.y) {
+					if g := toolbar_git(&g_app); g.pr > 0 && len(g.pr_url) > 0 && (ev.mods & (MOD_CMD | MOD_CTRL)) != 0 {
+						open_clicked_link(g.pr_url, ev.mods)
+						continue
+					}
 					ws_cwd, t_pr := prt_thread_location(&g_app)
 					trigger_bg_ws_inspect(ws_cwd, t_pr)
 					if behavior_toggle_overlay(&g_app.beh, Overlay_Layer{
@@ -6778,14 +6786,18 @@ app_frame :: proc "c" (
 				continue
 			}
 			if !is_home && ws_btn_on && rect_contains(ws_btn_r, ev.x, ev.y) {
-				ws_cwd, t_pr := prt_thread_location(&g_app)
-				trigger_bg_ws_inspect(ws_cwd, t_pr) // usually already prefetched; refreshes only if stale
-				if behavior_toggle_overlay(&g_app.beh, Overlay_Layer{
-					id = ID_WORKSPACE_POPOVER, kind = .Popover,
-					bounds = ws_popup_r, trigger_bounds = ws_btn_r,
-				}) {
-					pr_artifacts_request_on_open(&g_app.ws_inspect)
-					trigger_overlay_entrance(&g_app)
+				if g := toolbar_git(&g_app); g.pr > 0 && len(g.pr_url) > 0 && (ev.mods & (MOD_CMD | MOD_CTRL)) != 0 {
+					open_clicked_link(g.pr_url, ev.mods)
+				} else {
+					ws_cwd, t_pr := prt_thread_location(&g_app)
+					trigger_bg_ws_inspect(ws_cwd, t_pr) // usually already prefetched; refreshes only if stale
+					if behavior_toggle_overlay(&g_app.beh, Overlay_Layer{
+						id = ID_WORKSPACE_POPOVER, kind = .Popover,
+						bounds = ws_popup_r, trigger_bounds = ws_btn_r,
+					}) {
+						pr_artifacts_request_on_open(&g_app.ws_inspect)
+						trigger_overlay_entrance(&g_app)
+					}
 				}
 			} else if ev.y <= titlebar_bottom && !(is_home && (rect_contains(lg.project_pill_r, ev.x, ev.y) || rect_contains(lg.machine_pill_r, ev.x, ev.y) || (lg.has_checkout && rect_contains(lg.checkout_pill_r, ev.x, ev.y)))) {
 				diri_os_begin_titlebar_drag()
@@ -6806,6 +6818,7 @@ app_frame :: proc "c" (
 				}) {
 					trigger_overlay_entrance(&g_app)
 				}
+			} else if !is_home && active_live != nil && thread_links_header_click(&g_app, active_live, ev.x, ev.y) {
 			} else if !is_home && active_live != nil && g_app.events_view.taint_hit.reset_r.w > 0 && rect_contains(g_app.events_view.taint_hit.reset_r, ev.x, ev.y) {
 				if daemon_client_connected(&g_app.client) {
 					_ = daemon_client_events_reset_taint(&g_app.client, active_live.id)
@@ -7411,7 +7424,7 @@ app_frame :: proc "c" (
 	launchpad_split_tooltip(&g_app, &lg, is_home && active_si < 0 && !sched_on, blocked)
 	msg_actions_tooltip(&g_app, mx, my, blocked)
 	limits_ctx_meter_tooltip(mx, my, blocked)
-	home_prewarm_tick(&g_app, is_home && active_si < 0 && !sched_on) // daemon_prewarm.odin
+	home_prewarm_tick(&g_app, is_home && active_si < 0 && !sched_on, active_si >= 0 && !sched_on) // daemon_prewarm.odin
 
 	// ── Draw Frame into Unified Zero-Copy Metal Buffer ───────────────────────
 	dl := Draw_List{quads = out_quads, cap = max_quads}
@@ -7745,7 +7758,7 @@ app_frame :: proc "c" (
 
 				// Bottom composer per pane (focused pane = full interactive composer; unfocused = quiet clickable card)
 				if sp_sk := theme_skin(&th); sp_sk.chrome_material != .Flat && sp_sk.flush_sheet {
-					tray_y := p_comp.y - 8.0
+					tray_y := min(p_comp.y - 8.0, p_vp.y + p_vp.h)
 					tray_r := Rect{pr.x, tray_y, pr.w, max(0, pr.y + pr.h - tray_y)}
 					_ = skin_draw_chrome_backdrop(&dl, tray_r, &th)
 					draw_rect(&dl, Rect{tray_r.x, tray_r.y, tray_r.w, 1.0}, sp_sk.divider)
@@ -8047,6 +8060,15 @@ app_frame :: proc "c" (
 				}
 			}
 
+			// Classic bottom chrome tray (Aqua pinstripes / Win95 bevel bar) drawn behind any docked waiting line,
+			// approval/ask cards, and composer so its divider never slices through text above the composer.
+			if !is_home && theme_skin(&th).chrome_material != .Flat && theme_skin(&th).flush_sheet {
+				tray_y := min(comp_r.y, comp_stack_top) - 12.0
+				tray_r := Rect{chat_sheet.x, tray_y, chat_sheet.w, max(0, sheet.y + sheet.h - tray_y)}
+				_ = skin_draw_chrome_backdrop(&dl, tray_r, &th)
+				draw_rect(&dl, Rect{tray_r.x, tray_r.y, tray_r.w, 1.0}, theme_skin(&th).divider)
+			}
+
 			// Inline Provenance Taint Pending Approval Card docked cleanly above composer!
 			if !is_home && active_live != nil {
 				if draw_composer_approval_card(&dl, comp_r, 0, g_app.client.state.pending_approvals[:], active_live.id, &g_app.events_view, &th, mx, my, blocked, out_ime_rect, dt, g_app.size_tier == .Compact, ask_keys_owner(&g_app) != .Outbound) do anim = true
@@ -8075,12 +8097,6 @@ app_frame :: proc "c" (
 			}
 
 			// Polished InputMessage Composer (`maJBA`) with attachments, Voice Mic/TTS, Model Switcher, Queue/Steer & Stop button
-			if !is_home && theme_skin(&th).chrome_material != .Flat && theme_skin(&th).flush_sheet {
-				tray_y := comp_r.y - 12.0
-				tray_r := Rect{chat_sheet.x, tray_y, chat_sheet.w, max(0, sheet.y + sheet.h - tray_y)}
-				_ = skin_draw_chrome_backdrop(&dl, tray_r, &th)
-				draw_rect(&dl, Rect{tray_r.x, tray_r.y, tray_r.w, 1.0}, theme_skin(&th).divider)
-			}
 			glass_demo_draw_backdrop(&dl, comp_r)
 			ph := is_home ? tr(g_app.locale, .Composer_Placeholder) : (comp.busy ? tr(g_app.locale, .Followup_Placeholder) : tr(g_app.locale, .Reply_Placeholder))
 			show_suggestion := !is_home && !blocked && !comp.stop && prompt_suggestion_visible(&g_app, active_live)
@@ -8164,6 +8180,13 @@ app_frame :: proc "c" (
 					bc_right -= taint_w
 				} else {
 					g_app.events_view.taint_hit = {}
+				}
+				// Linked forge MRs/PRs and tracker issues (only shown when linked; forge_links.odin).
+				if active_live != nil && len(active_live.links) > 0 && row_kind(a) == .Chat {
+					links_max_w := max(0.0, min(320.0, bc_right - bc_x - 160.0))
+					bc_right -= thread_links_header_draw(&dl, active_live.links[:], bc_right, sheet.y, hdr_h, links_max_w, &th, mx, my, blocked)
+				} else {
+					thread_links_header_reset()
 				}
 				bc_right = update_note_toolbar_room(&g_app, bc_x, bc_right, hdr_cy, row_kind(a) == .Diff ? 400 : 160) // update_ready.odin
 				if row_kind(a) == .Diff do bc_right = diff_view_draw_header(&dl, &th, bc_right, sheet.y, hdr_h, mx, my, blocked) - 8.0
@@ -8402,7 +8425,7 @@ app_frame :: proc "c" (
 		cursor = .Pointer
 	} else if !blocked && sched_on && rect_contains(sheet, mx, my) && !rect_contains(sb_toggle_r, mx, my) {
 		cursor = sched_page_cursor(&g_app, mx, my)
-	} else if !blocked && (privacy_toolbar_hover(mx, my) || composer_secrets_hover_pointer(mx, my) || (!active_no_composer && composer_quotes_button_hovered(mx, my))) {
+	} else if !blocked && (privacy_toolbar_hover(mx, my) || thread_links_header_hover_pointer(mx, my) || composer_secrets_hover_pointer(mx, my) || (!active_no_composer && composer_quotes_button_hovered(mx, my))) {
 		cursor = .Pointer
 	} else if !blocked && plugin_tab_cursor(&g_app, mx, my) != .Arrow {
 		cursor = plugin_tab_cursor(&g_app, mx, my)
@@ -9727,6 +9750,9 @@ main :: proc() {
 		if os.args[i] == "--render-mcp-settings" && i + 1 < len(os.args) { // mcpx_settings_render.odin
 			os.exit(mcpx_settings_render_main(os.args[i + 1]))
 		}
+		if os.args[i] == "--render-resource-doctor" && i + 1 < len(os.args) { // proc_resources_render.odin
+			os.exit(resource_doctor_render_main(os.args[i + 1]))
+		}
 		if os.args[i] == "--render-wave" && i + 1 < len(os.args) { // wave_render.odin
 			os.exit(wave_render_main(os.args[i + 1:]))
 		}
@@ -9838,6 +9864,9 @@ main :: proc() {
 		}
 		if os.args[i] == "--open-session" { // agent_cli.odin
 			os.exit(open_session_cli_main(os.args[i + 1:]))
+		}
+		if os.args[i] == "--doctor" || (i == 1 && os.args[i] == "doctor") { // doctor.odin
+			os.exit(doctor_cli_main(os.args[1:]))
 		}
 		if os.args[i] == "--open-url" { // term_browser.odin
 			os.exit(term_browser_cli_main(os.args[i + 1:]))

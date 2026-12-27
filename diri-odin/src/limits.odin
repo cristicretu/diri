@@ -898,6 +898,7 @@ daemon_usage_on_line :: proc(d: ^Daemon, th: ^Store_Thread, provider: Agent_Prov
 				th.ctx_window_tokens = win
 				changed = true
 			}
+			thread_record_provider_ctx(th, .Grok, th.ctx_used_tokens, th.ctx_window_tokens)
 			if changed do daemon_broadcast_context(d, th)
 		}
 		return
@@ -925,6 +926,9 @@ daemon_usage_on_line :: proc(d: ^Daemon, th: ^Store_Thread, provider: Agent_Prov
 		th.ctx_window_tokens = info.ctx_window
 		changed = true
 	}
+	if info.has_ctx_used || info.window_by_model {
+		thread_record_provider_ctx(th, .Claude, th.ctx_used_tokens, th.ctx_window_tokens)
+	}
 	if changed do daemon_broadcast_context(d, th)
 }
 
@@ -940,6 +944,7 @@ daemon_usage_on_job_finish :: proc(d: ^Daemon, th: ^Store_Thread, provider: Agen
 	if tc.has_ctx {
 		th.ctx_used_tokens = tc.ctx_used
 		th.ctx_window_tokens = tc.ctx_window
+		thread_record_provider_ctx(th, .Codex, tc.ctx_used, tc.ctx_window)
 		delete(th.ctx_model)
 		th.ctx_model = strings.clone("codex")
 		daemon_broadcast_context(d, th)

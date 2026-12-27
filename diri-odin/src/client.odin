@@ -442,6 +442,7 @@ daemon_client_apply_line :: proc(c: ^Daemon_Client, line: string) -> bool {
 			if p, ok := provider_from_name(json_obj_str(obj, "last_provider", "")); ok do th.last_provider = p
 			limit_parse_thread_json(obj, th) // usage_limit.odin
 			turn_resume_parse_thread_json(obj, th) // turn_resume.odin
+			pr_link_parse_thread_json(obj, th) // pr_watch.odin
 			ran := midx >= 0 && midx < len(th.messages) && len(th.messages[midx].model_id) > 0 ? th.messages[midx].model_id : th.model_id
 			usage_turn_done(tid, th.last_error, limit_paused(&th.limit), model_spec_by_id(ran).provider) // analytics_usage.odin
 			c.dirty_version += 1
@@ -492,6 +493,12 @@ daemon_client_apply_line :: proc(c: ^Daemon_Client, line: string) -> bool {
 			c.dirty_version += 1
 			return true
 		}
+	case "proc_resources": // proc_resources.odin
+		if changed, _ := proc_res_client_apply(c, obj); changed {
+			c.dirty_version += 1
+			return true
+		}
+		return false
 	case "pane_context_req": // side_panes.odin: an agent asks what is beside it
 		side_panes_app_answer(c, obj)
 		return false
@@ -1101,6 +1108,35 @@ daemon_client_events_reset_taint :: proc(c: ^Daemon_Client, thread_id: string) -
 	strings.builder_init(&sb, context.temp_allocator)
 	strings.write_string(&sb, "{\"op\":\"events_reset_taint\",\"thread_id\":")
 	json_write_str(&sb, thread_id)
+	strings.write_byte(&sb, '}')
+	return daemon_client_write_line(c, strings.to_string(sb))
+}
+
+daemon_client_thread_link_add :: proc(c: ^Daemon_Client, thread_id: string, link: Thread_Link) -> bool {
+	if len(thread_id) == 0 || link.kind == .Unknown || len(link.key) == 0 do return false
+	sb := strings.builder_make(context.temp_allocator)
+	strings.write_string(&sb, `{"op":"thread_link_add","thread_id":`)
+	json_write_str(&sb, thread_id)
+	strings.write_string(&sb, `,"link":`)
+	l := link
+	thread_link_write_obj(&sb, &l)
+	strings.write_byte(&sb, '}')
+	return daemon_client_write_line(c, strings.to_string(sb))
+}
+
+daemon_client_thread_link_remove :: proc(c: ^Daemon_Client, thread_id: string, kind: Forge_Link_Kind, host, scope, key: string) -> bool {
+	if len(thread_id) == 0 || kind == .Unknown || len(key) == 0 do return false
+	sb := strings.builder_make(context.temp_allocator)
+	strings.write_string(&sb, `{"op":"thread_link_remove","thread_id":`)
+	json_write_str(&sb, thread_id)
+	strings.write_string(&sb, `,"kind":`)
+	json_write_str(&sb, forge_link_kind_wire(kind))
+	strings.write_string(&sb, `,"host":`)
+	json_write_str(&sb, host)
+	strings.write_string(&sb, `,"scope":`)
+	json_write_str(&sb, scope)
+	strings.write_string(&sb, `,"key":`)
+	json_write_str(&sb, key)
 	strings.write_byte(&sb, '}')
 	return daemon_client_write_line(c, strings.to_string(sb))
 }

@@ -594,7 +594,7 @@ ac_back_keeps_answer :: proc(t: ^testing.T, peer: i32, home: string) {
 	field_clear(&g_app.composer_field)
 	sc_settle(3)
 
-	// A pasted image stays where it is, with its words.
+	// A pasted image stays scoped to the question it was attached for, with its words.
 	img := fmt.aprintf("%s/../../docs/images/status-diagnostics.png", #directory)
 	defer delete(img)
 	ac_push(peer, home, "r-26", AC_GMAIL + "," + AC_WHEN, "")
@@ -607,8 +607,13 @@ ac_back_keeps_answer :: proc(t: ^testing.T, peer: i32, home: string) {
 	defer delete(raw)
 	ac_click(g_ask_ui.hit.back_r)
 	testing.expect_value(t, g_ask_ui.q_index, 0)
-	testing.expect_value(t, ac_composer(), raw)
+	testing.expect_value(t, ac_composer(), "Starred")
+	testing.expect_value(t, len(g_app.composer_attachments), 0)
+	sc_key(.Enter)
+	testing.expect_value(t, g_ask_ui.q_index, 1)
 	testing.expect_value(t, len(g_app.composer_attachments), 1)
+	testing.expect_value(t, g_app.composer_attachments[0], img)
+	testing.expect(t, strings.has_prefix(ac_composer(), "See "), "words came back with the image")
 	composer_clear_attachments(&g_app)
 	field_clear(&g_app.composer_field)
 	sc_key(.Escape)

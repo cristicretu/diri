@@ -322,8 +322,54 @@ wtc_parse_prs :: proc(js: string, allocator := context.temp_allocator) -> []Wtc_
 	return out[:]
 }
 
-// The real lookup: gh, from the worktree, for merged PRs whose head branch is `branch`.
+// A glab `mr list --output json` answer for merged merge requests.
+wtc_parse_glab_mrs :: proc(js: string, allocator := context.temp_allocator) -> []Wtc_PR {
+	v, err := json.parse(transmute([]u8)js, allocator = context.temp_allocator)
+	if err != .None do return nil
+	arr, ok := v.(json.Array)
+	if !ok do return nil
+	out := make([dynamic]Wtc_PR, 0, len(arr), allocator)
+	for item in arr {
+		o := item.(json.Object) or_continue
+		n := json_obj_int(o, "iid", 0)
+		oid := json_obj_str(o, "sha", "")
+		if len(oid) < 7 {
+			if dr, dok := o["diff_refs"].(json.Object); dok {
+				oid = json_obj_str(dr, "head_sha", "")
+			}
+		}
+		if n <= 0 || len(oid) < 7 do continue
+		st_raw := strings.to_lower(json_obj_str(o, "state", ""), context.temp_allocator)
+		append(&out, Wtc_PR{
+			number   = n,
+			head_oid = strings.clone(oid, allocator),
+			base     = strings.clone(json_obj_str(o, "target_branch", ""), allocator),
+			merged   = st_raw == "merged",
+		})
+	}
+	return out[:]
+}
+
+// The real lookup: gh (GitHub) or glab (GitLab), from the worktree, for merged PRs/MRs on `branch`.
 wtc_gh_lookup :: proc(dir, branch: string) -> ([]Wtc_PR, bool) {
+	git := workspace_find_bin("git")
+	fk := Forge_Kind.Unknown
+	if len(git) > 0 {
+		if orig, ok, _ := wtc_git(git, dir, "remote", "get-url", "origin"); ok {
+			if rem, rok := forge_parse_remote(orig, context.temp_allocator); rok do fk = rem.kind
+		}
+	}
+	if fk == .GitLab {
+		glab := workspace_find_bin("glab")
+		if len(glab) == 0 do return nil, false
+		st, so, _, err := proc_exec(os.Process_Desc{
+			working_dir = dir,
+			command = {glab, "mr", "list", "--source-branch", branch, "--merged", "--per-page", "5", "--output", "json"},
+		}, context.temp_allocator)
+		if err != nil || !st.exited || st.exit_code != 0 do return nil, false
+		return wtc_parse_glab_mrs(string(so)), true
+	}
+	if fk == .Bitbucket do return nil, false
 	gh := workspace_find_bin("gh")
 	if len(gh) == 0 do return nil, false
 	st, so, _, err := proc_exec(os.Process_Desc{

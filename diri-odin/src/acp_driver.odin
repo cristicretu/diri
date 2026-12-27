@@ -132,6 +132,8 @@ Acp_Run :: struct {
 	can_add_dirs:   bool,   // initialize advertised sessionCapabilities.additionalDirectories
 	can_image:      bool,   // initialize advertised agentCapabilities.promptCapabilities.image
 	can_audio:      bool,   // initialize advertised agentCapabilities.promptCapabilities.audio
+	can_mcp_http:   bool,   // initialize advertised agentCapabilities.mcpCapabilities.http
+	can_mcp_sse:    bool,   // initialize advertised agentCapabilities.mcpCapabilities.sse
 	can_continue:   bool,   // agy 1.5+ accepts a follow-up session/prompt
 	can_eager_mcp:  bool,   // agy 1.5.26+ accepts _meta.antigravity.eagerMcpServers
 	continued:      bool,   // one automatic continuation per user turn
@@ -149,8 +151,9 @@ Acp_Run :: struct {
 	perm_seq:       int,
 	mcp_exe:        string, // Diri MCP server offered in session/new|load ("" = none)
 	mcp_sock:       string,
-	mcp_cua:        string, // cua binary offered as diri-computer-use ("" = not installed)
-	mcp_shared:     string, // `,{…}` entries for Diri's shared MCP servers (mcpx_acp_entries); not handed off, it holds a token
+	mcp_cua:         string, // cua binary offered as diri-computer-use ("" = not installed)
+	mcp_shared:      string, // `,{…}` stdio-bridged entries for Diri's shared MCP servers; not handed off, it holds a token
+	mcp_shared_http: string, // `,{…}` native HTTP entries used only when agent advertises mcpCapabilities.http: true
 	provider:       Agent_Provider, // .Acp, .Gemini (`agy acp`), or .Grok (`grok agent stdio` / `cursor-agent acp`)
 	yolo_mode:      bool,           // Grok Build: pass _meta.yoloMode=true in session/new|load for Full access
 	set_model:      string, // sent as session/set_model before the prompt ("" = none)
@@ -201,7 +204,7 @@ acp_run_free :: proc(j: ^Daemon_Job) {
 	if r == nil do return
 	delete(r.agent); delete(r.cwd); delete(r.session_id); delete(r.load_sid); delete(r.fork_sid)
 	delete(r.prompt); delete(r.fresh_prompt); delete(r.images); delete(r.audio); delete(r.stop_reason); delete(r.error)
-	delete(r.mcp_exe); delete(r.mcp_sock); delete(r.mcp_cua); delete(r.mcp_shared)
+	delete(r.mcp_exe); delete(r.mcp_sock); delete(r.mcp_cua); delete(r.mcp_shared); delete(r.mcp_shared_http)
 	delete(r.set_model); delete(r.model_option); delete(r.effort_option); delete(r.set_mode); delete(r.says)
 	for ad in r.add_dirs do delete(ad)
 	delete(r.add_dirs)
@@ -238,7 +241,7 @@ acp_launch_prepare :: proc(th: ^Store_Thread, spec: Model_Spec, prompt: string, 
 		if sid, _ := thread_resume_sid(th, .Gemini); len(sid) > 0 {
 			saved_g, saved_f := th.gemini_sid, th.fork_from_sid
 			th.gemini_sid, th.fork_from_sid = "", ""
-			fresh := build_effective_prompt(th, .Gemini, prompt, context.temp_allocator, attachments)
+			fresh := build_effective_prompt(th, .Gemini, prompt, context.temp_allocator, attachments, target_model_id = spec.id)
 			th.gemini_sid, th.fork_from_sid = saved_g, saved_f
 			return fresh
 		}
@@ -246,7 +249,7 @@ acp_launch_prepare :: proc(th: ^Store_Thread, spec: Model_Spec, prompt: string, 
 	if spec.provider == .Grok && len(th.host) == 0 && len(thread_provider_sid(th, .Grok)) > 0 { // grok_build.odin
 		saved_g, saved_a := th.grok_sid, th.acp_sid
 		th.grok_sid, th.acp_sid = "", ""
-		fresh := build_effective_prompt(th, .Grok, prompt, context.temp_allocator, attachments)
+		fresh := build_effective_prompt(th, .Grok, prompt, context.temp_allocator, attachments, target_model_id = spec.id)
 		th.grok_sid, th.acp_sid = saved_g, saved_a
 		return fresh
 	}
@@ -258,7 +261,7 @@ acp_launch_prepare :: proc(th: ^Store_Thread, spec: Model_Spec, prompt: string, 
 	if len(th.acp_sid) == 0 do return ""
 	saved := th.acp_sid
 	th.acp_sid = ""
-	fresh := build_effective_prompt(th, .Acp, prompt, context.temp_allocator, attachments)
+	fresh := build_effective_prompt(th, .Acp, prompt, context.temp_allocator, attachments, target_model_id = spec.id)
 	th.acp_sid = saved
 	return fresh
 }
@@ -381,16 +384,43 @@ acp_mcp_servers :: proc(r: ^Acp_Run, thread_id: string) -> string {
 		}
 		strings.write_string(&sb, "]}")
 	}
-	strings.write_string(&sb, r.mcp_shared) // Linear, Sentry, … when the person shares them in Settings > MCP
+	if r.can_mcp_http && len(r.mcp_shared_http) > 0 {
+		strings.write_string(&sb, r.mcp_shared_http) // native Streamable HTTP when agent advertised mcpCapabilities.http: true
+	} else {
+		strings.write_string(&sb, r.mcp_shared) // bridged through --mcp-proxy stdio for stdio-only ACP agents
+	}
 	strings.write_byte(&sb, ']')
 	return strings.to_string(sb)
 }
 
 // ── Turn ─────────────────────────────────────────────────────────────────────
 
-// Starts the handshake on a freshly spawned agent. `prompt` is the turn's prompt; `fresh_prompt`
-// (may be "") the one to use if the saved session cannot be loaded.
-acp_job_begin :: proc(d: ^Daemon, job: ^Daemon_Job, prompt, fresh_prompt, cwd: string, effort: Effort_Level = .Default, attachments: []string = nil, readable_attachments: []string = nil) {
+// Adds parent directories of `attachments` (plus the Office extracted-text cache dir when any
+// Office document is attached) to `r.add_dirs` so `fs/read_text_file` can read them.
+acp_add_readable_dirs :: proc(r: ^Acp_Run, attachments: []string) {
+	if r == nil || len(attachments) == 0 do return
+	for dir in ask_collect_readable_dirs(attachments, context.temp_allocator) {
+		if len(dir) == 0 || dir == r.cwd do continue
+		dup := false
+		for existing in r.add_dirs do if existing == dir { dup = true; break }
+		if !dup do append(&r.add_dirs, strings.clone(dir))
+	}
+}
+
+// JSON-RPC `initialize` request (id=1) shared by cold start and speculative prewarm.
+acp_initialize_line :: proc(suggest: bool, allocator := context.temp_allocator) -> string {
+	suggestions := suggest ? `,"session":{"promptSuggestions":{}}` : ""
+	return fmt.aprintf(
+		`{{"jsonrpc":"2.0","id":1,"method":"initialize","params":{{"protocolVersion":%d,"clientCapabilities":{{"fs":{{"readTextFile":false,"writeTextFile":false}},"terminal":false%s}},"clientInfo":{{"name":"diri","title":"Diri","version":"%s"}}}}}}`,
+		ACP_PROTOCOL_VERSION, suggestions, len(DIRI_BUILD_TAG) > 0 ? DIRI_BUILD_TAG : "dev",
+		allocator = allocator,
+	)
+}
+
+// Starts the handshake on a freshly spawned agent (or adopts a prewarmed process that already
+// sent `initialize` with id=1 when `init_sent` is true). `prompt` is the turn's prompt;
+// `fresh_prompt` (may be "") the one to use if the saved session cannot be loaded.
+acp_job_begin :: proc(d: ^Daemon, job: ^Daemon_Job, prompt, fresh_prompt, cwd: string, effort: Effort_Level = .Default, attachments: []string = nil, readable_attachments: []string = nil, init_sent: bool = false) {
 	r := new(Acp_Run)
 	job.acp = r
 	r.thought_step = -1
@@ -408,25 +438,7 @@ acp_job_begin :: proc(d: ^Daemon, job: ^Daemon_Job, prompt, fresh_prompt, cwd: s
 	r.images = prompt_image_paths_nl(attachments)
 	r.audio = prompt_audio_paths_nl(attachments)
 	dir_src := len(readable_attachments) > 0 ? readable_attachments : attachments
-	has_office := false
-	for p in dir_src {
-		if attachment_is_office(p) do has_office = true
-		sl := strings.last_index_byte(p, '/')
-		if sl <= 0 do continue
-		dir := p[:sl]
-		if dir == r.cwd do continue
-		dup := false
-		for existing in r.add_dirs do if existing == dir { dup = true; break }
-		if !dup do append(&r.add_dirs, strings.clone(dir))
-	}
-	if has_office {
-		cdir := office_text_cache_dir(context.temp_allocator)
-		if len(cdir) > 0 && cdir != r.cwd {
-			dup := false
-			for existing in r.add_dirs do if existing == cdir { dup = true; break }
-			if !dup do append(&r.add_dirs, strings.clone(cdir))
-		}
-	}
+	acp_add_readable_dirs(r, dir_src)
 	if tidx := store_find_thread(&d.state, job.thread_id); tidx >= 0 {
 		th := &d.state.threads[tidx]
 		job.live.suggest = prompt_suggestion_enabled(d, th)
@@ -448,15 +460,18 @@ acp_job_begin :: proc(d: ^Daemon, job: ^Daemon_Job, prompt, fresh_prompt, cwd: s
 		r.mcp_exe = strings.clone(mcp_resolve_exe_path(""))
 		r.mcp_sock = strings.clone(d.sock_path)
 		if cua, found := computer_use_discover_binary("", context.temp_allocator); found do r.mcp_cua = strings.clone(cua)
-		// Diri's shared servers, the way every other agent gets them (mcpx_inject.odin).
-		if plan, has := mcpx_inject_plan(job.thread_id); has && len(r.mcp_exe) > 0 do r.mcp_shared = strings.clone(mcpx_acp_entries(&plan, r.mcp_exe))
+		// Diri's shared servers: prepare both native HTTP (for agents advertising mcpCapabilities.http)
+		// and stdio-bridged `--mcp-proxy` entries (fallback for stdio-only ACP agents).
+		if plan, has := mcpx_inject_plan(job.thread_id); has {
+			if len(r.mcp_exe) > 0 do r.mcp_shared = strings.clone(mcpx_acp_entries(&plan, r.mcp_exe))
+			r.mcp_shared_http = strings.clone(mcpx_acp_http_entries(&plan))
+		}
 	}
-	suggestions := job.live.suggest ? `,"session":{"promptSuggestions":{}}` : ""
-	id := acp_request(job, "initialize", fmt.tprintf(
-		`{{"protocolVersion":%d,"clientCapabilities":{{"fs":{{"readTextFile":false,"writeTextFile":false}},"terminal":false%s}},"clientInfo":{{"name":"diri","title":"Diri","version":"%s"}}}}`,
-		ACP_PROTOCOL_VERSION, suggestions, len(DIRI_BUILD_TAG) > 0 ? DIRI_BUILD_TAG : "dev",
-	))
-	r.phase = Acp_Init{id}
+	r.next_id = 1
+	if !init_sent {
+		_ = acp_send(job, acp_initialize_line(job.live.suggest))
+	}
+	r.phase = Acp_Init{1}
 }
 
 @(private = "file")
@@ -826,6 +841,12 @@ acp_on_response :: proc(d: ^Daemon, job: ^Daemon_Job, id: int, obj: json.Object)
 				r.can_resume = acp_cap_present(scaps, "resume")
 				r.can_fork = acp_cap_present(scaps, "fork")
 				r.can_add_dirs = acp_cap_present(scaps, "additionalDirectories")
+			}
+			mcaps, mok := acp_obj(caps, "mcpCapabilities")
+			if !mok do mcaps, mok = acp_obj(caps, "mcp_capabilities")
+			if mok {
+				r.can_mcp_http = json_obj_bool(mcaps, "http", false)
+				r.can_mcp_sse = json_obj_bool(mcaps, "sse", false)
 			}
 		}
 		if len(r.fork_sid) > 0 {
@@ -1618,6 +1639,7 @@ acp_on_update :: proc(d: ^Daemon, job: ^Daemon_Job, upd: json.Object, line: stri
 			changed := th.ctx_used_tokens != used || (size > 0 && th.ctx_window_tokens != size)
 			th.ctx_used_tokens = used
 			if size > 0 do th.ctx_window_tokens = size
+			thread_record_provider_ctx(th, r.provider, th.ctx_used_tokens, th.ctx_window_tokens)
 			if changed do daemon_broadcast_context(d, th)
 		}
 
@@ -1628,6 +1650,7 @@ acp_on_update :: proc(d: ^Daemon, job: ^Daemon_Job, upd: json.Object, line: stri
 			outp := json_obj_i64(uo, "outputTokens", 0)
 			if inp + outp > 0 && th.ctx_used_tokens == 0 {
 				th.ctx_used_tokens = inp + outp
+				thread_record_provider_ctx(th, r.provider, th.ctx_used_tokens, th.ctx_window_tokens)
 				daemon_broadcast_context(d, th)
 			}
 		}
@@ -1642,13 +1665,24 @@ acp_choice_kind :: proc(c: Approval_Hook_Choice) -> string {
 }
 
 @(private = "file")
-acp_answer_line :: proc(option_id: string) -> string {
+acp_answer_line :: proc(option_id: string, attachments: []string = nil) -> string {
 	if len(option_id) == 0 do return `{"outcome":{"outcome":"cancelled"}}`
 	sb: strings.Builder
 	strings.builder_init(&sb, context.temp_allocator)
 	strings.write_string(&sb, `{"outcome":{"outcome":"selected","optionId":`)
 	json_write_str(&sb, option_id)
-	strings.write_string(&sb, "}}")
+	strings.write_byte(&sb, '}')
+	if len(attachments) > 0 {
+		strings.write_string(&sb, `,"_meta":{"attachments":[`)
+		for p, i in attachments {
+			if i > 0 do strings.write_byte(&sb, ',')
+			json_write_str(&sb, p)
+		}
+		strings.write_string(&sb, `],"context":`)
+		json_write_str(&sb, ask_answer_wire_text("", attachments))
+		strings.write_byte(&sb, '}')
+	}
+	strings.write_byte(&sb, '}')
 	return strings.to_string(sb)
 }
 
@@ -1848,7 +1882,8 @@ acp_permission_answer :: proc(d: ^Daemon, thread_id, request_id: string, choice:
 
 // The person's answer from the AskUserQuestion card for an `agy` `interaction_*` question.
 // Returns (matched_option_label, ok). When `dismiss` is true, replies with `cancelled`.
-acp_ask_resolve :: proc(d: ^Daemon, thread_id, request_id, answer: string, dismiss: bool) -> (label: string, ok: bool) {
+// Attached files are granted readable path access (`r.add_dirs`) and carried in `_meta`.
+acp_ask_resolve :: proc(d: ^Daemon, thread_id, request_id, answer: string, dismiss: bool, attachments: []string = nil) -> (label: string, ok: bool) {
 	ji := daemon_find_job(d, thread_id)
 	if ji < 0 || d.jobs[ji].acp == nil do return "", false
 	job := &d.jobs[ji]
@@ -1870,7 +1905,8 @@ acp_ask_resolve :: proc(d: ^Daemon, thread_id, request_id, answer: string, dismi
 				break
 			}
 		}
-		acp_reply(job, p.rpc_id, acp_answer_line(pick))
+		acp_add_readable_dirs(r, attachments)
+		acp_reply(job, p.rpc_id, acp_answer_line(pick, attachments))
 		acp_perm_destroy(&p)
 		ordered_remove(&r.perms, i)
 		return chosen_label, true
@@ -2061,7 +2097,7 @@ acp_handoff_write :: proc(sb: ^strings.Builder, j: ^Daemon_Job) {
 	if r == nil do return
 	w := acp_phase_to_wire(r.phase)
 	fmt.sbprintf(sb, `,"acp":{{"phase":%d,"next_id":%d,"init_id":%d,"session_req_id":%d,"prompt_id":%d`, int(w.phase), r.next_id, w.init_id, w.session_req_id, w.prompt_id)
-	fmt.sbprintf(sb, `,"can_continue":%v,"can_eager_mcp":%v,"can_resume":%v,"can_fork":%v,"can_add_dirs":%v,"model_replied":%v,"continued":%v,"db_start_idx":%d`, r.can_continue, r.can_eager_mcp, r.can_resume, r.can_fork, r.can_add_dirs, r.model_replied, r.continued, r.db_start_idx)
+	fmt.sbprintf(sb, `,"can_continue":%v,"can_eager_mcp":%v,"can_resume":%v,"can_fork":%v,"can_add_dirs":%v,"can_mcp_http":%v,"can_mcp_sse":%v,"model_replied":%v,"continued":%v,"db_start_idx":%d`, r.can_continue, r.can_eager_mcp, r.can_resume, r.can_fork, r.can_add_dirs, r.can_mcp_http, r.can_mcp_sse, r.model_replied, r.continued, r.db_start_idx)
 	fmt.sbprintf(sb, `,"can_load":%v,"can_image":%v,"can_audio":%v,"completed":%v,"killed":%v,"cancel_at":%d,"close_at":%d,"perm_seq":%d`, r.can_load, r.can_image, r.can_audio, w.completed, r.killed, w.cancel_at, w.close_at, r.perm_seq)
 	fmt.sbprintf(sb, `,"use_fresh":%v,"denied":%v,"spawned":%v,"quiet":%d,"said":%v`, r.use_fresh, r.denied, r.spawned, w.quiet, w.said)
 	kv := [?][2]string{
@@ -2146,6 +2182,8 @@ acp_handoff_read :: proc(o: json.Object, j: ^Daemon_Job) {
 	r.can_resume = json_obj_bool(a, "can_resume", false)
 	r.can_fork = json_obj_bool(a, "can_fork", false)
 	r.can_add_dirs = json_obj_bool(a, "can_add_dirs", false)
+	r.can_mcp_http = json_obj_bool(a, "can_mcp_http", false)
+	r.can_mcp_sse = json_obj_bool(a, "can_mcp_sse", false)
 	r.continued = json_obj_bool(a, "continued", false)
 	r.model_replied = json_obj_bool(a, "model_replied", false)
 	r.can_load = json_obj_bool(a, "can_load", false)

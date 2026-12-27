@@ -332,6 +332,7 @@ daemon_handoff_exec :: proc(d: ^Daemon, exe: string, force := false) -> (err: st
 	_ = daemon_greet_tick(d, all = true) // the next daemon takes every connection for greeted
 	side_daemon_end(d) // side_chat_daemon.odin: asked again from the app
 	suggest_claude_cancel(d) // suggest_claude.odin
+	prewarm_clear(d) // daemon_prewarm.odin: kill standby & hand PID via reap_pids to new daemon
 	daemon_out_drain_before_exec(d) // daemon_out.odin; leftovers travel as "tx"
 	dterm_handoff_park() // dterm_daemon.odin: the terminal thread saves and stops (unparked if exec fails)
 
@@ -609,7 +610,11 @@ daemon_status_json :: proc(d: ^Daemon, allocator := context.temp_allocator) -> s
 		json_write_str(&sb, title)
 		strings.write_string(&sb, `,"provider":`)
 		json_write_str(&sb, j.drain_only ? "unknown" : provider_name(j.provider))
-		fmt.sbprintf(&sb, `,"pid":%d,"started_at":%d}`, j.pid, j.started_at)
+		fmt.sbprintf(&sb, `,"pid":%d,"started_at":%d`, j.pid, j.started_at)
+		if pe := proc_res_find(d.proc_res.entries[:], j.thread_id); pe != nil {
+			fmt.sbprintf(&sb, `,"rss_bytes":%d,"cpu_pct":%.1f,"proc_count":%d,"runaway":%v`, pe.rss_bytes, pe.cpu_pct, pe.proc_count, pe.runaway)
+		}
+		strings.write_byte(&sb, '}')
 	}
 	strings.write_string(&sb, "]}")
 	return strings.to_string(sb)
@@ -665,6 +670,7 @@ daemon_handoff_handle_op :: proc(d: ^Daemon, client_fd: i32, op: string, obj: js
 			j.stopped_by_user = true
 			diri_proc_kill_group(j.pid)
 		}
+		prewarm_clear(d) // daemon_prewarm.odin: tear down standby immediately on shutdown
 		bg_compact_cancel(d) // bg_compaction.odin: never leave compaction forks running on shutdown
 		daemon_save_state(d, now = true)
 		if save_kept_any() do _ = save_kept_retry(now = true)

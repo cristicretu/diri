@@ -1072,7 +1072,11 @@ tp_body :: proc(live: ^Store_Thread, p: ^Tp_Page, full: bool) {
 	if p.ask {
 		m := &live.messages[g.mi]
 		for &q in m.asked do if ask_answers_step(m, &q, p.key) {
-			append(&out, Tp_Line{text = strings.clone(q.question, a), mark = 'q'}, Tp_Line{text = strings.clone(q.answer, a), mark = 'a'})
+			append(&out, Tp_Line{text = strings.clone(q.question, a), mark = 'q'})
+			ans := q.answer
+			if len(q.attachments) > 0 && (len(ans) == 0 || text_only_atts(ans, q.attachments[:])) do ans = ""
+			if len(ans) > 0 do append(&out, Tp_Line{text = strings.clone(ans, a), mark = 'a'})
+			for ap in q.attachments do append(&out, Tp_Line{text = strings.clone(att_base_name(ap), a), mark = 'a'})
 		}
 		g.body, g.body_id = out[:], p.last
 		return

@@ -646,6 +646,7 @@ skin_sync_platform :: proc(sp: Skin_Spec) {
 	g_synced_skin_custom_tl = want_tl
 	g_synced_skin_hide_tl = want_hide
 	g_synced_skin_init = true
+	if !same_font do ui_font_gen_bump()
 	when !ODIN_TEST {
 		cfont := strings.clone_to_cstring(sp.ui_font, context.temp_allocator)
 		diri_os_set_ui_font(cfont)

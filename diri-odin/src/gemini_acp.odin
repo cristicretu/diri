@@ -68,13 +68,24 @@ gemini_acp_argv :: proc(attachments: []string, perm: Perm_Mode, extra_args: []st
 	argv := make([dynamic]cstring, 0, 8 + len(extra_args), allocator)
 	append(&argv, cstring("agy"), cstring("acp"))
 	seen := make([dynamic]string, 0, 4, context.temp_allocator)
+	has_office := false
 	outer: for p in attachments {
-		sl := strings.last_index_byte(p, '/')
+		if attachment_is_office(p) do has_office = true
+		norm := strings.trim_right(p, "/\\")
+		sl := max(strings.last_index_byte(norm, '/'), strings.last_index_byte(norm, '\\'))
 		if sl <= 0 do continue
-		dir := p[:sl]
+		dir := norm[:sl]
 		for s in seen do if s == dir do continue outer
 		append(&seen, dir)
 		append(&argv, cstring("--add-dir"), strings.clone_to_cstring(dir, allocator))
+	}
+	if has_office {
+		cdir := office_text_cache_dir(context.temp_allocator)
+		if len(cdir) > 0 {
+			dup := false
+			for s in seen do if s == cdir { dup = true; break }
+			if !dup do append(&argv, cstring("--add-dir"), strings.clone_to_cstring(cdir, allocator))
+		}
 	}
 	for ea in extra_args {
 		if len(ea) > 0 do append(&argv, strings.clone_to_cstring(ea, allocator))

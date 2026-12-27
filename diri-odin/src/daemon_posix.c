@@ -1,11 +1,13 @@
 #ifdef __APPLE__
 #include <libproc.h>
+#include <mach/mach_time.h>
 #include <mach-o/dyld.h>
 #include <notify.h>
 #include <sys/sysctl.h>
 #include <util.h>
 #else
 #define _GNU_SOURCE
+#include <dirent.h>
 #include <elf.h>
 #include <link.h>
 #include <linux/netlink.h>
@@ -1435,4 +1437,286 @@ int32_t diri_udp_send(const char *host, int32_t port, const uint8_t *data, int32
     if (s6 >= 0) close(s6);
     freeaddrinfo(found);
     return r;
+}
+
+// ── Per-session process tree resource sampler (proc_resources.odin) ──────────
+
+#ifdef __APPLE__
+static uint64_t proc_mach_to_ns(uint64_t ticks) {
+    static mach_timebase_info_data_t tb = {0, 0};
+    if (tb.denom == 0) mach_timebase_info(&tb);
+    if (tb.denom == 0) return ticks;
+    __uint128_t v = (__uint128_t)ticks * (__uint128_t)tb.numer;
+    return (uint64_t)(v / (__uint128_t)tb.denom);
+}
+
+static bool proc_sample_one_apple(pid_t pid, uint64_t *out_rss, uint64_t *out_cpu_ns) {
+    uint64_t rss = 0;
+    uint64_t cpu_ns = 0;
+    bool ok = false;
+    struct rusage_info_v4 ri;
+    if (proc_pid_rusage(pid, RUSAGE_INFO_V4, (rusage_info_t *)&ri) == 0) {
+        ok = true;
+        if (ri.ri_phys_footprint > 0) rss = (uint64_t)ri.ri_phys_footprint;
+    }
+    struct proc_taskinfo ti;
+    if (proc_pidinfo(pid, PROC_PIDTASKINFO, 0, &ti, (int)sizeof(ti)) == (int)sizeof(ti)) {
+        ok = true;
+        if (rss == 0) rss = (uint64_t)ti.pti_resident_size;
+        cpu_ns = proc_mach_to_ns((uint64_t)ti.pti_total_user + (uint64_t)ti.pti_total_system);
+    }
+    if (out_rss) *out_rss = rss;
+    if (out_cpu_ns) *out_cpu_ns = cpu_ns;
+    return ok;
+}
+#endif
+
+typedef struct {
+    pid_t pid;
+    pid_t ppid;
+#ifndef __APPLE__
+    uint64_t rss_bytes;
+    uint64_t cpu_ns;
+#endif
+} DiriTreeProcNode;
+
+int32_t diri_proc_tree_sample(
+    const int32_t *root_pids,
+    int32_t count,
+    uint64_t *out_rss_bytes,
+    uint64_t *out_cpu_ns,
+    int32_t *out_proc_count
+) {
+    if (!root_pids || count <= 0) return 0;
+    for (int32_t i = 0; i < count; i++) {
+        if (out_rss_bytes) out_rss_bytes[i] = 0;
+        if (out_cpu_ns) out_cpu_ns[i] = 0;
+        if (out_proc_count) out_proc_count[i] = 0;
+    }
+
+    uid_t my_uid = getuid();
+#ifdef __APPLE__
+    int bytes = proc_listpids(PROC_ALL_PIDS, 0, NULL, 0);
+    if (bytes <= 0) {
+        int32_t alive = 0;
+        for (int32_t r = 0; r < count; r++) {
+            if (root_pids[r] <= 1) continue;
+            uint64_t rss = 0, cpu = 0;
+            if (proc_sample_one_apple((pid_t)root_pids[r], &rss, &cpu)) {
+                if (out_rss_bytes) out_rss_bytes[r] = rss;
+                if (out_cpu_ns) out_cpu_ns[r] = cpu;
+                if (out_proc_count) out_proc_count[r] = 1;
+                alive++;
+            }
+        }
+        return alive;
+    }
+    int cap = (bytes / (int)sizeof(pid_t)) + 64;
+    pid_t *pids = (pid_t *)calloc((size_t)cap, sizeof(pid_t));
+    if (!pids) return 0;
+    int got = proc_listpids(PROC_ALL_PIDS, 0, pids, cap * (int)sizeof(pid_t));
+    int npids = got > 0 ? (got / (int)sizeof(pid_t)) : 0;
+
+    DiriTreeProcNode *nodes = (DiriTreeProcNode *)calloc((size_t)(npids > 0 ? npids : 1), sizeof(DiriTreeProcNode));
+    uint8_t *visited = (uint8_t *)calloc((size_t)(npids > 0 ? npids : 1), sizeof(uint8_t));
+    pid_t *queue = (pid_t *)calloc((size_t)(npids > 0 ? npids + 1 : 2), sizeof(pid_t));
+    if (!nodes || !visited || !queue) {
+        free(pids); free(nodes); free(visited); free(queue);
+        return 0;
+    }
+
+    int nn = 0;
+    for (int i = 0; i < npids; i++) {
+        pid_t p = pids[i];
+        if (p <= 1) continue;
+        struct proc_bsdinfo bi;
+        if (proc_pidinfo(p, PROC_PIDTBSDINFO, 0, &bi, (int)sizeof(bi)) != (int)sizeof(bi)) continue;
+        if (bi.pbi_uid != my_uid) continue;
+        nodes[nn].pid = p;
+        nodes[nn].ppid = (pid_t)bi.pbi_ppid;
+        nn++;
+    }
+
+    int32_t alive_roots = 0;
+    for (int32_t r = 0; r < count; r++) {
+        pid_t root = (pid_t)root_pids[r];
+        if (root <= 1) continue;
+        memset(visited, 0, (size_t)nn);
+        int qh = 0, qt = 0;
+        queue[qt++] = root;
+        for (int i = 0; i < nn; i++) {
+            if (nodes[i].pid == root) { visited[i] = 1; break; }
+        }
+        uint64_t sum_rss = 0, sum_cpu = 0;
+        int32_t nprocs = 0;
+        while (qh < qt) {
+            pid_t cur = queue[qh++];
+            uint64_t rss = 0, cpu = 0;
+            if (proc_sample_one_apple(cur, &rss, &cpu)) {
+                sum_rss += rss;
+                sum_cpu += cpu;
+                nprocs++;
+            }
+            for (int i = 0; i < nn; i++) {
+                if (!visited[i] && nodes[i].ppid == cur && qt < npids + 1) {
+                    visited[i] = 1;
+                    queue[qt++] = nodes[i].pid;
+                }
+            }
+        }
+        if (out_rss_bytes) out_rss_bytes[r] = sum_rss;
+        if (out_cpu_ns) out_cpu_ns[r] = sum_cpu;
+        if (out_proc_count) out_proc_count[r] = nprocs;
+        if (nprocs > 0) alive_roots++;
+    }
+
+    free(pids);
+    free(nodes);
+    free(visited);
+    free(queue);
+    return alive_roots;
+#else
+    DIR *dir = opendir("/proc");
+    if (!dir) return 0;
+    long clk_tck = sysconf(_SC_CLK_TCK);
+    if (clk_tck <= 0) clk_tck = 100;
+    long page_size = sysconf(_SC_PAGESIZE);
+    if (page_size <= 0) page_size = 4096;
+
+    int cap = 256;
+    int nn = 0;
+    DiriTreeProcNode *nodes = (DiriTreeProcNode *)calloc((size_t)cap, sizeof(DiriTreeProcNode));
+    if (!nodes) { closedir(dir); return 0; }
+
+    struct dirent *ent;
+    while ((ent = readdir(dir)) != NULL) {
+        if (ent->d_name[0] < '0' || ent->d_name[0] > '9') continue;
+        char *endp = NULL;
+        long pid_l = strtol(ent->d_name, &endp, 10);
+        if (!endp || *endp != '\0' || pid_l <= 1) continue;
+        char ppath[64];
+        snprintf(ppath, sizeof ppath, "/proc/%ld", pid_l);
+        struct stat st;
+        if (stat(ppath, &st) != 0 || st.st_uid != my_uid) continue;
+        char spath[80];
+        snprintf(spath, sizeof spath, "/proc/%ld/stat", pid_l);
+        FILE *fp = fopen(spath, "r");
+        if (!fp) continue;
+        char buf[1024];
+        size_t nr = fread(buf, 1, sizeof(buf) - 1, fp);
+        fclose(fp);
+        if (nr == 0) continue;
+        buf[nr] = '\0';
+        char *rp = strrchr(buf, ')');
+        if (!rp || rp[1] != ' ') continue;
+        // Fields after ") ": state(3) ppid(4) pgrp(5) sess(6) tty(7) tpgid(8) flags(9)
+        // minflt(10) cminflt(11) majflt(12) cmajflt(13) utime(14) stime(15)
+        // cutime(16) cstime(17) prio(18) nice(19) nthreads(20) itreal(21) starttime(22) vsize(23) rss(24)
+        char state_c = 0;
+        long ppid_l = 0, rss_pages = 0;
+        unsigned long long utime = 0, stime = 0;
+        unsigned long long skip_u = 0;
+        long skip_l = 0;
+        int matched = sscanf(rp + 2,
+            "%c %ld %ld %ld %ld %ld %llu %llu %llu %llu %llu %llu %llu %ld %ld %ld %ld %ld %ld %llu %llu %ld",
+            &state_c, &ppid_l, &skip_l, &skip_l, &skip_l, &skip_l,
+            &skip_u, &skip_u, &skip_u, &skip_u, &skip_u,
+            &utime, &stime,
+            &skip_l, &skip_l, &skip_l, &skip_l, &skip_l, &skip_l,
+            &skip_u, &skip_u, &rss_pages);
+        if (matched < 22) continue;
+        if (nn >= cap) {
+            int ncap = cap * 2;
+            DiriTreeProcNode *grown = (DiriTreeProcNode *)realloc(nodes, (size_t)ncap * sizeof(DiriTreeProcNode));
+            if (!grown) break;
+            nodes = grown;
+            cap = ncap;
+        }
+        nodes[nn].pid = (pid_t)pid_l;
+        nodes[nn].ppid = (pid_t)ppid_l;
+        nodes[nn].rss_bytes = rss_pages > 0 ? (uint64_t)rss_pages * (uint64_t)page_size : 0;
+        nodes[nn].cpu_ns = ((uint64_t)(utime + stime) * 1000000000ULL) / (uint64_t)clk_tck;
+        nn++;
+    }
+    closedir(dir);
+
+    uint8_t *visited = (uint8_t *)calloc((size_t)(nn > 0 ? nn : 1), sizeof(uint8_t));
+    int *queue = (int *)calloc((size_t)(nn > 0 ? nn + 1 : 2), sizeof(int));
+    if (!visited || !queue) {
+        free(nodes); free(visited); free(queue);
+        return 0;
+    }
+
+    int32_t alive_roots = 0;
+    for (int32_t r = 0; r < count; r++) {
+        pid_t root = (pid_t)root_pids[r];
+        if (root <= 1) continue;
+        memset(visited, 0, (size_t)nn);
+        int root_idx = -1;
+        for (int i = 0; i < nn; i++) {
+            if (nodes[i].pid == root) { root_idx = i; break; }
+        }
+        if (root_idx < 0) continue;
+        int qh = 0, qt = 0;
+        visited[root_idx] = 1;
+        queue[qt++] = root_idx;
+        uint64_t sum_rss = 0, sum_cpu = 0;
+        int32_t nprocs = 0;
+        while (qh < qt) {
+            int idx = queue[qh++];
+            sum_rss += nodes[idx].rss_bytes;
+            sum_cpu += nodes[idx].cpu_ns;
+            nprocs++;
+            pid_t cur = nodes[idx].pid;
+            for (int i = 0; i < nn; i++) {
+                if (!visited[i] && nodes[i].ppid == cur && qt < nn + 1) {
+                    visited[i] = 1;
+                    queue[qt++] = i;
+                }
+            }
+        }
+        if (out_rss_bytes) out_rss_bytes[r] = sum_rss;
+        if (out_cpu_ns) out_cpu_ns[r] = sum_cpu;
+        if (out_proc_count) out_proc_count[r] = nprocs;
+        if (nprocs > 0) alive_roots++;
+    }
+    free(nodes);
+    free(visited);
+    free(queue);
+    return alive_roots;
+#endif
+}
+
+// Non-blocking bounded TCP reachability probe for `diri doctor` (MCP URLs). Zero data sent.
+int32_t diri_tcp_probe(const char *host, int32_t port, int32_t timeout_ms) {
+    if (!host || !host[0] || port <= 0 || port > 65535) return 0;
+    if (timeout_ms <= 0) timeout_ms = 1000;
+    char svc[16];
+    snprintf(svc, sizeof svc, "%d", port);
+    struct addrinfo hint;
+    memset(&hint, 0, sizeof hint);
+    hint.ai_family = AF_UNSPEC;
+    hint.ai_socktype = SOCK_STREAM;
+    struct addrinfo *res = NULL;
+    if (getaddrinfo(host, svc, &hint, &res) != 0 || !res) return 0;
+    int32_t ok = 0;
+    for (struct addrinfo *a = res; a && !ok; a = a->ai_next) {
+        int s = socket(a->ai_family, a->ai_socktype, a->ai_protocol);
+        if (s < 0) continue;
+        set_nonblock_nosigpipe(s);
+        int rc = connect(s, a->ai_addr, a->ai_addrlen);
+        if (rc == 0) {
+            ok = 1;
+        } else if (errno == EINPROGRESS) {
+            struct pollfd pfd = { .fd = s, .events = POLLOUT };
+            if (poll(&pfd, 1, timeout_ms) > 0 && (pfd.revents & (POLLOUT | POLLERR | POLLHUP))) {
+                int so_err = 0;
+                socklen_t slen = (socklen_t)sizeof(so_err);
+                if (getsockopt(s, SOL_SOCKET, SO_ERROR, &so_err, &slen) == 0 && so_err == 0) ok = 1;
+            }
+        }
+        close(s);
+    }
+    freeaddrinfo(res);
+    return ok;
 }

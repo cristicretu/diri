@@ -108,7 +108,7 @@ Daemon :: struct {
 	bg_compacts:         [dynamic]Bg_Compact_Job, // non-blocking Claude background compactions (bg_compaction.odin)
 	bg_compact_attempts: [dynamic]Bg_Compact_Attempt, // last failed cut-point per thread (bg_compaction.odin)
 	side_asks:           [dynamic]Side_Ask, // questions on the side, not answered yet (side_chat_daemon.odin)
-	prewarm:        Daemon_Prewarm, // standby local Claude process while user types a new chat (daemon_prewarm.odin)
+	prewarm:        Daemon_Prewarm, // standby local Claude/Gemini/Codex process while user types (daemon_prewarm.odin)
 	save_trouble:   Save_Trouble, // what the apps were told (save_keep.odin)
 	rest:           Daemon_Rest, // quits when the app is closed and nothing is left to do (daemon_rest.odin)
 	queue_pump_ms:  i64, // followup_queue.odin
@@ -129,6 +129,7 @@ Daemon :: struct {
 	t3:             T3_Daemon,      // chats brought over from T3 Code (t3_import.odin)
 	keep_awake:     Keep_Awake,     // Settings › General › Prevent sleep while running (keep_awake.odin)
 	fam_gen:        u32,            // last terminal list sent to clients (term_family.odin)
+	proc_res:       Proc_Res_Daemon, // per-session process tree resource monitor (proc_resources.odin)
 }
 
 daemon_title_job_destroy :: proc(j: ^Daemon_Title_Job) {
@@ -500,6 +501,7 @@ daemon_broadcast_done :: proc(d: ^Daemon, t: ^Store_Thread, msg_idx: int) {
 	}
 	limit_write_thread_json(&sb, t) // usage_limit.odin
 	turn_resume_write_thread_json(&sb, t) // turn_resume.odin
+	pr_link_write_thread_json(&sb, t) // pr_watch.odin
 	strings.write_byte(&sb, '}')
 	daemon_broadcast_line(d, strings.to_string(sb))
 }
@@ -887,6 +889,13 @@ daemon_launch_thread_turn :: proc(
 	cli_in := len(cli_prompt_override) > 0 ? cli_prompt_override : prompt
 	cli_in = mention_files_for_provider(cli_in, spec.provider) // @file in the form this agent reads (mention_tokens.odin)
 	if len(th.host) == 0 && plugin_skills_in_text(spec) do cli_in = plugin_skills_expand(cli_in) // plugin_agents.odin
+	// Snapshot previous provider's native context telemetry before switching away so round-trip
+	// switches (e.g. Claude -> Gemini -> Claude) subtract accurate prior native occupancy.
+	if prev_p, has_prev := th.last_provider.?; has_prev && prev_p != spec.provider {
+		thread_record_provider_ctx(th, prev_p, th.ctx_used_tokens, th.ctx_window_tokens)
+	}
+	if !defer_sync do agent_defaults_reload()
+	auto_compact := agent_defaults_auto_compact(spec.provider)
 	acp_fresh := acp_launch_prepare(th, spec, cli_in, attachments) // acp_driver.odin
 	bg_swapped, bg_pre_tokens, bg_post_tokens := bg_compact_consume_for_turn(d, th, spec, prompt) // bg_compaction.odin
 	cli_sid, _ := thread_resume_sid(th, spec.provider)
@@ -894,8 +903,10 @@ daemon_launch_thread_turn :: proc(
 	if spec.provider == .Codex do codex_fork_parent_moves_on(d, th.codex_sid) // thread_branch.odin
 	if spec.provider == .Gemini do fork_parent_moves_on(d, th.gemini_sid) // thread_branch.odin
 	prior_lim := (prompt_at >= 0 && prompt_at < len(th.messages) && th.messages[prompt_at].from_user && len(cli_sid) == 0) ? prompt_at : -1
-	effective_prompt := build_effective_prompt(th, spec.provider, cli_in, context.temp_allocator, attachments, prior_lim)
-	readable := handoff_attachments(th, attachments, effective_prompt, acp_fresh) // also the earlier files a handoff names
+	handoff := handoff_build(th, spec.provider, cli_in, context.temp_allocator, attachments, prior_lim, spec.id, auto_compact)
+	effective_prompt := handoff.prompt
+	native_atts := handoff.native_atts // current attachments + carried recent images/PDFs on provider switch
+	readable := handoff_attachments(th, native_atts, effective_prompt, acp_fresh) // also the earlier files a handoff names
 
 	th.running = true
 	now := diri_now_unix()
@@ -906,53 +917,95 @@ daemon_launch_thread_turn :: proc(
 	turn_key := turn_prompt_key(th, msg_idx)
 	cwd := daemon_thread_cwd(d, th, req_cwd)
 
-	// Fast path: if a standby pre-warmed Claude stream-json process matches this new local turn,
-	// adopt it and write the prompt to stdin BEFORE state.json disk write / broadcast so the API
-	// request is already in flight while persistence and checkpoints run.
+	// Fast path: if a standby pre-warmed local process matches this turn (Claude stream-json,
+	// Gemini `agy acp`, or Codex `codex app-server`), adopt it and advance BEFORE state.json disk
+	// write / broadcast so the request is already in flight while persistence and checkpoints run.
 	launch_spec := claude_modes_spec(model_resolve_for_launch(spec), th) // claude_modes.odin
-	if !defer_sync do agent_defaults_reload()
 	extra_key := agent_defaults_effective_extra_key(launch_spec.provider, th.extra_args)
-	auto_compact := agent_defaults_auto_compact(launch_spec.provider)
+	auto_compact = agent_defaults_auto_compact(launch_spec.provider)
 	sid, fork := thread_resume_sid(th, launch_spec.provider)
 	if launch_spec.provider == .Claude do claude_session_begin(th) // claude_cli.odin
 	perm := perm_mode_resolved(perm_mode_for_thread(&d.state, th))
-	if len(th.host) == 0 && launch_spec.provider == .Claude && len(sid) == 0 && len(readable) == 0 && !th.code_mode && d.prewarm.auto_compact == auto_compact {
-		if pw_pid, pw_in, pw_out, pw_err, pw_acct, pw_buf, pw_ok := prewarm_take(d, th.id, launch_spec, perm, cwd, claude_launch_key(extra_key, th.claude_style, th.claude_sandbox)); pw_ok {
-			append(&d.jobs, Daemon_Job{
-				thread_id  = strings.clone(th.id),
-				msg_idx    = msg_idx,
-				provider   = launch_spec.provider,
-				model_id   = strings.clone(launch_spec.id),
-				extra_args = strings.clone(extra_key),
-				pid        = pw_pid,
-				stdout_fd  = pw_out,
-				stderr_fd  = pw_err,
-				out_buf    = pw_buf,
-				started_at = now,
-				stdin_fd   = pw_in,
-			})
-			job := &d.jobs[len(d.jobs) - 1]
-			live_begin(job, turn_key, launch_spec)
-			job.live.auto_compact = auto_compact
-			job.live.modes = {} // it started without knowing them
-			limit_job_set_account(&job.limit, pw_acct)
-			cua_turn_begin(job, launch_spec.effort)
-			daemon_read_job_lines(d, job, 0) // what it said while it waited, or the next line is lost with it
-			// `initialize` was already sent during prewarm; send the user message immediately!
-			live_claude_modes(job, launch_spec.modes)
-			_ = ask_job_send_prompt(job, effective_prompt, turn_key, attachments, cwd)
-			turn_resume_on_start(d, th, msg_idx, launch_spec, cwd, now)
-
-			if !defer_sync {
-				daemon_save_soon(d) // daemon_fleet.odin
-				daemon_state_soon(d)
-			}
-			if len(th.parent_id) == 0 && title_due(th, is_new_thread) {
-				daemon_spawn_title_job(d, th.id, prompt_strip_context(prompt_strip_pasted(prompt_strip_secrets(prompt_strip_side(prompt)))))
-			}
-			checkpoint_turn_begin(th.id, cwd, checkpoint_thread_turn_count(th))
-			return
+	if len(th.host) == 0 && prewarm_provider_supported(launch_spec.provider) {
+		pw_eligible := false
+		pw_extra := extra_key
+		pw_suggest := false
+		#partial switch launch_spec.provider {
+		case .Claude:
+			pw_eligible = len(sid) == 0 && len(readable) == 0 && !th.code_mode
+			pw_extra = claude_launch_key(extra_key, th.claude_style, th.claude_sandbox)
+		case .Gemini:
+			// `agy acp` passes attachment folders as `--add-dir` on argv; a turn with attachments
+			// must not adopt a zero-attachment prewarmed process.
+			pw_eligible = len(readable) == 0
+			pw_suggest = prompt_suggestion_enabled(d, th, .Gemini)
+		case .Codex:
+			// `codex app-server` receives attachments and thread/resume over JSON-RPC after
+			// initialize, so both fresh and resumed local Codex turns can adopt a warm server.
+			pw_eligible = true
 		}
+		if pw_eligible {
+			pw_acct_want := prewarm_active_account(launch_spec.provider)
+			if pw_pid, pw_in, pw_out, pw_err, pw_acct, pw_buf, pw_ok := prewarm_take(
+				d, launch_spec.provider, th.id, launch_spec, perm, cwd, pw_extra,
+				pw_acct_want, th.parent_id, auto_compact, pw_suggest,
+			); pw_ok {
+				append(&d.jobs, Daemon_Job{
+					thread_id  = strings.clone(th.id),
+					msg_idx    = msg_idx,
+					provider   = launch_spec.provider,
+					model_id   = strings.clone(launch_spec.id),
+					extra_args = strings.clone(extra_key),
+					pid        = pw_pid,
+					stdout_fd  = pw_out,
+					stderr_fd  = pw_err,
+					out_buf    = pw_buf,
+					started_at = now,
+					stdin_fd   = pw_in,
+				})
+				job := &d.jobs[len(d.jobs) - 1]
+				live_begin(job, turn_key, launch_spec)
+				job.live.auto_compact = auto_compact
+				limit_job_set_account(&job.limit, pw_acct)
+				cua_turn_begin(job, launch_spec.effort)
+				turn_resume_on_start(d, th, msg_idx, launch_spec, cwd, now)
+
+				#partial switch launch_spec.provider {
+				case .Claude:
+					job.live.modes = {} // it started without knowing them
+					daemon_read_job_lines(d, job, 0) // what it said while it waited, or the next line is lost with it
+					// `initialize` was already sent during prewarm; send the user message immediately!
+					live_claude_modes(job, launch_spec.modes)
+					_ = ask_job_send_prompt(job, effective_prompt, turn_key, native_atts, cwd)
+				case .Gemini:
+					// `initialize` (id=1) was already sent during prewarm; attach ACP state, configure
+					// model/mode, then drain early stdout lines so `initialize` response immediately
+					// advances into `session/new` / `session/resume` / `session/load` / `session/fork`.
+					acp_job_begin(d, job, effective_prompt, acp_fresh, cwd, launch_spec.effort, native_atts, readable, init_sent = true)
+					gemini_acp_job_setup(job, launch_spec, perm_mode_for_thread(&d.state, th))
+					daemon_read_job_lines(d, job, 0)
+					daemon_drain_job_pipes(d, job)
+				case .Codex:
+					// `initialize` (id=1) was already sent during prewarm; attach Codex state and drain
+					// early stdout lines so `initialize` response immediately sends `initialized` +
+					// `thread/start` or `thread/resume`.
+					codex_server_job_begin(d, job, launch_spec, effective_prompt, acp_fresh, cwd, native_atts, perm_mode_for_thread(&d.state, th), init_sent = true)
+					daemon_read_job_lines(d, job, 0)
+					daemon_drain_job_pipes(d, job)
+				}
+
+				if !defer_sync {
+					daemon_save_soon(d) // daemon_fleet.odin
+					daemon_state_soon(d)
+				}
+				if len(th.parent_id) == 0 && title_due(th, is_new_thread) {
+					daemon_spawn_title_job(d, th.id, prompt_strip_context(prompt_strip_pasted(prompt_strip_secrets(prompt_strip_side(prompt)))))
+				}
+				checkpoint_turn_begin(th.id, cwd, checkpoint_thread_turn_count(th))
+				return
+			}
+		}
+		if d.prewarm.active && d.prewarm.tid == th.id do prewarm_clear(d)
 	}
 
 	// Persist and notify all connected GUI/TUI clients, once for all turns started in this loop turn
@@ -969,7 +1022,7 @@ daemon_launch_thread_turn :: proc(
 	}
 
 	if len(th.host) > 0 {
-		daemon_launch_remote_turn(d, th, spec, effective_prompt, msg_idx, now, attachments)
+		daemon_launch_remote_turn(d, th, spec, effective_prompt, msg_idx, now, native_atts)
 		return
 	}
 
@@ -1052,16 +1105,16 @@ daemon_launch_thread_turn :: proc(
 	cua_turn_begin(&d.jobs[len(d.jobs) - 1], launch_spec.effort) // cua_trace.odin
 	turn_resume_on_start(d, th, msg_idx, launch_spec, cwd, now)
 	if is_pi_rpc {
-		pi_job_begin(d, &d.jobs[len(d.jobs) - 1], launch_spec, effective_prompt, acp_fresh, cwd, attachments, pi_resumed)
+		pi_job_begin(d, &d.jobs[len(d.jobs) - 1], launch_spec, effective_prompt, acp_fresh, cwd, native_atts, pi_resumed)
 	} else if launch_spec.provider == .Acp || launch_spec.provider == .Gemini || launch_spec.provider == .Grok {
-		acp_job_begin(d, &d.jobs[len(d.jobs) - 1], effective_prompt, acp_fresh, cwd, launch_spec.effort, attachments, readable)
+		acp_job_begin(d, &d.jobs[len(d.jobs) - 1], effective_prompt, acp_fresh, cwd, launch_spec.effort, native_atts, readable)
 		if launch_spec.provider == .Gemini do gemini_acp_job_setup(&d.jobs[len(d.jobs) - 1], launch_spec, perm_mode_for_thread(&d.state, th)) // gemini_acp.odin
 		if launch_spec.provider == .Grok do grok_acp_job_setup(&d.jobs[len(d.jobs) - 1], launch_spec, perm_mode_for_thread(&d.state, th)) // grok_build.odin
 	} else if launch_spec.provider == .Codex {
-		codex_server_job_begin(d, &d.jobs[len(d.jobs) - 1], launch_spec, effective_prompt, acp_fresh, cwd, attachments, perm_mode_for_thread(&d.state, th))
+		codex_server_job_begin(d, &d.jobs[len(d.jobs) - 1], launch_spec, effective_prompt, acp_fresh, cwd, native_atts, perm_mode_for_thread(&d.state, th))
 	} else if stdin_prompt {
 		job := &d.jobs[len(d.jobs) - 1]
-		_ = ask_job_send_prompt(job, effective_prompt, turn_key, attachments, cwd)
+		_ = ask_job_send_prompt(job, effective_prompt, turn_key, native_atts, cwd)
 		if launch_spec.provider == .Claude do _ = live_claude_ask_commands(job)
 	}
 }
@@ -1325,6 +1378,9 @@ daemon_handle_client_line :: proc(d: ^Daemon, client_fd: i32, line: string) {
 
 	case "approval_decide", "set_perm_mode", "set_project_perm_mode", "approval_rule_remove", "set_default_perm_mode": // approvals.odin
 		_ = approvals_daemon_handle_op(d, op, obj)
+		if op == "set_perm_mode" || op == "set_project_perm_mode" || op == "set_default_perm_mode" {
+			if d.prewarm.active do prewarm_clear(d)
+		}
 
 	case "set_code_mode": // code_mode.odin
 		code_mode_daemon_handle_op(d, obj)
@@ -1334,6 +1390,7 @@ daemon_handle_client_line :: proc(d: ^Daemon, client_fd: i32, line: string) {
 
 	case "set_claude_mode": // claude_modes.odin
 		claude_modes_daemon_handle_op(d, obj)
+		if d.prewarm.active do prewarm_clear(d)
 	case "set_codex_persistent": // codex_modes.odin
 		codex_modes_daemon_handle_op(d, obj)
 	case "set_thread_speed":
@@ -1411,6 +1468,7 @@ daemon_handle_client_line :: proc(d: ^Daemon, client_fd: i32, line: string) {
 		if pv, ok := obj["prefs"]; ok {
 			if pobj, is_o := pv.(json.Object); is_o {
 				store_prefs_from_json(pobj, &d.state.prefs)
+				if d.prewarm.active do prewarm_clear(d)
 				daemon_save_state(d)
 				daemon_broadcast_state(d)
 			}
@@ -2132,12 +2190,40 @@ daemon_handle_client_line :: proc(d: ^Daemon, client_fd: i32, line: string) {
 		fmt_s := ok_t ? `{"ev":"mcp_result","ok":true}` : `{"ev":"mcp_result","ok":false}`
 		daemon_send_line(client_fd, fmt_s)
 
+	case "thread_link_add":
+		tid := strings.trim_space(json_obj_str(obj, "thread_id", ""))
+		if tidx := store_find_thread(&d.state, tid); tidx >= 0 {
+			if lv, ok := obj["link"].(json.Object); ok {
+				if link, lok := thread_link_from_json_obj(lv); lok {
+					if thread_links_upsert(&d.state.threads[tidx].links, link) {
+						daemon_save_state(d)
+						daemon_broadcast_state(d)
+					}
+					thread_link_destroy(&link)
+				}
+			}
+		}
+
+	case "thread_link_remove":
+		tid := strings.trim_space(json_obj_str(obj, "thread_id", ""))
+		if tidx := store_find_thread(&d.state, tid); tidx >= 0 {
+			kind := forge_link_kind_parse(json_obj_str(obj, "kind", ""))
+			host := json_obj_str(obj, "host", "")
+			scope := json_obj_str(obj, "scope", "")
+			key := json_obj_str(obj, "key", "")
+			if thread_links_remove(&d.state.threads[tidx].links, kind, host, scope, key) {
+				daemon_save_state(d)
+				daemon_broadcast_state(d)
+			}
+		}
+
 	case "evr_sources", "evr_routes", "evr_upsert", "evr_delete", "evr_runs", "evr_connect", "evr_update_source", "evr_delete_source", "evr_test_source": // events_mcp.odin
 		daemon_send_line(client_fd, events_mcp_handle_op(d, op, obj))
 	case "sched_state", "sched_upsert", "sched_delete", "sched_set", "sched_run_now", "sched_seen", "sched_import": // schedules_daemon.odin
 		daemon_sched_op(d, client_fd, op, obj)
 	case "agent_defaults_get", "agent_defaults_set": // agent_defaults.odin
 		daemon_send_line(client_fd, agent_defaults_daemon_handle_op(op, obj))
+		if op == "agent_defaults_set" && d.prewarm.active do prewarm_clear(d)
 	case "accounts_get", "accounts_refresh", "accounts_rotate", "accounts_use", "accounts_add", "accounts_remove": // accounts.odin
 		_ = accounts_daemon_handle_op(d, client_fd, op, obj)
 
@@ -2146,6 +2232,9 @@ daemon_handle_client_line :: proc(d: ^Daemon, client_fd: i32, line: string) {
 
 	case "wtc_get", "wtc_set", "wtc_sweep": // worktree_cleanup_daemon.odin
 		wtc_daemon_op(d, client_fd, op, obj)
+
+	case "pr_watch_set", "pr_link", "pr_watch_poll_now": // pr_watch_daemon.odin
+		pr_watch_daemon_op(d, client_fd, op, obj)
 
 	case "context_ask": // context_usage.odin
 		ctx_daemon_handle_ask(d, obj)
@@ -2736,6 +2825,7 @@ daemon_finish_job :: proc(d: ^Daemon, job: ^Daemon_Job) -> (drain_tid: string) {
 		if job.codex == nil do ask_codex_after_job(d, job)
 		journal_daemon_turn_end(d, th, job) // thread_journal.odin
 		turn_resume_on_finish(d, th.id, !job.stopped_by_user && job.exit_code == 0) // turn_resume.odin
+		pr_watch_on_turn_finish(d, th, job.msg_idx) // pr_watch_daemon.odin
 		daemon_save_soon(d) // daemon_fleet.odin
 		daemon_broadcast_done(d, th, job.msg_idx)
 		daemon_state_soon(d)
@@ -3272,6 +3362,9 @@ daemon_run :: proc(sock_path, state_path: string) -> int {
 	accounts_daemon_boot(&d) // accounts.odin
 	wtc_daemon_boot(&d, is_owner_daemon) // worktree_cleanup_daemon.odin
 	defer wtc_daemon_shutdown()
+	defer proc_res_daemon_shutdown(&d) // proc_resources.odin
+	pr_watch_daemon_boot(&d, is_owner_daemon) // pr_watch_daemon.odin
+	defer pr_watch_daemon_shutdown()
 
 	// Owned cstring: the main loop calls free_all(context.temp_allocator) every tick, and csock is
 	// passed to diri_unlink_file after the loop exits.
@@ -3579,6 +3672,8 @@ daemon_run :: proc(sock_path, state_path: string) -> int {
 		if d1_slot >= 0 && poll_ready[d1_slot] != 0 do d1_takeover_ready(&d) // diri1_takeover.odin
 		sched_tick(&d) // schedules_daemon.odin
 		wtc_daemon_tick(&d) // worktree_cleanup_daemon.odin
+		proc_res_daemon_tick(&d) // proc_resources.odin
+		pr_watch_daemon_tick(&d) // pr_watch_daemon.odin
 		if d.events.state_dirty {
 			d.events.state_dirty = false
 			daemon_broadcast_events_state(&d)

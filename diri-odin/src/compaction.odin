@@ -62,6 +62,9 @@ compaction_begin :: proc(d: ^Daemon, th: ^Store_Thread, msg_idx: int) {
 compaction_end :: proc(d: ^Daemon, th: ^Store_Thread, msg_idx: int, before, after: i64, failed: bool) {
 	if !failed && after > 0 {
 		th.ctx_used_tokens = after
+		if lp, ok_lp := th.last_provider.?; ok_lp {
+			thread_record_provider_ctx(th, lp, after, th.ctx_window_tokens)
+		}
 		daemon_broadcast_context(d, th)
 	}
 	if msg_idx < 0 || msg_idx >= len(th.messages) do return

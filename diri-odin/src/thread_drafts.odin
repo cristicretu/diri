@@ -217,9 +217,11 @@ td_store :: proc(app: ^App_State, key: string) {
 	h := td_alloc()
 	old := td_find(s, key)
 	e := td_capture(app, strings.has_prefix(key, TD_HOME), old)
-	if ask_ui_holds_composer(app, key) { // ask_ui.odin: a question's typed answer, not a draft
+	if ask_ui_holds_composer(app, key) { // ask_ui.odin: a question's typed answer/attachments, not a draft
 		delete(e.body.text, h)
 		e.body.text, e.cursor, e.anchor = "", 0, -1
+		for a in e.body.atts do delete(a, h)
+		clear(&e.body.atts)
 	}
 	if old >= 0 do td_remove(s, old)
 	if td_empty(&e) {
