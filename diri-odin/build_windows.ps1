@@ -68,3 +68,29 @@ $opt = if ($Release) { @("-o:speed", "-define:DIRI_RELEASE=true") } else { @("-o
 if ($Trace) { $opt = @("-o:minimal", "-debug", "-define:DIRI_RELEASE=true") }
 Run odin build src @opt "-define:DIRI_BUILD_TAG=$tag" "-define:DEFAULT_TEMP_ALLOCATOR_BACKING_SIZE=262144" "-out:$out\diri-odin.exe" "-subsystem:windows" "-resource:$out\diri.res" "-extra-linker-flags:$libs"
 Get-Item "$out\diri-odin.exe" | Format-Table Name, Length
+
+# Keep test builds independent of the engine. Cache the bundled copy separately
+# from build\cua, which can also be rebuilt by running cua\build.ps1 directly.
+$cuaMode = if ($Release) { "release" } else { "debug" }
+$cuaStamp = "$out\.cua-build-mode"
+$needCua = (-not (Test-Path "$out\cua\diri-cua.exe")) -or
+           (-not (Test-Path "$out\cua\browser-extension\manifest.json")) -or
+           (-not (Test-Path $cuaStamp)) -or
+           ((Get-Content $cuaStamp -Raw).Trim() -ne $cuaMode)
+if (-not $needCua) {
+    $stampTime = (Get-Item $cuaStamp).LastWriteTime
+    $newer = Get-ChildItem cua\build.ps1, cua\src, cua\shims, cua\chrome-ext -Recurse -File |
+        Where-Object { $_.LastWriteTime -gt $stampTime } | Select-Object -First 1
+    if ($newer) { $needCua = $true }
+}
+if ($needCua) {
+    $cuaArgs = if ($Release) { @("-Release") } else { @() }
+    & .\cua\build.ps1 @cuaArgs
+    if ($LASTEXITCODE -ne 0) { throw "cua\build.ps1 failed ($LASTEXITCODE)" }
+    Remove-Item -Force $cuaStamp -ErrorAction SilentlyContinue
+    if (Test-Path "$out\cua") { Remove-Item -Recurse -Force "$out\cua" }
+    New-Item -ItemType Directory -Force "$out\cua" | Out-Null
+    Copy-Item build\cua\diri-cua.exe "$out\cua\diri-cua.exe"
+    Copy-Item -Recurse build\cua\browser-extension "$out\cua\browser-extension"
+    Set-Content -NoNewline $cuaStamp "$cuaMode`n"
+}

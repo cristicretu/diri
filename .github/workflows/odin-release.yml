@@ -271,14 +271,18 @@ jobs:
           $setup = "dist\windows\diri-$v-windows-x86_64-setup.exe"
           Start-Process $setup -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART" -Wait
           $dir = "$env:LOCALAPPDATA\Programs\Diri\versions\$v"
-          foreach ($f in "diri-odin.exe", "host\manifest.tsv", "licenses\LICENSE") { if (-not (Test-Path "$dir\$f")) { throw "installer left out $f" } }
+          foreach ($f in "diri-odin.exe", "host\manifest.tsv", "cua\diri-cua.exe", "cua\browser-extension\manifest.json", "cua\browser-extension\controls.js", "licenses\LICENSE") { if (-not (Test-Path "$dir\$f")) { throw "installer left out $f" } }
+          & "$dir\cua\diri-cua.exe" --version
+          if ($LASTEXITCODE -ne 0) { throw "installed diri-cua --version failed" }
+          & "$dir\cua\diri-cua.exe" call check_permissions '{}'
+          if ($LASTEXITCODE -ne 0) { throw "installed diri-cua check_permissions failed" }
           if (-not (Test-Path "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\Diri.lnk")) { throw "no Start menu entry" }
           Get-ChildItem -Recurse "$env:LOCALAPPDATA\Programs\Diri" | Format-Table FullName, Length
           Start-Process "$env:LOCALAPPDATA\Programs\Diri\unins000.exe" -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES" -Wait
           Start-Sleep 2
           if (Test-Path "$dir\diri-odin.exe") { throw "uninstall left the app" }
           Expand-Archive "dist\windows\diri-$v-windows-x86_64.zip" "$env:RUNNER_TEMP\zip"
-          if (-not (Test-Path "$env:RUNNER_TEMP\zip\diri-$v-windows-x86_64\diri-odin.exe")) { throw "zip has no app" }
+          foreach ($f in "diri-odin.exe", "cua\diri-cua.exe", "cua\browser-extension\manifest.json") { if (-not (Test-Path "$env:RUNNER_TEMP\zip\diri-$v-windows-x86_64\$f")) { throw "zip has no $f" } }
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: odin-windows

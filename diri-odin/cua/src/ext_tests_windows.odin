@@ -55,6 +55,24 @@ test_ext_setup_windows_manifests :: proc(t: ^testing.T) {
 	testing.expect_value(t, ext_obj_str(o, "path"), `C:\Diri\diri-cua.exe`)
 	testing.expect(t, os.exists(fmt.tprintf("%s/AppData/Local/Diri Odin/browser-extension/icons/16.png", home)))
 	testing.expect(t, ext_setup_done())
+
+	// Per-version Windows installs under Diri\versions\<ver>\ move native hosts forward on repair
+	// and mark the old running host stale once the new binary exists.
+	old := fmt.tprintf("%s\\Programs\\Diri\\versions\\2.0.0\\cua\\diri-cua.exe", root)
+	new := fmt.tprintf("%s\\Programs\\Diri\\versions\\2.0.1\\cua\\diri-cua.exe", root)
+	_ = os.make_directory_all(fmt.tprintf("%s\\Programs\\Diri\\versions\\2.0.0\\cua", root))
+	_ = os.write_entire_file(old, transmute([]u8)string("MZ1"))
+	_ = ext_setup(old, ext, "")
+	testing.expect_value(t, ext_repair_to(new), 1)
+	h := Ext_Host{app = "Google Chrome"}
+	defer delete(h.exe_path)
+	ext_host_record_binary(&h, old)
+	testing.expect(t, !ext_host_is_stale(&h)) // new binary doesn't exist yet
+	_ = os.make_directory_all(fmt.tprintf("%s\\Programs\\Diri\\versions\\2.0.1\\cua", root))
+	_ = os.write_entire_file(new, transmute([]u8)string("MZ2"))
+	testing.expect(t, ext_host_is_stale(&h))
+	ext_host_record_binary(&h, new)
+	testing.expect(t, !ext_host_is_stale(&h))
 }
 
 @(test)

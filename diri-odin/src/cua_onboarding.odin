@@ -190,7 +190,7 @@ ob_t :: proc(loc: Locale, s: Ob_Str) -> string {
 		.Br_Copy_Path        = "Copy folder path",
 		.Br_Copied           = "Copied",
 		.Br_None_Title       = "Choose a supported browser",
-		.Br_None_Body        = "Install Chrome, Brave, or Arc to use Diri’s browser extension." when ODIN_OS == .Darwin else "Install Chrome, Chromium, or Brave to use Diri’s browser extension.",
+		.Br_None_Body        = "Install Chrome, Brave, or Arc to use Diri’s browser extension." when ODIN_OS == .Darwin else "Install Chrome, Edge, or Brave to use Diri’s browser extension." when ODIN_OS == .Windows else "Install Chrome, Chromium, or Brave to use Diri’s browser extension.",
 		.Br_Download_Chrome  = "Download Google Chrome",
 		.Br_Skip             = "Skip browser for now",
 		.Br_Connected        = "Connected",
@@ -236,14 +236,14 @@ ob_t :: proc(loc: Locale, s: Ob_Str) -> string {
 		.Br_Cws_Btn          = "Abrir Chrome Web Store",
 		.Br_Step_1           = "1. En la página de extensiones, activa el modo de desarrollador.",
 		.Br_Step_2           = "2. Arrastra la carpeta seleccionada en Finder a esa página." when ODIN_OS == .Darwin else "2. Haz clic en Cargar descomprimida y elige %s.",
-		.Br_Open_Btn         = "Abrir %s y Finder" when ODIN_OS == .Darwin else "Abrir %s y Archivos",
+		.Br_Open_Btn         = "Abrir %s y Finder" when ODIN_OS == .Darwin else "Abrir %s y Explorador de archivos" when ODIN_OS == .Windows else "Abrir %s y Archivos",
 		.Br_Open_Again       = "Abrir de nuevo",
 		.Br_Waiting          = "Esperando a %s…",
 		.Br_Copy_Url         = "Copiar %s",
 		.Br_Copy_Path        = "Copiar ruta",
 		.Br_Copied           = "Copiado",
 		.Br_None_Title       = "Elige un navegador compatible",
-		.Br_None_Body        = "Instala Chrome, Brave o Arc para usar la extensión de Diri." when ODIN_OS == .Darwin else "Instala Chrome, Chromium o Brave para usar la extensión de Diri.",
+		.Br_None_Body        = "Instala Chrome, Brave o Arc para usar la extensión de Diri." when ODIN_OS == .Darwin else "Instala Chrome, Edge o Brave para usar la extensión de Diri." when ODIN_OS == .Windows else "Instala Chrome, Chromium o Brave para usar la extensión de Diri.",
 		.Br_Download_Chrome  = "Descargar Google Chrome",
 		.Br_Skip             = "Omitir navegador por ahora",
 		.Br_Connected        = "Conectado",
@@ -289,14 +289,14 @@ ob_t :: proc(loc: Locale, s: Ob_Str) -> string {
 		.Br_Cws_Btn          = "打开 Chrome 应用店",
 		.Br_Step_1           = "1. 在扩展程序页面开启“开发者模式”。",
 		.Br_Step_2           = "2. 将访达中选中的文件夹拖到该页面。" when ODIN_OS == .Darwin else "2. 点击“加载已解压的扩展程序”并选择 %s。",
-		.Br_Open_Btn         = "打开 %s 和访达" when ODIN_OS == .Darwin else "打开 %s 和文件",
+		.Br_Open_Btn         = "打开 %s 和访达" when ODIN_OS == .Darwin else "打开 %s 和文件资源管理器" when ODIN_OS == .Windows else "打开 %s 和文件",
 		.Br_Open_Again       = "再次打开",
 		.Br_Waiting          = "正在等待 %s 连接…",
 		.Br_Copy_Url         = "复制 %s",
 		.Br_Copy_Path        = "复制路径",
 		.Br_Copied           = "已复制",
 		.Br_None_Title       = "选择支持的浏览器",
-		.Br_None_Body        = "安装 Chrome、Brave 或 Arc 即可使用 Diri 浏览器扩展。" when ODIN_OS == .Darwin else "安装 Chrome、Chromium 或 Brave 即可使用 Diri 浏览器扩展。",
+		.Br_None_Body        = "安装 Chrome、Brave 或 Arc 即可使用 Diri 浏览器扩展。" when ODIN_OS == .Darwin else "安装 Chrome、Edge 或 Brave 即可使用 Diri 浏览器扩展。" when ODIN_OS == .Windows else "安装 Chrome、Chromium 或 Brave 即可使用 Diri 浏览器扩展。",
 		.Br_Download_Chrome  = "下载 Google Chrome",
 		.Br_Skip             = "暂时跳过浏览器",
 		.Br_Connected        = "已连接",
@@ -342,14 +342,14 @@ ob_t :: proc(loc: Locale, s: Ob_Str) -> string {
 		.Br_Cws_Btn          = "Chrome ウェブストアを開く",
 		.Br_Step_1           = "1. 拡張機能ページで「デベロッパーモード」をオンにします。",
 		.Br_Step_2           = "2. Finder で選択されたフォルダをそのページへドラッグします。" when ODIN_OS == .Darwin else "2.「パッケージ化されていない拡張機能を読み込む」をクリックし、%s を選択します。",
-		.Br_Open_Btn         = "%s と Finder を開く" when ODIN_OS == .Darwin else "%s とフォルダを開く",
+		.Br_Open_Btn         = "%s と Finder を開く" when ODIN_OS == .Darwin else "%s とエクスプローラーを開く" when ODIN_OS == .Windows else "%s とフォルダを開く",
 		.Br_Open_Again       = "もう一度開く",
 		.Br_Waiting          = "%s を待機中…",
 		.Br_Copy_Url         = "%s をコピー",
 		.Br_Copy_Path        = "フォルダのパスをコピー",
 		.Br_Copied           = "コピー済み",
 		.Br_None_Title       = "対応ブラウザを選択",
-		.Br_None_Body        = "Diri のブラウザ拡張機能を使うには Chrome、Brave、または Arc をインストールしてください。" when ODIN_OS == .Darwin else "Diri のブラウザ拡張機能を使うには、Chrome、Chromium、または Brave をインストールしてください。",
+		.Br_None_Body        = "Diri のブラウザ拡張機能を使うには Chrome、Brave、または Arc をインストールしてください。" when ODIN_OS == .Darwin else "Diri のブラウザ拡張機能を使うには、Chrome、Edge、または Brave をインストールしてください。" when ODIN_OS == .Windows else "Diri のブラウザ拡張機能を使うには、Chrome、Chromium、または Brave をインストールしてください。",
 		.Br_Download_Chrome  = "Google Chrome をダウンロード",
 		.Br_Skip             = "ブラウザはスキップ",
 		.Br_Connected        = "接続済み",
@@ -395,14 +395,14 @@ ob_t :: proc(loc: Locale, s: Ob_Str) -> string {
 		.Br_Cws_Btn          = "Chrome 웹 스토어 열기",
 		.Br_Step_1           = "1. 확장 프로그램 페이지에서 개발자 모드를 켜세요.",
 		.Br_Step_2           = "2. Finder에서 선택된 폴더를 해당 페이지로 드래그하세요." when ODIN_OS == .Darwin else "2. '압축해제된 확장 프로그램을 로드합니다'를 클릭하고 %s 폴더를 선택하세요.",
-		.Br_Open_Btn         = "%s 및 Finder 열기" when ODIN_OS == .Darwin else "%s 및 파일 열기",
+		.Br_Open_Btn         = "%s 및 Finder 열기" when ODIN_OS == .Darwin else "%s 및 파일 탐색기 열기" when ODIN_OS == .Windows else "%s 및 파일 열기",
 		.Br_Open_Again       = "다시 열기",
 		.Br_Waiting          = "%s 대기 중…",
 		.Br_Copy_Url         = "%s 복사",
 		.Br_Copy_Path        = "폴더 경로 복사",
 		.Br_Copied           = "복사됨",
 		.Br_None_Title       = "지원되는 브라우저 선택",
-		.Br_None_Body        = "Diri 브라우저 확장 프로그램을 사용하려면 Chrome, Brave 또는 Arc를 설치하세요." when ODIN_OS == .Darwin else "Diri 브라우저 확장 프로그램을 사용하려면 Chrome, Chromium 또는 Brave를 설치하세요.",
+		.Br_None_Body        = "Diri 브라우저 확장 프로그램을 사용하려면 Chrome, Brave 또는 Arc를 설치하세요." when ODIN_OS == .Darwin else "Diri 브라우저 확장 프로그램을 사용하려면 Chrome, Edge 또는 Brave를 설치하세요." when ODIN_OS == .Windows else "Diri 브라우저 확장 프로그램을 사용하려면 Chrome, Chromium 또는 Brave를 설치하세요.",
 		.Br_Download_Chrome  = "Google Chrome 다운로드",
 		.Br_Skip             = "브라우저는 건너뛰기",
 		.Br_Connected        = "연결됨",
@@ -521,19 +521,39 @@ cua_ob_linux_step :: proc(browser_ok: bool) -> Cua_Ob_Step {
 	return browser_ok ? .Ready : .Browser
 }
 
-// Display path (shortened with `~/` when under HOME) and full clipboard path for the unpacked extension folder.
+// Display path (shortened with `~/` when under HOME on POSIX) and full clipboard path for the unpacked extension folder.
 cua_ob_ext_dir_paths :: proc(ext_dir, home: string, allocator := context.temp_allocator) -> (display, full: string) {
-	h := strings.trim_right(home, "/")
-	full = strings.trim_right(ext_dir, "/")
-	if len(full) == 0 {
-		full = len(h) > 0 ? fmt.aprintf("%s/.local/share/diri-odin/browser-extension", h, allocator = allocator) : "~/.local/share/diri-odin/browser-extension"
-	}
-	if len(h) > 0 && strings.has_prefix(full, h) && len(full) > len(h) && full[len(h)] == '/' {
-		display = fmt.aprintf("~%s", full[len(h):], allocator = allocator)
-	} else {
+	when ODIN_OS == .Windows {
+		full = strings.trim_right(ext_dir, "\\/")
+		if len(full) == 0 {
+			la := strings.trim_right(os.get_env("LOCALAPPDATA", context.temp_allocator), "\\/")
+			if len(la) > 0 {
+				full = fmt.aprintf("%s\\Diri Odin\\browser-extension", la, allocator = allocator)
+			} else if len(home) > 0 {
+				h := strings.trim_right(home, "\\/")
+				h, _ = strings.replace_all(h, "/", "\\", context.temp_allocator)
+				full = fmt.aprintf("%s\\AppData\\Local\\Diri Odin\\browser-extension", h, allocator = allocator)
+			} else {
+				full = `%LOCALAPPDATA%\Diri Odin\browser-extension`
+			}
+		} else {
+			full, _ = strings.replace_all(full, "/", "\\", allocator)
+		}
 		display = full
+		return
+	} else {
+		h := strings.trim_right(home, "/")
+		full = strings.trim_right(ext_dir, "/")
+		if len(full) == 0 {
+			full = len(h) > 0 ? fmt.aprintf("%s/.local/share/diri-odin/browser-extension", h, allocator = allocator) : "~/.local/share/diri-odin/browser-extension"
+		}
+		if len(h) > 0 && strings.has_prefix(full, h) && len(full) > len(h) && full[len(h)] == '/' {
+			display = fmt.aprintf("~%s", full[len(h):], allocator = allocator)
+		} else {
+			display = full
+		}
+		return
 	}
-	return
 }
 
 // Next step after `cur` given what the user selected and what is already granted.
@@ -1521,13 +1541,21 @@ test_cua_onboarding_linux_never_mac_steps :: proc(t: ^testing.T) {
 		testing.expect(t, !cua_ob_is_unsupported_default_browser("Helium"))
 		testing.expect(t, !cua_ob_is_unsupported_default_browser(""))
 
-		// 4. Extension dir path display helper shortens HOME and provides fallback.
-		d1, f1 := cua_ob_ext_dir_paths("/home/sam/.local/share/diri-odin/browser-extension", "/home/sam")
-		testing.expect_value(t, d1, "~/.local/share/diri-odin/browser-extension")
-		testing.expect_value(t, f1, "/home/sam/.local/share/diri-odin/browser-extension")
-		d2, f2 := cua_ob_ext_dir_paths("", "/home/sam")
-		testing.expect_value(t, d2, "~/.local/share/diri-odin/browser-extension")
-		testing.expect_value(t, f2, "/home/sam/.local/share/diri-odin/browser-extension")
+		// 4. Extension dir path display helper shortens HOME on Linux and normalizes Windows paths.
+		when ODIN_OS == .Windows {
+			d1, f1 := cua_ob_ext_dir_paths(`C:/Users/sam/AppData/Local/Diri Odin/browser-extension`, `C:\Users\sam`)
+			testing.expect_value(t, d1, `C:\Users\sam\AppData\Local\Diri Odin\browser-extension`)
+			testing.expect_value(t, f1, `C:\Users\sam\AppData\Local\Diri Odin\browser-extension`)
+			d2, f2 := cua_ob_ext_dir_paths("", `C:\Users\sam`)
+			testing.expect(t, strings.has_suffix(d2, `\Diri Odin\browser-extension`) && d2 == f2, d2)
+		} else {
+			d1, f1 := cua_ob_ext_dir_paths("/home/sam/.local/share/diri-odin/browser-extension", "/home/sam")
+			testing.expect_value(t, d1, "~/.local/share/diri-odin/browser-extension")
+			testing.expect_value(t, f1, "/home/sam/.local/share/diri-odin/browser-extension")
+			d2, f2 := cua_ob_ext_dir_paths("", "/home/sam")
+			testing.expect_value(t, d2, "~/.local/share/diri-odin/browser-extension")
+			testing.expect_value(t, f2, "/home/sam/.local/share/diri-odin/browser-extension")
+		}
 
 		// 5. Linux-visible onboarding strings never mention Mac or Finder.
 		for loc in Locale {

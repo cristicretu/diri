@@ -927,9 +927,9 @@ test_cua_settings_tabs_per_platform :: proc(t: ^testing.T) {
 		testing.expect(t, settings_tab_here(.Computer_Use))
 		testing.expect(t, !settings_tab_here(.Phone))
 	} else {
-		testing.expect(t, !HAS_COMPUTER_USE)
+		testing.expect(t, HAS_COMPUTER_USE)
 		testing.expect(t, !HAS_DEVICE_HUB_MUTE)
-		testing.expect(t, !settings_tab_here(.Computer_Use))
+		testing.expect(t, settings_tab_here(.Computer_Use))
 		testing.expect(t, !settings_tab_here(.Phone))
 	}
 	testing.expect(t, !settings_tab_here(.About))

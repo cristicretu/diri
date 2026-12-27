@@ -30,8 +30,14 @@ if ($Step -ne "assemble") {
         if ($LASTEXITCODE) { throw "build failed" }
     }
     if (Test-Path $payload) { Remove-Item -Recurse -Force $payload }
-    New-Item -ItemType Directory -Force "$payload\host", "$payload\licenses" | Out-Null
+    $cuaSrc = "build\windows\cua"
+    if (-not (Test-Path "$cuaSrc\diri-cua.exe") -or -not (Test-Path "$cuaSrc\browser-extension\manifest.json")) {
+        throw "no computer-use engine to package in $cuaSrc"
+    }
+    New-Item -ItemType Directory -Force "$payload\host", "$payload\cua", "$payload\licenses" | Out-Null
     Copy-Item build\windows\diri-odin.exe $payload
+    Copy-Item "$cuaSrc\diri-cua.exe" "$payload\cua\diri-cua.exe"
+    Copy-Item -Recurse "$cuaSrc\browser-extension" "$payload\cua\browser-extension"
     $manifest = Join-Path $HostDir "manifest.tsv"
     $lines = @(Get-Content $manifest | Where-Object { $_ })
     foreach ($p in "linux-amd64", "linux-arm64", "windows-amd64") {
