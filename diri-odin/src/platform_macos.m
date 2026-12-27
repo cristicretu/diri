@@ -3794,6 +3794,9 @@ static void wb_start(void);
     if (fabsf(g_target_ui_zoom - g_ui_zoom) > 0.001f) {
         g_ui_zoom = g_target_ui_zoom;
         if (self.window) position_traffic_lights(self.window);
+    } else if (self.window && ((self.window.styleMask & NSWindowStyleMaskFullScreen) == 0)) {
+        NSButton *cb = [self.window standardWindowButton:NSWindowCloseButton];
+        if (cb && cb.frame.origin.x < 12.0) position_traffic_lights(self.window);
     }
     double t_start = now_ms();
 #ifdef DIRI_WINDOW_BENCH
@@ -3868,15 +3871,11 @@ static void wb_start(void);
             if (g_vev) {
                 g_vev.material = d ? NSVisualEffectMaterialHUDWindow : NSVisualEffectMaterialSidebar;
             }
-            // Changing win.appearance causes AppKit's NSThemeFrame to re-tile the titlebar and snap
-            // traffic lights back to y=16pt; flush layout synchronously, then re-seat them.
-            [win layoutIfNeeded];
+            // Flush AppKit's appearance re-tile synchronously via displayIfNeeded, THEN re-seat
+            // traffic lights so NSTitlebarView never snaps them back to (9, 9) / y=16pt.
+            [win displayIfNeeded];
             position_traffic_lights(win);
             [self requestFrame];
-            dispatch_async(dispatch_get_main_queue(), ^{
-                if (win) position_traffic_lights(win);
-                [self requestFrame];
-            });
         });
     }
 
@@ -6958,7 +6957,10 @@ static void position_traffic_lights(NSWindow *win) {
         f.origin.x = xs[i];
         f.origin.y = round(local_pt.y - f.size.height * 0.5);
         [btns[i] setFrameOrigin:f.origin];
-        btns[i].alphaValue = g_custom_traffic_lights ? 0.001 : 1.0;
+        // Use CoreAnimation layer opacity instead of NSView.alphaValue: setting alphaValue on
+        // NSWindowCloseButton triggers NSTitlebarView to snap the button back to (9, 9) on macOS 26.
+        btns[i].wantsLayer = YES;
+        btns[i].layer.opacity = g_custom_traffic_lights ? 0.001f : 1.0f;
     }
     DiriMetalView *v = g_active_view;
     if (v) {
