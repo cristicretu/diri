@@ -838,7 +838,7 @@ fv_draw_toolbar :: proc(dl: ^Draw_List, th: ^Theme, tb: Rect, mx, my: f32, block
 	if d != nil {
 		v.open_r = Rect{rx - 26, tb.y + (tb.h - 26) * 0.5, 26, 26}
 		hov := !blocked && rect_contains(v.open_r, mx, my)
-		osk := skin_draw_button(dl, rect_inset(v.open_r, 1.5), 5.0, th, .Toolbar_Icon, hov, false, -1.0)
+		osk := skin_draw_button(dl, v.open_r, 5.0, th, .Toolbar_Icon, hov, false, -1.0)
 		if !osk && hov do draw_rect(dl, v.open_r, th.hover_fill, 7)
 		draw_ui_icon(dl, .Link_External_01, v.open_r.x + 13, v.open_r.y + 13, 13, (hov || osk) ? th.text : th.text_muted)
 		tip_hov(hov, v.open_r, tip_tr(.Tip_Open_Default_App))
@@ -846,7 +846,7 @@ fv_draw_toolbar :: proc(dl: ^Draw_List, th: ^Theme, tb: Rect, mx, my: f32, block
 		if d.kind == .Text {
 			v.tb_find_r = Rect{rx - 26, tb.y + (tb.h - 26) * 0.5, 26, 26}
 			fh := !blocked && rect_contains(v.tb_find_r, mx, my)
-			fsk := skin_draw_button(dl, rect_inset(v.tb_find_r, 1.5), 5.0, th, v.find_open ? .Primary : .Toolbar_Icon, fh, false, -1.0)
+			fsk := skin_draw_button(dl, v.tb_find_r, 5.0, th, v.find_open ? .Primary : .Toolbar_Icon, fh, false, -1.0)
 			if !fsk && (v.find_open || fh) do draw_rect(dl, v.tb_find_r, v.find_open ? th.active_fill : th.hover_fill, 7)
 			draw_ui_icon(dl, .Search_Md, v.tb_find_r.x + 13, v.tb_find_r.y + 13, 13, (fsk && v.find_open) ? skin_primary_btn_fg(th) : ((v.find_open || fh || fsk) ? th.text : th.text_muted))
 			tip_hov(fh, v.tb_find_r, tip_tr(.Tip_Diff_Find), "⌘F")
@@ -854,7 +854,7 @@ fv_draw_toolbar :: proc(dl: ^Draw_List, th: ^Theme, tb: Rect, mx, my: f32, block
 			if file_is_markdown_path(d.rel) {
 				v.tb_read_r = Rect{rx - 26, tb.y + (tb.h - 26) * 0.5, 26, 26}
 				rh := !blocked && rect_contains(v.tb_read_r, mx, my)
-				rsk := skin_draw_button(dl, rect_inset(v.tb_read_r, 1.5), 5.0, th, .Toolbar_Icon, rh, false, -1.0)
+				rsk := skin_draw_button(dl, v.tb_read_r, 5.0, th, .Toolbar_Icon, rh, false, -1.0)
 				if !rsk && rh do draw_rect(dl, v.tb_read_r, th.hover_fill, 7)
 				draw_ui_icon(dl, d.reading ? .Code_Brackets : .Book_Open, v.tb_read_r.x + 13, v.tb_read_r.y + 13, 13, (rh || rsk) ? th.text : th.text_muted)
 				tip_hov(rh, v.tb_read_r, tip_tr(d.reading ? .Tip_Md_Source : .Tip_Md_Reading))
@@ -866,8 +866,12 @@ fv_draw_toolbar :: proc(dl: ^Draw_List, th: ^Theme, tb: Rect, mx, my: f32, block
 			w := measure_text("Save", 12, .Regular) + 22
 			v.save_r = Rect{rx - w, tb.y + (tb.h - 26) * 0.5, w, 26}
 			sh := !blocked && rect_contains(v.save_r, mx, my)
-			draw_rect(dl, v.save_r, sh ? Color{th.primary_bg[0], th.primary_bg[1], th.primary_bg[2], 0.9} : th.primary_bg, 13)
-			draw_text_center(dl, "Save", v.save_r, 12, th.primary_fg, .Regular)
+			if skin_draw_button(dl, v.save_r, 13, th, .Primary, sh, false, -1.0) {
+				draw_text_center(dl, "Save", v.save_r, 12, skin_primary_btn_fg(th), .Regular)
+			} else {
+				draw_rect(dl, v.save_r, sh ? Color{th.primary_bg[0], th.primary_bg[1], th.primary_bg[2], 0.9} : th.primary_bg, 13)
+				draw_text_center(dl, "Save", v.save_r, 12, th.primary_fg, .Regular)
+			}
 			tip_hov(sh, v.save_r, "", key_label("⌘S"))
 			rx = v.save_r.x - 8
 		}
@@ -876,9 +880,10 @@ fv_draw_toolbar :: proc(dl: ^Draw_List, th: ^Theme, tb: Rect, mx, my: f32, block
 				w := measure_text("Quote", 12, .Regular) + 34
 				v.tb_quote_r = Rect{rx - w, tb.y + (tb.h - 26) * 0.5, w, 26}
 				qh := !blocked && rect_contains(v.tb_quote_r, mx, my)
-				draw_rect(dl, v.tb_quote_r, qh ? th.active_fill : th.hover_fill, 13, th.border, 1)
-				draw_ui_icon(dl, .Text_Quote, v.tb_quote_r.x + 13, v.tb_quote_r.y + 13, 12, qh ? th.text : th.text_secondary)
-				draw_text_centered_y(dl, "Quote", v.tb_quote_r.x + 24, v.tb_quote_r, 12, qh ? th.text : th.text_secondary, .Regular)
+				qsk := skin_draw_button(dl, v.tb_quote_r, 13, th, .Secondary, qh, false, -1.0)
+				if !qsk do draw_rect(dl, v.tb_quote_r, qh ? th.active_fill : th.hover_fill, 13, th.border, 1)
+				draw_ui_icon(dl, .Text_Quote, v.tb_quote_r.x + 13, v.tb_quote_r.y + 13, 12, (qh || qsk) ? th.text : th.text_secondary)
+				draw_text_centered_y(dl, "Quote", v.tb_quote_r.x + 24, v.tb_quote_r, 12, (qh || qsk) ? th.text : th.text_secondary, .Regular)
 				tip_hov(qh, v.tb_quote_r, tip_tr(.Tip_Quote_Lines), "⇧⌘L")
 				rx = v.tb_quote_r.x - 8
 			}
