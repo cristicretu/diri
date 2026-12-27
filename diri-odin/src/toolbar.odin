@@ -54,26 +54,51 @@ toolbar_pane_close :: proc(pr, sheet, corner: Rect) -> Rect {
 toolbar_pane_right :: proc(pr, sheet, corner: Rect) -> f32 {return toolbar_pane_close(pr, sheet, corner).x - 4}
 
 Toolbar_Git :: struct {
-	ok:     bool,
-	branch: string,
-	add:    int,
-	del:    int,
-	pr:     int,
-	failed: bool,
+	ok:        bool,
+	branch:    string,
+	add:       int,
+	del:       int,
+	pr:        int,
+	pr_state:  Pr_State,
+	pr_checks: Pr_Checks_State,
+	pr_review: Pr_Review_State,
+	pr_watch:  bool,
+	pr_url:    string,
 }
 
 toolbar_git :: proc(app: ^App_State) -> Toolbar_Git {
 	if privacy_mode_active() do return {}
 	wi := &app.ws_inspect
-	if !wi.is_git_repo || wi.branch_len <= 0 do return {}
-	return {
-		ok = true,
-		branch = string(wi.branch_buf[:wi.branch_len]),
-		add = wi.additions,
-		del = wi.deletions,
-		pr = wi.has_pr ? wi.pr_number : 0,
-		failed = wi.pr_checks_failed > 0 && (wi.pr_state == .Open || wi.pr_state == .Draft), // history once merged
+	g: Toolbar_Git
+	if wi.is_git_repo && wi.branch_len > 0 {
+		g.ok = true
+		g.branch = string(wi.branch_buf[:wi.branch_len])
+		g.add = wi.additions
+		g.del = wi.deletions
 	}
+	if st := app_store_thread_for_agent(app, app.active_agent); st != nil && pr_link_has(&st.pr) {
+		l := &st.pr
+		g.ok = true
+		if len(g.branch) == 0 && len(l.branch) > 0 do g.branch = l.branch
+		g.pr = l.number
+		g.pr_state = l.state != .Unknown ? l.state : .Open
+		g.pr_checks = l.checks
+		g.pr_review = l.review
+		g.pr_watch = l.watch && pr_link_is_active(l)
+		g.pr_url = l.url
+	} else if wi.has_pr && wi.pr_number > 0 {
+		g.ok = true
+		g.pr = wi.pr_number
+		g.pr_state = wi.pr_state != .Unknown ? wi.pr_state : .Open
+		g.pr_url = string(wi.pr_url_buf[:wi.pr_url_len])
+		switch {
+		case wi.pr_checks_failed > 0: g.pr_checks = .Failing
+		case wi.pr_checks_pend > 0:   g.pr_checks = .Pending
+		case wi.pr_checks_passed > 0: g.pr_checks = .Passing
+		}
+		g.pr_review = pr_review_state_parse(string(wi.pr_review_buf[:wi.pr_review_len]))
+	}
+	return g
 }
 
 // Branch, diff and PR as text runs from x; returns the width. Draws nothing when `draw` is false.
@@ -82,21 +107,30 @@ toolbar_git :: proc(app: ^App_State) -> Toolbar_Git {
 toolbar_git_runs :: proc(dl: ^Draw_List, g: Toolbar_Git, x, cy, max_w: f32, th: ^Theme, draw: bool) -> f32 {
 	box := Rect{x, cy - 10, max(0, max_w), 20}
 	nb: [64]u8
-	a := g.add + g.del > 0 ? fmt.bprintf(nb[:20], "+%d", g.add) : ""
-	d := g.add + g.del > 0 ? fmt.bprintf(nb[20:40], "−%d", g.del) : ""
+	has_br := len(g.branch) > 0
+	a := (has_br && g.add + g.del > 0) ? fmt.bprintf(nb[:20], "+%d", g.add) : ""
+	d := (has_br && g.add + g.del > 0) ? fmt.bprintf(nb[20:40], "−%d", g.del) : ""
 	p := g.pr > 0 ? fmt.bprintf(nb[40:], "#%d", g.pr) : ""
 	aw := len(a) > 0 ? measure_text(a, TOOLBAR_NUM_PT, .Mono) : 0
 	dw := len(d) > 0 ? measure_text(d, TOOLBAR_NUM_PT, .Mono) : 0
 	pw := len(p) > 0 ? measure_text(p, TOOLBAR_NUM_PT, .Mono) : 0
-	nums := (len(a) > 0 ? 8 + aw + 4 + dw : 0) + (len(p) > 0 ? 8 + pw : 0)
-	bw := min(measure_text(g.branch, TOOLBAR_GIT_PT, .Regular), max(24, max_w - 17 - nums))
-	if draw {
-		tb_sec := skin_titlebar_fg(th, th.text_secondary)
-		tb_mut := skin_toolbar_has_dark_bg(th) ? Color{tb_sec[0], tb_sec[1], tb_sec[2], 0.82} : th.text_muted
-		draw_ui_icon(dl, .Git_Branch_02, x + 6, cy, 13.0, tb_mut)
-		draw_text_ellipsized(dl, g.branch, x + 17, box, bw + 1, TOOLBAR_GIT_PT, tb_sec, .Regular)
+	dot_d := f32(5.5)
+	pr_gap := (has_br || len(a) > 0) ? f32(10.0) : f32(0.0)
+	eye_w := (len(p) > 0 && g.pr_watch) ? f32(15.0) : f32(0.0)
+	pr_run_w := len(p) > 0 ? (pr_gap + dot_d + 5.0 + pw + eye_w) : f32(0.0)
+	nums := (len(a) > 0 ? 8 + aw + 4 + dw : 0) + pr_run_w
+
+	cx := x
+	if has_br {
+		bw := min(measure_text(g.branch, TOOLBAR_GIT_PT, .Regular), max(24, max_w - 17 - nums))
+		if draw {
+			tb_sec := skin_titlebar_fg(th, th.text_secondary)
+			tb_mut := skin_toolbar_has_dark_bg(th) ? Color{tb_sec[0], tb_sec[1], tb_sec[2], 0.82} : th.text_muted
+			draw_ui_icon(dl, .Git_Branch_02, x + 6, cy, 13.0, tb_mut)
+			draw_text_ellipsized(dl, g.branch, x + 17, box, bw + 1, TOOLBAR_GIT_PT, tb_sec, .Regular)
+		}
+		cx = x + 17 + bw
 	}
-	cx := x + 17 + bw
 	if len(a) > 0 {
 		cx += 8
 		if draw do draw_text_ellipsized(dl, a, cx, box, aw + 2, TOOLBAR_NUM_PT, th.status_active, .Mono)
@@ -105,28 +139,42 @@ toolbar_git_runs :: proc(dl: ^Draw_List, g: Toolbar_Git, x, cy, max_w: f32, th: 
 		cx += dw
 	}
 	if len(p) > 0 {
-		cx += 8
-		if draw do draw_text_ellipsized(dl, p, cx, box, pw + 3, TOOLBAR_NUM_PT, g.failed ? rgba_hex(TOOLBAR_DEL) : th.text_muted, .Mono)
-		cx += pw
+		cx += pr_gap
+		active_pr := g.pr_state == .Open || g.pr_state == .Draft || g.pr_state == .Unknown
+		failing := active_pr && (g.pr_checks == .Failing || g.pr_review == .Changes_Requested)
+		if draw {
+			tb_sec := skin_titlebar_fg(th, th.text_secondary)
+			tb_mut := skin_toolbar_has_dark_bg(th) ? Color{tb_sec[0], tb_sec[1], tb_sec[2], 0.82} : th.text_muted
+			dot_col := pr_status_dot_color(g.pr_state, g.pr_checks, g.pr_review, th)
+			draw_rect(dl, Rect{cx, cy - dot_d * 0.5, dot_d, dot_d}, dot_col, dot_d * 0.5)
+			num_col := failing ? rgba_hex(TOOLBAR_DEL) : (active_pr ? tb_sec : tb_mut)
+			draw_text_ellipsized(dl, p, cx + dot_d + 5.0, box, pw + 3, TOOLBAR_NUM_PT, num_col, .Mono)
+			if g.pr_watch {
+				draw_ui_icon(dl, .Eye, cx + dot_d + 5.0 + pw + 9.0, cy, 11.0, tb_mut)
+			}
+		}
+		cx += dot_d + 5.0 + pw + eye_w
 	}
 	return cx - x
 }
 
-// The workspace control ending at `right`: the branch as text in a git checkout, else the
+// The workspace control ending at `right`: the branch (and/or linked PR) as text, else the
 // popover's icon button. Zero when there is nothing to open. `max_w` caps the text form.
 // When the active local agent subtree crosses a runaway resource threshold, appends one quiet
 // static readout (e.g. "2.4 GB") so the user can inspect or stop it.
 toolbar_branch_rect :: proc(app: ^App_State, right, cy, max_w: f32) -> Rect {
-	if !ws_pop_button_shown(app) do return {}
+	g := toolbar_git(app)
+	if !g.ok && !ws_pop_button_shown(app) do return {}
 	runaway_extra: f32 = 0
 	if pr, ok := app_active_proc_res(app); ok && pr.runaway {
 		cbuf: [32]u8
 		cue := proc_res_format_runaway_cue(pr.rss_bytes, pr.cpu_pct, pr.runaway_kind, cbuf[:])
 		if len(cue) > 0 do runaway_extra = measure_text(cue, TOOLBAR_NUM_PT, .Mono) + 10.0
 	}
-	if g := toolbar_git(app); g.ok {
+	if g.ok {
 		w := min(toolbar_git_runs(nil, g, 0, cy, 400, nil, false) + 20 + runaway_extra, max_w)
-		if w >= 80 do return Rect{right - w, cy - 13, w, 26}
+		min_w := len(g.branch) > 0 ? f32(80) : f32(48)
+		if w >= min_w do return Rect{right - w, cy - 13, w, 26}
 	}
 	return Rect{right - TOOLBAR_BTN, cy - TOOLBAR_BTN * 0.5, TOOLBAR_BTN, TOOLBAR_BTN}
 }
@@ -154,10 +202,10 @@ toolbar_draw_branch :: proc(dl: ^Draw_List, app: ^App_State, r: Rect, hov, open:
 		draw_text_ellipsized(dl, cue, cx, box, box.w, TOOLBAR_NUM_PT, wcol, .Mono)
 	}
 	if links > 0 && !runaway do draw_rect(dl, Rect{r.x + r.w - 6, r.y + 4, 4, 4}, th.status_active, 2)
-	tip_buf: [64]u8
-	tip := tr(app.locale, .Tip_Workspace)
+	tbuf: [96]u8
+	tip := g.pr > 0 ? pr_status_tooltip(g.pr, g.pr_state, g.pr_checks, g.pr_review, g.pr_watch, tbuf[:]) : tr(app.locale, .Tip_Workspace)
 	if runaway && len(cue) > 0 {
-		tip = fmt.bprintf(tip_buf[:], "%s (%s)", proc_res_row_label(pr.runaway_kind), cue)
+		tip = fmt.bprintf(tbuf[:], "%s (%s)", proc_res_row_label(pr.runaway_kind), cue)
 	}
 	tip_hov(hov && !open, r, tip)
 }

@@ -501,6 +501,7 @@ daemon_broadcast_done :: proc(d: ^Daemon, t: ^Store_Thread, msg_idx: int) {
 	}
 	limit_write_thread_json(&sb, t) // usage_limit.odin
 	turn_resume_write_thread_json(&sb, t) // turn_resume.odin
+	pr_link_write_thread_json(&sb, t) // pr_watch.odin
 	strings.write_byte(&sb, '}')
 	daemon_broadcast_line(d, strings.to_string(sb))
 }
@@ -2232,6 +2233,9 @@ daemon_handle_client_line :: proc(d: ^Daemon, client_fd: i32, line: string) {
 	case "wtc_get", "wtc_set", "wtc_sweep": // worktree_cleanup_daemon.odin
 		wtc_daemon_op(d, client_fd, op, obj)
 
+	case "pr_watch_set", "pr_link", "pr_watch_poll_now": // pr_watch_daemon.odin
+		pr_watch_daemon_op(d, client_fd, op, obj)
+
 	case "context_ask": // context_usage.odin
 		ctx_daemon_handle_ask(d, obj)
 	case "commands_get": // agent_commands.odin
@@ -2821,6 +2825,7 @@ daemon_finish_job :: proc(d: ^Daemon, job: ^Daemon_Job) -> (drain_tid: string) {
 		if job.codex == nil do ask_codex_after_job(d, job)
 		journal_daemon_turn_end(d, th, job) // thread_journal.odin
 		turn_resume_on_finish(d, th.id, !job.stopped_by_user && job.exit_code == 0) // turn_resume.odin
+		pr_watch_on_turn_finish(d, th, job.msg_idx) // pr_watch_daemon.odin
 		daemon_save_soon(d) // daemon_fleet.odin
 		daemon_broadcast_done(d, th, job.msg_idx)
 		daemon_state_soon(d)
@@ -3358,6 +3363,8 @@ daemon_run :: proc(sock_path, state_path: string) -> int {
 	wtc_daemon_boot(&d, is_owner_daemon) // worktree_cleanup_daemon.odin
 	defer wtc_daemon_shutdown()
 	defer proc_res_daemon_shutdown(&d) // proc_resources.odin
+	pr_watch_daemon_boot(&d, is_owner_daemon) // pr_watch_daemon.odin
+	defer pr_watch_daemon_shutdown()
 
 	// Owned cstring: the main loop calls free_all(context.temp_allocator) every tick, and csock is
 	// passed to diri_unlink_file after the loop exits.
@@ -3666,6 +3673,7 @@ daemon_run :: proc(sock_path, state_path: string) -> int {
 		sched_tick(&d) // schedules_daemon.odin
 		wtc_daemon_tick(&d) // worktree_cleanup_daemon.odin
 		proc_res_daemon_tick(&d) // proc_resources.odin
+		pr_watch_daemon_tick(&d) // pr_watch_daemon.odin
 		if d.events.state_dirty {
 			d.events.state_dirty = false
 			daemon_broadcast_events_state(&d)

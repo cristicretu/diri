@@ -6710,6 +6710,10 @@ app_frame :: proc "c" (
 				}
 				if split_map_click(&g_app, active_si, sheet, ev.x, ev.y) do continue // one pane is big: its map
 				if ws_btn_on && rect_contains(ws_btn_r, ev.x, ev.y) {
+					if g := toolbar_git(&g_app); g.pr > 0 && len(g.pr_url) > 0 && (ev.mods & (MOD_CMD | MOD_CTRL)) != 0 {
+						open_clicked_link(g.pr_url, ev.mods)
+						continue
+					}
 					ws_cwd, t_pr := prt_thread_location(&g_app)
 					trigger_bg_ws_inspect(ws_cwd, t_pr)
 					if behavior_toggle_overlay(&g_app.beh, Overlay_Layer{
@@ -6759,14 +6763,18 @@ app_frame :: proc "c" (
 				continue
 			}
 			if !is_home && ws_btn_on && rect_contains(ws_btn_r, ev.x, ev.y) {
-				ws_cwd, t_pr := prt_thread_location(&g_app)
-				trigger_bg_ws_inspect(ws_cwd, t_pr) // usually already prefetched; refreshes only if stale
-				if behavior_toggle_overlay(&g_app.beh, Overlay_Layer{
-					id = ID_WORKSPACE_POPOVER, kind = .Popover,
-					bounds = ws_popup_r, trigger_bounds = ws_btn_r,
-				}) {
-					pr_artifacts_request_on_open(&g_app.ws_inspect)
-					trigger_overlay_entrance(&g_app)
+				if g := toolbar_git(&g_app); g.pr > 0 && len(g.pr_url) > 0 && (ev.mods & (MOD_CMD | MOD_CTRL)) != 0 {
+					open_clicked_link(g.pr_url, ev.mods)
+				} else {
+					ws_cwd, t_pr := prt_thread_location(&g_app)
+					trigger_bg_ws_inspect(ws_cwd, t_pr) // usually already prefetched; refreshes only if stale
+					if behavior_toggle_overlay(&g_app.beh, Overlay_Layer{
+						id = ID_WORKSPACE_POPOVER, kind = .Popover,
+						bounds = ws_popup_r, trigger_bounds = ws_btn_r,
+					}) {
+						pr_artifacts_request_on_open(&g_app.ws_inspect)
+						trigger_overlay_entrance(&g_app)
+					}
 				}
 			} else if ev.y <= titlebar_bottom && !(is_home && (rect_contains(lg.project_pill_r, ev.x, ev.y) || rect_contains(lg.machine_pill_r, ev.x, ev.y) || (lg.has_checkout && rect_contains(lg.checkout_pill_r, ev.x, ev.y)))) {
 				diri_os_begin_titlebar_drag()

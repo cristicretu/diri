@@ -558,6 +558,13 @@ rc_facts_for_agent :: proc(app: ^App_State, idx: int, section: Sbg_Section, cwd_
 				if r.pr_count > 1 && r.pr_count < PRT_MAX_PRS do f.prs = prt_count_states(r) // a full record may be missing some
 			}
 		}
+		if st := app_store_thread_for_agent(app, idx); st != nil && pr_link_has(&st.pr) {
+			if len(f.branch) == 0 do f.branch = st.pr.branch
+			if f.pr_number == 0 {
+				f.pr_number = st.pr.number
+				f.pr_state = st.pr.state != .Unknown ? st.pr.state : .Open
+			}
+		}
 	case .Terminal:
 		f.kind = .Terminal
 		cwd := row_cwd(a)
