@@ -689,7 +689,7 @@ draw_fluid_mention_chip :: proc(
 	x_hov := with_close && rect_contains(x_r, mx, my)
 
 	bg, ic := mt_pill_colors(t, th, pill_hov)
-	draw_rect(dl, pill_r, bg, rad)
+	if !skin_draw_chip(dl, pill_r, th, pill_hov) do draw_rect(dl, pill_r, bg, rad) // skin_blades.odin
 
 	// Leading icon at rest; replaced in-place by concentric × on chip hover.
 	if pill_hov {

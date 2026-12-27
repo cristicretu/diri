@@ -462,6 +462,10 @@ ff_ask_draw_surface :: proc(dl: ^Draw_List, r: Rect, th: ^Theme) {
 	level := th.dark ? 2 : 3
 	s := surface_color(th, level)
 	bg := Color{s[0], s[1], s[2], 0.99}
+	if skin_is_blades(th) {
+		blades_draw_box(dl, r, theme_skin(th).card_radius, bg, th)
+		return
+	}
 	if th.dark {
 		draw_shadow(dl, r, FF_ASK_CARD_RADIUS, 10.0, 2.0, Color{0, 0, 0, 0.12})
 	} else {
@@ -541,7 +545,7 @@ draw_ff_ask_card :: proc(
 	// ── Optional error line (only for exceptional failure states) ────────────
 	if len(spec.error_line) > 0 {
 		y += 4.0
-		err_col := rgba_hex(0xEF4444)
+		err_col := skin_danger()
 		draw_text_ellipsized(dl, spec.error_line, x, Rect{x, y, iw, 17.0}, iw, 12.0, err_col, .Regular)
 		y += 17.0
 	}

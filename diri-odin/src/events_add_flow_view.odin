@@ -26,7 +26,7 @@ draw_flow_field :: proc(dl: ^Draw_List, f: ^Events_Add_Flow, i: int, x, y, w: f3
 	draw_ff_text_input(dl, r, &f.fields[i], ph, f.focus == i, th, &ime, 9.0)
 	h: f32 = 20 + FLOW_FIELD_H + 14
 	if hint := events_field_hint(k, strings.trim_space(field_str(&f.fields[i])), loc); len(hint) > 0 {
-		draw_text_ellipsized(dl, hint, x, Rect{x, r.y + r.h + 4, w, 16}, w, 11.5, rgba_hex(0xEF4444), .Regular)
+		draw_text_ellipsized(dl, hint, x, Rect{x, r.y + r.h + 4, w, 16}, w, 11.5, skin_danger(), .Regular)
 		h += 16
 	}
 	return h
@@ -223,7 +223,7 @@ draw_events_flow :: proc(
 				switch s.status {
 				case "live":       dot, line = green, tr(loc, .Ev_Connected)
 				case "connecting": line = tr(loc, .Ev_Connecting)
-				case "error":      dot, line = rgba_hex(0xEF4444), fmt.tprintf(tr(loc, .Ev_Fix_Slack_Rejected), s.last_error)
+				case "error":      dot, line = skin_danger(), fmt.tprintf(tr(loc, .Ev_Fix_Slack_Rejected), s.last_error)
 				}
 			}
 		} else if et, ok := events_flow_first_event(snap, name); ok {

@@ -135,6 +135,51 @@ test_skin_plugin_expresses_full_aqua :: proc(t: ^testing.T) {
 }
 
 @(test)
+test_skin_plugin_parses_blades_frame_and_fonts :: proc(t: ^testing.T) {
+	src := `{
+		"ui_font": "Convection, Monda",
+		"fonts": ["fonts/Monda-Regular.ttf", "fonts/Monda-Bold.ttf"],
+		"materials": {
+			"chrome": "blades", "button": "blades_gloss", "input": "blades_field", "progress": "blades_tube",
+			"selection": "blades_light", "traffic": "blades_orb"
+		},
+		"metrics": { "frame_left": 130, "frame_right": 9000, "footer_band": -4 },
+		"colors": { "canvas_bg": "#5BB14E", "danger": "#A11218" }
+	}`
+	spec, pal, ok, err := skin_plugin_parse("blades", "Blades", transmute([]u8)src)
+	testing.expect(t, ok, err)
+	testing.expect_value(t, spec.chrome_material, Skin_Surface_Material.Blades)
+	testing.expect_value(t, spec.button_style, Skin_Button_Style.Blades_Gloss)
+	testing.expect_value(t, spec.input_style, Skin_Input_Style.Blades_Field)
+	testing.expect_value(t, spec.progress_style, Skin_Progress_Style.Blades_Tube)
+	testing.expect_value(t, spec.selection_style, Skin_Selection_Style.Blades_Light)
+	testing.expect_value(t, spec.traffic_style, Skin_Traffic_Style.Blades_Orb)
+	testing.expect_value(t, spec.ui_font, "Convection, Monda")
+	testing.expect_value(t, spec.frame_left, 130)
+	testing.expect_value(t, spec.frame_right, 80) // held to its range
+	testing.expect_value(t, spec.footer_band, 0)
+	testing.expect_value(t, spec.danger, rgba_hex(0xA11218))
+	testing.expect_value(t, spec.panel_bg, pal.surfaces[1])
+
+	// Without them nothing has a frame, a footer band or a red of its own.
+	plain, plain_pal, plain_ok, _ := skin_plugin_parse("plain", "Plain", transmute([]u8)string(`{}`))
+	testing.expect(t, plain_ok)
+	testing.expect_value(t, plain.frame_left + plain.frame_right + plain.footer_band, 0)
+	testing.expect_value(t, plain.danger[3], 0)
+	testing.expect_value(t, plain.panel_bg, plain_pal.surfaces[1])
+
+	// Font files stay inside the plugin's folder, are fonts by name, and are few.
+	bad := [?]string{
+		`{"fonts":"a.ttf"}`, `{"fonts":[1]}`, `{"fonts":["../a.ttf"]}`, `{"fonts":["/a.ttf"]}`, `{"fonts":["a.js"]}`,
+		`{"fonts":["a.ttf","b.ttf","c.ttf","d.ttf","e.ttf"]}`,
+	}
+	for s in bad {
+		_, _, bad_ok, _ := skin_plugin_parse("bad", "Bad", transmute([]u8)s)
+		testing.expect(t, !bad_ok, s)
+	}
+}
+
+@(test)
 test_skin_plugin_prefs_roundtrip_and_compat :: proc(t: ^testing.T) {
 	// 1. Plugin skin serializes both skin=3 and skin_plugin id.
 	p := store_prefs_default()

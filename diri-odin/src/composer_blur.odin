@@ -298,10 +298,24 @@ COMPOSER_VEIL_SIGMA :: f32(20)
 // Blurs everything drawn so far in `sheet`, evenly, and dims it a little: the names of the model picker
 // and the permission control stand on it. `k` 0 to 1 brings it in by blurring further, so the page is
 // never seen twice. Where there is no blur it only dims. `part`: only that much of the sheet.
+// Covers what the composer's row says while a list opens on the same spot.
+composer_row_cover :: proc(dl: ^Draw_List, r: Rect, a: f32, th: ^Theme) {
+	if skin_is_blades(th) {
+		blades_draw_panel(dl, r, th, a)
+		return
+	}
+	bg := composer_blur_bg_rgb(th)
+	draw_rect(dl, r, {bg[0], bg[1], bg[2], a})
+}
+
 composer_blur_veil :: proc(dl: ^Draw_List, sheet: Rect, k: f32, th: ^Theme, part: Rect = {}) {
 	p := part.w > 0 ? part : sheet
 	bg := composer_blur_bg_rgb(th)
 	if k <= 0.002 || sheet.w < 2 || sheet.h < 2 do return
+	if skin_is_blades(th) {
+		blades_draw_panel(dl, p, th, 0.95 * k)
+		return
+	}
 	if !composer_blur_enabled() || g_composer_blur_count >= COMPOSER_BLUR_MAX {
 		draw_rect(dl, Rect{p.x + 1, p.y + 1, p.w - 2, p.h - 2}, {bg[0], bg[1], bg[2], 0.9 * k}, part.w > 0 ? 0 : 13)
 		return

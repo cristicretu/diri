@@ -29,6 +29,7 @@ Skin_Surface_Material :: enum u8 {
 	Aqua_Pinstripe, // Luminous 4pt-period horizontal white/pale-grey Jaguar pinstripes
 	Classic_Bevel,  // Solid classic 3D chrome (#C0C0C0) + horizontal gradient titlebar (#000080 -> #1084D0)
 	Aero_Glass,     // Windows 7 DWM frosted sky-blue glass + Explorer navigation/command chrome
+	Blades,         // One coloured panel held between silver blades (skin_blades.odin)
 }
 
 Skin_Button_Style :: enum u8 {
@@ -36,6 +37,7 @@ Skin_Button_Style :: enum u8 {
 	Aqua_Gel,         // Multi-stop glass capsule with top specular cap, bottom caustic & pulse
 	Classic_3D_Bevel, // Authentic 2px raised/sunken Win95/98 chiseled 3D button
 	Aero_Split,       // Windows 7 2-half glossy split-horizon push button with cyan hover & pulsing default glow
+	Blades_Gloss,     // Framed button lit from above; the primary one is a round gamepad button when it is round
 }
 
 Skin_Input_Style :: enum u8 {
@@ -43,6 +45,7 @@ Skin_Input_Style :: enum u8 {
 	Inset_Bevel,    // Pure white recessed well with top/left inner shadow + outer focus halo
 	Classic_Sunken, // Crisp 0px square pure-white well with 2px sunken 3D Win95 border
 	Aero_Box,       // Crisp 2px-radius recessed white box with asymmetric border shifting icy blue on hover/focus
+	Blades_Field,   // Pale field sunk into the panel, dark outline, light line when focused
 }
 
 Skin_Scrollbar_Style :: enum u8 {
@@ -57,6 +60,7 @@ Skin_Progress_Style :: enum u8 {
 	Aqua_Barber_Pole, // Animated diagonal glossy blue-and-white glass cylinder
 	Classic_Blocks,   // Sunken 3D trough with animated marching navy-blue blocks
 	Aero_Green_Sweep, // Glossy emerald-green cylinder inside recessed trough with sweeping light highlight
+	Blades_Tube,      // Rounded tube with a pale part running through it, in the palette's colours
 }
 
 Skin_Selection_Style :: enum u8 {
@@ -64,6 +68,7 @@ Skin_Selection_Style :: enum u8 {
 	Full_Row_Gloss, // Saturated OS selection bar with inverted crisp white text
 	Classic_Solid,  // Crisp 0px solid OS selection bar (Win95 #000080 navy + white ink)
 	Aero_Glass_Row, // Translucent icy-blue Explorer glass selection pill with dark ink & inner white bevel
+	Blades_Light,   // Light across the row that fades into the panel, a rule under every row
 }
 
 Skin_Traffic_Style :: enum u8 {
@@ -71,6 +76,7 @@ Skin_Traffic_Style :: enum u8 {
 	Aqua_Orb,      // Classic 2001 glossy red/yellow/green glass orbs with hover symbols
 	Classic_Win95, // Classic raised 3D square bevelled [ _ ] [ □ ] [ × ] caption buttons
 	Aero_Caption,  // Joined Windows 7 Aero glass Minimize/Maximize + wider Ruby-Red Close capsule
+	Blades_Orb,    // Gamepad buttons: red, yellow and green, lettered on hover
 }
 
 Skin_Screensaver_Style :: enum u8 {
@@ -107,6 +113,9 @@ Skin_Spec :: struct {
 	titlebar_halo:       bool, // Strong soft white DWM Aero glass glow cloud behind dark titlebar text
 	pulse_primary_btn:   bool, // Classic breathing/pulsing primary button
 	window_frame_px:     f32,  // Outer translucent OS glass frame width (6pt for Windows 7 Aero; 0 otherwise)
+	frame_left:          f32,  // Room kept at the window's left and right for a skin's own frame (Blades)
+	frame_right:         f32,
+	footer_band:         f32,  // Height of the band along the panel's bottom (0 = none)
 	sheet_radius:        f32,
 	dialog_radius:       f32,
 	menu_radius:         f32,
@@ -140,6 +149,8 @@ Skin_Spec :: struct {
 	chrome_bg:           Color,
 	titlebar_left:       Color,
 	titlebar_right:      Color,
+	danger:              Color, // ink for errors and what removes something, where the usual red is too light
+	panel_bg:            Color, // canvas_bg: the panel between the blades, whatever ground a page in it has
 	titlebar_fg:         Color,
 	bevel_hi:            Color,
 	bevel_hi_inner:      Color,
@@ -314,6 +325,11 @@ skin_spec :: #force_inline proc(id: Skin_Id) -> Skin_Spec {
 
 active_skin_spec :: #force_inline proc() -> Skin_Spec {
 	return app_skin_spec(&g_app)
+}
+
+skin_danger :: proc(usual: u32 = 0xEF4444) -> Color {
+	if c := active_skin_spec().danger; c[3] > 0.01 do return c
+	return rgba_hex(usual)
 }
 
 app_skin_spec :: #force_inline proc(app: ^App_State) -> Skin_Spec {
@@ -618,7 +634,11 @@ skin_sync_platform :: proc(sp: Skin_Spec) {
 	g_synced_skin_init = true
 	if !same_font do ui_font_gen_bump()
 	when !ODIN_TEST {
-		cfont := strings.clone_to_cstring(sp.ui_font, context.temp_allocator)
+		families := sp.ui_font
+		when ODIN_OS != .Darwin { // one family there: the last, which is the one most likely installed
+			families = strings.trim_space(families[strings.last_index_byte(families, ',') + 1:])
+		}
+		cfont := strings.clone_to_cstring(families, context.temp_allocator)
 		diri_os_set_ui_font(cfont)
 		diri_os_set_hide_traffic_lights(want_hide)
 		diri_os_set_custom_traffic_lights(want_tl)
@@ -662,6 +682,21 @@ skin_draw_bevel_box :: proc(dl: ^Draw_List, r_in: Rect, fill: Color, sp: Skin_Sp
 skin_draw_chrome_backdrop :: proc(dl: ^Draw_List, r: Rect, th: ^Theme, radius: f32 = 0, border_w: f32 = 0) -> bool {
 	sp := theme_skin(th)
 	if sp.chrome_material == .Flat do return false
+	if sp.chrome_material == .Blades {
+		if border_w > 0 { // a dialog
+			bg := surface_color(th, 5)
+			bg[3] = 1
+			blades_draw_box(dl, r, radius, bg, th, panel = true)
+		} else if r.x > 0.5 && r.h <= 42.0 { // the strip a box's heading sits on
+			c := sp.titlebar_right
+			old := clip_push(dl, r)
+			draw_rect(dl, Rect{r.x, r.y, r.w, r.h + 12.0}, Color{c[0], c[1], c[2], 0.26}, max(f32(0), sp.card_radius - 1.0))
+			dl.clip = old
+		} else {
+			blades_draw_panel(dl, r, th)
+		}
+		return true
+	}
 	if sp.chrome_material == .Classic_Bevel {
 		bg := sp.chrome_bg[3] > 0.01 ? sp.chrome_bg : surface_color(th, 0)
 		if border_w > 0 {
@@ -755,6 +790,15 @@ skin_draw_dialog_close :: proc(dl: ^Draw_List, dlg_r, close_r: Rect, hov: bool, 
 skin_draw_titlebar_band :: proc(dl: ^Draw_List, r: Rect, th: ^Theme, round_tl: bool = true, round_tr: bool = true) -> bool {
 	sp := theme_skin(th)
 	if sp.chrome_material == .Flat do return false
+	if sp.chrome_material == .Blades {
+		blades_draw_panel(dl, r, th)
+		if r.y > shell_top_y() + 1.0 { // a pane lower down: the strip a box's heading sits on
+			c := sp.titlebar_right
+			draw_rect(dl, r, Color{c[0], c[1], c[2], 0.82})
+			skin_draw_row_rule(dl, r.x, r.y + r.h - 1.0, r.w, th)
+		}
+		return true
+	}
 	if sp.chrome_material == .Classic_Bevel {
 		win_w := max(f32(320.0), g_app.win_w)
 		bg := sp.chrome_bg[3] > 0.01 ? sp.chrome_bg : surface_color(th, 0)
@@ -881,6 +925,27 @@ skin_draw_button :: proc(
 ) -> bool {
 	sp := theme_skin(th)
 	if sp.button_style == .Flat do return false
+	if sp.button_style == .Blades_Gloss {
+		edge := sp.titlebar_right
+		edge = Color{edge[0] * 0.62, edge[1] * 0.62, edge[2] * 0.62, 1}
+		state: f32 = pressed ? 2.0 : (hovered ? 1.0 : 0.0)
+		if kind == .Toolbar_Icon || skin_on_footer(r, th) { // bare until the pointer is on it, as icons on the header are
+			if hovered || pressed do draw_rect(dl, r, Color{1, 1, 1, pressed ? 0.16 : 0.26}, min(radius, 6.0), Color{1, 1, 1, 0.34}, 1.0)
+			return true
+		}
+		if kind == .Primary && abs(r.w - r.h) < 1.5 && radius >= r.h * 0.5 - 1.0 {
+			draw_shadow(dl, r, r.h * 0.5, 2.5, 1.0, Color{0, 0, 0, 0.34})
+			fill := th.primary_bg
+			if hovered do fill = mix_rgb(fill, Color{1, 1, 1, 1}, 0.18, 1)
+			blades_push(dl, r, .Orb, fill, edge, {r.h * 0.5, 0, 0})
+			return true
+		}
+		rad := min(radius > 0 ? radius : r.h * 0.5, sp.control_radius, r.h * 0.5)
+		fill := kind == .Primary ? th.primary_bg : mix_rgb(surface_color(th, 1), surface_color(th, 3), 0.45, 1)
+		fill[3] = 1
+		blades_push(dl, r, .Button, fill, edge, {rad, 0, 0}, state)
+		return true
+	}
 	if sp.button_style == .Classic_3D_Bevel {
 		face := sp.chrome_bg[3] > 0.01 ? sp.chrome_bg : surface_color(th, 0)
 		if hovered && !pressed {
@@ -970,6 +1035,7 @@ skin_primary_btn_fg :: #force_inline proc(th: ^Theme) -> Color {
 	sp := theme_skin(th)
 	if sp.button_style == .Flat do return th.primary_fg
 	if sp.button_style == .Classic_3D_Bevel do return th.text
+	if sp.button_style == .Blades_Gloss do return th.primary_fg
 	if sp.primary_btn_fg[3] > 0.01 do return sp.primary_btn_fg
 	return th.primary_fg
 }
@@ -982,6 +1048,14 @@ skin_primary_btn_etch :: #force_inline proc(th: ^Theme) -> Color {
 skin_draw_input_well :: proc(dl: ^Draw_List, r: Rect, radius: f32, th: ^Theme, focused: bool, allow_pill: bool = false) -> bool {
 	sp := theme_skin(th)
 	if sp.input_style == .Flat do return false
+	if sp.input_style == .Blades_Field {
+		edge := sp.titlebar_right
+		fill := surface_color(th, 3)
+		if allow_pill do fill = mix_rgb(surface_color(th, 1), fill, 0.55, 1) // search: quieter than where you write
+		fill[3] = 1
+		blades_push(dl, r, .Field, fill, Color{edge[0] * 0.55, edge[1] * 0.55, edge[2] * 0.55, 1}, {allow_pill ? radius : min(radius, sp.input_radius), 0, 0}, focused ? 1.0 : 0.0)
+		return true
+	}
 	if sp.input_style == .Classic_Sunken {
 		skin_draw_bevel_box(dl, r, rgba_hex(0xFFFFFF), sp, sunken = true)
 		if focused && r.w > 4 && r.h > 4 {
@@ -1183,6 +1257,11 @@ skin_draw_popover_box :: proc(dl: ^Draw_List, r: Rect, th: ^Theme, level: int = 
 		return true
 	}
 	rad := skin_surface_radius(th, level, fallback_r)
+	if sp.chrome_material == .Blades {
+		if shadow_tier >= 1 do draw_shadow(dl, r, rad, 14.0, 4.0, Color{0, 0, 0, 0.34 * alpha})
+		blades_draw_box(dl, r, rad, surface_color(th, level), th, 0, alpha, level >= 5)
+		return true
+	}
 	if sp.chrome_material == .Aero_Glass {
 		// Exact 7.css [role="menu"]: #F0F0F0 surface, crisp 1px #0006 border, classic drop shadow 4px 4px 3px
 		if shadow_tier >= 1 {
@@ -1226,6 +1305,12 @@ skin_draw_card :: proc(dl: ^Draw_List, r: Rect, th: ^Theme, hovered: bool = fals
 		return true
 	}
 	rad := min(fallback_r, sp.card_radius)
+	if sp.chrome_material == .Blades {
+		c := surface_color(th, 3)
+		c[3] = hovered ? 0.62 : 0.40
+		blades_draw_box(dl, r, rad, c, th, 0, alpha)
+		return true
+	}
 	draw_shadow(dl, r, rad, 3.0, 1.0, Color{0, 0, 0, 0.08 * alpha})
 	bg := hovered ? Color{0.93, 0.96, 1.0, 0.96 * alpha} : Color{0.985, 0.985, 0.99, 0.94 * alpha}
 	bdr := hovered ? Color{0.34, 0.56, 0.85, 0.85 * alpha} : Color{0.66, 0.66, 0.68, 0.90 * alpha}
@@ -1247,6 +1332,10 @@ skin_draw_split_group :: proc(dl: ^Draw_List, r: Rect, th: ^Theme) -> bool {
 		return true
 	}
 	rad := sp.group_radius
+	if sp.chrome_material == .Blades {
+		blades_draw_split_ground(dl, r, th) // skin_blades.odin
+		return true
+	}
 	// Authentic Mac OS X NSBox recessed group well over pinstripes (cleanly frames sharp r=2 selected rows)
 	draw_rect(dl, r, Color{0, 0, 0, 0.045}, rad, Color{0.72, 0.72, 0.75, 0.85}, 1.0)
 	if r.w > 8 && r.h > 6 {
@@ -1273,6 +1362,18 @@ skin_draw_split_divider :: proc(dl: ^Draw_List, ln: Rect, is_col, active, hovere
 			grip := is_col ? Rect{cx - 16.0, cy - 3.0, 32.0, 6.0} : Rect{cx - 3.0, cy - 16.0, 6.0, 32.0}
 			face := sp.chrome_bg[3] > 0.01 ? sp.chrome_bg : surface_color(th, 0)
 			skin_draw_bevel_box(dl, grip, active ? sp.selection_top : face, sp, sunken = active, soft = true)
+		}
+		return true
+	}
+	if sp.chrome_material == .Blades {
+		c := sp.titlebar_right
+		if is_col do skin_draw_row_rule(dl, ln.x, ln.y, ln.w, th)
+		else { // between the header and the footer band
+			_, h := blades_window()
+			top := max(ln.y, blades_header_h() + 6.0)
+			bot := min(ln.y + ln.h, h - sp.footer_band - 6.0)
+			draw_rect(dl, Rect{ln.x, top, 1.0, max(0, bot - top)}, Color{c[0], c[1], c[2], active || hovered ? 1.0 : 0.80})
+			draw_rect(dl, Rect{ln.x + 1.0, top, 1.0, max(0, bot - top)}, Color{1, 1, 1, active || hovered ? 0.60 : 0.20})
 		}
 		return true
 	}
@@ -1311,7 +1412,7 @@ skin_draw_menu_row :: proc(dl: ^Draw_List, r: Rect, th: ^Theme, active: bool, fa
 	if !active do return false
 	sp := theme_skin(th)
 	if sp.selection_style == .Pill do return false
-	if destructive {
+	if destructive && sp.selection_style != .Blades_Light { // there the row is lit as any other, and its ink is red
 		if sp.selection_style == .Aero_Glass_Row {
 			draw_rect(dl, r, Color{0.99, 0.88, 0.88, 0.96}, max(f32(0), sp.row_radius), Color{0.82, 0.42, 0.42, 0.95}, 1.0)
 		} else {
@@ -1338,6 +1439,13 @@ skin_draw_toolbar_strip :: proc(dl: ^Draw_List, r: Rect, th: ^Theme) -> bool {
 			kind = QUAD_SKIN_SURFACE,
 			u0 = 5.0, v0 = 0.0, u1 = 5.0, v1 = 0.0,
 		})
+		return true
+	}
+	if sp.chrome_material == .Blades {
+		c := sp.titlebar_right
+		draw_rect(dl, r, surface_color(th, 1))
+		draw_rect(dl, r, Color{c[0], c[1], c[2], 0.24})
+		skin_draw_row_rule(dl, r.x, r.y + r.h - 2.0, r.w, th)
 		return true
 	}
 	_ = skin_draw_chrome_backdrop(dl, r, th, 0, 0)
@@ -1472,6 +1580,10 @@ skin_draw_hover_row :: proc(dl: ^Draw_List, r: Rect, radius: f32, th: ^Theme, op
 		draw_rect(dl, r, fill, rad, bdr, 1.0)
 		return true
 	}
+	if sp.selection_style == .Blades_Light {
+		blades_draw_row_light(dl, r, th, 0.42 * opacity)
+		return true
+	}
 	if sp.selection_style == .Aero_Glass_Row {
 		fill := Color{sp.hover_bot[0], sp.hover_bot[1], sp.hover_bot[2], sp.hover_bot[3] * opacity}
 		bdr  := Color{sp.hover_border[0], sp.hover_border[1], sp.hover_border[2], sp.hover_border[3] * opacity}
@@ -1491,6 +1603,10 @@ skin_draw_hover_row :: proc(dl: ^Draw_List, r: Rect, radius: f32, th: ^Theme, op
 skin_draw_groove :: proc(dl: ^Draw_List, x, y, w: f32, th: ^Theme) -> bool {
 	sp := theme_skin(th)
 	if sp.chrome_material == .Flat do return false
+	if sp.chrome_material == .Blades {
+		if sp.footer_band <= 0.5 do skin_draw_row_rule(dl, x, y, w, th) // the footer band has its own edge
+		return true
+	}
 	line_c := sp.chrome_material == .Classic_Bevel ? sp.bevel_lo_inner : (sp.chrome_material == .Aero_Glass ? Color{0, 0, 0, 0.22} : rgba_hex(0xB4B4B4))
 	draw_rect(dl, Rect{x, y, w, 1.0}, line_c)
 	draw_rect(dl, Rect{x, y + 1.0, w, 1.0}, Color{1, 1, 1, 0.90})
@@ -1506,6 +1622,19 @@ skin_draw_folder_badge :: proc(dl: ^Draw_List, r: Rect, label: string, th: ^Them
 		if len(label) > 0 {
 			lw := measure_text(label, 8.5, .Bold)
 			draw_text_centered_y(dl, label, r.x + (r.w - lw) * 0.5, r, 8.5, Color{0, 0, 0, alpha}, .Bold)
+		}
+		return true
+	}
+	if sp.button_style == .Blades_Gloss {
+		c := sp.titlebar_right
+		silver := sp.chrome_bg
+		silver[3] = alpha
+		blades_push(dl, r, .Button, silver, Color{c[0] * 0.62, c[1] * 0.62, c[2] * 0.62, 1}, {3.5, 0, 0})
+		if len(label) > 0 {
+			lw := measure_text(label, 8.5, .Bold)
+			ink := th.text
+			ink[3] *= alpha
+			draw_text_centered_y(dl, label, r.x + (r.w - lw) * 0.5, r, 8.5, ink, .Bold)
 		}
 		return true
 	}
@@ -1693,6 +1822,10 @@ skin_draw_progress_bar :: proc(dl: ^Draw_List, r: Rect, th: ^Theme, elapsed_sec:
 			u0 = phase, v0 = 14.0, u1 = phase, v1 = 14.0,
 		})
 		return true
+	case .Blades_Tube:
+		c := sp.titlebar_right
+		blades_push(dl, r, .Tube, sp.progress_fill, Color{c[0] * 0.8, c[1] * 0.8, c[2] * 0.8, 1}, {r.h * 0.5, 0, 0}, phase)
+		return true
 	case .Aero_Green_Sweep:
 		// Iconic Windows 7 emerald-green (#06B025 / #28D444) glossy progress bar with sweeping light highlight
 		rad := min(r.h * 0.5, 3.0)
@@ -1716,6 +1849,10 @@ skin_draw_selection_row :: proc(dl: ^Draw_List, r: Rect, radius: f32, th: ^Theme
 	rad := sp.row_radius >= 0 ? sp.row_radius : radius
 	if sp.selection_style == .Classic_Solid {
 		draw_rect(dl, r, sp.selection_top, rad)
+		return true
+	}
+	if sp.selection_style == .Blades_Light {
+		blades_draw_row_light(dl, r, th, 1.0)
 		return true
 	}
 	mode := sp.selection_style == .Aero_Glass_Row ? f32(6.0) : f32(3.0)
@@ -2053,6 +2190,17 @@ skin_draw_traffic_lights :: proc(dl: ^Draw_List, th: ^Theme, mx, my: f32) {
 		orb_r := Rect{cx - r_half, cy - r_half, diam, diam}
 		// Subtle 1pt recessed drop shadow under each orb
 		draw_shadow(dl, orb_r, r_half, 2.0, 0.9, Color{0, 0, 0, 0.24})
+		if sp.traffic_style == .Blades_Orb {
+			face := [3]Color{rgba_hex(0xE8211B), rgba_hex(0xF7DD15), rgba_hex(0x4FAF3C)}
+			letters := [3]string{"B", "Y", "A"}
+			blades_push(dl, orb_r, .Orb, face[i], {}, {r_half, 0, 0}, inactive_f)
+			if hov_group {
+				pt := diam * 0.68
+				lw := measure_text(letters[i], pt, .Semibold)
+				draw_text_centered_y(dl, letters[i], cx - lw * 0.5, orb_r, pt, rgba_hex(0x101010, 0.92), .Semibold)
+			}
+			continue
+		}
 		draw_push(dl, Quad{
 			x = orb_r.x, y = orb_r.y, w = orb_r.w, h = orb_r.h,
 			r = orbs[i].fill[0], g = orbs[i].fill[1], b = orbs[i].fill[2], a = 1.0,
@@ -2134,6 +2282,10 @@ skin_draw_switch :: proc(dl: ^Draw_List, r: Rect, on, hov: bool, th: ^Theme) -> 
 // Draws chrome label text with Aqua's 0 1px 0 white etch OR Windows 7 Aero's soft white DWM glass halo.
 skin_draw_etched_text :: proc(dl: ^Draw_List, text: string, x: f32, r: Rect, max_w, pt: f32, col: Color, style: Font_Style, th: ^Theme) {
 	sp := theme_skin(th)
+	if sp.chrome_material == .Blades {
+		blades_draw_ink(dl, text, x, r, max_w, pt, col, style)
+		return
+	}
 	if sp.titlebar_halo && len(text) > 0 {
 		// Refined soft white Aero glass halo (clean readability without harsh fuzzy sticker boxes)
 		tw := min(max_w, measure_text(text, pt, style))

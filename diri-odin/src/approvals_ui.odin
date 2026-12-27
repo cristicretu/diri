@@ -410,8 +410,7 @@ perm_ui_draw_menu :: proc(dl: ^Draw_List, app: ^App_State, live: ^Store_Thread, 
 	hot := clamp(u.hl, 0, u.row_n) // the project's line is about the mode in use
 
 	// What the composer's row says goes first: the names stand on the same spot.
-	bg := composer_blur_bg_rgb(th)
-	draw_rect(dl, Rect{t.x, t.y, max(0, right + 4 - t.x), t.h}, {bg[0], bg[1], bg[2], min(1, o * 4)})
+	composer_row_cover(dl, Rect{t.x, t.y, max(0, right + 4 - t.x), t.h}, min(1, o * 4), th)
 	composer_blur_veil(dl, drawn, o, th)
 	u.glow.target = f32(hot)
 	if fresh || still do u.glow.value, u.glow.vel = u.glow.target, 0
@@ -422,7 +421,9 @@ perm_ui_draw_menu :: proc(dl: ^Draw_List, app: ^App_State, live: ^Store_Thread, 
 		anim = true
 	}
 	rise := still || u.fly_k > 0 ? 0 : 1 - o // after one is taken the others fade where they are
+	foot_th := skin_footer_theme(th, t) // skin_blades.odin
 	for m, k in u.rows[:u.row_n] {
+		th := k == 0 ? &foot_th : th
 		lit := mln_lit(u.glow.value, k)
 		r := u.row_r[k]
 		if !u.menu_open && k == u.fly_k && u.fly_k > 0 {

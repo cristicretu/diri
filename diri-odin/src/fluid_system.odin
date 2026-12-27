@@ -354,6 +354,16 @@ draw_surface :: proc(dl: ^Draw_List, r: Rect, level: int, radius: f32, th: ^Them
 		draw_rect(dl, r, fill, 0, sp.bevel_lo_inner, 1.0)
 		return
 	}
+	if sp.chrome_material == .Blades {
+		if level == 1 {
+			if fill == sp.panel_bg do blades_draw_panel(dl, r, th)
+			else do draw_rect(dl, r, fill) // the ground of a page (skin_page_theme)
+			return
+		}
+		if shadow_tier >= 2 do draw_shadow(dl, r, rad, shadow_tier >= 3 ? 26.0 : 14.0, shadow_tier >= 3 ? 9.0 : 4.0, Color{0, 0, 0, 0.36})
+		blades_draw_box(dl, r, rad, fill, th, panel = level >= 5)
+		return
+	}
 	if shadow_tier == 1 {
 		// Subtle card / composer lift
 		if th.dark {

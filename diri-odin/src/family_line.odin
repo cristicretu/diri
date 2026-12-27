@@ -345,8 +345,7 @@ fam_lines_draw :: proc(dl: ^Draw_List, app: ^App_State, live: ^Store_Thread, she
 	g.at = {mx, my}
 
 	// The sentence steps aside: its names are above it now.
-	bg := composer_blur_bg_rgb(th)
-	draw_rect(dl, Rect{comp_r.x, line.y, comp_r.w, line.h}, {bg[0], bg[1], bg[2], min(1, o * 4)})
+	composer_row_cover(dl, Rect{comp_r.x, line.y, comp_r.w, line.h}, min(1, o * 4), th)
 	composer_blur_veil(dl, sheet, o, th, Rect{sheet.x, sheet.y, sheet.w, line.y + line.h - sheet.y}) // the header too: the chat runs on under it
 	if g.hl >= 0 && g.hl < g.row_n {
 		g.glow.target = f32(g.hl)

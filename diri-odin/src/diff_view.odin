@@ -1013,7 +1013,7 @@ Diff_Colors :: struct {
 diff_colors :: proc(th: ^Theme) -> Diff_Colors {
 	c: Diff_Colors
 	green := th.status_active
-	red := rgba_hex(0xEF4444)
+	red := skin_danger()
 	c.add_bg = Color{green[0], green[1], green[2], th.dark ? 0.11 : 0.10}
 	c.add_gutter = Color{green[0], green[1], green[2], th.dark ? 0.17 : 0.16}
 	c.add_word = Color{green[0], green[1], green[2], th.dark ? 0.30 : 0.26}
@@ -1629,7 +1629,7 @@ diff_view_draw :: proc(dl: ^Draw_List, th: ^Theme, app: ^App_State, pane: Rect, 
 		astr := fmt.bprintf(ab[:], "+%d", v.total_add)
 		dstr := fmt.bprintf(db[:], "-%d", v.total_del)
 		tx += draw_text_ellipsized(dl, astr, tx, tb, 80, 12.0, th.status_active, .Mono) + 6
-		tx += draw_text_ellipsized(dl, dstr, tx, tb, 80, 12.0, rgba_hex(0xEF4444), .Mono) + 10
+		tx += draw_text_ellipsized(dl, dstr, tx, tb, 80, 12.0, skin_danger(), .Mono) + 10
 		if len(v.res.label) > 0 && !filter_on do tx += draw_text_ellipsized(dl, v.res.label, tx, tb, max(0, left_limit - tx), 12.0, th.text_muted, .Regular) + 10
 	}
 	dl.clip = lold_tb
@@ -1987,7 +1987,7 @@ dv_draw_stage_btn :: proc(dl: ^Draw_List, th: ^Theme, v: ^Diff_View, right_x, ro
 	br := Rect{right_x - bw, row_y + (row_h - bh) * 0.5, bw, bh}
 	dv_record_stage_hit(v, br, action, file, hunk)
 	hov := !blocked && rect_contains(br, mx, my)
-	red := rgba_hex(0xEF4444)
+	red := skin_danger()
 	if filled && destructive {
 		bg := Color{red[0], red[1], red[2], hov ? (th.dark ? 0.28 : 0.20) : (th.dark ? 0.20 : 0.14)}
 		bdr := Color{red[0], red[1], red[2], 0.45}
@@ -2050,7 +2050,7 @@ dv_draw_file_header :: proc(dl: ^Draw_List, th: ^Theme, v: ^Diff_View, fi: i32, 
 	astr := fmt.bprintf(ab[:], "+%d", f.additions)
 	dw := measure_text(dstr, 11.0, .Mono)
 	aw := measure_text(astr, 11.0, .Mono)
-	draw_text_right(dl, dstr, r, 14, 11.0, rgba_hex(0xEF4444), .Mono)
+	draw_text_right(dl, dstr, r, 14, 11.0, skin_danger(), .Mono)
 	draw_text_right(dl, astr, r, 20 + dw, 11.0, th.status_active, .Mono)
 
 	rx := r.x + r.w - 28 - dw - aw

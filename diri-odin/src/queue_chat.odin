@@ -272,7 +272,8 @@ queue_chat_draw :: proc(
 		if i == held do draw_shadow(dl, br, q_rad, 18, 5, Color{0, 0, 0, th.dark ? 0.34 : 0.14})
 		if filled {
 			if sp := theme_skin(th); sp.id != .Default {
-				draw_rect(dl, br, sp.user_bubble_bg, min(8.0, sp.card_radius), sp.user_bubble_border, 1.0)
+				if sp.chrome_material == .Blades do blades_draw_box(dl, br, sp.card_radius, sp.user_bubble_bg, th) // skin_blades.odin
+				else do draw_rect(dl, br, sp.user_bubble_bg, min(8.0, sp.card_radius), sp.user_bubble_border, 1.0)
 			} else {
 				draw_surface(dl, br, 2, SPLIT_BUBBLE_R, th, 0)
 			}

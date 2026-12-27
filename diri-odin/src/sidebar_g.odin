@@ -124,6 +124,7 @@ Sbg_Row_Meta :: struct {
 	beside:    bool, // listed at this depth for the split it shares with a child, not as a child itself
 	up:        bool, // sidebar_gather.odin: listed with the active ones, above the projects
 	fade:      f32,  // on the way there or back: how much of it is gone
+	map_w:     f32,  // what the split's map takes from it
 }
 
 // The rows of one split, listed together.
@@ -1333,7 +1334,7 @@ sbg_emit_split :: proc(app: ^App_State, sg: ^Sidebar_Geom, si: int, it: Sbg_Item
 		ri := sg.row_count
 		sg.rows[ri] = Sidebar_Hit_Row{p >= 0 ? .Agent : .Split, p, si, rr}
 		sg.row_close_r[ri] = {}
-		sg.sbg.meta[ri] = Sbg_Row_Meta{section = it.section, in_folder = in_folder, depth = tree[k].depth, beside = tree[k].beside}
+		sg.sbg.meta[ri] = Sbg_Row_Meta{section = it.section, in_folder = in_folder, depth = tree[k].depth, beside = tree[k].beside, map_w = k == 0 ? SBG_MAP_W : 0}
 		sg.sbg.act_r[ri] = {}
 		if p >= 0 do sg.sbg.act_r[ri] = sbg_close_btn_rect(app, p, it.section, rr)
 		sg.row_count += 1
@@ -1349,11 +1350,11 @@ sbg_map_at :: proc(sg: ^Sidebar_Geom, x, y: f32) -> (g: Sbg_Split, ok: bool) {
 	return {}, false
 }
 
-// The ground the rows of a split share, and its map: the panes to scale, the one with the focus bright.
-sbg_draw_split :: proc(dl: ^Draw_List, sg: ^Sidebar_Geom, g: Sbg_Split, app: ^App_State, th: ^Theme, mx, my, vp_top, vp_bot: f32) {
+// Where the rows of a split are now: they glide.
+@(private = "file")
+sbg_split_rect :: proc(sg: ^Sidebar_Geom, g: Sbg_Split, app: ^App_State, vp_top, vp_bot: f32) -> (r: Rect, ok: bool) {
 	if split_drag_floating(&app.sb_drag) && app.sb_drag.split_idx == g.si do return // in hand (split_hold.odin)
 	if split_drag_floating(&app.sb_settle) && app.sb_settle.split_idx == g.si do return
-	// It goes with its rows while they glide.
 	y_of :: proc(sg: ^Sidebar_Geom, app: ^App_State, ri: int) -> f32 {
 		row, m := sg.rows[ri], sg.sbg.meta[ri]
 		if row.kind != .Agent do return row.r.y
@@ -1362,13 +1363,23 @@ sbg_draw_split :: proc(dl: ^Draw_List, sg: ^Sidebar_Geom, g: Sbg_Split, app: ^Ap
 	}
 	if g.n == 0 do return
 	top, last := y_of(sg, app, g.ri), y_of(sg, app, g.ri + g.n - 1)
-	r := Rect{g.r.x, min(top, last), g.r.w, abs(last - top) + sg.rows[g.ri].r.h}
-	if r.y + r.h < vp_top || r.y > vp_bot do return
-	if !skin_draw_split_group(dl, r, th) {
-		fill := th.hover_fill
-		fill[3] *= 0.6
-		draw_rect(dl, r, fill, 16)
-	}
+	r = Rect{g.r.x, min(top, last), g.r.w, abs(last - top) + sg.rows[g.ri].r.h}
+	return r, r.y + r.h >= vp_top && r.y <= vp_bot
+}
+
+// The ground the rows of a split share.
+sbg_draw_split :: proc(dl: ^Draw_List, sg: ^Sidebar_Geom, g: Sbg_Split, app: ^App_State, th: ^Theme, vp_top, vp_bot: f32) {
+	r, ok := sbg_split_rect(sg, g, app, vp_top, vp_bot)
+	if !ok || skin_draw_split_group(dl, r, th) do return
+	fill := th.hover_fill
+	fill[3] *= 0.6
+	draw_rect(dl, r, fill, 16)
+}
+
+// Its map: the panes to scale, the one with the focus bright.
+sbg_draw_split_map :: proc(dl: ^Draw_List, sg: ^Sidebar_Geom, g: Sbg_Split, app: ^App_State, th: ^Theme, mx, my, vp_top, vp_bot: f32) {
+	r, ok := sbg_split_rect(sg, g, app, vp_top, vp_bot)
+	if !ok do return
 	m := g.map_r
 	m.y += r.y - g.r.y
 	m_hov := rect_contains(m, mx, my)
@@ -1384,8 +1395,8 @@ sbg_draw_draft_pane_row :: proc(dl: ^Draw_List, row: Sidebar_Hit_Row, m: Sbg_Row
 	r := row.r
 	sel := app.active_agent < 0 && sp.focused == -1 - row.agent_idx && split_active_index(app) == row.split_idx
 	if sel {
-		if !skin_draw_selection_row(dl, r, r.h * 0.5, th) do draw_rect(dl, r, th.active_fill, r.h * 0.5)
-	}
+		if !skin_draw_selection_row(dl, skin_row_light_rect(r, m.map_w, th), r.h * 0.5, th) do draw_rect(dl, r, th.active_fill, r.h * 0.5)
+	} else do skin_draw_row_rule(dl, r.x, r.y + r.h, r.w + m.map_w, th) // skin_blades.odin
 	fg := skin_selection_fg(th, sel, sel ? th.text : th.text_secondary)
 	ic := skin_selection_fg(th, sel, sel ? th.text : th.text_muted)
 	tx := r.x + 32
@@ -1405,7 +1416,7 @@ split_draw_map :: proc(dl: ^Draw_List, app: ^App_State, si: int, r: Rect, th: ^T
 	lay := sx_solve(&t, r.w, r.h, {}, true)
 	sp := &app.splits[si]
 	shown := split_active_index(app) == si
-	skinned := th != nil && theme_skin(th).id != .Default
+	skinned := th != nil && theme_skin(th).id != .Default && !skin_is_blades(th) // its primary green is the ground here
 	for p in 0 ..< SX_PANES {
 		if !lay.has[p] do continue
 		q := lay.r[p]
@@ -2007,7 +2018,9 @@ sbg_draw_row :: proc(dl: ^Draw_List, r: Rect, idx: int, m: Sbg_Row_Meta, act: Re
 	} else if marked := sbsel_row_marked(app, idx); marked {
 		draw_rect(dl, r, sbsel_tint(th, sel), rad) // sidebar_select.odin: in the selection
 	} else if sel {
-		if !skin_draw_selection_row(dl, r, rad, th) do draw_rect(dl, r, th.active_fill, rad)
+		if !skin_draw_selection_row(dl, skin_row_light_rect(r, m.map_w, th), rad, th) do draw_rect(dl, r, th.active_fill, rad)
+	} else {
+		skin_draw_row_rule(dl, r.x, r.y + r.h, r.w + m.map_w, th) // skin_blades.odin
 	}
 	sel_classic := sel && lifted < 0.01 && skin_has_classic_selection(th)
 	sel_invert := sel_classic && skin_selection_is_dark_bg(th)

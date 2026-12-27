@@ -775,7 +775,7 @@ menu_draw :: proc(dl: ^Draw_List, app: ^App_State, pane: Rect, th: ^Theme, mx, m
 		r := Rect{s.menu_r.x + 6, y, w - 12, 28}
 		s.menu_items[item] = r
 		if is_top && rect_contains(r, mx, my) do draw_rect(dl, r, th.hover_fill, 8)
-		draw_text_ellipsized(dl, pltr(app.locale, LABELS[item]), r.x + 10, r, w - 24, 13, item == .Remove ? rgba_hex(0xEF4444) : th.text)
+		draw_text_ellipsized(dl, pltr(app.locale, LABELS[item]), r.x + 10, r, w - 24, 13, item == .Remove ? skin_danger() : th.text)
 		y += 28
 	}
 }

@@ -414,6 +414,7 @@ void diri_os_set_ui_font(const char *family) {
     plat_unlock(&g_text_mu);
     if (changed) diri_os_request_render();
 }
+bool diri_os_add_ui_font(const void *data, int32_t len) { (void)data; (void)len; return false; } // the family must be installed here
 void diri_os_set_custom_traffic_lights(bool custom) { (void)custom; }
 void diri_os_set_hide_traffic_lights(bool hide) { (void)hide; }
 void diri_os_window_caption_action(int32_t action) { (void)action; }

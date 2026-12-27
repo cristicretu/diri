@@ -105,7 +105,7 @@ pr_status_dot_color :: proc(state: Pr_State, checks: Pr_Checks_State, review: Pr
 	case .Merged: return ws_pr_state_color(.Merged, th)
 	case .Closed: return th.text_muted
 	case .Open, .Draft, .Unknown:
-		if checks == .Failing || review == .Changes_Requested do return rgba_hex(0xEF4444)
+		if checks == .Failing || review == .Changes_Requested do return skin_danger()
 		if checks == .Pending do return rgba_hex(0xF59E0B)
 		if checks == .Passing || review == .Approved do return th.status_active
 		return th.text_muted
@@ -223,7 +223,7 @@ row_pr_linked_draw :: proc(
 	failing := pr.checks == .Failing || pr.review == .Changes_Requested
 	num_col := sel_classic ? skin_selection_fg(th, true, th.text) : (emph ? th.text_secondary : th.text_muted)
 	if !sel_classic && failing {
-		num_col = rgba_hex(0xEF4444)
+		num_col = skin_danger()
 		if !emph {
 			bg := surface_color(th, 0)
 			for k in 0 ..< 3 do num_col[k] += (bg[k] - num_col[k]) * 0.22
