@@ -260,7 +260,7 @@ sidebar_nav_offer_tips :: proc(app: ^App_State, nr: Sidebar_Nav_Rects, blocked: 
 
 sidebar_nav_draw :: proc(dl: ^Draw_List, app: ^App_State, nr: Sidebar_Nav_Rects, th: ^Theme, mx, my: f32, blocked: bool) {
 	if nr.clip_r.w <= 1.0 do return
-	old := clip_push(dl, nr.clip_r)
+	old := clip_push(dl, skin_is_hardware(th) ? rect_inset(nr.clip_r, -6) : nr.clip_r) // room for the caps' shadows
 	defer dl.clip = old
 
 	interactive := !blocked && app.sidebar_open && !app.resizing_sidebar && !sb_drag_active(&app.sb_drag)

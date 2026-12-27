@@ -299,18 +299,24 @@ COMPOSER_VEIL_SIGMA :: f32(20)
 // and the permission control stand on it. `k` 0 to 1 brings it in by blurring further, so the page is
 // never seen twice. Where there is no blur it only dims. `part`: only that much of the sheet.
 composer_blur_veil :: proc(dl: ^Draw_List, sheet: Rect, k: f32, th: ^Theme, part: Rect = {}) {
+	sheet, corner := sheet, f32(14)
+	if skin_is_hardware(th) { // the header is on the display, which stays lit
+		hdr := toolbar_row_height(toolbar_row_center_y())
+		sheet.y, sheet.h = sheet.y + hdr, max(0, sheet.h - hdr)
+		corner = COMPOSER_BLUR_EDGE
+	}
 	p := part.w > 0 ? part : sheet
 	bg := composer_blur_bg_rgb(th)
 	if k <= 0.002 || sheet.w < 2 || sheet.h < 2 do return
 	if !composer_blur_enabled() || g_composer_blur_count >= COMPOSER_BLUR_MAX {
-		draw_rect(dl, Rect{p.x + 1, p.y + 1, p.w - 2, p.h - 2}, {bg[0], bg[1], bg[2], 0.9 * k}, part.w > 0 ? 0 : 13)
+		draw_rect(dl, Rect{p.x + 1, p.y + 1, p.w - 2, p.h - 2}, {bg[0], bg[1], bg[2], 0.9 * k}, part.w > 0 ? 0 : corner - 1)
 		return
 	}
 	r := [4]f32{p.x, p.y, p.w, p.h}
 	g_composer_blur_regions[g_composer_blur_count] = Composer_Blur_Region{
 		q0 = dl.count, q1 = dl.count, veil_q0 = 0, veil = k, strip = r, draw = r,
 		sheet = composer_blur_inside(sheet),
-		sheet_radius = 14 - COMPOSER_BLUR_EDGE, bg_rgb = bg, blur_scale = max(0.5, COMPOSER_VEIL_SIGMA * k), dark_mode = th.dark ? 1 : 0,
+		sheet_radius = corner - COMPOSER_BLUR_EDGE, bg_rgb = bg, blur_scale = max(0.5, COMPOSER_VEIL_SIGMA * k), dark_mode = th.dark ? 1 : 0,
 	}
 	g_composer_blur_count += 1
 }

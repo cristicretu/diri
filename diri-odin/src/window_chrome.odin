@@ -80,7 +80,7 @@ chrome_zoom :: proc() -> f32 { return (g_app.ui_zoom >= 0.70 && g_app.ui_zoom <=
 SHELL_INSET_MAC :: f32(8.0)
 shell_inset :: proc() -> f32 { return chrome_mac() && !skin_flush_sheet() ? SHELL_INSET_MAC : 0 }
 // Top y where the sheet and sidebar toolbar start (below a dedicated OS caption bar when active).
-shell_top_y :: proc() -> f32 { return max(shell_inset(), skin_caption_bar_h()) }
+shell_top_y :: proc() -> f32 { return max(shell_inset(), skin_caption_bar_h(), skin_window_frame_px()) }
 
 // ── The window's buttons ─────────────────────────────────────────────────────
 // Windows: 46 wide and as tall as the row, flush with the corner, as Terminal and Edge draw them.
@@ -93,7 +93,7 @@ CAPTION_EDGE_LINUX :: f32(6.0)
 chrome_lane_w :: proc() -> f32 {
 	if chrome_mac() || g_chrome.count <= 0 || skin_caption_bar_h() > 0.5 do return 0
 	n := f32(g_chrome.count)
-	return (g_chrome.kind == .Windows ? n * CAPTION_W_WINDOWS : n * CAPTION_W_LINUX + CAPTION_EDGE_LINUX) / chrome_zoom()
+	return hw_frame() + (g_chrome.kind == .Windows ? n * CAPTION_W_WINDOWS : n * CAPTION_W_LINUX + CAPTION_EDGE_LINUX) / chrome_zoom()
 }
 chrome_left_lane :: proc() -> f32 { return g_chrome.left ? chrome_lane_w() : 0 }
 chrome_right_lane :: proc() -> f32 { return g_chrome.left ? 0 : chrome_lane_w() }
@@ -123,10 +123,11 @@ chrome_button_rects :: proc(width: f32) -> (r: [4]Rect, n: int) {
 	lane, h, z := chrome_lane_w(), toolbar_row_height(toolbar_row_center_y()), chrome_zoom()
 	w := (g_chrome.kind == .Windows ? CAPTION_W_WINDOWS : CAPTION_W_LINUX) / z
 	edge := g_chrome.kind == .Linux ? CAPTION_EDGE_LINUX / z : 0
-	x := g_chrome.left ? edge : width - lane
-	for i in 0 ..< n do r[i] = Rect{x + f32(i) * w, 0, w, h}
+	fw := hw_frame() // skin_hardware.odin
+	x := g_chrome.left ? fw + edge : width - lane
+	for i in 0 ..< n do r[i] = Rect{x + f32(i) * w, fw, w, h}
 	if n > 0 && edge > 0 { // the corner itself belongs to the button beside it
-		if g_chrome.left do r[0] = Rect{0, 0, r[0].x + r[0].w, h}
+		if g_chrome.left do r[0] = Rect{fw, fw, r[0].x + r[0].w - fw, h}
 		else do r[n - 1].w += edge
 	}
 	return
@@ -144,6 +145,9 @@ chrome_draw :: proc(dl: ^Draw_List, th: ^Theme, width: f32) {
 	old := dl.clip
 	dl.clip = {}
 	defer dl.clip = old
+	on_tile := g_app.sidebar_open && chrome_over_sidebar(g_app.sidebar_side)
+	ink_th := on_tile ? th^ : skin_display_theme(th) // over a black header they are on the display
+	th := &ink_th
 	sp := theme_skin(th)
 	if sp.traffic_style == .Classic_Win95 {
 		face := sp.chrome_bg[3] > 0.01 ? sp.chrome_bg : surface_color(th, 0)
@@ -318,10 +322,10 @@ sidebar_toggle_x :: proc(side: Sidebar_Side, width: f32) -> f32 {
 	if side == .Left {
 		if chrome_mac() do return chrome_left_clear()
 		lane := chrome_left_lane()
-		return lane > 0 ? lane + 6 : 10
+		return lane > 0 ? lane + 6 : hw_frame() + 10
 	}
 	lane := chrome_right_lane()
-	return width - lane - (lane > 0 ? 6 : 10) - 28
+	return width - lane - (lane > 0 ? 6 : hw_frame() + 10) - 28
 }
 
 // Logical x where header content may start without sitting under the window's buttons.
@@ -360,7 +364,7 @@ sheet_header_right :: proc(sheet: Rect, width: f32) -> f32 {
 
 // The sheet as drawn. Off macOS its outer corners are the window's, so it is drawn past them.
 sheet_drawn_rect :: proc(sheet: Rect, width, height: f32) -> Rect {
-	if chrome_mac() do return sheet
+	if chrome_mac() || hw_frame() > 0 do return sheet
 	out := f32(16)
 	r := Rect{sheet.x, -out, sheet.w, height + out * 2}
 	if sheet.x <= 0.5 { r.x -= out; r.w += out }
@@ -382,8 +386,8 @@ toolbar_row_center_y :: proc() -> f32 {
 	if cap_h := skin_caption_bar_h(); cap_h > 0.5 do return cap_h + 16.0
 	switch g_chrome.kind {
 	case .Mac:
-	case .Windows: return TITLEBAR_H_WINDOWS * 0.5
-	case .Linux:   return TITLEBAR_H_LINUX * 0.5
+	case .Windows: return hw_frame() + TITLEBAR_H_WINDOWS * 0.5
+	case .Linux:   return hw_frame() + TITLEBAR_H_LINUX * 0.5
 	}
 	return diri_os_titlebar_center_y()
 }

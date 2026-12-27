@@ -3177,6 +3177,8 @@ draw_words_code_block :: proc(
 	nth: int = 0, // which block of the text: blocks that start alike scroll on their own
 	wkey: u64 = 0, // code_wrap_key (words_code.odin); 0 = no Wrap
 ) -> (copy_btn_r: Rect) {
+	shown := skin_display_theme(th) // skin_hardware.odin: code is on the skin's display, if it has one
+	th := &shown
 	draw_surface(dl, r, 2, 12.0, th, 0)
 	old := clip_push(dl, r)
 	defer dl.clip = old

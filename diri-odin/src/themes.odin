@@ -561,7 +561,7 @@ theme_current :: proc(app: ^App_State) -> Theme {
 	g_themes.cache_key = key
 	g_themes.cache_ok = true
 	g_term_ansi_on = th.custom
-	if th.custom do g_term_ansi = th.term_ansi
+	if th.custom do g_term_ansi = skin_display_theme(&th).term_ansi // skin_hardware.odin: terminals are on the skin's display
 	return th
 }
 

@@ -2912,6 +2912,8 @@ draw_terminal_pane :: proc(
 	hover_my: f32 = -1e9,
 ) -> bool {
 	if ts == nil || full_vp.w < 40 || full_vp.h < 30 do return false
+	shown := skin_display_theme(th) // skin_hardware.odin
+	th := &shown
 	vp := term_end_grid_rect(ts, full_vp) // term_end.odin: room for the ended / offline line
 	ts.dark_mode_hint = th.dark
 	_ = term_flush_expired_sync(ts, elapsed_sec)

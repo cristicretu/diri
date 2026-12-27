@@ -29,6 +29,7 @@ Skin_Surface_Material :: enum u8 {
 	Aqua_Pinstripe, // Luminous 4pt-period horizontal white/pale-grey Jaguar pinstripes
 	Classic_Bevel,  // Solid classic 3D chrome (#C0C0C0) + horizontal gradient titlebar (#000080 -> #1084D0)
 	Aero_Glass,     // Windows 7 DWM frosted sky-blue glass + Explorer navigation/command chrome
+	Machined,       // Metal frame round a black bed of moulded tiles (skin_hardware.odin)
 }
 
 Skin_Button_Style :: enum u8 {
@@ -36,6 +37,7 @@ Skin_Button_Style :: enum u8 {
 	Aqua_Gel,         // Multi-stop glass capsule with top specular cap, bottom caustic & pulse
 	Classic_3D_Bevel, // Authentic 2px raised/sunken Win95/98 chiseled 3D button
 	Aero_Split,       // Windows 7 2-half glossy split-horizon push button with cyan hover & pulsing default glow
+	Raised_Cap,       // Keycap standing on its tile; a round primary button is an encoder (skin_hardware.odin)
 }
 
 Skin_Input_Style :: enum u8 {
@@ -43,6 +45,7 @@ Skin_Input_Style :: enum u8 {
 	Inset_Bevel,    // Pure white recessed well with top/left inner shadow + outer focus halo
 	Classic_Sunken, // Crisp 0px square pure-white well with 2px sunken 3D Win95 border
 	Aero_Box,       // Crisp 2px-radius recessed white box with asymmetric border shifting icy blue on hover/focus
+	Long_Cap,       // One long cap, like a white key (skin_hardware.odin)
 }
 
 Skin_Scrollbar_Style :: enum u8 {
@@ -57,6 +60,7 @@ Skin_Progress_Style :: enum u8 {
 	Aqua_Barber_Pole, // Animated diagonal glossy blue-and-white glass cylinder
 	Classic_Blocks,   // Sunken 3D trough with animated marching navy-blue blocks
 	Aero_Green_Sweep, // Glossy emerald-green cylinder inside recessed trough with sweeping light highlight
+	Tape_Reels,       // Two turning reels and the tape between them (skin_hardware.odin)
 }
 
 Skin_Selection_Style :: enum u8 {
@@ -64,6 +68,7 @@ Skin_Selection_Style :: enum u8 {
 	Full_Row_Gloss, // Saturated OS selection bar with inverted crisp white text
 	Classic_Solid,  // Crisp 0px solid OS selection bar (Win95 #000080 navy + white ink)
 	Aero_Glass_Row, // Translucent icy-blue Explorer glass selection pill with dark ink & inner white bevel
+	Dark_Key,       // The selected row is a black key, the hovered one a raised cap (skin_hardware.odin)
 }
 
 Skin_Traffic_Style :: enum u8 {
@@ -86,6 +91,7 @@ Skin_Button_Kind :: enum u8 {
 	Secondary,    // Clear/white gel button (Stop, Cancel, toolbar controls)
 	Select_Cap,   // Clear gel body with blue right-hand popup arrows cap
 	Toolbar_Icon, // Subtle chrome icon pill
+	Label,        // A word in a row of settings that opens something
 }
 
 Skin_Spec :: struct {
@@ -148,6 +154,8 @@ Skin_Spec :: struct {
 	progress_fill:       Color,
 	primary_btn_fg:      Color,
 	primary_btn_etch:    Color,
+	hw:                  Skin_Hardware, // chrome_material .Machined
+	display:             Skin_Display,  // colors for what is drawn on the skin's own display
 }
 
 QUAD_SKIN_SURFACE     :: f32(33.0)
@@ -328,7 +336,7 @@ app_skin_spec :: #force_inline proc(app: ^App_State) -> Skin_Spec {
 theme_skin :: #force_inline proc(th: ^Theme) -> Skin_Spec {
 	if th == nil do return SKIN_SPECS[.Default]
 	if th.skin == .Plugin {
-		if e := skin_plugin_at(th.skin_plugin_slot); e != nil do return e.spec
+		if e := skin_plugin_at(th.skin_plugin_slot); e != nil do return th.on_display ? hw_display_spec(e.spec) : e.spec
 		return SKIN_SPECS[.Default]
 	}
 	return skin_spec(th.skin)
@@ -375,7 +383,8 @@ skin_window_frame_px :: #force_inline proc() -> f32 {
 }
 
 skin_has_glass_frame :: #force_inline proc(th: ^Theme) -> bool {
-	return theme_skin(th).window_frame_px > 0.5
+	sp := theme_skin(th)
+	return sp.chrome_material == .Aero_Glass && sp.window_frame_px > 0.5
 }
 
 // Width of the classic non-overlay scrollbar track reserved on the right edge (0 for overlay skins).
@@ -662,6 +671,14 @@ skin_draw_bevel_box :: proc(dl: ^Draw_List, r_in: Rect, fill: Color, sp: Skin_Sp
 skin_draw_chrome_backdrop :: proc(dl: ^Draw_List, r: Rect, th: ^Theme, radius: f32 = 0, border_w: f32 = 0) -> bool {
 	sp := theme_skin(th)
 	if sp.chrome_material == .Flat do return false
+	if sp.chrome_material == .Machined {
+		if border_w <= 0 && r.x <= 0.5 && r.y <= 0.5 && r.h > 260.0 {
+			hw_draw_window(dl, r, &sp)
+		} else {
+			draw_rect(dl, r, sp.hw.tile, radius, sp.hw.gap, border_w > 0 ? 1.5 : 0)
+		}
+		return true
+	}
 	if sp.chrome_material == .Classic_Bevel {
 		bg := sp.chrome_bg[3] > 0.01 ? sp.chrome_bg : surface_color(th, 0)
 		if border_w > 0 {
@@ -724,7 +741,7 @@ skin_draw_chrome_backdrop :: proc(dl: ^Draw_List, r: Rect, th: ^Theme, radius: f
 // separating the real translucent 6px Aero Glass shell from the opaque client interior.
 skin_draw_window_body_frame :: proc(dl: ^Draw_List, width, height, hdr_h: f32, th: ^Theme) {
 	sp := theme_skin(th)
-	if sp.window_frame_px <= 0.5 do return
+	if sp.window_frame_px <= 0.5 || sp.chrome_material != .Aero_Glass do return
 	fw := sp.window_frame_px
 	body := Rect{fw, hdr_h, max(0, width - fw * 2), max(0, height - hdr_h - fw)}
 	if body.w <= 4 || body.h <= 4 do return
@@ -752,9 +769,17 @@ skin_draw_dialog_close :: proc(dl: ^Draw_List, dlg_r, close_r: Rect, hov: bool, 
 }
 
 // Draws the OS titlebar/toolbar band across the top of a pane (Aqua pinstripes, Classic Win95, or Aero frosted header).
-skin_draw_titlebar_band :: proc(dl: ^Draw_List, r: Rect, th: ^Theme, round_tl: bool = true, round_tr: bool = true) -> bool {
+skin_draw_titlebar_band :: proc(dl: ^Draw_List, r: Rect, th: ^Theme, round_tl: bool = true, round_tr: bool = true, sidebar: bool = false) -> bool {
 	sp := theme_skin(th)
 	if sp.chrome_material == .Flat do return false
+	if sp.chrome_material == .Machined {
+		if sidebar || !sp.display.on {
+			hw_draw_tile(dl, {r.x, r.y, r.w, r.h - HW_GAP}, &sp)
+		} else {
+			draw_rect(dl, r, sp.display.bg) // a pane's title is on the display
+		}
+		return true
+	}
 	if sp.chrome_material == .Classic_Bevel {
 		win_w := max(f32(320.0), g_app.win_w)
 		bg := sp.chrome_bg[3] > 0.01 ? sp.chrome_bg : surface_color(th, 0)
@@ -881,6 +906,10 @@ skin_draw_button :: proc(
 ) -> bool {
 	sp := theme_skin(th)
 	if sp.button_style == .Flat do return false
+	if sp.button_style == .Raised_Cap {
+		hw_draw_button(dl, r, radius, th, kind, hovered, pressed)
+		return true
+	}
 	if sp.button_style == .Classic_3D_Bevel {
 		face := sp.chrome_bg[3] > 0.01 ? sp.chrome_bg : surface_color(th, 0)
 		if hovered && !pressed {
@@ -917,7 +946,7 @@ skin_draw_button :: proc(
 			} else {
 				param = 3.6
 			}
-		case .Secondary, .Toolbar_Icon:
+		case .Secondary, .Toolbar_Icon, .Label:
 			param = pressed ? 2.0 : (hovered ? 1.0 : 0.0)
 		case .Select_Cap:
 			param = pressed ? 2.0 : (hovered ? 1.0 : 0.0)
@@ -948,7 +977,7 @@ skin_draw_button :: proc(
 		} else if hovered {
 			param = 0.65
 		}
-	case .Secondary, .Toolbar_Icon:
+	case .Secondary, .Toolbar_Icon, .Label:
 		variant = 1.0
 		param = pressed ? 2.0 : (hovered ? 1.0 : 0.0)
 	case .Select_Cap:
@@ -982,6 +1011,12 @@ skin_primary_btn_etch :: #force_inline proc(th: ^Theme) -> Color {
 skin_draw_input_well :: proc(dl: ^Draw_List, r: Rect, radius: f32, th: ^Theme, focused: bool, allow_pill: bool = false) -> bool {
 	sp := theme_skin(th)
 	if sp.input_style == .Flat do return false
+	if sp.input_style == .Long_Cap {
+		rad := min(radius, r.h * 0.5)
+		hw_draw_cap(dl, r, rad, sp.hw.cap, 5.0)
+		if focused do draw_rect(dl, r, {}, rad, hw_edge(sp.hw.gap), 1.0)
+		return true
+	}
 	if sp.input_style == .Classic_Sunken {
 		skin_draw_bevel_box(dl, r, rgba_hex(0xFFFFFF), sp, sunken = true)
 		if focused && r.w > 4 && r.h > 4 {
@@ -1218,6 +1253,10 @@ skin_draw_popover_box :: proc(dl: ^Draw_List, r: Rect, th: ^Theme, level: int = 
 skin_draw_card :: proc(dl: ^Draw_List, r: Rect, th: ^Theme, hovered: bool = false, alpha: f32 = 1.0, fallback_r: f32 = 12.0) -> bool {
 	sp := theme_skin(th)
 	if sp.id == .Default do return false
+	if sp.chrome_material == .Machined {
+		hw_draw_cap(dl, r, min(fallback_r, 12), hovered ? mix_rgb(sp.hw.cap, Color{1, 1, 1, 1}, 0.5, alpha) : Color{sp.hw.cap[0], sp.hw.cap[1], sp.hw.cap[2], alpha}, 4.0)
+		return true
+	}
 	if sp.chrome_material == .Classic_Bevel {
 		bg := sp.chrome_bg[3] > 0.01 ? sp.chrome_bg : surface_color(th, 0)
 		if hovered do bg = Color{min(1.0, bg[0] + 0.04), min(1.0, bg[1] + 0.04), min(1.0, bg[2] + 0.04), alpha}
@@ -1259,6 +1298,10 @@ skin_draw_split_group :: proc(dl: ^Draw_List, r: Rect, th: ^Theme) -> bool {
 skin_draw_split_divider :: proc(dl: ^Draw_List, ln: Rect, is_col, active, hovered: bool, th: ^Theme) -> bool {
 	sp := theme_skin(th)
 	if sp.id == .Default do return false
+	if sp.chrome_material == .Machined {
+		draw_rect(dl, is_col ? Rect{ln.x, ln.y - 0.5, ln.w, HW_GAP} : Rect{ln.x - 0.5, ln.y, HW_GAP, ln.h}, active || hovered ? th.primary_bg : sp.hw.gap)
+		return true
+	}
 	if sp.chrome_material == .Classic_Bevel {
 		line_col := active ? sp.selection_top : (hovered ? sp.bevel_lo : sp.bevel_lo_inner)
 		draw_rect(dl, ln, line_col)
@@ -1351,6 +1394,11 @@ skin_draw_toolbar_strip :: proc(dl: ^Draw_List, r: Rect, th: ^Theme) -> bool {
 skin_draw_tab :: proc(dl: ^Draw_List, r: Rect, active, hovered: bool, th: ^Theme, radius: f32 = -1.0) -> bool {
 	sp := theme_skin(th)
 	if sp.button_style == .Flat do return false
+	if sp.button_style == .Raised_Cap {
+		if active do hw_draw_dark_key(dl, r, r.h * 0.5, &sp)
+		else if hovered do hw_draw_cap(dl, r, r.h * 0.5, sp.hw.cap, 3.0)
+		return true
+	}
 	if sp.button_style == .Classic_3D_Bevel {
 		if active {
 			draw_rect(dl, r, sp.selection_top, 0)
@@ -1373,7 +1421,7 @@ skin_draw_tab :: proc(dl: ^Draw_List, r: Rect, active, hovered: bool, th: ^Theme
 skin_tab_fg :: #force_inline proc(th: ^Theme, active, hovered: bool, fallback: Color) -> Color {
 	sp := theme_skin(th)
 	if sp.button_style == .Flat do return fallback
-	if active do return sp.primary_btn_fg
+	if active do return sp.button_style == .Raised_Cap ? sp.hw.key_ink : sp.primary_btn_fg
 	return hovered ? th.text : th.text_secondary
 }
 
@@ -1385,7 +1433,7 @@ skin_draw_segmented_bar :: proc(dl: ^Draw_List, r: Rect, th: ^Theme) -> bool {
 		skin_draw_bevel_box(dl, r, sp.chrome_bg[3] > 0.01 ? sp.chrome_bg : surface_color(th, 0), sp, sunken = true, soft = true)
 		return true
 	}
-	rad := min(r.h * 0.5, 6.0)
+	rad := min(r.h * 0.5, sp.button_style == .Raised_Cap ? f32(100) : f32(6.0))
 	draw_rect(dl, r, Color{0, 0, 0, 0.04}, rad, Color{0.68, 0.68, 0.70, 0.85}, 1.0)
 	return true
 }
@@ -1466,6 +1514,12 @@ skin_draw_hover_row :: proc(dl: ^Draw_List, r: Rect, radius: f32, th: ^Theme, op
 	sp := theme_skin(th)
 	if sp.selection_style == .Pill do return false
 	rad := sp.row_radius >= 0 ? sp.row_radius : radius
+	if sp.selection_style == .Dark_Key {
+		cap := sp.hw.cap
+		cap[3] *= opacity
+		hw_draw_cap(dl, r, min(r.h * 0.5, 14), cap, 3.0 * opacity)
+		return true
+	}
 	if sp.selection_style == .Classic_Solid {
 		fill := Color{sp.selection_top[0], sp.selection_top[1], sp.selection_top[2], 0.14 * opacity}
 		bdr  := Color{sp.selection_top[0], sp.selection_top[1], sp.selection_top[2], 0.42 * opacity}
@@ -1491,6 +1545,10 @@ skin_draw_hover_row :: proc(dl: ^Draw_List, r: Rect, radius: f32, th: ^Theme, op
 skin_draw_groove :: proc(dl: ^Draw_List, x, y, w: f32, th: ^Theme) -> bool {
 	sp := theme_skin(th)
 	if sp.chrome_material == .Flat do return false
+	if sp.chrome_material == .Machined {
+		draw_rect(dl, Rect{x, y, w, 1.0}, th.border)
+		return true
+	}
 	line_c := sp.chrome_material == .Classic_Bevel ? sp.bevel_lo_inner : (sp.chrome_material == .Aero_Glass ? Color{0, 0, 0, 0.22} : rgba_hex(0xB4B4B4))
 	draw_rect(dl, Rect{x, y, w, 1.0}, line_c)
 	draw_rect(dl, Rect{x, y + 1.0, w, 1.0}, Color{1, 1, 1, 0.90})
@@ -1501,6 +1559,16 @@ skin_draw_groove :: proc(dl: ^Draw_List, x, y, w: f32, th: ^Theme) -> bool {
 skin_draw_folder_badge :: proc(dl: ^Draw_List, r: Rect, label: string, th: ^Theme, alpha: f32) -> bool {
 	sp := theme_skin(th)
 	if sp.button_style == .Flat do return false
+	if sp.button_style == .Raised_Cap { // printed on the tile, like a model name
+		ink := th.text
+		ink[3] *= alpha
+		draw_rect(dl, r, {}, 3.0, ink, 1.0)
+		if len(label) > 0 {
+			lw := measure_text(label, 8.5, .Medium)
+			draw_text_centered_y(dl, label, r.x + (r.w - lw) * 0.5, r, 8.5, ink, .Medium)
+		}
+		return true
+	}
 	if sp.button_style == .Classic_3D_Bevel {
 		skin_draw_bevel_box(dl, r, rgba_hex(0xE8C96A, alpha), sp, sunken = false, soft = true)
 		if len(label) > 0 {
@@ -1664,6 +1732,9 @@ skin_draw_progress_bar :: proc(dl: ^Draw_List, r: Rect, th: ^Theme, elapsed_sec:
 	switch sp.progress_style {
 	case .Matrix_Dots:
 		return false
+	case .Tape_Reels:
+		hw_draw_tape(dl, r, th, elapsed_sec)
+		return true
 	case .Classic_Blocks:
 		skin_draw_bevel_box(dl, r, sp.chrome_bg[3] > 0.01 ? sp.chrome_bg : surface_color(th, 0), sp, sunken = true, soft = true)
 		inner := rect_inset(r, 2.0)
@@ -1714,6 +1785,10 @@ skin_draw_selection_row :: proc(dl: ^Draw_List, r: Rect, radius: f32, th: ^Theme
 	sp := theme_skin(th)
 	if sp.selection_style == .Pill do return false
 	rad := sp.row_radius >= 0 ? sp.row_radius : radius
+	if sp.selection_style == .Dark_Key {
+		hw_draw_dark_key(dl, r, min(r.h * 0.5, 14), &sp)
+		return true
+	}
 	if sp.selection_style == .Classic_Solid {
 		draw_rect(dl, r, sp.selection_top, rad)
 		return true
@@ -2084,6 +2159,10 @@ skin_draw_traffic_lights :: proc(dl: ^Draw_List, th: ^Theme, mx, my: f32) {
 skin_draw_switch :: proc(dl: ^Draw_List, r: Rect, on, hov: bool, th: ^Theme) -> bool {
 	sp := theme_skin(th)
 	if sp.button_style == .Flat do return false
+	if sp.button_style == .Raised_Cap {
+		hw_draw_switch(dl, r, on, hov, th)
+		return true
+	}
 	if sp.button_style == .Classic_3D_Bevel {
 		sz := min(f32(15.0), r.h)
 		box := Rect{r.x + r.w - sz, r.y + (r.h - sz) * 0.5, sz, sz}

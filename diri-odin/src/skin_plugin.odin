@@ -422,6 +422,8 @@ skin_plugin_parse :: proc(plugin_id, fallback_name: string, data: []u8) -> (spec
 		}
 	}
 
+	if herr := skin_hardware_parse(obj, &spec, &pal); len(herr) > 0 do return {}, {}, false, herr // skin_hardware.odin
+
 	spec.selection_sub_fg = Color{spec.selection_fg[0], spec.selection_fg[1], spec.selection_fg[2], 0.82}
 	spec.hover_top = Color{spec.selection_top[0], spec.selection_top[1], spec.selection_top[2], 0.14}
 	spec.hover_bot = spec.hover_top

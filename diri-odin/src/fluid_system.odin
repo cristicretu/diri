@@ -129,6 +129,7 @@ Theme :: struct {
 	grain:            f32, // film grain over the window background, 0 = none (themes.odin)
 	skin:             Skin_Id, // extensible OS skin (skin.odin)
 	skin_plugin_slot: u16,     // 0 = built-in; 1..N = index+1 into g_skin_plugins.entries
+	on_display:       bool,    // made by skin_display_theme (skin_hardware.odin)
 }
 
 Theme_Preset :: enum {
@@ -540,11 +541,12 @@ fluid_hover_step :: proc(fh: ^Fluid_Hover, dt: f32) -> bool {
 	return anim
 }
 
-draw_fluid_hover :: proc(dl: ^Draw_List, fh: ^Fluid_Hover, color: Color, pill_radius: f32 = -1) {
+// `over`: drawn on top of what it marks, so it has to stay see-through.
+draw_fluid_hover :: proc(dl: ^Draw_List, fh: ^Fluid_Hover, color: Color, pill_radius: f32 = -1, over: bool = false) {
 	if fh.opacity.value <= 0.01 || fh.w.value <= 1 || fh.h.value <= 1 do return
 	r := Rect{fh.x.value, fh.y.value, fh.w.value, fh.h.value}
 	sp := active_skin_spec()
-	if sp.selection_style != .Pill {
+	if sp.selection_style != .Pill && !(over && sp.selection_style == .Dark_Key) {
 		th_tmp := Theme{skin = g_app.skin, skin_plugin_slot = g_app.skin_plugin_slot}
 		rad := sp.row_radius >= 0 ? sp.row_radius : (pill_radius >= 0 ? pill_radius : r.h * 0.5)
 		if skin_draw_hover_row(dl, r, rad, &th_tmp, fh.opacity.value) do return

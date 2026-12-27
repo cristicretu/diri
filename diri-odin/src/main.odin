@@ -4083,8 +4083,14 @@ draw_sidebar_contents :: proc(
 		lmx, lmy := mx, my // the pointer, for the rows
 		if !sbg_list_hit(sg, mx, my) || sbu_moving(app) || app.sbg.up.press do lmx, lmy = LAYER_AWAY, LAYER_AWAY
 
-		if !is_floating {
+		if !is_floating && !skin_is_hardware(th) { // there the row itself stands up
 			draw_fluid_hover(dl, &app.sb_hover, th.hover_fill, theme_skin(th).row_radius)
+		}
+		if skin_is_hardware(th) {
+			low := vp.y
+			for ri in 0 ..< sg.row_count do low = max(low, sg.rows[ri].r.y + sg.rows[ri].r.h)
+			for grp in 0 ..< sg.group_count do low = max(low, sg.group_hdr_r[grp].y + sg.group_hdr_r[grp].h, sg.sbg.quiet_r[grp].y + sg.sbg.quiet_r[grp].h)
+			skin_draw_sidebar_speaker(dl, Rect{vp.x, low, vp.w, max(0, vp.y + vp.h - low - (sg.sbg.closed_r.w > 0 ? sg.sbg.closed_r.h : 0))}, th)
 		}
 		drop_rows_draw(dl, sg, app, th) // drop_rows.odin
 		fast_anim |= sbd_step(app, sg, mx, my, dt) // sidebar_drop_settle.odin
@@ -4180,7 +4186,9 @@ draw_sidebar_contents :: proc(
 	ad_draw_grains(dl, sg, app, th, sm) // archive_dissolve.odin: grains falling into the Closed count
 
 	// Footer: [Today · $XX.XX · X.XM]   [Settings gear] (No placeholder name, no dark mode toggle!)
-	_ = skin_draw_groove(dl, sg.footer_r.x + 8.0, sg.footer_r.y, max(0, sg.footer_r.w - 16.0), th)
+	if !skin_draw_row_tile(dl, sg.footer_r, false, false, th) {
+		_ = skin_draw_groove(dl, sg.footer_r.x + 8.0, sg.footer_r.y, max(0, sg.footer_r.w - 16.0), th)
+	}
 	u_open := behavior_is_open(&app.beh, ID_USAGE_POPOVER)
 	u_hov := !blocked && rect_contains(sg.usage_r, mx, my)
 	if u_hov || u_open {
@@ -7466,7 +7474,12 @@ app_frame :: proc "c" (
 			draw_rect(&dl, Rect{lay.sidebar_clip_r.x, hdr_h, lay.sidebar_clip_r.w, max(0, lay.sidebar_clip_r.h - hdr_h)}, th.surfaces[5])
 		}
 		if theme_skin(&th).flush_sheet {
-			_ = skin_draw_titlebar_band(&dl, Rect{lay.sidebar_clip_r.x, lay.sidebar_clip_r.y, lay.sidebar_clip_r.w, hdr_h}, &th)
+			_ = skin_draw_titlebar_band(&dl, Rect{lay.sidebar_clip_r.x, lay.sidebar_clip_r.y, lay.sidebar_clip_r.w, hdr_h}, &th, sidebar = true)
+		}
+		if skin_is_hardware(&th) {
+			body := lay.sidebar_clip_r
+			body.y, body.h = body.y + hdr_h, max(0, body.h - hdr_h)
+			_ = skin_draw_chrome_backdrop(&dl, body, &th) // the blank tile rows are cut from (skin_hardware.odin)
 		}
 		sb_fa, sb_aa := draw_sidebar_contents(&dl, &pinned_sg, &g_app, &th, sm, mx, my, blocked, dt)
 		anim |= sb_fa
@@ -7478,6 +7491,8 @@ app_frame :: proc "c" (
 				div_y := shell_top_y() + hdr_h - 2.0
 				draw_rect(&dl, Rect{div_x - 1.0, div_y, 1.0, max(0, height - div_y)}, sp.bevel_lo_inner)
 				draw_rect(&dl, Rect{div_x, div_y + 1.0, 1.0, max(0, height - div_y - 1.0)}, sp.bevel_lo)
+			} else if sp.chrome_material == .Machined {
+				draw_rect(&dl, Rect{g_app.sidebar_side == .Left ? div_x - 1.0 : div_x, lay.sidebar_clip_r.y, HW_GAP, lay.sidebar_clip_r.h}, sp.hw.gap)
 			} else {
 				div_y := skin_has_glass_frame(&th) ? hdr_h : f32(0)
 				draw_rect(&dl, Rect{div_x, div_y, 1.0, max(0, lay.sidebar_clip_r.h - div_y)}, sp.divider)
@@ -7515,6 +7530,7 @@ app_frame :: proc "c" (
 		} else {
 			draw_surface(&dl, sheet_drawn_rect(sheet, width, height), 1, 14.0, &th, 0)
 		}
+		if sched_on && skin_is_hardware(&th) do _ = skin_draw_titlebar_band(&dl, Rect{sheet.x, sheet.y, sheet.w, hdr_h}, &th) // no title, the display is just off
 		old := clip_push(&dl, sheet)
 		defer dl.clip = old
 		edge_on := active_si < 0 || g_app.split_vis.gap_sp.value <= 0 // panes in hand are cards, apart from the sheet
@@ -7560,14 +7576,15 @@ app_frame :: proc "c" (
 				p_body := split_body_rect(vis, pi, hdr_h) // at the width it keeps while the pane moves
 				if !p_is_chat {
 					_ = skin_draw_titlebar_band(&dl, Rect{pr.x, pr.y, pr.w, hdr_h}, &th, pr.x <= sheet.x + 1.0, pr.x + pr.w >= sheet.x + sheet.w - 1.0)
+					hdr_th := skin_display_theme(&th) // skin_hardware.odin
 					if is_foc && ws_btn_on {
 						ws_open := behavior_is_open(&g_app.beh, ID_WORKSPACE_POPOVER)
-						toolbar_draw_branch(&dl, &g_app, ws_btn_r, !blocked && rect_contains(ws_btn_r, mx, my), ws_open, ws_art_count, &th)
+						toolbar_draw_branch(&dl, &g_app, ws_btn_r, !blocked && rect_contains(ws_btn_r, mx, my), ws_open, ws_art_count, &hdr_th)
 						bc_right = ws_btn_r.x - 10.0
 					}
 					if pr.y <= sheet.y + 0.5 && pr.x + pr.w >= sheet.x + sheet.w - 0.5 do bc_right = update_note_toolbar_room(&g_app, bc_x, bc_right, hdr_cy, row_kind(pa) == .Diff ? 400 : 160) // update_ready.odin
-					if row_kind(pa) == .Diff do bc_right = diff_view_draw_header(&dl, &th, bc_right, pr.y, hdr_h, mx, my, blocked) - 8.0
-					anim |= toolbar_pane_header(&dl, &g_app, pi, ai, bc_x, bc_right, pr.y, hdr_h, is_foc, false, &th, mx, my, blocked, dt)
+					if row_kind(pa) == .Diff do bc_right = diff_view_draw_header(&dl, &hdr_th, bc_right, pr.y, hdr_h, mx, my, blocked) - 8.0
+					anim |= toolbar_pane_header(&dl, &g_app, pi, ai, bc_x, bc_right, pr.y, hdr_h, is_foc, false, &hdr_th, mx, my, blocked, dt)
 				}
 
 				// Native WKWebView Browser preview pane!
@@ -7630,6 +7647,7 @@ app_frame :: proc "c" (
 				// Terminal pane: full-height interactive VT100/xterm/OSC grid (no chat composer!)
 				if row_kind(pa) == .Terminal {
 					p_term_vp := p_body
+					skin_fill_display(&dl, p_term_vp, &th) // skin_hardware.odin
 					p_grid := dup_resume_pane(&dl, &g_app, ai, p_term_vp, &th) // dup_resume.odin
 					p_mx := !blocked ? mx : f32(-1e9)
 					p_my := !blocked ? my : f32(-1e9)
@@ -7743,20 +7761,23 @@ app_frame :: proc "c" (
 				anim |= draw_overlay_scrollbar(&dl, p_vp, p_scroll, mx, my, &th, dt)
 				mx, my = p_mx, p_my // the pane's header & composer below take the real pointer
 				_ = skin_draw_titlebar_band(&dl, Rect{pr.x, pr.y, pr.w, hdr_h}, &th, pr.x <= sheet.x + 1.0, pr.x + pr.w >= sheet.x + sheet.w - 1.0)
+				hdr_th := skin_display_theme(&th) // skin_hardware.odin
 				if is_foc && ws_btn_on {
 					ws_open := behavior_is_open(&g_app.beh, ID_WORKSPACE_POPOVER)
-					toolbar_draw_branch(&dl, &g_app, ws_btn_r, !blocked && rect_contains(ws_btn_r, mx, my), ws_open, ws_art_count, &th)
+					toolbar_draw_branch(&dl, &g_app, ws_btn_r, !blocked && rect_contains(ws_btn_r, mx, my), ws_open, ws_art_count, &hdr_th)
 					bc_right = ws_btn_r.x - 10.0
 				}
 				if pr.y <= sheet.y + 0.5 && pr.x + pr.w >= sheet.x + sheet.w - 0.5 do bc_right = update_note_toolbar_room(&g_app, bc_x, bc_right, hdr_cy, 160) // update_ready.odin
-				anim |= toolbar_pane_header(&dl, &g_app, pi, ai, bc_x, bc_right, pr.y, hdr_h, is_foc, false, &th, mx, my, blocked, dt)
+				anim |= toolbar_pane_header(&dl, &g_app, pi, ai, bc_x, bc_right, pr.y, hdr_h, is_foc, false, &hdr_th, mx, my, blocked, dt)
 
 				// Bottom composer per pane (focused pane = full interactive composer; unfocused = quiet clickable card)
 				if sp_sk := theme_skin(&th); sp_sk.chrome_material != .Flat && sp_sk.flush_sheet {
 					tray_y := min(p_comp.y - 8.0, p_vp.y + p_vp.h)
 					tray_r := Rect{pr.x, tray_y, pr.w, max(0, pr.y + pr.h - tray_y)}
-					_ = skin_draw_chrome_backdrop(&dl, tray_r, &th)
-					draw_rect(&dl, Rect{tray_r.x, tray_r.y, tray_r.w, 1.0}, sp_sk.divider)
+					if !skin_draw_tray_tile(&dl, tray_r, &th) {
+						_ = skin_draw_chrome_backdrop(&dl, tray_r, &th)
+						draw_rect(&dl, Rect{tray_r.x, tray_r.y, tray_r.w, 1.0}, sp_sk.divider)
+					}
 				}
 				if is_foc {
 					if p_live != nil { // what stands over the box, like the single chat's
@@ -7882,6 +7903,7 @@ app_frame :: proc "c" (
 			} else if active_is_plugin {
 				anim |= plugin_tab_draw(&dl, &g_app, g_app.active_agent, term_vp, &th, mx, my, !blocked, !blocked, dt, out_ime_rect)
 			} else if active_is_term {
+				skin_fill_display(&dl, term_vp, &th) // skin_hardware.odin
 				t_grid := dup_resume_pane(&dl, &g_app, g_app.active_agent, term_vp, &th) // dup_resume.odin
 				t_mx := !blocked ? mx : f32(-1e9)
 				t_my := !blocked ? my : f32(-1e9)
@@ -8060,8 +8082,10 @@ app_frame :: proc "c" (
 			if !is_home && theme_skin(&th).chrome_material != .Flat && theme_skin(&th).flush_sheet {
 				tray_y := min(comp_r.y, comp_stack_top) - 12.0
 				tray_r := Rect{chat_sheet.x, tray_y, chat_sheet.w, max(0, sheet.y + sheet.h - tray_y)}
-				_ = skin_draw_chrome_backdrop(&dl, tray_r, &th)
-				draw_rect(&dl, Rect{tray_r.x, tray_r.y, tray_r.w, 1.0}, theme_skin(&th).divider)
+				if !skin_draw_tray_tile(&dl, tray_r, &th) {
+					_ = skin_draw_chrome_backdrop(&dl, tray_r, &th)
+					draw_rect(&dl, Rect{tray_r.x, tray_r.y, tray_r.w, 1.0}, theme_skin(&th).divider)
+				}
 			}
 
 			// Inline Provenance Taint Pending Approval Card docked cleanly above composer!
@@ -8161,17 +8185,18 @@ app_frame :: proc "c" (
 			}
 			// Draw single-pane header ON TOP of the chat stream + top progressive blur strip.
 			_ = skin_draw_titlebar_band(&dl, Rect{sheet.x, sheet.y, sheet.w, hdr_h}, &th)
+			hdr_th := skin_display_theme(&th) // skin_hardware.odin
 			if !is_home {
 				a := &g_app.agents[g_app.active_agent]
 				bc_x := toolbar_text_x(sheet.x, sb_toggle_r) // toolbar.odin
 				bc_right := ws_btn_r.w > 0 ? ws_btn_r.x - 10.0 : toolbar_right(chat_sheet, width, sb_toggle_r)
-				bc_right = privacy_toolbar_draw(&dl, &g_app, bc_right, sheet.y, hdr_h, &th, mx, my, blocked) // privacy_mode.odin
+				bc_right = privacy_toolbar_draw(&dl, &g_app, bc_right, sheet.y, hdr_h, &hdr_th, mx, my, blocked) // privacy_mode.odin
 				if !active_no_composer && active_si < 0 {
-					bc_right = cua_computer_draw_header_btn(&dl, &th, active_tid, bc_right, sheet.y, hdr_h, mx, my, blocked, comp_pane_vis)
+					bc_right = cua_computer_draw_header_btn(&dl, &hdr_th, active_tid, bc_right, sheet.y, hdr_h, mx, my, blocked, comp_pane_vis)
 				}
 				// Subtle provenance taint pill + Reset trust button in header when thread is tainted by an external event!
 				if active_live != nil && active_live.tainted {
-					taint_w := draw_thread_taint_pill(&dl, bc_right, sheet.y, hdr_h, active_live.taint_source, &th, mx, my, blocked, &g_app.events_view.taint_hit)
+					taint_w := draw_thread_taint_pill(&dl, bc_right, sheet.y, hdr_h, active_live.taint_source, &hdr_th, mx, my, blocked, &g_app.events_view.taint_hit)
 					bc_right -= taint_w
 				} else {
 					g_app.events_view.taint_hit = {}
@@ -8184,28 +8209,29 @@ app_frame :: proc "c" (
 					thread_links_header_reset()
 				}
 				bc_right = update_note_toolbar_room(&g_app, bc_x, bc_right, hdr_cy, row_kind(a) == .Diff ? 400 : 160) // update_ready.odin
-				if row_kind(a) == .Diff do bc_right = diff_view_draw_header(&dl, &th, bc_right, sheet.y, hdr_h, mx, my, blocked) - 8.0
+				if row_kind(a) == .Diff do bc_right = diff_view_draw_header(&dl, &hdr_th, bc_right, sheet.y, hdr_h, mx, my, blocked) - 8.0
 				// The project leads the trail only when the sidebar, which names it, is hidden.
 				fam_q0 := dl.count
-				anim |= toolbar_pane_header(&dl, &g_app, BC_MAIN_SLOT, g_app.active_agent, bc_x, bc_right, sheet.y, hdr_h, true, !g_app.sidebar_open, &th, mx, my, blocked, dt) // toolbar.odin
+				anim |= toolbar_pane_header(&dl, &g_app, BC_MAIN_SLOT, g_app.active_agent, bc_x, bc_right, sheet.y, hdr_h, true, !g_app.sidebar_open, &hdr_th, mx, my, blocked, dt) // toolbar.odin
 				if fam_page_on(&g_app) { // family_zoom.odin
-					fam_zoom_title(&dl, fam_q0, fam_page_header(&dl, &g_app, active_live, fam_q0, bc_x + TOOLBAR_MARK_W, bc_right, sheet.y, hdr_h, &th, mx, my, blocked), &th)
+					fam_zoom_title(&dl, fam_q0, fam_page_header(&dl, &g_app, active_live, fam_q0, bc_x + TOOLBAR_MARK_W, bc_right, sheet.y, hdr_h, &hdr_th, mx, my, blocked), &hdr_th)
 				} else if bn := g_bc.slots[BC_MAIN_SLOT].lay.n; bn > 0 {
-					fam_zoom_title(&dl, fam_q0, g_bc.slots[BC_MAIN_SLOT].lay.crumbs[bn - 1].r, &th)
+					fam_zoom_title(&dl, fam_q0, g_bc.slots[BC_MAIN_SLOT].lay.crumbs[bn - 1].r, &hdr_th)
 				}
 
 				// The branch, readable, opens the workspace popover (ws_popover.odin)
 				ws_open := behavior_is_open(&g_app.beh, ID_WORKSPACE_POPOVER)
 				ws_hov := !blocked && rect_contains(ws_btn_r, mx, my)
-				if ws_btn_on do toolbar_draw_branch(&dl, &g_app, ws_btn_r, ws_hov, ws_open, ws_art_count, &th)
+				if ws_btn_on do toolbar_draw_branch(&dl, &g_app, ws_btn_r, ws_hov, ws_open, ws_art_count, &hdr_th)
 			} else if active_si < 0 {
-				if theme_skin(&th).etched_chrome_text {
+				if theme_skin(&hdr_th).etched_chrome_text {
 					title_s := "Diri"
 					tw := measure_text(title_s, 13.0, .Regular)
 					tx := sheet.x + (sheet.w - tw) * 0.5
-					skin_draw_etched_text(&dl, title_s, tx, Rect{tx, sheet.y, tw + 4, hdr_h}, tw + 4, 13.0, th.text, .Regular, &th)
+					skin_draw_etched_text(&dl, title_s, tx, Rect{tx, sheet.y, tw + 4, hdr_h}, tw + 4, 13.0, hdr_th.text, .Regular, &hdr_th)
 				}
-				_ = privacy_toolbar_draw(&dl, &g_app, toolbar_right(sheet, width, sb_toggle_r), sheet.y, hdr_h, &th, mx, my, blocked) // privacy_mode.odin
+				home_right := privacy_toolbar_draw(&dl, &g_app, toolbar_right(sheet, width, sb_toggle_r), sheet.y, hdr_h, &hdr_th, mx, my, blocked) // privacy_mode.odin
+				_ = hw_draw_tape_map(&dl, &g_app, -1, BC_MAIN_SLOT, sheet.x, home_right, hdr_cy, false, &hdr_th) // skin_hardware.odin
 			}
 		}
 	}

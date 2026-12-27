@@ -993,6 +993,9 @@ SBG_SCOPE_BTN :: f32(24)
 SBG_FOLDER_GAP_IN :: f32(2)  // project header to its first row: same as between rows, so a header reads with the rows below
 SBG_PROJECT_GAP   :: f32(16) // one project's last row (or Show more) to the next project's header
 
+// Tiles sit one gap apart whatever they carry (skin_hardware.odin).
+sbg_project_gap :: proc() -> f32 { return active_skin_spec().chrome_material == .Machined ? HW_GAP : SBG_PROJECT_GAP }
+
 // Lays out everything below the New row. Returns the y after the last row (scrolled coordinates).
 sbg_layout :: proc(app: ^App_State, sg: ^Sidebar_Geom, inner_x, inner_w, y_in, top_y, row_h, row_step: f32) -> f32 {
 	sbg_ensure(app, sg.list_vp_r)
@@ -1121,7 +1124,7 @@ sbg_lay :: proc(app: ^App_State, sg: ^Sidebar_Geom, inner_x, inner_w, y_in, top_
 		}
 		// The first project keeps its spacing under New; later ones open with a clear gap, so a header
 		// reads with the rows below it. The gap is outside both projects' [lbl_y, end_y] spans.
-		y += prev_folder ? SBG_PROJECT_GAP - SBG_FOLDER_GAP_IN : y > first_y ? 6 : 0
+		y += prev_folder ? sbg_project_gap() - SBG_FOLDER_GAP_IN : y > first_y ? 6 : 0
 		prev_folder = true
 		g.folder_vis[grp] = true
 		sg.group_lbl_y[grp] = y
@@ -1188,7 +1191,7 @@ sbg_lay :: proc(app: ^App_State, sg: ^Sidebar_Geom, inner_x, inner_w, y_in, top_
 
 	// Projects with nothing open: a grey name each, one click from a new session there.
 	if quiet > 0 && c.scope == 0 {
-		y += prev_folder ? SBG_PROJECT_GAP - SBG_FOLDER_GAP_IN : y > first_y ? 6 : 0
+		y += prev_folder ? sbg_project_gap() - SBG_FOLDER_GAP_IN : y > first_y ? 6 : 0
 		left := c.quiet_all ? quiet : min(quiet, SBG_QUIET_FIRST)
 		g.quiet_more_n = i32(quiet - left)
 		for grp in 0 ..< sg.group_count {
@@ -1205,7 +1208,7 @@ sbg_lay :: proc(app: ^App_State, sg: ^Sidebar_Geom, inner_x, inner_w, y_in, top_
 
 	closed_dy := f32(0) // on its way, Closed is this far from its place in the list
 	if c.closed_open || c.closed_out {
-		y += SBG_PROJECT_GAP
+		y += sbg_project_gap()
 		g.closed_y = y
 		low := sg.list_vp_r.y + max(0, sg.list_vp_r.h - SBG_SHELF_H)
 		g.closed_r = Rect{inner_x, clamp(y, sg.list_vp_r.y, low), inner_w, SBG_SHELF_H}
@@ -1383,7 +1386,9 @@ sbg_draw_draft_pane_row :: proc(dl: ^Draw_List, row: Sidebar_Hit_Row, m: Sbg_Row
 	sp := &app.splits[row.split_idx]
 	r := row.r
 	sel := app.active_agent < 0 && sp.focused == -1 - row.agent_idx && split_active_index(app) == row.split_idx
-	if sel {
+	if skin_draw_row_tile(dl, r, sel, false, th) {
+		// skin_hardware.odin
+	} else if sel {
 		if !skin_draw_selection_row(dl, r, r.h * 0.5, th) do draw_rect(dl, r, th.active_fill, r.h * 0.5)
 	}
 	fg := skin_selection_fg(th, sel, sel ? th.text : th.text_secondary)
@@ -1743,7 +1748,9 @@ sbg_draw_chrome :: proc(dl: ^Draw_List, sg: ^Sidebar_Geom, app: ^App_State, th: 
 		r := g.quiet_r[grp]
 		if !visible(r, vp_top, vp_bot) do continue
 		h := hov_ok && rect_contains(r, mx, my)
-		if h {
+		if skin_draw_row_tile(dl, r, false, h, th) {
+			// skin_hardware.odin
+		} else if h {
 			if !skin_draw_hover_row(dl, r, r.h * 0.5, th) do draw_rect(dl, r, th.hover_fill, r.h * 0.5)
 		}
 		sbg_draw_tile(dl, app, grp, r.x + 16, r.y + r.h * 0.5, th, h ? 1.0 : 0.6)
@@ -1756,7 +1763,9 @@ sbg_draw_chrome :: proc(dl: ^Draw_List, sg: ^Sidebar_Geom, app: ^App_State, th: 
 		draw_text_ellipsized(dl, group_label(&app.groups[grp], app.locale), r.x + 32, r, max(0, r.w - 32 - right), sm.body_pt - 0.5, h ? th.text : th.text_muted, .Regular)
 	}
 	more :: proc(dl: ^Draw_List, app: ^App_State, r: Rect, s: Str_Id, n: i32, h: bool, pt: f32, th: ^Theme) {
-		if h {
+		if skin_draw_row_tile(dl, r, false, h, th) {
+			// skin_hardware.odin
+		} else if h {
 			if !skin_draw_hover_row(dl, r, r.h * 0.5, th) do draw_rect(dl, r, th.hover_fill, r.h * 0.5)
 		}
 		buf: [64]u8
@@ -1768,7 +1777,9 @@ sbg_draw_chrome :: proc(dl: ^Draw_List, sg: ^Sidebar_Geom, app: ^App_State, th: 
 
 @(private = "file")
 sbg_draw_folder_more :: proc(dl: ^Draw_List, app: ^App_State, mr: Rect, more_n: i32, hov: bool, pt: f32, th: ^Theme) {
-	if hov {
+	if skin_draw_row_tile(dl, mr, false, hov, th) {
+		// skin_hardware.odin
+	} else if hov {
 		if !skin_draw_hover_row(dl, mr, mr.h * 0.5, th) do draw_rect(dl, mr, th.hover_fill, mr.h * 0.5)
 	}
 	buf: [48]u8
@@ -1786,7 +1797,9 @@ sbg_draw_closed :: proc(dl: ^Draw_List, sg: ^Sidebar_Geom, app: ^App_State, th: 
 	if g.closed_r.w <= 0 do return
 	r := g.closed_r
 	h := !blocked && !is_floating && sbg_closed_hit(sg, mx, my)
-	if h {
+	if skin_draw_row_tile(dl, r, false, h, th) {
+		// skin_hardware.odin
+	} else if h {
 		if !skin_draw_hover_row(dl, r, r.h * 0.5, th) do draw_rect(dl, r, th.hover_fill, r.h * 0.5)
 	}
 	name, count := h ? th.text : th.text_secondary, h ? th.text_secondary : th.text_muted
@@ -1821,7 +1834,9 @@ sbg_draw_word :: proc(dl: ^Draw_List, app: ^App_State, s: Str_Id, r: Rect, hov: 
 // Folder header: tile, project name, how many rows it puts away when folded, the word New on hover.
 sbg_draw_folder_header :: proc(dl: ^Draw_List, sg: ^Sidebar_Geom, app: ^App_State, grp: int, hr: Rect, th: ^Theme, sm: Size_Metrics, mx, my: f32, hov: bool, dx: f32) -> bool {
 	g := &sg.sbg
-	if hov {
+	if skin_draw_row_tile(dl, hr, false, hov, th, heading = true) {
+		// skin_hardware.odin
+	} else if hov {
 		if !skin_draw_hover_row(dl, hr, hr.h * 0.5, th) do draw_rect(dl, hr, th.hover_fill, hr.h * 0.5)
 	}
 	if glow := sbd_folder_glow(app, grp); glow > 0.01 { // sidebar_drop_settle.odin: collapsed folder receiving row
@@ -2006,6 +2021,8 @@ sbg_draw_row :: proc(dl: ^Draw_List, r: Rect, idx: int, m: Sbg_Row_Meta, act: Re
 		}
 	} else if marked := sbsel_row_marked(app, idx); marked {
 		draw_rect(dl, r, sbsel_tint(th, sel), rad) // sidebar_select.odin: in the selection
+	} else if skin_draw_row_tile(dl, r, sel, hov, th) {
+		// skin_hardware.odin
 	} else if sel {
 		if !skin_draw_selection_row(dl, r, rad, th) do draw_rect(dl, r, th.active_fill, rad)
 	}

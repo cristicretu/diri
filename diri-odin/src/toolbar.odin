@@ -215,7 +215,7 @@ toolbar_pane_header :: proc(
 	dl: ^Draw_List,
 	app: ^App_State,
 	slot, ai: int,
-	x_in, right, y, h: f32,
+	x_in, right_in, y, h: f32,
 	focused, with_project: bool,
 	th: ^Theme,
 	mx, my: f32,
@@ -229,6 +229,9 @@ toolbar_pane_header :: proc(
 	cy := (y <= shell_top_y() + 0.5) ? toolbar_row_center_y() : (y + h * 0.5)
 	x := x_in
 	working := row_working(a)
+	right := hw_draw_tape_map(dl, app, ai, slot, x_in, right_in, cy, working, th) // skin_hardware.odin
+	taped := right != right_in
+	anim |= taped && working
 	tb_fg := skin_titlebar_fg(th, focused ? th.text : th.text_muted)
 	tb_mut := skin_toolbar_has_dark_bg(th) ? Color{tb_fg[0], tb_fg[1], tb_fg[2], 0.80} : th.text_muted
 	if working {
@@ -250,7 +253,7 @@ toolbar_pane_header :: proc(
 	ebuf: [32]u8
 	label, elapsed := agent_activity_display(app, ai, ebuf[:]) // agent_activity.odin
 	ax := bc_trail_right(slot, x) + TOOLBAR_ACTIVITY_GAP
-	if skin_has_progress_bar(th) && ax + 68 <= right {
+	if !taped && skin_has_progress_bar(th) && ax + 68 <= right {
 		_ = skin_draw_progress_bar(dl, Rect{ax, cy - 5.5, 58, 11}, th, app.elapsed_sec)
 		ax += 66
 		anim = true
