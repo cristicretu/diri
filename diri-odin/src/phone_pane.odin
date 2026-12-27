@@ -2154,7 +2154,7 @@ draw_phone_pane :: proc(
 		br := Rect{math.round(cx - bw * 0.5), math.round(cy + 30.0), math.round(bw), bh}
 		pp.empty_btn_r = br
 		ehov := !blocked && rect_contains(br, mx, my)
-		if skin_draw_button(dl, br, bh * 0.5, th, .Primary, ehov, false, elapsed_sec) {
+		if skin_draw_button(dl, br, bh * 0.5, th, .Primary, ehov, false, 1.0) {
 			etch := skin_primary_btn_etch(th)
 			if etch[3] > 0.01 do draw_text_center(dl, btn_lbl, Rect{br.x, br.y + 0.8, br.w, br.h}, 12.5, etch, .Medium)
 			draw_text_center(dl, btn_lbl, br, 12.5, skin_primary_btn_fg(th), .Medium)

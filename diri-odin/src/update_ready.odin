@@ -536,6 +536,8 @@ update_note_draw :: proc(dl: ^Draw_List, sg: ^Sidebar_Geom, th: ^Theme, loc: Loc
 
 @(private = "file")
 un_draw_entry :: proc(dl: ^Draw_List, r: Rect, th: ^Theme, loc: Locale, mx, my: f32, blocked: bool, a: f32) {
+	p_th := blades_panel_theme(th) // skin_blades.odin
+	th := &p_th
 	hov := !blocked && rect_contains(r, mx, my)
 	if hov do draw_rect(dl, r, un_a(th.hover_fill, a), 10.0)
 	draw_text_ellipsized(dl, tr(loc, .Update_Ready), r.x + 10, r, r.w - 18, UN_PT, un_a(th.text, a))

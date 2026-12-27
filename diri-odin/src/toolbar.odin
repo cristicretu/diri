@@ -231,7 +231,7 @@ toolbar_pane_header :: proc(
 	working := row_working(a)
 	if theme_skin(th).centered_titles do x += max(0, (right - x_in - TOOLBAR_MARK_W - bc_trail_natural_w(app, ai, with_project)) * 0.5)
 	tb_fg := skin_titlebar_fg(th, focused ? th.text : th.text_muted)
-	tb_mut := skin_toolbar_has_dark_bg(th) ? Color{tb_fg[0], tb_fg[1], tb_fg[2], 0.80} : th.text_muted
+	tb_mut := skin_toolbar_has_dark_bg(th) ? Color{tb_fg[0], tb_fg[1], tb_fg[2], 0.96} : th.text_muted
 	if right - x_in < TOOLBAR_MARK_W + 8 {
 		// no room for a mark either
 	} else if working {
@@ -253,11 +253,10 @@ toolbar_pane_header :: proc(
 	ebuf: [32]u8
 	label, elapsed := agent_activity_display(app, ai, ebuf[:]) // agent_activity.odin
 	ax := bc_trail_right(slot, x) + TOOLBAR_ACTIVITY_GAP
-	if skin_has_progress_bar(th) && ax + 68 <= right {
-		_ = skin_draw_progress_bar(dl, Rect{ax, cy - 5.5, 58, 11}, th, app.elapsed_sec)
-		ax += 66
-		anim = true
-	}
+	bar := Rect{ax, cy - 5.5, 58, 11}
+	has_bar := skin_has_progress_bar(th) && ax + 68 <= right
+	if has_bar do ax += 66
+	defer if has_bar do skin_draw_progress_bar(dl, bar, th) // last: the glow behind the words stays under it, so a layer can play it
 	lw := measure_text(label, TOOLBAR_GIT_PT, .Regular)
 	if ax + lw > right do return
 	box := Rect{ax, cy - 10, lw + 2, 20}
@@ -273,7 +272,7 @@ toolbar_pane_header :: proc(
 	mw := measure_text(meta, TOOLBAR_GIT_PT, .Tabular)
 	if mx0 + mw > right do return
 	mcol := tb_mut
-	mcol[3] *= 0.72
+	if theme_skin(th).chrome_material == .Flat do mcol[3] *= 0.72 // on a skin's bar it would no longer read
 	draw_text_ellipsized(dl, meta, mx0, Rect{mx0, cy - 10, mw + 2, 20}, mw + 2, TOOLBAR_GIT_PT, mcol, .Tabular)
 	return
 }

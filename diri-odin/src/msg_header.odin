@@ -221,7 +221,7 @@ draw_reply_logo :: proc(dl: ^Draw_List, spec: Model_Spec, ts: i64, col_x, top: f
 	cx := col_x - REPLY_GUTTER_DX
 	if skin_has_balloons(th) do cx = max(cx - SKIN_REPLY_MARK, min(cx, dl.clip.x + REPLY_LOGO_PT * 0.5 + 2.0))
 	cy := top + REPLY_LINE_CY
-	col := mark.tinted ? mark.tint : agent_logo_tint(spec.logo_id, th)
+	col := skin_logo_tone(th, mark.tinted ? mark.tint : agent_logo_tint(spec.logo_id, th)) // skin_blades.odin
 	q0 := dl.count
 	draw_agent_logo(dl, spec.logo_id, cx, cy, REPLY_LOGO_PT, col, mark.angle, mark.scale)
 	if mark.turn != 0 do ca_sprite_record(dl, q0, ca_mark_key_for("reply-logo"), LOGO_TURN_S, ca_curve_turn, mark.turn) // ca_sprites.odin

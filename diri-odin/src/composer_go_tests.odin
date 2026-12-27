@@ -503,7 +503,10 @@ test_waiting_messages_in_the_chat :: proc(t: ^testing.T) {
 	testing.expect_value(t, ac_composer(), "Rename the settings page to Preferences!")
 	field_clear(&g_app.composer_field)
 
-	// Stopped: the word says Send, and Enter in the empty box sends the first.
+	// Stopped: the word says Send, and Enter in the empty box sends the first. ("two" went to the agent
+	// long ago; this stand-in daemon never said so.)
+	send_echoes_lift(&g_app.client)
+	send_echoes_destroy(&g_app.client)
 	cg_push(peer, home, qs, running = false)
 	sc_shot("queue-stopped")
 	_ = ac_drain(peer)

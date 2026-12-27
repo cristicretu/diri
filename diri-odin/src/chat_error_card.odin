@@ -213,7 +213,8 @@ cec_toggle :: proc(key: u64) {
 @(private = "file")
 cec_wrap :: proc(raw: string, p: Agent_Provider, w, pt: f32) -> ^Cec_Wrap {
 	key := (text_hash(raw) ~ u64(transmute(u32)w)) * 1099511628211
-	key = (key ~ u64(transmute(u32)pt) << 8 ~ u64(p)) * 1099511628211 | 1
+	key = (key ~ u64(transmute(u32)pt) << 8 ~ u64(p)) * 1099511628211
+	key = (key ~ u64(font_style_gen(.Regular))) * 1099511628211 | 1
 	for &e in g_cec.wraps do if e.key == key do return &e
 	e := &g_cec.wraps[g_cec.wrap_next]
 	g_cec.wrap_next = (g_cec.wrap_next + 1) % len(g_cec.wraps)

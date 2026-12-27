@@ -82,6 +82,11 @@ font_style_gen :: proc(style: Font_Style) -> u32 {
 	return 0
 }
 
+// Changes when any of them does: for what is kept of a layout that mixes styles, or is taller than one line.
+text_fonts_gen :: proc() -> u32 {
+	return g_ui_font_gen + g_code_font_gen + g_term_font_gen // each only ever goes up
+}
+
 code_font_family :: proc() -> string {
 	return string(g_code_font_family_buf[:g_code_font_family_len])
 }

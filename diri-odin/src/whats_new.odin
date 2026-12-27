@@ -103,6 +103,7 @@ Whats_New :: struct {
 	lay_gen:    int,
 	lay_loc:    Locale,
 	lay_busy:   bool,
+	lay_fonts:  u32, // text_fonts_gen
 	tops:       [dynamic]f32, // each release's y in the column
 	heights:    [dynamic]f32,
 
@@ -828,8 +829,9 @@ wn_now :: proc() -> f64 {return g_wn_clock >= 0 ? g_wn_clock : g_app.elapsed_sec
 // Each release's place in the column, again only when the width or the notes changed.
 @(private = "file")
 wn_layout :: proc(app: ^App_State, col: f32, th: ^Theme) {
-	if g_wn.lay_w == col && g_wn.lay_gen == g_wn.gen && g_wn.lay_loc == app.locale && g_wn.lay_busy == g_wn.busy && len(g_wn.tops) == len(g_wn.releases) do return
+	if g_wn.lay_w == col && g_wn.lay_gen == g_wn.gen && g_wn.lay_loc == app.locale && g_wn.lay_busy == g_wn.busy && g_wn.lay_fonts == text_fonts_gen() && len(g_wn.tops) == len(g_wn.releases) do return
 	g_wn.lay_w, g_wn.lay_gen, g_wn.lay_loc, g_wn.lay_busy = col, g_wn.gen, app.locale, g_wn.busy
+	g_wn.lay_fonts = text_fonts_gen()
 	clear(&g_wn.tops)
 	clear(&g_wn.heights)
 	y: f32 = 20

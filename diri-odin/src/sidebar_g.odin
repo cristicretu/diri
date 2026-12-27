@@ -1815,6 +1815,8 @@ sbg_draw_closed :: proc(dl: ^Draw_List, sg: ^Sidebar_Geom, app: ^App_State, th: 
 	c := &app.sbg
 	if g.closed_r.w <= 0 do return
 	r := g.closed_r
+	p_th := blades_panel_theme(th)
+	th := &p_th
 	h := !blocked && !is_floating && sbg_closed_hit(sg, mx, my)
 	if h {
 		if !skin_draw_hover_row(dl, r, r.h * 0.5, th) do draw_rect(dl, r, th.hover_fill, r.h * 0.5)
@@ -1859,7 +1861,7 @@ sbg_draw_folder_header :: proc(dl: ^Draw_List, sg: ^Sidebar_Geom, app: ^App_Stat
 	if glow := sbd_folder_glow(app, grp); glow > 0.01 { // sidebar_drop_settle.odin: collapsed folder receiving row
 		fill := th.active_fill
 		fill[3] *= glow
-		draw_rect(dl, hr, fill, hr.h * 0.5)
+		draw_rect(dl, hr, fill, skin_row_radius(th, hr.h * 0.5))
 	}
 	mid := hr.y + hr.h * 0.5
 	project_style_draw_trigger(dl, app, grp, hr, mx, my, hov, th) // project_style.odin
@@ -2038,6 +2040,8 @@ sbg_draw_row :: proc(dl: ^Draw_List, r: Rect, idx: int, m: Sbg_Row_Meta, act: Re
 	a := &app.agents[idx]
 	c := &app.sbg
 	rad := r.h * 0.5
+	full := skin_has_ruled_lists(th) ? Rect{r.x, r.y, r.w + m.map_w, r.h} : r
+	light_r := skin_has_ruled_lists(th) ? skin_list_row_rect(th, full, SBG_MARGIN) : skin_row_light_rect(r, m.map_w, th) // its highlight
 	g_ca_mark_key = ca_mark_key_for(string(a.id_buf[:a.id_len])) // ca_marks.odin: the row's spinner layer follows the thread
 	defer g_ca_mark_key = 0
 	if lifted > 0.01 {
@@ -2047,24 +2051,24 @@ sbg_draw_row :: proc(dl: ^Draw_List, r: Rect, idx: int, m: Sbg_Row_Meta, act: Re
 			draw_rect(dl, r, surface_color(th, 3), rad, dim(th.border_strong, lifted), 1.0)
 		}
 	} else if marked := sbsel_row_marked(app, idx); marked {
-		draw_rect(dl, r, sbsel_tint(th, sel), rad) // sidebar_select.odin: in the selection
+		// sidebar_select.odin: in the selection. The open row keeps the skin's highlight, which its words are inked for.
+		if !sel || !skin_draw_selection_row(dl, light_r, rad, th) do draw_rect(dl, light_r, sbsel_tint(th, sel), skin_row_radius(th, rad))
 	} else {
-		full := skin_has_ruled_lists(th) ? Rect{r.x, r.y, r.w + m.map_w, r.h} : r
 		skin_draw_list_rule(dl, full, SBG_MARGIN, th)
 		if sel {
-			sel_r := skin_has_ruled_lists(th) ? skin_list_row_rect(th, full, SBG_MARGIN) : skin_row_light_rect(r, m.map_w, th)
-			if !skin_draw_selection_row(dl, sel_r, rad, th) do draw_rect(dl, r, th.active_fill, rad)
+			if !skin_draw_selection_row(dl, light_r, rad, th) do draw_rect(dl, r, th.active_fill, rad)
 		} else {
 			skin_draw_row_rule(dl, r.x, r.y + r.h, r.w + m.map_w, th) // skin_blades.odin
 		}
 	}
 	sel_classic := sel && lifted < 0.01 && skin_has_classic_selection(th)
-	sel_invert := sel_classic && skin_selection_inverts(th)
-	icon_th := th^
-	if sel_invert {
+	icon_th := th^ // what stands on the row is drawn with: on a skin's highlight, the ink of that
+	if sel_classic {
 		icon_th.dark = skin_selection_is_dark_bg(th)
 		icon_th.text = skin_selection_fg(th, true, th.text)
 		icon_th.text_secondary = icon_th.text
+		icon_th.text_muted = skin_selection_sub_fg(th, true, th.text_muted)
+		icon_th.border_strong = dim(icon_th.text, 0.44)
 	}
 	emph := sel || lifted > 0.01 || sbsel_row_marked(app, idx)
 	mid := r.y + r.h * 0.5
@@ -2073,11 +2077,30 @@ sbg_draw_row :: proc(dl: ^Draw_List, r: Rect, idx: int, m: Sbg_Row_Meta, act: Re
 	kind := sbg_slot_kind(status, woke)
 	if m.section == .Settled || m.section == .Archived do kind = kind == .Working ? Sbg_Slot_Kind.Working : Sbg_Slot_Kind.None
 	row_a: f32 = 1
+	// Under a skin a state lights the whole row, and the marks are measured on that (row_ink.odin).
+	skinned := skin_measures_marks(th)
+	band := Row_Band.None
+	if skinned && lifted < 0.01 && sbsel_row_marked(app, idx) {
+		band = .Picked
+	} else if skinned && !sel && lifted < 0.01 {
+		#partial switch kind {
+		case .Approval, .Input: band = .Waiting
+		case .Failed: band = .Failed
+		case .Done, .Woke: band = .Done
+		}
+	}
+	ink := row_ink_for(th, sel_classic || sel && lifted < 0.01, band, lifted > 0.01)
+	ink.white = sel_classic && skin_selection_inverts(th) && skin_selection_is_dark_bg(th)
 	// approval_breath.odin: a row whose agent waits on the person breathes, gathered at its mark;
 	// once answered its light settles out.
 	if lifted < 0.01 {
 		bkey := ca_mark_key_for(string(a.id_buf[:a.id_len]))
-		if kind == .Approval {
+		if skinned {
+			if band == .Waiting && kind == .Approval do breath_row(dl, r, {}, bkey, th, light_r)
+			else if band == .Waiting || band == .Failed do skin_draw_state_band(dl, light_r, rad, row_band_color(band, th), 1, th)
+			else if band == .Done do state_edge_done_band(dl, light_r, rad, idx, th)
+			else if !sel do breath_row_settle(dl, r, bkey, th, light_r)
+		} else if kind == .Approval {
 			breath_row(dl, r, {r.x + r.w - SBG_SLOT_DOT_INSET, mid}, bkey, th)
 		} else {
 			breath_row_settle(dl, r, bkey, th)
@@ -2091,18 +2114,18 @@ sbg_draw_row :: proc(dl: ^Draw_List, r: Rect, idx: int, m: Sbg_Row_Meta, act: Re
 	tx := r.x + 32
 	if m.depth > 0 {
 		// Child thread: tree elbow under the parent's title.
-		tx = sbg_draw_elbow(dl, r, m, emph, th)
+		tx = sbg_draw_elbow(dl, r, m, emph, &icon_th)
 		// Who it is: agents opened side by side are often different ones.
 		if mw := sbg_child_mark_w(app, idx); mw > 0 {
 			idle_a := theme_skin(th).idle_logo_alpha > 0 ? theme_skin(th).idle_logo_alpha : SBG_LOGO_QUIET
-			if row_kind(a) == .Terminal do term_row_draw_icon(dl, app, idx, tx + 6, mid, sel_classic ? skin_selection_fg(th, true, th.text) : (emph ? th.text : th.text_muted), row_a, sel_invert ? &icon_th : th)
-			else do draw_agent_logo(dl, c.logo[idx], tx + 6, mid, 11.5, sel_invert ? (skin_selection_is_dark_bg(th) ? Color{1, 1, 1, 0.94} : agent_logo_tint(c.logo[idx], &icon_th)) : dim(agent_logo_tint(c.logo[idx], th), max(row_a, idle_a)))
+			if row_kind(a) == .Terminal do term_row_draw_icon(dl, app, idx, tx + 6, mid, sel_classic ? skin_selection_fg(th, true, th.text) : (emph ? th.text : th.text_muted), row_a, &icon_th, &ink)
+			else do draw_agent_logo(dl, c.logo[idx], tx + 6, mid, 11.5, row_ink_logo(&ink, c.logo[idx], &icon_th, max(row_a, idle_a)))
 			tx += mw
 		}
 	}
-	icon_col := sel_classic ? skin_selection_fg(th, true, th.text) : (emph ? th.text : th.text_muted)
+	icon_col := row_ink(&ink, sel_classic ? skin_selection_fg(th, true, th.text) : (emph ? th.text : th.text_muted))
 	idle_logo_a := theme_skin(th).idle_logo_alpha > 0 ? theme_skin(th).idle_logo_alpha : SBG_LOGO_QUIET
-	if sbg_tree_draw_toggle(dl, app, idx, r, m.depth, hov, emph, th) {
+	if sbg_tree_draw_toggle(dl, app, idx, r, m.depth, hov, emph, &icon_th) {
 		// sidebar_tree.odin: collapse chevron in the icon slot
 	} else if (m.up || !m.in_folder && m.section != .Settled) && m.depth == 0 && row_kind(a) == .Chat && a.group >= 0 && a.group < app.group_count && m.section != .Ungrouped {
 		sbg_draw_tile(dl, app, a.group, r.x + 16, mid, th, (m.up || hov || emph) ? 1.0 : max(f32(0.45), idle_logo_a))
@@ -2112,13 +2135,12 @@ sbg_draw_row :: proc(dl: ^Draw_List, r: Rect, idx: int, m: Sbg_Row_Meta, act: Re
 		case .Chat:
 			// Same glyph column as TUI agent rows: the thread's provider logo, else a quiet chat glyph.
 			if lid := c.logo[idx]; lid != .None {
-				lcol := sel_invert ? (skin_selection_is_dark_bg(th) ? Color{1, 1, 1, 0.94} : agent_logo_tint(lid, &icon_th)) : dim(agent_logo_tint(lid, th), emph || kind != .None ? 1 : idle_logo_a)
-				draw_agent_logo(dl, lid, icx, mid, 12.5, lcol)
+				draw_agent_logo(dl, lid, icx, mid, 12.5, row_ink_logo(&ink, lid, &icon_th, emph || kind != .None ? 1 : idle_logo_a))
 			} else {
 				draw_ui_icon(dl, .Message_Chat_Circle, icx, mid, 13.0, dim(icon_col, row_a))
 			}
 		case .Browser:
-			draw_browser_agent_icon(dl, app, a, icx, mid, sel_classic ? skin_selection_fg(th, true, th.text) : (emph ? th.text : th.status_active), 13.0)
+			draw_browser_agent_icon(dl, app, a, icx, mid, row_ink(&ink, sel_classic ? skin_selection_fg(th, true, th.text) : (emph ? th.text : th.status_active)), 13.0)
 		case .Phone:
 			draw_phone_pane_icon(dl, icx, mid, icon_col, 13.0)
 		case .Note:
@@ -2128,7 +2150,7 @@ sbg_draw_row :: proc(dl: ^Draw_List, r: Rect, idx: int, m: Sbg_Row_Meta, act: Re
 		case .Plugin:
 			draw_ui_icon(dl, plugin_ui_icon(row_plugin_id(a)), icx, mid, 13.0, icon_col)
 		case .Terminal:
-			term_row_draw_icon(dl, app, idx, icx, mid, icon_col, row_a, &icon_th)
+			term_row_draw_icon(dl, app, idx, icx, mid, icon_col, row_a, &icon_th, &ink)
 		}
 	}
 
@@ -2148,24 +2170,17 @@ sbg_draw_row :: proc(dl: ^Draw_List, r: Rect, idx: int, m: Sbg_Row_Meta, act: Re
 		draw_ui_icon(dl, sbc_shelves(app, idx) ? .Check : .X_Close, act.x + act.w * 0.5, act.y + act.h * 0.5, 12.5, act_col)
 		tip_hov(h, act, tr(app.locale, .Sbg_Close), "", idx)
 		slot_w = r.x + r.w - act.x
-	} else if lw := limit_draw_row_slot(dl, app, a, r, th, sm, hov, mx, my); lw > 0 {
+	} else if lw := limit_draw_row_slot(dl, app, a, r, &icon_th, sm, hov, mx, my); lw > 0 {
 		slot_w = lw // usage_limit.odin: the time it resumes
 	} else if kind != .None {
 		// Owner: no status words in the sidebar. The status name lives in the row hover card (row_card.odin).
-		if sel_invert {
-			th_inv := th^
-			th_inv.text = rgba_hex(0xFFFFFF)
-			th_inv.text_secondary = rgba_hex(0xFFFFFF)
-			anim |= row_mark_draw(dl, idx, kind, status, r.x + r.w - SBG_SLOT_DOT_INSET, mid, &th_inv, app.elapsed_sec, emph)
-		} else {
-			anim |= row_mark_draw(dl, idx, kind, status, r.x + r.w - SBG_SLOT_DOT_INSET, mid, th, app.elapsed_sec, emph)
-		}
+		anim |= row_mark_draw(dl, idx, kind, status, r.x + r.w - SBG_SLOT_DOT_INSET, mid, &icon_th, app.elapsed_sec, emph, &ink)
 		slot_w = SBG_SLOT_DOT_INSET + 8
 	} else if pr := row_pr_merged(app, idx); pr != nil && m.section != .Settled && m.section != .Archived {
-		anim |= row_pr_draw(dl, pr, r.x + r.w - SBG_SLOT_DOT_INSET, mid, th, emph) // row_pr.odin
+		anim |= row_pr_draw(dl, pr, r.x + r.w - SBG_SLOT_DOT_INSET, mid, &icon_th, emph, &ink) // row_pr.odin
 		slot_w = SBG_SLOT_DOT_INSET + 8
 	} else if lpr := row_pr_linked(app, idx); lpr != nil && m.section != .Settled && m.section != .Archived {
-		slot_w = row_pr_linked_draw(dl, lpr, r, mid, th, sm, emph, sel_classic) // row_pr.odin
+		slot_w = row_pr_linked_draw(dl, lpr, r, mid, &icon_th, sm, emph, sel_classic, &ink) // row_pr.odin
 	} else if m.section == .Settled && m.depth == 0 && a.group >= 0 {
 		sbg_draw_tile(dl, app, a.group, r.x + r.w - SBG_SLOT_DOT_INSET, mid, th, 0.8)
 		slot_w = SBG_SLOT_DOT_INSET + 8
@@ -2174,11 +2189,11 @@ sbg_draw_row :: proc(dl: ^Draw_List, r: Rect, idx: int, m: Sbg_Row_Meta, act: Re
 		buf: [12]u8
 		cr := r
 		cr.w -= slot_w // left of its mark
-		sbg_draw_count(dl, fmt.bprintf(buf[:], "%d", n), cr, sm.cap_pt, sel_classic ? Color{1, 1, 1, 0.85} : th.text_muted)
+		sbg_draw_count(dl, fmt.bprintf(buf[:], "%d", n), cr, sm.cap_pt, icon_th.text_muted)
 		slot_w += 24
 	}
 
-	slot_w += remote_row_badge(dl, app, idx, r, r.x + r.w - 12 - slot_w, th, sm, hov) // remote.odin: server glyph + link trouble
+	slot_w += remote_row_badge(dl, app, idx, r, r.x + r.w - 12 - slot_w, &icon_th, sm, hov, &ink) // remote.odin: server glyph + link trouble
 	// Title: bright when it has news (unread, woke, failed, a question), receded otherwise.
 	unread := kind == .Done || kind == .Woke || kind == .Failed || kind == .Input || kind == .Approval
 	tcol := sel_classic ? skin_selection_fg(th, true, th.text) : th.text

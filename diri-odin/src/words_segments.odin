@@ -56,6 +56,7 @@ Words_Doc_Segs :: struct {
 	wide_right:     f32,
 	vis_rev:        u64,
 	code_font_gen:  u32,
+	ui_font_gen:    u32,
 	code_wrap_text: u64,
 	code_wrap_rev:  u64,
 	has_rtl_cand:   bool,
@@ -293,13 +294,14 @@ words_layout_or_draw_metal :: proc(
 		slot.wide_right = wide.right
 		slot.vis_rev = vis_rev
 		slot.code_font_gen = cfont_gen
+		slot.ui_font_gen = ufont_gen
 		slot.code_wrap_text = cw_txt
 		slot.code_wrap_rev = cw_rev
 		slot.has_rtl_cand = false
 		slot.doc_rtl = false
 		slot.valid_prefix_n = 0
 		slot.total_h = 0
-	} else if slot.w != w || slot.body_pt != sm.body_pt || slot.code_pt != sm.code_pt || slot.wide_left != wide.left || slot.wide_right != wide.right || slot.vis_rev != vis_rev || slot.code_font_gen != cfont_gen || slot.code_wrap_text != cw_txt || slot.code_wrap_rev != cw_rev {
+	} else if slot.w != w || slot.body_pt != sm.body_pt || slot.code_pt != sm.code_pt || slot.wide_left != wide.left || slot.wide_right != wide.right || slot.vis_rev != vis_rev || slot.code_font_gen != cfont_gen || slot.ui_font_gen != ufont_gen || slot.code_wrap_text != cw_txt || slot.code_wrap_rev != cw_rev {
 		for &sg in slot.segs do sg.h_valid = false
 		slot.valid_prefix_n = 0
 		slot.w = w
@@ -309,6 +311,7 @@ words_layout_or_draw_metal :: proc(
 		slot.wide_right = wide.right
 		slot.vis_rev = vis_rev
 		slot.code_font_gen = cfont_gen
+		slot.ui_font_gen = ufont_gen
 		slot.code_wrap_text = cw_txt
 		slot.code_wrap_rev = cw_rev
 	}

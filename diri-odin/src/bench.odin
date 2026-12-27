@@ -31,6 +31,7 @@ import "core:time"
 //   canvas      the plane of sessions (canvas.json): pinch out, pan far and near, stream, idle, land;
 //               --png <prefix> writes <prefix>-<name>.png stills and a frame strip
 //   hotpath     frames, refreshes and streamed tokens as sessions pile up (bench_hotpath.odin)
+//   skins       CPU and GPU time of a frame under every built-in skin (bench_skins.odin)
 //   canvas_links the canvas fixture with who-started-whom and messages: lines far and mid, a hover
 //               trace, a tile's menu, five selected tiles settled from their menu
 
@@ -179,6 +180,9 @@ bench_main :: proc(args: []string) -> int {
 	case "canvas_sweep": return bench_canvas_sweep(state_path)
 	case "canvas_tour": return bench_canvas_tour(state_path)
 	case "hotpath":   return bench_hotpath(g_bench.png) // bench_hotpath.odin
+	case "skins":
+		p := g_bench.png; g_bench.png = ""
+		return bench_skins(p) // bench_skins.odin
 	case "ring":
 		p := g_bench.png; g_bench.png = ""
 		return bench_ring(dir, p) // bench_ring.odin

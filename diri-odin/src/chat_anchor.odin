@@ -18,6 +18,7 @@ Chat_Anchor :: struct {
 	w:        f32, // the layout it was picked in
 	inset:    f32, // how far its reply was indented
 	sm:       Size_Metrics,
+	fonts:    u32, // text_fonts_gen
 	h:        f32, // the message's height there
 	text_y:   f32, // and where its text began
 	// The paragraph at the top edge, looked up at the first width that differs.
@@ -46,7 +47,7 @@ chat_anchor_note :: proc(a: ^Chat_Anchor, noted: ^bool, mi: int, y: f32, e: Chat
 	}
 	if noted^ || e.total_h <= 0 || y + e.total_h <= (y < 0 ? CHAT_ANCHOR_TAIL : 0) do return false
 	noted^ = true
-	a^ = {w = w, inset = e.inset, sm = sm, h = e.total_h, text_y = e.text_y, room = a.room, top = y}
+	a^ = {w = w, inset = e.inset, sm = sm, fonts = text_fonts_gen(), h = e.total_h, text_y = e.text_y, room = a.room, top = y}
 	scroll_anchor_pick(&a.at, u64(mi) + 1, offset + y, offset)
 	return false
 }
@@ -72,7 +73,7 @@ chat_anchor_hold :: proc(app: ^App_State, y: f32 = 0, mi := -1, end := false) {
 		e := c.entries[i]
 		if mi >= 0 ? i == mi : y - vp.y + sa.over < top + e.total_h {
 			sub := end ? e.total_h : 0
-			a.anchor = {w = e.w > 0 ? e.w : c.laid_w, inset = e.inset, sm = c.laid_sm, h = e.total_h, text_y = e.text_y, room = a.anchor.room, top = top, once = true}
+			a.anchor = {w = e.w > 0 ? e.w : c.laid_w, inset = e.inset, sm = c.laid_sm, fonts = c.laid_fonts, h = e.total_h, text_y = e.text_y, room = a.anchor.room, top = top, once = true}
 			a.anchor.at = {id = u64(i) + 1, sub = sub, screen_y = top + sub, offset = sa.offset}
 			return
 		}
@@ -100,8 +101,9 @@ para_at :: proc(text: string, w: f32, sm: Size_Metrics, th: ^Theme, y_stop: f32,
 anchor_sub :: proc(a: ^Chat_Anchor, m: ^Store_Message, e: Chat_Height_Entry, w, inset: f32, sm: Size_Metrics, th: ^Theme) -> f32 {
 	if a.sub <= 0 do return 0
 	in_text := !m.from_user && a.sub > a.text_y && len(m.text) > 0
-	if w == a.w && inset == a.inset && sm == a.sm do return in_text ? e.text_y + a.sub - a.text_y : min(a.sub, e.total_h)
+	if w == a.w && inset == a.inset && sm == a.sm && a.fonts == text_fonts_gen() do return in_text ? e.text_y + a.sub - a.text_y : min(a.sub, e.total_h)
 	if !in_text do return a.sub * e.total_h / max(a.h, 1)
+	if a.fonts != text_fonts_gen() do return e.text_y + (a.sub - a.text_y) * (e.total_h - e.text_y) / max(a.h - a.text_y, 1) // the old lines can't be laid out again
 	if a.key == e.key do return a.found // the key has the width in it
 	if !a.cut {
 		top: f32
@@ -269,7 +271,7 @@ chat_follow_sync_live_h :: proc(
 ) {
 	if live == nil || sa.content_h <= 1.0 do return
 	c := cl.cache
-	if string(c.thread_id_buf[:c.thread_id_len]) != live.id || c.laid_w != cl.w || c.laid_inset != cl.reply_inset || c.laid_sm != cl.sm do return
+	if string(c.thread_id_buf[:c.thread_id_len]) != live.id || c.laid_w != cl.w || c.laid_inset != cl.reply_inset || c.laid_sm != cl.sm || c.laid_fonts != text_fonts_gen() do return
 	n := len(live.messages)
 	if turn_pages_on(live, n) {
 		if tp_mi_before == n {
@@ -310,8 +312,9 @@ chat_place :: proc(app: ^App_State, a: ^Agent_Thread, live: ^Store_Thread, cl: ^
 		chat_open_fill(app, live, cl, th, vp_h, whole = !follow && a.has_saved_scroll) // chat_open.odin
 	}
 	arrived := live != nil && chat_images_arrived(app, live, cl, sa, sel, th)
-	if measure || arrived || sa.content_h <= 1.0 || c.laid_w != cl.w || c.laid_inset != cl.reply_inset || c.laid_sm != cl.sm {
+	if measure || arrived || sa.content_h <= 1.0 || c.laid_w != cl.w || c.laid_inset != cl.reply_inset || c.laid_sm != cl.sm || c.laid_fonts != text_fonts_gen() {
 		sa.content_h = measure_chat_content_height(app, a, live, cl.w, cl.sm, th, cl.split, cl.reply_inset, c, cl.table_wide)
+		c.laid_fonts = text_fonts_gen()
 		c.laid_w, c.laid_inset, c.laid_sm = c.slide ? 0 : cl.w, cl.reply_inset, cl.sm // measured again when it has stopped
 	}
 	max_off := max(0.0, sa.content_h - vp_h)

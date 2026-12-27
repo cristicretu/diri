@@ -587,11 +587,11 @@ home_draft_draw_row :: proc(dl: ^Draw_List, sg: ^Sidebar_Geom, ri: int, app: ^Ap
 	lid := sel ? model_current(app).logo_id : model_spec_by_id(string(d.model_buf[:d.model_len])).logo_id
 	sel_logo := skin_selection_fg(th, true, Color{1, 1, 1, 1})
 	sel_logo[3] = 0.92
-	logo_col := sel_invert ? sel_logo : agent_logo_tint(lid, th)
-	if !sel_classic do logo_col[3] *= 0.45
-	draw_agent_logo(dl, lid, rr.x + 16, mid, 12.5, logo_col)
 	p_th := blades_panel_theme(th)
 	pth := &p_th
+	ink := row_ink_for(pth, sel) // row_ink.odin
+	logo_col := sel_invert ? sel_logo : row_ink(&ink, dim(agent_logo_tint(lid, pth), sel_classic ? 1 : 0.45))
+	draw_agent_logo(dl, lid, rr.x + 16, mid, 12.5, logo_col)
 	typed := d.text_len > 0 || d.att_count > 0
 	tcol := sel_classic ? skin_selection_fg(th, true, th.text) : (typed ? pth.text : pth.text_muted)
 	slot_w: f32 = hov ? 36 : 14 + measure_text(tr(app.locale, .Draft_Label), sm.cap_pt - 1.0, .Regular) + 10

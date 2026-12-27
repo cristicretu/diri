@@ -205,6 +205,8 @@ fam_line_draw :: proc(dl: ^Draw_List, app: ^App_State, live: ^Store_Thread, comp
 		msg_edit_draw_notice(dl, comp_r, bottom, th, mx, my, blocked)
 		return
 	}
+	p_th := blades_panel_theme(th) // skin_blades.odin: it stands on the panel itself
+	th := &p_th
 	box := Rect{comp_r.x + FAM_INSET, bottom - FAM_LINE_GAP - FAM_LINE_H, comp_r.w - FAM_INSET * 2, FAM_LINE_H}
 	if ai := fam_to(app); ai >= 0 {
 		segs := make([dynamic]Fam_Seg, 0, 3, context.temp_allocator)
@@ -263,7 +265,7 @@ fam_line_draw :: proc(dl: ^Draw_List, app: ^App_State, live: ^Store_Thread, comp
 		if len(segs) > 0 do x += draw_text_centered_y(dl, " · ", x, box, FAM_PT, th.text_muted, .Regular)
 		g.tail_r = Rect{x - 4, box.y, tail_w + 8, box.h}
 		h := !blocked && rect_contains(g.tail_r, mx, my)
-		col := th.status_waiting
+		col := skin_panel_tone(th, th.status_waiting)
 		draw_text_ellipsized(dl, tail, x, g.tail_r, box.x + box.w - x, FAM_PT, h ? mln_mix(col, th.text, 0.35) : col, .Regular)
 	}
 }
@@ -278,6 +280,8 @@ fam_ref_agent :: proc(app: ^App_State, f: Fam_Ref) -> int {
 
 // The lines, over the blurred chat. `area` is the chat between the header and the composer's stack.
 fam_lines_draw :: proc(dl: ^Draw_List, app: ^App_State, live: ^Store_Thread, sheet, area: Rect, comp_r: Rect, th: ^Theme, mx, my, dt: f32) -> (anim: bool) {
+	p_th := blades_panel_theme(th) // skin_blades.odin
+	th := &p_th
 	g := &g_fam
 	if live == nil || g.line_r.w <= 0 || g.thread != fam_key(live.id) do g.open = false
 	if !g.open && g.sp.value < 0.01 {
@@ -385,7 +389,7 @@ fam_lines_draw :: proc(dl: ^Draw_List, app: ^App_State, live: ^Store_Thread, she
 		ref.name_r = Rect{x, ref.r.y, nw + 2, ref.r.h}
 		draw_text_ellipsized(dl, it.name, x, r, wide + 1, FAM_PT, col, .Regular)
 		ncol := mln_mix(th.text_muted, th.text_secondary, lit)
-		if it.st == .Asking do ncol = th.status_waiting
+		if it.st == .Asking do ncol = skin_panel_tone(th, th.status_waiting)
 		else if it.st == .Failed do ncol = sub_error_color(th)
 		if end - note_x > 40 do draw_text_ellipsized(dl, fam_note(app, live, it), note_x, r, end - note_x, FAM_PT, ncol, .Regular)
 	}

@@ -63,6 +63,8 @@ Daemon_Client :: struct {
 	pending_splits:     [dynamic]Pending_Split_Req, // agents' panes, in the order asked (agent_panes_tick)
 	pending_tool_tabs:  [dynamic]Pending_Tool_Tab_Req,
 	provisional:        [dynamic]Provisional_Send, // new sessions shown before the daemon has them (send_instant.odin)
+	echoes:             [dynamic]Send_Echo, // follow-ups shown before the daemon has them (send_echo.odin)
+	sent_jid:           string, // journal id of the last prompt sent
 	on_screen:          proc(tid: string) -> bool, // whose older messages to fetch first
 	history_busy:       bool, // a page is on its way (state_tail.odin)
 	history_stuck:      bool, // nothing more to ask before the next state
@@ -104,6 +106,8 @@ daemon_client_destroy :: proc(c: ^Daemon_Client) {
 	events_client_snapshot_destroy(&c.events)
 	for len(c.provisional) > 0 do send_instant_forget(c, c.provisional[0].id)
 	delete(c.provisional)
+	send_echoes_destroy(c)
+	delete(c.sent_jid)
 	c^ = {}
 }
 
@@ -314,9 +318,11 @@ daemon_client_apply_line :: proc(c: ^Daemon_Client, line: string) -> bool {
 	case "state":
 		if sv, ok := obj["state"]; ok {
 			if sobj, is_so := sv.(json.Object); is_so {
+				send_echoes_lift(c) // send_echo.odin
 				client_state_replace(c, sobj) // state_tail.odin
 				store_problems_take(obj) // store_notice.odin
 				send_instant_overlay(c)
+				send_echoes_lay(c)
 				chat_msg_text_epoch_bump()
 				c.has_state = true
 				c.dirty_version += 1
@@ -687,6 +693,10 @@ daemon_client_send_prompt :: proc(c: ^Daemon_Client, thread_id: string, group_id
 	if len(jid) == 0 {
 		jid = journal_new_jid(context.temp_allocator)
 		journal_gui_record_send(c, jid, thread_id, group_idx, model_id, prompt, cwd, attachments, remote)
+	}
+	if jid != c.sent_jid {
+		delete(c.sent_jid)
+		c.sent_jid = strings.clone(jid)
 	}
 	sb: strings.Builder
 	strings.builder_init(&sb, context.temp_allocator)

@@ -128,7 +128,7 @@ thread_status_animates :: proc(s: Thread_Status) -> bool {
 
 // Draws the single indicator centered at (cx, cy) inside a ~14 pt slot. Returns true while animating.
 // `scale` sizes the static dots; the working mark is one size everywhere (mark_patterns.odin).
-draw_status_indicator :: proc(dl: ^Draw_List, status: Thread_Status, cx, cy: f32, th: ^Theme, elapsed_sec: f64, emphasized := false, scale: f32 = 1.0) -> bool {
+draw_status_indicator :: proc(dl: ^Draw_List, status: Thread_Status, cx, cy: f32, th: ^Theme, elapsed_sec: f64, emphasized := false, scale: f32 = 1.0, ink: ^Row_Ink = nil) -> bool {
 	dot :: proc(dl: ^Draw_List, cx, cy, d: f32, c: Color) {
 		draw_rect(dl, Rect{cx - d * 0.5, cy - d * 0.5, d, d}, c, d * 0.5)
 	}
@@ -137,12 +137,12 @@ draw_status_indicator :: proc(dl: ^Draw_List, status: Thread_Status, cx, cy: f32
 	case .Idle:
 		return false
 	case .Working:
-		draw_working_mark(dl, cx, cy, elapsed_sec, emphasized ? th.text : th.text_secondary)
+		draw_working_mark(dl, cx, cy, elapsed_sec, row_ink(ink, emphasized ? th.text : th.text_secondary))
 		return false // animated by Core Animation, or by frames if it can't be (ca_marks.odin)
 	case .Connecting:
 		c := th.text_muted
 		c[3] *= 0.8
-		draw_working_mark(dl, cx, cy, elapsed_sec, c, 0.55)
+		draw_working_mark(dl, cx, cy, elapsed_sec, row_ink(ink, c), 0.55)
 		return false
 	case .Pending_Approval, .Awaiting_Input, .Plan_Ready:
 		dot(dl, cx, cy, d, th.status_waiting)
@@ -151,7 +151,7 @@ draw_status_indicator :: proc(dl: ^Draw_List, status: Thread_Status, cx, cy: f32
 	case .Completed:
 		dot(dl, cx, cy, d, th.status_active)
 	case .Left_On:
-		draw_left_on_mark(dl, cx, cy, emphasized ? th.text : th.text_secondary, 0)
+		draw_left_on_mark(dl, cx, cy, row_ink(ink, emphasized ? th.text : th.text_secondary), 0)
 	}
 	return false
 }

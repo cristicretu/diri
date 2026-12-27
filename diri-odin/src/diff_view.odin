@@ -1602,7 +1602,7 @@ diff_view_draw :: proc(dl: ^Draw_List, th: ^Theme, app: ^App_State, pane: Rect, 
 		w := measure_text(lbl, 12.0, .Regular) + 22
 		v.send_r = Rect{rx - w, tb.y + (tb.h - 26) * 0.5, w, 26}
 		hov := !blocked && rect_contains(v.send_r, mx, my)
-		if skin_draw_button(dl, v.send_r, 13, th, .Primary, hov, false, app.elapsed_sec) {
+		if skin_draw_button(dl, v.send_r, 13, th, .Primary, hov, false, 1.0) {
 			draw_text_center(dl, lbl, v.send_r, 12.0, skin_primary_btn_fg(th), .Regular)
 		} else {
 			draw_rect(dl, v.send_r, hov ? Color{th.primary_bg[0], th.primary_bg[1], th.primary_bg[2], 0.9} : th.primary_bg, 13)

@@ -312,7 +312,7 @@ draw_act_btn :: proc(dl: ^Draw_List, r: Rect, act: Msg_Action, mi: int, alpha: f
 			else do draw_rect(dl, r, fade(th.hover_fill, alpha), 7.0)
 		}
 	} else if hov {
-		if !skin_draw_button(dl, r, 6.0, th, .Toolbar_Icon, true, false, -1.0) {
+		if skin_on_panel(th) || !skin_draw_button(dl, r, 6.0, th, .Toolbar_Icon, true, false, -1.0) { // a paler button would take the white icon's ground
 			draw_rect(dl, r, fade(th.hover_fill, alpha), 7.0)
 		}
 	}
@@ -378,6 +378,8 @@ msg_actions_user_row :: proc(dl: ^Draw_List, app: ^App_State, live: ^Store_Threa
 		edit_r := sp.id != .Default ? min(8.0, sp.card_radius) : f32(18.0)
 		draw_rect(dl, rect_inset(bubble, -2.0), Color{0, 0, 0, 0}, edit_r, th.focus_ring, 1.5)
 	}
+	p_th := blades_panel_theme(th) // skin_blades.odin
+	th := &p_th
 	acts: [8]Msg_Action
 	n := msg_actions_for(m, mi, len(live.messages), thread_working(live), false, a.git_ok, &acts)
 	row := Rect{bubble.x + bubble.w - 260, bubble.y + bubble.h + 2, 260, MSG_ACT_BTN}
@@ -411,6 +413,8 @@ msg_actions_assistant_row :: proc(dl: ^Draw_List, app: ^App_State, live: ^Store_
 	grp_live := group_live_idx(live)
 	streaming := (live.running && mi == grp_live) || m.mention.pending
 	if streaming || mi == len(live.messages) - 1 && chat_notice_headed(live) do return // chat_notice.odin: a line stands there; the logo's tip has the time
+	p_th := blades_panel_theme(th) // skin_blades.odin
+	th := &p_th
 	acts: [8]Msg_Action
 	has_text := reply_run_has_text(live.messages[:], mi, live.id, live.model_id, grp_live)
 	n := msg_actions_for(m, mi, len(live.messages), thread_working(live), streaming, a.git_ok, &acts, has_text)

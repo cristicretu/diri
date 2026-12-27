@@ -241,8 +241,12 @@ sched_page_draw :: proc(dl: ^Draw_List, app: ^App_State, sheet: Rect, top: f32, 
 	pad: f32 = sheet.w < 560 ? 20 : 32
 	w := min(SCHED_PAGE_W, sheet.w - pad * 2)
 	x := sheet.x + (sheet.w - w) * 0.5
-	hy := top + 14
-	u.view_r = Rect{sheet.x, top + SCHED_HEAD_H, sheet.w, max(0, sheet.y + sheet.h - top - SCHED_HEAD_H)}
+	pg := skin_page_rect(Rect{sheet.x, top, sheet.w, max(0, sheet.y + sheet.h - top)}) // skin_blades.odin
+	skin_draw_page(dl, pg, th)
+	page_th := skin_page_theme(th)
+	th := &page_th
+	hy := pg.y + 14
+	u.view_r = Rect{pg.x, pg.y + SCHED_HEAD_H, pg.w, max(0, pg.h - SCHED_HEAD_H)}
 
 	si := u.page == .Detail ? sched_ui_find(sched_ui_page_id()) : -1
 	if u.page == .Detail && si < 0 && u.loaded && app.elapsed_sec >= u.wait_until do u.page = .List // deleted

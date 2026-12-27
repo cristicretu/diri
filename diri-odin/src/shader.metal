@@ -461,7 +461,7 @@ static inline float4 blades(float2 local, float2 hs, float2 uv, float4 color, fl
         float2 b = float2((n.x - 0.56) / 0.21, (v - 0.40) / 0.23);
         float2 d = float2((n.x - 0.92) / 0.15, (v - 0.27) / 0.20);
         float glow = saturate(exp(-dot(a, a)) + 0.8 * exp(-dot(b, b)) + 0.8 * exp(-dot(d, d)));
-        c = mix(c * 0.95, color.rgb * 1.13, 0.75 * glow);
+        c = mix(c * 0.95, color.rgb * 1.06, 0.75 * glow); // no brighter: white words lie on it, and need 3 to 1
         // Wide light sweeps, sharp on their outer side.
         float r1 = length(float2(p.x - 0.62 * sz.x, p.y - 1.30 * sz.y)) / max(sz.y, 1.0);
         float r2 = length(float2(p.x - 0.18 * sz.x, p.y + 0.55 * sz.y)) / max(sz.y, 1.0);
@@ -622,12 +622,8 @@ static inline float4 blades(float2 local, float2 hs, float2 uv, float4 color, fl
     return float4(saturate(c), 1.0) * (cover * color.a);
 }
 // ── end of blades ──
-vertex VSOut diri_vs(
-    uint vid [[vertex_id]],
-    uint iid [[instance_id]],
-    constant DiriQuad *quads [[buffer(0)]],
-    constant Uniforms &u [[buffer(1)]]
-) {
+// cut: the part of the window (x0, y0, x1, y1, in points) this draw may touch.
+static inline VSOut quad_vertex(uint vid, uint iid, constant DiriQuad *quads, constant Uniforms &u, float4 cut) {
     DiriQuad q = quads[iid];
     float2 corners[4] = {
         float2(0.0, 0.0),
@@ -701,6 +697,7 @@ vertex VSOut diri_vs(
         pos = float2(q.x - pad, q.y - pad) + c * float2(q.w + pad * 2.0, q.h + pad * 2.0);
     }
     float2 center = float2(q.x + q.w * 0.5, q.y + q.h * 0.5);
+    pos = clamp(pos, cut.xy, cut.zw);
 
     float2 ndc;
     ndc.x = ((pos.x - u.origin.x) / u.viewport.x) * 2.0 - 1.0;
@@ -742,6 +739,48 @@ vertex VSOut diri_vs(
     }
     return out;
 }
+
+vertex VSOut diri_vs(
+    uint vid [[vertex_id]],
+    uint iid [[instance_id]],
+    constant DiriQuad *quads [[buffer(0)]],
+    constant Uniforms &u [[buffer(1)]]
+) {
+    return quad_vertex(vid, iid, quads, u, float4(-1e9, -1e9, 1e9, 1e9));
+}
+
+// One part of a large quad (big_quads.inc.m).
+vertex VSOut diri_vs_cut(
+    uint vid [[vertex_id]],
+    uint iid [[instance_id]],
+    constant DiriQuad *quads [[buffer(0)]],
+    constant Uniforms &u [[buffer(1)]],
+    constant float4 &cut [[buffer(2)]]
+) {
+    return quad_vertex(vid, iid, quads, u, cut);
+}
+
+// The inside of a large plain rect: one colour, nothing to work out per pixel.
+struct SolidOut {
+    float4 position [[position]];
+    float4 color [[flat]];
+};
+vertex SolidOut diri_vs_solid(
+    uint vid [[vertex_id]],
+    uint iid [[instance_id]],
+    constant DiriQuad *quads [[buffer(0)]],
+    constant Uniforms &u [[buffer(1)]],
+    constant float4 &cut [[buffer(2)]]
+) {
+    float2 pos = mix(cut.xy, cut.zw, float2(float(vid & 1), float(vid >> 1)));
+    float2 n = (pos - u.origin) / u.viewport;
+    SolidOut out;
+    out.position = float4(n.x * 2.0 - 1.0, 1.0 - n.y * 2.0, 0.0, 1.0);
+    float a = quads[iid].a;
+    out.color = float4(quads[iid].r * a, quads[iid].g * a, quads[iid].b * a, a);
+    return out;
+}
+fragment float4 diri_fs_solid(SolidOut in [[stage_in]]) { return in.color; }
 
 // ink = light-ink share from the vertex shader in dis_p.z.
 static inline float ink_cov(float4 t, float ink) { return mix(t.r, t.g, ink); }
@@ -927,6 +966,10 @@ static inline float4 ios6_shade(float mode, float param, float2 local, float2 hs
     float a = mix(color.a, 1.0, rim_in * 0.9) * cov;
     return float4(rgb * a, a);
 }
+
+// A pipeline made for one kind of quad (big_quads.inc.m) has it here, and the compiler leaves out the rest.
+constant float ONLY_KIND [[function_constant(0)]];
+constant bool HAS_ONLY_KIND = is_function_constant_defined(ONLY_KIND);
 
 static inline float4 diri_shade(
     VSOut in,
@@ -2181,6 +2224,7 @@ fragment float4 diri_fs(
     texture2d<float> zoom_tex [[texture(4)]],
     sampler zoom_samp [[sampler(2)]]
 ) {
+    if (HAS_ONLY_KIND) in.kind = ONLY_KIND;
     float4 c = diri_shade(in, atlas, samp, img_atlas, img_samp, snap_tex, video_tex, zoom_tex, zoom_samp);
     if (in.fade.z > 0.0) {
         float y = in.screen_pos.y;

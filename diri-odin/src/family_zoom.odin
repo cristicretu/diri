@@ -209,7 +209,7 @@ fam_zoom_title :: proc(dl: ^Draw_List, q0: i32, to: Rect, th: ^Theme) {
 	e := 1 - (1 - p) * (1 - p)
 	pt := z.name_pt + (13 - z.name_pt) * e
 	r := Rect{f.x + (to.x - f.x) * e, f.y + (to.y - f.y) * e, max(f.w, to.w) + 20, f.h + (to.h - f.h) * e}
-	col := th.text
+	col := skin_title_fg(th, skin_titlebar_fg(th, th.text))
 	col[3] *= 1 - a
 	draw_text_ellipsized(dl, string(z.name[:z.name_len]), r.x, r, r.w, pt, col, .Medium)
 }
@@ -250,10 +250,42 @@ fam_undraw :: proc(dl: ^Draw_List, q0: i32) {
 	composer_blur_undraw(q0) // composer_blur.odin
 }
 
+@(private = "file")
+Fam_Step :: struct {
+	label: string,
+	meta:  Step_Meta,
+}
+
+// Steps in a row, as the chat shows its own: under a skin on the pile's cards (turn_open_draw), otherwise
+// lines on the page.
+@(private = "file")
+fam_steps_draw :: proc(dl: ^Draw_List, steps: []Fam_Step, x, y, w: f32, vp: Rect, th: ^Theme) -> f32 {
+	cards := theme_skin(th).chrome_material != .Flat
+	b_th := blades_box_theme(th)
+	row: f32 = cards ? TP_FOOT_H : 24
+	tp_r := skin_surface_radius(th, 2, TP_R)
+	quiet := mix_rgb(surface_color(th, 2), surface_color(th, 1), 0.22, 1)
+	// From the last to the first: each card lies on the one after it.
+	#reverse for s, i in steps {
+		r := Rect{x, y + f32(i) * row, w, row}
+		if r.y > vp.y + vp.h || r.y + r.h < vp.y do continue
+		if cards {
+			up := min(2 * tp_r, r.y - y)
+			draw_rect(dl, Rect{x - TP_OUT, r.y - up, w + 2 * TP_OUT, row + up}, quiet, tp_r, b_th.border, 1)
+		}
+		icon, bad := wl_step_icon(s.meta, s.label)
+		draw_ui_icon(dl, icon, x + 6, r.y + row * 0.5, 11, bad ? sub_error_color(&b_th) : b_th.text_muted)
+		draw_text_ellipsized(dl, s.label, x + 20, Rect{x + 20, r.y, w - 20, row}, w - 20, 13, b_th.text_secondary)
+	}
+	return f32(len(steps)) * row
+}
+
 // Over the chat's own quads, which are let go: what the subagent did and what it said.
 fam_page_draw :: proc(dl: ^Draw_List, app: ^App_State, live: ^Store_Thread, q0: i32, vp: Rect, col_x, col_w: f32, th: ^Theme, mx, my: f32, blocked: bool, dt: f32) -> (anim: bool) {
 	g := &g_fam_page
 	if !fam_page_on(app) do return false
+	p_th := blades_panel_theme(th) // skin_blades.odin
+	th := &p_th
 	fam_undraw(dl, q0)
 	drawn_hits_forget(app) // nor can it be pressed
 	r := fam_sub_row(live, Fam_Item{agent = -1, mi = g.mi, ri = g.ri})
@@ -265,35 +297,28 @@ fam_page_draw :: proc(dl: ^Draw_List, app: ^App_State, live: ^Store_Thread, q0: 
 	old_fade := scroll_fade_push(dl, vp, scroll_shown(&g.scroll), g.scroll.content_h)
 	y := vp.y + 18 - scroll_shown(&g.scroll)
 	top := y
-	step :: proc(dl: ^Draw_List, label: string, meta: Step_Meta, x: f32, y: ^f32, w: f32, vp: Rect, th: ^Theme) {
-		if y^ + 24 > vp.y && y^ < vp.y + vp.h {
-			icon, bad := wl_step_icon(meta, label)
-			draw_ui_icon(dl, icon, x + 6, y^ + 12, 11, bad ? sub_error_color(th) : th.text_muted)
-			draw_text_ellipsized(dl, label, x + 20, Rect{x + 20, y^, w - 20, 24}, w - 20, 13, th.text_secondary)
-		}
-		y^ += 24
-	}
 	// Its steps, with what it wrote between them.
+	steps := make([dynamic]Fam_Step, 0, 16, context.temp_allocator) // one after another, nothing said between
 	ni := 0
-	stepped := false // the last thing drawn is a step
 	for k in 0 ..= len(r.children) {
 		for ; ni < len(r.notes) && r.notes[ni].at <= k; ni += 1 {
 			n := r.notes[ni]
 			if n.thinking {
-				buf: [160]u8
-				step(dl, subagent_summary_line(n.text, buf[:]), Step_Meta{kind = .Thinking}, x, &y, w, vp, th)
-				stepped = true
+				buf := make([]u8, 160, context.temp_allocator)
+				append(&steps, Fam_Step{subagent_summary_line(n.text, buf), Step_Meta{kind = .Thinking}})
 				continue
 			}
+			stepped := len(steps) > 0
+			y += fam_steps_draw(dl, steps[:], x, y, w, vp, th)
+			clear(&steps)
 			if y > top do y += stepped ? 10 : 14
 			y += words_layout_or_draw_metal(dl, n.text, false, x, y, w, sm, th, false, tr(app.locale, .Copy_Code), tr(app.locale, .Copied_Code), mx, my, blocked, nil, nil)
 			y += 10
-			stepped = false
 		}
 		if k == len(r.children) do break
-		step(dl, r.children[k], Step_Meta{kind = step_kind_guess(r.children[k])}, x, &y, w, vp, th)
-		stepped = true
+		append(&steps, Fam_Step{r.children[k], Step_Meta{kind = step_kind_guess(r.children[k])}})
 	}
+	y += fam_steps_draw(dl, steps[:], x, y, w, vp, th)
 	if len(strings.trim_space(r.report)) > 0 {
 		if y > top do y += 14
 		y += words_layout_or_draw_metal(dl, r.report, false, x, y, w, sm, th, false, tr(app.locale, .Copy_Code), tr(app.locale, .Copied_Code), mx, my, blocked, nil, nil)
@@ -329,15 +354,18 @@ fam_page_header :: proc(dl: ^Draw_List, app: ^App_State, live: ^Store_Thread, q0
 	g.back_r = Rect{x - 6, y + (h - 28) * 0.5, pw + 12, 28}
 	hov := !blocked && rect_contains(g.back_r, mx, my)
 	if hov do draw_rect(dl, g.back_r, th.hover_fill, 7)
-	draw_text_ellipsized(dl, parent, x, box, pw + 2, 13, hov ? th.text : th.text_secondary, .Regular)
+	ink := skin_titlebar_fg(th, th.text) // as breadcrumb.odin's
+	dark_bar := skin_toolbar_has_dark_bg(th)
+	draw_text_ellipsized(dl, parent, x, box, pw + 2, 13, hov || dark_bar ? ink : th.text_secondary, .Regular)
 	tx := x + pw + 10
-	draw_text_centered_y(dl, "/", tx, Rect{tx, y, 10, h}, 13, th.text_muted, .Regular)
+	draw_text_centered_y(dl, "/", tx, Rect{tx, y, 10, h}, 13, dark_bar ? ink : th.text_muted, .Regular)
 	tx += 14
 	title := subagent_title(r)
-	tw := min(measure_text(title, 13, .Medium), max(0, right - tx))
+	style := bc_style(.Current)
+	tw := min(measure_text(title, 13, style), max(0, right - tx))
 	title_r = Rect{tx, y + (h - 28) * 0.5, tw + 2, 28}
 	g.title_r = title_r
-	draw_text_ellipsized(dl, title, tx, title_r, tw + 2, 13, th.text, .Medium)
+	bc_draw_title(dl, title, tx, title_r, tw + 2, 13, style, th) // breadcrumb.odin
 	return
 }
 

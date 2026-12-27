@@ -719,7 +719,7 @@ remote_palette_draw_row :: proc(dl: ^Draw_List, app: ^App_State, e: Cmd_Entry, i
 // Server glyph on remote rows, tinted by the link state; the word "offline" only when the host is
 // unreachable (the only state the user must act on). Host, state and ssh's own error live in the
 // glyph's tooltip. Draws right-aligned ending at `right`; returns the width used (0 for local rows).
-remote_row_badge :: proc(dl: ^Draw_List, app: ^App_State, idx: int, r: Rect, right: f32, th: ^Theme, sm: Size_Metrics, hov := false) -> f32 {
+remote_row_badge :: proc(dl: ^Draw_List, app: ^App_State, idx: int, r: Rect, right: f32, th: ^Theme, sm: Size_Metrics, hov := false, ink: ^Row_Ink = nil) -> f32 {
 	host := remote_row_host(&app.agents[idx])
 	if len(host) == 0 do return 0
 	st := remote_host_state(host)
@@ -727,6 +727,7 @@ remote_row_badge :: proc(dl: ^Draw_List, app: ^App_State, idx: int, r: Rect, rig
 	mid := r.y + r.h * 0.5
 	col := remote_state_color(st, th)
 	if remote_state_quiet(st) do col[3] *= 0.8
+	col = row_ink(ink, col)
 	if st == .Offline {
 		lbl := rtr(app.locale, .Offline)
 		pt := sm.cap_pt - 0.5
@@ -856,7 +857,9 @@ remote_machine_chip_draw :: proc(dl: ^Draw_List, app: ^App_State, r: Rect, hov: 
 	hi := ckm_host()
 	open := g_ckm.menu == .Machine && behavior_is_open(&app.beh, ID_CHECKOUT_MENU)
 	on := hov || open
-	draw_rect(dl, r, on ? th.hover_fill : Color{0, 0, 0, 0}, r.h * 0.5, on ? th.border_strong : th.border, 1.0)
+	skinned := skin_draw_button(dl, r, r.h * 0.5, th, .Secondary, hov, open, -1.0)
+	if !skinned do draw_rect(dl, r, on ? th.hover_fill : Color{0, 0, 0, 0}, r.h * 0.5, on ? th.border_strong : th.border, 1.0)
+	on |= skinned // the ink of the project and branch chips beside it
 	ic := on ? th.text_secondary : th.text_muted
 	tip_s := rtr(app.locale, .Run_On)
 	if hi >= 0 {

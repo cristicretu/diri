@@ -735,7 +735,7 @@ subagents_draw :: proc(
 }
 
 sub_error_color :: proc(th: ^Theme) -> Color {
-	return th.dark ? rgba_hex(0xF87171) : rgba_hex(0xDC2626)
+	return th.dark ? rgba_hex(0xF87171) : skin_panel_tone(th, rgba_hex(0xDC2626)) // skin_blades.odin
 }
 
 SUB_TITLE_MAX :: 60 // a longer description is the start of a prompt

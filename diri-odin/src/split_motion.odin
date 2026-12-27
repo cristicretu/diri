@@ -524,9 +524,10 @@ split_draw_mark :: proc(dl: ^Draw_List, app: ^App_State, ai: int, cx, cy: f32, t
 		w := measure_text(s, 14, .Medium)
 		draw_text(dl, s, cx - w * 0.5, cy + 5, 14, c, .Medium)
 	}
+	on_band := blades_panel_theme(th) // skin_blades.odin
 	#partial switch resolve_agent_status(&app.agents[ai]) {
-	case .Pending_Approval, .Awaiting_Input, .Plan_Ready: mark(dl, "?", cx, cy, th.status_waiting)
-	case .Failed:    mark(dl, "!", cx, cy, skin_danger(TOOLBAR_DEL))
+	case .Pending_Approval, .Awaiting_Input, .Plan_Ready: mark(dl, "?", cx, cy, skin_panel_tone(&on_band, th.status_waiting, true))
+	case .Failed:    mark(dl, "!", cx, cy, skin_panel_tone(&on_band, skin_danger(TOOLBAR_DEL), true))
 	case .Completed: draw_rect(dl, Rect{cx - 3.5, cy - 3.5, 7, 7}, color, 3.5)
 	case .Working, .Connecting: draw_working_mark(dl, cx, cy, app.elapsed_sec, color)
 	case .Left_On: draw_left_on_mark(dl, cx, cy, color, 0)

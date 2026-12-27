@@ -313,11 +313,18 @@ composer_blur_veil :: proc(dl: ^Draw_List, sheet: Rect, k: f32, th: ^Theme, part
 	bg := composer_blur_bg_rgb(th)
 	if k <= 0.002 || sheet.w < 2 || sheet.h < 2 do return
 	if skin_is_blades(th) {
-		blades_draw_panel(dl, p, th, 0.95 * k)
+		w, h := blades_window()
+		edge := p.x + p.w > w - skin_frame_right(w) - 16
+		if edge do p.w = w - p.x // up to the blade on the right, which goes over it again
+		old := dl.clip
+		if edge do dl.clip = {} // the pane stops short of the blade's bow
+		defer dl.clip = old
+		defer if edge do skin_draw_frame_right(dl, w, h, th)
+		blades_draw_panel(dl, p, th, k, 0.85) // nothing blurs here: no words behind the names, and a ground white reads on
 		return
 	}
 	if !composer_blur_enabled() || g_composer_blur_count >= COMPOSER_BLUR_MAX {
-		draw_rect(dl, Rect{p.x + 1, p.y + 1, p.w - 2, p.h - 2}, {bg[0], bg[1], bg[2], 0.9 * k}, part.w > 0 ? 0 : 13)
+		draw_rect(dl, Rect{p.x + 1, p.y + 1, p.w - 2, p.h - 2}, {bg[0], bg[1], bg[2], (theme_skin(th).opaque_window ? 0.98 : 0.9) * k}, part.w > 0 ? 0 : 13)
 		return
 	}
 	r := [4]f32{p.x, p.y, p.w, p.h}
@@ -330,9 +337,11 @@ composer_blur_veil :: proc(dl: ^Draw_List, sheet: Rect, k: f32, th: ^Theme, part
 }
 
 // True when `r` overlaps any active composer blur strip (prevents Core Animation marks from floating
-// sharply above the blurred bottom band).
-composer_blur_covers_rect :: proc(r: Rect) -> bool {
+// sharply above the blurred bottom band). What is drawn from quad `from` on: a strip goes in after its
+// chat's last quad, so a control drawn later than that is over it.
+composer_blur_covers_rect :: proc(r: Rect, from: i32 = 0) -> bool {
 	for i in 0 ..< g_composer_blur_count {
+		if from > g_composer_blur_regions[i].q1 do continue
 		d := g_composer_blur_regions[i].draw
 		if r.x + r.w > d[0] && r.x < d[0] + d[2] && r.y + r.h > d[1] && r.y < d[1] + d[3] {
 			return true

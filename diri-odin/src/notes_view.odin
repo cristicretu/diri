@@ -2178,7 +2178,7 @@ draw_note_editor :: proc(
 	body_clip_old := clip_push(dl, body_vp)
 
 	compact_bit: u64 = ed.last_compact ? 1 : 0
-	width_bits := u64(transmute(u32)col_w) | (u64(transmute(u32)ts.body_pt) << 32) ~ (compact_bit << 63)
+	width_bits := u64(transmute(u32)col_w) | (u64(transmute(u32)ts.body_pt) << 32) ~ (compact_bit << 63) ~ (u64(text_fonts_gen()) * 0x9E3779B97F4A7C15)
 	anim |= scroll_area_step(&ed.scroll, body_vp.h, dt)
 	if !ed.editing_title {
 		untitled := note_title_is_default(ed.doc.title)

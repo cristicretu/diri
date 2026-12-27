@@ -251,7 +251,9 @@ host_message :: proc(kind: Plugin_Msg, body: []u8) {
 		js(.Init, budget = PLUGIN_LOAD_MS)
 		h.ready = true
 	case .State:
+		fonts := h.state.fonts
 		h.state = wire_get(&r, Plugin_State)
+		if h.state.fonts != fonts do clear(&h.widths) // measured again as they are asked for
 		host_hover(&r)
 		h.have = true
 	case .Click:

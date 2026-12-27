@@ -3125,6 +3125,7 @@ static DiriUniforms diri_uniforms(float logical_w, float logical_h, float sc) {
     return u;
 }
 
+bool diri_metal_build_cached_psos(id<MTLDevice> dev, const char *tag, const unsigned char *metallib_bytes, unsigned int metallib_len, MTLRenderPipelineDescriptor * const *descs, id<MTLRenderPipelineState> __strong *out_psos, int count);
 static void bind_quad_pipeline(id<MTLRenderCommandEncoder> enc, id<MTLBuffer> quad_buf, const DiriUniforms *uniforms, id<MTLTexture> vtex) {
     [enc setRenderPipelineState:g_pipeline];
     [enc setVertexBuffer:quad_buf offset:0 atIndex:0];
@@ -3139,13 +3140,7 @@ static void bind_quad_pipeline(id<MTLRenderCommandEncoder> enc, id<MTLBuffer> qu
     [enc setFragmentSamplerState:(g_zoom_sampler ? g_zoom_sampler : g_img_sampler) atIndex:2];
 }
 
-static inline void draw_quad_span(id<MTLRenderCommandEncoder> enc, int32_t from, int32_t to) {
-    if (to <= from) return;
-    [enc drawPrimitives:MTLPrimitiveTypeTriangleStrip
-            vertexStart:0 vertexCount:4
-          instanceCount:(NSUInteger)(to - from)
-           baseInstance:(NSUInteger)from];
-}
+#include "big_quads.inc.m"
 
 // The app's quads into `target`, then whatever `over` adds in the same pass.
 static void encode_quads(id<MTLCommandBuffer> cb, id<MTLTexture> target, MTLClearColor clear, id<MTLBuffer> quad_buf, int32_t quad_count, float logical_w, float logical_h, float sc, void (^over)(id<MTLRenderCommandEncoder>)) {
@@ -3181,6 +3176,14 @@ static void encode_quads(id<MTLCommandBuffer> cb, id<MTLTexture> target, MTLClea
                                               snap_tex, vid_tex, zoom_tex, zoom_samp,
                                               clear, logical_w, logical_h, sc, g_dark_chrome);
     }
+
+    int32_t soft[16][2], soft_n = 0;
+    bool soft_fits = blur_n <= 16;
+    for (int32_t i = 0; i < blur_n && soft_fits; i++) {
+        const DiriComposerBlurRegion *r = diri_cblur_region(i);
+        if (r) { soft[soft_n][0] = r->q0; soft[soft_n++][1] = r->q1; }
+    }
+    big_plan((const DiriQuad *)[quad_buf contents], soft_fits ? quad_count : 0, target.width, target.height, sc, soft, soft_n);
 
     MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor];
     rp.colorAttachments[0].texture = target;
@@ -4485,6 +4488,7 @@ bool diri_os_headless_init(float backing_scale, float ui_zoom) {
     g_headless_images_inline = true;
     g_ui_zoom = g_target_ui_zoom = (ui_zoom > 0.0f ? ui_zoom : 1.0f);
     set_backing_scale((backing_scale > 0.0f ? backing_scale : 2.0f) * g_ui_zoom);
+    if (!g_big_pso[0] && g_big_lib) big_prepare(g_device, g_big_lib, g_big_desc, true); // no run loop to hand them over
     return g_device != nil && g_pipeline != nil;
 }
 
@@ -4882,7 +4886,7 @@ static void setup_metal(void) {
 
     MTLRenderPipelineDescriptor *pd = [[MTLRenderPipelineDescriptor alloc] init];
     pd.vertexFunction = [lib newFunctionWithName:@"diri_vs"];
-    pd.fragmentFunction = [lib newFunctionWithName:@"diri_fs"];
+    pd.fragmentFunction = [lib newFunctionWithName:@"diri_fs" constantValues:[[MTLFunctionConstantValues alloc] init] error:nil]; // every kind
     pd.colorAttachments[0].pixelFormat = MTLPixelFormatBGRA8Unorm;
     pd.colorAttachments[0].blendingEnabled = YES;
     pd.colorAttachments[0].rgbBlendOperation = MTLBlendOperationAdd;
@@ -4896,6 +4900,12 @@ static void setup_metal(void) {
     id<MTLRenderPipelineState> main_psos[1] = { nil };
     (void)diri_metal_build_cached_psos(g_device, "pso", DIRI_SHADER_METALLIB, DIRI_SHADER_METALLIB_LEN, main_descs, main_psos, 1);
     g_pipeline = main_psos[0];
+    g_big_lib = lib;
+    g_big_desc = pd;
+
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        @autoreleasepool { big_prepare(g_device, lib, pd, false); }
+    });
 
     // Prewarm composer-blur & liquid-glass PSOs off the main thread using disk MTLBinaryArchives
     // so Frame 1 never blocks on synchronous AGX shader compilation.
@@ -5221,6 +5231,8 @@ static void mark_build(CALayer *box, const DiriMark *m, float z) {
 }
 
 static NSMutableDictionary<NSNumber *, CALayer *> *g_sprite_layers = nil; // key -> container
+@class DiriMarkLayer;
+static NSMutableArray<DiriMarkLayer *> *g_film_layers; // film_layers.inc.m
 
 static void marks_host_ready(NSView *v) {
     if (!g_marks_host || g_marks_host.superlayer != v.layer) {
@@ -5230,6 +5242,7 @@ static void marks_host_ready(NSView *v) {
         g_marks_host.zPosition = 1;
         g_mark_layers = [NSMutableDictionary dictionary];
         g_sprite_layers = [NSMutableDictionary dictionary];
+        g_film_layers = nil;
         [v.layer addSublayer:g_marks_host];
     }
     // The view's layer space is the view's space (top-left for a flipped view). Flip the host only
@@ -5468,6 +5481,8 @@ void diri_os_sprites_set(const DiriSprite *sprites, int32_t n) {
 
 int32_t diri_os_sprites_count(void) { return (int32_t)g_sprite_layers.count; }
 
+#include "film_layers.inc.m"
+
 // Tests: host marks on a real (flipped) DiriMetalView of w x h points that is in no window, or
 // drop it (w <= 0) together with every mark layer.
 void diri_os_marks_test_attach(float w, float h) {
@@ -5475,6 +5490,7 @@ void diri_os_marks_test_attach(float w, float h) {
     g_marks_host = nil;
     g_mark_layers = nil;
     g_sprite_layers = nil;
+    g_film_layers = nil;
     g_marks_test_view = w > 0 ? [[DiriMetalView alloc] initWithFrame:NSMakeRect(0, 0, w, h)] : nil;
 }
 

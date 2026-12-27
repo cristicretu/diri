@@ -363,6 +363,9 @@ when NATIVE_PLATFORM {
 		diri_os_marks_set        :: proc(marks: [^]Ca_Mark_Out, n: i32) ---
 		diri_os_sprites_set :: proc(sprites: [^]Ca_Sprite_Out, n: i32) --- // ca_sprites.odin
 		diri_os_sprites_count :: proc() -> i32 ---
+		diri_os_film_ready :: proc(look: u64) -> bool --- // ca_film.odin
+		diri_os_film_make :: proc(look: u64, quads: [^]Quad, n, w, h, steps: i32) -> bool ---
+		diri_os_films_set :: proc(films: [^]Film_Out, n: i32) ---
 		diri_os_marks_test_attach :: proc(w, h: f32) ---
 		diri_os_marks_frames     :: proc(out_xywh: [^]f32, out_keys: [^]u64, cap: i32, out_builds: ^i32) -> i32 ---
 		diri_pacing_link_fps       :: proc(needs_frame, want_anim: bool, anim_fps, display_fps: i32, ms_since_input: f64) -> i32 ---
@@ -695,6 +698,13 @@ Draw_List :: struct {
 	cap:   i32,
 	clip:  Rect,
 	fade:  Scroll_Fade, // active scroll-edge mask, stamped like clip (scroll_fade.odin)
+	ink_shadow: bool, // light words get a dark edge: the skin's ground is too light for them alone
+}
+
+INK_SHADOW :: f32(0.45)
+
+ink_shaded :: #force_inline proc(dl: ^Draw_List, c: Color) -> bool {
+	return dl.ink_shadow && min(c[0], c[1], c[2]) > 0.75
 }
 
 // Counts every quad handed to the draw list and each frame's scratch memory, for tests and
@@ -731,6 +741,17 @@ draw_push :: proc(dl: ^Draw_List, q: Quad) {
 	}
 	dl.quads[dl.count] = item
 	dl.count += 1
+}
+
+// One glyph or icon, with the dark edge light ink has where the list asks for it.
+draw_push_ink :: proc(dl: ^Draw_List, q: Quad) {
+	if ink_shaded(dl, {q.r, q.g, q.b, q.a}) {
+		u := q
+		u.x, u.y = q.x + 1, q.y + 1
+		u.r, u.g, u.b, u.a = 0, 0, 0, INK_SHADOW * q.a
+		draw_push(dl, u)
+	}
+	draw_push(dl, q)
 }
 
 draw_image_rect :: proc(
@@ -848,6 +869,14 @@ draw_text :: proc(
 	glyphs: [256]Shaped_Glyph = --- // 8 KB: clearing it cost more than a cached word
 	w: f32 = 0
 	n := diri_os_shape_text(raw_data(text), i32(len(text)), size_pt, i32(style), x, raw_data(glyphs[:]), len(glyphs), &w)
+	if ink_shaded(dl, color) do for g in glyphs[:n] do if g.u0 >= -0.5 {
+		draw_push(dl, Quad{
+			x = x + g.x + 1, y = baseline_y + g.y + 1, w = g.w, h = g.h,
+			a = INK_SHADOW * color[3],
+			kind = 1,
+			u0 = g.u0, v0 = g.v0, u1 = g.u1, v1 = g.v1,
+		})
+	}
 	for i in 0 ..< n {
 		g := glyphs[i]
 		if g.u0 < -0.5 {

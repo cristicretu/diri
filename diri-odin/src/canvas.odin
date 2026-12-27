@@ -1547,14 +1547,19 @@ draw_kind_icon :: proc(dl: ^Draw_List, app: ^App_State, ai: int, cx, cy: f32, th
 		logo_th.dark = true
 		logo_th.text = color
 	}
+	on_band := blades_panel_theme(th) // skin_blades.odin: under that skin the header is on the coloured panel
+	if skin_on_panel(&on_band) do logo_th = on_band
+	tint :: proc(lid: Logo_Kind, th: ^Theme, a: f32) -> Color {
+		return with_alpha(skin_logo_tone(th, agent_logo_tint(lid, th), true), a)
+	}
 	switch row_kind(a) {
 	case .Chat:
 		lid := app.sbg.logo[ai]
 		if lid == .None do lid = .Claude
-		draw_agent_logo(dl, lid, cx, cy, 12.0, with_alpha(agent_logo_tint(lid, &logo_th), color[3]))
+		draw_agent_logo(dl, lid, cx, cy, 12.0, tint(lid, &logo_th, color[3]))
 	case .Terminal:
 		if lid := tui_agent_logo_id(row_term_agent(a)); lid != .None {
-			draw_agent_logo(dl, lid, cx, cy, 12.0, with_alpha(agent_logo_tint(lid, &logo_th), color[3]))
+			draw_agent_logo(dl, lid, cx, cy, 12.0, tint(lid, &logo_th, color[3]))
 		} else {
 			draw_terminal_icon(dl, cx, cy, color, 12.5)
 		}
@@ -1589,6 +1594,7 @@ canvas_label_cache_reset :: proc(c: ^Canvas_State) {
 
 @(private = "file")
 canvas_draw_island_name_cached :: proc(dl: ^Draw_List, is: ^Canvas_Island, name: string, loc: Locale, x, baseline, pt: f32, color: Color) {
+	if ink_shaded(dl, color) do canvas_draw_island_name_cached(dl, is, name, loc, x + 1, baseline + 1, pt, {0, 0, 0, INK_SHADOW * color[3]})
 	c := &g_canvas
 	nh := id_hash(name)
 	if is.name_qlen < 0 || is.name_loc != loc || is.name_hash != nh || int(is.name_qoff + is.name_qlen) > len(c.label_quads) {
@@ -1643,6 +1649,7 @@ canvas_draw_island_name_cached :: proc(dl: ^Draw_List, is: ^Canvas_Island, name:
 @(private = "file")
 canvas_draw_tile_label_cached :: proc(dl: ^Draw_List, t: ^Canvas_Tile, name: string, loc: Locale, x, cy, max_w: f32, color: Color) {
 	if len(name) == 0 || max_w <= 0 do return
+	if ink_shaded(dl, color) do canvas_draw_tile_label_cached(dl, t, name, loc, x + 1, cy + 1, max_w, {0, 0, 0, INK_SHADOW * color[3]})
 	c := &g_canvas
 	h := id_hash(name)
 	// Reuse cached quads when title & locale match and either max_w is unchanged or full title fits.
@@ -1821,19 +1828,20 @@ canvas_draw :: proc(dl: ^Draw_List, app: ^App_State, th: ^Theme, fr: Canvas_Fram
 	}
 	c.vis_frame_no = c.frame_no
 
-	if keep > 0.001 do canvas_draw_dots(dl, th, fr, keep)
-	if keep > 0.001 do canvas_links_draw(dl, app, th, fr, keep) // canvas_links.odin: under the tiles
+	p_th := blades_panel_theme(th) // skin_blades.odin: names, dots and links stand on the panel itself
+	if keep > 0.001 do canvas_draw_dots(dl, &p_th, fr, keep)
+	if keep > 0.001 do canvas_links_draw(dl, app, &p_th, fr, keep) // canvas_links.odin: under the tiles
 	if keep > 0.001 {
 		for ii in 0 ..< c.ni {
 			r, pt := isle_name_rect(app, ii)
 			if r.x > fr.area.x + fr.area.w || r.x + r.w < fr.area.x || r.y > fr.area.y + fr.area.h || r.y + r.h < fr.area.y do continue
 			is := &c.islands[ii]
 			name := is.group >= 0 ? group_label(&app.groups[is.group], app.locale) : tr(app.locale, .No_Project)
-			canvas_draw_island_name_cached(dl, is, name, app.locale, r.x, r.y + pt * 1.05, pt, with_alpha(th.text_secondary, keep))
+			canvas_draw_island_name_cached(dl, is, name, app.locale, r.x, r.y + pt * 1.05, pt, with_alpha(p_th.text_secondary, keep))
 			if is.collapsed { // how many sessions it holds, after its name
 				buf: [16]u8
 				cnt := fmt.bprintf(buf[:], "%d", is.count)
-				canvas_text_scaled(dl, cnt, r.x + r.w + pt * 0.5, r.y + pt * 1.05, pt, with_alpha(th.text_muted, keep), .Regular)
+				canvas_text_scaled(dl, cnt, r.x + r.w + pt * 0.5, r.y + pt * 1.05, pt, with_alpha(p_th.text_muted, keep), .Regular)
 			}
 		}
 	}
@@ -1940,9 +1948,10 @@ canvas_draw_over :: proc(dl: ^Draw_List, app: ^App_State, th: ^Theme, blocked: b
 		cy := sr.y - 12
 		if ai == int(c.probe.agent) do c.probe.label_x, c.probe.label_y, c.probe.has_label = sr.x + 19, cy, true
 		if la < 0.004 do continue
-		draw_status_or_kind(dl, app, ai, st, sr.x + 6, cy, th, with_alpha(th.text_muted, la))
+		p_th := blades_panel_theme(th) // skin_blades.odin
+		draw_status_or_kind(dl, app, ai, st, sr.x + 6, cy, &p_th, with_alpha(p_th.text_muted, la))
 		name := agent_title(a, app.locale)
-		canvas_draw_tile_label_cached(dl, t, name, app.locale, sr.x + 19, cy, sr.w - 19, with_alpha(i == sel ? th.text : th.text_secondary, la))
+		canvas_draw_tile_label_cached(dl, t, name, app.locale, sr.x + 19, cy, sr.w - 19, with_alpha(i == sel ? p_th.text : p_th.text_secondary, la))
 	}
 	canvas_draw_lasso(dl, th) // canvas_menu.odin
 }
@@ -2404,7 +2413,7 @@ mini_build :: proc(dl: ^Draw_List, app: ^App_State, th: ^Theme, sm: Size_Metrics
 	a := &app.agents[ai]
 	hdr_y := vp.y + fr.hdr_cy
 	x := vp.x + fr.bc_x // where the session's breadcrumb starts (main.odin's header)
-	if fr.tog_x >= 0 && fr.tog_x + 28 <= vp.w do draw_sidebar_icon(dl, vp.x + fr.tog_x + 14, vp.y + fr.tog_y + 14, th.text_muted, app.sidebar_side == .Right) // the toggle over the sheet
+	if fr.tog_x >= 0 && fr.tog_x + 28 <= vp.w do draw_sidebar_icon(dl, vp.x + fr.tog_x + 14, vp.y + fr.tog_y + 14, blades_panel_theme(th).text_muted, app.sidebar_side == .Right) // the toggle over the sheet
 	draw_kind_icon(dl, app, ai, x + 7, hdr_y, th, th.text) // toolbar.odin: every header leads with its mark
 	x += TOOLBAR_MARK_W
 	m := bc_metrics(app.size_tier)
@@ -2477,6 +2486,8 @@ mini_msg :: proc(dl: ^Draw_List, live: ^Store_Thread, mi: int, col_x, col_w, ins
 		}
 		return att_h + bh + USER_TURN_GAP
 	}
+	p_th := blades_panel_theme(th) // skin_blades.odin: a reply stands on the panel itself
+	th := &p_th
 	rx, rw := col_x + inset, col_w - inset
 	head: Reply_Head
 	spec: Model_Spec

@@ -461,7 +461,7 @@ SKIN_SPECS := [Skin_Id]Skin_Spec {
 		reply_bubble_border = Color{0xA9 / 255.0, 0xAC / 255.0, 0xB4 / 255.0, 1.0},
 		section_top         = Color{0x90 / 255.0, 0x9F / 255.0, 0xAA / 255.0, 1.0},
 		section_bot         = Color{0xB8 / 255.0, 0xC1 / 255.0, 0xC8 / 255.0, 1.0},
-		title_fg            = Color{0x6B / 255.0, 0x72 / 255.0, 0x7C / 255.0, 1.0},
+		title_fg            = Color{0x4B / 255.0, 0x52 / 255.0, 0x5B / 255.0, 1.0},
 		primary_btn_fg      = Color{1.0, 1.0, 1.0, 1.0},
 		primary_btn_etch    = Color{0.06, 0.16, 0.42, 0.65},
 	},
@@ -897,7 +897,7 @@ skin_apply_theme :: proc(th: ^Theme, id: Skin_Id) {
 		th.pressed_fill   = Color{0x4F / 255.0, 0x8A / 255.0, 0xF2 / 255.0, 0x38 / 255.0}
 		th.text           = rgba_hex(0x000000)
 		th.text_secondary = rgba_hex(0x313131)
-		th.text_muted     = rgba_hex(0x5E6168)
+		th.text_muted     = rgba_hex(0x51545B)
 		th.primary_bg     = rgba_hex(0x2260DD)
 		th.primary_fg     = rgba_hex(0xFFFFFF)
 		th.focus_ring     = sp.focus_halo
@@ -1098,6 +1098,64 @@ skin_draw_user_bubble :: proc(dl: ^Draw_List, r: Rect, th: ^Theme) -> bool {
 		draw_rect(dl, rect_inset(r, 1.0), Color{}, max(0, rad - 1.0), Color{1, 1, 1, 0.85}, 1.0)
 	}
 	return true
+}
+
+SKIN_WAIT_FILL :: f32(0.5) // how much of a message's colour one that isn't sent yet has
+
+// A message that waits to be sent (queue_chat.odin): the skin's own, half there. Its dashes are the
+// caller's. False where it is only the dashes.
+skin_draw_waiting_bubble :: proc(dl: ^Draw_List, r: Rect, th: ^Theme) -> bool {
+	sp := theme_skin(th)
+	if sp.id == .Default do return false
+	fill, none := sp.user_bubble_bg, Color{}
+	fill[3] *= SKIN_WAIT_FILL
+	rad := skin_bubble_radius(th, 0)
+	if sp.bubble_style == .Balloon {
+		skin_draw_ios6(dl, r, IOS6_BALLOON, 2.0, fill, sp.user_bubble_border, rad, 1.0) // no tail: nobody has said it yet
+		return true
+	}
+	draw_rect(dl, r, fill, rad, none, 0)
+	if sp.chrome_material == .Aero_Glass && r.w > 6 && r.h > 6 {
+		draw_rect(dl, rect_inset(r, 1.0), none, max(0, rad - 1.0), Color{1, 1, 1, 0.85}, 1.0)
+	}
+	return true
+}
+
+// Its dashes: the hue of a message's border, as dark (or light) as it takes to see them both on the
+// chat and on the fill.
+skin_waiting_edge :: proc(th: ^Theme) -> Color {
+	sp := theme_skin(th)
+	ground := surface_color(th, 1)
+	fill := sp.user_bubble_bg
+	fill[3] *= SKIN_WAIT_FILL
+	fill = color_over(fill, ground)
+	h, c, l := color_hue_chroma(sp.user_bubble_border)
+	edge, _ := contrast_fit(l, c, h, {ground, fill}, 3.6, rel_luminance(th.text) > rel_luminance(fill))
+	return edge
+}
+
+// Its words: quieter than a sent message's where that can still be read on the fill, gloss and all.
+skin_waiting_ink :: proc(th: ^Theme) -> Color {
+	sp := theme_skin(th)
+	if sp.id == .Default do return th.text_secondary
+	fill := sp.user_bubble_bg
+	if sp.bubble_style == .Balloon do fill = mix_rgb(fill, Color{1, 1, 1, 1}, 0.5, fill[3]) // its cap (ios6_shade)
+	for f in ([2]Color{sp.user_bubble_bg, fill}) {
+		c := f
+		c[3] *= SKIN_WAIT_FILL
+		c = color_over(c, surface_color(th, 1))
+		if contrast_ratio(color_over(th.text_secondary, c), c) < 4.5 do return th.text
+	}
+	return th.text_secondary
+}
+
+// The theme for words on the chat itself, and the quietest of its inks that can be read there.
+skin_chat_label :: proc(th: ^Theme) -> (on: Theme, ink: Color) {
+	on = blades_panel_theme(th)
+	if theme_skin(th).id == .Default do return on, on.text_muted
+	ground := surface_color(th, 1)
+	for c in ([2]Color{on.text_muted, on.text_secondary}) do if contrast_ratio(color_over(c, ground), ground) >= 4.5 do return on, c
+	return on, on.text
 }
 
 SKIN_REPLY_PAD_X :: f32(14.0) // how far a reply's balloon reaches past its words
@@ -1714,10 +1772,12 @@ skin_draw_button :: proc(
 	kind: Skin_Button_Kind,
 	hovered: bool = false,
 	pressed: bool = false,
-	pulse_sec: f64 = -1.0,
+	pulse: f32 = -1.0, // how fast a pulsing skin's main button breathes, 1 = its own pace; < 0 not at all
 ) -> bool {
 	sp := theme_skin(th)
 	if sp.button_style == .Flat do return false
+	pulses := kind == .Primary && sp.pulse_primary_btn && pulse > 0
+	q0 := dl.count
 	if sp.button_style == .Blades_Gloss {
 		edge := sp.titlebar_right
 		edge = Color{edge[0] * 0.62, edge[1] * 0.62, edge[2] * 0.62, 1}
@@ -1788,15 +1848,16 @@ skin_draw_button :: proc(
 	if sp.button_style == .Aero_Split {
 		rad := min(radius > 0 ? radius : sp.control_radius, sp.control_radius)
 		variant: f32 = (kind == .Select_Cap) ? 6.0 : 5.0
+		period := 2.0 / max(pulse, 0.01)
 		param: f32
 		switch kind {
 		case .Primary:
 			if pressed {
 				param = 2.0
 			} else if hovered {
-				param = 5.0 + (pulse_sec >= 0 ? f32(0.5 + 0.5 * math.sin(pulse_sec * 3.14159)) : 0.6)
-			} else if sp.pulse_primary_btn && pulse_sec >= 0 {
-				param = 3.0 + f32(0.5 + 0.5 * math.sin(pulse_sec * 3.14159))
+				param = 5.0 + (pulses ? film_breath(film_phase(period)) : 0.6)
+			} else if pulses {
+				param = 3.0 + film_breath(film_phase(period))
 			} else {
 				param = 3.6
 			}
@@ -1813,9 +1874,11 @@ skin_draw_button :: proc(
 			kind = QUAD_SKIN_GEL,
 			u0 = variant, v0 = param, u1 = variant, v1 = param,
 		})
+		if pulses && !pressed do film_record(dl, q0, Film{kind = .Pulse, r = r, period = period, base = hovered ? 5.0 : 3.0})
 		return true
 	}
 	rad := radius > 0 ? radius : r.h * 0.5
+	period := f32(math.TAU / 3.8) / max(pulse, 0.01) // the Jaguar button's 1.65 s
 	// Crisp 1pt Jaguar gel drop shadow beneath pill
 	draw_shadow(dl, r, rad, 2.5, 1.0, Color{0, 0, 0, kind == .Primary ? 0.24 : 0.14})
 	variant: f32
@@ -1823,9 +1886,8 @@ skin_draw_button :: proc(
 	switch kind {
 	case .Primary:
 		variant = 0.0
-		if sp.pulse_primary_btn && pulse_sec >= 0 {
-			// Authentic Jaguar ~1.65s gentle breathing sine wave
-			param = f32(0.5 + 0.5 * math.sin(pulse_sec * 3.8))
+		if pulses {
+			param = film_breath(film_phase(period))
 		} else if pressed {
 			param = 1.0
 		} else if hovered {
@@ -1846,6 +1908,7 @@ skin_draw_button :: proc(
 		kind = QUAD_SKIN_GEL,
 		u0 = variant, v0 = param, u1 = variant, v1 = param,
 	})
+	if pulses do film_record(dl, q0, Film{kind = .Pulse, r = r, period = period})
 	return true
 }
 
@@ -2461,7 +2524,11 @@ skin_draw_hover_row :: proc(dl: ^Draw_List, r: Rect, radius: f32, th: ^Theme, op
 		return true
 	}
 	if sp.selection_style == .Blades_Light {
-		blades_draw_row_light(dl, r, th, (th.text[0] > 0.5 ? f32(0.24) : f32(0.42)) * opacity)
+		if th.text[0] > 0.5 { // on the panel, under light words: a shade, as more light would take the words away
+			draw_rect(dl, r, dim(th.hover_fill, opacity))
+			return true
+		}
+		blades_draw_row_light(dl, r, th, 0.42 * opacity)
 		return true
 	}
 	if sp.selection_style == .Aero_Glass_Row {
@@ -2675,30 +2742,40 @@ skin_has_progress_bar :: #force_inline proc(th: ^Theme) -> bool {
 	return theme_skin(th).progress_style != .Matrix_Dots
 }
 
-// Draws an animated skin indeterminate progress bar (Aqua Barber-Pole, Win95 Marching Blocks, or Win7 Aero Emerald Sweep).
-skin_draw_progress_bar :: proc(dl: ^Draw_List, r: Rect, th: ^Theme, elapsed_sec: f64) -> bool {
-	sp := theme_skin(th)
-	phase := f32(math.mod(elapsed_sec, 60.0))
-	switch sp.progress_style {
+// What a progress bar is drawn from, without the theme: ca_film.odin draws the steps of its cycle later.
+Skin_Bar :: struct {
+	style:      Skin_Progress_Style,
+	fill, edge: Color,
+	bevel:      [4]Color, // hi, hi_inner, lo_inner, lo
+}
+
+// Seconds for a bar `w` points wide to come round to where it was.
+skin_bar_period :: proc(style: Skin_Progress_Style, w: f32) -> f32 {
+	switch style {
 	case .Matrix_Dots:
-		return false
+	case .Classic_Blocks: return (w - 4.0 + 40.0) / 68.0
+	case .Aqua_Barber_Pole: return 1.0 / 1.45
+	case .Aero_Green_Sweep: return 1.0 / 0.38
+	case .Blades_Tube: return 1.0 / 0.55
+	}
+	return 1
+}
+
+// A bar at `u`, 0..1 through its cycle.
+skin_bar_quads :: proc(dl: ^Draw_List, r: Rect, b: Skin_Bar, u: f32) {
+	phase := u * skin_bar_period(b.style, r.w)
+	switch b.style {
+	case .Matrix_Dots:
 	case .Classic_Blocks:
-		skin_draw_bevel_box(dl, r, sp.chrome_bg[3] > 0.01 ? sp.chrome_bg : surface_color(th, 0), sp, sunken = true, soft = true)
+		sp := Skin_Spec{bevel_hi = b.bevel[0], bevel_hi_inner = b.bevel[1], bevel_lo_inner = b.bevel[2], bevel_lo = b.bevel[3]}
+		skin_draw_bevel_box(dl, r, b.edge, sp, sunken = true, soft = true)
 		inner := rect_inset(r, 2.0)
-		if inner.w <= 4 || inner.h <= 2 do return true
+		if inner.w <= 4 || inner.h <= 2 do return
 		old := clip_push(dl, inner)
 		defer dl.clip = old
-		blk_w: f32 = 8.0
-		gap: f32 = 2.0
-		pitch := blk_w + gap
-		span := inner.w + 4.0 * pitch
-		head := f32(math.mod(elapsed_sec * 68.0, f64(span))) - 4.0 * pitch
-		fill := sp.progress_fill[3] > 0.01 ? sp.progress_fill : rgba_hex(0x000080)
-		for k in 0 ..< 4 {
-			bx := inner.x + head + f32(k) * pitch
-			draw_rect(dl, Rect{bx, inner.y, blk_w, inner.h}, fill, 0)
-		}
-		return true
+		pitch :: f32(10.0)
+		head := u * (inner.w + 4.0 * pitch) - 4.0 * pitch
+		for k in 0 ..< 4 do draw_rect(dl, Rect{inner.x + head + f32(k) * pitch, inner.y, 8.0, inner.h}, b.fill, 0)
 	case .Aqua_Barber_Pole:
 		rad := r.h * 0.5
 		draw_shadow(dl, r, rad, 2.0, 0.5, Color{0, 0, 0, 0.14})
@@ -2710,25 +2787,40 @@ skin_draw_progress_bar :: proc(dl: ^Draw_List, r: Rect, th: ^Theme, elapsed_sec:
 			kind = QUAD_SKIN_BARBER_POLE,
 			u0 = phase, v0 = 14.0, u1 = phase, v1 = 14.0,
 		})
-		return true
 	case .Blades_Tube:
-		c := sp.titlebar_right
-		blades_push(dl, r, .Tube, sp.progress_fill, Color{c[0] * 0.8, c[1] * 0.8, c[2] * 0.8, 1}, {r.h * 0.5, 0, 0}, phase)
-		return true
+		blades_push(dl, r, .Tube, b.fill, b.edge, {r.h * 0.5, 0, 0}, phase)
 	case .Aero_Green_Sweep:
-		// Iconic Windows 7 emerald-green (#06B025 / #28D444) glossy progress bar with sweeping light highlight
-		rad := min(r.h * 0.5, 3.0)
 		draw_push(dl, Quad{
 			x = r.x, y = r.y, w = r.w, h = r.h,
 			r = 1, g = 1, b = 1, a = 1,
-			corner_radius = rad,
+			corner_radius = min(r.h * 0.5, 3.0),
 			border_width = 1.0,
 			kind = QUAD_SKIN_BARBER_POLE,
 			u0 = phase, v0 = -1.0, u1 = phase, v1 = -1.0,
 		})
-		return true
 	}
-	return false
+}
+
+// A skin's bar for work of unknown length. Its motion needs no frames (ca_film.odin).
+skin_draw_progress_bar :: proc(dl: ^Draw_List, r: Rect, th: ^Theme) -> bool {
+	sp := theme_skin(th)
+	bar := Skin_Bar{style = sp.progress_style, fill = sp.progress_fill}
+	#partial switch sp.progress_style {
+	case .Matrix_Dots:
+		return false
+	case .Classic_Blocks:
+		if bar.fill[3] <= 0.01 do bar.fill = rgba_hex(0x000080)
+		bar.edge = sp.chrome_bg[3] > 0.01 ? sp.chrome_bg : surface_color(th, 0)
+		bar.bevel = {sp.bevel_hi, sp.bevel_hi_inner, sp.bevel_lo_inner, sp.bevel_lo}
+	case .Blades_Tube:
+		c := sp.titlebar_right
+		bar.edge = Color{c[0] * 0.8, c[1] * 0.8, c[2] * 0.8, 1}
+	}
+	q0 := dl.count
+	period := skin_bar_period(bar.style, r.w)
+	skin_bar_quads(dl, r, bar, film_phase(period))
+	film_record(dl, q0, Film{kind = .Bar, r = r, period = period, bar = bar})
+	return true
 }
 
 // Draws a classic OS list selection row (Aqua cobalt gloss, Win95 solid navy, or Win7 Aero icy-blue glass pill).
@@ -2758,6 +2850,24 @@ skin_draw_selection_row :: proc(dl: ^Draw_List, r: Rect, radius: f32, th: ^Theme
 
 skin_has_classic_selection :: #force_inline proc(th: ^Theme) -> bool {
 	return theme_skin(th).selection_style != .Pill
+}
+
+// True when the marks of a list are measured against what is under them (row_ink.odin).
+skin_measures_marks :: #force_inline proc(th: ^Theme) -> bool {
+	return th.skin != .Default
+}
+
+// The light a state puts on a whole row (`fill` from row_band_color), as wide and as round as the skin's
+// highlight. `r` is the highlight's rect. False under the default skin, which lights the row's edge instead.
+skin_draw_state_band :: proc(dl: ^Draw_List, r: Rect, radius: f32, fill: Color, k: f32, th: ^Theme) -> bool {
+	if !skin_measures_marks(th) do return false
+	if k <= 0.002 do return true
+	sp := theme_skin(th)
+	c := dim(fill, k)
+	edge := Color{fill[0] * 0.62, fill[1] * 0.62, fill[2] * 0.62, 0.55 * k}
+	framed := sp.list_style != .Ruled && sp.selection_style != .Blades_Light // rows between rules have their edges already
+	draw_rect(dl, r, c, skin_row_radius(th, radius), framed ? edge : Color{}, framed ? 1.0 : 0)
+	return true
 }
 
 // True when selected rows sit on a saturated dark background (e.g. Aqua/Win95 blue) and invert glyphs/logos to white.

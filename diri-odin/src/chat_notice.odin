@@ -66,6 +66,8 @@ chat_notice_head_h :: proc(live: ^Store_Thread) -> f32 {
 
 // `y` is where the empty reply ended.
 chat_notice_head_draw :: proc(dl: ^Draw_List, app: ^App_State, live: ^Store_Thread, x, y, w: f32, th: ^Theme) -> f32 {
+	p_th := blades_panel_theme(th) // skin_blades.odin
+	th := &p_th
 	h := chat_notice_head_h(live)
 	if h == 0 do return 0
 	r := Rect{x, y - reply_meta_h(false), w, TP_HEAD_H}

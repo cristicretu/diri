@@ -58,11 +58,11 @@ row_pr_merged :: proc(app: ^App_State, idx: int) -> ^Prt_Thread {
 }
 
 // True while the branch is on its way.
-row_pr_draw :: proc(dl: ^Draw_List, r: ^Prt_Thread, cx, cy: f32, th: ^Theme, emph: bool) -> bool {
+row_pr_draw :: proc(dl: ^Draw_List, r: ^Prt_Thread, cx, cy: f32, th: ^Theme, emph: bool, ink: ^Row_Ink = nil) -> bool {
 	p: f32 = 1
 	if r.merged_at > 0 && !g_marks_still do p = clamp(f32(g_edge.t - r.merged_at) / ROW_PR_S, 0, 1)
-	c := ws_pr_state_color(.Merged, th)
-	if !emph { // recedes with its title. Mixed, not see-through: its parts overlap
+	c := row_ink(ink, ws_pr_state_color(.Merged, th))
+	if !emph && (ink == nil || !ink.on) { // recedes with its title. Mixed, not see-through: its parts overlap
 		bg := surface_color(th, 0)
 		for k in 0 ..< 3 do c[k] += (bg[k] - c[k]) * ROW_PR_QUIET
 	}
@@ -188,6 +188,22 @@ pr_watch_toggle_client :: proc(app: ^App_State, thread_id: string) -> bool {
 	return want
 }
 
+// The dot of a linked PR where one ink draws them all, so its shape says how the checks went: a cross, they
+// fail; a ring, they run; a dot, they pass; a small dot, there is nothing to say.
+row_pr_dot :: proc(dl: ^Draw_List, pr: ^Thread_PR_Link, cx, cy: f32, c: Color) {
+	switch {
+	case pr.checks == .Failing || pr.review == .Changes_Requested:
+		draw_line_piece(dl, {cx - 2.6, cy - 2.6}, {cx + 2.6, cy + 2.6}, 1.5, 1.5, 0, 0, 0, c)
+		draw_line_piece(dl, {cx - 2.6, cy + 2.6}, {cx + 2.6, cy - 2.6}, 1.5, 1.5, 0, 0, 0, c)
+	case pr.checks == .Pending:
+		draw_rect(dl, Rect{cx - 3.25, cy - 3.25, 6.5, 6.5}, Color{c[0], c[1], c[2], 0}, 3.25, c, 1.4)
+	case pr.checks == .Passing || pr.review == .Approved:
+		draw_rect(dl, Rect{cx - 3, cy - 3, 6, 6}, c, 3)
+	case:
+		draw_rect(dl, Rect{cx - 1.75, cy - 1.75, 3.5, 3.5}, c, 1.75)
+	}
+}
+
 // Active (open/draft) linked PR on a sidebar chat row, or nil when the thread has none.
 row_pr_linked :: proc(app: ^App_State, idx: int) -> ^Thread_PR_Link {
 	if app == nil || idx < 0 || idx >= app.agent_count do return nil
@@ -206,6 +222,7 @@ row_pr_linked_draw :: proc(
 	th: ^Theme,
 	sm: Size_Metrics,
 	emph, sel_classic: bool,
+	ink: ^Row_Ink = nil,
 ) -> f32 {
 	if pr == nil || pr.number <= 0 do return 0
 	nbuf: [20]u8
@@ -235,7 +252,12 @@ row_pr_linked_draw :: proc(
 		for k in 0 ..< 3 do dot_col[k] += (bg[k] - dot_col[k]) * 0.18
 	}
 
-	draw_rect(dl, Rect{x, mid - dot_d * 0.5, dot_d, dot_d}, dot_col, dot_d * 0.5)
+	if ink != nil && ink.on {
+		num_col = row_ink(ink, failing ? skin_danger() : emph ? th.text_secondary : th.text_muted)
+		dot_col = row_ink(ink, pr_status_dot_color(pr.state, pr.checks, pr.review, th))
+		if ink.one do row_pr_dot(dl, pr, x + dot_d * 0.5, mid, dot_col)
+		else do draw_rect(dl, Rect{x, mid - dot_d * 0.5, dot_d, dot_d}, dot_col, dot_d * 0.5)
+	} else do draw_rect(dl, Rect{x, mid - dot_d * 0.5, dot_d, dot_d}, dot_col, dot_d * 0.5)
 	draw_text_centered_y(dl, num_str, x + dot_d + dot_gap, r, pt, num_col, .Mono)
 	return right_pad + total_w + 4.0
 }

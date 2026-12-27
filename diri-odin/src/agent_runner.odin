@@ -83,7 +83,8 @@ short_rel_path :: proc(path: string) -> string {
 	return p[last + 1:]
 }
 
-clip_step_text :: proc(s: string, max_len: int) -> string {
+// The first line of `s`, and where it is too long the words that fit with "…" after them.
+clip_step_text :: proc(s: string, max_len: int, allocator := context.temp_allocator) -> string {
 	tr := strings.trim_space(s)
 	if nl := strings.index_byte(tr, '\n'); nl >= 0 {
 		tr = strings.trim_space(tr[:nl])
@@ -91,7 +92,7 @@ clip_step_text :: proc(s: string, max_len: int) -> string {
 	if len(tr) <= max_len do return tr
 	k := max_len
 	for k > 0 && (tr[k] & 0xC0) == 0x80 do k -= 1
-	return tr[:k]
+	return strings.concatenate({strings.trim_right_space(tr[:k]), "…"}, allocator)
 }
 
 // Formats a Claude tool_use into a concise, human-readable Fluid step label.
@@ -804,9 +805,7 @@ parse_provider_stream_line :: proc(
 					} else if it == "reasoning" {
 						ev.new_block = true
 						if txt := json_obj_str(iobj, "text", ""); len(txt) > 0 {
-							short := txt
-							if len(short) > 72 do short = short[:72]
-							ev.step_label = strings.clone(short, allocator)
+							ev.step_label = strings.clone(clip_step_text(txt, 72), allocator)
 							ev.step_meta = {kind = .Narration}
 						}
 					} else if it == "command_execution" {

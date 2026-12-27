@@ -835,6 +835,27 @@ owner's history: 14 GB on disk, 120,996 turns, 12 models, Apple M4 Max, other ag
 `HOME=<a copy> diri-odin --bench usage --dir <scratch>` runs it. A repeat scan with nothing new takes 45 ms on
 a quiet Mac and was left alone.
 
+## Skins (2026-12-27)
+
+M4 Max, headless, `-o:speed`, 1582 x 992 points at 2x: five alternating runs of main (7aa684557)
+and the change, medians. "At rest" is what the app draws while nothing happens, when an agent works in
+the open chat (and in Aqua and Aero also when none does). Nothing here was measured on a display.
+
+| Skin | GPU per frame, chat (ms) | GPU per frame, home (ms) | Frames per second at rest |
+|---|---|---|---|
+| Diri | 0.91 → 0.26 | 0.70 → 0.14 | 0 → 0 |
+| Aqua | 1.34 → 0.35 | 1.12 → 0.24 | 120 → 0 |
+| Classic 95 | 1.75 → 0.30 | 1.48 → 0.19 | 120 → 0 |
+| Aero | 2.18 → 0.52 | 1.91 → 0.36 | 120 → 0 |
+| Linen | 1.65 → 0.78 | 1.34 → 0.56 | 0 → 0 |
+| Blades | 1.82 → 1.01 | 1.58 → 0.88 | 120 → 0 |
+
+CPU per frame stayed within 0.01 ms. Two causes: the progress bar and the breathing main button asked
+for a full frame every refresh (now drawn once and played by layers, `src/ca_film.odin`), and each
+window-sized layer of a skin was shaded even where a later one hides it (`src/big_quads.inc.m`, macOS).
+
+`diri-odin --bench skins` prints it; `--png <prefix>` also writes the frames.
+
 ## Reproduce
 
 All commands run from `diri-odin/`, headless, on synthetic state. Nothing touches

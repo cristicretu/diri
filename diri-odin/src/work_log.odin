@@ -537,7 +537,7 @@ draw_shimmer_text :: proc(dl: ^Draw_List, text: string, x, baseline, pt: f32, ba
 }
 
 wl_counts_colors :: proc(th: ^Theme) -> (green, red: Color) {
-	if c := theme_skin(th).danger; c[3] > 0.01 do return th.status_active, c
+	if c := theme_skin(th).danger; c[3] > 0.01 do return skin_panel_tone(th, th.status_active), skin_panel_tone(th, c) // skin_blades.odin
 	if th.dark do return rgba_hex(0x6FBF8E), rgba_hex(0xD9787A)
 	return rgba_hex(0x2F8A55), rgba_hex(0xB4474A)
 }
@@ -651,14 +651,21 @@ wl_draw_action :: proc(dl: ^Draw_List, label: string, m: Step_Meta, x, top, max_
 		tx += draw_text(dl, verb, tx, bl, sp.a_pt, hov || is_running ? th.text_secondary : th.text_muted)
 		dir, base := "", path
 		if i := strings.last_index_byte(path, '/'); i >= 0 do dir, base = path[:i + 1], path[i + 1:]
-		tx += draw_text(dl, dir, tx, bl, sp.a_pt, th.text_muted)
-		tx += draw_text(dl, base, tx, bl, sp.a_pt, th.text)
-		if m.kind == .Edit && (m.add > 0 || m.del > 0) {
+		cpt := sp.a_pt - 0.5
+		add_s := m.kind == .Edit && m.add > 0 ? fmt.tprintf("+%d", m.add) : ""
+		del_s := m.kind == .Edit && m.del > 0 ? fmt.tprintf("−%d", m.del) : ""
+		room := x + max_w - chev_reserve - tx
+		if len(add_s) + len(del_s) > 0 do room -= 11 + measure_text(add_s, cpt) + measure_text(del_s, cpt)
+		// Too long: the folder gives way first, then the name, each with "…" where it is cut.
+		bw := min(measure_text(base, sp.a_pt), max(20, room))
+		dw := min(measure_text(dir, sp.a_pt), max(0, room - bw))
+		if dw >= 14 do tx += draw_text_ellipsized(dl, dir, tx, Rect{tx, top, dw + 1, sp.a_lh}, dw + 1, sp.a_pt, th.text_muted)
+		tx += draw_text_ellipsized(dl, base, tx, Rect{tx, top, bw + 1, sp.a_lh}, bw + 1, sp.a_pt, th.text)
+		if len(add_s) + len(del_s) > 0 {
 			green, red_c := wl_counts_colors(th)
-			cpt := sp.a_pt - 0.5
 			tx += 7
-			if m.add > 0 do tx += draw_text(dl, fmt.tprintf("+%d", m.add), tx, bl, cpt, green) + 4
-			if m.del > 0 do tx += draw_text(dl, fmt.tprintf("−%d", m.del), tx, bl, cpt, red_c)
+			if len(add_s) > 0 do tx += draw_text(dl, add_s, tx, bl, cpt, green) + 4
+			if len(del_s) > 0 do tx += draw_text(dl, del_s, tx, bl, cpt, red_c)
 		}
 		if show_chev {
 			draw_ui_icon(dl, expanded ? .Chevron_Down : .Chevron_Right, tx + 9, mid_y, 10, hov ? th.text : th.text_muted)

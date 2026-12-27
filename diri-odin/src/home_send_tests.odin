@@ -162,8 +162,8 @@ home_send_test_run :: proc(t: ^testing.T) {
 		testing.expect_value(t, len(g_haptic_taps), 1) // once
 	}
 
-	// A follow-up in the open conversation moves from the composer to its own bubble once the
-	// daemon has it in the thread.
+	// A follow-up in the open conversation moves from the composer to its own bubble, which is there at
+	// once (send_echo.odin): this daemon never answers.
 	{
 		live := app_active_store_thread(&g_app)
 		testing.expect(t, live != nil, "the conversation is open")
@@ -176,13 +176,10 @@ home_send_test_run :: proc(t: ^testing.T) {
 		frame(&r, {Event{kind = .Key_Down, key = .Enter}})
 		testing.expect(t, home_send_playing() && g_hs.follow, "the follow-up is on its way")
 		testing.expect(t, g_hs.ghost == nil, "no home to fade")
-		testing.expect_value(t, frame(&r), 0) // waiting for the daemon: nothing drawn for it
-		testing.expect(t, !g_hs.found && g_hs.t == 0)
 		live = app_active_store_thread(&g_app)
-		live.running = false
-		append(&live.messages, Store_Message{from_user = true, text = strings.clone("and the signup")})
-		testing.expect(t, len(live.messages) == base + 1)
-		streaks, n := 0, 0
+		testing.expect(t, len(live.messages) == base + 2 && live.messages[base].text == "and the signup", "in the chat in the frame it was sent")
+		streaks, n := frame(&r), 0
+		testing.expect(t, g_hs.found && g_hs.t > 0, "and moving there in the next")
 		for home_send_playing() && n < 60 {
 			streaks += frame(&r)
 			n += 1

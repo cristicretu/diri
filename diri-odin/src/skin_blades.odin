@@ -70,8 +70,8 @@ blades_window :: proc() -> (w, h: f32) {
 	return g_app.win_w > 0 ? g_app.win_w : 1280, g_app.win_h > 0 ? g_app.win_h : 800
 }
 
-// The part of the panel inside `r`.
-blades_draw_panel :: proc(dl: ^Draw_List, r: Rect, th: ^Theme, alpha: f32 = 1) {
+// The part of the panel inside `r`. `shade`: how far it goes toward the header's darker colour.
+blades_draw_panel :: proc(dl: ^Draw_List, r: Rect, th: ^Theme, alpha: f32 = 1, shade: f32 = 0) {
 	sp := theme_skin(th)
 	w, h := blades_window()
 	left, right := skin_frame_left(w), skin_frame_right(w)
@@ -81,8 +81,7 @@ blades_draw_panel :: proc(dl: ^Draw_List, r: Rect, th: ^Theme, alpha: f32 = 1) {
 	panel := Rect{left - bow_l, 0, w - left - right + bow_l + bow_r, h}
 	edge := sp.titlebar_right
 	edge[3] = hdr
-	fill := sp.panel_bg
-	fill[3] = alpha
+	fill := mix_rgb(sp.panel_bg, sp.titlebar_right, shade, alpha)
 	old := clip_push(dl, r)
 	blades_push(dl, panel, .Panel, fill, edge, {sp.footer_band, bow_l, bow_r})
 	dl.clip = old
@@ -200,8 +199,9 @@ blades_draw_label :: proc(dl: ^Draw_List, label: string, tab: Rect, height: f32,
 // Ink over the panel or its bands: light ink gets a dark edge under it, dark ink a faint light one.
 blades_draw_ink :: proc(dl: ^Draw_List, text: string, x: f32, r: Rect, max_w, pt: f32, col: Color, style: Font_Style) {
 	light := col[0] + col[1] + col[2] > 1.8
-	under := light ? Color{0, 0, 0, 0.45 * col[3]} : Color{1, 1, 1, 0.22 * col[3]}
-	draw_text_ellipsized(dl, text, x + (light ? f32(1) : 0), Rect{r.x, r.y + 1.0, r.w, r.h}, max_w, pt, under, style)
+	under := light ? Color{0, 0, 0, INK_SHADOW * col[3]} : Color{1, 1, 1, 0.22 * col[3]}
+	// Where the whole list shades its light ink (draw_text), it has the edge already.
+	if !(light && ink_shaded(dl, col)) do draw_text_ellipsized(dl, text, x + (light ? f32(1) : 0), Rect{r.x, r.y + 1.0, r.w, r.h}, max_w, pt, under, style)
 	draw_text_ellipsized(dl, text, x, r, max_w, pt, col, style)
 }
 
@@ -330,25 +330,67 @@ skin_page_theme :: proc(th: ^Theme) -> Theme {
 	return out
 }
 
-// White ink for prose and list labels sitting directly on the vibrant green Blades panel,
-// while keeping pale-sage cards, inputs, bubbles, code blocks, and menus on crisp dark ink.
+// Whether light ink reads on the coloured panel itself. A plugin's panel can be too pale for it.
+skin_panel_light_ink :: proc(th: ^Theme) -> bool {
+	if th.dark || !skin_is_blades(th) do return false
+	return contrast_ratio({1, 1, 1, 1}, theme_skin(th).panel_bg) >= 3
+}
+
+// White ink for whatever stands on the coloured panel itself: prose, headings, the lines over the
+// composer, lists over a veil. Cards, inputs, bubbles, code blocks and menus keep the skin's dark ink.
+// The panel is too light for white to reach 4.5:1 everywhere, so nothing here is dimmed much, and
+// draw_text puts a dark edge under it.
 blades_panel_theme :: proc(th: ^Theme) -> Theme {
 	out := th^
-	if !skin_is_blades(th) || th.dark do return out
+	if !skin_panel_light_ink(th) do return out
 	out.text           = Color{1.0, 1.0, 1.0, 1.0}
-	out.text_secondary = Color{0.94, 0.99, 0.93, 1.0}
-	out.text_muted     = Color{0.83, 0.94, 0.81, 1.0}
+	out.text_secondary = Color{0.97, 1.0, 0.96, 1.0}
+	out.text_muted     = Color{0.93, 0.985, 0.92, 1.0}
 	out.hover_fill     = Color{0.0, 0.0, 0.0, 0.22}
 	out.border         = Color{1.0, 1.0, 1.0, 0.28}
 	out.border_strong  = Color{1.0, 1.0, 1.0, 0.44}
-	out.tok[.Link]     = Color{0.84, 0.97, 1.0, 1.0}
+	out.tok[.Link]     = Color{0.91, 0.99, 1.0, 1.0}
+	return out
+}
+
+// True for a theme blades_panel_theme gave out.
+skin_on_panel :: #force_inline proc(th: ^Theme) -> bool {
+	return !th.dark && th.text[0] > 0.9 && skin_is_blades(th)
+}
+
+// A colour that says something (an error, a wait, a logo) keeps its hue on the coloured panel but is
+// lightened until it reads there. `band`: on the header or the footer. As it is on any other ground.
+skin_panel_tone :: proc(th: ^Theme, c: Color, band := false) -> Color {
+	if !skin_on_panel(th) do return c
+	sp := theme_skin(th)
+	return tone_until_read(c, {1, 1, 1, 1}, band ? mix_rgb(sp.titlebar_right, sp.panel_bg, 0.75, 1) : sp.panel_bg)
+}
+
+// An agent's logo in its own colour, as far as that reads: lighter on the coloured panel, darker on a
+// skin's pale bars and buttons. The app's own look keeps the colours as they are.
+skin_logo_tone :: proc(th: ^Theme, c: Color, band := false) -> Color {
+	if skin_on_panel(th) do return skin_panel_tone(th, c, band)
+	sp := theme_skin(th)
+	if th.dark || sp.chrome_material == .Flat do return c
+	if sp.chrome_material == .Blades do return tone_until_read(c, {0, 0, 0, 1}, mix_rgb(surface_color(th, 1), surface_color(th, 3), 0.45, 1)) // a button's face
+	out := tone_until_read(c, {0, 0, 0, 1}, surface_color(th, 1), 4.2) // its buttons are shaded a good deal darker
+	return sp.chrome_bg[3] > 0.9 ? tone_until_read(out, {0, 0, 0, 1}, sp.chrome_bg) : out
+}
+
+@(private = "file")
+tone_until_read :: proc(c, toward, ground: Color, need: f32 = 3.05) -> Color {
+	out := c
+	for i in 1 ..= 20 {
+		if contrast_ratio({out[0], out[1], out[2], 1}, {ground[0], ground[1], ground[2], 1}) >= need do break
+		out = mix_rgb(c, toward, f32(i) * 0.05, c[3])
+	}
 	return out
 }
 
 // Restores dark pale-box ink inside cards/code blocks nested within a Blades panel-themed pass.
 blades_box_theme :: proc(th: ^Theme) -> Theme {
 	out := th^
-	if !skin_is_blades(th) || th.dark || th.text[0] <= 0.5 do return out
+	if !skin_on_panel(th) do return out
 	out.text           = rgba_hex(0x001500)
 	out.text_secondary = rgba_hex(0x041C02)
 	out.text_muted     = rgba_hex(0x163612)

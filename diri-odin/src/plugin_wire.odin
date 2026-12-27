@@ -49,6 +49,7 @@ Plugin_State :: struct {
 	colors:  [PLUGIN_COLORS]u32,
 	dark:    b32,
 	visible: b32,
+	fonts:   u32, // text_fonts_gen: the widths Diri told of are for these
 }
 
 Plugin_Input_Flag :: enum u32 { Changed, Submitted }
