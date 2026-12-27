@@ -382,6 +382,19 @@ ask_ui_intercept_submit :: proc(app: ^App_State, text: string) -> bool {
 	if len(tr_txt) == 0 do return true
 	u := &g_ask_ui
 	qi := clamp(u.q_index, 0, len(p.questions) - 1)
+	if p.provider == "acp" {
+		// `agy` interaction_* prompts accept only one of the offered optionIds, not free text.
+		q := &p.questions[qi]
+		for &o, oi in q.options {
+			if strings.equal_fold(strings.trim_space(o.label), tr_txt) {
+				field_clear(&app.composer_field)
+				ask_ui_pick(app, live, p, oi)
+				_ = ask_ui_advance(app, live, p)
+				return true
+			}
+		}
+		return false
+	}
 	delete(u.custom[qi])
 	u.custom[qi] = strings.clone(tr_txt)
 	u.selected[qi] = 0
@@ -398,7 +411,7 @@ ask_ui_intercept_submit :: proc(app: ^App_State, text: string) -> bool {
 ask_ui_placeholder :: proc(app: ^App_State) -> (string, bool) {
 	if aph, ok := approval_ui_placeholder(app); ok do return aph, true // approvals_ui.odin
 	_, p := ask_ui_pending(app)
-	if p == nil do return "", false
+	if p == nil || p.provider == "acp" do return "", false
 	return tr(app.locale, .Ask_Own_Answer), true
 }
 

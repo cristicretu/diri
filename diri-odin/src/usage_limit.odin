@@ -84,8 +84,8 @@ lim_lower :: proc(s: string) -> string {
 limit_text_is_limit :: proc(low: string) -> bool {
 	strong := [?]string{
 		"hit your limit", "hit your usage limit", "usage limit reached", "usage_limit_reached",
-		"exhausted your daily quota", "exhausted your capacity", "resource_exhausted",
-		"quota exceeded", "exceeded your current quota", "rate_limit_error",
+		"exhausted your daily quota", "exhausted your capacity", "resource_exhausted", "quota_exhausted",
+		"reached your gemini quota", "quota exceeded", "exceeded your current quota", "rate_limit_error",
 	}
 	for p in strong do if strings.contains(low, p) do return true
 	// "5-hour limit reached · resets 3pm", "Weekly limit reached, resets Nov 5": only with a reset,
@@ -555,6 +555,12 @@ limit_parse_reset :: proc(text, low: string, now: i64, tz := "") -> (i64, bool) 
 		if q >= 0 {
 			if secs, ok := limit_parse_duration(rest[q + 1:]); ok do return now + secs, true
 		}
+	}
+	if i := strings.index(low, "quotaresettimestamp"); i >= 0 {
+		if at, ok := gemini_reset_at_from(text[i:], now); ok do return at, true
+	}
+	if i := strings.index(low, "quotaresetdelay"); i >= 0 {
+		if at, ok := gemini_reset_at_from(text[i:], now); ok do return at, true
 	}
 	// Absolute: "resets 3pm (Europe/Bucharest)", "try again at Dec 9th, 2026 3:05 PM".
 	for key in ([?]string{"try again at ", "resets at ", "reset at ", "resets ", "reset: ", "available again at "}) {

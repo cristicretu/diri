@@ -26,7 +26,9 @@ g_code_mode_draft: bool
 
 // Once Claude has a session for the chat (or a turn is starting one), the setting can't change.
 code_mode_locked :: proc(th: ^Store_Thread) -> bool {
-	return th != nil && (len(th.claude_sid) > 0 || len(th.fork_from_sid) > 0 || th.running)
+	if th == nil do return false
+	claude_fork := len(th.fork_from_sid) > 0 && (th.last_provider == nil || th.last_provider == .Claude)
+	return len(th.claude_sid) > 0 || claude_fork || th.running
 }
 
 // ── State ───────────────────────────────────────────────────────────────────
