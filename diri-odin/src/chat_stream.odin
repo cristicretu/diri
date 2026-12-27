@@ -214,8 +214,9 @@ chat_draw_stream :: proc(
 			if bh > 0 do cmd_names_want(app, live, m) // command_pill.odin
 			if bh > 0 && !carried {
 				if sp := theme_skin(th); sp.id != .Default {
-					ur := min(f32(8.0), sp.card_radius)
-					draw_rect(dl, br, sp.user_bubble_bg, ur, sp.user_bubble_border, 1.0)
+					ur := skin_bubble_radius(sp)
+					if sp.chrome_material == .Machined do hw_draw_cap(dl, br, ur, sp.hw.cap, 5.0) // skin_hardware.odin
+					else do draw_rect(dl, br, sp.user_bubble_bg, ur, sp.user_bubble_border, 1.0)
 					if sp.chrome_material == .Aero_Glass && br.w > 6 && br.h > 6 {
 						draw_rect(dl, rect_inset(br, 1.0), Color{}, max(0, ur - 1.0), Color{1, 1, 1, 0.85}, 1.0)
 					}

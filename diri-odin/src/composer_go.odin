@@ -1175,7 +1175,7 @@ cgo_chat_end :: proc(dl: ^Draw_List, app: ^App_State, vp: Rect, q0, k0, k1: i32,
 	if cgo_still() {
 		for sp in ([]^Spring{&g.hov.x, &g.hov.y, &g.hov.w, &g.hov.h, &g.hov.opacity}) do sp^ = spring_init(sp.target)
 	} else do anim |= fluid_hover_step(&g.hov, dt)
-	draw_fluid_hover(dl, &g.hov, th.hover_fill, card || patch.w <= 0 && g.hov.h.value > 80 ? 12 : 8)
+	draw_fluid_hover(dl, &g.hov, th.hover_fill, card || patch.w <= 0 && g.hov.h.value > 80 ? 12 : 8, over = true)
 	return
 }
 

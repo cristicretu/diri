@@ -38,6 +38,7 @@ program that is running:
 | `src/plugin_builtins.odin` | The plugins that come with Diri |
 | `src/plugin_settings.odin` | Settings > Plugins |
 | `src/skin_plugin.odin` | Declarative OS skin plugins (`manifest.json` `"skin": "skin.json"`) |
+| `src/skin_hardware.odin` | Hardware skins: `"hardware"` and `"display"` in `skin.json` |
 
 ## One frame
 
@@ -107,6 +108,34 @@ entry or permissions. Diri audits `skin.json` at install time, verifies its SHA-
 processes. Enabled skin plugins appear automatically in **Settings > Appearance > Skin** (and can
 be toggled on/off in **Settings > Plugins**). `plugins/windows-95-classic` is the built-in reference
 skin plugin.
+
+### Hardware skins
+
+Two optional objects in `skin.json` make the window a machined object instead of an operating system.
+A Diri from before them ignores both and draws the skin from `materials` and `colors`, so give those
+values that stand on their own.
+
+`"hardware"` replaces the materials: a metal frame round the window, tiles in a dark bed, raised caps
+for buttons and inputs, dark keys for what is selected.
+
+| Key | What it is |
+| --- | --- |
+| `frame` | Width of the metal round the window, 0 to 24 points. Default 10 |
+| `frame_hi`, `frame_lo` | The metal where light falls on it, and where it does not |
+| `grain` | How rough the metal is, 0 to 0.3 |
+| `tile`, `canvas`, `cap` | The tiles, the pane you read in, the caps standing on tiles |
+| `gap` | The bed between tiles |
+| `key`, `key_ink` | The dark keys and what is printed on them |
+| `speaker` | `true` puts speaker holes in the blank tile under a short session list |
+
+`"display"` gives the skin a screen. Pane headers, code blocks and terminals are drawn on it, and a
+conversation shows in its header as a length of tape: one stretch per message, a tick per prompt, and a
+playhead where you are reading. Its colors are `bg`, `raised`, `line`, `text`, `text_secondary`,
+`text_muted`, `accent`, `good`, `selection`, `link`, `kw`, `str`, `num`, `typ`, `fn`, `tag` and
+`term_ansi` (16 colors).
+
+A screen that draws something on the display asks `skin_display_theme(th)` for its colors. It returns
+the same theme in a skin without one. All of this is in `src/skin_hardware.odin`.
 
 ## Tests
 

@@ -690,7 +690,9 @@ prompt_stash_footer_draw :: proc(dl: ^Draw_List, app: ^App_State, r: Rect, th: ^
 	if cnt == 0 && !has_draft do return
 	g_stash.btn_r = r
 	hov := !blocked && rect_contains(r, mx, my)
-	if hov || g_stash.open do draw_rect(dl, r, g_stash.open ? th.active_fill : th.hover_fill, r.h * 0.5)
+	if skin_is_hardware(th) {
+		_ = skin_draw_button(dl, rect_inset(r, 1), (r.h - 2) * 0.5, th, .Secondary, hov, g_stash.open)
+	} else if hov || g_stash.open do draw_rect(dl, r, g_stash.open ? th.active_fill : th.hover_fill, r.h * 0.5)
 	col := (hov || g_stash.open) ? th.text : th.text_secondary
 	prompt_stash_footer_mark(dl, r, col)
 	if cnt == 0 {

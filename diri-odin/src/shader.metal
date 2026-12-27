@@ -444,7 +444,7 @@ vertex VSOut diri_vs(
     bool soft_mask = q.kind > 24.5 && q.kind < 25.5; // Kind 25: streaming Soft Mask glyph
     bool fold_lens = q.kind > 25.5 && q.kind < 26.5; // Kind 26: glyph at a message's moving cut
     bool ring_sdf = q.kind > 26.5 && q.kind < 27.5;  // Kind 27: analytical radial launch ring
-    bool skin_quad = q.kind > 32.5 && q.kind < 36.5; // Kinds 33-36: OS skin materials (skin.odin)
+    bool skin_quad = (q.kind > 32.5 && q.kind < 36.5) || (q.kind > 37.5 && q.kind < 38.5); // Kinds 33-36, 38: OS skin materials (skin.odin)
     float2 orig_uv0 = float2(q.u0, q.v0), orig_uv1 = float2(q.u1, q.v1);
     float2 uv0 = orig_uv0, uv1 = orig_uv1;
     if (streak) {
@@ -479,7 +479,7 @@ vertex VSOut diri_vs(
         uv0 = orig_uv0 - pad * duv;
         uv1 = orig_uv1 + pad * duv;
     } else if (skin_quad) {
-        float pad = (q.kind > 35.5) ? max(q.shadow_blur + 1.5, 1.5) : 1.5;
+        float pad = (q.kind > 35.5) ? max(q.shadow_blur * (q.kind > 37.5 ? 1.4 : 1.0) + 1.5, 1.5) : 1.5;
         pos = float2(q.x - pad, q.y - pad) + c * float2(q.w + pad * 2.0, q.h + pad * 2.0);
     } else if (((q.kind > 0.5 && q.kind < 1.5) || q.kind > 2.5) && !beam && !seg && !ring_sdf) {
         // A hair past the half pixel, so letters of one word never round to different sides of it.
@@ -538,6 +538,149 @@ vertex VSOut diri_vs(
     }
     return out;
 }
+
+// ── hardware begin ──
+static inline float hw_hash(float2 p) {
+    float h = sin(dot(p, float2(12.9898, 78.233))) * 43758.5453;
+    return h - floor(h);
+}
+
+static inline float hw_box(float2 p, float2 hs, float r) {
+    float2 q = abs(p) - hs + float2(r, r);
+    return length(max(q, float2(0.0, 0.0))) + min(max(q.x, q.y), 0.0) - r;
+}
+
+// Kind 38: machined hardware (skin_hardware.odin). uv.x picks the part, uv.y is its one setting.
+//   0 sandblasted aluminium: color -> border from the lit corner down, uv.y = grain
+//   1 raised cap: bw = rounded edge, reach = how far its shadow falls, uv.y = sheen on the lit edge
+//   2 moulded tile: border = the gap drawn round it, reach = the gap's width
+//   3 encoder: color = its cap, border = the knob and the plate it stands on
+//   4 tape reel: color = the lines, border = the tape, uv.y = turns, bw = how full (0..1)
+//   5 speaker holes: color = the holes, bw = their pitch
+// The light comes from the upper left, as in the photographs of the instrument.
+static inline float4 skin_hardware(float2 p, float2 hs, float2 scr, float2 uv, float4 c, float4 b, float r, float bw, float reach) {
+    float mode = uv.x;
+    float3 white = float3(1.0, 1.0, 1.0);
+    float3 dusk = float3(0.10, 0.085, 0.08);
+    float2 lamp = float2(-0.55, -0.835);
+    float aa = 0.3;
+    if (mode < 0.5) {
+        float cov0 = 1.0 - smoothstep(-0.25, 0.25, hw_box(p, hs, r));
+        float2 n = saturate((p + hs) / max(hs * 2.0, float2(1.0, 1.0)));
+        float2 px = floor(scr * 2.0);
+        float g = (hw_hash(px) - 0.5) * 0.55 + (hw_hash(floor(px * 0.5) + float2(19.0, 7.0)) - 0.5) * 0.45;
+        float3 rgb = mix(c.rgb, b.rgb, saturate(n.y * 0.72 + n.x * 0.28)) * (1.0 + g * uv.y);
+        float a = c.a * cov0;
+        return float4(saturate(rgb) * a, a);
+    }
+    if (mode < 1.5) {
+        float d = hw_box(p, hs, r);
+        float cov = (1.0 - smoothstep(-aa, aa, d)) * c.a;
+        float2 q = abs(p) - hs + float2(r, r);
+        float2 g = (q.x > 0.0 && q.y > 0.0) ? q / max(length(q), 0.001) : (q.x > q.y ? float2(1.0, 0.0) : float2(0.0, 1.0));
+        g = g * float2(p.x < 0.0 ? -1.0 : 1.0, p.y < 0.0 ? -1.0 : 1.0);
+        float facing = dot(g, lamp);
+        // Outside the cap: the skirt it rises from, lit on one side, and the wide shadow on the other.
+        float sh = 0.0, glow = 0.0;
+        if (reach > 0.05) {
+            float ds = hw_box(p - float2(reach * 0.36, reach * 0.54), hs, r);
+            sh = 1.0 - smoothstep(-reach * 0.95, reach * 0.80, ds);
+            sh = (sh * sh * 0.46 + (1.0 - smoothstep(0.0, 1.0, d)) * 0.09) * c.a;
+            float fall = 1.0 - smoothstep(0.0, reach * 0.85, d);
+            glow = max(facing, 0.0) * fall * 0.62 * c.a * saturate(uv.y * 1.2);
+            sh = sh * (1.0 - glow);
+        }
+        float l = facing * smoothstep(-max(bw, 0.5), 0.0, d);
+        float y = saturate((p.y + hs.y) / max(hs.y * 2.0, 1.0));
+        float3 rgb = c.rgb * mix(1.010, 0.986, y);
+        rgb = mix(rgb, white, max(l, 0.0) * uv.y * 0.70);
+        rgb = rgb * (1.0 + min(l, 0.0) * 0.10);
+        float out_a = sh + glow * (1.0 - sh);
+        float a = cov + out_a * (1.0 - cov);
+        return float4(saturate(rgb) * cov + (dusk * sh + white * glow * (1.0 - sh)) * (1.0 - cov), a);
+    }
+    if (mode < 2.5) {
+        float d = hw_box(p, hs, r);
+        float cov = 1.0 - smoothstep(-0.25, 0.25, d);
+        float ring = (1.0 - smoothstep(reach - 0.25, reach + 0.25, max(abs(p.x) - hs.x, abs(p.y) - hs.y))) * b.a;
+        float top = p.y + hs.y, left = p.x + hs.x;
+        float low = hs.y - p.y, right = hs.x - p.x;
+        float3 rgb = c.rgb * mix(1.010, 0.985, saturate(top / max(hs.y * 2.0, 1.0)));
+        rgb = mix(rgb, white, (1.0 - smoothstep(0.4, 1.3, min(top, left))) * 0.60);
+        rgb = rgb * (1.0 - (1.0 - smoothstep(0.3, 1.5, min(low, right))) * 0.11);
+        float a = mix(ring, 1.0, cov) * c.a;
+        return float4(mix(b.rgb * ring, saturate(rgb), cov) * c.a, a);
+    }
+    if (mode < 3.5) {
+        float R = min(hs.x, hs.y);
+        float rr = length(p);
+        float2 dir = p / max(rr, 0.001);
+        float lit = dot(dir, lamp);
+        // The circle engraved in the plate: dark where it turns from the light, bright on the far lip.
+        float groove = 1.0 - smoothstep(0.35, 0.95, abs(rr - R * 0.955));
+        float3 acc = mix(b.rgb * 0.62, b.rgb * 0.80, 0.5 - lit * 0.5) * groove;
+        float a = groove * 0.85;
+        acc = acc * 0.85;
+        // The knob's shadow, long to the lower right.
+        float s1 = 1.0 - smoothstep(R * 0.42, R * 1.0, length(p - float2(R * 0.18, R * 0.27)));
+        s1 = s1 * 0.55 * (1.0 - smoothstep(R * 0.90, R * 0.99, rr));
+        acc = acc * (1.0 - s1) + dusk * s1;
+        a = a + s1 * (1.0 - a);
+        // The knob: a knurled skirt, then its top.
+        float kr = R * 0.775;
+        float k = 1.0 - smoothstep(-aa, aa, rr - kr);
+        float ang = atan2(p.y, p.x);
+        float knurl = 0.5 + 0.5 * sin(ang * 44.0);
+        float skirt = smoothstep(kr - R * 0.09, kr - R * 0.05, rr);
+        float3 kc = b.rgb * (1.03 + lit * 0.07 * smoothstep(0.0, kr, rr));
+        kc = kc * (1.0 - skirt * (0.05 + knurl * 0.12 - lit * 0.05));
+        acc = mix(acc, saturate(kc), k);
+        a = mix(a, 1.0, k);
+        // The coloured cap, seated in the top.
+        float cr = R * 0.60 - uv.y * 0.4;
+        float seat = (1.0 - smoothstep(0.0, 1.6, rr - cr)) * (1.0 - smoothstep(-0.5, 0.5, cr - rr));
+        acc = acc * (1.0 - seat * 0.28);
+        float cc = 1.0 - smoothstep(-aa, aa, rr - cr);
+        float rim = smoothstep(cr - 1.6, cr - 0.2, rr);
+        float3 cap = c.rgb * mix(1.03, 0.95, saturate(p.y / cr * 0.5 + 0.5));
+        cap = mix(cap, white, rim * max(lit, 0.0) * 0.38);
+        cap = cap * (1.0 + rim * min(lit, 0.0) * 0.24 - uv.y * 0.07);
+        acc = mix(acc, saturate(cap), cc);
+        a = mix(a, 1.0, cc);
+        return float4(acc * c.a, a * c.a);
+    }
+    if (mode < 4.5) {
+        float R = min(hs.x, hs.y);
+        float rr = length(p);
+        float w = max(R * 0.045, 0.5);
+        float t = uv.y * 6.28318531;
+        float ang = atan2(p.y, p.x) - t;
+        float a3 = ang / 2.0943951;
+        a3 = (a3 - floor(a3) - 0.5) * 2.0943951; // three of everything, turning
+        float outer = 1.0 - smoothstep(w * 0.5, w * 0.5 + 0.5, abs(rr - (R - 0.75)));
+        float full = R * (0.46 + 0.34 * saturate(bw));
+        float tape = 1.0 - smoothstep(-0.35, 0.35, rr - full);
+        float hub = 1.0 - smoothstep(-0.35, 0.35, rr - R * 0.44);
+        float hole = 1.0 - smoothstep(-0.35, 0.35, rr - R * 0.12);
+        // three notches in the hub, for the spindle
+        float slot = (1.0 - smoothstep(-0.2, 0.4, abs(rr * sin(a3)) - R * 0.045)) * (1.0 - smoothstep(R * 0.27, R * 0.30, rr));
+        float spoke = (1.0 - smoothstep(0.0, 0.6, abs(rr * sin(a3)) - 0.25)) * smoothstep(R * 0.62, R * 0.66, rr) * (1.0 - smoothstep(R * 0.92, R * 0.95, rr));
+        float ink = max(max(outer, spoke * 0.8), hub * (1.0 - max(hole, slot)));
+        float a = max(ink, tape * (1.0 - hub));
+        float3 rgb = mix(b.rgb, c.rgb, ink);
+        a = max(a, 0.0) * c.a;
+        return float4(rgb * a, a);
+    }
+    float2 cell = p / max(bw, 1.0);
+    float2 id = floor(cell + 0.5);
+    float2 e = id * bw / max(hs, float2(1.0, 1.0));
+    if (dot(e, e) > 1.30) return float4(0.0, 0.0, 0.0, 0.0); // a grid cut to a circle a little wider than it
+    float dd = length(cell - id) * bw - bw * 0.315;
+    float a = (1.0 - smoothstep(-0.4, 0.4, dd)) * c.a;
+    float lip = (1.0 - smoothstep(0.0, 0.7, abs(dd - 0.5))) * step(0.0, cell.y - id.y) * 0.5 * c.a * (1.0 - a);
+    return float4(c.rgb * a + white * lip, a + lip);
+}
+// ── hardware end ──
 
 // ink = light-ink share from the vertex shader in dis_p.z.
 static inline float ink_cov(float4 t, float ink) { return mix(t.r, t.g, ink); }
@@ -700,6 +843,7 @@ static inline float4 diri_shade(
     //         4 = Win7 DWM Aero Glass titlebar, 5 = Win7 Explorer Command Bar strip,
     //         6 = Win7 Aero Explorer selection (uv.y < 0.5) / hover (uv.y >= 0.5) pill,
     //         7 = Win7 Aero recessed scrollbar track, 8 = Win7 Aero pane/dialog backdrop.
+    if (in.kind > 37.5 && in.kind < 38.5) return skin_hardware(in.local_pos, in.half_size, in.screen_pos, in.uv, in.color, in.border_color, in.radius, in.border_width, in.shadow_blur);
     if (in.kind > 32.5 && in.kind < 33.5) {
         float d = sd_rounded_box(in.local_pos, in.half_size, in.radius);
         float aa = max(fwidth(d), 0.5);
