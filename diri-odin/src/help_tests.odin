@@ -50,6 +50,23 @@ test_help_arrows :: proc(t: ^testing.T) {
 	testing.expect_value(t, h.ribbon.id, Help_Topic.Use_Apps)
 }
 
+// Help is the last of the Settings pages: it is there to click in the smallest window too (platform_macos.m, minSize).
+@(test)
+test_settings_pages_fit_the_window :: proc(t: ^testing.T) {
+	for size in ([5][2]f32{{640, 420}, {700, 520}, {860, 600}, {1100, 760}, {1600, 1000}}) {
+		sg := compute_settings_geom(&g_app, size[0], size[1])
+		for a, tab in sg.nav_rects {
+			if a.w == 0 do continue
+			testing.expectf(t, a.y + a.h <= sg.dlg_r.y + sg.dlg_r.h - 8, "%v runs out of a %v window", tab, size)
+			testing.expectf(t, a.h >= 18, "%v is %v high in a %v window", tab, a.h, size)
+			for b, other in sg.nav_rects do if b.w > 0 && other != tab do testing.expectf(t, a.y + a.h <= b.y || b.y + b.h <= a.y, "%v and %v overlap in a %v window", tab, other, size)
+		}
+	}
+	sg := compute_settings_geom(&g_app, 1100, 760)
+	testing.expect_value(t, sg.nav_rects[.General].h, f32(32))
+	testing.expect_value(t, sg.nav_rects[.Appearance].y - sg.nav_rects[.General].y, f32(36))
+}
+
 // The page through the real frame. DIRI_HELP_PNG=<folder> also saves pictures of it; with
 // DIRI_HELP_FILM set as well, every frame of a few moves.
 @(test)
@@ -206,17 +223,27 @@ test_help_page :: proc(t: ^testing.T) {
 			run(&f, 130)
 			save(&f, fmt.tprintf("light-%02d-%v", int(id) + 1, id))
 		}
-		for loc in ([2]Locale{.ES, .ZH}) {
+		for loc in ([4]Locale{.ES, .ZH, .JA, .KO}) {
 			g_app.locale = loc
-			for id in ([4]Help_Topic{.Chat, .Permission, .Changes, .Notes}) {
+			for id in Help_Topic {
 				help_pick(&g_help, id)
 				run(&f, 130)
 				save(&f, fmt.tprintf("%v-%02d-%v", loc, int(id) + 1, id))
 			}
 		}
 		g_app.locale = .EN
+		saved_skin := g_app.skin
+		for skin in ([2]Skin_Id{.Mac_OS_X_Aqua, .Windows_7_Aero}) {
+			g_app.skin = skin
+			for id in ([2]Help_Topic{.Chat, .Computer}) {
+				help_pick(&g_help, id)
+				run(&f, 130)
+				save(&f, fmt.tprintf("skin-%v-%v", skin, id))
+			}
+		}
+		g_app.skin = saved_skin
 		g_app.dark_mode = true
-		for size in ([3][2]f32{{860, 600}, {700, 520}, {1600, 1000}}) {
+		for size in ([4][2]f32{{860, 600}, {700, 520}, {640, 420}, {1600, 1000}}) {
 			f.w, f.h = size[0], size[1]
 			help_pick(&g_help, .Computer)
 			run(&f, 130)

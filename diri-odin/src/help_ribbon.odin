@@ -327,11 +327,13 @@ help_fig_color :: proc(s: ^Hs, id: Help_Topic, n: int) -> Color {
 // ── Ink ──────────────────────────────────────────────────────────────────────
 
 @(private = "file")
-L :: proc(s: ^Hs, en, es, zh: string) -> string {
+L :: proc(s: ^Hs, en, es, zh, ja, ko: string) -> string {
 	switch s.loc {
 	case .EN: return en
 	case .ES: return es
 	case .ZH: return zh
+	case .JA: return ja
+	case .KO: return ko
 	}
 	return en
 }
@@ -417,16 +419,16 @@ help_ink_back :: proc(dl: ^Draw_List, s: ^Hs, id: Help_Topic, p, a: f32) {
 		ink_text(dl, "localhost:3000", r.x + 20 * z, r.y + 20 * z, ha(th.text_muted, a), .Regular, 12)
 		ink_bar(dl, s, r.x + 20 * z, r.y + 44 * z, 150 * z, a * 1.6)
 		ink_bar(dl, s, r.x + 20 * z, r.y + 60 * z, 210 * z, a)
-		ink_button(dl, s, hs_page_btn(s), L(s, "Pay now", "Pagar", "付款"), true, a)
+		ink_button(dl, s, hs_page_btn(s), L(s, "Pay now", "Pagar", "付款", "支払う", "결제"), true, a)
 	case .Use_Apps:
 		r := hs_box(s, 0, 0, 340, 172)
 		ink_card(dl, s, r, 14 * z, a)
 		for i in 0 ..< 3 do draw_rect(dl, Rect{r.x + (18 + f32(i) * 14) * z, r.y + 16 * z, 8 * z, 8 * z}, ha(th.text_muted, a * 0.4), 4 * z)
 		field := hs_box(s, -40, -22, 212, 30)
 		draw_rect(dl, field, Color{}, 8 * z, ha(th.border_strong, a), 1)
-		word := ink_typed(L(s, "Invoice 214", "Factura 214", "发票 214"), sm(p, 0, 0.3))
+		word := ink_typed(L(s, "Invoice 214", "Factura 214", "发票 214", "請求書 214", "청구서 214"), sm(p, 0, 0.3))
 		ink_text(dl, word, field.x + 12 * z, field.y + field.h * 0.5, ha(th.text, a))
-		ink_button(dl, s, hs_app_btn(s), L(s, "Send", "Enviar", "发送"), p > 0.75, a)
+		ink_button(dl, s, hs_app_btn(s), L(s, "Send", "Enviar", "发送", "送信", "보내기"), p > 0.75, a)
 	}
 }
 
@@ -437,7 +439,7 @@ help_ink_front :: proc(dl: ^Draw_List, s: ^Hs, id: Help_Topic, p, a: f32) {
 	case .Chat:
 		r := hs_chat_box(s)
 		ink_card(dl, s, r, 26 * z, a)
-		ask := L(s, "Fix the login test", "Arregla la prueba de inicio", "修复登录测试")
+		ask := L(s, "Fix the login test", "Arregla la prueba de inicio", "修复登录测试", "ログインのテストを直す", "로그인 테스트 고치기")
 		ink_text(dl, ink_typed(ask, sm(p, 0.1, 0.9)), r.x + 22 * z, r.y + r.h * 0.5, ha(th.text, a), .Regular, 14)
 		d := 32 * z
 		b := Rect{r.x + r.w - d - 10 * z, r.y + (r.h - d) * 0.5, d, d}
@@ -451,7 +453,7 @@ help_ink_front :: proc(dl: ^Draw_List, s: ^Hs, id: Help_Topic, p, a: f32) {
 		ink_center(dl, "@Codex", mx2(s.l, s.cx + 176 * z, 0.42), s.cy - 72 * z, ha(th.text, a), .Medium)
 
 	case .Split_Job:
-		jobs := [3]string{L(s, "Fix the bug", "Arreglar el error", "修复错误"), L(s, "Write the tests", "Escribir las pruebas", "编写测试"), L(s, "Update the docs", "Actualizar la guía", "更新文档")}
+		jobs := [3]string{L(s, "Fix the bug", "Arreglar el error", "修复错误", "バグを直す", "버그 고치기"), L(s, "Write the tests", "Escribir las pruebas", "编写测试", "テストを書く", "테스트 쓰기"), L(s, "Update the docs", "Actualizar la guía", "更新文档", "ドキュメントを更新", "문서 업데이트")}
 		logos := [3]Logo_Kind{.Claude, .Codex, .Gemini}
 		k := a * sm(p, 0.35, 0.6)
 		for j, i in jobs do ink_logo(dl, s, logos[i], j, mx2(s.l, s.e, 0.34), s.cy + (HELP_LANES[i] - 14) * z - 4, k)
@@ -459,34 +461,34 @@ help_ink_front :: proc(dl: ^Draw_List, s: ^Hs, id: Help_Topic, p, a: f32) {
 	case .Permission:
 		r := hs_card(s)
 		ink_card(dl, s, r, 18 * z, a)
-		ink_text(dl, L(s, "Run a command", "Ejecutar un comando", "运行命令"), r.x + 20 * z, r.y + 24 * z, ha(th.text_muted, a), .Regular, 12)
+		ink_text(dl, L(s, "Run a command", "Ejecutar un comando", "运行命令", "コマンドを実行", "명령 실행"), r.x + 20 * z, r.y + 24 * z, ha(th.text_muted, a), .Regular, 12)
 		ink_text(dl, "npm run deploy", r.x + 20 * z, r.y + 44 * z, ha(th.text, a), .Mono)
 		press := sm(p, 0.36, 0.44) * (1 - sm(p, 0.5, 0.6))
 		yes := Rect{r.x + 18 * z, r.y + r.h - 40 * z, 116 * z, 28 * z}
 		no := Rect{yes.x + yes.w + 8 * z, yes.y, 84 * z, yes.h}
-		ink_button(dl, s, rect_scale_center(yes, 1 - 0.05 * press), L(s, "Allow once", "Permitir", "允许一次"), true, a)
-		ink_button(dl, s, no, L(s, "Deny", "Rechazar", "拒绝"), false, a)
+		ink_button(dl, s, rect_scale_center(yes, 1 - 0.05 * press), L(s, "Allow once", "Permitir", "允许一次", "一度だけ許可", "한 번 허용"), true, a)
+		ink_button(dl, s, no, L(s, "Deny", "Rechazar", "拒绝", "拒否", "거부"), false, a)
 
 	case .Changes:
 		x := s.cx - 214 * z
 		ink_center(dl, "−", x, s.cy - 25 * z, ha(sbg_failed_color(th), a), .Medium, 15)
 		ink_center(dl, "+", x, s.cy, ha(th.status_active, a), .Medium, 15)
 		k := sm(p, 0.6, 0.85)
-		note := L(s, "Use the shared helper", "Usa la función común", "使用公共函数")
+		note := L(s, "Use the shared helper", "Usa la función común", "使用公共函数", "共通の関数を使って", "공용 함수를 써 줘")
 		r := Rect{s.cx + 142 * z, s.cy - 15, ink_w(note) + 28, 30}
 		ink_card(dl, s, r, 15, a * k)
 		ink_text(dl, note, r.x + 14, s.cy, ha(th.text, a * k))
 
 	case .Undo:
-		msg := L(s, "Try a bigger header", "Prueba un título mayor", "试试更大的标题")
+		msg := L(s, "Try a bigger header", "Prueba un título mayor", "试试更大的标题", "見出しを大きくして", "제목을 더 크게 해 줘")
 		w := ink_w(msg) + 28
 		draw_rect(dl, Rect{s.cx - 108 * z - w, s.cy - 36 * z - 16, w, 32}, ha(th.active_fill, a), 16)
 		ink_text(dl, msg, s.cx - 108 * z - w + 14, s.cy - 36 * z, ha(th.text, a))
 
 	case .Canvas:
 		names := [RIB_N]string {
-			L(s, "Fix login", "Arreglar login", "修复登录"), L(s, "Checkout", "Pago", "结账"), L(s, "Dev server", "Servidor", "开发服务器"), L(s, "To do", "Pendiente", "待办"),
-			L(s, "Auth tests", "Pruebas", "认证测试"), L(s, "Docs", "Guía", "文档"), "API",
+			L(s, "Fix login", "Arreglar login", "修复登录", "ログイン修正", "로그인 수정"), L(s, "Checkout", "Pago", "结账", "購入画面", "결제 화면"), L(s, "Dev server", "Servidor", "开发服务器", "開発サーバー", "개발 서버"), L(s, "To do", "Pendiente", "待办", "やること", "할 일"),
+			L(s, "Auth tests", "Pruebas", "认证测试", "認証テスト", "인증 테스트"), L(s, "Docs", "Guía", "文档", "ドキュメント", "문서"), "API",
 		}
 		logos := [RIB_N]Logo_Kind{.Claude, .Codex, .None, .None, .Codex, .Gemini, .Claude}
 		icons := [RIB_N]UI_Icon{.Folder, .Folder, .Terminal_Square, .File_06, .Folder, .Folder, .Folder}
@@ -503,7 +505,7 @@ help_ink_front :: proc(dl: ^Draw_List, s: ^Hs, id: Help_Topic, p, a: f32) {
 		}
 
 	case .Side_By_Side:
-		names := [3]string{L(s, "Chat", "Chat", "对话"), L(s, "Terminal", "Terminal", "终端"), L(s, "Note", "Nota", "笔记")}
+		names := [3]string{L(s, "Chat", "Chat", "对话", "チャット", "채팅"), L(s, "Terminal", "Terminal", "终端", "ターミナル", "터미널"), L(s, "Note", "Nota", "笔记", "メモ", "메모")}
 		icons := [3]UI_Icon{.Message_Chat_Circle, .Terminal_Square, .File_06}
 		k := a * sm(p, 0.4, 0.7)
 		for name, i in names {
@@ -515,7 +517,7 @@ help_ink_front :: proc(dl: ^Draw_List, s: ^Hs, id: Help_Topic, p, a: f32) {
 		}
 
 	case .Ring:
-		names := [6]string{L(s, "Chat", "Chat", "对话"), "Claude", L(s, "Terminal", "Terminal", "终端"), L(s, "Note", "Nota", "笔记"), "Codex", "Gemini"}
+		names := [6]string{L(s, "Chat", "Chat", "对话", "チャット", "채팅"), "Claude", L(s, "Terminal", "Terminal", "终端", "ターミナル", "터미널"), L(s, "Note", "Nota", "笔记", "メモ", "메모"), "Codex", "Gemini"}
 		logos := [6]Logo_Kind{.None, .Claude, .None, .None, .Codex, .Gemini}
 		icons := [6]UI_Icon{.Message_Chat_Circle, .Folder, .Terminal_Square, .File_06, .Folder, .Folder}
 		at := help_ring_pick(p)
@@ -532,13 +534,13 @@ help_ink_front :: proc(dl: ^Draw_List, s: ^Hs, id: Help_Topic, p, a: f32) {
 	case .Terminal:
 		x := s.cx - 48 * z
 		ink_text(dl, ink_typed("npm test", sm(p, 0, 0.55)), x, s.cy - 14 * z, ha(th.text, a), .Mono, 20)
-		ink_text(dl, L(s, "14 passed", "14 correctas", "14 项通过"), x, s.cy + 18 * z, ha(th.text_secondary, a * sm(p, 0.75, 0.9)), .Mono, 14)
+		ink_text(dl, L(s, "14 passed", "14 correctas", "14 项通过", "14 件成功", "14개 통과"), x, s.cy + 18 * z, ha(th.text_secondary, a * sm(p, 0.75, 0.9)), .Mono, 14)
 
 	case .Notes:
 		x := s.cx - 172 * z
 		up := 13 * z
-		ink_text(dl, L(s, "Before we ship", "Antes de publicar", "发布之前"), x, hs_rule_y(s, 1) - up, ha(th.text, a), .Medium, 14)
-		items := [3]string{L(s, "Fix the login test", "Arreglar la prueba", "修复登录测试"), L(s, "Update the docs", "Actualizar la guía", "更新文档"), L(s, "Try it on Windows", "Probarlo en Windows", "在 Windows 上试用")}
+		ink_text(dl, L(s, "Before we ship", "Antes de publicar", "发布之前", "公開する前に", "배포하기 전에"), x, hs_rule_y(s, 1) - up, ha(th.text, a), .Medium, 14)
+		items := [3]string{L(s, "Fix the login test", "Arreglar la prueba", "修复登录测试", "ログインのテストを直す", "로그인 테스트 고치기"), L(s, "Update the docs", "Actualizar la guía", "更新文档", "ドキュメントを更新", "문서 업데이트"), L(s, "Try it on Windows", "Probarlo en Windows", "在 Windows 上试用", "Windows で試す", "Windows에서 써 보기")}
 		for it, i in items {
 			k := a * (i == 2 ? sm(p, 0.6, 0.85) : 1) // the agent's own line comes last
 			y := hs_rule_y(s, i + 2) - up
@@ -557,6 +559,8 @@ help_ink_front :: proc(dl: ^Draw_List, s: ^Hs, id: Help_Topic, p, a: f32) {
 			.EN = {"Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"},
 			.ES = {"Lunes", "Martes", "Miércoles", "Jueves", "Viernes", "Sábado", "Domingo"},
 			.ZH = {"星期一", "星期二", "星期三", "星期四", "星期五", "星期六", "星期日"},
+			.JA = {"月曜日", "火曜日", "水曜日", "木曜日", "金曜日", "土曜日", "日曜日"},
+			.KO = {"월요일", "화요일", "수요일", "목요일", "금요일", "토요일", "일요일"},
 		}
 		for n in 0 ..< RIB_N do ink_text(dl, days[s.loc][n], s.cx - 250 * z, hs_day_y(s, n), ha(n > 4 ? th.text_muted : th.text, a))
 		ink_center(dl, "9:00", mx2(s.cx - 150 * z, s.cx + 250 * z, 0.375), hs_day_y(s, 0) - 27 * z, ha(th.text, a * sm(p, 0.2, 0.45)), .Medium)
@@ -566,13 +570,13 @@ help_ink_front :: proc(dl: ^Draw_List, s: ^Hs, id: Help_Topic, p, a: f32) {
 		if HAS_SLACK {
 			ink_logo_left(dl, s, .Slack, "Slack", x, s.cy + HELP_SRC_Y[0] * z, a)
 		} else {
-			name := L(s, "A webhook", "Un webhook", "Webhook")
+			name := L(s, "A webhook", "Un webhook", "Webhook", "Webhook", "웹훅")
 			w := ink_w(name) + 23
 			draw_ui_icon(dl, .Globe_02, x - w + 8, s.cy + HELP_SRC_Y[0] * z, 14, ha(th.text_secondary, a))
 			ink_text(dl, name, x - w + 23, s.cy + HELP_SRC_Y[0] * z, ha(th.text, a))
 		}
 		ink_logo_left(dl, s, .GitHub, "GitHub", x, s.cy + HELP_SRC_Y[1] * z, a)
-		name := L(s, "A new file", "Un archivo", "新文件")
+		name := L(s, "A new file", "Un archivo", "新文件", "新しいファイル", "새 파일")
 		w := ink_w(name) + 23
 		draw_ui_icon(dl, .File_06, x - w + 8, s.cy + HELP_SRC_Y[2] * z, 14, ha(th.text_secondary, a))
 		ink_text(dl, name, x - w + 23, s.cy + HELP_SRC_Y[2] * z, ha(th.text, a))
@@ -583,9 +587,11 @@ help_ink_front :: proc(dl: ^Draw_List, s: ^Hs, id: Help_Topic, p, a: f32) {
 		dim := 1 - 0.55 * sm(p, 0.55, 0.9) // this one goes to sleep
 		draw_rect(dl, here, Color{}, 12 * z, ha(th.border_strong, a * dim), 1)
 		ink_card(dl, s, there, 12 * z, a)
-		me := ODIN_OS == .Darwin ? L(s, "This Mac", "Este Mac", "这台 Mac") : L(s, "This one", "Este", "这台")
-		ink_center(dl, me, here.x + here.w * 0.5, here.y + here.h * 0.5, ha(th.text, a * dim))
-		ink_center(dl, L(s, "Your server", "Tu servidor", "你的服务器"), there.x + there.w * 0.5, there.y + there.h * 0.5, ha(th.text, a))
+		me := ODIN_OS == .Darwin ? L(s, "This Mac", "Este Mac", "这台 Mac", "この Mac", "이 Mac") : L(s, "This one", "Este", "这台", "この PC", "이 컴퓨터")
+		it := L(s, "Your server", "Tu servidor", "你的服务器", "あなたのサーバー", "내 서버")
+		pt := 13 * min(1, (there.w - 12) / max(measure_text(me, g_ink_pt), measure_text(it, g_ink_pt))) // both fit in a small window
+		ink_center(dl, me, here.x + here.w * 0.5, here.y + here.h * 0.5, ha(th.text, a * dim), pt = pt)
+		ink_center(dl, it, there.x + there.w * 0.5, there.y + there.h * 0.5, ha(th.text, a), pt = pt)
 
 	case .Use_Apps:
 		at := hs_pointer(s, p)

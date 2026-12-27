@@ -4269,11 +4269,16 @@ compute_settings_geom :: proc(app: ^App_State, width, height: f32) -> Settings_G
 	sg.pane_r = Rect{sg.dlg_r.x + rail_w, sg.dlg_r.y, max(0, w - rail_w), h}
 	sg.close_r = Rect{sg.dlg_r.x + w - 40, sg.dlg_r.y + 16, 26, 26}
 
+	// In a short window the rows close up, so the last page can always be reached.
+	tabs := 0
+	for tab in Settings_Tab do tabs += int(settings_tab_here(tab))
+	pitch := min(36, (h - 60 - 12) / f32(tabs))
+	nav_h := pitch - (pitch < 30 ? 1 : 4)
 	for tab in Settings_Tab {
 		if !settings_tab_here(tab) do continue
-		ny := sg.rail_r.y + 60 + f32(settings_nav_pos(tab)) * 36
-		if tab == .Help do ny = max(ny, sg.rail_r.y + h - 48)
-		sg.nav_rects[tab] = Rect{sg.rail_r.x + 12, ny, rail_w - 24, 32}
+		ny := sg.rail_r.y + 60 + f32(settings_nav_pos(tab)) * pitch
+		if tab == .Help do ny = max(ny, sg.rail_r.y + h - 16 - nav_h)
+		sg.nav_rects[tab] = Rect{sg.rail_r.x + 12, ny, rail_w - 24, nav_h}
 	}
 
 	sel_w: f32 = 172.0
