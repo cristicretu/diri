@@ -262,16 +262,171 @@ ask_parse_message_json :: proc(mobj: json.Object, msg: ^Store_Message) {
 
 // ── Claude control protocol (wire encoding) ──────────────────────────────────
 
+Claude_Skill_Target :: struct {
+	name:                 string,
+	path:                 string,
+	user_invocation_only: bool,
+}
+
+Claude_Skill_Dispatch :: struct {
+	leading_text: string, // full prompt with earlier user-only skills annotated; "" when the skill opens the prompt
+	command_text: string, // "/name ..." ready to be the message's final text block
+}
+
+@(private = "file")
+claude_skill_trailing_punct :: proc(b: u8) -> bool {
+	switch b {
+	case '*', '~', '.', ',', ';', ':', '!', '?', ')', ']', '}', '"', '\'':
+		return true
+	}
+	return false
+}
+
+// Claude Code only natively expands `/skill` when it starts the final text block, and media
+// blocks (`image`, `document`) must precede that command block.
+// Splits mid-message `/skill` mentions into `leading_text` (before media) + `command_text`
+// (last block). Ignores mentions before `mentions_from` (auto-detected after a handoff header
+// when `< 0`), mentions inside `[Attached files]`, file paths (`/Users/foo`), and `/goal`
+// commands that open the prompt.
+plan_claude_skill_dispatch :: proc(
+	prompt: string,
+	skills: []Claude_Skill_Target,
+	mentions_from := -1,
+	allocator := context.temp_allocator,
+) -> (dispatch: Claude_Skill_Dispatch, ok: bool) {
+	if len(prompt) == 0 || len(skills) == 0 do return {}, false
+
+	from := mentions_from
+	if from < 0 {
+		from = 0
+		HANDOFF_MARKER :: "\nCurrent user message:\n"
+		if idx := strings.index(prompt, HANDOFF_MARKER); idx >= 0 {
+			from = idx + len(HANDOFF_MARKER)
+		}
+	}
+	if from >= len(prompt) do return {}, false
+
+	// Claude runs `/goal` only when it opens the prompt; keep it as a single block.
+	user_slice := strings.trim_left_space(prompt[from:])
+	if strings.has_prefix(user_slice, "/goal") &&
+	   (len(user_slice) == 5 || user_slice[5] <= ' ') {
+		return {}, false
+	}
+
+	// Never treat paths inside the appended `[Attached files]` list as skill mentions.
+	scan_end := len(prompt)
+	if att_idx := strings.index(prompt[from:], "\n\n[Attached files]\n"); att_idx >= 0 {
+		scan_end = from + att_idx
+	} else if strings.has_prefix(prompt[from:], "[Attached files]\n") {
+		scan_end = from
+	}
+
+	Match :: struct {
+		skill: Claude_Skill_Target,
+		start: int,
+		end:   int,
+	}
+	matches := make([dynamic]Match, 0, 4, context.temp_allocator)
+	for i := from; i < scan_end; i += 1 {
+		if prompt[i] != '/' do continue
+		if i > from && prompt[i - 1] > ' ' do continue
+		end := i + 1
+		for end < scan_end && cmd_name_byte(prompt[end]) do end += 1
+		// Trim trailing punctuation (e.g. `/review.` or `/review,`) that cmd_name_byte allows (`.` / `:`).
+		for end > i + 1 && (prompt[end - 1] == '.' || prompt[end - 1] == ':') do end -= 1
+		if end == i + 1 do continue
+		// Reject file paths (`/Users/foo`) or mid-word tokens; require EOF, whitespace, or trailing punctuation followed by whitespace/EOF.
+		if end < scan_end && prompt[end] > ' ' {
+			p := end
+			for p < scan_end && claude_skill_trailing_punct(prompt[p]) do p += 1
+			if p == end || (p < scan_end && prompt[p] > ' ') {
+				i = end - 1
+				continue
+			}
+		}
+		name := prompt[i + 1:end]
+		for sk in skills {
+			if sk.name == name {
+				append(&matches, Match{skill = sk, start = i, end = end})
+				break
+			}
+		}
+		i = end - 1
+	}
+	if len(matches) == 0 do return {}, false
+
+	last := matches[len(matches) - 1]
+	trailing := prompt[last.end:]
+	sep := (len(trailing) > 0 && trailing[0] > ' ') ? " " : ""
+	cmd_sb := strings.builder_make(context.temp_allocator)
+	strings.write_byte(&cmd_sb, '/')
+	strings.write_string(&cmd_sb, last.skill.name)
+	strings.write_string(&cmd_sb, sep)
+	strings.write_string(&cmd_sb, trailing)
+	cmd_text := strings.trim_right_space(strings.to_string(cmd_sb))
+
+	leading_text := ""
+	if len(strings.trim_space(prompt[from:last.start])) > 0 || from > 0 {
+		lead_sb := strings.builder_make(context.temp_allocator)
+		cursor := 0
+		annotated := make([dynamic]string, 0, len(matches), context.temp_allocator)
+		append(&annotated, last.skill.name)
+		for m in matches {
+			strings.write_string(&lead_sb, prompt[cursor:m.end])
+			if m.skill.user_invocation_only && len(m.skill.path) > 0 {
+				already := false
+				for a in annotated do if a == m.skill.name { already = true; break }
+				if !already {
+					append(&annotated, m.skill.name)
+					fmt.sbprintf(&lead_sb, " [The user invoked this skill. Follow the instructions at: %s]", m.skill.path)
+				}
+			}
+			cursor = m.end
+		}
+		strings.write_string(&lead_sb, prompt[cursor:])
+		leading_text = strings.trim_right_space(strings.to_string(lead_sb))
+	}
+	return Claude_Skill_Dispatch{
+		leading_text = len(leading_text) > 0 ? strings.clone(leading_text, allocator) : "",
+		command_text = strings.clone(cmd_text, allocator),
+	}, true
+}
+
 // `key` is echoed back when Claude reads the message (live_turns.odin); `priority` "" = its default.
-ask_claude_user_message :: proc(prompt: string, key := "", priority := "", attachments: []string = nil, allocator := context.temp_allocator) -> string {
+// Ordering: [optional leadingText, mediaBlocks (images & PDFs), finalTextBlock].
+// Media precedes the final text block so Claude Code natively expands `/skill` commands even with
+// attached images or PDFs, and mid-message `/skill` mentions are split into `[leadingText, media, "/skill ..."]`.
+ask_claude_user_message :: proc(
+	prompt: string,
+	key := "",
+	priority := "",
+	attachments: []string = nil,
+	skills: []Claude_Skill_Target = nil,
+	allocator := context.temp_allocator,
+) -> string {
+	dispatch, has_dispatch := plan_claude_skill_dispatch(prompt, skills, -1, context.temp_allocator)
+
 	sb: strings.Builder
 	strings.builder_init(&sb, allocator)
-	strings.write_string(&sb, `{"type":"user","message":{"role":"user","content":[{"type":"text","text":`)
-	json_write_str(&sb, prompt)
-	strings.write_byte(&sb, '}')
+	strings.write_string(&sb, `{"type":"user","message":{"role":"user","content":[`)
+	need_comma := false
+	if has_dispatch && len(dispatch.leading_text) > 0 {
+		strings.write_string(&sb, `{"type":"text","text":`)
+		json_write_str(&sb, dispatch.leading_text)
+		strings.write_byte(&sb, '}')
+		need_comma = true
+	}
 	if len(attachments) > 0 {
-		budget := PROMPT_IMAGE_MAX_B64_BYTES
-		_ = prompt_images_write_claude(&sb, attachments, &budget)
+		budget := max(0, PROMPT_IMAGE_MAX_B64_BYTES - len(prompt))
+		pages_left := PROMPT_PDF_MAX_PAGES
+		_ = prompt_media_write_claude(&sb, attachments, &budget, &pages_left, &need_comma)
+	}
+	final_text := has_dispatch ? dispatch.command_text : prompt
+	if len(final_text) > 0 || !need_comma {
+		if need_comma do strings.write_byte(&sb, ',')
+		strings.write_string(&sb, `{"type":"text","text":`)
+		json_write_str(&sb, final_text)
+		strings.write_byte(&sb, '}')
 	}
 	strings.write_string(&sb, `]},"parent_tool_use_id":null`)
 	if len(key) > 0 {
@@ -381,8 +536,10 @@ ask_job_close_stdin :: proc(job: ^Daemon_Job) {
 }
 
 // Claude stdin is the prompt (stream-json) and later the permission answers.
-ask_job_send_prompt :: proc(job: ^Daemon_Job, prompt: string, key := "", attachments: []string = nil) -> bool {
-	return ask_job_write(job, ask_claude_user_message(prompt, key, "", attachments))
+ask_job_send_prompt :: proc(job: ^Daemon_Job, prompt: string, key := "", attachments: []string = nil, cwd := "") -> bool {
+	skills: []Claude_Skill_Target
+	if len(job.remote_host) == 0 && len(cwd) > 0 do skills = cmd_claude_skills_for(cwd)
+	return ask_job_write(job, ask_claude_user_message(prompt, key, "", attachments, skills))
 }
 
 @(private = "file")

@@ -396,6 +396,12 @@ prompt_with_attachments :: proc(user_prompt: string, attachments: []string, full
 	strings.write_string(&ab, "[Attached files]\n")
 	for p, i in attachments {
 		if len(p) == 0 do continue
+		if attachment_is_office(p) {
+			if sidecar, ok := office_text_ensure_sidecar(p, context.temp_allocator); ok {
+				fmt.sbprintf(&ab, "%d. %s (text extracted to: %s)\n", inline_att_num(i, quotes), p, sidecar)
+				continue
+			}
+		}
 		fmt.sbprintf(&ab, "%d. %s\n", inline_att_num(i, quotes), p)
 	}
 	return strings.trim_right(strings.to_string(ab), "\n")
@@ -519,26 +525,29 @@ handoff_attachments :: proc(t: ^Store_Thread, attachments: []string, prompts: ..
 @(private = "file")
 append_unique_attachment_dirs :: proc(argv: ^[dynamic]cstring, attachments: []string, allocator := context.temp_allocator) {
 	if len(attachments) == 0 do return
-	seen: [8]string
+	seen: [10]string
 	seen_n := 0
-	for p in attachments {
-		sl := strings.last_index_byte(p, '/')
-		if sl <= 0 do continue
-		dir := p[:sl]
-		dup := false
-		for i in 0 ..< seen_n {
-			if seen[i] == dir {
-				dup = true
-				break
-			}
+	add_dir :: proc(argv: ^[dynamic]cstring, dir: string, seen: ^[10]string, seen_n: ^int, allocator := context.temp_allocator) {
+		if len(dir) == 0 do return
+		for i in 0 ..< seen_n^ {
+			if seen[i] == dir do return
 		}
-		if dup do continue
-		if seen_n < len(seen) {
-			seen[seen_n] = dir
-			seen_n += 1
+		if seen_n^ < len(seen) {
+			seen[seen_n^] = dir
+			seen_n^ += 1
 		}
 		append(argv, cstring("--add-dir"))
 		append(argv, strings.clone_to_cstring(dir, allocator))
+	}
+	has_office := false
+	for p in attachments {
+		if attachment_is_office(p) do has_office = true
+		sl := strings.last_index_byte(p, '/')
+		if sl <= 0 do continue
+		add_dir(argv, p[:sl], &seen, &seen_n, allocator)
+	}
+	if has_office {
+		add_dir(argv, office_text_cache_dir(context.temp_allocator), &seen, &seen_n, allocator)
 	}
 }
 

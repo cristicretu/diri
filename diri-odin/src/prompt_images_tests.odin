@@ -93,28 +93,29 @@ test_claude_user_message_inlines_images_and_sniffs_mime :: proc(t: ^testing.T) {
 
 	msg := root["message"].(json.Object)
 	content := msg["content"].(json.Array)
-	// Text + PNG + misnamed JPEG (BMP, TXT and missing file skipped cleanly).
+	// PNG + misnamed JPEG precede the text block (Claude Code requires media before text for `/skill`).
+	// BMP, TXT and missing file are skipped cleanly.
 	testing.expect_value(t, len(content), 3)
 	if len(content) != 3 do return
 
 	c0 := content[0].(json.Object)
-	testing.expect_value(t, json_obj_str(c0, "type", ""), "text")
-	testing.expect_value(t, json_obj_str(c0, "text", ""), "compare [Image 1] and [Image 2]")
+	testing.expect_value(t, json_obj_str(c0, "type", ""), "image")
+	s0 := c0["source"].(json.Object)
+	testing.expect_value(t, json_obj_str(s0, "type", ""), "base64")
+	testing.expect_value(t, json_obj_str(s0, "media_type", ""), "image/png")
+	dec0, d0_err := base64.decode(json_obj_str(s0, "data", ""), allocator = context.temp_allocator)
+	testing.expect(t, d0_err == nil && string(dec0) == string(pi_sample_png()), "PNG bytes round-trip")
 
 	c1 := content[1].(json.Object)
 	testing.expect_value(t, json_obj_str(c1, "type", ""), "image")
 	s1 := c1["source"].(json.Object)
-	testing.expect_value(t, json_obj_str(s1, "type", ""), "base64")
-	testing.expect_value(t, json_obj_str(s1, "media_type", ""), "image/png")
+	testing.expect_value(t, json_obj_str(s1, "media_type", ""), "image/jpeg") // sniffed, not .png extension
 	dec1, d1_err := base64.decode(json_obj_str(s1, "data", ""), allocator = context.temp_allocator)
-	testing.expect(t, d1_err == nil && string(dec1) == string(pi_sample_png()), "PNG bytes round-trip")
+	testing.expect(t, d1_err == nil && string(dec1) == string(pi_sample_jpeg()), "JPEG bytes round-trip")
 
 	c2 := content[2].(json.Object)
-	testing.expect_value(t, json_obj_str(c2, "type", ""), "image")
-	s2 := c2["source"].(json.Object)
-	testing.expect_value(t, json_obj_str(s2, "media_type", ""), "image/jpeg") // sniffed, not .png extension
-	dec2, d2_err := base64.decode(json_obj_str(s2, "data", ""), allocator = context.temp_allocator)
-	testing.expect(t, d2_err == nil && string(dec2) == string(pi_sample_jpeg()), "JPEG bytes round-trip")
+	testing.expect_value(t, json_obj_str(c2, "type", ""), "text")
+	testing.expect_value(t, json_obj_str(c2, "text", ""), "compare [Image 1] and [Image 2]")
 }
 
 @(test)

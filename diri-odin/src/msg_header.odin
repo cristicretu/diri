@@ -357,7 +357,9 @@ att_is_folder :: proc(p: string) -> bool {
 }
 
 att_icon :: proc(p: string) -> UI_Icon {
-	return att_is_folder(p) ? .Folder : .File_06
+	if att_is_folder(p) do return .Folder
+	if attachment_is_audio(p) do return .Volume_Max
+	return .File_06
 }
 
 // Room a file tile's icon and name leave for its number, in the message box and in a sent message.
