@@ -152,7 +152,9 @@ toolbar_pane_header :: proc(
 ) -> (anim: bool) {
 	if ai < 0 || ai >= app.agent_count do return false
 	a := &app.agents[ai]
-	cy := y + h * 0.5
+	// Top-row headers share the window caption button center (toolbar_row_center_y) so icons & titles
+	// line up on the exact same vertical rail as traffic lights and sidebar nav buttons.
+	cy := (y <= shell_inset() + 0.5) ? toolbar_row_center_y() : (y + h * 0.5)
 	x := x_in
 	working := row_working(a)
 	tb_fg := skin_titlebar_fg(th, focused ? th.text : th.text_muted)

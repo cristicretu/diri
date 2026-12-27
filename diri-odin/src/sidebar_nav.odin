@@ -1,5 +1,7 @@
 package diri
 
+import "core:math"
+
 // ── Sidebar top bar: Back / Forward visit history + Canvas toggle ────────────
 // Lives in the sidebar's top chrome strip beside the pinned sidebar toggle (window_chrome.odin).
 //
@@ -272,19 +274,25 @@ sidebar_nav_draw :: proc(dl: ^Draw_List, app: ^App_State, nr: Sidebar_Nav_Rects,
 		enabled, active, hov, pressed: bool,
 		th: ^Theme,
 		disabled_ink: Color,
+		align_right: bool = false,
 	) {
 		if r.w <= 0 do return
 		br := rect_inset(r, 2.0)
-		if theme_skin(th).chrome_material == .Classic_Bevel {
+		is_classic := theme_skin(th).chrome_material == .Classic_Bevel
+		if is_classic {
 			// Match the 18pt height of Win95 caption buttons cleanly along the titlebar rail.
 			bw := min(r.w, f32(20.0))
 			bh := min(r.h, f32(18.0))
-			br = Rect{r.x + (r.w - bw) * 0.5, r.y + (r.h - bh) * 0.5, bw, bh}
+			bx := align_right ? (r.x + r.w - bw) : (r.x + (r.w - bw) * 0.5)
+			br = Rect{bx, r.y + (r.h - bh) * 0.5, bw, bh}
 		}
 		if skin_draw_button(dl, br, 6.0, th, active ? .Primary : .Toolbar_Icon, hov && enabled, pressed && enabled, -1.0) {
 			ink := active ? skin_primary_btn_fg(th) : (!enabled ? disabled_ink : rgba_hex(0x181818))
 			sz := (pressed && enabled) ? base_pt * 0.93 : base_pt
-			draw_ui_icon(dl, icon, r.x + r.w * 0.5, r.y + r.h * 0.5, sz, ink)
+			if is_classic do sz = min(sz, 12.5)
+			icx := is_classic ? math.round(br.x + br.w * 0.5) : (r.x + r.w * 0.5)
+			icy := is_classic ? math.round(br.y + br.h * 0.5) : (r.y + r.h * 0.5)
+			draw_ui_icon(dl, icon, icx, icy, sz, ink)
 			return
 		}
 		if pressed && enabled {
@@ -317,6 +325,6 @@ sidebar_nav_draw :: proc(dl: ^Draw_List, app: ^App_State, nr: Sidebar_Nav_Rects,
 		active := canvas_live_is_small()
 		en := open || canvas_can_open(app)
 		hov := interactive && rect_contains(nr.canvas_r, mx, my)
-		draw_btn(dl, nr.canvas_r, .Grid_01, 15.0, en, active, hov, app.nav_hist.pressed == .Canvas, th, disabled_ink)
+		draw_btn(dl, nr.canvas_r, .Grid_01, 15.0, en, active, hov, app.nav_hist.pressed == .Canvas, th, disabled_ink, align_right = true)
 	}
 }

@@ -545,7 +545,7 @@ skin_draw_titlebar_band :: proc(dl: ^Draw_List, r: Rect, th: ^Theme, active: boo
 		if r.y <= 0.5 {
 			draw_rect(dl, Rect{r.x, r.y, r.w, 1.0}, sp.bevel_hi)
 		}
-		bar := Rect{r.x, r.y + 3.0, r.w, max(0, r.h - 5.0)}
+		bar := Rect{r.x, r.y + 2.0, r.w, max(0, r.h - 4.0)}
 		if bar.w > 1 && bar.h > 2 {
 			// Keep all split panes inside the active window vibrant (no dull gray wash on unfocused panes).
 			_ = active

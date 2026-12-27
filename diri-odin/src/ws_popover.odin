@@ -1,6 +1,7 @@
 package diri
 
 import "core:fmt"
+import "core:math"
 import "core:strings"
 import "core:testing"
 
@@ -227,10 +228,11 @@ ws_pop_draw_button :: proc(dl: ^Draw_List, app: ^App_State, r: Rect, hov, open: 
 	p := ws_pop_build(app, 0, 0, links, links)
 	if !ws_pop_plan_any(p.plan) do return
 	br := rect_inset(r, 2.0)
-	if theme_skin(th).chrome_material == .Classic_Bevel {
+	is_classic := theme_skin(th).chrome_material == .Classic_Bevel
+	if is_classic {
 		bw := min(r.w, f32(20.0))
 		bh := min(r.h, f32(18.0))
-		br = Rect{r.x + (r.w - bw) * 0.5, r.y + (r.h - bh) * 0.5, bw, bh}
+		br = Rect{r.x + r.w - bw, r.y + (r.h - bh) * 0.5, bw, bh}
 	}
 	if !skin_draw_button(dl, br, 6.0, th, .Toolbar_Icon, hov, open, -1.0) {
 		if hov || open do draw_rect(dl, r, th.hover_fill, 7.0)
@@ -245,7 +247,9 @@ ws_pop_draw_button :: proc(dl: ^Draw_List, app: ^App_State, r: Rect, hov, open: 
 		icon = .Server
 		tip = remote_host_tip(app, p.host)
 	}
-	draw_ui_icon(dl, icon, r.x + r.w * 0.5, r.y + r.h * 0.5, 15.0, col)
+	icx := is_classic ? math.round(br.x + br.w * 0.5) : (r.x + r.w * 0.5)
+	icy := is_classic ? math.round(br.y + br.h * 0.5) : (r.y + r.h * 0.5)
+	draw_ui_icon(dl, icon, icx, icy, is_classic ? 12.5 : 15.0, col)
 	tip_hov(hov && !open, r, tip)
 	wi := &app.ws_inspect
 	if links > 0 || (p.plan.git && (wi.has_pr || wi.additions > 0 || wi.deletions > 0)) {
