@@ -5,12 +5,28 @@ package diri
 // every tool that needs a confirmation ("Print mode: soft-denying tool confirmation McpTool"),
 // so computer use and Diri's tools failed silently.
 //
-// What a turn sends (checked against agy 1.5.26 with a fake Gemini API under a scratch HOME):
+// What a turn sends (verified against agy 1.5.26–1.6.4):
 //   agy acp [--add-dir <dir>]... [--dangerously-skip-permissions]   (Full access only)
-//   initialize -> session/load <gemini_sid> | session/new {cwd, mcpServers: diri, computer use}
+//   initialize -> session/fork <fork_from_sid> | session/resume <gemini_sid> (when advertised)
+//              | session/load <gemini_sid> | session/new
+//     {cwd, additionalDirectories, mcpServers: diri, computer use,
+//      _meta: {antigravity: {eagerMcpServers: ["diri", "diri-computer-use"]}}}  (agy >= 1.5.26)
 //   -> session/set_model <model + effort variant, e.g. gemini-4-neon-high>
 //   -> session/set_mode  default | accept-edits | plan
 //   -> session/prompt
+//
+// `initialize` keeps `fs.readTextFile: false` so agy keeps its native multimodal `read_file` tool
+// (images, PDFs, code, respecting `additionalDirectories` + `--add-dir`) and avoids agy's
+// uncompleted subagent `client_view_file` bug. If `fs/read_text_file` is ever requested anyway on
+// a Gemini session, the driver serves it scoped strictly to `cwd` + `additionalDirectories`
+// (symlink-resolved, UTF-8, 8 MiB limit).
+//
+// `session/request_permission` with `toolCallId` starting with `interaction_` routes directly to
+// Diri's AskUserQuestion card (ask_user.odin) and is never auto-approved in Full access.
+// `Run update_steps` tool calls are converted into Diri's live Plan checklist (agent_events.odin).
+// Silent upstream failures (QUOTA_EXHAUSTED, VALIDATION_REQUIRED, INVALID_MEDIA / media budget /
+// thinking signature poisoning, stream idle timeout / transport EOF) are detected from both warning
+// chunks and agy's read-only SQLite session log (gemini_acp_protocol.odin).
 // session/load takes the conversation ids `agy -p` wrote, so existing Gemini threads keep their
 // history. session/request_permission offers allow_once / reject_once and goes to the approval
 // card (approvals_acp.odin):

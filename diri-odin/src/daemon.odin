@@ -881,6 +881,7 @@ daemon_launch_thread_turn :: proc(
 	acp_fresh := acp_launch_prepare(th, spec, cli_in, attachments) // acp_driver.odin
 	cli_sid, _ := thread_resume_sid(th, spec.provider)
 	if spec.provider == .Claude do fork_parent_moves_on(d, th.claude_sid) // thread_branch.odin
+	if spec.provider == .Gemini do fork_parent_moves_on(d, th.gemini_sid) // thread_branch.odin
 	prior_lim := (prompt_at >= 0 && prompt_at < len(th.messages) && th.messages[prompt_at].from_user && len(cli_sid) == 0) ? prompt_at : -1
 	effective_prompt := build_effective_prompt(th, spec.provider, cli_in, context.temp_allocator, attachments, prior_lim)
 	readable := handoff_attachments(th, attachments, effective_prompt, acp_fresh) // also the earlier files a handoff names
@@ -1039,7 +1040,7 @@ daemon_launch_thread_turn :: proc(
 	if is_pi_rpc {
 		pi_job_begin(d, &d.jobs[len(d.jobs) - 1], launch_spec, effective_prompt, acp_fresh, cwd, attachments, pi_resumed)
 	} else if launch_spec.provider == .Acp || launch_spec.provider == .Gemini || launch_spec.provider == .Grok {
-		acp_job_begin(d, &d.jobs[len(d.jobs) - 1], effective_prompt, acp_fresh, cwd, launch_spec.effort, attachments)
+		acp_job_begin(d, &d.jobs[len(d.jobs) - 1], effective_prompt, acp_fresh, cwd, launch_spec.effort, attachments, readable)
 		if launch_spec.provider == .Gemini do gemini_acp_job_setup(&d.jobs[len(d.jobs) - 1], launch_spec, perm_mode_for_thread(&d.state, th)) // gemini_acp.odin
 		if launch_spec.provider == .Grok do grok_acp_job_setup(&d.jobs[len(d.jobs) - 1], launch_spec, perm_mode_for_thread(&d.state, th)) // grok_build.odin
 	} else if launch_spec.provider == .Codex {

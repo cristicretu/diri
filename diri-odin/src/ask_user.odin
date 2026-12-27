@@ -564,6 +564,25 @@ ask_daemon_handle_op :: proc(d: ^Daemon, op: string, obj: json.Object) -> bool {
 		}
 	}
 
+	if p.provider == "acp" {
+		if op == "ask_dismiss" {
+			_, _ = acp_ask_resolve(d, tid, p.id, "", true)
+			ask_clear_thread(d, th, true)
+			return true
+		}
+		ans := len(answers) > 0 ? answers[0] : ""
+		chosen, resolved := acp_ask_resolve(d, tid, p.id, ans, false)
+		if !resolved {
+			if daemon_find_job(d, tid) < 0 do ask_clear_thread(d, th, true)
+			return true
+		}
+		resolved_answers := [1]string{chosen}
+		pairs := ask_pair_answers(p, resolved_answers[:])
+		if p.msg_idx >= 0 && p.msg_idx < len(th.messages) do ask_set_messages_asked(&th.messages[p.msg_idx], pairs)
+		ask_clear_thread(d, th, true)
+		return true
+	}
+
 	if p.provider == "claude" {
 		ji := daemon_find_job(d, tid)
 		if ji < 0 {
@@ -610,13 +629,18 @@ ask_daemon_handle_op :: proc(d: ^Daemon, op: string, obj: json.Object) -> bool {
 	return true
 }
 
-// A Claude job is gone (finished, stopped, steered): its question can no longer be answered.
+// A job is gone (finished, stopped, steered): its live question can no longer be answered.
 ask_on_job_gone :: proc(d: ^Daemon, job: ^Daemon_Job) {
 	ask_job_close_stdin(job)
 	approvals_on_job_gone(d, job)
-	if job.provider != .Claude do return
-	if tidx := store_find_thread(&d.state, job.thread_id); tidx >= 0 && d.state.threads[tidx].pending_ask.provider == "claude" {
-		pending_ask_destroy(&d.state.threads[tidx].pending_ask)
+	if job.provider == .Claude {
+		if tidx := store_find_thread(&d.state, job.thread_id); tidx >= 0 && d.state.threads[tidx].pending_ask.provider == "claude" {
+			pending_ask_destroy(&d.state.threads[tidx].pending_ask)
+		}
+	} else if job.acp != nil {
+		if tidx := store_find_thread(&d.state, job.thread_id); tidx >= 0 && d.state.threads[tidx].pending_ask.provider == "acp" {
+			pending_ask_destroy(&d.state.threads[tidx].pending_ask)
+		}
 	}
 }
 
