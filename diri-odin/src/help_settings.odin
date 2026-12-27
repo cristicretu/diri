@@ -191,16 +191,30 @@ help_settings_draw :: proc(dl: ^Draw_List, app: ^App_State, pane: Rect, th: ^The
 		if !still do for s in ([4]^Spring{&fh.x, &fh.y, &fh.w, &fh.h}) do s^ = spring_init(s.target)
 		anim |= fluid_hover_step(fh, dt)
 	}
-	draw_fluid_hover(dl, &h.hover, th.hover_fill)
-	draw_fluid_hover(dl, &h.pill, th.active_fill)
+	classic_sel := skin_has_classic_selection(th)
+	if !classic_sel {
+		draw_fluid_hover(dl, &h.hover, th.hover_fill)
+		draw_fluid_hover(dl, &h.pill, th.active_fill)
+	}
 	for t in Help_Topic {
 		r := h.row_r[t]
 		if r.w <= 0 do continue
-		on := t == id || (live && rect_contains(r, mx, my))
+		sel := t == id
+		hov := live && rect_contains(r, mx, my)
+		if classic_sel {
+			if sel {
+				_ = skin_draw_selection_row(dl, r, r.h * 0.5, th)
+			} else if hov {
+				_ = skin_draw_hover_row(dl, r, r.h * 0.5, th)
+			}
+		}
+		on := sel || hov
 		key := help_topic_key(loc, t)
 		kw := len(key) > 0 ? measure_text(key, 12.5) + 10 : 0
-		draw_text_ellipsized(dl, help_topic_name(loc, t), r.x + HELP_IN, r, r.w - HELP_IN * 2 - kw, HELP_ROW_PT, on ? th.text : th.text_secondary)
-		if kw > 0 do draw_text_right(dl, key, r, HELP_IN, 12.5, th.text_muted)
+		row_fg := sel ? skin_selection_fg(th, true, th.text) : (on ? th.text : th.text_secondary)
+		key_fg := sel ? skin_selection_sub_fg(th, true, th.text_muted) : th.text_muted
+		draw_text_ellipsized(dl, help_topic_name(loc, t), r.x + HELP_IN, r, r.w - HELP_IN * 2 - kw, HELP_ROW_PT, row_fg)
+		if kw > 0 do draw_text_right(dl, key, r, HELP_IN, 12.5, key_fg)
 	}
 	y += list_h + HELP_GAP
 
