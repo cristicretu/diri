@@ -243,7 +243,15 @@ test_font_change_measures_text_again :: proc(t: ^testing.T) {
 		testing.expectf(t, !ok, "%v: not the other font's cut", st)
 		testing.expect_value(t, text_fit_key(path, 12, 300, other), untouched)
 	}
-	testing.expect_value(t, font_style_gen(.Regular), 0)
+	testing.expect_value(t, font_style_gen(.Math_Roman), 0)
+	testing.expect_value(t, font_style_gen(.Regular), g_ui_font_gen)
+	ui_key := text_fit_key(path, 12, 300, .Regular)
+	text_fit_store(ui_key, 33)
+	_, ok_ui := text_fit_lookup(ui_key)
+	testing.expect(t, ok_ui, "regular fit cached")
+	ui_font_gen_bump()
+	_, ok_ui = text_fit_lookup(text_fit_key(path, 12, 300, .Regular))
+	testing.expect(t, !ok_ui, "skin UI font change invalidates regular fit cache")
 	when ODIN_OS == .Darwin {
 		// Words with letters outside ASCII go through the width cache that is saved to disk.
 		w := "naïve_größe_übersicht"

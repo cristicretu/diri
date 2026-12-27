@@ -197,7 +197,8 @@ words_layout_or_draw_metal :: proc(
 	cw_rev := code_wrap_rev()
 	cw_txt := g_code_wrap_text
 	cfont_gen := g_code_font_gen
-	seed_no_rtl := u64(transmute(u32)w) ~ u64(transmute(u32)sm.body_pt) << 20 ~ u64(transmute(u32)sm.code_pt) << 32 ~ (vis_rev << 7) ~ (u64(cfont_gen) << 44) ~ (u64(transmute(u32)wide.left) << 11) ~ (u64(transmute(u32)wide.right) << 27)
+	ufont_gen := g_ui_font_gen
+	seed_no_rtl := u64(transmute(u32)w) ~ u64(transmute(u32)sm.body_pt) << 20 ~ u64(transmute(u32)sm.code_pt) << 32 ~ (vis_rev << 7) ~ (u64(cfont_gen) << 44) ~ (u64(ufont_gen) << 52) ~ (u64(transmute(u32)wide.left) << 11) ~ (u64(transmute(u32)wide.right) << 27)
 	seed_no_rtl ~= cw_txt ~ cw_rev * 0xC2B2AE3D27D4EB4F // which blocks wrap (words_code.odin)
 
 	// Short texts are always a single segment; skip the incremental multi-segment table.

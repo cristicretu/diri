@@ -63,11 +63,21 @@ g_code_font_family_buf: [256]u8
 g_code_font_family_len: int
 g_code_font_gen:        u32 = 1
 
+// Skin UI font family generation (bumped whenever an OS skin changes the UI font family).
+g_ui_font_gen:          u32 = 1
+
+ui_font_gen_bump :: proc() {
+	g_ui_font_gen += 1
+}
+
 // Changes when the font behind a style does. Part of every key for text measured in that style.
 font_style_gen :: proc(style: Font_Style) -> u32 {
-	#partial switch style {
+	switch style {
 	case .Mono:     return g_code_font_gen
 	case .Terminal: return g_term_font_gen
+	case .Math_Roman, .Math_Italic: return 0
+	case .Regular, .Medium, .Semibold, .Italic, .Bold_Italic, .Bold, .Tabular:
+		return g_ui_font_gen
 	}
 	return 0
 }

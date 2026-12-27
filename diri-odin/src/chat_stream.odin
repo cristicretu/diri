@@ -404,6 +404,7 @@ chat_draw_stream :: proc(
 		f.tool_det_rev = chat_td_rev
 		f.cmd_names_rev = g_cmd_names_rev
 		f.code_font_gen = g_code_font_gen
+		f.ui_font_gen = g_ui_font_gen
 		f.img_gen = chat_img_gen
 		f.ui_rev = g_chat_height_ui_rev
 		f.total_h = cy - base_y

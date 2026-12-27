@@ -7722,7 +7722,7 @@ app_frame :: proc "c" (
 
 				// Bottom composer per pane (focused pane = full interactive composer; unfocused = quiet clickable card)
 				if sp_sk := theme_skin(&th); sp_sk.chrome_material != .Flat && sp_sk.flush_sheet {
-					tray_y := p_comp.y - 8.0
+					tray_y := min(p_comp.y - 8.0, p_vp.y + p_vp.h)
 					tray_r := Rect{pr.x, tray_y, pr.w, max(0, pr.y + pr.h - tray_y)}
 					_ = skin_draw_chrome_backdrop(&dl, tray_r, &th)
 					draw_rect(&dl, Rect{tray_r.x, tray_r.y, tray_r.w, 1.0}, sp_sk.divider)
@@ -8024,6 +8024,15 @@ app_frame :: proc "c" (
 				}
 			}
 
+			// Classic bottom chrome tray (Aqua pinstripes / Win95 bevel bar) drawn behind any docked waiting line,
+			// approval/ask cards, and composer so its divider never slices through text above the composer.
+			if !is_home && theme_skin(&th).chrome_material != .Flat && theme_skin(&th).flush_sheet {
+				tray_y := min(comp_r.y, comp_stack_top) - 12.0
+				tray_r := Rect{chat_sheet.x, tray_y, chat_sheet.w, max(0, sheet.y + sheet.h - tray_y)}
+				_ = skin_draw_chrome_backdrop(&dl, tray_r, &th)
+				draw_rect(&dl, Rect{tray_r.x, tray_r.y, tray_r.w, 1.0}, theme_skin(&th).divider)
+			}
+
 			// Inline Provenance Taint Pending Approval Card docked cleanly above composer!
 			if !is_home && active_live != nil {
 				if draw_composer_approval_card(&dl, comp_r, 0, g_app.client.state.pending_approvals[:], active_live.id, &g_app.events_view, &th, mx, my, blocked, out_ime_rect, dt, g_app.size_tier == .Compact, ask_keys_owner(&g_app) != .Outbound) do anim = true
@@ -8052,12 +8061,6 @@ app_frame :: proc "c" (
 			}
 
 			// Polished InputMessage Composer (`maJBA`) with attachments, Voice Mic/TTS, Model Switcher, Queue/Steer & Stop button
-			if !is_home && theme_skin(&th).chrome_material != .Flat && theme_skin(&th).flush_sheet {
-				tray_y := comp_r.y - 12.0
-				tray_r := Rect{chat_sheet.x, tray_y, chat_sheet.w, max(0, sheet.y + sheet.h - tray_y)}
-				_ = skin_draw_chrome_backdrop(&dl, tray_r, &th)
-				draw_rect(&dl, Rect{tray_r.x, tray_r.y, tray_r.w, 1.0}, theme_skin(&th).divider)
-			}
 			glass_demo_draw_backdrop(&dl, comp_r)
 			ph := is_home ? tr(g_app.locale, .Composer_Placeholder) : (comp.busy ? tr(g_app.locale, .Followup_Placeholder) : tr(g_app.locale, .Reply_Placeholder))
 			show_suggestion := !is_home && !blocked && !comp.stop && prompt_suggestion_visible(&g_app, active_live)
