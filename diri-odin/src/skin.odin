@@ -538,54 +538,55 @@ skin_draw_titlebar_band :: proc(dl: ^Draw_List, r: Rect, th: ^Theme, active: boo
 	sp := theme_skin(th)
 	if sp.chrome_material == .Flat do return false
 	if sp.chrome_material == .Classic_Bevel {
-		// Authentic Windows 95 caption bar: crisp solid #000080 rectangle tightly framed inside
-		// #C0C0C0 window chrome (4px frame, zero white line along macOS rounded corners, no groove
-		// cutting across the sidebar). Above the white workspace canvas, the bottom edge becomes
-		// the crisp 2px sunken 3D top lip (#808080 + #000000) of the content well.
-		bg := sp.chrome_bg[3] > 0.01 ? sp.chrome_bg : surface_color(th, 0)
-		draw_rect(dl, r, bg, 0)
 		is_top_window := r.y <= 0.5
 		win_w := max(f32(320.0), g_app.win_w)
-		inset_l := (is_top_window && r.x <= 1.0) ? f32(4.0) : f32(0.0)
-		inset_r := (is_top_window && r.x + r.w >= win_w - 1.5) ? f32(4.0) : f32(0.0)
-		bar_h := is_top_window ? min(f32(28.0), max(f32(18.0), r.h - 10.0)) : max(f32(18.0), r.h - 6.0)
-		cy := is_top_window ? math.round(toolbar_row_center_y()) : math.round(r.y + r.h * 0.5)
-		bar_y := math.round(cy - bar_h * 0.5)
-		bar := Rect{r.x + inset_l, bar_y, max(0, r.w - inset_l - inset_r), bar_h}
-		if bar.w > 1 && bar.h > 1 {
-			_ = active
-			left_c  := sp.titlebar_left
-			right_c := sp.titlebar_right
-			if left_c == right_c {
-				draw_rect(dl, bar, left_c, 0)
-			} else {
-				c0 := left_c
-				c1 := right_c
-				if is_top_window {
-					span := max(f32(1.0), win_w - 8.0)
-					t0 := clamp((bar.x - 4.0) / span, f32(0.0), f32(1.0))
-					t1 := clamp((bar.x + bar.w - 4.0) / span, f32(0.0), f32(1.0))
-					lerp_c :: #force_inline proc(a, b: Color, t: f32) -> Color {
-						return Color{a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t, 1.0}
-					}
-					c0 = lerp_c(left_c, right_c, t0)
-					c1 = lerp_c(left_c, right_c, t1)
-				}
-				draw_push(dl, Quad{
-					x = bar.x, y = bar.y, w = bar.w, h = bar.h,
-					r = c0[0], g = c0[1], b = c0[2], a = 1.0,
-					border_r = c1[0], border_g = c1[1], border_b = c1[2], border_a = 1.0,
-					corner_radius = 0,
-					kind = QUAD_SKIN_SURFACE,
-					u0 = 4.0, v0 = 0.0, u1 = 4.0, v1 = 0.0,
-				})
+		is_sidebar := is_top_window && r.x <= 1.0 && r.w < win_w - 2.0
+		draw_bar :: proc(dl: ^Draw_List, bar: Rect, sp: Skin_Spec, win_w: f32, span_window: bool) {
+			if bar.w <= 1 || bar.h <= 1 do return
+			if sp.titlebar_left == sp.titlebar_right {
+				draw_rect(dl, bar, sp.titlebar_left, 0)
+				return
 			}
+			c0, c1 := sp.titlebar_left, sp.titlebar_right
+			if span_window {
+				t0 := clamp(bar.x / max(f32(1.0), win_w), f32(0.0), f32(1.0))
+				t1 := clamp((bar.x + bar.w) / max(f32(1.0), win_w), f32(0.0), f32(1.0))
+				lerp_c :: #force_inline proc(a, b: Color, t: f32) -> Color {
+					return Color{a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t, 1.0}
+				}
+				c0 = lerp_c(sp.titlebar_left, sp.titlebar_right, t0)
+				c1 = lerp_c(sp.titlebar_left, sp.titlebar_right, t1)
+			}
+			draw_push(dl, Quad{
+				x = bar.x, y = bar.y, w = bar.w, h = bar.h,
+				r = c0[0], g = c0[1], b = c0[2], a = 1.0,
+				border_r = c1[0], border_g = c1[1], border_b = c1[2], border_a = 1.0,
+				corner_radius = 0,
+				kind = QUAD_SKIN_SURFACE,
+				u0 = 4.0, v0 = 0.0, u1 = 4.0, v1 = 0.0,
+			})
 		}
-		// Sunken 2px top bevel lip ONLY over workspace/content panes (never cut across the #C0C0C0 sidebar).
-		if !(is_top_window && r.x <= 1.0 && r.w < win_w - 2.0) {
-			draw_rect(dl, Rect{r.x, r.y + r.h - 2.0, r.w, 1.0}, sp.bevel_lo_inner)
-			draw_rect(dl, Rect{r.x, r.y + r.h - 1.0, r.w, 1.0}, sp.bevel_lo)
+		_ = active
+		if is_top_window {
+			// Main window top bar: solid #000080 flush edge-to-edge (zero gray forehead or white
+			// top line against macOS rounded corners), meeting the #C0C0C0 sidebar cleanly on the
+			// left and the 2px sunken 3D workspace lip (#808080 + #000000) on the right.
+			lip_h := is_sidebar ? f32(1.0) : f32(2.0)
+			bar := Rect{r.x, r.y, r.w, max(0, r.h - lip_h)}
+			draw_bar(dl, bar, sp, win_w, true)
+			if is_sidebar {
+				draw_rect(dl, Rect{r.x, r.y + r.h - 1.0, r.w, 1.0}, sp.bevel_lo_inner)
+			} else {
+				draw_rect(dl, Rect{r.x, r.y + r.h - 2.0, r.w, 1.0}, sp.bevel_lo_inner)
+				draw_rect(dl, Rect{r.x, r.y + r.h - 1.0, r.w, 1.0}, sp.bevel_lo)
+			}
+			return true
 		}
+		// Floating dialogs / lower split headers: crisp #000080 bar framed inside #C0C0C0 chrome.
+		bg := sp.chrome_bg[3] > 0.01 ? sp.chrome_bg : surface_color(th, 0)
+		draw_rect(dl, r, bg, 0)
+		bar := Rect{r.x + 3.0, r.y + 3.0, max(0, r.w - 6.0), max(0, r.h - 6.0)}
+		draw_bar(dl, bar, sp, win_w, false)
 		return true
 	}
 	draw_push(dl, Quad{
