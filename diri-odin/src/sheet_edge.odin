@@ -11,6 +11,7 @@ SHEET_RADIUS :: f32(14)
 
 // The sheet inside its outline, as drawn: past the window's edges off macOS (sheet_drawn_rect).
 sheet_inside :: proc(sheet: Rect, width, height: f32) -> Rect {
+	if skin_flush_sheet() do return sheet
 	r := sheet_drawn_rect(sheet, width, height)
 	return Rect{r.x + 1, r.y + 1, r.w - 2, r.h - 2}
 }

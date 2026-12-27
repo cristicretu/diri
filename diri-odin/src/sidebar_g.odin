@@ -1424,7 +1424,7 @@ split_draw_map :: proc(dl: ^Draw_List, app: ^App_State, si: int, r: Rect, th: ^T
 			hit = p
 			col[3] = min(1, col[3] + 0.2)
 		}
-		if dl != nil do draw_rect(dl, c, col, skinned ? 1.0 : 1.5)
+		if dl != nil do draw_rect(dl, c, col, skin_pane_radius(th, 1.5))
 	}
 	return
 }
@@ -1702,14 +1702,14 @@ sbg_draw_chrome :: proc(dl: ^Draw_List, sg: ^Sidebar_Geom, app: ^App_State, th: 
 		r := g.scope_r
 		menu_open := c.menu.kind == .Scope && behavior_is_open(&app.beh, ID_SBG_MENU)
 		h := menu_open || (hov_ok && rect_contains(r, mx, my))
-		if !skin_draw_button(dl, rect_inset(r, 2.0), 6.0, th, menu_open ? .Primary : .Toolbar_Icon, h, menu_open, -1.0) {
+		if !skin_draw_button(dl, r, 6.0, th, menu_open ? .Primary : .Toolbar_Icon, h, menu_open, -1.0) {
 			if menu_open do draw_rect(dl, r, th.hover_fill, 8.0)
 		}
 		cx, cy := r.x + r.w * 0.5, r.y + r.h * 0.5
 		if c.scope > 0 && c.scope - 1 < app.group_count {
 			sbg_draw_tile(dl, app, c.scope - 1, cx, cy, th, 1.0)
 		} else {
-			ic := (menu_open && theme_skin(th).button_style != .Flat) ? rgba_hex(0xFFFFFF) : (h ? th.text_secondary : th.text_muted)
+			ic := (menu_open && theme_skin(th).button_style != .Flat) ? skin_primary_btn_fg(th) : (h ? th.text_secondary : th.text_muted)
 			draw_ui_icon(dl, .Filter_Lines, cx, cy, 13.0, ic)
 		}
 		tip(r, tr(app.locale, .Sbg_Tip_Filter_Project), "", 0, !hov_ok || menu_open)

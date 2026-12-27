@@ -4103,7 +4103,9 @@ draw_sidebar_contents :: proc(
 			case .New_Chat:
 				if row.r.y + row.r.h < vp_top || row.r.y > vp_bot do continue
 				new_w := sg.sbg.sched_r.w > 0 ? sg.sbg.sched_r.x - row.r.x - 4.0 : sg.sbg.scope_r.w > 0 ? sg.sbg.scope_r.x - row.r.x - 4.0 : row.r.w
-				new_btn := Rect{row.r.x, row.r.y + 3.0, max(44.0, new_w), row.r.h - 6.0}
+				ny := sg.sbg.scope_r.w > 0 ? sg.sbg.scope_r.y : row.r.y + 3.0
+				nh := sg.sbg.scope_r.w > 0 ? sg.sbg.scope_r.h : row.r.h - 6.0
+				new_btn := Rect{row.r.x, ny, max(44.0, new_w), nh}
 				n_hov := !blocked && !is_floating && rect_contains(new_btn, lmx, lmy)
 				if skin_draw_button(dl, new_btn, new_btn.h * 0.5, th, .Secondary, n_hov, false, -1.0) {
 					draw_plus_icon(dl, icon_cx, mid_y, th.text, 4.5)
@@ -8123,7 +8125,13 @@ app_frame :: proc "c" (
 	{
 		sb_t_tok := glass_sidebar_enabled() && !blocked ? glass_overlay_begin(&dl, 0) : Glass_Token{}
 		t_hov := !blocked && !g_app.resizing_sidebar && !sb_drag_active(&g_app.sb_drag) && rect_contains(sb_toggle_r, mx, my)
-		if !skin_draw_button(&dl, rect_inset(sb_toggle_r, 2.0), 6.0, &th, .Toolbar_Icon, t_hov, false, -1.0) {
+		sb_btn_r := rect_inset(sb_toggle_r, 2.0)
+		if theme_skin(&th).chrome_material == .Classic_Bevel {
+			bw := min(sb_toggle_r.w, f32(20.0))
+			bh := min(sb_toggle_r.h, f32(18.0))
+			sb_btn_r = Rect{sb_toggle_r.x + (sb_toggle_r.w - bw) * 0.5, sb_toggle_r.y + (sb_toggle_r.h - bh) * 0.5, bw, bh}
+		}
+		if !skin_draw_button(&dl, sb_btn_r, 6.0, &th, .Toolbar_Icon, t_hov, false, -1.0) {
 			if t_hov do draw_rect(&dl, sb_toggle_r, th.hover_fill, 7.0)
 		}
 		draw_sidebar_icon(&dl, sb_toggle_r.x + 14, sb_toggle_r.y + 14, (t_hov || theme_skin(&th).button_style == .Classic_3D_Bevel) ? th.text : th.text_muted, g_app.sidebar_side == .Right)

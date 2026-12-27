@@ -226,7 +226,13 @@ WS_POP_TIP_FOLDER := [Locale]string{
 ws_pop_draw_button :: proc(dl: ^Draw_List, app: ^App_State, r: Rect, hov, open: bool, links: int, th: ^Theme) {
 	p := ws_pop_build(app, 0, 0, links, links)
 	if !ws_pop_plan_any(p.plan) do return
-	if !skin_draw_button(dl, rect_inset(r, 2.0), 6.0, th, .Toolbar_Icon, hov, open, -1.0) {
+	br := rect_inset(r, 2.0)
+	if theme_skin(th).chrome_material == .Classic_Bevel {
+		bw := min(r.w, f32(20.0))
+		bh := min(r.h, f32(18.0))
+		br = Rect{r.x + (r.w - bw) * 0.5, r.y + (r.h - bh) * 0.5, bw, bh}
+	}
+	if !skin_draw_button(dl, br, 6.0, th, .Toolbar_Icon, hov, open, -1.0) {
 		if hov || open do draw_rect(dl, r, th.hover_fill, 7.0)
 	}
 	col := (hov || open || theme_skin(th).button_style != .Flat) ? th.text : th.text_muted

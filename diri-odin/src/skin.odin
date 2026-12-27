@@ -467,9 +467,14 @@ skin_sync_platform :: proc(sp: Skin_Spec) {
 
 // ── Procedural Skin Drawing Primitives ───────────────────────────────────────
 
-// Crisp pixel-exact 2px chiseled 3D bevel rectangle (raised or sunken, Win95/98 / NeXTSTEP / Classic).
-skin_draw_bevel_box :: proc(dl: ^Draw_List, r: Rect, fill: Color, sp: Skin_Spec, sunken: bool = false, soft: bool = false) {
-	if r.w < 2 || r.h < 2 do return
+// Crisp pixel-exact 2px chiseled 3D bevel rectangle (raised or sunken, Win95 / NeXTSTEP / Classic).
+skin_draw_bevel_box :: proc(dl: ^Draw_List, r_in: Rect, fill: Color, sp: Skin_Spec, sunken: bool = false, soft: bool = false) {
+	rx := math.round(r_in.x)
+	ry := math.round(r_in.y)
+	rw := math.round(r_in.x + r_in.w) - rx
+	rh := math.round(r_in.y + r_in.h) - ry
+	if rw < 2 || rh < 2 do return
+	r := Rect{rx, ry, rw, rh}
 	draw_rect(dl, r, fill, 0)
 	tl_out := sunken ? sp.bevel_lo_inner : sp.bevel_hi
 	tl_in  := sunken ? sp.bevel_lo : sp.bevel_hi_inner
@@ -598,14 +603,7 @@ skin_draw_button :: proc(
 			skin_draw_bevel_box(dl, inner, face, sp, sunken = pressed)
 			return true
 		}
-		br := r
-		if kind == .Toolbar_Icon {
-			// Compact Win95 caption/tool button scale so buttons sit neatly inside the titlebar
-			bw := min(r.w, f32(20.0))
-			bh := min(r.h, f32(19.0))
-			br = Rect{r.x + (r.w - bw) * 0.5, r.y + (r.h - bh) * 0.5, bw, bh}
-		}
-		skin_draw_bevel_box(dl, br, face, sp, sunken = pressed)
+		skin_draw_bevel_box(dl, r, face, sp, sunken = pressed)
 		return true
 	}
 	rad := radius > 0 ? radius : r.h * 0.5
@@ -1107,24 +1105,30 @@ skin_draw_traffic_lights :: proc(dl: ^Draw_List, th: ^Theme, mx, my: f32) {
 
 	if sp.traffic_style == .Classic_Win95 {
 		face := sp.chrome_bg[3] > 0.01 ? sp.chrome_bg : surface_color(th, 0)
-		bw := f32(16.0) / z
-		bh := f32(15.0) / z
+		bw := f32(18.0) / z
+		bh := f32(18.0) / z
 		for i in 0 ..< 3 {
-			cx := x0 + f32(i) * pitch
-			br := Rect{cx - bw * 0.5, cy - bh * 0.5, bw, bh}
+			cx := math.round(x0 + f32(i) * pitch)
+			cy_r := math.round(cy)
+			br := Rect{cx - bw * 0.5, cy_r - bh * 0.5, bw, bh}
 			hov := rect_contains(br, mx, my)
 			c := hov ? Color{min(1.0, face[0] + 0.05), min(1.0, face[1] + 0.05), min(1.0, face[2] + 0.05), 1.0} : face
 			skin_draw_bevel_box(dl, br, c, sp, sunken = false)
 			ink := Color{0, 0, 0, 1}
 			switch i {
-			case 0: // Close ×
-				draw_ui_icon(dl, .X_Close, cx, cy, 8.5 / z, ink)
-			case 1: // Minimize _
-				draw_rect(dl, Rect{cx - 3.5 / z, cy + 2.5 / z, 7.0 / z, 1.5 / z}, ink, 0)
-			case 2: // Maximize □
-				mr := Rect{cx - 3.8 / z, cy - 3.5 / z, 7.6 / z, 7.0 / z}
-				draw_rect(dl, mr, {}, 0, ink, 1.1 / z)
-				draw_rect(dl, Rect{mr.x, mr.y, mr.w, 2.0 / z}, ink, 0)
+			case 0: // Crisp Win95 Marlett Close ×
+				draw_ui_icon(dl, .X_Close, cx, cy_r, 9.5 / z, ink)
+			case 1: // Crisp Win95 Minimize _ anchored at bottom
+				draw_rect(dl, Rect{math.round(cx - 3.5 / z), math.round(cy_r + 2.5 / z), math.round(7.0 / z), max(f32(2.0), math.round(2.0 / z))}, ink, 0)
+			case 2: // Crisp Win95 Maximize □ with 2px top caption bar
+				mw := math.round(9.0 / z)
+				mh := math.round(8.0 / z)
+				mx0 := math.round(cx - mw * 0.5)
+				my0 := math.round(cy_r - mh * 0.5)
+				draw_rect(dl, Rect{mx0, my0, mw, max(f32(2.0), math.round(2.0 / z))}, ink, 0)
+				draw_rect(dl, Rect{mx0, my0 + mh - 1.0, mw, 1.0}, ink, 0)
+				draw_rect(dl, Rect{mx0, my0, 1.0, mh}, ink, 0)
+				draw_rect(dl, Rect{mx0 + mw - 1.0, my0, 1.0, mh}, ink, 0)
 			}
 		}
 		return
