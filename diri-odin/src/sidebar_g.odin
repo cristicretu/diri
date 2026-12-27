@@ -1999,15 +1999,23 @@ sbg_draw_row :: proc(dl: ^Draw_List, r: Rect, idx: int, m: Sbg_Row_Meta, act: Re
 	g_ca_mark_key = ca_mark_key_for(string(a.id_buf[:a.id_len])) // ca_marks.odin: the row's spinner layer follows the thread
 	defer g_ca_mark_key = 0
 	if lifted > 0.01 {
-		sh_a := (th.dark ? f32(0.42) : f32(0.14)) * lifted
-		draw_shadow(dl, r, rad, 14.0 * lifted, 5.0 * lifted, Color{0, 0, 0, sh_a})
-		draw_rect(dl, r, surface_color(th, 3), rad, dim(th.border_strong, lifted), 1.0)
+		if !skin_draw_popover_box(dl, r, th, level = 3, fallback_r = rad, alpha = lifted, shadow_tier = 1) {
+			sh_a := (th.dark ? f32(0.42) : f32(0.14)) * lifted
+			draw_shadow(dl, r, rad, 14.0 * lifted, 5.0 * lifted, Color{0, 0, 0, sh_a})
+			draw_rect(dl, r, surface_color(th, 3), rad, dim(th.border_strong, lifted), 1.0)
+		}
 	} else if marked := sbsel_row_marked(app, idx); marked {
 		draw_rect(dl, r, sbsel_tint(th, sel), rad) // sidebar_select.odin: in the selection
 	} else if sel {
 		if !skin_draw_selection_row(dl, r, rad, th) do draw_rect(dl, r, th.active_fill, rad)
 	}
 	sel_classic := sel && lifted < 0.01 && skin_is_classic_selection(th)
+	icon_th := th^
+	if sel_classic {
+		icon_th.dark = true
+		icon_th.text = skin_selection_fg(th, true, th.text)
+		icon_th.text_secondary = icon_th.text
+	}
 	emph := sel || lifted > 0.01 || sbsel_row_marked(app, idx)
 	mid := r.y + r.h * 0.5
 	status := resolve_agent_status(a)
@@ -2037,7 +2045,7 @@ sbg_draw_row :: proc(dl: ^Draw_List, r: Rect, idx: int, m: Sbg_Row_Meta, act: Re
 		// Who it is: agents opened side by side are often different ones.
 		if mw := sbg_child_mark_w(app, idx); mw > 0 {
 			idle_a := theme_skin(th).idle_logo_alpha > 0 ? theme_skin(th).idle_logo_alpha : SBG_LOGO_QUIET
-			if row_kind(a) == .Terminal do term_row_draw_icon(dl, app, idx, tx + 6, mid, sel_classic ? skin_selection_fg(th, true, th.text) : (emph ? th.text : th.text_muted), row_a, th)
+			if row_kind(a) == .Terminal do term_row_draw_icon(dl, app, idx, tx + 6, mid, sel_classic ? skin_selection_fg(th, true, th.text) : (emph ? th.text : th.text_muted), row_a, &icon_th)
 			else do draw_agent_logo(dl, c.logo[idx], tx + 6, mid, 11.5, sel_classic ? Color{1, 1, 1, 0.94} : dim(agent_logo_tint(c.logo[idx], th), max(row_a, idle_a)))
 			tx += mw
 		}
@@ -2070,7 +2078,7 @@ sbg_draw_row :: proc(dl: ^Draw_List, r: Rect, idx: int, m: Sbg_Row_Meta, act: Re
 		case .Plugin:
 			draw_ui_icon(dl, plugin_ui_icon(row_plugin_id(a)), icx, mid, 13.0, icon_col)
 		case .Terminal:
-			term_row_draw_icon(dl, app, idx, icx, mid, icon_col, row_a, th)
+			term_row_draw_icon(dl, app, idx, icx, mid, icon_col, row_a, &icon_th)
 		}
 	}
 
@@ -2084,8 +2092,10 @@ sbg_draw_row :: proc(dl: ^Draw_List, r: Rect, idx: int, m: Sbg_Row_Meta, act: Re
 	if hov && lifted < 0.01 && act.w > 0 {
 		// A check puts a chat in Closed; an X ends what has nothing to come back to (sidebar_close.odin).
 		h := rect_contains(act, mx, my)
-		if h do draw_rect(dl, act, th.hover_fill, 6.0)
-		draw_ui_icon(dl, sbc_shelves(app, idx) ? .Check : .X_Close, act.x + act.w * 0.5, act.y + act.h * 0.5, 12.5, h ? th.text : th.text_secondary)
+		skinned_btn := h && skin_draw_button(dl, act, 4.0, th, .Toolbar_Icon, true, false, -1.0)
+		if h && !skinned_btn do draw_rect(dl, act, th.hover_fill, 6.0)
+		act_col := skinned_btn ? th.text : (sel_classic ? skin_selection_fg(th, true, th.text) : (h ? th.text : th.text_secondary))
+		draw_ui_icon(dl, sbc_shelves(app, idx) ? .Check : .X_Close, act.x + act.w * 0.5, act.y + act.h * 0.5, 12.5, act_col)
 		tip_hov(h, act, tr(app.locale, .Sbg_Close), "", idx)
 		slot_w = r.x + r.w - act.x
 	} else if lw := limit_draw_row_slot(dl, app, a, r, th, sm, hov, mx, my); lw > 0 {
@@ -2112,7 +2122,7 @@ sbg_draw_row :: proc(dl: ^Draw_List, r: Rect, idx: int, m: Sbg_Row_Meta, act: Re
 		buf: [12]u8
 		cr := r
 		cr.w -= slot_w // left of its mark
-		sbg_draw_count(dl, fmt.bprintf(buf[:], "%d", n), cr, sm.cap_pt, th.text_muted)
+		sbg_draw_count(dl, fmt.bprintf(buf[:], "%d", n), cr, sm.cap_pt, sel_classic ? Color{1, 1, 1, 0.85} : th.text_muted)
 		slot_w += 24
 	}
 

@@ -3930,7 +3930,12 @@ draw_sidebar_agent_row :: proc(
 		case .Plugin:
 			draw_ui_icon(dl, plugin_ui_icon(row_plugin_id(a)), icon_cx, mid_y, 13.0, icon_col)
 		case .Terminal:
-			tui_agent_icon_draw(dl, row_term_agent(a), icon_cx, mid_y, icon_col, th)
+			term_th := th^
+			if sel_classic {
+				term_th.dark = true
+				term_th.text = skin_selection_fg(th, true, th.text)
+			}
+			tui_agent_icon_draw(dl, row_term_agent(a), icon_cx, mid_y, icon_col, &term_th)
 		}
 		if kind != .Chat do a_txt_x = r.x + 30.0
 	}
@@ -3953,14 +3958,15 @@ draw_sidebar_agent_row :: proc(
 	}
 
 	if show_pin {
-		pin_col := th.text_muted
-		pin_col[3] *= 0.72
+		pin_col := sel_classic ? Color{1, 1, 1, 0.88} : th.text_muted
+		if !sel_classic do pin_col[3] *= 0.72
 		draw_ui_icon(dl, .Pin_02, r.x + r.w - 14.0, mid_y, 11.5, pin_col)
 	} else if show_close {
 		cr := Rect{r.x + r.w - 24.0, r.y + (r.h - 20.0) * 0.5, 20.0, 20.0}
 		c_hov := row_hov && lifted < 0.05 && rect_contains(cr, mx, my)
-		if c_hov do draw_rect(dl, cr, th.active_fill, 10.0)
-		ic := c_hov ? th.text : th.text_muted
+		skinned_btn := c_hov && skin_draw_button(dl, cr, 4.0, th, .Toolbar_Icon, true, false, -1.0)
+		if c_hov && !skinned_btn do draw_rect(dl, cr, th.active_fill, 10.0)
+		ic := skinned_btn ? th.text : (sel_classic ? skin_selection_fg(th, true, th.text) : (c_hov ? th.text : th.text_muted))
 		if lifted > 0.15 && !row_hov {
 			ic[3] *= clamp(lifted, 0.0, 1.0)
 		}
