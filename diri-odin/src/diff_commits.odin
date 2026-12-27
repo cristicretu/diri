@@ -443,7 +443,7 @@ diff_commits_draw_list :: proc(dl: ^Draw_List, th: ^Theme, lr: Rect, mx, my: f32
 		} else if hov {
 			if !skin_draw_hover_row(dl, rr, 6, th) do draw_rect(dl, rr, th.hover_fill, 6)
 		}
-		sel_gloss := sel && theme_skin(th).selection_style == .Full_Row_Gloss
+		sel_gloss := sel && skin_has_classic_selection(th)
 		tx := rr.x + 10
 		avail := max(0, rr.w - 20)
 		top_r := Rect{tx, rr.y + 4, avail, 18}
@@ -451,7 +451,7 @@ diff_commits_draw_list :: proc(dl: ^Draw_List, th: ^Theme, lr: Rect, mx, my: f32
 
 		bot_r := Rect{tx, rr.y + 22, avail, 16}
 		right_x := rr.x + rr.w - 10
-		sub_col := sel_gloss ? Color{1, 1, 1, 0.82} : th.text_muted
+		sub_col := sel_gloss ? skin_selection_sub_fg(th, true, th.text_muted) : th.text_muted
 		if c.files_n > 0 {
 			fb: [24]u8
 			fstr := fmt.bprintf(fb[:], "%d %s", c.files_n, c.files_n == 1 ? "file" : "files")

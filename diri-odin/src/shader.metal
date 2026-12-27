@@ -696,7 +696,10 @@ static inline float4 diri_shade(
     // ── OS Skin Materials (skin.odin, Kinds 33..36) ──────────────────────────
     // Kind 33: OS Chrome Surface Pattern
     //   uv.x: 0 = Aqua pinstripes, 1 = Aqua titlebar sheen + pinstripes,
-    //         2 = Aqua recessed scrollbar track (uv.y > 0.5 = vertical), 3 = Aqua selection gloss.
+    //         2 = Aqua recessed scrollbar track (uv.y > 0.5 = vertical), 3 = Aqua selection gloss,
+    //         4 = Win7 DWM Aero Glass titlebar, 5 = Win7 Explorer Command Bar strip,
+    //         6 = Win7 Aero Explorer selection (uv.y < 0.5) / hover (uv.y >= 0.5) pill,
+    //         7 = Win7 Aero recessed scrollbar track, 8 = Win7 Aero pane/dialog backdrop.
     if (in.kind > 32.5 && in.kind < 33.5) {
         float d = sd_rounded_box(in.local_pos, in.half_size, in.radius);
         float aa = max(fwidth(d), 0.5);
@@ -730,13 +733,78 @@ static inline float4 diri_shade(
             rgb = saturate(float3(0.955, 0.955, 0.958) - left_sh - right_sh + mid_hi);
             float edge_px = (in.uv.y > 0.5 ? n.x * sz.x : n.y * sz.y);
             if (edge_px < 1.0) rgb = float3(0.72, 0.72, 0.74);
-        } else {
+        } else if (mode < 3.5) {
             // Aqua classic list selection highlight (#5290E3 -> #3875D7 with crisp top/bottom edges).
             float3 top_c = in.color.rgb;
             float3 bot_c = in.border_color.rgb;
             rgb = mix(top_c, bot_c, smoothstep(0.0, 1.0, n.y));
             if (n.y * sz.y < 1.0) rgb *= 0.92;
             if ((1.0 - n.y) * sz.y < 1.0) rgb *= 0.88;
+        } else if (mode < 4.5) {
+            // Mode 4: Windows 7 DWM Aero Sky-Blue Frosted Glass Titlebar
+            // Screen-aligned diagonal 54-deg glass reflection streaks so sidebar + sheet fuse seamlessly!
+            float3 sky_base = mix(in.border_color.rgb, in.color.rgb, smoothstep(0.0, 1.0, n.y));
+            // Subtle horizontal frosted-sky luminance undulation (brighter left/right corners)
+            float hx = sin(in.screen_pos.x * 0.0035 + 0.5) * 0.5 + 0.5;
+            rgb = mix(sky_base, in.border_color.rgb * 1.03, hx * 0.38);
+            // Authentic 54-degree DWM diagonal white glass reflection streaks
+            float diag = in.screen_pos.x * 0.5877 + in.screen_pos.y * 0.8090;
+            float s1 = smoothstep(0.0, 14.0, fmod(diag + 840.0, 420.0)) * (1.0 - smoothstep(26.0, 56.0, fmod(diag + 840.0, 420.0)));
+            float s2 = smoothstep(0.0, 8.0, fmod(diag + 680.0, 420.0)) * (1.0 - smoothstep(14.0, 30.0, fmod(diag + 680.0, 420.0)));
+            float s3 = smoothstep(0.0, 20.0, fmod(diag + 520.0, 420.0)) * (1.0 - smoothstep(46.0, 92.0, fmod(diag + 520.0, 420.0)));
+            float dark_band = smoothstep(0.0, 10.0, fmod(diag + 740.0, 420.0)) * (1.0 - smoothstep(18.0, 34.0, fmod(diag + 740.0, 420.0)));
+            rgb = mix(rgb, float3(1.0), s1 * 0.34 + s2 * 0.24 + s3 * 0.14);
+            rgb = mix(rgb, rgb * 0.90, dark_band * 0.28);
+            // Upper glass specular wash fading above the mid-line
+            float top_wash = (1.0 - smoothstep(0.0, 0.52, n.y)) * 0.26;
+            rgb = mix(rgb, float3(1.0), top_wash);
+            // Crisp DWM glass edges: dark outer top hairline, bright 1px white inner edge, crisp bottom seam
+            float top_px = n.y * sz.y;
+            float bot_px = (1.0 - n.y) * sz.y;
+            if (top_px < 1.0) rgb = float3(0.36, 0.47, 0.58);
+            else if (top_px < 2.2) rgb = mix(rgb, float3(1.0), 0.82);
+            if (bot_px < 1.1) rgb = float3(0.50, 0.61, 0.72);
+            rgb = saturate(rgb);
+        } else if (mode < 5.5) {
+            // Mode 5: Windows 7 Explorer Glossy Command Bar (#F1F5FB -> #E4ECF7 with crisp horizon split)
+            if (n.y < 0.48) {
+                rgb = mix(float3(0.969, 0.980, 0.996), in.color.rgb, smoothstep(0.0, 0.48, n.y));
+            } else {
+                float u = (n.y - 0.48) / 0.52;
+                rgb = mix(in.border_color.rgb, float3(0.863, 0.902, 0.957), smoothstep(0.0, 0.80, u));
+                rgb = mix(rgb, float3(0.922, 0.949, 0.984), smoothstep(0.80, 1.0, u));
+            }
+            if (n.y * sz.y < 1.1) rgb = mix(rgb, float3(1.0), 0.85);
+            if ((1.0 - n.y) * sz.y < 1.1) rgb = float3(0.77, 0.83, 0.90);
+        } else if (mode < 6.5) {
+            // Mode 6: Windows 7 Aero Explorer Selection (uv.y < 0.5) & Hover (uv.y >= 0.5) Glass Pill
+            bool is_hov = in.uv.y >= 0.5;
+            rgb = mix(in.color.rgb, in.border_color.rgb, smoothstep(0.0, 1.0, n.y));
+            // Subtle upper glass sheen + crisp 1px inner white bevel ring
+            float top_gl = (1.0 - smoothstep(0.0, 0.45, n.y)) * 0.24;
+            rgb = mix(rgb, float3(1.0), top_gl);
+            float inner_ring = smoothstep(-aa * 0.5, aa * 0.5, d + 2.0) * (1.0 - smoothstep(-aa * 0.5, aa * 0.5, d + 1.0));
+            rgb = mix(rgb, float3(1.0), inner_ring * (is_hov ? 0.72 : 0.84));
+            float bmask = smoothstep(-aa * 0.5, aa * 0.5, d + 1.0) * cov;
+            float3 bcol = is_hov ? float3(0.722, 0.839, 0.984) : float3(0.490, 0.635, 0.808);
+            rgb = mix(rgb, bcol, bmask * 0.96);
+        } else if (mode < 7.5) {
+            // Mode 7: Windows 7 Aero Recessed Light-Silver Scrollbar Track (#E5E5E5 -> #F0F0F0)
+            float t = in.uv.y > 0.5 ? n.x : n.y;
+            rgb = mix(float3(0.898, 0.898, 0.898), float3(0.945, 0.945, 0.949), smoothstep(0.0, 0.28, t));
+            rgb = mix(rgb, float3(0.961, 0.961, 0.965), smoothstep(0.55, 1.0, t));
+            float edge_px = (in.uv.y > 0.5 ? n.x * sz.x : n.y * sz.y);
+            if (edge_px < 1.0) rgb = float3(0.82, 0.83, 0.85);
+        } else {
+            // Mode 8: Windows 7 Aero Explorer Navigation Pane / Dialog Backdrop
+            rgb = mix(in.color.rgb, in.border_color.rgb, smoothstep(0.0, 1.0, n.y));
+            if (in.uv.y > 0.5 && in.border_width > 0.0) {
+                // Classic Windows 7 Aero dialog frame: crisp inner white bevel + #5A7490 outer hairline
+                float inner_ring = smoothstep(-aa * 0.5, aa * 0.5, d + 2.0) * (1.0 - smoothstep(-aa * 0.5, aa * 0.5, d + 1.0));
+                rgb = mix(rgb, float3(1.0), inner_ring * 0.88);
+                float bmask = smoothstep(-aa * 0.5, aa * 0.5, d + in.border_width) * cov;
+                rgb = mix(rgb, float3(0.36, 0.46, 0.57), bmask * 0.92);
+            }
         }
         float a = in.color.a * cov;
         if (in.border_width > 0.0 && mode < 0.5 && in.border_color.a > 0.0) {
@@ -748,18 +816,195 @@ static inline float4 diri_shade(
         return float4(rgb * a, a);
     }
 
-    // Kind 34: Aqua Optical Gel (Buttons, Scrollbar Thumb, Traffic Light Orbs, Popup Split-Cap)
-    //   uv.x: 0 = Blue Gel Pill (uv.y = pulse 0..1), 1 = Clear/White Gel Pill (uv.y = state),
-    //         2 = Vertical Aqua Scrollbar Thumb Gel, 3 = Aqua Traffic Light Orb (uv.y = inactive),
-    //         4 = Popup Split-Cap (Clear Gel body + Blue Gel right cap).
+    // Kind 34: OS Skin Glossy Controls (Aqua Gel & Windows 7 Aero Glass)
+    //   uv.x: 0 = Aqua Blue Gel Pill, 1 = Aqua Clear Gel Pill, 2 = Aqua Scrollbar Thumb,
+    //         3 = Aqua Traffic Light Orb, 4 = Aqua Popup Split-Cap,
+    //         5 = Win7 Aero Split-Horizon Push Button, 6 = Win7 Aero Dropdown Button,
+    //         7 = Win7 Aero Scrollbar Thumb with grip lines, 8 = Win7 Aero Window Caption Button.
     if (in.kind > 33.5 && in.kind < 34.5) {
         float variant = in.uv.x;
         float2 sz = max(in.half_size * 2.0, float2(1.0));
         float2 n = saturate((in.local_pos + in.half_size) / sz);
-        float d = sd_rounded_box(in.local_pos, in.half_size, in.radius);
+        // Variant 8 supports selective per-corner rounding via border_color = (tl, tr, br, bl)
+        float eff_rad = in.radius;
+        if (variant > 7.5) {
+            float cm = (in.local_pos.y < 0.0)
+                ? (in.local_pos.x < 0.0 ? in.border_color.r : in.border_color.g)
+                : (in.local_pos.x < 0.0 ? in.border_color.a : in.border_color.b);
+            eff_rad = in.radius * cm;
+        }
+        float d = sd_rounded_box(in.local_pos, in.half_size, eff_rad);
         float aa = max(fwidth(d), 0.5);
         float cov = 1.0 - smoothstep(-aa * 0.5, aa * 0.5, d);
         if (cov < 0.002) discard_fragment();
+
+        if (variant > 7.5) {
+            // Variant 8: Windows 7 Aero Window Caption Button (Min/Max glass or Ruby-Red Close)
+            bool is_close = in.uv.y >= 9.5;
+            float st = is_close ? (in.uv.y - 10.0) : in.uv.y; // 0 rest, 1 hover, 2 pressed, 3 inactive
+            float y = n.y;
+            float split = smoothstep(0.45, 0.49, y);
+            float3 top_c, bot_c, bcol;
+            if (is_close) {
+                if (st > 2.5) {
+                    top_c = mix(float3(0.84, 0.74, 0.74), float3(0.78, 0.65, 0.65), saturate(y / 0.48));
+                    bot_c = mix(float3(0.72, 0.56, 0.56), float3(0.76, 0.62, 0.62), saturate((y - 0.48) / 0.52));
+                    bcol  = float3(0.45, 0.45, 0.48);
+                } else if (st > 1.5) {
+                    top_c = mix(float3(0.82, 0.66, 0.58), float3(0.71, 0.46, 0.38), saturate(y / 0.48));
+                    bot_c = mix(float3(0.49, 0.05, 0.01), float3(0.60, 0.14, 0.05), saturate((y - 0.48) / 0.52));
+                    bcol  = float3(0.32, 0.10, 0.08);
+                } else if (st > 0.5) {
+                    top_c = mix(float3(0.99, 0.66, 0.59), float3(0.93, 0.44, 0.34), saturate(y / 0.48));
+                    bot_c = mix(float3(0.83, 0.16, 0.04), float3(0.92, 0.32, 0.14), saturate((y - 0.48) / 0.52));
+                    bcol  = float3(0.40, 0.14, 0.10);
+                } else {
+                    top_c = mix(float3(0.90, 0.66, 0.61), float3(0.81, 0.48, 0.42), saturate(y / 0.48));
+                    bot_c = mix(float3(0.74, 0.24, 0.15), float3(0.82, 0.34, 0.23), saturate((y - 0.48) / 0.52));
+                    bcol  = float3(0.34, 0.18, 0.16);
+                }
+            } else {
+                if (st > 2.5) {
+                    top_c = mix(float3(0.86, 0.90, 0.95), float3(0.80, 0.85, 0.91), saturate(y / 0.48));
+                    bot_c = mix(float3(0.74, 0.80, 0.87), float3(0.79, 0.85, 0.91), saturate((y - 0.48) / 0.52));
+                    bcol  = float3(0.46, 0.52, 0.58);
+                } else if (st > 1.5) {
+                    top_c = mix(float3(0.55, 0.68, 0.77), float3(0.44, 0.58, 0.69), saturate(y / 0.48));
+                    bot_c = mix(float3(0.04, 0.16, 0.30), float3(0.08, 0.29, 0.48), saturate((y - 0.48) / 0.52));
+                    bcol  = float3(0.14, 0.25, 0.36);
+                } else if (st > 0.5) {
+                    top_c = mix(float3(0.78, 0.91, 0.98), float3(0.64, 0.84, 0.96), saturate(y / 0.48));
+                    bot_c = mix(float3(0.10, 0.42, 0.64), float3(0.16, 0.55, 0.78), saturate((y - 0.48) / 0.52));
+                    bcol  = float3(0.18, 0.36, 0.50);
+                } else {
+                    top_c = mix(float3(0.88, 0.93, 0.98), float3(0.78, 0.86, 0.94), saturate(y / 0.48));
+                    bot_c = mix(float3(0.60, 0.72, 0.84), float3(0.73, 0.82, 0.91), saturate((y - 0.48) / 0.52));
+                    bcol  = float3(0.30, 0.40, 0.50);
+                }
+            }
+            float3 rgb = mix(top_c, bot_c, split);
+            // Side vignette depth for authentic beveled glass jewel feel
+            float side_v = smoothstep(0.65, 1.0, abs(n.x * 2.0 - 1.0));
+            rgb = mix(rgb, rgb * (is_close ? 0.74 : 0.86), side_v * 0.45);
+            // Radiant bottom-center glow on hover/press (cyan for min/max, warm golden-peach for close!)
+            if (st > 0.5 && st < 2.5) {
+                float2 gp = float2((n.x - 0.5) * 1.4, (n.y - 1.08) * 1.25);
+                float glow = saturate(1.0 - length(gp));
+                glow = glow * glow;
+                float3 gcol = is_close
+                    ? (st > 1.5 ? float3(0.86, 0.75, 0.25) : float3(0.98, 0.92, 0.50))
+                    : (st > 1.5 ? float3(0.08, 0.96, 0.98) : float3(0.22, 0.86, 0.92));
+                rgb = mix(rgb, gcol, glow * (is_close ? 0.65 : 0.78));
+            }
+            // Crisp 1px inner white glass specular rim
+            float inner_ring = smoothstep(-aa * 0.5, aa * 0.5, d + 2.0) * (1.0 - smoothstep(-aa * 0.5, aa * 0.5, d + 1.0));
+            rgb = mix(rgb, float3(1.0), inner_ring * (st > 2.5 ? 0.45 : 0.74));
+            // Crisp 1px dark outer hairline
+            float bmask = smoothstep(-aa * 0.5, aa * 0.5, d + max(in.border_width, 1.0)) * cov;
+            rgb = mix(rgb, bcol, bmask * 0.94);
+            float a = in.color.a * cov;
+            return float4(rgb * a, a);
+        }
+
+        if (variant > 6.5) {
+            // Variant 7: Windows 7 Aero Vertical Scrollbar Thumb with 3 etched center grip bars
+            float st = in.uv.y; // 0..1 hover blend, 2.0 pressed
+            float h = st > 1.5 ? 0.0 : saturate(st);
+            bool pressed = st > 1.5;
+            float x = n.x;
+            float split = smoothstep(0.45, 0.49, x);
+            float3 rest_l = mix(float3(0.949, 0.949, 0.949), float3(0.922, 0.922, 0.922), saturate(x / 0.47));
+            float3 rest_r = mix(float3(0.867, 0.867, 0.867), float3(0.812, 0.812, 0.812), saturate((x - 0.47) / 0.53));
+            float3 hov_l  = mix(float3(0.918, 0.965, 0.992), float3(0.851, 0.941, 0.988), saturate(x / 0.47));
+            float3 hov_r  = mix(float3(0.745, 0.902, 0.992), float3(0.655, 0.851, 0.961), saturate((x - 0.47) / 0.53));
+            float3 prs_l  = mix(float3(0.898, 0.957, 0.988), float3(0.769, 0.898, 0.965), saturate(x / 0.47));
+            float3 prs_r  = mix(float3(0.596, 0.820, 0.937), float3(0.408, 0.702, 0.859), saturate((x - 0.47) / 0.53));
+            float3 c_l = pressed ? prs_l : mix(rest_l, hov_l, h);
+            float3 c_r = pressed ? prs_r : mix(rest_r, hov_r, h);
+            float3 rgb = mix(c_l, c_r, split);
+            // 3 crisp horizontal etched Aero grip lines centered inside thumb
+            if (in.half_size.y >= 12.0 && abs(in.local_pos.x) <= max(1.5, in.half_size.x - 3.5)) {
+                float ay = abs(in.local_pos.y);
+                float g1 = 1.0 - smoothstep(0.0, 0.65, abs(ay - 0.0));
+                float g2 = 1.0 - smoothstep(0.0, 0.65, abs(ay - 3.0));
+                float gd = max(g1, g2);
+                float gw1 = 1.0 - smoothstep(0.0, 0.65, abs(in.local_pos.y - 1.0));
+                float gw2 = 1.0 - smoothstep(0.0, 0.65, abs(in.local_pos.y + 2.0));
+                float gw3 = 1.0 - smoothstep(0.0, 0.65, abs(in.local_pos.y - 4.0));
+                float gw = max(gw1, max(gw2, gw3));
+                rgb = mix(rgb, float3(0.46, 0.52, 0.58), gd * 0.65);
+                rgb = mix(rgb, float3(1.0), gw * 0.60);
+            }
+            // Crisp 1px inner white inset bevel + outer border
+            float inner_ring = smoothstep(-aa * 0.5, aa * 0.5, d + 2.0) * (1.0 - smoothstep(-aa * 0.5, aa * 0.5, d + 1.0));
+            rgb = mix(rgb, float3(1.0), inner_ring * 0.82);
+            float bmask = smoothstep(-aa * 0.5, aa * 0.5, d + 1.0) * cov;
+            float3 bcol = pressed ? float3(0.173, 0.384, 0.545) : mix(float3(0.557, 0.561, 0.561), float3(0.235, 0.498, 0.694), h);
+            rgb = mix(rgb, bcol, bmask * 0.95);
+            float a = in.color.a * cov;
+            return float4(rgb * a, a);
+        }
+
+        if (variant > 4.5) {
+            // Variants 5 (Aero Push Button) & 6 (Aero Dropdown Trigger)
+            // Authentic Windows 7 Aero 2-half split-horizon glossy push button!
+            bool is_drop = variant > 5.5;
+            float st = in.uv.y; // 0 rest, 1 hover, 2 pressed, 3..4 primary pulsing, 5..6 primary hovered
+            float y = n.y;
+            float split = smoothstep(0.46, 0.50, y);
+            float3 top_c, bot_c, bcol;
+            float pulse = 0.0;
+            bool is_pri = st >= 2.5;
+            bool is_pressed = (st >= 1.5 && st < 2.5);
+            bool is_hov = (st >= 0.5 && st < 1.5) || st >= 4.5;
+            if (is_pressed) {
+                top_c = mix(float3(0.898, 0.957, 0.988), float3(0.769, 0.898, 0.965), saturate(y / 0.48));
+                bot_c = mix(float3(0.596, 0.820, 0.937), float3(0.408, 0.702, 0.859), saturate((y - 0.48) / 0.52));
+                bcol  = float3(0.173, 0.384, 0.545);
+            } else if (is_hov) {
+                top_c = mix(float3(0.918, 0.965, 0.992), float3(0.851, 0.941, 0.988), saturate(y / 0.48));
+                bot_c = mix(float3(0.745, 0.902, 0.992), float3(0.655, 0.851, 0.961), saturate((y - 0.48) / 0.52));
+                bcol  = float3(0.235, 0.498, 0.694);
+                if (is_pri) pulse = saturate(st - 5.0);
+            } else if (is_pri) {
+                pulse = saturate(st - 3.0);
+                top_c = mix(float3(0.933, 0.969, 0.992), float3(0.882, 0.945, 0.988), saturate(y / 0.48));
+                bot_c = mix(float3(0.804, 0.910, 0.980), float3(0.718, 0.875, 0.969), saturate((y - 0.48) / 0.52));
+                bcol  = float3(0.235, 0.498, 0.694);
+            } else {
+                top_c = mix(float3(0.949, 0.949, 0.949), float3(0.922, 0.922, 0.922), saturate(y / 0.48));
+                bot_c = mix(float3(0.867, 0.867, 0.867), float3(0.812, 0.812, 0.812), saturate((y - 0.48) / 0.52));
+                bcol  = float3(0.439, 0.439, 0.439);
+            }
+            float3 rgb = mix(top_c, bot_c, split);
+            if (is_pressed) {
+                // Recessed inner top/left shadow on active press
+                float top_px = n.y * sz.y;
+                float left_px = n.x * sz.x;
+                rgb *= (1.0 - exp(-top_px * 1.1) * 0.16 - exp(-left_px * 1.2) * 0.08);
+            } else {
+                // Crisp 1px #FFFFFF inner inset ring
+                float inner_ring = smoothstep(-aa * 0.5, aa * 0.5, d + 2.0) * (1.0 - smoothstep(-aa * 0.5, aa * 0.5, d + 1.0));
+                rgb = mix(rgb, float3(1.0), inner_ring * 0.88);
+            }
+            // Authentic Windows 7 slow pulsing cyan-blue inner border glow on default/primary button!
+            if (is_pri) {
+                float glow_reach = mix(1.8, 3.8, pulse);
+                float edge_in = max(0.0, -(d + 1.0));
+                float glow = exp(-edge_in / glow_reach) * mix(0.48, 0.86, pulse);
+                rgb = mix(rgb, float3(0.204, 0.871, 1.0), glow * 0.72);
+            }
+            if (is_drop && (is_hov || is_pressed)) {
+                float sep_x = in.half_size.x - 20.0;
+                if (abs(in.local_pos.x - sep_x) < 0.6) {
+                    rgb = mix(rgb, float3(0.235, 0.498, 0.694), 0.55);
+                }
+            }
+            float bmask = smoothstep(-aa * 0.5, aa * 0.5, d + max(in.border_width, 1.0)) * cov;
+            rgb = mix(rgb, bcol, bmask * 0.96);
+            float a = in.color.a * cov;
+            return float4(rgb * a, a);
+        }
 
         if (variant > 2.5 && variant < 3.5) {
             // Variant 3: Authentic 2001 Jaguar Traffic Light Glass Orb
@@ -891,15 +1136,47 @@ static inline float4 diri_shade(
         return float4(rgb * a, a);
     }
 
-    // Kind 35: Authentic Mac OS X Aqua Indeterminate Barber-Pole Progress Bar
-    //   uv.x = scroll phase (seconds), uv.y = stripe pitch in points (default 14.0).
+    // Kind 35: OS Skin Indeterminate Progress Bar
+    //   uv.y >= 0: Mac OS X Aqua Barber-Pole (uv.x = phase sec, uv.y = stripe pitch).
+    //   uv.y <  0: Windows 7 Aero Emerald-Green glossy progress bar with sweeping light highlight.
     if (in.kind > 34.5 && in.kind < 35.5) {
         float d = sd_rounded_box(in.local_pos, in.half_size, in.radius);
         float aa = max(fwidth(d), 0.5);
         float cov = 1.0 - smoothstep(-aa * 0.5, aa * 0.5, d);
         if (cov < 0.002) discard_fragment();
         float2 sz = max(in.half_size * 2.0, float2(1.0));
-        float y = saturate((in.local_pos.y + in.half_size.y) / sz.y);
+        float2 n = saturate((in.local_pos + in.half_size) / sz);
+        float y = n.y;
+        if (in.uv.y < 0.0) {
+            // Iconic Windows 7 Aero Emerald-Green Progress Bar (#06B025 / #28D444) inside #E6E6E6 trough + sweeping highlight!
+            float split = smoothstep(0.42, 0.47, y);
+            float3 top_g = mix(float3(0.46, 0.94, 0.54), float3(0.20, 0.84, 0.32), saturate(y / 0.45));
+            float3 bot_g = mix(float3(0.024, 0.690, 0.145), float3(0.118, 0.820, 0.255), saturate((y - 0.45) / 0.55));
+            float3 rgb = mix(top_g, bot_g, split);
+            // Crisp upper glass specular reflection + lower bounce sheen
+            float top_gl = (1.0 - smoothstep(0.05, 0.46, y)) * 0.42;
+            rgb = mix(rgb, float3(1.0), top_gl);
+            float bot_gl = smoothstep(0.62, 0.92, y) * (1.0 - smoothstep(0.92, 1.0, y));
+            rgb = mix(rgb, float3(0.66, 1.0, 0.74), bot_gl * 0.42);
+            // Subtle recessed end-cap shading (cylindrical Aero trough feel)
+            float edge_px = min(n.x * sz.x, (1.0 - n.x) * sz.x);
+            rgb *= (1.0 - exp(-edge_px * 0.16) * 0.18);
+            // Iconic sweeping bright white-green highlight gliding left-to-right across the emerald bar!
+            float sweep_x = fract(in.uv.x * 0.48) * 1.6 - 0.3;
+            float dx = (n.x - sweep_x) / 0.22;
+            float beam = exp(-(dx * dx));
+            float core_dx = (n.x - sweep_x) / 0.09;
+            float core = exp(-(core_dx * core_dx));
+            rgb = mix(rgb, float3(0.76, 1.0, 0.82), beam * 0.58);
+            rgb = mix(rgb, float3(0.96, 1.0, 0.97), core * 0.52);
+            // Crisp #E6E6E6 recessed inner trough rim + #8E8F8F outer border
+            float inner_ring = smoothstep(-aa * 0.5, aa * 0.5, d + 2.0) * (1.0 - smoothstep(-aa * 0.5, aa * 0.5, d + 1.0));
+            rgb = mix(rgb, float3(0.902, 0.902, 0.902), inner_ring * 0.78);
+            float bmask = smoothstep(-aa * 0.5, aa * 0.5, d + 1.0) * cov;
+            rgb = mix(rgb, float3(0.557, 0.561, 0.561), bmask * 0.94);
+            float a = in.color.a * cov;
+            return float4(rgb * a, a);
+        }
         float pitch = max(in.uv.y, 8.0);
         // 45-degree diagonal barber-pole stripes moving smoothly right-to-left
         float s = (in.local_pos.x + in.local_pos.y * 0.95) / pitch + in.uv.x * 1.45;
@@ -926,13 +1203,31 @@ static inline float4 diri_shade(
         return float4(rgb * a, a);
     }
 
-    // Kind 36: Aqua Inset Text/Composer Well + Soft Translucent Aqua Focus Halo
-    //   color = fill (#FFFFFF), border_color = focus halo tint (#6CA6EB),
-    //   border_width = 1.0 when focused else 0.0, shadow_blur = halo radius (e.g. 4.0).
+    // Kind 36: OS Skin Inset Text/Search Well
+    //   uv.x < 0.5: Aqua Inset Well + Soft Translucent Aqua Focus Halo
+    //   uv.x >= 0.5: Windows 7 Aero crisp 2px recessed white box (uv.y: 0 rest, 1 hover, 2 focus)
     if (in.kind > 35.5 && in.kind < 36.5) {
         float d = sd_rounded_box(in.local_pos, in.half_size, in.radius);
         float aa = max(fwidth(d), 0.5);
         float inside = 1.0 - smoothstep(-aa * 0.5, aa * 0.5, d);
+        if (in.uv.x >= 0.5) {
+            if (inside < 0.002) discard_fragment();
+            float top_px = in.local_pos.y + in.half_size.y;
+            float bot_px = in.half_size.y - in.local_pos.y;
+            float st = in.uv.y; // 0 rest, 1 hover, 2 focused
+            float3 rgb = in.color.rgb;
+            // Subtle crisp 1px inner top recess shadow (#F2F4F8)
+            rgb *= (1.0 - exp(-top_px * 1.4) * 0.045);
+            // Authentic Windows 7 asymmetric 4-side border (#ABADB3 top / #E2E3EA sides / #E3E9EF bot)
+            float3 top_b = st > 1.5 ? float3(0.239, 0.482, 0.678) : (st > 0.5 ? float3(0.341, 0.580, 0.749) : float3(0.671, 0.678, 0.702));
+            float3 mid_b = st > 1.5 ? float3(0.643, 0.788, 0.890) : (st > 0.5 ? float3(0.773, 0.855, 0.929) : float3(0.886, 0.890, 0.918));
+            float3 bot_b = st > 1.5 ? float3(0.718, 0.851, 0.929) : (st > 0.5 ? float3(0.780, 0.886, 0.945) : float3(0.890, 0.914, 0.937));
+            float3 bcol = top_px < 1.8 ? top_b : (bot_px < 1.8 ? bot_b : mid_b);
+            float bmask = smoothstep(-aa * 0.5, aa * 0.5, d + 1.0) * inside;
+            rgb = mix(rgb, bcol, bmask);
+            float a = in.color.a * inside;
+            return float4(rgb * a, a);
+        }
         float focused = in.border_width > 0.5 ? 1.0 : 0.0;
         if (d > 0.0) {
             if (focused < 0.5 || in.shadow_blur <= 0.1) discard_fragment();

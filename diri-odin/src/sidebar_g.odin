@@ -1709,7 +1709,7 @@ sbg_draw_chrome :: proc(dl: ^Draw_List, sg: ^Sidebar_Geom, app: ^App_State, th: 
 		if c.scope > 0 && c.scope - 1 < app.group_count {
 			sbg_draw_tile(dl, app, c.scope - 1, cx, cy, th, 1.0)
 		} else {
-			ic := (menu_open && theme_skin(th).button_style != .Flat) ? rgba_hex(0xFFFFFF) : (h ? th.text_secondary : th.text_muted)
+			ic := (menu_open && theme_skin(th).button_style != .Flat) ? skin_primary_btn_fg(th) : (h ? th.text_secondary : th.text_muted)
 			draw_ui_icon(dl, .Filter_Lines, cx, cy, 13.0, ic)
 		}
 		tip(r, tr(app.locale, .Sbg_Tip_Filter_Project), "", 0, !hov_ok || menu_open)
@@ -2007,7 +2007,8 @@ sbg_draw_row :: proc(dl: ^Draw_List, r: Rect, idx: int, m: Sbg_Row_Meta, act: Re
 	} else if sel {
 		if !skin_draw_selection_row(dl, r, rad, th) do draw_rect(dl, r, th.active_fill, rad)
 	}
-	sel_classic := sel && lifted < 0.01 && theme_skin(th).selection_style == .Full_Row_Gloss
+	sel_classic := sel && lifted < 0.01 && skin_has_classic_selection(th)
+	sel_invert := sel_classic && skin_selection_is_dark_bg(th)
 	emph := sel || lifted > 0.01 || sbsel_row_marked(app, idx)
 	mid := r.y + r.h * 0.5
 	status := resolve_agent_status(a)
@@ -2038,7 +2039,7 @@ sbg_draw_row :: proc(dl: ^Draw_List, r: Rect, idx: int, m: Sbg_Row_Meta, act: Re
 		if mw := sbg_child_mark_w(app, idx); mw > 0 {
 			idle_a := theme_skin(th).idle_logo_alpha > 0 ? theme_skin(th).idle_logo_alpha : SBG_LOGO_QUIET
 			if row_kind(a) == .Terminal do term_row_draw_icon(dl, app, idx, tx + 6, mid, sel_classic ? skin_selection_fg(th, true, th.text) : (emph ? th.text : th.text_muted), row_a, th)
-			else do draw_agent_logo(dl, c.logo[idx], tx + 6, mid, 11.5, sel_classic ? Color{1, 1, 1, 0.94} : dim(agent_logo_tint(c.logo[idx], th), max(row_a, idle_a)))
+			else do draw_agent_logo(dl, c.logo[idx], tx + 6, mid, 11.5, sel_invert ? Color{1, 1, 1, 0.94} : dim(agent_logo_tint(c.logo[idx], th), max(row_a, idle_a)))
 			tx += mw
 		}
 	}
@@ -2054,7 +2055,7 @@ sbg_draw_row :: proc(dl: ^Draw_List, r: Rect, idx: int, m: Sbg_Row_Meta, act: Re
 		case .Chat:
 			// Same glyph column as TUI agent rows: the thread's provider logo, else a quiet chat glyph.
 			if lid := c.logo[idx]; lid != .None {
-				lcol := sel_classic ? Color{1, 1, 1, 0.94} : dim(agent_logo_tint(lid, th), emph || kind != .None ? 1 : idle_logo_a)
+				lcol := sel_invert ? Color{1, 1, 1, 0.94} : dim(agent_logo_tint(lid, th), emph || kind != .None ? 1 : idle_logo_a)
 				draw_agent_logo(dl, lid, icx, mid, 12.5, lcol)
 			} else {
 				draw_ui_icon(dl, .Message_Chat_Circle, icx, mid, 13.0, dim(icon_col, row_a))
@@ -2092,7 +2093,7 @@ sbg_draw_row :: proc(dl: ^Draw_List, r: Rect, idx: int, m: Sbg_Row_Meta, act: Re
 		slot_w = lw // usage_limit.odin: the time it resumes
 	} else if kind != .None {
 		// Owner: no status words in the sidebar. The status name lives in the row hover card (row_card.odin).
-		if sel_classic {
+		if sel_invert {
 			th_inv := th^
 			th_inv.text = rgba_hex(0xFFFFFF)
 			th_inv.text_secondary = rgba_hex(0xFFFFFF)

@@ -337,6 +337,17 @@ static CTFontRef make_ui_ct_font(float size_pt, int32_t style) { // styles 0, 1,
             nf = [[NSFontManager sharedFontManager] fontWithFamily:fam traits:traits weight:(bold ? 9 : 5) size:size_pt];
         }
         if (!nf) nf = [NSFont fontWithName:fam size:size_pt];
+        if (!nf && [fam isEqualToString:@"Segoe UI"]) {
+            // Clean macOS fallback chain when Segoe UI is not installed: Tahoma / Helvetica Neue.
+            static NSArray<NSString *> *segoeFallbacks = nil;
+            static dispatch_once_t once;
+            dispatch_once(&once, ^{ segoeFallbacks = @[@"Segoe UI", @"Selawik", @"Tahoma", @"Helvetica Neue"]; });
+            NSFontTraitMask traits = bold ? NSBoldFontMask : 0;
+            for (NSString *fb in segoeFallbacks) {
+                nf = [[NSFontManager sharedFontManager] fontWithFamily:fb traits:traits weight:(bold ? 9 : 5) size:size_pt];
+                if (nf) break;
+            }
+        }
         if (nf) {
             if (ital) {
                 CGAffineTransform oblique = CGAffineTransformMake(1.0, 0.0, 0.20, 1.0, 0.0, 0.0);

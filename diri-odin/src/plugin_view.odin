@@ -177,7 +177,7 @@ plugin_view_draw :: proc(dl: ^Draw_List, inst: ^Plugin_Instance, th: ^Theme, mx,
 	}
 
 	sel_row_r: Rect
-	full_row_gloss := theme_skin(th).selection_style == .Full_Row_Gloss
+	full_row_gloss := skin_has_classic_selection(th)
 	w := walk_begin(inst)
 	for op in walk_next(&w) {
 		dl.clip = rect_intersect(base, w.clip)

@@ -513,12 +513,10 @@ draw_fluid_hover :: proc(dl: ^Draw_List, fh: ^Fluid_Hover, color: Color, pill_ra
 	if fh.opacity.value <= 0.01 || fh.w.value <= 1 || fh.h.value <= 1 do return
 	r := Rect{fh.x.value, fh.y.value, fh.w.value, fh.h.value}
 	sp := skin_spec(g_app.skin)
-	if sp.selection_style == .Full_Row_Gloss {
+	if sp.selection_style != .Pill {
+		th_tmp := Theme{skin = sp.id}
 		rad := sp.row_radius >= 0 ? sp.row_radius : (pill_radius >= 0 ? pill_radius : r.h * 0.5)
-		fill := Color{0.22, 0.46, 0.84, 0.14 * fh.opacity.value}
-		bdr  := Color{0.22, 0.46, 0.84, 0.34 * fh.opacity.value}
-		draw_rect(dl, r, fill, rad, bdr, 1.0)
-		return
+		if skin_draw_hover_row(dl, r, rad, &th_tmp, fh.opacity.value) do return
 	}
 	rad := pill_radius >= 0 ? pill_radius : (r.h * 0.5)
 	c := Color{color[0], color[1], color[2], color[3] * fh.opacity.value}

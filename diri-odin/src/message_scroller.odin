@@ -1082,7 +1082,8 @@ draw_message_scroller_overlay :: proc(
 		right_edge := vp.x + vp.w - (ms.overflowing ? skin_scrollbar_gutter() : 0.0)
 		tick_right_x := right_edge - 10.0
 		sp := theme_skin(th)
-		classic_rail := sp.selection_style == .Full_Row_Gloss
+		classic_rail := skin_has_classic_selection(th)
+		rail_accent := sp.selection_style == .Aero_Glass_Row ? sp.focus_halo : sp.selection_bot
 
 		for i in 0 ..< ms.mark_count {
 			ms.tick_scale_sp[i].target = msg_rail_tick_target_scale(i, shown_mark)
@@ -1100,7 +1101,7 @@ draw_message_scroller_overlay :: proc(
 			else if is_act do t_bright = max(t_bright, 0.55)
 
 			base_c := classic_rail ? Color{0.40, 0.45, 0.52, 1.0} : th.text_muted
-			hi_c := classic_rail ? sp.selection_bot : th.text
+			hi_c := classic_rail ? rail_accent : th.text
 			col := Color{
 				base_c[0] + (hi_c[0] - base_c[0]) * t_bright,
 				base_c[1] + (hi_c[1] - base_c[1]) * t_bright,

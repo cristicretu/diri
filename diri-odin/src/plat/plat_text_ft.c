@@ -112,6 +112,11 @@ static FcPattern *style_pattern(int32_t style) {
             if (strcasecmp(g_ui_font_override, "Lucida Grande") == 0) {
                 FcPatternAddString(p, FC_FAMILY, (const FcChar8 *)"Lucida Sans Unicode");
                 FcPatternAddString(p, FC_FAMILY, (const FcChar8 *)"DejaVu Sans");
+            } else if (strcasecmp(g_ui_font_override, "Segoe UI") == 0) {
+                FcPatternAddString(p, FC_FAMILY, (const FcChar8 *)"Selawik");
+                FcPatternAddString(p, FC_FAMILY, (const FcChar8 *)"Carlito");
+                FcPatternAddString(p, FC_FAMILY, (const FcChar8 *)"Liberation Sans");
+                FcPatternAddString(p, FC_FAMILY, (const FcChar8 *)"Noto Sans");
             }
         }
         const char *ui = plat_ui_font();

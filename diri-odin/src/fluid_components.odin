@@ -76,10 +76,12 @@ draw_ff_button :: proc(
 		if focused {
 			draw_rect(dl, rect_inset(sr, -2.0), Color{0, 0, 0, 0}, rad + 2.0, th.focus_ring, 2.0)
 		}
-		// Authentic Jaguar: dark crisp ink on clear/white gel, bright white with subtle cobalt etch on blue gel
 		if is_pri {
-			draw_text_center(dl, label, Rect{sr.x, sr.y + 0.8, sr.w, sr.h}, sm.body_pt - 1.0, Color{0.06, 0.20, 0.48, 0.65}, .Regular)
-			draw_text_center(dl, label, sr, sm.body_pt - 1.0, rgba_hex(0xFFFFFF), .Regular)
+			etch := skin_primary_btn_etch(th)
+			if etch[3] > 0.01 {
+				draw_text_center(dl, label, Rect{sr.x, sr.y + 0.8, sr.w, sr.h}, sm.body_pt - 1.0, etch, .Regular)
+			}
+			draw_text_center(dl, label, sr, sm.body_pt - 1.0, skin_primary_btn_fg(th), .Regular)
 		} else {
 			draw_text_center(dl, label, sr, sm.body_pt - 1.0, rgba_hex(0x000000), .Regular)
 		}
@@ -184,7 +186,7 @@ draw_ff_thinking_indicator :: proc(
 	sm := size_metrics(tier)
 	h: f32 = 24.0
 	pt := sm.cap_pt + 0.5
-	if theme_skin(th).progress_style == .Aqua_Barber_Pole {
+	if skin_has_progress_bar(th) {
 		bar_w := min(116.0, max(56.0, max_w * 0.34))
 		bar_r := Rect{x, y + (h - 12.0) * 0.5, bar_w, 12.0}
 		_ = skin_draw_progress_bar(dl, bar_r, th, phase_sec)
@@ -1036,17 +1038,18 @@ draw_ff_input_message :: proc(
 				draw_rect(dl, Rect{send_r.x + (btn_h - sq) * 0.5, send_r.y + (btn_h - sq) * 0.5, sq, sq}, surface_color(th, level), 2.0)
 			}
 		} else if has_text && field == &g_app.composer_field && sched_composer_is_armed(&g_app) {
-			if !skin_draw_button(dl, sr, sr.h * 0.5, th, .Primary, s_hov, false, g_app.elapsed_sec) {
+			if skin_draw_button(dl, sr, sr.h * 0.5, th, .Primary, s_hov, false, g_app.elapsed_sec) {
+				draw_ui_icon(dl, .Clock, send_r.x + btn_h * 0.5, send_r.y + btn_h * 0.5, 15.0, skin_primary_btn_fg(th))
+			} else {
 				draw_rect(dl, sr, th.primary_bg, sr.h * 0.5)
+				draw_ui_icon(dl, .Clock, send_r.x + btn_h * 0.5, send_r.y + btn_h * 0.5, 15.0, th.primary_fg)
 			}
-			draw_ui_icon(dl, .Clock, send_r.x + btn_h * 0.5, send_r.y + btn_h * 0.5, 15.0, th.primary_fg)
 		} else {
 			if skin_draw_button(dl, sr, sr.h * 0.5, th, .Primary, s_hov, false, has_text ? g_app.elapsed_sec : g_app.elapsed_sec * 0.65) {
-				// Crisp embossed white arrow on Aqua gel orb with subtle dark cobalt etch
 				cx, cy := send_r.x + btn_h * 0.5, send_r.y + btn_h * 0.5
-				draw_arrow_up_icon(dl, cx, cy + 0.9, Color{0.05, 0.20, 0.50, 0.72})
-				draw_arrow_up_icon(dl, cx, cy, rgba_hex(0xFFFFFF))
-				draw_arrow_up_icon(dl, cx, cy - 0.3, Color{1, 1, 1, 0.75})
+				etch := skin_primary_btn_etch(th)
+				if etch[3] > 0.01 do draw_arrow_up_icon(dl, cx, cy + 0.9, etch)
+				draw_arrow_up_icon(dl, cx, cy, skin_primary_btn_fg(th))
 			} else {
 				s_bg := has_text ? th.primary_bg : (s_hov ? th.active_fill : th.hover_fill)
 				s_fg := has_text ? th.primary_fg : th.text_muted

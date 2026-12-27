@@ -210,7 +210,7 @@ mark_tiles_draw :: proc(dl: ^Draw_List, app: ^App_State, sel_r: Rect, th: ^Theme
 			else if hov do draw_rect(dl, r, th.hover_fill, 8)
 		}
 		g_ca_mark_key = keys[p]
-		dot_col := (sel && theme_skin(th).button_style != .Flat) ? rgba_hex(0xFFFFFF) : (sel || hov ? th.text : th.text_secondary)
+		dot_col := (sel && theme_skin(th).button_style != .Flat) ? skin_primary_btn_fg(th) : (sel || hov ? th.text : th.text_secondary)
 		draw_matrix_loader(dl, r.x + r.w * 0.5, r.y + r.h * 0.5, app.elapsed_sec, dot_col, MARK_DOT, MARK_GAP, 1.0, p)
 		tip(r, mark_pattern_name(p, app.locale), "", 950 + int(p), !is_top)
 		if hov do diri_os_set_cursor(i32(Cursor_Kind.Pointer))

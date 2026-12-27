@@ -3859,7 +3859,7 @@ draw_sidebar_agent_row :: proc(
 	} else if sel {
 		if !skin_draw_selection_row(dl, r, rad, th) do draw_rect(dl, r, th.active_fill, rad)
 	}
-	sel_classic := sel && lifted < 0.01 && theme_skin(th).selection_style == .Full_Row_Gloss
+	sel_classic := sel && lifted < 0.01 && skin_has_classic_selection(th)
 
 	icon_cx := r.x + 16.0
 	mid_y := r.y + r.h * 0.5
@@ -3901,7 +3901,7 @@ draw_sidebar_agent_row :: proc(
 	txt_col := sel_classic ? skin_selection_fg(th, true, th.text) : ((sel || lifted > 0.01) ? th.text : (a.archived ? th.text_muted : th.text_secondary))
 	draw_text_ellipsized(dl, agent_title(a, app.locale), a_txt_x, r, a_txt_max, sm.body_pt - 0.5, txt_col, .Regular)
 	if len(age) > 0 {
-		age_col := sel_classic ? Color{1, 1, 1, 0.85} : th.text_muted
+		age_col := sel_classic ? skin_selection_sub_fg(th, true, th.text_muted) : th.text_muted
 		if !sel_classic do age_col[3] *= 0.8
 		draw_text_right(dl, age, r, 14.0, age_pt, age_col, .Regular)
 	}
@@ -8651,8 +8651,8 @@ app_frame :: proc "c" (
 					}
 				}
 				tcol := th.text_secondary
-				if rov && theme_skin(&th).selection_style == .Full_Row_Gloss {
-					tcol = skin_selection_fg(&th, true, th.text)
+				if rov && skin_has_classic_selection(&th) {
+					tcol = item.destructive && !skin_selection_is_dark_bg(&th) ? Color{0.78, 0.16, 0.16, 1.0} : skin_selection_fg(&th, true, th.text)
 				} else if item.destructive {
 					tcol = Color{0.92, 0.38, 0.38, 1.0}
 				} else if rov {

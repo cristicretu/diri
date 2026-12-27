@@ -59,6 +59,37 @@ test_skin_specs_complete :: proc(t: ^testing.T) {
 	testing.expect_value(t, skin_group_radius(&th, 16.0), aqua.group_radius)
 	testing.expect_value(t, skin_pane_radius(&th, 12.0), aqua.pane_radius)
 	testing.expect_value(t, skin_tooltip_radius(&th, 7.0), aqua.tooltip_radius)
+
+	// Windows 7 Aero declarative spec & palette checks
+	aero := skin_spec(.Windows_7_Aero)
+	testing.expect_value(t, aero.opaque_window, true)
+	testing.expect_value(t, aero.owns_palette, true)
+	testing.expect_value(t, aero.flush_sheet, true)
+	testing.expect_value(t, aero.always_scrollbars, true)
+	testing.expect_value(t, aero.titlebar_halo, true)
+	testing.expect_value(t, aero.pulse_primary_btn, true)
+	testing.expect_value(t, aero.ui_font, "Segoe UI")
+	testing.expect_value(t, aero.chrome_material, Skin_Surface_Material.Aero_Glass)
+	testing.expect_value(t, aero.button_style, Skin_Button_Style.Aero_Split)
+	testing.expect_value(t, aero.input_style, Skin_Input_Style.Aero_Box)
+	testing.expect_value(t, aero.scrollbar_style, Skin_Scrollbar_Style.Aero_Track)
+	testing.expect_value(t, aero.progress_style, Skin_Progress_Style.Aero_Green_Sweep)
+	testing.expect_value(t, aero.selection_style, Skin_Selection_Style.Aero_Glass_Row)
+	testing.expect_value(t, aero.traffic_style, Skin_Traffic_Style.Aero_Caption)
+	testing.expect_value(t, aero.selection_fg, Color{0, 0, 0, 1})
+
+	th_aero := theme_light()
+	skin_apply_theme(&th_aero, .Windows_7_Aero)
+	testing.expect_value(t, th_aero.skin, Skin_Id.Windows_7_Aero)
+	testing.expect_value(t, th_aero.dark, false)
+	testing.expect_value(t, th_aero.surfaces[1], rgba_hex(0xFFFFFF, 1.0))
+	testing.expect_value(t, th_aero.text, rgba_hex(0x000000))
+	testing.expect(t, skin_has_classic_selection(&th_aero))
+	testing.expect(t, !skin_selection_is_dark_bg(&th_aero), "Win7 Aero icy-blue selection uses dark ink, not white")
+	testing.expect(t, skin_has_progress_bar(&th_aero))
+	testing.expect_value(t, skin_selection_fg(&th_aero, true, th_aero.text_muted), aero.selection_fg)
+	testing.expect_value(t, skin_input_radius(&th_aero, 16.0), aero.input_radius)
+	testing.expect_value(t, skin_surface_radius(&th_aero, 5, 16.0), aero.dialog_radius)
 }
 
 @(test)
@@ -71,8 +102,14 @@ test_skin_parse_name :: proc(t: ^testing.T) {
 	testing.expect(t, ok3 && id3 == .Mac_OS_X_Aqua)
 	id4, ok4 := skin_parse_name("default")
 	testing.expect(t, ok4 && id4 == .Default)
-	_, ok5 := skin_parse_name("nonexistent-skin")
-	testing.expect(t, !ok5)
+	id5, ok5 := skin_parse_name("win7")
+	testing.expect(t, ok5 && id5 == .Windows_7_Aero)
+	id6, ok6 := skin_parse_name("aero")
+	testing.expect(t, ok6 && id6 == .Windows_7_Aero)
+	id7, ok7 := skin_parse_name("windows7")
+	testing.expect(t, ok7 && id7 == .Windows_7_Aero)
+	_, ok8 := skin_parse_name("nonexistent-skin")
+	testing.expect(t, !ok8)
 }
 
 @(test)
@@ -101,7 +138,22 @@ test_skin_prefs_json_roundtrip_and_compat :: proc(t: ^testing.T) {
 	store_prefs_from_json(val.(json.Object), &parsed)
 	testing.expect_value(t, parsed.skin, Skin_Id.Mac_OS_X_Aqua)
 
-	// 3. Legacy prefs JSON without "skin" defaults cleanly to .Default.
+	// 3. Windows 7 Aero round-trips cleanly through store_prefs_from_json.
+	aero := store_prefs_default()
+	defer store_prefs_destroy(&aero)
+	aero.skin = .Windows_7_Aero
+	sb2 := strings.builder_make(context.temp_allocator)
+	json_write_prefs(&sb2, &aero)
+	s2 := strings.to_string(sb2)
+	testing.expect(t, strings.contains(s2, `"skin":2`), "Windows 7 Aero skin must serialize")
+	val2, err2 := json.parse(transmute([]u8)s2, allocator = context.temp_allocator)
+	testing.expect(t, err2 == .None)
+	parsed2 := store_prefs_default()
+	defer store_prefs_destroy(&parsed2)
+	store_prefs_from_json(val2.(json.Object), &parsed2)
+	testing.expect_value(t, parsed2.skin, Skin_Id.Windows_7_Aero)
+
+	// 4. Legacy prefs JSON without "skin" defaults cleanly to .Default.
 	leg_s := `{"onboarding_completed":true,"theme_preset":0}`
 	val_leg, err_leg := json.parse(transmute([]u8)leg_s, allocator = context.temp_allocator)
 	testing.expect(t, err_leg == .None)
@@ -128,12 +180,20 @@ test_skin_settings_appearance_select :: proc(t: ^testing.T) {
 	testing.expect_value(t, cur, 0)
 	testing.expect_value(t, opts[0], "Default")
 	testing.expect_value(t, opts[1], "Mac OS X Aqua")
+	testing.expect_value(t, opts[2], "Windows 7 Aero")
 
 	apply_settings_select(&g_app, .Skin, int(Skin_Id.Mac_OS_X_Aqua))
 	testing.expect_value(t, g_app.skin, Skin_Id.Mac_OS_X_Aqua)
 	th := theme_current(&g_app)
 	testing.expect_value(t, th.skin, Skin_Id.Mac_OS_X_Aqua)
 	testing.expect(t, skin_is_opaque(&th))
+
+	// Switching live to Windows 7 Aero works and applies Aero palette.
+	apply_settings_select(&g_app, .Skin, int(Skin_Id.Windows_7_Aero))
+	testing.expect_value(t, g_app.skin, Skin_Id.Windows_7_Aero)
+	th_aero := theme_current(&g_app)
+	testing.expect_value(t, th_aero.skin, Skin_Id.Windows_7_Aero)
+	testing.expect(t, skin_is_opaque(&th_aero))
 
 	// Switching back to Default must always stick and restore Default theme/skin.
 	apply_settings_select(&g_app, .Skin, int(Skin_Id.Default))
@@ -171,6 +231,19 @@ test_skin_settings_appearance_select :: proc(t: ^testing.T) {
 		}
 	}
 	testing.expect(t, a_skin && !a_theme && !a_palette && !a_tint, "owns_palette skin must hide conflicting Mode/Palette/Tint controls")
+
+	app.skin = .Windows_7_Aero
+	sg_win7 := compute_settings_geom(app, 1280, 800)
+	w_skin, w_theme, w_palette, w_tint := false, false, false, false
+	for i in 0 ..< sg_win7.row_count {
+		#partial switch sg_win7.row_kinds[i] {
+		case .Skin:         w_skin = true
+		case .Theme:        w_theme = true
+		case .Palette:      w_palette = true
+		case .Surface_Tint: w_tint = true
+		}
+	}
+	testing.expect(t, w_skin && !w_theme && !w_palette && !w_tint, "Windows 7 Aero owns_palette hides Mode/Palette/Tint")
 }
 
 // Headless high-resolution visual verification harness (opt-in via DIRI_SKIN_PNG=<dir>).
@@ -305,7 +378,7 @@ test_skin_aqua_visual_captures :: proc(t: ^testing.T) {
 	_ = behavior_open_overlay(&g_app.beh, Overlay_Layer{id = ID_SETTINGS_DIALOG, kind = .Modal, bounds = set_g.dlg_r})
 	render_to(t, png_dir, "aqua_settings_appearance.png", quads, qcap, 500, 300)
 	g_app.settings_select = .Skin
-	_ = behavior_open_overlay(&g_app.beh, Overlay_Layer{id = ID_SETTINGS_SELECT_MENU, kind = .Dropdown, trigger_bounds = set_g.row_sel_r[0], roving_count = 2, roving_index = 0})
+	_ = behavior_open_overlay(&g_app.beh, Overlay_Layer{id = ID_SETTINGS_SELECT_MENU, kind = .Dropdown, trigger_bounds = set_g.row_sel_r[0], roving_count = i32(len(Skin_Id)), roving_index = 0})
 	render_to(t, png_dir, "aqua_settings_dropdown.png", quads, qcap, 500, 300)
 	_, _ = behavior_dismiss_top(&g_app.beh)
 	_, _ = behavior_dismiss_top(&g_app.beh)
@@ -360,4 +433,168 @@ test_skin_aqua_visual_captures :: proc(t: ^testing.T) {
 		}
 		render_to(t, png_dir, "aqua_notes_slash.png", quads, qcap, 500, 300)
 	}
+}
+
+// Headless high-resolution visual verification harness for Windows 7 Aero (opt-in via DIRI_SKIN_PNG=<dir>).
+// Captures Before (Default), Win7 Aero Chat (working green progress sweep, scrollbar, DWM Aero glass titlebar,
+// joined Aero caption buttons, icy-blue Explorer selection + hover, pulsing Send button, recessed search/input),
+// Win7 Aero Caption Hover (Windows-layout right-aligned caption hover), Win7 Settings + Skin dropdown,
+// Win7 Split Panes, and Win7 Home Launchpad + Project Picker.
+@(test)
+test_skin_win7_aero_visual_captures :: proc(t: ^testing.T) {
+	png_dir, has_dir := os.lookup_env("DIRI_SKIN_PNG", context.allocator)
+	defer if has_dir do delete(png_dir)
+	if !has_dir || len(png_dir) == 0 do return
+	when ODIN_OS != .Darwin do return
+
+	sync.mutex_lock(&g_dterm_test_mu)
+	defer sync.mutex_unlock(&g_dterm_test_mu)
+
+	_ = os.make_directory_all(png_dir)
+	saved_app := new(App_State)
+	defer free(saved_app)
+	saved_app^ = g_app
+	saved_chrome := g_chrome
+	defer {
+		diri_os_set_ui_font("")
+		store_state_destroy(&g_app.client.state)
+		g_app = saved_app^
+		g_chrome = saved_chrome
+		themes_bump()
+	}
+
+	testing.expect(t, diri_os_headless_init(2.0, 1.0), "headless Metal init")
+	g_app.onboarding_completed = true
+	g_app.onboarding.active = false
+	g_app.sidebar_open = true
+	g_app.sidebar_open_sp = spring_init(1.0)
+	g_app.send_btn_scale = spring_init(1.0)
+	g_app.overlay_scale = spring_init(1.0)
+	g_app.sidebar_width = 248.0
+	g_app.dark_mode = false
+	g_app.theme_preset = .Neutral
+	g_app.elapsed_sec = 3.15 // positions sweeping green highlight dead-center in the progress bar!
+
+	g_app.ws_inspect.is_git_repo = true
+	copy(g_app.ws_inspect.branch_buf[:], "feat/os-skins-win7-aero")
+	g_app.ws_inspect.branch_len = len("feat/os-skins-win7-aero")
+	g_app.ws_inspect.additions = 640
+	g_app.ws_inspect.deletions = 42
+
+	now := diri_now_unix()
+	st := &g_app.client.state
+	store_state_destroy(st)
+	st^ = {}
+	st.prefs = store_prefs_default()
+	st.prefs.onboarding_completed = true
+	append(&st.groups, Store_Group{name = strings.clone("diri-odin"), path = strings.clone("/tmp/diri-odin")})
+	append(&st.groups, Store_Group{name = strings.clone("dwm-compositor"), path = strings.clone("/tmp/dwm-compositor")})
+
+	th_live := Store_Thread{
+		id            = strings.clone("t-win7-main"),
+		group_idx     = 0,
+		title         = strings.clone("Windows 7 Aero Glass & DWM Shaders"),
+		cwd           = strings.clone("/tmp/diri-odin"),
+		model_id      = strings.clone("claude-opus-4-6"),
+		last_provider = .Claude,
+		running       = true,
+		updated_at    = now - 12,
+	}
+	append(&th_live.messages, Store_Message{
+		from_user = true,
+		model_id  = strings.clone("claude-opus-4-6"),
+		text      = strings.clone("Build an authentic Windows 7 Aero skin on top of Skin_Spec with DWM frosted glass titlebars, joined Aero caption buttons, split-horizon glossy push buttons, icy-blue Explorer list selection with dark ink, emerald green progress sweep, and recessed inputs."),
+	})
+	append(&th_live.messages, Store_Message{
+		from_user = false,
+		model_id  = strings.clone("claude-opus-4-6"),
+		text      = strings.clone("Added `.Windows_7_Aero` cleanly inside `src/skin.odin` with full shader parity in both `src/shader.metal` and `src/plat/quad.shader`.\n\n### Authentic Windows 7 Aero Materials\n- **DWM Glass Titlebar:** Frosted sky-blue glass (`#B9D1EA` / `#D6E5F5`) with continuous 54° diagonal white glass reflection streaks and soft white title halo.\n- **Joined Caption Capsule:** Minimize (`_`), Maximize (`□`), and glossy Ruby-Red Close (`×`) with cyan hover glow and radiant ruby hover bloom.\n- **Split-Horizon Push Buttons:** Crisp 2-half gloss (`#F2F2F2 -> #EBEBEB` / `#DDDDDD -> #CFCFCF`, `#707070` border) shifting icy cyan on hover and pulsing cyan-blue on the primary Send action.\n- **Explorer Selection & Progress:** Translucent icy-blue pill (`#DCEBFC -> #C1DBFC`, `#7DA2CE` border) with `#000000` ink, paired with the emerald-green (`#06B025` / `#28D444`) sweeping progress bar.\n\n```odin\nSKIN_SPECS[.Windows_7_Aero] = {\n    chrome_material = .Aero_Glass,\n    button_style    = .Aero_Split,\n    progress_style  = .Aero_Green_Sweep,\n    selection_style = .Aero_Glass_Row,\n    selection_fg    = rgba_hex(0x000000),\n}\n```\n\nThe chat and code reading canvas remains pure `#FFFFFF` so prose and diffs stay razor-sharp."),
+	})
+	append(&th_live.messages, Store_Message{
+		from_user = true,
+		model_id  = strings.clone("claude-opus-4-6"),
+		text      = strings.clone("Compare every capture side-by-side against genuine 2009 Windows 7 Explorer and DWM Aero screenshots."),
+	})
+	append(&st.threads, th_live)
+	append(&st.threads, Store_Thread{id = strings.clone("t-win7-dwm"), group_idx = 0, title = strings.clone("DWM glass reflection streaks"), cwd = strings.clone("/tmp/diri-odin"), model_id = strings.clone("claude-sonnet-4-6"), last_provider = .Claude, updated_at = now - 420})
+	append(&st.threads, Store_Thread{id = strings.clone("t-win7-scroll"), group_idx = 0, title = strings.clone("Aero scrollbar grip & cyan hover"), cwd = strings.clone("/tmp/diri-odin"), model_id = strings.clone("claude-opus-4-6"), last_provider = .Claude, updated_at = now - 1900})
+	append(&st.threads, Store_Thread{id = strings.clone("t-win7-btns"), group_idx = 1, title = strings.clone("Split-horizon button pulse glow"), cwd = strings.clone("/tmp/dwm-compositor"), model_id = strings.clone("claude-sonnet-4-6"), last_provider = .Claude, updated_at = now - 4800})
+	append(&st.threads, Store_Thread{id = strings.clone("t-win7-prog"), group_idx = 1, title = strings.clone("Emerald progress sheen sweep"), cwd = strings.clone("/tmp/dwm-compositor"), model_id = strings.clone("claude-sonnet-4-6"), last_provider = .Claude, updated_at = now - 9600})
+	g_app.client.has_state = true
+	sync_app_from_daemon(&g_app)
+	for ai in 0 ..< g_app.agent_count do if agent_id(&g_app.agents[ai]) == "t-win7-main" do select_agent(&g_app, ai)
+
+	g_app.beh.focused_id = ID_COMPOSER_INPUT
+	field_clear(&g_app.composer_field)
+	_ = field_append_text(&g_app.composer_field, "Verify Aero caption hover glow and green progress sheen", true)
+
+	qcap: i32
+	quads := diri_os_headless_quad_buf(&qcap)
+	W, H :: f32(1280.0), f32(820.0)
+
+	render_to :: proc(t: ^testing.T, dir, name: string, quads: [^]Quad, qcap: i32, mx, my: f32) {
+		ev := Event{kind = .Mouse_Move, x = mx, y = my}
+		qn: i32
+		bg: [4]f32
+		dark: bool
+		ime: [4]f32
+		for _ in 0 ..< 24 {
+			diri_os_headless_frame_tick()
+			_ = app_frame(&ev, 1, W, H, 1.0 / 60.0, quads, qcap, &qn, &bg, &dark, &ime)
+		}
+		b := bg
+		b[3] = 1.0
+		path := fmt.aprintf("%s/%s", dir, name)
+		defer delete(path)
+		cpath := strings.clone_to_cstring(path, context.temp_allocator)
+		testing.expect(t, diri_os_headless_render_png(cpath, qn, W, H, &b[0]), path)
+	}
+
+	// 1. Before: Modern Default Light theme
+	g_app.skin = .Default
+	diri_os_set_ui_font("")
+	themes_bump()
+	render_to(t, png_dir, "win7_before_default.png", quads, qcap, 120, 248)
+
+	// 2. Win7 Aero Active Chat on macOS layout (with sidebar row hover at y=248 + pulsing Send + green progress sweep + Aero scrollbar!)
+	g_app.skin = .Windows_7_Aero
+	diri_os_set_ui_font("Segoe UI")
+	themes_bump()
+	render_to(t, png_dir, "win7_chat_working.png", quads, qcap, 120, 248)
+
+	// 3. Win7 Aero Windows-native right-anchored joined caption buttons with Close Ruby-Red hover glow!
+	g_chrome = chrome_default(.Windows)
+	g_chrome.hover = .Close
+	render_to(t, png_dir, "win7_windows_caption_close_hover.png", quads, qcap, 1250, 10)
+	g_chrome.hover = .Maximize
+	render_to(t, png_dir, "win7_windows_caption_max_hover.png", quads, qcap, 1210, 10)
+	g_chrome = saved_chrome
+
+	// 4. Win7 Aero Settings › Appearance dialog + open Skin dropdown
+	g_app.settings_tab = .Appearance
+	set_g := compute_settings_geom(&g_app, W, H)
+	_ = behavior_open_overlay(&g_app.beh, Overlay_Layer{id = ID_SETTINGS_DIALOG, kind = .Modal, bounds = set_g.dlg_r})
+	render_to(t, png_dir, "win7_settings_appearance.png", quads, qcap, 500, 300)
+	g_app.settings_select = .Skin
+	g_app.settings_select_r = set_g.row_sel_r[0]
+	_ = behavior_open_overlay(&g_app.beh, Overlay_Layer{id = ID_SETTINGS_SELECT_MENU, kind = .Dropdown, trigger_bounds = set_g.row_sel_r[0], roving_count = i32(len(Skin_Id)), roving_index = 2})
+	render_to(t, png_dir, "win7_settings_dropdown.png", quads, qcap, 500, 300)
+	_, _ = behavior_dismiss_top(&g_app.beh)
+	_, _ = behavior_dismiss_top(&g_app.beh)
+
+	// 5. Win7 Aero Split Panes + Divider Hover
+	if g_app.agent_count >= 2 {
+		_ = split_put(&g_app, 1, 0, .Right)
+		render_to(t, png_dir, "win7_split_panes.png", quads, qcap, 764, 410)
+		split_pane_close(&g_app, 0, 1)
+	}
+
+	// 6. Win7 Aero Home Launchpad + Project Picker Popover
+	g_app.active_agent = -1
+	app_set_active_thread_id(&g_app, "")
+	field_clear(&g_app.composer_field)
+	render_to(t, png_dir, "win7_home_launchpad.png", quads, qcap, 600, 420)
+	pp_open(&g_app, Rect{580, 180, 110, 26}, W, H)
+	render_to(t, png_dir, "win7_project_picker.png", quads, qcap, 600, 420)
+	_, _ = behavior_dismiss_top(&g_app.beh)
 }

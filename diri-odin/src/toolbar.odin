@@ -172,7 +172,7 @@ toolbar_pane_header :: proc(
 	ebuf: [32]u8
 	label, elapsed := agent_activity_display(app, ai, ebuf[:]) // agent_activity.odin
 	ax := bc_trail_right(slot, x) + TOOLBAR_ACTIVITY_GAP
-	if theme_skin(th).progress_style == .Aqua_Barber_Pole && ax + 68 <= right {
+	if skin_has_progress_bar(th) && ax + 68 <= right {
 		_ = skin_draw_progress_bar(dl, Rect{ax, cy - 5.5, 58, 11}, th, app.elapsed_sec)
 		ax += 66
 		anim = true

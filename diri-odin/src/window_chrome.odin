@@ -131,6 +131,34 @@ chrome_draw :: proc(dl: ^Draw_List, th: ^Theme, width: f32) {
 	dl.clip = {}
 	defer dl.clip = old
 	sp := theme_skin(th)
+	if sp.traffic_style == .Aero_Caption {
+		// Authentic Windows 7 Aero joined top-anchored caption capsule:
+		// Minimize (31pt), Maximize (31pt), and wider glossy Ruby-Red Close (49pt) flush with top edge.
+		h_cap := f32(21.0) / z
+		w_std := f32(31.0) / z
+		w_cls := f32(49.0) / z
+		total_w: f32 = 0
+		for i in 0 ..< n {
+			b := g_chrome.order[i]
+			if b == .None do continue
+			total_w += (b == .Close) ? w_cls : w_std
+		}
+		edge := f32(6.0) / z
+		x_cur := g_chrome.left ? edge : (width - edge - total_w)
+		aero_rects: [4]Rect
+		hov_idx, press_idx := -1, -1
+		for i in 0 ..< n {
+			b := g_chrome.order[i]
+			bw := (b == .Close) ? w_cls : w_std
+			aero_rects[i] = Rect{x_cur, 0, bw, h_cap}
+			if g_chrome.hover == b && b != .None do hov_idx = i
+			if g_chrome.pressed == b && b != .None do press_idx = i
+			x_cur += bw
+		}
+		when ODIN_OS != .Darwin do diri_os_set_caption_rects(cast([^]f32)&aero_rects[0], i32(n))
+		skin_draw_aero_caption_cluster(dl, aero_rects[:n], g_chrome.order[:n], g_chrome.active, hov_idx, press_idx, g_chrome.maximized, z, scale, flush_top = true)
+		return
+	}
 	if sp.traffic_style == .Aqua_Orb {
 		hov_any := g_chrome.hover != .None || g_chrome.pressed != .None
 		inactive_f: f32 = (g_chrome.active || hov_any) ? 0.0 : 1.0
