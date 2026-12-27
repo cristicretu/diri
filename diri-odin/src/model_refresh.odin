@@ -361,12 +361,19 @@ models_probe_claude :: proc(out: ^[dynamic]Model_Entry, look := Model_Look{}) ->
 		append(&own, store)
 		env = own[:]
 	}
+	// Serialize OAuth refresh across processes (app probe vs daemon turns) when token is near expiry.
+	cfg_dir, is_def, non_oauth := claude_refresh_config_dir_for_env(env)
+	rlock, _ := claude_refresh_lock_acquire_blocking(cfg_dir, is_def, non_oauth)
+	defer claude_refresh_lock_release(&rlock)
+
 	// No hooks, MCP servers or session file: this only asks the CLI which models it offers.
 	text, code, ok := run_capture_timed(
 		{bin, "-p", "--no-session-persistence", "--strict-mcp-config", "--settings", `{"disableAllHooks":true}`,
 		 "--input-format", "stream-json", "--output-format", "stream-json", "--verbose"},
 		CLAUDE_INIT_REQUEST, diri_ensure_data_dir(), env, MODEL_PROBE_TIMEOUT,
 	)
+	_ = claude_refresh_settle_blocking(cfg_dir)
+	claude_refresh_lock_release(&rlock)
 	if !ok do return .Failed
 	start := len(out)
 	if facts, said := claude_facts_from_init(text, look.cli); said do claude_facts_save(facts) // claude_cli.odin

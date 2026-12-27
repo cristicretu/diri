@@ -46,6 +46,7 @@ Daemon_Prewarm :: struct {
 	stderr_fd:    i32,
 	out_buf:      [dynamic]u8,
 	touched_at:   i64,
+	refresh_lock: Claude_Refresh_Lock, // claude_refresh_lock.odin
 }
 
 prewarm_provider_supported :: proc(p: Agent_Provider) -> bool {
@@ -63,10 +64,13 @@ prewarm_clear :: proc(d: ^Daemon) {
 	if pw.pid > 0 {
 		ec: i32 = 0
 		if diri_proc_wait_nonblock(pw.pid, &ec) == 0 {
-			diri_proc_kill_group(pw.pid)
-			append(&d.reap_pids, pw.pid)
+			if !claude_refresh_defer_kill(d, pw.pid, pw.refresh_lock.config_dir) {
+				diri_proc_kill_group(pw.pid)
+				append(&d.reap_pids, pw.pid)
+			}
 		}
 	}
+	claude_refresh_lock_release(&pw.refresh_lock)
 	if pw.stdin_fd >= 0 do daemon_job_drop_stdin(pw.stdin_fd)
 	if pw.stdout_fd >= 0 do diri_fd_close(pw.stdout_fd)
 	if pw.stderr_fd >= 0 do diri_fd_close(pw.stderr_fd)
@@ -279,7 +283,14 @@ daemon_handle_prewarm :: proc(d: ^Daemon, obj: json.Object) {
 	case .Grok, .Acp:
 		return
 	}
-
+	rlock: Claude_Refresh_Lock
+	if launch_spec.provider == .Claude {
+		// Prewarm is speculative: if another launch is actively refreshing this account's OAuth token,
+		// skip pre-spawning rather than contending with a real turn.
+		l, _, _, _, wait := claude_refresh_gate_try_start(d, argv[:])
+		if wait do return
+		rlock = l
+	}
 	ccwd := len(cwd) > 0 ? strings.clone_to_cstring(cwd, context.temp_allocator) : cstring("")
 
 	pid: i32 = -1
@@ -287,11 +298,13 @@ daemon_handle_prewarm :: proc(d: ^Daemon, obj: json.Object) {
 	out_fd: i32 = -1
 	err_fd: i32 = -1
 	if diri_proc_spawn_argv_stdin(raw_data(argv), ccwd, &pid, &in_fd, &out_fd, &err_fd) != 0 {
+		claude_refresh_lock_release(&rlock)
 		return
 	}
 
 	// Kick off provider `initialize` handshake right now while user types.
 	if !daemon_job_send_line(in_fd, init_line) {
+		claude_refresh_lock_release(&rlock)
 		diri_proc_kill_group(pid)
 		append(&d.reap_pids, pid)
 		daemon_job_drop_stdin(in_fd)
@@ -318,6 +331,7 @@ daemon_handle_prewarm :: proc(d: ^Daemon, obj: json.Object) {
 		stdout_fd    = out_fd,
 		stderr_fd    = err_fd,
 		touched_at   = now,
+		refresh_lock = rlock,
 	}
 }
 
@@ -339,6 +353,9 @@ prewarm_tick :: proc(d: ^Daemon) {
 					return
 				}
 				append(&pw.out_buf, ..rx[:n])
+				if pw.refresh_lock.active && strings.contains(string(pw.out_buf[:]), "control_response") {
+					claude_refresh_lock_on_progress(&pw.refresh_lock)
+				}
 			} else if n < 0 {
 				prewarm_clear(d)
 				return
@@ -377,16 +394,16 @@ prewarm_take :: proc(
 	parent_id := "",
 	auto_compact := i64(0),
 	suggest := false,
-) -> (pid, in_fd, out_fd, err_fd: i32, out_acct: string, out_buf: [dynamic]u8, ok: bool) {
+) -> (pid, in_fd, out_fd, err_fd: i32, out_acct: string, out_buf: [dynamic]u8, rlock: Claude_Refresh_Lock, ok: bool) {
 	pw := &d.prewarm
 	if !prewarm_matches(pw, provider, tid, spec.id, spec.effort, perm, cwd, extra_key, acct, parent_id, auto_compact, suggest) {
-		return -1, -1, -1, -1, "", nil, false
+		return -1, -1, -1, -1, "", nil, {}, false
 	}
 	ec: i32 = 0
 	if diri_proc_wait_nonblock(pw.pid, &ec) != 0 {
 		pw.pid = -1
 		prewarm_clear(d)
-		return -1, -1, -1, -1, "", nil, false
+		return -1, -1, -1, -1, "", nil, {}, false
 	}
 	pid = pw.pid
 	in_fd = pw.stdin_fd
@@ -394,6 +411,8 @@ prewarm_take :: proc(
 	err_fd = pw.stderr_fd
 	out_acct = strings.clone(pw.acct, context.temp_allocator)
 	out_buf = pw.out_buf
+	rlock = pw.refresh_lock
+	pw.refresh_lock = {} // transferred to Daemon_Job
 	delete(pw.tid)
 	delete(pw.parent_id)
 	delete(pw.model_id)
@@ -401,7 +420,7 @@ prewarm_take :: proc(
 	delete(pw.extra_key)
 	delete(pw.acct)
 	pw^ = {pid = -1, stdin_fd = -1, stdout_fd = -1, stderr_fd = -1}
-	return pid, in_fd, out_fd, err_fd, out_acct, out_buf, true
+	return pid, in_fd, out_fd, err_fd, out_acct, out_buf, rlock, true
 }
 
 // ── GUI side: pre-warm while the user types or pastes ────────────────────────

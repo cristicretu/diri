@@ -794,6 +794,31 @@ int32_t diri_lock_file_wait(const char *path, int32_t wait_ms) {
     return -1;
 }
 
+// Non-blocking exclusive lock on a regular owner-only file (O_CLOEXEC, O_NOFOLLOW).
+// Returns fd >= 0 on success, -1 if currently held, -2 on filesystem/symlink/permission error.
+int32_t diri_lock_file_try(const char *path) {
+    if (!path || !path[0]) return -2;
+    int fd = open(path, O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0600);
+    if (fd < 0) return -2;
+    struct stat st;
+    if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode)) {
+        close(fd);
+        return -2;
+    }
+    (void)fchmod(fd, 0600);
+    if (flock(fd, LOCK_EX | LOCK_NB) == 0) return fd;
+    int err = errno;
+    close(fd);
+    if (err == EWOULDBLOCK || err == EAGAIN || err == EINTR) return -1;
+    return -2;
+}
+
+void diri_lock_file_release(int32_t fd) {
+    if (fd < 0) return;
+    (void)flock(fd, LOCK_UN);
+    close(fd);
+}
+
 // Whether this machine has a way out to the internet. Asks the routing table, over IPv4 and IPv6,
 // and sends nothing: connecting a UDP socket only picks a route.
 int32_t diri_net_route(void) {

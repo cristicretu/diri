@@ -46,9 +46,11 @@ Side_Ask :: struct {
 	stdin_fd:   i32,
 	stdout_fd:  i32,
 	stderr_fd:  i32,
-	out_buf:    [dynamic]u8,
-	err_buf:    [dynamic]u8,
-	started_ms: i64,
+	out_buf:      [dynamic]u8,
+	err_buf:      [dynamic]u8,
+	started_ms:   i64,
+	gated:        bool, // waiting in d.refresh_gate for OAuth refresh serialization
+	refresh_lock: Claude_Refresh_Lock, // claude_refresh_lock.odin
 }
 
 side_failed :: proc(p: Agent_Provider) -> string {
@@ -174,12 +176,24 @@ side_ask_own :: proc(d: ^Daemon, a: ^Side_Ask) -> bool {
 		_ = cli_resolve_local_argv(&argv, "claude", context.temp_allocator)
 	}
 	claude_mcp_wait_argv(&argv, spec.id, claude_config_dir(), cwd) // claude_startup.odin
+	rlock, cfg_dir, is_def, acc_key, wait := claude_refresh_gate_try_start(d, argv[:])
+	if wait {
+		a.gated = true
+		claude_refresh_gate_enqueue_side_ask(d, acc_key, cfg_dir, is_def, a.thread_id, a.id, cwd, argv[:])
+		return true
+	}
 	ccwd := len(cwd) > 0 ? strings.clone_to_cstring(cwd, context.temp_allocator) : cstring("")
 	if diri_proc_spawn_argv_stdin(raw_data(argv), ccwd, &a.pid, &a.stdin_fd, &a.stdout_fd, &a.stderr_fd) != 0 {
+		claude_refresh_lock_release(&rlock)
 		a.pid, a.stdin_fd, a.stdout_fd, a.stderr_fd = -1, -1, -1, -1
 		return false
 	}
-	return daemon_job_send_line(a.stdin_fd, a.request)
+	if !daemon_job_send_line(a.stdin_fd, a.request) {
+		claude_refresh_lock_release(&rlock)
+		return false
+	}
+	a.refresh_lock = rlock
+	return true
 }
 
 // The conversation so far, what was asked on the side before, and the question.
@@ -321,6 +335,10 @@ side_daemon_tick :: proc(d: ^Daemon) {
 			i += 1
 			continue
 		}
+		if a.gated {
+			i += 1
+			continue
+		}
 		side_read(&a.stderr_fd, &a.err_buf)
 		side_read(&a.stdout_fd, &a.out_buf)
 		start := 0
@@ -339,6 +357,7 @@ side_daemon_tick :: proc(d: ^Daemon) {
 			v, err := json.parse(transmute([]u8)line, allocator = context.temp_allocator)
 			o, ok := v.(json.Object)
 			if err != .None || !ok || json_obj_str(o, "type", "") != "control_response" do continue
+			claude_refresh_lock_on_progress(&a.refresh_lock)
 			r, _ := o["response"].(json.Object)
 			n := len(d.side_asks)
 			_ = side_daemon_response(d, r)
@@ -393,12 +412,25 @@ side_finish :: proc(d: ^Daemon, i: int, text, error: string) {
 	ordered_remove(&d.side_asks, i)
 }
 
+side_finish_by_id :: proc(d: ^Daemon, ask_id, text, error: string) {
+	for &sa, i in d.side_asks {
+		if sa.id == ask_id {
+			side_finish(d, i, text, error)
+			return
+		}
+	}
+}
+
 @(private = "file")
 side_free :: proc(d: ^Daemon, a: ^Side_Ask) {
+	claude_refresh_gate_cancel_pending_side_ask(d, a.id)
 	if a.pid > 0 {
-		diri_proc_kill_group(a.pid)
-		append(&d.reap_pids, a.pid)
+		if !claude_refresh_defer_kill(d, a.pid, a.refresh_lock.config_dir) {
+			diri_proc_kill_group(a.pid)
+			append(&d.reap_pids, a.pid)
+		}
 	}
+	claude_refresh_lock_release(&a.refresh_lock)
 	if a.stdin_fd >= 0 do daemon_job_drop_stdin(a.stdin_fd)
 	if a.stdout_fd >= 0 do diri_fd_close(a.stdout_fd)
 	if a.stderr_fd >= 0 do diri_fd_close(a.stderr_fd)

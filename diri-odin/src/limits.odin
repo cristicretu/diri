@@ -1069,9 +1069,14 @@ CLAUDE_USAGE_REQUEST_ID :: "diri-usage"
 limits_probe_claude :: proc(pl: ^Provider_Limits, now: i64) -> bool {
 	bin := cli_find_bin("claude", wait_shell = true)
 	if len(bin) == 0 do return false
+	env := lim_probe_env(lim_dir_of(bin))
+	cfg_dir, is_def, non_oauth := claude_refresh_config_dir_for_env(env)
+	rlock, _ := claude_refresh_lock_acquire_blocking(cfg_dir, is_def, non_oauth)
+	defer claude_refresh_lock_release(&rlock)
 	argv := []string{bin, "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose"}
 	req := `{"type":"control_request","request_id":"` + CLAUDE_USAGE_REQUEST_ID + `","request":{"subtype":"get_usage","skip_behaviors":true}}` + "\n"
-	out, ok := limits_run_cli(argv, lim_probe_env(lim_dir_of(bin)), req, CLAUDE_USAGE_REQUEST_ID, true, 20_000)
+	out, ok := limits_run_cli(argv, env, req, CLAUDE_USAGE_REQUEST_ID, true, 20_000)
+	_ = claude_refresh_settle_blocking(cfg_dir)
 	if !ok do return false
 	return limits_parse_claude_usage_output(out, CLAUDE_USAGE_REQUEST_ID, pl, now)
 }
