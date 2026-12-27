@@ -590,7 +590,7 @@ cua_ob_step_progress :: proc(ob: ^Cua_Onboarding) -> (cur, total: int) {
 }
 
 cua_ob_looking_for_browsers :: proc() -> bool {
-	return !CUA_OB_HAS_MAC_STEPS && g_bext.status == .Unknown && g_bext.in_flight
+	return !CUA_OB_HAS_MAC_STEPS && g_bext.status == .Unknown && g_bext.in_flight && !g_bext.looked
 }
 
 // The extensions page of the browser that is picked, which need not be the one Diri suggested.
@@ -1494,7 +1494,7 @@ test_cua_onboarding_linux_never_mac_steps :: proc(t: ^testing.T) {
 		g_cua_ob = {sim = true, open = true, step = .Browser}
 		g_bext = {status = .Unknown, in_flight = true}
 		testing.expect(t, cua_ob_looking_for_browsers())
-		g_bext.in_flight = false // the look failed or found none
+		g_bext.looked = true // it failed: the next tries don't take the button away again
 		testing.expect(t, !cua_ob_looking_for_browsers())
 		// The page to copy is the one of the browser that is picked.
 		bext_apply_status(&g_bext, `{"connected":false,"set_up":false,"preferred":"Google Chrome","ext_url":"chrome://extensions","browsers":["Google Chrome","Vivaldi"]}`)

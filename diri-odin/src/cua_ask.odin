@@ -219,6 +219,7 @@ Bext_State :: struct {
 	error_buf:       [160]u8,
 	error_len:       int,
 	in_flight:       bool,
+	looked:          bool, // a status check has come back, whatever it said
 	setting_up:      bool,
 	next_check:      time.Tick,
 }
@@ -354,8 +355,9 @@ bext_done :: proc "c" (_: rawptr) {
 	if g_bext_job_setup {
 		g_bext.setting_up = false
 		if len(out) > 0 do bext_apply_setup(&g_bext, out)
-	} else if len(out) > 0 {
-		bext_apply_status(&g_bext, out)
+	} else {
+		if len(out) > 0 do bext_apply_status(&g_bext, out)
+		g_bext.looked = true
 	}
 	g_bext.in_flight = false
 	// Waiting for the extension: look again in a second while Settings or onboarding is open.
