@@ -609,7 +609,11 @@ daemon_status_json :: proc(d: ^Daemon, allocator := context.temp_allocator) -> s
 		json_write_str(&sb, title)
 		strings.write_string(&sb, `,"provider":`)
 		json_write_str(&sb, j.drain_only ? "unknown" : provider_name(j.provider))
-		fmt.sbprintf(&sb, `,"pid":%d,"started_at":%d}`, j.pid, j.started_at)
+		fmt.sbprintf(&sb, `,"pid":%d,"started_at":%d`, j.pid, j.started_at)
+		if pe := proc_res_find(d.proc_res.entries[:], j.thread_id); pe != nil {
+			fmt.sbprintf(&sb, `,"rss_bytes":%d,"cpu_pct":%.1f,"proc_count":%d,"runaway":%v`, pe.rss_bytes, pe.cpu_pct, pe.proc_count, pe.runaway)
+		}
+		strings.write_byte(&sb, '}')
 	}
 	strings.write_string(&sb, "]}")
 	return strings.to_string(sb)

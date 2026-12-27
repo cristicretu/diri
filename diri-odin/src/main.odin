@@ -9697,6 +9697,9 @@ main :: proc() {
 		if os.args[i] == "--render-mcp-settings" && i + 1 < len(os.args) { // mcpx_settings_render.odin
 			os.exit(mcpx_settings_render_main(os.args[i + 1]))
 		}
+		if os.args[i] == "--render-resource-doctor" && i + 1 < len(os.args) { // proc_resources_render.odin
+			os.exit(resource_doctor_render_main(os.args[i + 1]))
+		}
 		if os.args[i] == "--render-wave" && i + 1 < len(os.args) { // wave_render.odin
 			os.exit(wave_render_main(os.args[i + 1:]))
 		}
@@ -9808,6 +9811,9 @@ main :: proc() {
 		}
 		if os.args[i] == "--open-session" { // agent_cli.odin
 			os.exit(open_session_cli_main(os.args[i + 1:]))
+		}
+		if os.args[i] == "--doctor" || (i == 1 && os.args[i] == "doctor") { // doctor.odin
+			os.exit(doctor_cli_main(os.args[1:]))
 		}
 		if os.args[i] == "--open-url" { // term_browser.odin
 			os.exit(term_browser_cli_main(os.args[i + 1:]))

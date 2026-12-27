@@ -114,10 +114,18 @@ toolbar_git_runs :: proc(dl: ^Draw_List, g: Toolbar_Git, x, cy, max_w: f32, th: 
 
 // The workspace control ending at `right`: the branch as text in a git checkout, else the
 // popover's icon button. Zero when there is nothing to open. `max_w` caps the text form.
+// When the active local agent subtree crosses a runaway resource threshold, appends one quiet
+// static readout (e.g. "2.4 GB") so the user can inspect or stop it.
 toolbar_branch_rect :: proc(app: ^App_State, right, cy, max_w: f32) -> Rect {
 	if !ws_pop_button_shown(app) do return {}
+	runaway_extra: f32 = 0
+	if pr, ok := app_active_proc_res(app); ok && pr.runaway {
+		cbuf: [32]u8
+		cue := proc_res_format_runaway_cue(pr.rss_bytes, pr.cpu_pct, pr.runaway_kind, cbuf[:])
+		if len(cue) > 0 do runaway_extra = measure_text(cue, TOOLBAR_NUM_PT, .Mono) + 10.0
+	}
 	if g := toolbar_git(app); g.ok {
-		w := min(toolbar_git_runs(nil, g, 0, cy, 400, nil, false) + 20, max_w)
+		w := min(toolbar_git_runs(nil, g, 0, cy, 400, nil, false) + 20 + runaway_extra, max_w)
 		if w >= 80 do return Rect{right - w, cy - 13, w, 26}
 	}
 	return Rect{right - TOOLBAR_BTN, cy - TOOLBAR_BTN * 0.5, TOOLBAR_BTN, TOOLBAR_BTN}
@@ -133,9 +141,25 @@ toolbar_draw_branch :: proc(dl: ^Draw_List, app: ^App_State, r: Rect, hov, open:
 	if !skin_draw_button(dl, r, r.h * 0.5, th, .Secondary, hov, open, -1.0) {
 		if hov || open do draw_rect(dl, r, th.hover_fill, 7.0)
 	}
-	_ = toolbar_git_runs(dl, g, r.x + 10, r.y + r.h * 0.5, r.w - 20, th, true)
-	if links > 0 do draw_rect(dl, Rect{r.x + r.w - 6, r.y + 4, 4, 4}, th.status_active, 2)
-	tip_hov(hov && !open, r, tr(app.locale, .Tip_Workspace))
+	pr, has_pr := app_active_proc_res(app)
+	runaway := has_pr && pr.runaway
+	cbuf: [32]u8
+	cue := runaway ? proc_res_format_runaway_cue(pr.rss_bytes, pr.cpu_pct, pr.runaway_kind, cbuf[:]) : ""
+	cue_w: f32 = len(cue) > 0 ? measure_text(cue, TOOLBAR_NUM_PT, .Mono) + 10.0 : 0
+	git_w := toolbar_git_runs(dl, g, r.x + 10, r.y + r.h * 0.5, max(0, r.w - 20 - cue_w), th, true)
+	if len(cue) > 0 {
+		wcol := (pr.runaway_kind == .Rss || pr.runaway_kind == .Both) ? rgba_hex(0xEF4444) : rgba_hex(0xF59E0B)
+		cx := r.x + 10 + git_w + 8
+		box := Rect{cx, r.y + r.h * 0.5 - 10, max(0, r.x + r.w - 8 - cx), 20}
+		draw_text_ellipsized(dl, cue, cx, box, box.w, TOOLBAR_NUM_PT, wcol, .Mono)
+	}
+	if links > 0 && !runaway do draw_rect(dl, Rect{r.x + r.w - 6, r.y + 4, 4, 4}, th.status_active, 2)
+	tip_buf: [64]u8
+	tip := tr(app.locale, .Tip_Workspace)
+	if runaway && len(cue) > 0 {
+		tip = fmt.bprintf(tip_buf[:], "%s (%s)", proc_res_row_label(pr.runaway_kind), cue)
+	}
+	tip_hov(hov && !open, r, tip)
 }
 
 // Mark, trail and activity for one session's header row. `right` is where the row must stop.
