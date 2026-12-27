@@ -521,3 +521,55 @@ int32_t diri_udp_send(const char *host, int32_t port, const uint8_t *data, int32
     freeaddrinfo(found);
     return r;
 }
+
+// Per-session process tree resource sampler stub on Windows (proc_resources.odin).
+int32_t diri_proc_tree_sample(
+    const int32_t *root_pids,
+    int32_t count,
+    uint64_t *out_rss_bytes,
+    uint64_t *out_cpu_ns,
+    int32_t *out_proc_count
+) {
+    (void)root_pids;
+    if (count <= 0) return 0;
+    for (int32_t i = 0; i < count; i++) {
+        if (out_rss_bytes) out_rss_bytes[i] = 0;
+        if (out_cpu_ns) out_cpu_ns[i] = 0;
+        if (out_proc_count) out_proc_count[i] = 0;
+    }
+    return 0;
+}
+
+int32_t diri_tcp_probe(const char *host, int32_t port, int32_t timeout_ms) {
+    if (!host || !host[0] || port <= 0 || port > 65535) return 0;
+    if (timeout_ms <= 0) timeout_ms = 1000;
+    char svc[16];
+    snprintf(svc, sizeof svc, "%d", port);
+    struct addrinfo hint = { .ai_family = AF_UNSPEC, .ai_socktype = SOCK_STREAM };
+    struct addrinfo *res = NULL;
+    if (getaddrinfo(host, svc, &hint, &res) != 0 || !res) return 0;
+    int32_t ok = 0;
+    for (struct addrinfo *a = res; a && !ok; a = a->ai_next) {
+        SOCKET s = socket(a->ai_family, a->ai_socktype, a->ai_protocol);
+        if (s == INVALID_SOCKET) continue;
+        u_long nb = 1;
+        ioctlsocket(s, FIONBIO, &nb);
+        int rc = connect(s, a->ai_addr, (int)a->ai_addrlen);
+        if (rc == 0) {
+            ok = 1;
+        } else if (WSAGetLastError() == WSAEWOULDBLOCK) {
+            fd_set wfds, efds;
+            FD_ZERO(&wfds); FD_ZERO(&efds);
+            FD_SET(s, &wfds); FD_SET(s, &efds);
+            struct timeval tv = { .tv_sec = timeout_ms / 1000, .tv_usec = (timeout_ms % 1000) * 1000 };
+            if (select(0, NULL, &wfds, &efds, &tv) > 0 && FD_ISSET(s, &wfds)) {
+                int so_err = 0;
+                int slen = (int)sizeof(so_err);
+                if (getsockopt(s, SOL_SOCKET, SO_ERROR, (char *)&so_err, &slen) == 0 && so_err == 0) ok = 1;
+            }
+        }
+        closesocket(s);
+    }
+    freeaddrinfo(res);
+    return ok;
+}

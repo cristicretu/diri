@@ -129,6 +129,7 @@ Daemon :: struct {
 	t3:             T3_Daemon,      // chats brought over from T3 Code (t3_import.odin)
 	keep_awake:     Keep_Awake,     // Settings › General › Prevent sleep while running (keep_awake.odin)
 	fam_gen:        u32,            // last terminal list sent to clients (term_family.odin)
+	proc_res:       Proc_Res_Daemon, // per-session process tree resource monitor (proc_resources.odin)
 }
 
 daemon_title_job_destroy :: proc(j: ^Daemon_Title_Job) {
@@ -3272,6 +3273,7 @@ daemon_run :: proc(sock_path, state_path: string) -> int {
 	accounts_daemon_boot(&d) // accounts.odin
 	wtc_daemon_boot(&d, is_owner_daemon) // worktree_cleanup_daemon.odin
 	defer wtc_daemon_shutdown()
+	defer proc_res_daemon_shutdown(&d) // proc_resources.odin
 
 	// Owned cstring: the main loop calls free_all(context.temp_allocator) every tick, and csock is
 	// passed to diri_unlink_file after the loop exits.
@@ -3579,6 +3581,7 @@ daemon_run :: proc(sock_path, state_path: string) -> int {
 		if d1_slot >= 0 && poll_ready[d1_slot] != 0 do d1_takeover_ready(&d) // diri1_takeover.odin
 		sched_tick(&d) // schedules_daemon.odin
 		wtc_daemon_tick(&d) // worktree_cleanup_daemon.odin
+		proc_res_daemon_tick(&d) // proc_resources.odin
 		if d.events.state_dirty {
 			d.events.state_dirty = false
 			daemon_broadcast_events_state(&d)

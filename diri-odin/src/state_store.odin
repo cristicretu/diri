@@ -435,6 +435,11 @@ Store_Thread :: struct {
 	queue_held:              bool, // queued messages wait for the person (followup_queue.odin)
 	live_from:               int,  // first message of the running process, -1 = none
 	live_pid:                i32,  // local daemon agent process pid (transient, never saved; memory_pressure.odin)
+	res_rss_bytes:           u64,                 // live process tree RSS bytes (transient, never saved; proc_resources.odin)
+	res_cpu_pct:             f32,                 // live process tree CPU% (transient, never saved)
+	res_proc_count:          i32,                 // live process count in job subtree (transient, never saved)
+	res_runaway:             bool,                // crossed runaway RSS/CPU threshold (transient, never saved)
+	res_runaway_kind:        Proc_Runaway_Reason, // .Rss / .Cpu / .Both (transient, never saved)
 	commands:                string, // commands its agent left running (live_commands_write)
 	turn_by:                 string, // session that started the latest turn; "" = the person, a schedule or an event (term_family.odin)
 	task_by:                 string, // who gave its agent the work it is on: "" = the person, or its parent session (group_chat.odin)
@@ -913,6 +918,10 @@ store_state_write_json :: proc(sb: ^strings.Builder, s: ^Store_State, include_ru
 		if include_running && thread_working(&t) {
 			fmt.sbprintf(sb, ",\"background\":%v,\"live_ok\":%v,\"steer_ok\":%v,\"live_from\":%d,\"queue_held\":%v", t.background, t.live_ok, t.steer_ok, t.live_from, t.queue_held)
 			if t.live_pid > 0 do fmt.sbprintf(sb, ",\"live_pid\":%d", t.live_pid)
+			if t.res_rss_bytes > 0 || t.res_proc_count > 0 {
+				fmt.sbprintf(sb, ",\"res_rss_bytes\":%d,\"res_cpu_pct\":%.1f,\"res_proc_count\":%d", t.res_rss_bytes, t.res_cpu_pct, t.res_proc_count)
+				if t.res_runaway do fmt.sbprintf(sb, ",\"res_runaway\":true,\"res_runaway_kind\":%d", int(t.res_runaway_kind))
+			}
 			if t.only_commands do strings.write_string(sb, ",\"only_commands\":true")
 			if len(t.commands) > 0 {
 				strings.write_string(sb, ",\"commands\":")
@@ -1365,6 +1374,11 @@ store_state_parse_obj :: proc(root: json.Object, out: ^Store_State) -> bool {
 						queue_held    = json_obj_bool(tobj, "queue_held", false),
 						live_from     = json_obj_int(tobj, "live_from", -1),
 						live_pid      = i32(json_obj_i64(tobj, "live_pid", 0)),
+						res_rss_bytes = u64(max(i64(0), json_obj_i64(tobj, "res_rss_bytes", 0))),
+						res_cpu_pct   = json_obj_f32(tobj, "res_cpu_pct", 0),
+						res_proc_count = i32(max(i64(0), json_obj_i64(tobj, "res_proc_count", 0))),
+						res_runaway   = json_obj_bool(tobj, "res_runaway", false),
+						res_runaway_kind = Proc_Runaway_Reason(clamp(json_obj_int(tobj, "res_runaway_kind", 0), 0, int(Proc_Runaway_Reason.Both))),
 						commands      = strings.clone(json_obj_str(tobj, "commands", "")),
 						pinned        = json_obj_bool(tobj, "pinned", false),
 						archived      = json_obj_bool(tobj, "archived", false),
@@ -2458,6 +2472,22 @@ sjp_parse_thread :: proc(p: ^Store_Json_Parser, th: ^Store_Thread) -> bool {
 			v: i64
 			v, vok = sjp_val_i64(p, 0)
 			th.live_pid = i32(v)
+		case "res_rss_bytes":
+			v: i64
+			v, vok = sjp_val_i64(p, 0)
+			th.res_rss_bytes = u64(max(i64(0), v))
+		case "res_cpu_pct":
+			th.res_cpu_pct, vok = sjp_val_f32(p, 0)
+		case "res_proc_count":
+			v: i64
+			v, vok = sjp_val_i64(p, 0)
+			th.res_proc_count = i32(max(i64(0), v))
+		case "res_runaway":
+			th.res_runaway, vok = sjp_val_bool(p, false)
+		case "res_runaway_kind":
+			v: int
+			v, vok = sjp_val_int(p, 0)
+			th.res_runaway_kind = Proc_Runaway_Reason(clamp(v, 0, int(Proc_Runaway_Reason.Both)))
 		case "commands":                vok = sjp_val_str(p, &th.commands)
 		case "pinned":                  th.pinned, vok = sjp_val_bool(p, false)
 		case "archived":                th.archived, vok = sjp_val_bool(p, false)
