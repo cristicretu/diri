@@ -832,9 +832,10 @@ draw_ff_input_message :: proc(
 			draw_rect(dl, box, composer_box_fill(th, solid_over_blur), rad, border, 1.0)
 		}
 		if field == &g_app.composer_field {
-			voice_rim_draw(dl, &g_cvoice.rim, box, rad, send_r.x + btn_h * 0.5, use_glass ? {} : composer_box_fill(th, solid_over_blur), th) // composer_voice_rim.odin
+			eff_rad := skin_input_radius(th, rad)
+			voice_rim_draw(dl, &g_cvoice.rim, box, eff_rad, send_r.x + btn_h * 0.5, use_glass ? {} : composer_box_fill(th, solid_over_blur), th) // composer_voice_rim.odin
 			goal_beam_frame(field) // goal_beam.odin: a draft that contains "/goal"
-			goal_beam_draw(dl, box, rad, .Md, th)
+			goal_beam_draw(dl, box, eff_rad, .Md, th)
 			// Attachments in the text (inline_images.odin): in step with the list, drawn with this theme.
 			composer_inline_sync(&g_app)
 			composer_inline_frame(mx, my, blocked)

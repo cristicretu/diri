@@ -81,8 +81,15 @@ Skin_Spec :: struct {
 	pulse_primary_btn:   bool, // Classic Aqua breathing primary button
 	sheet_radius:        f32,
 	dialog_radius:       f32,
+	menu_radius:         f32,
+	popover_radius:      f32,
+	card_radius:         f32,
+	tooltip_radius:      f32,
+	input_radius:        f32,
 	control_radius:      f32,
 	row_radius:          f32,
+	group_radius:        f32,
+	pane_radius:         f32,
 	ui_font:             string, // "" = system default; "Lucida Grande" for Aqua
 	pinstripe_hi:        Color,
 	pinstripe_lo:        Color,
@@ -115,8 +122,15 @@ SKIN_SPECS := [Skin_Id]Skin_Spec {
 		traffic_style   = .Native_OS,
 		sheet_radius    = 14.0,
 		dialog_radius   = 16.0,
+		menu_radius     = 12.0,
+		popover_radius  = 12.0,
+		card_radius     = 12.0,
+		tooltip_radius  = 7.0,
+		input_radius    = 16.0,
 		control_radius  = 14.0,
 		row_radius      = -1.0, // full pill
+		group_radius    = 16.0,
+		pane_radius     = 12.0,
 		ui_font         = "",
 	},
 	.Mac_OS_X_Aqua = {
@@ -135,13 +149,20 @@ SKIN_SPECS := [Skin_Id]Skin_Spec {
 		etched_chrome_text = true,
 		pulse_primary_btn  = true,
 		sheet_radius       = 0.0,
-		dialog_radius      = 8.0,
+		dialog_radius      = 6.0,
+		menu_radius        = 3.0,
+		popover_radius     = 5.0,
+		card_radius        = 5.0,
+		tooltip_radius     = 2.0,
+		input_radius       = 2.0,
 		control_radius     = 14.0,
-		row_radius         = 3.0,
+		row_radius         = 2.0,
+		group_radius       = 5.0,
+		pane_radius        = 4.0,
 		ui_font            = "Lucida Grande",
-		// Measured directly from genuine Mac OS X 10.2 Jaguar PNGs (512 Pixels archive):
-		pinstripe_hi       = Color{0xFD / 255.0, 0xFD / 255.0, 0xFD / 255.0, 1.0},
-		pinstripe_lo       = Color{0xEA / 255.0, 0xEA / 255.0, 0xEA / 255.0, 1.0},
+		// Sampled 1:1 from genuine Mac OS X 10.2 Jaguar PNGs (light #FCFCFC / dark #EFEFF1, ~5% airy milk-glass delta):
+		pinstripe_hi       = Color{0xFC / 255.0, 0xFC / 255.0, 0xFC / 255.0, 1.0},
+		pinstripe_lo       = Color{0xEF / 255.0, 0xEF / 255.0, 0xF1 / 255.0, 1.0},
 		selection_top      = Color{0x52 / 255.0, 0x90 / 255.0, 0xE3 / 255.0, 1.0},
 		selection_bot      = Color{0x38 / 255.0, 0x75 / 255.0, 0xD7 / 255.0, 1.0},
 		selection_fg       = Color{1.0, 1.0, 1.0, 1.0},
@@ -181,6 +202,46 @@ skin_flush_sheet :: #force_inline proc() -> bool {
 
 skin_sheet_radius :: #force_inline proc(th: ^Theme) -> f32 {
 	return theme_skin(th).sheet_radius
+}
+
+// Universal skin-resolved corner radius for any surface elevation level (0..7).
+// Every menu, popover, card, dialog, and sheet automatically adapts to the active OS skin.
+skin_surface_radius :: #force_inline proc(th: ^Theme, level: int, fallback: f32) -> f32 {
+	sp := theme_skin(th)
+	if sp.id == .Default do return fallback
+	switch level {
+	case 1: return sp.sheet_radius
+	case 2: return min(fallback, sp.card_radius)
+	case 3: return min(fallback, sp.popover_radius)
+	case 4: return min(fallback, sp.menu_radius)
+	case 5: return sp.dialog_radius
+	}
+	return min(fallback, sp.popover_radius)
+}
+
+skin_input_radius :: #force_inline proc(th: ^Theme, fallback: f32) -> f32 {
+	sp := theme_skin(th)
+	return sp.input_style != .Flat ? min(fallback, sp.input_radius) : fallback
+}
+
+skin_row_radius :: #force_inline proc(th: ^Theme, fallback: f32) -> f32 {
+	sp := theme_skin(th)
+	return sp.row_radius >= 0 ? sp.row_radius : fallback
+}
+
+skin_group_radius :: #force_inline proc(th: ^Theme, fallback: f32) -> f32 {
+	sp := theme_skin(th)
+	return sp.id != .Default ? min(fallback, sp.group_radius) : fallback
+}
+
+skin_pane_radius :: #force_inline proc(th: ^Theme, fallback: f32) -> f32 {
+	sp := theme_skin(th)
+	return sp.id != .Default ? min(fallback, sp.pane_radius) : fallback
+}
+
+skin_tooltip_radius :: #force_inline proc(th: ^Theme, fallback: f32) -> f32 {
+	sp := theme_skin(th)
+	return sp.id != .Default ? sp.tooltip_radius : fallback
 }
 
 // Optional environment override for testing, screenshots, and recording (`DIRI_SKIN=aqua`).
@@ -367,7 +428,7 @@ skin_draw_button :: proc(
 skin_draw_input_well :: proc(dl: ^Draw_List, r: Rect, radius: f32, th: ^Theme, focused: bool, allow_pill: bool = false) -> bool {
 	sp := theme_skin(th)
 	if sp.input_style == .Flat do return false
-	rad := allow_pill ? radius : min(radius, 6.0)
+	rad := allow_pill ? radius : min(radius, sp.input_radius)
 	draw_push(dl, Quad{
 		x = r.x, y = r.y, w = r.w, h = r.h,
 		r = 1.0, g = 1.0, b = 1.0, a = 1.0,
@@ -376,6 +437,119 @@ skin_draw_input_well :: proc(dl: ^Draw_List, r: Rect, radius: f32, th: ^Theme, f
 		border_width = focused ? 1.0 : 0.0,
 		shadow_blur = focused ? 4.0 : 0.0,
 		kind = QUAD_SKIN_INSET_WELL,
+	})
+	return true
+}
+
+// Unified popover/menu/toast container for components that don't go through `draw_surface`.
+skin_draw_popover_box :: proc(dl: ^Draw_List, r: Rect, th: ^Theme, level: int = 4, fallback_r: f32 = 12.0, alpha: f32 = 1.0, shadow_tier: int = 2) -> bool {
+	sp := theme_skin(th)
+	if sp.id == .Default do return false
+	rad := skin_surface_radius(th, level, fallback_r)
+	if shadow_tier >= 2 {
+		draw_shadow(dl, r, rad, 18.0, 6.0, Color{0, 0, 0, 0.22 * alpha})
+		draw_shadow(dl, r, rad, 3.0, 1.0, Color{0, 0, 0, 0.12 * alpha})
+	} else if shadow_tier == 1 {
+		draw_shadow(dl, r, rad, 10.0, 3.0, Color{0, 0, 0, 0.14 * alpha})
+	}
+	bg := surface_color(th, level)
+	bg[3] *= alpha
+	bdr := th.border_strong
+	bdr[3] *= alpha
+	draw_rect(dl, r, bg, rad, bdr, 1.0)
+	// Subtle crisp inner white highlight along top edge for classic Aqua/OS polish
+	if r.w > 8 && r.h > 8 {
+		draw_rect(dl, Rect{r.x + 1, r.y + 1, r.w - 2, 1}, Color{1, 1, 1, 0.72 * alpha})
+	}
+	return true
+}
+
+// Draws a skin-styled inset/etched sidebar or inline card (Feature Tips, Update Note, etc.).
+skin_draw_card :: proc(dl: ^Draw_List, r: Rect, th: ^Theme, hovered: bool = false, alpha: f32 = 1.0, fallback_r: f32 = 12.0) -> bool {
+	sp := theme_skin(th)
+	if sp.id == .Default do return false
+	rad := min(fallback_r, sp.card_radius)
+	draw_shadow(dl, r, rad, 3.0, 1.0, Color{0, 0, 0, 0.08 * alpha})
+	bg := hovered ? Color{0.93, 0.96, 1.0, 0.96 * alpha} : Color{0.985, 0.985, 0.99, 0.94 * alpha}
+	bdr := hovered ? Color{0.34, 0.56, 0.85, 0.85 * alpha} : Color{0.66, 0.66, 0.68, 0.90 * alpha}
+	draw_rect(dl, r, bg, rad, bdr, 1.0)
+	if r.w > 6 && r.h > 6 {
+		// Subtle recessed/etched Aqua top sheen inside the card
+		draw_rect(dl, Rect{r.x + 1.5, r.y + 1.0, r.w - 3.0, 1.0}, Color{1, 1, 1, 0.85 * alpha})
+	}
+	return true
+}
+
+// Draws a classic recessed group box for grouped sidebar rows (e.g., split-pane session groups).
+skin_draw_split_group :: proc(dl: ^Draw_List, r: Rect, th: ^Theme) -> bool {
+	sp := theme_skin(th)
+	if sp.id == .Default do return false
+	rad := sp.group_radius
+	// Authentic Mac OS X NSBox recessed group well over pinstripes (cleanly frames sharp r=2 selected rows)
+	draw_rect(dl, r, Color{0, 0, 0, 0.045}, rad, Color{0.72, 0.72, 0.75, 0.85}, 1.0)
+	if r.w > 8 && r.h > 6 {
+		draw_rect(dl, Rect{r.x + 2, r.y + r.h, r.w - 4, 1.0}, Color{1, 1, 1, 0.72})
+	}
+	return true
+}
+
+// Draws a classic OS split-pane divider + authentic Aqua NSSplitView recessed dimple handle on hover/drag.
+skin_draw_split_divider :: proc(dl: ^Draw_List, ln: Rect, is_col, active, hovered: bool, th: ^Theme) -> bool {
+	sp := theme_skin(th)
+	if sp.id == .Default do return false
+	line_col := active ? rgba_hex(0x3875D7) : (hovered ? rgba_hex(0x6C6C70) : sp.divider)
+	draw_rect(dl, ln, line_col)
+	// Subtle bright bevel edge beside the 1px divider rule
+	if is_col {
+		draw_rect(dl, Rect{ln.x, ln.y + 1.0, ln.w, 1.0}, Color{1, 1, 1, 0.65})
+	} else {
+		draw_rect(dl, Rect{ln.x + 1.0, ln.y, 1.0, ln.h}, Color{1, 1, 1, 0.65})
+	}
+	if !active && !hovered do return true
+	// Classic Mac OS X Aqua NSSplitView centered dimple dot cluster / grab pill
+	cx := ln.x + ln.w * 0.5
+	cy := ln.y + ln.h * 0.5
+	pill := is_col ? Rect{cx - 18.0, cy - 3.0, 36.0, 6.0} : Rect{cx - 3.0, cy - 18.0, 6.0, 36.0}
+	_ = skin_draw_button(dl, pill, 3.0, th, active ? .Primary : .Secondary, hovered, active, -1.0)
+	dot_col := active ? Color{1, 1, 1, 0.90} : Color{0.36, 0.36, 0.40, 0.85}
+	for off in ([3]f32{-6.0, 0.0, 6.0}) {
+		dx := is_col ? cx + off - 1.0 : cx - 1.0
+		dy := is_col ? cy - 1.0 : cy + off - 1.0
+		draw_rect(dl, Rect{dx, dy, 2.0, 2.0}, dot_col, 1.0)
+	}
+	return true
+}
+
+// Draws a classic OS sidebar resize handle along the sidebar/workspace seam when hovered or dragged.
+skin_draw_sidebar_seam_grip :: proc(dl: ^Draw_List, x, height: f32, active: bool, th: ^Theme) -> bool {
+	sp := theme_skin(th)
+	if sp.id == .Default do return false
+	return skin_draw_split_divider(dl, Rect{x, 0, 1.0, height}, false, active, true, th)
+}
+
+// Unified menu/popover row highlight (uses full-row glossy selection bar for classic skins).
+skin_draw_menu_row :: proc(dl: ^Draw_List, r: Rect, th: ^Theme, active: bool, fallback_r: f32 = 8.0, destructive: bool = false) -> bool {
+	if !active do return false
+	sp := theme_skin(th)
+	if sp.selection_style != .Full_Row_Gloss do return false
+	if destructive {
+		draw_rect(dl, r, Color{0.85, 0.20, 0.20, 0.92}, sp.row_radius)
+		return true
+	}
+	return skin_draw_selection_row(dl, r, sp.row_radius, th)
+}
+
+// Draws a glossy Aqua jewel orb dot (e.g. recording dot or status jewel) reusing Kind 34 variant 3.
+skin_draw_jewel_dot :: proc(dl: ^Draw_List, r: Rect, fill, rim: Color, alpha: f32, th: ^Theme) -> bool {
+	sp := theme_skin(th)
+	if sp.button_style == .Flat do return false
+	draw_push(dl, Quad{
+		x = r.x, y = r.y, w = r.w, h = r.h,
+		r = fill[0], g = fill[1], b = fill[2], a = alpha,
+		border_r = rim[0], border_g = rim[1], border_b = rim[2], border_a = alpha,
+		corner_radius = min(r.w, r.h) * 0.5,
+		kind = QUAD_SKIN_GEL,
+		u0 = 3.0, v0 = 0.0, u1 = 3.0, v1 = 0.0,
 	})
 	return true
 }

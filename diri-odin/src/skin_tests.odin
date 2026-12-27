@@ -42,6 +42,23 @@ test_skin_specs_complete :: proc(t: ^testing.T) {
 	testing.expect_value(t, th.surfaces[1], rgba_hex(0xFFFFFF, 1.0))
 	testing.expect_value(t, th.text, rgba_hex(0x000000))
 	testing.expect_value(t, th.tok[.Selection], aqua.text_sel_bg)
+
+	// Verify generalized surface/widget geometry helpers across Default vs Aqua
+	th_def := theme_light()
+	testing.expect_value(t, skin_surface_radius(&th_def, 4, 12.0), f32(12.0))
+	testing.expect_value(t, skin_input_radius(&th_def, 16.0), f32(16.0))
+	testing.expect_value(t, skin_group_radius(&th_def, 16.0), f32(16.0))
+	testing.expect_value(t, skin_pane_radius(&th_def, 12.0), f32(12.0))
+	testing.expect_value(t, skin_tooltip_radius(&th_def, 7.0), f32(7.0))
+
+	testing.expect_value(t, skin_surface_radius(&th, 1, 14.0), f32(0.0))
+	testing.expect_value(t, skin_surface_radius(&th, 4, 14.0), aqua.menu_radius)
+	testing.expect_value(t, skin_surface_radius(&th, 5, 16.0), aqua.dialog_radius)
+	testing.expect_value(t, skin_input_radius(&th, 16.0), aqua.input_radius)
+	testing.expect_value(t, skin_row_radius(&th, 16.0), aqua.row_radius)
+	testing.expect_value(t, skin_group_radius(&th, 16.0), aqua.group_radius)
+	testing.expect_value(t, skin_pane_radius(&th, 12.0), aqua.pane_radius)
+	testing.expect_value(t, skin_tooltip_radius(&th, 7.0), aqua.tooltip_radius)
 }
 
 @(test)
@@ -255,15 +272,65 @@ test_skin_aqua_visual_captures :: proc(t: ^testing.T) {
 	themes_bump()
 	render_to(t, png_dir, "aqua_chat_working.png", quads, qcap, 120, 248)
 
-	// 3. Mac OS X Aqua Settings › Appearance dialog (showing Skin dropdown + Aqua switches!)
+	// 3. Mac OS X Aqua Settings › Appearance dialog + open Skin dropdown (Images 5 & 6)
 	g_app.settings_tab = .Appearance
-	_ = behavior_open_overlay(&g_app.beh, Overlay_Layer{id = ID_SETTINGS_DIALOG, kind = .Modal})
+	set_g := compute_settings_geom(&g_app, W, H)
+	_ = behavior_open_overlay(&g_app.beh, Overlay_Layer{id = ID_SETTINGS_DIALOG, kind = .Modal, bounds = set_g.dlg_r})
 	render_to(t, png_dir, "aqua_settings_appearance.png", quads, qcap, 500, 300)
+	g_app.settings_select = .Skin
+	_ = behavior_open_overlay(&g_app.beh, Overlay_Layer{id = ID_SETTINGS_SELECT_MENU, kind = .Dropdown, trigger_bounds = set_g.row_sel_r[0], roving_count = 2, roving_index = 0})
+	render_to(t, png_dir, "aqua_settings_dropdown.png", quads, qcap, 500, 300)
+	_, _ = behavior_dismiss_top(&g_app.beh)
 	_, _ = behavior_dismiss_top(&g_app.beh)
 
-	// 4. Mac OS X Aqua Home Launchpad (with Clear White Aqua Gel pills!)
+	// 4. Mac OS X Aqua Feature Tip + Voice Dictation Bar (Images 1 & 8)
+	saved_ft := g_ftips
+	saved_cv := g_cvoice
+	g_ftips = {}
+	feature_tips_show(&g_ftips, .Sidebar_Swipe, now, false)
+	g_ftips.vis = spring_init(1.0)
+	g_ftips.anim_playing = false
+	g_ftips.anim_phase = ft_rest_phase(.Sidebar_Swipe)
+	g_cvoice.sim = true
+	g_cvoice.swap = 1.0
+	dict_begin(&g_cvoice.dict, field_str(&g_app.composer_field))
+	dict_on_listening(&g_cvoice.dict, g_app.elapsed_sec - 3.2)
+	for wi in 0 ..< DICT_WAVE_BARS do g_cvoice.dict.wave[wi] = 0.25 + 0.55 * f32((wi * 7) % 11) / 10.0
+	g_cvoice.rim.phase = .Live
+	g_cvoice.rim.show = 1.0
+	render_to(t, png_dir, "aqua_tip_and_voice.png", quads, qcap, 600, 420)
+	g_cvoice = saved_cv
+	g_ftips = saved_ft
+
+	// 5. Mac OS X Aqua Split Panes + Sidebar Split Group + Divider Hover (Image 7)
+	if g_app.agent_count >= 2 {
+		_ = split_put(&g_app, 1, 0, .Right)
+		render_to(t, png_dir, "aqua_split_panes.png", quads, qcap, 764, 410)
+		// Dissolve split cleanly before home/notes captures
+		split_pane_close(&g_app, 0, 1)
+	}
+
+	// 6. Mac OS X Aqua Home Launchpad + Project Picker Popover (Image 3)
 	g_app.active_agent = -1
 	app_set_active_thread_id(&g_app, "")
 	field_clear(&g_app.composer_field)
 	render_to(t, png_dir, "aqua_home_launchpad.png", quads, qcap, 600, 420)
+	pp_open(&g_app, Rect{580, 180, 110, 26}, W, H)
+	render_to(t, png_dir, "aqua_project_picker.png", quads, qcap, 600, 420)
+	_, _ = behavior_dismiss_top(&g_app.beh)
+
+	// 7. Mac OS X Aqua Notes Slash Menu (Image 4)
+	ni := create_note_session(&g_app, 0)
+	if ni >= 0 {
+		select_agent(&g_app, ni)
+		if ed := app_note_for_agent(&g_app, ni); ed != nil {
+			ed.slash.open = true
+			ed.slash.anchor_x = 340
+			ed.slash.anchor_y = 220
+			ed.slash.selected = 0
+			ed.slash.filtered_count = len(NOTE_SLASH_ITEMS)
+			for si in 0 ..< len(NOTE_SLASH_ITEMS) do ed.slash.filtered[si] = si
+		}
+		render_to(t, png_dir, "aqua_notes_slash.png", quads, qcap, 500, 300)
+	}
 }

@@ -180,7 +180,7 @@ ctx_pop_draw :: proc(dl: ^Draw_List, app: ^App_State, live: ^Store_Thread, comp_
 	tok: Glass_Token
 	if glass {
 		tok = glass_surface_begin(dl, GLASS_ID_CONTEXT_POPOVER, card, 12, alpha = alpha)
-	} else {
+	} else if !skin_draw_popover_box(dl, card, th, 4, 12, alpha, 2) {
 		draw_shadow(dl, card, 12, 22, 8, Color{0, 0, 0, (th.dark ? f32(0.46) : f32(0.12)) * alpha})
 		bg, bdr := surface_color(th, 4), th.border_strong
 		bg[3] *= alpha
@@ -289,10 +289,12 @@ ctx_pop_draw_list :: proc(dl: ^Draw_List, app: ^App_State, comp_r: Rect, want: i
 	r := Rect{u.sel_r.x + u.sel_r.w - 124, u.sel_r.y + u.sel_r.h + 4, 124, h}
 	if r.y + r.h > comp_r.y + comp_r.h do r.y = u.sel_r.y - 4 - h
 	u.list_r = r
-	draw_shadow(dl, r, 10, 18, 6, Color{0, 0, 0, th.dark ? 0.46 : 0.14})
-	bg := surface_color(th, 4)
-	bg[3] = 1
-	draw_rect(dl, r, bg, 10, th.border_strong, 1)
+	if !skin_draw_popover_box(dl, r, th, 4, 10, 1.0, 2) {
+		draw_shadow(dl, r, 10, 18, 6, Color{0, 0, 0, th.dark ? 0.46 : 0.14})
+		bg := surface_color(th, 4)
+		bg[3] = 1
+		draw_rect(dl, r, bg, 10, th.border_strong, 1)
+	}
 	moved := mx != u.at.x || my != u.at.y
 	for i in 0 ..< u.opt_n {
 		o := Rect{r.x + 5, r.y + 5 + f32(i) * CTXP_OPT, r.w - 10, CTXP_OPT}
@@ -301,10 +303,13 @@ ctx_pop_draw_list :: proc(dl: ^Draw_List, app: ^App_State, comp_r: Rect, want: i
 	}
 	for i in 0 ..< u.opt_n {
 		o := u.opt_r[i]
-		if i == u.hl do draw_rect(dl, o, th.active_fill, 6)
+		is_hl := i == u.hl
+		if is_hl {
+			if !skin_draw_menu_row(dl, o, th, true, 6) do draw_rect(dl, o, th.active_fill, 6)
+		}
 		tb: [24]u8
-		draw_text_centered_y(dl, auto_compact_text(tb[:], u.opts[i], app.locale), o.x + 9, o, 12.5, th.text)
-		if u.opts[i] == want do draw_ui_icon(dl, .Check, o.x + o.w - 13, o.y + o.h * 0.5, 11, th.text_secondary)
+		draw_text_centered_y(dl, auto_compact_text(tb[:], u.opts[i], app.locale), o.x + 9, o, 12.5, skin_selection_fg(th, is_hl, th.text))
+		if u.opts[i] == want do draw_ui_icon(dl, .Check, o.x + o.w - 13, o.y + o.h * 0.5, 11, skin_selection_fg(th, is_hl, th.text_secondary))
 	}
 	return false
 }

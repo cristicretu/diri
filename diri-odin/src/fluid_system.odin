@@ -335,12 +335,7 @@ surface_color :: proc(th: ^Theme, level: int) -> Color {
 // Draw an Elevated Surface at `level` (0..7) with paired Gaussian shadow & crisp neutral hairline.
 draw_surface :: proc(dl: ^Draw_List, r: Rect, level: int, radius: f32, th: ^Theme, shadow_tier: int = 0) {
 	sp := theme_skin(th)
-	rad := radius
-	if sp.id != .Default {
-		if level == 1 do rad = sp.sheet_radius
-		else if level == 5 do rad = sp.dialog_radius
-		else if level == 2 && rad > 8.0 do rad = 6.0
-	}
+	rad := skin_surface_radius(th, level, radius)
 	fill := surface_color(th, level)
 	if shadow_tier == 1 {
 		// Subtle card / composer lift
@@ -356,8 +351,8 @@ draw_surface :: proc(dl: ^Draw_List, r: Rect, level: int, radius: f32, th: ^Them
 			draw_shadow(dl, r, rad, 20.0, 8.0, Color{0, 0, 0, 0.42})
 			draw_shadow(dl, r, rad, 4.0, 1.0, Color{0, 0, 0, 0.22})
 		} else {
-			draw_shadow(dl, r, rad, 20.0, 6.0, Color{0, 0, 0, sp.id != .Default ? 0.20 : 0.08})
-			draw_shadow(dl, r, rad, 4.0, 1.0, Color{0, 0, 0, sp.id != .Default ? 0.12 : 0.04})
+			draw_shadow(dl, r, rad, 18.0, 6.0, Color{0, 0, 0, sp.id != .Default ? 0.22 : 0.08})
+			draw_shadow(dl, r, rad, 3.5, 1.0, Color{0, 0, 0, sp.id != .Default ? 0.14 : 0.04})
 		}
 	} else if shadow_tier >= 3 {
 		// Dialog / CommandMenu (offset +4)
@@ -365,8 +360,8 @@ draw_surface :: proc(dl: ^Draw_List, r: Rect, level: int, radius: f32, th: ^Them
 			draw_shadow(dl, r, rad, 32.0, 14.0, Color{0, 0, 0, 0.56})
 			draw_shadow(dl, r, rad, 6.0, 2.0, Color{0, 0, 0, 0.28})
 		} else {
-			draw_shadow(dl, r, rad, 30.0, 12.0, Color{0, 0, 0, sp.id != .Default ? 0.30 : 0.11})
-			draw_shadow(dl, r, rad, 5.0, 2.0, Color{0, 0, 0, sp.id != .Default ? 0.14 : 0.05})
+			draw_shadow(dl, r, rad, 28.0, 11.0, Color{0, 0, 0, sp.id != .Default ? 0.28 : 0.11})
+			draw_shadow(dl, r, rad, 5.0, 2.0, Color{0, 0, 0, sp.id != .Default ? 0.15 : 0.05})
 		}
 	}
 	if sp.chrome_material != .Flat && (level == 0 || level == 5) {
@@ -377,7 +372,11 @@ draw_surface :: proc(dl: ^Draw_List, r: Rect, level: int, radius: f32, th: ^Them
 		draw_rect(dl, r, fill, rad)
 		return
 	}
-	draw_rect(dl, r, fill, rad, th.border, 1.0)
+	bdr := (sp.id != .Default && (level == 3 || level == 4)) ? th.border_strong : th.border
+	draw_rect(dl, r, fill, rad, bdr, 1.0)
+	if sp.id != .Default && (level == 3 || level == 4) && r.w > 8 && r.h > 8 {
+		draw_rect(dl, Rect{r.x + 1, r.y + 1, r.w - 2, 1}, Color{1, 1, 1, 0.72})
+	}
 }
 
 concentric_radius :: proc(inner_radius, padding: f32) -> f32 {

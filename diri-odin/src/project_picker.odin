@@ -435,22 +435,28 @@ pick_target :: proc(app: ^App_State, entry: Project_Target_Entry) {
 pp_draw :: proc(dl: ^Draw_List, app: ^App_State, th: ^Theme, roving: int, sc: f32, out_ime_rect: ^[4]f32) {
 	pr := pp_popup_rect()
 	sr := rect_scale_center(pr, sc)
+	menu_rad := skin_surface_radius(th, 4, 12.0)
 	pp_glass := glass_enabled()
 	pp_tok: Glass_Token
 	if pp_glass {
-		pp_tok = glass_surface_begin(dl, GLASS_ID_POPOVER, sr, 12.0)
+		pp_tok = glass_surface_begin(dl, GLASS_ID_POPOVER, sr, menu_rad)
 	} else {
 		draw_surface(dl, sr, 4, 12.0, th, 2)
 		// Menu surfaces let a little of the page through; here that is the headline, right behind typed text.
 		fill := surface_color(th, 4)
 		fill.a = 1
-		draw_rect(dl, sr, fill, 12.0, th.border, 1.0)
+		bdr := theme_skin(th).id != .Default ? th.border_strong : th.border
+		draw_rect(dl, sr, fill, menu_rad, bdr, 1.0)
 	}
 	defer if pp_glass do glass_surface_end(dl, pp_tok)
 	old := clip_push(dl, sr)
 	defer dl.clip = old
 
 	fr := pp_field_rect()
+	if theme_skin(th).input_style != .Flat {
+		well_r := Rect{pr.x + 8, pr.y + 8, pr.w - 16, PP_HEAD_H - 16}
+		_ = skin_draw_input_well(dl, well_r, 2.0, th, app.beh.focused_id == ID_PROJECT_FILTER)
+	}
 	draw_ui_icon(dl, .Search_Md, pr.x + 20, fr.y + fr.h * 0.5, 13.0, th.text_muted)
 	draw_ff_text_input(dl, fr, &g_pp.field, tr(app.locale, .Folder_Placeholder), app.beh.focused_id == ID_PROJECT_FILTER, th, out_ime_rect, 0, true)
 	draw_rect(dl, Rect{pr.x, pr.y + PP_HEAD_H - 1, pr.w, 1}, th.border)
@@ -472,9 +478,13 @@ pp_draw :: proc(dl: ^Draw_List, app: ^App_State, th: ^Theme, roving: int, sc: f3
 	cr := pp_row_rect(g_pp.row_count)
 	draw_rect(dl, Rect{pr.x, pr.y + pr.h - PP_FOOT_H, pr.w, 1}, th.border)
 	on := roving == g_pp.row_count
-	if on do draw_rect(dl, cr, th.hover_fill, 8.0)
-	draw_plus_icon(dl, cr.x + 15.0, cr.y + cr.h * 0.5, on ? th.text : th.text_muted, 3.8)
-	draw_text_ellipsized(dl, tr(app.locale, .Choose_Folder), cr.x + 28.0, cr, max(16.0, cr.w - 40.0), 12.5, on ? th.text : th.text_secondary, .Regular)
+	if on {
+		if !skin_draw_menu_row(dl, cr, th, true, 8.0) do draw_rect(dl, cr, th.hover_fill, 8.0)
+	}
+	c_ic := on ? skin_selection_fg(th, true, th.text) : th.text_muted
+	c_tx := on ? skin_selection_fg(th, true, th.text) : th.text_secondary
+	draw_plus_icon(dl, cr.x + 15.0, cr.y + cr.h * 0.5, c_ic, 3.8)
+	draw_text_ellipsized(dl, tr(app.locale, .Choose_Folder), cr.x + 28.0, cr, max(16.0, cr.w - 40.0), 12.5, c_tx, .Regular)
 }
 
 @(private = "file")
@@ -483,8 +493,10 @@ pp_draw_row :: proc(dl: ^Draw_List, app: ^App_State, i: int, on: bool, th: ^Them
 	ir := pp_row_rect(i)
 	mid := ir.y + ir.h * 0.5
 	cur := pp_row_is_current(app, row)
-	if on do draw_rect(dl, ir, th.hover_fill, 8.0)
-	ic := (cur || on) ? th.text : th.text_muted
+	if on {
+		if !skin_draw_menu_row(dl, ir, th, true, 8.0) do draw_rect(dl, ir, th.hover_fill, 8.0)
+	}
+	ic := on ? skin_selection_fg(th, true, th.text) : (cur ? th.text : th.text_muted)
 	path := pp_row_path(row)
 	if pp_row_kind(row) == .No_Project {
 		draw_chat_icon(dl, ir.x + 15.0, mid, ic, 12.5)
@@ -497,12 +509,15 @@ pp_draw_row :: proc(dl: ^Draw_List, app: ^App_State, i: int, on: bool, th: ^Them
 	buf: [600]u8
 	shown := folder_display_path(path, g_folders.home, buf[:])
 	name_w := min(measure_text(label, 12.5, .Regular) + 1, len(shown) > 0 ? avail * 0.62 : avail)
-	col := (cur || on) ? th.text : th.text_secondary
+	col := on ? skin_selection_fg(th, true, th.text) : (cur ? th.text : th.text_secondary)
+	hi_col := on ? skin_selection_fg(th, true, th.text) : th.text
+	sub_col := on ? skin_selection_fg(th, true, th.text_muted) : th.text_muted
+	if on && theme_skin(th).selection_style == .Full_Row_Gloss do sub_col[3] = 0.82
 	if row.hl.n > 0 {
-		draw_highlighted_line(dl, label, row.hl.r[:row.hl.n], tx, ir, name_w, 12.5, col, th.text)
+		draw_highlighted_line(dl, label, row.hl.r[:row.hl.n], tx, ir, name_w, 12.5, col, hi_col)
 	} else {
 		draw_text_ellipsized(dl, label, tx, ir, name_w, 12.5, col, .Regular)
 	}
-	if pw := avail - name_w - 10; len(shown) > 0 && pw > 24 do draw_text_ellipsized(dl, shown, tx + name_w + 10, ir, pw, 11.0, th.text_muted, .Regular)
-	if cur do draw_check_icon(dl, ir.x + ir.w - 14.0, mid, th.text_secondary)
+	if pw := avail - name_w - 10; len(shown) > 0 && pw > 24 do draw_text_ellipsized(dl, shown, tx + name_w + 10, ir, pw, 11.0, sub_col, .Regular)
+	if cur do draw_check_icon(dl, ir.x + ir.w - 14.0, mid, on ? skin_selection_fg(th, true, th.text_secondary) : th.text_secondary)
 }

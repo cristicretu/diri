@@ -958,7 +958,9 @@ sbg_menu_draw :: proc(dl: ^Draw_List, app: ^App_State, th: ^Theme, roving: i32, 
 		ir := sbg_menu_item_rect(m, i)
 		if ir.y + ir.h < lr.y || ir.y > lr.y + lr.h do continue
 		rov := roving == i32(i)
-		if rov do draw_rect(dl, ir, th.hover_fill, 8.0)
+		if rov {
+			if !skin_draw_menu_row(dl, ir, th, true, 8.0) do draw_rect(dl, ir, th.hover_fill, 8.0)
+		}
 		switch m.kind {
 		case .None:
 		case .Scope:
@@ -973,10 +975,11 @@ sbg_menu_draw :: proc(dl: ^Draw_List, app: ^App_State, th: ^Theme, roving: i32, 
 				sbg_draw_tile(dl, app, i - 1, ir.x + 17, ir.y + ir.h * 0.5, th, 1.0)
 				lbl = group_label(&app.groups[i - 1], app.locale)
 			} else {
-				draw_ui_icon(dl, .Filter_Lines, ir.x + 17, ir.y + ir.h * 0.5, 13.0, th.text_muted)
+				draw_ui_icon(dl, .Filter_Lines, ir.x + 17, ir.y + ir.h * 0.5, 13.0, rov ? skin_selection_fg(th, true, th.text) : th.text_muted)
 			}
-			draw_text_ellipsized(dl, lbl, tx, ir, max(0, ir.x + ir.w - 28 - tx), 12.5, (on || rov) ? th.text : th.text_secondary, .Regular)
-			if on do draw_ui_icon(dl, .Check, ir.x + ir.w - 14, ir.y + ir.h * 0.5, 11.5, th.text_secondary)
+			tx_col := rov ? skin_selection_fg(th, true, th.text) : (on ? th.text : th.text_secondary)
+			draw_text_ellipsized(dl, lbl, tx, ir, max(0, ir.x + ir.w - 28 - tx), 12.5, tx_col, .Regular)
+			if on do draw_ui_icon(dl, .Check, ir.x + ir.w - 14, ir.y + ir.h * 0.5, 11.5, rov ? skin_selection_fg(th, true, th.text_secondary) : th.text_secondary)
 		}
 	}
 }
@@ -1361,12 +1364,17 @@ sbg_draw_split :: proc(dl: ^Draw_List, sg: ^Sidebar_Geom, g: Sbg_Split, app: ^Ap
 	top, last := y_of(sg, app, g.ri), y_of(sg, app, g.ri + g.n - 1)
 	r := Rect{g.r.x, min(top, last), g.r.w, abs(last - top) + sg.rows[g.ri].r.h}
 	if r.y + r.h < vp_top || r.y > vp_bot do return
-	fill := th.hover_fill
-	fill[3] *= 0.6
-	draw_rect(dl, r, fill, 16)
+	if !skin_draw_split_group(dl, r, th) {
+		fill := th.hover_fill
+		fill[3] *= 0.6
+		draw_rect(dl, r, fill, 16)
+	}
 	m := g.map_r
 	m.y += r.y - g.r.y
-	if rect_contains(m, mx, my) do draw_rect(dl, m, th.hover_fill, 7)
+	m_hov := rect_contains(m, mx, my)
+	if !skin_draw_button(dl, m, 4.0, th, .Toolbar_Icon, m_hov, false, -1.0) {
+		if m_hov do draw_rect(dl, m, th.hover_fill, 7)
+	}
 	split_draw_map(dl, app, g.si, Rect{m.x + 4, m.y + 4, m.w - 8, m.h - 8}, th, -1e6, -1e6)
 }
 
@@ -1375,14 +1383,18 @@ sbg_draw_draft_pane_row :: proc(dl: ^Draw_List, row: Sidebar_Hit_Row, m: Sbg_Row
 	sp := &app.splits[row.split_idx]
 	r := row.r
 	sel := app.active_agent < 0 && sp.focused == -1 - row.agent_idx && split_active_index(app) == row.split_idx
-	if sel do draw_rect(dl, r, th.active_fill, r.h * 0.5)
+	if sel {
+		if !skin_draw_selection_row(dl, r, r.h * 0.5, th) do draw_rect(dl, r, th.active_fill, r.h * 0.5)
+	}
+	fg := skin_selection_fg(th, sel, sel ? th.text : th.text_secondary)
+	ic := skin_selection_fg(th, sel, sel ? th.text : th.text_muted)
 	tx := r.x + 32
 	if m.depth > 0 { // as deep as the child it is beside, its mark where that one has a logo
 		tx = sbg_draw_elbow(dl, r, m, sel, th)
-		draw_plus_icon(dl, tx + 6, r.y + r.h * 0.5, sel ? th.text : th.text_muted, 4)
+		draw_plus_icon(dl, tx + 6, r.y + r.h * 0.5, ic, 4)
 		tx += 17
-	} else do draw_plus_icon(dl, r.x + 16, r.y + r.h * 0.5, sel ? th.text : th.text_muted, 4.5)
-	draw_text_ellipsized(dl, tr(app.locale, .Split_New_Session), tx, r, max(0, r.x + r.w - 12 - tx), sm.body_pt - 0.5, sel ? th.text : th.text_secondary, .Regular)
+	} else do draw_plus_icon(dl, r.x + 16, r.y + r.h * 0.5, ic, 4.5)
+	draw_text_ellipsized(dl, tr(app.locale, .Split_New_Session), tx, r, max(0, r.x + r.w - 12 - tx), sm.body_pt - 0.5, fg, .Regular)
 	return false
 }
 
@@ -1393,12 +1405,14 @@ split_draw_map :: proc(dl: ^Draw_List, app: ^App_State, si: int, r: Rect, th: ^T
 	lay := sx_solve(&t, r.w, r.h, {}, true)
 	sp := &app.splits[si]
 	shown := split_active_index(app) == si
+	skinned := th != nil && theme_skin(th).id != .Default
 	for p in 0 ..< SX_PANES {
 		if !lay.has[p] do continue
 		q := lay.r[p]
 		c := Rect{r.x + q.x + 0.5, r.y + q.y + 0.5, max(2, q.w - 1), max(2, q.h - 1)}
-		col := dl != nil ? th.text : Color{}
-		col[3] = (p == sp.focused && p != SX_HELD) ? (shown ? f32(0.72) : 0.46) : 0.2
+		is_foc := (p == sp.focused && p != SX_HELD)
+		col := dl != nil ? ((skinned && is_foc && shown) ? th.primary_bg : th.text) : Color{}
+		col[3] = is_foc ? (shown ? (skinned ? f32(0.92) : f32(0.72)) : 0.46) : (skinned ? 0.24 : 0.2)
 		ai := p == SX_HELD ? app.sb_drag.src_idx : p < sp.pane_count ? sp.panes[p] : -1
 		if dl != nil && ai >= 0 && ai < app.agent_count {
 			#partial switch resolve_agent_status(&app.agents[ai]) {
@@ -1410,7 +1424,7 @@ split_draw_map :: proc(dl: ^Draw_List, app: ^App_State, si: int, r: Rect, th: ^T
 			hit = p
 			col[3] = min(1, col[3] + 0.2)
 		}
-		if dl != nil do draw_rect(dl, c, col, 1.5)
+		if dl != nil do draw_rect(dl, c, col, skinned ? 1.0 : 1.5)
 	}
 	return
 }

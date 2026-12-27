@@ -7419,6 +7419,7 @@ app_frame :: proc "c" (
 				defer split_draw_title_end(&dl, &g_app, active_si, pi, sheet, hdr_h, &th, mx, my, blocked)
 				p_body := split_body_rect(vis, pi, hdr_h) // at the width it keeps while the pane moves
 				if !p_is_chat {
+					_ = skin_draw_titlebar_band(&dl, Rect{pr.x, pr.y, pr.w, hdr_h}, &th)
 					if is_foc && ws_btn_on {
 						ws_open := behavior_is_open(&g_app.beh, ID_WORKSPACE_POPOVER)
 						toolbar_draw_branch(&dl, &g_app, ws_btn_r, !blocked && rect_contains(ws_btn_r, mx, my), ws_open, ws_art_count, &th)
@@ -7441,7 +7442,7 @@ app_frame :: proc "c" (
 					page_bl, page_br := sheet_page_corners(page_r, sheet, width, height)
 					if bt != nil && bt.native_slot >= 0 && browser_tab_shows_page(bt) && !p_away && page_r.w > 16.0 && page_r.h > 16.0 {
 						diri_os_browser_set_frame(bt.native_slot, page_r.x, page_r.y, page_r.w, page_r.h, true)
-						diri_os_browser_set_corners(bt.native_slot, SHEET_RADIUS - 1, page_bl, page_br)
+						diri_os_browser_set_corners(bt.native_slot, max(f32(0), skin_sheet_radius(&th) - 1), page_bl, page_br)
 						tip_page_shown(page_r)
 						if vis_browser_n < 4 {
 							vis_browser_slots[vis_browser_n] = bt.native_slot
@@ -7601,6 +7602,7 @@ app_frame :: proc "c" (
 				if p_live != nil && is_foc && chat_find_targets(p_live) do chat_find_bar_draw(&dl, &g_app, p_vp, &th)
 				anim |= draw_overlay_scrollbar(&dl, p_vp, p_scroll, mx, my, &th, dt)
 				mx, my = p_mx, p_my // the pane's header & composer below take the real pointer
+				_ = skin_draw_titlebar_band(&dl, Rect{pr.x, pr.y, pr.w, hdr_h}, &th)
 				if is_foc && ws_btn_on {
 					ws_open := behavior_is_open(&g_app.beh, ID_WORKSPACE_POPOVER)
 					toolbar_draw_branch(&dl, &g_app, ws_btn_r, !blocked && rect_contains(ws_btn_r, mx, my), ws_open, ws_art_count, &th)
@@ -7610,6 +7612,12 @@ app_frame :: proc "c" (
 				anim |= toolbar_pane_header(&dl, &g_app, pi, ai, bc_x, bc_right, pr.y, hdr_h, is_foc, false, &th, mx, my, blocked, dt)
 
 				// Bottom composer per pane (focused pane = full interactive composer; unfocused = quiet clickable card)
+				if sp_sk := theme_skin(&th); sp_sk.chrome_material != .Flat {
+					tray_y := p_comp.y - 8.0
+					tray_r := Rect{pr.x, tray_y, pr.w, max(0, pr.y + pr.h - tray_y)}
+					_ = skin_draw_chrome_backdrop(&dl, tray_r, &th)
+					draw_rect(&dl, Rect{tray_r.x, tray_r.y, tray_r.w, 1.0}, sp_sk.divider)
+				}
 				if is_foc {
 					if p_live != nil { // what stands over the box, like the single chat's
 						p_edit := msg_edit_pad(p_live)
@@ -7678,7 +7686,7 @@ app_frame :: proc "c" (
 					if pi == sp.focused || !vis.pane_on[pi] || split_pane_apart(vis, sp, pi) do continue
 					dl.clip = clip_old
 					_ = clip_push(&dl, vis.pane_rects[pi])
-					draw_rect(&dl, edge_r, veil, SHEET_RADIUS - 1)
+					draw_rect(&dl, edge_r, veil, max(f32(0), skin_sheet_radius(&th) - 1))
 				}
 				dl.clip = clip_old
 			}
@@ -7709,7 +7717,7 @@ app_frame :: proc "c" (
 				p_away := browser_obscured || annot_covers(bt)
 				if bt != nil && bt.native_slot >= 0 && browser_tab_shows_page(bt) && !p_away && page_r.w > 16.0 && page_r.h > 16.0 {
 					diri_os_browser_set_frame(bt.native_slot, page_r.x, page_r.y, page_r.w, page_r.h, true)
-					diri_os_browser_set_corners(bt.native_slot, SHEET_RADIUS - 1, page_bl, page_br)
+					diri_os_browser_set_corners(bt.native_slot, max(f32(0), skin_sheet_radius(&th) - 1), page_bl, page_br)
 					tip_page_shown(page_r)
 					if vis_browser_n < 4 {
 						vis_browser_slots[vis_browser_n] = bt.native_slot
@@ -8137,10 +8145,13 @@ app_frame :: proc "c" (
 	cur_box := cgo_away(&g_app) ? cgo_box_r(comp_r) : comp_g.box
 	// Subtle vertical resize grip pill on hover/drag of sidebar seam
 	if g_app.resizing_sidebar || seam_hov {
-		gx := g_app.sidebar_side == .Left ? sheet.x - 5.0 : sheet.x + sheet.w + 2.0 // beside the sheet: a web page covers all of it
-		gy := (height - 44.0) * 0.5
-		gcol := g_app.resizing_sidebar ? th.text_muted : th.border_strong
-		draw_rect(&dl, Rect{gx, gy, 3.0, 44.0}, gcol, 1.5)
+		seam_x := g_app.sidebar_side == .Left ? sheet.x - 1.0 : sheet.x + sheet.w
+		if !skin_draw_sidebar_seam_grip(&dl, seam_x, height, g_app.resizing_sidebar, &th) {
+			gx := g_app.sidebar_side == .Left ? sheet.x - 5.0 : sheet.x + sheet.w + 2.0 // beside the sheet: a web page covers all of it
+			gy := (height - 44.0) * 0.5
+			gcol := g_app.resizing_sidebar ? th.text_muted : th.border_strong
+			draw_rect(&dl, Rect{gx, gy, 3.0, 44.0}, gcol, 1.5)
+		}
 	}
 
 	// ── 3. Floating Peek-on-Hover Sidebar Card (when closed & hovering edge!) ─
@@ -8335,6 +8346,7 @@ app_frame :: proc "c" (
 		anim |= split_draw_card(&dl, &g_app, d, &th, sm, mx, my) // split_hold.odin
 	}
 	sbsel_draw_drag_badge(&dl, &g_app, mx, my, &th) // sidebar_select.odin: count of a multi-row drag
+	skin_draw_traffic_lights(&dl, &th, raw_mx, raw_my) // skin.odin: classic OS window orbs (under modals/menus)
 
 	// ── 5. Active Overlay Stack (CommandMenu, 2-Pane Settings, Nested Selects) ─
 	ov_mx, ov_my := layer_paint(&g_app, .Overlays, raw_mx, raw_my)
@@ -8368,8 +8380,10 @@ app_frame :: proc "c" (
 			remote_palette_draw_chip(&g_app, &dl, cmd_r, &th)
 			draw_ff_text_input(&dl, cmd_input_r, &g_app.cmd_field, remote_palette_placeholder(&g_app), g_app.beh.focused_id == ID_CMD_INPUT, &th, out_ime_rect, 0, true)
 			esc_r := Rect{cmd_r.x + cmd_r.w - 42, cmd_r.y + 15, 30, 22}
-			draw_rect(&dl, esc_r, th.hover_fill, 11.0, th.border, 1.0)
-			draw_text_center(&dl, "Esc", esc_r, 10.5, th.text_muted, .Regular)
+			if !skin_draw_button(&dl, esc_r, esc_r.h * 0.5, &th, .Secondary, false, false, -1.0) {
+				draw_rect(&dl, esc_r, th.hover_fill, 11.0, th.border, 1.0)
+			}
+			draw_text_center(&dl, "Esc", esc_r, 10.5, theme_skin(&th).button_style != .Flat ? th.text_secondary : th.text_muted, .Regular)
 			tip(esc_r, tr(g_app.locale, .Tip_Close), "Esc", 0, !is_top)
 			draw_rect(&dl, Rect{cmd_r.x, cmd_r.y + 50, cmd_r.w, 1}, th.border)
 
@@ -8559,7 +8573,9 @@ app_frame :: proc "c" (
 					}
 					if ri < set_g.row_count - 1 {
 						div_y := len(rsub) > 0 ? by + rh - SETTINGS_GENERAL_GAP : by + 34 + (rh - 34) * 0.5
-						draw_rect(&dl, Rect{px, div_y, pw, 1}, th.border)
+						if !skin_draw_groove(&dl, px, div_y, pw, &th) {
+							draw_rect(&dl, Rect{px, div_y, pw, 1}, th.border)
+						}
 					}
 				}
 				if tab_scrolls {
@@ -8674,11 +8690,11 @@ app_frame :: proc "c" (
 				ir := Rect{picker_popup_r.x + 6, picker_popup_r.y + 6 + f32(i) * 30, picker_popup_r.w - 12, 28}
 				rov := ov.roving_index == i32(i)
 				if rov {
-					draw_rect(&dl, ir, th.hover_fill, 8.0)
+					if !skin_draw_menu_row(&dl, ir, &th, true, 8.0) do draw_rect(&dl, ir, th.hover_fill, 8.0)
 				}
-				ic := rov ? th.text : th.text_secondary
+				ic := rov ? skin_selection_fg(&th, true, th.text) : th.text_secondary
 				draw_launcher_item_icon(&dl, item, ir.x + 15.0, ir.y + 14.0, ic, &th, 13.0)
-				tcol := rov ? th.text : th.text_secondary
+				tcol := rov ? skin_selection_fg(&th, true, th.text) : th.text_secondary
 				draw_text_ellipsized(&dl, item.label, ir.x + 28.0, ir, max(16.0, ir.w - 36.0), 12.5, tcol, .Regular)
 			}
 			dl.clip = old
@@ -8698,10 +8714,12 @@ app_frame :: proc "c" (
 				item := lg.more_items[i]
 				ir := Rect{more_popup_r.x + 6, more_popup_r.y + 6 + f32(i) * 30, more_popup_r.w - 12, 28}
 				rov := (ov.roving_index == i32(i))
-				if rov do draw_rect(&dl, ir, th.hover_fill, 8.0)
-				ic := rov ? th.text : th.text_muted
+				if rov {
+					if !skin_draw_menu_row(&dl, ir, &th, true, 8.0) do draw_rect(&dl, ir, th.hover_fill, 8.0)
+				}
+				ic := rov ? skin_selection_fg(&th, true, th.text) : th.text_muted
 				draw_launcher_item_icon(&dl, item, ir.x + 15.0, ir.y + 14.0, ic, &th, 13.0)
-				draw_text_ellipsized(&dl, item.label, ir.x + 28.0, ir, max(16.0, ir.w - 36.0), 12.5, rov ? th.text : th.text_secondary, .Regular)
+				draw_text_ellipsized(&dl, item.label, ir.x + 28.0, ir, max(16.0, ir.w - 36.0), 12.5, rov ? skin_selection_fg(&th, true, th.text) : th.text_secondary, .Regular)
 			}
 			dl.clip = old
 			if ml_glass do glass_surface_end(&dl, ml_tok)
@@ -8759,24 +8777,28 @@ app_frame :: proc "c" (
 			btn_r := Rect{usage_popup_r.x + USAGE_POP_GAP, ry + 2 * USAGE_POP_GAP + 1.0, usage_popup_r.w - 2 * USAGE_POP_GAP, 28.0}
 			g_app.usage_view.open_full_r = btn_r
 			bhov := is_top && rect_contains(btn_r, mx, my)
-			if bhov do draw_rect(&dl, btn_r, th.hover_fill, 8.0)
-			draw_ui_icon(&dl, .Bar_Chart_01, body.x + 6.0, btn_r.y + 14.0, 12.5, bhov ? th.text : th.text_secondary)
-			draw_text_ellipsized(&dl, "Usage details", body.x + USAGE_POP_TEXT_X, btn_r, body.w - 46.0, 12.0, bhov ? th.text : th.text_secondary, .Regular)
-			draw_ui_icon(&dl, .Chevron_Right, body.x + body.w - 3.0, btn_r.y + 14.0, 12.0, th.text_muted)
+			if bhov {
+				if !skin_draw_menu_row(&dl, btn_r, &th, true, 8.0) do draw_rect(&dl, btn_r, th.hover_fill, 8.0)
+			}
+			u_fg := bhov ? skin_selection_fg(&th, true, th.text) : th.text_secondary
+			draw_ui_icon(&dl, .Bar_Chart_01, body.x + 6.0, btn_r.y + 14.0, 12.5, u_fg)
+			draw_text_ellipsized(&dl, "Usage details", body.x + USAGE_POP_TEXT_X, btn_r, body.w - 46.0, 12.0, u_fg, .Regular)
+			draw_ui_icon(&dl, .Chevron_Right, body.x + body.w - 3.0, btn_r.y + 14.0, 12.0, bhov ? skin_selection_fg(&th, true, th.text_muted) : th.text_muted)
 			dl.clip = old
 			if up_glass do glass_surface_end(&dl, up_tok)
 
 		case ID_CHECKOUT_MENU:
 			pr := rect_scale_center(checkout_popup_r, sc)
+			ck_rad := skin_surface_radius(&th, 4, 12.0)
 			ck_glass := glass_enabled()
 			ck_tok: Glass_Token
 			if ck_glass {
-				ck_tok = glass_surface_begin(&dl, GLASS_ID_POPOVER, pr, 12.0)
+				ck_tok = glass_surface_begin(&dl, GLASS_ID_POPOVER, pr, ck_rad)
 			} else {
 				draw_surface(&dl, pr, 4, 12.0, &th, 2)
 				fill := surface_color(&th, 4)
 				fill.a = 1 // no headline showing through behind the names, as in the project menu
-				draw_rect(&dl, pr, fill, 12.0, th.border, 1.0)
+				draw_rect(&dl, pr, fill, ck_rad, theme_skin(&th).id != .Default ? th.border_strong : th.border, 1.0)
 			}
 			old := clip_push(&dl, pr)
 			ckm_draw(&dl, &g_app, checkout_popup_r, &ckm, int(ov.roving_index), &th, mx, my, out_ime_rect) // remote_checkout.odin
@@ -8874,7 +8896,6 @@ app_frame :: proc "c" (
 
 	anim |= arrive_frame(&g_app, &dl, &th, width, height, dt) // welcome_arrive.odin: the ribbon going to the box
 	chrome_draw(&dl, &th, width) // window_chrome.odin: over everything
-	skin_draw_traffic_lights(&dl, &th, raw_mx, raw_my) // skin.odin: classic OS window orbs
 	if theme_skin(&th).pulse_primary_btn && !active_no_composer do ambient_anim = true
 	seams_publish(&g_app, lay.resize_seam_r, active_si, blocked) // seams.odin
 	// Keep native WKWebView subviews strictly synchronized & hidden whenever covered by overlays/peek/drag!

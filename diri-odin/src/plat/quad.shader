@@ -610,11 +610,11 @@ STATIC float4 shade(float2 local, float2 screen, float2 uv, float2 half_size, fl
         float mode = uv.x;
         float3 rgb = color.rgb;
         if (mode < 0.5) {
-            float stripe = pow(0.5 + 0.5 * cos(screen.y * 1.57079633), 1.35);
+            float stripe = smoothstep(0.22, 0.78, 0.5 + 0.5 * cos(screen.y * 1.57079633));
             rgb = lerp(border.rgb, color.rgb, stripe);
         } else if (mode < 1.5) {
-            float stripe = pow(0.5 + 0.5 * cos(screen.y * 1.57079633), 1.35);
-            rgb = saturate(lerp(border.rgb, color.rgb, stripe) * lerp(1.03, 0.96, n.y));
+            float stripe = smoothstep(0.22, 0.78, 0.5 + 0.5 * cos(screen.y * 1.57079633));
+            rgb = saturate(lerp(border.rgb, color.rgb, stripe) * lerp(1.025, 0.965, n.y));
             if (n.y * sz.y < 1.5) rgb = lerp(rgb, float3(1.0, 1.0, 1.0), 0.65);
             if ((1.0 - n.y) * sz.y < 1.2) rgb = float3(0.61, 0.61, 0.61);
         } else if (mode < 2.5) {

@@ -417,30 +417,38 @@ ws_pop_draw :: proc(dl: ^Draw_List, app: ^App_State, p: ^Ws_Pop, pr: Rect, arts:
 	if p.plan.editor {
 		r := p.ed_r
 		hov := rect_contains(r, mx, my)
-		if hov do draw_rect(dl, r, th.hover_fill, 8.0)
-		draw_ui_icon(dl, .Code_Brackets, r.x + 14, r.y + 14, 13.0, hov ? th.text : th.text_muted)
-		draw_text_ellipsized(dl, string(wi.editor_label_buf[:wi.editor_label_len]), r.x + 28, r, r.w - 38, 12.5, hov ? th.text : th.text_secondary, .Regular)
+		if hov {
+			if !skin_draw_menu_row(dl, r, th, true, 8.0) do draw_rect(dl, r, th.hover_fill, 8.0)
+		}
+		draw_ui_icon(dl, .Code_Brackets, r.x + 14, r.y + 14, 13.0, hov ? skin_selection_fg(th, true, th.text) : th.text_muted)
+		draw_text_ellipsized(dl, string(wi.editor_label_buf[:wi.editor_label_len]), r.x + 28, r, r.w - 38, 12.5, hov ? skin_selection_fg(th, true, th.text) : th.text_secondary, .Regular)
 	}
 	if p.plan.finder {
 		r := p.fi_r
 		hov := rect_contains(r, mx, my)
-		if hov do draw_rect(dl, r, th.hover_fill, 8.0)
-		draw_ui_icon(dl, .Folder, r.x + 14, r.y + 14, 13.0, hov ? th.text : th.text_muted)
-		draw_text_ellipsized(dl, "Open in " + FILES_APP, r.x + 28, r, r.w - 38, 12.5, hov ? th.text : th.text_secondary, .Regular)
+		if hov {
+			if !skin_draw_menu_row(dl, r, th, true, 8.0) do draw_rect(dl, r, th.hover_fill, 8.0)
+		}
+		draw_ui_icon(dl, .Folder, r.x + 14, r.y + 14, 13.0, hov ? skin_selection_fg(th, true, th.text) : th.text_muted)
+		draw_text_ellipsized(dl, "Open in " + FILES_APP, r.x + 28, r, r.w - 38, 12.5, hov ? skin_selection_fg(th, true, th.text) : th.text_secondary, .Regular)
 	}
 	if p.plan.files {
 		r := p.files_r
 		hov := rect_contains(r, mx, my)
-		if hov do draw_rect(dl, r, th.hover_fill, 8.0)
-		draw_ui_icon(dl, .File_06, r.x + 14, r.y + 14, 13.0, hov ? th.text : th.text_muted)
-		draw_text_ellipsized(dl, "Browse files", r.x + 28, r, r.w - 38, 12.5, hov ? th.text : th.text_secondary, .Regular)
+		if hov {
+			if !skin_draw_menu_row(dl, r, th, true, 8.0) do draw_rect(dl, r, th.hover_fill, 8.0)
+		}
+		draw_ui_icon(dl, .File_06, r.x + 14, r.y + 14, 13.0, hov ? skin_selection_fg(th, true, th.text) : th.text_muted)
+		draw_text_ellipsized(dl, "Browse files", r.x + 28, r, r.w - 38, 12.5, hov ? skin_selection_fg(th, true, th.text) : th.text_secondary, .Regular)
 	}
 	if p.plan.memory {
 		r := p.memory_r
 		hov := rect_contains(r, mx, my)
-		if hov do draw_rect(dl, r, th.hover_fill, 8.0)
-		draw_ui_icon(dl, .Book_Open, r.x + 14, r.y + 14, 13.0, hov ? th.text : th.text_muted)
-		draw_text_ellipsized(dl, "Claude's memory", r.x + 28, r, r.w - 38, 12.5, hov ? th.text : th.text_secondary, .Regular)
+		if hov {
+			if !skin_draw_menu_row(dl, r, th, true, 8.0) do draw_rect(dl, r, th.hover_fill, 8.0)
+		}
+		draw_ui_icon(dl, .Book_Open, r.x + 14, r.y + 14, 13.0, hov ? skin_selection_fg(th, true, th.text) : th.text_muted)
+		draw_text_ellipsized(dl, "Claude's memory", r.x + 28, r, r.w - 38, 12.5, hov ? skin_selection_fg(th, true, th.text) : th.text_secondary, .Regular)
 	}
 
 	if p.speak_r.h > 0 {

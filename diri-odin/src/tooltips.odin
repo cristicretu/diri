@@ -200,8 +200,11 @@ draw_tip :: proc(dl: ^Draw_List, vp_w, vp_h: f32, th: ^Theme) {
 	bg[3] *= a
 	fg := th.tooltip_fg
 	fg[3] *= a
-	draw_shadow(dl, r, 7.0, 10.0, 3.0, Color{0, 0, 0, (th.dark ? 0.32 : 0.12) * a})
-	draw_rect(dl, r, bg, 7.0, th.border, 0.5)
+	tip_r := skin_tooltip_radius(th, 7.0)
+	tip_bdr := theme_skin(th).id != .Default ? th.border_strong : th.border
+	tip_bw: f32 = theme_skin(th).id != .Default ? 1.0 : 0.5
+	draw_shadow(dl, r, tip_r, 10.0, 3.0, Color{0, 0, 0, (th.dark ? 0.32 : 0.14) * a})
+	draw_rect(dl, r, bg, tip_r, tip_bdr, tip_bw)
 	draw_text_centered_y(dl, lbl, r.x + 9.0, r, TIP_PT, fg, .Regular)
 	if len(sc) > 0 {
 		sc_col := fg

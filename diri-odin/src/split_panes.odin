@@ -272,14 +272,18 @@ split_draw_draft_body :: proc(dl: ^Draw_List, app: ^App_State, pr: Rect, g: int,
 		w := min(col_w * 0.50, measure_text(grp_lbl, 11.5, .Regular) + 46.0)
 		ppr = Rect{col_x + (col_w - w) * 0.5, ppr.y, w, ppr.h}
 	}
-	draw_rect(dl, ppr, Color{0, 0, 0, 0}, ppr.h * 0.5, th.border, 1.0)
+	if !skin_draw_button(dl, ppr, ppr.h * 0.5, th, .Secondary, false, false, -1.0) {
+		draw_rect(dl, ppr, Color{0, 0, 0, 0}, ppr.h * 0.5, th.border, 1.0)
+	}
 	draw_files_icon(dl, ppr.x + 13.0, ppr.y + ppr.h * 0.5, th.text_muted, 11.5)
 	draw_text_ellipsized(dl, grp_lbl, ppr.x + 23.0, ppr, max(16.0, ppr.w - 45.0), 11.5, th.text_muted, .Regular)
 	draw_chevron_down(dl, ppr.x + ppr.w - 12.0, ppr.y + ppr.h * 0.5, th.text_muted)
 	if same_project do remote_machine_chip_draw(dl, app, lg.machine_pill_r, false, th)
 	if same_project && lg.has_checkout {
 		cr := lg.checkout_pill_r
-		draw_rect(dl, cr, Color{0, 0, 0, 0}, cr.h * 0.5, th.border, 1.0)
+		if !skin_draw_button(dl, cr, cr.h * 0.5, th, .Secondary, false, false, -1.0) {
+			draw_rect(dl, cr, Color{0, 0, 0, 0}, cr.h * 0.5, th.border, 1.0)
+		}
 		draw_ui_icon(dl, .Git_Branch_02, cr.x + 13.0, cr.y + cr.h * 0.5, 11.5, th.text_muted)
 		cbuf: [96]u8
 		draw_text_ellipsized(dl, checkout_pill_label(&app.checkout, app.locale, cbuf[:]), cr.x + 23.0, cr, max(16.0, cr.w - 45.0), 11.5, th.text_muted, .Regular)
@@ -313,6 +317,7 @@ split_draw_dividers :: proc(dl: ^Draw_List, sp: ^Split_Tab, vis: ^Split_Visual_S
 		if ln.w <= 0 || ln.h <= 0 do continue
 		act := vis.grab.n > 0 && vis.grab.on[di]
 		hov := vis.hov_n > 0 && vis.hov[di]
+		if skin_draw_split_divider(dl, ln, vis.seam_col[di], act, hov, th) do continue
 		draw_rect(dl, ln, (act || hov) ? th.border_strong : th.border)
 		if !act && !hov do continue
 		gcol := act ? th.text_muted : th.border_strong
@@ -331,6 +336,7 @@ split_draw_dividers :: proc(dl: ^Draw_List, sp: ^Split_Tab, vis: ^Split_Visual_S
 split_draw_draft_pane :: proc(dl: ^Draw_List, app: ^App_State, sp: ^Split_Tab, pi: int, sheet, sb_toggle_r: Rect, hdr_h, hdr_cy_off: f32, th: ^Theme, sm: Size_Metrics, mx, my: f32, blocked: bool) {
 	vis := &app.split_vis
 	pr := vis.pane_rects[pi]
+	_ = skin_draw_titlebar_band(dl, Rect{pr.x, pr.y, pr.w, hdr_h}, th)
 	is_foc := pi == sp.focused && app.active_agent < 0
 	g := sp.draft_group[pi]
 	grp_lbl := (g >= 0 && g < app.group_count) ? group_label(&app.groups[g], app.locale) : tr(app.locale, .No_Project)

@@ -273,7 +273,7 @@ draw_mention_autocomplete_popup :: proc(
 	mn_tok: Glass_Token
 	if mn_glass {
 		mn_tok = glass_surface_begin(dl, GLASS_ID_MENTION, sr, 12.0, alpha = alpha, interactive = true)
-	} else {
+	} else if !skin_draw_popover_box(dl, sr, th, 4, 12.0, alpha, 2) {
 		sh_a := (th.dark ? f32(0.46) : f32(0.12)) * alpha
 		draw_shadow(dl, sr, 12.0, 22.0, 8.0, Color{0, 0, 0, sh_a})
 		bg := surface_color(th, 4); bg[3] *= alpha

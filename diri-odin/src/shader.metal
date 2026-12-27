@@ -707,16 +707,16 @@ static inline float4 diri_shade(
         float mode = in.uv.x;
         float3 rgb = in.color.rgb;
         if (mode < 0.5) {
-            // Luminous 4pt-period Jaguar pinstripes (screen-aligned so adjacent chrome never tears).
+            // Luminous 4pt-period Jaguar pinstripes (balanced 50/50 airy milk-glass bands, screen-aligned).
             float wave = 0.5 + 0.5 * cos(in.screen_pos.y * 1.57079633);
-            float stripe = pow(wave, 1.35);
+            float stripe = smoothstep(0.22, 0.78, wave);
             rgb = mix(in.border_color.rgb, in.color.rgb, stripe);
         } else if (mode < 1.5) {
             // Aqua titlebar: luminous pinstripes + subtle vertical cylinder sheen + top highlight + bottom rule.
             float wave = 0.5 + 0.5 * cos(in.screen_pos.y * 1.57079633);
-            float stripe = pow(wave, 1.35);
+            float stripe = smoothstep(0.22, 0.78, wave);
             float3 base = mix(in.border_color.rgb, in.color.rgb, stripe);
-            float sheen = mix(1.03, 0.96, smoothstep(0.0, 1.0, n.y));
+            float sheen = mix(1.025, 0.965, smoothstep(0.0, 1.0, n.y));
             rgb = saturate(base * sheen);
             if (n.y * sz.y < 1.5) rgb = mix(rgb, float3(1.0), 0.65);
             if ((1.0 - n.y) * sz.y < 1.2) rgb = float3(0.61, 0.61, 0.61);

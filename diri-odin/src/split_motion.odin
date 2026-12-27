@@ -371,9 +371,10 @@ split_pane_begin :: proc(dl: ^Draw_List, vis: ^Split_Visual_State, sp: ^Split_Ta
 	if held || abs(d.s - 1) > 0.0004 do dl.clip = {} // laid out at full size: the sheet's edge cuts it once it is small
 	fill := surface_color(th, 1)
 	if !again && (k > 0 || f.lands || held) {
-		if f.lands && !held do draw_shadow(dl, pr, 12, 22, 8, Color{0, 0, 0, (th.dark ? f32(0.4) : 0.14) * k})
+		prad := held ? skin_pane_radius(th, 12) : skin_pane_radius(th, 10) * k
+		if f.lands && !held do draw_shadow(dl, pr, prad, 22, 8, Color{0, 0, 0, (th.dark ? f32(0.4) : 0.14) * k})
 		fill[3] = held || f.lands ? 1 : fill[3] + (1 - fill[3]) * k // solid while apart: the gap moves under it
-		draw_rect(dl, pr, fill, held ? 12 : 10 * k)
+		draw_rect(dl, pr, fill, prad, theme_skin(th).id != .Default ? th.border_strong : Color{}, theme_skin(th).id != .Default ? 1.0 : 0.0)
 	}
 	_ = clip_push(dl, pr)
 	return
@@ -395,7 +396,7 @@ split_pane_end :: proc(dl: ^Draw_List, vis: ^Split_Visual_State, sp: ^Split_Tab,
 	if pi != sp.focused && !held && !again {
 		veil := surface_color(th, 1)
 		veil[3] = th.dark ? 0.38 : 0.32
-		draw_rect(dl, pr, veil, 10 * clamp(vis.gap_sp.value, 0, 1))
+		draw_rect(dl, pr, veil, skin_pane_radius(th, 10) * clamp(vis.gap_sp.value, 0, 1))
 	}
 	if held {
 		split_hold_keep(dl, vis, d.q0, pr, again) // drawn later, over everything
@@ -532,7 +533,9 @@ split_draw_hole :: proc(dl: ^Draw_List, vis: ^Split_Visual_State, th: ^Theme) {
 	if a < 0.01 do return
 	fill := th.hover_fill
 	fill[3] *= a
-	draw_rect(dl, Rect{vis.hole_sp[0].value, vis.hole_sp[1].value, vis.hole_sp[2].value, vis.hole_sp[3].value}, fill, 10)
+	rad := skin_pane_radius(th, 10)
+	bdr := theme_skin(th).id != .Default ? Color{0.22, 0.46, 0.84, 0.55 * a} : Color{}
+	draw_rect(dl, Rect{vis.hole_sp[0].value, vis.hole_sp[1].value, vis.hole_sp[2].value, vis.hole_sp[3].value}, fill, rad, bdr, theme_skin(th).id != .Default ? 1.5 : 0.0)
 }
 
 // ── Dividers ─────────────────────────────────────────────────────────────────
@@ -654,8 +657,10 @@ split_draw_title_end :: proc(dl: ^Draw_List, app: ^App_State, si, pi: int, sheet
 	if !rect_contains(Rect{pr.x, pr.y, pr.w, hdr_h}, mx, my) do return
 	r := toolbar_pane_close(pr, sheet, vis.corner_r)
 	hov := rect_contains(r, mx, my)
-	if hov do draw_rect(dl, r, th.hover_fill, 7)
-	draw_close_icon(dl, r.x + r.w * 0.5, r.y + r.h * 0.5, hov ? th.text : th.text_muted)
+	if !skin_draw_button(dl, rect_inset(r, 2.0), 5.0, th, .Toolbar_Icon, hov, false, -1.0) {
+		if hov do draw_rect(dl, r, th.hover_fill, 7)
+	}
+	draw_close_icon(dl, r.x + r.w * 0.5, r.y + r.h * 0.5, (hov || theme_skin(th).button_style != .Flat) ? th.text : th.text_muted)
 	tip_hov(hov, r, tr(app.locale, .Ctx_Close_Session), keys_symbols(.Tab_Close), pi)
 }
 

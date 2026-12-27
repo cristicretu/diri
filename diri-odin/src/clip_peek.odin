@@ -250,7 +250,7 @@ clip_peek_draw :: proc(dl: ^Draw_List, app: ^App_State, box: Rect, top: f32, tab
 	g.r = {box.x, g.top - CLIP_PEEK_GAP - CLIP_PEEK_H + (g_marks_still ? 0 : (1 - a) * CLIP_PEEK_RISE), w, CLIP_PEEK_H}
 	g.thumb_r = {g.r.x + CLIP_PEEK_PAD, g.r.y + CLIP_PEEK_PAD, tw, CLIP_PEEK_THUMB_H}
 	clip_peek_card(dl, app, a, hov, th)
-	picture(dl, g.thumb_r, aspect, u0, v0, u1, v1, 6, a, th)
+	picture(dl, g.thumb_r, aspect, u0, v0, u1, v1, skin_surface_radius(th, 2, 6), a, th)
 	return anim
 }
 
@@ -273,18 +273,21 @@ clip_peek_card :: proc(dl: ^Draw_List, app: ^App_State, alpha: f32, hov: bool, t
 	g := &g_clip_peek
 	g.ink = alpha
 	if alpha <= 0 do return
+	rad := skin_surface_radius(th, 3, CLIP_PEEK_R)
 	if glass_enabled() {
-		tok := glass_surface_begin(dl, GLASS_ID_CLIP_PEEK, g.r, CLIP_PEEK_R, alpha = alpha)
+		tok := glass_surface_begin(dl, GLASS_ID_CLIP_PEEK, g.r, rad, alpha = alpha)
 		glass_surface_end(dl, tok)
-	} else {
-		draw_shadow(dl, g.r, CLIP_PEEK_R, 22, 8, {0, 0, 0, (th.dark ? f32(0.46) : f32(0.12)) * alpha})
+	} else if !skin_draw_popover_box(dl, g.r, th, 3, CLIP_PEEK_R, alpha, 2) {
+		draw_shadow(dl, g.r, rad, 22, 8, {0, 0, 0, (th.dark ? f32(0.46) : f32(0.12)) * alpha})
 		bg := surface_color(th, 4); bg[3] *= alpha
 		line := th.border_strong; line[3] *= alpha
-		draw_rect(dl, g.r, bg, CLIP_PEEK_R, line, 1)
+		draw_rect(dl, g.r, bg, rad, line, 1)
 	}
 	if hov {
-		fill := th.hover_fill; fill[3] *= alpha
-		draw_rect(dl, g.r, fill, CLIP_PEEK_R)
+		if !skin_draw_hover_row(dl, rect_inset(g.r, 1), rad, th, alpha) {
+			fill := th.hover_fill; fill[3] *= alpha
+			draw_rect(dl, g.r, fill, rad)
+		}
 	}
 	ink := hov ? th.text : th.text_secondary; ink[3] *= alpha
 	x := g.thumb_r.x + g.thumb_r.w + 12
