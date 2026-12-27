@@ -432,7 +432,9 @@ test_image_atlas_chat_thumbnails_stay_rendered_on_wrap :: proc(t: ^testing.T) {
 	// through the shared image atlas without waiting on a background repo scan.
 	g_project_icons = {job = -1}
 	g_project_icons.count = 1
-	g_project_icons.entries[0] = {key = project_icon_key(proj), state = .Uploading}
+	// Keyed by the group path as loaded: on Windows the store turns its backslashes into slashes.
+	if !testing.expect(t, len(g_app.client.state.groups) == 1) do return
+	g_project_icons.entries[0] = {key = project_icon_key(g_app.client.state.groups[0].path), state = .Uploading}
 	copy(g_project_icons.entries[0].png[:], icon_src)
 
 	if !testing.expect(t, diri_os_headless_init(2.0, 1.0), "headless graphics") do return
