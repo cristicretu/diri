@@ -121,12 +121,13 @@ usage_view_handle_click :: proc(uv: ^Usage_View_State, mx, my: f32) -> bool {
 @(private = "file")
 draw_usage_seg_pill :: proc(
 	dl: ^Draw_List,
-	r: Rect,
+	bar, r: Rect,
+	first, last: bool,
 	label: string,
 	active, hovered: bool,
 	th: ^Theme,
 ) {
-	if !skin_draw_tab(dl, r, active, hovered, th, r.h * 0.5) {
+	if !skin_draw_segment(dl, bar, r, first, last, active, hovered, th, r.h * 0.5, 2.0) {
 		if active {
 			draw_rect(dl, r, th.active_fill, r.h * 0.5)
 		} else if hovered {
@@ -197,7 +198,7 @@ draw_usage_settings_page :: proc(
 		uv.metric_rects[i] = rr
 		hov := interactive && rect_contains(rr, mx, my)
 		if hov do cursor_pointer = true
-		draw_usage_seg_pill(dl, rr, m_labels[i], (i == 1) == uv.show_tokens, hov, th)
+		draw_usage_seg_pill(dl, m_grp_r, rr, i == 0, i == 1, m_labels[i], (i == 1) == uv.show_tokens, hov, th)
 		cx_m += m_ws[i] + 2.0
 	}
 
@@ -210,7 +211,7 @@ draw_usage_settings_page :: proc(
 		uv.range_rects[i] = rr
 		hov := interactive && rect_contains(rr, mx, my)
 		if hov do cursor_pointer = true
-		draw_usage_seg_pill(dl, rr, r_labels[i], uv.range_mode == i, hov, th)
+		draw_usage_seg_pill(dl, r_grp_r, rr, i == 0, i == 2, r_labels[i], uv.range_mode == i, hov, th)
 		cx_r += r_ws[i] + 2.0
 	}
 

@@ -64,7 +64,7 @@ draw_link :: proc(dl: ^Draw_List, label: string, x, y: f32, th: ^Theme, mx, my: 
 @(private = "file")
 draw_flow_switch_row :: proc(dl: ^Draw_List, label: string, on: bool, x, y, w: f32, th: ^Theme, mx, my: f32, live: bool) -> Rect {
 	draw_text_ellipsized(dl, label, x, Rect{x, y, w - 50, 22}, w - 50, 12.5, th.text_secondary, .Regular)
-	r := Rect{x + w - 34, y + 1, 34, 20}
+	r := Rect{x + w - skin_switch_w(), y + 1, skin_switch_w(), 20}
 	draw_settings_switch(dl, r, on, live && rect_contains(r, mx, my), th)
 	return r
 }

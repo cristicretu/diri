@@ -338,7 +338,7 @@ test_search_palette_sections_layout :: proc(t: ^testing.T) {
 	testing.expect(t, cmd_row_visible(cmd_r, 19))
 	testing.expect(t, !cmd_row_visible(cmd_r, 0))
 	r := cmd_row_rect(cmd_r, 19)
-	testing.expect(t, r.y + r.h <= CMD_LIST_TOP + cmd_list_height() + 0.5)
+	testing.expect(t, r.y + r.h <= skin_palette_list_top() + cmd_list_height() + 0.5)
 	// Back to the first row: its section header comes back too.
 	cmd_layout_follow(0)
 	testing.expect_value(t, L.scroll, f32(0))

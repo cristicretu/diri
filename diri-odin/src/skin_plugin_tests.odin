@@ -135,6 +135,55 @@ test_skin_plugin_expresses_full_aqua :: proc(t: ^testing.T) {
 }
 
 @(test)
+test_skin_plugin_ios6_materials :: proc(t: ^testing.T) {
+	src := `{
+		"name": "Phone", "dark": false, "owns_palette": true, "centered_titles": true,
+		"materials": { "chrome": "ios6_linen", "button": "ios6_bezel", "input": "ios6_field", "bubble": "balloon", "list": "ruled" },
+		"colors": {
+			"text": "#000000", "text_secondary": "#333333", "text_muted": "#606670",
+			"selection_bot": "#3262E2", "active_fill": "#4F8AF238",
+			"reply_bubble_bg": "#E9EAEE", "reply_bubble_border": "#A9ACB4",
+			"section_top": "#909FAA", "section_bot": "#B8C1C8", "title_fg": "#6B727C"
+		}
+	}`
+	spec, pal, ok, err := skin_plugin_parse("phone", "Phone", transmute([]u8)src)
+	testing.expect(t, ok, err)
+	testing.expect_value(t, spec.chrome_material, Skin_Surface_Material.IOS6_Linen)
+	testing.expect_value(t, spec.button_style, Skin_Button_Style.IOS6_Bezel)
+	testing.expect_value(t, spec.input_style, Skin_Input_Style.IOS6_Field)
+	testing.expect_value(t, spec.bubble_style, Skin_Bubble_Style.Balloon)
+	testing.expect_value(t, spec.list_style, Skin_List_Style.Ruled)
+	testing.expect(t, spec.centered_titles)
+	testing.expect_value(t, spec.reply_bubble_bg, rgba_hex(0xE9EAEE))
+	testing.expect_value(t, spec.section_bot, rgba_hex(0xB8C1C8))
+	testing.expect_value(t, spec.title_fg, rgba_hex(0x6B727C))
+	testing.expect(t, abs(pal.active_fill[3] - f32(0x38) / 255.0) < 0.001)
+
+	// A skin that names none of them keeps flat bubbles, inset lists and its titles on the left.
+	plain, _, pok, perr := skin_plugin_parse("plain", "Plain", transmute([]u8)string(`{"name":"Plain"}`))
+	testing.expect(t, pok, perr)
+	testing.expect_value(t, plain.bubble_style, Skin_Bubble_Style.Flat)
+	testing.expect_value(t, plain.list_style, Skin_List_Style.Inset)
+	testing.expect(t, !plain.centered_titles)
+
+	_, _, bad, _ := skin_plugin_parse("bad", "Bad", transmute([]u8)string(`{"name":"Bad","materials":{"bubble":"square"}}`))
+	testing.expect(t, !bad)
+}
+
+@(test)
+test_skin_reply_balloon_room :: proc(t: ^testing.T) {
+	for id in ([3]Skin_Id{.Default, .Mac_OS_X_Aqua, .Windows_7_Aero}) {
+		th := Theme{skin = id}
+		top, bot := skin_reply_pad(&th)
+		testing.expect_value(t, top + bot, f32(0)) // chats stay as tall as they were
+		testing.expect(t, !skin_has_balloons(&th) && !skin_has_ruled_lists(&th))
+		testing.expect_value(t, skin_reply_words_w("Done.", 600, 14, &th), f32(600))
+		r := Rect{12, 40, 200, 30}
+		testing.expect_value(t, skin_list_row_rect(&th, r, 12), r)
+	}
+}
+
+@(test)
 test_skin_plugin_prefs_roundtrip_and_compat :: proc(t: ^testing.T) {
 	// 1. Plugin skin serializes both skin=3 and skin_plugin id.
 	p := store_prefs_default()
@@ -547,5 +596,27 @@ test_skin_plugin_win95_visual_captures :: proc(t: ^testing.T) {
 		g_ss.since = 195.0
 		render_ss(t, png_dir, "aqua_screensaver_flurry.png", quads, qcap)
 		ss_stop(&g_ss, 210.0)
+	}
+}
+
+// The words on a palette's chosen row are the highlight's own: white only where the highlight is dark.
+@(test)
+test_palette_row_words_match_the_highlight :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	quads: [64]Quad
+	for id in ([3]Skin_Id{.Default, .Mac_OS_X_Aqua, .Windows_7_Aero}) {
+		dl := Draw_List{quads = raw_data(quads[:]), cap = i32(len(quads))}
+		th := Theme{skin = id, text = {0, 0, 0, 1}, text_muted = {0.4, 0.4, 0.4, 1}}
+		r := Rect{8, 60, 400, 32}
+		testing.expect(t, skin_palette_row(&dl, r, 8, false, &th) == &th, "other rows keep the theme")
+		on := skin_palette_row(&dl, r, 8, true, &th)
+		if id == .Mac_OS_X_Aqua {
+			testing.expect_value(t, on.text, skin_spec(id).selection_fg)
+			testing.expect(t, on.text_muted[0] > 0.7, "the small words are light too")
+			testing.expect_value(t, dl.count, 1)
+		} else {
+			testing.expect(t, on == &th, "a pale highlight keeps dark words")
+			testing.expect_value(t, dl.count, 0)
+		}
 	}
 }

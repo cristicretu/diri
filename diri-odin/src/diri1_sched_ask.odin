@@ -188,12 +188,12 @@ sched_d1_prompt_draw :: proc(dl: ^Draw_List, sheet: Rect, loc: Locale, th: ^Them
 	sr := Rect{sheet.x + (sheet.w - sw) * 0.5, sheet.y + max(40, (sheet.h - h) * 0.4), sw, h}
 	l.sheet_r = sr
 	draw_rect(dl, sheet, th.backdrop, chrome_mac() ? skin_sheet_radius(th) : 0)
-	draw_surface(dl, sr, 5, 16.0, th, 3)
+	th := skin_draw_alert(dl, sr, th)
 	old := clip_push(dl, sr)
 	defer dl.clip = old
 	x := sr.x + pad
 	y := sr.y + pad
-	draw_text_ellipsized(dl, fmt.tprintf(w[.Title], s.name), x, Rect{x, y, cw, 24}, cw, 15, skin_task_title_color(th), .Medium)
+	skin_draw_alert_line(dl, fmt.tprintf(w[.Title], s.name), Rect{x, y, cw, 24}, 15, skin_task_title_color(th), .Medium, th)
 	y += 34
 	y += draw_text_wrapped(dl, body, x, y, cw, 13.5, 19, th.text_secondary, .Regular)
 	if len(err) > 0 {

@@ -128,7 +128,7 @@ events_routes_draw :: proc(dl: ^Draw_List, snap: ^Events_Client_Snapshot, x, y_i
 	for &r, ri in snap.routes {
 		open := exp == r.id
 		row := Rect{x - 10, y, w + 20, EVR_ROW_H}
-		sw := Rect{x + w - 34, y + (EVR_ROW_H - 20) * 0.5, 34, 20}
+		sw := Rect{x + w - skin_switch_w(), y + (EVR_ROW_H - 20) * 0.5, skin_switch_w(), 20}
 		if u.row_n < len(u.rows) {
 			u.rows[u.row_n] = Evr_Row_Hit{ri = ri, row_r = row, sw_r = sw}
 			u.row_n += 1

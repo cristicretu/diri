@@ -208,7 +208,7 @@ accounts_settings_draw :: proc(dl: ^Draw_List, app: ^App_State, pane_r: Rect, th
 		t_r := Rect{px, y + 5, min(pw - 60, measure_text(rt, 13.5, .Regular) + 4), 20}
 		draw_text_ellipsized(dl, rt, px, t_r, pw - 60, 13.5, th.text, .Regular)
 		tip(t_r, atr(loc, .Tip_Rotate), "", 9200, !is_top)
-		sr := Rect{px + pw - 34, y + 5, 34, 20}
+		sr := Rect{px + pw - skin_switch_w(), y + 5, skin_switch_w(), 20}
 		draw_settings_switch(dl, sr, s.rotate, is_top && rect_contains(sr, mx, my), th)
 		g_accp.rotate_r = sr
 		y += 30

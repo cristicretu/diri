@@ -99,7 +99,8 @@ reply_content_pad :: proc(m: ^Store_Message, steps_drawn: bool) -> f32 {
 }
 
 reply_meta_h :: #force_inline proc(live: bool) -> f32 {
-	return live ? 0 : REPLY_META_H - REPLY_META_UP
+	if live do return 0
+	return active_skin_spec().bubble_style == .Balloon ? REPLY_META_H + SKIN_REPLY_META_GAP : REPLY_META_H - REPLY_META_UP
 }
 
 // Height-cache key salt: the head changes the block height without changing the message.
@@ -218,6 +219,7 @@ Reply_Mark :: struct {
 // while the agent works (driven by the caller's existing working animation).
 draw_reply_logo :: proc(dl: ^Draw_List, spec: Model_Spec, ts: i64, col_x, top: f32, pulse: bool, elapsed: f64, th: ^Theme, blocked: bool, mark: Reply_Mark = {scale = 1}) {
 	cx := col_x - REPLY_GUTTER_DX
+	if skin_has_balloons(th) do cx = max(cx - SKIN_REPLY_MARK, min(cx, dl.clip.x + REPLY_LOGO_PT * 0.5 + 2.0))
 	cy := top + REPLY_LINE_CY
 	col := mark.tinted ? mark.tint : agent_logo_tint(spec.logo_id, th)
 	q0 := dl.count

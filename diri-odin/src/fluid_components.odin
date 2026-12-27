@@ -81,10 +81,10 @@ draw_ff_button :: proc(
 			if etch[3] > 0.01 {
 				draw_text_center(dl, label, Rect{sr.x, sr.y + 0.8, sr.w, sr.h}, sm.body_pt - 1.0, etch, .Regular)
 			}
-			fstyle: Font_Style = theme_skin(th).button_style == .Classic_3D_Bevel ? .Bold : .Regular
+			fstyle: Font_Style = theme_skin(th).button_style == .Classic_3D_Bevel || skin_on_alert(th) ? .Bold : .Regular
 			draw_text_center(dl, label, sr, sm.body_pt - 1.0, skin_primary_btn_fg(th), fstyle)
 		} else {
-			draw_text_center(dl, label, sr, sm.body_pt - 1.0, th.text, .Regular)
+			draw_text_center(dl, label, sr, sm.body_pt - 1.0, th.text, skin_on_alert(th) ? .Bold : .Regular)
 		}
 		return
 	}
@@ -300,7 +300,7 @@ draw_ff_text_input :: proc(
 	txt := field_str(field)
 	marked := field_marked(field)
 	tx := r.x + (frameless ? 0.0 : 12.0)
-	caret_col := Color{th.text[0], th.text[1], th.text[2], 0.80}
+	caret_col := skin_caret_color(th)
 	inner := Rect{r.x + (frameless ? 0.0 : 6.0), r.y, max(0, r.w - (frameless ? 0.0 : 12.0)), max(0, r.h)}
 	old := clip_push(dl, inner)
 	defer dl.clip = old
@@ -548,7 +548,7 @@ draw_ff_multiline_input :: proc(
 	marked := field_marked(field)
 	pt := COMPOSER_FONT_PT
 	line_h := COMPOSER_LINE_H
-	caret_col := Color{th.text[0], th.text[1], th.text[2], 0.80}
+	caret_col := skin_caret_color(th)
 	caret_h: f32 = 18.0
 
 	old := clip_push(dl, composer_text_clip(field, r))
@@ -970,11 +970,12 @@ draw_ff_input_message :: proc(
 				rem_hit := max_scroll > 0.5 ? rect_intersect(rem_r, strip_r) : rem_r
 				if !lifted {
 					rhov := !blocked && rem_hit.w > 0 && rem_hit.h > 0 && rect_contains(rem_hit, mx, my)
-					if is_media || rhov {
+					badge := is_media && skin_draw_remove_badge(dl, rem_r, rhov, th)
+					if !badge && (is_media || rhov) {
 						rbg := rhov ? th.primary_bg : th.surfaces[3]
 						draw_rect(dl, rem_r, rbg, 8.0, th.border, 1.0)
 					}
-					draw_ui_icon(dl, .X_Close, rem_r.x + 8.0, rem_r.y + 8.0, 9.5, rhov ? th.primary_fg : th.text_muted)
+					if !badge do draw_ui_icon(dl, .X_Close, rem_r.x + 8.0, rem_r.y + 8.0, 9.5, rhov ? th.primary_fg : th.text_muted)
 				}
 				if out_att_hit != nil && rem_hit.w > 0 && rem_hit.h > 0 && out_att_hit.count < len(out_att_hit.remove_rects) {
 					out_att_hit.remove_rects[out_att_hit.count] = rem_hit

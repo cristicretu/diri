@@ -336,7 +336,7 @@ notify_settings_draw :: proc(app: ^App_State, dl: ^Draw_List, pane, dlg: Rect, t
 		draw_rect(dl, Rect{px, y + 47, pw, 1}, th.border)
 	}
 	switch_r :: proc(px, pw, y: f32) -> Rect {
-		return Rect{px + pw - 34, y + 7, 34, 20}
+		return Rect{px + pw - skin_switch_w(), y + 7, skin_switch_w(), 20}
 	}
 
 	// Master switch.

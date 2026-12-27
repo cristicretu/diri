@@ -121,6 +121,7 @@ Sbg_Row_Meta :: struct {
 	depth:     u8,
 	last:      bool,
 	in_folder: bool,
+	cut:       f32,  // how much narrower than the list it is, for its split's map
 	beside:    bool, // listed at this depth for the split it shares with a child, not as a child itself
 	up:        bool, // sidebar_gather.odin: listed with the active ones, above the projects
 	fade:      f32,  // on the way there or back: how much of it is gone
@@ -986,6 +987,7 @@ sbg_menu_draw :: proc(dl: ^Draw_List, app: ^App_State, th: ^Theme, roving: i32, 
 
 // ── Layout ──────────────────────────────────────────────────────────────────
 
+SBG_MARGIN   :: f32(12) // from the sidebar's edges to its rows (compute_sidebar_geom_in_box)
 SBG_FOLDER_H :: f32(32)
 SBG_SHELF_H  :: f32(32)
 SBG_MORE_H   :: f32(30)
@@ -1333,7 +1335,7 @@ sbg_emit_split :: proc(app: ^App_State, sg: ^Sidebar_Geom, si: int, it: Sbg_Item
 		ri := sg.row_count
 		sg.rows[ri] = Sidebar_Hit_Row{p >= 0 ? .Agent : .Split, p, si, rr}
 		sg.row_close_r[ri] = {}
-		sg.sbg.meta[ri] = Sbg_Row_Meta{section = it.section, in_folder = in_folder, depth = tree[k].depth, beside = tree[k].beside}
+		sg.sbg.meta[ri] = Sbg_Row_Meta{section = it.section, in_folder = in_folder, depth = tree[k].depth, beside = tree[k].beside, cut = k == 0 ? SBG_MAP_W : 0}
 		sg.sbg.act_r[ri] = {}
 		if p >= 0 do sg.sbg.act_r[ri] = sbg_close_btn_rect(app, p, it.section, rr)
 		sg.row_count += 1
@@ -1369,8 +1371,22 @@ sbg_draw_split :: proc(dl: ^Draw_List, sg: ^Sidebar_Geom, g: Sbg_Split, app: ^Ap
 		fill[3] *= 0.6
 		draw_rect(dl, r, fill, 16)
 	}
+	if !skin_has_ruled_lists(th) do sbg_draw_split_map(dl, sg, g, r.y - g.r.y, app, th, mx, my)
+}
+
+// The split in small, on its first row. A ruled list's selection runs under it, so there it comes after the rows.
+sbg_draw_split_map :: proc(dl: ^Draw_List, sg: ^Sidebar_Geom, g: Sbg_Split, dy: f32, app: ^App_State, th: ^Theme, mx, my: f32) {
+	if g.n == 0 || sg.sbg.meta[g.ri].fade > 0.5 do return
+	th := th
+	row := sg.rows[g.ri]
+	if skin_has_ruled_lists(th) && row.kind == .Agent && row.agent_idx == app.active_agent {
+		on_sel := new_clone(th^, context.temp_allocator)
+		on_sel.text = skin_selection_fg(th, true, th.text)
+		on_sel.primary_bg = on_sel.text
+		th = on_sel
+	}
 	m := g.map_r
-	m.y += r.y - g.r.y
+	m.y += dy
 	m_hov := rect_contains(m, mx, my)
 	if !skin_draw_button(dl, m, 4.0, th, .Toolbar_Icon, m_hov, false, -1.0) {
 		if m_hov do draw_rect(dl, m, th.hover_fill, 7)
@@ -1383,8 +1399,10 @@ sbg_draw_draft_pane_row :: proc(dl: ^Draw_List, row: Sidebar_Hit_Row, m: Sbg_Row
 	sp := &app.splits[row.split_idx]
 	r := row.r
 	sel := app.active_agent < 0 && sp.focused == -1 - row.agent_idx && split_active_index(app) == row.split_idx
+	full := skin_has_ruled_lists(th) ? Rect{r.x, r.y, r.w + m.cut, r.h} : r
+	skin_draw_list_rule(dl, full, SBG_MARGIN, th)
 	if sel {
-		if !skin_draw_selection_row(dl, r, r.h * 0.5, th) do draw_rect(dl, r, th.active_fill, r.h * 0.5)
+		if !skin_draw_selection_row(dl, skin_list_row_rect(th, full, SBG_MARGIN), r.h * 0.5, th) do draw_rect(dl, r, th.active_fill, r.h * 0.5)
 	}
 	fg := skin_selection_fg(th, sel, sel ? th.text : th.text_secondary)
 	ic := skin_selection_fg(th, sel, sel ? th.text : th.text_muted)
@@ -1821,7 +1839,8 @@ sbg_draw_word :: proc(dl: ^Draw_List, app: ^App_State, s: Str_Id, r: Rect, hov: 
 // Folder header: tile, project name, how many rows it puts away when folded, the word New on hover.
 sbg_draw_folder_header :: proc(dl: ^Draw_List, sg: ^Sidebar_Geom, app: ^App_State, grp: int, hr: Rect, th: ^Theme, sm: Size_Metrics, mx, my: f32, hov: bool, dx: f32) -> bool {
 	g := &sg.sbg
-	if hov {
+	banded := skin_draw_section_band(dl, hr, SBG_MARGIN, hov, th)
+	if hov && !banded {
 		if !skin_draw_hover_row(dl, hr, hr.h * 0.5, th) do draw_rect(dl, hr, th.hover_fill, hr.h * 0.5)
 	}
 	if glow := sbd_folder_glow(app, grp); glow > 0.01 { // sidebar_drop_settle.odin: collapsed folder receiving row
@@ -1837,15 +1856,23 @@ sbg_draw_folder_header :: proc(dl: ^Draw_List, sg: ^Sidebar_Geom, app: ^App_Stat
 		nr := sg.group_plus_r[grp]
 		nr.x += dx
 		nr.y = hr.y
-		sbg_draw_word(dl, app, .Sbg_New, nr, rect_contains(nr, mx, my), th)
+		if banded do draw_text_centered_y(dl, tr(app.locale, .Sbg_New), nr.x + 12, nr, SBG_WORD_PT, Color{1, 1, 1, rect_contains(nr, mx, my) ? 1.0 : 0.85}, .Semibold)
+		else do sbg_draw_word(dl, app, .Sbg_New, nr, rect_contains(nr, mx, my), th)
 		right_w = nr.w
 	} else if n := g.folder_hidden[grp]; n > 0 {
 		cbuf: [12]u8
-		sbg_draw_count(dl, fmt.bprintf(cbuf[:], "%d", n), hr, sm.cap_pt, th.text_muted)
+		sbg_draw_count(dl, fmt.bprintf(cbuf[:], "%d", n), hr, sm.cap_pt, banded ? Color{1, 1, 1, 0.92} : th.text_muted)
 		right_w = 36
 	}
 	name_col := th.text
 	name_col[3] *= 0.92
+	if banded {
+		nw := max(0, hr.w - 32 - right_w)
+		label := group_label(&app.groups[grp], app.locale)
+		draw_text_ellipsized(dl, label, hr.x + 32, Rect{hr.x, hr.y + 1.0, hr.w, hr.h}, nw, sm.body_pt, Color{0.22, 0.28, 0.34, 0.60}, .Bold)
+		draw_text_ellipsized(dl, label, hr.x + 32, hr, nw, sm.body_pt, Color{1, 1, 1, 1}, .Bold)
+		return false
+	}
 	skin_draw_etched_text(dl, group_label(&app.groups[grp], app.locale), hr.x + 32, hr, max(0, hr.w - 32 - right_w), sm.body_pt - 0.5, name_col, theme_skin(th).etched_chrome_text ? .Semibold : .Medium, th)
 	return false
 }
@@ -2006,8 +2033,10 @@ sbg_draw_row :: proc(dl: ^Draw_List, r: Rect, idx: int, m: Sbg_Row_Meta, act: Re
 		}
 	} else if marked := sbsel_row_marked(app, idx); marked {
 		draw_rect(dl, r, sbsel_tint(th, sel), rad) // sidebar_select.odin: in the selection
-	} else if sel {
-		if !skin_draw_selection_row(dl, r, rad, th) do draw_rect(dl, r, th.active_fill, rad)
+	} else {
+		full := skin_has_ruled_lists(th) ? Rect{r.x, r.y, r.w + m.cut, r.h} : r
+		skin_draw_list_rule(dl, full, SBG_MARGIN, th)
+		if sel && !skin_draw_selection_row(dl, skin_list_row_rect(th, full, SBG_MARGIN), rad, th) do draw_rect(dl, r, th.active_fill, rad)
 	}
 	sel_classic := sel && lifted < 0.01 && skin_has_classic_selection(th)
 	sel_invert := sel_classic && skin_selection_is_dark_bg(th)

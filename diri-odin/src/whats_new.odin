@@ -872,8 +872,8 @@ whats_new_draw :: proc(dl: ^Draw_List, app: ^App_State, th: ^Theme, width, heigh
 	draw_surface(dl, pr, 5, 16.0, th, 3)
 	old := clip_push(dl, pr)
 	defer dl.clip = old
-	if theme_skin(th).chrome_material == .Aero_Glass {
-		skin_draw_dialog_aero_header(dl, pr, 54.0, th)
+	if skin_has_dialog_header(th) {
+		skin_draw_dialog_header(dl, pr, 54.0, th)
 	}
 
 	tr_ := Rect{panel.x + WN_PAD, panel.y + 14, panel.w - WN_PAD * 2 - 52, 28}
@@ -887,7 +887,7 @@ whats_new_draw :: proc(dl: ^Draw_List, app: ^App_State, th: ^Theme, width, heigh
 		draw_text_center(dl, "Esc", g_wn.close_r, 10.5, (chov || theme_skin(th).button_style != .Flat) ? th.text : th.text_muted, .Regular)
 	}
 	tip(g_wn.close_r, tr(loc, .Tip_Close), "Esc", 0, covered)
-	if theme_skin(th).chrome_material != .Aero_Glass {
+	if !skin_has_dialog_header(th) {
 		draw_rect(dl, Rect{panel.x, vp.y - 1, panel.w, 1}, th.border)
 	}
 

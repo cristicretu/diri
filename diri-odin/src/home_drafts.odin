@@ -577,7 +577,7 @@ home_draft_draw_row :: proc(dl: ^Draw_List, sg: ^Sidebar_Geom, ri: int, app: ^Ap
 	sel := home_draft_selected(app, i)
 	hov := !blocked && !is_floating && rect_contains(rr, mx, my)
 	if sel {
-		if !skin_draw_selection_row(dl, rr, rr.h * 0.5, th) do draw_rect(dl, rr, th.active_fill, rr.h * 0.5)
+		if !skin_draw_selection_row(dl, skin_list_row_rect(th, rr, SBG_MARGIN), rr.h * 0.5, th) do draw_rect(dl, rr, th.active_fill, rr.h * 0.5)
 	}
 	sel_classic := sel && skin_has_classic_selection(th)
 	sel_invert := sel_classic && skin_selection_is_dark_bg(th)

@@ -81,6 +81,7 @@ chat_draw_stream :: proc(
 	chat_img_gen := diri_os_image_gen()
 	chat_priv := privacy_mode_active()
 	chat_tbl_wide := chat_table_room(v.vp)
+	if skin_has_balloons(th) do chat_tbl_wide = {left = v.col_x + v.inset, right = v.col_x + v.col_w} // a table stays inside its balloon
 	m_lay := chat_lay(v.cache, v.col_w, v.sm, v.split, v.inset, chat_tbl_wide)
 	m_noted := false
 	m_reading := v.follow != nil ? !chat_following(v.follow) && !chat_gliding(v.follow) && !v.scroll.dragging : !v.a.saved_follow && !v.scroll.dragging
@@ -213,15 +214,7 @@ chat_draw_stream :: proc(
 			if carried do any_pending_or_carried = true
 			if bh > 0 do cmd_names_want(app, live, m) // command_pill.odin
 			if bh > 0 && !carried {
-				if sp := theme_skin(th); sp.id != .Default {
-					ur := min(f32(8.0), sp.card_radius)
-					draw_rect(dl, br, sp.user_bubble_bg, ur, sp.user_bubble_border, 1.0)
-					if sp.chrome_material == .Aero_Glass && br.w > 6 && br.h > 6 {
-						draw_rect(dl, rect_inset(br, 1.0), Color{}, max(0, ur - 1.0), Color{1, 1, 1, 0.85}, 1.0)
-					}
-				} else {
-					draw_surface(dl, br, 2, USER_BUBBLE_R, th, 0)
-				}
+				if !skin_draw_user_bubble(dl, br, th) do draw_surface(dl, br, 2, USER_BUBBLE_R, th, 0)
 			}
 			if bh > 0 && !carried {
 				user_bubble_draw_content(dl, br, m.text, u_disp, m.attachments[:], ZOOM_KEY_CHAT | v.zoom << 40 | u64(mi) << 8, tx, br.y + 9, u_wrap, v.sm.body_pt, lh, u_fold, th, v.wi, v.sel, focused ? mi : -1, blocked ? -1e6 : mx, blocked ? -1e6 : my)
@@ -251,7 +244,12 @@ chat_draw_stream :: proc(
 			r_live := m_live || m.mention.pending
 			if r_head != .Continue || paged || turn_pages_done_bound(live, mi) { // a resumed turn carries the turning logo too
 				// Steady while live: the ticking "· 4s" and the sidebar's working mark (Core Animation) show the work (idle_ticks.odin)
-				draw_reply_logo(dl, mspec, r_live ? 0 : msg_timestamp(live.messages[:], mi), rx, r_head == .Named ? cy - REPLY_NAME_H : cy, paged && turn_pages_breathes(mspec), app.elapsed_sec, th, blocked, paged ? turn_pages_mark(mspec, th) : Reply_Mark{scale = 1})
+				logo_y := r_head == .Named ? cy - REPLY_NAME_H : cy
+				if r_head != .Named && !paged && !headed && len(m.steps) == 0 && len(m.text) > 0 {
+					pad_t, _ := skin_reply_pad(th)
+					logo_y += pad_t // level with the words in the balloon
+				}
+				draw_reply_logo(dl, mspec, r_live ? 0 : msg_timestamp(live.messages[:], mi), rx, logo_y, paged && turn_pages_breathes(mspec), app.elapsed_sec, th, blocked, paged ? turn_pages_mark(mspec, th) : Reply_Mark{scale = 1})
 			}
 			if focused && r_head == .Named do group_register_name_hit(app, m, rx, cy, m_name)
 			cy += reply_content_pad(m, paged || headed || len(m.steps) > 0)
@@ -328,6 +326,11 @@ chat_draw_stream :: proc(
 				cy += sa_h
 				if sa_anim do ambient_anim = true
 			}
+			// A reply's words on a balloon of their own (skin.odin); the steps above stay on the canvas.
+			balloon := !paged && len(m.text) > 0 && m.text != STEERED_TEXT && m.text != TURN_STOPPED_TEXT && skin_has_balloons(th)
+			bln_top, bln_bot: f32
+			if balloon do bln_top, bln_bot = skin_reply_pad(th)
+			cy += bln_top
 			m_text_y = cy - msg_y_start
 			if !turn_pages_folds(m) do cy += turn_stopped_line(dl, m, rx, cy, rw, th, app.locale) // turn_pages.odin
 			if tp_box.on { // the words on the front page
@@ -343,6 +346,7 @@ chat_draw_stream :: proc(
 				leafing := turn_pages_done_bound(live, mi) && turn_pages_leafing()
 				draw_dl := leafing && turn_pages_leaf_hidden() ? nil : dl
 				tbl_hits0 := words_tables_hit_count()
+				bln_q := balloon ? skin_reply_balloon_begin(draw_dl, th) : -1
 				if focused && !leafing { // composer_go.odin: the focused chat's lines can be answered
 					cgo_t, cgo_my := cgo_text_begin(dl, v.wi, v.sel, mi, cy, my)
 					cgo_h := words_layout_or_draw_metal(dl, m.text, is_live_run, rx, cy, rw, v.sm, th, false, tr(app.locale, .Copy_Code), tr(app.locale, .Copied_Code), mx, cgo_my, blocked, v.wi, &cgo_t.sel, chat_tbl_wide) + 8.0
@@ -355,6 +359,10 @@ chat_draw_stream :: proc(
 					cy += words_layout_or_draw_metal(draw_dl, m.text, is_live_run, rx, cy, rw, v.sm, th, false, tr(app.locale, .Copy_Code), tr(app.locale, .Copied_Code), mx, my, blocked || leafing, nil, nil, chat_tbl_wide) + 8.0
 					g_code_wrap_text = 0
 					if draw_dl != nil do stream_mask_apply(dl, sm_q0, live.id, mi, len(m.text), is_live_run, text_bottom = cy - 8.0, rtl = words_doc_is_rtl_cached(m.text))
+				}
+				if balloon {
+					skin_reply_balloon_end(draw_dl, bln_q, Rect{rx, tp_y0, skin_reply_words_w(m.text, rw, v.sm.body_pt, th), max(0, cy - 8.0 - tp_y0)}, th)
+					cy += bln_bot
 				}
 				if leafing do words_tables_truncate_hits(tbl_hits0)
 				if turn_pages_done_bound(live, mi) {
