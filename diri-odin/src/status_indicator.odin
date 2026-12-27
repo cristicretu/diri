@@ -86,7 +86,7 @@ Unread :: enum u8 {
 
 thread_turn :: proc(dt: ^Store_Thread) -> Turn_State {
 	if dt.running do return thread_answering(dt) ? .Answering : .Working
-	if dt.background && !dt.only_commands do return .Working // a commands-only wait is over for the agent
+	if dt.background && !dt.only_commands && !dt.only_scheduled do return .Working // a commands-only or self-scheduled wait is over for the agent
 	if dt.elsewhere do return .Working // in T3 Code (t3_import.odin)
 	return len(dt.queued) > 0 ? .Connecting : .Idle
 }
@@ -352,8 +352,8 @@ ui_view_save :: proc(app: ^App_State) {
 // Returns true when the stored view state changed (caller saves once per sync).
 status_sync_chat :: proc(app: ^App_State, a: ^Agent_Thread, dt: ^Store_Thread, viewed: bool, first_boot: bool) -> (changed: bool) {
 	id := dt.id
-	working := thread_working(dt) && !dt.only_commands // what it left running isn't the agent at work
-	a.left_on = !working && dt.only_commands
+	working := thread_working(dt) && !dt.only_commands && !dt.only_scheduled // what it left running isn't the agent at work
+	a.left_on = !working && (dt.only_commands || dt.only_scheduled)
 	// A message the agent read mid-turn (live_turns.odin) comes after the reply that answers it.
 	has_reply_text := false
 	for i := len(dt.messages) - 1; i >= max(dt.load_from, dt.blank, 1); i -= 1 {

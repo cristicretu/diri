@@ -70,6 +70,6 @@ bad = []
 for (name, _), r in zip(CALLS, srv.results[len(srv.loads):]):
     if re.search(r"tool_use_error|InputValidationError|Cannot connect|No such tool|Unknown tool", r): bad.append(name)
     print(f"  {name}: {r[:110]}")
-dead = sorted(srv.offered & {"ScheduleWakeup", "CronCreate", "ReportFindings"})
+dead = sorted(srv.offered & {"ReportFindings"})
 print(f"tools found {len(names) - len(missing)} of {len(names)}, calls answered {len(srv.results) - len(srv.loads)} of {len(CALLS)}, failed {bad}, missing {missing}, dead tools offered {dead}")
 sys.exit(0 if finished and not (missing or bad or dead) else 1)

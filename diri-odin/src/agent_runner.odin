@@ -184,6 +184,9 @@ format_claude_tool_step :: proc(
 	case "TodoWrite":
 		return strings.clone("Updated plan", allocator)
 	}
+	if lbl, ok := format_claude_self_schedule_step(name, input, has_input, allocator); ok {
+		return lbl
+	}
 
 	// MCP tools: "Computer use · open app" (mcp_tool_names.odin)
 	if srv, tool, ok := mcp_split_claude_name(name); ok do return mcp_tool_display(srv, tool, allocator)
@@ -569,13 +572,12 @@ append_unique_attachment_dirs :: proc(argv: ^[dynamic]cstring, attachments: []st
 	}
 }
 
-// Claude Code tools that cannot work in an Odin chat, where the process ends with the turn:
-// - wakeups and cron jobs live in the process, so "Scheduled" was said and nothing ever ran
-//   (diri_schedule_agent does this and survives the session);
+// Claude Code tools that cannot work in an Odin chat:
 // - ReportFindings hands review findings to a host that draws them and tells the model not to write
 //   them down; Odin doesn't draw them, so the reader saw nothing.
-// Terminals keep them all. They also cost about 1,900 tokens on every request.
-CLAUDE_CHAT_NO_TOOLS :: "ScheduleWakeup,CronCreate,CronDelete,CronList,ReportFindings"
+// ScheduleWakeup / CronCreate / CronDelete / CronList are kept enabled: live_turns.odin keeps the
+// Claude process alive across self-scheduled wakes (claude_self_schedule.odin).
+CLAUDE_CHAT_NO_TOOLS :: "ReportFindings"
 
 // Builds direct argv for execvp (ZERO shell string interpolation!).
 // Returned cstrings and backing strings are allocated in `allocator` (typically temp_allocator).

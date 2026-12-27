@@ -116,9 +116,16 @@ Live :: struct {
 	suggestion: string, // from an ACP agent, pending until the reply is delivered
 	steer_was: bool, // last `steer_ok` the apps were told
 	auto_compact: i64, // Claude: the threshold its process was started with, 0 = Auto (context_usage.odin)
+	self_sched:      Claude_Self_Schedule, // Claude: native ScheduleWakeup / CronCreate / CronDelete (claude_self_schedule.odin)
+	self_sched_woke: bool,                 // autonomous wake already called woke() for the current wake turn
 }
 
+g_live_now_ms_override: i64 // tests only: when > 0, overrides live_now_ms()
+
 live_now_ms :: proc() -> i64 {
+	when ODIN_TEST {
+		if g_live_now_ms_override > 0 do return g_live_now_ms_override
+	}
 	return time.to_unix_nanoseconds(time.now()) / 1_000_000
 }
 
@@ -137,6 +144,7 @@ live_destroy :: proc(l: ^Live) {
 	delete(l.tools)
 	for s in l.children do delete(s)
 	delete(l.children)
+	claude_self_schedule_destroy(&l.self_sched)
 	l^ = {}
 }
 
@@ -201,7 +209,7 @@ live_may_lose :: proc(th: ^Store_Thread, job: ^Daemon_Job) -> bool {
 	switch {
 	case job.drain_only:             return true
 	case job.exited:                 return false
-	case job.provider == .Claude:    return job.live.bg > 0 || live_open_subagents(th, live_from(job))
+	case job.provider == .Claude:    return job.live.bg > 0 || live_open_subagents(th, live_from(job)) || claude_self_schedule_pending(&job.live.self_sched, live_now_ms()) != .None
 	case job.codex != nil:           return len(job.live.children) > 0
 	case job.acp != nil:             return acp_may_have_subagents(job)
 	case job.provider == .Codex:     return job.live.saw_sub // `codex exec` names its subagent calls
@@ -255,7 +263,8 @@ live_choose :: proc(d: ^Daemon, th: ^Store_Thread, spec: Model_Spec, cwd: string
 
 // What the apps see besides `running` (the main agent is in a turn). Derived, never stored.
 live_sync_thread :: proc(d: ^Daemon, th: ^Store_Thread) {
-	th.background, th.only_commands, th.live_ok, th.steer_ok, th.live_from, th.live_pid = false, false, false, true, -1, 0
+	th.background, th.only_commands, th.only_scheduled, th.live_ok, th.steer_ok, th.live_from, th.live_pid = false, false, false, false, true, -1, 0
+	th.wakeup_at, th.cron_count = 0, 0
 	th.queue_held = daemon_queue_held(d, th) // followup_queue.odin
 	ji := daemon_find_job(d, th.id)
 	if commands := ji >= 0 ? d.jobs[ji].live.commands : ""; commands != th.commands {
@@ -266,6 +275,9 @@ live_sync_thread :: proc(d: ^Daemon, th: ^Store_Thread) {
 	job := &d.jobs[ji]
 	th.live_from = live_from(job)
 	th.live_pid = job.pid > 0 ? job.pid : 0
+	if job.provider == .Claude && !job.exited && !job.drain_only {
+		th.wakeup_at, th.cron_count = claude_self_schedule_status(&job.live.self_sched, live_now_ms())
+	}
 	spec := model_spec_by_id(job.model_id)
 	spec.effort = job.live.effort
 	th.live_ok = live_takes_input(th, job, spec, "")
@@ -274,7 +286,15 @@ live_sync_thread :: proc(d: ^Daemon, th: ^Store_Thread) {
 	} else {
 		th.background = (!job.live.warm && job.stdin_fd > 0 && !live_only_suggesting(job)) || live_may_lose(th, job)
 		th.only_commands = th.background && live_only_commands(th, job)
+		th.only_scheduled = th.background && !th.only_commands && live_only_scheduled(th, job)
 	}
+}
+
+// Claude's turn is over and it only stays alive for a self-scheduled wakeup or cron.
+live_only_scheduled :: proc(th: ^Store_Thread, job: ^Daemon_Job) -> bool {
+	if job.provider != .Claude || job.drain_only || job.exited || job.live.bg > 0 do return false
+	if live_open_subagents(th, live_from(job)) do return false
+	return claude_self_schedule_pending(&job.live.self_sched, live_now_ms()) != .None
 }
 
 // Codex's turn is over and its process stays only to suggest the next message (codex_server.odin): the
@@ -696,6 +716,10 @@ live_on_output :: proc(d: ^Daemon, job: ^Daemon_Job) {
 	l := &job.live
 	if !l.idle && !l.fresh && !l.turn_ended do return
 	if l.turn_ended do live_settle(d, job, true)
+	if l.idle && !l.self_sched_woke && job.provider == .Claude {
+		claude_self_schedule_woke(&l.self_sched, live_now_ms())
+		l.self_sched_woke = true
+	}
 	tidx := store_find_thread(&d.state, job.thread_id)
 	if tidx < 0 do return
 	th := &d.state.threads[tidx]
@@ -741,6 +765,7 @@ live_settle :: proc(d: ^Daemon, job: ^Daemon_Job, next_is_new: bool) {
 	l := &job.live
 	if l.idle do return
 	l.idle = true
+	l.self_sched_woke = false
 	l.turn_ended = false
 	l.closed_ms = 0
 	tidx := store_find_thread(&d.state, job.thread_id)
@@ -829,10 +854,13 @@ live_tick :: proc(d: ^Daemon, job: ^Daemon_Job) {
 		if l.closed_ms == 0 do l.closed_ms = now
 		if now - l.closed_ms > LIVE_CLOSE_GRACE_MS do live_settle(d, job, true)
 	}
+	if l.way == .Claude_Stdin && claude_self_schedule_prune(&l.self_sched, now) {
+		daemon_state_soon(d)
+	}
 	if l.idle && l.idle_ms == 0 && live_unread(job) == 0 {
 		done := false
 		switch l.way {
-		case .Claude_Stdin: done = l.bg == 0
+		case .Claude_Stdin: done = l.bg == 0 && claude_self_schedule_pending(&l.self_sched, now) == .None
 		case .Codex_Turn:   done = len(l.children) == 0 && (job.codex == nil || (job.codex.sample_id == 0 && !codex_server_holds_open(job)))
 		case .Acp_Prompt:   done = l.warm
 		case .Pi_Rpc, .None: // its open request says when
@@ -840,10 +868,14 @@ live_tick :: proc(d: ^Daemon, job: ^Daemon_Job) {
 		if done do l.idle_ms = now
 	}
 	if l.idle_ms > 0 && job.stdin_fd > 0 && !side_daemon_waits(d, job.thread_id) {
-		limit_ms := l.warm ? i64(LIVE_GROUP_WARM_MS) : i64(LIVE_IDLE_CLOSE_MS)
-		if now - l.idle_ms >= limit_ms {
-			live_close_standby(job)
-			daemon_state_soon(d)
+		if l.way == .Claude_Stdin && claude_self_schedule_pending(&l.self_sched, now) != .None {
+			l.idle_ms = 0
+		} else {
+			limit_ms := l.warm ? i64(LIVE_GROUP_WARM_MS) : i64(LIVE_IDLE_CLOSE_MS)
+			if now - l.idle_ms >= limit_ms {
+				live_close_standby(job)
+				daemon_state_soon(d)
+			}
 		}
 	}
 	if tidx := store_find_thread_near(&d.state, job.thread_id, &job.thread_at); tidx >= 0 && live_main_busy(job) {
@@ -966,9 +998,17 @@ live_claude_line :: proc(d: ^Daemon, job: ^Daemon_Job, line: string) -> bool {
 			if json_obj_str(cb, "type", "") == "tool_use" do live_set_add(&l.tools, json_obj_str(cb, "id", ""))
 		}
 	case "assistant":
+		now := live_now_ms()
+		if l.idle && !l.self_sched_woke && len(content) > 0 {
+			claude_self_schedule_woke(&l.self_sched, now)
+			l.self_sched_woke = true
+		}
 		for v in content {
 			c := v.(json.Object) or_continue
 			if json_obj_str(c, "type", "") == "tool_use" do live_set_add(&l.tools, json_obj_str(c, "id", ""))
+		}
+		if claude_self_schedule_observe_content(&l.self_sched, "assistant", content, now) {
+			l.idle_ms = 0
 		}
 	case "user":
 		if json_obj_bool(obj, "isReplay", false) {
@@ -979,6 +1019,9 @@ live_claude_line :: proc(d: ^Daemon, job: ^Daemon_Job, line: string) -> bool {
 		for v in content {
 			c := v.(json.Object) or_continue
 			if json_obj_str(c, "type", "") == "tool_result" do live_set_remove(&l.tools, json_obj_str(c, "tool_use_id", ""))
+		}
+		if claude_self_schedule_observe_content(&l.self_sched, "user", content, live_now_ms()) {
+			l.idle_ms = 0
 		}
 	case "result":
 		// Resumed after a Stop, it first closes the books on the subagents that were stopped.
@@ -1048,6 +1091,7 @@ live_claude_keeps :: proc(d: ^Daemon, job: ^Daemon_Job, line: string) -> bool {
 	if live_unread(job) > 0 do return true
 	if strings.contains(line, `"is_error":true`) do return false
 	if l.bg > 0 do return true
+	if claude_self_schedule_pending(&l.self_sched, live_now_ms()) != .None do return true
 	return live_group_warm_keep(d, job)
 }
 
@@ -1093,6 +1137,7 @@ live_handoff_write :: proc(sb: ^strings.Builder, job: ^Daemon_Job) {
 	}
 	list(sb, "tools", l.tools[:])
 	list(sb, "children", l.children[:])
+	claude_self_schedule_handoff_write(sb, &l.self_sched, l.self_sched_woke)
 	strings.write_byte(sb, '}')
 }
 
@@ -1181,6 +1226,7 @@ live_handoff_read :: proc(o: json.Object, job: ^Daemon_Job) {
 	for v in tools do if s, is_s := v.(json.String); is_s do append(&l.tools, strings.clone(s))
 	children, _ := a["children"].(json.Array)
 	for v in children do if s, is_s := v.(json.String); is_s do append(&l.children, strings.clone(s))
+	l.self_sched_woke = claude_self_schedule_handoff_read(a, &l.self_sched)
 }
 
 // ── The rule, over every provider ────────────────────────────────────────────

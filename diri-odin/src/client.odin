@@ -422,6 +422,9 @@ daemon_client_apply_line :: proc(c: ^Daemon_Client, line: string) -> bool {
 			th.running = false
 			th.background = json_obj_bool(obj, "background", false)
 			th.only_commands = json_obj_bool(obj, "only_commands", false)
+			th.only_scheduled = json_obj_bool(obj, "only_scheduled", false)
+			th.wakeup_at = json_obj_i64(obj, "wakeup_at", 0)
+			th.cron_count = max(0, json_obj_int(obj, "cron_count", 0))
 			if midx >= 0 && midx < len(th.messages) && wsecs > 0 {
 				th.messages[midx].worked_secs = wsecs
 			}
