@@ -970,12 +970,14 @@ acp_on_answer :: proc(d: ^Daemon, job: ^Daemon_Job, eo: json.Object, is_err: boo
 	reason := is_err ? "" : json_obj_str(res, "stopReason", "end_turn")
 	if r.provider == .Gemini {
 		raw_err := is_err ? acp_error_text(r, eo) : r.error
-		if len(raw_err) == 0 && !is_err && len(r.session_id) > 0 {
-			if db_err, has_db := gemini_session_db_error_after(r.session_id, r.db_start_idx); has_db {
-				raw_err = len(db_err) > 0 ? db_err : "Antigravity stopped this turn because of an error."
+		f := gemini_classify_failure_text(raw_err, reason, r.model_replied, diri_now_unix())
+		if f.kind == .None && !is_err && len(r.session_id) > 0 { // agy's log says more than its warning, or all there is
+			if db_msg, db_detail, has_db := gemini_session_db_error_after(r.session_id, r.db_start_idx); has_db {
+				f = gemini_classify_failure_text(db_msg, reason, r.model_replied, diri_now_unix())
+				if f.kind == .None do f = gemini_classify_failure_text(db_detail, reason, r.model_replied, diri_now_unix())
+				if len(raw_err) == 0 do raw_err = len(db_msg) > 0 ? db_msg : "Antigravity stopped this turn because of an error."
 			}
 		}
-		f := gemini_classify_failure_text(raw_err, reason, r.model_replied, diri_now_unix())
 		if !is_err && tidx >= 0 && reason == "end_turn" && f.can_continue &&
 		   gemini_try_continue(d, job, &d.state.threads[tidx], true) { return }
 		if f.poisoned {

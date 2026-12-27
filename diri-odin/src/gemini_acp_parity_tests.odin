@@ -517,7 +517,7 @@ test_gemini_silent_failures_and_poisoned_sessions :: proc(t: ^testing.T) {
 	}
 
 	testing.expect_value(t, gemini_session_db_last_idx(sid), i64(2))
-	err_txt, found := gemini_session_db_error_after(sid, 1)
+	_, err_txt, found := gemini_session_db_error_after(sid, 1)
 	testing.expect(t, found)
 	testing.expect(t, strings.contains(err_txt, "mediaresolve: request inline media budget exceeded"))
 
@@ -538,6 +538,101 @@ test_gemini_silent_failures_and_poisoned_sessions :: proc(t: ^testing.T) {
 	testing.expect(t, job.acp.poisoned, "silent SQLite error marks session poisoned")
 	testing.expect_value(t, d.state.threads[0].gemini_sid, "") // cleared so next turn starts fresh!
 	testing.expect(t, strings.contains(job.acp.error, "fresh session"), job.acp.error)
+}
+
+// A refused request (2.0.20: a tool schema Gemini didn't take) is the turn's error, in agy's words: not
+// also the reply, and never the bytes of agy's log record.
+@(test)
+test_gemini_refused_request_reads_as_text :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	pb :: proc(field: int, body: string) -> string { // one length-delimited field
+		sb := strings.builder_make(context.temp_allocator)
+		for v in ([2]int{field << 3 | 2, len(body)}) {
+			n := v
+			for n >= 0x80 {
+				strings.write_byte(&sb, u8(n & 0x7f) | 0x80)
+				n >>= 7
+			}
+			strings.write_byte(&sb, u8(n))
+		}
+		strings.write_string(&sb, body)
+		return strings.to_string(sb)
+	}
+	cat :: proc(parts: ..string) -> string { return strings.concatenate(parts, context.temp_allocator) }
+
+	// The record agy 1.6.4 wrote, with its IDs and lengths.
+	REFUSED :: "INVALID_ARGUMENT (code 400): * GenerateContentRequest.tools[0].function_declarations[38].parameters.properties[blocks].items: missing field."
+	head := cat("\x08\x11\x20\x03", pb(5, cat(pb(1, "\x08\xf9\x91\xc5\xd9\x06"), "\x18\x05", pb(20, pb(1, "cd6c56d3-f84c-4ad3-ba81-8d7f0f819817")))))
+	record :: proc(head, msg, body: string) -> string {
+		return cat(head, pb(24, cat(pb(3, cat(pb(1, "Agent execution terminated due to error."), pb(2, msg), pb(3, "HTTP 400 Bad Request\nSherlog: \nTraceID: 0x1d"), pb(5, body), "\x38\x90\x03", pb(9, msg))), "\x28\x01")))
+	}
+	rec := record(head, REFUSED, `{"error":{"code":400}}`)
+	msg, detail := gemini_error_step_text(transmute([]u8)rec)
+	testing.expect_value(t, msg, REFUSED)
+	testing.expect(t, strings.contains(detail, "HTTP 400 Bad Request"), detail)
+	testing.expect(t, !strings.contains(detail, "cd6c56d3"), detail)
+
+	// Cut anywhere (GEMINI_DB_PAYLOAD_LIMIT), it stays readable text or nothing.
+	for n in 0 ..= len(rec) {
+		m, _ := gemini_error_step_text(transmute([]u8)rec[:n])
+		for ch in transmute([]u8)m do if ch < 0x20 || ch >= 0x80 {
+			testing.expectf(t, false, "cut at %d shows %q", n, m)
+			break
+		}
+	}
+
+	// The same line as a warning in the reply is taken out of it; a reply that opens with ⚠ stays.
+	d1, _, taken := gemini_warning_chunk_failure("\n⚠ " + REFUSED, false, 0)
+	testing.expect(t, taken)
+	testing.expect_value(t, d1, REFUSED)
+	for prose in ([?]string{"⚠ This deletes the table.", "⚠️ WARNING: back up first", "⚠ HTTP (code 400) means a bad request", "INVALID_ARGUMENT (code 400): is what you saw"}) {
+		_, _, hit := gemini_warning_chunk_failure(prose, false, 0)
+		testing.expect(t, !hit, prose)
+	}
+
+	// What only the record says still counts: the warning has no link, its JSON body does.
+	dir := gp_tmp_dir("refused")
+	defer os.remove_all(dir)
+	g_gemini_db_dir_override = dir
+	defer g_gemini_db_dir_override = ""
+	acp_test_lock_dirs(dir)
+	defer acp_test_unlock_dirs()
+	DENIED :: "PERMISSION_DENIED (code 403): Verify your account to continue."
+	verify := `{"error":{"code":403,"status":"PERMISSION_DENIED","details":[{"@type":"type.googleapis.com/google.rpc.ErrorInfo","domain":"cloudcode-pa.googleapis.com","reason":"VALIDATION_REQUIRED","metadata":{"validation_url":"https://accounts.google.com/verify?t=1"}}]}}`
+	cases := [?]struct {sid, rec, chunk, want: string} {
+		{"refused-a", rec, "⚠ " + REFUSED, REFUSED},
+		{"refused-b", rec, "", REFUSED},
+		{"refused-c", record(head, DENIED, verify), "⚠ " + DENIED, "Verify your Google account, then retry this turn.\nhttps://accounts.google.com/verify?t=1"},
+		{"refused-d", "\x08\x11\xff\xfe", "", "Antigravity stopped this turn because of an error."},
+	}
+	for c_ in cases {
+		db: Sqlite3
+		path := fmt.tprintf("%s/%s.db", dir, c_.sid)
+		testing.expect_value(t, sqlite3_open_v2(strings.clone_to_cstring(path, context.temp_allocator), &db, c.int(SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE), nil), SQLITE_OK)
+		sql := strings.builder_make(context.temp_allocator)
+		strings.write_string(&sql, "CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER, step_payload BLOB); INSERT INTO steps VALUES (2, 17, x'")
+		for b in transmute([]u8)c_.rec do fmt.sbprintf(&sql, "%02x", b)
+		strings.write_string(&sql, "')")
+		testing.expect_value(t, sqlite3_exec(db, strings.clone_to_cstring(strings.to_string(sql), context.temp_allocator), nil, nil, nil), SQLITE_OK)
+		sqlite3_close_v2(db)
+
+		d: Daemon
+		gp_make_daemon(&d, .Auto_Edit, c_.sid)
+		defer gp_cleanup(&d)
+		append(&d.jobs, Daemon_Job{thread_id = strings.clone("t-gem-p"), msg_idx = 3, provider = .Gemini, model_id = strings.clone("gemini-4-neon-high"), pid = -1, stdout_fd = -1, stderr_fd = -1, stdin_fd = -1})
+		job := &d.jobs[0]
+		acp_job_begin(&d, job, "hi", "", "/tmp")
+		job.acp.phase = Acp_Prompt{id = 9}
+		job.acp.session_id = strings.clone(c_.sid)
+		job.acp.db_start_idx = 1
+		before := strings.clone(d.state.threads[0].messages[3].text, context.temp_allocator)
+		if len(c_.chunk) > 0 {
+			daemon_process_job_line(&d, job, fmt.tprintf(`{{"jsonrpc":"2.0","method":"session/update","params":{{"sessionId":"%s","update":{{"sessionUpdate":"agent_message_chunk","content":{{"type":"text","text":"%s"}}}}}}}}`, c_.sid, c_.chunk))
+		}
+		daemon_process_job_line(&d, job, `{"jsonrpc":"2.0","id":9,"result":{"stopReason":"end_turn"}}`)
+		testing.expect_value(t, job.acp.error, c_.want)
+		testing.expect_value(t, d.state.threads[0].messages[3].text, before)
+	}
 }
 
 // 6. Subagent batch launches, native swarm labels, forwarded <childUuid>:<callId> routing, and non-zero exitCode.

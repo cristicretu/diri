@@ -2341,8 +2341,8 @@ mcp_build_tools_list_json :: proc(allocator := context.allocator) -> string {
 		`{"name":"diri_open_browser","description":"Open a live browser tab in Diri, in a split pane or on its own.","inputSchema":{"type":"object","properties":{"url":{"type":"string"},"split":{"type":"string","enum":["right","left","bottom","none"],"description":"Default: right."},"title":{"type":"string"},"target_session_id":{"type":"string","description":"Default: the calling session."}},"required":["url"]}},` +
 		`{"name":"diri_notes_list","description":"List notes: IDs, titles, projects, last editor.","inputSchema":{"type":"object","properties":{"project_path":{"type":"string","description":"Filter by project path or title."}}}},` +
 		`{"name":"diri_notes_read","description":"Read a note as blocks (with block IDs) and Markdown.","inputSchema":{"type":"object","properties":{"note_id":{"type":"string"}},"required":["note_id"]}},` +
-		`{"name":"diri_notes_create","description":"Create a note from Markdown or typed blocks, and show it beside the user. Block types: paragraph, heading_1..3, bulleted_list, numbered_list, todo_item, toggle, quote, callout, code_block, divider, table, math_equation.","inputSchema":{"type":"object","properties":{"title":{"type":"string"},"icon":{"type":"string","description":"Emoji or icon name."},"project_path":{"type":"string"},"markdown":{"type":"string"},"blocks":{"type":"array","description":"[{type, text, detail, lang, icon, checked, indent}]"},"open_in_split":{"type":"string","enum":["right","left","bottom","tab","none"],"description":"Default: right."}},"required":["title"]}},` +
-		`{"name":"diri_notes_append","description":"Add Markdown or typed blocks to a note.","inputSchema":{"type":"object","properties":{"note_id":{"type":"string"},"markdown":{"type":"string"},"blocks":{"type":"array","description":"[{type, text, detail, lang, icon, checked, indent}]"},"after_block_id":{"type":"string","description":"Insert after this block (default: at the end)."}},"required":["note_id"]}},` +
+		`{"name":"diri_notes_create","description":"Create a note from Markdown or typed blocks, and show it beside the user. Block types: paragraph, heading_1..3, bulleted_list, numbered_list, todo_item, toggle, quote, callout, code_block, divider, table, math_equation.","inputSchema":{"type":"object","properties":{"title":{"type":"string"},"icon":{"type":"string","description":"Emoji or icon name."},"project_path":{"type":"string"},"markdown":{"type":"string"},"blocks":{"type":"array","items":{"type":"object"},"description":"[{type, text, detail, lang, icon, checked, indent}]"},"open_in_split":{"type":"string","enum":["right","left","bottom","tab","none"],"description":"Default: right."}},"required":["title"]}},` +
+		`{"name":"diri_notes_append","description":"Add Markdown or typed blocks to a note.","inputSchema":{"type":"object","properties":{"note_id":{"type":"string"},"markdown":{"type":"string"},"blocks":{"type":"array","items":{"type":"object"},"description":"[{type, text, detail, lang, icon, checked, indent}]"},"after_block_id":{"type":"string","description":"Insert after this block (default: at the end)."}},"required":["note_id"]}},` +
 		`{"name":"diri_notes_update_block","description":"Change one block of a note, or the note's title.","inputSchema":{"type":"object","properties":{"note_id":{"type":"string"},"block_id":{"type":"string"},"type":{"type":"string"},"text":{"type":"string"},"checked":{"type":"boolean","description":"For todo_item."},"lang":{"type":"string","description":"For code_block."},"detail":{"type":"string","description":"For toggle."},"icon":{"type":"string","description":"For callout."},"title":{"type":"string","description":"New note title."}},"required":["note_id","block_id"]}},` +
 		`{"name":"diri_notes_delete_block","description":"Delete one block of a note.","inputSchema":{"type":"object","properties":{"note_id":{"type":"string"},"block_id":{"type":"string"}},"required":["note_id","block_id"]}},` +
 		`{"name":"diri_notes_replace","description":"Replace a note's whole content with Markdown.","inputSchema":{"type":"object","properties":{"note_id":{"type":"string"},"markdown":{"type":"string"},"title":{"type":"string","description":"New title."}},"required":["note_id","markdown"]}},` +
@@ -2606,6 +2606,20 @@ test_mcp_jsonrpc_initialize_ping_and_notifications :: proc(t: ^testing.T) {
 	testing.expect(t, strings.contains(unk_reply, `-32601`), "method not found code -32601")
 }
 
+// Every array in a schema says what it holds. Gemini checks all tools before each reply, so one that
+// doesn't fails the whole chat (2.0.20).
+@(private = "file")
+mcp_schema_arrays_typed :: proc(v: json.Value) -> bool {
+	#partial switch x in v {
+	case json.Array:
+		for item in x do if !mcp_schema_arrays_typed(item) do return false
+	case json.Object:
+		if t, ok := x["type"].(json.String); ok && t == "array" && !("items" in x) do return false
+		for _, val in x do if !mcp_schema_arrays_typed(val) do return false
+	}
+	return true
+}
+
 @(test)
 test_mcp_tools_list_schemas_valid :: proc(t: ^testing.T) {
 	defer free_all(context.temp_allocator)
@@ -2653,6 +2667,7 @@ test_mcp_tools_list_schemas_valid :: proc(t: ^testing.T) {
 		schema := tobj["inputSchema"].(json.Object)
 		testing.expect_value(t, json_obj_str(schema, "type", ""), "object")
 		props := schema["properties"].(json.Object)
+		testing.expectf(t, mcp_schema_arrays_typed(schema), "%s: an array without `items` makes Gemini refuse every message", name)
 		if req_v, has_req := schema["required"]; has_req {
 			for rv in req_v.(json.Array) {
 				rkey := rv.(json.String)

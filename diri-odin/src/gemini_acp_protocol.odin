@@ -559,6 +559,18 @@ gemini_classify_failure_text :: proc(text, stop_reason: string, reached_model: b
 	return {}
 }
 
+// "INVALID_ARGUMENT (code 400): ...": how agy words a refused request. Prose never starts like it.
+@(private = "file")
+gemini_is_status_line :: proc(s: string) -> bool {
+	i := 0
+	for i < len(s) && ((s[i] >= 'A' && s[i] <= 'Z') || s[i] == '_') do i += 1
+	if i < 2 || !strings.has_prefix(s[i:], " (code ") do return false
+	i += len(" (code ")
+	digits := i
+	for i < len(s) && s[i] >= '0' && s[i] <= '9' do i += 1
+	return i > digits && strings.has_prefix(s[i:], "):")
+}
+
 // Does a warning chunk from `agy` carry a silent turn failure (not reply prose)?
 gemini_warning_chunk_failure :: proc(txt: string, reached_model: bool, now: i64) -> (detail: string, f: Gemini_Failure, matched: bool) {
 	if i := strings.index(txt, "agent executor error:"); i >= 0 {
@@ -570,7 +582,7 @@ gemini_warning_chunk_failure :: proc(txt: string, reached_model: bool, now: i64)
 		d := strings.trim_space(strings.trim_prefix(strings.trim_prefix(trimmed, "⚠"), "\uFE0F"))
 		if gemini_model_missing(d) do return d, gemini_classify_failure_text(d, "", reached_model, now), true
 		cf := gemini_classify_failure_text(d, "", reached_model, now)
-		if cf.kind != .None do return d, cf, true
+		if cf.kind != .None || gemini_is_status_line(d) do return d, cf, true
 	}
 	return "", {}, false
 }
@@ -647,25 +659,91 @@ gemini_session_db_last_idx :: proc(sid: string) -> i64 {
 }
 
 // Checks whether the prompt that started after `start_idx` ended with a CORTEX_STEP_TYPE_ERROR_MESSAGE
-// step in agy's SQLite session log. Returns the decoded error payload text (temp-allocated).
-gemini_session_db_error_after :: proc(sid: string, start_idx: i64) -> (text: string, found: bool) {
+// step in agy's SQLite session log. `message` is the line to show ("" = none readable), `detail` all of
+// the error's text, for gemini_classify_failure_text. Both temp-allocated.
+gemini_session_db_error_after :: proc(sid: string, start_idx: i64) -> (message, detail: string, found: bool) {
 	path, ok := gemini_session_db_path(sid)
-	if !ok do return "", false
+	if !ok do return "", "", false
 	db := gemini_db_open_readonly(path)
-	if db == nil do return "", false
+	if db == nil do return "", "", false
 	defer sqlite3_close_v2(db)
 	st := sq_prepare(db, "SELECT step_type, substr(step_payload, 1, ?1) FROM steps WHERE idx > ?2 ORDER BY idx DESC LIMIT 1")
-	if st == nil do return "", false
+	if st == nil do return "", "", false
 	defer sqlite3_finalize(st)
 	sqlite3_bind_int64(st, 1, GEMINI_DB_PAYLOAD_LIMIT)
 	sqlite3_bind_int64(st, 2, start_idx)
-	if sqlite3_step(st) != SQLITE_ROW do return "", false
+	if sqlite3_step(st) != SQLITE_ROW do return "", "", false
 	step_type := sqlite3_column_int64(st, 0)
-	if step_type != GEMINI_ERROR_STEP_TYPE do return "", false
+	if step_type != GEMINI_ERROR_STEP_TYPE do return "", "", false
 	ptr := sqlite3_column_text(st, 1)
 	n := int(sqlite3_column_bytes(st, 1))
-	if ptr == nil || n <= 0 do return "", true
-	return strings.clone(string(ptr[:n]), context.temp_allocator), true
+	if ptr == nil || n <= 0 do return "", "", true
+	message, detail = gemini_error_step_text(ptr[:n])
+	return message, detail, true
+}
+
+// The text of an error step. The payload is a protobuf: field 24 (the error step) > 3 (the error) >
+// 2 the message, 9 the same in full, 1 a general line, 3 the HTTP reply, 5 its JSON body (agy 1.6.4).
+// Anything else in it is IDs and timestamps, never shown.
+gemini_error_step_text :: proc(payload: []u8) -> (message, detail: string) {
+	step, _ := pb_bytes_field(payload, 24)
+	e, ok := pb_bytes_field(step, 3)
+	if !ok {
+		plain := string(payload)
+		if !utf8.valid_string(plain) do return "", ""
+		for ch in payload do if ch < 0x20 && ch != '\n' && ch != '\t' && ch != '\r' do return "", ""
+		plain = strings.clone(strings.trim_space(plain), context.temp_allocator)
+		return plain, plain
+	}
+	sb := strings.builder_make(context.temp_allocator)
+	for f in ([?]int{2, 9, 1, 3, 5}) {
+		raw, has := pb_bytes_field(e, f)
+		if !has do continue
+		txt := strings.trim_space(strings.to_valid_utf8(string(raw), "", context.temp_allocator))
+		if len(txt) == 0 do continue
+		if len(message) == 0 && f != 3 && f != 5 do message = strings.clone(txt, context.temp_allocator)
+		if strings.builder_len(sb) > 0 do strings.write_byte(&sb, '\n')
+		strings.write_string(&sb, txt)
+	}
+	return message, strings.to_string(sb)
+}
+
+@(private = "file")
+pb_varint :: proc(b: []u8, at: int) -> (v: u64, next: int, ok: bool) {
+	for i in 0 ..< 10 {
+		if at + i >= len(b) do return 0, at, false
+		v |= u64(b[at + i] & 0x7f) << uint(7 * i)
+		if b[at + i] < 0x80 do return v, at + i + 1, true
+	}
+	return 0, at, false
+}
+
+// The first length-delimited field `want` of a protobuf message. A field cut short by
+// GEMINI_DB_PAYLOAD_LIMIT gives what is there.
+@(private = "file")
+pb_bytes_field :: proc(b: []u8, want: int) -> ([]u8, bool) {
+	p := 0
+	for p < len(b) {
+		tag, after, ok := pb_varint(b, p)
+		if !ok || tag >> 3 == 0 do return nil, false
+		p = after
+		switch tag & 7 {
+		case 0:
+			_, p, ok = pb_varint(b, p)
+			if !ok do return nil, false
+		case 1: p += 8
+		case 5: p += 4
+		case 2:
+			n: u64
+			n, p, ok = pb_varint(b, p)
+			if !ok do return nil, false
+			end := p + int(min(n, u64(len(b) - p)))
+			if tag >> 3 == u64(want) do return b[p:end], true
+			p = end
+		case: return nil, false
+		}
+	}
+	return nil, false
 }
 
 // ── Subagents & native swarm visibility ──────────────────────────────────────

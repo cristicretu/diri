@@ -6,7 +6,7 @@ package diri
 // errors in Claude, Codex, or Gemini/ACP (missing top-level `type: "object"` or `properties`,
 // `$schema` / `nullable` / `const` quirks, array `type: ["string","null"]`, non-string or empty
 // `enum`, empty `required: []`, top-level `anyOf`/`oneOf`/`allOf`, safe-integer bound noise,
-// optional `null` union branches, or `application/json` string fallbacks).
+// optional `null` union branches, arrays without `items`, or `application/json` string fallbacks).
 //
 // Sanitizing upstream `tools/list` once on fetch keeps every consumer (Claude, Codex, OpenCode,
 // ACP agents, and compact `tool_search`) clean without paying repeated CPU cost.
@@ -510,7 +510,22 @@ schema_compact :: proc(schema: json.Value, optional: bool, depth: int, allocator
 		}
 	}
 
+	schema_array_items(&result, allocator)
+	if branches, has_any := result["anyOf"].(json.Array); has_any { // `type: ["array", "null"]` split above
+		for &b in branches do if bo, ok := b.(json.Object); ok {
+			schema_array_items(&bo, allocator)
+			b = bo
+		}
+	}
 	return result
+}
+
+// Gemini refuses the whole request when any array leaves out `items`; an empty one means "anything".
+@(private = "file")
+schema_array_items :: proc(o: ^json.Object, allocator: mem.Allocator) {
+	if t, ok := o["type"].(json.String); ok && t == "array" && !("items" in o^) {
+		o[strings.clone("items", allocator)] = make(json.Object, 0, allocator)
+	}
 }
 
 @(private = "file")
