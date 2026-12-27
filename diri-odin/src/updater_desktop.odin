@@ -303,6 +303,7 @@ desk_updater_installs :: proc() -> bool {return desk_updater_active() && (g_desk
 
 desk_check_now :: proc() {
 	if !desk_updater_active() || g_desk.job.busy || g_desk.staged_len > 0 do return
+	if update_tx_is_busy(diri_data_dir(context.temp_allocator)) do return
 	g_desk.job.busy = true
 	updater_begin_check(&g_app.updater)
 	diri_os_dispatch_async_bg(desk_check_work, desk_check_done, nil)
@@ -340,16 +341,27 @@ desk_open_page :: proc() {
 desk_install_now :: proc() {
 	staged := string(g_desk.staged[:g_desk.staged_len])
 	if len(staged) == 0 do return
+	data_dir := diri_ensure_data_dir()
+	if update_tx_is_busy(data_dir) do return
+	staged_ver := string(g_desk.staged_ver[:g_desk.staged_ver_n])
+	cur_ver := string(g_desk.current[:g_desk.current_len])
 	pid := os.get_pid()
 	ok := false
+	rolled_back := false
 	#partial switch g_desk.kind {
 	case .AppImage:
 		app := os.get_env("APPIMAGE", context.temp_allocator)
-		if len(app) > 0 && os.rename(staged, app) == nil { // the running copy keeps its open file
-			// The new AppImage waits for this one to go, at most a minute. Arguments, not a script.
-			wait := `i=0; while kill -0 "$1" 2>/dev/null && [ "$i" -lt 300 ]; do sleep 0.2; i=$((i+1)); done; exec "$2"`
-			_, err := proc_start(os.Process_Desc{command = {"/bin/sh", "-c", wait, "sh", fmt.tprint(pid), app}})
-			ok = err == nil
+		if len(app) > 0 {
+			committed, tx, _ := update_tx_apply_and_verify(data_dir, app, staged, cur_ver, staged_ver)
+			defer update_tx_destroy(&tx)
+			if committed {
+				// The new AppImage verified in trial mode; wait for this process to exit and launch it.
+				wait := `i=0; while kill -0 "$1" 2>/dev/null && [ "$i" -lt 300 ]; do sleep 0.2; i=$((i+1)); done; exec "$2"`
+				_, err := proc_start(os.Process_Desc{command = {"/bin/sh", "-c", wait, "sh", fmt.tprint(pid), app}})
+				ok = err == nil
+			} else if tx.phase == .Rolled_Back {
+				rolled_back = true
+			}
 		}
 	case .Setup:
 		_, err := proc_start(os.Process_Desc{command = {staged, "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", fmt.tprintf("/DiriWaitPID=%d", pid), "/DiriRelaunch=1"}})
@@ -357,10 +369,13 @@ desk_install_now :: proc() {
 	}
 	if !ok {
 		g_desk.staged_len = 0
-		updater_set(&g_app.updater, .Install_Failed, string(g_desk.staged_ver[:g_desk.staged_ver_n]))
+		updater_set(&g_app.updater, .Install_Failed, staged_ver)
+		if rolled_back {
+			update_note_show_rollback(&g_un, staged_ver, cur_ver)
+		}
 		return
 	}
-	updater_set(&g_app.updater, .Installing, string(g_desk.staged_ver[:g_desk.staged_ver_n]))
+	updater_set(&g_app.updater, .Installing, staged_ver)
 	diri_os_quit()
 }
 

@@ -3248,6 +3248,11 @@ daemon_run :: proc(sock_path, state_path: string) -> int {
 	}
 
 	is_owner_daemon := dlife_is_home_daemon(sock_path) // daemon_life.odin
+	if is_owner_daemon && !update_tx_in_trial() {
+		if _, tx := update_tx_boot_recover(diri_data_dir(context.temp_allocator), context.allocator); tx.phase != .Idle {
+			update_tx_destroy(&tx)
+		}
+	}
 	if len(state_path) > 0 {
 		_ = store_state_open(state_path, &d.state)
 		daemon_repair_legacy_messages(&d)
