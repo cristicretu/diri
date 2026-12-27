@@ -3,6 +3,7 @@
 // the stage for GLSL.
 
 #ifdef HLSL
+#define HAS_SKINS // fxc builds it once, ahead of time; GL builds the skins only when one is on (plat_gl.c)
 #define STATIC static
 #define TEX(t, uv) t.SampleLevel(t##_s, uv, 0)
 #define fract frac
@@ -511,6 +512,9 @@ STATIC float4 voice_rim(float2 p, float2 half_size, float2 uv, float4 color, flo
 }
 #endif
 
+// OS skins (kinds 33 to 37) are built only with HAS_SKINS: llvmpipe keeps ~3 MB for them, so the
+// default GL program leaves them out and plat_gl.c builds a second one the first time a skin draws.
+#ifdef HAS_SKINS
 // ── Blades (skin_blades.odin, kind 37) ───────────────────────────────────────
 // The console dashboard look: a coloured panel between silver blades. The same text is in shader.metal
 // and quad.shader. Every colour comes from the skin's palette through `color` and `border`.
@@ -715,6 +719,7 @@ STATIC float4 blades(float2 local, float2 hs, float2 uv, float4 color, float4 bo
     return float4(saturate(c), 1.0) * (cover * color.a);
 }
 // ── end of blades ──
+#endif
 // A subagent's face: shader.metal's kind 23, line for line.
 // hash_u32 and hash_unit of pseudo_random.odin, bit for bit.
 STATIC uint hash_u32(uint h) {
@@ -781,6 +786,7 @@ STATIC float4 copy_sheen(float2 p, float2 hs, float2 uv, float level, float radi
     return float4(float3(0.20, 0.27, 0.42), 1.0) * 0.055 * k;
 }
 
+#ifdef HAS_SKINS
 // ── iOS 6 materials (skin.odin, kinds 33, 34 and 36, uv.x from 20) ──────────
 // The same words as the other shader file (shader.metal / plat/quad.shader): change both.
 STATIC float ios6_hash(float2 p) {
@@ -895,6 +901,7 @@ STATIC float4 ios6_shade(float mode, float param, float2 local, float2 hs, float
     float a = lerp(color.a, 1.0, rim_in * 0.9) * cov;
     return float4(rgb * a, a);
 }
+#endif
 
 STATIC float4 shade(float2 local, float2 screen, float2 uv, float2 half_size, float4 color, float4 border, float4 shape, float2 pixel, float4 uv_bounds) {
     float kind = shape.w;
@@ -923,6 +930,7 @@ STATIC float4 shade(float2 local, float2 screen, float2 uv, float2 half_size, fl
     }
     if (kind > 19.5 && kind < 20.5) return breath(local, half_size, uv, color, border, shape, pixel);
     if (kind > 31.5 && kind < 32.5) return copy_sheen(local, half_size, uv, color.a, shape.x, shape.y);
+#ifdef HAS_SKINS
     if (kind > 32.5 && kind < 36.5 && uv.x > 19.5) return ios6_shade(uv.x, uv.y, local, half_size, screen, color, border, shape.x, shape.y);
     if (kind > 36.5 && kind < 37.5) return blades(local, half_size, uv, color, border, shape.xyz, max(fwidth(local.y), 0.01));
     if (kind > 32.5 && kind < 33.5) { // OS skin surface pattern (skin.odin, kind 33)
@@ -1322,6 +1330,7 @@ STATIC float4 shade(float2 local, float2 screen, float2 uv, float2 half_size, fl
         float a = color.a * cov;
         return float4(rgb * a, a);
     }
+#endif
 #ifdef HAS_VOICE
     if (kind > 30.5 && kind < 31.5) return voice_rim(local, half_size, uv, color, border, shape.x, shape.y, shape.z);
 #endif
