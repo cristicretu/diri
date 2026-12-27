@@ -376,6 +376,18 @@ skin_flush_sheet :: #force_inline proc() -> bool {
 	return skin_spec(g_app.skin).flush_sheet
 }
 
+// A flat skin with flush panes and a chrome color of its own: the bar on top and the deck under the
+// composer are that color, edge to edge, around the content.
+skin_flat_deck :: #force_inline proc(sp: Skin_Spec) -> bool {
+	return sp.chrome_material == .Flat && sp.flush_sheet && sp.owns_palette && sp.chrome_bg[3] > 0.01
+}
+
+// Does the skin draw its chrome flush around the content?
+skin_flush_chrome :: #force_inline proc(th: ^Theme) -> bool {
+	sp := theme_skin(th)
+	return sp.flush_sheet && (sp.chrome_material != .Flat || skin_flat_deck(sp))
+}
+
 // Outer translucent OS glass frame margin (6pt for Windows 7 Aero; 0 otherwise).
 skin_window_frame_px :: #force_inline proc() -> f32 {
 	return skin_spec(g_app.skin).window_frame_px
@@ -679,6 +691,10 @@ skin_draw_bevel_box :: proc(dl: ^Draw_List, r_in: Rect, fill: Color, sp: Skin_Sp
 // Draws an OS chrome surface backdrop (Aqua pinstripes, Classic 3D grey, or Win7 Aero Glass).
 skin_draw_chrome_backdrop :: proc(dl: ^Draw_List, r: Rect, th: ^Theme, radius: f32 = 0, border_w: f32 = 0) -> bool {
 	sp := theme_skin(th)
+	if skin_flat_deck(sp) {
+		draw_rect(dl, r, sp.chrome_bg, radius)
+		return true
+	}
 	if sp.chrome_material == .Flat do return false
 	if sp.chrome_material == .Classic_Bevel {
 		bg := sp.chrome_bg[3] > 0.01 ? sp.chrome_bg : surface_color(th, 0)
@@ -772,6 +788,11 @@ skin_draw_dialog_close :: proc(dl: ^Draw_List, dlg_r, close_r: Rect, hov: bool, 
 // Draws the OS titlebar/toolbar band across the top of a pane (Aqua pinstripes, Classic Win95, or Aero frosted header).
 skin_draw_titlebar_band :: proc(dl: ^Draw_List, r: Rect, th: ^Theme, round_tl: bool = true, round_tr: bool = true) -> bool {
 	sp := theme_skin(th)
+	if skin_flat_deck(sp) {
+		draw_rect(dl, r, sp.chrome_bg, 0)
+		draw_rect(dl, Rect{r.x, r.y + r.h - 1, r.w, 1}, sp.divider)
+		return true
+	}
 	if sp.chrome_material == .Flat do return false
 	if sp.chrome_material == .Classic_Bevel {
 		win_w := max(f32(320.0), g_app.win_w)

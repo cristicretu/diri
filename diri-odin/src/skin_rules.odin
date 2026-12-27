@@ -248,3 +248,20 @@ test_skin_light_font_measures_text_again :: proc(t: ^testing.T) {
 	skin_sync_platform(sp)
 	testing.expect(t, fit() != cut, "a label keeps the other weight's cut")
 }
+
+@(test)
+test_skin_flat_deck_needs_flush_panes_and_a_color :: proc(t: ^testing.T) {
+	sp := Skin_Spec{chrome_material = .Flat, flush_sheet = true, owns_palette = true, chrome_bg = rgba_hex(0x222325)}
+	testing.expect(t, skin_flat_deck(sp), "a flat skin with its own color has a deck")
+	for change in 0 ..< 4 {
+		other := sp
+		switch change {
+		case 0: other.flush_sheet = false
+		case 1: other.owns_palette = false
+		case 2: other.chrome_bg = {}
+		case 3: other.chrome_material = .Classic_Bevel // draws its own
+		}
+		testing.expectf(t, !skin_flat_deck(other), "change %d still has a deck", change)
+	}
+	testing.expect(t, !skin_flat_deck(skin_spec(.Default)), "Diri's own look has no deck")
+}

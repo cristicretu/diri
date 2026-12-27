@@ -825,7 +825,9 @@ draw_ff_input_message :: proc(
 		if use_glass {
 			glass_tok = glass_surface_begin(dl, GLASS_ID_COMPOSER, box, rad, interactive = true, merge_group = 1)
 		} else if !skin_draw_input_well(dl, box, rad, th, focused) {
-			if th.dark {
+			if sk := theme_skin(th); sk.button_style == .Keycap {
+				draw_rect(dl, rect_inset(box, -1), sk.bevel_lo, rad + 1) // set into the case, with the gap the keys have
+			} else if th.dark {
 				draw_shadow(dl, box, rad, 10.0, 2.0, Color{0, 0, 0, 0.14})
 			} else {
 				draw_shadow(dl, box, rad, 14.0, 3.0, Color{0, 0, 0, 0.045})
