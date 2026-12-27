@@ -2431,7 +2431,9 @@ mini_build :: proc(dl: ^Draw_List, app: ^App_State, th: ^Theme, sm: Size_Metrics
 		}
 		old := clip_push(dl, body)
 		g_term_draw_keep_size = true
-		_ = draw_terminal_pane(dl, ts, gv, false, th, app.elapsed_sec)
+		page_th := skin_page_theme(th) // skin_blades.odin
+		if page_th.surfaces[1] != th.surfaces[1] do draw_rect(dl, body, surface_color(&page_th, 1))
+		_ = draw_terminal_pane(dl, ts, gv, false, &page_th, app.elapsed_sec)
 		g_term_draw_keep_size = false
 		dl.clip = old
 	case .Note, .Browser, .Phone, .Diff, .Plugin:

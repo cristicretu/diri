@@ -215,7 +215,8 @@ chat_draw_stream :: proc(
 			if bh > 0 && !carried {
 				if sp := theme_skin(th); sp.id != .Default {
 					ur := min(f32(8.0), sp.card_radius)
-					draw_rect(dl, br, sp.user_bubble_bg, ur, sp.user_bubble_border, 1.0)
+					if sp.chrome_material == .Blades do blades_draw_box(dl, br, sp.card_radius, sp.user_bubble_bg, th) // skin_blades.odin
+					else do draw_rect(dl, br, sp.user_bubble_bg, ur, sp.user_bubble_border, 1.0)
 					if sp.chrome_material == .Aero_Glass && br.w > 6 && br.h > 6 {
 						draw_rect(dl, rect_inset(br, 1.0), Color{}, max(0, ur - 1.0), Color{1, 1, 1, 0.85}, 1.0)
 					}

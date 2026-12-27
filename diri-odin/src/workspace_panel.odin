@@ -1001,7 +1001,7 @@ ws_pr_state_color :: proc(state: Pr_State, th: ^Theme) -> Color {
 	switch state {
 	case .Open:   return th.status_active
 	case .Merged: return rgba_hex(th.dark ? 0xA78BFA : 0x8250DF)
-	case .Closed: return rgba_hex(0xEF4444)
+	case .Closed: return skin_danger()
 	case .Draft, .Unknown:
 	}
 	return th.text_muted

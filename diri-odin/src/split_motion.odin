@@ -274,7 +274,7 @@ split_body_rect :: proc(vis: ^Split_Visual_State, pi: int, hdr_h: f32) -> Rect {
 	pr := vis.pane_rects[pi]
 	r := Rect{pr.x, pr.y + hdr_h + 1.0, pr.w, max(0, pr.h - hdr_h - 1.0)}
 	if f := split_frame_of(vis, split_key(vis.shown, pi)); f != nil && (f.moving || vis.grab.n > 0 || vis.gap_sp.value > 0) && f.body_w > 0 do r.w = f.body_w
-	return r
+	return skin_page_rect(r) // skin_blades.odin
 }
 
 // A terminal keeps its rows and columns until its pane is where it stays.
@@ -526,7 +526,7 @@ split_draw_mark :: proc(dl: ^Draw_List, app: ^App_State, ai: int, cx, cy: f32, t
 	}
 	#partial switch resolve_agent_status(&app.agents[ai]) {
 	case .Pending_Approval, .Awaiting_Input, .Plan_Ready: mark(dl, "?", cx, cy, th.status_waiting)
-	case .Failed:    mark(dl, "!", cx, cy, rgba_hex(TOOLBAR_DEL))
+	case .Failed:    mark(dl, "!", cx, cy, skin_danger(TOOLBAR_DEL))
 	case .Completed: draw_rect(dl, Rect{cx - 3.5, cy - 3.5, 7, 7}, color, 3.5)
 	case .Working, .Connecting: draw_working_mark(dl, cx, cy, app.elapsed_sec, color)
 	case .Left_On: draw_left_on_mark(dl, cx, cy, color, 0)

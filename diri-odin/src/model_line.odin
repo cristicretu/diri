@@ -1487,8 +1487,7 @@ model_line_draw :: proc(dl: ^Draw_List, trigger, sheet, drawn: Rect, mx, my: f32
 	anim |= spring_step(&p.swap, dt, 0.14)
 	o := clamp(p.open.value, 0, 1)
 	// What the composer's row says goes first: the line and the logos stand on the same spot.
-	bg := composer_blur_bg_rgb(th)
-	draw_rect(dl, Rect{trigger.x, trigger.y, max(0, sheet.x + sheet.w - 12 - trigger.x), trigger.h}, {bg[0], bg[1], bg[2], min(1, o * 4)})
+	composer_row_cover(dl, Rect{trigger.x, trigger.y, max(0, sheet.x + sheet.w - 12 - trigger.x), trigger.h}, min(1, o * 4), th)
 
 	cat := model_catalog_slice()
 	rows := mln_rows(cat)
@@ -1502,6 +1501,7 @@ model_line_draw :: proc(dl: ^Draw_List, trigger, sheet, drawn: Rect, mx, my: f32
 	anim |= spring_step(&p.glow, dt, MLN_GLOW_S)
 	rise := still || (!open && f.n > 0) ? 0 : 1 - o // after one is taken the others fade where they are
 	own := l.own
+	foot_th := skin_footer_theme(th, trigger) // skin_blades.odin
 
 	// The names
 	{
@@ -1545,7 +1545,7 @@ model_line_draw :: proc(dl: ^Draw_List, trigger, sheet, drawn: Rect, mx, my: f32
 				_, _, locked := mln_code_for(g.spec)
 				tip(g.code, locked ? "Set when the chat starts" : g.code_short ? "Code Mode: Claude runs its tools from code, several at a time" : "Claude runs its tools from code, several at a time")
 			}
-			mln_draw_row(dl, &l, cat, r, k, g, th, p.seeded ? {-1, -1} : {mx, my}, own && k == 0 && !still ? o : 1)
+			mln_draw_row(dl, &l, cat, r, k, g, own && k == 0 ? &foot_th : th, p.seeded ? {-1, -1} : {mx, my}, own && k == 0 && !still ? o : 1)
 			mln_fade(dl, start, a, 0)
 		}
 	}
@@ -1589,6 +1589,7 @@ model_line_draw :: proc(dl: ^Draw_List, trigger, sheet, drawn: Rect, mx, my: f32
 
 	// The row in the composer
 	start := dl.count
+	th := &foot_th
 	if p.qn > 0 || mln_field().marked_len > 0 {
 		x := trigger.x + COMPOSER_CHIP_LABEL_X
 		qr := Rect{x, trigger.y, max(10, l.right - x), trigger.h}

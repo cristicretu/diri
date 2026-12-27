@@ -253,7 +253,7 @@ remote_settings_draw :: proc(dl: ^Draw_List, app: ^App_State, pane_r: Rect, th: 
 		g_rset.item_r = Rect{x + 6, iy, w - 12, 28}
 		ih := is_top && rect_contains(g_rset.item_r, mx, my)
 		if ih do draw_rect(dl, g_rset.item_r, th.hover_fill, 8.0)
-		draw_text_ellipsized(dl, rtr(loc, .Remove), x + 16, g_rset.item_r, w - 24, 13.0, rgba_hex(0xEF4444), .Regular)
+		draw_text_ellipsized(dl, rtr(loc, .Remove), x + 16, g_rset.item_r, w - 24, 13.0, skin_danger(), .Regular)
 	}
 
 	// Accounts popover: assign Claude, Codex, and Gemini logins for this host.

@@ -96,6 +96,7 @@ composer_rest_draw :: proc(dl: ^Draw_List, app: ^App_State, pi, ai: int, live: ^
 		perm_icon_w = PERM_CTRL_ICON_W,
 		chip_h      = 22,
 	})
-	draw_context_meter(dl, out.meter, live, th, -1e6, -1e6, true)
-	perm_ui_draw_control(dl, app, out.perm, out.perm_mode == .Icon, live, spec.provider, th, -1e6, -1e6, true)
+	row_th := skin_footer_theme(th, mode_r) // skin_blades.odin
+	draw_context_meter(dl, out.meter, live, &row_th, -1e6, -1e6, true)
+	perm_ui_draw_control(dl, app, out.perm, out.perm_mode == .Icon, live, spec.provider, &row_th, -1e6, -1e6, true)
 }

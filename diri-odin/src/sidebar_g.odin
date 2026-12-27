@@ -2008,6 +2008,8 @@ sbg_draw_row :: proc(dl: ^Draw_List, r: Rect, idx: int, m: Sbg_Row_Meta, act: Re
 		draw_rect(dl, r, sbsel_tint(th, sel), rad) // sidebar_select.odin: in the selection
 	} else if sel {
 		if !skin_draw_selection_row(dl, r, rad, th) do draw_rect(dl, r, th.active_fill, rad)
+	} else {
+		skin_draw_row_rule(dl, r.x, r.y + r.h, r.w, th) // skin_blades.odin
 	}
 	sel_classic := sel && lifted < 0.01 && skin_has_classic_selection(th)
 	sel_invert := sel_classic && skin_selection_is_dark_bg(th)

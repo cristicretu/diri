@@ -739,7 +739,7 @@ fv_draw_tree_row :: proc(dl: ^Draw_List, th: ^Theme, r: Rect, depth: i32, name, 
 			ab, db: [16]u8
 			if del > 0 {
 				ds := fmt.bprintf(db[:], "-%d", del)
-				draw_text_right(dl, ds, Rect{rr.x, r.y, right - rr.x, r.h}, 0, 11, sel_gloss ? Color{1, 0.82, 0.82, 1} : rgba_hex(0xEF4444), .Mono)
+				draw_text_right(dl, ds, Rect{rr.x, r.y, right - rr.x, r.h}, 0, 11, sel_gloss ? Color{1, 0.82, 0.82, 1} : skin_danger(), .Mono)
 				right -= measure_text(ds, 11, .Mono) + 5
 			}
 			if add > 0 {

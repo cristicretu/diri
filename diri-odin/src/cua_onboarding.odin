@@ -1214,7 +1214,7 @@ cua_onboarding_draw :: proc(app: ^App_State, dl: ^Draw_List, width, height, sc: 
 		y += draw_text_wrapped(dl, ob_t(loc, body_k), x, y, w, 13.5, 20.0, th.text_secondary, .Regular)
 		if ob.err_len > 0 {
 			y += 12.0
-			y += draw_text_wrapped(dl, string(ob.err_buf[:ob.err_len]), x, y, w, 12.5, 18.0, rgba_hex(0xEF4444), .Regular)
+			y += draw_text_wrapped(dl, string(ob.err_buf[:ob.err_len]), x, y, w, 12.5, 18.0, skin_danger(), .Regular)
 		}
 		primary_lbl = ob.moving ? ob_t(loc, .Moving) : ob_t(loc, .Move_Primary)
 		primary_disabled = ob.moving

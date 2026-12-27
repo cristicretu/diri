@@ -296,7 +296,7 @@ cua_rec_draw_inline_card :: proc(
 	dot_col := th.text_muted
 	if m != nil && m.valid {
 		if m.failed > 0 {
-			dot_col = rgba_hex(0xEF4444)
+			dot_col = skin_danger()
 		} else if m.passed > 0 {
 			dot_col = rgba_hex(0x22C55E)
 		}
@@ -308,7 +308,7 @@ cua_rec_draw_inline_card :: proc(
 		dur_s := cua_rec_fmt_ms(m.duration_ms)
 		if m.failed > 0 {
 			right_txt = fmt.tprintf("%d failed · %s", m.failed, dur_s)
-			right_col = rgba_hex(0xEF4444)
+			right_col = skin_danger()
 		} else if m.passed > 0 {
 			right_txt = fmt.tprintf("%d passed · %s", m.passed, dur_s)
 			right_col = rgba_hex(0x22C55E)
@@ -344,7 +344,7 @@ cua_rec_draw_inline_card :: proc(
 		for &ch in m.chapters {
 			frac := clamp(f32((ch.end_ms - ch.start_ms) / m.duration_ms), 0.02, 1.0)
 			sw := max(4.0, avail * frac)
-			col := ch.status == "failed" ? rgba_hex(0xEF4444) : (ch.status == "passed" ? rgba_hex(0x22C55E) : Color{0.6, 0.6, 0.65, 0.9})
+			col := ch.status == "failed" ? skin_danger() : (ch.status == "passed" ? rgba_hex(0x22C55E) : Color{0.6, 0.6, 0.65, 0.9})
 			draw_rect(dl, Rect{cx, by, min(sw, bx + bw - cx), 3.0}, col, 1.5)
 			cx += sw + gap
 			if cx >= bx + bw do break
@@ -678,7 +678,7 @@ cua_rec_modal_draw :: proc(
 				fill_col = rgba_hex(0x22C55E)
 			} else if ch.status == "failed" {
 				base_col = Color{0.94, 0.27, 0.27, shov ? 0.45 : 0.28}
-				fill_col = rgba_hex(0xEF4444)
+				fill_col = skin_danger()
 			}
 			bar_h: f32 = shov ? 8.0 : 6.0
 			bar_y := scrub_y + (6.0 - bar_h) * 0.5
@@ -707,7 +707,7 @@ cua_rec_modal_draw :: proc(
 	thumb_ring := th.border_strong
 	if active_ch >= 0 && active_ch < len(m.chapters) {
 		switch m.chapters[active_ch].status {
-		case "failed": thumb_ring = rgba_hex(0xEF4444)
+		case "failed": thumb_ring = skin_danger()
 		case "passed": thumb_ring = rgba_hex(0x22C55E)
 		}
 	}
@@ -793,9 +793,9 @@ cua_rec_modal_draw :: proc(
 		draw_text_ellipsized(dl, p_lbl, sx + 11, Rect{sx + 11, sy, p_max, 16}, p_max, 12.0, rgba_hex(0x22C55E), .Medium)
 		px2 := sx + 11 + measure_text(p_lbl, 12.0, .Medium) + 12.0
 		f_max := max(40.0, sx + sw - (px2 + 11))
-		draw_rect(dl, Rect{px2, sy + 5, 6, 6}, m.failed > 0 ? rgba_hex(0xEF4444) : th.text_muted, 3.0)
+		draw_rect(dl, Rect{px2, sy + 5, 6, 6}, m.failed > 0 ? skin_danger() : th.text_muted, 3.0)
 		f_lbl := fmt.tprintf("%d failed", m.failed)
-		draw_text_ellipsized(dl, f_lbl, px2 + 11, Rect{px2 + 11, sy, f_max, 16}, f_max, 12.0, m.failed > 0 ? rgba_hex(0xEF4444) : th.text_muted, .Medium)
+		draw_text_ellipsized(dl, f_lbl, px2 + 11, Rect{px2 + 11, sy, f_max, 16}, f_max, 12.0, m.failed > 0 ? skin_danger() : th.text_muted, .Medium)
 		sy += 24.0
 	}
 
@@ -815,11 +815,11 @@ cua_rec_modal_draw :: proc(
 		ch_hov := is_top && rect_contains(u.sidebar_r, mx, my) && rect_contains(ch_r, mx, my)
 		if is_act {
 			draw_rect(dl, ch_r, th.active_fill, 7.0)
-			draw_rect(dl, Rect{ch_r.x, ch_r.y + 5, 2.5, ch_r.h - 10}, ch.status == "failed" ? rgba_hex(0xEF4444) : rgba_hex(0x22C55E), 1.25)
+			draw_rect(dl, Rect{ch_r.x, ch_r.y + 5, 2.5, ch_r.h - 10}, ch.status == "failed" ? skin_danger() : rgba_hex(0x22C55E), 1.25)
 		} else if ch_hov {
 			draw_rect(dl, ch_r, th.hover_fill, 7.0)
 		}
-		icol := ch.status == "failed" ? rgba_hex(0xEF4444) : (ch.status == "passed" ? rgba_hex(0x22C55E) : th.text_muted)
+		icol := ch.status == "failed" ? skin_danger() : (ch.status == "passed" ? rgba_hex(0x22C55E) : th.text_muted)
 		if ch.status == "failed" {
 			draw_ui_icon(dl, .X_Close, sx + 5, sy + 14, 10.5, icol)
 		} else if ch.status == "passed" {
@@ -842,7 +842,7 @@ cua_rec_modal_draw :: proc(
 			ck_r := Rect{sx + 8, sy, sw - 4, 24}
 			ck_hov := is_top && rect_contains(u.sidebar_r, mx, my) && rect_contains(ck_r, mx, my)
 			if ck_hov do draw_rect(dl, ck_r, th.hover_fill, 6.0)
-			dcol := ck.status == "failed" ? rgba_hex(0xEF4444) : (ck.status == "passed" ? rgba_hex(0x22C55E) : th.text_muted)
+			dcol := ck.status == "failed" ? skin_danger() : (ck.status == "passed" ? rgba_hex(0x22C55E) : th.text_muted)
 			draw_rect(dl, Rect{sx + 14, sy + 9, 6, 6}, dcol, 3.0)
 			draw_text_ellipsized(dl, ck.label, sx + 25, ck_r, max(40.0, sw - 28), 11.5, th.text_muted, .Regular)
 			if u.item_n < len(u.item_hits) {

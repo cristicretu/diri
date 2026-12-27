@@ -610,13 +610,14 @@ compute_shell_layout :: proc(width, height: f32, side: Sidebar_Side, want_sb_w: 
 	side_t := side_t_in >= 0 ? clamp(side_t_in, 0.0, 1.0) : (side == .Right ? f32(1.0) : f32(0.0))
 
 	fw := skin_window_frame_px() // 6pt real translucent Aero Glass outer border on Win7; 0 otherwise
-	inner_w := max(0, width - fw * 2)
+	fl, fr := fw + skin_frame_left(width), fw + skin_frame_right(width) // skin_blades.odin
+	inner_w := max(0, width - fl - fr)
 	inner_h := max(0, height - fw)
 
 	vis_w := full_sb_w * open_t
 	main_w := max(0, inner_w - vis_w)
-	sb_clip_x := fw + side_t * main_w
-	main_x := fw + (1.0 - side_t) * vis_w
+	sb_clip_x := fl + side_t * main_w
+	main_x := fl + (1.0 - side_t) * vis_w
 
 	// Fixed-width content slides cleanly under clip (ZERO text squishing!)
 	left_slide_x := sb_clip_x - (1.0 - open_t) * full_sb_w
@@ -4174,6 +4175,9 @@ draw_sidebar_contents :: proc(
 	ad_draw_grains(dl, sg, app, th, sm) // archive_dissolve.odin: grains falling into the Closed count
 
 	// Footer: [Today · $XX.XX · X.XM]   [Settings gear] (No placeholder name, no dark mode toggle!)
+	list_th := th // what floats over the list keeps the list's ink
+	foot_th := skin_footer_theme(th, sg.footer_r) // skin_blades.odin
+	th := &foot_th
 	_ = skin_draw_groove(dl, sg.footer_r.x + 8.0, sg.footer_r.y, max(0, sg.footer_r.w - 16.0), th)
 	u_open := behavior_is_open(&app.beh, ID_USAGE_POPOVER)
 	u_hov := !blocked && rect_contains(sg.usage_r, mx, my)
@@ -4200,8 +4204,8 @@ draw_sidebar_contents :: proc(
 		if set_hov do draw_rect(dl, sg.settings_r, th.hover_fill, 14.0)
 	}
 	draw_gear_icon(dl, sg.settings_r.x + 14, sg.settings_r.y + 14, (set_hov || theme_skin(th).button_style != .Flat) ? th.text : th.text_muted)
-	update_note_draw(dl, sg, th, app.locale, mx, my, blocked) // update_ready.odin
-	feature_tips_draw(dl, sg, app.locale, th, mx, my, blocked) // feature_tips.odin
+	update_note_draw(dl, sg, list_th, app.locale, mx, my, blocked) // update_ready.odin
+	feature_tips_draw(dl, sg, app.locale, list_th, mx, my, blocked) // feature_tips.odin
 	tip_clear := !update_note_up() // a tooltip here would cover the note's buttons
 	mem_pressure_draw_icon(dl, app, sg, th, mx, my, blocked, tip_clear) // memory_pressure.odin
 	tip_hov(u_hov && !u_open && tip_clear, sg.usage_r, tr(app.locale, .Tip_Usage))
@@ -4895,7 +4899,7 @@ app_frame :: proc "c" (
 	model_notice := gemini_banner(active_live, comp_r, chat_above_pad, g_app.locale)
 	chat_above_pad += model_notice.pad
 	chat_vp := Rect{chat_sheet.x, sheet.y + hdr_h + 1, chat_sheet.w, max(0, comp_r.y - chat_above_pad - (sheet.y + hdr_h + 1) - 12)}
-	term_vp := Rect{sheet.x, sheet.y + hdr_h + 1, sheet.w, max(0, sheet.h - hdr_h - 1)}
+	term_vp := skin_page_rect(Rect{sheet.x, sheet.y + hdr_h + 1, sheet.w, max(0, sheet.h - hdr_h - 1)}) // skin_blades.odin
 	if active_si >= 0 {
 		sp := &g_app.splits[active_si]
 		if chat_above_pad > 0 {
@@ -4903,7 +4907,7 @@ app_frame :: proc "c" (
 		}
 		chat_vp = g_app.split_vis.pane_vp_rects[sp.focused]
 		pr := g_app.split_vis.pane_rects[sp.focused]
-		term_vp = Rect{pr.x, pr.y + hdr_h + 1, pr.w, max(0, pr.h - hdr_h - 1)}
+		term_vp = skin_page_rect(Rect{pr.x, pr.y + hdr_h + 1, pr.w, max(0, pr.h - hdr_h - 1)})
 	}
 	if term_vp.w >= 40 && term_vp.h >= 30 do g_app.last_term_vp = term_vp
 
@@ -5539,7 +5543,7 @@ app_frame :: proc "c" (
 					for pi in 0 ..< sp.pane_count {
 						ai := sp.panes[pi]
 						pr := g_app.split_vis.pane_rects[pi]
-						p_full := Rect{pr.x, pr.y + hdr_h + 1, pr.w, max(0, pr.h - hdr_h - 1)}
+						p_full := skin_page_rect(Rect{pr.x, pr.y + hdr_h + 1, pr.w, max(0, pr.h - hdr_h - 1)})
 						if ai >= 0 && ai < g_app.agent_count && row_kind(&g_app.agents[ai]) == .Terminal {
 							if rect_contains(p_full, ev.x, ev.y) {
 								if ts := app_term_for_agent(&g_app, ai); ts != nil {
@@ -5613,7 +5617,7 @@ app_frame :: proc "c" (
 						break
 					}
 					if split_is_draft(sp, pi) do continue
-					_ = term_middle_click(app_term_for_agent(&g_app, sp.panes[pi]), Rect{pr.x, pr.y + hdr_h + 1, pr.w, max(0, pr.h - hdr_h - 1)}, ev)
+					_ = term_middle_click(app_term_for_agent(&g_app, sp.panes[pi]), skin_page_rect(Rect{pr.x, pr.y + hdr_h + 1, pr.w, max(0, pr.h - hdr_h - 1)}), ev)
 				}
 			} else if active_is_term {
 				_ = term_middle_click(app_term_for_agent(&g_app, g_app.active_agent), term_vp, ev)
@@ -6505,6 +6509,7 @@ app_frame :: proc "c" (
 				continue
 			}
 
+			if blades_mouse_down(&g_app, width, height, ev.x, ev.y) do continue // skin_blades.odin
 			if update_note_mouse_down(&g_app, sb_interactive, ev.x, ev.y) do continue // update_ready.odin
 			if feature_tips_mouse_down(&g_app, sb_interactive, ev.x, ev.y) do continue // feature_tips.odin
 			if first_line_mouse_down(&g_app, ev.x, ev.y) do continue // welcome_arrive.odin: sources, backup, theme after a first run
@@ -7198,7 +7203,7 @@ app_frame :: proc "c" (
 		g_app.split_vis.pane_vp_rects[sp.focused].h = max(0, g_app.split_vis.pane_vp_rects[sp.focused].h - notice_pad)
 		chat_vp = g_app.split_vis.pane_vp_rects[sp.focused]
 		pr := g_app.split_vis.pane_rects[sp.focused]
-		term_vp = Rect{pr.x, pr.y + hdr_h + 1, pr.w, max(0, pr.h - hdr_h - 1)}
+		term_vp = skin_page_rect(Rect{pr.x, pr.y + hdr_h + 1, pr.w, max(0, pr.h - hdr_h - 1)})
 		if term_vp.w >= 40 && term_vp.h >= 30 do g_app.last_term_vp = term_vp
 
 		// Pre-measure every split chat pane's exact height & scroll ONLY on tab switch, initial frame,
@@ -7241,7 +7246,7 @@ app_frame :: proc "c" (
 		if !is_home do ap_card_pad += fam_line_pad(&g_app, active_live) // family_line.odin
 		if !is_home do ap_card_pad += todo_dock_pad(active_live) // agent_events_ui.odin
 		chat_vp = Rect{chat_sheet.x, sheet.y + hdr_h + 1, chat_sheet.w, max(0, comp_r.y - ap_card_pad - (sheet.y + hdr_h + 1) - 12)}
-		term_vp = Rect{sheet.x, sheet.y + hdr_h + 1, sheet.w, max(0, sheet.h - hdr_h - 1)}
+		term_vp = skin_page_rect(Rect{sheet.x, sheet.y + hdr_h + 1, sheet.w, max(0, sheet.h - hdr_h - 1)})
 		if term_vp.w >= 40 && term_vp.h >= 30 do g_app.last_term_vp = term_vp
 
 		// Pre-measure active single-pane chat height ONLY on tab switch, initial frame, or width change
@@ -7408,6 +7413,7 @@ app_frame :: proc "c" (
 	home_send_frame_begin() // home_send.odin
 	drawn_hits_begin(&g_app, active_si, width, height) // drawn_hits.odin
 	_ = skin_draw_chrome_backdrop(&dl, Rect{0, 0, width, height}, &th) // extensible OS skin window chrome
+	skin_draw_frame(&dl, &g_app, width, height, &th, blocked ? -1e6 : mx, my) // skin_blades.odin
 	theme_grain_draw(&dl, &th, width, height) // under everything: the window background's grain
 	seam_hov := !blocked && g_app.sidebar_open && rect_contains(lay.resize_seam_r, mx, my)
 	split_seam_hov := -1
@@ -7455,7 +7461,11 @@ app_frame :: proc "c" (
 		ambient_anim |= sb_aa
 		if sp := theme_skin(&th); sp.chrome_material != .Flat && sp.flush_sheet {
 			div_x := g_app.sidebar_side == .Left ? lay.sidebar_clip_r.x + lay.sidebar_clip_r.w - 1.0 : lay.sidebar_clip_r.x
-			if sp.chrome_material == .Classic_Bevel {
+			if sp.chrome_material == .Blades {
+				sel_r: Rect
+				for row in pinned_sg.rows[:pinned_sg.row_count] do if row.kind == .Agent && row.agent_idx == g_app.active_agent && g_app.active_agent >= 0 do sel_r = row.r
+				blades_draw_rail(&dl, div_x, shell_top_y() + hdr_h + 8.0, height - sp.footer_band - 14.0, sel_r, &th)
+			} else if sp.chrome_material == .Classic_Bevel {
 				// Sunken 2px left bevel lip (#808080 outer + #000000 inner) matching the top lip of the white content well
 				div_y := shell_top_y() + hdr_h - 2.0
 				draw_rect(&dl, Rect{div_x - 1.0, div_y, 1.0, max(0, height - div_y)}, sp.bevel_lo_inner)
@@ -7540,6 +7550,8 @@ app_frame :: proc "c" (
 				bc_right := split_title_right(vis, sp, pr, sheet, vis.corner_r)
 				defer split_draw_title_end(&dl, &g_app, active_si, pi, sheet, hdr_h, &th, mx, my, blocked)
 				p_body := split_body_rect(vis, pi, hdr_h) // at the width it keeps while the pane moves
+				page_th := p_is_chat ? th : skin_page_theme(&th) // skin_blades.odin
+				if !p_is_chat do skin_draw_page(&dl, p_body, &th)
 				if !p_is_chat {
 					_ = skin_draw_titlebar_band(&dl, Rect{pr.x, pr.y, pr.w, hdr_h}, &th, pr.x <= sheet.x + 1.0, pr.x + pr.w >= sheet.x + sheet.w - 1.0)
 					if is_foc && ws_btn_on {
@@ -7557,7 +7569,7 @@ app_frame :: proc "c" (
 					p_br_vp := p_body
 					bt := app_browser_for_agent(&g_app, ai)
 					p_away := browser_obscured || pd.on || annot_covers(bt) // moving: a picture of the page goes with the pane
-					b_geom, b_anim := draw_browser_toolbar(&dl, p_br_vp, bt, is_foc && !blocked, &th, g_app.size_tier, mx, my, blocked, dt, out_ime_rect)
+					b_geom, b_anim := draw_browser_toolbar(&dl, p_br_vp, bt, is_foc && !blocked, &page_th, g_app.size_tier, mx, my, blocked, dt, out_ime_rect)
 					anim |= b_anim
 					if is_foc do g_app.browser_tb_geom = b_geom
 					page_r := (bt != nil && bt.vp_preset != .Fill) ? b_geom.page_r : sheet_page_rect(b_geom.webview_r, sheet, width, height) // sheet_edge.odin
@@ -7572,7 +7584,7 @@ app_frame :: proc "c" (
 						}
 					} else if bt != nil && browser_tab_shows_page(bt) && p_away && page_r.w > 16.0 && page_r.h > 16.0 {
 						shown := browser_present_obscured(&dl, bt.native_slot, page_r, page_bl, page_br, &vis_browser_slots, &vis_browser_n)
-						anim |= annot_draw(&dl, bt, page_r, shown, &th, mx, my, blocked, out_ime_rect) // browser_annotate.odin
+						anim |= annot_draw(&dl, bt, page_r, shown, &page_th, mx, my, blocked, out_ime_rect) // browser_annotate.odin
 					}
 					continue
 				}
@@ -7581,7 +7593,7 @@ app_frame :: proc "c" (
 				if row_kind(pa) == .Phone {
 					p_ph_vp := p_body
 					if pp := app_phone_for_agent(&g_app, ai); pp != nil {
-						anim |= draw_phone_pane(&dl, p_ph_vp, pp, is_foc && !blocked, &th, g_app.size_tier, mx, my, blocked, g_app.elapsed_sec)
+						anim |= draw_phone_pane(&dl, p_ph_vp, pp, is_foc && !blocked, &page_th, g_app.size_tier, mx, my, blocked, g_app.elapsed_sec)
 					}
 					continue
 				}
@@ -7590,7 +7602,7 @@ app_frame :: proc "c" (
 				if row_kind(pa) == .Note {
 					p_note_vp := p_body
 					if ed := app_note_for_agent(&g_app, ai); ed != nil {
-						n_anim, n_cur := draw_note_editor(&dl, ed, p_note_vp, &th, sm, mx, my, blocked, is_foc && !blocked, dt, is_foc ? out_ime_rect : nil)
+						n_anim, n_cur := draw_note_editor(&dl, ed, p_note_vp, &page_th, sm, mx, my, blocked, is_foc && !blocked, dt, is_foc ? out_ime_rect : nil)
 						anim |= n_anim
 						if is_foc do g_app.note_cursor = n_cur
 					}
@@ -7599,25 +7611,25 @@ app_frame :: proc "c" (
 
 				if row_kind(pa) == .Diff {
 					p_diff_vp := p_body
-					anim |= diff_view_draw(&dl, &th, &g_app, p_diff_vp, mx, my, is_foc, blocked, dt, is_foc ? out_ime_rect : nil)
+					anim |= diff_view_draw(&dl, &page_th, &g_app, p_diff_vp, mx, my, is_foc, blocked, dt, is_foc ? out_ime_rect : nil)
 					continue
 				}
 
 				if row_kind(pa) == .Plugin {
 					p_plug_vp := p_body
-					anim |= plugin_tab_draw(&dl, &g_app, ai, p_plug_vp, &th, mx, my, !blocked, is_foc && !blocked, dt, is_foc ? out_ime_rect : nil)
+					anim |= plugin_tab_draw(&dl, &g_app, ai, p_plug_vp, &page_th, mx, my, !blocked, is_foc && !blocked, dt, is_foc ? out_ime_rect : nil)
 					continue
 				}
 
 				// Terminal pane: full-height interactive VT100/xterm/OSC grid (no chat composer!)
 				if row_kind(pa) == .Terminal {
 					p_term_vp := p_body
-					p_grid := dup_resume_pane(&dl, &g_app, ai, p_term_vp, &th) // dup_resume.odin
+					p_grid := dup_resume_pane(&dl, &g_app, ai, p_term_vp, &page_th) // dup_resume.odin
 					p_mx := !blocked ? mx : f32(-1e9)
 					p_my := !blocked ? my : f32(-1e9)
 					g_term_draw_keep_size = split_holds_size(vis, pi)
 					defer g_term_draw_keep_size = false
-					anim |= draw_terminal_pane(&dl, app_term_for_agent(&g_app, ai), p_grid, is_foc && !blocked, &th, g_app.elapsed_sec, is_foc ? out_ime_rect : nil, p_mx, p_my)
+					anim |= draw_terminal_pane(&dl, app_term_for_agent(&g_app, ai), p_grid, is_foc && !blocked, &page_th, g_app.elapsed_sec, is_foc ? out_ime_rect : nil, p_mx, p_my)
 					continue
 				}
 
@@ -7738,7 +7750,7 @@ app_frame :: proc "c" (
 					tray_y := min(p_comp.y - 8.0, p_vp.y + p_vp.h)
 					tray_r := Rect{pr.x, tray_y, pr.w, max(0, pr.y + pr.h - tray_y)}
 					_ = skin_draw_chrome_backdrop(&dl, tray_r, &th)
-					draw_rect(&dl, Rect{tray_r.x, tray_r.y, tray_r.w, 1.0}, sp_sk.divider)
+					if sp_sk.chrome_material != .Blades do draw_rect(&dl, Rect{tray_r.x, tray_r.y, tray_r.w, 1.0}, sp_sk.divider)
 				}
 				if is_foc {
 					if p_live != nil { // what stands over the box, like the single chat's
@@ -7829,9 +7841,11 @@ app_frame :: proc "c" (
 			if active_si >= 0 do col_x, col_w, home_top_y, comp_h, comp_r, lg = split_draft_home_layout(&g_app, active_si, hdr_h)
 			if is_home && active_si < 0 do xm_sky(&dl, chat_sheet, comp_r, &th, dt) // christmas.odin
 
+			page_th := skin_page_theme(&th) // skin_blades.odin
+			if active_is_browser || active_is_phone || active_is_note || active_is_diff || active_is_plugin || active_is_term do skin_draw_page(&dl, term_vp, &th)
 			if active_is_browser {
 				bt := app_browser_for_agent(&g_app, g_app.active_agent)
-				b_geom, b_anim := draw_browser_toolbar(&dl, term_vp, bt, !blocked, &th, g_app.size_tier, mx, my, blocked, dt, out_ime_rect)
+				b_geom, b_anim := draw_browser_toolbar(&dl, term_vp, bt, !blocked, &page_th, g_app.size_tier, mx, my, blocked, dt, out_ime_rect)
 				anim |= b_anim
 				g_app.browser_tb_geom = b_geom
 				page_r := (bt != nil && bt.vp_preset != .Fill) ? b_geom.page_r : sheet_page_rect(b_geom.webview_r, sheet, width, height) // sheet_edge.odin
@@ -7847,27 +7861,27 @@ app_frame :: proc "c" (
 					}
 				} else if bt != nil && browser_tab_shows_page(bt) && p_away && page_r.w > 16.0 && page_r.h > 16.0 {
 					shown := browser_present_obscured(&dl, bt.native_slot, page_r, page_bl, page_br, &vis_browser_slots, &vis_browser_n)
-					anim |= annot_draw(&dl, bt, page_r, shown, &th, mx, my, blocked, out_ime_rect) // browser_annotate.odin
+					anim |= annot_draw(&dl, bt, page_r, shown, &page_th, mx, my, blocked, out_ime_rect) // browser_annotate.odin
 				}
 			} else if active_is_phone {
 				if pp := app_phone_for_agent(&g_app, g_app.active_agent); pp != nil {
-					anim |= draw_phone_pane(&dl, term_vp, pp, !blocked, &th, g_app.size_tier, mx, my, blocked, g_app.elapsed_sec)
+					anim |= draw_phone_pane(&dl, term_vp, pp, !blocked, &page_th, g_app.size_tier, mx, my, blocked, g_app.elapsed_sec)
 				}
 			} else if active_is_note {
 				if ed := app_note_for_agent(&g_app, g_app.active_agent); ed != nil {
-					n_anim, n_cur := draw_note_editor(&dl, ed, term_vp, &th, sm, mx, my, blocked, !blocked, dt, out_ime_rect)
+					n_anim, n_cur := draw_note_editor(&dl, ed, term_vp, &page_th, sm, mx, my, blocked, !blocked, dt, out_ime_rect)
 					anim |= n_anim
 					g_app.note_cursor = n_cur
 				}
 			} else if active_is_diff {
-				anim |= diff_view_draw(&dl, &th, &g_app, term_vp, mx, my, true, blocked, dt, out_ime_rect)
+				anim |= diff_view_draw(&dl, &page_th, &g_app, term_vp, mx, my, true, blocked, dt, out_ime_rect)
 			} else if active_is_plugin {
-				anim |= plugin_tab_draw(&dl, &g_app, g_app.active_agent, term_vp, &th, mx, my, !blocked, !blocked, dt, out_ime_rect)
+				anim |= plugin_tab_draw(&dl, &g_app, g_app.active_agent, term_vp, &page_th, mx, my, !blocked, !blocked, dt, out_ime_rect)
 			} else if active_is_term {
-				t_grid := dup_resume_pane(&dl, &g_app, g_app.active_agent, term_vp, &th) // dup_resume.odin
+				t_grid := dup_resume_pane(&dl, &g_app, g_app.active_agent, term_vp, &page_th) // dup_resume.odin
 				t_mx := !blocked ? mx : f32(-1e9)
 				t_my := !blocked ? my : f32(-1e9)
-				anim |= draw_terminal_pane(&dl, app_term_for_agent(&g_app, g_app.active_agent), t_grid, !blocked, &th, g_app.elapsed_sec, out_ime_rect, t_mx, t_my)
+				anim |= draw_terminal_pane(&dl, app_term_for_agent(&g_app, g_app.active_agent), t_grid, !blocked, &page_th, g_app.elapsed_sec, out_ime_rect, t_mx, t_my)
 			} else {
 			home_send_mark_lo(&dl) // the home that fades when its prompt is sent, the conversation that comes in (home_send.odin)
 			if is_home {
@@ -8043,7 +8057,7 @@ app_frame :: proc "c" (
 				tray_y := min(comp_r.y, comp_stack_top) - 12.0
 				tray_r := Rect{chat_sheet.x, tray_y, chat_sheet.w, max(0, sheet.y + sheet.h - tray_y)}
 				_ = skin_draw_chrome_backdrop(&dl, tray_r, &th)
-				draw_rect(&dl, Rect{tray_r.x, tray_r.y, tray_r.w, 1.0}, theme_skin(&th).divider)
+				if !skin_is_blades(&th) do draw_rect(&dl, Rect{tray_r.x, tray_r.y, tray_r.w, 1.0}, theme_skin(&th).divider)
 			}
 
 			// Inline Provenance Taint Pending Approval Card docked cleanly above composer!
@@ -8205,6 +8219,7 @@ app_frame :: proc "c" (
 			vis_browser_n = 0
 		}
 		canvas_draw_over(&dl, &g_app, &th, blocked)
+		skin_draw_frame_right(&dl, width, height, &th) // skin_blades.odin
 		anim |= canvas_still_moving() // canvas_menu.odin: a tile that left during this frame's layout fades from the next
 	}
 
@@ -8222,7 +8237,7 @@ app_frame :: proc "c" (
 			// Match exact 12pt icon weight & pixel center of the adjacent Win95 titlebar buttons
 			draw_ui_icon(&dl, g_app.sidebar_side == .Right ? .Layout_Right : .Layout_Left, sb_btn_r.x + sb_btn_r.w * 0.5, sb_btn_r.y + sb_btn_r.h * 0.5, 12.0, rgba_hex(0x000000))
 		} else {
-			draw_sidebar_icon(&dl, sb_toggle_r.x + 14, sb_toggle_r.y + 14, t_hov ? th.text : th.text_muted, g_app.sidebar_side == .Right)
+			draw_sidebar_icon(&dl, sb_toggle_r.x + 14, sb_toggle_r.y + 14, skin_titlebar_fg(&th, t_hov ? th.text : th.text_muted), g_app.sidebar_side == .Right)
 		}
 		glass_overlay_end(&dl, sb_t_tok)
 	}
@@ -8345,7 +8360,7 @@ app_frame :: proc "c" (
 				ai := sp.panes[pi]
 				if ai >= 0 && ai < g_app.agent_count && row_kind(&g_app.agents[ai]) == .Terminal {
 					pr := g_app.split_vis.pane_rects[pi]
-					p_term_vp := Rect{pr.x, pr.y + hdr_h + 1, pr.w, max(0, pr.h - hdr_h - 1)}
+					p_term_vp := skin_page_rect(Rect{pr.x, pr.y + hdr_h + 1, pr.w, max(0, pr.h - hdr_h - 1)})
 					if rect_contains(p_term_vp, mx, my) {
 						term_hov = true
 						if ts := app_term_for_agent(&g_app, ai); ts != nil {
@@ -8808,9 +8823,9 @@ app_frame :: proc "c" (
 				}
 				tcol := th.text_secondary
 				if rov && skin_has_classic_selection(&th) {
-					tcol = item.destructive && !skin_selection_is_dark_bg(&th) ? Color{0.78, 0.16, 0.16, 1.0} : skin_selection_fg(&th, true, th.text)
+					tcol = item.destructive && !skin_selection_is_dark_bg(&th) ? skin_danger(0xC72929) : skin_selection_fg(&th, true, th.text)
 				} else if item.destructive {
-					tcol = Color{0.92, 0.38, 0.38, 1.0}
+					tcol = skin_danger(0xEB6161)
 				} else if rov {
 					tcol = th.text
 				}

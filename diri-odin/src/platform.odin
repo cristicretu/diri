@@ -294,6 +294,7 @@ when NATIVE_PLATFORM {
 		diri_os_set_terminal_font :: proc(family: cstring) ---
 		diri_os_set_code_font :: proc(family: cstring) ---
 		diri_os_set_ui_font :: proc(family: cstring) ---
+		diri_os_add_ui_font :: proc(data: rawptr, len: i32) -> bool ---
 		diri_os_set_custom_traffic_lights :: proc(custom: bool) ---
 		diri_os_set_hide_traffic_lights   :: proc(hide: bool) ---
 		diri_os_window_caption_action     :: proc(action: i32) ---

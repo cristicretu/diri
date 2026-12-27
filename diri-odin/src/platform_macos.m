@@ -352,12 +352,71 @@ static CTFontDescriptorRef load_font_desc_from_path(const char *path) {
     return out;
 }
 
+// Fonts that came with a skin (diri_os_add_ui_font): looked up before the installed ones.
+typedef struct { char family[128]; bool bold; CTFontDescriptorRef desc; } Skin_Font;
+#define SKIN_FONT_CAP 16
+static Skin_Font g_skin_fonts[SKIN_FONT_CAP];
+static int g_skin_font_n = 0;
+static os_unfair_lock g_skin_font_lock = OS_UNFAIR_LOCK_INIT;
+
+static CTFontDescriptorRef skin_font_copy(const char *family, bool bold) {
+    CTFontDescriptorRef out = NULL;
+    os_unfair_lock_lock(&g_skin_font_lock);
+    for (int i = 0; i < g_skin_font_n; i++) {
+        if (strcasecmp(g_skin_fonts[i].family, family) != 0) continue;
+        if (!out || g_skin_fonts[i].bold == bold) out = g_skin_fonts[i].desc;
+    }
+    if (out) CFRetain(out);
+    os_unfair_lock_unlock(&g_skin_font_lock);
+    return out;
+}
+
+bool diri_os_add_ui_font(const void *data, int32_t len) {
+    if (!data || len <= 0) return false;
+    CFDataRef bytes = CFDataCreate(NULL, data, len);
+    CTFontDescriptorRef desc = bytes ? CTFontManagerCreateFontDescriptorFromData(bytes) : NULL;
+    if (bytes) CFRelease(bytes);
+    if (!desc) return false;
+    CFStringRef fam = CTFontDescriptorCopyAttribute(desc, kCTFontFamilyNameAttribute);
+    CTFontRef probe = CTFontCreateWithFontDescriptor(desc, 12.0, NULL);
+    Skin_Font f = { .bold = probe && (CTFontGetSymbolicTraits(probe) & kCTFontTraitBold) != 0, .desc = desc };
+    bool ok = fam && CFStringGetCString(fam, f.family, sizeof f.family, kCFStringEncodingUTF8);
+    if (probe) CFRelease(probe);
+    if (fam) CFRelease(fam);
+    if (ok) {
+        os_unfair_lock_lock(&g_skin_font_lock);
+        int at = 0;
+        while (at < g_skin_font_n && (strcasecmp(g_skin_fonts[at].family, f.family) != 0 || g_skin_fonts[at].bold != f.bold)) at++;
+        ok = at < SKIN_FONT_CAP;
+        if (ok) {
+            if (at == g_skin_font_n) g_skin_font_n++;
+            else CFRelease(g_skin_fonts[at].desc);
+            g_skin_fonts[at] = f;
+        }
+        os_unfair_lock_unlock(&g_skin_font_lock);
+    }
+    if (!ok) CFRelease(desc);
+    return ok;
+}
+
 static CTFontRef make_ui_ct_font_family(float size_pt, int32_t style, const char *ui_family) { // styles 0, 1, 2, 4, 5, 8, 9; any thread
     if (ui_family && ui_family[0] != '\0') {
-        NSString *fam = [NSString stringWithUTF8String:ui_family];
         bool bold = (style == 2 || style == 5 || style == 8);
         bool ital = (style == 4 || style == 5);
+        NSString *fam = nil;
         NSFont *nf = nil;
+        // `ui_font` can list families, best first: the first one that came with a skin or is installed.
+        for (NSString *part in [[NSString stringWithUTF8String:ui_family] componentsSeparatedByString:@","]) {
+            fam = [part stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet];
+            CTFontDescriptorRef own = skin_font_copy(fam.UTF8String, bold);
+            if (own) {
+                CGAffineTransform oblique = CGAffineTransformMake(1.0, 0.0, 0.20, 1.0, 0.0, 0.0);
+                CTFontRef ct = CTFontCreateWithFontDescriptor(own, (CGFloat)size_pt, ital ? &oblique : NULL);
+                CFRelease(own);
+                if (ct) return ct;
+            }
+            if ([[NSFontManager sharedFontManager] availableMembersOfFontFamily:fam].count > 0) break;
+        }
         if ([fam isEqualToString:@"Lucida Grande"]) {
             nf = [NSFont fontWithName:(bold ? @"LucidaGrande-Bold" : @"LucidaGrande") size:size_pt];
         }

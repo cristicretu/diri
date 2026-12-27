@@ -345,6 +345,9 @@ void diri_os_set_terminal_font(const char *family);
 void diri_os_set_code_font(const char *family);
 // Sets the active OS skin UI font family (UTF-8; empty or NULL restores system UI font).
 void diri_os_set_ui_font(const char *family);
+// Adds a font file (TTF/OTF bytes, copied) that diri_os_set_ui_font can then name by its family, in
+// this process only. Nothing is installed. False when the bytes are no font.
+bool diri_os_add_ui_font(const void *data, int32_t len);
 // Hides native OS traffic lights while keeping hit targets when an OS skin draws custom orbs.
 void diri_os_set_custom_traffic_lights(bool custom);
 // Completely hides native macOS traffic lights (including hit targets) when a skin draws its own caption bar.

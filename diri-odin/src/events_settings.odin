@@ -343,7 +343,7 @@ draw_events_settings_page :: proc(
 		sub_col := th.text_muted
 		switch tone {
 		case .Warn:  sub_col = th.dark ? rgba_hex(0xF59E0B) : rgba_hex(0xB45309)
-		case .Error: sub_col = rgba_hex(0xEF4444)
+		case .Error: sub_col = skin_danger()
 		case .Quiet:
 		}
 		draw_text_ellipsized(dl, sub, tx, Rect{tx, rr.y + 29.0, pw - 28 - right_w, 18.0}, pw - 28 - right_w, 11.5, sub_col, .Regular)
@@ -424,7 +424,7 @@ draw_events_settings_page :: proc(
 				if rh do cursor_pointer = true
 				draw_ff_button(dl, rp_r, rp_lbl, .Ghost, th, .Compact, rh, false, false)
 			} else {
-				draw_text_right(dl, out_lbl, Rect{rr.x, rr.y, rr.w - 10.0, rr.h}, 0, 12.0, failed ? rgba_hex(0xEF4444) : th.text_muted, .Regular)
+				draw_text_right(dl, out_lbl, Rect{rr.x, rr.y, rr.w - 10.0, rr.h}, 0, 12.0, failed ? skin_danger() : th.text_muted, .Regular)
 			}
 			y += 32.0
 		}
@@ -463,7 +463,7 @@ events_draw_menu :: proc(dl: ^Draw_List, ev_ui: ^Events_View_State, snap: ^Event
 		}
 		lbl := events_menu_item_label(it, snap, m.target, loc)
 		danger := it.action == .Delete_Source || it.action == .Delete_Route
-		col := danger ? rgba_hex(0xEF4444) : (ih ? th.text : th.text_secondary)
+		col := danger ? skin_danger() : (ih ? th.text : th.text_secondary)
 		lx := it.r.x + 10.0
 		cy := it.r.y + it.r.h * 0.5
 		#partial switch it.action {
@@ -474,7 +474,7 @@ events_draw_menu :: proc(dl: ^Draw_List, ev_ui: ^Events_View_State, snap: ^Event
 			if st, tone, n := events_kind_status(snap, Event_Source_Kind(it.arg)); n > 0 {
 				lw := measure_text(lbl, 13.0, .Regular)
 				sw := max(0.0, it.r.w - (lx - it.r.x) - lw - 24.0)
-				scol := tone == .Error ? rgba_hex(0xEF4444) : (tone == .Warn ? th.status_waiting : th.text_muted)
+				scol := tone == .Error ? skin_danger() : (tone == .Warn ? th.status_waiting : th.text_muted)
 				sx := it.r.x + it.r.w - 10.0 - min(sw, measure_text(st, 12.0, .Regular))
 				draw_text_ellipsized(dl, st, sx, it.r, sw, 12.0, scol, .Regular)
 			}

@@ -537,6 +537,7 @@ draw_shimmer_text :: proc(dl: ^Draw_List, text: string, x, baseline, pt: f32, ba
 }
 
 wl_counts_colors :: proc(th: ^Theme) -> (green, red: Color) {
+	if c := theme_skin(th).danger; c[3] > 0.01 do return th.status_active, c
 	if th.dark do return rgba_hex(0x6FBF8E), rgba_hex(0xD9787A)
 	return rgba_hex(0x2F8A55), rgba_hex(0xB4474A)
 }

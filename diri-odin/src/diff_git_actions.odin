@@ -1176,7 +1176,7 @@ dga_draw_err :: proc(dl: ^Draw_List, th: ^Theme, txt: string, r: Rect, mx, my: f
 	if xh do draw_rect(dl, g_dga.err_close_r, th.hover_fill, 6)
 	draw_close_icon(dl, g_dga.err_close_r.x + 10, cy, xh ? th.text : th.text_muted)
 	er := Rect{r.x, r.y, max(0, g_dga.err_close_r.x - 6 - r.x), r.h}
-	draw_text_ellipsized(dl, txt, er.x, er, er.w, 12.0, rgba_hex(0xEF4444), .Regular)
+	draw_text_ellipsized(dl, txt, er.x, er, er.w, 12.0, skin_danger(), .Regular)
 	tip(er, txt, "", 9400, blocked)
 }
 

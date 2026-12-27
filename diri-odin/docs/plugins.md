@@ -108,6 +108,33 @@ processes. Enabled skin plugins appear automatically in **Settings > Appearance 
 be toggled on/off in **Settings > Plugins**). `plugins/windows-95-classic` is the built-in reference
 skin plugin.
 
+A skin can bring its own fonts: `"fonts"` lists up to four `.ttf` or `.otf` files in the plugin's folder,
+and `ui_font` names their family. `ui_font` can also list families, best first (`"Convection, Monda"`):
+the first one that came with the skin or is installed is used. Only macOS loads a skin's fonts; elsewhere
+the last family in the list is asked for.
+
+`colors.danger` is the ink for errors and for what removes something. A skin that leaves it out keeps the
+usual red. The same goes for every other key: what is left out has a default.
+
+### Blades
+
+`"chrome": "blades"` (`src/skin_blades.odin`, kind 37 in the shaders) draws one coloured panel across
+the window between silver blades. The blades on the left are the projects: the one on screen is the tab
+in the panel's colour, and a click on another opens its newest session. It goes with
+`blades_gloss` (button), `blades_field` (input), `blades_tube` (progress), `blades_light` (selection) and
+`blades_orb` (traffic).
+
+| Key | What it is |
+|---|---|
+| `metrics.frame_left`, `metrics.frame_right` | Room at the window's sides for the blades. Narrow windows get fewer |
+| `metrics.footer_band` | Height of the band along the bottom, which holds the sidebar's footer and the composer's settings row |
+| `colors.canvas_bg` | The panel |
+| `colors.titlebar_right`, `colors.titlebar_fg` | The header and the footer band, and the ink on them |
+| `colors.chrome_bg` | The silver of the blades |
+| `colors.selection_top` | The light on a selected row |
+
+A terminal, a note, a diff or a web page gets a page of its own on the panel, in `surface_card`'s colour.
+
 ## Tests
 
 `src/plugin_tests.odin` starts real plugin processes. `test_plugin_that_hangs_leaves_the_window_alone`

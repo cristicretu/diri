@@ -133,9 +133,9 @@ toolbar_git_runs :: proc(dl: ^Draw_List, g: Toolbar_Git, x, cy, max_w: f32, th: 
 	}
 	if len(a) > 0 {
 		cx += 8
-		if draw do draw_text_ellipsized(dl, a, cx, box, aw + 2, TOOLBAR_NUM_PT, th.status_active, .Mono)
+		if draw do draw_text_ellipsized(dl, a, cx, box, aw + 2, TOOLBAR_NUM_PT, skin_is_blades(th) ? skin_titlebar_fg(th, th.text) : th.status_active, .Mono)
 		cx += aw + 4
-		if draw do draw_text_ellipsized(dl, d, cx, box, dw + 2, TOOLBAR_NUM_PT, rgba_hex(TOOLBAR_DEL), .Mono)
+		if draw do draw_text_ellipsized(dl, d, cx, box, dw + 2, TOOLBAR_NUM_PT, skin_is_blades(th) ? skin_titlebar_fg(th, th.text) : skin_danger(TOOLBAR_DEL), .Mono)
 		cx += dw
 	}
 	if len(p) > 0 {
@@ -147,7 +147,7 @@ toolbar_git_runs :: proc(dl: ^Draw_List, g: Toolbar_Git, x, cy, max_w: f32, th: 
 			tb_mut := skin_toolbar_has_dark_bg(th) ? Color{tb_sec[0], tb_sec[1], tb_sec[2], 0.82} : th.text_muted
 			dot_col := pr_status_dot_color(g.pr_state, g.pr_checks, g.pr_review, th)
 			draw_rect(dl, Rect{cx, cy - dot_d * 0.5, dot_d, dot_d}, dot_col, dot_d * 0.5)
-			num_col := failing ? rgba_hex(TOOLBAR_DEL) : (active_pr ? tb_sec : tb_mut)
+			num_col := failing && !skin_is_blades(th) ? skin_danger(TOOLBAR_DEL) : (active_pr ? tb_sec : tb_mut)
 			draw_text_ellipsized(dl, p, cx + dot_d + 5.0, box, pw + 3, TOOLBAR_NUM_PT, num_col, .Mono)
 			if g.pr_watch {
 				draw_ui_icon(dl, .Eye, cx + dot_d + 5.0 + pw + 9.0, cy, 11.0, tb_mut)
@@ -196,7 +196,7 @@ toolbar_draw_branch :: proc(dl: ^Draw_List, app: ^App_State, r: Rect, hov, open:
 	cue_w: f32 = len(cue) > 0 ? measure_text(cue, TOOLBAR_NUM_PT, .Mono) + 10.0 : 0
 	git_w := toolbar_git_runs(dl, g, r.x + 10, r.y + r.h * 0.5, max(0, r.w - 20 - cue_w), th, true)
 	if len(cue) > 0 {
-		wcol := (pr.runaway_kind == .Rss || pr.runaway_kind == .Both) ? rgba_hex(0xEF4444) : rgba_hex(0xF59E0B)
+		wcol := (pr.runaway_kind == .Rss || pr.runaway_kind == .Both) ? skin_danger() : rgba_hex(0xF59E0B)
 		cx := r.x + 10 + git_w + 8
 		box := Rect{cx, r.y + r.h * 0.5 - 10, max(0, r.x + r.w - 8 - cx), 20}
 		draw_text_ellipsized(dl, cue, cx, box, box.w, TOOLBAR_NUM_PT, wcol, .Mono)

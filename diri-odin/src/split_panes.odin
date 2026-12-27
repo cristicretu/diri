@@ -46,7 +46,7 @@ split_press_select :: proc(app: ^App_State, si, pi: int, hdr_h: f32, ev: Event) 
 		ts := app_term_for_agent(app, ai)
 		if ts == nil || ts.mouse_tracking != .Off do return
 		pr := app.split_vis.pane_rects[pi]
-		col, row, inside := term_pos_to_cell(ts, Rect{pr.x, pr.y + hdr_h + 1, pr.w, max(0, pr.h - hdr_h - 1)}, ev.x, ev.y)
+		col, row, inside := term_pos_to_cell(ts, skin_page_rect(Rect{pr.x, pr.y + hdr_h + 1, pr.w, max(0, pr.h - hdr_h - 1)}), ev.x, ev.y)
 		if inside do term_select_begin(ts, col, row)
 	}
 }
