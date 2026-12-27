@@ -84,7 +84,9 @@ if (-not $needCua) {
     if ($newer) { $needCua = $true }
 }
 if ($needCua) {
-    $cuaArgs = if ($Release) { @("-Release") } else { @() }
+    # A hashtable: `if` unrolls an array to one string (or $null), and splatting a string passes its letters.
+    $cuaArgs = @{}
+    if ($Release) { $cuaArgs.Release = $true }
     & .\cua\build.ps1 @cuaArgs
     if ($LASTEXITCODE -ne 0) { throw "cua\build.ps1 failed ($LASTEXITCODE)" }
     Remove-Item -Force $cuaStamp -ErrorAction SilentlyContinue
