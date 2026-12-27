@@ -183,6 +183,7 @@ Gemini_Failure_Kind :: enum u8 {
 	Stream_Idle_Timeout,
 	Transport_Error,
 	Transient_Not_Found,
+	Content_Blocked,
 	Api_Error,
 }
 
@@ -473,6 +474,17 @@ gemini_is_transport_error :: proc(text: string) -> bool {
 // session log) and stopReason into a structured failure. Temp-allocated strings.
 gemini_classify_failure_text :: proc(text, stop_reason: string, reached_model: bool, now: i64) -> (f: Gemini_Failure) {
 	if len(text) == 0 && stop_reason != "refusal" do return {}
+
+	// 0. Content safety filter: Gemini refused to generate the reply, and agy exhausts its own retries
+	// (~4 of them, minutes of silent "Thinking") before this surfaces. Catch it before the `refusal`
+	// branch so a filtered turn is not misread as a spent quota. Not poisoned (the saved session is
+	// fine) and not auto-continued (a retry hits the same filter); the content itself is what it blocks.
+	if strings.contains(text, "blocked by content safety filters") {
+		return Gemini_Failure{
+			kind    = .Content_Blocked,
+			message = "Gemini's safety filter blocked its reply. This can misfire on coding or security questions. Rephrase and send again, or switch this chat to another model.",
+		}
+	}
 
 	// 1. Quota exhausted (agy maps QUOTA_EXHAUSTED stop reason to `refusal`).
 	if stop_reason == "refusal" || gemini_is_quota_exhausted(text) {

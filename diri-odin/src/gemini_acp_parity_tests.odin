@@ -499,6 +499,17 @@ test_gemini_silent_failures_and_poisoned_sessions :: proc(t: ^testing.T) {
 	t2 := gemini_classify_failure_text(`stream reading error: unexpected EOF`, "end_turn", false, now)
 	testing.expect(t, t2.kind == .Transport_Error && !t2.can_continue)
 
+	// Content safety filter: the final turn error agy hands back after its own retries run out.
+	cb1 := gemini_classify_failure_text("generating and executing: A response attempt was blocked by content safety filters: This request was blocked by Gemini's filters. They can occasionally trigger by mistake on safe coding, security, or biology-related queries. Please try rephrasing your prompt.\nOutput retries exhausted after 4 attempts", "end_turn", true, now)
+	testing.expect(t, cb1.kind == .Content_Blocked && len(cb1.message) > 0, "safety block classified")
+	testing.expect(t, !cb1.poisoned && !cb1.can_continue && !cb1.quota_hit, "safety block is not poisoned, continued, or a quota hit")
+
+	// The wording from agy's own error step, and with the `refusal` stop reason it can carry: must land
+	// on Content_Blocked, never be mistaken for a spent quota by the refusal branch below it.
+	cb2 := gemini_classify_failure_text("Error: A response attempt was blocked by content safety filters\nPlease provide a response that complies with content policies, or briefly explain to the user why you cannot help with this request", "refusal", true, now)
+	testing.expect_value(t, cb2.kind, Gemini_Failure_Kind.Content_Blocked)
+	testing.expect(t, !cb2.quota_hit, "safety block with a refusal stop reason is not a quota hit")
+
 	// End-to-end SQLite silent error step detection -> clears poisoned th.gemini_sid!
 	db_dir := gp_tmp_dir("sqlitedb")
 	defer os.remove_all(db_dir)
