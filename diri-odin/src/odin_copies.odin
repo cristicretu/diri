@@ -119,9 +119,9 @@ copies_work :: proc "c" (_: rawptr) {
 	defer free_all(context.temp_allocator)
 	_ = daemon_take_over_run(g_copies_sock)
 	buf: [4096]u8
-	n := diri_os_main_bundle(raw_data(buf[:]), i32(len(buf)))
-	if n <= 0 do return
-	if prev := diri1_previous_due(string(buf[:n]), diri_now_unix()); len(prev) > 0 do _ = os.remove_all(prev)
+	if n := diri_os_main_bundle(raw_data(buf[:]), i32(len(buf))); n > 0 {
+		if prev := diri1_previous_due(string(buf[:n]), diri_now_unix()); len(prev) > 0 do _ = os.remove_all(prev)
+	}
 	if bin, found := computer_use_discover_binary("", context.temp_allocator); found && computer_use_is_native_binary(bin) {
 		_, _, _, _ = proc_exec(os.Process_Desc{command = []string{bin, "browser-repair"}}, context.temp_allocator)
 	}
@@ -133,12 +133,21 @@ copies_done :: proc "c" (_: rawptr) {}
 @(private = "file")
 g_copies_sock: string
 
+// Whether the running program is an installed Diri and not a build someone runs from its folder.
+linux_exe_is_installed :: proc(exe, appimage: string) -> bool {
+	return len(appimage) > 0 || strings.has_prefix(exe, "/usr/") || strings.has_prefix(exe, "/opt/") || strings.has_prefix(exe, "/nix/store/") || strings.contains(exe, "/diri-odin/appimage/")
+}
+
 // After the first frame, once. Only an installed app on the real socket: a bare binary, a test or
 // a scratch --sock never touches another copy.
 odin_copies_start :: proc(sock: string) {
 	when UPDATE_NOTE_DEV do return // update_note_dev.odin: it has nothing to do with the other copies
 	buf: [4096]u8
-	if diri_os_main_bundle(raw_data(buf[:]), i32(len(buf))) <= 0 do return
+	if diri_os_main_bundle(raw_data(buf[:]), i32(len(buf))) <= 0 {
+		// Linux has no bundles, and an update there leaves the browsers' extension behind the same way.
+		when ODIN_OS != .Linux do return
+		else do if !linux_exe_is_installed(daemon_self_exe(), os.get_env("APPIMAGE", context.temp_allocator)) do return
+	}
 	if sock != diri_default_sock_path(context.temp_allocator) || os.get_env("DIRI_OFFSCREEN", context.temp_allocator) == "1" do return
 	g_copies_sock = strings.clone(sock)
 	diri_os_dispatch_async_bg(copies_work, copies_done, nil)
@@ -180,6 +189,15 @@ test_path_is_diri1_tells_the_two_diri_apps_apart :: proc(t: ^testing.T) {
 	}) {
 		testing.expect(t, !path_is_diri1(p), p)
 	}
+}
+
+@(test)
+test_linux_installed_app_is_told_from_a_build :: proc(t: ^testing.T) {
+	testing.expect(t, linux_exe_is_installed("/nix/store/abc-diri-2.0.0/lib/diri/diri-odin", ""))
+	testing.expect(t, linux_exe_is_installed("/usr/lib/diri/diri-odin", ""))
+	testing.expect(t, linux_exe_is_installed("/tmp/.mount_diriAb/usr/lib/diri/diri-odin", "/home/me/diri.AppImage"))
+	testing.expect(t, linux_exe_is_installed("/home/me/.local/share/diri-odin/appimage/2.0.0-g123/diri-odin", ""))
+	testing.expect(t, !linux_exe_is_installed("/home/me/src/diri/diri-odin/build/diri-odin", ""))
 }
 
 @(test)

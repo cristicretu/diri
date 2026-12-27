@@ -78,6 +78,7 @@ when ODIN_OS == .Windows {
 } else {
 	@(rodata) EXT_BROWSERS := [?]Ext_Browser{
 		{"Google Chrome", "google-chrome", "google-chrome"},
+		{"Helium", "helium", "net.imput.helium"},
 		{"Chromium", "chromium", "chromium"},
 		{"Brave", "brave-browser", "BraveSoftware/Brave-Browser"},
 		{"Microsoft Edge", "microsoft-edge", "microsoft-edge"},
@@ -161,7 +162,7 @@ ext_app_dirs :: proc() -> []string {
 		return out
 	} else {
 		dirs := make([dynamic]string, 0, 8, context.temp_allocator)
-		append(&dirs, "/usr/bin", "/usr/local/bin", "/snap/bin", "/opt/google/chrome")
+		append(&dirs, "/usr/bin", "/usr/local/bin", "/opt/google/chrome")
 		if p := os.get_env("PATH", context.temp_allocator); len(p) > 0 {
 			for seg in strings.split(p, ":", context.temp_allocator) {
 				if len(seg) == 0 do continue
@@ -182,20 +183,119 @@ ext_linux_alt_bin :: proc(app: string) -> string {
 	case "brave-browser":  return "brave"
 	case "microsoft-edge": return "microsoft-edge-stable"
 	case "vivaldi":        return "vivaldi-stable"
+	case "helium":         return "helium-browser"
 	}
 	return ""
+}
+
+// The desktop entry that opens web links ("helium.desktop"), from the mimeapps.list files in the
+// order the desktop reads them; "" when none says. Read directly: status is asked every second
+// while setup waits, too often to start xdg-mime.
+@(private = "file")
+ext_linux_default_entry :: proc() -> string {
+	dirs := make([dynamic]string, 0, 16, context.temp_allocator)
+	append(&dirs, ext_linux_config_home())
+	if len(os.get_env("DIRI_CUA_SETUP_HOME", context.temp_allocator)) == 0 { // tests stay in their folder
+		conf := os.get_env("XDG_CONFIG_DIRS", context.temp_allocator)
+		for d in strings.split(len(conf) > 0 ? conf : "/etc/xdg", ":", context.temp_allocator) do append(&dirs, d)
+		own := os.get_env("XDG_DATA_HOME", context.temp_allocator)
+		if len(own) == 0 do own = fmt.tprintf("%s/.local/share", strings.trim_right(ext_setup_home(), "/"))
+		append(&dirs, fmt.tprintf("%s/applications", own))
+		data := os.get_env("XDG_DATA_DIRS", context.temp_allocator)
+		for d in strings.split(len(data) > 0 ? data : "/usr/local/share:/usr/share", ":", context.temp_allocator) {
+			append(&dirs, fmt.tprintf("%s/applications", d))
+		}
+	}
+	files := make([dynamic]string, 0, 32, context.temp_allocator)
+	desktops := strings.split(strings.to_lower(os.get_env("XDG_CURRENT_DESKTOP", context.temp_allocator), context.temp_allocator), ":", context.temp_allocator)
+	for d in dirs {
+		if !strings.has_prefix(d, "/") do continue
+		for desk in desktops {
+			if len(desk) == 0 do continue
+			if text, err := os.read_entire_file_from_path(fmt.tprintf("%s/%s-mimeapps.list", d, desk), context.temp_allocator); err == nil do append(&files, string(text))
+		}
+		if text, err := os.read_entire_file_from_path(fmt.tprintf("%s/mimeapps.list", d), context.temp_allocator); err == nil do append(&files, string(text))
+	}
+	for kind in ([3]string{"x-scheme-handler/https", "x-scheme-handler/http", "text/html"}) {
+		for text in files {
+			if entry := ext_mimeapps_default(text, kind); len(entry) > 0 do return entry
+		}
+	}
+	return ""
+}
+
+// The first app under [Default Applications] for one type in a mimeapps.list.
+ext_mimeapps_default :: proc(text, kind: string) -> string {
+	rest := text
+	inside := false
+	for raw in strings.split_lines_iterator(&rest) {
+		line := strings.trim_space(raw)
+		if strings.has_prefix(line, "[") {
+			inside = line == "[Default Applications]"
+			continue
+		}
+		eq := strings.index_byte(line, '=')
+		if !inside || eq < 0 || strings.trim_space(line[:eq]) != kind do continue
+		value := line[eq + 1:]
+		for app in strings.split_iterator(&value, ";") {
+			if a := strings.trim_space(app); len(a) > 0 do return a
+		}
+	}
+	return ""
+}
+
+// The person's default browser: its path as `ext_browser_app_path` gives it ("" when Diri doesn't
+// support it) and its name to show ("" when not known).
+ext_default_browser :: proc() -> (app, name: string) {
+	when ODIN_OS == .Linux {
+		if entry := ext_linux_default_entry(); len(entry) > 0 {
+			id := strings.trim_suffix(entry, ".desktop")
+			switch id { // Flatpak and Snap name them their own way
+			case "com.google.Chrome":                          id = "google-chrome"
+			case "org.chromium.Chromium", "chromium_chromium": id = "chromium"
+			case "com.brave.Browser", "brave_brave":           id = "brave-browser"
+			case "com.microsoft.Edge":                         id = "microsoft-edge"
+			case "com.vivaldi.Vivaldi":                        id = "vivaldi"
+			case "firefox_firefox", "firefox-esr":             id = "firefox"
+			}
+			for b in EXT_BROWSERS {
+				if id == b.app || id == ext_linux_alt_bin(b.app) || id == b.support do return ext_browser_app_path(b), b.name
+			}
+			if s := strings.last_index_byte(id, '.'); s >= 0 do id = id[s + 1:] // org.mozilla.firefox
+			if len(id) == 0 do return "", ""
+			return "", fmt.tprintf("%s%s", strings.to_upper(id[:1], context.temp_allocator), id[1:])
+		}
+	}
+	buf: [2048]u8
+	if n := cua_hal_default_browser_path(&buf[0], i32(len(buf))); n > 0 do app = strings.clone(string(buf[:n]), context.temp_allocator)
+	return app, ext_default_browser_name(app)
+}
+
+// A browser from a Snap can't start a program outside of it, so the extension would never reach
+// Diri. Ubuntu's /usr/bin/chromium-browser is a script that starts the Snap.
+@(private = "file")
+ext_linux_is_snap :: proc(path: string) -> bool {
+	if strings.has_prefix(path, "/snap/") do return true
+	if to, lerr := os.read_link(path, context.temp_allocator); lerr == nil && (strings.has_prefix(to, "/snap/") || to == "/usr/bin/snap") do return true
+	fi, err := os.stat(path, context.temp_allocator)
+	if err != nil || fi.size > 16 * 1024 do return false
+	data, rerr := os.read_entire_file_from_path(path, context.temp_allocator)
+	text := string(data)
+	return rerr == nil && strings.has_prefix(text, "#!") && (strings.contains(text, "/snap/bin/") || strings.contains(text, "snap run "))
 }
 
 // Path of the browser's .app (macOS), exe (Windows), or executable (Linux), or "" when not installed.
 ext_browser_app_path :: proc(b: Ext_Browser) -> string {
 	for d in ext_app_dirs() {
 		p := fmt.tprintf("%s/%s", d, b.app)
-		if os.exists(p) do return p
 		when ODIN_OS == .Linux {
+			if os.exists(p) && !ext_linux_is_snap(p) do return p
 			if alt := ext_linux_alt_bin(b.app); len(alt) > 0 {
 				p2 := fmt.tprintf("%s/%s", d, alt)
-				if os.exists(p2) do return p2
+				if os.exists(p2) && !ext_linux_is_snap(p2) do return p2
 			}
+		} else {
+			if os.exists(p) do return p
 		}
 	}
 	return ""
@@ -330,7 +430,7 @@ ext_setup :: proc(host_bin, bundled_ext, default_app: string) -> Ext_Setup_Resul
 		if len(r.preferred) == 0 do r.preferred = b.name
 		if len(default_app) > 0 && strings.trim_right(default_app, "/") == app do r.preferred = b.name
 	}
-	if len(r.browsers) == 0 && len(r.error) == 0 do r.error = "no supported browser found (Chrome, Helium, Arc, Brave, Edge, Chromium or Vivaldi)"
+	if len(r.browsers) == 0 && len(r.error) == 0 do r.error = ODIN_OS == .Darwin ? "no supported browser found (Chrome, Helium, Arc, Brave, Edge, Chromium or Vivaldi)" : "no supported browser found (Chrome, Helium, Brave, Edge, Chromium or Vivaldi)"
 	return r
 }
 
@@ -405,10 +505,21 @@ ext_open_install_page :: proc(r: Ext_Setup_Result) {
 		else if len(cws) > 0 do _ = ext_run({"/usr/bin/open", cws})
 		if len(cws) == 0 do _ = ext_run({"/usr/bin/open", "-R", r.ext_dir})
 	} else {
-		if len(app) > 0 do _ = ext_run({app, url})
-		else if len(cws) > 0 do _ = ext_run({"xdg-open", cws})
-		if len(cws) == 0 do _ = ext_run({"xdg-open", r.ext_dir})
+		if len(app) > 0 do _ = ext_start({app, url})
+		else if len(cws) > 0 do _ = ext_start({"xdg-open", cws})
+		if len(cws) == 0 do _ = ext_start({"xdg-open", r.ext_dir})
 	}
+}
+
+// Starts it and goes on. A browser that wasn't running stays in the foreground on Linux for as long
+// as it is open, where macOS's `open` returns at once.
+ext_start :: proc(argv: []string) -> bool {
+	when ODIN_OS == .Linux {
+		c := make([dynamic]cstring, 0, len(argv) + 1, context.temp_allocator)
+		for a in argv do append(&c, strings.clone_to_cstring(a, context.temp_allocator))
+		append(&c, nil)
+		return cua_linux_start(raw_data(c))
+	} else do return ext_run(argv)
 }
 
 ext_run :: proc(argv: []string) -> bool {
@@ -424,10 +535,7 @@ ext_run :: proc(argv: []string) -> bool {
 ext_status_json :: proc(allocator := context.temp_allocator) -> string {
 	connected := ext_connect()
 	prof, prof_dir := ext_connected_profile()
-	def_buf: [2048]u8
-	def_app := ""
-	if n := cua_hal_default_browser_path(&def_buf[0], i32(len(def_buf))); n > 0 do def_app = string(def_buf[:n])
-	def_name := ext_default_browser_name(def_app)
+	def_app, def_name := ext_default_browser()
 	preferred := ""
 	installed := make([dynamic]string, 0, len(EXT_BROWSERS), context.temp_allocator)
 	for b in EXT_BROWSERS {
@@ -518,6 +626,10 @@ ext_repair :: proc() -> int {
 	return ext_repair_to(host, ext_bundled_extension_dir())
 }
 
+ext_versioned_copy :: proc(path: string) -> bool {
+	return ODIN_OS == .Linux && (strings.has_prefix(path, "/nix/store/") || strings.contains(path, "/diri-odin/appimage/"))
+}
+
 ext_repair_to :: proc(host_bin: string, bundled_ext := "") -> (n: int) {
 	if len(bundled_ext) > 0 && ext_refresh_installed(bundled_ext, ext_installed_extension_dir()) do n += 1
 	for b in EXT_BROWSERS {
@@ -528,7 +640,9 @@ ext_repair_to :: proc(host_bin: string, bundled_ext := "") -> (n: int) {
 		if perr != .None do continue
 		o := v.(json.Object) or_continue
 		target := o["path"].(json.String) or_continue
-		if target == host_bin || os.exists(target) do continue
+		// Nix and the AppImage keep every version in a folder of its own and delete it later: the
+		// old one is still there today, and would leave the browser without a host then.
+		if target == host_bin || (os.exists(target) && !(ext_versioned_copy(target) && ext_versioned_copy(host_bin))) do continue
 		if ext_write_if_changed(path, ext_host_manifest_json(host_bin)) do n += 1
 	}
 	return
@@ -632,7 +746,7 @@ ext_launch_profile :: proc(browser, profile_dir: string) -> bool {
 	when ODIN_OS == .Darwin {
 		return ext_run({"/usr/bin/open", "-n", "-g", "-a", app, "--args", arg})
 	} else {
-		return ext_run({app, arg})
+		return ext_start({app, arg})
 	}
 }
 
@@ -640,9 +754,7 @@ ext_launch_profile :: proc(browser, profile_dir: string) -> bool {
 ext_setup_main :: proc(open_page: bool, browser_override := "") -> int {
 	host := os.args[0]
 	if p, err := os.get_executable_path(context.temp_allocator); err == nil do host = p
-	buf: [2048]u8
-	default_app := ""
-	if n := cua_hal_default_browser_path(&buf[0], i32(len(buf))); n > 0 do default_app = string(buf[:n])
+	default_app, _ := ext_default_browser()
 	r := ext_setup(host, ext_bundled_extension_dir(), default_app)
 	if len(browser_override) > 0 {
 		for b in r.browsers {

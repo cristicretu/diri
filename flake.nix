@@ -64,6 +64,9 @@
           perl,
           pkg-config,
           imagemagick,
+          python3,
+          at-spi2-core,
+          tesseract,
           fontconfig,
           freetype,
           harfbuzz,
@@ -74,6 +77,7 @@
           dconf,
           git,
           glib,
+          gobject-introspection,
           gnutar,
           gsettings-desktop-schemas,
           libnotify,
@@ -125,6 +129,29 @@
             dontFixup = true;
           };
 
+          cuaHelpers = stdenvNoCC.mkDerivation {
+            name = "diri-cua-helpers";
+            src = lib.fileset.toSource {
+              root = ./diri-odin;
+              fileset = ./diri-odin/cua;
+            };
+            nativeBuildInputs = [ odin python3 zig_0_17 ];
+            dontConfigure = true;
+            buildPhase = ''
+              runHook preBuild
+              export ZIG_GLOBAL_CACHE_DIR=$TMPDIR/zig-cache
+              patchShebangs cua/build.sh
+              cua/build.sh --release --linux-helpers-only
+              runHook postBuild
+            '';
+            installPhase = ''
+              runHook preInstall
+              cp -r build/cua-linux $out
+              runHook postInstall
+            '';
+            dontFixup = true;
+          };
+
           # The app asks gsettings for the system's dark mode and font. NixOS has
           # no global schemas, so this one brings its own.
           gsettings = runCommand "diri-gsettings" { nativeBuildInputs = [ makeBinaryWrapper ]; } ''
@@ -132,6 +159,18 @@
               --prefix XDG_DATA_DIRS : ${glib.getSchemaDataDirPath gsettings-desktop-schemas} \
               --prefix GIO_EXTRA_MODULES : ${lib.getLib dconf}/lib/gio/modules
           '';
+
+          # Only the engine's Python subprocesses need GI and the Atspi typelib.
+          cuaPython = runCommand "diri-cua-python" { nativeBuildInputs = [ makeBinaryWrapper ]; } ''
+            makeBinaryWrapper ${lib.getExe (python3.withPackages (ps: [ ps.pygobject3 ]))} $out/bin/python3 \
+              --prefix GI_TYPELIB_PATH : ${lib.makeSearchPathOutput "lib" "lib/girepository-1.0" [
+                at-spi2-core
+                glib
+                gobject-introspection
+              ]}
+          '';
+          # The shim uses Tesseract's default English model.
+          cuaTesseract = tesseract.override { enableLanguages = [ "eng" ]; };
         in
         clangStdenv.mkDerivation {
           pname = "diri";
@@ -143,6 +182,7 @@
               ./NOTICE
               ./diri-odin/assets/icon.png
               ./diri-odin/build_linux.sh
+              ./diri-odin/cua
               ./diri-odin/move
               ./diri-odin/packaging/linux
               ./diri-odin/plugins
@@ -157,19 +197,24 @@
 
           # The app runs these by absolute path, and NixOS has none of them there.
           postPatch = ''
-            patchShebangs build_linux.sh scripts/helper_manifest.sh
+            patchShebangs build_linux.sh cua/build.sh scripts/helper_manifest.sh
             find src -name '*.odin' -exec sed -i \
               -e 's|"/usr/bin/curl"|"${lib.getExe curl}"|g' \
               -e 's|"/usr/bin/ssh"|"${lib.getExe openssh}"|g' \
               -e 's|"/usr/bin/tar"|"${lib.getExe gnutar}"|g' \
               -e 's|"/usr/sbin/lsof"|"${lib.getExe lsof}"|g' {} +
+            substituteInPlace cua/shims/linux_cua_shim.c \
+              --replace-fail 'find_in_path("python3",' 'find_in_path("${cuaPython}/bin/python3",' \
+              --replace-fail 'find_in_path("tesseract",' 'find_in_path("${lib.getExe cuaTesseract}",'
           '';
 
           nativeBuildInputs = [
             imagemagick
             makeBinaryWrapper
             odin
+            perl # shasum for helper_manifest.sh
             pkg-config
+            python3
             removeReferencesTo
           ];
           buildInputs = [
@@ -194,12 +239,14 @@
             runHook postBuild
           '';
 
-          # The layout of scripts/package_linux.sh: the app looks for host/ next
-          # to its executable.
+          # Match scripts/package_linux.sh. The app looks for host/ and cua/
+          # next to its executable.
           installPhase = ''
             runHook preInstall
             install -Dm755 build/linux/diri-odin $out/lib/diri/diri-odin
             cp -r ${hostHelpers} $out/lib/diri/host
+            install -Dm755 build/linux/cua/diri-cua $out/lib/diri/cua/diri-cua
+            cp -r build/linux/cua/browser-extension $out/lib/diri/cua/
             install -Dm644 -t $out/lib/diri/licenses ../LICENSE ../NOTICE ../docs/third-party/*.txt
             install -Dm644 -t $out/share/applications packaging/linux/diri.desktop
             for s in 16 32 48 64 128 256 512; do
@@ -232,17 +279,29 @@
           postFixup = ''
             # Source locations name Odin's library, and with it a whole clang.
             remove-references-to -t ${odin} $out/lib/diri/diri-odin
+            remove-references-to -t ${odin} $out/lib/diri/cua/diri-cua
             patchelf --add-rpath ${lib.makeLibraryPath [ curl ]} $out/lib/diri/diri-odin
+            # Install the unpatched SSH helpers after fixup to preserve their hashes.
+            install -m755 -t $out/lib/diri/cua ${cuaHelpers}/diri-cua-linux-*
+            install -m644 ${cuaHelpers}/manifest.tsv $out/lib/diri/cua/manifest.tsv
           '';
 
           disallowedReferences = [ odin ];
 
           doInstallCheck = true;
-          nativeInstallCheckInputs = [ perl ];
           installCheckPhase = ''
             runHook preInstallCheck
-            scripts/helper_manifest.sh check $out/lib/diri/host
-            HOME=$TMPDIR $out/bin/diri --handoff-caps
+            scripts/helper_manifest.sh check $out/lib/diri/host $out/lib/diri/cua
+            HOME=$(mktemp -d)
+            XDG_RUNTIME_DIR=$(mktemp -d)
+            export HOME XDG_RUNTIME_DIR
+            unset DISPLAY WAYLAND_DISPLAY
+            $out/bin/diri --handoff-caps
+            test -f $out/lib/diri/cua/browser-extension/manifest.json
+            ${cuaPython}/bin/python3 -c "import gi; gi.require_version('Atspi', '2.0'); from gi.repository import Atspi, Gio"
+            ${lib.getExe cuaTesseract} --list-langs | grep -Fx eng
+            $out/lib/diri/cua/diri-cua --version
+            $out/lib/diri/cua/diri-cua call check_permissions '{}'
             runHook postInstallCheck
           '';
 

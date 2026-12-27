@@ -40,6 +40,7 @@ Agent_Session :: struct {
 	next_ref:             u16,
 
 	focus_note:           string, // set when an app came to the front during the running batch (heap)
+	unconfirmed_clicks:   int,    // Linux: sent by coordinates in this batch, with no word from the app
 	vision_mode:          bool,   // sticky when cua_observe(mode:"vision") was requested on a desktop window
 	snapshot_is_filtered: bool,   // true when curr snapshot came from a queried/filtered observe
 	atlas:                Scroll_Atlas, // bounded virtual scroll working memory (32 pages / 2,048 entries)
@@ -377,6 +378,14 @@ Batch_Report :: struct {
 }
 
 // Records that an app came to the front during this session's action (kept until the batch reports it).
+// A click by coordinates is only known to have been sent: the desktop doesn't say whether the app
+// took it, so the reply mustn't read as if the app had.
+unconfirmed_clicks_note :: proc(diff: string, n: int, allocator := context.allocator) -> string {
+	sep := len(diff) == 0 || strings.has_suffix(diff, "\n") ? "" : "\n"
+	return fmt.aprintf("%s%s%d pointer action%s sent, not confirmed by the app. Check a screenshot before going on.\n",
+		diff, sep, n, n == 1 ? "" : "s", allocator = allocator)
+}
+
 session_note_focus :: proc(s: ^Agent_Session, note: string) {
 	if s == nil || len(note) == 0 do return
 	if len(s.focus_note) == 0 {
@@ -400,6 +409,16 @@ action_semantic_query_name :: proc(act: Action) -> string {
 	case Act_Select: if a.ref == 0 do return a.name
 	}
 	return ""
+}
+
+// Pointer and keyboard steps that can follow each other without a pause or a look at the window.
+action_is_direct_input :: proc(act: Action) -> bool {
+	#partial switch a in act {
+	case Act_Click:  return a.ref == 0 && len(a.name) == 0 && len(a.role) == 0 && !a.confirm && !spatial_anchor_active(a.spatial)
+	case Act_Key, Act_Scroll, Act_Drag: return true
+	case Act_Fill:   return a.ref == 0 && len(a.name) == 0 && len(a.role) == 0 && !a.critic && len(a.select_text) == 0
+	}
+	return false
 }
 
 session_act_batch :: proc(
@@ -437,6 +456,9 @@ session_act_batch :: proc(
 
 	abort_start := cua_abort_stamp_read()
 
+	defer {
+		when ODIN_OS == .Linux do cua_linux_done() // however this ends
+	}
 	s, lerr := session_acquire(sm, surface_id, agent_id)
 	if lerr != "" {
 		report.error_msg = strings.clone(lerr, allocator)
@@ -449,7 +471,18 @@ session_act_batch :: proc(
 
 	// Ensure we have at least one snapshot so @refs can resolve (skip for pure audio/control batches
 	// like `op: "mute"` and skip when screen-locked so locked-screen delivery never performs AX readback).
-	if s.seq == 0 && !audio_only && !initial_locked {
+	need_snapshot := s.seq == 0 && !audio_only && !initial_locked
+	when ODIN_OS == .Linux {
+		// Points and keys need no elements, and here they would come from text recognition.
+		if need_snapshot && !reg.mock_only && surface_id_prefix(surface_id) == "win" && !cua_linux_elements() {
+			need_snapshot = false
+			for act in actions {
+				w, is_wait := act.(Act_Wait_Idle)
+				if !action_is_direct_input(act) && !(is_wait && len(w.text) == 0 && len(w.not_text) == 0) do need_snapshot = true
+			}
+		}
+	}
+	if need_snapshot {
 		if _, oerr := registry_observe(reg, sm, surface_id, agent_id, .Tree, MAX_NODES, context.temp_allocator); len(oerr) > 0 {
 			report.error_msg = strings.clone(oerr, allocator)
 			return report
@@ -566,6 +599,11 @@ session_act_batch :: proc(
 		info_ptr: ^Surface_Info = have_batch_info ? &batch_info : nil
 		step_used_locked := false
 		guard_ptr: ^Target_Guard_Report = fast_path != .Off ? &report.guard : nil
+		when ODIN_OS == .Linux {
+			if is_desktop && !reg.mock_only {
+				cua_linux_more(idx + 1 < len(actions) && !stop_on_change && action_is_direct_input(act) && action_is_direct_input(actions[idx + 1]))
+			}
+		}
 		ok, aerr := registry_exec_action(reg, sm, s, snap, act, piped_harvest ? &pipe_tmp_rows : &harvested, info_ptr, batch_locked_input, &step_used_locked, fast_path, guard_ptr, allocator)
 		if !ok && !step_locked_mode && !step_used_locked && strings.has_prefix(aerr, "no element matches ") {
 			// If the cached snapshot was filtered by a prior `cua_find`/`cua_observe(find:...)`,
@@ -881,6 +919,17 @@ session_act_batch :: proc(
 			dstats.added = len(curr.nodes)
 		}
 	}
+	when ODIN_OS == .Linux {
+		// Put the person's focus and pointer back before anything slow. And don't read the whole
+		// window with text recognition after every action, up to 2 s in a game, to say what a
+		// screenshot shows better: that happens only when asked for.
+		if is_desktop && !reg.mock_only {
+			cua_linux_done()
+			if len(diff_text) == 0 && report.executed > 0 && len(report.error_msg) == 0 && !cua_linux_elements() {
+				diff_text = fmt.aprintf("[%s] done. This window's controls can't be read, so take a screenshot to see the result.\n", surface_id, allocator = allocator)
+			}
+		}
+	}
 	if len(diff_text) == 0 {
 		diff_text, dstats, oerr = registry_observe_with_stats(reg, sm, surface_id, agent_id, .Diff, MAX_NODES, allocator)
 		if is_mirror && report.executed > 0 && !last_was_wait && len(oerr) == 0 &&
@@ -893,6 +942,14 @@ session_act_batch :: proc(
 	}
 	if len(oerr) > 0 && len(report.error_msg) == 0 {
 		report.error_msg = strings.clone(oerr, allocator)
+	}
+	if s.unconfirmed_clicks > 0 {
+		if len(oerr) == 0 {
+			noted := unconfirmed_clicks_note(diff_text, s.unconfirmed_clicks, allocator)
+			delete(diff_text, allocator)
+			diff_text = noted
+		}
+		s.unconfirmed_clicks = 0
 	}
 	report.diff_text = diff_text
 	report.diff_stats = dstats

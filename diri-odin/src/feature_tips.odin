@@ -563,8 +563,10 @@ ft_pick_candidate :: proc(f: ^Feature_Tips, app: ^App_State) -> (Feature_Tip_Id,
 	if ft_eligible(f, .Scheduled) && n >= 3 {
 		return .Scheduled, true
 	}
-	if ft_eligible(f, .Computer_Use) && n >= 3 {
-		return .Computer_Use, true
+	when HAS_COMPUTER_USE {
+		if ft_eligible(f, .Computer_Use) && n >= 3 && (ODIN_OS == .Darwin || app.computer_use.status == .Ready) {
+			return .Computer_Use, true
+		}
 	}
 	if ft_eligible(f, .Events) && n >= 5 && .Scheduled in (f.used | f.dismissed) {
 		return .Events, true

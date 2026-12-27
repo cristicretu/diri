@@ -43,6 +43,7 @@ test_ext_ids :: proc(t: ^testing.T) {
 	testing.expect_value(t, ext_app_name_from_path("/Applications/Helium.app/Contents/MacOS/Helium"), "Helium")
 	testing.expect_value(t, ext_app_name_from_path("/opt/google/chrome/chrome"), "Google Chrome")
 	testing.expect_value(t, ext_app_name_from_path("/usr/bin/chromium"), "Chromium")
+	testing.expect_value(t, ext_app_name_from_path("/nix/store/abc-helium-0.23/opt/helium/helium"), "Helium")
 	testing.expect_value(t, ext_app_name_from_path("/usr/bin/brave-browser"), "Brave")
 	testing.expect_value(t, ext_tag("Google Chrome"), "google-chrome")
 }
@@ -865,4 +866,73 @@ test_ext_bridge_spatial_find_and_act_roundtrip :: proc(t: ^testing.T) {
 	}
 	delete(g_ab.tabs)
 	g_ab.tabs = nil
+}
+
+@(test)
+test_ext_linux_default_browser :: proc(t: ^testing.T) {
+	when ODIN_OS == .Linux {
+		list := "[Added Associations]\nx-scheme-handler/https=wrong.desktop\n\n[Default Applications]\ntext/html=chromium.desktop\nx-scheme-handler/https = ;helium.desktop;chromium.desktop;\n"
+		testing.expect_value(t, ext_mimeapps_default(list, "x-scheme-handler/https"), "helium.desktop")
+		testing.expect_value(t, ext_mimeapps_default(list, "x-scheme-handler/http"), "")
+
+		root := fmt.tprintf("/tmp/dcd-%d", posix.getpid())
+		defer os.remove_all(root)
+		home, apps, ext := fmt.tprintf("%s/home", root), fmt.tprintf("%s/apps", root), fmt.tprintf("%s/ext", root)
+		for d in ([3]string{fmt.tprintf("%s/.config", home), apps, ext}) do _ = os.make_directory_all(d)
+		for b in ([3]string{"google-chrome", "chromium", "helium"}) do _ = os.write_entire_file(fmt.tprintf("%s/%s", apps, b), transmute([]u8)string("#!/bin/sh\n"))
+		_ = os.write_entire_file(fmt.tprintf("%s/manifest.json", ext), transmute([]u8)string(`{"name":"Diri"}`))
+		mimeapps := fmt.tprintf("%s/.config/mimeapps.list", home)
+		_ = os.write_entire_file(mimeapps, transmute([]u8)list)
+		sync.mutex_lock(&g_ext_test_env_mu) // tests share these process-wide variables
+		defer sync.mutex_unlock(&g_ext_test_env_mu)
+		os.set_env("DIRI_CUA_SETUP_HOME", home)
+		os.set_env("DIRI_CUA_APPS_DIRS", apps)
+		defer os.unset_env("DIRI_CUA_SETUP_HOME")
+		defer os.unset_env("DIRI_CUA_APPS_DIRS")
+
+		app, name := ext_default_browser()
+		testing.expect_value(t, name, "Helium")
+		testing.expect_value(t, app, fmt.tprintf("%s/helium", apps))
+		r := ext_setup("/X/diri-cua", ext, app)
+		testing.expect_value(t, r.preferred, "Helium") // not the first one found
+		testing.expect_value(t, len(r.browsers), 3)
+		testing.expect(t, os.exists(fmt.tprintf("%s/.config/net.imput.helium/NativeMessagingHosts/dev.diri.odin.json", home)))
+
+		// A browser Diri can't work in is named, and never taken for a supported one.
+		_ = os.write_entire_file(mimeapps, transmute([]u8)string("[Default Applications]\ntext/html=org.mozilla.firefox.desktop\n"))
+		app, name = ext_default_browser()
+		testing.expect_value(t, app, "")
+		testing.expect_value(t, name, "Firefox")
+		for c in ([3][2]string{{"com.google.Chrome", "Google Chrome"}, {"chromium_chromium", "Chromium"}, {"com.brave.Browser", "Brave"}}) {
+			_ = os.write_entire_file(mimeapps, transmute([]u8)fmt.tprintf("[Default Applications]\ntext/html=%s.desktop\n", c[0]))
+			_, name = ext_default_browser()
+			testing.expect_value(t, name, c[1])
+		}
+
+		// A Snap can't start Diri's host, and Ubuntu's own command only starts the Snap.
+		_ = os.write_entire_file(fmt.tprintf("%s/chromium", apps), transmute([]u8)string("#!/bin/sh\nexec /snap/bin/chromium \"$@\"\n"))
+		testing.expect_value(t, len(ext_setup("/X/diri-cua", ext, "").browsers), 2)
+		_ = os.write_entire_file(fmt.tprintf("%s/chromium", apps), transmute([]u8)string("#!/bin/sh\nexec /usr/bin/snap run chromium \"$@\"\n"))
+		testing.expect_value(t, len(ext_setup("/X/diri-cua", ext, "").browsers), 2)
+
+		// A copy in a folder of its own is deleted some time after an update: move on at once. Any
+		// other copy that is still there keeps its browser.
+		old, new := fmt.tprintf("%s/diri-odin/appimage/1/cua/diri-cua", root), fmt.tprintf("%s/diri-odin/appimage/2/cua/diri-cua", root)
+		_ = os.make_directory_all(fmt.tprintf("%s/diri-odin/appimage/1/cua", root))
+		_ = os.write_entire_file(old, transmute([]u8)string("x"))
+		_ = os.remove(fmt.tprintf("%s/.config/chromium/NativeMessagingHosts/dev.diri.odin.json", home))
+		_ = ext_setup(old, ext, "")
+		testing.expect_value(t, ext_repair_to("/usr/lib/diri/cua/diri-cua"), 0)
+		testing.expect_value(t, ext_repair_to(new), 2)
+		// The host a running browser still has from the old copy asks to be replaced.
+		h := Ext_Host{app = "Helium"}
+		defer delete(h.exe_path)
+		ext_host_record_binary(&h, old)
+		testing.expect(t, !ext_host_is_stale(&h)) // the new one isn't there: nothing to change to
+		_ = os.make_directory_all(fmt.tprintf("%s/diri-odin/appimage/2/cua", root))
+		_ = os.write_entire_file(new, transmute([]u8)string("y"))
+		testing.expect(t, ext_host_is_stale(&h))
+		ext_host_record_binary(&h, new)
+		testing.expect(t, !ext_host_is_stale(&h))
+	}
 }

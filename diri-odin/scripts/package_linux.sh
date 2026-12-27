@@ -9,7 +9,7 @@
 # needs: build_linux.sh's tools, zig (the remote host helpers), dpkg-dev, squashfs-tools, curl,
 #        imagemagick
 # env:   DIRI_BUILD_TAG   names the build (default g<short sha>)
-#        SKIP_BUILD=1     package build/linux/diri-odin and build/host as they are
+#        SKIP_BUILD=1     package build/linux, build/cua-linux and build/host as they are
 set -euo pipefail
 cd "$(dirname "$0")/.."
 VERSION="${1:?usage: package_linux.sh <version>}"
@@ -37,10 +37,16 @@ esac
 
 if [[ -z "${SKIP_BUILD:-}" ]]; then
     DIRI_VERSION="${VERSION}" ./build_linux.sh --release
+    cua/build.sh --release --linux-helpers-only
     rm -rf build/host
     host/build.sh
 fi
 [[ -x build/linux/diri-odin && -f build/host/manifest.tsv ]] || { echo "error: no build to package" >&2; exit 1; }
+cua_src=build/linux/cua
+cua_helpers=build/cua-linux
+[[ -x "${cua_src}/diri-cua" && -f "${cua_src}/browser-extension/manifest.json" ]] ||
+    { echo "error: no computer-use engine to package" >&2; exit 1; }
+scripts/helper_manifest.sh check "${cua_helpers}"
 for p in linux-amd64 linux-arm64 windows-amd64; do
     grep -q "^${p}	" build/host/manifest.tsv || { echo "error: no ${p} host helper" >&2; exit 1; }
 done
@@ -56,6 +62,12 @@ while IFS=$'\t' read -r _ _ _ file; do
     install -m 0755 "build/host/${file}" "${lib}/host/${file}"
 done < build/host/manifest.tsv
 install -m 0644 build/host/manifest.tsv "${lib}/host/manifest.tsv"
+install -Dm0755 "${cua_src}/diri-cua" "${lib}/cua/diri-cua"
+install -m 0755 -t "${lib}/cua" "${cua_helpers}"/diri-cua-linux-{amd64,arm64}
+install -m 0644 "${cua_helpers}/manifest.tsv" "${lib}/cua/manifest.tsv"
+cp -R "${cua_src}/browser-extension" "${lib}/cua/"
+find "${lib}/cua/browser-extension" -type d -exec chmod 0755 {} +
+find "${lib}/cua/browser-extension" -type f -exec chmod 0644 {} +
 install -m 0644 ../LICENSE ../NOTICE ../docs/third-party/*.txt "${lib}/licenses/"
 install -m 0644 ../LICENSE "${root}/usr/share/doc/diri/copyright"
 printf '%s-%s\n' "${VERSION}" "${DIRI_BUILD_TAG}" > "${lib}/build-id"
@@ -73,7 +85,8 @@ done
 # The libraries it links, with the versions this machine's glibc and friends require.
 mkdir -p "${WORK}/shlibs/debian"
 printf 'Source: diri\n\nPackage: diri\nArchitecture: any\n' > "${WORK}/shlibs/debian/control"
-depends="$(cd "${WORK}/shlibs" && dpkg-shlibdeps -O "${OLDPWD}/${lib}/diri-odin" | sed -n 's/^shlibs:Depends=//p')"
+depends="$(cd "${WORK}/shlibs" && dpkg-shlibdeps -O \
+    -e"${OLDPWD}/${lib}/diri-odin" -e"${OLDPWD}/${lib}/cua/diri-cua" | sed -n 's/^shlibs:Depends=//p')"
 [[ -n "${depends}" ]] || { echo "error: dpkg-shlibdeps found no dependencies" >&2; exit 1; }
 deb_root="${WORK}/deb"
 cp -a "${root}" "${deb_root}"
@@ -85,7 +98,7 @@ Architecture: ${DEB_ARCH}
 Maintainer: Cristi Cretu
 Installed-Size: $(du -sk --exclude=DEBIAN "${deb_root}" | cut -f1)
 Depends: ${depends}
-Recommends: curl, git, xdg-utils
+Recommends: curl, git, xdg-utils, python3-gi, gir1.2-atspi-2.0, tesseract-ocr
 Section: devel
 Priority: optional
 Homepage: https://github.com/cristicretu/diri

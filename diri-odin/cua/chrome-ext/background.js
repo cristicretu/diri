@@ -19,7 +19,9 @@
 //   - Nothing here reads cookies or passwords, and page text is never logged.
 
 const HOST = "dev.diri.odin";
-const VERSION = chrome.runtime.getManifest().version;
+// Written out, not read from the manifest: a browser started after an update can run its cached copy
+// of this script beside the new manifest, and Diri has to see the old version to ask for a reload.
+const VERSION = "1.8.1";
 
 let port = null;
 let timers = 0; // live timers started by sleep() / withTimeout()
@@ -1143,6 +1145,9 @@ function pageCursor(sel, nx, ny, tint, who, click, modeOrTyping, role, name, nth
   }
   let host = document.getElementById('__diri_cursor');
   if (!host) {
+    // On Linux the cursor is the one drawn over windows there (linux_overlay.h): a small arrow with
+    // a soft light, and nothing round the page.
+    const small = /Linux/.test(navigator.platform);
     host = document.createElement('div');
     host.id = '__diri_cursor';
     host.setAttribute('aria-hidden', 'true');
@@ -1183,13 +1188,17 @@ function pageCursor(sel, nx, ny, tint, who, click, modeOrTyping, role, name, nth
       '.rim b:nth-child(even) i{width:70px;height:var(--w);margin:calc(var(--w) / -2) 0 0 -35px}' +
       '.rim i:nth-child(1){--l:var(--c0)}.rim i:nth-child(2){--l:var(--c1)}.rim i:nth-child(3){--l:var(--c2)}' +
       '.rim i:nth-child(4){--l:var(--c0)}.rim i:nth-child(5){--l:var(--c1)}' +
+      (small ? '.svg,.ib,.gb{filter:drop-shadow(0 0 3px color-mix(in srgb,currentColor 70%,transparent)) drop-shadow(0 0 9px color-mix(in srgb,currentColor 45%,transparent))}' +
+        '.r{width:22px;height:22px;margin:-11px 0 0 -11px;border-width:1.5px}.l,.arc{display:none}' : '') +
       '</style>' +
       '<div class="wrap">' +
-      '<div class="rim">' + '<b><i></i><i></i><i></i><i></i><i></i></b>'.repeat(4) + '</div>' +
+      (small ? '' : '<div class="rim">' + '<b><i></i><i></i><i></i><i></i><i></i></b>'.repeat(4) + '</div>') +
       '<div class="box"></div>' +
       '<svg class="arc"><path fill="none" stroke-width="1.5" stroke-linecap="round" opacity="0"/></svg>' +
       '<div class="r"></div>' +
-      '<div class="p"><span class="ic"><svg class="svg" width="16" height="22" viewBox="0 0 16 22"><path d="M1 1v17l4.2-3.8L8 20.6l2.7-1.2L8 13.2h5.6L1 1z" fill="currentColor" stroke="#fff" stroke-width="1.4" stroke-linejoin="round"/></svg><svg class="ib" width="12" height="20" viewBox="0 0 12 20"><path d="M1.5 1.5h9v1.8H6.9v13.4h3.6v1.8h-9v-1.8h3.6V3.3H1.5V1.5z" fill="currentColor" stroke="#fff" stroke-width="1.2" stroke-linejoin="round"/></svg><svg class="gb" width="18" height="18" viewBox="0 0 18 18"><path d="M4.6 8.2V5.3a1.25 1.25 0 0 1 2.5 0v1.6h.3V4.5a1.25 1.25 0 0 1 2.5 0v2.4h.3V5.1a1.25 1.25 0 0 1 2.5 0v2.1h.3V6.3a1.15 1.15 0 0 1 2.3 0v4.9c0 3-2 5.2-5 5.2H7.9c-2.2 0-3.7-1.3-4.6-3.3l-1.5-3.2a1.15 1.15 0 0 1 2-1.1l.8 1.2V8.2z" fill="currentColor" stroke="#fff" stroke-width="1.35" stroke-linejoin="round"/></svg></span><span class="l"></span></div>' +
+      '<div class="p"><span class="ic">' + (small
+        ? '<svg class="svg" width="18" height="18" viewBox="0 0 18 18" stroke-linejoin="round"><path d="M2.1 2.1l4.5 12.8L9 9l5.9-2.4z" fill="#fff" stroke="#fff" stroke-width="4.4"/><path d="M2.1 2.1l4.5 12.8L9 9l5.9-2.4z" fill="currentColor" stroke="currentColor" stroke-width="2.4"/></svg>'
+        : '<svg class="svg" width="16" height="22" viewBox="0 0 16 22"><path d="M1 1v17l4.2-3.8L8 20.6l2.7-1.2L8 13.2h5.6L1 1z" fill="currentColor" stroke="#fff" stroke-width="1.4" stroke-linejoin="round"/></svg>') + '<svg class="ib" width="12" height="20" viewBox="0 0 12 20"><path d="M1.5 1.5h9v1.8H6.9v13.4h3.6v1.8h-9v-1.8h3.6V3.3H1.5V1.5z" fill="currentColor" stroke="#fff" stroke-width="1.2" stroke-linejoin="round"/></svg><svg class="gb" width="18" height="18" viewBox="0 0 18 18"><path d="M4.6 8.2V5.3a1.25 1.25 0 0 1 2.5 0v1.6h.3V4.5a1.25 1.25 0 0 1 2.5 0v2.4h.3V5.1a1.25 1.25 0 0 1 2.5 0v2.1h.3V6.3a1.15 1.15 0 0 1 2.3 0v4.9c0 3-2 5.2-5 5.2H7.9c-2.2 0-3.7-1.3-4.6-3.3l-1.5-3.2a1.15 1.15 0 0 1 2-1.1l.8 1.2V8.2z" fill="currentColor" stroke="#fff" stroke-width="1.35" stroke-linejoin="round"/></svg></span><span class="l"></span></div>' +
       '</div>';
     host.__sh = sh;
     host.__pos = null;

@@ -4,7 +4,8 @@
 //       * Umbriel Wayland IPC socket (`UMBRIEL_SOCKET`)
 //       * niri scrollable-tiling Wayland (`niri msg -j windows/workspaces/outputs` + `niri msg action ...` + multi-output capture)
 //       * KDE KWin Wayland (`org.kde.KWin.ScreenShot2` D-Bus / `qdbus` / `spectacle` + `kdotool`/AT-SPI2 fallback)
-//       * Hyprland / Sway / GNOME Wayland + X11/Xvfb (`grim` / `wlrctl` / `ydotool` / `xdotool` / `xwininfo` / `import` / `scrot`)
+//       * Hyprland / Sway (Wayland wire protocol and native compositor IPC)
+//       * GNOME Wayland + X11/Xvfb (`grim` / `wlrctl` / `ydotool` / `xdotool` / `xwininfo` / `import` / `scrot`)
 //   - AT-SPI2 semantic accessibility tree & actions (via lightweight python3 Atspi/pyatspi probe when available; graceful fallback)
 //   - Tesseract OCR fallback when installed
 // Compiles cleanly with `zig cc -target x86_64-linux-musl` or `aarch64-linux-musl` with zero
@@ -24,6 +25,9 @@
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+#ifdef __linux__
+#include <sys/syscall.h>
+#endif
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/types.h>
@@ -134,6 +138,15 @@ static const char *detect_display(char *buf, size_t cap) {
     return NULL;
 }
 
+// In a child before it becomes another program: that one can live for days, and has no use for the
+// sockets this process holds open.
+static void close_inherited(void) {
+#if defined(__linux__) && defined(SYS_close_range)
+    if (!syscall(SYS_close_range, 3u, ~0u, 0u)) return;
+#endif
+    for (int fd = 3; fd < 1024; fd++) close(fd);
+}
+
 // Runs argv directly via fork+execvp (never a shell), optionally feeds stdin_data, and captures
 // stdout up to max_bytes within timeout_ms (default 5000 ms if <= 0).
 static int32_t run_argv_io_timeout(
@@ -181,6 +194,7 @@ static int32_t run_argv_io_timeout(
             if (devnull > 2) close(devnull);
         }
         if (display && display[0]) setenv("DISPLAY", display, 1);
+        close_inherited();
         execvp(argv[0], argv);
         _exit(127);
     }
@@ -318,6 +332,7 @@ typedef enum {
 
 typedef enum {
     LINUX_CAP_NONE = 0,
+    LINUX_CAP_WAYLAND,
     LINUX_CAP_UMBRIEL,
     LINUX_CAP_NIRI,
     LINUX_CAP_GRIM,
@@ -329,6 +344,7 @@ typedef enum {
 
 typedef enum {
     LINUX_IN_NONE = 0,
+    LINUX_IN_WAYLAND,
     LINUX_IN_UMBRIEL,
     LINUX_IN_YDOTOOL,
     LINUX_IN_WLRCTL,
@@ -422,9 +438,9 @@ static void linux_detect_routes(LinuxRoutes *r) {
         r->compositor = LINUX_COMP_UMBRIEL;
     } else if (env_niri && (has_niri || r->niri_socket[0] != '\0')) {
         r->compositor = LINUX_COMP_NIRI;
-    } else if (r->has_wayland && env_hypr && has_hyprctl) {
+    } else if (r->has_wayland && env_hypr && (hypr_sig || has_hyprctl)) {
         r->compositor = LINUX_COMP_HYPRLAND;
-    } else if (r->has_wayland && env_sway && has_swaymsg) {
+    } else if (r->has_wayland && env_sway && (sway_sock || has_swaymsg)) {
         r->compositor = LINUX_COMP_SWAY;
     } else if (r->has_wayland && env_kde) {
         r->compositor = LINUX_COMP_KWIN;
@@ -459,18 +475,10 @@ static void linux_detect_routes(LinuxRoutes *r) {
                  : ((r->has_x11 && has_xdotool) ? LINUX_IN_XDOTOOL : LINUX_IN_NONE));
         break;
     case LINUX_COMP_HYPRLAND:
-        r->wm = LINUX_WM_HYPRLAND;
-        r->capture = has_grim ? LINUX_CAP_GRIM : (r->has_x11 ? x11_cap : LINUX_CAP_NONE);
-        r->input = has_ydotool ? LINUX_IN_YDOTOOL
-                 : (has_wlrctl ? LINUX_IN_WLRCTL
-                 : ((r->has_x11 && has_xdotool) ? LINUX_IN_XDOTOOL : LINUX_IN_NONE));
-        break;
     case LINUX_COMP_SWAY:
-        r->wm = LINUX_WM_SWAY;
-        r->capture = has_grim ? LINUX_CAP_GRIM : (r->has_x11 ? x11_cap : LINUX_CAP_NONE);
-        r->input = has_ydotool ? LINUX_IN_YDOTOOL
-                 : (has_wlrctl ? LINUX_IN_WLRCTL
-                 : ((r->has_x11 && has_xdotool) ? LINUX_IN_XDOTOOL : LINUX_IN_NONE));
+        r->wm = r->compositor == LINUX_COMP_HYPRLAND ? LINUX_WM_HYPRLAND : LINUX_WM_SWAY;
+        r->capture = LINUX_CAP_WAYLAND;
+        r->input = LINUX_IN_WAYLAND;
         break;
     case LINUX_COMP_KWIN:
         r->wm = LINUX_WM_KWIN;
@@ -530,11 +538,12 @@ typedef struct {
     CuaWindowInfo info;
     char          native_handle[64]; // Hyprland "0x..." address, Sway con_id, niri id, KWin uuid, Umbriel id
     char          output_name[64];   // Multi-output compositor output name (e.g. "DP-1", "HDMI-A-1")
+    bool          focused, floating, xwayland;
     bool          tile_visible;      // niri: true when tile_pos_in_workspace_view is non-null or floating
 } WlWindowEntry;
 
-static WlWindowEntry g_wl_cache[WL_CACHE_CAP];
-static int32_t       g_wl_cache_count = 0;
+static _Thread_local WlWindowEntry g_wl_cache[WL_CACHE_CAP];
+static _Thread_local int32_t g_wl_cache_count = 0;
 
 static const WlWindowEntry *wl_find_cached(uint32_t wid) {
     for (int32_t i = 0; i < g_wl_cache_count; i++) {
@@ -770,157 +779,13 @@ static bool json_find_bool(const char *obj, const char *end, const char *key, bo
     return def_val;
 }
 
+#include "linux_wayland.h"
 static int32_t wl_list_hyprland(CuaWindowInfo *out, int32_t cap) {
-    char hypr[256];
-    if (!find_in_path("hyprctl", hypr, sizeof(hypr))) return 0;
-    char *argv[] = { hypr, "clients", "-j", NULL };
-    uint8_t *buf = NULL;
-    int32_t n = run_argv_io_timeout(argv, NULL, NULL, 0, 2000, &buf, 256 * 1024);
-    if (n <= 0 || !buf) return 0;
-
-    g_wl_cache_count = 0;
-    int32_t count = 0;
-    const char *s = (const char *)buf;
-    const char *p = s;
-    while (*p && count < cap && g_wl_cache_count < WL_CACHE_CAP) {
-        const char *open_b = strchr(p, '{');
-        if (!open_b) break;
-        int depth = 0;
-        bool in_str = false;
-        const char *q = open_b;
-        while (*q) {
-            if (*q == '"' && (q == open_b || *(q - 1) != '\\')) in_str = !in_str;
-            else if (!in_str) {
-                if (*q == '{') depth++;
-                else if (*q == '}') {
-                    depth--;
-                    if (depth == 0) break;
-                }
-            }
-            q++;
-        }
-        if (depth != 0) break;
-        const char *end = q + 1;
-
-        bool mapped = json_find_bool(open_b, end, "mapped", true);
-        bool hidden = json_find_bool(open_b, end, "hidden", false);
-        float ax = 0, ay = 0, aw = 0, ah = 0;
-        long long pid = 0;
-        char addr[64] = {0}, cls[128] = {0}, title[256] = {0};
-        if (mapped && !hidden &&
-            json_find_pair(open_b, end, "at", &ax, &ay) &&
-            json_find_pair(open_b, end, "size", &aw, &ah) &&
-            aw >= 40.0f && ah >= 30.0f) {
-            json_find_int(open_b, end, "pid", &pid);
-            json_find_str(open_b, end, "address", addr, (int32_t)sizeof(addr));
-            json_find_str(open_b, end, "class", cls, (int32_t)sizeof(cls));
-            json_find_str(open_b, end, "title", title, (int32_t)sizeof(title));
-
-            CuaWindowInfo info;
-            memset(&info, 0, sizeof(info));
-            uint32_t wid = (uint32_t)(fnv1a_str64(addr[0] ? addr : title) & 0x7FFFFFFFU);
-            if (wid < 100) wid += 100;
-            info.window_id = wid;
-            info.pid = (int32_t)pid;
-            info.x = ax; info.y = ay; info.w = aw; info.h = ah;
-            info.is_onscreen = true;
-            if (!cls[0] && pid > 0) cua_hal_app_name((int32_t)pid, cls, (int32_t)sizeof(cls));
-            copy_str(info.app_name, (int32_t)sizeof(info.app_name), cls[0] ? cls : "Wayland");
-            copy_str(info.title, (int32_t)sizeof(info.title), title[0] ? title : info.app_name);
-            copy_str(info.bundle_id, (int32_t)sizeof(info.bundle_id), info.app_name);
-            if (strcasestr(info.app_name, "chrom") || strcasestr(info.title, "chromium")) {
-                info.is_chromium = true;
-            }
-            out[count++] = info;
-            WlWindowEntry *ce = &g_wl_cache[g_wl_cache_count++];
-            memset(ce, 0, sizeof(*ce));
-            ce->valid = true;
-            ce->wm = LINUX_WM_HYPRLAND;
-            ce->info = info;
-            ce->tile_visible = true;
-            copy_str(ce->native_handle, (int32_t)sizeof(ce->native_handle), addr);
-        }
-        p = end;
-    }
-    free(buf);
-    return count;
+    return way_list(LINUX_WM_HYPRLAND, out, cap);
 }
 
 static int32_t wl_list_sway(CuaWindowInfo *out, int32_t cap) {
-    char sway[256], py[256];
-    if (!find_in_path("swaymsg", sway, sizeof(sway))) return 0;
-    if (!find_in_path("python3", py, sizeof(py))) return 0;
-    char *argv_tree[] = { sway, "-t", "get_tree", NULL };
-    uint8_t *tree_buf = NULL;
-    int32_t tn = run_argv_io_timeout(argv_tree, NULL, NULL, 0, 2000, &tree_buf, 512 * 1024);
-    if (tn <= 0 || !tree_buf) return 0;
-
-    static const char *sway_parse_py =
-        "import sys,json\n"
-        "d=json.loads(sys.stdin.read())\n"
-        "def walk(n):\n"
-        "  if n.get('pid') and n.get('visible',True) and n.get('type') in ('con','floating_con'):\n"
-        "    r=n.get('rect') or {}\n"
-        "    w,h=r.get('width',0),r.get('height',0)\n"
-        "    if w>=40 and h>=30:\n"
-        "      app=n.get('app_id') or (n.get('window_properties') or {}).get('class') or 'Wayland'\n"
-        "      name=(n.get('name') or app).replace('\\t',' ').replace('\\n',' ')\n"
-        "      print(f\"{n.get('id',0)}\\t{n.get('pid',0)}\\t{r.get('x',0)}\\t{r.get('y',0)}\\t{w}\\t{h}\\t{app}\\t{name}\")\n"
-        "  for k in ('nodes','floating_nodes'):\n"
-        "    for c in n.get(k) or []: walk(c)\n"
-        "walk(d)\n";
-
-    char *argv_py[] = { py, "-c", (char *)sway_parse_py, NULL };
-    uint8_t *lines = NULL;
-    int32_t ln = run_argv_io_timeout(argv_py, NULL, tree_buf, (size_t)tn, 2000, &lines, 65536);
-    free(tree_buf);
-    if (ln <= 0 || !lines) return 0;
-
-    g_wl_cache_count = 0;
-    int32_t count = 0;
-    char *save = NULL;
-    for (char *line = strtok_r((char *)lines, "\n", &save);
-         line && count < cap && g_wl_cache_count < WL_CACHE_CAP;
-         line = strtok_r(NULL, "\n", &save)) {
-        char *cols[8] = {0};
-        int nc = 0;
-        char *c = line;
-        while (nc < 8) {
-            cols[nc++] = c;
-            char *tab = strchr(c, '\t');
-            if (!tab) break;
-            *tab = '\0';
-            c = tab + 1;
-        }
-        if (nc < 8) continue;
-        CuaWindowInfo info;
-        memset(&info, 0, sizeof(info));
-        uint32_t cid = (uint32_t)strtoul(cols[0], NULL, 10);
-        if (cid == 0) continue;
-        info.window_id = cid;
-        info.pid = atoi(cols[1]);
-        info.x = (float)atof(cols[2]);
-        info.y = (float)atof(cols[3]);
-        info.w = (float)atof(cols[4]);
-        info.h = (float)atof(cols[5]);
-        info.is_onscreen = true;
-        copy_str(info.app_name, (int32_t)sizeof(info.app_name), cols[6]);
-        copy_str(info.title, (int32_t)sizeof(info.title), cols[7]);
-        copy_str(info.bundle_id, (int32_t)sizeof(info.bundle_id), cols[6]);
-        if (strcasestr(info.app_name, "chrom") || strcasestr(info.title, "chromium")) {
-            info.is_chromium = true;
-        }
-        out[count++] = info;
-        WlWindowEntry *ce = &g_wl_cache[g_wl_cache_count++];
-        memset(ce, 0, sizeof(*ce));
-        ce->valid = true;
-        ce->wm = LINUX_WM_SWAY;
-        ce->info = info;
-        ce->tile_visible = true;
-        copy_str(ce->native_handle, (int32_t)sizeof(ce->native_handle), cols[0]);
-    }
-    free(lines);
-    return count;
+    return way_list(LINUX_WM_SWAY, out, cap);
 }
 
 // ── Umbriel Wayland IPC Socket Backend (`UMBRIEL_SOCKET`) ────────────────────
@@ -1798,12 +1663,20 @@ CuaPermissions cua_hal_check_permissions(void) {
     CuaPermissions p = {0};
     LinuxRoutes r;
     linux_detect_routes(&r);
-    char br[512];
-    bool has_browser = cua_hal_default_browser_path(br, (int32_t)sizeof(br)) > 0;
-
-    p.accessibility = has_browser || r.has_umbriel || r.wm != LINUX_WM_NONE || r.input != LINUX_IN_NONE;
-    p.screen_recording = has_browser || r.has_umbriel || r.capture != LINUX_CAP_NONE;
-    p.skylight = r.has_umbriel || r.input != LINUX_IN_NONE;
+    if (way_native(r.wm)) {
+        Way w;
+        if (way_refresh(r.wm) && !way_overflow && way_open(&w, true)) {
+            p.accessibility = p.skylight = w.seat && w.key_mgr && w.pointer_mgr;
+            p.screen_recording = w.shm && (r.wm == LINUX_WM_HYPRLAND ? w.export_mgr : w.copy_mgr);
+            close(w.fd);
+        }
+    } else {
+        CuaWindowInfo first;
+        bool listed = r.has_umbriel ? umbriel_list_windows(&r, &first, 1) == 1
+                                    : r.wm != LINUX_WM_NONE && cua_hal_list_windows(&first, 1) == 1;
+        p.accessibility = p.skylight = listed && r.input != LINUX_IN_NONE;
+        p.screen_recording = listed && r.capture != LINUX_CAP_NONE;
+    }
     return p;
 }
 
@@ -1820,9 +1693,7 @@ uint64_t cua_hal_process_rss_bytes(void) {
 }
 
 bool cua_hal_skylight_available(void) {
-    LinuxRoutes r;
-    linux_detect_routes(&r);
-    return r.has_umbriel || r.input != LINUX_IN_NONE;
+    return cua_hal_check_permissions().skylight;
 }
 
 double cua_hal_hid_typing_idle_sec(void) { return 999.0; }
@@ -1839,11 +1710,21 @@ typedef struct {
     int32_t prior_pid;
     int32_t target_pid;
     bool    active;
+    LinuxWmRoute wm;
+    char prior_id[64];
 } FocusWatch;
 
-static FocusWatch g_focus_watch = {0};
+static _Thread_local FocusWatch g_focus_watch = {0};
 
 uint64_t cua_hal_focus_watch_begin(int32_t prior_pid, int32_t target_pid) {
+    LinuxRoutes r;
+    linux_detect_routes(&r);
+    g_focus_watch.wm = r.wm;
+    g_focus_watch.prior_id[0] = 0;
+    if (way_native(r.wm)) {
+        int32_t active = way_active(r.wm, g_focus_watch.prior_id);
+        if (prior_pid > 0 && active != prior_pid) g_focus_watch.prior_id[0] = 0;
+    }
     g_focus_watch.prior_pid = prior_pid > 0 ? prior_pid : cua_hal_frontmost_pid();
     g_focus_watch.target_pid = target_pid;
     g_focus_watch.active = g_focus_watch.prior_pid > 0 && g_focus_watch.prior_pid != target_pid;
@@ -1863,10 +1744,13 @@ void cua_hal_focus_watch_end(uint64_t watch_id, int32_t tail_ms, bool *out_taken
     if (out_restored) *out_restored = false;
     if (watch_id == 0 || !g_focus_watch.active) return;
     g_focus_watch.active = false;
+    if (way_visit.held) return; // on purpose, until the script's next step (cua_linux_more)
     int32_t now_pid = cua_hal_frontmost_pid();
     if (now_pid > 0 && now_pid == g_focus_watch.target_pid && now_pid != g_focus_watch.prior_pid) {
         if (out_taken) *out_taken = true;
-        bool restored = cua_hal_activate_pid(g_focus_watch.prior_pid);
+        bool restored = g_focus_watch.prior_id[0]
+            ? way_control(g_focus_watch.wm, g_focus_watch.prior_id, false)
+            : cua_hal_activate_pid(g_focus_watch.prior_pid);
         if (out_restored) *out_restored = restored;
     }
 }
@@ -1944,16 +1828,9 @@ int32_t cua_hal_list_windows(CuaWindowInfo *out, int32_t cap) {
         if (n > 0) return n;
         break;
     }
-    case LINUX_WM_HYPRLAND: {
-        int32_t n = wl_list_hyprland(out, cap);
-        if (n > 0) return n;
-        break;
-    }
-    case LINUX_WM_SWAY: {
-        int32_t n = wl_list_sway(out, cap);
-        if (n > 0) return n;
-        break;
-    }
+    case LINUX_WM_HYPRLAND:
+    case LINUX_WM_SWAY:
+        return way_list(r.wm, out, cap);
     case LINUX_WM_KWIN: {
         int32_t n = wl_list_kwin(out, cap);
         if (n > 0) return n;
@@ -2008,12 +1885,18 @@ int32_t cua_hal_list_windows(CuaWindowInfo *out, int32_t cap) {
 bool cua_hal_get_window_info(uint32_t window_id, CuaWindowInfo *out) {
     if (window_id == 0 || !out) return false;
     const WlWindowEntry *wl_e = wl_find_cached(window_id);
-    if (wl_e) {
+    if (wl_e && !way_native(wl_e->wm)) {
         *out = wl_e->info;
         return true;
     }
     LinuxRoutes r;
     linux_detect_routes(&r);
+    if (way_native(r.wm)) {
+        WlWindowEntry fresh;
+        if (!way_target(r.wm, 0, window_id, &fresh)) return false;
+        *out = fresh.info;
+        return true;
+    }
     if (r.has_umbriel || (r.has_wayland && (r.wm != LINUX_WM_NONE || has_wayland_wm_tool()))) {
         CuaWindowInfo tmp[WL_CACHE_CAP];
         (void)cua_hal_list_windows(tmp, WL_CACHE_CAP);
@@ -2075,9 +1958,17 @@ static bool atspi_is_available(void) {
     }
     char *argv[] = {
         py, "-c",
-        "import sys\n"
+        "import os, sys\n"
         "try:\n"
-        "  import gi; gi.require_version('Atspi','2.0'); from gi.repository import Atspi; sys.exit(0)\n"
+        "  import gi; gi.require_version('Atspi','2.0'); from gi.repository import Atspi, Gio\n"
+        // With accessibility off there is no bus, and libatspi aborts the process that asks for it.
+        "  if not os.getenv('AT_SPI_BUS_ADDRESS'):\n"
+        "    try:\n"
+        "      bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)\n"
+        "      a = bus.call_sync('org.a11y.Bus', '/org/a11y/bus', 'org.a11y.Bus', 'GetAddress', None, None, 0, 800, None)\n"
+        "      if not a.unpack()[0]: sys.exit(1)\n"
+        "    except Exception: sys.exit(1)\n"
+        "  sys.exit(0)\n"
         "except Exception:\n"
         "  try:\n"
         "    import pyatspi; sys.exit(0)\n"
@@ -2090,6 +1981,9 @@ static bool atspi_is_available(void) {
     return ok;
 }
 
+// Whether windows here describe their controls at all.
+bool cua_linux_elements(void) { return atspi_is_available(); }
+
 static const AtspiCachedNode *atspi_find_cached(int32_t pid, uint64_t native_id) {
     if (native_id == 0 || (pid > 0 && g_atspi_cached_pid != pid)) return NULL;
     for (int32_t i = 0; i < g_atspi_cached_cnt; i++) {
@@ -2099,7 +1993,8 @@ static const AtspiCachedNode *atspi_find_cached(int32_t pid, uint64_t native_id)
 }
 
 static const char *ATSPI_DUMP_PY =
-    "import sys, time\n"
+    "import os, sys, time\n"
+    "local_coords = bool(os.getenv('WAYLAND_DISPLAY'))\n"
     "target_pid = int(sys.argv[1])\n"
     "win_x, win_y, win_w, win_h = map(float, sys.argv[2:6])\n"
     "max_nodes, max_depth, timeout_ms = int(sys.argv[6]), int(sys.argv[7]), int(sys.argv[8])\n"
@@ -2112,8 +2007,8 @@ static const char *ATSPI_DUMP_PY =
     "except Exception:\n"
     "  sys.exit(0)\n"
     "ROLE_MAP = {\n"
-    "  'push button':1,'toggle button':1,'link':2,'text':3,'entry':3,'password text':3,'spin button':3,\n"
-    "  'check box':4,'check menu item':4,'combo box':5,'page tab':6,'menu item':7,'radio menu item':7,\n"
+    "  'push button':1,'button':1,'toggle button':1,'menu button':1,'link':2,'text':3,'entry':3,'password text':3,'spin button':3,\n"
+    "  'check box':4,'radio button':4,'check menu item':4,'combo box':5,'page tab':6,'menu item':7,'radio menu item':7,\n"
     "  'image':8,'icon':8,'label':9,'static':9,'heading':9,'paragraph':9,'scroll pane':10,'slider':11,\n"
     "  'switch':12,'table':13,'tree table':13,'table row':14,'table cell':15,'menu':16,'menu bar':16,\n"
     "  'popup menu':16,'tree item':17,'dialog':18,'alert':18\n"
@@ -2148,10 +2043,45 @@ static const char *ATSPI_DUMP_PY =
     "if not app: sys.exit(0)\n"
     "out = []\n"
     "visited = [0]\n"
+    // Wayland clients report places inside their own window. GTK 4 leaves out CSS padding, and a
+    // frame of another size is another window or counts its shadow: no place beats a wrong one.
+    "gtk4 = False\n"
+    "try: gtk4 = (app.get_toolkit_name() or '').upper() == 'GTK' and (app.get_toolkit_version() or '').startswith('4')\n"
+    "except Exception: pass\n"
+    "placed = [not local_coords]\n"
+    "def frame_fits(node):\n"
+    "  if gtk4: return False\n"
+    "  try:\n"
+    "    r = node.get_component_iface().get_extents(Atspi.CoordType.WINDOW)\n"
+    "    return abs(r.width - win_w) <= 2 and abs(r.height - win_h) <= 2\n"
+    "  except Exception: return False\n"
+    // An app's windows are all in its tree. Take this one's, by its title and then its size; menus
+    // and other nameless popups stay. When two can't be told apart, none beats the wrong one.
+    "title = clean(sys.argv[10]) if len(sys.argv) > 10 else ''\n"
+    "others = set()\n"
+    "def role_of(n):\n"
+    "  try: return (n.get_role_name() or '').lower()\n"
+    "  except Exception: return ''\n"
+    "def name_of(n):\n"
+    "  try: return clean(n.get_name())\n"
+    "  except Exception: return ''\n"
+    "def shown(n):\n"
+    "  try: return n.get_state_set().contains(Atspi.StateType.SHOWING)\n"
+    "  except Exception: return False\n"
+    "if local_coords:\n"
+    "  tops = [(i, app.get_child_at_index(i)) for i in range(min(app.get_child_count(), 64))]\n"
+    "  frames = [(i, n) for i, n in tops if n and role_of(n) in ('frame', 'window', 'dialog', 'alert', 'file chooser', 'color chooser') and (name_of(n) or role_of(n) != 'window')]\n"
+    "  if len(frames) > 1:\n"
+    "    own = [f for f in frames if title and name_of(f[1]) == title]\n"
+    "    if len(own) != 1: own = [f for f in (own or frames) if frame_fits(f[1])]\n"
+    "    if len(own) > 1: own = [f for f in own if shown(f[1])]\n"
+    "    keep_i = own[0][0] if len(own) == 1 else -1\n"
+    "    others = set(i for i, n in frames if i != keep_i)\n"
     "max_visited = 8192 if has_query else 2048\n"
     "def walk(node, parent_idx, depth, path, in_menu_bar=False):\n"
     "  if len(out) >= max_nodes or depth > max_depth or visited[0] >= max_visited or time.monotonic() > deadline: return\n"
     "  visited[0] += 1\n"
+    "  if local_coords and node is not app and '.' not in path: placed[0] = frame_fits(node)\n"
     "  try:\n"
     "    st = node.get_state_set()\n"
     "  except Exception:\n"
@@ -2187,17 +2117,18 @@ static const char *ATSPI_DUMP_PY =
     "    ti = node.get_text_iface()\n"
     "    if ti:\n"
     "      cc = ti.get_character_count()\n"
-    "      if cc > 0: val = clean(ti.get_text(0, min(cc, 160)))\n"
+    "      if cc > 0: val = clean(Atspi.Text.get_text(ti, 0, min(cc, 160)))\n"
     "  except Exception: pass\n"
     "  if not label and val and role in (1,2,7,9): label, val = val, ''\n"
     "  nx, ny, nw, nh = 0.0, 0.0, 0.0, 0.0\n"
     "  try:\n"
     "    ci = node.get_component_iface()\n"
-    "    if ci:\n"
-    "      r = ci.get_extents(Atspi.CoordType.SCREEN)\n"
-    "      if r.width > 0 and r.height > 0 and win_w > 0 and win_h > 0:\n"
-    "        nx = max(0.0, min(1.0, (r.x - win_x) / win_w))\n"
-    "        ny = max(0.0, min(1.0, (r.y - win_y) / win_h))\n"
+    "    if ci and placed[0]:\n"
+    "      r = ci.get_extents(Atspi.CoordType.WINDOW if local_coords else Atspi.CoordType.SCREEN)\n"
+    "      ox, oy = (0, 0) if local_coords else (win_x, win_y)\n"
+    "      if r.x + r.width > ox and r.y + r.height > oy and r.width > 0 and r.height > 0 and win_w > 0 and win_h > 0:\n"
+    "        nx = max(0.0, min(1.0, (r.x - ox) / win_w))\n"
+    "        ny = max(0.0, min(1.0, (r.y - oy) / win_h))\n"
     "        nw = max(0.0, min(1.0 - nx, r.width / win_w))\n"
     "        nh = max(0.0, min(1.0 - ny, r.height / win_h))\n"
     "  except Exception: pass\n"
@@ -2210,7 +2141,7 @@ static const char *ATSPI_DUMP_PY =
     "  cur_idx = parent_idx\n"
     "  is_wrapper = is_menu_bar and not label\n"
     "  keep = (not is_wrapper) and ((role != 0) or bool(label) or bool(val))\n"
-    "  if keep and (has_query or nw > 0.0 or nh > 0.0 or depth <= 1 or in_menu_bar):\n"
+    "  if keep and (has_query or nw > 0.0 or nh > 0.0 or not placed[0] or depth <= 1 or in_menu_bar):\n"
     "    if matches_query(role, role_name, label, val, auto_id):\n"
     "      cur_idx = len(out)\n"
     "      out.append((parent_idx, role, flags, nx, ny, nw, nh, path, label, val, auto_id))\n"
@@ -2220,6 +2151,7 @@ static const char *ATSPI_DUMP_PY =
     "  child_cap = 4096 if has_query else 256\n"
     "  for i in range(min(cnt, child_cap)):\n"
     "    if len(out) >= max_nodes or visited[0] >= max_visited or time.monotonic() > deadline: break\n"
+    "    if node is app and i in others: continue\n"
     "    ch = node.get_child_at_index(i)\n"
     "    if ch: walk(ch, cur_idx, depth + (0 if is_wrapper else 1), f'{path}.{i}' if path else str(i), is_menu_bar)\n"
     "walk(app, 65535, 0, '')\n"
@@ -2254,7 +2186,10 @@ static bool atspi_exec_action(int32_t pid, const char *tree_path, const char *mo
         "  sys.exit(1)\n"
         "elif mode == 'set_value':\n"
         "  ei = cur.get_editable_text_iface()\n"
-        "  if ei and ei.set_text_contents(val): sys.exit(0)\n"
+        "  if not ei or not ei.set_text_contents(val): sys.exit(1)\n"
+        "  if cur.get_role_name() == 'password text': sys.exit(0)\n"
+        "  ti = cur.get_text_iface()\n"
+        "  if ti and Atspi.Text.get_text(ti, 0, ti.get_character_count()) == val: sys.exit(0)\n"
         "  sys.exit(1)\n"
         "elif mode == 'insert':\n"
         "  ei = cur.get_editable_text_iface()\n"
@@ -2301,7 +2236,7 @@ int32_t cua_hal_read_ax_tree_ex(
     snprintf(dep_s, sizeof(dep_s), "%d", max_depth > 0 ? max_depth : 16);
     snprintf(to_s, sizeof(to_s), "%d", timeout_ms > 0 ? timeout_ms : 450);
 
-    char *argv[] = { py, "-c", (char *)ATSPI_DUMP_PY, pid_s, wx, wy, ww, wh, cap_s, dep_s, to_s, (char *)(query ? query : ""), NULL };
+    char *argv[] = { py, "-c", (char *)ATSPI_DUMP_PY, pid_s, wx, wy, ww, wh, cap_s, dep_s, to_s, (char *)(query ? query : ""), info.title, NULL };
     uint8_t *buf = NULL;
     int32_t n = run_argv_io_timeout(argv, NULL, NULL, 0, (timeout_ms > 0 ? timeout_ms : 450) + 600, &buf, 256 * 1024);
     if (n <= 0 || !buf) return 0;
@@ -2368,6 +2303,7 @@ bool cua_hal_ax_set_value(int32_t pid, uint64_t native_id, const char *value) {
 }
 
 int32_t cua_hal_ax_click(int32_t pid, uint32_t window_id, uint64_t native_id, bool is_right, bool is_double, char *method_out, int32_t method_cap) {
+    if (window_id && g_atspi_cached_wid != window_id) return CUA_ACT_STALE_REF;
     const AtspiCachedNode *cn = atspi_find_cached(pid, native_id);
     if (cn && !is_right && !is_double) {
         if (atspi_exec_action(pid, cn->tree_path, "press", "")) {
@@ -2385,6 +2321,7 @@ int32_t cua_hal_ax_click(int32_t pid, uint32_t window_id, uint64_t native_id, bo
 }
 
 int32_t cua_hal_ax_set_value_verified(int32_t pid, uint32_t window_id, uint64_t native_id, const char *value, bool clear_only, char *method_out, int32_t method_cap) {
+    if (window_id && g_atspi_cached_wid != window_id) return CUA_ACT_STALE_REF;
     (void)window_id;
     const AtspiCachedNode *cn = atspi_find_cached(pid, native_id);
     if (cn && atspi_exec_action(pid, cn->tree_path, "set_value", clear_only ? "" : (value ? value : ""))) {
@@ -2402,6 +2339,7 @@ int32_t cua_hal_ax_select(int32_t pid, uint32_t window_id, uint64_t native_id, c
 }
 
 int32_t cua_hal_ax_insert_text(int32_t pid, uint32_t window_id, uint64_t native_id, const char *text, int32_t mode, char *method_out, int32_t method_cap) {
+    if (window_id && g_atspi_cached_wid != window_id) return CUA_ACT_STALE_REF;
     (void)window_id; (void)mode;
     const AtspiCachedNode *cn = atspi_find_cached(pid, native_id);
     if (cn && atspi_exec_action(pid, cn->tree_path, "insert", text ? text : "")) {
@@ -2430,13 +2368,22 @@ int32_t cua_hal_ax_scroll_to(int32_t pid, uint64_t native_id) { (void)pid; (void
 
 int32_t cua_hal_ax_hover(int32_t pid, uint32_t window_id, uint64_t native_id, float norm_x, float norm_y) {
     (void)pid; (void)native_id;
+    way_error = NULL;
+    if (norm_x < 0 || norm_y < 0) {
+        way_fail("This element's place isn't known. Take a screenshot and use x and y.");
+        return CUA_ACT_FAILED;
+    }
+    LinuxRoutes r;
+    linux_detect_routes(&r);
+    if (r.input == LINUX_IN_WAYLAND) {
+        bool ok = way_mouse(r.wm, pid, window_id, norm_x, norm_y, WAY_HOVER, false, 0, 0, 0);
+        return ok ? CUA_ACT_OK_UNVERIFIED : CUA_ACT_FAILED;
+    }
     CuaWindowInfo info;
     if (!cua_hal_get_window_info(window_id, &info)) return CUA_ACT_FAILED;
     int px = (int)(info.x + info.w * norm_x);
     int py = (int)(info.y + info.h * norm_y);
 
-    LinuxRoutes r;
-    linux_detect_routes(&r);
     if (r.input == LINUX_IN_UMBRIEL && umbriel_hover(&r, window_id, px, py)) {
         return CUA_ACT_OK_UNVERIFIED;
     }
@@ -2526,31 +2473,20 @@ bool cua_hal_close_window_or_app(int32_t pid, uint32_t window_id, bool close_app
     if (r.wm == LINUX_WM_UMBRIEL && window_id > 0 && umbriel_close_window(&r, window_id)) {
         return true;
     }
+    if (way_native(r.wm)) {
+        WlWindowEntry e;
+        if (way_target(r.wm, pid, window_id, &e) && way_control(r.wm, e.native_handle, true)) return true;
+        copy_str(err_out, err_cap, "Could not close the target window.");
+        return false;
+    }
     const WlWindowEntry *wl_e = wl_find_cached(window_id);
     if (wl_e) {
-        char tool[256];
         switch (wl_e->wm) {
         case LINUX_WM_UMBRIEL:
             if (r.has_umbriel && umbriel_close_window(&r, window_id)) return true;
             break;
         case LINUX_WM_NIRI:
             if (niri_close_window(wl_e)) return true;
-            break;
-        case LINUX_WM_HYPRLAND:
-            if (find_in_path("hyprctl", tool, sizeof(tool))) {
-                char sel[96];
-                snprintf(sel, sizeof(sel), "address:%s", wl_e->native_handle);
-                char *argv[] = { tool, "dispatch", "closewindow", sel, NULL };
-                if (run_argv_ok(argv, NULL)) return true;
-            }
-            break;
-        case LINUX_WM_SWAY:
-            if (find_in_path("swaymsg", tool, sizeof(tool))) {
-                char sel[96];
-                snprintf(sel, sizeof(sel), "[con_id=%s] kill", wl_e->native_handle);
-                char *argv[] = { tool, sel, NULL };
-                if (run_argv_ok(argv, NULL)) return true;
-            }
             break;
         case LINUX_WM_KWIN:
             if (kwin_close_window(wl_e)) return true;
@@ -2898,9 +2834,6 @@ int32_t cua_hal_capture_window_jpeg(
     if (out_w) *out_w = 0;
     if (out_h) *out_h = 0;
 
-    CuaWindowInfo info;
-    if (!cua_hal_get_window_info(window_id, &info)) return 0;
-
     int q = quality > 0 && quality <= 100 ? quality : 72;
     int mdim = max_dim > 0 ? max_dim : 1280;
     char q_s[16];
@@ -2908,6 +2841,16 @@ int32_t cua_hal_capture_window_jpeg(
 
     LinuxRoutes r;
     linux_detect_routes(&r);
+    if (r.capture == LINUX_CAP_WAYLAND) {
+#ifndef DIRI_ROUTES_ONLY
+        return way_image(r.wm, window_id, mdim, q, out_bytes, out_w, out_h, NULL);
+#else
+        return 0;
+#endif
+    }
+    CuaWindowInfo info;
+    if (!cua_hal_get_window_info(window_id, &info)) return 0;
+
     const WlWindowEntry *wl_e = wl_find_cached(window_id);
 
     // Primary capture route chosen by LinuxRoutes.
@@ -2936,7 +2879,7 @@ int32_t cua_hal_capture_window_jpeg(
         break;
     }
 
-    // Wayland capture fallback via `grim` (Hyprland / Sway / generic wlroots).
+    // Generic Wayland capture fallback via `grim`.
     char grim[256];
     if (r.has_wayland && find_in_path("grim", grim, sizeof(grim))) {
         char region[96];
@@ -3269,9 +3212,38 @@ bool cua_hal_paste_files(int32_t pid, uint32_t window_id, const char *const *pat
     return false;
 }
 
+// The clipboard belongs to the seat too: from reading it to putting it back, no other agent types.
+static bool way_paste(LinuxWmRoute wm, int32_t pid, uint32_t window_id, const char *text) {
+    WlWindowEntry e;
+    char tool[256];
+    if (!way_target(wm, pid, window_id, &e) || !e.tile_visible || !find_in_path("wl-paste", tool, sizeof(tool)) ||
+        !find_in_path("wl-copy", tool, sizeof(tool))) return false;
+    int seat = way_seat_begin();
+    uint8_t *prev = NULL, *now = NULL;
+    bool ok = false;
+    if (seat != -2) {
+        int32_t n = cua_hal_clipboard_read(&prev, NULL, NULL);
+        // Fall back to typing if the current selection cannot be restored.
+        if (prev && n > 0 && n < 256 * 1024 && !memchr(prev, 0, (size_t)n) && cua_hal_clipboard_write(text)) {
+            ok = way_keys_locked(wm, pid, window_id, NULL, "v", 2 /* Ctrl */, NULL, 0);
+            usleep(40000);
+            // Unless the person copied something meanwhile.
+            n = cua_hal_clipboard_read(&now, NULL, NULL);
+            if (now && n == (int32_t)strlen(text) && !memcmp(now, text, (size_t)n)) (void)cua_hal_clipboard_write((const char *)prev);
+        }
+    }
+    free(prev);
+    free(now);
+    way_action_end(seat);
+    return ok;
+}
+
 bool cua_hal_paste_text(int32_t pid, uint32_t window_id, const char *utf8_text, bool physical_keycode_only) {
     if (!utf8_text) return false;
     uint8_t *prev = NULL;
+    LinuxRoutes routes;
+    linux_detect_routes(&routes);
+    if (way_native(routes.wm)) return way_paste(routes.wm, pid, window_id, utf8_text);
     int32_t prev_len = cua_hal_clipboard_read(&prev, NULL, NULL);
     if (!cua_hal_clipboard_write(utf8_text)) {
         if (prev) free(prev);
@@ -3301,7 +3273,7 @@ int32_t cua_hal_extract_pdf_text(const char *path_or_url, uint8_t **out_text, in
     return n;
 }
 
-// ── Targeted Input (Umbriel IPC + Wayland ydotool/wlrctl + X11 xdotool) ──────
+// ── Targeted Input (Umbriel IPC + Wayland + X11) ──────
 
 bool cua_hal_post_mouse_ex(
     int32_t pid,
@@ -3315,13 +3287,20 @@ bool cua_hal_post_mouse_ex(
     int32_t method_cap
 ) {
     (void)pid; (void)is_chromium;
+    way_error = NULL;
+    if (norm_x < 0 || norm_y < 0) return way_fail("This element's place isn't known. Take a screenshot and use x and y.");
+    LinuxRoutes r;
+    linux_detect_routes(&r);
+    if (r.input == LINUX_IN_WAYLAND) {
+        bool ok = way_mouse(r.wm, pid, window_id, norm_x, norm_y, is_right ? WAY_RIGHT : WAY_CLICK, is_double, 0, 0, 0);
+        copy_str(method_out, method_cap, ok ? "wayland_pointer" : cua_linux_input_error());
+        return ok;
+    }
     CuaWindowInfo info;
     if (!cua_hal_get_window_info(window_id, &info)) return false;
     int px = (int)(info.x + info.w * norm_x);
     int py = (int)(info.y + info.h * norm_y);
 
-    LinuxRoutes r;
-    linux_detect_routes(&r);
 
     // 1. Dedicated Umbriel IPC socket backend.
     if (r.input == LINUX_IN_UMBRIEL && umbriel_post_mouse(&r, window_id, px, py, is_right, is_double)) {
@@ -3403,11 +3382,20 @@ bool cua_hal_post_mouse(int32_t pid, uint32_t window_id, float norm_x, float nor
 
 bool cua_hal_post_scroll(int32_t pid, uint32_t window_id, float norm_x, float norm_y, float dx, float dy) {
     (void)pid;
+    way_error = NULL;
+    if (norm_x < 0 || norm_y < 0) {
+        way_fail("This element's place isn't known. Take a screenshot and use x and y.");
+        return false;
+    }
+    LinuxRoutes r;
+    linux_detect_routes(&r);
+    if (r.input == LINUX_IN_WAYLAND) {
+        bool ok = way_mouse(r.wm, pid, window_id, norm_x, norm_y, WAY_SCROLL, false, dx, dy, 0);
+        return ok;
+    }
     CuaWindowInfo info;
     if (!cua_hal_get_window_info(window_id, &info)) return false;
 
-    LinuxRoutes r;
-    linux_detect_routes(&r);
     if (r.input == LINUX_IN_UMBRIEL) {
         int px = (int)(info.x + info.w * norm_x);
         int py = (int)(info.y + info.h * norm_y);
@@ -3483,9 +3471,13 @@ bool cua_hal_post_key_named(
     char *method_out,
     int32_t method_cap
 ) {
+    way_error = NULL;
     (void)pid; (void)physical_keycode_only;
     LinuxRoutes r;
     linux_detect_routes(&r);
+    linux_mods(&key_name, &mods);
+    if (r.input == LINUX_IN_WAYLAND)
+        return way_keys(r.wm, pid, window_id, NULL, key_name, mods, method_out, method_cap);
 
     if (r.input == LINUX_IN_UMBRIEL && umbriel_post_key(&r, window_id, key_name, mods)) {
         copy_str(method_out, method_cap, "wayland_umbriel");
@@ -3500,7 +3492,6 @@ bool cua_hal_post_key_named(
         if (mods & 1) strcat(combo, "shift+");
         if (mods & 2) strcat(combo, "ctrl+");
         if (mods & 4) strcat(combo, "alt+");
-        if (mods & 8) strcat(combo, "super+");
         strncat(combo, map_x11_key(key_name), sizeof(combo) - strlen(combo) - 1);
         bool ok = false;
         if (window_id > 0) {
@@ -3539,11 +3530,14 @@ bool cua_hal_post_text_ex(
     char *method_out,
     int32_t method_cap
 ) {
+    way_error = NULL;
     (void)pid; (void)physical_keycode_only;
     if (!utf8_text || !utf8_text[0]) return true;
 
     LinuxRoutes r;
     linux_detect_routes(&r);
+    if (r.input == LINUX_IN_WAYLAND)
+        return way_keys(r.wm, pid, window_id, utf8_text, NULL, 0, method_out, method_cap);
 
     if (r.input == LINUX_IN_UMBRIEL && umbriel_post_text(&r, window_id, utf8_text)) {
         copy_str(method_out, method_cap, "wayland_umbriel");
@@ -3607,6 +3601,13 @@ int32_t cua_hal_post_text_locked_only(
 
 bool cua_hal_post_drag(int32_t pid, uint32_t window_id, float x0, float y0, float x1, float y1, uint16_t duration_ms) {
     (void)pid;
+    way_error = NULL;
+    LinuxRoutes r;
+    linux_detect_routes(&r);
+    if (r.input == LINUX_IN_WAYLAND) {
+        bool ok = way_mouse(r.wm, pid, window_id, x0, y0, WAY_DRAG, false, x1, y1, duration_ms);
+        return ok;
+    }
     CuaWindowInfo info;
     if (!cua_hal_get_window_info(window_id, &info)) return false;
     int px0 = (int)(info.x + info.w * x0);
@@ -3614,8 +3615,6 @@ bool cua_hal_post_drag(int32_t pid, uint32_t window_id, float x0, float y0, floa
     int px1 = (int)(info.x + info.w * x1);
     int py1 = (int)(info.y + info.h * y1);
 
-    LinuxRoutes r;
-    linux_detect_routes(&r);
     if (r.input == LINUX_IN_UMBRIEL && umbriel_post_drag(&r, window_id, px0, py0, px1, py1, duration_ms)) {
         return true;
     }
@@ -3722,7 +3721,7 @@ static bool scan_puppeteer_dir(const char *root, char *out, int32_t cap) {
     struct dirent *de;
     while ((de = readdir(d)) != NULL) {
         if (strncmp(de->d_name, "linux-", 6) != 0) continue;
-        char cand[512];
+        char cand[800];
         snprintf(cand, sizeof(cand), "%s/%s/chrome-linux64/chrome", chrome_root, de->d_name);
         if (file_executable(cand)) {
             closedir(d);
@@ -3740,7 +3739,6 @@ static bool scan_puppeteer_dir(const char *root, char *out, int32_t cap) {
     return false;
 }
 
-bool cua_hal_gui_session_available(void) { return false; }
 
 int32_t cua_hal_default_browser_path(char *out, int32_t cap) {
     const char *env_b = getenv("DIRI_CUA_BROWSER");
@@ -3760,6 +3758,8 @@ int32_t cua_hal_default_browser_path(char *out, int32_t cap) {
         "microsoft-edge-stable",
         "vivaldi",
         "vivaldi-stable",
+        "helium",
+        "helium-browser",
     };
     char found[512];
     for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); i++) {
@@ -3817,18 +3817,30 @@ int32_t cua_hal_default_browser_path(char *out, int32_t cap) {
     return 0;
 }
 
-// ── Overlay / Rim Stubs (No GUI overlay on headless Linux helper) ────────────
+// ── The agent's cursor (linux_overlay.h) ──────────────────────────────────────
+
+#ifdef __linux__
+#include "linux_overlay.h"
+bool    cua_hal_gui_session_available(void) { return ov_wanted(); }
+void    cua_hal_overlay_run_main_loop(void) { ov_loop(); }
+void    cua_hal_overlay_quit_main_loop(void) { ov_quit(); }
+bool    cua_hal_overlay_loop_running(void) { return __atomic_load_n(&g_ov.running, __ATOMIC_ACQUIRE); }
+void    cua_hal_cursor_overlay(const CuaCursorOverlayEvent *ev) { ov_ask(ev); }
+int32_t cua_hal_overlay_window_count(void) { return __atomic_load_n(&g_ov.count, __ATOMIC_RELAXED); }
+#else
+bool    cua_hal_gui_session_available(void) { return false; }
 
 void    cua_hal_overlay_run_main_loop(void) {}
 void    cua_hal_overlay_quit_main_loop(void) {}
 bool    cua_hal_overlay_loop_running(void) { return false; }
 void    cua_hal_cursor_overlay(const CuaCursorOverlayEvent *ev) { (void)ev; }
+int32_t cua_hal_overlay_window_count(void) { return 0; }
+#endif
 int32_t cua_hal_overlay_confirm_pill(uint32_t slot, uint32_t wid, float nx, float ny, float tx, float ty, float tw, float th, uint32_t rgba, const char *lbl, int32_t to_ms) {
     (void)slot; (void)wid; (void)nx; (void)ny; (void)tx; (void)ty; (void)tw; (void)th; (void)rgba; (void)lbl; (void)to_ms;
     return -1;
 }
 bool    cua_hal_overlay_render_confirm_png(const char *path, bool dark) { (void)path; (void)dark; return false; }
-int32_t cua_hal_overlay_window_count(void) { return 0; }
 int32_t cua_hal_overlay_describe_lane(uint32_t slot, char *out, int32_t cap) { (void)slot; copy_str(out, cap, ""); return 0; }
 void    cua_hal_overlay_track_init(CuaTrackState *st, double x, double y, double w, double h, bool onscreen, double now_sec) {
     CuaTrackRect r = { x, y, w, h };
@@ -3875,17 +3887,9 @@ int32_t cua_hal_frontmost_pid(void) {
         if (pid > 0) return pid;
     }
 
-    char tool[256];
-    if (r.has_wayland && find_in_path("hyprctl", tool, sizeof(tool))) {
-        char *argv[] = { tool, "activewindow", "-j", NULL };
-        uint8_t *buf = NULL;
-        int32_t n = run_argv_io_timeout(argv, NULL, NULL, 0, 1000, &buf, 8192);
-        if (n > 0 && buf) {
-            long long pid = 0;
-            bool ok = json_find_int((const char *)buf, (const char *)buf + n, "pid", &pid);
-            free(buf);
-            if (ok && pid > 0) return (int32_t)pid;
-        }
+    if (way_native(r.wm)) {
+        char id[64];
+        return way_active(r.wm, id);
     }
     char xdot[256];
     if (r.has_x11 && find_in_path("xdotool", xdot, sizeof(xdot))) {
@@ -3910,12 +3914,9 @@ bool cua_hal_activate_pid(int32_t pid) {
     if (r.wm == LINUX_WM_NIRI && niri_activate_pid(pid)) return true;
     if (r.wm == LINUX_WM_KWIN && kwin_activate_pid(pid)) return true;
 
-    char tool[256];
-    if (r.has_wayland && find_in_path("hyprctl", tool, sizeof(tool))) {
-        char sel[64];
-        snprintf(sel, sizeof(sel), "pid:%d", pid);
-        char *argv[] = { tool, "dispatch", "focuswindow", sel, NULL };
-        if (run_argv_ok(argv, NULL)) return true;
+    if (way_native(r.wm)) {
+        WlWindowEntry e;
+        return way_target(r.wm, pid, 0, &e) && way_control(r.wm, e.native_handle, false);
     }
     char xdot[256];
     if (r.has_x11 && find_in_path("xdotool", xdot, sizeof(xdot))) {
@@ -3991,56 +3992,23 @@ bool cua_hal_app_bundle_info(int32_t pid, char *bundle_id, int32_t bid_cap, char
     return true;
 }
 
+#include "linux_apps.h"
 bool cua_hal_resolve_installed_app(const char *query, char *bundle_id, int32_t bid_cap, char *name, int32_t name_cap, char *version, int32_t ver_cap) {
     if (!query || !query[0]) return false;
-    char found[256];
-    if (!find_in_path(query, found, sizeof(found))) return false;
-    char bid[160];
-    snprintf(bid, sizeof(bid), "linux.%s", query);
+    char found[256], bid[192];
+    DeskApp a;
+    bool entry = app_find(query, &a);
+    if (!entry && !find_in_path(query, found, sizeof(found))) return false;
+    snprintf(bid, sizeof(bid), "linux.%s", entry ? a.id : query);
     copy_str(bundle_id, bid_cap, bid);
-    copy_str(name, name_cap, query);
+    copy_str(name, name_cap, entry && a.name[0] ? a.name : query);
     copy_str(version, ver_cap, "linux");
     return true;
 }
 
 CuaOpenResult cua_hal_open(const char *target, const char *app, bool activate) {
     (void)activate;
-    CuaOpenResult res = {0};
-    const char *prog = (app && app[0]) ? app : target;
-    if (!prog || !prog[0]) {
-        copy_str(res.error, (int32_t)sizeof(res.error), "app or target is required");
-        return res;
-    }
-    char bin[256];
-    if (!find_in_path(prog, bin, sizeof(bin))) {
-        snprintf(res.error, sizeof(res.error), "program not found on Linux: %s", prog);
-        return res;
-    }
-    char disp[64];
-    detect_display(disp, sizeof(disp));
-    pid_t pid = fork();
-    if (pid == 0) {
-        setsid();
-        int dn = open("/dev/null", O_RDWR);
-        if (dn >= 0) { dup2(dn, 0); dup2(dn, 1); dup2(dn, 2); if (dn > 2) close(dn); }
-        if (disp[0]) setenv("DISPLAY", disp, 1);
-        if (app && app[0] && target && target[0] && strcmp(app, target) != 0) {
-            char *argv[] = { bin, (char *)target, NULL };
-            execv(bin, argv);
-        } else {
-            char *argv[] = { bin, NULL };
-            execv(bin, argv);
-        }
-        _exit(127);
-    }
-    if (pid > 0) {
-        res.ok = true;
-        res.pid = (int32_t)pid;
-        copy_str(res.app_name, (int32_t)sizeof(res.app_name), prog);
-    } else {
-        copy_str(res.error, (int32_t)sizeof(res.error), "fork failed");
-    }
-    return res;
+    return app_open(target, app);
 }
 
 // ── Recorder / iOS Simulator / Llama Stubs on Linux ──────────────────────────

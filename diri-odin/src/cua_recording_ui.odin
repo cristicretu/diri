@@ -734,7 +734,7 @@ cua_rec_modal_draw :: proc(
 	}
 
 	// Right-side controls: Loop chapter · Speed · Reveal
-	rev_lbl := "Finder"
+	rev_lbl := FILES_APP
 	rev_w := measure_text(rev_lbl, 11.5, .Regular) + 18.0
 	spd_lbl := CUA_REC_RATE_LABELS[u.rate_idx]
 	spd_w := measure_text(spd_lbl, 11.5, .Medium) + 16.0
