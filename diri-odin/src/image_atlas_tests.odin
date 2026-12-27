@@ -461,7 +461,10 @@ test_image_atlas_chat_thumbnails_stay_rendered_on_wrap :: proc(t: ^testing.T) {
 	// Settle the chat so both attachment thumbnails and the sidebar project icon are in the atlas.
 	for _ in 0 ..< 16 do step_frame(quads, qcap, &qc, &bg, &dark, &ime)
 	t0, s0 := count_img_quads(quads, qc)
-	if !testing.expectf(t, t0 >= 2 && s0 >= 1, "initial frame draws 2 thumbnails and 1 project icon, got thumbs=%d icons=%d", t0, s0) do return
+	if !testing.expectf(t, t0 >= 2 && s0 >= 1, "initial frame draws 2 thumbnails and 1 project icon, got thumbs=%d icons=%d (icon entries=%d, first=%v, key match=%v, group path=%q)", t0, s0, g_project_icons.count, g_project_icons.entries[0].state, len(g_app.client.state.groups) > 0 && g_project_icons.entries[0].key == project_icon_key(g_app.client.state.groups[0].path), len(g_app.client.state.groups) > 0 ? g_app.client.state.groups[0].path : "") {
+		for q in quads[:qc] do if q.kind == 3 do fmt.eprintfln("image quad x=%v y=%v w=%v h=%v", q.x, q.y, q.w, q.h)
+		return
+	}
 
 	// Load 16 offscreen 1200x900 screenshots one per frame to overflow the 4096x4096 image atlas.
 	// Note: app_frame resets context.temp_allocator each frame, so keep these on context.allocator.
