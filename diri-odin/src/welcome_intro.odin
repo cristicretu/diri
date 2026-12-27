@@ -83,7 +83,7 @@ wl_bell :: proc(out: []f32, rate: f32, at, f, gain, pan: f32, decay: f32 = 0.9) 
 		i := start + k
 		if i * 2 + 1 >= len(out) do break
 		tt := f32(k) / rate
-		att := min(1, tt / 0.004)
+		att: f32 = tt < 0.004 ? (0.5 - 0.5 * math.cos(f32(math.PI) * tt / 0.004)) : 1.0
 		v := math.sin(TAU * f * tt) * math.exp(-tt / decay)
 		v += 0.22 * math.sin(TAU * f * 2.76 * tt) * math.exp(-tt / (decay * 0.28))
 		v += 0.08 * math.sin(TAU * f * 5.4 * tt) * math.exp(-tt / (decay * 0.12))
@@ -112,13 +112,20 @@ wl_pad :: proc(out: []f32, rate: f32, f, gain, from, rise, until: f32) {
 wl_reverb :: proc(out: []f32, rate: f32, wet: f32) {
 	n := len(out) / 2
 	comb_ms := [2][4]f32{{29.7, 37.1, 41.1, 43.7}, {30.5, 36.3, 40.3, 44.9}}
+	dry := make([]f32, n)
+	acc := make([]f32, n)
+	defer {
+		delete(dry)
+		delete(acc)
+	}
 	for ch in 0 ..< 2 {
-		dry := make([]f32, n, context.temp_allocator)
-		acc := make([]f32, n, context.temp_allocator)
-		for i in 0 ..< n do dry[i] = out[i * 2 + ch]
+		for i in 0 ..< n {
+			dry[i] = out[i * 2 + ch]
+			acc[i] = 0
+		}
 		for ms in comb_ms[ch] {
 			d := int(ms * 0.001 * rate)
-			buf := make([]f32, d, context.temp_allocator)
+			buf := make([]f32, d)
 			p := 0
 			for i in 0 ..< n {
 				y := buf[p]
@@ -126,10 +133,11 @@ wl_reverb :: proc(out: []f32, rate: f32, wet: f32) {
 				acc[i] += y * 0.25
 				p = (p + 1) % d
 			}
+			delete(buf)
 		}
 		for ms in ([2]f32{5.0, 1.7}) {
 			d := int(ms * 0.001 * rate)
-			buf := make([]f32, d, context.temp_allocator)
+			buf := make([]f32, d)
 			p := 0
 			for i in 0 ..< n {
 				x := acc[i]
@@ -138,6 +146,7 @@ wl_reverb :: proc(out: []f32, rate: f32, wet: f32) {
 				acc[i] = y
 				p = (p + 1) % d
 			}
+			delete(buf)
 		}
 		for i in 0 ..< n do out[i * 2 + ch] = dry[i] + acc[i] * wet
 	}
@@ -198,7 +207,6 @@ wl_synth_intro :: proc(allocator := context.allocator) -> []f32 {
 		k := 0.45 / peak
 		for i in 0 ..< len(out) do out[i] *= k
 	}
-	free_all(context.temp_allocator)
 	return out
 }
 
