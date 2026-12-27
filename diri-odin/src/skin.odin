@@ -537,8 +537,10 @@ skin_draw_titlebar_band :: proc(dl: ^Draw_List, r: Rect, th: ^Theme, active: boo
 		}
 		bar := Rect{r.x, r.y + 3.0, r.w, max(0, r.h - 5.0)}
 		if bar.w > 1 && bar.h > 2 {
-			left_c  := active ? sp.titlebar_left : rgba_hex(0x808080)
-			right_c := active ? sp.titlebar_right : rgba_hex(0x808080)
+			// Keep all split panes inside the active window vibrant (no dull gray wash on unfocused panes).
+			_ = active
+			left_c  := sp.titlebar_left
+			right_c := sp.titlebar_right
 			if left_c == right_c {
 				draw_rect(dl, bar, left_c, 0)
 			} else {

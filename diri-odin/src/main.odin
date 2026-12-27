@@ -3878,20 +3878,22 @@ draw_sidebar_agent_row :: proc(
 	mx, my: f32,
 ) -> bool {
 	anim := false
-	rad := r.h * 0.5
+	rad := skin_row_radius(th, r.h * 0.5)
 	if lifted > 0.01 {
-		// Dia-style lifted floating pill: soft shadow + elevated glass fill + crisp border!
-		sh_a := (th.dark ? f32(0.42) : f32(0.14)) * lifted
-		draw_shadow(dl, r, rad, 14.0 * lifted, 5.0 * lifted, Color{0, 0, 0, sh_a})
-		surf := surface_color(th, 3)
-		fill := Color{
-			th.active_fill[0] + (surf[0] - th.active_fill[0]) * lifted,
-			th.active_fill[1] + (surf[1] - th.active_fill[1]) * lifted,
-			th.active_fill[2] + (surf[2] - th.active_fill[2]) * lifted,
-			th.active_fill[3] + (surf[3] - th.active_fill[3]) * lifted,
+		if !skin_draw_popover_box(dl, r, th, level = 3, fallback_r = rad, alpha = lifted, shadow_tier = 1) {
+			// Dia-style lifted floating pill: soft shadow + elevated glass fill + crisp border!
+			sh_a := (th.dark ? f32(0.42) : f32(0.14)) * lifted
+			draw_shadow(dl, r, rad, 14.0 * lifted, 5.0 * lifted, Color{0, 0, 0, sh_a})
+			surf := surface_color(th, 3)
+			fill := Color{
+				th.active_fill[0] + (surf[0] - th.active_fill[0]) * lifted,
+				th.active_fill[1] + (surf[1] - th.active_fill[1]) * lifted,
+				th.active_fill[2] + (surf[2] - th.active_fill[2]) * lifted,
+				th.active_fill[3] + (surf[3] - th.active_fill[3]) * lifted,
+			}
+			bdr := Color{th.border_strong[0], th.border_strong[1], th.border_strong[2], th.border_strong[3] * lifted}
+			draw_rect(dl, r, fill, rad, bdr, 1.0)
 		}
-		bdr := Color{th.border_strong[0], th.border_strong[1], th.border_strong[2], th.border_strong[3] * lifted}
-		draw_rect(dl, r, fill, rad, bdr, 1.0)
 	} else if sel {
 		if !skin_draw_selection_row(dl, r, rad, th) do draw_rect(dl, r, th.active_fill, rad)
 	}
@@ -7723,7 +7725,7 @@ app_frame :: proc "c" (
 			// Dim the panes that don't have focus so the active one reads at a glance. The veil is the
 			// sheet's own rounded shape, inside its hairline, clipped to each pane: outer corners stay round,
 			// seams stay square, and the sheet's edge is one line across every pane.
-			if sp.pane_count > 1 {
+			if sp.pane_count > 1 && theme_skin(&th).id == .Default {
 				veil := surface_color(&th, 1)
 				veil[3] = th.dark ? 0.38 : 0.32
 				clip_old := dl.clip

@@ -761,11 +761,13 @@ split_hold_draft_placed :: proc(app: ^App_State, grp: int) -> bool {
 
 split_draw_draft_row :: proc(dl: ^Draw_List, app: ^App_State, d: ^Sidebar_Drag_State, r: Rect, lift: f32, th: ^Theme, sm: Size_Metrics) {
 	if lift > 0.01 {
-		draw_shadow(dl, r, r.h * 0.5, 14 * lift, 5 * lift, Color{0, 0, 0, (th.dark ? f32(0.42) : 0.14) * lift})
-		surf, line := surface_color(th, 3), th.border_strong
-		surf[3] *= lift
-		line[3] *= lift
-		draw_rect(dl, r, surf, r.h * 0.5, line, 1)
+		if !skin_draw_popover_box(dl, r, th, level = 3, fallback_r = skin_row_radius(th, r.h * 0.5), alpha = lift, shadow_tier = 1) {
+			draw_shadow(dl, r, r.h * 0.5, 14 * lift, 5 * lift, Color{0, 0, 0, (th.dark ? f32(0.42) : 0.14) * lift})
+			surf, line := surface_color(th, 3), th.border_strong
+			surf[3] *= lift
+			line[3] *= lift
+			draw_rect(dl, r, surf, r.h * 0.5, line, 1)
+		}
 	}
 	draw_plus_icon(dl, r.x + 16, r.y + r.h * 0.5, th.text_muted, 4.5)
 	draw_text_ellipsized(dl, split_draft_row_label(app, d), r.x + 32, r, max(0, r.w - 44), sm.body_pt - 0.5, th.text_secondary, .Regular)
@@ -812,10 +814,12 @@ split_drag_click :: proc(app: ^App_State) -> bool {
 split_drag_draw_ghost :: proc(dl: ^Draw_List, sg: ^Sidebar_Geom, app: ^App_State, d: ^Sidebar_Drag_State, th: ^Theme, sm: Size_Metrics) -> (anim: bool) {
 	lift := clamp(d.lift_sp.value, 0, 1)
 	r := Rect{d.cur_x, d.cur_y, d.block_w, d.block_h}
-	draw_shadow(dl, r, 16, 14 * lift, 5 * lift, Color{0, 0, 0, (th.dark ? f32(0.42) : 0.14) * lift})
-	surf := surface_color(th, 3)
-	surf[3] = 1
-	draw_rect(dl, r, surf, 16)
+	if !skin_draw_popover_box(dl, r, th, level = 3, fallback_r = skin_group_radius(th, 16), alpha = 1.0, shadow_tier = 2) {
+		draw_shadow(dl, r, 16, 14 * lift, 5 * lift, Color{0, 0, 0, (th.dark ? f32(0.42) : 0.14) * lift})
+		surf := surface_color(th, 3)
+		surf[3] = 1
+		draw_rect(dl, r, surf, 16)
+	}
 	for &g in sg.sbg.splits[:sg.sbg.split_n] do if g.si == d.split_idx {
 		for ri in g.ri ..< g.ri + g.n {
 			row := sg.rows[ri]
@@ -904,13 +908,16 @@ split_draw_card :: proc(dl: ^Draw_List, app: ^App_State, d: ^Sidebar_Drag_State,
 		cw, ch := f32(330), f32(248)
 		r = {d.cur_x - (cw - d.block_w) * 0.3 * m, d.cur_y, d.block_w + (cw - d.block_w) * m, d.block_h + (ch - d.block_h) * m}
 	}
-	rad := d.block_h * 0.5 * (1 - m) + 12 * m
+	sk := theme_skin(th)
+	rad := sk.id != .Default ? skin_pane_radius(th, d.block_h * 0.5 * (1 - m) + 12 * m) : (d.block_h * 0.5 * (1 - m) + 12 * m)
 	lift := max(clamp(d.lift_sp.value, 0, 1), m)
 	if m < 0.35 {
-		draw_shadow(dl, r, rad, 14 + 12 * m, 5 + 5 * m, Color{0, 0, 0, (th.dark ? f32(0.42) : 0.14) * lift})
-		surf := surface_color(th, 3)
-		surf[3] = 1
-		draw_rect(dl, r, surf, rad, th.border_strong, 1)
+		if !skin_draw_popover_box(dl, r, th, level = 3, fallback_r = rad, alpha = 1.0, shadow_tier = 2) {
+			draw_shadow(dl, r, rad, 14 + 12 * m, 5 + 5 * m, Color{0, 0, 0, (th.dark ? f32(0.42) : 0.14) * lift})
+			surf := surface_color(th, 3)
+			surf[3] = 1
+			draw_rect(dl, r, surf, rad, th.border_strong, 1)
+		}
 		old := clip_push(dl, r)
 		defer dl.clip = old
 		if d.kind == .Draft {
@@ -920,7 +927,9 @@ split_draw_card :: proc(dl: ^Draw_List, app: ^App_State, d: ^Sidebar_Drag_State,
 		return draw_sidebar_agent_row(dl, {r.x, r.y, r.w, min(r.h, d.block_h)}, &app.agents[i], i == app.active_agent, false, 0, app, th, sm, -1e6, -1e6)
 	}
 	a := clamp((m - 0.35) / 0.4, 0, 1)
-	draw_shadow(dl, r, rad, 34, 14, Color{0, 0, 0, (th.dark ? f32(0.5) : 0.2) * lift})
+	if sk.chrome_material != .Classic_Bevel {
+		draw_shadow(dl, r, rad, 34, 14, Color{0, 0, 0, (th.dark ? f32(0.5) : 0.2) * lift})
+	}
 	surf := surface_color(th, 1)
 	surf[3] = 1
 	draw_rect(dl, r, surf, rad)
@@ -959,7 +968,17 @@ split_draw_card :: proc(dl: ^Draw_List, app: ^App_State, d: ^Sidebar_Drag_State,
 		fr := Canvas_Frame{vp = {0, 0, w, ht}, area = {r.x + 1, r.y + 1, r.w - 2, r.h - 2}, hdr_h = hdr, hdr_cy = toolbar_row_center_y() - vis.sheet.y, bc_x = 14, tog_x = -1}
 		_ = canvas_draw_mini(dl, app, th, sm, i, r, a, fr, ta_in = 1) // canvas.odin: any session, small
 	}
-	draw_rect(dl, r, {}, rad, th.border_strong, 1)
+	if sk.chrome_material == .Classic_Bevel {
+		// Classic Win95 crisp 2px raised frame around the dragged pane card
+		draw_rect(dl, Rect{r.x, r.y, r.w, 1}, sk.bevel_hi)
+		draw_rect(dl, Rect{r.x, r.y, 1, r.h}, sk.bevel_hi)
+		draw_rect(dl, Rect{r.x, r.y + r.h - 1, r.w, 1}, sk.bevel_lo)
+		draw_rect(dl, Rect{r.x + r.w - 1, r.y, 1, r.h}, sk.bevel_lo)
+		draw_rect(dl, Rect{r.x + 1, r.y + r.h - 2, max(0, r.w - 2), 1}, sk.bevel_lo_inner)
+		draw_rect(dl, Rect{r.x + r.w - 2, r.y + 1, 1, max(0, r.h - 2)}, sk.bevel_lo_inner)
+	} else {
+		draw_rect(dl, r, {}, rad, th.border_strong, 1)
+	}
 	return
 }
 
