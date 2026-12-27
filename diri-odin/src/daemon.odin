@@ -108,7 +108,7 @@ Daemon :: struct {
 	bg_compacts:         [dynamic]Bg_Compact_Job, // non-blocking Claude background compactions (bg_compaction.odin)
 	bg_compact_attempts: [dynamic]Bg_Compact_Attempt, // last failed cut-point per thread (bg_compaction.odin)
 	side_asks:           [dynamic]Side_Ask, // questions on the side, not answered yet (side_chat_daemon.odin)
-	prewarm:        Daemon_Prewarm, // standby local Claude process while user types a new chat (daemon_prewarm.odin)
+	prewarm:        Daemon_Prewarm, // standby local Claude/Gemini/Codex process while user types (daemon_prewarm.odin)
 	save_trouble:   Save_Trouble, // what the apps were told (save_keep.odin)
 	rest:           Daemon_Rest, // quits when the app is closed and nothing is left to do (daemon_rest.odin)
 	queue_pump_ms:  i64, // followup_queue.odin
@@ -916,52 +916,95 @@ daemon_launch_thread_turn :: proc(
 	turn_key := turn_prompt_key(th, msg_idx)
 	cwd := daemon_thread_cwd(d, th, req_cwd)
 
-	// Fast path: if a standby pre-warmed Claude stream-json process matches this new local turn,
-	// adopt it and write the prompt to stdin BEFORE state.json disk write / broadcast so the API
-	// request is already in flight while persistence and checkpoints run.
+	// Fast path: if a standby pre-warmed local process matches this turn (Claude stream-json,
+	// Gemini `agy acp`, or Codex `codex app-server`), adopt it and advance BEFORE state.json disk
+	// write / broadcast so the request is already in flight while persistence and checkpoints run.
 	launch_spec := claude_modes_spec(model_resolve_for_launch(spec), th) // claude_modes.odin
 	extra_key := agent_defaults_effective_extra_key(launch_spec.provider, th.extra_args)
 	auto_compact = agent_defaults_auto_compact(launch_spec.provider)
 	sid, fork := thread_resume_sid(th, launch_spec.provider)
 	if launch_spec.provider == .Claude do claude_session_begin(th) // claude_cli.odin
 	perm := perm_mode_resolved(perm_mode_for_thread(&d.state, th))
-	if len(th.host) == 0 && launch_spec.provider == .Claude && len(sid) == 0 && len(readable) == 0 && !th.code_mode && d.prewarm.auto_compact == auto_compact {
-		if pw_pid, pw_in, pw_out, pw_err, pw_acct, pw_buf, pw_ok := prewarm_take(d, th.id, launch_spec, perm, cwd, claude_launch_key(extra_key, th.claude_style, th.claude_sandbox)); pw_ok {
-			append(&d.jobs, Daemon_Job{
-				thread_id  = strings.clone(th.id),
-				msg_idx    = msg_idx,
-				provider   = launch_spec.provider,
-				model_id   = strings.clone(launch_spec.id),
-				extra_args = strings.clone(extra_key),
-				pid        = pw_pid,
-				stdout_fd  = pw_out,
-				stderr_fd  = pw_err,
-				out_buf    = pw_buf,
-				started_at = now,
-				stdin_fd   = pw_in,
-			})
-			job := &d.jobs[len(d.jobs) - 1]
-			live_begin(job, turn_key, launch_spec)
-			job.live.auto_compact = auto_compact
-			job.live.modes = {} // it started without knowing them
-			limit_job_set_account(&job.limit, pw_acct)
-			cua_turn_begin(job, launch_spec.effort)
-			daemon_read_job_lines(d, job, 0) // what it said while it waited, or the next line is lost with it
-			// `initialize` was already sent during prewarm; send the user message immediately!
-			live_claude_modes(job, launch_spec.modes)
-			_ = ask_job_send_prompt(job, effective_prompt, turn_key, native_atts, cwd)
-			turn_resume_on_start(d, th, msg_idx, launch_spec, cwd, now)
-
-			if !defer_sync {
-				daemon_save_soon(d) // daemon_fleet.odin
-				daemon_state_soon(d)
-			}
-			if len(th.parent_id) == 0 && title_due(th, is_new_thread) {
-				daemon_spawn_title_job(d, th.id, prompt_strip_context(prompt_strip_pasted(prompt_strip_secrets(prompt_strip_side(prompt)))))
-			}
-			checkpoint_turn_begin(th.id, cwd, checkpoint_thread_turn_count(th))
-			return
+	if len(th.host) == 0 && prewarm_provider_supported(launch_spec.provider) {
+		pw_eligible := false
+		pw_extra := extra_key
+		pw_suggest := false
+		#partial switch launch_spec.provider {
+		case .Claude:
+			pw_eligible = len(sid) == 0 && len(readable) == 0 && !th.code_mode
+			pw_extra = claude_launch_key(extra_key, th.claude_style, th.claude_sandbox)
+		case .Gemini:
+			// `agy acp` passes attachment folders as `--add-dir` on argv; a turn with attachments
+			// must not adopt a zero-attachment prewarmed process.
+			pw_eligible = len(readable) == 0
+			pw_suggest = prompt_suggestion_enabled(d, th, .Gemini)
+		case .Codex:
+			// `codex app-server` receives attachments and thread/resume over JSON-RPC after
+			// initialize, so both fresh and resumed local Codex turns can adopt a warm server.
+			pw_eligible = true
 		}
+		if pw_eligible {
+			pw_acct_want := prewarm_active_account(launch_spec.provider)
+			if pw_pid, pw_in, pw_out, pw_err, pw_acct, pw_buf, pw_ok := prewarm_take(
+				d, launch_spec.provider, th.id, launch_spec, perm, cwd, pw_extra,
+				pw_acct_want, th.parent_id, auto_compact, pw_suggest,
+			); pw_ok {
+				append(&d.jobs, Daemon_Job{
+					thread_id  = strings.clone(th.id),
+					msg_idx    = msg_idx,
+					provider   = launch_spec.provider,
+					model_id   = strings.clone(launch_spec.id),
+					extra_args = strings.clone(extra_key),
+					pid        = pw_pid,
+					stdout_fd  = pw_out,
+					stderr_fd  = pw_err,
+					out_buf    = pw_buf,
+					started_at = now,
+					stdin_fd   = pw_in,
+				})
+				job := &d.jobs[len(d.jobs) - 1]
+				live_begin(job, turn_key, launch_spec)
+				job.live.auto_compact = auto_compact
+				limit_job_set_account(&job.limit, pw_acct)
+				cua_turn_begin(job, launch_spec.effort)
+				turn_resume_on_start(d, th, msg_idx, launch_spec, cwd, now)
+
+				#partial switch launch_spec.provider {
+				case .Claude:
+					job.live.modes = {} // it started without knowing them
+					daemon_read_job_lines(d, job, 0) // what it said while it waited, or the next line is lost with it
+					// `initialize` was already sent during prewarm; send the user message immediately!
+					live_claude_modes(job, launch_spec.modes)
+					_ = ask_job_send_prompt(job, effective_prompt, turn_key, native_atts, cwd)
+				case .Gemini:
+					// `initialize` (id=1) was already sent during prewarm; attach ACP state, configure
+					// model/mode, then drain early stdout lines so `initialize` response immediately
+					// advances into `session/new` / `session/resume` / `session/load` / `session/fork`.
+					acp_job_begin(d, job, effective_prompt, acp_fresh, cwd, launch_spec.effort, native_atts, readable, init_sent = true)
+					gemini_acp_job_setup(job, launch_spec, perm_mode_for_thread(&d.state, th))
+					daemon_read_job_lines(d, job, 0)
+					daemon_drain_job_pipes(d, job)
+				case .Codex:
+					// `initialize` (id=1) was already sent during prewarm; attach Codex state and drain
+					// early stdout lines so `initialize` response immediately sends `initialized` +
+					// `thread/start` or `thread/resume`.
+					codex_server_job_begin(d, job, launch_spec, effective_prompt, acp_fresh, cwd, native_atts, perm_mode_for_thread(&d.state, th), init_sent = true)
+					daemon_read_job_lines(d, job, 0)
+					daemon_drain_job_pipes(d, job)
+				}
+
+				if !defer_sync {
+					daemon_save_soon(d) // daemon_fleet.odin
+					daemon_state_soon(d)
+				}
+				if len(th.parent_id) == 0 && title_due(th, is_new_thread) {
+					daemon_spawn_title_job(d, th.id, prompt_strip_context(prompt_strip_pasted(prompt_strip_secrets(prompt_strip_side(prompt)))))
+				}
+				checkpoint_turn_begin(th.id, cwd, checkpoint_thread_turn_count(th))
+				return
+			}
+		}
+		if d.prewarm.active && d.prewarm.tid == th.id do prewarm_clear(d)
 	}
 
 	// Persist and notify all connected GUI/TUI clients, once for all turns started in this loop turn
@@ -1334,6 +1377,9 @@ daemon_handle_client_line :: proc(d: ^Daemon, client_fd: i32, line: string) {
 
 	case "approval_decide", "set_perm_mode", "set_project_perm_mode", "approval_rule_remove", "set_default_perm_mode": // approvals.odin
 		_ = approvals_daemon_handle_op(d, op, obj)
+		if op == "set_perm_mode" || op == "set_project_perm_mode" || op == "set_default_perm_mode" {
+			if d.prewarm.active do prewarm_clear(d)
+		}
 
 	case "set_code_mode": // code_mode.odin
 		code_mode_daemon_handle_op(d, obj)
@@ -1343,6 +1389,7 @@ daemon_handle_client_line :: proc(d: ^Daemon, client_fd: i32, line: string) {
 
 	case "set_claude_mode": // claude_modes.odin
 		claude_modes_daemon_handle_op(d, obj)
+		if d.prewarm.active do prewarm_clear(d)
 	case "set_codex_persistent": // codex_modes.odin
 		codex_modes_daemon_handle_op(d, obj)
 	case "set_thread_speed":
@@ -1420,6 +1467,7 @@ daemon_handle_client_line :: proc(d: ^Daemon, client_fd: i32, line: string) {
 		if pv, ok := obj["prefs"]; ok {
 			if pobj, is_o := pv.(json.Object); is_o {
 				store_prefs_from_json(pobj, &d.state.prefs)
+				if d.prewarm.active do prewarm_clear(d)
 				daemon_save_state(d)
 				daemon_broadcast_state(d)
 			}
@@ -2147,6 +2195,7 @@ daemon_handle_client_line :: proc(d: ^Daemon, client_fd: i32, line: string) {
 		daemon_sched_op(d, client_fd, op, obj)
 	case "agent_defaults_get", "agent_defaults_set": // agent_defaults.odin
 		daemon_send_line(client_fd, agent_defaults_daemon_handle_op(op, obj))
+		if op == "agent_defaults_set" && d.prewarm.active do prewarm_clear(d)
 	case "accounts_get", "accounts_refresh", "accounts_rotate", "accounts_use", "accounts_add", "accounts_remove": // accounts.odin
 		_ = accounts_daemon_handle_op(d, client_fd, op, obj)
 

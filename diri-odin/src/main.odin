@@ -2651,6 +2651,7 @@ submit_prompt :: proc(app: ^App_State, prompt_in_raw: string, open_in_split: boo
 		} else if len(new_tid) > 0 || send_instant_hold_followup(&app.client, tid, prompt) {
 			// already sent by send_instant_start, or held until its worktree exists
 		} else {
+			home_prewarm_drop_local(app)
 			if live_now != nil && !live_now.running do usage_turn_start(tid) // not one its agent is already on
 			daemon_client_send_prompt(&app.client, tid, gidx, mid, prompt, cwd, app.composer_attachments[:], mode, chat_effort(live_now, model_spec_by_id(mid)), len(tid) == 0 ? remote_chat_target_new(app) : {}, queue_before = queue_edit_take(tid))
 			// A follow-up moves to its bubble too, in the chat or among the waiting ones (home_send.odin).
@@ -7387,7 +7388,7 @@ app_frame :: proc "c" (
 	launchpad_split_tooltip(&g_app, &lg, is_home && active_si < 0 && !sched_on, blocked)
 	msg_actions_tooltip(&g_app, mx, my, blocked)
 	limits_ctx_meter_tooltip(mx, my, blocked)
-	home_prewarm_tick(&g_app, is_home && active_si < 0 && !sched_on) // daemon_prewarm.odin
+	home_prewarm_tick(&g_app, is_home && active_si < 0 && !sched_on, active_si >= 0 && !sched_on) // daemon_prewarm.odin
 
 	// ── Draw Frame into Unified Zero-Copy Metal Buffer ───────────────────────
 	dl := Draw_List{quads = out_quads, cap = max_quads}
