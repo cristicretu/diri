@@ -36,9 +36,76 @@ import os
 import sys
 
 LOG = os.environ.get("CODEX_FAKE_LOG", "/dev/null")
+STATE_PATH = (LOG + ".state.json") if LOG != "/dev/null" else None
 KNOWN = {"exec-0001"}
 PLAN = "### Fix `add()`\n\n1. Change `add(a, b)` to return `a + b`.\n2. Test positive, negative, and zero inputs.\n"
 state = {"thread": None, "turn": 0, "req": 0, "goal": None, "objective": "", "refuse_goal": False}
+
+
+def load_store():
+    if not STATE_PATH or not os.path.exists(STATE_PATH):
+        return {"threads": {}, "next_thread": 0}
+    try:
+        with open(STATE_PATH) as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return {"threads": {}, "next_thread": 0}
+
+
+def save_store(st):
+    if not STATE_PATH:
+        return
+    with open(STATE_PATH, "w") as f:
+        json.dump(st, f)
+
+
+def ensure_thread_rec(st, tid):
+    rec = st["threads"].get(tid)
+    if rec is None:
+        rec = {"turns": [], "next_turn": 0}
+        st["threads"][tid] = rec
+    return rec
+
+
+def next_thread_id():
+    st = load_store()
+    # Keep numbering compatible with tests expecting thr-1, thr-2, ...
+    n = max(st.get("next_thread", 0) + 1, len(logged("thread/start")) + len(logged("thread/fork")))
+    st["next_thread"] = n
+    tid = "thr-%d" % n
+    ensure_thread_rec(st, tid)
+    save_store(st)
+    return tid
+
+
+def alloc_turn_id():
+    tid = state["thread"]
+    if not tid:
+        state["turn"] += 1
+        return "turn-%d" % state["turn"]
+    st = load_store()
+    rec = ensure_thread_rec(st, tid)
+    rec["next_turn"] = max(rec.get("next_turn", 0), state["turn"]) + 1
+    state["turn"] = rec["next_turn"]
+    save_store(st)
+    return "turn-%d" % state["turn"]
+
+
+def record_turn_id(turn_str):
+    tid = state["thread"]
+    if not tid:
+        return
+    st = load_store()
+    rec = ensure_thread_rec(st, tid)
+    if turn_str not in rec["turns"]:
+        rec["turns"].append(turn_str)
+    save_store(st)
+
+
+def thread_turns(tid):
+    st = load_store()
+    rec = st["threads"].get(tid)
+    return list(rec["turns"]) if rec else []
 
 
 def log(line):
@@ -102,6 +169,8 @@ def message(item_id, text):
 
 
 def complete(status="completed", error=None):
+    if status != "failed":
+        record_turn_id(turn_id())
     turn = {"id": turn_id(), "items": [], "status": status, "durationMs": 4200}
     if error:
         turn["error"] = error
@@ -364,8 +433,9 @@ def run_reroute():
     complete()
 
 
-def run_turn(text, mode=None):
-    state["turn"] += 1
+def run_turn(text, mode=None, tid_str=None):
+    if tid_str is None:
+        alloc_turn_id()
     note("turn/started", turn={"id": turn_id(), "items": [], "status": "inProgress"})
     if text == "plan":
         run_plan(mode)
@@ -398,6 +468,10 @@ def run_turn(text, mode=None):
         complete()
     elif text == "reroute":
         run_reroute()
+    elif text.startswith("history?"):
+        prev = ",".join(thread_turns(state["thread"]))
+        message("m0", "History:[" + prev + "] Got: " + text.splitlines()[-1])
+        complete()
     else:
         message("m0", "Got: " + text.splitlines()[-1])
         complete()
@@ -417,14 +491,25 @@ def handle(m):
     elif method == "initialized":
         pass
     elif method == "thread/start":
-        tid = "thr-%d" % len(logged("thread/start"))
+        tid = next_thread_id()
         state["thread"] = tid
         send({"id": mid, "result": thread_obj(tid)})
         note("thread/started", thread={"id": tid})
     elif method == "thread/resume":
         tid = p.get("threadId")
+        if tid == "thr-writer-busy":
+            st = load_store()
+            rec = ensure_thread_rec(st, tid)
+            if not rec.get("released"):
+                rec["released"] = True
+                save_store(st)
+                send({"id": mid, "error": {"code": -32600, "message": "thread " + tid + " already has an active writer"}})
+                return
         if tid in KNOWN or (tid or "").startswith("thr-"):
             state["thread"] = tid
+            st = load_store()
+            ensure_thread_rec(st, tid)
+            save_store(st)
             res = thread_obj(tid)
             cm = last_collab()
             if cm:
@@ -432,6 +517,77 @@ def handle(m):
             send({"id": mid, "result": res})
         else:
             send({"id": mid, "error": {"code": -32600, "message": "no rollout found for thread id " + str(tid)}})
+    elif method == "thread/fork":
+        src_tid = p.get("threadId")
+        if src_tid == "thr-fork-fail":
+            send({"id": mid, "error": {"code": -32600, "message": "cannot fork thread"}})
+            return
+        if src_tid == "thr-fork-same":
+            send({"id": mid, "result": thread_obj(src_tid)})
+            return
+        if not (src_tid in KNOWN or (src_tid or "").startswith("thr-")):
+            send({"id": mid, "error": {"code": -32600, "message": "no rollout found for thread id " + str(src_tid)}})
+            return
+        st = load_store()
+        src_rec = ensure_thread_rec(st, src_tid)
+        turns = list(src_rec["turns"])
+        last_tid = p.get("lastTurnId")
+        if last_tid:
+            if last_tid not in turns:
+                send({"id": mid, "error": {"code": -32600, "message": "lastTurnId not found: " + str(last_tid)}})
+                return
+            turns = turns[: turns.index(last_tid) + 1]
+        new_tid = next_thread_id()
+        st = load_store()
+        st["threads"][new_tid] = {"turns": turns, "next_turn": src_rec.get("next_turn", len(turns))}
+        save_store(st)
+        state["thread"] = new_tid
+        send({"id": mid, "result": thread_obj(new_tid)})
+        note("thread/started", thread={"id": new_tid})
+    elif method == "thread/turns/list":
+        tid = p.get("threadId")
+        if tid == "thr-list-fail":
+            send({"id": mid, "error": {"code": -32600, "message": "turns/list unavailable"}})
+            return
+        if tid == "thr-loop-cursor":
+            send({"id": mid, "result": {"data": [{"id": "turn-99", "items": [], "status": "completed"}], "nextCursor": "c-loop"}})
+            return
+        st = load_store()
+        rec = st["threads"].get(tid)
+        turns = list(rec["turns"]) if rec else []
+        if (p.get("sortDirection") or "desc") == "desc":
+            turns = list(reversed(turns))
+        offset = 0
+        cursor = p.get("cursor")
+        if cursor is not None:
+            try:
+                offset = int(str(cursor).replace("off:", ""))
+            except ValueError:
+                offset = len(turns)
+        limit = int(p.get("limit") or 100)
+        if "paged" in (tid or "") or os.environ.get("CODEX_FAKE_PAGE_SIZE"):
+            cap = int(os.environ.get("CODEX_FAKE_PAGE_SIZE") or "2")
+            limit = min(limit, cap)
+        page = turns[offset : offset + limit]
+        next_off = offset + len(page)
+        next_cursor = ("off:%d" % next_off) if next_off < len(turns) else None
+        send({"id": mid, "result": {"data": [{"id": t, "items": [], "status": "completed"} for t in page], "nextCursor": next_cursor}})
+    elif method == "thread/revert":
+        tid = p.get("threadId")
+        before = p.get("beforeTurnId")
+        if tid == "thr-revert-fail":
+            send({"id": mid, "error": {"code": -32600, "message": "thread uses legacy history"}})
+            return
+        st = load_store()
+        rec = st["threads"].get(tid)
+        if not rec or before not in rec["turns"]:
+            send({"id": mid, "error": {"code": -32600, "message": "turn not found: " + str(before)}})
+            return
+        idx = rec["turns"].index(before)
+        rec["turns"] = rec["turns"][:idx]
+        save_store(st)
+        note("thread/reverted", threadId=tid)
+        send({"id": mid, "result": {"thread": thread_obj(tid)["thread"]}})
     elif method == "skills/list":
         cwd = (p.get("cwds") or ["/tmp"])[0]
         send({"id": mid, "result": {"data": [{"cwd": cwd, "errors": [], "skills": [
@@ -453,8 +609,9 @@ def handle(m):
     elif method == "turn/start":
         text = p["input"][0]["text"]
         skills = [i["name"] for i in p["input"][1:] if i.get("type") == "skill"]
-        send({"id": mid, "result": {"turn": {"id": "turn-%d" % (state["turn"] + 1), "items": [], "status": "inProgress"}}})
-        run_turn(text + "".join(" +skill:" + n for n in skills), ((p.get("collaborationMode") or {}).get("mode")))
+        tid_str = alloc_turn_id()
+        send({"id": mid, "result": {"turn": {"id": tid_str, "items": [], "status": "inProgress"}}})
+        run_turn(text + "".join(" +skill:" + n for n in skills), ((p.get("collaborationMode") or {}).get("mode")), tid_str)
     elif method == "thread/compact/start":
         # Recorded from codex-cli 0.172: an empty result, then the compaction runs as a turn.
         assert p == {"threadId": state["thread"]}, p

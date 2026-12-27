@@ -345,8 +345,12 @@ thread_provider_sid :: proc(t: ^Store_Thread, provider: Agent_Provider) -> strin
 // The conversation the next turn continues from, and whether it branches off it (thread_branch.odin).
 thread_resume_sid :: proc(t: ^Store_Thread, provider: Agent_Provider) -> (sid: string, fork: bool) {
 	sid = thread_provider_sid(t, provider)
-	if provider != .Claude || len(sid) > 0 do return sid, false
-	return t.fork_from_sid, len(t.fork_from_sid) > 0
+	if len(sid) > 0 do return sid, false
+	#partial switch provider {
+	case .Claude: return t.fork_from_sid, len(t.fork_from_sid) > 0
+	case .Codex:  return t.codex_fork_from_sid, len(t.codex_fork_from_sid) > 0
+	}
+	return "", false
 }
 
 thread_set_provider_sid :: proc(t: ^Store_Thread, provider: Agent_Provider, sid: string) {

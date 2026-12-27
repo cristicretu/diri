@@ -206,6 +206,7 @@ Store_Message :: struct {
 	fold:               Fold_Motion, // and on its way there or back
 	asked:              [dynamic]Message_Ask_Answer, // answered agent questions (ask_user.odin)
 	jid:                string, // journal id (thread_journal.odin); "" for messages older than the journal
+	codex_turn_id:      string, // native Codex turn id on completed Codex replies (codex_server.odin, thread_branch.odin)
 	// Runtime-only amortized append state for streaming deltas (turns O(N^2) concat into O(N)).
 	stream_buf_ptr:     rawptr,
 	stream_buf_len:     int,
@@ -365,6 +366,10 @@ Store_Thread :: struct {
 	claude_sid:              string,
 	fork_from_sid:           string, // Claude: the conversation the next turn branches off (thread_branch.odin); not this chat's own
 	codex_sid:               string,
+	codex_revert_to_turn_id: string, // Codex: native turn id to keep on next resume; newer turns are reverted via thread/revert
+	codex_revert_turns:      int,    // Codex: dropped turns count (page-size hint or legacy fallback when revert_to_turn_id is empty)
+	codex_fork_from_sid:     string, // Codex: parent thread id to branch via thread/fork on next turn; not this chat's own
+	codex_fork_last_turn_id: string, // Codex: inclusive lastTurnId for thread/fork, when known
 	suggestion:              string, // client only, for the last completed reply
 	gemini_sid:              string,
 	grok_sid:                string,
@@ -505,6 +510,7 @@ store_message_destroy :: proc(m: ^Store_Message) {
 	message_mention_info_destroy(&m.mention)
 	ask_message_destroy(m)
 	delete(m.jid)
+	delete(m.codex_turn_id)
 	m^ = {}
 }
 
@@ -519,6 +525,9 @@ store_thread_destroy :: proc(t: ^Store_Thread) {
 	delete(t.extra_args)
 	delete(t.claude_sid)
 	delete(t.codex_sid)
+	delete(t.codex_revert_to_turn_id)
+	delete(t.codex_fork_from_sid)
+	delete(t.codex_fork_last_turn_id)
 	delete(t.codex_plan)
 	delete(t.suggestion)
 	delete(t.gemini_sid)
@@ -802,6 +811,10 @@ store_message_write_json :: proc(sb: ^strings.Builder, m: ^Store_Message) {
 		strings.write_string(sb, ",\"jid\":")
 		json_write_str(sb, m.jid)
 	}
+	if len(m.codex_turn_id) > 0 {
+		strings.write_string(sb, ",\"codex_turn_id\":")
+		json_write_str(sb, m.codex_turn_id)
+	}
 	strings.write_byte(sb, '}')
 }
 
@@ -870,6 +883,21 @@ store_state_write_json :: proc(sb: ^strings.Builder, s: ^Store_State, include_ru
 		if len(t.fork_from_sid) > 0 {
 			strings.write_string(sb, ",\"fork_from_sid\":")
 			json_write_str(sb, t.fork_from_sid)
+		}
+		if len(t.codex_revert_to_turn_id) > 0 {
+			strings.write_string(sb, ",\"codex_revert_to_turn_id\":")
+			json_write_str(sb, t.codex_revert_to_turn_id)
+		}
+		if t.codex_revert_turns > 0 {
+			fmt.sbprintf(sb, ",\"codex_revert_turns\":%d", t.codex_revert_turns)
+		}
+		if len(t.codex_fork_from_sid) > 0 {
+			strings.write_string(sb, ",\"codex_fork_from_sid\":")
+			json_write_str(sb, t.codex_fork_from_sid)
+		}
+		if len(t.codex_fork_last_turn_id) > 0 {
+			strings.write_string(sb, ",\"codex_fork_last_turn_id\":")
+			json_write_str(sb, t.codex_fork_last_turn_id)
 		}
 		strings.write_string(sb, ",\"running\":")
 		strings.write_string(sb, (include_running && t.running) ? "true" : "false")
@@ -1221,8 +1249,9 @@ store_message_from_json :: proc(mobj: json.Object) -> Store_Message {
 		text        = strings.clone(json_obj_str(mobj, "text", "")),
 		started_at  = json_obj_i64(mobj, "started_at", 0),
 		worked_secs = json_obj_int(mobj, "worked_secs", 0),
-		att_refs    = json_obj_int(mobj, "att_refs", 0),
-		jid         = strings.clone(json_obj_str(mobj, "jid", "")),
+		att_refs      = json_obj_int(mobj, "att_refs", 0),
+		jid           = strings.clone(json_obj_str(mobj, "jid", "")),
+		codex_turn_id = strings.clone(json_obj_str(mobj, "codex_turn_id", "")),
 	}
 	if sv, sok := mobj["steps"]; sok {
 		if sarr, is_sa := sv.(json.Array); is_sa {
@@ -1306,8 +1335,12 @@ store_state_parse_obj :: proc(root: json.Object, out: ^Store_State) -> bool {
 						claude_sid    = strings.clone(json_obj_str(tobj, "claude_sid", "")),
 						codex_sid     = strings.clone(json_obj_str(tobj, "codex_sid", "")),
 						gemini_sid    = strings.clone(json_obj_str(tobj, "gemini_sid", "")),
-						grok_sid      = strings.clone(json_obj_str(tobj, "grok_sid", "")),
-						fork_from_sid = strings.clone(json_obj_str(tobj, "fork_from_sid", "")),
+						grok_sid                = strings.clone(json_obj_str(tobj, "grok_sid", "")),
+						fork_from_sid           = strings.clone(json_obj_str(tobj, "fork_from_sid", "")),
+						codex_revert_to_turn_id = strings.clone(json_obj_str(tobj, "codex_revert_to_turn_id", "")),
+						codex_revert_turns      = max(0, json_obj_int(tobj, "codex_revert_turns", 0)),
+						codex_fork_from_sid     = strings.clone(json_obj_str(tobj, "codex_fork_from_sid", "")),
+						codex_fork_last_turn_id = strings.clone(json_obj_str(tobj, "codex_fork_last_turn_id", "")),
 						running       = json_obj_bool(tobj, "running", false),
 						background    = json_obj_bool(tobj, "background", false),
 						only_commands = json_obj_bool(tobj, "only_commands", false),
@@ -2116,7 +2149,8 @@ sjp_parse_message :: proc(p: ^Store_Json_Parser, msg: ^Store_Message) -> bool {
 		case "from_user":   msg.from_user, vok = sjp_val_bool(p, false)
 		case "model_id":    vok = sjp_val_str(p, &msg.model_id)
 		case "text":        vok = sjp_val_str(p, &msg.text)
-		case "jid":         vok = sjp_val_str(p, &msg.jid)
+		case "jid":           vok = sjp_val_str(p, &msg.jid)
+		case "codex_turn_id": vok = sjp_val_str(p, &msg.codex_turn_id)
 		case "started_at":  msg.started_at, vok = sjp_val_i64(p, 0)
 		case "worked_secs": msg.worked_secs, vok = sjp_val_int(p, 0)
 		case "att_refs":    msg.att_refs, vok = sjp_val_int(p, 0)
@@ -2380,6 +2414,13 @@ sjp_parse_thread :: proc(p: ^Store_Json_Parser, th: ^Store_Thread) -> bool {
 		case "gemini_sid":              vok = sjp_val_str(p, &th.gemini_sid)
 		case "grok_sid":                vok = sjp_val_str(p, &th.grok_sid)
 		case "fork_from_sid":           vok = sjp_val_str(p, &th.fork_from_sid)
+		case "codex_revert_to_turn_id": vok = sjp_val_str(p, &th.codex_revert_to_turn_id)
+		case "codex_revert_turns":
+			v: int
+			v, vok = sjp_val_int(p, 0)
+			th.codex_revert_turns = max(0, v)
+		case "codex_fork_from_sid":     vok = sjp_val_str(p, &th.codex_fork_from_sid)
+		case "codex_fork_last_turn_id": vok = sjp_val_str(p, &th.codex_fork_last_turn_id)
 		case "running":                 th.running, vok = sjp_val_bool(p, false)
 		case "background":              th.background, vok = sjp_val_bool(p, false)
 		case "only_commands":           th.only_commands, vok = sjp_val_bool(p, false)
@@ -3376,8 +3417,12 @@ test_state_store_streaming_parity_and_edges :: proc(t: ^testing.T) {
 		claude_sid             = strings.clone("csid"),
 		codex_sid              = strings.clone("xsid"),
 		gemini_sid             = strings.clone("gsid"),
-		grok_sid               = strings.clone("ksid"),
-		fork_from_sid          = strings.clone("fsid"),
+		grok_sid                = strings.clone("ksid"),
+		fork_from_sid           = strings.clone("fsid"),
+		codex_revert_to_turn_id = strings.clone("turn-2"),
+		codex_revert_turns      = 1,
+		codex_fork_from_sid     = strings.clone("xparent"),
+		codex_fork_last_turn_id = strings.clone("turn-1"),
 		running                = true,
 		background             = true,
 		live_ok                = true,
@@ -3458,8 +3503,9 @@ test_state_store_streaming_parity_and_edges :: proc(t: ^testing.T) {
 		text        = strings.clone("Hello \"world\"\nline2\t\b\f\r\\slash \u00e9 \U0001F600"),
 		started_at  = 1796218002,
 		worked_secs = 12,
-		att_refs    = 1,
-		jid         = strings.clone("j-1"),
+		att_refs      = 1,
+		jid           = strings.clone("j-1"),
+		codex_turn_id = strings.clone("turn-9"),
 		mention     = Message_Mention_Info{
 			is_cross_agent   = true,
 			sender_model_id  = strings.clone("claude-opus-5-5"),

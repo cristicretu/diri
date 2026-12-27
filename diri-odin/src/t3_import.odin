@@ -277,6 +277,8 @@ t3_set_session :: proc(th: ^Store_Thread, prov: Agent_Provider, sid: string) {
 	delete(th.claude_sid)
 	delete(th.codex_sid)
 	th.claude_sid, th.codex_sid = "", ""
+	codex_revert_clear(th)
+	codex_fork_forget(th)
 	th.last_provider = nil
 	if len(sid) == 0 do return
 	th.last_provider = prov

@@ -74,17 +74,23 @@ CODEX_SERVER_CLOSE_GRACE_MS  :: 2000
 // is free and a new message supersedes the sample; only the idle app-server stays up.
 CODEX_SAMPLE_WAIT_MS         :: 10_000
 CODEX_SERVER_MAX_ITEMS       :: 128
+CODEX_REVERT_MAX_PAGES       :: 64   // safety cap on thread/turns/list pagination during revert
+CODEX_WRITER_RETRY_MS        :: 150  // wait for a superseded app-server to drop its thread-store writer lock
+CODEX_WRITER_MAX_RETRIES     :: 12
 CODEX_SERVER_GOAL_WAIT_MS    :: 5000 // a turn ended with the goal active: the next one starts by then
 CODEX_SERVER_THOUGHT_LABEL   :: 72
 CODEX_CUA_SERVER             :: "diri_computer_use" // computer_use_codex_cli_flags
 CODEX_DIRI_SERVER            :: "diri"              // mcp_build_codex_override_args
 
 Codex_Phase :: enum u8 {
-	Init,    // initialize sent
-	Resume,  // thread/resume sent
-	Start,   // thread/start sent
-	Turn,    // turn/start sent: notifications are the turn
-	Closing, // turn over, stdin closed
+	Init,        // initialize sent
+	Resume,      // thread/resume sent
+	Fork,        // thread/fork sent
+	Revert_List, // thread/turns/list sent (paginating to locate beforeTurnId)
+	Revert,      // thread/revert sent
+	Start,       // thread/start sent
+	Turn,        // turn/start sent: notifications are the turn
+	Closing,     // turn over, stdin closed
 }
 
 Codex_Item :: struct {
@@ -120,6 +126,16 @@ Codex_Run :: struct {
 	thread_id:     string, // Codex's thread id (Store_Thread.codex_sid)
 	turn_id:       string,
 	load_sid:      string, // saved thread to resume; "" = new
+	fork_from_sid:         string, // parent thread id to branch via thread/fork; "" = none
+	fork_last_turn_id:     string, // optional inclusive lastTurnId for thread/fork
+	revert_to_turn_id:     string, // kept turn id; turns newer than this are reverted before turn/start
+	revert_before_turn_id: string, // oldest turn id excluded by thread/revert
+	revert_turns:          int,    // expected dropped turns (page-size hint or count fallback)
+	revert_remaining:      int,    // remaining count during count-based pagination
+	revert_req_id:         int,    // in-flight thread/turns/list or thread/revert request id
+	revert_cursors:        [dynamic]string, // visited pagination cursors (loop guard)
+	writer_retry_at_ms:    i64,    // retry thread/resume|thread/fork after superseded app-server releases writer lock
+	writer_retries:        int,
 	cwd:           string,
 	model:         string, // "" = Codex's default
 	effort:        string,
@@ -194,6 +210,9 @@ codex_server_run_free :: proc(j: ^Daemon_Job) {
 	r := j.codex
 	if r == nil do return
 	delete(r.thread_id); delete(r.turn_id); delete(r.load_sid); delete(r.cwd); delete(r.model)
+	delete(r.fork_from_sid); delete(r.fork_last_turn_id); delete(r.revert_to_turn_id); delete(r.revert_before_turn_id)
+	for c in r.revert_cursors do delete(c)
+	delete(r.revert_cursors)
 	delete(r.effort); delete(r.prompt); delete(r.fresh_prompt); delete(r.images); delete(r.error)
 	delete(r.service_tier)
 	delete(r.thought_item); delete(r.thought); delete(r.ask_id); delete(r.ask_json); delete(r.last_subagent)
@@ -218,13 +237,13 @@ cx_set :: proc(dst: ^string, v: string) {
 // ── Launch ───────────────────────────────────────────────────────────────────
 
 // Before a turn's prompt is built (acp_launch_prepare): the prompt to use if the saved thread
-// cannot be resumed ("" = same as the normal prompt).
+// cannot be resumed, reverted, or forked ("" = same as the normal prompt).
 codex_server_launch_prepare :: proc(th: ^Store_Thread, spec: Model_Spec, prompt: string, attachments: []string) -> string {
-	if len(th.host) > 0 || len(th.codex_sid) == 0 do return ""
-	saved := th.codex_sid
-	th.codex_sid = ""
+	if len(th.host) > 0 || (len(th.codex_sid) == 0 && len(th.codex_fork_from_sid) == 0) do return ""
+	saved_sid, saved_fork := th.codex_sid, th.codex_fork_from_sid
+	th.codex_sid, th.codex_fork_from_sid = "", ""
 	fresh := build_effective_prompt(th, .Codex, prompt, context.temp_allocator, attachments)
-	th.codex_sid = saved
+	th.codex_sid, th.codex_fork_from_sid = saved_sid, saved_fork
 	return fresh
 }
 
@@ -354,6 +373,11 @@ codex_server_job_begin :: proc(d: ^Daemon, job: ^Daemon_Job, spec: Model_Spec, p
 	if tidx := store_find_thread(&d.state, job.thread_id); tidx >= 0 {
 		th := &d.state.threads[tidx]
 		r.load_sid = strings.clone(th.codex_sid)
+		r.fork_from_sid = strings.clone(th.codex_fork_from_sid)
+		r.fork_last_turn_id = strings.clone(th.codex_fork_last_turn_id)
+		r.revert_to_turn_id = strings.clone(th.codex_revert_to_turn_id)
+		r.revert_turns = max(0, th.codex_revert_turns)
+		r.revert_remaining = r.revert_turns
 		r.persistent = th.codex_persistent
 		r.goal = th.codex_goal
 		r.goal_clear = !th.codex_persistent && codex_goal_open(th.codex_goal)
@@ -395,6 +419,185 @@ cx_thread_params :: proc(r: ^Codex_Run, resume: bool) -> string {
 	}
 	fmt.sbprintf(&sb, `"approvalPolicy":"%s","approvalsReviewer":"%s","sandbox":"%s"}}`, approval, codex_server_reviewer(r.mode), sandbox)
 	return strings.to_string(sb)
+}
+
+@(private = "file")
+cx_fork_params :: proc(r: ^Codex_Run) -> string {
+	approval, sandbox := codex_server_policy(r.mode)
+	sb := strings.builder_make(context.temp_allocator)
+	strings.write_string(&sb, `{"threadId":`)
+	json_write_str(&sb, r.fork_from_sid)
+	strings.write_string(&sb, `,"excludeTurns":true,`)
+	if len(r.fork_last_turn_id) > 0 {
+		strings.write_string(&sb, `"lastTurnId":`)
+		json_write_str(&sb, r.fork_last_turn_id)
+		strings.write_byte(&sb, ',')
+	}
+	if len(r.cwd) > 0 {
+		strings.write_string(&sb, `"cwd":`)
+		json_write_str(&sb, r.cwd)
+		strings.write_byte(&sb, ',')
+	}
+	if len(r.model) > 0 {
+		strings.write_string(&sb, `"model":`)
+		json_write_str(&sb, r.model)
+		strings.write_byte(&sb, ',')
+	}
+	if len(r.service_tier) > 0 {
+		strings.write_string(&sb, `"serviceTier":`)
+		json_write_str(&sb, r.service_tier)
+		strings.write_byte(&sb, ',')
+	}
+	fmt.sbprintf(&sb, `"approvalPolicy":"%s","approvalsReviewer":"%s","sandbox":"%s"}}`, approval, codex_server_reviewer(r.mode), sandbox)
+	return strings.to_string(sb)
+}
+
+@(private = "file")
+cx_revert_reset :: proc(r: ^Codex_Run) {
+	cx_set(&r.revert_to_turn_id, "")
+	cx_set(&r.revert_before_turn_id, "")
+	r.revert_turns = 0
+	r.revert_remaining = 0
+	r.revert_req_id = 0
+	for c in r.revert_cursors do delete(c)
+	clear(&r.revert_cursors)
+}
+
+@(private = "file")
+cx_needs_revert :: proc(r: ^Codex_Run) -> bool {
+	return len(r.revert_to_turn_id) > 0 || r.revert_remaining > 0
+}
+
+@(private = "file")
+cx_cursor_seen :: proc(r: ^Codex_Run, cursor: string) -> bool {
+	for c in r.revert_cursors do if c == cursor do return true
+	return false
+}
+
+@(private = "file")
+cx_is_writer_conflict :: proc(eo: json.Object) -> bool {
+	msg := strings.to_lower(json_obj_str(eo, "message", ""), context.temp_allocator)
+	return strings.contains(msg, "already has an active writer") || strings.contains(msg, "thread-store conflict")
+}
+
+@(private = "file")
+cx_fallback_fresh :: proc(job: ^Daemon_Job) {
+	r := job.codex
+	cx_revert_reset(r)
+	cx_set(&r.fork_from_sid, "")
+	cx_set(&r.fork_last_turn_id, "")
+	cx_set(&r.thread_id, "")
+	r.writer_retry_at_ms = 0
+	r.writer_retries = 0
+	cx_start_thread(job)
+}
+
+@(private = "file")
+cx_revert_list_next :: proc(job: ^Daemon_Job, cursor: string) {
+	r := job.codex
+	limit := 100
+	if len(r.revert_to_turn_id) > 0 {
+		limit = clamp(r.revert_turns > 0 ? r.revert_turns + 1 : 20, 1, 100)
+	} else {
+		limit = clamp(r.revert_remaining, 1, 100)
+	}
+	sb := strings.builder_make(context.temp_allocator)
+	strings.write_string(&sb, `{"threadId":`)
+	json_write_str(&sb, r.thread_id)
+	strings.write_string(&sb, `,"cursor":`)
+	if len(cursor) > 0 do json_write_str(&sb, cursor)
+	else do strings.write_string(&sb, "null")
+	fmt.sbprintf(&sb, `,"limit":%d,"sortDirection":"desc","itemsView":"summary"}}`, limit)
+	r.phase = .Revert_List
+	r.revert_req_id = cx_request(job, "thread/turns/list", strings.to_string(sb))
+}
+
+@(private = "file")
+cx_revert_send :: proc(job: ^Daemon_Job) {
+	r := job.codex
+	sb := strings.builder_make(context.temp_allocator)
+	strings.write_string(&sb, `{"threadId":`)
+	json_write_str(&sb, r.thread_id)
+	strings.write_string(&sb, `,"beforeTurnId":`)
+	json_write_str(&sb, r.revert_before_turn_id)
+	strings.write_byte(&sb, '}')
+	r.phase = .Revert
+	r.revert_req_id = cx_request(job, "thread/revert", strings.to_string(sb))
+}
+
+@(private = "file")
+cx_revert_finish :: proc(d: ^Daemon, job: ^Daemon_Job) {
+	r := job.codex
+	cx_revert_reset(r)
+	if tidx := store_find_thread(&d.state, job.thread_id); tidx >= 0 {
+		th := &d.state.threads[tidx]
+		if len(r.thread_id) > 0 {
+			thread_set_provider_sid(th, .Codex, r.thread_id)
+			turn_resume_on_sid(d, th, .Codex, r.thread_id)
+		}
+		codex_revert_clear(th)
+	}
+}
+
+@(private = "file")
+cx_on_revert_list :: proc(d: ^Daemon, job: ^Daemon_Job, res: json.Object, is_err: bool) {
+	r := job.codex
+	if is_err {
+		cx_fallback_fresh(job)
+		return
+	}
+	data, _ := cx_arr(res, "data")
+	if len(r.revert_to_turn_id) > 0 {
+		for tv in data {
+			to := tv.(json.Object) or_continue
+			tid := json_obj_str(to, "id", "")
+			if len(tid) == 0 do continue
+			if tid == r.revert_to_turn_id {
+				if len(r.revert_before_turn_id) == 0 {
+					// Already at kept_turn_id (idempotent on retry): nothing more to revert.
+					cx_revert_finish(d, job)
+					cx_start_turn(job)
+					return
+				}
+				cx_revert_send(job)
+				return
+			}
+			cx_set(&r.revert_before_turn_id, tid)
+		}
+		next := json_obj_str(res, "nextCursor", "")
+		if len(next) == 0 || len(r.revert_cursors) >= CODEX_REVERT_MAX_PAGES || cx_cursor_seen(r, next) {
+			cx_fallback_fresh(job)
+			return
+		}
+		append(&r.revert_cursors, strings.clone(next))
+		cx_revert_list_next(job, next)
+		return
+	}
+	// Count-based fallback for pre-upgrade threads without recorded codex_turn_id.
+	for tv in data {
+		to := tv.(json.Object) or_continue
+		tid := json_obj_str(to, "id", "")
+		if len(tid) == 0 do continue
+		cx_set(&r.revert_before_turn_id, tid)
+		r.revert_remaining -= 1
+		if r.revert_remaining == 0 do break
+	}
+	if r.revert_remaining == 0 {
+		if len(r.revert_before_turn_id) > 0 {
+			cx_revert_send(job)
+		} else {
+			cx_revert_finish(d, job)
+			cx_start_turn(job)
+		}
+		return
+	}
+	next := json_obj_str(res, "nextCursor", "")
+	if len(next) == 0 || len(r.revert_cursors) >= CODEX_REVERT_MAX_PAGES || cx_cursor_seen(r, next) {
+		cx_fallback_fresh(job)
+		return
+	}
+	append(&r.revert_cursors, strings.clone(next))
+	cx_revert_list_next(job, next)
 }
 
 @(private = "file")
@@ -746,6 +949,7 @@ codex_server_new_turn :: proc(job: ^Daemon_Job) {
 	r := job.codex
 	if r == nil do return
 	cx_set(&r.error, "")
+	cx_set(&r.turn_id, "")
 	r.completed, r.denied = false, false
 	cx_end_thought(r)
 }
@@ -798,7 +1002,7 @@ cx_error_text :: proc(eo: json.Object) -> string {
 }
 
 @(private = "file")
-cx_adopt_thread :: proc(d: ^Daemon, job: ^Daemon_Job, res: json.Object) -> bool {
+cx_adopt_thread :: proc(d: ^Daemon, job: ^Daemon_Job, res: json.Object, clear_pending := false) -> bool {
 	r := job.codex
 	t, _ := cx_obj(res, "thread")
 	id := json_obj_str(t, "id", "")
@@ -808,6 +1012,10 @@ cx_adopt_thread :: proc(d: ^Daemon, job: ^Daemon_Job, res: json.Object) -> bool 
 		th := &d.state.threads[tidx]
 		thread_set_provider_sid(th, .Codex, id)
 		turn_resume_on_sid(d, th, .Codex, id)
+		if clear_pending {
+			codex_revert_clear(th)
+			codex_fork_forget(th)
+		}
 	}
 	return true
 }
@@ -877,23 +1085,95 @@ cx_on_response :: proc(d: ^Daemon, job: ^Daemon_Job, id: int, obj: json.Object) 
 		if len(r.load_sid) > 0 && len(r.approved_plan) == 0 {
 			r.phase = .Resume
 			r.thread_req_id = cx_request(job, "thread/resume", cx_thread_params(r, true))
+		} else if len(r.fork_from_sid) > 0 && len(r.approved_plan) == 0 {
+			r.phase = .Fork
+			r.thread_req_id = cx_request(job, "thread/fork", cx_fork_params(r))
 		} else {
 			cx_start_thread(job)
 		}
 	case id == r.thread_req_id && r.phase == .Resume:
-		// The saved thread is gone: a new one, with the recent turns as context.
-		if is_err || !cx_adopt_thread(d, job, res) {
-			cx_start_thread(job)
+		// A superseded app-server (e.g. running thread/sample) may take a moment to release its
+		// thread-store writer lock; retry briefly before falling back to a fresh session.
+		if is_err && cx_is_writer_conflict(eo) && r.writer_retries < CODEX_WRITER_MAX_RETRIES {
+			r.writer_retries += 1
+			r.thread_req_id = 0
+			r.writer_retry_at_ms = cx_now_ms() + CODEX_WRITER_RETRY_MS
 			return
 		}
+		// The saved thread is gone: a new one, with the recent turns as context.
+		if is_err {
+			cx_fallback_fresh(job)
+			return
+		}
+		r.writer_retry_at_ms = 0
+		r.writer_retries = 0
+		t, _ := cx_obj(res, "thread")
+		tid := json_obj_str(t, "id", "")
+		if len(tid) == 0 {
+			cx_fallback_fresh(job)
+			return
+		}
+		cx_set(&r.thread_id, tid)
 		cx_thread_settings(r, res)
+		if cx_needs_revert(r) {
+			cx_revert_list_next(job, "")
+			return
+		}
+		_ = cx_adopt_thread(d, job, res)
+		cx_start_turn(job)
+	case id == r.thread_req_id && r.phase == .Fork:
+		if is_err && cx_is_writer_conflict(eo) && r.writer_retries < CODEX_WRITER_MAX_RETRIES {
+			r.writer_retries += 1
+			r.thread_req_id = 0
+			r.writer_retry_at_ms = cx_now_ms() + CODEX_WRITER_RETRY_MS
+			return
+		}
+		// Native thread/fork failed or echoed parent id: fall back to fresh thread with handoff.
+		if is_err {
+			cx_fallback_fresh(job)
+			return
+		}
+		r.writer_retry_at_ms = 0
+		r.writer_retries = 0
+		t, _ := cx_obj(res, "thread")
+		tid := json_obj_str(t, "id", "")
+		if len(tid) == 0 || tid == r.fork_from_sid {
+			cx_fallback_fresh(job)
+			return
+		}
+		cx_set(&r.thread_id, tid)
+		cx_thread_settings(r, res)
+		if tidx := store_find_thread(&d.state, job.thread_id); tidx >= 0 {
+			th := &d.state.threads[tidx]
+			thread_set_provider_sid(th, .Codex, tid)
+			turn_resume_on_sid(d, th, .Codex, tid)
+			codex_fork_forget(th)
+		}
+		cx_set(&r.fork_from_sid, "")
+		cx_set(&r.fork_last_turn_id, "")
+		if cx_needs_revert(r) {
+			cx_revert_list_next(job, "")
+			return
+		}
+		cx_start_turn(job)
+	case id == r.revert_req_id && r.phase == .Revert_List:
+		cx_on_revert_list(d, job, res, is_err)
+	case id == r.revert_req_id && r.phase == .Revert:
+		if is_err {
+			cx_fallback_fresh(job)
+			return
+		}
+		if t, ok := cx_obj(res, "thread"); ok {
+			if tid := json_obj_str(t, "id", ""); len(tid) > 0 do cx_set(&r.thread_id, tid)
+		}
+		cx_revert_finish(d, job)
 		cx_start_turn(job)
 	case id == r.thread_req_id && r.phase == .Start:
 		if is_err {
 			cx_fail(job, cx_error_text(eo))
 			return
 		}
-		if !cx_adopt_thread(d, job, res) {
+		if !cx_adopt_thread(d, job, res, true) {
 			cx_fail(job, "Codex did not start a thread.")
 			return
 		}
@@ -1624,7 +1904,17 @@ cx_on_notification :: proc(d: ^Daemon, job: ^Daemon_Job, method: string, params:
 		r.completed = true
 		r.turn_open = false
 		if ms := json_obj_i64(t, "durationMs", 0); ms > 0 do job.duration_ms = ms
-		if json_obj_str(t, "status", "") == "failed" {
+		status := json_obj_str(t, "status", "")
+		if status != "failed" {
+			turn_id := json_obj_str(t, "id", "")
+			if len(turn_id) == 0 do turn_id = r.turn_id
+			if len(turn_id) > 0 {
+				if _, msg := cx_turn_msg(d, job); msg != nil && !msg.from_user {
+					cx_set(&msg.codex_turn_id, turn_id)
+				}
+			}
+		}
+		if status == "failed" {
 			eo, _ := cx_obj(t, "error")
 			msg := strings.trim_space(json_obj_str(eo, "message", ""))
 			if len(msg) == 0 do msg = "Codex could not finish this turn."
@@ -2208,6 +2498,14 @@ codex_server_job_tick :: proc(d: ^Daemon, job: ^Daemon_Job) {
 	r := job.codex
 	if r == nil || job.exited || job.pid <= 0 || r.killed do return
 	now := cx_now_ms()
+	if r.writer_retry_at_ms > 0 && now >= r.writer_retry_at_ms {
+		r.writer_retry_at_ms = 0
+		if r.phase == .Resume && len(r.load_sid) > 0 {
+			r.thread_req_id = cx_request(job, "thread/resume", cx_thread_params(r, true))
+		} else if r.phase == .Fork && len(r.fork_from_sid) > 0 {
+			r.thread_req_id = cx_request(job, "thread/fork", cx_fork_params(r))
+		}
+	}
 	if r.sample_id > 0 && now >= r.sample_until {
 		r.sample_id = 0
 		if job.live.idle && len(job.live.children) == 0 && !codex_server_holds_open(job) do cx_close(job)
@@ -2300,8 +2598,11 @@ codex_server_handoff_write :: proc(sb: ^strings.Builder, j: ^Daemon_Job) {
 	fmt.sbprintf(sb, `,"use_fresh":%v,"completed":%v,"killed":%v,"denied":%v,"cancel_at":%d,"close_at":%d,"perm_seq":%d`, r.use_fresh, r.completed, r.killed, r.denied, r.cancel_at_ms, r.close_at_ms, r.perm_seq)
 	fmt.sbprintf(sb, `,"turn_open":%v,"retry":%v,"persistent":%v,"goal":%d,"goal_clear":%v,"goal_wait":%d`, r.turn_open, r.retry || len(r.approve_ids) > 0, r.persistent, int(r.goal), r.goal_clear, r.goal_wait_ms)
 	fmt.sbprintf(sb, `,"modes_id":%d,"has_plan_mode":%v,"turn_wait":%v,"prepare_id":%d,"plan_shown":%d`, r.modes_id, r.has_plan_mode, r.turn_wait, r.prepare_id, r.plan_shown)
+	fmt.sbprintf(sb, `,"revert_turns":%d,"revert_remaining":%d,"revert_req_id":%d`, r.revert_turns, r.revert_remaining, r.revert_req_id)
 	kv := [?][2]string{
 		{"thread_id", r.thread_id}, {"turn_id", r.turn_id}, {"load_sid", r.load_sid}, {"cwd", r.cwd}, {"model", r.model},
+		{"fork_from_sid", r.fork_from_sid}, {"fork_last_turn_id", r.fork_last_turn_id},
+		{"revert_to_turn_id", r.revert_to_turn_id}, {"revert_before_turn_id", r.revert_before_turn_id},
 		{"effort", r.effort}, {"prompt", r.prompt}, {"fresh_prompt", r.fresh_prompt}, {"images", r.images}, {"error", r.error},
 		{"ask_id", r.ask_id}, {"ask_json", r.ask_json}, {"service_tier", r.service_tier},
 		{"plan_effort", r.plan_effort}, {"thread_model", r.thread_model}, {"thread_collab", r.thread_collab},
@@ -2310,6 +2611,14 @@ codex_server_handoff_write :: proc(sb: ^strings.Builder, j: ^Daemon_Job) {
 	for p in kv {
 		fmt.sbprintf(sb, `,"%s":`, p[0])
 		json_write_str(sb, p[1])
+	}
+	if len(r.revert_cursors) > 0 {
+		strings.write_string(sb, `,"revert_cursors":[`)
+		for c, i in r.revert_cursors {
+			if i > 0 do strings.write_byte(sb, ',')
+			json_write_str(sb, c)
+		}
+		strings.write_byte(sb, ']')
 	}
 	strings.write_string(sb, `,"items":[`)
 	for &it, i in r.items {
@@ -2364,6 +2673,14 @@ codex_server_handoff_read :: proc(o: json.Object, j: ^Daemon_Job) {
 	r.perm_seq = json_obj_int(a, "perm_seq", 0)
 	str :: proc(a: json.Object, k: string) -> string { return strings.clone(json_obj_str(a, k, "")) }
 	r.thread_id = str(a, "thread_id"); r.turn_id = str(a, "turn_id"); r.load_sid = str(a, "load_sid")
+	r.fork_from_sid = str(a, "fork_from_sid"); r.fork_last_turn_id = str(a, "fork_last_turn_id")
+	r.revert_to_turn_id = str(a, "revert_to_turn_id"); r.revert_before_turn_id = str(a, "revert_before_turn_id")
+	r.revert_turns = max(0, json_obj_int(a, "revert_turns", 0))
+	r.revert_remaining = max(0, json_obj_int(a, "revert_remaining", 0))
+	r.revert_req_id = json_obj_int(a, "revert_req_id", 0)
+	if cv, has := cx_arr(a, "revert_cursors"); has {
+		for v in cv do if s, is_s := v.(json.String); is_s && len(s) > 0 do append(&r.revert_cursors, strings.clone(s))
+	}
 	r.cwd = str(a, "cwd"); r.model = str(a, "model"); r.effort = str(a, "effort"); r.prompt = str(a, "prompt")
 	r.fresh_prompt = str(a, "fresh_prompt"); r.images = str(a, "images"); r.error = str(a, "error")
 	r.ask_id = str(a, "ask_id"); r.ask_json = str(a, "ask_json")
