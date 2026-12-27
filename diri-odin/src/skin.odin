@@ -532,23 +532,7 @@ skin_draw_chrome_backdrop :: proc(dl: ^Draw_List, r: Rect, th: ^Theme, radius: f
 			draw_rect(dl, r, rgba_hex(0xF4F6FA, 1.0), radius)
 			// Top frosted Aero sky-blue glass header bar (42pt on compact confirm dialogs, 54pt on full dialogs)
 			hdr_h := r.h < 260.0 ? min(42.0, r.h) : min(54.0, r.h)
-			hdr_r := Rect{r.x, r.y, r.w, hdr_h}
-			old := clip_push(dl, hdr_r)
-			draw_push(dl, Quad{
-				x = hdr_r.x, y = hdr_r.y, w = hdr_r.w, h = hdr_r.h + radius,
-				r = sp.pinstripe_hi[0], g = sp.pinstripe_hi[1], b = sp.pinstripe_hi[2], a = 0.56,
-				border_r = sp.pinstripe_lo[0], border_g = sp.pinstripe_lo[1], border_b = sp.pinstripe_lo[2], border_a = 1.0,
-				corner_radius = radius,
-				border_width = 0,
-				kind = QUAD_SKIN_SURFACE,
-				u0 = 4.0, v0 = 0.0, u1 = 4.0, v1 = 0.0,
-			})
-			dl.clip = old
-			draw_rect(dl, Rect{r.x + 1.0, r.y + hdr_r.h - 1.0, max(0, r.w - 2.0), 1.0}, rgba_hex(0x9FB5CE, 1.0))
-			draw_rect(dl, Rect{r.x + 1.0, r.y + hdr_r.h, max(0, r.w - 2.0), 1.0}, Color{1, 1, 1, 0.85})
-			// Crisp outer dark glass hairline + inner 1px white bevel
-			draw_rect(dl, rect_inset(r, 1.0), Color{}, max(0, radius - 1.0), Color{1, 1, 1, 0.78}, 1.0)
-			draw_rect(dl, r, Color{}, radius, Color{0.10, 0.18, 0.28, 0.62}, 1.0)
+			skin_draw_dialog_aero_header(dl, r, hdr_h, th)
 			return true
 		}
 		// 3. Full-window background (x==0, y==0):
@@ -873,7 +857,33 @@ skin_section_heading_color :: #force_inline proc(th: ^Theme, fallback: Color) ->
 	return fallback
 }
 
-// Helper for crisp pure-white dialog body fill below the Aero 54pt glass header without overwriting rounded dialog corners.
+// Draws an exact-height frosted Aero sky-blue glass header band + dialog bevel inside a level-5 modal dialog.
+skin_draw_dialog_aero_header :: proc(dl: ^Draw_List, r: Rect, hdr_h: f32, th: ^Theme) {
+	sp := theme_skin(th)
+	if sp.chrome_material != .Aero_Glass do return
+	radius := sp.dialog_radius
+	hh := min(hdr_h, r.h)
+	hdr_r := Rect{r.x, r.y, r.w, hh}
+	old := clip_push(dl, hdr_r)
+	draw_rect(dl, r, rgba_hex(0xF4F6FA, 1.0), radius)
+	draw_push(dl, Quad{
+		x = hdr_r.x, y = hdr_r.y, w = hdr_r.w, h = hdr_r.h + radius,
+		r = sp.pinstripe_hi[0], g = sp.pinstripe_hi[1], b = sp.pinstripe_hi[2], a = 0.56,
+		border_r = sp.pinstripe_lo[0], border_g = sp.pinstripe_lo[1], border_b = sp.pinstripe_lo[2], border_a = 1.0,
+		corner_radius = radius,
+		border_width = 0,
+		kind = QUAD_SKIN_SURFACE,
+		u0 = 4.0, v0 = 0.0, u1 = 4.0, v1 = 0.0,
+	})
+	dl.clip = old
+	draw_rect(dl, Rect{r.x + 1.0, r.y + hh - 1.0, max(0, r.w - 2.0), 1.0}, rgba_hex(0x9FB5CE, 1.0))
+	draw_rect(dl, Rect{r.x + 1.0, r.y + hh, max(0, r.w - 2.0), 1.0}, Color{1, 1, 1, 0.85})
+	// Crisp outer dark glass hairline + inner 1px white bevel
+	draw_rect(dl, rect_inset(r, 1.0), Color{}, max(0, radius - 1.0), Color{1, 1, 1, 0.78}, 1.0)
+	draw_rect(dl, r, Color{}, radius, Color{0.10, 0.18, 0.28, 0.62}, 1.0)
+}
+
+// Helper for crisp pure-white dialog body fill below the Aero glass header without overwriting rounded dialog corners.
 skin_draw_dialog_white_body :: proc(dl: ^Draw_List, dlg_r, body_r: Rect, th: ^Theme) {
 	sp := theme_skin(th)
 	if sp.chrome_material != .Aero_Glass do return

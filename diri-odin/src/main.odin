@@ -8397,16 +8397,17 @@ app_frame :: proc "c" (
 			}
 			old := clip_push(&dl, cr)
 			if theme_skin(&th).chrome_material == .Aero_Glass {
-				// Crisp white list canvas below the 54pt frosted Aero header + recessed Windows 7 Search well inside header!
-				skin_draw_dialog_white_body(&dl, cr, Rect{cr.x, cr.y + 54.0, cr.w, max(0, cr.h - 54.0)}, &th)
-				_ = skin_draw_search_pill(&dl, Rect{cmd_r.x + 12, cmd_r.y + 14, max(80, cmd_r.w - 64), 26}, &th, g_app.beh.focused_id == ID_CMD_INPUT)
+				// Exact 50pt frosted Aero header (matches CMD_LIST_TOP even when 0 results!) + crisp white body + recessed Search well
+				skin_draw_dialog_white_body(&dl, cr, Rect{cr.x, cr.y + 50.0, cr.w, max(0, cr.h - 50.0)}, &th)
+				skin_draw_dialog_aero_header(&dl, cr, 50.0, &th)
+				_ = skin_draw_search_pill(&dl, Rect{cmd_r.x + 12, cmd_r.y + 12, max(80, cmd_r.w - 64), 26}, &th, g_app.beh.focused_id == ID_CMD_INPUT)
 			}
 
-			draw_search_icon(&dl, cmd_r.x + 22, cmd_r.y + 27, skin_search_icon_color(&th))
+			draw_search_icon(&dl, cmd_r.x + 22, cmd_r.y + 25, skin_search_icon_color(&th))
 			folder_palette_draw_chip(&g_app, &dl, cmd_r, &th)
 			remote_palette_draw_chip(&g_app, &dl, cmd_r, &th)
 			draw_ff_text_input(&dl, cmd_input_r, &g_app.cmd_field, remote_palette_placeholder(&g_app), g_app.beh.focused_id == ID_CMD_INPUT, &th, out_ime_rect, 0, true)
-			esc_r := Rect{cmd_r.x + cmd_r.w - 46, cmd_r.y + 14, 34, 26}
+			esc_r := Rect{cmd_r.x + cmd_r.w - 46, cmd_r.y + 12, 34, 26}
 			if !skin_draw_button(&dl, esc_r, esc_r.h * 0.5, &th, .Secondary, false, false, -1.0) {
 				draw_rect(&dl, esc_r, th.hover_fill, 11.0, th.border, 1.0)
 			}

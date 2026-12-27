@@ -607,10 +607,13 @@ test_skin_win7_aero_visual_captures :: proc(t: ^testing.T) {
 	_, _ = behavior_dismiss_top(&g_app.beh)
 	_, _ = behavior_dismiss_top(&g_app.beh)
 
-	// 4b. Win7 Aero Command Palette (⌘K)
+	// 4b. Win7 Aero Command Palette (⌘K) + compact 0-results Folders palette (⌘P)
 	_ = behavior_open_overlay(&g_app.beh, Overlay_Layer{id = ID_CMD_MENU, kind = .Modal, roving_index = 0})
 	g_app.beh.focused_id = ID_CMD_INPUT
 	render_to(t, png_dir, "win7_cmd_palette.png", quads, qcap, 500, 300)
+	_ = field_append_text(&g_app.cmd_field, "zzzznomatch", true)
+	render_to(t, png_dir, "win7_cmd_empty.png", quads, qcap, 500, 300)
+	field_clear(&g_app.cmd_field)
 	_, _ = behavior_dismiss_top(&g_app.beh)
 	g_app.beh.focused_id = ID_COMPOSER_INPUT
 

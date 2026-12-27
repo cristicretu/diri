@@ -680,13 +680,14 @@ history_draw :: proc(dl: ^Draw_List, app: ^App_State, th: ^Theme, width, height,
 	old := clip_push(dl, pr)
 	defer dl.clip = old
 	if theme_skin(th).chrome_material == .Aero_Glass {
-		skin_draw_dialog_white_body(dl, pr, Rect{g.panel.x, g.panel.y + 54.0, g.panel.w, max(0, g.panel.h - 54.0)}, th)
-		_ = skin_draw_search_pill(dl, Rect{g.panel.x + 12, g.panel.y + 14, max(80, g.panel.w - 64), 26}, th, true)
+		skin_draw_dialog_white_body(dl, pr, Rect{g.panel.x, g.panel.y + 50.0, g.panel.w, max(0, g.panel.h - 50.0)}, th)
+		skin_draw_dialog_aero_header(dl, pr, 50.0, th)
+		_ = skin_draw_search_pill(dl, Rect{g.panel.x + 12, g.panel.y + 12, max(80, g.panel.w - 64), 26}, th, true)
 	}
 
-	draw_search_icon(dl, g.panel.x + 22, g.panel.y + 27, skin_search_icon_color(th))
+	draw_search_icon(dl, g.panel.x + 22, g.panel.y + 25, skin_search_icon_color(th))
 	draw_ff_text_input(dl, g.input, &g_hist.field, tr(loc, .History_Placeholder), true, th, out_ime_rect, 0, true)
-	esc_r := Rect{g.panel.x + g.panel.w - 46, g.panel.y + 14, 34, 26}
+	esc_r := Rect{g.panel.x + g.panel.w - 46, g.panel.y + 12, 34, 26}
 	if !skin_draw_button(dl, esc_r, esc_r.h * 0.5, th, .Secondary, false, false, -1.0) {
 		draw_rect(dl, esc_r, th.hover_fill, 11.0, th.border, 1.0)
 	}
