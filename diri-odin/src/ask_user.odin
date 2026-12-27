@@ -35,12 +35,13 @@ import "core:strings"
 import "core:testing"
 
 Message_Ask_Answer :: struct {
-	header:   string,
-	question: string,
-	answer:   string,
-	denied:   bool, // a declined tool approval (approvals.odin)
-	approval: bool, // about running a tool, not a question
-	step:     int,  // 1 + the step that asked the question; 0 = not known
+	header:      string,
+	question:    string,
+	answer:      string,
+	attachments: [dynamic]string, // files/images attached to this answer (heap when stored)
+	denied:      bool, // a declined tool approval (approvals.odin)
+	approval:    bool, // about running a tool, not a question
+	step:        int,  // 1 + the step that asked the question; 0 = not known
 }
 
 Pending_Ask :: struct {
@@ -85,12 +86,17 @@ pending_ask_destroy :: proc(p: ^Pending_Ask) {
 	p^ = {}
 }
 
+ask_answer_destroy :: proc(a: ^Message_Ask_Answer) {
+	delete(a.header)
+	delete(a.question)
+	delete(a.answer)
+	for p in a.attachments do delete(p)
+	delete(a.attachments)
+	a^ = {}
+}
+
 ask_message_destroy :: proc(m: ^Store_Message) {
-	for &a in m.asked {
-		delete(a.header)
-		delete(a.question)
-		delete(a.answer)
-	}
+	for &a in m.asked do ask_answer_destroy(&a)
 	delete(m.asked)
 	m.asked = nil
 }
@@ -190,6 +196,14 @@ ask_write_message_json :: proc(sb: ^strings.Builder, m: ^Store_Message) {
 		if a.denied do strings.write_string(sb, ",\"d\":true")
 		if a.approval do strings.write_string(sb, ",\"p\":true")
 		if a.step > 0 do fmt.sbprintf(sb, ",\"s\":%d", a.step)
+		if len(a.attachments) > 0 {
+			strings.write_string(sb, ",\"atts\":[")
+			for p, ai in a.attachments {
+				if ai > 0 do strings.write_byte(sb, ',')
+				json_write_str(sb, p)
+			}
+			strings.write_byte(sb, ']')
+		}
 		strings.write_byte(sb, '}')
 	}
 	strings.write_byte(sb, ']')
@@ -248,14 +262,28 @@ ask_parse_message_json :: proc(mobj: json.Object, msg: ^Store_Message) {
 		if !is_o do continue
 		q := json_obj_str(o, "q", "")
 		a := json_obj_str(o, "a", "")
-		if len(q) == 0 && len(a) == 0 do continue
+		atts: [dynamic]string
+		if atv, has_att := o["atts"]; has_att {
+			if aarr, is_aa := atv.(json.Array); is_aa {
+				for av_item in aarr {
+					if ps, is_s := av_item.(json.String); is_s && len(ps) > 0 {
+						append(&atts, strings.clone(ps))
+					}
+				}
+			}
+		}
+		if len(q) == 0 && len(a) == 0 && len(atts) == 0 {
+			delete(atts)
+			continue
+		}
 		append(&msg.asked, Message_Ask_Answer{
-			header   = strings.clone(json_obj_str(o, "h", "")),
-			question = strings.clone(q),
-			answer   = strings.clone(a),
-			denied   = json_obj_bool(o, "d", false),
-			approval = json_obj_bool(o, "p", false),
-			step     = max(0, json_obj_int(o, "s", 0)),
+			header      = strings.clone(json_obj_str(o, "h", "")),
+			question    = strings.clone(q),
+			answer      = strings.clone(a),
+			attachments = atts,
+			denied      = json_obj_bool(o, "d", false),
+			approval    = json_obj_bool(o, "p", false),
+			step        = max(0, json_obj_int(o, "s", 0)),
 		})
 	}
 }
@@ -445,6 +473,41 @@ ask_response_head :: proc(sb: ^strings.Builder, request_id: string) {
 	strings.write_string(sb, `,"response":`)
 }
 
+// Formats a single question's answer with attached file paths (and Office extracted text sidecar
+// paths via office_text_ensure_sidecar / prompt_with_attachments). When there are no attachments,
+// returns `answer` unchanged.
+ask_answer_wire_text :: proc(answer: string, attachments: []string, allocator := context.temp_allocator) -> string {
+	if len(attachments) == 0 do return answer
+	wired := prompt_with_attachments(strings.trim_space(answer), attachments)
+	return allocator == context.temp_allocator ? wired : strings.clone(wired, allocator)
+}
+
+// Unique parent directories for `attachments`, plus the Office extracted-text cache directory when
+// any Office document is attached. Used to grant Claude `updatedPermissions` addDirectories,
+// `--add-dir`, and ACP `add_dirs`.
+ask_collect_readable_dirs :: proc(attachments: []string, allocator := context.temp_allocator) -> []string {
+	if len(attachments) == 0 do return nil
+	dirs := make([dynamic]string, 0, min(len(attachments) + 1, 16), allocator)
+	add_unique :: proc(dirs: ^[dynamic]string, dir: string, allocator: runtime.Allocator) {
+		if len(dir) == 0 do return
+		for ex in dirs do if ex == dir do return
+		append(dirs, strings.clone(dir, allocator))
+	}
+	has_office := false
+	for p in attachments {
+		if len(p) == 0 do continue
+		if attachment_is_office(p) do has_office = true
+		norm := strings.trim_right(p, "/\\")
+		sl := max(strings.last_index_byte(norm, '/'), strings.last_index_byte(norm, '\\'))
+		if sl <= 0 do continue
+		add_unique(&dirs, norm[:sl], allocator)
+	}
+	if has_office {
+		add_unique(&dirs, office_text_cache_dir(context.temp_allocator), allocator)
+	}
+	return dirs[:]
+}
+
 ask_claude_allow_answers :: proc(request_id, tool_use_id, questions_raw: string, answers: []Message_Ask_Answer, allocator := context.temp_allocator) -> string {
 	sb: strings.Builder
 	strings.builder_init(&sb, allocator)
@@ -452,13 +515,26 @@ ask_claude_allow_answers :: proc(request_id, tool_use_id, questions_raw: string,
 	strings.write_string(&sb, `{"behavior":"allow","updatedInput":{"questions":`)
 	strings.write_string(&sb, len(questions_raw) > 0 ? questions_raw : "[]")
 	strings.write_string(&sb, `,"answers":{`)
+	all_atts := make([dynamic]string, 0, 4, context.temp_allocator)
 	for &a, i in answers {
 		if i > 0 do strings.write_byte(&sb, ',')
 		json_write_str(&sb, a.question)
 		strings.write_byte(&sb, ':')
-		json_write_str(&sb, a.answer)
+		wire := ask_answer_wire_text(a.answer, a.attachments[:])
+		json_write_str(&sb, wire)
+		for p in a.attachments do if len(p) > 0 do append(&all_atts, p)
 	}
 	strings.write_string(&sb, `}}`)
+	if len(all_atts) > 0 {
+		if dirs := ask_collect_readable_dirs(all_atts[:], context.temp_allocator); len(dirs) > 0 {
+			strings.write_string(&sb, `,"updatedPermissions":[{"type":"addDirectories","directories":[`)
+			for dir, di in dirs {
+				if di > 0 do strings.write_byte(&sb, ',')
+				json_write_str(&sb, dir)
+			}
+			strings.write_string(&sb, `],"destination":"session"}]`)
+		}
+	}
 	if len(tool_use_id) > 0 {
 		strings.write_string(&sb, `,"toolUseID":`)
 		json_write_str(&sb, tool_use_id)
@@ -492,26 +568,56 @@ ask_claude_control_error :: proc(request_id, message: string, allocator := conte
 	return strings.to_string(sb)
 }
 
-// Pairs each answer string with its question; multi-select answers arrive already joined ", ".
-ask_pair_answers :: proc(p: ^Pending_Ask, answers: []string, allocator := context.temp_allocator) -> []Message_Ask_Answer {
+// Pairs each answer string (and optional per-question attachments) with its question;
+// multi-select answers arrive already joined ", ".
+ask_pair_answers :: proc(p: ^Pending_Ask, answers: []string, attachments: [][]string = nil, allocator := context.temp_allocator) -> []Message_Ask_Answer {
 	out := make([dynamic]Message_Ask_Answer, 0, len(p.questions), allocator)
 	for &q, i in p.questions {
 		a := i < len(answers) ? strings.trim_space(answers[i]) : ""
-		append(&out, Message_Ask_Answer{header = q.header, question = q.question, answer = a})
+		atts: [dynamic]string
+		if i < len(attachments) && len(attachments[i]) > 0 {
+			atts = make([dynamic]string, 0, len(attachments[i]), allocator)
+			for path in attachments[i] {
+				if len(path) > 0 do append(&atts, path)
+			}
+		}
+		append(&out, Message_Ask_Answer{header = q.header, question = q.question, answer = a, attachments = atts})
 	}
 	return out[:]
 }
 
 // Message-mode answers are "question\nanswer" blocks joined by a blank line.
-ask_codex_answer_prompt :: proc(pairs: []Message_Ask_Answer, allocator := context.temp_allocator) -> string {
+// When `include_attachments` is true (default), per-question attached paths (and Office extracted
+// text sidecars) are formatted under each question; when false, the caller passes the flat
+// attachment list on the outgoing send turn so `[Attached files]` is emitted once with inline refs.
+ask_codex_answer_prompt :: proc(pairs: []Message_Ask_Answer, include_attachments := true, allocator := context.temp_allocator) -> string {
 	sb: strings.Builder
 	strings.builder_init(&sb, allocator)
+	offset := 0
 	for &a, i in pairs {
 		if i > 0 do strings.write_string(&sb, "\n\n")
 		strings.write_string(&sb, a.question)
-		if len(a.answer) > 0 {
+		ans := include_attachments ? ask_answer_wire_text(a.answer, a.attachments[:]) : a.answer
+		if !include_attachments && len(a.attachments) > 0 {
+			// Shift per-question "[Image N]" / "[File N]" refs into the flat send-turn numbering.
+			shifted := offset > 0 ? inline_refs_shift(ans, a.attachments[:], offset) : ans
+			// If a multi-question turn attaches files to a question without inline refs, tag them so
+			// the model knows which attachment belongs to which question.
+			if len(pairs) > 1 && inline_ref_mask(ans, a.attachments[:]) == 0 {
+				rb := strings.builder_make(context.temp_allocator)
+				strings.write_string(&rb, shifted)
+				for p, pi in a.attachments {
+					if strings.builder_len(rb) > 0 do strings.write_byte(&rb, ' ')
+					strings.write_string(&rb, inline_ref_text(inline_kind_of(p), offset + pi + 1))
+				}
+				shifted = strings.to_string(rb)
+			}
+			ans = shifted
+			offset += len(a.attachments)
+		}
+		if len(ans) > 0 {
 			strings.write_byte(&sb, '\n')
-			strings.write_string(&sb, a.answer)
+			strings.write_string(&sb, ans)
 		}
 	}
 	return strings.to_string(sb)
@@ -551,7 +657,18 @@ ask_set_messages_asked :: proc(msg: ^Store_Message, pairs: []Message_Ask_Answer)
 		break
 	}
 	for &a in pairs {
-		append(&msg.asked, Message_Ask_Answer{header = strings.clone(a.header), question = strings.clone(a.question), answer = strings.clone(a.answer), step = step})
+		atts: [dynamic]string
+		if len(a.attachments) > 0 {
+			atts = make([dynamic]string, 0, len(a.attachments))
+			for p in a.attachments do if len(p) > 0 do append(&atts, strings.clone(p))
+		}
+		append(&msg.asked, Message_Ask_Answer{
+			header      = strings.clone(a.header),
+			question    = strings.clone(a.question),
+			answer      = strings.clone(a.answer),
+			attachments = atts,
+			step        = step,
+		})
 	}
 }
 
@@ -736,6 +853,34 @@ ask_daemon_handle_op :: proc(d: ^Daemon, op: string, obj: json.Object) -> bool {
 			}
 		}
 	}
+	answer_atts := make([dynamic][]string, 0, len(p.questions), context.temp_allocator)
+	if atv, has_att := obj["attachments"]; has_att {
+		if arr, is_a := atv.(json.Array); is_a {
+			if len(arr) > 0 {
+				if _, is_flat_str := arr[0].(json.String); is_flat_str {
+					one := make([dynamic]string, 0, len(arr), context.temp_allocator)
+					for item in arr {
+						if ps, ok := item.(json.String); ok && len(strings.trim_space(ps)) > 0 {
+							append(&one, strings.trim_space(ps))
+						}
+					}
+					append(&answer_atts, one[:])
+				} else {
+					for item in arr {
+						one := make([dynamic]string, 0, 2, context.temp_allocator)
+						if sub, ok := item.(json.Array); ok {
+							for sv in sub {
+								if ps, ok_s := sv.(json.String); ok_s && len(strings.trim_space(ps)) > 0 {
+									append(&one, strings.trim_space(ps))
+								}
+							}
+						}
+						append(&answer_atts, one[:])
+					}
+				}
+			}
+		}
+	}
 
 	if p.provider == "acp" {
 		if op == "ask_dismiss" {
@@ -744,13 +889,15 @@ ask_daemon_handle_op :: proc(d: ^Daemon, op: string, obj: json.Object) -> bool {
 			return true
 		}
 		ans := len(answers) > 0 ? answers[0] : ""
-		chosen, resolved := acp_ask_resolve(d, tid, p.id, ans, false)
+		atts0 := len(answer_atts) > 0 ? answer_atts[0] : nil
+		chosen, resolved := acp_ask_resolve(d, tid, p.id, ans, false, atts0)
 		if !resolved {
 			if daemon_find_job(d, tid) < 0 do ask_clear_thread(d, th, true)
 			return true
 		}
 		resolved_answers := [1]string{chosen}
-		pairs := ask_pair_answers(p, resolved_answers[:])
+		resolved_atts := [1][]string{atts0}
+		pairs := ask_pair_answers(p, resolved_answers[:], resolved_atts[:])
 		if p.msg_idx >= 0 && p.msg_idx < len(th.messages) do ask_set_messages_asked(&th.messages[p.msg_idx], pairs)
 		ask_clear_thread(d, th, true)
 		return true
@@ -766,7 +913,7 @@ ask_daemon_handle_op :: proc(d: ^Daemon, op: string, obj: json.Object) -> bool {
 		if op == "ask_dismiss" {
 			_ = ask_job_write(job, ask_claude_deny(p.id, p.tool_use_id, ASK_DISMISS_MESSAGE))
 		} else {
-			pairs := ask_pair_answers(p, answers[:])
+			pairs := ask_pair_answers(p, answers[:], answer_atts[:])
 			_ = ask_job_write(job, ask_claude_allow_answers(p.id, p.tool_use_id, p.questions_raw, pairs))
 			if p.msg_idx >= 0 && p.msg_idx < len(th.messages) do ask_set_messages_asked(&th.messages[p.msg_idx], pairs)
 		}
@@ -779,8 +926,10 @@ ask_daemon_handle_op :: proc(d: ^Daemon, op: string, obj: json.Object) -> bool {
 		ask_clear_thread(d, th, true)
 		return true
 	}
-	pairs := ask_pair_answers(p, answers[:])
-	prompt := strings.clone(ask_codex_answer_prompt(pairs), context.temp_allocator)
+	pairs := ask_pair_answers(p, answers[:], answer_atts[:])
+	all_atts := make([dynamic]string, 0, 4, context.temp_allocator)
+	for &a in pairs do for ap in a.attachments do if len(ap) > 0 do append(&all_atts, ap)
+	prompt := strings.clone(ask_codex_answer_prompt(pairs, include_attachments = false), context.temp_allocator)
 	if p.msg_idx >= 0 && p.msg_idx < len(th.messages) do ask_set_messages_asked(&th.messages[p.msg_idx], pairs)
 	ask_clear_thread(d, th, false)
 	sb: strings.Builder
@@ -793,6 +942,14 @@ ask_daemon_handle_op :: proc(d: ^Daemon, op: string, obj: json.Object) -> bool {
 	json_write_str(&sb, prompt)
 	strings.write_string(&sb, `,"cwd":`)
 	json_write_str(&sb, th.cwd)
+	if len(all_atts) > 0 {
+		strings.write_string(&sb, `,"attachments":[`)
+		for ap, ai in all_atts {
+			if ai > 0 do strings.write_byte(&sb, ',')
+			json_write_str(&sb, ap)
+		}
+		strings.write_byte(&sb, ']')
+	}
 	strings.write_string(&sb, `,"sender_session_id":`) // an answer carries on the turn that asked
 	json_write_str(&sb, th.turn_by)
 	strings.write_string(&sb, `,"ask_answer":true}`) // the person's answer, not a message from turn_by

@@ -110,13 +110,19 @@ cp_message :: proc(cp: ^Copier, m: ^Store_Message) -> Store_Message {
 	if len(m.asked) > 0 {
 		out.asked = make([dynamic]Message_Ask_Answer, 0, len(m.asked))
 		for a in m.asked {
+			atts: [dynamic]string
+			if len(a.attachments) > 0 {
+				atts = make([dynamic]string, 0, len(a.attachments))
+				for p in a.attachments do append(&atts, cp_text(cp, p, .Path))
+			}
 			append(&out.asked, Message_Ask_Answer{
-				header   = cp_text(cp, a.header),
-				question = cp_text(cp, a.question),
-				answer   = cp_text(cp, a.answer),
-				denied   = a.denied,
-				approval = a.approval,
-				step     = a.step,
+				header      = cp_text(cp, a.header),
+				question    = cp_text(cp, a.question),
+				answer      = cp_text(cp, a.answer),
+				attachments = atts,
+				denied      = a.denied,
+				approval    = a.approval,
+				step        = a.step,
 			})
 		}
 	}

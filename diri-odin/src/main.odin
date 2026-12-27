@@ -2543,14 +2543,13 @@ submit_prompt :: proc(app: ^App_State, prompt_in_raw: string, open_in_split: boo
 	if from_box && msg_edit_waits(app) do return // message_actions.odin
 	// Ending an edit below puts the draft back into the box, under a prompt that still points there.
 	if g_msg_act.edit_mi >= 0 do prompt_in_raw = strings.clone(prompt_in_raw, context.temp_allocator)
-	// An answer and a schedule go out without this box's attachments: their text names each one by its
-	// path (inline_images.odin).
+	// An approval note or schedule goes out without this box's attachments: their text names each
+	// one by its path (inline_images.odin). An AskUserQuestion answer carries its attachments
+	// alongside its exported text (ask_ui.odin).
 	with_paths := inline_runes_to_text(prompt_in_raw)
 	typed := composer_inline_typed(prompt_in_raw) // without the quoted words
-	if ask_ui_intercept_submit(app, with_paths) do return // answers an open agent question (ask_ui.odin)
-	// Anything else: attachments in the text become "[Image N]" / "[File N]" and
-	// quotes their words.
 	prompt_in := composer_inline_export(app, prompt_in_raw)
+	if ask_ui_intercept_submit(app, prompt_in, with_paths) do return // answers an open agent question (ask_ui.odin)
 	if from_box && side_intercept_submit(app, prompt_in) do return // /btw, a question on the side (side_chat.odin)
 	if mcpx_intercept_submit(app, prompt_in) do return // /mcp quick-connect palette (mcpx_palette.odin)
 	if from_box && ultrareview_intercept_submit(app, prompt_in) do return // Claude asks its price in a terminal (ultrareview.odin)

@@ -511,18 +511,28 @@ build_effective_prompt :: proc(
 	return strings.to_string(sb)
 }
 
-// The turn's attachments plus those of earlier messages that a prompt names (a handoff), so the
-// agent is given access to every file it is told about. Call before the turn is appended.
+// The turn's attachments plus those of earlier messages (and answered questions) that a prompt
+// names (or that were attached to previous answers in the session), so the agent is given access
+// to every file it is told about. Call before the turn is appended.
 handoff_attachments :: proc(t: ^Store_Thread, attachments: []string, prompts: ..string) -> []string {
 	out := make([dynamic]string, 0, len(attachments) + 4, context.temp_allocator)
 	append(&out, ..attachments)
+	add_if_new :: proc(out: ^[dynamic]string, p: string) {
+		if len(p) == 0 do return
+		for have in out do if have == p do return
+		append(out, strings.clone(p, context.temp_allocator))
+	}
 	for &m in t.messages {
-		next: for p in m.attachments {
+		for p in m.attachments {
 			if len(p) == 0 do continue
-			for have in out do if have == p do continue next
 			for prompt in prompts do if strings.contains(prompt, p) {
-				append(&out, strings.clone(p, context.temp_allocator))
+				add_if_new(&out, p)
 				break
+			}
+		}
+		for &a in m.asked {
+			for p in a.attachments {
+				add_if_new(&out, p)
 			}
 		}
 	}
@@ -549,9 +559,10 @@ append_unique_attachment_dirs :: proc(argv: ^[dynamic]cstring, attachments: []st
 	has_office := false
 	for p in attachments {
 		if attachment_is_office(p) do has_office = true
-		sl := strings.last_index_byte(p, '/')
+		norm := strings.trim_right(p, "/\\")
+		sl := max(strings.last_index_byte(norm, '/'), strings.last_index_byte(norm, '\\'))
 		if sl <= 0 do continue
-		add_dir(argv, p[:sl], &seen, &seen_n, allocator)
+		add_dir(argv, norm[:sl], &seen, &seen_n, allocator)
 	}
 	if has_office {
 		add_dir(argv, office_text_cache_dir(context.temp_allocator), &seen, &seen_n, allocator)

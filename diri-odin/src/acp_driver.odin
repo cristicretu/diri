@@ -388,6 +388,18 @@ acp_mcp_servers :: proc(r: ^Acp_Run, thread_id: string) -> string {
 
 // ── Turn ─────────────────────────────────────────────────────────────────────
 
+// Adds parent directories of `attachments` (plus the Office extracted-text cache dir when any
+// Office document is attached) to `r.add_dirs` so `fs/read_text_file` can read them.
+acp_add_readable_dirs :: proc(r: ^Acp_Run, attachments: []string) {
+	if r == nil || len(attachments) == 0 do return
+	for dir in ask_collect_readable_dirs(attachments, context.temp_allocator) {
+		if len(dir) == 0 || dir == r.cwd do continue
+		dup := false
+		for existing in r.add_dirs do if existing == dir { dup = true; break }
+		if !dup do append(&r.add_dirs, strings.clone(dir))
+	}
+}
+
 // Starts the handshake on a freshly spawned agent. `prompt` is the turn's prompt; `fresh_prompt`
 // (may be "") the one to use if the saved session cannot be loaded.
 acp_job_begin :: proc(d: ^Daemon, job: ^Daemon_Job, prompt, fresh_prompt, cwd: string, effort: Effort_Level = .Default, attachments: []string = nil, readable_attachments: []string = nil) {
@@ -408,25 +420,7 @@ acp_job_begin :: proc(d: ^Daemon, job: ^Daemon_Job, prompt, fresh_prompt, cwd: s
 	r.images = prompt_image_paths_nl(attachments)
 	r.audio = prompt_audio_paths_nl(attachments)
 	dir_src := len(readable_attachments) > 0 ? readable_attachments : attachments
-	has_office := false
-	for p in dir_src {
-		if attachment_is_office(p) do has_office = true
-		sl := strings.last_index_byte(p, '/')
-		if sl <= 0 do continue
-		dir := p[:sl]
-		if dir == r.cwd do continue
-		dup := false
-		for existing in r.add_dirs do if existing == dir { dup = true; break }
-		if !dup do append(&r.add_dirs, strings.clone(dir))
-	}
-	if has_office {
-		cdir := office_text_cache_dir(context.temp_allocator)
-		if len(cdir) > 0 && cdir != r.cwd {
-			dup := false
-			for existing in r.add_dirs do if existing == cdir { dup = true; break }
-			if !dup do append(&r.add_dirs, strings.clone(cdir))
-		}
-	}
+	acp_add_readable_dirs(r, dir_src)
 	if tidx := store_find_thread(&d.state, job.thread_id); tidx >= 0 {
 		th := &d.state.threads[tidx]
 		job.live.suggest = prompt_suggestion_enabled(d, th)
@@ -1642,13 +1636,24 @@ acp_choice_kind :: proc(c: Approval_Hook_Choice) -> string {
 }
 
 @(private = "file")
-acp_answer_line :: proc(option_id: string) -> string {
+acp_answer_line :: proc(option_id: string, attachments: []string = nil) -> string {
 	if len(option_id) == 0 do return `{"outcome":{"outcome":"cancelled"}}`
 	sb: strings.Builder
 	strings.builder_init(&sb, context.temp_allocator)
 	strings.write_string(&sb, `{"outcome":{"outcome":"selected","optionId":`)
 	json_write_str(&sb, option_id)
-	strings.write_string(&sb, "}}")
+	strings.write_byte(&sb, '}')
+	if len(attachments) > 0 {
+		strings.write_string(&sb, `,"_meta":{"attachments":[`)
+		for p, i in attachments {
+			if i > 0 do strings.write_byte(&sb, ',')
+			json_write_str(&sb, p)
+		}
+		strings.write_string(&sb, `],"context":`)
+		json_write_str(&sb, ask_answer_wire_text("", attachments))
+		strings.write_byte(&sb, '}')
+	}
+	strings.write_byte(&sb, '}')
 	return strings.to_string(sb)
 }
 
@@ -1848,7 +1853,8 @@ acp_permission_answer :: proc(d: ^Daemon, thread_id, request_id: string, choice:
 
 // The person's answer from the AskUserQuestion card for an `agy` `interaction_*` question.
 // Returns (matched_option_label, ok). When `dismiss` is true, replies with `cancelled`.
-acp_ask_resolve :: proc(d: ^Daemon, thread_id, request_id, answer: string, dismiss: bool) -> (label: string, ok: bool) {
+// Attached files are granted readable path access (`r.add_dirs`) and carried in `_meta`.
+acp_ask_resolve :: proc(d: ^Daemon, thread_id, request_id, answer: string, dismiss: bool, attachments: []string = nil) -> (label: string, ok: bool) {
 	ji := daemon_find_job(d, thread_id)
 	if ji < 0 || d.jobs[ji].acp == nil do return "", false
 	job := &d.jobs[ji]
@@ -1870,7 +1876,8 @@ acp_ask_resolve :: proc(d: ^Daemon, thread_id, request_id, answer: string, dismi
 				break
 			}
 		}
-		acp_reply(job, p.rpc_id, acp_answer_line(pick))
+		acp_add_readable_dirs(r, attachments)
+		acp_reply(job, p.rpc_id, acp_answer_line(pick, attachments))
 		acp_perm_destroy(&p)
 		ordered_remove(&r.perms, i)
 		return chosen_label, true

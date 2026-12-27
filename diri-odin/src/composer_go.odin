@@ -338,7 +338,7 @@ cgo_box_empty :: proc(app: ^App_State) -> bool {
 // The words at home are the typed answer to a question that is open.
 @(private = "file")
 cgo_answering :: proc(app: ^App_State, live: ^Store_Thread) -> bool {
-	return pending_ask_active(&live.pending_ask) && len(ask_ui_words(app, live)) > 0
+	return pending_ask_active(&live.pending_ask) && (len(ask_ui_words(app, live)) > 0 || ask_ui_has_composer_atts(app, live))
 }
 
 // Enter or ⌘⌫ with nothing left of the waiting message being edited: it is removed.
