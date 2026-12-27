@@ -65,6 +65,14 @@ Skin_Traffic_Style :: enum u8 {
 	Classic_Win95, // Classic raised 3D square bevelled [ _ ] [ □ ] [ × ] caption buttons
 }
 
+Skin_Screensaver_Style :: enum u8 {
+	Diri_Ribbon,     // Default: Diri's flying ribbon
+	Aqua_Flurry,     // Mac OS X 10.2 Jaguar Flurry luminous swirling streams
+	Win95_Mystify,   // Windows 95 Mystify Your Mind bouncing neon wireframes
+	Win95_Starfield, // Windows 95 3D Starfield Simulation warp stars
+	Win7_Bubbles,    // Windows 7 Aero iridescent floating soap bubbles
+}
+
 Skin_Button_Kind :: enum u8 {
 	Primary,      // Primary pulsing action (e.g. Send, OK)
 	Secondary,    // Clear/white gel button (Stop, Cancel, toolbar controls)
@@ -82,6 +90,7 @@ Skin_Spec :: struct {
 	progress_style:      Skin_Progress_Style,
 	selection_style:     Skin_Selection_Style,
 	traffic_style:       Skin_Traffic_Style,
+	screensaver:         Skin_Screensaver_Style,
 	opaque_window:       bool, // Disables modern frosted translucency / Liquid Glass / composer blur
 	owns_palette:        bool, // Skin owns its full OS color palette (hides conflicting Mode/Theme/Tint controls)
 	flush_sheet:         bool, // Flush classic panes separated by 1px dividers (no floating sheet gap)
@@ -165,6 +174,7 @@ SKIN_SPECS := [Skin_Id]Skin_Spec {
 		progress_style     = .Aqua_Barber_Pole,
 		selection_style    = .Full_Row_Gloss,
 		traffic_style      = .Aqua_Orb,
+		screensaver        = .Aqua_Flurry,
 		opaque_window      = true,
 		owns_palette       = true,
 		flush_sheet        = true,

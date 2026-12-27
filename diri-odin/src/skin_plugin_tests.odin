@@ -45,6 +45,9 @@ test_skin_plugin_windows95_manifest_and_audit :: proc(t: ^testing.T) {
 	testing.expect_value(t, spec.progress_style, Skin_Progress_Style.Classic_Blocks)
 	testing.expect_value(t, spec.selection_style, Skin_Selection_Style.Classic_Solid)
 	testing.expect_value(t, spec.traffic_style, Skin_Traffic_Style.Classic_Win95)
+	testing.expect_value(t, spec.screensaver, Skin_Screensaver_Style.Win95_Mystify)
+	testing.expect_value(t, skin_spec(.Mac_OS_X_Aqua).screensaver, Skin_Screensaver_Style.Aqua_Flurry)
+	testing.expect_value(t, skin_spec(.Default).screensaver, Skin_Screensaver_Style.Diri_Ribbon)
 	testing.expect_value(t, spec.sheet_radius, f32(0))
 	testing.expect_value(t, spec.dialog_radius, f32(0))
 	testing.expect_value(t, pal.surfaces[0], rgba_hex(0xC0C0C0))
@@ -401,4 +404,40 @@ test_skin_plugin_win95_visual_captures :: proc(t: ^testing.T) {
 	g_app.settings_tab = .Plugins
 	render_to(t, png_dir, "win95_settings_plugins.png", quads, qcap, 500, 300)
 	_, _ = behavior_dismiss_top(&g_app.beh)
+
+	// 5. Skin-specific screensavers: Windows 95 Mystify & Mac OS X Aqua Flurry!
+	{
+		saved_ss := g_ss
+		defer g_ss = saved_ss
+		g_ss.fake_clock = true
+		g_ss.fake_now = 100.0
+		ss_start(&g_ss, 100.0, W, H)
+		g_ss.since = 95.0 // fully faded in
+		render_ss :: proc(t: ^testing.T, dir, name: string, quads: [^]Quad, qcap: i32) {
+			qn: i32
+			bg: [4]f32
+			dark: bool
+			ime: [4]f32
+			for _ in 0 ..< 45 {
+				g_ss.fake_now += 1.0 / 60.0
+				diri_os_headless_frame_tick()
+				_ = app_frame(nil, 0, W, H, 1.0 / 60.0, quads, qcap, &qn, &bg, &dark, &ime)
+			}
+			b := [4]f32{0, 0, 0, 1}
+			path := fmt.aprintf("%s/%s", dir, name)
+			defer delete(path)
+			cpath := strings.clone_to_cstring(path, context.temp_allocator)
+			testing.expect(t, diri_os_headless_render_png(cpath, qn, W, H, &b[0]), path)
+		}
+		render_ss(t, png_dir, "win95_screensaver_mystify.png", quads, qcap)
+
+		// Aqua Flurry screensaver
+		g_app.skin = .Mac_OS_X_Aqua
+		themes_bump()
+		g_ss.fake_now = 200.0
+		ss_start(&g_ss, 200.0, W, H)
+		g_ss.since = 195.0
+		render_ss(t, png_dir, "aqua_screensaver_flurry.png", quads, qcap)
+		ss_stop(&g_ss, 210.0)
+	}
 }

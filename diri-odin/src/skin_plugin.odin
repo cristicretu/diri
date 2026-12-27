@@ -195,6 +195,18 @@ skin_plugin_parse :: proc(plugin_id, fallback_name: string, data: []u8) -> (spec
 	if len(name) == 0 do name = plugin_id
 	spec.name = name
 	spec.ui_font = plugin_clean_text(json_obj_str(obj, "ui_font"), 64)
+	if sv, has_sv := obj["screensaver"]; has_sv {
+		s, is_s := sv.(json.String)
+		if !is_s do return {}, {}, false, "skin.json: \"screensaver\" must be a string"
+		switch strings.to_lower(s, context.temp_allocator) {
+		case "", "default", "diri_ribbon": spec.screensaver = .Diri_Ribbon
+		case "aqua_flurry", "flurry":      spec.screensaver = .Aqua_Flurry
+		case "win95_mystify", "mystify":   spec.screensaver = .Win95_Mystify
+		case "win95_starfield", "starfield": spec.screensaver = .Win95_Starfield
+		case "win7_bubbles", "bubbles":    spec.screensaver = .Win7_Bubbles
+		case: return {}, {}, false, fmt.tprintf("skin.json: unknown screensaver \"%s\"", s)
+		}
+	}
 	spec.opaque_window = json_obj_bool(obj, "opaque_window", true)
 	spec.owns_palette = json_obj_bool(obj, "owns_palette", true)
 	spec.flush_sheet = json_obj_bool(obj, "flush_sheet", true)

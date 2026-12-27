@@ -8,6 +8,7 @@
   "etched_chrome_text": false,
   "pulse_primary_btn": false,
   "ui_font": "Tahoma",
+  "screensaver": "win95_mystify",
   "materials": {
     "chrome": "classic_bevel",
     "button": "classic_3d_bevel",

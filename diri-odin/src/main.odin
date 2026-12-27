@@ -315,6 +315,7 @@ Cmd_Item_Kind :: enum {
 	Stash_Draft,        // prompt_stash.odin
 	Restore_Stash,      // prompt_stash.odin
 	Toggle_Privacy_Mode, // privacy_mode.odin
+	Start_Screensaver,   // screensaver.odin / skin_screensaver.odin
 }
 
 Cmd_Entry :: struct {
@@ -3419,6 +3420,10 @@ build_command_entries :: proc(app: ^App_State, query: string, out: ^[48]Cmd_Entr
 	n = plugin_cmd_append(query, out, n) // plugin_page.odin
 	n = prompt_stash_cmd_append(app, query, out, n) // prompt_stash.odin
 	n = privacy_cmd_append(app, query, out, n) // privacy_mode.odin
+	if lbl := SS_SETTING[app.locale][0]; contains_ci(lbl, query) && n < len(out) {
+		out[n] = Cmd_Entry{kind = .Start_Screensaver, agent_idx = -1, label = lbl}
+		n += 1
+	}
 	n = canvas_cmd_append(app, query, out, n) // canvas_menu.odin
 	if lbl := tr(app.locale, .Update_Restart); update_staged() && contains_ci(lbl, query) && n < len(out) {
 		out[n] = Cmd_Entry{kind = .Restart_Update, agent_idx = -1, label = lbl}
@@ -3561,6 +3566,9 @@ execute_command :: proc(app: ^App_State, entry: Cmd_Entry, dlg_r, settings_r: Re
 		prompt_stash_cmd_execute(app, entry.kind) // prompt_stash.odin
 	case .Toggle_Privacy_Mode:
 		privacy_cmd_execute(app) // privacy_mode.odin
+	case .Start_Screensaver:
+		ss_start(&g_ss, ss_now(&g_ss), max(app.win_w, 640), max(app.win_h, 480))
+		g_ss.eat_up = true // ignore release of the click/key that triggered it
 	}
 }
 
@@ -8487,6 +8495,8 @@ app_frame :: proc "c" (
 						draw_ui_icon(&dl, .Cloud, icx, icy, 13.0, icol)
 					case .Toggle_Privacy_Mode:
 						draw_ui_icon(&dl, .Eye_Off, icx, icy, 13.0, icol)
+					case .Start_Screensaver:
+						draw_ui_icon(&dl, .Moon_01, icx, icy, 13.0, icol)
 					case .Plugin:
 						draw_ui_icon(&dl, plugin_cmd_icon(e), icx, icy, 13.0, icol)
 					case .New_Chat, .New_Browser, .New_Phone, .New_Note, .Toggle_Theme, .Flip_Sidebar, .Open_Settings, .Open_Onboarding, .Import_Diri1,

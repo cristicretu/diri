@@ -26,6 +26,7 @@ Screensaver :: struct {
 	eat_up:     bool, // woken by a press whose release is still to come: swallow that too
 	on:         bool,
 	since:      f64, // when it came on
+	style:      Skin_Screensaver_Style, // active skin's screensaver when started
 	// Headless renders and tests drive the clock themselves.
 	fake_clock: bool,
 	fake_now:   f64,
@@ -59,14 +60,19 @@ ss_is_input :: proc(k: Event_Kind) -> bool {
 ss_start :: proc(ss: ^Screensaver, now: f64, w, h: f32) {
 	ss.on = true
 	ss.since = now
+	ss.style = active_skin_spec().screensaver
 	seed := u64(now * 1000) // from the clock: no two flights are the same
-	sr_start(&g_sr, seed, w, h)
-	sm_start(&g_sm, seed)
-	diri_os_ribbon_fx_prepare()
+	if ss.style == .Diri_Ribbon {
+		sr_start(&g_sr, seed, w, h)
+		sm_start(&g_sm, seed)
+		diri_os_ribbon_fx_prepare()
+	} else {
+		skin_ss_start(ss.style, seed, w, h)
+	}
 }
 
 ss_stop :: proc(ss: ^Screensaver, now: f64) {
-	if ss.on do diri_os_ribbon_fx_release()
+	if ss.on && ss.style == .Diri_Ribbon do diri_os_ribbon_fx_release()
 	ss.on = false
 	ss.last_input = now
 }
@@ -134,17 +140,23 @@ ss_fade :: proc(ss: ^Screensaver) -> f32 {
 	return t * t * (3 - 2 * t)
 }
 
-// Moves the ribbon and draws it over whatever is in `dl`. Returns true while it needs frames.
+// Moves the active screensaver and draws it over whatever is in `dl`. Returns true while it needs frames.
 ss_draw :: proc(dl: ^Draw_List, w, h, dt: f32) -> bool {
 	ss := &g_ss
 	if !ss.on do return false
 	a := ss_fade(ss)
 	draw_rect(dl, Rect{0, 0, w, h}, Color{0, 0, 0, a})
-	if a >= 1 { // the ribbon comes in from outside the window once it is black
-		sr_step(&g_sr, w, h, dt)
-		sr_draw(&g_sr, dl, w, h, f32(ss_now(ss) - ss.since))
-		fx, on := sm_step(&g_sm, w, h, min(dt, 0.05), sr_head_on_window(&g_sr)) // screensaver_moments.odin
-		diri_os_ribbon_fx(on ? &fx : nil)
+	if a >= 1 { // enters once the screen is black
+		if ss.style == .Diri_Ribbon {
+			sr_step(&g_sr, w, h, dt)
+			sr_draw(&g_sr, dl, w, h, f32(ss_now(ss) - ss.since))
+			fx, on := sm_step(&g_sm, w, h, min(dt, 0.05), sr_head_on_window(&g_sr)) // screensaver_moments.odin
+			diri_os_ribbon_fx(on ? &fx : nil)
+		} else {
+			skin_ss_step_and_draw(ss.style, dl, w, h, dt, 1.0)
+		}
+	} else if ss.style != .Diri_Ribbon && a > 0.25 {
+		skin_ss_step_and_draw(ss.style, dl, w, h, dt, (a - 0.25) / 0.75)
 	}
 	return true
 }
