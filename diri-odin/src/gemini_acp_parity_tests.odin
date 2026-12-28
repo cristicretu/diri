@@ -551,6 +551,88 @@ test_gemini_silent_failures_and_poisoned_sessions :: proc(t: ^testing.T) {
 	testing.expect(t, strings.contains(job.acp.error, "fresh session"), job.acp.error)
 }
 
+// A Gemini turn whose every planner step is content-filtered loops silently for minutes while agy retries.
+// acp_job_tick watches agy's session log and ends the turn once the blocks pile well past what a transient
+// block recovers in, while a turn that recovers within agy's ~4 retries is left to finish on its own.
+@(test)
+test_gemini_content_safety_doom_loop_cancel :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	BLK :: "response was blocked by content safety filters: This request was blocked by the model filters."
+
+	// Build a session DB whose steps after `start` are `blocks` content-safety blocks, laid down the way
+	// agy does: each retry a PLANNER_RESPONSE(15) + ERROR_MESSAGE(17) pair, with an occasional injected
+	// SYSTEM_MESSAGE(101). `tail_clean` appends a genuine reply after them (a turn that recovered).
+	build :: proc(dir, sid: string, blocks: int, tail_clean: bool) {
+		db: Sqlite3
+		path := fmt.tprintf("%s/%s.db", dir, sid)
+		if sqlite3_open_v2(strings.clone_to_cstring(path, context.temp_allocator), &db, c.int(SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE), nil) != SQLITE_OK do return
+		sb := strings.builder_make(context.temp_allocator)
+		strings.write_string(&sb, "CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER, step_payload BLOB);")
+		strings.write_string(&sb, "INSERT INTO steps VALUES (1, 15, 'the earlier reply, before this turn');")
+		idx := 2
+		for i in 0 ..< blocks {
+			if i == 3 { // agy interjects its own line mid-loop: must not reset the streak
+				fmt.sbprintf(&sb, "INSERT INTO steps VALUES (%d, 101, 'SYSTEM_MESSAGE keep going');", idx); idx += 1
+			}
+			fmt.sbprintf(&sb, "INSERT INTO steps VALUES (%d, 15, '%s');", idx, BLK); idx += 1
+			fmt.sbprintf(&sb, "INSERT INTO steps VALUES (%d, 17, 'Error: A %s');", idx, BLK); idx += 1
+		}
+		if tail_clean do fmt.sbprintf(&sb, "INSERT INTO steps VALUES (%d, 15, 'here is the answer you asked for');", idx)
+		_ = sqlite3_exec(db, strings.clone_to_cstring(strings.to_string(sb), context.temp_allocator), nil, nil, nil)
+		sqlite3_close_v2(db)
+	}
+
+	dir := gp_tmp_dir("safety-loop")
+	defer os.remove_all(dir)
+	g_gemini_db_dir_override = dir
+	defer g_gemini_db_dir_override = ""
+	acp_test_lock_dirs(dir)
+	defer acp_test_unlock_dirs()
+
+	// The streak counts ERROR_MESSAGE blocks since the turn start, skips the SYSTEM_MESSAGE, and stops at
+	// a genuine reply: well past agy's retries is a doom loop; within them, or recovered, is not.
+	build(dir, "loop", 10, false)
+	testing.expect_value(t, gemini_session_db_safety_streak("loop", 1), 10)
+	build(dir, "few", 4, false)
+	testing.expect_value(t, gemini_session_db_safety_streak("few", 1), 4) // agy's own budget: left to finish
+	build(dir, "recovered", 10, true)
+	testing.expect_value(t, gemini_session_db_safety_streak("recovered", 1), 0) // a reply since the last block
+	testing.expect_value(t, gemini_session_db_safety_streak("loop", 100), 0)    // nothing after this turn's start
+
+	// Drive the daemon tick on the doom-loop session: it surfaces the block and asks agy to end the turn.
+	r_fd, w_fd, perr := os.pipe()
+	testing.expect(t, perr == nil)
+	defer os.close(r_fd)
+	defer os.close(w_fd)
+	d: Daemon
+	gp_make_daemon(&d, .Auto_Edit, "loop")
+	defer gp_cleanup(&d)
+	append(&d.jobs, Daemon_Job{thread_id = strings.clone("t-gem-loop"), msg_idx = 3, provider = .Gemini, model_id = strings.clone("gemini-4-neon-high"), pid = 999999, stdout_fd = -1, stderr_fd = -1, stdin_fd = i32(os.fd(w_fd))})
+	job := &d.jobs[0]
+	acp_job_begin(&d, job, "hi", "", "/tmp")
+	job.acp.phase = Acp_Prompt{id = 9}
+	job.acp.session_id = strings.clone("loop")
+	job.acp.db_start_idx = 1
+
+	acp_job_tick(&d, job)
+	testing.expect_value(t, job.acp.error, GEMINI_CONTENT_BLOCKED_MSG)
+	cancelled := false
+	if p, on := job.acp.phase.(Acp_Prompt); on do cancelled = p.cancel_at_ms > 0
+	testing.expect(t, cancelled, "doom loop asks agy to end the turn")
+	testing.expect(t, !job.acp.killed, "the process is not killed on the spot: agy gets the cancel grace")
+
+	// A turn still inside agy's retry budget is left alone: no cancel, no error yet.
+	append(&d.jobs, Daemon_Job{thread_id = strings.clone("t-gem-few"), msg_idx = 3, provider = .Gemini, model_id = strings.clone("gemini-4-neon-high"), pid = 999998, stdout_fd = -1, stderr_fd = -1, stdin_fd = i32(os.fd(w_fd))})
+	job2 := &d.jobs[1]
+	acp_job_begin(&d, job2, "hi", "", "/tmp")
+	job2.acp.phase = Acp_Prompt{id = 9}
+	job2.acp.session_id = strings.clone("few")
+	job2.acp.db_start_idx = 1
+	acp_job_tick(&d, job2)
+	testing.expect_value(t, job2.acp.error, "")
+	if p, on := job2.acp.phase.(Acp_Prompt); on do testing.expect_value(t, p.cancel_at_ms, i64(0))
+}
+
 // A refused request (2.0.20: a tool schema Gemini didn't take) is the turn's error, in agy's words: not
 // also the reply, and never the bytes of agy's log record.
 @(test)

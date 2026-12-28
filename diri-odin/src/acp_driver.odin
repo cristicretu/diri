@@ -38,6 +38,7 @@ import "core:time"
 ACP_PROTOCOL_VERSION :: 1
 ACP_CANCEL_GRACE_MS  :: 3000
 ACP_CLOSE_GRACE_MS   :: 2000
+GEMINI_SAFETY_POLL_MS :: 2000 // how often acp_job_tick checks agy's log for a content-safety doom loop
 ACP_MAX_TOOLS        :: 128
 ACP_THOUGHT_LABEL    :: 72
 ACP_THOUGHT_MAX      :: 64 * 1024 // what one thought keeps; the detail keeps its last 32 KB
@@ -139,6 +140,7 @@ Acp_Run :: struct {
 	continued:      bool,   // one automatic continuation per user turn
 	model_replied:  bool,   // current prompt only, excluding session/load replay
 	db_start_idx:   i64,    // agy SQLite step index snapshot before session/prompt (-1 = none)
+	gemini_poll_ms: i64,    // acp_now_ms of the last content-safety doom-loop poll (0 = not yet)
 	poisoned:       bool,   // saved session is poisoned; cleared so next turn starts fresh
 	stop_reason:    string,
 	error:          string,
@@ -1967,6 +1969,17 @@ acp_job_tick :: proc(d: ^Daemon, job: ^Daemon_Job) {
 			else if t.open do open = true
 		}
 		if !open && (r.spawned || (background && p.said)) do live_settle(d, job, false) // live_turns.odin
+	}
+	// A Gemini turn stuck in a content-safety doom loop (every planner step filtered, far past agy's own
+	// ~4 retries) would otherwise sit on "Thinking…" for minutes. Poll agy's session log; once the blocks
+	// pile well past what a transient block recovers in, surface the block and end the turn rather than
+	// wait agy out. The filter is Gemini's: this does not get the reply, only stops the silent wait.
+	if p, on := &r.phase.(Acp_Prompt); on && p.cancel_at_ms == 0 && r.provider == .Gemini && len(r.session_id) > 0 && now - r.gemini_poll_ms >= GEMINI_SAFETY_POLL_MS {
+		r.gemini_poll_ms = now
+		if gemini_session_db_safety_streak(r.session_id, r.db_start_idx) >= GEMINI_SAFETY_STREAK_LIMIT {
+			if len(r.error) == 0 do r.error = strings.clone(GEMINI_CONTENT_BLOCKED_MSG)
+			acp_job_cancel(d, job)
+		}
 	}
 	late := false
 	switch p in r.phase {

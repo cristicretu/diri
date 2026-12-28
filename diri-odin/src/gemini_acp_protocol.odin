@@ -482,7 +482,7 @@ gemini_classify_failure_text :: proc(text, stop_reason: string, reached_model: b
 	if strings.contains(text, "blocked by content safety filters") {
 		return Gemini_Failure{
 			kind    = .Content_Blocked,
-			message = "Gemini's safety filter blocked its reply. This can misfire on coding or security questions. Rephrase and send again, or switch this chat to another model.",
+			message = GEMINI_CONTENT_BLOCKED_MSG,
 		}
 	}
 
@@ -605,8 +605,20 @@ gemini_warning_chunk_failure :: proc(txt: string, reached_model: bool, now: i64)
 // never touch the real `~/.gemini` directory.
 @(thread_local) g_gemini_db_dir_override: string
 
-GEMINI_ERROR_STEP_TYPE   :: i64(17) // CORTEX_STEP_TYPE_ERROR_MESSAGE
+GEMINI_ERROR_STEP_TYPE   :: i64(17)  // CORTEX_STEP_TYPE_ERROR_MESSAGE
+GEMINI_SYSTEM_STEP_TYPE  :: i64(101) // CORTEX_STEP_TYPE_SYSTEM_MESSAGE: agy's own interjection, not a reply
 GEMINI_DB_PAYLOAD_LIMIT  :: i64(16_384)
+
+// One line for a turn Gemini's content-safety filter blocked, surfaced both at end of turn and when a
+// doom loop is cut short mid-turn (acp_job_tick). agy retries a blocked call ~4 times (minutes of silent
+// "Thinking") before this would otherwise surface.
+GEMINI_CONTENT_BLOCKED_MSG :: "Gemini's safety filter blocked its reply. This can misfire on coding or security questions. Rephrase and send again, or switch this chat to another model."
+
+// How many content-safety blocks at the tail of one turn mean a doom loop rather than a transient block.
+// agy retries a blocked model call ~4 times; a chat whose every planner step is filtered never recovers
+// and blocks far past that. Observed transient blocks recover within 4; this is double, so a turn that
+// would have recovered is never cut short.
+GEMINI_SAFETY_STREAK_LIMIT :: 8
 
 @(private = "file")
 gemini_sid_safe :: proc(sid: string) -> bool {
@@ -692,6 +704,37 @@ gemini_session_db_error_after :: proc(sid: string, start_idx: i64) -> (message, 
 	if ptr == nil || n <= 0 do return "", "", true
 	message, detail = gemini_error_step_text(ptr[:n])
 	return message, detail, true
+}
+
+// Counts the content-safety blocks at the tail of this turn (idx > start_idx) with no genuine model
+// reply since. agy logs each blocked attempt as a PLANNER_RESPONSE plus an ERROR_MESSAGE pair and injects
+// its own SYSTEM_MESSAGE steps between retries; this counts only ERROR_MESSAGE blocks (one per retry),
+// skips the system interjections, and stops at the first step that is neither a block nor an interjection
+// (a real reply), so a turn that recovered reads as 0. Walks only the recent window. Read-only; refuses
+// symlinks. acp_job_tick uses it to end a doom loop instead of waiting out agy's minutes of retries.
+gemini_session_db_safety_streak :: proc(sid: string, start_idx: i64) -> (streak: int) {
+	path, ok := gemini_session_db_path(sid)
+	if !ok do return 0
+	db := gemini_db_open_readonly(path)
+	if db == nil do return 0
+	defer sqlite3_close_v2(db)
+	st := sq_prepare(db, "SELECT step_type, substr(step_payload, 1, ?1) FROM steps WHERE idx > ?2 ORDER BY idx DESC LIMIT 64")
+	if st == nil do return 0
+	defer sqlite3_finalize(st)
+	sqlite3_bind_int64(st, 1, GEMINI_DB_PAYLOAD_LIMIT)
+	sqlite3_bind_int64(st, 2, start_idx)
+	for sqlite3_step(st) == SQLITE_ROW {
+		step_type := sqlite3_column_int64(st, 0)
+		if step_type == GEMINI_SYSTEM_STEP_TYPE do continue // agy's own line between retries: neither block nor reply
+		ptr := sqlite3_column_text(st, 1)
+		n := int(sqlite3_column_bytes(st, 1))
+		// The phrase is plain ASCII inside the protobuf string field, so a raw substring match is enough.
+		if ptr == nil || n <= 0 || !strings.contains(string(ptr[:n]), "blocked by content safety filters") {
+			break // a genuine model reply (or unreadable step) since the last block: not stuck
+		}
+		if step_type == GEMINI_ERROR_STEP_TYPE do streak += 1
+	}
+	return streak
 }
 
 // The text of an error step. The payload is a protobuf: field 24 (the error step) > 3 (the error) >
