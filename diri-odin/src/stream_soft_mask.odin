@@ -31,6 +31,7 @@ SM_STALE_FLUSH  :: f32(0.16)  // seconds of pause before flushing the tail clean
 SM_MAX_LAG_PT   :: f32(480.0) // cap lag on huge paste bursts so the reveal stays snappy (< 0.4 s)
 SM_INIT_MAX_LEN :: 140        // replies already longer than this when first seen start settled
 SM_MAX_SLOTS    :: 8
+SM_FRESH_W      :: f32(150.0) // behind the feather, over which new words dry from `fresh` to their own colour
 
 @(private = "file")
 SM_Line :: struct {
@@ -52,6 +53,8 @@ SM_Slot :: struct {
 	stale_s:       f32,
 	settled:       bool,
 	tail_hidden:   bool, // the reply's end was below the clip last frame
+	dry_end:       f32, // the words that had been drying when more came: how far before the end they stop,
+	dry_lead:      f32, // and how far past them the frontier had got. They never turn fresh again
 }
 
 @(private = "file")
@@ -159,6 +162,7 @@ stream_mask_apply :: proc(
 	force_lag_pt: f32 = -1e9, // >= -SM_MASK_W: deterministic override for visual renders
 	text_bottom: f32 = -1e9, // where the reply's text ends on screen; below the clip = tail out of sight
 	rtl: bool = false,
+	fresh: Color = {}, // the colour words arrive in; unset: their own
 ) -> bool {
 	if !stream_mask_enabled() || dl == nil || dl.count <= q0 || text_len <= 0 do return false
 
@@ -169,6 +173,7 @@ stream_mask_apply :: proc(
 	if slot == nil && !is_live && force_lag_pt < -1e8 do return false
 
 	quads := dl.quads[q0:dl.count]
+	rest := SM_MASK_W + (fresh[3] > 0 ? SM_FRESH_W : 0) // this far past the end, all of it is as it stays
 
 	// Collect visual lines from kind-1 glyph quads in emission order.
 	lines := make([dynamic]SM_Line, 0, 16, context.temp_allocator)
@@ -285,6 +290,9 @@ stream_mask_apply :: proc(
 					// there, only the bytes since it was last seen are new.
 					added_pt = min(added_pt, byte_pt)
 				}
+				was_lag := slot.settled ? -rest - 4.0 : slot.lag_pt
+				if was_lag < 0 do slot.dry_lead, slot.dry_end = max(-was_lag, slot.dry_lead - slot.dry_end), 0
+				slot.dry_end += added_pt
 				if slot.settled {
 					slot.lag_pt = min(added_pt, SM_MAX_LAG_PT)
 				} else {
@@ -304,7 +312,7 @@ stream_mask_apply :: proc(
 
 		// Out of sight, a reveal already under way finishes over what is visible and rests.
 		flushing := !is_live || slot.stale_s >= SM_STALE_FLUSH || tail_hidden
-		target_lag := flushing ? (-SM_MASK_W - 4.0) : f32(0.0)
+		target_lag := flushing ? (-rest - 4.0) : f32(0.0)
 		gap := slot.lag_pt - target_lag
 		if gap > 0.05 {
 			dt := g_sm.dt > 0 ? g_sm.dt : f32(1.0 / 120.0)
@@ -315,7 +323,7 @@ stream_mask_apply :: proc(
 			slot.lag_pt = target_lag
 		}
 
-		if flushing && slot.lag_pt <= -SM_MASK_W - 1.0 {
+		if flushing && slot.lag_pt <= -rest - 1.0 {
 			slot.settled = true
 			return false
 		}
@@ -323,7 +331,7 @@ stream_mask_apply :: proc(
 	}
 
 	head_stream_x := total_stream_x - lag_pt
-	if head_stream_x >= total_stream_x + SM_MASK_W {
+	if head_stream_x >= total_stream_x + rest {
 		return false
 	}
 
@@ -334,6 +342,14 @@ stream_mask_apply :: proc(
 		li := glyph_line[i]
 		if li >= 0 {
 			l := lines[li]
+			if fresh[3] > 0 && !ink_is_edge(dl, q^) {
+				mid := q.x + q.w * 0.5
+				at := l.stream_start + (rtl ? l.right_x - mid : mid - l.left_x)
+				behind := head_stream_x - at
+				if slot != nil && total_stream_x - at >= slot.dry_end do behind = max(behind, total_stream_x - at - slot.dry_end + slot.dry_lead)
+				k := 1 - clamp((behind - SM_MASK_W) / SM_FRESH_W, 0, 1)
+				if k > 0 do q.r, q.g, q.b = q.r + (fresh[0] - q.r) * k, q.g + (fresh[1] - q.g) * k, q.b + (fresh[2] - q.b) * k
+			}
 			if rtl {
 				line_head_x := l.right_x - (head_stream_x - l.stream_start)
 				if q.x >= line_head_x + SM_MASK_W {

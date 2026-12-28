@@ -126,6 +126,7 @@ Theme :: struct {
 	tok:            [Theme_Tok]Color,
 	term_ansi:      [16]u32,
 	custom:         bool,
+	fresh:          Color, // words that were just written (theme_fresh); unset: the link colour
 	grain:            f32, // film grain over the window background, 0 = none (themes.odin)
 	skin:             Skin_Id, // extensible OS skin (skin.odin)
 	skin_plugin_slot: u16,     // 0 = built-in; 1..N = index+1 into g_skin_plugins.entries
@@ -165,12 +166,14 @@ theme_build :: proc(preset: Theme_Preset, dark: bool, tint_surfaces: bool) -> Th
 			s3 = rgba_hex(0x28253A); s5 = rgba_hex(0x1E1C2C)
 			txt = rgba_hex(0xE6E4F7); sub = rgba_hex(0xB6B2CE); muted = rgba_hex(0x8E89A8)
 			accent = rgba_hex(0xEBBCBA); active_st = rgba_hex(0x9CCFD8); wait_st = rgba_hex(0xF6C177)
+			th.fresh = rgba_hex(0xC4A7E7)
 		} else {
 			// Rosé Pine Dawn
 			s0 = rgba_hex(0xEFE6DE); s1 = rgba_hex(0xFAF4ED); s2 = rgba_hex(0xFFFAF3)
 			s3 = rgba_hex(0xFFFAF3); s5 = rgba_hex(0xFAF4ED)
 			txt = rgba_hex(0x454063); sub = rgba_hex(0x5B5678); muted = rgba_hex(0x696484)
 			accent = rgba_hex(0xB4637A); active_st = rgba_hex(0x286983); wait_st = rgba_hex(0xEA9D34)
+			th.fresh = rgba_hex(0x8A4FC4)
 		}
 	case .Catppuccin:
 		if dark {

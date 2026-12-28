@@ -372,7 +372,7 @@ rtl_render_chat_shot :: proc(
 	// AI reply
 	mspec := model_spec_by_id("claude-sonnet-4-6")
 	cy = draw_reply_head(&dl, .First, cy, col_x, col_w, mspec.label, .EN, &th)
-	draw_reply_logo(&dl, mspec, 0, rx, cy, false, 0, &th, true)
+	draw_reply_logo(&dl, mspec, 0, rx, cy, &th, true)
 	cy += REPLY_TEXT_PAD
 	_ = words_layout_or_draw_metal(&dl, reply_txt, false, rx, cy, rw, sm, &th, false, "Copy", "Copied", -1, -1, true, &wi, sel)
 
@@ -409,7 +409,7 @@ rtl_render_stream_shot :: proc(t: ^testing.T, dir, name: string, dark: bool) {
 	mspec := model_spec_by_id("claude-sonnet-4-6")
 	rx, rw := f32(48), W - 76
 	cy: f32 = 24
-	draw_reply_logo(&dl, mspec, 0, rx, cy, false, 0, &th, true)
+	draw_reply_logo(&dl, mspec, 0, rx, cy, &th, true)
 	cy += REPLY_TEXT_PAD
 
 	txt := "سلام! این پاسخ به‌صورت زنده از راست به چپ در حال تولید است و می‌توانید همزمان با دستور `npm run dev` خروجی را مشاهده کنید."

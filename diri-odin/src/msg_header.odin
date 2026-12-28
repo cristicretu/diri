@@ -12,7 +12,7 @@ import "core:testing"
 // the person's own message or by a model change; a change also gets one quiet centred
 // "Switched to X" line, because two models from one provider share a logo. The model name
 // and time are on hover (logo tooltip, meta row under the reply). While the agent works,
-// the logo in that same slot breathes and the line beside it reads "Thinking · 4s".
+// the line beside that logo says what it is doing (turn_pages.odin).
 //
 // Sent attachments follow Fluid Functionalism's ChatMessage: 64pt rounded thumbnails in a
 // right-aligned row above the bubble, files as compact chips in the same row, and an
@@ -212,20 +212,17 @@ Reply_Mark :: struct {
 	angle, scale: f32,
 	tinted:       bool,
 	tint:         Color,
-	turn:         f32, // it turns by this much once a second
+	hop:          f32, // OpenCode's inner block, 0 down .. 1 up
 }
 
-// The author logo in the gutter, level with the first line at `top`. `pulse` breathes it
-// while the agent works (driven by the caller's existing working animation).
-draw_reply_logo :: proc(dl: ^Draw_List, spec: Model_Spec, ts: i64, col_x, top: f32, pulse: bool, elapsed: f64, th: ^Theme, blocked: bool, mark: Reply_Mark = {scale = 1}) {
+// The author logo in the gutter, level with the first line at `top`.
+draw_reply_logo :: proc(dl: ^Draw_List, spec: Model_Spec, ts: i64, col_x, top: f32, th: ^Theme, blocked: bool, mark: Reply_Mark = {scale = 1}) {
 	cx := col_x - REPLY_GUTTER_DX
 	if skin_has_balloons(th) do cx = max(cx - SKIN_REPLY_MARK, min(cx, dl.clip.x + REPLY_LOGO_PT * 0.5 + 2.0))
 	cy := top + REPLY_LINE_CY
 	col := skin_logo_tone(th, mark.tinted ? mark.tint : agent_logo_tint(spec.logo_id, th)) // skin_blades.odin
-	q0 := dl.count
-	draw_agent_logo(dl, spec.logo_id, cx, cy, REPLY_LOGO_PT, col, mark.angle, mark.scale)
-	if mark.turn != 0 do ca_sprite_record(dl, q0, ca_mark_key_for("reply-logo"), LOGO_TURN_S, ca_curve_turn, mark.turn) // ca_sprites.odin
-	else if pulse do ca_sprite_record(dl, q0, ca_mark_key_for("reply-logo"), LOGO_BREATH_S, ca_curve_breathe)
+	if mark.hop > 0 && spec.logo_id == .OpenCode do draw_opencode_hop(dl, cx, cy, REPLY_LOGO_PT, col, mark.hop)
+	else do draw_agent_logo(dl, spec.logo_id, cx, cy, REPLY_LOGO_PT, col, mark.angle, mark.scale)
 	if g_reply_logo_n < len(g_reply_logos) {
 		g_reply_logos[g_reply_logo_n] = {cx, cy}
 		g_reply_logo_n += 1
@@ -233,6 +230,25 @@ draw_reply_logo :: proc(dl: ^Draw_List, spec: Model_Spec, ts: i64, col_x, top: f
 	hr := Rect{cx - 11, cy - 11, 22, 22}
 	if blocked || !rect_contains(hr, g_tip.mx, g_tip.my) do return
 	tip(hr, reply_tip_label(spec.label, ts, g_reply_tip_buf[:]))
+}
+
+// OpenCode's logo with the block inside its frame moved up: the same picture twice, the frame without what
+// is in it, and the block alone. In the logo's 24 units the opening is 8..16 by 6..18, the block 9..15 by 11..18.
+@(private = "file")
+draw_opencode_hop :: proc(dl: ^Draw_List, cx, cy, pt: f32, col: Color, hop: f32) {
+	u := pt / 24
+	x, y := cx - pt * 0.5, cy - pt * 0.5
+	part :: proc(dl: ^Draw_List, r: Rect, cx, cy, pt: f32, col: Color, scale: f32 = 1) {
+		old := clip_push(dl, r)
+		defer dl.clip = old
+		if dl.clip.w > 0 && dl.clip.h > 0 do draw_agent_logo(dl, .OpenCode, cx, cy, pt, col, 0, scale)
+	}
+	part(dl, Rect{x, y, pt, 6 * u}, cx, cy, pt, col)
+	part(dl, Rect{x, y + 6 * u, 8.5 * u, 12 * u}, cx, cy, pt, col)
+	part(dl, Rect{x + 15.5 * u, y + 6 * u, 8.5 * u, 12 * u}, cx, cy, pt, col)
+	part(dl, Rect{x, y + 18 * u, pt, 6 * u}, cx, cy, pt, col)
+	up := 5 * u * hop
+	part(dl, Rect{x + 8.5 * u, y + 10.5 * u - up, 7 * u, 7.5 * u}, cx, cy - up, pt, col, 0.9999) // between pixels while it moves
 }
 
 // "GPT-6.2-Sol · 3:42 PM" (name only when the time is unknown).
@@ -249,9 +265,9 @@ reply_tip_label :: proc(label: string, ts: i64, buf: []u8) -> string {
 }
 
 // The working line: "Thinking · 4s" level with the gutter slot. With `logo` it also draws
-// the breathing logo (no reply block yet); otherwise the reply above already carries it.
+// the logo (no reply block yet); otherwise the reply above already carries it.
 draw_reply_thinking_row :: proc(dl: ^Draw_List, app: ^App_State, agent_idx: int, spec: Model_Spec, col_x, y, col_w: f32, logo: bool, th: ^Theme, blocked: bool) -> f32 {
-	if logo do draw_reply_logo(dl, spec, 0, col_x, y, true, app.elapsed_sec, th, blocked)
+	if logo do draw_reply_logo(dl, spec, 0, col_x, y, th, blocked)
 	if agent_activity_card_shown(app, agent_idx) do return REPLY_THINK_H + 6.0 // agent_activity.odin
 	ebuf: [32]u8
 	mbuf: [40]u8

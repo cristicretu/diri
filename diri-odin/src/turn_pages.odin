@@ -13,13 +13,19 @@ import "core:strings"
 // written, the command that runs, the words. The newest lies in front, the ones before it show an edge
 // behind it. When the turn ends the pages go away and the last one, the answer, stays where it stood.
 //
+// The line above them says what the agent does now, once: the page under it has no words of its own, and
+// the title bar is quiet while the line is in view. A step with nothing to show brings no page, the one
+// before it stays. What is being written or still runs is in the theme's fresh colour (theme_fresh) and
+// dries to the text's own. The logo makes one move when the step changes and is otherwise still.
+//
 // One turn at a time: the last reply of the chat on screen. Splits and the canvas keep the plain log.
 // turn_pages_sync reads the reply and moves everything once a frame; measuring and drawing use that.
 
 TP_PAGE_H :: f32(127) // the tallest one nobody opened: five lines and the words under them
 TP_FULL_H :: f32(360) // the tallest one that was opened
 TP_FOOT_H :: f32(28)  // the words alone, for a step with nothing to show
-TP_BODY_Y :: f32(41)  // above and below what a page shows
+TP_BODY_Y :: f32(41)  // above and below what a page shows, with its words under it
+TP_BARE_Y :: f32(20)  // the same without them: the line above the pages says them
 TP_FIT_S  :: 0.25     // a page gets shorter only after this long, so quick steps don't make it jump
 TP_OUT    :: f32(14) // a page reaches this far past the text column
 TP_R      :: f32(13)
@@ -30,6 +36,10 @@ TP_TOP    :: WL_HEAD_H + WL_HEAD_GAP
 TP_TEXT_Y :: f32(11) // a page's border and inset: where its text starts
 TP_EDGE   :: f32(7)
 TP_FLY_S  :: f32(0.38)
+TP_FRESH_S :: 0.06    // new words stay in their colour this long
+TP_DRY_S   :: 0.55    // and dry in this
+TP_WAIT_S  :: 0.6     // a step that has begun gets this long to show something
+TP_SAY_S   :: 0.18    // the line's next words come in
 TP_PROSE_TAIL :: 4096 // bytes of a thought a closed page wraps
 
 // The finished reply's text starts here below its "Worked for" line, where the last page had it.
@@ -51,7 +61,9 @@ Tp_Phase :: enum u8 {
 
 Tp_Page :: struct {
 	key, last: int, // the step it is, and the last of several files read in a row
+	at:        int, // of several files, the one it shows
 	n:         int,
+	shows:     bool, // there is something of it to see besides its name
 	kind:      Step_Kind,
 	status:    Step_Status,
 	run:       bool,
@@ -64,6 +76,7 @@ Tp_Page :: struct {
 	what:      string,
 	res:       string,
 	bad:       bool,
+	bare:      bool, // `what` is the command itself
 	path:      string,
 	tail:      string,
 	ask:       bool, // a question put to the person, and what they answered
@@ -83,6 +96,7 @@ Tp_Slot :: struct {
 Tp_Line :: struct {
 	text: string,
 	mark: u8, // '+', '-', '$', '#' a file's name, 'q' a question and 'a' its answer, 0 plain
+	at:   f64, // it was written while the person watched; 0: it was there
 }
 
 Tp_Hit :: struct {
@@ -117,9 +131,13 @@ Tp :: struct {
 	body_arena:   virtual.Arena,
 	body:         []Tp_Line,
 	body_prose:   string,
+	prose_len:    int, // all of it, also what is not shown
 	body_lang:    Syn_Lang,
 	body_key:     u64,
 	body_id:      int,
+	body_run:     bool, // it was still running
+	fresh:        bool, // these pages were just made: nothing in them is new to the person
+	last_seen:    int, // the latest step whose page they saw
 	roll_y:       f32,
 	roll_at:      f64,
 	// What the person does with them
@@ -144,6 +162,11 @@ Tp :: struct {
 	// Where things are
 	front:        int,
 	newest:       int, // the key of the page in front when none is picked
+	said:         int, // the key of the step the line above says
+	young:        bool, // that step has just begun and shows nothing yet
+	said_sig:     u64,
+	said_at:      f64, // since when; 0: from the start
+	line_seen:    bool, // the line is in view
 	order:        [16]int, // indices into pages, front first
 	order_n:      int,
 	slots:        [dynamic]Tp_Slot,
@@ -169,6 +192,8 @@ Tp :: struct {
 	turn_at:      f64,
 	angle:        Spring,
 	dip:          f32,
+	hop:          f32,
+	hop_up:       bool,
 	// A command on its way to the approval card and back
 	fly:          f32, // 0..1, going; <0: not
 	fly_back:     bool,
@@ -308,6 +333,15 @@ tp_is_bound :: proc(live: ^Store_Thread, mi: int) -> bool {
 	return g.bound && live != nil && mi == g.mi && live.id == string(g.tid[:g.tid_len])
 }
 
+// The chat's own line is on screen and says what its agent does, so the title bar doesn't.
+turn_pages_line_seen :: proc(tid: string) -> bool {
+	seen :: proc(p: ^Tp, tid: string) -> bool {
+		return p.bound && p.line_seen && p.phase != .Off && p.phase != .Done && string(p.tid[:p.tid_len]) == tid
+	}
+	for o in others do if seen(o, tid) do return true
+	return seen(&g, tid)
+}
+
 // Whose reply it is, "" when no chat has pages.
 turn_pages_owner :: proc() -> string {return g.bound ? string(g.tid[:g.tid_len]) : ""}
 
@@ -382,11 +416,12 @@ tp_bind :: proc(live: ^Store_Thread, mi: int) {
 	g.pages_key, g.body_key, g.body_id = 0, 0, -1
 	g.wide_want = false
 	g.rows, g.rows_y, g.held, g.shown, g.newest = 0, 0, 0, 0, -1
+	g.said, g.said_sig, g.said_at, g.last_seen, g.body_run, g.line_seen = -1, 0, 0, -1, false, true
 	g.pin, g.leaf, g.leaf_key, g.wide, g.inside = -1, false, false, false, false
 	g.full_y, g.leaf_t, g.floor_h, g.floor_hold, g.text_len, g.text_h = 0, 0, 0, false, 0, 0
 	g.fly, g.was_waiting = -1, false
 	g.proof_key, g.proof_t, g.proof_on = -1, 0, false
-	g.angle, g.dip, g.ev_sig = {}, 0, 0
+	g.angle, g.dip, g.ev_sig, g.hop, g.hop_up, g.turn_at = {}, 0, 0, 0, false, 0
 	g.h, g.tail, g.fit_h, g.drawn_h = 0, 0, 0, 0
 	g.phase = .Off
 }
@@ -476,7 +511,7 @@ turn_pages_sync :: proc(app: ^App_State, live: ^Store_Thread, rw, vp_h: f32, sm:
 	}
 	if pane && !tp_focused(app, live.id) do g.proof_on, g.proof_t, g.inside = false, 0, false // the pointer is another chat's
 	was := g.phase
-	g.phase = phase
+	g.phase, g.fresh = phase, fresh
 	if phase == .Off do return
 	m: ^Store_Message = mi < n ? &live.messages[mi] : nil
 	text := m != nil && m.text != STEERED_TEXT && m.text != TURN_STOPPED_TEXT ? m.text : ""
@@ -515,14 +550,15 @@ turn_pages_sync :: proc(app: ^App_State, live: ^Store_Thread, rw, vp_h: f32, sm:
 	tp_hold(app, live, phase != .Live)
 	np := g.held > 0 ? min(g.held, len(g.pages)) : len(g.pages) // the rest come when the pointer is off the rows
 	g.shown = np
-	front := np - 1
-	if np > 0 && !over {
-		f := &g.pages[np - 1]
-		ended := f.key == TP_TEXT ? g_frame_now - g.text_at > 0.5 : !f.run && f.dur_ms + f.start_ms + 500 < live_now_ms()
-		if ended do #reverse for &p, i in g.pages[:np] do if p.run {
-			front = i
-			break
-		}
+	front := over ? np - 1 : tp_now(np)
+	tp_say_step(live, over ? -1 : tp_now(len(g.pages)))
+	g.young = false
+	if front >= 0 && tp_speaks() && !g.pages[front].shows {
+		g.young = g.pages[front].run && g_frame_now - g.said_at < TP_WAIT_S
+		if g.young do g.moving = true
+		prev := tp_page_at(g.newest)
+		gone := prev < 0 || !g.pages[prev].shows // a thought goes with its end: the empty page waits in its place
+		if !(g.young && gone && g.h > 0) do for front >= 0 && !g.pages[front].shows do front -= 1
 	}
 	g.newest = front >= 0 ? g.pages[front].key : -1
 	if wait && !g.leaf do front = np > 0 && g.pages[np - 1].key == TP_TEXT ? np - 1 : -1
@@ -533,10 +569,11 @@ turn_pages_sync :: proc(app: ^App_State, live: ^Store_Thread, rw, vp_h: f32, sm:
 	// The order behind it: what still runs or failed, then the finished ones, newest first.
 	calm := wait && !g.leaf || over && !g.leaf
 	g.order_n = 0
+	if front < 0 && !calm do np = 0 // nothing to show yet: no page
 	if front >= 0 do tp_order_add(front)
 	outs := 0
 	if !over && !g.leaf && !g.wide do #reverse for &p, i in g.pages[:np] {
-		if i == front || outs >= 4 || !(p.run || p.stuck || g.pin >= 0 && i == np - 1) do continue
+		if i == front || outs >= 4 || tp_untold(&p) || !(p.run || p.stuck || g.pin >= 0 && i == np - 1) do continue
 		tp_order_add(i)
 		outs += 1
 	}
@@ -546,7 +583,7 @@ turn_pages_sync :: proc(app: ^App_State, live: ^Store_Thread, rw, vp_h: f32, sm:
 	skip := g.wide ? int(g.rows_y / TP_FOOT_H) : 0
 	back := 0
 	#reverse for &p, i in g.pages[:np] {
-		if back >= show || tp_in_order(i) || g.leaf && i > front do continue
+		if back >= show || tp_in_order(i) || g.leaf && i > front || !g.wide && tp_untold(&p) do continue
 		if skip > 0 {
 			skip -= 1
 			continue
@@ -562,7 +599,7 @@ turn_pages_sync :: proc(app: ^App_State, live: ^Store_Thread, rw, vp_h: f32, sm:
 		if f.key == TP_TEXT && calm {
 			want_h = g.text_h + TP_TEXT_Y
 		} else {
-			want_h = tp_fit_h(live, f, rw, vp_h)
+			want_h = g.young && !f.shows ? g.fit_h : tp_fit_h(live, f, rw, vp_h)
 			growing := f.key == TP_TEXT && g_frame_now - g.text_at < TP_FIT_S
 			if fresh || g.pin >= 0 || want_h >= g.fit_h || growing do g.fit_at = g_frame_now
 			if want_h < g.fit_h && (growing || g_frame_now - g.fit_at < TP_FIT_S && g.pin < 0 && !fresh) {
@@ -588,7 +625,7 @@ turn_pages_sync :: proc(app: ^App_State, live: ^Store_Thread, rw, vp_h: f32, sm:
 				k = 1 - 0.028 * f32(d - outs)
 			}
 		} else {
-			ft = p.key == TP_TEXT || tp_is_said(p) ? 0 : 1
+			ft = p.key == TP_TEXT || tp_is_said(p) || !tp_footed(p) ? 0 : 1
 		}
 		if calm do o, ft = d == 0 ? 1 : 0, 0
 		ty := calm && d > 0 ? -6 : y
@@ -638,9 +675,57 @@ turn_pages_sync :: proc(app: ^App_State, live: ^Store_Thread, rw, vp_h: f32, sm:
 	}
 
 	tp_fly_step(app, live, was, fresh)
-	tp_logo_step(app, live, m, was)
+	tp_logo_step(live, m)
 	if g.moving do chat_height_ui_rev_bump()
 	if phase == .Live || phase == .Lost || phase == .Waiting do idle_label_tick_seconds()
+}
+
+// The step the agent is at: the last one, or, once that has ended, one that still runs.
+@(private = "file")
+tp_now :: proc(np: int) -> int {
+	if np == 0 do return -1
+	f := &g.pages[np - 1]
+	ended := f.key == TP_TEXT ? g_frame_now - g.text_at > 0.5 : !f.run && f.dur_ms + f.start_ms + 500 < live_now_ms()
+	if ended do #reverse for &p, i in g.pages[:np] do if p.run do return i
+	return np - 1
+}
+
+// The line above the pages says the step. Otherwise it says why nothing happens, and the page says it.
+@(private = "file")
+tp_speaks :: proc() -> bool {return g.phase == .Live}
+
+// Only the line tells of this one: it has no page.
+@(private = "file")
+tp_untold :: proc(p: ^Tp_Page) -> bool {return tp_speaks() && p.key == g.said && !p.shows}
+
+// A page has its words under it unless the line above says them.
+@(private = "file")
+tp_footed :: proc(p: ^Tp_Page) -> bool {
+	if !tp_speaks() do return true
+	if g.young && g.pin < 0 do return false // most steps show something in a moment
+	return p.key != g.said || !p.shows
+}
+
+// Notes when the line's words change: they come in fresh, and the logo moves.
+@(private = "file")
+tp_say_step :: proc(live: ^Store_Thread, at: int) {
+	g.said = at >= 0 ? g.pages[at].key : -1
+	if at < 0 || !tp_speaks() do return
+	p := &g.pages[at]
+	writes := p.key == TP_TEXT || tp_is_said(p) // the words it was writing became a step's: the same words
+	sig := writes ? TP_TEXT : (text_hash(p.what) ~ u64(p.kind)) * 0x100000001b3 ~ u64(p.key == TP_THINK ? 0 : p.key + 1)
+	if sig == g.said_sig do return
+	first := g.said_sig == 0
+	g.said_sig = sig
+	if first && g.fresh do return
+	g.said_at = g_frame_now
+	if tp_still() || first || g_frame_now - g.turn_at < 0.14 do return
+	g.turn_at = g_frame_now
+	m: ^Store_Message = g.mi < len(live.messages) ? &live.messages[g.mi] : nil
+	g.angle.value -= tp_turn_of(model_spec_by_id(m != nil && len(m.model_id) > 0 ? m.model_id : live.model_id).logo_id) // it looks the same there, so it can start from behind
+	g.angle.vel = 0
+	g.dip = 1
+	g.hop_up = !g.hop_up
 }
 
 @(private = "file")
@@ -767,10 +852,12 @@ tp_fit_h :: proc(live: ^Store_Thread, p: ^Tp_Page, w: f32, vp_h: f32 = 0) -> f32
 		ch += f32(max(1, rows)) * TP_LINE_H // there from the start, for the first second
 	}
 	if tp_is_said(p) do return ch + 2 * TP_TEXT_Y
+	around := tp_footed(p) ? TP_BODY_Y : TP_BARE_Y
 	if ch <= 0 && !tp_shows_media(p) do return TP_FOOT_H
 	room := g.wide ? vp_h - TP_TOP - f32(g.rows) * TP_FOOT_H - TP_WIDE_PAD : vp_h - 160 // the rows stay in view under it
-	most := full ? max(TP_PAGE_H, min(TP_FULL_H, room)) : TP_PAGE_H
-	return clamp(ch + TP_BODY_Y, tp_shows_media(p) ? TP_PAGE_H : 0, most)
+	most := full ? max(TP_PAGE_H, min(TP_FULL_H, room)) : TP_PAGE_H - TP_BODY_Y + around
+	if tp_shows_media(p) do return clamp(ch + around, TP_PAGE_H, max(TP_PAGE_H, most))
+	return min(ch + around, most)
 }
 
 @(private = "file")
@@ -826,9 +913,10 @@ tp_build :: proc(live: ^Store_Thread, m: ^Store_Message, text: string, app: ^App
 			if len(thought) == 0 do continue
 		}
 		p := Tp_Page{
-			key = key, last = key, n = 1, kind = meta.kind, status = status, run = run,
+			key = key, last = key, at = key, n = 1, kind = meta.kind, status = status, run = run,
 			start_ms = b.started_ms, dur_ms = b.duration_ms, path = b.path, tail = b.tail, media = run ? nil : b.media, // one still being written comes with the step's end
 			add = max(meta.add, b.add), del = max(meta.del, b.del),
+			shows = b.shows || !run && len(b.media) > 0 || meta.kind == .Narration,
 		}
 		if len(p.path) == 0 && (meta.kind == .Read || meta.kind == .Edit) {
 			if sp := strings.index_byte(st, ' '); sp > 0 do p.path = strings.clone(st[sp + 1:], a)
@@ -836,6 +924,7 @@ tp_build :: proc(live: ^Store_Thread, m: ^Store_Message, text: string, app: ^App
 		if meta.kind == .Read {
 			if np := len(g.pages); np > 0 && g.pages[np - 1].kind == .Read && g.pages[np - 1].status != .Failed && status != .Failed {
 				q := &g.pages[np - 1]
+				if p.shows do q.at, q.shows = key, true // one with nothing to show leaves the one before
 				q.last, q.n, q.run, q.status, q.path, q.dur_ms, q.start_ms = key, q.n + 1, run || q.run, status, p.path, p.dur_ms, p.start_ms
 				if len(p.media) > 0 do q.media = slice.concatenate([][]string{q.media, p.media}, a)
 				append(&names, att_base_name(p.path))
@@ -853,7 +942,7 @@ tp_build :: proc(live: ^Store_Thread, m: ^Store_Message, text: string, app: ^App
 		tp_words(&p, st, b, running, loc, a)
 		if len(thought) > 0 do p.verb, p.what = tp_say(loc, "Thought", "Pensado", "思考", "思考", "생각"), strings.clone(thought, a)
 		if ask_step_is(st) {
-			p.ask, p.run, p.kind, p.res, p.bad = true, false, .Other, "", false
+			p.ask, p.run, p.kind, p.res, p.bad, p.shows = true, false, .Other, "", false, true
 			p.verb, p.what = "", ask_words_unanswered(loc)
 			if ans := ask_step_answer(m, key, a); len(ans) > 0 do p.verb, p.what = ask_words_answered(loc), ans
 		}
@@ -863,10 +952,10 @@ tp_build :: proc(live: ^Store_Thread, m: ^Store_Message, text: string, app: ^App
 	if len(text) > 0 {
 		line := text
 		if nl := strings.index_byte(line, '\n'); nl > 0 do line = line[:nl]
-		append(&g.pages, Tp_Page{key = TP_TEXT, last = TP_TEXT, n = 1, kind = .Narration, what = strings.clone(line, a)})
+		append(&g.pages, Tp_Page{key = TP_TEXT, last = TP_TEXT, at = TP_TEXT, shows = true, n = 1, kind = .Narration, what = strings.clone(line, a)})
 	} else if len(g.pages) == 0 && running {
 		start := live.messages[len(live.messages) - 1].started_at * 1000
-		append(&g.pages, Tp_Page{key = TP_THINK, last = TP_THINK, n = 1, kind = .Thinking, run = true, start_ms = start, what = strings.clone(act, a)})
+		append(&g.pages, Tp_Page{key = TP_THINK, last = TP_THINK, at = TP_THINK, n = 1, kind = .Thinking, run = true, start_ms = start, what = strings.clone(act, a)})
 	}
 	// Words that a step followed: the page they were on becomes that step's.
 	if len(text) == 0 do for &s in g.slots do if s.key == TP_TEXT {
@@ -1005,6 +1094,7 @@ tp_words :: proc(p: ^Tp_Page, label: string, b: Tool_Brief, running: bool, loc: 
 	case .Command:
 		v, rest := tp_describe(l, run, a)
 		p.verb, p.what = v, strings.clone(rest, a)
+		p.bare = len(l) > 0 && strings.has_prefix(strings.trim_space(activity_unwrap_shell(b.command)), l[:min(len(l), 24)])
 		if p.status == .Denied do p.verb, p.what = ask_words_denied(loc), ask_denied_what(l, a)
 		if !run && p.status != .Denied {
 			r, bad := tp_test_result(p.tail)
@@ -1062,9 +1152,12 @@ tp_strip_line_no :: proc(ln: string) -> string {
 
 @(private = "file")
 tp_body :: proc(live: ^Store_Thread, p: ^Tp_Page, full: bool) {
-	key := (u64(p.key) * 31 + u64(p.last)) * 0x9E3779B97F4A7C15 ~ tool_details_version(live.id) * 0x100000001b3 ~ (full ? 1 : 0) ~ (p.run ? 2 : 0) ~ (p.ask ? g.pages_key : 0) ~ tp_media_sig(p) << 2
+	key := (u64(p.key) * 31 + u64(p.at)) * 0x9E3779B97F4A7C15 ~ tool_details_version(live.id) * 0x100000001b3 ~ (full ? 1 : 0) ~ (p.run ? 2 : 0) ~ (p.ask ? g.pages_key : 0) ~ tp_media_sig(p) << 2
 	if key == g.body_key do return
 	g.body_key = key
+	Was :: struct {hash: u64, mark: u8, at: f64}
+	was := make([]Was, g.body_id == p.at ? len(g.body) : 0, context.temp_allocator)
+	for &w, i in was do w = {text_hash(g.body[i].text), g.body[i].mark, g.body[i].at}
 	virtual.arena_free_all(&g.body_arena)
 	a := virtual.arena_allocator(&g.body_arena)
 	out := make([dynamic]Tp_Line, 0, 64, a)
@@ -1078,10 +1171,10 @@ tp_body :: proc(live: ^Store_Thread, p: ^Tp_Page, full: bool) {
 			if len(ans) > 0 do append(&out, Tp_Line{text = strings.clone(ans, a), mark = 'a'})
 			for ap in q.attachments do append(&out, Tp_Line{text = strings.clone(att_base_name(ap), a), mark = 'a'})
 		}
-		g.body, g.body_id = out[:], p.last
+		g.body, g.body_id = out[:], p.at
 		return
 	}
-	d, _ := tool_detail_get(live.id, g.mi, p.last)
+	d, _ := tool_detail_get(live.id, g.mi, p.at)
 	split :: proc(out: ^[dynamic]Tp_Line, text: string, cap_n: int, strip: bool, a: runtime.Allocator) {
 		rest := strings.trim_right_space(text)
 		for ln in strings.split_lines_iterator(&rest) {
@@ -1093,7 +1186,7 @@ tp_body :: proc(live: ^Store_Thread, p: ^Tp_Page, full: bool) {
 	}
 	#partial switch p.kind {
 	case .Read:
-		g.body_lang = syn_lang_for_path(p.path)
+		g.body_lang = syn_lang_for_path(len(d.file_path) > 0 ? d.file_path : p.path)
 		if full {
 			for k in p.key ..= p.last {
 				dk, ok := tool_detail_get(live.id, g.mi, k)
@@ -1126,8 +1219,8 @@ tp_body :: proc(live: ^Store_Thread, p: ^Tp_Page, full: bool) {
 			}
 		}
 	case .Thinking, .Narration:
-		// A thought nobody sees the words of: marks for the seconds, as under a silent command.
 		said := d.output
+		g.prose_len = len(said)
 		if len(said) > TP_PROSE_TAIL { // the page shows the end of a long thought; wrapping all of it would stop short of the end
 			said = said[len(said) - TP_PROSE_TAIL:]
 			if sp := strings.index_byte(said, ' '); sp >= 0 do said = said[sp + 1:]
@@ -1162,9 +1255,29 @@ tp_body :: proc(live: ^Store_Thread, p: ^Tp_Page, full: bool) {
 			for t in tail[max(0, len(tail) - 3):] do append(&out, t)
 		}
 	}
+	// When each line was written: the ones that were there keep their time. A file it only reads is not its writing.
+	watched := tp_speaks() && !g.fresh && g.pin < 0 && p.key == g.said && (g.body_id == p.at || p.at > g.last_seen)
+	if p.kind == .Edit && !p.run && g.body_run && g.body_id == p.at do watched = false // now the same lines as a change
+	from := 0
+	for &ln in out {
+		if p.kind == .Read || ln.mark == '-' || p.kind == .Edit && ln.mark != '+' do continue
+		if ln.mark == '$' || ln.mark == '>' || ln.mark == '.' {
+			if !p.run && g.body_run && len(was) > 0 && g.pin < 0 do ln.at = g_frame_now // it ran until now
+			else if len(was) > 0 && !p.run do ln.at = was[0].at
+			continue
+		}
+		hash, found := text_hash(ln.text), false
+		for w, i in was[from:] do if w.hash == hash && w.mark == ln.mark {
+			ln.at, found, from = w.at, true, from + i + 1
+			break
+		}
+		if !found && watched do ln.at = g_frame_now
+	}
+	g.body_run = p.run
+	if g.pin < 0 do g.last_seen = max(g.last_seen, p.at)
 	tp_media_lines(p, &out, a)
 	g.body = out[:]
-	if id := p.last; id != g.body_id {
+	if id := p.at; id != g.body_id {
 		// The next file takes the last one's place with a nudge.
 		if g.body_id >= 0 && p.n > 1 && !tp_still() do for &s in g.slots do if s.key == p.key do s.y = -5
 		g.body_id, g.roll_y, g.roll_at = id, 0, g_frame_now
@@ -1212,15 +1325,13 @@ Tp_Text_Box :: struct {
 @(private = "file")
 tp_rgba :: proc(c: Color, a: f32) -> Color {return {c[0], c[1], c[2], c[3] * a}}
 
-turn_pages_mark :: proc(spec: Model_Spec, th: ^Theme) -> Reply_Mark {
-	m := Reply_Mark{scale = 1 - 0.18 * g.dip, angle = g.angle.value}
+turn_pages_mark :: proc(th: ^Theme) -> Reply_Mark {
+	m := Reply_Mark{scale = 1 - 0.18 * g.dip, angle = g.angle.value, hop = g.hop}
 	#partial switch g.phase {
 	case .Waiting:       m.tinted, m.tint = true, th.status_waiting
 	case .Stopped, .Lost: m.tinted, m.tint = true, th.text_muted
 	}
 	if abs(m.angle) < 0.002 do m.angle = 0
-	// Nothing new: it still turns once a second, run by the window server (ca_sprites.odin).
-	if g.phase == .Live && m.angle == 0 && g.dip == 0 do m.turn = tp_turn_of(spec.logo_id)
 	return m
 }
 
@@ -1234,26 +1345,12 @@ tp_turn_of :: proc(logo: Logo_Kind) -> f32 {
 	return 0
 }
 
-// A logo that looks different turned breathes instead.
-turn_pages_breathes :: proc(spec: Model_Spec) -> bool {return g.phase == .Live && tp_turn_of(spec.logo_id) == 0}
-
 @(private = "file")
-tp_logo_step :: proc(app: ^App_State, live: ^Store_Thread, m: ^Store_Message, was: Tp_Phase) {
-	sig := tp_event_sig(live, m)
-	first := g.ev_sig == 0
-	real := sig != g.ev_sig
-	g.ev_sig = sig
+tp_logo_step :: proc(live: ^Store_Thread, m: ^Store_Message) {
+	g.ev_sig = tp_event_sig(live, m)
+	if g.phase != .Live do g.hop_up = false
+	tp_ease(&g.hop, g.hop_up ? 1 : 0, 0.07, 0.01)
 	if tp_still() do return
-	if g.phase == .Live {
-		since := g_frame_now - g.turn_at
-		if !first && real && since > 0.14 {
-			g.turn_at = g_frame_now
-			step := tp_turn_of(model_current(app).logo_id)
-			g.angle.value -= step // it looks the same there, so it can start from behind
-			g.angle.vel = 0
-			g.dip = 1
-		}
-	}
 	if spring_step(&g.angle, g.dt, 0.34, 0.2, 0.004) do g.moving = true
 	if g.dip > 0 do tp_ease(&g.dip, 0, 0.07, 0.02)
 }
@@ -1277,9 +1374,78 @@ turn_pages_head :: proc(app: ^App_State, live: ^Store_Thread, loc: Locale) -> (s
 		if w <= 0 do return tp_say(loc, "Stopped", "Detenido", "已停止", "停止済み", "중단됨"), act
 		return fmt.tprintf(tp_say(loc, "Stopped after %s", "Detenido tras %s", "%s 后停止", "%s 後に停止", "%s 후 중단됨"), tp_dur(w)), act
 	}
-	say := secs == 0 ? tp_say(loc, "Working", "Trabajando", "正在工作", "作業中", "작업 중") : fmt.tprintf(tp_say(loc, "Working for %s", "Trabajando desde hace %s", "已工作 %s", "%s 作業中", "%s째 작업 중"), tp_dur(secs))
-	if again := turn_resume_head_words(loc, live); len(again) > 0 do say = fmt.tprintf("%s · %s", say, again) // turn_resume.odin
-	return say, .None
+	at := tp_page_at(g.said)
+	return at < 0 ? tr(loc, .Activity_Thinking) : tp_step_words(&g.pages[at], loc), .None
+}
+
+// How long the turn has taken, at the line's end: "6m 5s".
+turn_pages_total :: proc(live: ^Store_Thread, loc: Locale) -> string {
+	start := live.messages[len(live.messages) - 1].started_at
+	total := start > 0 ? tp_dur(int(max(1, diri_now_unix() - start))) : ""
+	again := turn_resume_head_words(loc, live) // turn_resume.odin
+	if len(again) == 0 || len(total) == 0 do return len(again) > 0 ? again : total
+	return fmt.tprintf("%s · %s", again, total)
+}
+
+// "Editing tile_cache.go". A command the agent gave no description is named by itself.
+@(private = "file")
+tp_step_words :: proc(p: ^Tp_Page, loc: Locale) -> string {
+	if p.key == TP_TEXT || tp_is_said(p) do return tr(loc, .Activity_Writing)
+	verb := p.verb
+	if len(verb) == 0 && p.bare do verb = p.run ? tp_say(loc, "Running", "Ejecutando", "正在运行", "実行中", "실행 중") : tp_say(loc, "Ran", "Ejecutado", "已运行", "実行", "실행됨")
+	if len(verb) == 0 || len(p.what) == 0 do return len(verb) > 0 ? verb : p.what
+	return fmt.tprintf("%s %s", verb, p.what)
+}
+
+// The line while the agent works: the step, what it has come to, and the time the turn has taken.
+@(private = "file")
+tp_draw_line :: proc(dl: ^Draw_List, app: ^App_State, live: ^Store_Thread, head: string, r: Rect, pt: f32, th: ^Theme) {
+	total := turn_pages_total(live, app.locale)
+	right := r.x + r.w
+	if len(total) > 0 {
+		tw := measure_text(total, pt, .Tabular)
+		draw_text_centered_y(dl, total, right - tw, r, pt, th.text_muted, .Tabular)
+		right -= tw + 16
+	}
+	at := tp_page_at(g.said)
+	res: Tp_Result
+	if at >= 0 do res = tp_result(&g.pages[at], app.locale, pt)
+	p: ^Tp_Page = at >= 0 ? &g.pages[at] : nil
+	if p != nil && p.kind == .Thinking {
+		start := live.messages[len(live.messages) - 1].started_at
+		if p.start_ms / 1000 - start < 2 do res = {} // the turn's own time is there already
+	}
+	if res.w > 0 && right - r.x - res.w < 140 do res = {} // the step's name goes first
+	q0 := dl.count
+	w := min(max(0, right - r.x - res.w), measure_text(head, pt) + 1)
+	draw_text_ellipsized(dl, head, r.x, r, w, pt, th.text)
+	if g.said_at > 0 {
+		tp_tint(dl, q0, theme_fresh(th), tp_wet(g.said_at))
+		if t := f32((g_frame_now - g.said_at) / TP_SAY_S); t < 1 && !tp_still() {
+			k := (1 - t) * (1 - t) * (1 - t)
+			for &q in dl.quads[q0:dl.count] do q.a, q.y = q.a * (1 - k), q.y + 3 * k
+			g.moving = true
+		}
+	}
+	tp_draw_result(dl, res, r.x + w, r, pt, p != nil && p.bad, th.text_muted, th)
+}
+
+// How fresh a word is that was written at `at`: 1, then drying to 0.
+@(private = "file")
+tp_wet :: proc(at: f64) -> f32 {
+	if at <= 0 do return 0
+	t := clamp(f32((g_frame_now - at - TP_FRESH_S) / TP_DRY_S), 0, 1)
+	if t >= 1 do return 0
+	g.moving = true
+	return 1 - t * t * (3 - 2 * t)
+}
+
+@(private = "file")
+tp_tint :: proc(dl: ^Draw_List, q0: i32, c: Color, k: f32) {
+	if k <= 0 do return
+	for &q in dl.quads[q0:dl.count] do if q.kind > 0.5 && q.kind < 1.5 && !ink_is_edge(dl, q) {
+		q.r, q.g, q.b = q.r + (c[0] - q.r) * k, q.g + (c[1] - q.g) * k, q.b + (c[2] - q.b) * k
+	}
 }
 
 // The line and the pages. The words of the front page are the caller's to draw, in `box`.
@@ -1291,13 +1457,11 @@ turn_pages_draw :: proc(dl: ^Draw_List, app: ^App_State, live: ^Store_Thread, x,
 	hw := min(measure_text(head, hpt), w - (act != .None ? 110 : 0))
 	p_th := blades_panel_theme(th)
 	b_th := blades_box_theme(th)
-	draw_text_ellipsized(dl, head, x, hr, hw + 1, hpt, p_th.text_secondary)
-	if live.running && skin_has_progress_bar(th) {
-		bx := x + hw + 12.0
-		bw := min(148.0, max(0.0, x + w - bx - (act != .None ? 110.0 : 0.0)))
-		if bw >= 48.0 {
-			_ = skin_draw_progress_bar(dl, Rect{bx, y + (TP_HEAD_H - 12.0) * 0.5, bw, 12.0}, th)
-		}
+	if tp_speaks() do tp_draw_line(dl, app, live, head, hr, hpt, &p_th)
+	else do draw_text_ellipsized(dl, head, x, hr, hw + 1, hpt, p_th.text_secondary)
+	if seen := y >= vp.y - 4 && y + TP_HEAD_H <= vp.y + vp.h + 4; seen != g.line_seen {
+		g.line_seen = seen
+		g.moving = true // the title bar changes with it
 	}
 	g.act = act
 	if act != .None {
@@ -1411,30 +1575,64 @@ tp_draw_page :: proc(dl: ^Draw_List, app: ^App_State, live: ^Store_Thread, p: ^T
 	draw_rect(dl, r, tp_rgba(fill, a), tp_r, tp_rgba(th.border, a), 1)
 	q0 := dl.count
 	strip := front ? tp_strip(p, W, H) : Step_Strip{}
-	if front && p.key != TP_TEXT do tp_draw_body(dl, live, p, Rect{r.x, r.y, r.w - strip.used, r.h}, th)
+	if front && p.key != TP_TEXT do tp_draw_body(dl, live, p, Rect{r.x, r.y, r.w - strip.used, r.h}, th, s.ft)
 	if strip.n > 0 {
 		q1 := dl.count
 		step_strip_draw(dl, tp_media(p), &strip, rect_inset(r, 1), max(f32(0), tp_r - 1), false, tp_media_key(p), th)
 		for &q in dl.quads[q1:dl.count] do q.a *= s.pic
 	}
+	foot := Rect{r.x + TP_OUT, r.y + r.h - TP_FOOT_H, r.w - 2 * TP_OUT - strip.used, TP_FOOT_H - 1}
+	if front && !blocked && !g.leaf && g.phase != .Done && g.phase != .Waiting && rect_contains(r, mx, my) && tp_has_more(live, p, foot.w) {
+		lbl := tr(app.locale, tp_is_full() ? .Sbg_Show_Less : .User_Show_More)
+		lw := measure_text(lbl, 13)
+		g.more_r = Rect{foot.x + foot.w - lw - 6, foot.y, lw + 12, foot.h}
+		if s.ft < 1 do draw_rect(dl, Rect{g.more_r.x - 4, foot.y + 4, lw + 10, foot.h - 8}, tp_rgba(fill, 1 - s.ft)) // over the last line's end
+		draw_text_centered_y(dl, lbl, foot.x + foot.w - lw, foot, 13, rect_contains(g.more_r, mx, my) ? th.text : th.text_secondary)
+		foot.w -= lw + 16
+	}
 	if s.ft > 0.01 && p.key != TP_TEXT || s.ft > 0.01 && !front {
 		hov := !front && !blocked && rect_contains(Rect{r.x, r.y + r.h - TP_FOOT_H, r.w, TP_FOOT_H}, mx, my)
 		q1 := dl.count
-		foot := Rect{r.x + TP_OUT, r.y + r.h - TP_FOOT_H, r.w - 2 * TP_OUT - strip.used, TP_FOOT_H - 1}
-		if front && !blocked && !g.leaf && g.phase != .Done && g.phase != .Waiting && rect_contains(r, mx, my) {
-			if tp_has_more(live, p, foot.w) {
-				full := tp_is_full()
-				lbl := tr(app.locale, full ? .Sbg_Show_Less : .User_Show_More)
-				lw := measure_text(lbl, 13)
-				g.more_r = Rect{foot.x + foot.w - lw - 6, foot.y, lw + 12, foot.h}
-				draw_text_centered_y(dl, lbl, foot.x + foot.w - lw, foot, 13, rect_contains(g.more_r, mx, my) ? th.text : th.text_secondary)
-				foot.w -= lw + 16
-			}
-		}
 		tp_draw_words(dl, app, p, foot, hov, th)
 		for &q in dl.quads[q1:dl.count] do q.a *= s.ft
 	}
 	if a < 1 do for &q in dl.quads[q0:dl.count] do q.a *= a
+}
+
+// What a step has come to, after its name: how long it runs, lines added and taken out, "42 passed".
+@(private = "file")
+Tp_Result :: struct {
+	add, del, res: string,
+	w:             f32, // with the gap before it
+}
+
+@(private = "file")
+tp_result :: proc(p: ^Tp_Page, loc: Locale, pt: f32) -> (r: Tp_Result) {
+	r.res = p.res
+	if p.run && (p.kind == .Command || p.kind == .Other || p.kind == .Web || p.kind == .Thinking) && p.start_ms > 0 && g.phase != .Stopped {
+		if secs := int((live_now_ms() - p.start_ms) / 1000); secs >= 2 {
+			r.res = tp_dur(secs)
+			if p.last_ms >= 1000 do r.res = fmt.tprintf(tp_say(loc, "%s, last time %s", "%s, la última vez %s", "%s，上次 %s", "%s（前回 %s）", "%s (이전 %s)"), r.res, tp_dur(int(p.last_ms / 1000)))
+		}
+	}
+	if p.kind == .Edit {
+		if p.add > 0 do r.add = fmt.tprintf("+%d", p.add)
+		if p.del > 0 do r.del = fmt.tprintf("−%d", p.del)
+	}
+	if len(r.add) > 0 do r.w += measure_text(r.add, pt) + 5
+	if len(r.del) > 0 do r.w += measure_text(r.del, pt) + 5
+	if len(r.res) > 0 do r.w += measure_text(r.res, pt)
+	if r.w > 0 do r.w += 9
+	return
+}
+
+@(private = "file")
+tp_draw_result :: proc(dl: ^Draw_List, res: Tp_Result, x: f32, r: Rect, pt: f32, bad: bool, col: Color, th: ^Theme) {
+	green, red := wl_counts_colors(th)
+	x := x + 9
+	if len(res.add) > 0 do x += draw_text_centered_y(dl, res.add, x, r, pt, green) + 5
+	if len(res.del) > 0 do x += draw_text_centered_y(dl, res.del, x, r, pt, red) + 5
+	if len(res.res) > 0 do draw_text_centered_y(dl, res.res, x, r, pt, bad ? red : col)
 }
 
 @(private = "file")
@@ -1444,42 +1642,23 @@ tp_draw_words :: proc(dl: ^Draw_List, app: ^App_State, p: ^Tp_Page, r: Rect, hov
 	vc := lit ? th.text_secondary : th.text_muted
 	wc := lit ? th.text : th.text_secondary
 	// The result keeps its room; the name gives way.
-	res := p.res
-	if p.run && (p.kind == .Command || p.kind == .Other || p.kind == .Web || p.kind == .Thinking) && p.start_ms > 0 && g.phase != .Stopped {
-		if secs := int((live_now_ms() - p.start_ms) / 1000); secs >= 2 {
-			res = tp_dur(secs)
-			if p.last_ms >= 1000 do res = fmt.tprintf(tp_say(app.locale, "%s, last time %s", "%s, la última vez %s", "%s，上次 %s", "%s（前回 %s）", "%s (이전 %s)"), res, tp_dur(int(p.last_ms / 1000)))
-		}
-	}
-	green, red := wl_counts_colors(th)
-	add, del := "", ""
-	if p.kind == .Edit {
-		if p.add > 0 do add = fmt.tprintf("+%d", p.add)
-		if p.del > 0 do del = fmt.tprintf("−%d", p.del)
-	}
-	rw: f32 = 0
-	if len(add) > 0 do rw += measure_text(add, pt) + 5
-	if len(del) > 0 do rw += measure_text(del, pt) + 5
-	if len(res) > 0 do rw += measure_text(res, pt)
-	if rw > 0 do rw += 9
-	x, right := r.x, r.x + r.w - rw
+	res := tp_result(p, app.locale, pt)
+	x, right := r.x, r.x + r.w - res.w
 	if len(p.verb) > 0 do x += draw_text_centered_y(dl, p.verb, x, r, pt, vc) + 4
 	if avail := right - x; avail > 8 && len(p.what) > 0 {
 		ww := min(avail, measure_text(p.what, pt) + 1)
 		draw_text_ellipsized(dl, p.what, x, r, ww, pt, wc)
 		x += ww
 	}
-	x += 9
-	if len(add) > 0 do x += draw_text_centered_y(dl, add, x, r, pt, green) + 5
-	if len(del) > 0 do x += draw_text_centered_y(dl, del, x, r, pt, red) + 5
-	if len(res) > 0 do draw_text_centered_y(dl, res, x, r, pt, p.bad ? red : vc)
+	tp_draw_result(dl, res, x, r, pt, p.bad, vc, th)
 }
 
+// `foot`: how much of its words are under it, 0..1.
 @(private = "file")
-tp_draw_body :: proc(dl: ^Draw_List, live: ^Store_Thread, p: ^Tp_Page, r: Rect, th: ^Theme) {
+tp_draw_body :: proc(dl: ^Draw_List, live: ^Store_Thread, p: ^Tp_Page, r: Rect, th: ^Theme, foot: f32 = 1) {
 	full := tp_is_full()
 	tp_body(live, p, full)
-	win := Rect{r.x + TP_OUT, r.y + 10, r.w - 2 * TP_OUT, max(1, r.h - (tp_is_said(p) ? 20 : TP_BODY_Y))}
+	win := Rect{r.x + TP_OUT, r.y + 10, r.w - 2 * TP_OUT, max(1, r.h - (tp_is_said(p) ? 20 : TP_BARE_Y + (TP_BODY_Y - TP_BARE_Y) * foot))}
 	old := clip_push(dl, win)
 	defer dl.clip = old
 	old_fade := dl.fade
@@ -1494,12 +1673,23 @@ tp_draw_body :: proc(dl: ^Draw_List, live: ^Store_Thread, p: ^Tp_Page, r: Rect, 
 		ch := f32(n) * 21
 		over := max(0, ch - win.h)
 		off := full ? clamp(g.full_y, 0, over) : over
-		if full do g.full_max = over
+		if full {
+			g.full_max = over
+		} else if front := g.front >= 0 && p == &g.pages[g.front]; front { // a new line comes up from under the last one
+			if g.roll_at == g_frame_now || g.roll_y > over do g.roll_y = over
+			tp_ease(&g.roll_y, over, 0.06)
+			off = g.roll_y
+		}
 		dl.fade = scroll_fade_make(win, off, ch)
+		q0 := dl.count
 		for ln, i in buf[:n] {
 			ly := win.y + f32(i) * 21 - off
 			if ly + 21 < win.y || ly > win.y + win.h do continue
 			draw_text(dl, g.body_prose[ln.start:ln.end], win.x, ly + 15.5, 13.5, tp_is_said(p) ? th.text : th.text_muted)
+		}
+		if !full && p.kind == .Thinking && tp_speaks() {
+			// It comes as the answer does (stream_soft_mask.odin).
+			_ = stream_mask_apply(dl, q0, live.id, -1 - g.mi * 4096 - p.key, g.prose_len, p.run, text_bottom = win.y + ch - off, rtl = words_text_is_rtl(g.body_prose), fresh = theme_fresh(th))
 		}
 		return
 	}
@@ -1527,6 +1717,7 @@ tp_draw_body :: proc(dl: ^Draw_List, live: ^Store_Thread, p: ^Tp_Page, r: Rect, 
 	}
 	dl.fade = scroll_fade_make(win, off, ch)
 	green, red := wl_counts_colors(th)
+	fresh := theme_fresh(th)
 	state := Syn_State.None
 	for ln, i in g.body {
 		ly := win.y + f32(i) * TP_LINE_H - off
@@ -1558,7 +1749,10 @@ tp_draw_body :: proc(dl: ^Draw_List, live: ^Store_Thread, p: ^Tp_Page, r: Rect, 
 			lx += 12
 		}
 		if !vis && g.body_lang == .None do continue
+		q0 := dl.count
 		state = td_draw_syn_line(dl, ln.text, ln.mark == 0 || ln.mark == '+' || ln.mark == '-' || ln.mark == ' ' ? g.body_lang : .None, state, lx, bl, TP_PT, win.x + win.w - lx, col, th)
+		asks := ln.mark == '$' || ln.mark == '>' || ln.mark == '.'
+		if vis do tp_tint(dl, q0, fresh, asks && p.run && g.phase == .Live ? 1 : tp_wet(ln.at)) // what runs stays fresh until it has ended
 	}
 	if tp_ticks_on(p) do tp_draw_ticks(dl, p, Rect{win.x, win.y + f32(n) * TP_LINE_H, win.w, win.h - f32(n) * TP_LINE_H}, th)
 }
@@ -1593,7 +1787,7 @@ tp_draw_asked :: proc(dl: ^Draw_List, win: Rect, full: bool, th: ^Theme) {
 // A step that runs and has shown nothing yet.
 @(private = "file")
 tp_ticks_on :: proc(p: ^Tp_Page) -> bool {
-	return p.run && p.kind != .Read && p.kind != .Edit && len(g.body) <= 1 && p.start_ms > 0
+	return p.run && p.kind != .Read && p.kind != .Edit && p.kind != .Thinking && len(g.body) <= 1 && p.start_ms > 0
 }
 
 // The card holds more than it shows, and a click opens it. Its body is the one read last.

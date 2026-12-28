@@ -1670,6 +1670,10 @@ STATIC float4 shade(float2 local, float2 screen, float2 uv, float2 half_size, fl
     }
     if (kind > 0.5) { // a glyph: light ink on dark gets a little more weight
         float g = TEX(atlas, uv).r;
+        if (kind > 1.2 && kind < 1.3) { // a logo that turns lies between the texels: the average of those under the pixel
+            g = 0.0;
+            for (int i = 0; i < 16; i++) g += TEX(atlas, uv + uv_fw * (float2(fmod(float(i), 4.0), floor(float(i) / 4.0)) * 0.25 - 0.375)).r / 16.0;
+        }
         float lum = dot(color.rgb, float3(0.2126, 0.7152, 0.0722));
         float a = (g <= 0.0 ? 0.0 : pow(g, lerp(1.0, 0.80, smoothstep(0.20, 0.82, lum)))) * color.a;
         return float4(color.rgb * a, a);

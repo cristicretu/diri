@@ -102,8 +102,10 @@ test_chat_notices_frames :: proc(t: ^testing.T) {
 
 	// 1. Picked up again: the working line says so, and nothing else does.
 	cl_push(peer, home, `,"running":true,"turn_resume":{"status":"resumed","reason":"unexpected"}`)
+	total := turn_pages_total(cl_live(), .EN)
+	testing.expectf(t, strings.has_prefix(total, "resumed after restart"), "%q", total)
 	head, _ := turn_pages_head(&g_app, cl_live(), .EN)
-	testing.expectf(t, strings.has_prefix(head, "Working for ") && strings.has_suffix(head, " · resumed after restart"), "%q", head)
+	testing.expectf(t, !strings.contains(head, "resumed"), "said once: %q", head)
 	testing.expect(t, !turn_resume_banner_shown(cl_live()))
 	cl_parity(t, "resumed")
 	sc_shot("01-resumed-dark")

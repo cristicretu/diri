@@ -605,6 +605,7 @@ Tool_Brief :: struct {
 	pattern:     string,
 	tail:        string, // the last few lines of output
 	media:       []string, // its pictures and videos
+	shows:       bool, // there is something of it to see: what was read, written or run
 }
 
 // One per step of the message, in one pass over the chat's details.
@@ -619,6 +620,7 @@ tool_detail_briefs :: proc(thread_id: string, msg_idx, n: int, allocator := cont
 		if ex.msg_idx != msg_idx || ex.step_idx < 0 || ex.step_idx >= n do continue
 		o := strings.trim_right_space(ex.output)
 		b := Tool_Brief{
+			shows = tool_detail_shows(ex),
 			known = true, status = ex.status, kind = ex.kind, started_ms = ex.started_ms, duration_ms = ex.duration_ms,
 			add = ex.add, del = ex.del, exit_code = ex.exit_code,
 			path = strings.clone(ex.file_path, allocator), pattern = strings.clone(ex.pattern, allocator),
@@ -633,6 +635,14 @@ tool_detail_briefs :: proc(thread_id: string, msg_idx, n: int, allocator := cont
 		out[ex.step_idx] = b
 	}
 	return out
+}
+
+tool_detail_shows :: proc(d: Tool_Detail) -> bool {
+	#partial switch d.kind {
+	case .Read, .Thinking, .Narration: return len(strings.trim_space(d.output)) > 0
+	case .Edit:                        return len(d.old_text) > 0 || len(d.new_text) > 0 || len(d.diff_text) > 0
+	}
+	return len(d.command) > 0 || len(d.pattern) > 0 || len(d.url) > 0 || len(strings.trim_space(d.output)) > 0
 }
 
 // The same command elsewhere in the chat: how long it last took before this step, and whether it has

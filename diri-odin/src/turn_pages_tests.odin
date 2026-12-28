@@ -124,6 +124,10 @@ tt_click :: proc(x, y: f32) {
 	sc_frame(Event{kind = .Mouse_Up, x = x, y = y})
 }
 
+// As tall as a closed page gets without its words, which the line above says.
+@(private = "file")
+TT_BARE_H :: TP_PAGE_H - TP_BODY_Y + TP_BARE_Y
+
 @(private = "file")
 TT_FILE :: `     1→import { query } from './db'
      2→
@@ -211,17 +215,17 @@ test_turn_pages_frames :: proc(t: ^testing.T) {
 	tt_end(r2, .Done, TT_FILE, 40)
 	sc_settle(50)
 	sc_shot("02-reading")
-	testing.expect_value(t, turn_pages_test_front_h(), TP_PAGE_H)
+	testing.expect_value(t, turn_pages_test_front_h(), TT_BARE_H)
 
-	// A page is as tall as what it shows: a picture that was read has no lines, so only its name is there.
-	// It waits a moment before it gets shorter, and never waits to get taller.
+	// A picture that was read has no lines: the line above says its name and the file before it stays. A page is
+	// as tall as what it shows, waits a moment before it gets shorter, and never waits to get taller.
 	pic := tt_step("Read shot.png", .Read, .Running, {tool_name = "Read", file_path = "/w/shot.png"})
 	tt_end(pic, .Done, "", 40)
 	sc_settle(10)
-	testing.expect_value(t, turn_pages_test_front_h(), TP_PAGE_H)
+	testing.expect_value(t, turn_pages_test_front_h(), TT_BARE_H)
 	sc_settle(60)
 	sc_shot("02b-picture")
-	testing.expect_value(t, turn_pages_test_front_h(), TP_FOOT_H)
+	testing.expect_value(t, turn_pages_test_front_h(), TT_BARE_H)
 	testing.expect(t, !turn_pages_moving(), "and then it rests")
 	one := tt_step("Check the branch", .Command, .Running, {tool_name = "Bash", command = "git branch --show-current"})
 	sc_settle(40)
@@ -229,7 +233,7 @@ test_turn_pages_frames :: proc(t: ^testing.T) {
 	tt_end(one, .Done, "faster-exports", 200)
 	sc_settle(60)
 	sc_shot("02d-one-line")
-	testing.expect_value(t, turn_pages_test_front_h(), 2 * TP_LINE_H + TP_BODY_Y)
+	testing.expect_value(t, turn_pages_test_front_h(), 2 * TP_LINE_H + TP_BARE_Y)
 
 	c0 := tt_step("Run the export tests", .Command, .Running, {tool_name = "Bash", command = "pnpm vitest run test/export.test.ts"}, 14_000)
 	tt_end(c0, .Failed, " RUN  v3.1.2\n\n x exports 50,000 rows in time\n\n Tests  1 failed, 41 passed (42)", 14_000)
@@ -803,7 +807,7 @@ test_step_media_worst_frames :: proc(t: ^testing.T) {
 	sc_shot("93-gone")
 	pr = turn_pages_test_pile()
 	testing.expect(t, zoom_thumb_at(pr.x + pr.w - 30, pr.y + 40) == nil, "no empty box")
-	testing.expect_value(t, turn_pages_test_front_h(), 3 * TP_LINE_H + TP_BODY_Y)
+	testing.expect_value(t, turn_pages_test_front_h(), 3 * TP_LINE_H + TP_BARE_Y)
 
 	tt_say("Every page looks right.")
 	tt_finish(31)
@@ -1352,7 +1356,7 @@ test_turn_pages_in_a_split :: proc(t: ^testing.T) {
 	sc_settle(50)
 	sc_shot("split-01-reading")
 	testing.expect(t, turn_pages_on(th, len(th.messages) - 1), "its steps are pages")
-	testing.expect_value(t, turn_pages_test_front_h(), TP_PAGE_H)
+	testing.expect_value(t, turn_pages_test_front_h(), TT_BARE_H)
 	pane := g_app.split_vis.pane_rects[cpi]
 	pile := turn_pages_test_pile()
 	testing.expectf(t, pile.w > 0 && pile.x >= pane.x && pile.x + pile.w <= pane.x + pane.w + 0.5, "the pages are in the chat's pane (%v in %v)", pile, pane)
@@ -2482,4 +2486,155 @@ test_turn_pages_live_stream_and_steps_do_not_stutter :: proc(t: ^testing.T) {
 	testing.expectf(t, clipped_frames == 0, "TP_TEXT card lagged behind wrapped text on %d frames", clipped_frames)
 	testing.expectf(t, lag_frames == 0, "autoscroll lagged 1 frame behind streaming text on %d paragraphs", lag_frames)
 	testing.expectf(t, backs == 0, "streaming text bounced scroll backwards %d times", backs)
+}
+
+// The line above the pages says the step, the title bar only while that line is out of sight, and the logo
+// moves when the step changes, never with time or with the words that come in.
+@(test)
+test_turn_line_says_the_step :: proc(t: ^testing.T) {
+	sync.mutex_lock(&g_dterm_test_mu)
+	defer sync.mutex_unlock(&g_dterm_test_mu)
+	defer free_all(context.temp_allocator)
+	context.allocator = runtime.default_allocator()
+	s: Tt_Split
+	defer tt_split_end(&s)
+	if !tt_split_begin(t, &s, "turn-line") do return
+	said :: proc() -> string {
+		head, _ := turn_pages_head(&g_app, tt_thread(), .EN)
+		return head
+	}
+	mark :: proc() -> Reply_Mark {
+		th := theme_current(&g_app)
+		return turn_pages_mark(&th)
+	}
+	for i in 0 ..< 12 do append(&tt_thread().messages, Store_Message{from_user = true, text = fmt.aprintf("Line %d of what we talked about before.", i)})
+	tt_begin("Exports time out. Fix it.")
+	sc_settle()
+	th := tt_thread()
+	tt_reply(4)
+	sc_settle(3)
+	r := tt_step("Read src/export.ts", .Read, .Running, {tool_name = "Read", file_path = "/w/src/export.ts"})
+	sc_settle(2)
+	testing.expect_value(t, said(), "Reading export.ts")
+	tt_end(r, .Done, TT_FILE, 40)
+	sc_settle(60)
+	testing.expect_value(t, said(), "Read export.ts")
+	testing.expect(t, turn_pages_line_seen("s-a"), "the line is in view")
+
+	rest := mark()
+	for k in 0 ..< 60 {
+		sc_frame()
+		if mark() == rest do continue
+		testing.expectf(t, false, "the logo moved by itself on frame %d", k)
+		break
+	}
+	c := tt_step("Run the export test", .Command, .Running, {tool_name = "Bash", command = "bun test export"})
+	moved := false
+	for _ in 0 ..< 12 {
+		sc_frame()
+		moved |= mark() != rest
+	}
+	testing.expect(t, moved, "a new step moves the logo")
+	testing.expect_value(t, said(), "Running the export test")
+	sc_settle(90)
+	rest = mark()
+	d := c
+	for k in 0 ..< 6 { // its output comes in: the same step
+		tool_detail_upsert("s-a", {msg_idx = len(th.messages) - 1, step_idx = d, output = strings.repeat("ok\n", k + 1, context.temp_allocator), status = .Running})
+		sc_frame()
+		testing.expect(t, mark() == rest, "output doesn't move the logo")
+	}
+
+	// Scrolled up to the prompt: the line is out of sight, so the title bar says the step again.
+	pane := g_app.split_vis.pane_rects[s.cpi]
+	for _ in 0 ..< 20 do sc_frame(Event{kind = .Scroll, x = pane.x + pane.w * 0.5, y = pane.y + pane.h * 0.4, dy = 200})
+	sc_settle(20)
+	testing.expect(t, !turn_pages_line_seen("s-a"), "scrolled away from the line")
+	for _ in 0 ..< 40 do sc_frame(Event{kind = .Scroll, x = pane.x + pane.w * 0.5, y = pane.y + pane.h * 0.4, dy = -200})
+	sc_settle(20)
+	testing.expect(t, turn_pages_line_seen("s-a"), "and back at it")
+	tt_end(c, .Done, "12 pass", 900)
+	tt_say("The export reads every row before it writes the first one.")
+	sc_settle(3)
+	testing.expect_value(t, said(), "Writing")
+	tt_finish(61)
+	sc_settle(80)
+	testing.expect(t, !turn_pages_line_seen("s-a"), "a finished reply says nothing for the title bar")
+}
+
+// A step that starts without anything to show takes no page: the last one stays, and an edit that follows a
+// thought never shows the page before the thought for a moment.
+@(test)
+test_turn_step_with_nothing_to_show :: proc(t: ^testing.T) {
+	sync.mutex_lock(&g_dterm_test_mu)
+	defer sync.mutex_unlock(&g_dterm_test_mu)
+	defer free_all(context.temp_allocator)
+	context.allocator = runtime.default_allocator()
+	s: Tt_Split
+	defer tt_split_end(&s)
+	if !tt_split_begin(t, &s, "turn-empty") do return
+	tt_begin("Exports time out. Fix it.")
+	sc_settle()
+	tt_reply(4)
+	r := tt_step("Read src/export.ts", .Read, .Running, {tool_name = "Read", file_path = "/w/src/export.ts"})
+	tt_end(r, .Done, TT_FILE, 40)
+	sc_settle(60)
+	key0 := turn_pages_test_front()
+	pic := tt_step("Search the web", .Web, .Running, {tool_name = "WebSearch"})
+	sc_settle(60)
+	testing.expect(t, turn_pages_test_front() == key0, "nothing to show: the file stays")
+	tt_end(pic, .Done, "", 40)
+
+	k := tt_step("Thinking", .Thinking, .Running, {tool_name = "Thinking", output = "Sort once, and give each batch its slice."})
+	sc_settle(60)
+	thought := turn_pages_test_front()
+	h := turn_pages_test_pile().h
+	testing.expect(t, thought != key0, "the thought has the page")
+	tt_end(k, .Done, "Sort once, and give each batch its slice.", 900)
+	e := tt_step("Edited src/batch.ts", .Edit, .Running, {tool_name = "Edit", file_path = "/w/src/batch.ts"})
+	for f in 0 ..< 10 {
+		sc_frame()
+		if turn_pages_test_front() == key0 || turn_pages_test_pile().h > h + 12 {
+			testing.expectf(t, false, "frame %d: the older page came back (%.0f tall, was %.0f)", f, turn_pages_test_pile().h, h)
+			break
+		}
+	}
+	tool_detail_upsert("s-a", {msg_idx = len(tt_thread().messages) - 1, step_idx = e, new_text = "rows = sortRows(rows)", status = .Running})
+	sc_settle(60)
+	testing.expect(t, turn_pages_test_front() != key0, "the edit has the page")
+}
+
+// Fresh words can be read on a page, and told from the ones that have dried, in every theme and skin.
+@(test)
+test_theme_fresh_reads_everywhere :: proc(t: ^testing.T) {
+	check :: proc(t: ^testing.T, th: ^Theme, what: string) {
+		c := theme_fresh(th)
+		page := surface_color(th, 2)
+		page[3] = 1
+		ratio := contrast_ratio(c, page)
+		testing.expectf(t, ratio >= 4.5, "%s: %.2f to 1 on a page", what, ratio)
+		far := abs(c[0] - th.text[0]) + abs(c[1] - th.text[1]) + abs(c[2] - th.text[2])
+		testing.expectf(t, far > 0.35, "%s: looks like the text (%.2f)", what, far)
+	}
+	for preset in Theme_Preset do for dark in ([2]bool{false, true}) do for tint in ([2]bool{false, true}) {
+		th := theme_build(preset, dark, tint)
+		check(t, &th, fmt.tprintf("%v dark=%v tint=%v", preset, dark, tint))
+	}
+	for id in Skin_Id {
+		if id == .Plugin || id == .Default do continue
+		th := theme_light()
+		skin_apply_theme(&th, id)
+		b := blades_box_theme(&th)
+		check(t, &b, fmt.tprintf("%v", id))
+	}
+}
+
+// Black words take the fresh colour too, and only the dark edge under light words keeps its own.
+@(test)
+test_ink_edge_is_not_a_black_word :: proc(t: ^testing.T) {
+	black := Quad{kind = 1, a = 1}
+	plain, edged := Draw_List{}, Draw_List{ink_shadow = true}
+	testing.expect(t, !ink_is_edge(&plain, black), "a black word")
+	testing.expect(t, ink_is_edge(&edged, black), "an edge")
+	testing.expect(t, !ink_is_edge(&edged, Quad{kind = 1, r = 0.1, a = 1}), "a dark word beside it")
 }

@@ -2501,7 +2501,7 @@ mini_msg :: proc(dl: ^Draw_List, live: ^Store_Thread, mi: int, col_x, col_w, ins
 	cy := y
 	if dl != nil {
 		cy = draw_reply_head(dl, head, cy, col_x, col_w, spec.label, loc, th)
-		if head != .Continue do draw_reply_logo(dl, spec, 0, rx, head == .Named ? cy - REPLY_NAME_H : cy, false, 0, th, true)
+		if head != .Continue do draw_reply_logo(dl, spec, 0, rx, head == .Named ? cy - REPLY_NAME_H : cy, th, true)
 	} else {
 		cy += reply_head_h(head)
 	}

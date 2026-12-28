@@ -257,6 +257,7 @@ toolbar_pane_header :: proc(
 	has_bar := skin_has_progress_bar(th) && ax + 68 <= right
 	if has_bar do ax += 66
 	defer if has_bar do skin_draw_progress_bar(dl, bar, th) // last: the glow behind the words stays under it, so a layer can play it
+	if turn_pages_line_seen(agent_id(a)) do return // the reply's own line says it (turn_pages.odin)
 	lw := measure_text(label, TOOLBAR_GIT_PT, .Regular)
 	if ax + lw > right do return
 	box := Rect{ax, cy - 10, lw + 2, 20}
