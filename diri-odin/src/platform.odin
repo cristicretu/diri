@@ -707,6 +707,11 @@ ink_shaded :: #force_inline proc(dl: ^Draw_List, c: Color) -> bool {
 	return dl.ink_shadow && min(c[0], c[1], c[2]) > 0.75
 }
 
+// That edge, and not a word: it stays dark when the word over it changes colour.
+ink_is_edge :: #force_inline proc(dl: ^Draw_List, q: Quad) -> bool {
+	return dl.ink_shadow && q.r + q.g + q.b == 0
+}
+
 // Counts every quad handed to the draw list and each frame's scratch memory, for tests and
 // `--bench hotpath`; compiled out of the app.
 DRAW_STATS :: #config(DIRI_DRAW_STATS, ODIN_TEST)

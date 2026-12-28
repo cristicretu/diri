@@ -2176,6 +2176,8 @@ static inline float4 diri_shade(
             cov = ink_cov(0.25 * (atlas.sample(img_samp, in.uv + float2(-d.x, -d.y)) + atlas.sample(img_samp, in.uv + float2(d.x, -d.y)) +
                                   atlas.sample(img_samp, in.uv + float2(-d.x, d.y)) + atlas.sample(img_samp, in.uv + float2(d.x, d.y))), ink);
         }
+        // A logo that turns lies between the texels: picking one would leave its edges ragged.
+        else if (in.kind > 1.2 && in.kind < 1.3) cov = ink_cov(atlas.sample(img_samp, in.uv), ink);
         if (cov < 0.002) discard_fragment();
         float a = cov * in.color.a;
         return float4(in.color.rgb * a, a);

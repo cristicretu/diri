@@ -510,7 +510,7 @@ test_privacy_secrets_png :: proc(t: ^testing.T) {
 		cy += u_bub_h + 22.0
 
 		// Assistant reply (rendered via words_layout_or_draw_metal -> masked!).
-		draw_reply_logo(&dl, spec, 0, col_x, cy, false, 0, &th, false)
+		draw_reply_logo(&dl, spec, 0, col_x, cy, &th, false)
 		cy += words_layout_or_draw_metal(&dl, a_msg.text, false, col_x, cy, col_w, sm, &th, false, "Copy", "Copied", -100, -100, false) + 12.0
 
 		// Composer at bottom with masked input preview.

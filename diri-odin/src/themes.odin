@@ -469,6 +469,22 @@ theme_tok_default :: proc(t: Theme_Tok, dark: bool) -> Color {
 	return {}
 }
 
+// Words that were just written, before they dry to the text's colour (turn_pages.odin): the theme's link
+// colour, which every skin and plugin has. One that can hardly be told from
+// the text is made brighter, and one too pale for a page a little darker.
+theme_fresh :: proc(th: ^Theme) -> Color {
+	if th.fresh[3] > 0 && !th.custom do return th.fresh
+	link := theme_tok(th, .Link)
+	h, c, l := color_hue_chroma(link)
+	_, _, tl := color_hue_chroma(th.text)
+	if skin_on_panel(th) do return link
+	page := [1]Color{opaque(surface_color(th, 2))}
+	told := abs(l - tl) > 0.18 || c > 0.12
+	if told && contrast_ratio(link, page[0]) >= 4.5 do return link
+	out, _ := contrast_fit(told ? l : th.dark ? 0.74 : 0.48, told ? c : 0.15, h, page[:], 4.5, th.dark)
+	return out
+}
+
 theme_tok :: #force_inline proc(th: ^Theme, t: Theme_Tok) -> Color {
 	if th.custom do return th.tok[t]
 	return theme_tok_default(t, th.dark)

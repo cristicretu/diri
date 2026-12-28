@@ -251,7 +251,7 @@ chat_draw_stream :: proc(
 					pad_t, _ := skin_reply_pad(th)
 					logo_y += pad_t // level with the words in the balloon
 				}
-				draw_reply_logo(dl, mspec, r_live ? 0 : msg_timestamp(live.messages[:], mi), rx, logo_y, paged && turn_pages_breathes(mspec), app.elapsed_sec, pth, blocked, paged ? turn_pages_mark(mspec, pth) : Reply_Mark{scale = 1})
+				draw_reply_logo(dl, mspec, r_live ? 0 : msg_timestamp(live.messages[:], mi), rx, logo_y, pth, blocked, paged || turn_pages_done_bound(live, mi) ? turn_pages_mark(pth) : Reply_Mark{scale = 1})
 			}
 			if focused && r_head == .Named do group_register_name_hit(app, m, rx, cy, m_name)
 			cy += reply_content_pad(m, paged || headed || len(m.steps) > 0)
@@ -339,7 +339,7 @@ chat_draw_stream :: proc(
 				sm_q0 := dl.count
 				tp_clip := clip_push(dl, tp_box.clip)
 				tp_h := words_layout_or_draw_metal(dl, m.text, is_live_run, rx, tp_box.y, rw, v.sm, th, false, tr(app.locale, .Copy_Code), tr(app.locale, .Copied_Code), mx, my, blocked, v.wi, v.sel)
-				stream_mask_apply(dl, sm_q0, live.id, mi, len(m.text), is_live_run, text_bottom = tp_box.y + tp_h, rtl = words_doc_is_rtl_cached(m.text))
+				stream_mask_apply(dl, sm_q0, live.id, mi, len(m.text), is_live_run, text_bottom = tp_box.y + tp_h, rtl = words_doc_is_rtl_cached(m.text), fresh = theme_fresh(th))
 				dl.clip = tp_clip
 			} else if len(m.text) > 0 && m.text != STEERED_TEXT && !paged && m.text != TURN_STOPPED_TEXT {
 				tp_run0, tp_y0 := focused ? v.wi.run_count : 0, cy
@@ -354,13 +354,13 @@ chat_draw_stream :: proc(
 					cgo_h := words_layout_or_draw_metal(dl, m.text, is_live_run, rx, cy, rw, v.sm, pth, false, tr(app.locale, .Copy_Code), tr(app.locale, .Copied_Code), mx, cgo_my, blocked, v.wi, &cgo_t.sel, chat_tbl_wide) + 8.0
 					cy += cgo_h
 					g_code_wrap_text = 0
-					stream_mask_apply(dl, sm_q0, live.id, mi, len(m.text), is_live_run, text_bottom = cy - 8.0, rtl = words_doc_is_rtl_cached(m.text))
+					stream_mask_apply(dl, sm_q0, live.id, mi, len(m.text), is_live_run, text_bottom = cy - 8.0, rtl = words_doc_is_rtl_cached(m.text), fresh = theme_fresh(pth))
 					m_cgo = cgo_text_end(dl, v.wi, &cgo_t, cgo_h)
 					cy += m_cgo
 				} else {
 					cy += words_layout_or_draw_metal(draw_dl, m.text, is_live_run, rx, cy, rw, v.sm, pth, false, tr(app.locale, .Copy_Code), tr(app.locale, .Copied_Code), mx, my, blocked || leafing, nil, nil, chat_tbl_wide) + 8.0
 					g_code_wrap_text = 0
-					if draw_dl != nil do stream_mask_apply(dl, sm_q0, live.id, mi, len(m.text), is_live_run, text_bottom = cy - 8.0, rtl = words_doc_is_rtl_cached(m.text))
+					if draw_dl != nil do stream_mask_apply(dl, sm_q0, live.id, mi, len(m.text), is_live_run, text_bottom = cy - 8.0, rtl = words_doc_is_rtl_cached(m.text), fresh = theme_fresh(pth))
 				}
 				if balloon {
 					skin_reply_balloon_end(draw_dl, bln_q, Rect{rx, tp_y0, skin_reply_words_w(m.text, rw, v.sm.body_pt, th), max(0, cy - 8.0 - tp_y0)}, th)
@@ -434,13 +434,13 @@ chat_draw_stream :: proc(
 		if turn_pages_on(live, n_msgs) { // turn_pages.odin: the reply's place, before it exists
 			tp_x := v.col_x + v.inset
 			tp_spec := model_spec_by_id(live.model_id)
-			if pend do draw_reply_logo(dl, tp_spec, 0, tp_x, cy, turn_pages_breathes(tp_spec), app.elapsed_sec, pth, blocked, turn_pages_mark(tp_spec, pth))
+			if pend do draw_reply_logo(dl, tp_spec, 0, tp_x, cy, pth, blocked, turn_pages_mark(pth))
 			_ = turn_pages_draw(dl, app, live, tp_x, cy, v.col_w - v.inset, v.vp, pth, mx, my, blocked)
 			cy += turn_pages_h()
 		} else {
 			cy += draw_reply_thinking_row(dl, app, v.ai, model_spec_by_id(live.model_id), v.col_x + v.inset, cy, v.col_w - v.inset, pend, pth, blocked)
 		}
-		idle_label_tick_seconds() // idle_ticks.odin; the breathing logo runs in Core Animation
+		idle_label_tick_seconds() // idle_ticks.odin
 	}
 	cy += plan_card_draw(dl, live, v.col_x + v.inset, cy, v.col_w - v.inset, v.sm, th, mx, my, blocked, app.elapsed_sec, v.vp, focused) // agent_events_ui.odin
 	cy += setup_cards_draw_trailing(dl, live, v.col_x + v.inset, cy, v.col_w - v.inset, v.vp, th, mx, my, blocked) // setup_card.odin

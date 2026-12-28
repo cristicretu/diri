@@ -360,3 +360,43 @@ test_stream_soft_mask_line_below_clip_for_a_frame_still_glides :: proc(t: ^testi
 	for i in 40 ..< dl.count do if dl.quads[i].kind == 25 || dl.quads[i].a == 0 do unrevealed += 1
 	testing.expect(t, unrevealed > 0, "the new line is revealed by the frontier, not all at once")
 }
+
+// New words arrive in the fresh colour and dry to their own. After a pause the ones that have dried stay
+// dry when more words come.
+@(test)
+test_stream_soft_mask_dried_words_stay_dry :: proc(t: ^testing.T) {
+	sync.mutex_guard(&g_dterm_test_mu)
+	saved_tested, saved_off := g_stream_mask_tested, g_stream_mask_off
+	defer {
+		g_stream_mask_tested, g_stream_mask_off = saved_tested, saved_off
+		stream_mask_reset()
+	}
+	g_stream_mask_tested, g_stream_mask_off = true, false
+	stream_mask_reset()
+	buf: [128]Quad
+	dl := Draw_List{quads = &buf[0], cap = len(buf)}
+	frame :: proc(dl: ^Draw_List, n: int) -> bool {
+		stream_mask_frame_begin(1.0 / 60.0)
+		dl.count = 0
+		sm_make_test_line(dl, 0, 80, n, 8.0, 14.0)
+		on := stream_mask_apply(dl, 0, "t-fresh", 0, n, true, fresh = {0, 0, 1, 1})
+		_ = stream_mask_frame_end()
+		return on
+	}
+	tinted := false
+	still := true
+	for f in 0 ..< 240 {
+		still = frame(&dl, 40)
+		for q in dl.quads[:dl.count] do tinted |= q.a > 0.5 && q.r < 0.5
+		if !still do break
+	}
+	testing.expect(t, tinted, "words arrive in the fresh colour")
+	testing.expect(t, !still, "and it rests once they have dried")
+	for _ in 0 ..< 30 {
+		_ = frame(&dl, 60)
+		for q, i in dl.quads[:40] do if q.r < 0.9 {
+			testing.expectf(t, false, "word %d turned fresh again (%.2f)", i, q.r)
+			return
+		}
+	}
+}

@@ -820,7 +820,7 @@ test_reply_run_actions_png :: proc(t: ^testing.T) {
 		}
 		mspec := model_spec_by_id(m.model_id)
 		cy = draw_reply_head(&dl, r_head, cy, col_x, col_w, mspec.label, .EN, &th)
-		if r_head != .Continue do draw_reply_logo(&dl, mspec, msg_timestamp(th_data.messages[:], mi), rx, cy, false, 0, &th, true)
+		if r_head != .Continue do draw_reply_logo(&dl, mspec, msg_timestamp(th_data.messages[:], mi), rx, cy, &th, true)
 		cy += reply_content_pad(&m, len(m.steps) > 0)
 		if len(m.steps) > 0 {
 			wa := Work_Log_Args{worked_secs = m.worked_secs, still = true}

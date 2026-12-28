@@ -5,7 +5,7 @@ import "core:sync"
 import "core:testing"
 
 // ── Looping quads run by Core Animation ──────────────────────────────────────
-// The logo that breathes until a reply starts, "•••" while a tagged agent types, the sweep along a
+// "•••" while a tagged agent types, the sweep along a
 // terminal whose program reports progress: one or a few quads that repeat a short motion. Drawn by
 // frames they kept the whole window redrawing, at 20 fps to keep that affordable. Like the working
 // mark (ca_marks.odin) they are handed to the window server, which runs them at the display's full
@@ -133,20 +133,6 @@ ca_sprites_finish :: proc(main: ^Draw_List, can_host: bool) {
 
 // ── The motions ──────────────────────────────────────────────────────────────
 
-LOGO_BREATH_S :: f32(1.96)
-ca_curve_breathe :: proc(u, _: f32) -> Ca_Motion {
-	return {opacity = 0.42 + 0.58 * (0.5 + 0.5 * math.sin(u * math.TAU))}
-}
-
-// The logo of an agent at work: once a second it turns one notch, after which it looks the same, so the
-// loop has no seam (turn_pages.odin). arg = the notch in radians.
-LOGO_TURN_S :: f32(1)
-ca_curve_turn :: proc(u, arg: f32) -> Ca_Motion {
-	t := min(1, u * LOGO_TURN_S / 0.34)
-	k := t - 1
-	return {opacity = 1, angle = arg * k * k * (2.1 * k + 1.1)} // from one notch behind, a little past it, and to rest
-}
-
 TYPING_DOT_S :: f32(1.31)
 // arg = the dot's index, plus 10 x its bounce in points.
 ca_curve_typing :: proc(u, arg: f32) -> Ca_Motion {
@@ -201,10 +187,7 @@ test_ca_sprites_host_or_draw :: proc(t: ^testing.T) {
 	testing.expect(t, !ca_marks_finish(&dl), "dimmed: no frames needed")
 	col := Color{1, 1, 1, 0.5}
 	testing.expect(t, ca_uncovered(&dl, Rect{97, 97, 12, 12}, 1, &col) && abs(col[0] - 0.5) < 0.001 && col[3] == 0.5, "dimmed colour")
-	// Every loop meets its own start.
-	testing.expect(t, abs(ca_curve_turn(0, 1).angle + 1) < 0.001 && ca_curve_turn(1, 1).angle == 0, "one notch")
-	for c in ([]Ca_Curve{ca_curve_breathe, ca_curve_typing}) {
-		a, b := c(0, 31), c(1, 31)
-		testing.expect(t, abs(a.opacity - b.opacity) < 0.001 && abs(a.dy - b.dy) < 0.01, "no jump")
-	}
+	// The loop meets its own start.
+	a, b := ca_curve_typing(0, 31), ca_curve_typing(1, 31)
+	testing.expect(t, abs(a.opacity - b.opacity) < 0.001 && abs(a.dy - b.dy) < 0.01, "no jump")
 }
