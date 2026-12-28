@@ -133,6 +133,9 @@ Daemon :: struct {
 	keep_awake:     Keep_Awake,     // Settings › General › Prevent sleep while running (keep_awake.odin)
 	fam_gen:        u32,            // last terminal list sent to clients (term_family.odin)
 	proc_res:       Proc_Res_Daemon, // per-session process tree resource monitor (proc_resources.odin)
+	cmd_queue:      Cmd_Queue,      // durable idempotent command queue (cmd_queue.odin)
+	headless:       bool,           // headless server mode: never triggers desktop idle-rest exit
+	started_at:     i64,            // unix seconds when daemon_run started
 }
 
 daemon_title_job_destroy :: proc(j: ^Daemon_Title_Job) {
@@ -1378,7 +1381,14 @@ daemon_handle_client_line :: proc(d: ^Daemon, client_fd: i32, line: string) {
 		daemon_send_line(client_fd, daemon_history_line(d, json_obj_str(obj, "thread_id", ""), json_obj_int(obj, "to", 0)))
 
 	case "send":
-		daemon_handle_send(d, obj, client_fd)
+		if cmd_queue_uds_gate(d, client_fd, "send", trimmed, obj) {
+			daemon_handle_send(d, obj, client_fd)
+		}
+
+	case "steer":
+		if cmd_queue_uds_gate(d, client_fd, "steer", trimmed, obj) {
+			daemon_handle_steer_inner(d, obj, client_fd)
+		}
 
 	case "prewarm": // daemon_prewarm.odin
 		daemon_handle_prewarm(d, obj)
@@ -1399,8 +1409,10 @@ daemon_handle_client_line :: proc(d: ^Daemon, client_fd: i32, line: string) {
 		_ = turn_resume_daemon_handle_op(d, op, obj) // turn_resume.odin
 
 	case "stop":
-		tid := json_obj_str(obj, "thread_id", "")
-		daemon_stop_thread(d, tid)
+		if cmd_queue_uds_gate(d, client_fd, "stop", trimmed, obj) {
+			tid := json_obj_str(obj, "thread_id", "")
+			daemon_stop_thread(d, tid)
+		}
 
 	case "thread_move": // machine_move.odin
 		move_daemon_thread(d, obj)
@@ -1409,10 +1421,17 @@ daemon_handle_client_line :: proc(d: ^Daemon, client_fd: i32, line: string) {
 		daemon_save_state(d, now = true)
 		daemon_send_line(client_fd, `{"ev":"flush","ok":true}`)
 
-	case "ask_answer", "ask_dismiss": // ask_user.odin
-		_ = ask_daemon_handle_op(d, op, obj)
+	case "ask_answer", "ask_dismiss", "answer": // ask_user.odin
+		if cmd_queue_uds_gate(d, client_fd, "answer", trimmed, obj) {
+			_ = ask_daemon_handle_op(d, op == "answer" ? "ask_answer" : op, obj)
+		}
 
-	case "approval_decide", "set_perm_mode", "set_project_perm_mode", "approval_rule_remove", "set_default_perm_mode": // approvals.odin
+	case "approval_decide": // approvals.odin
+		if cmd_queue_uds_gate(d, client_fd, "approval_decide", trimmed, obj) {
+			_ = approvals_daemon_handle_op(d, op, obj)
+		}
+
+	case "set_perm_mode", "set_project_perm_mode", "approval_rule_remove", "set_default_perm_mode": // approvals.odin
 		_ = approvals_daemon_handle_op(d, op, obj)
 		if op == "set_perm_mode" || op == "set_project_perm_mode" || op == "set_default_perm_mode" {
 			if d.prewarm.active do prewarm_clear(d)
@@ -1433,8 +1452,10 @@ daemon_handle_client_line :: proc(d: ^Daemon, client_fd: i32, line: string) {
 		chat_speed_daemon_handle_op(d, obj)
 
 	case "steer_queued": // followup_queue.odin
-		if tidx := store_find_thread(&d.state, json_obj_str(obj, "thread_id", "")); tidx >= 0 {
-			daemon_queue_steer(d, tidx, strings.trim_space(json_obj_str(obj, "queue_id", "")))
+		if cmd_queue_uds_gate(d, client_fd, "steer", trimmed, obj) {
+			if tidx := store_find_thread(&d.state, json_obj_str(obj, "thread_id", "")); tidx >= 0 {
+				daemon_queue_steer(d, tidx, strings.trim_space(json_obj_str(obj, "queue_id", "")))
+			}
 		}
 
 	case "remove_queued":
@@ -3334,6 +3355,8 @@ daemon_run :: proc(sock_path, state_path: string) -> int {
 	d.prewarm = {pid = -1, stdin_fd = -1, stdout_fd = -1, stderr_fd = -1}
 	d.sock_path = sock_path
 	d.state_path = state_path
+	d.headless = headless_mode_active()
+	d.started_at = diri_now_unix()
 	g_daemon_out = &d // daemon_out.odin: client writes queue instead of blocking
 	g_daemon_out_loop = true
 	defer {g_daemon_out = nil; g_daemon_out_loop = false}
@@ -3373,6 +3396,7 @@ daemon_run :: proc(sock_path, state_path: string) -> int {
 		turn_resume_daemon_destroy(&d.turn_resume)
 		d1_takeover_close(&d) // diri1_takeover.odin
 		sched_engine_destroy(&d.schedules)
+		cmd_queue_destroy(&d.cmd_queue) // cmd_queue.odin
 		remote_chat_shutdown()
 	}
 
@@ -3399,6 +3423,7 @@ daemon_run :: proc(sock_path, state_path: string) -> int {
 		_ = approvals_daemon_boot(&d)
 		approvals_acp_install() // ACP permission requests become approval cards (approvals_acp.odin)
 	}
+	cmd_queue_boot(&d) // cmd_queue.odin: load & replay durable pending remote/CLI commands
 	accounts_daemon_boot(&d) // accounts.odin
 	wtc_daemon_boot(&d, is_owner_daemon) // worktree_cleanup_daemon.odin
 	defer wtc_daemon_shutdown()
@@ -3435,7 +3460,7 @@ daemon_run :: proc(sock_path, state_path: string) -> int {
 		dterm_service_stop(false)
 		if is_owner_daemon do hand_back_daemon(&d) // hand_back.odin
 	}
-	if is_owner_daemon do phone_boot(&d) // phone_net.odin: the iPhone app's API, when it is on
+	if is_owner_daemon || headless_phone_override_active() do phone_boot(&d) // phone_net.odin: the iPhone/remote API
 	defer phone_stop()
 	if is_owner_daemon {
 		mcpx_boot(diri_data_dir(context.temp_allocator), sock_path) // mcpx_service.odin: shared MCP + built-in /mcp/_diri
@@ -3462,10 +3487,12 @@ daemon_run :: proc(sock_path, state_path: string) -> int {
 	defer keep_awake_set(&d.keep_awake, false) // keep_awake.odin: on this thread, where it was taken
 
 	for !d.quit_requested {
-		if dterm_sigterm_seen() { // shutdown or logout: save and go (dterm_daemon.odin)
+		if sig := dterm_stop_signal(); sig != 0 { // shutdown, logout, or Ctrl-C: save and drain cleanly
 			daemon_save_state(&d, now = true)
 			if save_kept_any() do _ = save_kept_retry(now = true)
-			if len(g_dlife_exit_reason) == 0 do g_dlife_exit_reason = "signal 15 (SIGTERM: logout, restart, launchctl or kill)"
+			if len(g_dlife_exit_reason) == 0 {
+				g_dlife_exit_reason = sig == 2 ? "signal 2 (SIGINT: interrupted)" : "signal 15 (SIGTERM: logout, restart, launchctl or kill)"
+			}
 			break
 		}
 		clear(&poll_fds)
@@ -3713,6 +3740,7 @@ daemon_run :: proc(sock_path, state_path: string) -> int {
 		events_tick(&d)
 		if d1_slot >= 0 && poll_ready[d1_slot] != 0 do d1_takeover_ready(&d) // diri1_takeover.odin
 		sched_tick(&d) // schedules_daemon.odin
+		cmd_queue_tick(&d) // cmd_queue.odin: replay pending commands when sessions become reachable
 		wtc_daemon_tick(&d) // worktree_cleanup_daemon.odin
 		proc_res_daemon_tick(&d) // proc_resources.odin
 		pr_watch_daemon_tick(&d) // pr_watch_daemon.odin

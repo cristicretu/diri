@@ -199,6 +199,7 @@ Phone_Response :: struct {
 phone_reason :: proc(status: int) -> string {
 	switch status {
 	case 200: return "OK"
+	case 202: return "Accepted"
 	case 206: return "Partial Content"
 	case 303: return "See Other"
 	case 400: return "Bad Request"

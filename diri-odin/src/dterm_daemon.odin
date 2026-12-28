@@ -1386,17 +1386,23 @@ dterm_service_stop :: proc(kill: bool) {
 	g_dterm = {}
 }
 
-// A Mac shutting down sends SIGTERM: the daemon then saves and exits like a stop, so the
-// restart finds every screen as it was.
+// A Mac shutting down sends SIGTERM, and a foreground headless daemon receives SIGINT on Ctrl-C:
+// in both cases the daemon saves, drains, and exits cleanly so the restart finds every screen as it was.
 g_dterm_sigterm: i32
 
 @(private = "file")
 dt_on_sigterm :: proc "c" (sig: posix.Signal) {
-	g_dterm_sigterm = 1
+	sync.atomic_store(&g_dterm_sigterm, i32(sig))
 }
 
 dterm_catch_sigterm :: proc() {
+	sync.atomic_store(&g_dterm_sigterm, 0)
 	posix.signal(.SIGTERM, dt_on_sigterm)
+	posix.signal(.SIGINT, dt_on_sigterm)
+}
+
+dterm_stop_signal :: proc() -> i32 {
+	return sync.atomic_load(&g_dterm_sigterm)
 }
 
 dterm_sigterm_seen :: proc() -> bool {

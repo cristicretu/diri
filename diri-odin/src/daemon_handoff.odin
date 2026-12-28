@@ -592,11 +592,36 @@ daemon_handoff_sweep_files :: proc(d: ^Daemon) {
 
 daemon_status_json :: proc(d: ^Daemon, allocator := context.temp_allocator) -> string {
 	sb := strings.builder_make(allocator)
+	now := diri_now_unix()
+	uptime := d.started_at > 0 && now >= d.started_at ? now - d.started_at : 0
+	running_agents := 0
+	for &j in d.jobs do if !j.exited do running_agents += 1
+	active_sessions := 0
+	for &th in d.state.threads do if !th.closed_bg do active_sessions += 1
+	bind_addr := phone_bind_address(context.temp_allocator)
 	fmt.sbprintf(&sb, `{{"ev":"daemon_status","pid":%d,"handoff":%d,"build":`, diri_getpid(), HANDOFF_VERSION)
 	json_write_str(&sb, d.build_id)
 	strings.write_string(&sb, `,"exe":`)
 	json_write_str(&sb, d.exe_path)
-	fmt.sbprintf(&sb, `,"now":%d,"agents":[`, diri_now_unix())
+	strings.write_string(&sb, `,"sock":`)
+	json_write_str(&sb, d.sock_path)
+	strings.write_string(&sb, `,"state":`)
+	json_write_str(&sb, d.state_path)
+	strings.write_string(&sb, `,"bind":`)
+	json_write_str(&sb, bind_addr)
+	fmt.sbprintf(
+		&sb,
+		`,"headless":%v,"started_at":%d,"uptime_secs":%d,"now":%d,"sessions":%d,"running_agents":%d,"terminals":%d,"cmd_queue_pending":%d,"cmd_queue_processed":%d,"agents":[`,
+		d.headless,
+		d.started_at,
+		uptime,
+		now,
+		active_sessions,
+		running_agents,
+		dterm_running_count(),
+		len(d.cmd_queue.pending),
+		len(d.cmd_queue.processed_order),
+	)
 	n := 0
 	for &j in d.jobs {
 		if j.exited do continue
