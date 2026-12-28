@@ -211,6 +211,105 @@ linux_opened_window :: proc(wins: []Cua_Window_Info, started: i32, before: map[u
 	}
 }
 
+linux_window_owner :: proc(wins: []Cua_Window_Info, wid: u32) -> (pid: i32, name: string) {
+	for &w in wins do if w.window_id == wid do return w.pid, cstr_buf_to_string(w.app_name[:])
+	return 0, ""
+}
+
+// ── An open, watched by window (Linux) ──────────────────────────────────────
+// What opens can be another window of the app the person is in, and the person can have several
+// windows of one app, so a process id says neither what took the focus nor where to put it back.
+
+Open_Watch_Ops :: struct {
+	front:        proc() -> u32, // 0 where the desktop doesn't say
+	focus:        proc(wid: u32) -> bool,
+	owns:         proc(w: ^Cua_Window_Info, started: i32) -> bool, // the opened app's window
+	person_chose: proc(wid: u32) -> bool,
+}
+
+Open_Watch :: struct {
+	ops:      Open_Watch_Ops,
+	before:   map[u32]bool, // the windows there were
+	file:     string,
+	started:  i32,
+	prior:    u32, // the person's window, 0 when this desktop can't be watched by window
+	front:    u32,
+	taker:    u32, // the last window that took the focus
+	pending:  bool, // and it hasn't left the front since
+	tries:    int,
+	restored: bool,
+	app:      string, // the taker's
+	pid:      i32,
+	left:     u32, // a window in front that may be the person's own doing
+	left_app: string,
+}
+
+when ODIN_OS == .Linux {
+	open_watch_ops_native :: proc() -> Open_Watch_Ops {
+		return {
+			front = proc() -> u32 { return cua_linux_front_window() },
+			focus = proc(wid: u32) -> bool { return cua_linux_focus_window(wid) },
+			owns = proc(w: ^Cua_Window_Info, started: i32) -> bool {
+				return cua_linux_opened_app_owns(w.pid, cstring(&w.app_name[0]), started)
+			},
+			person_chose = proc(wid: u32) -> bool { return cua_linux_person_chose(wid) },
+		}
+	}
+}
+
+// Looks once at what is in front. `wins` was listed just before.
+open_watch_step :: proc(w: ^Open_Watch, wins: []Cua_Window_Info, allocator := context.temp_allocator) {
+	if w.prior == 0 do return
+	w.front = w.ops.front()
+	if w.front == 0 do return
+	if w.pending {
+		if w.front == w.taker {
+			// Some apps ask for the focus twice.
+			if w.tries < 3 {
+				w.tries += 1
+				w.restored = w.ops.focus(w.prior)
+			}
+			return
+		}
+		w.pending = false
+	}
+	if w.front == w.prior do return
+	for &win in wins {
+		if win.window_id != w.front do continue
+		fresh := w.front not_in w.before
+		opened := w.ops.owns(&win, w.started) || window_matches_prefer_title(cstr_buf_to_string(win.title[:]), w.file)
+		if opened && ((fresh && w.front != w.taker) || !w.ops.person_chose(w.front)) {
+			w.taker, w.pending, w.tries = w.front, true, 1
+			w.app, w.pid = strings.clone(cstr_buf_to_string(win.app_name[:]), allocator), win.pid
+			w.restored = w.ops.focus(w.prior)
+			return
+		}
+		if (opened || fresh) && w.front != w.left {
+			w.left, w.left_app = w.front, strings.clone(cstr_buf_to_string(win.app_name[:]), allocator)
+		}
+		// The person went there, and from now on that is the window to put back. A new one can still
+		// turn out to be what was opened, when its title comes.
+		if opened || !fresh do w.prior = w.front
+		return
+	}
+}
+
+open_watch_report :: proc(w: ^Open_Watch, prior_pid: i32, prior_app: string, allocator := context.temp_allocator) -> (rep: Focus_Report) {
+	rep.taken = w.taker != 0
+	rep.restored = rep.taken && w.restored && !w.pending
+	if w.left != 0 && w.front == w.left {
+		rep.note = fmt.aprintf("%s came to the front during open and was left there, as it may be the person's own doing.", w.left_app, allocator = allocator)
+	} else if rep.taken {
+		back := w.pid == prior_pid ? "the window the person was in" : prior_app
+		if rep.restored {
+			rep.note = fmt.aprintf("%s came to the front during open; %s was put back in front.", w.app, back, allocator = allocator)
+		} else {
+			rep.note = fmt.aprintf("%s came to the front during open and %s could not be put back in front.", w.app, back, allocator = allocator)
+		}
+	}
+	return
+}
+
 select_best_app_window :: proc(wins: []Cua_Window_Info, pid: i32, prefer_title := "") -> (wid: u32, is_mirror: bool) {
 	w, m, _ := select_best_app_window_ex(wins, pid, prefer_title)
 	return w, m
@@ -446,7 +545,15 @@ open_target :: proc(
 	}
 
 	before := focus_frontmost()
-	watch: u64 = !foreground ? cua_hal_focus_watch_begin(before, 0) : 0
+	by_window: Open_Watch
+	when ODIN_OS == .Linux {
+		if !foreground && len(before_wids) > 0 {
+			cua_linux_open_begins()
+			by_window = {ops = open_watch_ops_native(), before = before_wids, file = open_file_prefer_title(url)}
+			by_window.prior = by_window.ops.front()
+		}
+	}
+	watch: u64 = !foreground && by_window.prior == 0 ? cua_hal_focus_watch_begin(before, 0) : 0
 	r := cua_hal_open(
 		strings.clone_to_cstring(url, context.temp_allocator),
 		strings.clone_to_cstring(app, context.temp_allocator),
@@ -462,6 +569,8 @@ open_target :: proc(
 	}
 	rep.ok = true
 	rep.pid = r.pid
+	by_window.started = r.pid
+	front_pid := r.pid // whose window may come to the front
 	cold := !(r.pid in before_pids)
 	cua_hal_focus_watch_target(watch, r.pid, 6_000) // longer than the wait for a window below
 	rep.app = strings.clone(cstr_buf_to_string(r.app_name[:]), allocator)
@@ -476,9 +585,12 @@ open_target :: proc(
 		new_doc_attempts := 0
 		t_wait := time.tick_now()
 		win_buf: [128]Cua_Window_Info
+		opened_wid: u32
+		n: i32
 		wait_loop: for {
 			elapsed := time.duration_milliseconds(time.tick_since(t_wait))
-			n := cua_hal_list_windows(&win_buf[0], i32(len(win_buf)))
+			n = cua_hal_list_windows(&win_buf[0], i32(len(win_buf)))
+			open_watch_step(&by_window, win_buf[:n])
 			if new_document && len(url) == 0 {
 				dec, doc_wid, is_new := decide_new_document_action(
 					win_buf[:n], r.pid, before_wids, cold, elapsed, new_doc_attempts,
@@ -506,6 +618,7 @@ open_target :: proc(
 			if !new_document && found_wid > 0 && (len(prefer_title) == 0 || matched_title || elapsed >= 2500) {
 				pref := is_mirror ? "mirror" : "win"
 				rep.surface = fmt.aprintf("%s:%d", pref, found_wid, allocator = allocator)
+				opened_wid = found_wid
 				if !is_mirror && !(found_wid in before_wids) {
 					reg.agent_opened_windows[found_wid] = true
 				}
@@ -529,6 +642,7 @@ open_target :: proc(
 				if new_document && found_wid > 0 {
 					pref := is_mirror ? "mirror" : "win"
 					rep.surface = fmt.aprintf("%s:%d", pref, found_wid, allocator = allocator)
+					opened_wid = found_wid
 					if !is_mirror && !(found_wid in before_wids) {
 						reg.agent_opened_windows[found_wid] = true
 					}
@@ -536,6 +650,25 @@ open_target :: proc(
 				break
 			}
 			time.sleep(15 * time.Millisecond)
+		}
+		when ODIN_OS == .Linux {
+			// `xdg-open` and an app's second start hand over to another process and end.
+			// That one takes the focus, and it has the name to report.
+			if pid, name := linux_window_owner(win_buf[:n], opened_wid); pid > 0 {
+				rep.pid = pid
+				if len(app) == 0 && len(name) > 0 do rep.app = strings.clone(name, allocator)
+				if opened_wid not_in before_wids { // one that was there may be in front by the person's choice
+					front_pid = pid
+					cua_hal_focus_watch_target(watch, pid, 6_000)
+				}
+			}
+			// The focus can come a little after the window.
+			for t := time.tick_now(); by_window.prior != 0; {
+				n = cua_hal_list_windows(&win_buf[0], i32(len(win_buf)))
+				open_watch_step(&by_window, win_buf[:n])
+				if time.duration_milliseconds(time.tick_since(t)) >= 200 do break
+				time.sleep(15 * time.Millisecond)
+			}
 		}
 	}
 
@@ -553,7 +686,8 @@ open_target :: proc(
 	when ODIN_OS == .Darwin {
 		if watch == 0 do fr = focus_guard_after(before, r.pid, "open", 200, allocator) // else the watch stays on
 	} else {
-		fr = focus_guard_after(before, r.pid, "open", 200, allocator)
+		if by_window.prior != 0 do fr = open_watch_report(&by_window, before, focus_native_app_name(before), allocator)
+		else do fr = focus_guard_after(before, front_pid, "open", 200, allocator)
 	}
 	if !fr.taken && watch_taken {
 		fr.taken = true

@@ -228,8 +228,10 @@ static int app_argv(const DeskApp *a, const char *target, char *buf, size_t cap,
 // The classes a window of the last opened app can have, folded, each between semicolons.
 static _Thread_local char g_app_classes[1024];
 // Whether a window belongs to it: apps start through wrappers and hand over to a running copy, so
-// the process that was started is often not the one with the window.
+// the process that was started is often not the one with the window. app_start gives it a session of
+// its own, which what it started keeps after it has ended.
 bool cua_linux_opened_app_owns(int32_t pid, const char *app_class, int32_t started) {
+    if (pid > 1 && started > 1 && getsid(pid) == started) return true;
     for (int hop = 0, at = pid; at > 1 && started > 1 && hop < 12; hop++, at = cua_hal_parent_pid(at))
         if (at == started) return true;
     char low[256];

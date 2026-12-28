@@ -560,9 +560,82 @@ test_linux_opened_window_is_never_a_stranger :: proc(t: ^testing.T) {
 		}
 		check(t, wins[:2], before, 5000, "report.pdf", 0, false) // window 8 is the person's
 		check(t, wins, before, 10, "report.pdf", 9, true) // no need to wait
+		wins[2].pid = 4242 // and the focus is taken back from its app, not from what started it
+		owner, name := linux_window_owner(wins, 9)
+		testing.expect_value(t, owner, 4242)
+		testing.expect_value(t, name, "someapp")
 		check(t, wins, before, 5000, "", 0, false)
 		wins[0] = named(7, "report.pdf") // opened in a window that was there
 		check(t, wins[:2], before, 10, "report.pdf", 0, false)
 		check(t, wins[:2], before, 1300, "report.pdf", 7, true)
+	}
+}
+
+// The whole of cua_open on a stand-in Hyprland. It changes the environment, so the tests run one at a
+// time there (build.sh).
+when ODIN_OS == .Linux {
+	@(test)
+	test_linux_open_gives_the_focus_back :: proc(t: ^testing.T) {
+		dir := fmt.tprintf("/tmp/diri-cua-open-%d", os.get_pid())
+		_ = os.make_directory(dir)
+		apps := fmt.tprintf("%s/applications", dir)
+		_ = os.make_directory(apps)
+		defer os.remove_all(dir)
+		put :: proc(dir, name, text: string) {
+			path := fmt.tprintf("%s/%s", dir, name)
+			_ = os.write_entire_file(path, transmute([]u8)text)
+			_ = os.chmod(path, os.perm(0o755))
+		}
+		names := []string{"PATH", "WAYLAND_DISPLAY", "DISPLAY", "XDG_RUNTIME_DIR", "HYPRLAND_INSTANCE_SIGNATURE", "XDG_CURRENT_DESKTOP",
+			"DESKTOP_SESSION", "NIRI_SOCKET", "SWAYSOCK", "UMBRIEL_SOCKET", "KDE_FULL_SESSION", "XDG_DATA_HOME", "XDG_DATA_DIRS"}
+		old := make([]string, len(names), context.temp_allocator)
+		for name, i in names {
+			old[i] = os.get_env(name, context.temp_allocator)
+			_ = os.unset_env(name)
+		}
+		defer for name, i in names {
+			if len(old[i]) > 0 do _ = os.set_env(name, old[i])
+			else do _ = os.unset_env(name)
+		}
+		_ = os.set_env("PATH", dir)
+		_ = os.set_env("WAYLAND_DISPLAY", "missing")
+		_ = os.set_env("XDG_RUNTIME_DIR", dir)
+		_ = os.set_env("HYPRLAND_INSTANCE_SIGNATURE", "fixture")
+		_ = os.set_env("XDG_DATA_HOME", dir)
+		_ = os.set_env("XDG_DATA_DIRS", dir)
+
+		put(apps, "org.test.files.desktop", "[Desktop Entry]\nType=Application\nName=Files\nExec=files %U\nStartupWMClass=files\n")
+		put(dir, "xdg-mime", "#!/bin/sh\n[ \"$2\" = filetype ] && echo inode/directory || echo org.test.files.desktop\n")
+		put(dir, "xdg-open", fmt.tprintf("#!/bin/sh\necho 1 > %s/opened\necho 0xc3 > %s/front\n", dir, dir))
+		put(dir, "hyprctl", strings.concatenate({"#!/bin/sh\nD=", dir, `
+read front < $D/front; read opened < $D/opened; read pid < $D/pid
+new=
+[ "$opened" = 1 ] && new=",{\"address\":\"0xc3\",\"class\":\"files\",\"title\":\"Photos\",\"at\":[0,0],\"size\":[400,300],\"pid\":$pid,\"workspace\":{\"id\":1}}"
+case "$1" in
+ clients) echo "[{\"address\":\"0xa1\",\"class\":\"web\",\"title\":\"News\",\"at\":[0,0],\"size\":[400,300],\"pid\":999990,\"workspace\":{\"id\":2}},{\"address\":\"0xb2\",\"class\":\"web\",\"title\":\"Mail\",\"at\":[0,0],\"size\":[400,300],\"pid\":999990,\"workspace\":{\"id\":1}}$new]" ;;
+ monitors) echo '[{"activeWorkspace":{"id":1}}]' ;;
+ activewindow) p=999990; [ "$front" = 0xc3 ] && p=$pid; echo "{\"address\":\"$front\",\"pid\":$p}" ;;
+ cursorpos) echo '{"x":1,"y":1}' ;;
+ getoption) echo '{"int":0}' ;;
+ dispatch) case "$2" in 'focuswindow address:'*) echo "${2#*address:}" > $D/front; echo ok ;; *) exit 1 ;; esac ;;
+esac
+`}, context.temp_allocator))
+
+		// Another app's window, then one of the app the person is in. Each time they are in the second
+		// of two windows of one process.
+		for pid in ([]i32{999991, 999990}) {
+			put(dir, "opened", "0\n")
+			put(dir, "front", "0xb2\n")
+			put(dir, "pid", fmt.tprintf("%d\n", pid))
+			reg: Surface_Registry
+			reg.agent_opened_windows = make(map[u32]bool, context.temp_allocator)
+			rep := open_target(&reg, dir, "", false, context.temp_allocator)
+			testing.expect(t, rep.ok, rep.error)
+			front, _ := os.read_entire_file(fmt.tprintf("%s/front", dir), context.temp_allocator)
+			testing.expect_value(t, strings.trim_space(string(front)), "0xb2")
+			testing.expect_value(t, rep.pid, pid)
+			testing.expect_value(t, rep.app, "files")
+			testing.expect(t, strings.has_prefix(rep.foreground, "files came to the front during open;") && strings.contains(rep.foreground, "put back in front"), rep.foreground)
+		}
 	}
 }

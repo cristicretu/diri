@@ -214,6 +214,7 @@ static void test_niri_parser_and_cli(const char *stub_dir) {
     CHECK(ln == 2, "cua_hal_list_windows dispatches niri stub");
     CHECK(cua_hal_frontmost_pid() == 1001, "niri focused-window pid");
     CHECK(cua_hal_activate_pid(1002), "niri focus-window action");
+    CHECK(cua_linux_front_window() == 41 && cua_linux_focus_window(42), "niri focus by window");
 
     uint8_t *jpg = NULL;
     int32_t cw = 0, ch = 0;
@@ -343,6 +344,7 @@ static void test_kwin_cli_flow(const char *stub_dir) {
           "KWin kdotool window listing works");
     CHECK(cua_hal_frontmost_pid() == 5150, "KWin kdotool active pid works");
     CHECK(cua_hal_activate_pid(5150), "KWin kdotool windowactivate works");
+    CHECK(cua_linux_focus_window(wins[0].window_id), "KWin focus by window");
 
     uint8_t *jpg = NULL;
     int32_t cw = 0, ch = 0;
@@ -354,6 +356,100 @@ static void test_kwin_cli_flow(const char *stub_dir) {
     CHECK(cua_hal_close_window_or_app(0, wins[0].window_id, false, err, (int32_t)sizeof(err)), "KWin windowclose works");
 
     if (saved_path[0]) setenv("PATH", saved_path, 1);
+}
+
+// An app that hands its window over and ends leaves it in the session it was started in.
+static void test_opened_app_session(void) {
+    int fds[2];
+    CHECK(pipe(fds) == 0, "pipe");
+    g_app_classes[0] = 0;
+    pid_t started = fork();
+    if (started == 0) {
+        setsid();
+        pid_t window = fork();
+        if (window == 0) {
+            close(fds[0]);
+            close(fds[1]);
+            pause();
+            _exit(0);
+        }
+        if (write(fds[1], &window, sizeof(window)) != (ssize_t)sizeof(window)) _exit(1);
+        _exit(0);
+    }
+    pid_t window = 0;
+    CHECK(read(fds[0], &window, sizeof(window)) == (ssize_t)sizeof(window) && window > 0, "window process");
+    waitpid(started, NULL, 0);
+    close(fds[0]);
+    close(fds[1]);
+    CHECK(cua_linux_opened_app_owns(window, "unknown", started), "still the opened app's after its starter ended");
+    CHECK(!cua_linux_opened_app_owns(getpid(), "unknown", started), "a stranger's window is not");
+    if (window > 0) kill(window, SIGKILL);
+}
+
+// Two windows of one process: the focus goes to the one asked for, not to the first.
+static void test_focus_by_window(const char *dir) {
+    char saved[4096], old_cwd[1024];
+    copy_str(saved, sizeof(saved), getenv("PATH"));
+    CHECK(getcwd(old_cwd, sizeof(old_cwd)) && chdir(dir) == 0, "stub folder");
+    clear_desktop_env();
+    setenv("PATH", dir, 1);
+    setenv("WAYLAND_DISPLAY", "missing", 1);
+    setenv("XDG_RUNTIME_DIR", dir, 1);
+    setenv("HYPRLAND_INSTANCE_SIGNATURE", "fixture", 1);
+    write_stub_script(dir, "hyprctl",
+        "read front < front; read raises < raises; read pointer < pointer\n"
+        "case \"$1\" in\n"
+        " clients) echo '[{\"address\":\"0xa1\",\"at\":[0,0],\"size\":[400,300],\"pid\":32,\"workspace\":{\"id\":1}},"
+        "{\"address\":\"0xb2\",\"at\":[400,0],\"size\":[400,300],\"pid\":32,\"workspace\":{\"id\":1}}]' ;;\n"
+        " monitors) echo '[{\"activeWorkspace\":{\"id\":1}}]' ;;\n"
+        " activewindow) echo \"{\\\"address\\\":\\\"$front\\\",\\\"pid\\\":32}\" ;;\n"
+        " cursorpos) echo \"$pointer\" ;;\n"
+        " getoption) echo \"{\\\"int\\\":$raises}\" ;;\n"
+        " dispatch) case \"$2\" in 'focuswindow address:'*) echo \"${2#*address:}\" > front; echo ok ;; *) exit 1 ;; esac ;;\n"
+        "esac\n");
+#define STUB(name, value) do { FILE *sf = fopen(name, "w"); assert(sf); fputs(value "\n", sf); fclose(sf); } while (0)
+    STUB("front", "0xa1");
+    STUB("raises", "0");
+    STUB("pointer", "{\"x\":10,\"y\":10}");
+    CuaWindowInfo win[4];
+    CHECK(cua_hal_list_windows(win, 4) == 2, "Hyprland windows");
+    CHECK(cua_linux_front_window() == win[0].window_id, "Hyprland front window");
+    CHECK(cua_linux_focus_window(win[1].window_id) && cua_linux_front_window() == win[1].window_id, "Hyprland second window of one app");
+    cua_linux_open_begins();
+    CHECK(cua_linux_person_chose(win[1].window_id), "an app can't raise its window there by default");
+    STUB("raises", "1");
+    CHECK(!cua_linux_person_chose(win[1].window_id), "raised without the pointer");
+    STUB("pointer", "{\"x\":600,\"y\":150}");
+    CHECK(!cua_linux_person_chose(win[1].window_id), "the desktop moved the pointer to its middle");
+    STUB("pointer", "{\"x\":700,\"y\":100}");
+    CHECK(cua_linux_person_chose(win[1].window_id), "the pointer went to it");
+    CHECK(!cua_linux_person_chose(win[0].window_id), "the pointer went to another window");
+
+    clear_desktop_env();
+    setenv("DISPLAY", ":99", 1);
+    write_stub_script(dir, "xwininfo",
+        "echo 'xwininfo: Window id: 0x2 \"Mail\"'; echo 'Absolute upper-left X:  400'; echo 'Absolute upper-left Y:  0'\n"
+        "echo 'Width: 400'; echo 'Height: 300'\n");
+    write_stub_script(dir, "xdotool",
+        "read front < front; read pointer < pointer\n"
+        "case \"$1\" in\n"
+        " getactivewindow) echo \"$front\" ;;\n"
+        " windowactivate) echo \"$2\" > front ;;\n"
+        " getwindowpid) echo 32 ;;\n"
+        " getmouselocation) echo \"X=$pointer\"; echo Y=100; echo SCREEN=0 ;;\n"
+        "esac\n");
+    STUB("front", "7001");
+    STUB("pointer", "10");
+    CHECK(cua_linux_front_window() == 7001, "X11 front window");
+    CHECK(cua_linux_focus_window(7002) && cua_linux_front_window() == 7002, "X11 window by id");
+    cua_linux_open_begins();
+    CHECK(!cua_linux_person_chose(7002), "X11 raised without the pointer");
+    STUB("pointer", "700");
+    CHECK(cua_linux_person_chose(7002), "X11 the pointer went to it");
+#undef STUB
+    CHECK(chdir(old_cwd) == 0, "back");
+    clear_desktop_env();
+    setenv("PATH", saved, 1);
 }
 
 static void test_wayland(const char *dir) {
@@ -579,6 +675,8 @@ int main(void) {
     test_kwin_cli_flow(stub_dir);
 
     test_wayland(stub_dir);
+    test_focus_by_window(stub_dir);
+    test_opened_app_session();
     rm_tree_shallow(stub_dir);
 
     test_apps_by_name();
