@@ -180,6 +180,7 @@
             fileset = lib.fileset.unions [
               ./LICENSE
               ./NOTICE
+              ./diri-odin/assets/fonts
               ./diri-odin/assets/icon.png
               ./diri-odin/build_linux.sh
               ./diri-odin/cua
