@@ -18,6 +18,7 @@
 #include <arpa/inet.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <locale.h>
 #include <ifaddrs.h>
 #include <net/if.h>
 #include <arpa/inet.h>
@@ -1022,6 +1023,32 @@ void diri_term_size(int32_t *out_cols, int32_t *out_rows) {
     }
 }
 
+// The character set a terminal's programs get when nothing else names one. An app opened from the
+// Dock or Finder has no LANG, LC_ALL or LC_CTYPE, so a shell started from it runs in the "C" locale:
+// zsh shows a typed "é" as <00e9>, ls prints "caf?.txt". Terminal.app and iTerm fill one in; so do we,
+// but only the character set (LC_CTYPE), never the language, and only when none of the three is set.
+// Chosen in the parent, before fork: newlocale may allocate. NULL = leave the environment alone.
+static const char *pty_fallback_ctype(void) {
+    const char *keys[] = {"LC_ALL", "LC_CTYPE", "LANG"};
+    for (int i = 0; i < 3; i++) {
+        const char *v = getenv(keys[i]);
+        if (v && v[0]) return NULL;
+    }
+#if defined(__APPLE__)
+    return "en_US.UTF-8"; // always installed; plain "UTF-8" breaks on Linux hosts reached over ssh (SendEnv LC_*)
+#else
+    static const char *names[] = {"C.UTF-8", "en_US.UTF-8"};
+    for (int i = 0; i < 2; i++) {
+        locale_t l = newlocale(LC_CTYPE_MASK, names[i], (locale_t)0);
+        if (l) {
+            freelocale(l);
+            return names[i];
+        }
+    }
+    return NULL; // none installed: setting one would only make every program warn about it
+#endif
+}
+
 // ── Native macOS Interactive PTY Spawner (for TUI Agents & Shells!) ──────────
 // Direct argv exec (NEVER shell concatenation!), proper setsid/TIOCSCTTY,
 // xterm-256color + truecolor + CLAUDE_CODE_NO_FLICKER=1!
@@ -1039,6 +1066,7 @@ int32_t diri_pty_spawn(
     ws.ws_col = (unsigned short)(cols > 10 ? cols : 80);
     ws.ws_row = (unsigned short)(rows > 4 ? rows : 24);
 
+    const char *ctype = pty_fallback_ctype();
     int master_fd = -1, slave_fd = -1;
     if (openpty(&master_fd, &slave_fd, NULL, NULL, &ws) != 0) {
         return -1;
@@ -1068,6 +1096,7 @@ int32_t diri_pty_spawn(
         setenv("COLORTERM", "truecolor", 1);
         setenv("TERM_PROGRAM", "Diri", 1);
         setenv("CLAUDE_CODE_NO_FLICKER", "1", 1);
+        if (ctype) setenv("LC_CTYPE", ctype, 1);
         // Ensure Homebrew / user local bins are always in PATH for claude/codex/pi/agy/opencode
         const char *cur_path = getenv("PATH");
         char new_path[4096];

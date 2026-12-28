@@ -195,7 +195,34 @@ merge_env :: proc(base, over: []string) -> []string {
 			if !has do append(&out, strings.concatenate({k, "=", v}, context.temp_allocator))
 		}
 	}
+	if ctype := fallback_ctype(out[:]); len(ctype) > 0 do append(&out, strings.concatenate({"LC_CTYPE=", ctype}, context.temp_allocator))
 	return out[:]
+}
+
+// A host whose login shell names no locale (a bare container, an sshd that takes no LANG from a Mac
+// app opened from the Dock) runs every program in the "C" character set, and non-ASCII text shows as
+// escapes. Fill in only the character set, only when LC_ALL, LC_CTYPE and LANG are all unset, and
+// only with a locale the host has: one it lacks makes every program warn. "" = leave it alone.
+fallback_ctype :: proc(env: []string) -> string {
+	for kv in env {
+		eq := strings.index_byte(kv, '=')
+		if eq < 0 || eq == len(kv) - 1 do continue
+		switch kv[:eq] {
+		case "LC_ALL", "LC_CTYPE", "LANG": return ""
+		}
+	}
+	when ODIN_OS == .Darwin {
+		return "en_US.UTF-8"
+	} else when ODIN_OS == .Linux {
+		// The helper is static musl, so asking its own libc proves nothing about the host's glibc;
+		// the compiled locale's folder does. (musl hosts are UTF-8 with any name, and have no folder.)
+		for dir in ([]string{"C.utf8", "C.UTF-8"}) {
+			if os.exists(strings.concatenate({"/usr/lib/locale/", dir}, context.temp_allocator)) do return "C.UTF-8"
+		}
+		return ""
+	} else {
+		return ""
+	}
 }
 
 serve_spawned :: proc(s: ^Serve, req: u32, sid: string, err: string) {
