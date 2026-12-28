@@ -35,6 +35,15 @@ final class TerminalSession {
     private(set) var cols = 0
     private(set) var rows = 0
 
+    /// A sign-in link on the screen that has not been opened yet.
+    private(set) var signIn: SignInPage?
+    /// Opens a page a program asked for.
+    @ObservationIgnored var onPage: ((URL) -> Void)?
+    @ObservationIgnored private var lastPage: Int64 = 0
+    @ObservationIgnored private var opened: Set<URL> = []
+    @ObservationIgnored private var openedAt = Date.distantPast
+    @ObservationIgnored private var looking: Task<Void, Never>?
+
     @ObservationIgnored private(set) var buffer = TerminalBuffer()
     /// The view's repaint hook. Called on the main actor, coalesced per change.
     @ObservationIgnored var onChange: ((TerminalBuffer.Change) -> Void)?
@@ -116,6 +125,36 @@ final class TerminalSession {
             }
         case .exit:
             exited = true
+            signIn = nil
+        case let .open(page):
+            guard page.id > lastPage else { return }
+            lastPage = page.id
+            // The program usually prints a link for the same sign-in: one is enough.
+            openedAt = .now
+            signIn = nil
+            onPage?(page.url)
+        }
+    }
+
+    /// A link was opened, from the screen or the button.
+    func noteOpened(_ url: URL) {
+        opened.insert(url)
+        if signIn?.url == url { signIn = nil }
+    }
+
+    /// The newest sign-in link on the screen, once the screen settles.
+    private func lookForSignIn() {
+        guard looking == nil else { return }
+        looking = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(250))
+            guard let self else { return }
+            looking = nil
+            let lines = buffer.screen
+            guard lines.contains(where: { $0.text.contains("http") }) else { if signIn != nil { signIn = nil }; return }
+            let pages = TerminalLinks.find(in: 0 ..< lines.count, cols: buffer.cols) { lines[$0] }.compactMap { SignInPage($0.url) }
+            if Date.now.timeIntervalSince(openedAt) < 5 { opened.formUnion(pages.map(\.url)) }
+            let next = pages.last.flatMap { opened.contains($0.url) ? nil : $0 }
+            if next != signIn { signIn = next }
         }
     }
 
@@ -125,6 +164,7 @@ final class TerminalSession {
         if cols != buffer.cols { cols = buffer.cols }
         if rows != buffer.rows { rows = buffer.rows }
         guard !change.isEmpty else { return }
+        if !exited { lookForSignIn() }
         onChange?(change)
     }
 

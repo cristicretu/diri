@@ -60,6 +60,7 @@ struct TerminalHost: UIViewRepresentable {
     var insets: EdgeInsets
     var onCommand: (TerminalView.Command) -> Void = { _ in }
     var onFocus: (Bool) -> Void = { _ in }
+    var onLink: (URL, UIView) -> Void = { _, _ in }
 
     func makeUIView(context: Context) -> TerminalContainer {
         TerminalContainer()
@@ -70,6 +71,9 @@ struct TerminalHost: UIViewRepresentable {
         container.host(view)
         view.onCommand = onCommand
         view.onFocus = onFocus
+        let open: (URL) -> Void = { [weak view, onLink] url in if let view { onLink(url, view) } }
+        view.onLink = open
+        session.onPage = open
         view.chromeInsets = UIEdgeInsets(top: insets.top, left: insets.leading, bottom: insets.bottom, right: insets.trailing)
     }
 

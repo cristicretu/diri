@@ -6,12 +6,16 @@ Tailscale address, Diri 1.0's port or its files. `--serve` sets up the same scen
 driving the real iOS app in a simulator.
 
 usage: phone_e2e.py BIN_A BIN_B [--only NAME] [--root DIR] [--serve] [--port N]
+       phone_e2e.py BIN_A BIN_B --serve-login HOST   HOST: an address of this computer other than localhost
 """
 
 import base64
+import html
 import http.client
+import http.server
 import json
 import os
+import re
 import secrets
 import shutil
 import signal
@@ -962,12 +966,12 @@ def free_port():
     return port
 
 
-def tunnel(env, sid, port, request, token=None):
+def tunnel(env, sid, port, request, token=None, route="preview"):
     """One preview tunnel: the upgrade, then `request` as raw bytes; returns the reply head and all
     the bytes after it (the server closes: http.server speaks HTTP/1.0)."""
     s = socket.create_connection(("127.0.0.1", env.port), timeout=10)
-    s.sendall(("GET /api/session/%s/preview/%d HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Diri-Token: %s\r\nUpgrade: diri-preview\r\nConnection: Upgrade\r\n\r\n"
-               % (sid, port, token or env.token)).encode())
+    s.sendall(("GET /api/session/%s/%s/%d HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Diri-Token: %s\r\nUpgrade: diri-preview\r\nConnection: Upgrade\r\n\r\n"
+               % (sid, route, port, token or env.token)).encode())
     buf = b""
     while b"\r\n\r\n" not in buf:
         b = s.recv(4096)
@@ -1053,7 +1057,76 @@ def t_preview(env):
     assert st in (403, 502), (st, body)
 
 
-TESTS = [t_auth, t_missing, t_terminal, t_chat, t_asks, t_places, t_note, t_newnote, t_icons, t_folders, t_staleicon, t_model, t_handoff, t_hostile, t_slow, t_settings, t_mac, t_d1, t_host, t_nohelper, t_idle, t_preview]
+# A tool that signs in through the browser: it opens the page with $BROWSER, then takes exactly one
+# request on localhost, the way `gcloud auth login` does.
+SIGNIN = r'''#!/usr/bin/env python3
+import http.server, os, subprocess, sys, urllib.parse
+class H(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        q = dict(urllib.parse.parse_qsl(urllib.parse.urlsplit(self.path).query))
+        self.send_response(200); self.send_header("Content-Type", "text/html"); self.end_headers()
+        self.wfile.write(b"<title>Signed in</title>You can close this page.")
+        ok = q.get("state") == "st4te"
+        print("signed in with", q["code"]) if ok else print("failed", self.path)
+    def log_message(self, *a): pass
+s = http.server.HTTPServer(("127.0.0.1", int(os.environ.get("PORT", "0"))), H)
+url = os.environ.get("SIGNIN_AT", "https://auth.example/authorize") + "?client_id=x&redirect_uri=" + urllib.parse.quote("http://localhost:%d/callback" % int(os.environ.get("SAY_PORT", s.server_port)), safe="") + "&state=st4te"
+print("If the browser didn't open, visit:"); print(url, flush=True)
+subprocess.run([os.environ["BROWSER"], "--no-fallback", url], check=True)  # never this computer's own browser
+if "SAY_PORT" in os.environ: print("test: https://auth.example/?redirect_uri=http://localhost:%d" % s.server_port)  # so that Diri knows this port too
+print("waiting", flush=True)
+s.handle_request()
+'''
+
+
+def t_login(env):
+    env.up()
+    p = env.phone
+    tool = os.path.join(env.home, ".local", "bin", "signin")
+    open(tool, "w").write(SIGNIN)
+    os.chmod(tool, 0o755)
+    assert "login" in p("GET", "/api/health")["features"]
+    sid = env.spawn(kind="shell")["id"]
+    screen = lambda: p("GET", "/api/session/%s/screen" % sid)["text"]
+    until(lambda: "$" in screen(), what="the prompt")
+    n = [0]
+
+    def type_(text):
+        n[0] += 1
+        p("POST", "/api/session/%s/input" % sid, {"data": b64(text), "id": "k%d" % n[0]})
+
+    st = p.stream("/api/session/%s/stream?pages=1" % sid)
+    until(lambda: st.of("snapshot"), what="snapshot")
+    type_("signin\r")
+    page = until(lambda: st.of("open"), what="the page on the phone")[0]
+    assert page["url"].startswith("https://auth.example/authorize?") and page["id"] > 0, page
+    port = int(urllib.parse.urlsplit(dict(urllib.parse.parse_qsl(urllib.parse.urlsplit(page["url"]).query))["redirect_uri"]).port)
+    until(lambda: "waiting" in screen(), what="the tool waiting")
+    t0 = time.time()
+    code, _, body = tunnel(env, sid, port, b"GET /callback?code=c0de&state=st4te HTTP/1.1\r\nHost: localhost\r\n\r\n", route="login")
+    took = time.time() - t0
+    assert code == 200 and b"Signed in" in body, (code, body)
+    until(lambda: "signed in with c0de" in screen(), what="the tool signed in")
+    assert len(st.of("open")) == 1
+    # A port no process of the session waits on, the gateway's own, a bad token.
+    for bad, tok, want in ((free_port(), None, 403), (env.port, None, 403), (port, "0" * 64, 401)):
+        code, _, _ = tunnel(env, sid, bad, b"GET / HTTP/1.1\r\n\r\n", token=tok, route="login")
+        assert code == want, (bad, code, want)
+    st.close()
+    # The app looks for dev servers as soon as the title changes. The tool takes one request, so that
+    # look must not be it: here all Diri has to go on is the link on the screen, as with gcloud.
+    type_("clear; BROWSER=true signin\r")
+    until(lambda: "client_id" in screen(), what="the link")
+    for _ in range(2): assert p("GET", "/api/session/%s/preview" % sid)["servers"] == [], "a sign-in offered as a page"
+    link = re.sub(r"\s", "", screen())
+    port = int(re.search(r"localhost%3A(\d+)%2F", link).group(1))
+    code, _, body = tunnel(env, sid, port, b"GET /callback?code=c1de&state=st4te HTTP/1.1\r\nHost: localhost\r\n\r\n", route="login")
+    assert code == 200 and b"Signed in" in body, (code, body)
+    until(lambda: "signed in with c1de" in screen(), what="the tool signed in after a look at the servers")
+    return "answer back in %d ms" % (took * 1000)
+
+
+TESTS = [t_login, t_auth, t_missing, t_terminal, t_chat, t_asks, t_places, t_note, t_newnote, t_icons, t_folders, t_staleicon, t_model, t_handoff, t_hostile, t_slow, t_settings, t_mac, t_d1, t_host, t_nohelper, t_idle, t_preview]
 
 
 def serve(env):
@@ -1074,6 +1147,58 @@ def serve(env):
     signal.sigwait([signal.SIGTERM, signal.SIGINT])
 
 
+def serve_login(env, auth_host):
+    """For DiriPhoneUITests/TerminalSignInTests. A simulator shares this computer's localhost, so a
+    sign-in there could work without the phone's relay. Here the tool says it waits on SAY_PORT and
+    really waits on another port; only the relay's tunnel is led from the one to the other."""
+    say, real, auth_port, front = free_port(), free_port(), free_port(), free_port()
+
+    class Site(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            q = dict(urllib.parse.parse_qsl(urllib.parse.urlsplit(self.path).query))
+            back = q.get("redirect_uri", "") + "?code=c0de&state=" + q.get("state", "")
+            page = '<!doctype html><meta name=viewport content="width=device-width"><title>Example ID</title><body style="font:17px -apple-system;padding:24px"><h2>Allow signin?</h2><a href="%s">Allow</a>' % html.escape(back)
+            self.send_response(200); self.send_header("Content-Type", "text/html"); self.end_headers()
+            self.wfile.write(page.encode())
+
+        def log_message(self, *a): pass
+
+    site = http.server.ThreadingHTTPServer((auth_host, auth_port), Site)
+    threading.Thread(target=site.serve_forever, daemon=True).start()
+
+    def copy(a, b):
+        try:
+            while True:
+                d = a.recv(65536)
+                if not d: break
+                b.sendall(d)
+            b.shutdown(socket.SHUT_WR)
+        except OSError:
+            pass
+
+    def carry(c):
+        d = c.recv(65536).replace(b"/login/%d " % say, b"/login/%d " % real, 1)
+        u = socket.create_connection(("127.0.0.1", env.port))
+        u.sendall(d)
+        threading.Thread(target=copy, args=(c, u), daemon=True).start()
+        copy(u, c)
+
+    def gate():
+        l = socket.create_server(("127.0.0.1", front), backlog=64)
+        while True:
+            threading.Thread(target=carry, args=(l.accept()[0],), daemon=True).start()
+
+    threading.Thread(target=gate, daemon=True).start()
+    env.env.update(PORT=str(real), SAY_PORT=str(say), SIGNIN_AT="http://%s:%d/authorize" % (auth_host, auth_port))
+    env.up()
+    tool = os.path.join(env.home, ".local", "bin", "signin")
+    open(tool, "w").write(SIGNIN)
+    os.chmod(tool, 0o755)
+    sid = env.spawn(kind="shell", title="Sign in")["id"]
+    print(json.dumps({"url": "http://127.0.0.1:%d/?token=%s" % (front, env.token), "session": sid}), flush=True)
+    signal.sigwait([signal.SIGTERM, signal.SIGINT])
+
+
 def main():
     a = sys.argv[1:]
     opt = lambda n, d=None: a[a.index(n) + 1] if n in a else d
@@ -1082,6 +1207,11 @@ def main():
     if "--serve" in a:
         env = Scene(root, "serve", bins, int(opt("--port", "0")))
         try: serve(env)
+        finally: env.stop()
+        return 0
+    if "--serve-login" in a:
+        env = Scene(root, "login", bins)
+        try: serve_login(env, opt("--serve-login"))
         finally: env.stop()
         return 0
     bad = 0
