@@ -560,6 +560,10 @@ test_linux_opened_window_is_never_a_stranger :: proc(t: ^testing.T) {
 		}
 		check(t, wins[:2], before, 5000, "report.pdf", 0, false) // window 8 is the person's
 		check(t, wins, before, 10, "report.pdf", 9, true) // no need to wait
+		wins[2].pid = 4242 // and the focus is taken back from its app, not from what started it
+		owner, name := linux_window_owner(wins, 9)
+		testing.expect_value(t, owner, 4242)
+		testing.expect_value(t, name, "someapp")
 		check(t, wins, before, 5000, "", 0, false)
 		wins[0] = named(7, "report.pdf") // opened in a window that was there
 		check(t, wins[:2], before, 10, "report.pdf", 0, false)

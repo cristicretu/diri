@@ -211,6 +211,11 @@ linux_opened_window :: proc(wins: []Cua_Window_Info, started: i32, before: map[u
 	}
 }
 
+linux_window_owner :: proc(wins: []Cua_Window_Info, wid: u32) -> (pid: i32, name: string) {
+	for &w in wins do if w.window_id == wid do return w.pid, cstr_buf_to_string(w.app_name[:])
+	return 0, ""
+}
+
 select_best_app_window :: proc(wins: []Cua_Window_Info, pid: i32, prefer_title := "") -> (wid: u32, is_mirror: bool) {
 	w, m, _ := select_best_app_window_ex(wins, pid, prefer_title)
 	return w, m
@@ -462,6 +467,7 @@ open_target :: proc(
 	}
 	rep.ok = true
 	rep.pid = r.pid
+	front_pid := r.pid // whose window may come to the front
 	cold := !(r.pid in before_pids)
 	cua_hal_focus_watch_target(watch, r.pid, 6_000) // longer than the wait for a window below
 	rep.app = strings.clone(cstr_buf_to_string(r.app_name[:]), allocator)
@@ -506,6 +512,15 @@ open_target :: proc(
 			if !new_document && found_wid > 0 && (len(prefer_title) == 0 || matched_title || elapsed >= 2500) {
 				pref := is_mirror ? "mirror" : "win"
 				rep.surface = fmt.aprintf("%s:%d", pref, found_wid, allocator = allocator)
+				when ODIN_OS == .Linux {
+					// `xdg-open` and an app's second start hand over to another process and end.
+					// That one takes the focus, and it has the name to report.
+					if pid, name := linux_window_owner(win_buf[:n], found_wid); pid > 0 {
+						front_pid = pid
+						rep.pid = pid
+						if len(app) == 0 && len(name) > 0 do rep.app = strings.clone(name, allocator)
+					}
+				}
 				if !is_mirror && !(found_wid in before_wids) {
 					reg.agent_opened_windows[found_wid] = true
 				}
@@ -553,7 +568,7 @@ open_target :: proc(
 	when ODIN_OS == .Darwin {
 		if watch == 0 do fr = focus_guard_after(before, r.pid, "open", 200, allocator) // else the watch stays on
 	} else {
-		fr = focus_guard_after(before, r.pid, "open", 200, allocator)
+		fr = focus_guard_after(before, front_pid, "open", 200, allocator)
 	}
 	if !fr.taken && watch_taken {
 		fr.taken = true
