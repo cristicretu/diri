@@ -3938,6 +3938,118 @@ bool cua_hal_activate_pid(int32_t pid) {
     return false;
 }
 
+// ── The focus by window ──────────────────────────────────────────────────────
+// One app can have many windows, so its process id can't say which of them the person was in.
+
+static bool linux_run_line(char *const argv[], const char *display, char *out, size_t cap) {
+    uint8_t *buf = NULL;
+    int32_t n = run_argv_io_timeout(argv, display, NULL, 0, 1000, &buf, 8192);
+    if (n > 0 && buf) snprintf(out, cap, "%.*s", (int)n, (const char *)buf);
+    free(buf);
+    return n > 0;
+}
+
+// The window in front, by its id in cua_hal_list_windows. 0 where the desktop doesn't say.
+uint32_t cua_linux_front_window(void) {
+    LinuxRoutes r;
+    linux_detect_routes(&r);
+    char tool[256], out[8192] = {0};
+    if (way_native(r.wm)) {
+        char id[64];
+        way_active(r.wm, id);
+        if (!*id) return 0;
+        return r.wm == LINUX_WM_SWAY ? (uint32_t)strtoul(id, NULL, 10) : hypr_window_id(id);
+    }
+    if (r.wm == LINUX_WM_NIRI && find_in_path("niri", tool, sizeof(tool))) {
+        char *argv[] = { tool, "msg", "-j", "focused-window", NULL };
+        long long id = 0;
+        if (linux_run_line(argv, NULL, out, sizeof(out))) (void)json_find_int(out, out + strlen(out), "id", &id);
+        return id > 0 ? (uint32_t)id : 0;
+    }
+    if (r.wm == LINUX_WM_KWIN && find_in_path("kdotool", tool, sizeof(tool))) {
+        char *argv[] = { tool, "getactivewindow", NULL };
+        if (!linux_run_line(argv, NULL, out, sizeof(out))) return 0;
+        out[strcspn(out, "\r\n")] = 0;
+        return *out ? hypr_window_id(out) : 0; // both make the id from the name in the same way
+    }
+    if (r.wm == LINUX_WM_X11 && find_in_path("xdotool", tool, sizeof(tool))) {
+        char *argv[] = { tool, "getactivewindow", NULL };
+        return linux_run_line(argv, r.x11_display, out, sizeof(out)) ? (uint32_t)strtoul(out, NULL, 10) : 0;
+    }
+    return 0;
+}
+
+bool cua_linux_focus_window(uint32_t window_id) {
+    if (!window_id) return false;
+    LinuxRoutes r;
+    linux_detect_routes(&r);
+    char tool[256], id[32];
+    snprintf(id, sizeof(id), "%u", window_id);
+    if (way_native(r.wm)) {
+        WlWindowEntry e;
+        return way_target(r.wm, 0, window_id, &e) && way_control(r.wm, e.native_handle, false);
+    }
+    if (r.wm == LINUX_WM_NIRI && find_in_path("niri", tool, sizeof(tool))) {
+        char *argv[] = { tool, "msg", "action", "focus-window", "--id", id, NULL };
+        return run_argv_ok(argv, NULL);
+    }
+    if (r.wm == LINUX_WM_KWIN && find_in_path("kdotool", tool, sizeof(tool))) {
+        const WlWindowEntry *e = wl_find_cached(window_id);
+        if (!e || e->wm != LINUX_WM_KWIN) return false;
+        char *argv[] = { tool, "windowactivate", (char *)e->native_handle, NULL };
+        return run_argv_ok(argv, NULL);
+    }
+    if (r.wm == LINUX_WM_X11 && find_in_path("xdotool", tool, sizeof(tool))) {
+        char *argv[] = { tool, "windowactivate", id, NULL };
+        return run_argv_ok(argv, r.x11_display);
+    }
+    return false;
+}
+
+static bool linux_pointer(const LinuxRoutes *r, int *x, int *y) {
+    if (r->wm == LINUX_WM_HYPRLAND) return way_cursor(x, y);
+    char tool[256], out[256] = {0};
+    if (r->wm != LINUX_WM_X11 || !find_in_path("xdotool", tool, sizeof(tool))) return false;
+    char *argv[] = { tool, "getmouselocation", "--shell", NULL };
+    return linux_run_line(argv, r->x11_display, out, sizeof(out)) && sscanf(out, "X=%d Y=%d", x, y) == 2;
+}
+
+static _Thread_local struct {
+    bool known;
+    int x, y;
+} g_open_pointer;
+
+// Before something is opened: where the person's pointer is.
+void cua_linux_open_begins(void) {
+    LinuxRoutes r;
+    linux_detect_routes(&r);
+    g_open_pointer.known = linux_pointer(&r, &g_open_pointer.x, &g_open_pointer.y);
+}
+
+// Whether the person put this window in front, and not its app. By default Hyprland, Sway, niri and
+// KWin don't let an app raise a window that was there. Where one can, the person's pointer went to it.
+// When that can't be told it is the person's, and stays.
+bool cua_linux_person_chose(uint32_t window_id) {
+    LinuxRoutes r;
+    linux_detect_routes(&r);
+    if (r.wm == LINUX_WM_HYPRLAND) {
+        char *option = hypr_request("j/getoption misc:focus_on_activate");
+        bool raises = option && (way_number(option, "int", 0) || way_true(option, "bool"));
+        free(option);
+        if (!raises) return true;
+    } else if (r.wm != LINUX_WM_X11) {
+        return true;
+    }
+    int x, y;
+    CuaWindowInfo w;
+    if (!g_open_pointer.known || !linux_pointer(&r, &x, &y)) return true;
+    if (x == g_open_pointer.x && y == g_open_pointer.y) return false;
+    if (!cua_hal_get_window_info(window_id, &w)) return true;
+    // Hyprland itself moves the pointer to the middle of a window an app raises.
+    if (r.wm == LINUX_WM_HYPRLAND && fabsf(x - (w.x + w.w / 2)) <= 1 && fabsf(y - (w.y + w.h / 2)) <= 1) return false;
+    return way_inside(&w, x, y);
+}
+
 bool cua_hal_app_is_active(int32_t pid) {
     if (pid <= 0) return false;
     return cua_hal_frontmost_pid() == pid;

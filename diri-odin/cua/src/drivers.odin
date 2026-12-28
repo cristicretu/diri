@@ -3602,6 +3602,10 @@ when ODIN_OS == .Linux {
 		cua_linux_elements    :: proc() -> bool ---
 		cua_linux_settle      :: proc(window_id: u32, max_ms: i32) ---
 		cua_linux_opened_app_owns :: proc(pid: i32, app_class: cstring, started: i32) -> bool ---
+		cua_linux_open_begins  :: proc() ---
+		cua_linux_front_window :: proc() -> u32 ---
+		cua_linux_focus_window :: proc(window_id: u32) -> bool ---
+		cua_linux_person_chose :: proc(window_id: u32) -> bool ---
 		cua_linux_input_error :: proc() -> cstring ---
 		cua_linux_start       :: proc(argv: [^]cstring) -> bool ---
 	}

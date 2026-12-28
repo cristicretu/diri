@@ -679,6 +679,11 @@ static void sway_walk(const char *p, int depth, bool floating) {
     }
 }
 
+static uint32_t hypr_window_id(const char *address) {
+    uint32_t id = fnv1a_str64(address) & 0x7FFFFFFFU;
+    return id < 100 ? id + 100 : id;
+}
+
 static bool way_refresh(LinuxWmRoute wm) {
     g_wl_cache_count = 0;
     way_overflow = false;
@@ -705,8 +710,7 @@ static bool way_refresh(LinuxWmRoute wm) {
             way_overflow = true;
             continue;
         }
-        i.window_id = fnv1a_str64(addr) & 0x7FFFFFFFU;
-        if (i.window_id < 100) i.window_id += 100;
+        i.window_id = hypr_window_id(addr);
         json_find_str(p, end, "class", i.app_name, sizeof(i.app_name));
         json_find_str(p, end, "title", i.title, sizeof(i.title));
         if (g_wl_cache_count == WL_CACHE_CAP) {

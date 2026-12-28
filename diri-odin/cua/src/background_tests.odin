@@ -109,6 +109,117 @@ test_focus_guard_puts_the_person_back_only_when_the_target_took_focus :: proc(t:
 	g_fake = {}
 }
 
+@(private = "file")
+Fake_Desk :: struct {
+	front:  u32,
+	stuck:  bool, // the front window keeps the focus
+	person: bool, // what person_chose says
+}
+
+@(private = "file")
+g_desk: Fake_Desk
+
+@(test)
+test_open_watch_puts_back_the_very_window :: proc(t: ^testing.T) {
+	win :: proc(id: u32, pid: i32, app, title: string) -> (w: Cua_Window_Info) {
+		w.window_id, w.pid = id, pid
+		copy(w.app_name[:], app)
+		copy(w.title[:], title)
+		return
+	}
+	// Two browser windows of one process, the person in the second, and a file manager.
+	WEB_A, WEB_B, FILES, NEW_FILES, NEW_WEB, OTHER :: u32(1), u32(2), u32(3), u32(4), u32(5), u32(6)
+	wins := []Cua_Window_Info{
+		win(WEB_A, 10, "web", "News"), win(WEB_B, 10, "web", "Mail"), win(FILES, 20, "files", "Home"),
+		win(NEW_FILES, 20, "files", "Photos"), win(NEW_WEB, 10, "web", "A link"), win(OTHER, 30, "viewer", ""),
+	}
+	before := make(map[u32]bool, context.temp_allocator)
+	before[WEB_A], before[WEB_B], before[FILES] = true, true, true
+	begin :: proc(before: map[u32]bool, prior: u32, app: i32, file := "") -> Open_Watch {
+		g_desk = {front = prior}
+		return Open_Watch{
+			ops = {
+				front = proc() -> u32 { return g_desk.front },
+				focus = proc(wid: u32) -> bool {
+					if !g_desk.stuck do g_desk.front = wid
+					return true
+				},
+				owns = proc(w: ^Cua_Window_Info, started: i32) -> bool { return w.pid == started },
+				person_chose = proc(wid: u32) -> bool { return g_desk.person },
+			},
+			before = before, prior = prior, started = app, file = file,
+		}
+	}
+	step :: proc(w: ^Open_Watch, wins: []Cua_Window_Info, front: u32) {
+		g_desk.front = front
+		open_watch_step(w, wins)
+		open_watch_step(w, wins)
+	}
+
+	// A folder opens while the person is in the second browser window.
+	w := begin(before, WEB_B, 20)
+	step(&w, wins, NEW_FILES)
+	testing.expect_value(t, g_desk.front, WEB_B)
+	rep := open_watch_report(&w, 10, "web")
+	testing.expect(t, rep.taken && rep.restored)
+	testing.expect_value(t, rep.note, "files came to the front during open; web was put back in front.")
+
+	// The new window belongs to the app the person is in.
+	w = begin(before, WEB_B, 10)
+	step(&w, wins, NEW_WEB)
+	testing.expect_value(t, g_desk.front, WEB_B)
+	rep = open_watch_report(&w, 10, "web")
+	testing.expect(t, rep.restored && strings.contains(rep.note, "the window the person was in"), rep.note)
+
+	// The person goes to a window that was there, of the app that opens the link.
+	w = begin(before, FILES, 10)
+	g_desk.person = true
+	g_desk.front = WEB_A
+	open_watch_step(&w, wins)
+	testing.expect_value(t, g_desk.front, WEB_A)
+	rep = open_watch_report(&w, 20, "files")
+	testing.expect(t, !rep.taken && strings.contains(rep.note, "was left there"), rep.note)
+	// A new window that comes up after that gives the focus back there.
+	step(&w, wins, NEW_WEB)
+	testing.expect_value(t, g_desk.front, WEB_A)
+
+	// The app raises it by itself.
+	w = begin(before, FILES, 10)
+	step(&w, wins, WEB_A)
+	testing.expect_value(t, g_desk.front, FILES)
+
+	// The person clicks the new window after it was sent behind.
+	w = begin(before, WEB_B, 20)
+	step(&w, wins, NEW_FILES)
+	g_desk.person = true
+	step(&w, wins, NEW_FILES)
+	testing.expect_value(t, g_desk.front, NEW_FILES)
+
+	// A new window nobody knows stays, and the reply says so. With the file's name it is known.
+	w = begin(before, WEB_B, 99, "report.pdf")
+	step(&w, wins, OTHER)
+	testing.expect_value(t, g_desk.front, OTHER)
+	rep = open_watch_report(&w, 10, "web")
+	testing.expect(t, !rep.taken && strings.contains(rep.note, "viewer came to the front"), rep.note)
+	copy(wins[5].title[:], "report.pdf")
+	step(&w, wins, OTHER)
+	testing.expect_value(t, g_desk.front, WEB_B)
+
+	// One that won't give the focus back is said, and not fought for ever.
+	w = begin(before, WEB_B, 20)
+	g_desk.stuck = true
+	for _ in 0 ..< 10 do step(&w, wins, NEW_FILES)
+	testing.expect_value(t, w.tries, 3)
+	rep = open_watch_report(&w, 10, "web")
+	testing.expect(t, rep.taken && !rep.restored && strings.contains(rep.note, "could not be put back"), rep.note)
+
+	// The person went elsewhere on their own: nothing to say.
+	w = begin(before, WEB_B, 99)
+	step(&w, wins, FILES)
+	testing.expect_value(t, len(open_watch_report(&w, 10, "web").note), 0)
+	g_desk = {}
+}
+
 @(test)
 test_act_result_reports_foreground :: proc(t: ^testing.T) {
 	reg: Surface_Registry
