@@ -833,6 +833,8 @@ rc_tone_color :: proc(t: Rc_Tone, th: ^Theme) -> Color {
 rc_draw :: proc(dl: ^Draw_List, app: ^App_State, th: ^Theme, vp_w, vp_h: f32) {
 	a := g_rc.vis.value
 	r := rc_place(g_rc.anchor, RC_W, g_rc.h, vp_w, vp_h, app.sidebar_side == .Left)
+	over := over_pages_begin(dl, r, 36) // over_pages.odin
+	defer over_pages_end(dl, over)
 	if !g_rc.m.instant && a < 0.999 {
 		// Grow out of the row's side, not the card's centre.
 		s := 0.97 + 0.03 * a
@@ -840,13 +842,15 @@ rc_draw :: proc(dl: ^Draw_List, app: ^App_State, th: ^Theme, vp_w, vp_h: f32) {
 		oy := clamp(g_rc.anchor.y + g_rc.anchor.h * 0.5, r.y, r.y + r.h)
 		r = Rect{ox + (r.x - ox) * s, oy + (r.y - oy) * s, r.w * s, r.h * s}
 	}
-	rc_glass := glass_enabled() && !glass_workspace_covered()
+	rc_glass := glass_enabled() && !glass_workspace_covered() && !over.on // glass has only the window to show through it, not the page
 	rc_tok: Glass_Token
 	if rc_glass {
 		rc_tok = glass_surface_begin(dl, GLASS_ID_ROW_CARD, r, 12.0, alpha = a)
 	} else {
 		draw_shadow(dl, r, 12.0, 20.0, 8.0, Color{0, 0, 0, (th.dark ? f32(0.45) : f32(0.14)) * a})
-		draw_rect(dl, r, rc_fade(surface_color(th, 4), a), 12.0, rc_fade(th.border, a), 1.0)
+		bg := surface_color(th, 4)
+		if over.on do bg[3] = 1
+		draw_rect(dl, r, rc_fade(bg, a), 12.0, rc_fade(th.border, a), 1.0)
 	}
 	defer if rc_glass do glass_surface_end(dl, rc_tok)
 	old := clip_push(dl, r)

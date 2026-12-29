@@ -195,6 +195,8 @@ draw_tip :: proc(dl: ^Draw_List, vp_w, vp_h: f32, th: ^Theme) {
 	lw := measure_text(lbl, TIP_PT, .Regular)
 	sw: f32 = len(sc) > 0 ? measure_text(sc, TIP_PT, .Regular) + 8.0 : 0
 	r := tip_place(t.anchor, lw + sw + 18.0, TIP_H, vp_w, vp_h, t.pages[:t.page_n], t.up)
+	over := over_pages_begin(dl, r, 16) // over_pages.odin: where no side of the control is off the page
+	defer over_pages_end(dl, over)
 	if !t.m.instant do r = rect_scale_center(r, 0.96 + 0.04 * a)
 	bg := th.tooltip_bg
 	bg[3] *= a

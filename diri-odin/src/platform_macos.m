@@ -3141,6 +3141,7 @@ static void bind_quad_pipeline(id<MTLRenderCommandEncoder> enc, id<MTLBuffer> qu
 }
 
 #include "big_quads.inc.m"
+#include "over_pages.inc.m"
 
 // The app's quads into `target`, then whatever `over` adds in the same pass.
 static void encode_quads(id<MTLCommandBuffer> cb, id<MTLTexture> target, MTLClearColor clear, id<MTLBuffer> quad_buf, int32_t quad_count, float logical_w, float logical_h, float sc, void (^over)(id<MTLRenderCommandEncoder>)) {
@@ -4352,6 +4353,8 @@ static void wb_start(void);
             wb_frame_present(drawable, wb_i);
 #endif
             [cb presentDrawable:drawable];
+            id<CAMetalDrawable> over[OVER_PAGES_MAX] = { nil };
+            int over_n = over_pages_encode(self, cb, quad_buf, base_sc, sc, over);
             quad_buf_track_cb(quad_slot, cb);
             [cb addCompletedHandler:^(id<MTLCommandBuffer> done) {
                 double g = (done.GPUEndTime - done.GPUStartTime) * 1000.0;
@@ -4359,6 +4362,7 @@ static void wb_start(void);
                 quad_buf_finish_cb(quad_slot, done);
             }];
             [cb commit];
+            over_pages_present(cb, over, over_n);
 
             if (g_first_frame_ms < 0.0) {
                 g_first_frame_ms = elapsed_since_start_ms();

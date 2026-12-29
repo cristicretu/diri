@@ -360,6 +360,7 @@ when NATIVE_PLATFORM {
 		diri_os_headless_images_async :: proc() ---
 		diri_os_headless_images_hold  :: proc(on: bool) --- // images stay "loading" until it is off again
 		diri_os_headless_gpu_ms  :: proc(quad_count: i32, logical_w, logical_h, sx, sy, sw, sh: f32, reps: i32) -> f64 ---
+		diri_os_over_pages_set   :: proc(rects: ^Rect, spans: ^[2]i32, n: i32) --- // over_pages.odin
 		diri_os_marks_set        :: proc(marks: [^]Ca_Mark_Out, n: i32) ---
 		diri_os_sprites_set :: proc(sprites: [^]Ca_Sprite_Out, n: i32) --- // ca_sprites.odin
 		diri_os_sprites_count :: proc() -> i32 ---
