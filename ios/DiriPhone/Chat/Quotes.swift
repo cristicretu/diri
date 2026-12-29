@@ -17,9 +17,11 @@ struct ChatQuote: Codable, Equatable, Identifiable {
 enum Quotes {
     /// The Mac's `CQ_CAP`, `CQ_TEXT_MAX` and `INLINE_QUOTE_MAX`.
     static let most = 8, longest = 2000, highest = 31
+    /// What the Mac keeps of a note that denies an approval, in bytes (`phone_api.odin`).
+    static let longestNote = 8000
 
     /// Trimmed, and cut to what a quote may hold. Code left open by the cut is closed.
-    static func clip(_ text: String) -> String {
+    static func clip(_ text: String, to longest: Int = longest) -> String {
         let words = lined(text).trimmingCharacters(in: .whitespacesAndNewlines)
         guard words.utf8.count > longest else { return words }
         var room = longest, end = words.startIndex
@@ -51,6 +53,19 @@ enum Quotes {
         }
         let words = typed.trimmingCharacters(in: .whitespacesAndNewlines)
         return (blocks + (words.isEmpty ? [] : [words])).joined(separator: "\n\n")
+    }
+
+    /// What the agent reads with a denied approval. The Mac cuts a long note at
+    /// its end, where the typed words are, so the quotes are cut here first,
+    /// and left out when the typed words need all the room.
+    static func note(_ quotes: [ChatQuote], _ typed: String) -> String {
+        var note = compose(quotes, typed), room = longest
+        while note.utf8.count > longestNote {
+            room -= 50
+            guard room > 0 else { return compose([], typed) }
+            note = compose(quotes.map { ChatQuote(text: clip($0.text, to: room)) }, typed)
+        }
+        return note
     }
 
     // MARK: - Reading a sent message

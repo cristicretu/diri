@@ -41,6 +41,20 @@ final class QuoteTests: XCTestCase {
         XCTAssertEqual(all.map(\.text), (2 ..< 10).map { "q\($0)" })
     }
 
+    /// The Mac cuts a note at its end, where the typed words are.
+    func testANoteKeepsTheTypedWords() {
+        let long = (1 ... 8).reduce([ChatQuote]()) { Quotes.adding("\($1) " + String(repeating: "word ", count: 600), to: $0) }
+        for count in 1 ... 8 {
+            let quotes = Array(long.prefix(count)), note = Quotes.note(quotes, " Do not touch prod\n")
+            XCTAssertLessThanOrEqual(note.utf8.count, Quotes.longestNote)
+            XCTAssertTrue(note.hasSuffix("\n\nDo not touch prod"))
+            XCTAssertEqual(Quotes.split(note).quotes.count, count)
+            if count < 4 { XCTAssertEqual(note, Quotes.compose(quotes, "Do not touch prod"), "one that fits is not cut") }
+        }
+        let typed = String(repeating: "x", count: Quotes.longestNote)
+        XCTAssertEqual(Quotes.note(long, typed), typed, "no room for quotes")
+    }
+
     // MARK: - Reading a message
 
     func testPartsOfWhatTheMacSends() {

@@ -308,6 +308,7 @@ final class ChatController: UIViewController, UIScrollViewDelegate {
         let text = asking?.progress.holds == true ? asking?.progress.box : nil
         if composer.text != text ?? store.draft { composer.text = text ?? store.draft }
         composer.quotes = quotes
+        asking?.quotes = quotes
         view.setNeedsLayout()
         if grewAbove {
             view.layoutIfNeeded()
@@ -357,6 +358,7 @@ final class ChatController: UIViewController, UIScrollViewDelegate {
                         self?.attempt { try await $0.dismiss(ask: ask.id, sessionID: $1) }
                     })
                     card = made
+                    made.onQuotesTaken = { store.quotes = [] }
                     made.onChange = { [weak self] progress in
                         store.question = (ask.id, progress)
                         guard let self, progress.holds, self.composer.text != progress.box else { return }
@@ -599,8 +601,9 @@ final class ChatController: UIViewController, UIScrollViewDelegate {
         let words = Quotes.compose(store.quotes, composer.text)
         if let approval = session?.approval, !words.isEmpty {
             Haptics.play(.stop)
+            let note = Quotes.note(store.quotes, composer.text)
             composer.text = ""
-            attempt(with: words) { try await $0.decide(.deny, approval: approval.id, note: words, sessionID: $1) }
+            attempt(with: words) { try await $0.decide(.deny, approval: approval.id, note: note, sessionID: $1) }
             return
         }
         if let asking, session?.ask != nil, !words.isEmpty {
@@ -608,6 +611,7 @@ final class ChatController: UIViewController, UIScrollViewDelegate {
             guard asking.isUserInteractionEnabled else { return }
             if !asking.progress.holds { store.draft = "" }
             store.quotes = []
+            asking.quotes = []
             asking.send(words)
             return
         }

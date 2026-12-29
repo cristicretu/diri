@@ -279,10 +279,11 @@ final class QuestionCard: CardView {
             holds = true
         }
 
-        /// Next on a multiple-choice question: the words in the composer are part of the answer.
-        /// An answer shown again is replaced by them; new words follow the picks.
-        mutating func commit(_ words: String, picks: [String]) {
-            own[step] = own[step] == nil && !picks.isEmpty ? (picks + [words]).joined(separator: ", ") : words
+        /// Next on a multiple-choice question: the words in the composer are part of the answer,
+        /// under what they quote. An answer shown again is replaced by them; new words follow the picks.
+        mutating func commit(_ words: String, picks: [String], quotes: [ChatQuote] = []) {
+            let answer = own[step] == nil ? (picks + [words]).filter { !$0.isEmpty }.joined(separator: ", ") : words
+            own[step] = Quotes.compose(quotes, answer)
             picked[step] = []
             typed[step] = nil
             carry = nil
@@ -307,6 +308,10 @@ final class QuestionCard: CardView {
     private var options: [OptionRow] = []
     private(set) var progress: Progress { didSet { if progress != oldValue { onChange(progress) } } }
     var onChange: (Progress) -> Void = { _ in }
+    /// What the composer quotes. Next sends it with the words.
+    var quotes: [ChatQuote] = [] { didSet { if quotes != oldValue { refresh() } } }
+    /// The quotes went with an answer.
+    var onQuotesTaken: () -> Void = {}
 
     init(_ ask: AgentAsk, progress: Progress = Progress(), onAnswer: @escaping ([Answer]) -> Void, onClose: (() -> Void)?) {
         self.ask = ask
@@ -328,10 +333,11 @@ final class QuestionCard: CardView {
     private var step: Int { progress.step }
     private var current: AgentAsk.Question { ask.questions[step] }
     private var many: Bool { current.multiSelect == true }
-    /// Words in the composer that Next would send as the answer.
+    /// Words in the composer that Next would send as the answer. Empty when it only quotes.
     private var words: String? {
-        let words = progress.holds ? progress.box.trimmingCharacters(in: .whitespacesAndNewlines) : ""
-        return words.isEmpty ? nil : words
+        guard progress.holds else { return nil }
+        let words = progress.box.trimmingCharacters(in: .whitespacesAndNewlines)
+        return words.isEmpty && quotes.isEmpty ? nil : words
     }
 
     private func show() {
@@ -376,11 +382,15 @@ final class QuestionCard: CardView {
         }
     }
 
-    /// Next and Submit send the words in the composer too, edits included.
+    /// Next and Submit send the words in the composer too, edits and quotes included.
     private func forward() {
         if let words {
             if step + 1 < ask.questions.count { Haptics.play(.pick) }
-            progress.commit(words, picks: current.options.map(\.label).filter { progress.picked[step]?.contains($0) == true })
+            progress.commit(words, picks: current.options.map(\.label).filter { progress.picked[step]?.contains($0) == true }, quotes: quotes)
+            if !quotes.isEmpty {
+                quotes = []
+                onQuotesTaken()
+            }
         }
         go(1)
     }
