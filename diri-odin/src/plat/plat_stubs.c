@@ -1,6 +1,6 @@
-// What macOS has and these systems don't yet: updates, crash reports, the browser, speech, the
-// welcome's sound and closing wave, Slack's socket, login items, QR codes, badges and system sounds; and on
-// Windows videos and full-size pictures (Linux: plat_media.c).
+// What macOS has and these systems don't yet: updates, the browser, speech, the welcome's sound and
+// closing wave, Slack's socket, login items, QR codes, badges and system sounds; and on Windows crash
+// reports (Linux: plat_crash.c), videos and full-size pictures (Linux: plat_media.c).
 // The app asks HAS_* (platform.odin) and leaves the control out.
 
 #include "plat.h"
@@ -52,6 +52,7 @@ bool diri_os_updater_check_in_background(void) { return false; }
 bool diri_os_updater_take_restart(void) { return false; }
 int32_t diri_os_updater_fetch_appcast(const char *url, char *out, int32_t cap) { (void)url; put("", out, cap); return -1; }
 
+#ifdef _WIN32 // Linux: plat_crash.c
 // Crash reports
 void diri_crash_arm(const char *dir, const char *kind) { (void)dir; (void)kind; }
 void diri_crash_arm_signals(void) {}
@@ -61,6 +62,7 @@ int32_t diri_crash_system_symbol(const char *uuid, const char *image, uint64_t o
 void diri_crash_test(const char *how) { (void)how; }
 void diri_crash_watch_main(double slice) { (void)slice; }
 uint32_t diri_crash_watch_wakes(void) { return 0; }
+#endif
 
 // The browser
 int32_t diri_os_browser_create(const char *url) { (void)url; return -1; }

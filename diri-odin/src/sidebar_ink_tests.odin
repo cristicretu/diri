@@ -394,7 +394,7 @@ test_sidebar_marks_stand_out_in_every_skin :: proc(t: ^testing.T) {
 				row := hovered ? "hovered" : "selected"
 				check(t, s.name, row, fmt.tprintf("%s logo", w.title), ink_logo_box(r, &w))
 				check(t, s.name, row, fmt.tprintf("%s title", w.title), ink_title_box(r, &w))
-				if hovered do check(t, s.name, row, fmt.tprintf("%s close", w.title), Rect{r.x + r.w - 30, r.y + r.h * 0.5 - 10, 20, 20})
+				if hovered do check(t, s.name, row, fmt.tprintf("%s close", w.title), ink_mark_box(r)) // it takes the mark's place
 				else if w.status != .Idle || w.pr != .Unknown {
 					check(t, s.name, row, fmt.tprintf("%s mark", w.title), ink_mark_box(r, w.linked))
 					note(t, &seen, s.name, row, &w, ink_mark_box(r))

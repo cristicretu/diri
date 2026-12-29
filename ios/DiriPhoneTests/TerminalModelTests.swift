@@ -249,4 +249,19 @@ final class TerminalModelTests: XCTestCase {
         XCTAssertEqual(CellWidth.of("e\u{301}"), 1)
         XCTAssertEqual(CellWidth.of("─│╭"), 3)
     }
+
+    @MainActor
+    func testTerminalRegistryRemoveEvictsSessionAndView() {
+        let client = DiriClient(endpoint: .init(baseURL: URL(string: "http://127.0.0.1:1")!, token: "t"))
+        let id = "dt-remove-test"
+        let first = TerminalRegistry.shared.session(for: id, client: client)
+        _ = TerminalRegistry.shared.view(for: first)
+        XCTAssertNotNil(TerminalRegistry.shared.existingView(id))
+
+        TerminalRegistry.shared.remove(id)
+        XCTAssertNil(TerminalRegistry.shared.existingView(id))
+        let second = TerminalRegistry.shared.session(for: id, client: client)
+        XCTAssertTrue(first !== second)
+        TerminalRegistry.shared.remove(id)
+    }
 }

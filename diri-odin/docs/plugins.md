@@ -111,12 +111,13 @@ The materials a skin names in `"materials"`:
 
 | Key | Values |
 | --- | --- |
-| `chrome` | `flat`, `aqua_pinstripe`, `classic_bevel`, `aero_glass`, `ios6_linen`, `blades` |
-| `button` | `flat`, `aqua_gel`, `classic_3d_bevel`, `aero_split`, `ios6_bezel`, `blades_gloss` |
-| `input` | `flat`, `inset_bevel`, `classic_sunken`, `aero_box`, `ios6_field`, `blades_field` |
-| `progress` | `matrix_dots`, `aqua_barber_pole`, `classic_blocks`, `aero_green_sweep`, `blades_tube` |
+| `chrome` | `flat`, `aqua_pinstripe`, `classic_bevel`, `aero_glass`, `ios6_linen`, `blades`, `luna` |
+| `button` | `flat`, `aqua_gel`, `classic_3d_bevel`, `aero_split`, `ios6_bezel`, `blades_gloss`, `luna_push` |
+| `input` | `flat`, `inset_bevel`, `classic_sunken`, `aero_box`, `ios6_field`, `blades_field`, `luna_box` |
+| `progress` | `matrix_dots`, `aqua_barber_pole`, `classic_blocks`, `aero_green_sweep`, `blades_tube`, `luna_blocks` |
+| `scrollbar` | `overlay`, `aqua_gel_track`, `classic_3d_track`, `aero_track`, `luna_track` |
 | `selection` | `pill`, `full_row_gloss`, `classic_solid`, `aero_glass_row`, `blades_light` |
-| `traffic` | `native_os`, `aqua_orb`, `classic_win95`, `aero_caption`, `blades_orb` |
+| `traffic` | `native_os`, `aqua_orb`, `classic_win95`, `aero_caption`, `blades_orb`, `luna_caption` |
 | `bubble` | `flat`, `balloon`: messages and replies on glossy balloons with tails |
 | `list` | `inset`, `ruled`: sidebar rows the full width of the list, with rules and section bands |
 
@@ -127,7 +128,8 @@ titles. `active_fill` is the fill behind small active controls (`selection_bot` 
 A skin can bring its own fonts: `"fonts"` lists up to four `.ttf` or `.otf` files in the plugin's folder,
 and `ui_font` names their family. `ui_font` can also list families, best first (`"Monda, Trebuchet MS"`):
 the first one that came with the skin or is installed is used. Only macOS loads a skin's fonts; elsewhere
-the last family in the list is asked for.
+the last family in the list is asked for. `title_font` is a second list for the window's caption and the
+sidebar's headings.
 
 `colors.danger` is the ink for errors and for what removes something. A skin that leaves it out keeps the
 usual red. The same goes for every other key: what is left out has a default.
@@ -139,6 +141,14 @@ the window between silver blades. The blades on the left are the projects: the o
 in the panel's colour, and a click on another opens its newest session. It goes with
 `blades_gloss` (button), `blades_field` (input), `blades_tube` (progress), `blades_light` (selection) and
 `blades_orb` (traffic).
+
+### Luna
+
+`"chrome": "luna"` (`src/skin_luna.odin`, modes 30 to 33 of the skin quad in the shaders) draws a blue
+caption bar and frame around the window and puts the sidebar's groups in boxes on a blue ground. It
+goes with `luna_push` (button), `luna_box` (input), `luna_track` (scrollbar), `luna_blocks` (progress)
+and `luna_caption` (traffic), and needs `"caption_bar_height": 30` in `metrics`. The caption, frame and
+buttons keep their own colours; `colors` sets the rest.
 
 | Key | What it is |
 |---|---|

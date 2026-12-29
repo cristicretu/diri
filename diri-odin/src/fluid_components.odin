@@ -1034,7 +1034,8 @@ draw_ff_input_message :: proc(
 		if field == &g_app.composer_field && sling_button_away() { // slingshot.odin
 			draw_rect(dl, send_r, th.hover_fill, send_r.h * 0.5)
 		} else if is_running && !has_text {
-			if skin_draw_button(dl, sr, sr.h * 0.5, th, .Secondary, s_hov, false, -1.0) {
+			if skin_draw_go(dl, sr, .Stop, s_hov, th) {
+			} else if skin_draw_button(dl, sr, sr.h * 0.5, th, .Secondary, s_hov, false, -1.0) {
 				sq: f32 = 9.0
 				draw_rect(dl, Rect{send_r.x + (btn_h - sq) * 0.5, send_r.y + (btn_h - sq) * 0.5, sq, sq}, rgba_hex(0x222222), 1.5)
 			} else {
@@ -1044,14 +1045,17 @@ draw_ff_input_message :: proc(
 				draw_rect(dl, Rect{send_r.x + (btn_h - sq) * 0.5, send_r.y + (btn_h - sq) * 0.5, sq, sq}, surface_color(th, level), 2.0)
 			}
 		} else if has_text && field == &g_app.composer_field && sched_composer_is_armed(&g_app) {
-			if skin_draw_button(dl, sr, sr.h * 0.5, th, .Primary, s_hov, false, 1.0) {
+			if skin_draw_go(dl, sr, .None, s_hov, th) {
+				draw_ui_icon(dl, .Clock, send_r.x + btn_h * 0.5, send_r.y + btn_h * 0.5, 15.0, Color{1, 1, 1, 1})
+			} else if skin_draw_button(dl, sr, sr.h * 0.5, th, .Primary, s_hov, false, 1.0) {
 				draw_ui_icon(dl, .Clock, send_r.x + btn_h * 0.5, send_r.y + btn_h * 0.5, 15.0, skin_primary_btn_fg(th))
 			} else {
 				draw_rect(dl, sr, th.primary_bg, sr.h * 0.5)
 				draw_ui_icon(dl, .Clock, send_r.x + btn_h * 0.5, send_r.y + btn_h * 0.5, 15.0, th.primary_fg)
 			}
 		} else {
-			if skin_draw_button(dl, sr, sr.h * 0.5, th, .Primary, s_hov, false, has_text ? 1.0 : 0.65) {
+			if skin_draw_go(dl, sr, .Up, s_hov, th) {
+			} else if skin_draw_button(dl, sr, sr.h * 0.5, th, .Primary, s_hov, false, has_text ? 1.0 : 0.65) {
 				cx, cy := send_r.x + btn_h * 0.5, send_r.y + btn_h * 0.5
 				if theme_skin(th).button_style == .Classic_3D_Bevel {
 					draw_arrow_up_icon(dl, cx, cy, has_text ? th.text : th.text_muted)
@@ -1122,7 +1126,7 @@ draw_ff_select_trigger :: proc(
 ) {
 	if skin_draw_button(dl, r, min(r.h * 0.5, 5.5), th, .Select_Cap, hovered, open, -1.0) {
 		draw_text_ellipsized(dl, value_label, r.x + 11, r, max(0, r.w - 34), 13.0, th.text, .Regular)
-		draw_chevron_down(dl, r.x + r.w - 11, r.y + r.h * 0.5, rgba_hex(0x0B1F3A), open)
+		if !skin_draw_select_arrow(dl, r, th) do draw_chevron_down(dl, r.x + r.w - 11, r.y + r.h * 0.5, rgba_hex(0x0B1F3A), open)
 		return
 	}
 	rad := r.h * 0.5

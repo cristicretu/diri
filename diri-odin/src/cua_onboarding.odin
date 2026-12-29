@@ -1175,6 +1175,7 @@ cua_onboarding_draw :: proc(app: ^App_State, dl: ^Draw_List, width, height, sc: 
 	draw_rect(dl, Rect{0, 0, width, height}, th.backdrop)
 	dr := rect_scale_center(ob.dlg_r, sc)
 	draw_surface(dl, dr, 5, 16.0, th, 3)
+	skin_draw_dialog_caption(dl, dr, th)
 	old_clip := clip_push(dl, dr)
 	defer dl.clip = old_clip
 

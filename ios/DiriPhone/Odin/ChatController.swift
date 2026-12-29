@@ -408,9 +408,9 @@ final class ChatController: UIViewController, UIScrollViewDelegate {
 
     // MARK: - Files, Media & Links
 
-    private func openLink(_ url: URL) {
+    private func openLink(_ url: URL, in messageID: String? = nil) {
         if let fileRef = FileLinkParser.parseFileURL(url) {
-            openFile(path: fileRef.path, line: fileRef.line)
+            openFile(path: fileRef.path, line: fileRef.line, in: messageID)
             return
         }
         if let local = FileLinkParser.parseLocalhostURL(url), let client = model.client(for: sessionID) {
@@ -422,9 +422,9 @@ final class ChatController: UIViewController, UIScrollViewDelegate {
         UIApplication.shared.open(url)
     }
 
-    private func openFile(path: String, line: Int? = nil) {
+    private func openFile(path: String, line: Int? = nil, in messageID: String? = nil) {
         Haptics.play(.light)
-        let preview = FilePreviewController(client: model.client(for: sessionID), sessionID: sessionID, source: .sessionFile(path: path, line: line))
+        let preview = FilePreviewController(client: model.client(for: sessionID), sessionID: sessionID, source: .sessionFile(path: path, line: line, messageID: messageID))
         present(preview, animated: true)
     }
 
@@ -938,8 +938,9 @@ final class ChatController: UIViewController, UIScrollViewDelegate {
             case let .agent(entry, live, _, _):
                 let turn = view as? AgentTurn ?? reuse { AgentTurn() }
                 let id = row.id
+                let messageID = entry.message.id
                 turn.mediaContext = (sessionID, model.client(for: sessionID))
-                turn.onOpenLink = { [weak self] url in self?.openLink(url) }
+                turn.onOpenLink = { [weak self] url in self?.openLink(url, in: messageID) }
                 turn.onOpenMedia = { [weak self] url, isVideo in self?.openMedia(url: url, isVideo: isVideo) }
                 turn.set(entry, shape: row.shape ?? AgentTurn.Shape(entry.message, blocks: entry.blocks), session: lastSession, live: live, open: isOpen(row))
                 turn.onToggle = { [weak self] open in
@@ -958,7 +959,7 @@ final class ChatController: UIViewController, UIScrollViewDelegate {
             case let .user(content, message, run, remove, edit):
                 let turn = view as? UserTurn ?? reuse { UserTurn() }
                 turn.load = { [weak self] in await self?.picture($0) }
-                turn.onOpenLink = { [weak self] url in self?.openLink(url) }
+                turn.onOpenLink = { [weak self, id = message?.id] url in self?.openLink(url, in: id) }
                 turn.onTapAttachment = { [weak self] att in self?.openAttachment(att) }
                 turn.onTapBubble = edit == .none ? nil : { [weak self] in self?.tap(edit) }
                 turn.contextMenu = if let message, message.isQueued, store.features.contains("queuedControl") {

@@ -1006,9 +1006,21 @@ fam_request :: proc(o: json.Object) -> string {
 		g_fam.dirty = true
 		return `{"ok":true}`
 
-	case "term_meta": // session_rename.odin: a terminal the app isn't attached to
+	case "term_meta": // session_rename.odin / dterm_client.odin: a terminal the app isn't attached to
 		t := dterm_int_find(id)
-		if t == nil || t.closed do return fam_err("no such terminal")
+		if t == nil do return fam_err("no such terminal")
+		if _, has := o["closed"]; has {
+			was := t.closed
+			t.closed = json_obj_bool(o, "closed", false)
+			t.closed_by = t.closed ? i32(json_obj_int(o, "pid", 0)) : 0 // dt_end_abandoned
+			if t.closed != was {
+				g_dterm.index_dirty = true
+				g_fam.dirty = true
+				phone_term_changed(t)
+			}
+			return `{"ok":true}`
+		}
+		if t.closed do return fam_err("no such terminal")
 		if m := json_obj_str(o, "meta", ""); len(m) > 0 do fam_set(&t.meta, m)
 		g_dterm.index_dirty = true
 		g_fam.dirty = true

@@ -258,8 +258,8 @@ plugin_view_draw :: proc(dl: ^Draw_List, inst: ^Plugin_Instance, th: ^Theme, mx,
 			inst.fields[fi].shown = true
 		case .Checkbox:
 			box := Rect{r.x + 2, r.y + 4, 16, 16}
-			if theme_skin(th).button_style == .Aero_Split && skin_draw_switch(dl, box, bool(op.on), hov, th) {
-				// Authentic 7.css 3D recessed Aero checkbox
+			if (theme_skin(th).button_style == .Aero_Split || theme_skin(th).button_style == .Luna_Push) && skin_draw_switch(dl, box, bool(op.on), hov, th) {
+				// the skin's own check box
 			} else if skin_draw_button(dl, box, 3.0, th, op.on ? .Primary : .Secondary, hov, false, -1.0) {
 				if op.on {
 					cfg := skin_primary_btn_fg(th)

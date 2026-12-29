@@ -121,6 +121,7 @@ Font_Style :: enum i32 {
 	Bold        = 8,
 	Tabular     = 9,
 	Terminal    = 10,
+	Title       = 11, // a window's title: bold, in the skin's own title family if it has one
 }
 
 Cursor_Kind :: enum i32 {
@@ -223,7 +224,8 @@ HAS_KEEP_AWAKE   :: ODIN_OS == .Darwin || ODIN_OS == .Windows // hold off sleep 
 HAS_SOUNDS       :: ODIN_OS == .Darwin
 HAS_SLACK        :: ODIN_OS == .Darwin
 HAS_COPY_PICTURE :: ODIN_OS == .Darwin || ODIN_OS == .Linux // a picture itself to the clipboard
-HAS_CRASHES      :: ODIN_OS == .Darwin // so nothing to share either
+HAS_CRASHES      :: ODIN_OS == .Darwin || ODIN_OS == .Linux // crash_capture.m, plat/plat_crash.c
+OS_NAME          :: "macos" when ODIN_OS == .Darwin else "windows" when ODIN_OS == .Windows else "linux" // in what is sent (analytics.odin, crash_reports.odin)
 
 TEST_TMP :: "/private/tmp" when ODIN_OS == .Darwin else "/tmp" // short enough for socket paths
 HAS_DIRI1        :: ODIN_OS == .Darwin // Diri 1.0's sessions to bring over

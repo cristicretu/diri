@@ -516,7 +516,7 @@ cli_bin_in_dir :: proc(dir, name: string, allocator := context.temp_allocator) -
 	} else {
 		d := strings.trim_right(dir, "/")
 		p := len(d) == 0 ? fmt.tprintf("/%s", name) : fmt.tprintf("%s/%s", d, name)
-		return cli_is_exec_file(p) ? strings.clone(p, allocator) : ""
+		return cli_is_exec_file(p) && !bin_is_agy_editor(name, p) ? strings.clone(p, allocator) : ""
 	}
 }
 

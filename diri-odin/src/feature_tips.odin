@@ -640,7 +640,7 @@ ft_height :: proc(loc: Locale, id: Feature_Tip_Id, w: f32) -> f32 {
 // Height it takes from the bottom of the session list.
 feature_tips_list_inset :: proc() -> f32 {
 	a := clamp(g_ftips.vis.value, 0, 1)
-	return a <= 0.004 ? 0 : (g_ftips.h + ft_gap() + UN_GAP) * a
+	return a <= 0.004 ? 0 : (g_ftips.h + ft_gap() + skin_sidebar_note_gap() + UN_GAP) * a
 }
 
 // Once per frame, before the sidebar is laid out. `w` is the width its rows get; `place` = the sidebar is
@@ -848,7 +848,7 @@ feature_tips_draw :: proc(dl: ^Draw_List, sg: ^Sidebar_Geom, loc: Locale, th: ^T
 	f := &g_ftips
 	if f.vis.value <= 0.004 || f.h <= 0 do return
 	x := sg.usage_r.x
-	ft_draw_at(dl, Rect{x, sg.footer_r.y - f.h - ft_gap(), sg.settings_r.x + sg.settings_r.w - x, f.h}, loc, th, blocked)
+	ft_draw_at(dl, skin_sidebar_note_rect(Rect{x, sg.footer_r.y - f.h - ft_gap(), sg.settings_r.x + sg.settings_r.w - x, f.h}), loc, th, blocked)
 }
 
 ft_place :: proc(f: ^Feature_Tips, r: Rect) {

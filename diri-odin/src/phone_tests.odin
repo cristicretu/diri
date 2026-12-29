@@ -9,6 +9,7 @@ import "core:sync"
 import "../sysport/posix"
 import "core:testing"
 import "core:thread"
+import "core:time"
 
 // Parser, admission, files. The whole service against a real daemon is scripts/phone_e2e.py.
 // Nothing here reads 1.0's folder or Tailscale: a scratch folder, and a fake LocalAPI socket.
@@ -486,6 +487,157 @@ phone_test_dispatch :: proc(method, target: string, body := "", extra_headers :=
 	res: Phone_Response
 	phone_route(&c, &r, &res)
 	return res
+}
+
+// GET /api/usage loads cached LiteLLM prices (not leaving g_usage_price_active nil), computes
+// real dollar spend and cache savings, and reports unpriced tokens for unlisted models.
+@(test)
+test_phone_usage_endpoint_loads_prices_and_reports_unpriced :: proc(t: ^testing.T) {
+	sync.mutex_guard(&g_phone_test_mu)
+	dir := scratch("usage-prices")
+	defer scratch_end(dir)
+
+	old_home := test_home_save()
+	os.set_env("HOME", dir)
+	defer {
+		test_home_restore(old_home)
+		usage_price_table_destroy(&g_usage_prices)
+		usage_inc_reset(&g_usage_inc)
+	}
+
+	// Seed the LiteLLM price cache so the endpoint loads it without hitting the network.
+	diri_dir := fmt.tprintf("%s/.diri-odin", dir)
+	_ = os.make_directory_all(diri_dir)
+	_ = os.write_entire_file(usage_prices_cache_path(dir), transmute([]u8)string(USAGE_PRICES_FIXTURE))
+
+	// Write a today Claude transcript with one priced turn (1M input + 100k cache read on claude-sonnet-4-6)
+	// and one unpriced turn (50k input on an unlisted model).
+	now := time.now()
+	y, mo, day := time.date(now)
+	hr, mn, sc := time.clock_from_time(now)
+	ts := fmt.tprintf("%04d-%02d-%02dT%02d:%02d:%02dZ", y, int(mo), day, hr, mn, sc)
+	proj_dir := fmt.tprintf("%s/.claude/projects/-w-app", dir)
+	_ = os.make_directory_all(proj_dir)
+	jsonl := strings.concatenate({
+		fmt.tprintf(`{{"type":"assistant","timestamp":"%s","requestId":"r-1","message":{{"id":"m-1","model":"claude-sonnet-4-6","usage":{{"input_tokens":1000000,"cache_read_input_tokens":100000,"output_tokens":0}}}}}}` + "\n", ts),
+		fmt.tprintf(`{{"type":"assistant","timestamp":"%s","requestId":"r-2","message":{{"id":"m-2","model":"claude-unlisted-future","usage":{{"input_tokens":50000,"output_tokens":0}}}}}}` + "\n", ts),
+	}, context.temp_allocator)
+	_ = os.write_entire_file(fmt.tprintf("%s/sess.jsonl", proj_dir), transmute([]u8)jsonl)
+
+	res := phone_test_dispatch("GET", "/api/usage")
+	defer delete(res.body)
+	testing.expect_value(t, res.status, 200)
+
+	v, err := json.parse(res.body[:], allocator = context.temp_allocator)
+	if !testing.expect(t, err == .None, string(res.body[:])) do return
+	obj_f64 :: proc(o: json.Object, k: string, def: f64) -> f64 {
+		val, ok := o[k]
+		if !ok do return def
+		#partial switch x in val {
+		case json.Float:   return f64(x)
+		case json.Integer: return f64(x)
+		}
+		return def
+	}
+	root := v.(json.Object)
+	today := root["today"].(json.Object)
+	// 1M * $3/M + 100k * $0.30/M = $3.03; cache savings = 100k * ($3 - $0.30)/M = $0.27.
+	cost := obj_f64(today, "costUsd", 0)
+	savings := obj_f64(today, "cacheSavingsUsd", 0)
+	testing.expectf(t, abs(cost - 3.03) < 0.001, "expected today cost ~3.03, got %.4f (%s)", cost, string(res.body[:]))
+	testing.expectf(t, abs(savings - 0.27) < 0.001, "expected cache savings ~0.27, got %.4f", savings)
+	testing.expect_value(t, json_obj_i64(today, "unpricedTokens", 0), i64(50000))
+	testing.expect_value(t, json_obj_int(today, "turns", 0), 2)
+
+	// Models sorted descending by cost: priced model first, unpriced model second with unpricedTokens.
+	models := root["models"].(json.Array)
+	if testing.expect_value(t, len(models), 2) {
+		m0 := models[0].(json.Object)
+		m1 := models[1].(json.Object)
+		testing.expect_value(t, json_obj_str(m0, "name", ""), "claude-sonnet-4-6")
+		testing.expectf(t, abs(obj_f64(m0, "costUsd", 0) - 3.03) < 0.001, "m0 cost")
+		testing.expect_value(t, json_obj_i64(m0, "unpricedTokens", 0), i64(0))
+		testing.expect_value(t, json_obj_str(m1, "name", ""), "claude-unlisted-future")
+		testing.expect_value(t, obj_f64(m1, "costUsd", -1), f64(0.0))
+		testing.expect_value(t, json_obj_i64(m1, "unpricedTokens", 0), i64(50000))
+	}
+
+	// Last day in the 7-day strip reflects today's priced spend.
+	days := root["days"].(json.Array)
+	if testing.expect_value(t, len(days), 7) {
+		last := days[6].(json.Object)
+		testing.expectf(t, abs(obj_f64(last, "costUsd", 0) - 3.03) < 0.001, "day cost")
+		testing.expect_value(t, json_obj_i64(last, "unpricedTokens", 0), i64(50000))
+	}
+}
+
+// The answer never waits for a slow price download, and a first list that arrives soon is used.
+@(test)
+test_phone_usage_answers_during_price_download :: proc(t: ^testing.T) {
+	sync.mutex_guard(&g_phone_test_mu)
+	dir := scratch("usage-slow")
+	defer scratch_end(dir)
+	old_home := test_home_save()
+	os.set_env("HOME", dir)
+	@(static) release: bool
+	@(static) calls: int
+	release, calls = false, 0
+	wait_done :: proc() -> bool {
+		for _ in 0 ..< 400 {
+			if !sync.atomic_load(&g_phone_usage_downloading) do return true
+			diri_sleep_ms(25)
+		}
+		return false
+	}
+	defer {
+		sync.atomic_store(&release, true)
+		testing.expect(t, wait_done())
+		g_phone_usage_fetch = usage_prices_fetch
+		g_usage_prices_last_attempt = 0
+		usage_price_table_destroy(&g_usage_prices)
+		usage_inc_reset(&g_usage_inc)
+		test_home_restore(old_home)
+	}
+	prices := usage_prices_cache_path(dir)
+	_ = os.make_directory_all(fmt.tprintf("%s/.diri-odin", dir))
+
+	testing.expect(t, wait_done()) // an earlier test's
+
+	// No list yet: the first one is waited for, so the first answer has prices.
+	g_usage_prices_last_attempt = 0
+	g_phone_usage_fetch = proc(home: string) -> bool {
+		sync.atomic_add(&calls, 1)
+		return os.write_entire_file(usage_prices_cache_path(home), transmute([]u8)string(USAGE_PRICES_FIXTURE)) == nil
+	}
+	res := phone_test_dispatch("GET", "/api/usage")
+	testing.expect_value(t, res.status, 200)
+	delete(res.body)
+	testing.expect(t, wait_done())
+	testing.expect_value(t, sync.atomic_load(&calls), 1)
+	testing.expect(t, g_usage_prices.count > 0)
+
+	// A list two days old and a download that hangs: both answers come before it ends.
+	old := time.time_add(time.now(), -48 * time.Hour)
+	testing.expect(t, os.change_times(prices, old, old) == nil)
+	g_usage_prices_last_attempt = 0
+	g_phone_usage_fetch = proc(home: string) -> bool {
+		sync.atomic_add(&calls, 1)
+		for _ in 0 ..< 400 {
+			if sync.atomic_load(&release) do break
+			diri_sleep_ms(25)
+		}
+		return false
+	}
+	for _ in 0 ..< 2 {
+		res = phone_test_dispatch("GET", "/api/usage")
+		testing.expect_value(t, res.status, 200)
+		delete(res.body)
+		testing.expect(t, sync.atomic_load(&g_phone_usage_downloading), "the answer waited for the download")
+	}
+	testing.expect(t, g_usage_prices.count > 0)
+	sync.atomic_store(&release, true)
+	testing.expect(t, wait_done())
+	testing.expect_value(t, sync.atomic_load(&calls), 2) // one download for both
 }
 
 @(test)
@@ -1096,4 +1248,197 @@ test_phone_files_media_and_range :: proc(t: ^testing.T) {
 	testing.expect_value(t, ires.status, 200)
 	testing.expect(t, strings.contains(string(ires.body[:]), `"kind":"video"`))
 	testing.expect(t, strings.contains(string(ires.body[:]), `"size":32`))
+}
+
+// A bare name in a reply is looked for in the folders the chat names with it, not only in the chat's own.
+@(test)
+test_phone_file_in_a_folder_named_beside_it :: proc(t: ^testing.T) {
+	sync.mutex_guard(&g_phone_test_mu)
+	dir := scratch("files-beside")
+	defer scratch_end(dir)
+	g_phone_data_dir = dir
+	defer {
+		g_phone_data_dir = ""
+		phone_files_reset()
+		phone_logs_reset()
+	}
+	put :: proc(dir, rel: string) {
+		full := fmt.tprintf("%s/%s", dir, rel)
+		_ = os.make_directory_all(full[:strings.last_index_byte(full, '/')])
+		_ = os.write_entire_file(full, transmute([]u8)rel)
+	}
+	for f in ([]string{"work/here.png", "lab/final/one.png", "lab/v1/same.png", "lab/v2/same.png", "lab/My Shots/s.png", "lab/whole/a.png", "lab/whole/b.png", "lab/asked/z.png", "lab/unnamed/lost.png", "lab/line/m.odin", "lab/line/n.odin"}) do put(dir, f)
+
+	d: Daemon
+	d.state_path = fmt.tprintf("%s/state.json", dir)
+	defer store_state_destroy(&d.state)
+	append(&d.state.groups, Store_Group{name = strings.clone("repo"), path = strings.clone(dir)})
+	append(&d.state.threads, Store_Thread{
+		id        = strings.clone("t-fb"),
+		title     = strings.clone("Files beside"),
+		model_id  = strings.clone(DEFAULT_MODEL_ID),
+		cwd       = fmt.aprintf("%s/work", dir),
+		group_idx = 0,
+	})
+	say :: proc(d: ^Daemon, user: bool, id, text: string) {
+		append(&d.state.threads[0].messages, Store_Message{from_user = user, jid = strings.clone(id), model_id = strings.clone(DEFAULT_MODEL_ID), text = strings.clone(text)})
+	}
+	say(&d, false, "a1", fmt.tprintf("Files are in `%s/lab/final/`:\n\n- `one.png`\n- `here.png`\n- `gone.png`", dir))
+	say(&d, false, "a2", fmt.tprintf("First try, in **%s/lab/v1**: `same.png`", dir))
+	say(&d, false, "a3", fmt.tprintf("Second try, in [v2](%s/lab/v2/): `same.png`", dir))
+	say(&d, false, "a4", fmt.tprintf("In `%s/lab/My Shots`: s.png", dir))
+	say(&d, false, "a5", fmt.tprintf("%s/lab/whole/a.png and b.png, then %s/lab/line/m.odin:3 and `n.odin`", dir, dir))
+	say(&d, true, "u6", "Save it to ../lab/asked please")
+	say(&d, false, "a6", "Saved `z.png`. Nothing in `lost.png`.")
+
+	pump := test_pump_start(&d)
+	defer test_pump_stop(pump)
+
+	Case :: struct {
+		query, want: string, // want "" = not found
+	}
+	for c in ([]Case{
+		{"one.png", "lab/final/one.png"},
+		{"here.png", "work/here.png"}, // the chat's own folder first
+		{"same.png", "lab/v2/same.png"}, // an app that doesn't say which message: the newest
+		{"same.png&message=a2", "lab/v1/same.png"},
+		{"same.png&message=a3", "lab/v2/same.png"},
+		{"same.png&message=nope", "lab/v2/same.png"},
+		{"s.png", "lab/My Shots/s.png"},
+		{"b.png", "lab/whole/b.png"}, // beside a file named whole
+		{"n.odin", "lab/line/n.odin"},
+		{"z.png", "lab/asked/z.png"}, // the prompt named the folder
+		{"gone.png", ""},
+		{"lost.png", ""}, // on disk, but in no folder the chat names
+	}) {
+		res := phone_test_dispatch("GET", fmt.tprintf("/api/session/t-fb/file?path=%s", c.query))
+		defer delete(res.body)
+		if len(c.want) > 0 {
+			testing.expectf(t, res.status == 200 && string(res.body[:]) == c.want, "%s -> %d %s", c.query, res.status, string(res.body[:]))
+		} else {
+			testing.expectf(t, res.status == 404 && strings.contains(string(res.body[:]), "/work and the folders named with it in the chat."), "%s -> %d %s", c.query, res.status, string(res.body[:]))
+		}
+	}
+	abs := phone_test_dispatch("GET", fmt.tprintf("/api/session/t-fb/file/info?path=%s/lab/none.png", dir))
+	defer delete(abs.body)
+	testing.expect(t, abs.status == 404 && strings.contains(string(abs.body[:]), "There is no file at that path."), string(abs.body[:]))
+	info := phone_test_dispatch("GET", "/api/session/t-fb/file/info?path=same.png&message=a2")
+	defer delete(info.body)
+	testing.expect(t, strings.contains(string(info.body[:]), "lab/v1/same.png"), string(info.body[:]))
+}
+
+// Closing a terminal through POST /api/session/<id>/kill removes it before replying, both when the
+// desktop app closes it via term_meta and when the desktop app is connected yet fails to drop it.
+@(test)
+test_phone_kill_terminal_does_not_reappear :: proc(t: ^testing.T) {
+	when ODIN_OS != .Windows {
+		sync.mutex_guard(&g_phone_test_mu)
+		sync.mutex_lock(&g_dterm_test_mu)
+		defer sync.mutex_unlock(&g_dterm_test_mu)
+		dir := scratch("term-kill")
+		defer scratch_end(dir)
+		g_phone_data_dir = dir
+		defer {
+			g_phone_data_dir = ""
+			phone_files_reset()
+			phone_logs_reset()
+		}
+
+		sock := fmt.tprintf("%s/d.sock", dir)
+		if !testing.expect(t, dterm_service_start(sock, ""), "dterm service") do return
+		defer dterm_service_stop(true)
+		tsock := dterm_sock_path(sock)
+		defer delete(tsock)
+
+		was_started := sync.atomic_exchange(&g_phone.started, true)
+		defer {
+			sync.atomic_store(&g_phone.started, was_started)
+			delete(g_phone.term_q)
+			g_phone.term_q = nil
+			prev_al := context.allocator
+			context.allocator = runtime.default_allocator()
+			phone_dterm_settle()
+			context.allocator = prev_al
+		}
+
+		d: Daemon
+		d.state_path = fmt.tprintf("%s/state.json", dir)
+		defer store_state_destroy(&d.state)
+		sv: [2]posix.FD
+		testing.expect_value(t, posix.socketpair(.UNIX, .STREAM, .IP, &sv), posix.result.OK)
+		defer {
+			posix.close(sv[0])
+			posix.close(sv[1])
+		}
+		diri_fd_set_blocking(i32(sv[0]), 0)
+		diri_fd_set_blocking(i32(sv[1]), 0)
+		append(&d.clients, Daemon_Client_Conn{fd = i32(sv[0]), is_app = true})
+		defer delete(d.clients)
+
+		pump := test_pump_start(&d)
+		defer test_pump_stop(pump)
+
+		spawn_one :: proc(id, dir: string) -> bool {
+			Arg :: struct {id, dir: string, ok: bool}
+			a := Arg{id = id, dir = dir}
+			reached := phone_on_term(&a, proc(_: ^Daemon, a: ^Arg) {
+				tr, _ := dterm_int_create(a.id, .Shell, a.dir, `{"title":"Shell"}`, 80, 24)
+				a.ok = tr != nil
+				if a.ok do phone_term_changed(tr)
+			})
+			if !reached || !a.ok do return false
+			for _ in 0 ..< 40 {
+				for row in phone_term_rows() do if row.id == id do return true
+				diri_sleep_ms(10)
+			}
+			return false
+		}
+
+		// Case 1: Desktop app is connected and marks the unattached terminal closed via term_meta.
+		id1 := "dt1111111111111111"
+		if !testing.expect(t, spawn_one(id1, dir), "term 1 listed") do return
+		Responder :: struct {
+			fd:    i32,
+			tsock: string,
+			id:    string,
+		}
+		resp := new(Responder)
+		resp^ = {fd = i32(sv[1]), tsock = tsock, id = id1}
+		th := thread.create_and_start_with_data(resp, proc(raw: rawptr) {
+			r := (^Responder)(raw)
+			buf: [1024]u8
+			for _ in 0 ..< 50 {
+				n := diri_fd_read_nonblock(r.fd, &buf[0], i32(len(buf)))
+				if n > 0 {
+					_ = dterm_request(r.tsock, fmt.tprintf(`{{"op":"term_meta","id":"%s","closed":true}}`, r.id), context.temp_allocator)
+					return
+				}
+				diri_sleep_ms(5)
+			}
+		})
+		defer {
+			thread.join(th)
+			thread.destroy(th)
+			free(resp)
+		}
+
+		k1 := phone_test_dispatch("POST", fmt.tprintf("/api/session/%s/kill", id1))
+		defer delete(k1.body)
+		testing.expect_value(t, k1.status, 200)
+		s1 := phone_test_dispatch("GET", "/api/sessions")
+		defer delete(s1.body)
+		testing.expect_value(t, s1.status, 200)
+		testing.expect(t, !strings.contains(string(s1.body[:]), id1), "closed terminal must not reappear on immediate refresh")
+
+		// Case 2: Desktop app is connected but never closes the terminal -> daemon fallback closes it.
+		id2 := "dt2222222222222222"
+		if !testing.expect(t, spawn_one(id2, dir), "term 2 listed") do return
+		k2 := phone_test_dispatch("POST", fmt.tprintf("/api/session/%s/kill", id2))
+		defer delete(k2.body)
+		testing.expect_value(t, k2.status, 200)
+		s2 := phone_test_dispatch("GET", "/api/sessions")
+		defer delete(s2.body)
+		testing.expect_value(t, s2.status, 200)
+		testing.expect(t, !strings.contains(string(s2.body[:]), id2), "fallback closes terminal when app ignores close")
+	}
 }

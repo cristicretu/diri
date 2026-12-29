@@ -323,13 +323,13 @@ final class SessionFileSchemeHandler: NSObject, WKURLSchemeHandler {
 @MainActor
 final class FilePreviewController: UIViewController, UIScrollViewDelegate, WKNavigationDelegate, QLPreviewControllerDataSource {
     enum Source: Sendable {
-        case sessionFile(path: String, line: Int? = nil)
+        case sessionFile(path: String, line: Int? = nil, messageID: String? = nil)
         case gatewayRoute(route: String, name: String, kind: String? = nil)
         case remoteURL(URL, name: String, isVideo: Bool = false)
 
         var displayName: String {
             switch self {
-            case let .sessionFile(path, _): return (path as NSString).lastPathComponent
+            case let .sessionFile(path, _, _): return (path as NSString).lastPathComponent
             case let .gatewayRoute(_, name, _): return name
             case let .remoteURL(url, name, _): return name.isEmpty ? url.lastPathComponent : name
             }
@@ -337,7 +337,7 @@ final class FilePreviewController: UIViewController, UIScrollViewDelegate, WKNav
 
         var subtitle: String? {
             switch self {
-            case let .sessionFile(path, line):
+            case let .sessionFile(path, line, _):
                 let dir = (path as NSString).deletingLastPathComponent
                 let lineSuffix = line.map { $0 > 0 ? "Line \($0)" : nil } ?? nil
                 let parts = [dir.isEmpty || dir == "." ? nil : dir, lineSuffix].compactMap(\.self)
@@ -389,7 +389,7 @@ final class FilePreviewController: UIViewController, UIScrollViewDelegate, WKNav
         self.sessionID = sessionID
         self.source = source
         switch source {
-        case let .sessionFile(path, line):
+        case let .sessionFile(path, line, _):
             let baseKind = FilePreviewKind.classify(path: path)
             // When a link specifies a line number in HTML/Markdown, open straight to source at that line.
             if let line, line > 0, case .html = baseKind {
@@ -531,10 +531,10 @@ final class FilePreviewController: UIViewController, UIScrollViewDelegate, WKNav
 
         do {
             switch source {
-            case let .sessionFile(path, _):
+            case let .sessionFile(path, _, messageID):
                 guard let client else { showNotice("No Mac connected."); return }
-                let route = client.sessionFileRoute(sessionID: sessionID, path: path)
-                let info = try? await client.sessionFileInfo(sessionID: sessionID, path: path)
+                let route = client.sessionFileRoute(sessionID: sessionID, path: path, messageID: messageID)
+                let info = try? await client.sessionFileInfo(sessionID: sessionID, path: path, messageID: messageID)
                 if let info {
                     resolvedPath = info.path
                     kind = FilePreviewKind.classify(path: info.name, mime: info.mime, hintKind: info.kind)
@@ -720,7 +720,7 @@ final class FilePreviewController: UIViewController, UIScrollViewDelegate, WKNav
     @objc private func modeChanged() {
         showingSource = modeControl.selectedSegmentIndex == 1
         Haptics.play(.pick)
-        let htmlPath: String? = if case let .sessionFile(path, _) = source { resolvedPath ?? path } else { nil }
+        let htmlPath: String? = if case let .sessionFile(path, _, _) = source { resolvedPath ?? path } else { nil }
         renderCurrentMode(htmlPath: htmlPath)
     }
 
@@ -927,7 +927,7 @@ final class FilePreviewController: UIViewController, UIScrollViewDelegate, WKNav
         case .markdown: "md"
         default: nil
         }
-        let targetLine: Int? = if case let .sessionFile(_, line) = source { line } else { nil }
+        let targetLine: Int? = if case let .sessionFile(_, line, _) = source { line } else { nil }
         let scroll = UIScrollView(frame: contentHost.bounds)
         scroll.alwaysBounceVertical = true
         scroll.backgroundColor = Odin.Ink.surface1

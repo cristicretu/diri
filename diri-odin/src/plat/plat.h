@@ -68,6 +68,8 @@ int32_t gfx_blur_bytes(void);
 void win_wake(void);                       // any thread: the main loop looks at its queues
 bool plat_is_main_thread(void);
 void plat_set_main_thread(void);
+void plat_quit(void);                      // Linux: as if the window was closed
+void plat_crash_loop(bool idle);           // plat_crash.c: the main loop is about to sleep, or is up again
 
 // ── plat_common.c, for the window backends ───────────────────────────────────
 void plat_set_scale(float device_scale);   // the monitor's; zoom is applied here

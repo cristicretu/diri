@@ -7,8 +7,8 @@ set -euo pipefail
 cd "$(dirname "$0")"
 out=build/linux
 mkdir -p "$out"
-opt="-o:minimal"; release="-define:DIRI_RELEASE=false"
-[[ "${1:-}" == "--release" ]] && { opt="-o:speed"; release="-define:DIRI_RELEASE=true"; }
+opt="-o:minimal"; release="-define:DIRI_RELEASE=false"; debug=()
+[[ "${1:-}" == "--release" ]] && { opt="-o:speed"; release="-define:DIRI_RELEASE=true"; debug=(-debug); } # line tables for crash reports; scripts/linux_symbols.sh takes them out again
 [[ "${1:-}" == "--test" ]] && shift && test=1 || test=0
 tag="${DIRI_BUILD_TAG:-g$(git rev-parse --short HEAD 2>/dev/null || echo local)}"
 
@@ -23,7 +23,7 @@ cflags=(-std=gnu11 -O2 -g1 -ffunction-sections -Wall -Wextra -Wno-unused-functio
     -DDIRI_VERSION="\"${DIRI_VERSION:-2.0.0}\"" -DDIRI_BUILD="\"$tag\"" -DDIRI_BUILD_LABEL="\"$([[ "$release" == *true ]] || echo "dev $tag")\""
     "${text_cflags[@]}")
 objs=()
-for f in src/plat/{plat_common,plat_icons,plat_text_ft,plat_gl,plat_linux,plat_events,plat_compat,plat_stubs,plat_media}.c src/{daemon_posix,phone_posix}.c; do
+for f in src/plat/{plat_common,plat_icons,plat_text_ft,plat_gl,plat_linux,plat_events,plat_compat,plat_stubs,plat_crash,plat_media}.c src/{daemon_posix,phone_posix}.c; do
     o="$out/$(basename "${f%.c}").o"
     "${CC:-clang}" "${cflags[@]}" -c "$f" -o "$o" &
     objs+=("$o")
@@ -44,15 +44,15 @@ for o in "${objs[@]}"; do [[ -f "$o" ]]; done
 rm -f src/platform_linux.a
 ar rcs src/platform_linux.a "${objs[@]}"
 
-libs="-lX11 -lEGL -lGLESv2 -lfreetype -lharfbuzz -lfontconfig -lsqlite3 -lpthread -ldl -lm -Wl,--build-id -Wl,--gc-sections -Wl,--as-needed"
+libs="-lX11 -lEGL -lGLESv2 -lfreetype -lharfbuzz -lfontconfig -lsqlite3 -lpthread -ldl -lm -Wl,--build-id -Wl,--gc-sections -Wl,--as-needed -Wl,--wrap=pthread_create" # plat_crash.c wraps it
 if [[ "$test" == 1 ]]; then
     export TMPDIR="${TMPDIR:-/tmp}" # macOS always sets it
     odin build src -build-mode:test -o:minimal -define:ODIN_TEST_FANCY=false -define:ODIN_TEST_THREADS=1 -define:DIRI_BUILD_TAG="$tag" -out:"$out/diri-tests" -extra-linker-flags:"$libs" "$@"
     python3 scripts/platform/run_tests.py "$out/diri-tests" linux
     exit
 fi
-odin build src "$opt" "$release" -define:DIRI_BUILD_TAG="$tag" -define:DEFAULT_TEMP_ALLOCATOR_BACKING_SIZE=262144 -out:"$out/diri-odin" -extra-linker-flags:"$libs"
-if [[ "$release" == *true ]]; then strip "$out/diri-odin"; fi
+odin build src "$opt" "${debug[@]}" "$release" -define:DIRI_BUILD_TAG="$tag" -define:DEFAULT_TEMP_ALLOCATOR_BACKING_SIZE=262144 -out:"$out/diri-odin" -extra-linker-flags:"$libs"
+if [[ "$release" == *true ]]; then scripts/linux_symbols.sh "$out/diri-odin"; fi
 ls -l "$out/diri-odin"
 
 # Keep test builds independent of the engine. Cache the bundled copy separately
