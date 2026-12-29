@@ -83,6 +83,35 @@ final class SidebarOutlineTests: XCTestCase {
         XCTAssertEqual(rows(list, state).map(\.id), ["empty", "loose"])
     }
 
+    func testAPinnedChatKeepsItsHelpers() throws {
+        for project in ["none", "/repo"] {
+            let list = try [
+                session("pin", project: project, updated: 5, extra: ["pinned": true]),
+                session("helper", project: project, updated: 6, extra: ["parentID": "pin"]),
+                session("its-own", project: project, updated: 7, extra: ["parentID": "helper"]),
+                session("other", project: project, updated: 1),
+            ]
+            let shown = rows(list).map { "\($0.id) \($0.depth)" }
+            let pinned = ["pin 0", "helper 1", "its-own 2"]
+            XCTAssertEqual(shown, project == "none" ? ["other 0"] + pinned : pinned + ["other 0"])
+        }
+    }
+
+    func testAHelperInAnotherProjectStaysThere() throws {
+        let list = try [
+            session("pin", updated: 5, extra: ["pinned": true]),
+            session("away", project: "/two", updated: 6, extra: ["parentID": "pin"]),
+        ]
+        XCTAssertEqual(SidebarOutline.build(list, projects: [:], state: .init()).map(\.key), ["search", "new", "session:pin", "folder:/two", "session:away"])
+    }
+
+    func testPinnedChatsStandApartFromTheOnesWithNoProject() throws {
+        let pins = try [session("a", updated: 2, extra: ["pinned": true]), session("b", updated: 1, extra: ["pinned": true])]
+        XCTAssertEqual(rows(pins).map(\.startsGroup), [false, false], "nothing over them")
+        let loose = try session("loose", project: "none", updated: 3)
+        XCTAssertEqual(rows(pins + [loose]).map(\.startsGroup), [false, true, false])
+    }
+
     func testOverAThousandSettledSessionsStayQuick() throws {
         let settled = try (0 ..< 1500).map { try session("d1_\($0)", project: "/p\($0 % 12)", updated: Double($0), extra: ["settled": true]) }
         let live = try (0 ..< 40).map { try session("s\($0)", project: "/p\($0 % 12)", updated: Double($0)) }
