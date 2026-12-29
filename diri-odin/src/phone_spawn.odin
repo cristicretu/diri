@@ -29,12 +29,12 @@ phone_find_bin :: proc(name: string) -> string {
 	for d in acp_search_dirs() {
 		p := fmt.tprintf("%s/%s", d, name)
 		fi, err := os.stat(p, context.temp_allocator)
-		if err == nil && fi.type != .Directory && (.Execute_User in fi.mode || .Execute_Other in fi.mode) do return p
+		if err == nil && fi.type != .Directory && (.Execute_User in fi.mode || .Execute_Other in fi.mode) && !bin_is_agy_editor(name, p) do return p
 	}
 	home := os.get_env("HOME", context.temp_allocator)
 	for rel in ([?]string{".local/bin", ".claude/local", ".bun/bin", ".cursor/bin", ".opencode/bin", ".amp/bin"}) {
 		p := fmt.tprintf("%s/%s/%s", home, rel, name)
-		if os.is_file(p) do return p
+		if os.is_file(p) && !bin_is_agy_editor(name, p) do return p
 	}
 	return ""
 }

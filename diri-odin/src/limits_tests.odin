@@ -1,5 +1,7 @@
 package diri
 
+import "core:fmt"
+import "core:os"
 import "core:strings"
 import "core:testing"
 
@@ -180,4 +182,106 @@ test_limits_thread_ctx_roundtrip :: proc(t: ^testing.T) {
 	testing.expect_value(t, out.threads[0].ctx_used_tokens, i64(84200))
 	testing.expect_value(t, out.threads[0].ctx_window_tokens, i64(200000))
 	testing.expect_value(t, out.threads[0].ctx_model, "claude-haiku-4-5-20251001")
+}
+
+@(test)
+test_limits_gemini_probe_empty_bin :: proc(t: ^testing.T) {
+	pl_empty: Provider_Limits
+	testing.expect(t, !limits_probe_gemini_bin("", nil, &pl_empty, i64(1798556000)), "empty bin returns false")
+	testing.expect_value(t, pl_empty.count, 0)
+}
+
+@(test)
+test_limits_gemini_probe_without_token_file :: proc(t: ^testing.T) {
+	when ODIN_OS == .Windows do return
+	defer free_all(context.temp_allocator)
+	now := i64(1798556000) // 2026-12-29T14:53:20Z
+
+	// Scratch HOME intentionally has NO ~/.gemini/antigravity-cli/antigravity-oauth-token{,-unified}
+	// file, modeling agy logins stored in the OS keychain or ADC.
+	root := fmt.tprintf("%s/../build/test-homes/limits-gemini-%d", #directory, os.get_pid())
+	wl_remove_tree(root)
+	_ = os.make_directory_all(root)
+	defer wl_remove_tree(root)
+	testing.expect(t, !os.exists(gemini_token_path(root)), "scratch HOME has no token file")
+
+	env := []string{
+		fmt.tprintf("HOME=%s", root),
+		"PATH=/usr/bin:/bin",
+	}
+
+	// 1. Compact single-line agy 1.6.4 output (including integer remaining_fraction=1).
+	fake_ok := fmt.tprintf("%s/agy-ok", root)
+	_ = os.write_entire_file(fake_ok,
+`#!/bin/sh
+if [ "$1" = "usage" ] && [ "$2" = "--json" ]; then
+  printf '%s\n' '{"conversation_id":"","status":"SUCCESS","command":{"name":"usage","data":{"groups":[{"name":"Gemini Models","buckets":[{"id":"gemini-weekly","window":"weekly","remaining_fraction":0.70,"reset_time":"2027-01-05T10:00:28Z"},{"id":"gemini-5h","window":"5h","remaining_fraction":0.49,"reset_time":"2026-12-29T18:04:18Z"}]},{"name":"Claude and GPT models","buckets":[{"id":"3p-weekly","window":"weekly","remaining_fraction":1},{"id":"3p-5h","window":"5h","remaining_fraction":1}]}]}}}'
+  exit 0
+fi
+exit 2
+`)
+	_ = os.chmod(fake_ok, {.Read_User, .Write_User, .Execute_User})
+
+	pl: Provider_Limits
+	testing.expect(t, limits_probe_gemini_bin(fake_ok, env, &pl, now), "probe succeeds without token file on disk")
+	testing.expect_value(t, pl.count, 4)
+	testing.expect_value(t, limit_window_label(&pl.windows[0]), "5-hour")
+	testing.expect_value(t, int(pl.windows[0].used_pct + 0.5), 51)
+	testing.expect_value(t, limit_window_label(&pl.windows[1]), "Weekly")
+	testing.expect_value(t, int(pl.windows[1].used_pct + 0.5), 30)
+	testing.expect_value(t, limit_window_label(&pl.windows[2]), "Claude & GPT · 5h")
+	testing.expect_value(t, int(pl.windows[2].used_pct + 0.5), 0)
+	testing.expect_value(t, limit_window_label(&pl.windows[3]), "Claude & GPT · 7d")
+	testing.expect_value(t, int(pl.windows[3].used_pct + 0.5), 0)
+
+	// 2. Multi-line pretty-printed JSON emitted in chunks where "usage" precedes "groups".
+	fake_pretty := fmt.tprintf("%s/agy-pretty", root)
+	_ = os.write_entire_file(fake_pretty,
+`#!/bin/sh
+printf '{\n  "status": "SUCCESS",\n  "command": {\n    "name": "usage",\n'
+sleep 0.05
+printf '    "data": {\n      "groups": [\n        {"name": "Gemini Models", "buckets": [{"id": "gemini-5h", "window": "5h", "remaining_fraction": 0.25, "reset_time": "2026-12-29T18:04:18Z"}]}\n      ]\n    }\n  }\n}'
+`)
+	_ = os.chmod(fake_pretty, {.Read_User, .Write_User, .Execute_User})
+
+	pl_pretty: Provider_Limits
+	testing.expect(t, limits_probe_gemini_bin(fake_pretty, env, &pl_pretty, now), "pretty-printed multi-line JSON read to EOF")
+	testing.expect_value(t, pl_pretty.count, 1)
+	testing.expect_value(t, int(pl_pretty.windows[0].used_pct + 0.5), 75)
+
+	// 3. Signed-out agy exits 1 with stderr message and empty stdout.
+	fake_out := fmt.tprintf("%s/agy-signed-out", root)
+	_ = os.write_entire_file(fake_out,
+`#!/bin/sh
+printf '%s\n' 'Error: Please sign in to view account usage.' >&2
+exit 1
+`)
+	_ = os.chmod(fake_out, {.Read_User, .Write_User, .Execute_User})
+
+	pl_out: Provider_Limits
+	testing.expect(t, !limits_probe_gemini_bin(fake_out, env, &pl_out, now), "signed-out agy returns false")
+	testing.expect_value(t, pl_out.count, 0)
+}
+
+@(test)
+test_limits_probe_lands_alone :: proc(t: ^testing.T) {
+	saved := g_limits
+	defer g_limits = saved
+	g_limits = {fetches = 2}
+	limits_set_window(&g_limits.gemini, "gemini-5h", "5-hour", 40, 0, false)
+
+	// Codex answers while agy is still running: its numbers show, Gemini keeps its last ones.
+	codex := Limits_Probe{to = &g_limits.codex, ok = true}
+	limits_set_window(&codex.got, "primary", "5-hour", 12, 0, false)
+	limits_probe_land(&codex)
+	testing.expect_value(t, g_limits.codex.count, 1)
+	testing.expect_value(t, g_limits.gemini.count, 1)
+	testing.expect_value(t, g_limits.version, u64(1))
+	testing.expect_value(t, g_limits.fetches, 1)
+
+	// agy fails: the last numbers stay, and the next refresh may start.
+	gemini := Limits_Probe{to = &g_limits.gemini}
+	limits_probe_land(&gemini)
+	testing.expect_value(t, g_limits.gemini.count, 1)
+	testing.expect_value(t, g_limits.fetches, 0)
 }

@@ -181,7 +181,24 @@ exit 1
 		se_write_exec(fmt.tprintf("%s/nvm-cli", nvm22), "#!/bin/sh\n")
 		testing.expect_value(t, cli_find_bin("nvm-cli"), fmt.tprintf("%s/nvm-cli", nvm22))
 
-		// 5. Non-executable file is skipped.
+		// 5. The Antigravity editor's own `agy` is passed over for the real one, and alone it is nothing.
+		editor := fmt.tprintf("%s/Antigravity.app/Contents/Resources/app/bin", home)
+		editor_path := fmt.tprintf("%s/.antigravity/antigravity/bin", home)
+		_ = os.make_directory_all(editor)
+		_ = os.make_directory_all(editor_path)
+		se_write_exec(fmt.tprintf("%s/antigravity", editor), "#!/usr/bin/env bash\nELECTRON_RUN_AS_NODE=1 \"$ELECTRON\" \"$CLI\" \"$@\"\n")
+		testing.expect(t, os.symlink(fmt.tprintf("%s/antigravity", editor), fmt.tprintf("%s/agy", editor_path)) == nil, "linked the editor's agy")
+		g_shell_env_test_path = editor_path
+		testing.expect_value(t, cli_find_bin("agy"), "")
+		testing.expect_value(t, bin_in_dir(editor_path, "agy"), "")
+		cli_dir := fmt.tprintf("%s/.local/bin", home)
+		_ = os.make_directory_all(cli_dir)
+		se_write_exec(fmt.tprintf("%s/agy", cli_dir), "#!/bin/sh\n")
+		testing.expect_value(t, cli_find_bin("agy"), fmt.tprintf("%s/agy", cli_dir))
+		testing.expect_value(t, bin_in_dir(cli_dir, "agy"), fmt.tprintf("%s/agy", cli_dir))
+		g_shell_env_test_path = ""
+
+		// 6. Non-executable file is skipped.
 		_ = os.write_entire_file(fmt.tprintf("%s/not-exec", npm_custom), "plain text")
 		testing.expect_value(t, cli_find_bin("not-exec"), "")
 	}
