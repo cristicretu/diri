@@ -22,6 +22,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -44,6 +45,13 @@ static const char *local_path(const char *s, char *buf, size_t cap) {
 }
 
 // ── A picture at full size (diri_os_zoom_image) ──────────────────────────────
+
+static void premultiply(uint8_t *px, size_t n) {
+    for (uint8_t *p = px, *end = px + n * 4; p < end; p += 4) {
+        if (p[3] == 255) continue;
+        for (int c = 0; c < 3; c++) p[c] = (uint8_t)((p[c] * p[3] + 127) / 255);
+    }
+}
 
 typedef struct {
     char path[1024];
@@ -75,11 +83,7 @@ static void whole_decode(void *ctx) {
         z->w = w;
         z->h = h;
     }
-    for (size_t i = 0, n = z->px ? (size_t)z->w * (size_t)z->h : 0; i < n; i++) {
-        uint8_t *p = z->px + i * 4;
-        if (p[3] == 255) continue;
-        for (int c = 0; c < 3; c++) p[c] = (uint8_t)((p[c] * p[3] + 127) / 255);
-    }
+    if (z->px) premultiply(z->px, (size_t)z->w * (size_t)z->h);
 }
 
 static void whole_done(void *ctx) {
@@ -197,6 +201,28 @@ static bool input_of(const char *path, Input *in) {
     return !file || access(file, R_OK) == 0;
 }
 
+// The start of every ffmpeg command, up to its input: what it may open, and where in it to begin.
+// Returns how many arguments, at most ARGS_IN.
+#define ARGS_IN 16
+static int args_in(char **argv, Input *in, const char *say, const char *from, bool exact) {
+    int n = 0;
+    char *head[] = {"ffmpeg", "-nostdin", "-hide_banner", "-nostats", "-loglevel", (char *)say, "-protocol_whitelist", (char *)in->allow};
+    for (size_t i = 0; i < sizeof head / sizeof head[0]; i++) argv[n++] = head[i];
+    // A server may close the connection while the video is paused: go on from there, not to the end.
+    if (strcmp(in->allow, "file") != 0) { argv[n++] = "-reconnect"; argv[n++] = "1"; }
+    if (!exact) argv[n++] = "-noaccurate_seek";
+    argv[n++] = "-ss";
+    argv[n++] = (char *)from;
+    argv[n++] = "-i";
+    argv[n++] = in->src;
+    return n;
+}
+#define ARGS(argv, n, ...) do { \
+    char *rest_[] = {__VA_ARGS__, NULL}; \
+    _Static_assert(sizeof rest_ <= sizeof argv - ARGS_IN * sizeof(char *), "argv is too small"); \
+    memcpy(argv + (n), rest_, sizeof rest_); \
+} while (0)
+
 // Numbers as ffmpeg writes and reads them: the window follows the person's locale, where printf may write
 // a comma.
 typedef struct { char s[32]; } Num;
@@ -215,14 +241,22 @@ static double num_read(const char *p) {
 
 // ── What is known about a video ──────────────────────────────────────────────
 
-typedef struct { double ms, fps; int32_t w, h; bool sound; } Info; // w, h: as shown, turned the way it was filmed
+typedef struct { double ms, fps; int32_t w, h; bool sound, alpha; } Info; // w, h: as shown, turned the way it was filmed
 #define INFOS 64
 static struct { uint64_t key; Info v; } g_infos[INFOS];
 static plat_mutex g_infos_mu = PLAT_MUTEX_INIT;
 
-static uint64_t key_of(const char *s) {
+// A file written again under the same name is another video.
+static uint64_t key_of(const char *path) {
     uint64_t h = 0xcbf29ce484222325ULL;
-    for (; *s; s++) h = (h ^ (uint8_t)*s) * 0x100000001b3ULL;
+    for (const char *s = path; *s; s++) h = (h ^ (uint8_t)*s) * 0x100000001b3ULL;
+    char buf[1100];
+    const char *file = local_path(path, buf, sizeof buf);
+    struct stat st;
+    if (file && stat(file, &st) == 0) {
+        uint64_t of[4] = {(uint64_t)st.st_ino, (uint64_t)st.st_size, (uint64_t)st.st_mtim.tv_sec, (uint64_t)st.st_mtim.tv_nsec};
+        for (int i = 0; i < 4; i++) h = (h ^ of[i] ^ h >> 29) * 0x100000001b3ULL;
+    }
     return h | 1;
 }
 static bool info_get(const char *path, Info *v) {
@@ -233,26 +267,32 @@ static bool info_get(const char *path, Info *v) {
     plat_unlock(&g_infos_mu);
     return ok;
 }
-static void info_put(const char *path, const Info *v) {
-    uint64_t k = key_of(path);
+static void info_put(uint64_t k, const Info *v) {
     plat_lock(&g_infos_mu);
     g_infos[k % INFOS].key = k;
     g_infos[k % INFOS].v = *v;
     plat_unlock(&g_infos_mu);
 }
 
-// From what ffmpeg says about its input.
+static bool has(const char *line, size_t n, const char *word) { return memmem(line, n, word, strlen(word)) != NULL; }
+
+// From what ffmpeg says about its input. Its own lines begin with these words; a title or a comment of the
+// file, which may hold any text, comes after its name.
 static void info_read(const char *said, Info *v) {
-    const char *d = strstr(said, "Duration: ");
-    int hh, mm, at = 0;
-    if (d && sscanf(d + 10, "%d:%d:%n", &hh, &mm, &at) == 2 && at > 0) v->ms = ((hh * 60 + mm) * 60 + num_read(d + 10 + at)) * 1000;
-    const char *end = strstr(said, "Output #0");
-    if (!end) end = said + strlen(said);
-    for (const char *line = said; line < end; line += strcspn(line, "\n") + 1) {
+    for (const char *line = said, *next; *line; line = next) {
         size_t n = strcspn(line, "\n");
-        if (!memmem(line, n, "Stream #0:", 10)) continue;
-        if (memmem(line, n, ": Audio: ", 9)) v->sound = true;
-        if (v->fps > 0 || !memmem(line, n, ": Video: ", 9) || memmem(line, n, "attached pic", 12)) continue;
+        next = line + n + (line[n] != 0);
+        size_t pad = strspn(line, " ");
+        if (pad < n) { line += pad; n -= pad; }
+        if (strncmp(line, "Output #0", 9) == 0) break;
+        int hh, mm, at = 0;
+        if (v->ms <= 0 && strncmp(line, "Duration: ", 10) == 0 && sscanf(line + 10, "%d:%d:%n", &hh, &mm, &at) == 2 && at > 0)
+            v->ms = ((hh * 60 + mm) * 60 + num_read(line + 10 + at)) * 1000;
+        if (strncmp(line, "Stream #0:", 10) != 0) continue;
+        if (has(line, n, ": Audio: ")) v->sound = true;
+        if (v->fps > 0 || !has(line, n, ": Video: ") || has(line, n, "attached pic")) continue;
+        static const char *const CLEAR[] = {"yuva", "rgba", "bgra", "argb", "abgr", "gbrap", "ya8", "ya16", "pal8"}; // pixels that can be see-through
+        for (size_t i = 0; i < sizeof CLEAR / sizeof CLEAR[0]; i++) v->alpha |= has(line, n, CLEAR[i]);
         const char *units[2] = {" fps", " tbr"};
         for (int i = 0; i < 2 && v->fps <= 0; i++) {
             const char *at = memmem(line, n, units[i], 4), *from = at;
@@ -269,18 +309,24 @@ static void info_read(const char *said, Info *v) {
 static uint8_t *first_frame(const char *path, const char *from, Info *v) {
     Input in;
     int out[2], err[2];
+    uint64_t key = key_of(path); // before it is read: written again meanwhile, it is asked about again
     if (!input_of(path, &in) || pipe2(out, O_CLOEXEC) != 0) return NULL;
     if (pipe2(err, O_CLOEXEC) != 0) { close(out[0]); close(out[1]); return NULL; }
-    char *argv[] = {"ffmpeg", "-nostdin", "-hide_banner", "-nostats", "-protocol_whitelist", (char *)in.allow, "-ss", (char *)from, "-i", in.src,
-        "-map", "0:v:0", "-frames:v", "1", "-vf", "scale=w='min(iw,3840)':h='min(ih,3840)':force_original_aspect_ratio=decrease",
-        "-c:v", "pam", "-pix_fmt", "rgba", "-f", "image2pipe", "pipe:1", NULL};
+    char *argv[ARGS_IN + 16];
+    int argc = args_in(argv, &in, "info", from, true);
+    // At most 3840 either way, and pixels that aren't square (sar) made so.
+#define FIT "min(1,3840/max(iw*sar,ih))"
+    ARGS(argv, argc, "-map", "0:v:0", "-frames:v", "1", "-vf", "scale=w='max(1,round(iw*sar*" FIT "))':h='max(1,round(ih*" FIT "))',setsar=1",
+        "-c:v", "pam", "-pix_fmt", "rgba", "-f", "image2pipe", "pipe:1");
+#undef FIT
     pid_t pid = spawn(argv, -1, out[1], err[1]);
     close(out[1]);
     close(err[1]);
     size_t n = 0, cap = 1 << 20, most = 3840u * 3840u * 4 + 256;
     uint8_t *got = pid > 0 ? malloc(cap) : NULL;
-    char said[16384];
-    size_t said_n = 0;
+    size_t said_n = 0, said_cap = 1 << 14, said_most = 1 << 20; // chapters and tags come before what is looked for
+    char *said = malloc(said_cap);
+    if (!said) { free(got); got = NULL; }
     double end = plat_now_ms() + (strcmp(in.allow, "file") == 0 ? 10000 : 25000);
     struct pollfd p[2] = {{out[0], POLLIN, 0}, {err[0], POLLIN, 0}};
     while (got && (p[0].fd >= 0 || p[1].fd >= 0)) {
@@ -298,12 +344,18 @@ static uint8_t *first_frame(const char *path, const char *from, Info *v) {
         }
         if (p[1].revents) {
             char drop[1024];
-            bool room = said_n < sizeof said - 1;
-            ssize_t r = room ? read(err[0], said + said_n, sizeof said - 1 - said_n) : read(err[0], drop, sizeof drop);
+            if (said_n == said_cap - 1 && said_cap < said_most) {
+                char *more = realloc(said, said_cap * 2);
+                if (!more) break;
+                said = more;
+                said_cap *= 2;
+            }
+            bool room = said_n < said_cap - 1;
+            ssize_t r = room ? read(err[0], said + said_n, said_cap - 1 - said_n) : read(err[0], drop, sizeof drop);
             if (r <= 0) p[1].fd = -1; else if (room) said_n += (size_t)r;
         }
     }
-    said[said_n] = 0;
+    if (said) said[said_n] = 0;
     close(out[0]);
     close(err[0]);
     if (pid > 0) { kill(pid, SIGKILL); reap(pid); }
@@ -318,11 +370,12 @@ static uint8_t *first_frame(const char *path, const char *from, Info *v) {
         if (a) w = atoi(a + 6);
         if (b) h = atoi(b + 7);
     }
-    if (w < 1 || h < 1 || w > 3840 || h > 3840 || n - (size_t)(px - got) < (size_t)w * (size_t)h * 4) { free(got); return NULL; }
+    if (w < 1 || h < 1 || w > 3840 || h > 3840 || n - (size_t)(px - got) < (size_t)w * (size_t)h * 4) { free(got); free(said); return NULL; }
     memmove(got, px, (size_t)w * (size_t)h * 4);
     *v = (Info){.w = w, .h = h};
     info_read(said, v);
-    info_put(path, v);
+    free(said);
+    info_put(key, v);
     return got;
 }
 
@@ -412,9 +465,12 @@ static PLAT_THREAD_FN frames_main(void *arg) {
         size_t size = (size_t)w * (size_t)h * 4;
         char vf[160];
         Num ss = num(f->from_ms / 1000);
-        snprintf(vf, sizeof vf, "fps=%s,scale=%d:%d:flags=bilinear,format=rgba", num(v.fps).s, w, h);
-        char *argv[] = {"ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "quiet", "-protocol_whitelist", (char *)in.allow, "-ss", ss.s, "-i", in.src,
-            "-map", "0:v:0", "-an", "-sn", "-dn", "-vf", vf, "-f", "rawvideo", "pipe:1", NULL};
+        // Screen recordings have a frame only when something changed. So it is read from the key frame before
+        // this moment, and `fps` begins at 0, this moment, with the frame that was up then.
+        snprintf(vf, sizeof vf, "fps=%s:start_time=0,scale=%d:%d:flags=bilinear,format=rgba", num(v.fps).s, w, h);
+        char *argv[ARGS_IN + 16];
+        int argc = args_in(argv, &in, "quiet", ss.s, false);
+        ARGS(argv, argc, "-map", "0:v:0", "-an", "-sn", "-dn", "-vf", vf, "-f", "rawvideo", "pipe:1");
         fcntl(fd[0], F_SETPIPE_SZ, 1 << 20);
         plat_lock(&f->mu);
         f->info = v;
@@ -433,6 +489,7 @@ static PLAT_THREAD_FN frames_main(void *arg) {
             plat_unlock(&f->mu);
             ok = to && read_all(fd[0], to, size);
             if (!ok) break;
+            if (v.alpha) premultiply(to, size / 4);
             plat_lock(&f->mu);
             bool first = f->n++ == 0;
             plat_unlock(&f->mu);
@@ -547,8 +604,9 @@ static PLAT_THREAD_FN sound_main(void *arg) {
         Num ss = num(s->at_ms / 1000);
         // One step of atempo halves at most.
         snprintf(af, sizeof af, "%satempo=%s", s->rate < 0.5 ? "atempo=0.5," : "", num(s->rate < 0.5 ? s->rate / 0.5 : s->rate).s);
-        char *argv[] = {"ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "quiet", "-protocol_whitelist", (char *)in.allow, "-ss", ss.s, "-i", in.src,
-            "-map", "0:a:0", "-vn", "-sn", "-dn", "-af", af, "-f", "s16le", "-ac", "2", "-ar", "48000", "pipe:1", NULL};
+        char *argv[ARGS_IN + 18];
+        int argc = args_in(argv, &in, "quiet", ss.s, true);
+        ARGS(argv, argc, "-map", "0:a:0", "-vn", "-sn", "-dn", "-af", af, "-f", "s16le", "-ac", "2", "-ar", "48000", "pipe:1");
         bool ok = sound_spawn(s, &s->reader, argv, -1, from[1]);
         close(from[1]);
         uint8_t buf[SOUND_HZ / 100 * 4]; // 10 ms
@@ -600,6 +658,7 @@ static struct {
     bool open, play, running; // running: the clock is
     bool settling;            // waiting for the frame of a seek; the time shown is where it goes
     bool muted, waits;        // waits: for frames that come too slowly
+    bool done;                // played to its end: play starts it over
     char path[1024];
     double base_ms, wall_ms;  // base_ms was shown at wall_ms; while the clock stands, base_ms is shown
     double next_ms;           // a seek asked for while another was on its way; -1: none
@@ -657,7 +716,7 @@ static double v_frame_ms(void) { return 1000 / (g_v.info.fps > 0 ? g_v.info.fps 
 static void v_seek(double ms) {
     v_hold();
     g_v.base_ms = ms;
-    g_v.waits = false;
+    g_v.waits = g_v.done = false;
     // A little further on: the frames in between are quicker read than ffmpeg started again.
     bool near = g_v.f && g_v.shown && ms >= g_v.last_ms && ms < g_v.last_ms + 1000;
     if (near) {
@@ -707,8 +766,9 @@ void diri_os_video_set_playing(bool play) {
     if (!g_v.open) return;
     g_v.play = play;
     if (!play) { v_hold(); return; }
+    g_polled_ms = (int64_t)plat_now_ms(); // paused, the window had no reason to draw it: it wasn't hidden
     double at = g_v.next_ms >= 0 ? g_v.next_ms : v_now(plat_now_ms());
-    if (g_v.info.ms > 100 && at >= g_v.info.ms - 80) diri_os_video_seek_ms(0); // at the end: again
+    if (g_v.done || (g_v.info.ms > 100 && at >= g_v.info.ms - 80)) diri_os_video_seek_ms(0); // at the end: again
     else if (!g_v.settling) v_go();
 }
 
@@ -767,11 +827,16 @@ bool diri_os_video_poll(double *time_ms, double *dur_ms, float *w, float *h, boo
             double next = g_v.next_ms;
             g_v.next_ms = -1;
             if (next >= 0) v_seek(next);
-            else if (!there) g_v.play = false; // nothing there: past the end, or not a video
-            else if (g_v.play) v_go();
+            else if (!there && !g_v.shown) g_v.play = false; // not a video
+            else if (g_v.play) v_go(); // past the last frame there may still be sound
         }
-        if (over && !g_v.settling && g_v.play && v_now(plat_now_ms()) >= g_v.last_ms + step) { // played to the end
+        // Sound longer than the picture plays on over the last frame. The length ffmpeg gives is rounded, so
+        // without sound the end can also be a little before the last frame's.
+        double end = g_v.last_ms + step;
+        if (g_v.info.ms > 0 && (g_v.info.sound || end > g_v.info.ms)) end = g_v.info.ms;
+        if (over && !g_v.settling && g_v.play && v_now(plat_now_ms()) >= end) { // played to the end
             g_v.running = g_v.play = false;
+            g_v.done = true;
             g_v.base_ms = g_v.info.ms > 0 ? g_v.info.ms : g_v.last_ms; // its sound plays out
         } else if (g_v.running && !over && due < 0 && at > g_v.last_ms + step + 250) { // frames don't keep up: wait for them
             v_hold();

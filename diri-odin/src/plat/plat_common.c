@@ -1639,7 +1639,7 @@ int32_t diri_os_image_slot(const char *url, float *w, float *h, float *u0, float
 // than queueing them. Only the frame at hand is in memory, never all of them, and that goes a few seconds
 // after the last was asked for.
 
-#define ANIMS 8
+#define ANIMS 32
 #define ANIM_FRAMES 600
 #define ANIM_IDLE_MS 5000
 typedef struct {
@@ -1659,6 +1659,7 @@ typedef struct {
     int32_t shown;
     bool busy;
     double used_ms;
+    uint32_t used_frame;
     int32_t want, pw, ph; // the job: this frame, at this size
     uint8_t *px;
 } Anim;
@@ -1780,13 +1781,15 @@ static Anim *anim_of(const char *path, bool make) {
     double now = plat_now_ms();
     for (int i = 0; i < ANIMS; i++) {
         Anim *a = &g_anim[i];
-        if (a->state && strcmp(a->path, path) == 0) { a->used_ms = now; return a; }
+        if (a->state && strcmp(a->path, path) == 0) { a->used_ms = now; a->used_frame = g_serial; return a; }
+        // Not one that is in view: it would be asked for again, and take the next one's place in turn.
+        if (a->state && g_serial - a->used_frame < 2) continue;
         if (a->state != 1 && !a->busy && (!old || a->used_ms < old->used_ms)) old = a;
     }
     if (!make || !old || strlen(path) >= sizeof old->path) return NULL;
     walk_free(old->walk);
     free(old->delays);
-    *old = (Anim){.state = 1, .used_ms = now};
+    *old = (Anim){.state = 1, .used_ms = now, .used_frame = g_serial};
     strcpy(old->path, path);
     if (g_inline_images) { anim_read(old); anim_read_done(old); }
     else diri_os_dispatch_async_bg(anim_read, anim_read_done, old);
