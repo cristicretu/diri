@@ -3,6 +3,7 @@
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 
@@ -17,9 +18,10 @@ TEXT_BASE = 0x100000000
 
 def find_symbols(uuid):
     for root in ROOTS:
-        path = os.path.join(root, uuid, "diri-odin.dSYM", "Contents", "Resources", "DWARF", "diri-odin")
-        if root and os.path.exists(path):
-            return os.path.realpath(path)
+        for name in (os.path.join("diri-odin.dSYM", "Contents", "Resources", "DWARF", "diri-odin"), "diri-odin.debug"):
+            path = os.path.join(root, uuid, name)  # a Mac build's (dsym.sh); a Linux one's (linux_symbols.sh)
+            if root and os.path.exists(path):
+                return os.path.realpath(path)
     return None
 
 
@@ -28,6 +30,8 @@ def lookup(symbols, arch, offsets):
     out = {}
     if not offsets:
         return out
+    if symbols.endswith(".debug"):
+        return lookup_elf(symbols, offsets)
     args = ["xcrun", "llvm-symbolizer"]
     tool = subprocess.run(["xcrun", "-f", "llvm-symbolizer"], capture_output=True, text=True)
     if tool.returncode == 0:
@@ -47,6 +51,26 @@ def lookup(symbols, arch, offsets):
             hits.append((m.group(1), m.group(2)) if m else (line, "?"))
         out[off] = hits
     return out
+
+
+def lookup_elf(symbols, offsets):
+    out, tool = {}, shutil.which("llvm-symbolizer")
+    if tool:
+        cmd = [tool, "--obj=" + symbols, "--inlines", "--functions=linkage", "--output-style=GNU", "--addresses"]
+    else:  # binutils' own; one for another processor reads nothing
+        cmd = [shutil.which("addr2line") or sys.exit("symbolicate: needs llvm-symbolizer or addr2line"), "-a", "-f", "-i", "-e", symbols]
+    r = subprocess.run(cmd, input="".join("0x%x\n" % o for o in offsets), capture_output=True, text=True)
+    at, fn = None, None
+    for line in r.stdout.splitlines():
+        if re.fullmatch(r"0x[0-9a-f]+", line):
+            at, fn = int(line, 16), None
+            out[at] = []
+        elif fn is None:
+            fn = line
+        elif at is not None:
+            out[at].append((fn, re.sub(r" \(discriminator \d+\)$", "", line)))
+            fn = None
+    return {o: hits for o, hits in out.items() if hits and hits[0][0] != "??"}
 
 
 def short(where):
@@ -106,7 +130,7 @@ SIGNALS = {4: "SIGILL", 5: "SIGTRAP", 6: "SIGABRT", 8: "SIGFPE", 10: "SIGBUS", 1
 
 
 def from_file(text):
-    """A report as crash_capture.m wrote it, in the shape of the record sent for it."""
+    """A report as crash_capture.m or plat_crash.c wrote it, in the shape of the record sent for it."""
     kv, images, threads, thrown = {}, [], [], []
     for line in text.splitlines():
         key, _, val = line.partition(" ")

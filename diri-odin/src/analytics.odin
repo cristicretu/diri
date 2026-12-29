@@ -502,7 +502,7 @@ analytics_build_batch :: proc(
 	json_write_str(&out, meta.app_version)
 	strings.write_string(&out, ",\"build\":")
 	json_write_str(&out, meta.build)
-	strings.write_string(&out, ",\"channel\":\"odin\",\"os\":\"macos\",\"os_version\":")
+	strings.write_string(&out, ",\"channel\":\"odin\",\"os\":\"" + OS_NAME + "\",\"os_version\":")
 	json_write_str(&out, meta.os_version)
 	strings.write_string(&out, ",\"arch\":")
 	json_write_str(&out, meta.arch)
@@ -863,7 +863,7 @@ test_analytics_batch_golden :: proc(t: ^testing.T) {
 	analytics_note_session(&s, .Terminal, .Codex, t0 + 180_000)
 	meta := Analytics_Meta{app_version = "2.0.0", build = "42", os_version = "15.4", arch = "aarch64"}
 	body := analytics_build_batch(&s, meta, t0 + 600_000, test_session_id, context.temp_allocator)
-	want := `{"v":1,"type":"batch","install":"0a40e747-fa0c-4e9a-b755-c195ab079cda","support_id":"D-190EEHZT","app":"odin","app_version":"2.0.0","build":"42","channel":"odin","os":"macos","os_version":"15.4","arch":"aarch64","sent_at":1796000600000,"lines":8}
+	want := `{"v":1,"type":"batch","install":"0a40e747-fa0c-4e9a-b755-c195ab079cda","support_id":"D-190EEHZT","app":"odin","app_version":"2.0.0","build":"42","channel":"odin","os":"` + OS_NAME + `","os_version":"15.4","arch":"aarch64","sent_at":1796000600000,"lines":8}
 {"t":1796000600000,"seq":1,"p":"app","pid":0,"k":"app.active","s":"info","f":{"day":"2026-11-30","launches":1}}
 {"t":1796000600000,"seq":2,"p":"app","pid":0,"k":"metrics","s":"info","f":{"window_s":600,"counters":{"session.chat.claude-code":1,"session.terminal.shell":1,"session.terminal.codex":1}}}
 {"t":1796000600000,"seq":3,"p":"app","pid":0,"k":"session.spawn","s":"info","f":{"session":"s_000000000001","agent":"claude-code","kind":"chat","mode":"fresh"}}

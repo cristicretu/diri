@@ -628,7 +628,9 @@ int32_t win_pick(bool folder, char *out, int32_t cap) {
     for (int i = 0; i < 2 && n < 0; i++) {
         char **argv = (i == 0) == kde ? (folder ? kdialog_dir : kdialog) : zenity;
         double t0 = plat_now_ms();
+        plat_crash_loop(true); // the person is choosing: not a hang
         n = run_read(argv, out, cap, -1);
+        plat_crash_loop(false);
         if (n < 0 && plat_now_ms() - t0 > 400) return 0; // cancelled, not missing
     }
     while (n > 0 && out[n - 1] == '\n') out[--n] = 0;
@@ -1009,6 +1011,8 @@ static void handle(XEvent *e) {
     }
 }
 
+void plat_quit(void) { g_quit = true; }
+
 static void save_frame(void) {
     static DiriScreenRect normal;
     if (!g_maximized && !g_fullscreen) normal = (DiriScreenRect){(float)g_wx / g_device_scale, (float)g_wy / g_device_scale, (float)g_pw / g_device_scale, (float)g_ph / g_device_scale};
@@ -1071,6 +1075,7 @@ void win_run(const char *title, int32_t w, int32_t h) {
     win_set_cursor(0);
     input_method();
     if (!gfx_attach(&g_win)) { fprintf(stderr, "diri: can't draw in the window\n"); exit(1); }
+    plat_crash_loop(false); // from here on it is watched
     // The first frame's work (layout, glyphs, textures) is done before the window is up: the Expose that
     // mapping brings draws it again from what is ready. Mapped first, it showed empty for that long.
     plat_render(g_pw, g_ph);
@@ -1081,6 +1086,7 @@ void win_run(const char *title, int32_t w, int32_t h) {
     DiriScreenRect seen = {0};
     double save_at = 0;
     while (!g_quit) {
+        plat_crash_loop(false); // each turn is progress: while something moves, the loop never sleeps
         while (XPending(g_x)) {
             XEvent e;
             XNextEvent(g_x, &e);
@@ -1107,7 +1113,9 @@ void win_run(const char *title, int32_t w, int32_t h) {
         }
         if (XEventsQueued(g_x, QueuedAfterFlush) > 0) continue;
         struct pollfd p[2] = {{ConnectionNumber(g_x), POLLIN, 0}, {g_wake_fd[0], POLLIN, 0}};
+        plat_crash_loop(true);
         poll(p, 2, wait < 0 ? -1 : (int)ceil(wait));
+        plat_crash_loop(false);
         if (p[1].revents) { uint8_t drain[256]; while (read(g_wake_fd[0], drain, sizeof drain) > 0) {} }
     }
     save_frame();
