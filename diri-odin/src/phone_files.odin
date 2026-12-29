@@ -12,6 +12,7 @@ import "core:strings"
 //   GET /api/session/<id>/files?q=&limit=500   workspace file listing (git or bounded walk)
 //   GET /api/session/<id>/file?path=<path>     file bytes with MIME type & HTTP Range (206)
 //   GET /api/session/<id>/file/info?path=...   lightweight metadata probe
+//   Both take &message=<id>, the message the path was tapped in.
 
 PHONE_FILE_MAX        :: i64(256 << 20) // 256 MB cap for streamed media
 PHONE_FILE_INLINE_MAX :: i64(8 << 20)   // 8 MB in-memory cap when not streaming to a socket
@@ -113,9 +114,12 @@ phone_is_regular :: proc(p: string) -> bool {
 }
 
 // Resolves a path asked for by the phone for a session: relative to the session's cwd, git top,
-// unique repo suffix, or an absolute / ~/ regular file (e.g. /tmp/recording.mp4, ~/Desktop/a.html).
-phone_file_resolve :: proc(id: string, surface: Phone_Surface, raw_path: string) -> (abs: string, ok: bool) {
-	if len(raw_path) == 0 || len(raw_path) > 4096 || strings.index_byte(raw_path, 0) >= 0 do return "", false
+// unique repo suffix, an absolute / ~/ regular file (e.g. /tmp/recording.mp4, ~/Desktop/a.html), or
+// in a folder named beside it in the chat (phone_file_beside). `msg_id`: the message it was tapped in,
+// "" from an app that doesn't say. `why`: what to tell the person when it isn't found.
+phone_file_resolve :: proc(id: string, surface: Phone_Surface, raw_path: string, msg_id := "") -> (abs: string, why: string, ok: bool) {
+	why = "no such file"
+	if len(raw_path) == 0 || len(raw_path) > 4096 || strings.index_byte(raw_path, 0) >= 0 do return
 	p := strings.trim_space(raw_path)
 	p = strings.trim_prefix(p, FILE_LINK_SCHEME)
 	if strings.has_prefix(p, "file://") {
@@ -175,14 +179,120 @@ phone_file_resolve :: proc(id: string, surface: Phone_Surface, raw_path: string)
 		return ""
 	}
 
-	if step_media_is_kept(p) && !strings.contains(p, "..") && phone_is_regular(p) do return p, true // a step's picture is here, wherever the session runs
+	if step_media_is_kept(p) && !strings.contains(p, "..") && phone_is_regular(p) do return p, "", true // a step's picture is here, wherever the session runs
 	cwd, host := phone_session_dir(id, surface)
-	if len(host) > 0 do return "", false
-	if found := try_path(p, cwd); len(found) > 0 do return found, true
-	if dec, dok := phone_percent_decode(p, false); dok && dec != p {
-		if found := try_path(dec, cwd); len(found) > 0 do return found, true
+	if len(host) > 0 do return "", "Files on a host aren't available on the phone yet.", false
+	if found := try_path(p, cwd); len(found) > 0 do return found, "", true
+	dec, dok := phone_percent_decode(p, false)
+	if !dok do dec = p
+	if dec != p {
+		if found := try_path(dec, cwd); len(found) > 0 do return found, "", true
 	}
-	return "", false
+	if path_abs(path_own(p)) || strings.has_prefix(p, "~/") do return "", "There is no file at that path.", false
+	if surface == .Chat {
+		if found := phone_file_beside(id, msg_id, p, cwd); len(found) > 0 do return found, "", true
+		if dec != p {
+			if found := phone_file_beside(id, msg_id, dec, cwd); len(found) > 0 do return found, "", true
+		}
+	}
+	if len(cwd) > 0 {
+		in_chat := surface == .Chat ? " and the folders named with it in the chat" : ""
+		why = fmt.tprintf("Diri looked in %s%s.", ctx_short_path(cwd), in_chat)
+	}
+	return "", why, false
+}
+
+PHONE_BESIDE_MAX :: 8 // messages naming the file that are read for folders
+
+@(private = "file")
+Beside :: struct {
+	id, msg_id, name: string,
+	texts:            strings.Builder, // heap; the messages to read, first the best, each ended by 0
+}
+
+// An agent often names a folder once and then lists what is in it: "Files are in `~/out/`: `a.png`,
+// `b.png`". Looks for `name` in the folders named by the message it was tapped in, else by the newest
+// ones naming it, and by the prompt each of those answers.
+@(private = "file")
+phone_file_beside :: proc(id, msg_id, name, cwd: string) -> string {
+	q := Beside{id = id, msg_id = msg_id, name = name, texts = strings.builder_make()}
+	defer strings.builder_destroy(&q.texts)
+	_ = phone_on_main(&q, proc(d: ^Daemon, q: ^Beside) {
+		ti := store_find_thread(&d.state, q.id)
+		if ti < 0 do return
+		msgs := d.state.threads[ti].messages[:]
+		add :: proc(q: ^Beside, msgs: []Store_Message, i: int) {
+			strings.write_string(&q.texts, msgs[i].text)
+			strings.write_byte(&q.texts, 0)
+			if msgs[i].from_user do return
+			#reverse for &m in msgs[:i] do if m.from_user {
+				strings.write_string(&q.texts, m.text)
+				strings.write_byte(&q.texts, 0)
+				return
+			}
+		}
+		tapped := -1
+		if len(q.msg_id) > 0 do #reverse for &m, i in msgs do if phone_msg_id(&m, i) == q.msg_id {
+			tapped = i
+			add(q, msgs, i)
+			break
+		}
+		n := 0
+		#reverse for &m, i in msgs {
+			if n >= PHONE_BESIDE_MAX do break
+			if i == tapped || !strings.contains(m.text, q.name) do continue
+			add(q, msgs, i)
+			n += 1
+		}
+	})
+	rest := strings.to_string(q.texts)
+	for text in strings.split_iterator(&rest, "\x00") {
+		if found := phone_file_in_named_folders(text, name, cwd); len(found) > 0 do return found
+	}
+	return ""
+}
+
+// The file `name` in the first folder `text` names that has it: "" when none does. A folder counts as
+// written (`~/out/`, `/tmp/x`, `../shots`), or as the place of a file named whole (`/tmp/x/a.png`).
+phone_file_in_named_folders :: proc(text, name, cwd: string) -> string {
+	look :: proc(word, name, cwd: string) -> string {
+		w := strings.trim_space(word)
+		w = strings.trim_prefix(w, "file://")
+		if ref, ok := file_ref_parse(w, true); ok do w = ref.path // without ":42"
+		w = path_own(strings.trim_right(w, ".,;:!?"))
+		if len(w) < 2 || len(w) > 1024 || strings.index_byte(w, '/') < 0 || strings.contains(w, "://") do return ""
+		if strings.has_prefix(w, "~/") {
+			w = fmt.tprintf("%s/%s", strings.trim_right(os.get_env("HOME", context.temp_allocator), "/"), w[2:])
+		} else if !path_abs(w) {
+			if len(cwd) == 0 do return ""
+			w = fmt.tprintf("%s/%s", strings.trim_right(path_own(cwd), "/"), w)
+		}
+		if full := fmt.tprintf("%s/%s", strings.trim_right(w, "/"), name); phone_is_regular(full) do return full
+		if phone_is_regular(w) {
+			if full := fmt.tprintf("%s/%s", w[:strings.last_index_byte(w, '/')], name); phone_is_regular(full) do return full
+		}
+		return ""
+	}
+	name := path_own(name)
+	for strings.has_prefix(name, "./") do name = name[2:]
+	if len(name) == 0 do return ""
+	rest := text
+	code := false
+	for part in strings.split_iterator(&rest, "`") {
+		// Inline code can hold a folder with spaces in its name, so it is tried whole first.
+		if code && strings.index_byte(part, '\n') < 0 {
+			if found := look(part, name, cwd); len(found) > 0 do return found
+		}
+		code = !code
+		words := part
+		for len(words) > 0 {
+			end := strings.index_any(words, " \t\r\n\"'<>()[]*|,")
+			word := end < 0 ? words : words[:end]
+			words = end < 0 ? "" : words[end + 1:]
+			if found := look(word, name, cwd); len(found) > 0 do return found
+		}
+	}
+	return ""
 }
 
 // Parses an HTTP `Range` header ("bytes=start-end", "bytes=start-", "bytes=-suffix").
@@ -312,9 +422,10 @@ phone_file_get :: proc(c: ^Phone_Conn, r: ^Phone_Request, res: ^Phone_Response, 
 		phone_error(res, 400, "missing path")
 		return
 	}
-	abs, ok := phone_file_resolve(id, surface, path)
+	msg_id, _ := phone_query(r, "message")
+	abs, why, ok := phone_file_resolve(id, surface, path, msg_id)
 	if !ok {
-		phone_error(res, 404, "no such file")
+		phone_error(res, 404, why)
 		return
 	}
 	phone_send_file(c, r, res, abs)
@@ -326,9 +437,10 @@ phone_file_info :: proc(r: ^Phone_Request, res: ^Phone_Response, id: string, sur
 		phone_error(res, 400, "missing path")
 		return
 	}
-	abs, ok := phone_file_resolve(id, surface, path)
+	msg_id, _ := phone_query(r, "message")
+	abs, why, ok := phone_file_resolve(id, surface, path, msg_id)
 	if !ok {
-		phone_error(res, 404, "no such file")
+		phone_error(res, 404, why)
 		return
 	}
 	fi, err := os.stat(abs, context.temp_allocator)

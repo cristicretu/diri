@@ -154,6 +154,9 @@ final class SteerAndFilesTests: XCTestCase {
         let fileRoute = client.sessionFileRoute(sessionID: "s_media", path: "out/demo.mp4")
         XCTAssertFalse(fileRoute.contains("%25"), "route double-encoded: \(fileRoute)")
         XCTAssertTrue(fileRoute.contains("/api/session/s%5Fmedia/file?path=out/demo.mp4"), fileRoute)
+        XCTAssertFalse(fileRoute.contains("message="), fileRoute)
+        let tapped = client.sessionFileRoute(sessionID: "t-1", path: "shot.png", messageID: "m-1")
+        XCTAssertEqual(tapped, "/api/session/t%2D1/file?message=m-1&path=shot.png")
     }
 }
 
