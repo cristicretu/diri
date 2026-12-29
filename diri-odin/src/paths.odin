@@ -87,6 +87,19 @@ path_own :: proc(p: string) -> string {
 	}
 }
 
+// Antigravity's editor puts a launcher called `agy` on PATH too (~/.antigravity/antigravity/bin), and
+// that one opens a window for whatever it is given. Like every VS Code editor's it is a short script
+// that starts Electron as node; the real agy is a program.
+bin_is_agy_editor :: proc(name, path: string) -> bool {
+	if name != "agy" do return false
+	f, err := os.open(path)
+	if err != nil do return false
+	defer os.close(f)
+	buf: [16 << 10]u8
+	n, _ := os.read_at_least(f, buf[:], len(buf)) // a script is shorter: what there is of it
+	return strings.contains(string(buf[:max(n, 0)]), "ELECTRON_RUN_AS_NODE")
+}
+
 // The program `name` in `dir`, or "". On Windows the file carries an extension: npm's are .cmd.
 bin_in_dir :: proc(dir, name: string) -> string {
 	if len(dir) == 0 do return ""
@@ -95,12 +108,12 @@ bin_in_dir :: proc(dir, name: string) -> string {
 		if len(d) == 0 || !win_dir_has_named(d, name) do return "" // paths_windows.odin
 		for ext in ([3]string{".exe", ".cmd", ".bat"}) {
 			p := fmt.tprintf("%s/%s%s", d, name, ext)
-			if os.is_file(p) do return p
+			if os.is_file(p) && !bin_is_agy_editor(name, p) do return p
 		}
 		return ""
 	} else {
 		p := fmt.tprintf("%s/%s", dir, name)
-		return os.exists(p) && !os.is_dir(p) ? p : ""
+		return os.exists(p) && !os.is_dir(p) && !bin_is_agy_editor(name, p) ? p : ""
 	}
 }
 

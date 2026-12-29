@@ -262,3 +262,26 @@ exit 1
 	testing.expect(t, !limits_probe_gemini_bin(fake_out, env, &pl_out, now), "signed-out agy returns false")
 	testing.expect_value(t, pl_out.count, 0)
 }
+
+@(test)
+test_limits_probe_lands_alone :: proc(t: ^testing.T) {
+	saved := g_limits
+	defer g_limits = saved
+	g_limits = {fetches = 2}
+	limits_set_window(&g_limits.gemini, "gemini-5h", "5-hour", 40, 0, false)
+
+	// Codex answers while agy is still running: its numbers show, Gemini keeps its last ones.
+	codex := Limits_Probe{to = &g_limits.codex, ok = true}
+	limits_set_window(&codex.got, "primary", "5-hour", 12, 0, false)
+	limits_probe_land(&codex)
+	testing.expect_value(t, g_limits.codex.count, 1)
+	testing.expect_value(t, g_limits.gemini.count, 1)
+	testing.expect_value(t, g_limits.version, u64(1))
+	testing.expect_value(t, g_limits.fetches, 1)
+
+	// agy fails: the last numbers stay, and the next refresh may start.
+	gemini := Limits_Probe{to = &g_limits.gemini}
+	limits_probe_land(&gemini)
+	testing.expect_value(t, g_limits.gemini.count, 1)
+	testing.expect_value(t, g_limits.fetches, 0)
+}

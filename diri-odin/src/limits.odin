@@ -44,7 +44,7 @@ Limits_State :: struct {
 	codex:           Provider_Limits,
 	gemini:          Provider_Limits,
 	grok:            Provider_Limits,
-	fetch_in_flight: bool,
+	fetches:         int, // checks still running (limits_request_refresh)
 	last_fetch_unix: i64,
 	version:         u64,
 }
@@ -1123,50 +1123,52 @@ lim_dir_of :: proc(p: string) -> string {
 	return p
 }
 
-@(private = "file")
-g_lim_bg_claude: Provider_Limits
-@(private = "file")
-g_lim_bg_codex: Provider_Limits
-@(private = "file")
-g_lim_bg_gemini: Provider_Limits
-@(private = "file")
-g_lim_bg_grok: Provider_Limits
-@(private = "file")
-g_lim_bg_ok: [4]bool
-
-@(private = "file")
-lim_bg_work :: proc "c" (_: rawptr) {
-	context = runtime.default_context()
-	defer free_all(context.temp_allocator)
-	now := diri_now_unix()
-	g_lim_bg_claude = {}
-	g_lim_bg_codex = {}
-	g_lim_bg_gemini = {}
-	g_lim_bg_grok = {}
-	g_lim_bg_ok[0] = limits_probe_claude(&g_lim_bg_claude, now)
-	g_lim_bg_ok[1] = limits_probe_codex(&g_lim_bg_codex, now)
-	g_lim_bg_ok[2] = limits_probe_gemini(&g_lim_bg_gemini, now)
-	g_lim_bg_ok[3] = limits_probe_grok(&g_lim_bg_grok, now)
+// One provider's check. Each runs on its own, so a slow CLI holds back only its own numbers.
+Limits_Probe :: struct {
+	ask: proc(pl: ^Provider_Limits, now: i64) -> bool,
+	to:  ^Provider_Limits,
+	got: Provider_Limits,
+	ok:  bool,
 }
 
 @(private = "file")
-lim_bg_done :: proc "c" (_: rawptr) {
+g_lim_probes := [?]Limits_Probe{
+	{ask = limits_probe_claude, to = &g_limits.claude},
+	{ask = limits_probe_codex, to = &g_limits.codex},
+	{ask = limits_probe_gemini, to = &g_limits.gemini},
+	{ask = limits_probe_grok, to = &g_limits.grok},
+}
+
+@(private = "file")
+lim_bg_work :: proc "c" (ctx: rawptr) {
 	context = runtime.default_context()
-	g_limits.fetch_in_flight = false
-	if g_lim_bg_ok[0] do g_limits.claude = g_lim_bg_claude
-	if g_lim_bg_ok[1] do g_limits.codex = g_lim_bg_codex
-	if g_lim_bg_ok[2] do g_limits.gemini = g_lim_bg_gemini
-	if g_lim_bg_ok[3] do g_limits.grok = g_lim_bg_grok
-	g_limits.version += 1
+	defer free_all(context.temp_allocator)
+	p := (^Limits_Probe)(ctx)
+	p.got = {}
+	p.ok = p.ask(&p.got, diri_now_unix())
+}
+
+@(private = "file")
+lim_bg_done :: proc "c" (ctx: rawptr) {
+	context = runtime.default_context()
+	limits_probe_land((^Limits_Probe)(ctx))
 	diri_os_request_render()
 }
 
-// Refreshes both providers in the background, at most once a minute.
+// Shows what one check found. A failed one leaves the last numbers. Main thread.
+limits_probe_land :: proc(p: ^Limits_Probe) {
+	g_limits.fetches -= 1
+	if !p.ok do return
+	p.to^ = p.got
+	g_limits.version += 1
+}
+
+// Asks every provider in the background, at most once a minute and never while one is still answering.
 limits_request_refresh :: proc() {
-	if g_limits.fetch_in_flight do return
+	if g_limits.fetches > 0 do return
 	now := diri_now_unix()
 	if g_limits.last_fetch_unix > 0 && now - g_limits.last_fetch_unix < 60 do return
-	g_limits.fetch_in_flight = true
+	g_limits.fetches = len(g_lim_probes)
 	g_limits.last_fetch_unix = now
-	diri_os_dispatch_async_bg(lim_bg_work, lim_bg_done, nil)
+	for &p in g_lim_probes do diri_os_dispatch_async_bg(lim_bg_work, lim_bg_done, &p)
 }
