@@ -27,7 +27,7 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
     var working = false { didSet { refresh() } }
     var canStop = false { didSet { refresh() } }
     var canSteer = false { didSet { refresh() } }
-    var canAttach = false { didSet { refresh() } }
+    var canAttach = false { didSet { field.takesPictures = canAttach; refresh() } }
     /// A chat's model can be changed only on a Mac that offers it.
     var canPickModel = false { didSet { setModel(lastSession) } }
     var busy = false { didSet { refresh() } }
@@ -92,6 +92,7 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
         picker.onEdit = { [weak self] in self?.apply($0) }
         picker.onExpanding = { [weak self] in self?.refresh() }
         picker.onError = { [weak self] in self?.presenter?.say($0) }
+        field.onPictures = { [weak self] in self?.attach($0) }
         field.accessibilityIdentifier = "composer-field"
         hint.isAccessibilityElement = false
         send.accessibilityIdentifier = "composer-send"
@@ -425,10 +426,13 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
 
     // MARK: - Pictures
 
+    /// As many as one trip to the picker, or one paste, adds.
+    private static let most = 4
+
     private func pick() {
         var config = PHPickerConfiguration()
         config.filter = .images
-        config.selectionLimit = 4
+        config.selectionLimit = Self.most
         let picker = PHPickerViewController(configuration: config)
         picker.delegate = self
         presenter?.present(picker, animated: true)
@@ -436,9 +440,13 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
 
     func picker(_ picker: PHPickerViewController, didFinishPicking results: [PHPickerResult]) {
         picker.dismiss(animated: true)
-        if !results.isEmpty { Haptics.play(.light) }
-        for result in results where result.itemProvider.canLoadObject(ofClass: UIImage.self) {
-            result.itemProvider.loadObject(ofClass: UIImage.self) { [weak self] object, _ in
+        attach(results.map(\.itemProvider))
+    }
+
+    private func attach(_ items: [NSItemProvider]) {
+        if !items.isEmpty { Haptics.play(.light) }
+        for item in items.filter({ $0.canLoadObject(ofClass: UIImage.self) }).prefix(Self.most) {
+            item.loadObject(ofClass: UIImage.self) { [weak self] object, _ in
                 guard let image = object as? UIImage else { return }
                 Task { @MainActor in await self?.add(image) }
             }
@@ -528,11 +536,32 @@ private final class ThumbView: UIView {
 /// keyboard's Return still starts a new line: it has the send button beside it.
 /// Key commands only ever come from a hardware keyboard, and come before the
 /// text system types the key.
+/// A copied picture pastes too, where the Mac takes pictures.
 final class ComposerField: UITextView {
     var onReturn: (SendMode) -> Void = { _ in }
     /// While a list is open over the field, these keys are the list's.
     var isPicking: () -> Bool = { false }
     var onPick: (CompletionPicker.Key) -> Void = { _ in }
+    var takesPictures = false
+    var onPictures: ([NSItemProvider]) -> Void = { _ in }
+
+    /// Asks only what kind of thing was copied: reading it here would bring up
+    /// iOS's "Allow Paste" alert before anyone chose Paste.
+    private var hasPictures: Bool { takesPictures && UIPasteboard.general.hasImages }
+
+    override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool {
+        if action == #selector(paste(_:)), hasPictures { return true }
+        return super.canPerformAction(action, withSender: sender)
+    }
+
+    override func paste(_ sender: Any?) {
+        guard hasPictures else { return super.paste(sender) }
+        let board = UIPasteboard.general
+        onPictures(board.itemProviders)
+        // Words copied with a picture come along, but not the picture's own
+        // address, which Safari copies beside it.
+        if board.hasStrings, board.string != board.url?.absoluteString { super.paste(sender) }
+    }
 
     override var keyCommands: [UIKeyCommand]? {
         let send = UIKeyCommand(title: "Send", action: #selector(returnKey), input: "\r", modifierFlags: [])

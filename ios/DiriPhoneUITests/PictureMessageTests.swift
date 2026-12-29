@@ -68,6 +68,34 @@ final class PictureMessageTests: XCTestCase {
         XCTAssertGreaterThan(app.images.matching(identifier: "message-pictures").count, before)
     }
 
+    /// A copied picture pastes from the field's edit menu, and with ⌘V.
+    func testPastingAPicture() throws {
+        try launch()
+        UIPasteboard.general.image = UIGraphicsImageRenderer(size: CGSize(width: 300, height: 200)).image { context in
+            UIColor.systemTeal.setFill()
+            context.fill(CGRect(x: 0, y: 0, width: 300, height: 200))
+        }
+        let field = app.textViews["composer-field"].firstMatch
+        field.tap()
+        sleep(1)
+        field.press(forDuration: 1.2)
+        let paste = app.menuItems["Paste"].firstMatch
+        let offered = paste.waitForExistence(timeout: 5)
+        save("paste-menu")
+        XCTAssertTrue(offered)
+        paste.tap()
+        XCTAssertTrue(app.buttons["Remove picture"].waitForExistence(timeout: 10))
+        sleep(1)
+        save("pasted")
+        // The simulator drops the first key after it starts, whatever it is.
+        field.typeKey(XCUIKeyboardKey.rightArrow, modifierFlags: [])
+        sleep(1)
+        field.typeKey("v", modifierFlags: .command)
+        let two = expectation(for: NSPredicate(format: "count == 2"), evaluatedWith: app.buttons.matching(NSPredicate(format: "label == 'Remove picture'")))
+        wait(for: [two], timeout: 10)
+        save("pasted-twice")
+    }
+
     private func save(_ name: String) {
         let shot = app.screenshot()
         let attachment = XCTAttachment(screenshot: shot)
