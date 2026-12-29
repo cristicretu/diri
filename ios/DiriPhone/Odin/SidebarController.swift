@@ -33,6 +33,8 @@ final class SidebarController: UIViewController, UICollectionViewDelegate {
     private let gear = OdinButton(.settings, 15, label: "Settings")
 
     private static let closedKey = "sidebar.closedProjects"
+    /// Between the chats with no project and the pinned ones, as on the Mac.
+    private static let groupGap: CGFloat = 6
 
     init(model: AppModel) {
         self.model = model
@@ -156,6 +158,7 @@ final class SidebarController: UIViewController, UICollectionViewDelegate {
             return Odin.pt(32) + Odin.pt(first ? 10 : 14) + gap
         case .more, .moreSettled: return Odin.pt(30)
         case .snoozed, .settled: return Odin.pt(32)
+        case let .session(row) where row.startsGroup: return Odin.pt(35) + Odin.pt(Self.groupGap) + gap
         case .gap:
             // Settled sits at the bottom of a short list.
             let rest = order.filter { $0 != "gap" }.reduce(0) { $0 + height($1) }
@@ -206,6 +209,7 @@ final class SidebarController: UIViewController, UICollectionViewDelegate {
             guard let session = model.session(entry.id) else { return }
             let chosen = entry.id == model.selectedSessionID
             row.depth = entry.depth
+            if entry.startsGroup { row.top = Odin.pt(Self.groupGap) }
             if entry.settled {
                 row.tile(model.project(of: session), model.look(of: session.projectID))
                 row.icon.alpha = 0.45

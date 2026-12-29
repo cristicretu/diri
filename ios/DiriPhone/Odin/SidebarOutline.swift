@@ -17,6 +17,8 @@ enum SidebarOutline {
         var news: Bool
         var settled = false
         var snoozed = false
+        /// The first pinned chat, when chats with no project are listed over it.
+        var startsGroup = false
     }
 
     struct Folder: Hashable {
@@ -70,9 +72,16 @@ enum SidebarOutline {
 
     static let threadsShown = 6
 
+    /// What the Mac calls the project of a chat that has none.
+    static let noProject = "none"
+
+    private static func projectID(_ session: SessionRecord) -> String {
+        session.projectID.isEmpty ? noProject : session.projectID
+    }
+
     static func build(_ sessions: [SessionRecord], projects: [String: Project], state: State, now: Date = .now) -> [Item] {
         var items: [Item] = [.search, .new]
-        let visible = sessions.filter { !$0.isAuxiliaryTerminal && (state.scope == nil || $0.projectID == state.scope) }
+        let visible = sessions.filter { !$0.isAuxiliaryTerminal && (state.scope == nil || projectID($0) == state.scope) }
         let nowMs = now.timeIntervalSince1970 * 1000
         let snoozed = visible.filter {
             $0.settled != true && !$0.isArchived && ($0.snoozedUntil ?? 0) > nowMs
@@ -81,12 +90,17 @@ enum SidebarOutline {
         let live = visible.filter { $0.settled != true && !$0.isArchived && !snoozedIDs.contains($0.id) }
         let newest = live.sorted { ($0.updatedAt, $0.id) > ($1.updatedAt, $1.id) }
 
-        let pinned = newest.filter(\.pinned)
-        items += pinned.map { .session(row($0, now: now)) }
+        let underPinned = helpersOfPinned(newest)
+        let unpinned = newest.filter { !$0.pinned && !underPinned.contains($0.id) }
+        // Chats with no project have no folder: all of them, over the pinned ones.
+        let loose = nested(unpinned.filter { projectID($0) == noProject }, now: now)
+        var pinned = nested(newest.filter { $0.pinned || underPinned.contains($0.id) }, now: now)
+        if !loose.isEmpty, !pinned.isEmpty { pinned[0].startsGroup = true }
+        items += (loose + pinned).map(Item.session)
 
         var byProject: [String: [SessionRecord]] = [:]
         var found: [String] = []
-        for session in newest where !session.pinned {
+        for session in unpinned where projectID(session) != noProject {
             if byProject[session.projectID] == nil { found.append(session.projectID) }
             byProject[session.projectID, default: []].append(session)
         }
@@ -141,6 +155,22 @@ enum SidebarOutline {
         if seconds < 3600 { return "\(max(1, Int(ceil(seconds / 60))))m" }
         if seconds < 86400 { return "\(Int(ceil(seconds / 3600)))h" }
         return "\(Int(ceil(seconds / 86400)))d"
+    }
+
+    /// What a pinned chat started in its own project, and what those started: listed with it.
+    private static func helpersOfPinned(_ threads: [SessionRecord]) -> Set<String> {
+        let byID = Dictionary(threads.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        var found: Set<String> = []
+        for thread in threads where !thread.pinned {
+            var seen: Set<String> = [thread.id]
+            var at = thread
+            while let id = at.parentID ?? at.parent, seen.insert(id).inserted,
+                  let parent = byID[id], projectID(parent) == projectID(thread) {
+                if parent.pinned { found.insert(thread.id); break }
+                at = parent
+            }
+        }
+        return found
     }
 
     /// Threads another thread started sit under it, two levels at most.
