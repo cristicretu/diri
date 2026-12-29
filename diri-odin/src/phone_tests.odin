@@ -1098,6 +1098,83 @@ test_phone_files_media_and_range :: proc(t: ^testing.T) {
 	testing.expect(t, strings.contains(string(ires.body[:]), `"size":32`))
 }
 
+// A bare name in a reply is looked for in the folders the chat names with it, not only in the chat's own.
+@(test)
+test_phone_file_in_a_folder_named_beside_it :: proc(t: ^testing.T) {
+	sync.mutex_guard(&g_phone_test_mu)
+	dir := scratch("files-beside")
+	defer scratch_end(dir)
+	g_phone_data_dir = dir
+	defer {
+		g_phone_data_dir = ""
+		phone_files_reset()
+		phone_logs_reset()
+	}
+	put :: proc(dir, rel: string) {
+		full := fmt.tprintf("%s/%s", dir, rel)
+		_ = os.make_directory_all(full[:strings.last_index_byte(full, '/')])
+		_ = os.write_entire_file(full, transmute([]u8)rel)
+	}
+	for f in ([]string{"work/here.png", "lab/final/one.png", "lab/v1/same.png", "lab/v2/same.png", "lab/My Shots/s.png", "lab/whole/a.png", "lab/whole/b.png", "lab/asked/z.png", "lab/unnamed/lost.png", "lab/line/m.odin", "lab/line/n.odin"}) do put(dir, f)
+
+	d: Daemon
+	d.state_path = fmt.tprintf("%s/state.json", dir)
+	defer store_state_destroy(&d.state)
+	append(&d.state.groups, Store_Group{name = strings.clone("repo"), path = strings.clone(dir)})
+	append(&d.state.threads, Store_Thread{
+		id        = strings.clone("t-fb"),
+		title     = strings.clone("Files beside"),
+		model_id  = strings.clone(DEFAULT_MODEL_ID),
+		cwd       = fmt.aprintf("%s/work", dir),
+		group_idx = 0,
+	})
+	say :: proc(d: ^Daemon, user: bool, id, text: string) {
+		append(&d.state.threads[0].messages, Store_Message{from_user = user, jid = strings.clone(id), model_id = strings.clone(DEFAULT_MODEL_ID), text = strings.clone(text)})
+	}
+	say(&d, false, "a1", fmt.tprintf("Files are in `%s/lab/final/`:\n\n- `one.png`\n- `here.png`\n- `gone.png`", dir))
+	say(&d, false, "a2", fmt.tprintf("First try, in **%s/lab/v1**: `same.png`", dir))
+	say(&d, false, "a3", fmt.tprintf("Second try, in [v2](%s/lab/v2/): `same.png`", dir))
+	say(&d, false, "a4", fmt.tprintf("In `%s/lab/My Shots`: s.png", dir))
+	say(&d, false, "a5", fmt.tprintf("%s/lab/whole/a.png and b.png, then %s/lab/line/m.odin:3 and `n.odin`", dir, dir))
+	say(&d, true, "u6", "Save it to ../lab/asked please")
+	say(&d, false, "a6", "Saved `z.png`. Nothing in `lost.png`.")
+
+	pump := test_pump_start(&d)
+	defer test_pump_stop(pump)
+
+	Case :: struct {
+		query, want: string, // want "" = not found
+	}
+	for c in ([]Case{
+		{"one.png", "lab/final/one.png"},
+		{"here.png", "work/here.png"}, // the chat's own folder first
+		{"same.png", "lab/v2/same.png"}, // an app that doesn't say which message: the newest
+		{"same.png&message=a2", "lab/v1/same.png"},
+		{"same.png&message=a3", "lab/v2/same.png"},
+		{"same.png&message=nope", "lab/v2/same.png"},
+		{"s.png", "lab/My Shots/s.png"},
+		{"b.png", "lab/whole/b.png"}, // beside a file named whole
+		{"n.odin", "lab/line/n.odin"},
+		{"z.png", "lab/asked/z.png"}, // the prompt named the folder
+		{"gone.png", ""},
+		{"lost.png", ""}, // on disk, but in no folder the chat names
+	}) {
+		res := phone_test_dispatch("GET", fmt.tprintf("/api/session/t-fb/file?path=%s", c.query))
+		defer delete(res.body)
+		if len(c.want) > 0 {
+			testing.expectf(t, res.status == 200 && string(res.body[:]) == c.want, "%s -> %d %s", c.query, res.status, string(res.body[:]))
+		} else {
+			testing.expectf(t, res.status == 404 && strings.contains(string(res.body[:]), "/work and the folders named with it in the chat."), "%s -> %d %s", c.query, res.status, string(res.body[:]))
+		}
+	}
+	abs := phone_test_dispatch("GET", fmt.tprintf("/api/session/t-fb/file/info?path=%s/lab/none.png", dir))
+	defer delete(abs.body)
+	testing.expect(t, abs.status == 404 && strings.contains(string(abs.body[:]), "There is no file at that path."), string(abs.body[:]))
+	info := phone_test_dispatch("GET", "/api/session/t-fb/file/info?path=same.png&message=a2")
+	defer delete(info.body)
+	testing.expect(t, strings.contains(string(info.body[:]), "lab/v1/same.png"), string(info.body[:]))
+}
+
 // Closing a terminal through POST /api/session/<id>/kill removes it before replying, both when the
 // desktop app closes it via term_meta and when the desktop app is connected yet fails to drop it.
 @(test)
