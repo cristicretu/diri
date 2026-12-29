@@ -232,7 +232,7 @@ mention_tokens_cached :: proc(text: string, known_hash: u64 = 0) -> []Mention_To
 // Committed tokens in the composer. A mention still being typed (the popup is open on it)
 // is not a token yet, so backspace edits its query normally.
 composer_mention_tokens :: proc(f: ^Text_Field) -> []Mention_Token {
-	if f == nil || f != &g_app.composer_field do return nil
+	if !composer_has_parts(f) do return nil
 	s := field_str(f)
 	known_h: u64 = 0
 	if ca := composer_text_analysis_for_field(f, s); ca != nil {
@@ -242,7 +242,7 @@ composer_mention_tokens :: proc(f: ^Text_Field) -> []Mention_Token {
 	}
 	toks := mention_tokens_cached(s, known_h)
 	st := &g_app.mention_popup
-	if st.open && len(toks) > 0 {
+	if st.open && len(toks) > 0 && f == &g_app.composer_field {
 		for t, i in toks {
 			if t.start == st.trigger_start {
 				// Copy out without the in-progress one (rare; temp is fine within the frame).
@@ -463,7 +463,7 @@ mention_pill_measure :: proc(full: string, t: Mention_Token, body_pt: f32, style
 // Fluid pill widths for committed inline tokens in the composer. Zero overhead when no tokens.
 composer_line_x_at :: proc(f: ^Text_Field, full: string, ls, pos: int, pt: f32) -> f32 {
 	if pos <= ls do return 0
-	if f != &g_app.composer_field || f.marked_len > 0 || len(full) != f.len {
+	if !composer_has_parts(f) || f.marked_len > 0 || len(full) != f.len {
 		return measure_text(full[ls:pos], pt, .Regular)
 	}
 	toks := composer_mention_tokens(f)
@@ -497,7 +497,7 @@ composer_wrap_slice_for_field :: proc(f: ^Text_Field, full: string, max_w, pt: f
 		composer_wrap_around_quotes(f, full, max_w, pt, scratch)
 		return scratch[:]
 	}
-	if f != &g_app.composer_field || f.marked_len > 0 || len(full) != f.len || (len(full) > 0 && raw_data(full) != raw_data(field_bytes(f))) {
+	if !composer_has_parts(f) || f.marked_len > 0 || len(full) != f.len || (len(full) > 0 && raw_data(full) != raw_data(field_bytes(f))) {
 		return composer_wrap_lines_slice(full, max_w, pt, scratch)
 	}
 	ca := composer_text_analysis_for_field(f, full)
@@ -518,7 +518,7 @@ composer_wrap_slice_for_field :: proc(f: ^Text_Field, full: string, max_w, pt: f
 // splitting a pill across lines). Falls back directly to `composer_wrap_lines` when there are
 // no committed mention tokens.
 composer_wrap_lines_for_field :: proc(f: ^Text_Field, full: string, max_w, pt: f32, out: ^[dynamic]Composer_Wrapped_Line) {
-	if f != &g_app.composer_field || f.marked_len > 0 || len(full) != f.len {
+	if !composer_has_parts(f) || f.marked_len > 0 || len(full) != f.len {
 		composer_wrap_lines(full, max_w, pt, out)
 		return
 	}
@@ -726,7 +726,7 @@ draw_fluid_mention_chip :: proc(
 // Draws one composer line [ls, le) of `full` with any tokens as Fluid pill chips. Returns false
 // (and draws nothing) when the line has no tokens, so the caller draws it the plain way.
 composer_draw_line_with_mentions :: proc(dl: ^Draw_List, f: ^Text_Field, full: string, ls, le: int, x: f32, line_box: Rect, pt: f32, col: Color, th: ^Theme) -> bool {
-	if f != &g_app.composer_field || f.marked_len > 0 do return false
+	if !composer_has_parts(f) || f.marked_len > 0 do return false
 	toks := composer_mention_tokens(f)
 	if len(toks) == 0 || len(full) != f.len do return false
 	any := false
@@ -734,7 +734,9 @@ composer_draw_line_with_mentions :: proc(dl: ^Draw_List, f: ^Text_Field, full: s
 		if t.end > ls && t.start < le { any = true; break }
 	}
 	if !any do return false
-	mx, my := g_app.mouse_x, g_app.mouse_y
+	live := f == &g_app.composer_field // a pane at rest has nothing to point at (composer_rest.odin)
+	mx, my: f32 = -1e9, -1e9
+	if live do mx, my = g_app.mouse_x, g_app.mouse_y
 	cur_x := x
 	p := ls
 	for t in toks {
@@ -745,7 +747,7 @@ composer_draw_line_with_mentions :: proc(dl: ^Draw_List, f: ^Text_Field, full: s
 		}
 		m := mention_pill_measure(full, t, pt, .Regular, true, line_box.h)
 		pill_r, x_r := draw_fluid_mention_chip(dl, full, t, cur_x, line_box, pt, col, .Regular, th, true, mx, my)
-		if g_mt_hit_n < MT_HIT_CAP {
+		if live && g_mt_hit_n < MT_HIT_CAP {
 			g_mt_hits[g_mt_hit_n] = Mt_Token_Hit{start = t.start, end = t.end, pill_r = pill_r, x_r = x_r}
 			g_mt_hit_n += 1
 		}

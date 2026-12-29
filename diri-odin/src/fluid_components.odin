@@ -461,7 +461,7 @@ Composer_Attachment_Hit :: struct {
 	max_scroll_y: f32,
 }
 
-composer_att_strip_metrics :: proc(attachments: []string, box_w: f32, is_comp: bool = false) -> (visible_h, content_h: f32) {
+composer_att_strip_metrics :: proc(attachments: []string, box_w: f32, numbered: bool = false) -> (visible_h, content_h: f32) {
 	vis_cnt := min(len(attachments), COMPOSER_MAX_ATTACHMENTS)
 	if vis_cnt == 0 do return 0.0, 0.0
 	avail_w := max(44.0, box_w - 28.0)
@@ -470,7 +470,7 @@ composer_att_strip_metrics :: proc(attachments: []string, box_w: f32, is_comp: b
 	for ai in 0 ..< vis_cnt {
 		p := attachments[ai]
 		inum := 0
-		if is_comp {
+		if numbered {
 			if ikey := composer_inline_key_for(p); ikey >= 0 do inum = composer_inline_num(ikey)
 		}
 		pw := min(composer_att_tile_w(p, inum), avail_w)
@@ -492,17 +492,20 @@ Composer_Voice_Hit :: struct {
 	settings_r: Rect, // "Settings" or "Continue" action inside permission pill
 }
 
-composer_desired_height :: proc(field: ^Text_Field, col_w: f32, is_home: bool, att_count: int = 0) -> f32 {
+// `atts`: the attachments of a field that isn't the live composer.
+composer_desired_height :: proc(field: ^Text_Field, col_w: f32, is_home: bool, att_count: int = 0, atts: []string = nil) -> f32 {
 	_ = is_home
 	att_h: f32 = 0.0
 	if att_count > 0 {
 		if field == &g_app.composer_field && len(g_app.composer_attachments) > 0 {
 			att_h, _ = composer_att_strip_metrics(g_app.composer_attachments[:], col_w, true)
+		} else if len(atts) > 0 {
+			att_h, _ = composer_att_strip_metrics(atts, col_w, composer_has_parts(field))
 		} else {
 			att_h = COMPOSER_ATT_STRIP_H
 		}
 	}
-	if field == &g_app.composer_field {
+	if composer_has_parts(field) {
 		att_h += composer_paste_chips_area_h(col_w) // composer_paste.odin
 		att_h += composer_secrets_area_h(col_w) // composer_secrets.odin
 	}
@@ -850,7 +853,8 @@ draw_ff_input_message :: proc(
 
 		// Optional Attachment Preview Strip at top of composer (thumbnails for images, crisp pills for files)
 		att_offset: f32 = 0.0
-		if field == &g_app.composer_field {
+		numbered := composer_has_parts(field)
+		if numbered {
 			g_cq.hit_n = 0
 			g_cq.mx, g_cq.my = blocked ? -1e6 : mx, my // for the quotes in the text (composer_quotes.odin)
 			att_offset += composer_paste_chips_draw(dl, box, att_offset, th, mx, my, blocked) // Large paste chips
@@ -864,11 +868,11 @@ draw_ff_input_message :: proc(
 			max_x := strip_x + avail_w
 			vis_cnt := min(len(attachments), COMPOSER_MAX_ATTACHMENTS)
 			is_comp := field == &g_app.composer_field
-			vis_h, content_h := composer_att_strip_metrics(attachments, box.w, is_comp)
+			vis_h, content_h := composer_att_strip_metrics(attachments, box.w, numbered)
 			vp_h := max(COMPOSER_ATT_ITEM_H, vis_h - COMPOSER_ATT_TOP_PAD)
 			max_scroll := max(f32(0.0), content_h - vp_h)
 			att_offset += vis_h
-			scroll_y: f32 = 0.0
+			scroll_y: f32 = numbered ? max_scroll : 0.0 // where the live one starts when it gets a draft
 			if is_comp {
 				scroll_y = max_scroll > 0.5 ? clamp(g_app.composer_att_scroll_y, 0.0, max_scroll) : 0.0
 				g_app.composer_att_scroll_y = scroll_y
@@ -912,7 +916,7 @@ draw_ff_input_message :: proc(
 				is_img := attachment_is_image(p)
 				is_vid := !is_img && attachment_is_video(p)
 				is_media := is_img || is_vid
-				ikey := is_comp ? composer_inline_key_for(p) : -1
+				ikey := numbered ? composer_inline_key_for(p) : -1
 				inum := ikey >= 0 ? composer_inline_num(ikey) : 0
 				pill_w := min(composer_att_tile_w(p, inum), avail_w)
 				if ax > strip_x && ax + pill_w > max_x {
@@ -995,7 +999,7 @@ draw_ff_input_message :: proc(
 
 		// Single right-hand button inside the box: Send (idle), Stop (running + empty), or
 		// Steer/Queue (running + draft). Keeping one slot means drafts never rewrap when a turn starts or ends.
-		has_text := field.len > 0 || field.marked_len > 0 || len(attachments) > 0 || (field == &g_app.composer_field && (g_paste_chips.n > 0 || g_secret_chips.n > 0))
+		has_text := field.len > 0 || field.marked_len > 0 || len(attachments) > 0 || (numbered && (g_paste_chips.n > 0 || g_secret_chips.n > 0))
 		left_edge_x := send_r.x
 		text_x := box.x + composer_text_inset_l(btn_h)
 

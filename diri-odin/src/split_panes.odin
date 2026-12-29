@@ -221,7 +221,7 @@ split_close_focused_draft :: proc(app: ^App_State) -> bool {
 // Launchpad + composer geometry for the focused draft pane (the ⌘T layout, scaled to the pane).
 split_draft_home_layout :: proc(app: ^App_State, si: int, hdr_h: f32) -> (col_x, col_w, home_top_y, comp_h: f32, comp_r: Rect, lg: Launchpad_Geom) {
 	sp := &app.splits[si]
-	return split_draft_pane_layout(app, app.split_vis.pane_rects[clamp(sp.focused, 0, max(0, sp.pane_count - 1))], hdr_h, true)
+	return split_draft_pane_layout(app, app.split_vis.pane_rects[clamp(sp.focused, 0, max(0, sp.pane_count - 1))], hdr_h, &app.composer_field, app.composer_attachments[:])
 }
 
 // The ⌘T question, smaller where the column is narrower than it.
@@ -233,13 +233,12 @@ draw_home_title :: proc(dl: ^Draw_List, app: ^App_State, r: Rect, disp: Type_Spe
 	draw_text_center(dl, s, r, w > r.w - 16 ? max(12.0, math.floor(disp.size_pt * (r.w - 16) / w)) : disp.size_pt, ink, disp.style)
 }
 
-// The ⌘T layout inside pane rect `pr`. `live_field` sizes the composer from the typed text
-// (only the focused draft owns the composer); unfocused drafts use the empty height.
-split_draft_pane_layout :: proc(app: ^App_State, pr: Rect, hdr_h: f32, live_field: bool) -> (col_x, col_w, home_top_y, comp_h: f32, comp_r: Rect, lg: Launchpad_Geom) {
+// The ⌘T layout inside pane rect `pr`, with the composer as high as `field` and `atts` need.
+split_draft_pane_layout :: proc(app: ^App_State, pr: Rect, hdr_h: f32, field: ^Text_Field, atts: []string) -> (col_x, col_w, home_top_y, comp_h: f32, comp_r: Rect, lg: Launchpad_Geom) {
 	body := Rect{pr.x, pr.y + hdr_h, pr.w, max(0, pr.h - hdr_h)}
 	col_x, col_w, _ = chat_column_rect(body, true)
 	if col_x < pr.x + CHAT_PANE_COL_MARGIN do col_x, col_w = chat_lane_column(pr.x, pr.w, CHAT_HOME_COL_MAX, CHAT_PANE_COL_MIN, CHAT_PANE_COL_MARGIN) // a narrow pane
-	comp_h = live_field ? composer_desired_height(&app.composer_field, col_w, true, len(app.composer_attachments)) : composer_desired_height(nil, col_w, true)
+	comp_h = composer_desired_height(field, col_w, true, len(atts), atts)
 	home_block_h: f32 = 32.0 + 22.0 + 112.0 + 18.0 + (32.0 * 2 + 8.0)
 	floor := skin_page_floor(body.y + body.h) // skin_blades.odin
 	body.h = max(0, floor - body.y)
@@ -262,16 +261,17 @@ split_draft_pane_layout :: proc(app: ^App_State, pr: Rect, hdr_h: f32, live_fiel
 	return
 }
 
-@(private = "file") g_draft_empty_field: Text_Field // static stand-in composer for drafts at rest
-
 // The full ⌘T view of an unfocused draft pane, drawn at rest (no hover, no caret). Clicking
 // anywhere in the pane focuses it (split click handling), which makes it the live ⌘T view.
-split_draw_draft_body :: proc(dl: ^Draw_List, app: ^App_State, pr: Rect, g: int, unsent: string, hdr_h: f32, th: ^Theme) {
+// `key`: its unsent draft; without one, `unsent` stands in the box. `slot`: composer_rest.odin.
+split_draw_draft_body :: proc(dl: ^Draw_List, app: ^App_State, pr: Rect, g: int, key: Td_Key, slot: int, hdr_h: f32, th: ^Theme, unsent := "") {
 	old := clip_push(dl, Rect{pr.x, pr.y + hdr_h + 1.0, pr.w, max(0, pr.h - hdr_h - 1.0)})
 	defer dl.clip = old
+	field, atts := rest_begin(app, slot, key)
+	defer rest_end(slot)
 	// Geometry uses the current ⌘T project so the checkout cache (git HEAD read on path change)
 	// never thrashes between panes; a draft in another project shows its own project pill only.
-	col_x, col_w, home_top_y, _, comp_r, lg := split_draft_pane_layout(app, pr, hdr_h, false)
+	col_x, col_w, home_top_y, _, comp_r, lg := split_draft_pane_layout(app, pr, hdr_h, field, atts)
 	same_project := g == app.new_chat_group
 	grp_lbl := (g >= 0 && g < app.group_count) ? group_label(&app.groups[g], app.locale) : tr(app.locale, .No_Project)
 	ppr := lg.project_pill_r
@@ -302,11 +302,11 @@ split_draw_draft_body :: proc(dl: ^Draw_List, app: ^App_State, pr: Rect, g: int,
 	for i in 0 ..< lg.row1_count do draw_launchpad_chip(dl, lg.row1[i], false, app.locale, th)
 	for i in 0 ..< lg.row2_count do draw_launchpad_chip(dl, lg.row2[i], false, app.locale, th)
 
-	ime: [4]f32
 	m := model_current(app)
 	chip := model_chip(m)
 	chip.level = mln_level_in(nil, m) // a new chat's
-	_, _, _, _ = draw_ff_input_message(dl, comp_r, &g_draft_empty_field, len(unsent) > 0 ? unsent : tr(app.locale, .Composer_Placeholder), model_trigger_label(m, nil), m.logo_id, false, false, false, 1.0, th, app.size_tier, -1, -1, true, &ime, chip = chip)
+	chip.live = false
+	rest_box_draw(dl, app, field, atts, nil, m, chip, len(unsent) > 0 ? unsent : tr(app.locale, .Composer_Placeholder), false, comp_r, false, th)
 }
 
 // ── Drawing ──────────────────────────────────────────────────────────────────
@@ -361,7 +361,7 @@ split_draw_draft_pane :: proc(dl: ^Draw_List, app: ^App_State, sp: ^Split_Tab, p
 	if pr.y <= sheet.y + 0.5 do bc_right -= SPLIT_TITLE_GAP
 	_ = bc_draw_static(dl, bc_x, pr.y, hdr_h, max(0, bc_right - bc_x), grp_lbl, title, th, app.size_tier, !is_foc, &vis.draft_name[pi], blocked ? -1e6 : mx, my)
 
-	if !is_foc do split_draw_draft_body(dl, app, pr, g, thread_draft_preview(app, td_key_pane(sp.draft_serial[pi])), hdr_h, th)
+	if !is_foc do split_draw_draft_body(dl, app, pr, g, td_key_pane(sp.draft_serial[pi]), pi, hdr_h, th)
 }
 
 split_resize_cursor :: proc(vis: ^Split_Visual_State, sidebar_resize: bool, hov_div: int) -> Cursor_Kind {

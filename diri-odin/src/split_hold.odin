@@ -954,10 +954,9 @@ split_draw_card :: proc(dl: ^Draw_List, app: ^App_State, d: ^Sidebar_Drag_State,
 		cy := toolbar_row_center_y() - vis.sheet.y
 		draw_plus_icon(dl, full.x + 21, full.y + cy, th.text_muted, 4.5)
 		draw_text_ellipsized(dl, split_draft_row_label(app, d), full.x + 36, {full.x, full.y + cy - 12, w, 24}, w - 50, 13, th.text, .Medium)
-		unsent := ""
-		if k := d.home ? home_draft_find(app, d.src_group) : -1; k < 0 do unsent = thread_draft_preview(app, td_key_pane(d.serial))
-		else if app.home_drafts.d[k].text_len > 0 do unsent = home_draft_label(app, k)
-		split_draw_draft_body(dl, app, full, d.src_group, unsent, hdr, th)
+		k := d.home ? home_draft_find(app, d.src_group) : -1
+		unsent := k >= 0 && app.home_drafts.d[k].text_len > 0 ? home_draft_label(app, k) : ""
+		split_draw_draft_body(dl, app, full, d.src_group, k < 0 ? td_key_pane(d.serial) : {}, MAX_SPLIT_PANES, hdr, th, unsent)
 		dl.clip = was
 		split_quads_scale(dl, q0, full, r, r.w / max(1, w), {r.x + 1, r.y + 1, r.w - 2, r.h - 2})
 		for &q in dl.quads[q0:dl.count] {
