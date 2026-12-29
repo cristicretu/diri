@@ -1012,6 +1012,7 @@ fam_request :: proc(o: json.Object) -> string {
 		if _, has := o["closed"]; has {
 			was := t.closed
 			t.closed = json_obj_bool(o, "closed", false)
+			t.closed_by = t.closed ? i32(json_obj_int(o, "pid", 0)) : 0 // dt_end_abandoned
 			if t.closed != was {
 				g_dterm.index_dirty = true
 				g_fam.dirty = true

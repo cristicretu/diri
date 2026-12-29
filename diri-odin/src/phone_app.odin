@@ -105,6 +105,8 @@ phone_app_apply :: proc(app: ^App_State, o: json.Object) {
 			one: [1]Sbsel_Id
 			sbsel_id_set(&one[0], agent_id(&app.agents[idx]))
 			_ = sbsel_bulk_close(app, one[:]) // what runs in a terminal ends: the phone has asked already
+		} else if e := undo_closed_terminal(app, dt); e != nil {
+			dterm_client_mark_closed(app, &e.agent, true) // closed a moment ago (a second tap): ⌘Z keeps it
 		} else if len(dt) > 0 && len(g_dterm_sock) > 0 {
 			// No row in this app (already removed, sidebar full, or started on the phone without one):
 			// still end the daemon's terminal so it doesn't stay stuck on the phone.

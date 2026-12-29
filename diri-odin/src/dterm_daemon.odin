@@ -44,6 +44,7 @@ DTERM_SAVE_EVERY_MS :: 10_000 // under steady output
 DTERM_SAVE_QUIET_MS :: 1_000  // after output stops
 DTERM_FG_DEBOUNCE_MS :: 300
 DTERM_MAX           :: 256
+DTERM_CLOSED_LOOK_MS :: 60_000 // how often terminals closed without a connection check on their app
 
 Dterm :: struct {
 	id:         string,
@@ -53,6 +54,7 @@ Dterm :: struct {
 	meta:       string, // app's json: project, ts (kept verbatim for term_list)
 	created:    i64,
 	closed:     bool,   // closed in the app (undo still possible); ended when the app goes away
+	closed_by:  i32,    // the app's pid when it closed this without a connection: no EOF will say it is gone
 	ts:         ^Term_Session,
 	running:    bool,   // a process runs in the PTY (false: restored from disk, starts on attach)
 	exited:     bool,
@@ -100,6 +102,7 @@ Dterm_Service :: struct {
 	parked:     sync.Sema,
 	unpark:     sync.Sema,
 	index_dirty: bool,
+	closed_look_ms: i64, // next dt_end_abandoned (0 = nothing to check on)
 	started:    bool,
 }
 
@@ -115,6 +118,7 @@ foreign dterm_libc {
 }
 
 g_dterm_boot_override: i64 // tests: a different boot = the Mac restarted
+g_dterm_closed_look_override: i64 // tests: DTERM_CLOSED_LOOK_MS
 
 dterm_boot_time :: proc() -> i64 {
 	if g_dterm_boot_override != 0 do return g_dterm_boot_override
@@ -237,6 +241,7 @@ dt_write_index :: proc() {
 			json_write_str(&sb, t.d1_sid)
 		}
 		fmt.sbprintf(&sb, `,"created":%d,"closed":%v,"ended":%v`, t.created, t.closed, t.exited && !t.running)
+		if t.closed && t.closed_by > 0 do fmt.sbprintf(&sb, `,"closed_by":%d`, t.closed_by)
 		fam_write_index(&sb, t) // dterm_family.odin
 		strings.write_byte(&sb, '}')
 	}
@@ -302,6 +307,7 @@ dt_load_index :: proc() {
 		if !adopting && (json_obj_bool(o, "closed", false) || json_obj_bool(o, "ended", false)) do continue
 		t := new(Dterm)
 		t.closed = json_obj_bool(o, "closed", false)
+		if t.closed do t.closed_by = i32(json_obj_int(o, "closed_by", 0))
 		t.id = strings.clone(id)
 		t.agent = dterm_agent_from_name(json_obj_str(o, "agent", "Shell"))
 		t.launch_cwd = strings.clone(json_obj_str(o, "launch_cwd", ""))
@@ -603,6 +609,28 @@ dt_end :: proc(t: ^Dterm) {
 	g_dterm.index_dirty = true
 }
 
+// A terminal closed while the app had it open ends when that connection does. One closed without a
+// connection has none to lose, and it is in nobody's list, so its app's process is looked at instead:
+// ⌘Q on a Mac, a crash and a force quit all leave without a word.
+@(private = "file")
+dt_abandoned_due :: proc(now: i64) -> i64 {
+	for t in g_dterm.terms do if t.closed && t.conn < 0 && t.closed_by > 0 {
+		if g_dterm.closed_look_ms == 0 do g_dterm.closed_look_ms = now + (g_dterm_closed_look_override > 0 ? g_dterm_closed_look_override : DTERM_CLOSED_LOOK_MS)
+		return g_dterm.closed_look_ms
+	}
+	g_dterm.closed_look_ms = 0
+	return 0
+}
+
+@(private = "file")
+dt_end_abandoned :: proc(now: i64) {
+	if g_dterm.closed_look_ms == 0 || now < g_dterm.closed_look_ms do return
+	g_dterm.closed_look_ms = 0
+	#reverse for t in g_dterm.terms { // dt_end takes it out of the list
+		if t.closed && t.conn < 0 && t.closed_by > 0 && diri_pid_alive(t.closed_by) == 0 do dt_end(t)
+	}
+}
+
 g_dterm_reap: [dynamic]i32
 
 dterm_reap_later :: proc(pid: i32) {
@@ -766,7 +794,7 @@ dt_attach :: proc(fd: i32, o: json.Object) -> bool {
 	t.conn_clusters = json_obj_int(o, "clusters", 0) >= 1
 	if !keep_size do phone_term_mac_resize(t) // phone_term.odin: an attach brings the Mac's size too
 	was_closed := t.closed
-	t.closed = false
+	t.closed, t.closed_by = false, 0 // from here EOF says the app is gone
 	if _, has := o["closed"]; has do t.closed = json_obj_bool(o, "closed", false)
 	if t.closed != was_closed {
 		fam_touch()
@@ -1105,6 +1133,7 @@ dt_loop :: proc(_: ^thread.Thread) {
 		if len(pending) > 0 do timeout = timeout < 0 ? 1000 : min(timeout, 1000)
 		if len(g_dterm_reap) > 0 do timeout = timeout < 0 ? 1000 : min(timeout, 1000)
 		if due := dterm_ending_due(); due > 0 do timeout = timeout < 0 ? i32(max(0, due - now)) : min(timeout, i32(max(0, due - now)))
+		if due := dt_abandoned_due(now); due > 0 do timeout = timeout < 0 ? i32(max(0, due - now)) : min(timeout, i32(max(0, due - now)))
 		timeout = phone_term_timeout(now, timeout) // phone_term.odin
 		_ = posix.poll(raw_data(pfds), posix.nfds_t(len(pfds)), timeout)
 
@@ -1218,6 +1247,7 @@ dt_loop :: proc(_: ^thread.Thread) {
 			dt_flush(t)
 			if t.unsaved && now >= dt_save_due(t) do dt_save_snapshot(t)
 		}
+		dt_end_abandoned(now)
 		fam_pump() // requests from the daemon's main thread, and the list it publishes
 		phone_term_tick(now) // phone_term.odin: requests from phones, and status for their list
 		if g_dterm.index_dirty do dt_write_index()

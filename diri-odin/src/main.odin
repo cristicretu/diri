@@ -2747,6 +2747,13 @@ undo_closed_push :: proc(app: ^App_State, e: Closed_Local_Entry, keep_redo := fa
 	if !keep_redo do app.redo_closed_count = 0
 }
 
+// The entry ⌘Z would bring this terminal back from; nil when there is none.
+undo_closed_terminal :: proc(app: ^App_State, dt: string) -> ^Closed_Local_Entry {
+	if len(dt) == 0 do return nil
+	for &e in app.undo_closed[:app.undo_closed_count] do if !e.shelf && row_dterm_id(&e.agent) == dt do return &e
+	return nil
+}
+
 // The next ⌘Z would open chats that are open again already, or gone: nothing left to undo there.
 undo_drop_stale :: proc(app: ^App_State) {
 	for app.undo_closed_count > 0 {

@@ -352,6 +352,59 @@ test_phone_close_unattached_and_orphan_terminal :: proc(t: ^testing.T) {
 	testing.expect(t, !listed(odt), "phone close ends an orphan terminal even with no row in the app")
 }
 
+// Both ends of closing a terminal the app isn't attached to. While the app runs ⌘Z keeps it, also when the
+// phone says close twice. When the app is gone (⌘Q on a Mac, a crash: nothing is sent and no connection
+// ends) the daemon ends it, instead of running it where nobody can see it.
+@(test)
+test_closed_unattached_terminal_lives_as_long_as_its_app :: proc(t: ^testing.T) {
+	ct_rig()
+	defer sync.mutex_unlock(&g_dterm_test_mu)
+	defer free_all(context.temp_allocator)
+	context.allocator = runtime.default_allocator()
+	g_dterm_closed_look_override = 100
+	defer g_dterm_closed_look_override = 0
+	r: Ct
+	defer ct_end(&r)
+	if !ct_open(t, &r, "appgone") do return
+	id := ct_term(t)
+	if len(id) == 0 do return
+	defer delete(id)
+	dt := strings.clone(row_dterm_id(&g_app.agents[find_agent_idx_by_id(&g_app, id)]))
+	defer delete(dt)
+	select_agent(&g_app, find_agent_idx_by_id(&g_app, "s-a"))
+	g_dterm_quitting = true // detach without ending it, as after a relaunch
+	row_release(&g_app, &g_app.agents[find_agent_idx_by_id(&g_app, id)])
+	g_dterm_quitting = false
+	lives :: proc(dt: string) -> bool {
+		return !strings.contains(ct_text(dt), `"cols":0,`) // no size: the daemon doesn't have it
+	}
+	phone_close :: proc(dt: string) {
+		append(&g_app.client.phone_rows, fmt.aprintf(`{{"ev":"phone_row","action":"close","dt":"%s"}}`, dt))
+		phone_app_tick(&g_app)
+	}
+
+	phone_close(dt)
+	phone_close(dt)
+	testing.expect(t, !ct_has(id), "closed")
+	time.sleep(500 * time.Millisecond) // the daemon looked a few times
+	testing.expect(t, lives(dt), "kept for ⌘Z while the app runs, after a second close too")
+	sc_key(.Z, MOD_CMD)
+	testing.expect(t, ct_has(id) && lives(dt), "⌘Z brings it back")
+
+	// Closed by an app whose process is gone (no Mac or Linux pid is this high).
+	select_agent(&g_app, find_agent_idx_by_id(&g_app, "s-a"))
+	g_dterm_quitting = true
+	row_release(&g_app, &g_app.agents[find_agent_idx_by_id(&g_app, id)])
+	g_dterm_quitting = false
+	ct_run(200)
+	_ = dterm_request(g_dterm_sock, fmt.tprintf(`{{"op":"term_meta","id":"%s","closed":true,"pid":2147483000}}`, dt), context.temp_allocator)
+	for _ in 0 ..< 40 {
+		if !lives(dt) do break
+		time.sleep(50 * time.Millisecond)
+	}
+	testing.expect(t, !lives(dt), "ends once its app is gone")
+}
+
 // A program that ignores being asked is killed a few seconds later, and a row not opened since launch is
 // asked about and ended like any other.
 @(test)

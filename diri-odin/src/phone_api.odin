@@ -1016,8 +1016,9 @@ kill :: proc(res: ^Phone_Response, id: string, surface: Phone_Surface) {
 	if surface == .Term {
 		if q.told {
 			// Wait for the running Mac app to close the row (its off-screen tick runs at 5 Hz),
-			// so the phone's immediate refresh doesn't see the terminal reappear.
-			for _ in 0 ..< 30 {
+			// so the phone's immediate refresh doesn't see the terminal reappear. Up to 2 s: past
+			// that the terminal is ended below, and ⌘Z on the Mac can't bring it back.
+			for _ in 0 ..< 100 {
 				if !term_still_listed(id, remote) do break
 				diri_sleep_ms(20)
 			}
