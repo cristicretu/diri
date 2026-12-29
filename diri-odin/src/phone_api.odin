@@ -16,7 +16,7 @@ import "core:unicode/utf8"
 // The routes. The shapes the shipped app decodes are Diri 1.0's (diri-web/src/api.rs, terminal.rs);
 // everything under "features" in /api/health was added for Odin and older apps never ask for it.
 
-PHONE_FEATURES :: `["messages","approvals","approvalPreview","ask","stop","sendOnce","models","projects","diffFiles","settle","upload","rowDetail","notes","projectIcons","chatModel","chatPermission","preview","todos","plan","toolDetails","subagents","history","folders","triage","usage","cuaStream","queuedControl","files","chatSpeed"]`
+PHONE_FEATURES :: `["messages","approvals","approvalPreview","ask","stop","sendOnce","models","projects","diffFiles","settle","upload","rowDetail","notes","projectIcons","chatModel","chatPermission","preview","todos","plan","toolDetails","subagents","history","folders","triage","usage","cuaStream","queuedControl","files","chatSpeed","skills"]`
 
 phone_body_limit :: proc(r: ^Phone_Request) -> int {
 	if r.method == .Post && r.seg_count == 2 && r.segs[0] == "api" && r.segs[1] == "upload" do return PHONE_UPLOAD_MAX
@@ -51,6 +51,7 @@ phone_route :: proc(c: ^Phone_Conn, r: ^Phone_Request, res: ^Phone_Response) {
 		case "history":     if get {phone_history(r, res); return}
 		case "folders":     if get {phone_folders(r, res); return}
 		case "usage":       if get {phone_usage(res); return}
+		case "skills":      if get {phone_skills(r, res); return}
 		}
 		not_found(r, res)
 		return
@@ -61,6 +62,10 @@ phone_route :: proc(c: ^Phone_Conn, r: ^Phone_Request, res: ^Phone_Response) {
 	}
 	if len(s) == 3 && s[1] == "folders" && s[2] == "open" && post {
 		phone_folders_open(r, res)
+		return
+	}
+	if len(s) == 3 && s[1] == "skills" && s[2] == "expand" && post {
+		phone_skill_expand(r, res)
 		return
 	}
 	if len(s) == 3 && s[1] == "sidebar" && s[2] == "move" && post {
@@ -139,6 +144,7 @@ phone_route :: proc(c: ^Phone_Conn, r: ^Phone_Request, res: ^Phone_Response) {
 		case "changes":    if get {phone_changes(r, res, id, surface); return}
 		case "files":      if get {phone_session_files(r, res, id, surface); return}
 		case "file":       if get {phone_file_get(c, r, res, id, surface); return}
+		case "skills":     if get {phone_session_skills(r, res, id, surface); return}
 		case "messages":   if get && surface == .Chat {phone_messages(r, res, id); return}
 		case "approval", "answer", "stop", "unqueue", "plan", "steer", "edit-queued":
 			if post && surface == .Chat {
@@ -157,6 +163,10 @@ phone_route :: proc(c: ^Phone_Conn, r: ^Phone_Request, res: ^Phone_Response) {
 		}
 		if s[3] == "file" && s[4] == "info" && get {
 			phone_file_info(r, res, id, surface)
+			return
+		}
+		if s[3] == "skills" && s[4] == "expand" && post {
+			phone_session_skill_expand(r, res, id, surface)
 			return
 		}
 		if s[3] == "messages" && s[4] == "stream" && get && surface == .Chat {

@@ -9,6 +9,7 @@ import "core:sync"
 import "../sysport/posix"
 import "core:testing"
 import "core:thread"
+import "core:time"
 
 // Parser, admission, files. The whole service against a real daemon is scripts/phone_e2e.py.
 // Nothing here reads 1.0's folder or Tailscale: a scratch folder, and a fake LocalAPI socket.
@@ -1288,5 +1289,468 @@ test_phone_kill_terminal_does_not_reappear :: proc(t: ^testing.T) {
 		defer delete(s2.body)
 		testing.expect_value(t, s2.status, 200)
 		testing.expect(t, !strings.contains(string(s2.body[:]), id2), "fallback closes terminal when app ignores close")
+	}
+}
+
+@(private = "file")
+phone_skills_cmd_reset :: proc() {
+	context.allocator = runtime.heap_allocator()
+	sync.mutex_guard(&g_cmd_daemon.mu)
+	for &e in g_cmd_daemon.entries {
+		delete(e.agent)
+		delete(e.cwd)
+		cmd_items_destroy(&e.items)
+	}
+	clear(&g_cmd_daemon.entries)
+	for s in g_cmd_daemon.terminal do delete(s)
+	clear(&g_cmd_daemon.terminal)
+}
+
+@(private = "file")
+phone_skills_cmd_seed_claude :: proc(cwd: string) {
+	context.allocator = runtime.heap_allocator()
+	sync.mutex_guard(&g_cmd_daemon.mu)
+	cached := make([dynamic]Agent_Command, 0, 3)
+	append(&cached, Agent_Command{
+		name    = strings.clone("compact"),
+		desc    = strings.clone("Compact context"),
+		builtin = true,
+	})
+	append(&cached, Agent_Command{
+		name    = strings.clone("model"),
+		desc    = strings.clone("Hidden builtin"),
+		builtin = true,
+	})
+	append(&cached, Agent_Command{
+		name  = strings.clone("deploy"),
+		desc  = strings.clone("Ship a release"),
+		skill = true,
+	})
+	_ = cmd_cache_put(&g_cmd_daemon, "claude", cwd, cached, true)
+}
+
+@(private = "file")
+phone_skills_test_write :: proc(path, body: string) {
+	if sl := strings.last_index_byte(path, '/'); sl > 0 do _ = os.make_directory_all(path[:sl])
+	_ = os.write_entire_file(path, transmute([]u8)body)
+}
+
+@(private = "file")
+phone_skills_test_script :: proc(path, dir, body: string) {
+	text, _ := strings.replace_all(body, "@D@", dir, context.temp_allocator)
+	_ = os.write_entire_file(path, transmute([]u8)text)
+	_ = os.chmod(path, os.Permissions_Read_All + os.Permissions_Execute_All + {.Write_User})
+}
+
+@(private = "file")
+phone_skills_test_read :: proc(path: string) -> string {
+	data, err := os.read_entire_file(path, context.temp_allocator)
+	if err != nil do return ""
+	return string(data)
+}
+
+@(private = "file")
+phone_skills_test_pump :: proc(d: ^Daemon, timeout_ms: int = 30_000) -> bool {
+	start := time.tick_now()
+	for time.duration_milliseconds(time.tick_since(start)) < f64(timeout_ms) {
+		ji := 0
+		for ji < len(d.jobs) {
+			daemon_drain_job_pipes(d, &d.jobs[ji])
+			if !d.jobs[ji].exited {
+				ec: i32 = 0
+				if diri_proc_wait_nonblock(d.jobs[ji].pid, &ec) != 0 {
+					d.jobs[ji].exited = true
+					d.jobs[ji].exit_code = ec
+					daemon_drain_job_pipes(d, &d.jobs[ji])
+				}
+			}
+			if d.jobs[ji].exited && d.jobs[ji].stdout_fd < 0 {
+				_ = daemon_finish_job(d, &d.jobs[ji])
+				daemon_job_destroy(&d.jobs[ji])
+				ordered_remove(&d.jobs, ji)
+			} else {
+				ji += 1
+			}
+		}
+		if len(d.jobs) == 0 do return true
+		time.sleep(5 * time.Millisecond)
+	}
+	return false
+}
+
+@(private = "file")
+phone_skills_test_cleanup :: proc(d: ^Daemon) {
+	for &j in d.jobs {
+		if j.pid > 0 && !j.exited do diri_proc_kill_group(j.pid)
+		daemon_job_destroy(&j)
+	}
+	delete(d.jobs)
+	delete(d.reap_pids)
+	store_state_destroy(&d.state)
+}
+
+@(test)
+test_phone_skills_discovery_and_expand :: proc(t: ^testing.T) {
+	sync.mutex_guard(&g_phone_test_mu)
+	dir := scratch("skills")
+	defer scratch_end(dir)
+	g_phone_data_dir = dir
+
+	prev_home := strings.clone(os.get_env("HOME", context.temp_allocator), context.temp_allocator)
+	prev_claude := strings.clone(os.get_env("CLAUDE_CONFIG_DIR", context.temp_allocator), context.temp_allocator)
+	prev_codex := strings.clone(os.get_env("CODEX_HOME", context.temp_allocator), context.temp_allocator)
+	fake_home := fmt.tprintf("%s/home", dir)
+	proj := fmt.tprintf("%s/repo", fake_home)
+	_ = os.make_directory_all(fmt.tprintf("%s/.git", proj))
+	_ = os.set_env("HOME", fake_home)
+	_ = os.unset_env("CLAUDE_CONFIG_DIR")
+	_ = os.unset_env("CODEX_HOME")
+
+	phone_skills_cmd_reset()
+	plugin_agents_forget()
+	defer {
+		if len(prev_home) > 0 do _ = os.set_env("HOME", prev_home)
+		else do _ = os.unset_env("HOME")
+		if len(prev_claude) > 0 do _ = os.set_env("CLAUDE_CONFIG_DIR", prev_claude)
+		else do _ = os.unset_env("CLAUDE_CONFIG_DIR")
+		if len(prev_codex) > 0 do _ = os.set_env("CODEX_HOME", prev_codex)
+		else do _ = os.unset_env("CODEX_HOME")
+		phone_skills_cmd_reset()
+		plugin_agents_forget()
+		g_phone_data_dir = ""
+		phone_files_reset()
+		phone_logs_reset()
+	}
+
+	// Seed project + user skills and slash commands (never touches real HOME).
+	phone_skills_test_write(
+		fmt.tprintf("%s/.claude/skills/deploy/SKILL.md", proj),
+		"---\nname: deploy\ndescription: Ship a release\ndisable-model-invocation: true\n---\n\nRun the release checklist:\n1. Build\n2. Verify\n",
+	)
+	phone_skills_test_write(
+		fmt.tprintf("%s/.claude/commands/greet.md", proj),
+		"---\ndescription: Greet someone\nargument-hint: <name>\n---\nHello $ARGUMENTS\n",
+	)
+	phone_skills_test_write(
+		fmt.tprintf("%s/.claude/commands/git/sync.md", proj),
+		"Sync branch with main\n",
+	)
+	phone_skills_test_write(
+		fmt.tprintf("%s/.claude/skills/deploy/SKILL.md", fake_home),
+		"---\nname: deploy\ndescription: User copy overridden by project\n---\nUser body\n",
+	)
+	phone_skills_test_write(
+		fmt.tprintf("%s/.agents/skills/polish/SKILL.md", fake_home),
+		"---\nname: polish\ndescription: Polish UI details\n---\nCheck alignment and spacing.\n",
+	)
+	phone_skills_test_write(
+		fmt.tprintf("%s/.codex/skills/lint/SKILL.md", proj),
+		"---\nname: lint\ndescription: Lint changed files\n---\nRun linter on changed files.\n",
+	)
+	phone_skills_test_write(
+		fmt.tprintf("%s/not-a-dir.txt", proj),
+		"plain file\n",
+	)
+
+	// Oversized skill to verify 64 KiB truncation parity with desktop.
+	big_body := strings.repeat("a", SKILL_BODY_MAX_BYTES + 2048, context.temp_allocator)
+	phone_skills_test_write(
+		fmt.tprintf("%s/.claude/skills/huge/SKILL.md", proj),
+		fmt.tprintf("---\nname: huge\ndescription: Large skill\n---\n%s\n", big_body),
+	)
+
+	d: Daemon
+	d.state_path = fmt.tprintf("%s/state.json", dir)
+	defer store_state_destroy(&d.state)
+	append(&d.state.groups, Store_Group{name = strings.clone("repo"), path = strings.clone(proj)})
+	append(&d.state.threads, Store_Thread{
+		id        = strings.clone("t-sk-cl"),
+		title     = strings.clone("Claude chat"),
+		model_id  = strings.clone("claude-opus-5-5"),
+		cwd       = strings.clone(proj),
+		group_idx = 0,
+	})
+	append(&d.state.threads, Store_Thread{
+		id        = strings.clone("t-sk-cx"),
+		title     = strings.clone("Codex chat"),
+		model_id  = strings.clone("gpt-6.2-sol"),
+		cwd       = strings.clone(proj),
+		group_idx = 0,
+	})
+	append(&d.state.threads, Store_Thread{
+		id         = strings.clone("t-sk-rem"),
+		title      = strings.clone("Remote chat"),
+		model_id   = strings.clone("claude-opus-5-5"),
+		host       = strings.clone("forge"),
+		remote_cwd = strings.clone("~/work"),
+		group_idx  = -1,
+	})
+
+	pump := test_pump_start(&d)
+	defer test_pump_stop(pump)
+
+	// 1. /api/health advertises "skills" feature flag.
+	hres := phone_test_dispatch("GET", "/api/health")
+	defer delete(hres.body)
+	testing.expect_value(t, hres.status, 200)
+	testing.expect(t, strings.contains(string(hres.body[:]), `"skills"`), string(hres.body[:]))
+
+	// 2. GET /api/session/<id>/skills for Claude session returns commands + local :skills.
+	cl_res := phone_test_dispatch("GET", "/api/session/t-sk-cl/skills")
+	defer delete(cl_res.body)
+	testing.expect_value(t, cl_res.status, 200)
+	testing.expect(t, !strings.contains(string(cl_res.body[:]), "SKILL.md"), "must not leak filesystem paths")
+	cl_v, cl_err := json.parse(cl_res.body[:], allocator = context.temp_allocator)
+	testing.expect(t, cl_err == .None)
+	cl_obj := cl_v.(json.Object)
+	testing.expect_value(t, json_obj_str(cl_obj, "agent", ""), "claude")
+	testing.expect_value(t, json_obj_str(cl_obj, "cwd", ""), proj)
+	testing.expect(t, !json_obj_bool(cl_obj, "remote", true))
+
+	cl_cmds := cl_obj["commands"].(json.Array)
+	found_deploy, found_greet, found_sync := false, false, false
+	for item in cl_cmds {
+		o := item.(json.Object)
+		switch json_obj_str(o, "name", "") {
+		case "deploy":
+			found_deploy = json_obj_str(o, "description", "") == "Ship a release" && json_obj_bool(o, "userInvocationOnly", false)
+		case "greet":
+			found_greet = json_obj_str(o, "argumentHint", "") == "<name>" && json_obj_str(o, "description", "") == "Greet someone"
+		case "git:sync":
+			found_sync = true
+		}
+	}
+	testing.expect(t, found_deploy && found_greet && found_sync, string(cl_res.body[:]))
+
+	cl_skills := cl_obj["skills"].(json.Array)
+	found_sk_deploy, found_sk_polish, found_sk_lint := false, false, false
+	for item in cl_skills {
+		o := item.(json.Object)
+		switch json_obj_str(o, "name", "") {
+		case "deploy":
+			found_sk_deploy = json_obj_str(o, "description", "") == "Ship a release" // project overrides user
+		case "polish":
+			found_sk_polish = json_obj_str(o, "description", "") == "Polish UI details"
+		case "lint":
+			found_sk_lint = json_obj_str(o, "description", "") == "Lint changed files"
+		}
+	}
+	testing.expect(t, found_sk_deploy && found_sk_polish && found_sk_lint, string(cl_res.body[:]))
+
+	// 3. Cached Claude agent commands filter hidden builtins (/model) and preserve builtin/skill flags.
+	phone_skills_cmd_seed_claude(proj)
+	cl_res2 := phone_test_dispatch("GET", "/api/session/t-sk-cl/skills")
+	defer delete(cl_res2.body)
+	testing.expect_value(t, cl_res2.status, 200)
+	cl_s2 := string(cl_res2.body[:])
+	testing.expect(t, strings.contains(cl_s2, `"name":"compact"`) && strings.contains(cl_s2, `"builtin":true`), cl_s2)
+	testing.expect(t, strings.contains(cl_s2, `"name":"deploy"`) && strings.contains(cl_s2, `"skill":true`), cl_s2)
+	testing.expect(t, !strings.contains(cl_s2, `"name":"model"`), cl_s2)
+
+	// 4. GET /api/session/<id>/skills for Codex session & ?agent= override.
+	cx_res := phone_test_dispatch("GET", "/api/session/t-sk-cx/skills")
+	defer delete(cx_res.body)
+	testing.expect_value(t, cx_res.status, 200)
+	cx_s := string(cx_res.body[:])
+	testing.expect(t, strings.contains(cx_s, `"agent":"codex"`) && strings.contains(cx_s, `"name":"lint"`) && strings.contains(cx_s, `"name":"compact"`), cx_s)
+
+	ovr_res := phone_test_dispatch("GET", "/api/session/t-sk-cl/skills?agent=codex")
+	defer delete(ovr_res.body)
+	testing.expect_value(t, ovr_res.status, 200)
+	testing.expect(t, strings.contains(string(ovr_res.body[:]), `"agent":"codex"`) && strings.contains(string(ovr_res.body[:]), `"name":"lint"`))
+
+	// 5. Remote session returns remote:true with empty commands & skills.
+	rem_res := phone_test_dispatch("GET", "/api/session/t-sk-rem/skills")
+	defer delete(rem_res.body)
+	testing.expect_value(t, rem_res.status, 200)
+	testing.expect(t, strings.contains(string(rem_res.body[:]), `"remote":true`) && strings.contains(string(rem_res.body[:]), `"commands":[],"skills":[]`))
+
+	// 6. GET /api/skills for New Chat (cwd + agent/model, empty cwd, shell, remote host, invalid cwd).
+	nc_res := phone_test_dispatch("GET", fmt.tprintf("/api/skills?cwd=%s&agent=claude-code", proj))
+	defer delete(nc_res.body)
+	testing.expect_value(t, nc_res.status, 200)
+	testing.expect(t, strings.contains(string(nc_res.body[:]), `"agent":"claude"`) && strings.contains(string(nc_res.body[:]), `"name":"polish"`))
+
+	nc_mod := phone_test_dispatch("GET", fmt.tprintf("/api/skills?cwd=%s&model=gpt-6.2-sol", proj))
+	defer delete(nc_mod.body)
+	testing.expect_value(t, nc_mod.status, 200)
+	testing.expect(t, strings.contains(string(nc_mod.body[:]), `"agent":"codex"`) && strings.contains(string(nc_mod.body[:]), `"name":"lint"`))
+
+	nc_sh := phone_test_dispatch("GET", fmt.tprintf("/api/skills?cwd=%s&agent=shell", proj))
+	defer delete(nc_sh.body)
+	testing.expect_value(t, nc_sh.status, 200)
+	testing.expect(t, strings.contains(string(nc_sh.body[:]), `"agent":""`) && strings.contains(string(nc_sh.body[:]), `"commands":[]`) && strings.contains(string(nc_sh.body[:]), `"name":"polish"`))
+
+	nc_user := phone_test_dispatch("GET", "/api/skills?agent=claude")
+	defer delete(nc_user.body)
+	testing.expect_value(t, nc_user.status, 200)
+	testing.expect(t, strings.contains(string(nc_user.body[:]), `"name":"polish"`) && !strings.contains(string(nc_user.body[:]), `"name":"lint"`))
+
+	nc_rem := phone_test_dispatch("GET", "/api/skills?host=forge&agent=claude")
+	defer delete(nc_rem.body)
+	testing.expect_value(t, nc_rem.status, 200)
+	testing.expect(t, strings.contains(string(nc_rem.body[:]), `"remote":true`) && strings.contains(string(nc_rem.body[:]), `"commands":[],"skills":[]`))
+
+	for bad_cwd in ([?]string{
+		fmt.tprintf("%s/../repo", proj),
+		"relative/path",
+		fmt.tprintf("%s/does-not-exist", proj),
+		fmt.tprintf("%s/not-a-dir.txt", proj),
+	}) {
+		bres := phone_test_dispatch("GET", fmt.tprintf("/api/skills?cwd=%s", bad_cwd))
+		defer delete(bres.body)
+		testing.expectf(t, bres.status == 400, "expected 400 for cwd=%q, got %d", bad_cwd, bres.status)
+	}
+
+	// 7. POST /api/session/<id>/skills/expand & POST /api/skills/expand strip frontmatter and enforce safety.
+	exp1 := phone_test_dispatch("POST", "/api/session/t-sk-cl/skills/expand", `{"name":"deploy"}`)
+	defer delete(exp1.body)
+	testing.expect_value(t, exp1.status, 200)
+	ev1, eerr1 := json.parse(exp1.body[:], allocator = context.temp_allocator)
+	testing.expect(t, eerr1 == .None)
+	eo1 := ev1.(json.Object)
+	testing.expect_value(t, json_obj_str(eo1, "name", ""), "deploy")
+	testing.expect_value(t, json_obj_str(eo1, "description", ""), "Ship a release")
+	testing.expect_value(t, json_obj_str(eo1, "body", ""), "Run the release checklist:\n1. Build\n2. Verify")
+	testing.expect(t, !json_obj_bool(eo1, "truncated", true))
+
+	// Leading ':' tolerated, and standalone /api/skills/expand works with cwd.
+	exp2 := phone_test_dispatch("POST", "/api/skills/expand", fmt.tprintf(`{{"name":":polish","cwd":"%s"}}`, proj))
+	defer delete(exp2.body)
+	testing.expect_value(t, exp2.status, 200)
+	ev2, eerr2 := json.parse(exp2.body[:], allocator = context.temp_allocator)
+	testing.expect(t, eerr2 == .None)
+	testing.expect_value(t, json_obj_str(ev2.(json.Object), "body", ""), "Check alignment and spacing.")
+
+	// Oversized skill truncates cleanly with truncated:true.
+	exp_big := phone_test_dispatch("POST", "/api/session/t-sk-cl/skills/expand", `{"name":"huge"}`)
+	defer delete(exp_big.body)
+	testing.expect_value(t, exp_big.status, 200)
+	ev_big, eerr_big := json.parse(exp_big.body[:], allocator = context.temp_allocator)
+	testing.expect(t, eerr_big == .None)
+	testing.expect(t, json_obj_bool(ev_big.(json.Object), "truncated", false))
+	testing.expect(t, len(json_obj_str(ev_big.(json.Object), "body", "")) <= SKILL_BODY_MAX_BYTES)
+
+	// Invalid names, unknown skill, traversal cwd, and remote session rejected.
+	for bad_name in ([?]string{"", "../etc/passwd", "a/b", "foo bar"}) {
+		r := phone_test_dispatch("POST", "/api/session/t-sk-cl/skills/expand", fmt.tprintf(`{{"name":"%s"}}`, bad_name))
+		defer delete(r.body)
+		testing.expectf(t, r.status == 400, "expected 400 for name=%q, got %d", bad_name, r.status)
+	}
+	miss_sk := phone_test_dispatch("POST", "/api/session/t-sk-cl/skills/expand", `{"name":"does-not-exist"}`)
+	defer delete(miss_sk.body)
+	testing.expect_value(t, miss_sk.status, 404)
+
+	rem_exp := phone_test_dispatch("POST", "/api/session/t-sk-rem/skills/expand", `{"name":"deploy"}`)
+	defer delete(rem_exp.body)
+	testing.expect_value(t, rem_exp.status, 404)
+
+	trav_exp := phone_test_dispatch("POST", "/api/skills/expand", fmt.tprintf(`{{"name":"deploy","cwd":"%s/../repo"}}`, proj))
+	defer delete(trav_exp.body)
+	testing.expect_value(t, trav_exp.status, 400)
+}
+
+// Verifies /skill messages sent via POST /api/session/<id>/send flow through the exact same
+// daemon_handle_send -> ask_claude_user_message -> plan_claude_skill_dispatch path as desktop.
+@(test)
+test_phone_send_slash_skill_dispatch :: proc(t: ^testing.T) {
+	sync.mutex_guard(&g_phone_test_mu)
+	dir := scratch("send-skill")
+	defer scratch_end(dir)
+	g_phone_data_dir = dir
+
+	prev_home := strings.clone(os.get_env("HOME", context.temp_allocator), context.temp_allocator)
+	prev_claude := strings.clone(os.get_env("CLAUDE_CONFIG_DIR", context.temp_allocator), context.temp_allocator)
+	prev_codex := strings.clone(os.get_env("CODEX_HOME", context.temp_allocator), context.temp_allocator)
+	fake_home := fmt.tprintf("%s/home", dir)
+	proj := fmt.tprintf("%s/repo", fake_home)
+	_ = os.make_directory_all(fmt.tprintf("%s/.git", proj))
+	_ = os.set_env("HOME", fake_home)
+	_ = os.unset_env("CLAUDE_CONFIG_DIR")
+	_ = os.unset_env("CODEX_HOME")
+	phone_skills_cmd_reset()
+	plugin_agents_forget()
+
+	defer {
+		g_ask_agent_bin_override[.Claude] = ""
+		if len(prev_home) > 0 do _ = os.set_env("HOME", prev_home)
+		else do _ = os.unset_env("HOME")
+		if len(prev_claude) > 0 do _ = os.set_env("CLAUDE_CONFIG_DIR", prev_claude)
+		else do _ = os.unset_env("CLAUDE_CONFIG_DIR")
+		if len(prev_codex) > 0 do _ = os.set_env("CODEX_HOME", prev_codex)
+		else do _ = os.unset_env("CODEX_HOME")
+		phone_skills_cmd_reset()
+		plugin_agents_forget()
+		g_phone_data_dir = ""
+		phone_files_reset()
+		phone_logs_reset()
+	}
+
+	phone_skills_test_write(
+		fmt.tprintf("%s/.claude/skills/deploy/SKILL.md", proj),
+		"---\nname: deploy\ndescription: Ship a release\ndisable-model-invocation: true\n---\nDeploy body\n",
+	)
+	phone_skills_test_write(
+		fmt.tprintf("%s/.codex/skills/lint/SKILL.md", proj),
+		"---\nname: lint\ndescription: Lint changed files\n---\nLint body\n",
+	)
+
+	// Codex skill discovery resolves /lint to its SKILL.md path.
+	cx_sks := cmd_codex_skills_in("please run /lint now", proj)
+	testing.expect_value(t, len(cx_sks), 1)
+	if len(cx_sks) == 1 {
+		testing.expect_value(t, cx_sks[0].name, "lint")
+	}
+
+	when ODIN_OS == .Windows {
+		skills := cmd_claude_skills_for(proj)
+		wire := ask_claude_user_message("inspect auth.odin and /deploy staging", "", "", nil, skills)
+		testing.expect(t, strings.contains(wire, `"/deploy staging"`), wire)
+	} else {
+		script := fmt.tprintf("%s/fake-claude", dir)
+		phone_skills_test_script(script, dir, `#!/bin/sh
+IFS= read -r line
+printf '%s\n' "$line" > "@D@/wire.jsonl"
+printf '{"type":"system","subtype":"init","session_id":"sess-ph-sk"}\n'
+printf '{"type":"result","subtype":"success","session_id":"sess-ph-sk","result":"ok"}\n'
+`)
+		g_ask_agent_bin_override[.Claude] = script
+
+		d: Daemon
+		d.listen_fd = -1
+		d.state_path = fmt.tprintf("%s/state.json", dir)
+		store_state_init(&d.state)
+		defer phone_skills_test_cleanup(&d)
+		append(&d.state.groups, Store_Group{name = strings.clone("repo"), path = strings.clone(proj)})
+		append(&d.state.threads, Store_Thread{
+			id        = strings.clone("t-ph-sk"),
+			title     = strings.clone("Skill send"),
+			named     = true,
+			model_id  = strings.clone("claude-opus-5-5"),
+			cwd       = strings.clone(proj),
+			group_idx = 0,
+		})
+
+		pump := test_pump_start(&d)
+		sres := phone_test_dispatch("POST", "/api/session/t-ph-sk/send", `{"text":"inspect auth.odin and /deploy staging"}`)
+		test_pump_stop(pump)
+		defer delete(sres.body)
+		testing.expect_value(t, sres.status, 200)
+		testing.expect_value(t, len(d.jobs), 1)
+		testing.expect(t, phone_skills_test_pump(&d), "fake claude turn finishes")
+
+		wire := strings.trim_space(phone_skills_test_read(fmt.tprintf("%s/wire.jsonl", dir)))
+		testing.expect(t, len(wire) > 0, "wire payload captured")
+		v, perr := json.parse(transmute([]u8)wire, allocator = context.temp_allocator)
+		testing.expect(t, perr == .None, wire)
+		if perr == .None {
+			msg := v.(json.Object)["message"].(json.Object)
+			content := msg["content"].(json.Array)
+			testing.expect_value(t, len(content), 2)
+			if len(content) == 2 {
+				testing.expect_value(t, json_obj_str(content[0].(json.Object), "text", ""), "inspect auth.odin and /deploy staging")
+				testing.expect_value(t, json_obj_str(content[1].(json.Object), "text", ""), "/deploy staging")
+			}
+		}
 	}
 }
