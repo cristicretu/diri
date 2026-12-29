@@ -189,6 +189,7 @@
               ./diri-odin/plugins
               ./diri-odin/rproto
               ./diri-odin/scripts/helper_manifest.sh
+              ./diri-odin/scripts/linux_symbols.sh
               ./diri-odin/src
               ./diri-odin/sysport
               ./docs/third-party
@@ -198,7 +199,7 @@
 
           # The app runs these by absolute path, and NixOS has none of them there.
           postPatch = ''
-            patchShebangs build_linux.sh cua/build.sh scripts/helper_manifest.sh
+            patchShebangs build_linux.sh cua/build.sh scripts/helper_manifest.sh scripts/linux_symbols.sh
             find src -name '*.odin' -exec sed -i \
               -e 's|"/usr/bin/curl"|"${lib.getExe curl}"|g' \
               -e 's|"/usr/bin/ssh"|"${lib.getExe openssh}"|g' \

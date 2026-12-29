@@ -215,6 +215,12 @@ jobs:
             diri-odin/dist/linux/*.deb
             diri-odin/dist/linux/*.AppImage
           if-no-files-found: error
+      # For scripts/symbolicate.sh. Not "odin-linux-…": those are published.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: odin-symbols-linux-${{ matrix.arch }}
+          path: diri-odin/build/symbols
+          if-no-files-found: error
 
   windows:
     needs: meta

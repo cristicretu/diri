@@ -7,8 +7,11 @@ what arrived. Also checks what must not produce or send a report. The real Worke
 contacted: every process gets DIRI_TELEMETRY_ENDPOINT.
 
 usage: crash_e2e.py [APP_EXECUTABLE] [--other BIN_B] [--keep]
-  APP_EXECUTABLE  default: build/Diri Odin.app/Contents/MacOS/diri-odin (./build.sh --release)
+  APP_EXECUTABLE  default: build/Diri Odin.app/Contents/MacOS/diri-odin (./build.sh --release),
+                  on Linux build/linux/diri-odin (./build_linux.sh --release), with DISPLAY a virtual
+                  display (Xvfb): the window shows there
   --other         a second build, to check the daemon's upgrade handoff
+ONLY=part,part    runs those parts only; they don't share anything, so they can run side by side
 """
 
 import gzip
@@ -30,8 +33,9 @@ args = sys.argv[1:]
 keep = "--keep" in args
 other = args[args.index("--other") + 1] if "--other" in args else None
 rest = [a for i, a in enumerate(args) if not a.startswith("--") and (i == 0 or args[i - 1] != "--other")]
-BIN = rest[0] if rest else os.path.join(ROOT, "build", "Diri Odin.app", "Contents", "MacOS", "diri-odin")
-WORK = tempfile.mkdtemp(prefix="dcr-", dir="/private/tmp")
+LINUX = sys.platform == "linux"
+BIN = os.path.abspath(rest[0]) if rest else os.path.join(ROOT, "build", "linux", "diri-odin") if LINUX else os.path.join(ROOT, "build", "Diri Odin.app", "Contents", "MacOS", "diri-odin")
+WORK = tempfile.mkdtemp(prefix="dcr-", dir="/tmp" if LINUX else "/private/tmp")
 SECRET = "secret"
 
 failures = []
@@ -81,6 +85,8 @@ def home(name):
 def env(h, how="", **extra):
     e = {"HOME": h, "PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "TMPDIR": os.environ.get("TMPDIR", "/tmp"), "SHELL": "/bin/sh",
          "DIRI_TELEMETRY_ENDPOINT": ENDPOINT, "DIRI_TELEMETRY": "1", "DIRI_OFFSCREEN": "1", "DIRI_DAEMON_NO_LAUNCHD": "1", "DIRI_CRASH_TEST": "1"}
+    if LINUX:
+        e.update(PATH=os.environ["PATH"], DISPLAY=os.environ.get("DISPLAY", ""), XDG_RUNTIME_DIR=h)
     if how:
         e["DIRI_CRASH_TEST_HOW"] = how
     e.update(extra)
@@ -135,23 +141,28 @@ def source_line(path, needle):
     raise SystemExit("no %r in %s" % (needle, path))
 
 
-ODIN, C = "crash_reports.odin", "crash_capture.m"
+ODIN, C = "crash_reports.odin", "plat/plat_crash.c" if LINUX else "crash_capture.m"
+TRAP = "SIGILL" if LINUX else "SIGTRAP"  # what a failed check ends with
 L = lambda f, s: "src/%s:%d" % (f, source_line(f, s))
 CASES = {  # how -> signal, function, its file:line
     "null": ("SIGSEGV", "crash_test_null", L(ODIN, "crash_test_null ::")),
-    "bounds": ("SIGTRAP", "crash_test_bounds", L(ODIN, "crash_test_bounds ::")),
-    "bounds-contextless": ("SIGTRAP", "crash_test_bounds_contextless", L(ODIN, "crash_test_bounds_contextless ::")),
-    "slice": ("SIGTRAP", "crash_test_slice", L(ODIN, "crash_test_slice ::")),
-    "assert": ("SIGTRAP", "crash_test_assert", L(ODIN, "crash_test_assert ::")),
-    "type": ("SIGTRAP", "crash_test_type", L(ODIN, "crash_test_type ::")),
-    "panic": ("SIGTRAP", "crash_test", L(ODIN, 'panic("secret text')),
+    "bounds": (TRAP, "crash_test_bounds", L(ODIN, "crash_test_bounds ::")),
+    "bounds-contextless": (TRAP, "crash_test_bounds_contextless", L(ODIN, "crash_test_bounds_contextless ::")),
+    "slice": (TRAP, "crash_test_slice", L(ODIN, "crash_test_slice ::")),
+    "assert": (TRAP, "crash_test_assert", L(ODIN, "crash_test_assert ::")),
+    "type": (TRAP, "crash_test_type", L(ODIN, "crash_test_type ::")),
+    "panic": (TRAP, "crash_test", L(ODIN, 'panic("secret text')),
     "overflow": ("SIGSEGV", "cr_test_recurse", L(C, "big[0] = (char)n;")),
     "abort": ("SIGABRT", "diri_crash_test", L(C, "        abort();")),
-    "exception": ("SIGABRT", "diri_crash_test", "src/crash_capture.m:%d" % (source_line(C, "// not a tail call") - 1)),
     "thread": ("SIGSEGV", "cr_test_null_thread", L(C, "*p = 7;")),
-    "thread-overflow": ("SIGBUS", "cr_test_recurse", L(C, "big[0] = (char)n;")),
+    "thread-overflow": ("SIGSEGV" if LINUX else "SIGBUS", "cr_test_recurse", L(C, "big[0] = (char)n;")),
     "queue": ("SIGSEGV", "cr_test_null_thread", L(C, "*p = 7;")),
 }
+if LINUX:
+    CASES["nowhere"] = ("SIGSEGV", "diri_crash_test", "src/%s:%d" % (C, source_line(C, "// not a tail call") - 1))
+    CASES["busy"] = ("SIGSEGV", "cr_test_null_thread", L(C, "*p = 7;"))
+else:
+    CASES["exception"] = ("SIGABRT", "diri_crash_test", "src/crash_capture.m:%d" % (source_line(C, "// not a tail call") - 1))
 
 
 def lines_near(out, where):
@@ -180,7 +191,7 @@ def crashes_symbolicate():
         if not ok:
             print(p.returncode, fs, json.dumps(rec)[:1500], out[:1500], err[-500:], sep="\n")
         if sent:
-            check(SECRET not in sent[0][2] and h not in sent[0][2] and "/Users/" not in sent[0][2] and "/private/" not in sent[0][2], "%-18s no message, path or home folder in what was sent" % how)
+            check(SECRET not in sent[0][2] and h not in sent[0][2] and "/Users/" not in sent[0][2] and "/private/" not in sent[0][2] and "/home/" not in sent[0][2] and "/nix/" not in sent[0][2], "%-18s no message, path or home folder in what was sent" % how)
         if how in ("bounds", "assert", "type", "slice", "panic", "bounds-contextless"):
             check(re.fullmatch(r"crash_reports\.odin:\d+", rec["f"].get("location", "")) is not None and len(rec["f"].get("reason", "")) > 3, "%-18s location %s (%s)" % (how, rec["f"].get("location"), rec["f"].get("reason")))
         if how == "exception":
@@ -198,23 +209,24 @@ def app_daemon_mcp():
     f = sent[0][1]["f"] if sent else {}
     hd = sent[0][0] if sent else {}
     check(bool(sent) and f.get("role") == "app" and f.get("surface") in ("welcome", "home") and "uptime_s" in f, "sent on the next launch (%.1f s): surface=%s uptime=%ss" % (took or -1, f.get("surface"), f.get("uptime_s")))
-    check(all(hd.get(k) for k in ("app_version", "build", "os_version", "arch", "support_id")) and hd.get("os") == "macos", "header: %s" % {k: hd.get(k) for k in ("app_version", "build", "os_version", "arch", "channel")})
+    check(all(hd.get(k) for k in ("app_version", "build", "os_version", "arch", "support_id")) and hd.get("os") == ("linux" if LINUX else "macos"), "header: %s" % {k: hd.get(k) for k in ("app_version", "build", "os_version", "arch", "channel")})
     check(any(isinstance(x, list) and len(x) > 1 for x in f.get("threads", [])), "other threads' stacks: %d" % len(f.get("threads", [])))
     check(files(h, ".crash") == [] and len(files(h, ".sent")) == 1, "marked as sent")
     _, again = launch_and_send(h, 1, 3)
     check(again == [], "not sent twice")
 
-    h = home("app-exception")
-    p = start(h, "app:event-exception")
-    try:
-        p.wait(timeout=10)
-    except subprocess.TimeoutExpired:
-        p.kill()
-        p.wait()
-    stop_daemon(h)
-    _, sent = launch_and_send(h, 1)
-    f = sent[0][1]["f"] if sent else {}
-    check(f.get("objc_exception") == "NSInvalidArgumentException" and "diri_crash_test" in (symbolicate(sent[0][1]) if sent else ""), "an exception AppKit stops the app for: %s %s" % (f.get("signal"), f.get("objc_exception")))
+    if not LINUX:
+        h = home("app-exception")
+        p = start(h, "app:event-exception")
+        try:
+            p.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            p.kill()
+            p.wait()
+        stop_daemon(h)
+        _, sent = launch_and_send(h, 1)
+        f = sent[0][1]["f"] if sent else {}
+        check(f.get("objc_exception") == "NSInvalidArgumentException" and "diri_crash_test" in (symbolicate(sent[0][1]) if sent else ""), "an exception AppKit stops the app for: %s %s" % (f.get("signal"), f.get("objc_exception")))
 
     h = home("daemon")
     os.makedirs(os.path.join(h, ".diri-odin"), exist_ok=True)

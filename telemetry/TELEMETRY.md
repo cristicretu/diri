@@ -392,14 +392,18 @@ marks (below) go to `/v1/ingest` in one batch a day.
 
 `surface` is a coarse name (`home`, `chat`, `terminal`, `settings`, ...). `count` is how often the same
 stack happened since the last send; at most 10 distinct stacks a day are sent. Written by
-`diri-odin/src/crash_capture.m` into `~/.diri-odin/crashes` (20 files at most) and sent on the next
+`diri-odin/src/crash_capture.m` (on Linux `diri-odin/src/plat/plat_crash.c`) into `~/.diri-odin/crashes` (20 files at most) and sent on the next
 launch, or after up to five minutes of use, by `crash_reports.odin`, under the same switch, `DO_NOT_TRACK` and
 `DIRI_TELEMETRY` rules as the usage counts. Reports made while sharing is off are renamed `.kept` and
 never sent.
 
 For functions and lines: `diri-odin/scripts/symbolicate.sh FILE`, with a raw report or the JSON record
 from diri-debug. It needs the build's dSYM, which `diri-odin/scripts/dsym.sh` files under
-`diri-odin/build/symbols/<UUID>` for every `--release` build.
+`diri-odin/build/symbols/<UUID>` for every `--release` build. On Linux `uuid` is the first 16 bytes of the
+executable's build id, `scripts/linux_symbols.sh` files the symbols, and a release's are artifacts of its
+`odin-release.yml` run (`odin-symbols-linux-<arch>`, kept 90 days). `signal` has the same names on both; a
+failed check is `SIGILL` on Linux on x86_64. The header's `os` is `linux`, and a crash's `os_version` is
+os-release's `"<ID> <VERSION_ID>"`.
 
 ### Daily counts
 

@@ -222,7 +222,8 @@ HAS_WAKE         :: ODIN_OS == .Darwin // a schedule can wake the machine
 HAS_KEEP_AWAKE   :: ODIN_OS == .Darwin || ODIN_OS == .Windows // hold off sleep while agents work (keep_awake.odin)
 HAS_SOUNDS       :: ODIN_OS == .Darwin
 HAS_SLACK        :: ODIN_OS == .Darwin
-HAS_CRASHES      :: ODIN_OS == .Darwin // so nothing to share either
+HAS_CRASHES      :: ODIN_OS == .Darwin || ODIN_OS == .Linux // crash_capture.m, plat/plat_crash.c
+OS_NAME          :: "macos" when ODIN_OS == .Darwin else "windows" when ODIN_OS == .Windows else "linux" // in what is sent (analytics.odin, crash_reports.odin)
 
 TEST_TMP :: "/private/tmp" when ODIN_OS == .Darwin else "/tmp" // short enough for socket paths
 HAS_DIRI1        :: ODIN_OS == .Darwin // Diri 1.0's sessions to bring over

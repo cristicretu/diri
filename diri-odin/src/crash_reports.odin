@@ -12,7 +12,7 @@ import "core:sync"
 import "core:testing"
 import "core:time"
 
-// Crash and hang reports. crash_capture.m writes one small file per crash of the app, the daemon
+// Crash and hang reports. crash_capture.m (on Linux plat/plat_crash.c) writes one small file per crash of the app, the daemon
 // or the MCP helper, and one per hang of the app's main thread, into ~/.diri-odin/crashes. The
 // app's next launch (or a check while it runs) sends them to the telemetry Worker as Diri 1.0's
 // `crash.report` and `ui.stall` incidents, so diri-debug lists them beside 1.0's.
@@ -49,7 +49,7 @@ CRASH_CHECK_EVERY_S   :: 300
 CRASH_STARTUP_MS      :: i64(10_000) // a crash this early may happen again before a report is sent
 CRASH_STARTUP_WAIT    :: 3 * time.Second
 
-// What was on screen, as coarse as it gets. Values are written by crash_capture.m: only append.
+// What was on screen, as coarse as it gets. Values are written by the capture: only append.
 Crash_Screen :: enum i32 {
 	Unknown,
 	Home,
@@ -568,7 +568,7 @@ crash_build_batch :: proc(r: ^Crash_Report, install: string, now_ms: i64, alloca
 		fmt.sbprintf(&b, ",\"%s\":", kv[0])
 		json_write_str(&b, kv[1])
 	}
-	fmt.sbprintf(&b, ",\"channel\":\"odin\",\"os\":\"macos\",\"sent_at\":%d,\"lines\":1}}\n", now_ms)
+	fmt.sbprintf(&b, ",\"channel\":\"odin\",\"os\":\"" + OS_NAME + "\",\"sent_at\":%d,\"lines\":1}}\n", now_ms)
 	fmt.sbprintf(&b, "{{\"t\":%d,\"seq\":1,\"p\":\"%s\",\"pid\":%d,\"k\":\"%s\",\"s\":\"incident\",\"f\":{{", r.time_ms, r.kind, r.pid, r.hang ? "ui.stall" : "crash.report")
 	mark := len(b.buf)
 	crash_write_fields(&b, r, true)
