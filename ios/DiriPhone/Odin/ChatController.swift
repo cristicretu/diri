@@ -102,6 +102,8 @@ final class ChatController: UIViewController, UIScrollViewDelegate {
         dock.addSubview(composer)
 
         composer.text = store.draft
+        composer.quotes = store.quotes
+        composer.onQuotes = { [weak self] in self?.store.quotes = $0 }
         composer.onEdit = { [weak self] text in
             guard let self else { return }
             // The card's text is never the chat's draft.
@@ -177,7 +179,7 @@ final class ChatController: UIViewController, UIScrollViewDelegate {
         let session = session
         // Read here so the follower hears about every one of them.
         let entries = store.entries, outbox = store.outbox, phase = store.phase, features = store.features
-        let todos = store.todos, plan = store.plan
+        let todos = store.todos, plan = store.plan, quotes = store.quotes
         if phase == .terminalOnly { onTerminalOnly(); return }
 
         switch phase {
@@ -219,7 +221,8 @@ final class ChatController: UIViewController, UIScrollViewDelegate {
                     pictures: attachments.filter(\.isImage).compactMap(\.url),
                     attachments: attachments,
                     dim: queued && !steeringNext,
-                    dashed: queued && !steeringNext
+                    dashed: queued && !steeringNext,
+                    opened: opened[entry.id] ?? false
                 )
                 var run = Row.Tap.none, remove = Row.Tap.none
                 if queued {
@@ -244,7 +247,7 @@ final class ChatController: UIViewController, UIScrollViewDelegate {
             }
         }
         for item in outbox {
-            var content = UserTurn.Content(text: item.text, dim: true)
+            var content = UserTurn.Content(text: item.text, dim: true, opened: opened[item.id] ?? false)
             var run = Row.Tap.none, remove = Row.Tap.none
             switch item.state {
             case .sending, .sent: break
@@ -304,6 +307,7 @@ final class ChatController: UIViewController, UIScrollViewDelegate {
             : session?.ask?.isTerminalMenu == false ? "Type your own answer..." : "Message..."
         let text = asking?.progress.holds == true ? asking?.progress.box : nil
         if composer.text != text ?? store.draft { composer.text = text ?? store.draft }
+        composer.quotes = quotes
         view.setNeedsLayout()
         if grewAbove {
             view.layoutIfNeeded()
@@ -591,7 +595,8 @@ final class ChatController: UIViewController, UIScrollViewDelegate {
     // MARK: - Sending
 
     private func send(mode: SendMode) {
-        let words = composer.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        // Quotes go with whatever is sent, a note or an answer too.
+        let words = Quotes.compose(store.quotes, composer.text)
         if let approval = session?.approval, !words.isEmpty {
             Haptics.play(.stop)
             composer.text = ""
@@ -602,6 +607,7 @@ final class ChatController: UIViewController, UIScrollViewDelegate {
             // Still waiting for the Mac to take the answers.
             guard asking.isUserInteractionEnabled else { return }
             if !asking.progress.holds { store.draft = "" }
+            store.quotes = []
             asking.send(words)
             return
         }
@@ -729,6 +735,32 @@ final class ChatController: UIViewController, UIScrollViewDelegate {
         store.discard(id)
         asking?.letGo()
         composer.text = store.draft
+        composer.quotes = store.quotes
+    }
+
+    // MARK: - Quoting
+
+    /// Takes words from the chat into the message being written.
+    private func quote(_ words: String) {
+        let quotes = Quotes.adding(words, to: store.quotes)
+        guard quotes != store.quotes else { return }
+        Haptics.play(.light)
+        store.quotes = quotes
+        composer.quotes = quotes
+        composer.focus()
+    }
+
+    /// Quote and Copy, for the whole of a message. Quoting your own leaves out what it quoted.
+    private func messageActions(_ text: String, isUser: Bool) -> [UIAction] {
+        guard !text.allSatisfy(\.isWhitespace) else { return [] }
+        let typed = isUser ? Quotes.typed(text) : text
+        return [
+            UIAction(title: "Quote", image: OdinIcon.quote.image(14)) { [weak self] _ in self?.quote(typed.isEmpty ? text : typed) },
+            UIAction(title: "Copy", image: OdinIcon.copy.image(14)) { _ in
+                UIPasteboard.general.string = text
+                Haptics.play(.light)
+            },
+        ]
     }
 
     private func unqueue(_ message: ChatMessage) {
@@ -743,15 +775,18 @@ final class ChatController: UIViewController, UIScrollViewDelegate {
 
     private func editQueued(_ message: ChatMessage) {
         Haptics.play(.light)
+        // One line to type in, so the quotes stay out of it, and as they were.
+        let (_, lead, typed) = Quotes.split(message.text)
         let alert = UIAlertController(title: "Edit queued message", message: nil, preferredStyle: .alert)
         alert.addTextField { field in
-            field.text = message.text
+            field.text = typed
             field.placeholder = "Message"
             field.clearButtonMode = .whileEditing
         }
         alert.addAction(UIAlertAction(title: "Cancel", style: .cancel))
         alert.addAction(UIAlertAction(title: "Save", style: .default) { [weak self, weak alert] _ in
-            let updated = alert?.textFields?.first?.text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let words = alert?.textFields?.first?.text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let updated = [lead, words].filter { !$0.isEmpty }.joined(separator: "\n\n")
             guard !updated.isEmpty, updated != message.text else { return }
             self?.attempt { try await $0.editQueued(message.id, text: updated, sessionID: $1) }
         })
@@ -770,6 +805,7 @@ final class ChatController: UIViewController, UIScrollViewDelegate {
         actions.append(UIAction(title: "Edit", image: OdinIcon.edit.image(14)) { [weak self] _ in
             self?.editQueued(message)
         })
+        actions += messageActions(message.shownText, isUser: true)
         actions.append(UIAction(title: "Remove", image: OdinIcon.close.image(14), attributes: .destructive) { [weak self] _ in
             self?.unqueue(message)
         })
@@ -963,6 +999,11 @@ final class ChatController: UIViewController, UIScrollViewDelegate {
                 let turn = view as? AgentTurn ?? reuse { AgentTurn() }
                 let id = row.id
                 let messageID = entry.message.id
+                turn.onQuote = { [weak self] in self?.quote($0) }
+                turn.contextMenu = { [weak self] in
+                    let actions = self?.messageActions(entry.message.text, isUser: false) ?? []
+                    return actions.isEmpty ? nil : UIMenu(children: actions)
+                }
                 turn.mediaContext = (sessionID, model.client(for: sessionID))
                 turn.onOpenLink = { [weak self] url in self?.openLink(url, in: messageID) }
                 turn.onOpenMedia = { [weak self] url, isVideo in self?.openMedia(url: url, isVideo: isVideo) }
@@ -986,9 +1027,21 @@ final class ChatController: UIViewController, UIScrollViewDelegate {
                 turn.onOpenLink = { [weak self, id = message?.id] url in self?.openLink(url, in: id) }
                 turn.onTapAttachment = { [weak self] att in self?.openAttachment(att) }
                 turn.onTapBubble = edit == .none ? nil : { [weak self] in self?.tap(edit) }
+                let id = row.id
+                turn.onQuote = { [weak self] in self?.quote($0) }
+                turn.onToggleQuotes = { [weak self] in
+                    self?.opened[id] = !content.opened
+                    self?.sync()
+                    self?.settle()
+                }
                 turn.contextMenu = if let message, message.isQueued, store.features.contains("queuedControl") {
                     { [weak self] in self?.queuedMenu(for: message) }
-                } else { nil }
+                } else {
+                    { [weak self] in
+                        let actions = self?.messageActions(content.text, isUser: true) ?? []
+                        return actions.isEmpty ? nil : UIMenu(children: actions)
+                    }
+                }
                 turn.set(
                     content,
                     remove: remove == .none ? nil : { [weak self] in self?.tap(remove) },

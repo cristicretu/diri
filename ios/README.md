@@ -166,6 +166,15 @@ follow the Mac's composer (`Chat/Completion.swift`, from `slash_menu.odin` and
 work the list. It needs a Mac that lists `skills` in `/api/health`; a chat on an
 SSH host has none.
 
+## Quoting
+
+Select words in a chat and choose **Quote** in the edit menu, or hold one of
+your messages, or a reply's first line, to quote all of it. Quotes wait above
+the message being written, up to eight, and are kept with the draft. They are
+sent as the Mac sends them (`Chat/Quotes.swift`, `composer_quotes.odin`):
+Markdown blockquotes, led by `[1]`, `[2]` when there is more than one or there
+are pictures.
+
 ## Dictation
 
 The microphone in any message field turns speech into text: the words appear

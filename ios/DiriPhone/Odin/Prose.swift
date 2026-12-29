@@ -48,6 +48,8 @@ enum ProsePart: Hashable {
 
 extension NSAttributedString.Key {
     static let codeChip = NSAttributedString.Key("odin.codeChip")
+    /// What a list marker or the end of a block is in Markdown.
+    static let source = NSAttributedString.Key("odin.source")
     /// A table cell list item's bullet or number, drawn in the gutter before its line.
     static let cellMarker = NSAttributedString.Key("odin.cellMarker")
     /// A table cell's widened gutter width, when numbered markers exceed `Prose.cellGutter`.
@@ -82,11 +84,17 @@ enum Prose {
                 let all = NSRange(location: 0, length: lead.length)
                 lead.removeAttribute(.codeChip, range: all)
                 lead.addAttributes([.foregroundColor: Odin.Ink.muted, .font: Odin.font(Odin.body)], range: all)
+                lead.removeAttribute(.link, range: all)
+                let written = ["•": "-", "☐": "- [ ]", "☑": "- [x]"][marker] ?? marker
+                lead.addAttribute(.source, value: String(repeating: "  ", count: depth) + written + " ", range: all)
                 line.insert(lead, at: 0)
             default: continue
             }
             if !last { line.append(NSAttributedString(string: "\n", attributes: line.length > 0 ? line.attributes(at: line.length - 1, effectiveRange: nil) : [:])) }
-            if let end = line.length > 0 ? NSRange(location: line.length - 1, length: 1) : nil, !last { line.removeAttribute(.codeChip, range: end) }
+            if let end = line.length > 0 ? NSRange(location: line.length - 1, length: 1) : nil, !last {
+                line.removeAttribute(.codeChip, range: end)
+                line.addAttribute(.source, value: gap == 4 ? "\n" : "\n\n", range: end)
+            }
             result.append(line)
         }
         return result
@@ -127,6 +135,26 @@ enum Prose {
                 piece.addAttribute(.kern, value: pad, range: NSRange(location: piece.length - 1, length: 1))
             }
             result.append(piece)
+        }
+        return result
+    }
+
+    /// Selected words as they are quoted: bare when they are all one thing,
+    /// else with the paragraphs, lists and code they were written with.
+    static func markdown(_ text: NSAttributedString) -> String {
+        let all = NSRange(location: 0, length: text.length)
+        var plain = true
+        text.enumerateAttribute(.source, in: all) { source, _, _ in if source != nil { plain = false } }
+        text.enumerateAttribute(.codeChip, in: all) { chip, range, _ in if chip != nil, range != all { plain = false } }
+        guard !plain else { return text.string }
+        var result = ""
+        text.enumerateAttribute(.source, in: all) { source, range, _ in
+            if let source = source as? String { result += source; return }
+            text.enumerateAttribute(.codeChip, in: range) { chip, range, _ in
+                let words = (text.string as NSString).substring(with: range)
+                let ticks = words.contains("`") ? "``" : "`"
+                result += chip == nil ? words : ticks + words + ticks
+            }
         }
         return result
     }
@@ -258,6 +286,27 @@ final class ProseText: UITextView, UITextViewDelegate {
     }
 
     @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
+
+    /// The turn it is part of, which can quote it. Text anywhere else can't be.
+    private var turn: TurnView? {
+        var view = superview
+        while let current = view {
+            if let turn = current as? TurnView { return turn }
+            view = current.superview
+        }
+        return nil
+    }
+
+    func textView(_ textView: UITextView, editMenuForTextIn range: NSRange, suggestedActions: [UIMenuElement]) -> UIMenu? {
+        guard let onQuote = turn?.onQuote, range.length > 0, range.upperBound <= attributedText.length else { return nil }
+        let words = Prose.markdown(attributedText.attributedSubstring(from: range))
+        guard !words.allSatisfy(\.isWhitespace) else { return nil }
+        let quote = UIAction(title: "Quote", image: OdinIcon.quote.image(14)) { [weak self] _ in
+            self?.selectedTextRange = nil
+            onQuote(words)
+        }
+        return UIMenu(children: [quote] + suggestedActions)
+    }
 
     func textView(_ textView: UITextView, primaryActionFor textItem: UITextItem, defaultAction: UIAction) -> UIAction? {
         guard case let .link(url) = textItem.content, let onOpenLink else { return defaultAction }
