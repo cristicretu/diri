@@ -9,9 +9,46 @@ class TurnView: UIView, UIContextMenuInteractionDelegate {
     /// What holding the turn offers.
     var contextMenu: (() -> UIMenu?)?
 
+    /// Whether holding the turn's words is for its menu.
+    var holds: Bool { contextMenu != nil }
+
     func contextMenuInteraction(_ interaction: UIContextMenuInteraction, configurationForMenuAtLocation location: CGPoint) -> UIContextMenuConfiguration? {
-        guard let menu = contextMenu?() else { return nil }
+        guard !isSelected(at: location), let menu = contextMenu?() else { return nil }
         return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { _ in menu }
+    }
+
+    /// The app holds the keyboard's shortcuts, and iOS brings the keyboard up
+    /// for that when a menu opens, over the menu. It lets go until it closes.
+    private weak var shortcuts: UIResponder?
+
+    final func contextMenuInteraction(_ interaction: UIContextMenuInteraction, willDisplayMenuFor configuration: UIContextMenuConfiguration, animator: (any UIContextMenuInteractionAnimating)?) {
+        var holder: UIResponder? = next
+        while let current = holder, !current.isFirstResponder { holder = current.next }
+        shortcuts = holder
+        holder?.resignFirstResponder()
+    }
+
+    final func contextMenuInteraction(_ interaction: UIContextMenuInteraction, willEndFor configuration: UIContextMenuConfiguration, animator: (any UIContextMenuInteractionAnimating)?) {
+        guard let shortcuts else { return }
+        self.shortcuts = nil
+        let back = { [weak self] in
+            // Quote starts typing, which keeps the keyboard.
+            guard let window = self?.window, !TurnView.isTyping(in: window) else { return }
+            shortcuts.becomeFirstResponder()
+        }
+        if let animator { animator.addCompletion(back) } else { back() }
+    }
+
+    private static func isTyping(in view: UIView) -> Bool { view.isFirstResponder || view.subviews.contains(where: isTyping) }
+
+    /// Selected words keep their handles: resting on one is no hold.
+    final func isSelected(at point: CGPoint) -> Bool {
+        var view = hitTest(point, with: nil)
+        while let current = view, current !== self {
+            if let text = current as? ProseText { return text.isSelected(at: convert(point, to: text)) }
+            view = current.superview
+        }
+        return false
     }
 }
 
@@ -396,10 +433,14 @@ final class AgentTurn: TurnView {
     var onSelectStep: (ChatMessage.Step) -> Void = { _ in }
     var onOpenLink: ((URL) -> Void)?
     var onOpenMedia: ((String, Bool) -> Void)?
+    /// What holding one paragraph, list item, code block or table offers: its
+    /// Markdown, and what a copy of it is.
+    var passageMenu: ((_ source: String, _ copy: String) -> UIMenu?)?
     var mediaContext: (sessionID: String, client: DiriClient?) = ("", nil)
 
     private let mark = UIImageView(), head = UILabel(), chevron = UIImageView(), headButton = OdinButton()
-    private let ground = UIView()
+    /// What the open menu is about.
+    private(set) var held = CGRect.zero
     private let steps = StepsView()
     private var notes: [ProseText] = []
     private var shownNotes: [NSAttributedString] = []
@@ -425,20 +466,55 @@ final class AgentTurn: TurnView {
         steps.clipsToBounds = true
         steps.onSelect = { [weak self] step in self?.onSelectStep(step) }
         for view in [mark, head, chevron, steps, headButton] as [UIView] { addSubview(view) }
-        // Holding the reply's words selects them. A menu on a view around them
-        // would stop that, so it is on the first line and behind the words.
-        insertSubview(ground, at: 0)
-        for view in [ground, headButton] { view.addInteraction(UIContextMenuInteraction(delegate: self)) }
+        // Holding is for this; a double tap selects words.
+        addInteraction(UIContextMenuInteraction(delegate: self))
     }
 
     @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
 
-    /// A long reply lifts only around the finger, so the menu has room.
+    override func contextMenuInteraction(_ interaction: UIContextMenuInteraction, configurationForMenuAtLocation location: CGPoint) -> UIContextMenuConfiguration? {
+        if open, steps.frame.contains(location) { return nil }
+        guard !isSelected(at: location), let passage = passage(at: location), let menu = passageMenu?(passage.source, passage.copy) else {
+            held = bounds
+            return super.contextMenuInteraction(interaction, configurationForMenuAtLocation: location)
+        }
+        held = passage.frame
+        return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { _ in menu }
+    }
+
+    /// The part of the reply at a point; nil between parts, and for a reply
+    /// that is all one.
+    func passage(at point: CGPoint) -> (source: String, copy: String, frame: CGRect)? {
+        guard let message, let index = parts.firstIndex(where: { $0.view.frame.contains(point) }) else { return nil }
+        // Each view's first block, counted as `ProsePart.split` joined them.
+        var firsts: [Int] = [], count = 0
+        for item in parts {
+            firsts.append(count)
+            if case let .text(blocks) = item.set.part { count += blocks.count } else { count += 1 }
+        }
+        var block = firsts[index], frame = parts[index].view.frame, copy: String?
+        switch parts[index].set.part {
+        case .text:
+            guard let text = parts[index].view as? ProseText, let found = text.block(at: convert(point, to: text)) else { return nil }
+            block += found.index
+            frame = CGRect(x: 0, y: frame.minY + found.lines.minY, width: bounds.width, height: found.lines.height)
+        case let .code(_, code): copy = code
+        case .rule: return nil
+        case .quote, .table, .media: break
+        }
+        let passages = MarkdownBlock.passages(message.text)
+        guard passages.count > 1, let passage = passages.first(where: { $0.blocks.contains(block) }) else { return nil }
+        // A blockquote has a view a line.
+        for (first, item) in zip(firsts, parts) where passage.blocks.count > 1 && passage.blocks.contains(first) { frame = frame.union(item.view.frame) }
+        return (passage.source, copy ?? passage.source, frame)
+    }
+
+    /// Something long lifts only around the finger, so the menu has room.
     func contextMenuInteraction(_ interaction: UIContextMenuInteraction, configuration: UIContextMenuConfiguration, highlightPreviewForItemWithIdentifier identifier: any NSCopying) -> UITargetedPreview? {
-        let held = interaction.location(in: self).y, tall = min(bounds.height, Odin.pt(240)), top = min(max(0, held - tall / 2), bounds.height - tall)
+        let finger = interaction.location(in: self).y, tall = min(held.height, Odin.pt(240)), top = min(max(held.minY, finger - tall / 2), held.maxY - tall)
         let look = UIPreviewParameters()
         look.backgroundColor = Odin.Ink.surface1
-        look.visiblePath = UIBezierPath(roundedRect: CGRect(x: 0, y: top, width: bounds.width, height: tall).insetBy(dx: -Odin.pt(8), dy: -Odin.pt(8)), cornerRadius: Odin.pt(14))
+        look.visiblePath = UIBezierPath(roundedRect: CGRect(x: held.minX, y: top, width: held.width, height: tall).insetBy(dx: -Odin.pt(8), dy: -Odin.pt(held == bounds ? 8 : 4)), cornerRadius: Odin.pt(held == bounds ? 14 : 10))
         return UITargetedPreview(view: self, parameters: look)
     }
 
@@ -629,7 +705,6 @@ final class AgentTurn: TurnView {
         chevron.bounds.size = chevron.image?.size ?? .zero
         chevron.center = CGPoint(x: head.frame.maxX + Odin.pt(10), y: bar / 2)
         chevron.transform = CGAffineTransform(rotationAngle: open ? .pi / 2 : 0)
-        ground.frame = bounds
         headButton.frame = CGRect(x: 0, y: 0, width: chevron.isHidden ? head.frame.maxX : chevron.frame.maxX, height: bar)
         var y = bar
         let stepsHeight = StepsView.height(count: shape?.steps ?? 0)

@@ -50,6 +50,8 @@ extension NSAttributedString.Key {
     static let codeChip = NSAttributedString.Key("odin.codeChip")
     /// What a list marker or the end of a block is in Markdown.
     static let source = NSAttributedString.Key("odin.source")
+    /// Which of the blocks set together a character belongs to.
+    static let block = NSAttributedString.Key("odin.block")
     /// A table cell list item's bullet or number, drawn in the gutter before its line.
     static let cellMarker = NSAttributedString.Key("odin.cellMarker")
     /// A table cell's widened gutter width, when numbered markers exceed `Prose.cellGutter`.
@@ -95,6 +97,7 @@ enum Prose {
                 line.removeAttribute(.codeChip, range: end)
                 line.addAttribute(.source, value: gap == 4 ? "\n" : "\n\n", range: end)
             }
+            line.addAttribute(.block, value: index, range: NSRange(location: 0, length: line.length))
             result.append(line)
         }
         return result
@@ -314,6 +317,47 @@ final class ProseText: UITextView, UITextViewDelegate {
     }
 
     func height(_ width: CGFloat) -> CGFloat { Measure.size(attributedText, width: width).height }
+
+    /// The block at a point (`Prose.string`), and the lines it covers.
+    func block(at point: CGPoint) -> (index: Int, lines: CGRect)? {
+        guard textStorage.length > 0 else { return nil }
+        let at = layoutManager.characterIndexForGlyph(at: layoutManager.glyphIndex(for: point, in: textContainer))
+        var range = NSRange()
+        let all = NSRange(location: 0, length: textStorage.length)
+        guard let index = textStorage.attribute(.block, at: min(at, all.length - 1), longestEffectiveRange: &range, in: all) as? Int else { return nil }
+        var lines = CGRect.null
+        layoutManager.enumerateLineFragments(forGlyphRange: layoutManager.glyphRange(forCharacterRange: range, actualCharacterRange: nil)) { _, used, _, _, _ in
+            lines = lines.union(used)
+        }
+        return (index, lines)
+    }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        // Dragging text also starts with holding it, and keeps a menu around
+        // it waiting. So does the text's own menu, for a link.
+        let alone = turn == nil
+        textDragInteraction?.isEnabled = alone
+        if !alone { for own in interactions where own is UIContextMenuInteraction { removeInteraction(own) } }
+    }
+
+    override func addInteraction(_ interaction: any UIInteraction) {
+        if interaction is UIContextMenuInteraction, turn != nil { return }
+        super.addInteraction(interaction)
+    }
+
+    /// Holding belongs to the turn's menu, when it has one. The two race
+    /// otherwise, and whichever starts first wins. Selected words keep it.
+    override func gestureRecognizerShouldBegin(_ gesture: UIGestureRecognizer) -> Bool {
+        if gesture is UILongPressGestureRecognizer, turn?.holds == true, !isSelected(at: gesture.location(in: self)) { return false }
+        return super.gestureRecognizerShouldBegin(gesture)
+    }
+
+    /// Whether a point is on selected words or the handles at their ends.
+    func isSelected(at point: CGPoint) -> Bool {
+        guard let range = selectedTextRange, !range.isEmpty else { return false }
+        return selectionRects(for: range).contains { $0.rect.insetBy(dx: -22, dy: -22).contains(point) }
+    }
 }
 
 /// Text sizes from one TextKit stack set up like `ProseText`'s. Asking a

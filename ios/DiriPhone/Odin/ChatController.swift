@@ -763,6 +763,18 @@ final class ChatController: UIViewController, UIScrollViewDelegate {
         ]
     }
 
+    /// For one paragraph or block of a reply, held.
+    private func passageMenu(_ source: String, copy: String, of reply: String) -> UIMenu {
+        UIMenu(children: [
+            UIAction(title: "Quote", image: OdinIcon.quote.image(14)) { [weak self] _ in self?.quote(source) },
+            UIAction(title: "Quote reply", image: OdinIcon.chat.image(14)) { [weak self] _ in self?.quote(reply) },
+            UIAction(title: "Copy", image: OdinIcon.copy.image(14)) { _ in
+                UIPasteboard.general.string = copy
+                Haptics.play(.light)
+            },
+        ])
+    }
+
     private func unqueue(_ message: ChatMessage) {
         Haptics.play(.light)
         attempt { try await $0.client(for: $1)?.unqueue(message.id, sessionID: $1) }
@@ -1004,6 +1016,7 @@ final class ChatController: UIViewController, UIScrollViewDelegate {
                     let actions = self?.messageActions(entry.message.text, isUser: false) ?? []
                     return actions.isEmpty ? nil : UIMenu(children: actions)
                 }
+                turn.passageMenu = { [weak self] in self?.passageMenu($0, copy: $1, of: entry.message.text) }
                 turn.mediaContext = (sessionID, model.client(for: sessionID))
                 turn.onOpenLink = { [weak self] url in self?.openLink(url, in: messageID) }
                 turn.onOpenMedia = { [weak self] url, isVideo in self?.openMedia(url: url, isVideo: isVideo) }

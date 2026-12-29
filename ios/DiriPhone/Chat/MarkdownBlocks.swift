@@ -14,22 +14,55 @@ enum MarkdownBlock: Hashable, Sendable {
     case media(alt: String, url: String, isVideo: Bool)
     case rule
 
-    static func parse(_ text: String) -> [MarkdownBlock] {
-        var blocks: [MarkdownBlock] = []
-        var paragraph: [String] = []
+    static func parse(_ text: String) -> [MarkdownBlock] { read(text).blocks }
+
+    /// What a reader would point at as one thing, with the Markdown it was
+    /// written in: each block alone, but the lines of a blockquote together.
+    static func passages(_ text: String) -> [(blocks: Range<Int>, source: String)] {
+        let (blocks, starts) = read(text), lines = text.components(separatedBy: "\n")
+        var result: [(blocks: Range<Int>, source: String)] = []
+        var index = 0
+        while index < blocks.count {
+            var end = index + 1
+            if case .quote = blocks[index] {
+                while end < blocks.count, case .quote = blocks[end], starts[end] == starts[end - 1] + 1 { end += 1 }
+            }
+            // Pictures on one line start together.
+            let next = starts[end...].first { $0 > starts[end - 1] } ?? lines.count
+            var source = lines[starts[index] ..< next].joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+            // Code still arriving has no last fence yet.
+            if case .code = blocks[index] {
+                let last = source.components(separatedBy: "\n").dropFirst().last?.trimmingCharacters(in: .whitespaces)
+                if last?.hasPrefix("```") != true { source += "\n```" }
+            }
+            result.append((index ..< end, source))
+            index = end
+        }
+        return result
+    }
+
+    /// The blocks, and the line each starts on.
+    private static func read(_ text: String) -> (blocks: [MarkdownBlock], starts: [Int]) {
+        var blocks: [MarkdownBlock] = [], starts: [Int] = []
+        var paragraph: [String] = [], opening = 0
         let lines = text.components(separatedBy: "\n")
         var index = 0
 
         func flush() {
             guard !paragraph.isEmpty else { return }
             blocks.append(.paragraph(inline(paragraph.joined(separator: "\n"))))
+            starts.append(opening)
             paragraph = []
         }
 
         while index < lines.count {
             let line = lines[index]
             let trimmed = line.trimmingCharacters(in: .whitespaces)
-            defer { index += 1 }
+            let first = index
+            defer {
+                while starts.count < blocks.count { starts.append(first) }
+                index += 1
+            }
 
             if trimmed.hasPrefix("```") {
                 flush()
@@ -76,11 +109,12 @@ enum MarkdownBlock: Hashable, Sendable {
                 // A wrapped list item.
                 blocks[blocks.count - 1] = .item(marker: marker, depth: depth, body + AttributedString(" ") + inline(trimmed))
             } else {
+                if paragraph.isEmpty { opening = index }
                 paragraph.append(trimmed)
             }
         }
         flush()
-        return blocks
+        return (blocks, starts)
     }
 
     private static func heading(_ line: String) -> MarkdownBlock? {

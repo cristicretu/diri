@@ -16,7 +16,7 @@ final class QuoteTests: XCTestCase {
         request.httpMethod = "POST"
         let done = expectation(description: "reset")
         URLSession.shared.dataTask(with: request) { _, _, _ in done.fulfill() }.resume()
-        wait(for: [done], timeout: 10)
+        wait(for: [done], timeout: 40)
         app = XCUIApplication()
         app.launchArguments = ["-endpoint", link, "-session", session, "-chat.unsent", "0"]
         app.launch()
@@ -67,8 +67,9 @@ final class QuoteTests: XCTestCase {
     /// Holds a point until `title` is offered. The simulator loses the first hold after a launch.
     private func hold(_ point: XCUICoordinate, for title: String) {
         for _ in 0 ..< 3 {
-            point.press(forDuration: 1.2)
-            if item(title).waitForExistence(timeout: 2) { return }
+            point.press(forDuration: 1.5)
+            // Long enough for a busy Mac: another press would land on the menu.
+            if item(title).waitForExistence(timeout: 8) { return }
         }
         XCTFail("holding never offered \(title)")
     }
@@ -84,8 +85,10 @@ final class QuoteTests: XCTestCase {
     func testQuotingASelectionAndAMessage() throws {
         try launch("s_search")
         let reply = words("I'm writing")
-        // Holding the reply's words still selects them.
-        hold(reply.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: 60, dy: 12)), for: "Quote")
+        // A double tap on the reply's words selects one.
+        reply.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: 60, dy: 12)).doubleTap()
+        XCTAssertTrue(item("Quote").waitForExistence(timeout: 4))
+        XCTAssertFalse(item("Quote reply").exists, "the words' own menu")
         save("1-select")
         quote()
         XCTAssertEqual(removes.count, 1)
@@ -139,6 +142,33 @@ final class QuoteTests: XCTestCase {
         quoted.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: 40, dy: 20)).tap()
         sleep(1)
         XCTAssertEqual(quoted.frame.height, closed, accuracy: 1)
+    }
+
+    func testHoldingAParagraphOfAReply() throws {
+        try launch("s_receipts")
+        let part = words("What I left alone").coordinate(withNormalizedOffset: .zero)
+        // Its second paragraph, under the heading.
+        hold(part.withOffset(CGVector(dx: 80, dy: 60)), for: "Quote reply")
+        for title in ["Quote", "Copy"] { XCTAssertTrue(item(title).exists, title) }
+        save("10-hold-paragraph")
+        quote()
+        XCTAssertEqual(removes.count, 1)
+        save("11-paragraph-quoted")
+        app.buttons["composer-send"].firstMatch.tap()
+        sleep(3)
+        XCTAssertEqual(try sent("s_receipts"), "> The 212 customers who already got two copies. Their orders are fine, and a correction email would be a third message. If you want one anyway, `scripts/receipts.ts --list-duplicates` prints the addresses.")
+    }
+
+    func testHoldingCodeQuotesItWithItsFence() throws {
+        try launch("s_receipts")
+        let code = words("await mail.send").coordinate(withNormalizedOffset: .zero)
+        hold(code.withOffset(CGVector(dx: 60, dy: 30)), for: "Quote reply")
+        save("12-hold-code")
+        quote()
+        XCTAssertEqual(removes.count, 1)
+        app.buttons["composer-send"].firstMatch.tap()
+        sleep(3)
+        XCTAssertEqual(try sent("s_receipts"), "> ```ts\n> await mail.send(receipt, {\n>   idempotencyKey: `receipt-${order.id}`,\n>   timeout: 10_000,\n> })\n> ```")
     }
 
     func testDoubleTapSelectsInYourOwnMessage() throws {

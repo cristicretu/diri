@@ -114,30 +114,80 @@ final class QuoteTests: XCTestCase {
         XCTAssertNil(menu(lone, NSRange(location: 0, length: 1)))
     }
 
-    func testHoldingAReplyLeavesItsWordsToSelection() throws {
-        let message = ChatMessage(id: "m", role: "agent", text: "Some words that are the reply.")
+    // MARK: - Holding a part of a reply
+
+    func testPassagesKeepTheMarkdownTheyWereWrittenIn() {
+        let parts = ["First **bold** and [a link](https://diri.sh)\nover two lines.", "### Heading", "- one `code`\n  wrapped", "- nested", "2. two",
+                     "> said\n> twice", "> apart", "```swift\nlet a = 1\n\n  let b = 2\n```", "| a | b |\n|---|---|\n| 1 | 2 |", "---", "Last."]
+        let text = [parts[0], parts[1], parts[2] + "\n  " + parts[3] + "\n" + parts[4], parts[5], parts[6], parts[7] + "\n" + parts[8], parts[9], parts[10] + "\n"].joined(separator: "\n\n")
+        let passages = MarkdownBlock.passages(text)
+        XCTAssertEqual(passages.map(\.source), parts)
+        XCTAssertEqual(passages.flatMap { Array($0.blocks) }, Array(MarkdownBlock.parse(text).indices), "every block once, in order")
+        XCTAssertEqual(MarkdownBlock.passages("Run:\n```sh\nls").map(\.source), ["Run:", "```sh\nls\n```"], "still arriving")
+        XCTAssertEqual(MarkdownBlock.passages("```").map(\.source), ["```\n```"])
+        XCTAssertTrue(MarkdownBlock.passages("").isEmpty)
+    }
+
+    private func reply(_ text: String) -> AgentTurn {
+        let message = ChatMessage(id: "m", role: "agent", text: text)
         let entry = ChatStore.Entry(message: message, blocks: MarkdownBlock.parse(message.text))
         let shape = AgentTurn.Shape(message, blocks: entry.blocks), turn = AgentTurn()
-        turn.contextMenu = { UIMenu(children: [UIAction(title: "Quote") { _ in }]) }
         turn.set(entry, shape: shape, session: nil, live: false, open: false)
         turn.frame = CGRect(x: 0, y: 0, width: 340, height: AgentTurn.height(shape, open: false, 340))
         turn.layoutIfNeeded()
-        let text = try XCTUnwrap(find(ProseText.self, in: turn).first)
-        func menus(_ view: UIView?) -> [UIContextMenuInteraction] {
-            var found: [UIContextMenuInteraction] = [], view = view
-            while let current = view {
-                found += current.interactions.compactMap { $0 as? UIContextMenuInteraction }.filter { $0.delegate === turn }
-                view = current.superview
-            }
-            return found
+        return turn
+    }
+
+    func testEveryPartOfAReplyIsHeldAlone() throws {
+        let long = "A paragraph " + String(repeating: "with many words ", count: 12) + "to its end."
+        let parts = [long, "## Heading", "- one", "- two", "> said\n> twice", "```sh\nls\n```", "| a | b |\n|---|---|\n| 1 | 2 |", "Last."]
+        let turn = reply([parts[0], parts[1], parts[2] + "\n" + parts[3], parts[4], parts[5], parts[6], parts[7]].joined(separator: "\n\n"))
+        var found: [(source: String, copy: String, frame: CGRect)] = []
+        for y in stride(from: CGFloat(0), to: turn.bounds.height, by: 1) {
+            guard let passage = turn.passage(at: CGPoint(x: 60, y: y)) else { continue }
+            if found.last?.source != passage.source { found.append(passage) }
+            XCTAssertEqual(found.last?.frame, passage.frame, "the same all over it")
         }
-        XCTAssertTrue(menus(text).isEmpty, "a menu around the words would stop their selection")
-        let head = try XCTUnwrap(menus(turn.hitTest(CGPoint(x: 20, y: 5), with: nil)).first)
-        let gap = CGPoint(x: 300, y: text.frame.minY - 3)
-        XCTAssertFalse(menus(turn.hitTest(gap, with: nil)).isEmpty)
-        XCTAssertNotNil(turn.contextMenuInteraction(head, configurationForMenuAtLocation: .zero))
+        XCTAssertEqual(found.map(\.source), parts)
+        XCTAssertEqual(found.first { $0.source.hasPrefix("```") }?.copy, "ls", "code is copied without its fence")
+        for (one, next) in zip(found, found.dropFirst()) { XCTAssertLessThanOrEqual(one.frame.maxY, next.frame.minY, next.source) }
+        XCTAssertEqual(found[2].frame.height, Odin.pt(21), accuracy: 1, "a line, without the space after it")
+        XCTAssertEqual(found[1].frame.height, Odin.pt(16 * 1.42), accuracy: 1, "a line, without the space around it")
+        XCTAssertNil(turn.passage(at: CGPoint(x: 20, y: 5)), "the first line is the whole reply's")
+        XCTAssertNil(reply("All one.").passage(at: CGPoint(x: 20, y: 40)))
+    }
+
+    func testHoldingOffersThePartOrTheWhole() throws {
+        let turn = reply("First.\n\n```sh\nls\n```")
+        var asked: [String] = []
+        turn.contextMenu = { asked.append("whole"); return UIMenu() }
+        turn.passageMenu = { source, _ in asked.append(source); return UIMenu() }
+        let holds = turn.interactions.compactMap { $0 as? UIContextMenuInteraction }
+        let hold = try XCTUnwrap(holds.first)
+        XCTAssertEqual(holds.count, 1)
+        let text = try XCTUnwrap(find(ProseText.self, in: turn).first { $0.text == "First." })
+        let words = CGPoint(x: 10, y: text.frame.minY + 8), gap = CGPoint(x: 10, y: text.frame.maxY + 5)
+        XCTAssertNotNil(turn.contextMenuInteraction(hold, configurationForMenuAtLocation: words))
+        XCTAssertLessThan(turn.held.height, 30)
+        XCTAssertNotNil(turn.contextMenuInteraction(hold, configurationForMenuAtLocation: gap))
+        XCTAssertEqual(turn.held, turn.bounds)
+        XCTAssertNotNil(turn.contextMenuInteraction(hold, configurationForMenuAtLocation: CGPoint(x: 20, y: 5)))
+        XCTAssertEqual(asked, ["First.", "whole", "whole"])
+        // The words leave holding to the menu, and keep every other gesture.
+        let window = UIWindow()
+        window.addSubview(turn)
+        XCTAssertNotEqual(text.textDragInteraction?.isEnabled, true, "a drag would start with the hold")
+        XCTAssertFalse(text.interactions.contains { $0 is UIContextMenuInteraction }, "the text's own menu would wait for the hold")
+        turn.removeFromSuperview()
+        XCTAssertFalse(text.gestureRecognizerShouldBegin(UILongPressGestureRecognizer()))
+        XCTAssertTrue(text.gestureRecognizerShouldBegin(UITapGestureRecognizer()))
+        XCTAssertTrue(ProseText().gestureRecognizerShouldBegin(UILongPressGestureRecognizer()), "text outside a chat")
+        // Selected words keep their handles.
+        text.selectedRange = NSRange(location: 0, length: 5)
+        XCTAssertNil(turn.contextMenuInteraction(hold, configurationForMenuAtLocation: words))
+        XCTAssertEqual(asked.count, 3)
         turn.contextMenu = { nil }
-        XCTAssertNil(turn.contextMenuInteraction(head, configurationForMenuAtLocation: .zero))
+        XCTAssertNil(turn.contextMenuInteraction(hold, configurationForMenuAtLocation: gap))
     }
 
     // MARK: - The composer and the sent bubble
