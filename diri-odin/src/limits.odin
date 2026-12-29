@@ -15,6 +15,8 @@ import "core:time/timezone"
 //   plus `rate_limit_event` frames in the turn stream.
 // - Codex rate limits: `codex app-server` `account/rateLimits/read`, falling back to the latest
 //   `token_count` event recorded in ~/.codex/sessions.
+// - Gemini / Antigravity rate limits: `agy usage --json` (read to EOF, no token-file gate since
+//   agy can authenticate via OS keychain or ADC without writing a file under ~/.gemini).
 // - Context: Claude `assistant.message.usage` + `result.modelUsage[*].contextWindow`;
 //   Codex `token_count.info.last_token_usage.total_tokens` / `model_context_window`.
 // A window whose reset time has passed is stale and is not shown.
@@ -1098,16 +1100,21 @@ limits_probe_codex :: proc(pl: ^Provider_Limits, now: i64) -> bool {
 	return tc.has_limits
 }
 
-limits_probe_gemini :: proc(pl: ^Provider_Limits, now: i64) -> bool {
-	home := os.get_env("HOME", context.temp_allocator)
-	if len(home) == 0 || !os.exists(gemini_token_path(home)) do return false
-	bin := cli_find_bin("agy", wait_shell = true)
+limits_probe_gemini_bin :: proc(bin: string, env: []string, pl: ^Provider_Limits, now: i64) -> bool {
 	if len(bin) == 0 do return false
-	argv := []string{bin, "usage", "--json"}
-	out, _ := limits_run_cli(argv, lim_probe_env(lim_dir_of(bin)), "", `"usage"`, true, 20_000)
-	if len(out) == 0 do return false
+	// Do not gate on gemini_token_path(home): agy can authenticate via OS keychain, ADC, or
+	// another credential store without writing a token file under ~/.gemini/antigravity-cli/.
+	// Read to EOF via run_capture_timed so both compact and multi-line JSON payloads parse intact.
+	out, _, ran := run_capture_timed({bin, "usage", "--json"}, "", diri_ensure_data_dir(), env, 20 * time.Second, max_out = 1 << 20)
+	if !ran || len(out) == 0 do return false
 	ok, _ := limits_parse_antigravity_usage_output(out, pl, now)
 	return ok
+}
+
+limits_probe_gemini :: proc(pl: ^Provider_Limits, now: i64) -> bool {
+	bin := cli_find_bin("agy", wait_shell = true)
+	if len(bin) == 0 do return false
+	return limits_probe_gemini_bin(bin, lim_probe_env(lim_dir_of(bin)), pl, now)
 }
 
 @(private = "file")
