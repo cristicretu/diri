@@ -6,7 +6,7 @@ macOS stops drawing a covered window. Times are from the input to the display sh
 (CAMetalDrawable.presentedTime); macOS gives none for the
 first frame of a launch or after a long rest, nor for frames of a window being resized. Streaming runs use the real Claude CLI against a fake API here.
 
-usage: window.py --app 'OUT/Diri Bench.app' --work DIR --arena DIR [--cases start,rest,type,scroll,long,new,stream,resize,views,tour,marks,think,term,hidden,tag,first,shot] [--at X,Y] [--size 1600x1000] [--secs 20]
+usage: window.py --app 'OUT/Diri Bench.app' --work DIR --arena DIR [--cases start,rest,type,scroll,long,new,stream,resize,views,tour,marks,think,term,hidden,tag,first,shot,page] [--at X,Y] [--size 1600x1000] [--secs 20]
 """
 import argparse, json, os, shutil, socket, subprocess, sys, threading, time
 from http.server import ThreadingHTTPServer
@@ -17,6 +17,8 @@ ap.add_argument("--app", required=True); ap.add_argument("--work", required=True
 ap.add_argument("--cases", default="rest,type,scroll,long,new,resize,stream"); ap.add_argument("--at", default="200,120")
 ap.add_argument("--size", default="1600x1000"); ap.add_argument("--secs", type=float, default=20)
 ap.add_argument("--state", default="long", help="which make_states.py file: seeded, long, scale20; or a path")
+ap.add_argument("--page", default="https://example.com", help="for the case page")
+ap.add_argument("--page-x", type=int, default=120, help="page: a row in the sidebar"); ap.add_argument("--page-y", type=int, default=184)
 ap.add_argument("--front", action="store_true", help="above other windows (still without focus)")
 ap.add_argument("--agents", type=int, default=500, help="for the case fleet: this many chats working at once, each a real process (fleet_agent.c)")
 ap.add_argument("--rate", type=float, default=20, help="fleet: pieces of text a second from each")
@@ -133,6 +135,11 @@ try:
             app.do("combo 40 8", True); time.sleep(0.4); app.do(f"shot {a.work}/marks-palette.png", True); app.cpu(3, "the same with the palette open"); app.do("combo 53 0", True)
             app.do("combo 37 9", True); time.sleep(0.5); app.do(f"shot {a.work}/marks-light.png", True); srv.think = 0
         elif c == "shot": app.do(f"shot {a.work}/shot.png")
+        elif c == "page":  # the sidebar's hover card over a live web page (--page URL)
+            app.do("combo 11 9"); time.sleep(1); app.do("text " + a.page, True); app.do("combo 36", True); time.sleep(3)
+            app.do("front")  # a covered window draws nothing, so no hover: above the others for these 3 seconds
+            for i, y in enumerate((150, a.page_y)): app.do(f"move {a.page_x} {y}", True); time.sleep(0.9); app.do(f"shot {a.work}/page{i}.png", True)
+            app.do("stat"); app.do(f"move {mid}", True); time.sleep(0.4); app.do(f"shot {a.work}/page-gone.png", True); app.do("back")
         elif c == "new":
             for _ in range(5): app.do("combo 17 8"); app.do("combo 18 8", True)
         elif c == "resize": app.do("combo 22 8", True); app.do(f"resize {W - 500} {H - 200} 120"); app.do(f"resize {W} {H} 120")

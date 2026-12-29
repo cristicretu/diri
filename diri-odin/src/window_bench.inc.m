@@ -11,6 +11,7 @@
 //   combo <keycode> <mods>   one key (mods: 8 = command); ms to the first frame and the last one before a 150 ms pause
 //   scroll <x> <y> <dy> <n>  n trackpad events, one per display refresh
 //   click <x> <y>            one left click (window points, from the top left)
+//   move <x> <y>             the pointer there, nothing pressed
 //   watch <ms>               only records the frames shown meanwhile
 //   resize <w> <h> <n>       grows or shrinks the window to w x h in n steps, one per refresh
 //   front | back | quit
@@ -192,6 +193,10 @@ static void wb_run(NSString *line) {
             [g_active_view requestInputFrame];
         }
         wb_settle(wb_now(), from, 0);
+    } else if ([c isEqualToString:@"move"]) {
+        [g_active_view pushEvent:(DiriEvent){ .kind = DIRI_EV_MOUSE_MOVE, .x = (float)num(1), .y = (float)num(2) }];
+        [g_active_view requestInputFrame];
+        wb_after(60, ^{ wb_say(@"{\"cmd\":\"move\"}"); wb_next(); });
     } else if ([c isEqualToString:@"watch"]) {
         wb_after(num(1), ^{ wb_report(@"watch", from, nil); wb_next(); });
     } else if ([c isEqualToString:@"resize"]) {

@@ -312,6 +312,8 @@ void diri_os_headless_images_async(void);
 void diri_os_headless_images_hold(bool on);
 double diri_os_headless_gpu_ms(int32_t quad_count, float logical_w, float logical_h, float sx, float sy, float sw, float sh, int32_t reps);
 void diri_os_marks_set(const DiriMark *marks, int32_t n);
+// Tooltips above web pages (over_pages.odin): n rects (x, y, w, h) and their quad spans [from, to).
+void diri_os_over_pages_set(const float *rects, const int32_t *spans, int32_t n);
 /* Archived rows crumbling (archive_dissolve.odin): n rows of 8 floats (x, y, w, h, q0, q1, progress,
    seed) and the ember colour, for the frame the app just built. */
 void diri_os_dissolve_set(const float *rows, int32_t n, const float *ember);

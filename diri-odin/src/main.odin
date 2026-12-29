@@ -7448,6 +7448,7 @@ app_frame :: proc "c" (
 	sidebar_nav_sync(&g_app)
 	sb_nav_r = sidebar_nav_layout(lay, sb_toggle_r, g_app.sidebar_side, hdr_cy)
 	tip_frame_begin(mx, my)
+	over_pages_frame_begin()
 	tip(sb_toggle_r, tr(g_app.locale, .Tip_Sidebar), keys_symbols(.Sidebar_Toggle), 0, blocked || g_app.resizing_sidebar || sb_drag_active(&g_app.sb_drag) || g_app.sidebar_peeking)
 	sidebar_nav_offer_tips(&g_app, sb_nav_r, blocked)
 	sched_on := sched_page_active(&g_app) // sched_page.odin: the page is all the main pane shows
@@ -9164,6 +9165,7 @@ app_frame :: proc "c" (
 	anim |= xm_frame_end(is_home, dt) // christmas.odin: nor does snow
 	out_quad_count^ = dl.count
 	update_wave_frame_end(&g_app, out_quad_count, width, height) // update_wave.odin: the empty window, then the wave
+	over_pages_frame_end(&dl, g_ss.on || wave_covers()) // over_pages.odin: tooltips above web pages
 	perf_lap(.Overlays)
 	perf_frame_end(&g_app, width, height, dl.count)
 	plugins_tick(&g_app, &th) // plugin_page.odin: what plugins asked the window for
