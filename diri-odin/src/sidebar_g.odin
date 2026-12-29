@@ -1021,7 +1021,7 @@ sbg_lay :: proc(app: ^App_State, sg: ^Sidebar_Geom, inner_x, inner_w, y_in, top_
 	for ri in 0 ..< sg.row_count {
 		if sg.rows[ri].kind != .New_Chat do continue
 		nr := sg.rows[ri].r
-		g.scope_r = Rect{inner_x + inner_w - SBG_SLOT_DOT_INSET - SBG_SCOPE_BTN * 0.5, nr.y + (nr.h - SBG_SCOPE_BTN) * 0.5, SBG_SCOPE_BTN, SBG_SCOPE_BTN}
+		g.scope_r = skin_sidebar_filter_rect(Rect{inner_x + inner_w - SBG_SLOT_DOT_INSET - SBG_SCOPE_BTN * 0.5, nr.y + (nr.h - SBG_SCOPE_BTN) * 0.5, SBG_SCOPE_BTN, SBG_SCOPE_BTN})
 		break
 	}
 	g.sched_r = sched_button_rect(g.scope_r) // sched_button.odin
@@ -1728,13 +1728,13 @@ sbg_draw_chrome :: proc(dl: ^Draw_List, sg: ^Sidebar_Geom, app: ^App_State, th: 
 
 	// Project filter button (New row): the funnel, or the scoped project's icon so the scope stays visible.
 	// Hover is the sidebar's fluid pill (main.odin targets this rect); an open menu keeps it lit.
-	p_th, g_th := skin_sidebar_theme(th), skin_sidebar_ground_theme(th) // skin_luna.odin
+	p_th, g_th := skin_sidebar_theme(th), skin_sidebar_btn_theme(th) // skin_luna.odin
 	pth, gth := &p_th, &g_th
 	if visible(g.scope_r, vp_top, vp_bot) {
 		r := g.scope_r
 		menu_open := c.menu.kind == .Scope && behavior_is_open(&app.beh, ID_SBG_MENU)
 		h := menu_open || (hov_ok && rect_contains(r, mx, my))
-		if !skin_draw_button(dl, r, 6.0, th, menu_open ? .Primary : .Toolbar_Icon, h, menu_open, -1.0) {
+		if !skin_draw_button(dl, r, 6.0, th, skin_sidebar_btn_kind(th, menu_open), h, menu_open, -1.0) {
 			if menu_open do draw_rect(dl, r, th.hover_fill, 8.0)
 		}
 		cx, cy := r.x + r.w * 0.5, r.y + r.h * 0.5

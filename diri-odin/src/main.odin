@@ -4170,8 +4170,9 @@ draw_sidebar_contents :: proc(
 				nh := sg.sbg.scope_r.w > 0 ? sg.sbg.scope_r.h : def_h
 				new_btn := Rect{row.r.x, ny, max(44.0, new_w), nh}
 				n_hov := !blocked && !is_floating && rect_contains(new_btn, lmx, lmy)
-				if skin_draw_button(dl, skin_sidebar_control_rect(new_btn, th), new_btn.h * 0.5, th, .Secondary, n_hov, false, -1.0) {
-					draw_plus_icon(dl, icon_cx, mid_y, th.text, 4.5)
+				new_btn = skin_sidebar_control_rect(new_btn, th, sg.sbg.scope_r.w <= 0)
+				if skin_draw_button(dl, new_btn, new_btn.h * 0.5, th, .Secondary, n_hov, false, -1.0) {
+					draw_plus_icon(dl, icon_cx, new_btn.y + new_btn.h * 0.5, th.text, 4.5)
 					draw_text_ellipsized(dl, tr(app.locale, .New_Row), txt_x, row.r, max(0, new_btn.w - 38.0), sm.body_pt - 1.0, th.text, .Regular)
 				} else {
 					draw_plus_icon(dl, icon_cx, mid_y, th.text_muted, 4.5)

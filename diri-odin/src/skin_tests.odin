@@ -175,6 +175,38 @@ test_cobalt_caption_buttons_side :: proc(t: ^testing.T) {
 	}
 }
 
+// The New row spans what the boxes under it do: New, the clock and the filter, 4 pt apart, the last
+// one ending at the boxes' edge with its icon still over the chevrons.
+@(test)
+test_cobalt_new_row_ends_with_the_boxes :: proc(t: ^testing.T) {
+	sync.mutex_lock(&g_dterm_test_mu)
+	defer sync.mutex_unlock(&g_dterm_test_mu)
+	saved := g_app.skin
+	defer {g_app.skin = saved; themes_bump()}
+	row := Rect{15, 111.5, 220, 28}
+	usual := Rect{row.x + row.w - SBG_SLOT_DOT_INSET - SBG_SCOPE_BTN * 0.5, 113.5, SBG_SCOPE_BTN, SBG_SCOPE_BTN}
+	g_app.skin = .Default
+	themes_bump()
+	testing.expect_value(t, skin_sidebar_filter_rect(usual), usual)
+
+	g_app.skin = .Cobalt_01
+	themes_bump()
+	th := theme_dark()
+	skin_apply_theme(&th, .Cobalt_01)
+	box := skin_sidebar_control_rect(row, &th)
+	filter := skin_sidebar_filter_rect(usual)
+	testing.expect_value(t, filter.x + filter.w, box.x + box.w)
+	testing.expect_value(t, filter.x + filter.w * 0.5, usual.x + usual.w * 0.5)
+	clock := sched_button_rect_for(filter, true)
+	testing.expect_value(t, clock.x + clock.w + 4, filter.x)
+	for next in ([]Rect{filter, clock}) {
+		new_btn := skin_sidebar_control_rect(Rect{row.x, usual.y, next.x - row.x - 4, usual.h}, &th, last = false)
+		testing.expect_value(t, new_btn.x, box.x)
+		testing.expect(t, next.x - (new_btn.x + new_btn.w) >= 4 && next.x - (new_btn.x + new_btn.w) <= 5)
+		testing.expect_value(t, new_btn.y, next.y)
+	}
+}
+
 @(test)
 test_skin_parse_name :: proc(t: ^testing.T) {
 	id, ok := skin_parse_name("pinstripe-02")

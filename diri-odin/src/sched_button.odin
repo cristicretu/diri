@@ -55,7 +55,7 @@ sched_button_rect :: proc(scope_r: Rect) -> Rect {
 
 sched_button_rect_for :: proc(scope_r: Rect, shown: bool) -> Rect {
 	if scope_r.w <= 0 || !shown do return {}
-	return Rect{scope_r.x - SCHED_BTN_GAP - scope_r.w, scope_r.y, scope_r.w, scope_r.h}
+	return Rect{scope_r.x - skin_sidebar_btn_gap(SCHED_BTN_GAP) - scope_r.w, scope_r.y, scope_r.w, scope_r.h}
 }
 
 sched_button_draw :: proc(dl: ^Draw_List, app: ^App_State, r: Rect, th: ^Theme, mx, my: f32, hov_ok: bool) {
@@ -63,7 +63,7 @@ sched_button_draw :: proc(dl: ^Draw_List, app: ^App_State, r: Rect, th: ^Theme, 
 	look := sched_button_current()
 	open := sched_page_active(app)
 	h := open || (hov_ok && rect_contains(r, mx, my))
-	if !skin_draw_button(dl, r, 6.0, th, open ? .Primary : .Toolbar_Icon, h, open, -1.0) {
+	if !skin_draw_button(dl, r, 6.0, th, skin_sidebar_btn_kind(th, open), h, open, -1.0) {
 		if open do draw_rect(dl, r, th.hover_fill, 8.0)
 	}
 	cx, cy := r.x + r.w * 0.5, r.y + r.h * 0.5

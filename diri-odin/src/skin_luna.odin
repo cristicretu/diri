@@ -455,12 +455,26 @@ skin_sidebar_theme :: proc(th: ^Theme) -> Theme {
 	return out
 }
 
-// The theme for what stands on the blue itself.
-skin_sidebar_ground_theme :: proc(th: ^Theme) -> Theme {
+// The theme for the filter and the clock beside New: ink on a button's face.
+skin_sidebar_btn_theme :: proc(th: ^Theme) -> Theme {
 	out := skin_sidebar_theme(th)
-	if skin_is_luna(th) do out.text_secondary, out.text_muted = rgba_hex(0x0A246A), rgba_hex(0x0A246A)
+	if skin_is_luna(th) do out.text_secondary, out.text_muted = th.text, th.text
 	return out
 }
+
+// Those two are bare icons in most skins. Here they are push buttons like New, one that is open held down.
+skin_sidebar_btn_kind :: proc(th: ^Theme, open: bool) -> Skin_Button_Kind {
+	return skin_is_luna(th) ? .Secondary : open ? .Primary : .Toolbar_Icon
+}
+
+// The filter ends where the boxes do, as wide as the settings button, its icon still over the chevrons.
+skin_sidebar_filter_rect :: proc(r: Rect) -> Rect {
+	if !skin_has_list_boxes(active_skin_spec()) do return r
+	w := (SBG_SLOT_DOT_INSET + 1) * 2
+	return Rect{r.x + r.w * 0.5 - w * 0.5, math.floor(r.y), w, r.h}
+}
+
+skin_sidebar_btn_gap :: proc(usual: f32) -> f32 {return skin_has_list_boxes(active_skin_spec()) ? 4 : usual}
 
 LUNA_HEAD_H  :: f32(25.0)
 LUNA_BOX_PAD :: f32(5.0) // over the first row and under the last
@@ -470,10 +484,10 @@ luna_heading_rect :: proc(r: Rect) -> Rect { // as wide as the box under it, who
 	return luna_snap(Rect{r.x - 1, r.y + (r.h - LUNA_HEAD_H) * 0.5, r.w + 2, LUNA_HEAD_H})
 }
 
-// Search and New, as wide as the boxes under them.
-skin_sidebar_control_rect :: proc(r: Rect, th: ^Theme) -> Rect {
+// Search and New, as wide as the boxes under them. `last`: nothing stands at the right of it.
+skin_sidebar_control_rect :: proc(r: Rect, th: ^Theme, last := true) -> Rect {
 	if !skin_is_luna(th) do return r
-	return Rect{r.x - 1, math.floor(r.y), r.w + 2, r.h}
+	return Rect{r.x - 1, math.floor(r.y), r.w + (last ? 2 : 1), r.h}
 }
 
 // A box's heading: white, turning blue to the right.
