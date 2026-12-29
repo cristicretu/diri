@@ -1714,7 +1714,6 @@ printf '%s\n' "$line" > "@D@/wire.jsonl"
 printf '{"type":"system","subtype":"init","session_id":"sess-ph-sk"}\n'
 printf '{"type":"result","subtype":"success","session_id":"sess-ph-sk","result":"ok"}\n'
 `)
-		g_ask_agent_bin_override[.Claude] = script
 
 		d: Daemon
 		d.listen_fd = -1
@@ -1731,8 +1730,17 @@ printf '{"type":"result","subtype":"success","session_id":"sess-ph-sk","result":
 			group_idx = 0,
 		})
 
+		// `g_ask_agent_bin_override` is @(thread_local); set it on the daemon pump thread where
+		// `phone_chat_do(.Send)` -> `daemon_launch_thread_turn` executes.
 		pump := test_pump_start(&d)
+		bin := script
+		_ = phone_on_main(&bin, proc(_: ^Daemon, s: ^string) {
+			g_ask_agent_bin_override[.Claude] = s^
+		})
 		sres := phone_test_dispatch("POST", "/api/session/t-ph-sk/send", `{"text":"inspect auth.odin and /deploy staging"}`)
+		_ = phone_on_main(&bin, proc(_: ^Daemon, _: ^string) {
+			g_ask_agent_bin_override[.Claude] = ""
+		})
 		test_pump_stop(pump)
 		defer delete(sres.body)
 		testing.expect_value(t, sres.status, 200)
@@ -1740,7 +1748,7 @@ printf '{"type":"result","subtype":"success","session_id":"sess-ph-sk","result":
 		testing.expect(t, phone_skills_test_pump(&d), "fake claude turn finishes")
 
 		wire := strings.trim_space(phone_skills_test_read(fmt.tprintf("%s/wire.jsonl", dir)))
-		testing.expect(t, len(wire) > 0, "wire payload captured")
+		testing.expectf(t, len(wire) > 0, "wire payload captured (last_error=%q)", d.state.threads[0].last_error)
 		v, perr := json.parse(transmute([]u8)wire, allocator = context.temp_allocator)
 		testing.expect(t, perr == .None, wire)
 		if perr == .None {
