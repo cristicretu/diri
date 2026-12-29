@@ -62,10 +62,18 @@ phone_app_apply :: proc(app: ^App_State, o: json.Object) {
 		return
 	}
 	idx := -1
-	if dt := json_obj_str(o, "dt", ""); len(dt) > 0 do idx = dterm_agent_index(app, dt)
-	else if id := json_obj_str(o, "id", ""); len(id) > 0 do idx = find_agent_idx_by_id(app, id)
-	if idx < 0 do phone_d1_app_act(app, json_obj_str(o, "dt", json_obj_str(o, "id", "")), json_obj_str(o, "action", "")) // phone_d1.odin
-	switch json_obj_str(o, "action", "") {
+	dt := json_obj_str(o, "dt", "")
+	id := json_obj_str(o, "id", "")
+	if len(dt) > 0 {
+		idx = dterm_agent_index(app, dt)
+		if idx < 0 {
+			if i := find_agent_idx_by_id(app, dt); i >= 0 && row_kind(&app.agents[i]) == .Terminal do idx = i
+		}
+	} else if len(id) > 0 {
+		idx = find_agent_idx_by_id(app, id)
+	}
+	if idx < 0 do phone_d1_app_act(app, len(dt) > 0 ? dt : id, action) // phone_d1.odin
+	switch action {
 	case "arrived", "answered":
 		phone_hand_apply(app, idx, o) // phone_hand.odin
 	case "seen":
@@ -97,6 +105,18 @@ phone_app_apply :: proc(app: ^App_State, o: json.Object) {
 			one: [1]Sbsel_Id
 			sbsel_id_set(&one[0], agent_id(&app.agents[idx]))
 			_ = sbsel_bulk_close(app, one[:]) // what runs in a terminal ends: the phone has asked already
+		} else if e := undo_closed_terminal(app, dt); e != nil {
+			dterm_client_mark_closed(app, &e.agent, true) // closed a moment ago (a second tap): ⌘Z keeps it
+		} else if len(dt) > 0 && len(g_dterm_sock) > 0 {
+			// No row in this app (already removed, sidebar full, or started on the phone without one):
+			// still end the daemon's terminal so it doesn't stay stuck on the phone.
+			sb := strings.builder_make(context.temp_allocator)
+			strings.write_string(&sb, `{"op":"term_close","id":`)
+			json_write_str(&sb, dt)
+			strings.write_byte(&sb, '}')
+			_ = dterm_request(g_dterm_sock, strings.to_string(sb), context.temp_allocator)
+		} else if strings.has_prefix(id, REMOTE_ID_PREFIX) {
+			_ = remote_close_sid(id[len(REMOTE_ID_PREFIX):])
 		}
 	case "new_term":
 		row, ok := o["row"].(json.Object)

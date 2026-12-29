@@ -592,12 +592,8 @@ remote_term_resize :: proc(app_fd: i32, cols, rows: int) {
 	}
 }
 
-// close_session_at hook: closing a remote row ends the session on the host. True when it was one.
-remote_on_close :: proc(app: ^App_State, idx: int) -> bool {
-	if idx < 0 || idx >= app.agent_count do return false
-	a := &app.agents[idx]
-	if !remote_agent_is(a) do return false
-	sid := remote_agent_sid(a)
+// Ends a remote session on the host and drops its record, even without a sidebar row.
+remote_close_sid :: proc(sid: string) -> bool {
 	ri := remote_record_index(sid)
 	if ri < 0 do return false
 	rec := g_remote.records[ri]
@@ -608,6 +604,14 @@ remote_on_close :: proc(app: ^App_State, idx: int) -> bool {
 	ordered_remove(&g_remote.records, ri)
 	remote_save_sessions()
 	return true
+}
+
+// close_session_at hook: closing a remote row ends the session on the host. True when it was one.
+remote_on_close :: proc(app: ^App_State, idx: int) -> bool {
+	if idx < 0 || idx >= app.agent_count do return false
+	a := &app.agents[idx]
+	if !remote_agent_is(a) do return false
+	return remote_close_sid(remote_agent_sid(a))
 }
 
 // Sidebar machine filter (sbg_rebuild): false hides the row.
