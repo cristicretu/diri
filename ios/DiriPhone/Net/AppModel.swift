@@ -815,9 +815,11 @@ final class AppModel {
             return
         }
         guard let client = client(for: id) else { return }
+        let owner = sessionOwner[id]
         try await client.kill(sessionID: id)
+        TerminalRegistry.shared.remove(id)
         notes.remove(id)
-        if let owner = sessionOwner[id] { await refresh(gateway: owner) }
+        if let owner { await refresh(gateway: owner) }
     }
 
     func spawn(kind: String, cwd: String, prompt: String?, host: String? = nil,

@@ -43,6 +43,12 @@ final class TerminalRegistry {
         for session in sessions.values { session.stop() }
     }
 
+    func remove(_ id: String) {
+        sessions.removeValue(forKey: id)?.stop()
+        views.removeValue(forKey: id)
+        order.removeAll { $0 == id }
+    }
+
     private func touch(_ id: String) {
         order.removeAll { $0 == id }
         order.append(id)
