@@ -65,7 +65,6 @@ final class QuoteTests: XCTestCase {
             XCTAssertEqual(back.quotes.map(\.text), words)
             XCTAssertEqual(back.typed, typed)
             XCTAssertEqual([back.lead, back.typed].filter { !$0.isEmpty }.joined(separator: "\n\n"), text, "an edit keeps the quotes as they were")
-            XCTAssertEqual(Quotes.typed(text), typed)
         }
         // More than fit stay text.
         let nine = Quotes.compose((1 ... 9).map { ChatQuote(text: "q\($0)") }, "t")
@@ -95,9 +94,8 @@ final class QuoteTests: XCTestCase {
         ((view as? View).map { [$0] } ?? []) + view.subviews.flatMap { find(type, in: $0) }
     }
 
-    func testEditMenuOffersQuoteOnlyInAChat() throws {
-        let turn = UserTurn()
-        turn.set(.init(text: "Fix the gap too."))
+    func testEditMenuOffersQuoteOnlyInAReply() throws {
+        let turn = reply("Fix the gap too.")
         let text = try XCTUnwrap(find(ProseText.self, in: turn).first)
         XCTAssertNil(menu(text, NSRange(location: 0, length: 3)), "nowhere to quote to")
         var quoted: [String] = []
@@ -112,6 +110,19 @@ final class QuoteTests: XCTestCase {
         let lone = ProseText()
         lone.attributedText = NSAttributedString(string: "a file")
         XCTAssertNil(menu(lone, NSRange(location: 0, length: 1)))
+    }
+
+    func testYourOwnMessageIsNotQuotedAndKeepsItsGestures() throws {
+        let turn = UserTurn(), window = UIWindow()
+        turn.set(.init(text: "Fix the gap too."))
+        window.addSubview(turn)
+        let text = try XCTUnwrap(find(ProseText.self, in: turn).first)
+        XCTAssertNil(menu(text, NSRange(location: 0, length: 3)), "the system's own menu, as it is")
+        XCTAssertTrue(text.gestureRecognizerShouldBegin(UILongPressGestureRecognizer()), "holding selects")
+        XCTAssertEqual(text.textDragInteraction?.isEnabled, ProseText().textDragInteraction?.isEnabled)
+        // A queued one has a menu, which holding is for.
+        turn.contextMenu = { UIMenu() }
+        XCTAssertFalse(text.gestureRecognizerShouldBegin(UILongPressGestureRecognizer()))
     }
 
     // MARK: - Holding a part of a reply

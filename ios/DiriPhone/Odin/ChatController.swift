@@ -750,17 +750,16 @@ final class ChatController: UIViewController, UIScrollViewDelegate {
         composer.focus()
     }
 
-    /// Quote and Copy, for the whole of a message. Quoting your own leaves out what it quoted.
-    private func messageActions(_ text: String, isUser: Bool) -> [UIAction] {
-        guard !text.allSatisfy(\.isWhitespace) else { return [] }
-        let typed = isUser ? Quotes.typed(text) : text
-        return [
-            UIAction(title: "Quote", image: OdinIcon.quote.image(14)) { [weak self] _ in self?.quote(typed.isEmpty ? text : typed) },
+    /// For the whole of a reply.
+    private func replyMenu(_ text: String) -> UIMenu? {
+        guard !text.allSatisfy(\.isWhitespace) else { return nil }
+        return UIMenu(children: [
+            UIAction(title: "Quote", image: OdinIcon.quote.image(14)) { [weak self] _ in self?.quote(text) },
             UIAction(title: "Copy", image: OdinIcon.copy.image(14)) { _ in
                 UIPasteboard.general.string = text
                 Haptics.play(.light)
             },
-        ]
+        ])
     }
 
     /// For one paragraph or block of a reply, held.
@@ -817,7 +816,6 @@ final class ChatController: UIViewController, UIScrollViewDelegate {
         actions.append(UIAction(title: "Edit", image: OdinIcon.edit.image(14)) { [weak self] _ in
             self?.editQueued(message)
         })
-        actions += messageActions(message.shownText, isUser: true)
         actions.append(UIAction(title: "Remove", image: OdinIcon.close.image(14), attributes: .destructive) { [weak self] _ in
             self?.unqueue(message)
         })
@@ -1012,10 +1010,7 @@ final class ChatController: UIViewController, UIScrollViewDelegate {
                 let id = row.id
                 let messageID = entry.message.id
                 turn.onQuote = { [weak self] in self?.quote($0) }
-                turn.contextMenu = { [weak self] in
-                    let actions = self?.messageActions(entry.message.text, isUser: false) ?? []
-                    return actions.isEmpty ? nil : UIMenu(children: actions)
-                }
+                turn.contextMenu = { [weak self] in self?.replyMenu(entry.message.text) }
                 turn.passageMenu = { [weak self] in self?.passageMenu($0, copy: $1, of: entry.message.text) }
                 turn.mediaContext = (sessionID, model.client(for: sessionID))
                 turn.onOpenLink = { [weak self] url in self?.openLink(url, in: messageID) }
@@ -1041,7 +1036,6 @@ final class ChatController: UIViewController, UIScrollViewDelegate {
                 turn.onTapAttachment = { [weak self] att in self?.openAttachment(att) }
                 turn.onTapBubble = edit == .none ? nil : { [weak self] in self?.tap(edit) }
                 let id = row.id
-                turn.onQuote = { [weak self] in self?.quote($0) }
                 turn.onToggleQuotes = { [weak self] in
                     self?.opened[id] = !content.opened
                     self?.sync()
@@ -1049,12 +1043,7 @@ final class ChatController: UIViewController, UIScrollViewDelegate {
                 }
                 turn.contextMenu = if let message, message.isQueued, store.features.contains("queuedControl") {
                     { [weak self] in self?.queuedMenu(for: message) }
-                } else {
-                    { [weak self] in
-                        let actions = self?.messageActions(content.text, isUser: true) ?? []
-                        return actions.isEmpty ? nil : UIMenu(children: actions)
-                    }
-                }
+                } else { nil }
                 turn.set(
                     content,
                     remove: remove == .none ? nil : { [weak self] in self?.tap(remove) },

@@ -290,7 +290,7 @@ final class ProseText: UITextView, UITextViewDelegate {
 
     @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
 
-    /// The turn it is part of, which can quote it. Text anywhere else can't be.
+    /// The turn it is part of. Only an agent's can be quoted.
     private var turn: TurnView? {
         var view = superview
         while let current = view {
@@ -301,7 +301,7 @@ final class ProseText: UITextView, UITextViewDelegate {
     }
 
     func textView(_ textView: UITextView, editMenuForTextIn range: NSRange, suggestedActions: [UIMenuElement]) -> UIMenu? {
-        guard let onQuote = turn?.onQuote, range.length > 0, range.upperBound <= attributedText.length else { return nil }
+        guard let onQuote = (turn as? AgentTurn)?.onQuote, range.length > 0, range.upperBound <= attributedText.length else { return nil }
         let words = Prose.markdown(attributedText.attributedSubstring(from: range))
         guard !words.allSatisfy(\.isWhitespace) else { return nil }
         let quote = UIAction(title: "Quote", image: OdinIcon.quote.image(14)) { [weak self] _ in
@@ -335,14 +335,15 @@ final class ProseText: UITextView, UITextViewDelegate {
     override func didMoveToWindow() {
         super.didMoveToWindow()
         // Dragging text also starts with holding it, and keeps a menu around
-        // it waiting. So does the text's own menu, for a link.
-        let alone = turn == nil
+        // it waiting. So does the text's own menu, for a link. Only a reply
+        // has a menu on all its words.
+        let alone = !(turn is AgentTurn)
         textDragInteraction?.isEnabled = alone
         if !alone { for own in interactions where own is UIContextMenuInteraction { removeInteraction(own) } }
     }
 
     override func addInteraction(_ interaction: any UIInteraction) {
-        if interaction is UIContextMenuInteraction, turn != nil { return }
+        if interaction is UIContextMenuInteraction, turn is AgentTurn { return }
         super.addInteraction(interaction)
     }
 

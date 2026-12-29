@@ -169,13 +169,13 @@ SSH host has none.
 ## Quoting
 
 Hold a paragraph, list item, code block or table of a reply to quote or copy
-just that, or to quote the whole reply. Holding a reply's first line, a gap in
-it, or one of your messages is about all of it. Double-tap to select words, and
-choose **Quote** in the edit menu. Quotes wait above
-the message being written, up to eight, and are kept with the draft. They are
-sent as the Mac sends them (`Chat/Quotes.swift`, `composer_quotes.odin`):
-Markdown blockquotes, led by `[1]`, `[2]` when there is more than one or there
-are pictures.
+just that, or to quote the whole reply. Holding a reply's first line or a gap in
+it is about all of it. Double-tap to select words, and choose **Quote** in the
+edit menu. Only what the agent wrote can be quoted. Quotes wait above the
+message being written, up to eight, and are kept with the draft. They are sent
+as the Mac sends them (`Chat/Quotes.swift`, `composer_quotes.odin`): Markdown
+blockquotes, led by `[1]`, `[2]` when there is more than one or there are
+pictures.
 
 ## Dictation
 

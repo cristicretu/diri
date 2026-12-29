@@ -104,11 +104,6 @@ enum Quotes {
         return (quotes, lines[..<end].joined(separator: "\n"), lines[index...].joined(separator: "\n"))
     }
 
-    /// What was typed, without what was quoted.
-    static func typed(_ text: String) -> String {
-        parts(text).compactMap { if case let .text(words) = $0 { words } else { nil } }.joined(separator: "\n\n")
-    }
-
     /// A quote without its Markdown, to show in a few lines.
     static func preview(_ text: String) -> String {
         func words(_ text: AttributedString) -> String { String(text.characters) }

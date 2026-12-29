@@ -82,27 +82,25 @@ final class QuoteTests: XCTestCase {
         if app.buttons["Continue"].exists { app.buttons["Continue"].tap(); sleep(1) }
     }
 
-    func testQuotingASelectionAndAMessage() throws {
+    func testQuotingAParagraphAndASelection() throws {
         try launch("s_search")
-        let reply = words("I'm writing")
-        // A double tap on the reply's words selects one.
-        reply.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: 60, dy: 12)).doubleTap()
-        XCTAssertTrue(item("Quote").waitForExistence(timeout: 4))
-        XCTAssertFalse(item("Quote reply").exists, "the words' own menu")
-        save("1-select")
+        let part = app.textViews.matching(NSPredicate(format: "label BEGINSWITH 'One gap'")).firstMatch
+        hold(part.coordinate(withNormalizedOffset: CGVector(dx: 0.4, dy: 0.5)), for: "Quote reply")
         quote()
         XCTAssertEqual(removes.count, 1)
-        hold(words("Also benchmark").coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)), for: "Quote")
-        save("2-hold-message")
+        // A double tap on the reply's words selects one.
+        words("I'm writing").coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: 60, dy: 12)).doubleTap()
+        XCTAssertTrue(item("Quote").waitForExistence(timeout: 8))
+        XCTAssertFalse(item("Quote reply").exists, "the words' own menu")
+        save("1-select")
         quote()
         XCTAssertEqual(removes.count, 2)
         field.typeText("Is this still true?")
         save("3-composer")
-        let send = app.buttons["composer-queue"].firstMatch
-        send.tap()
+        app.buttons["composer-queue"].firstMatch.tap()
         sleep(2)
         XCTAssertEqual(removes.count, 0, "sent: the quotes leave the composer")
-        XCTAssertEqual(try sent("s_search"), "> [1]\n> writing\n\n> [2]\n> Also benchmark 50,000 docs before wrapping up.\n\nIs this still true?")
+        XCTAssertEqual(try sent("s_search"), "> [1]\n> One gap: edits made offline are searchable only after the next launch.\n\n> [2]\n> writing\n\nIs this still true?")
         save("4-sent")
     }
 
@@ -110,7 +108,9 @@ final class QuoteTests: XCTestCase {
         try launch("s_search")
         hold(words("Also benchmark").coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)), for: "Edit")
         save("9-queued-menu")
-        for title in ["Edit", "Quote", "Copy", "Remove"] { XCTAssertTrue(item(title).exists, title) }
+        XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Steer'")).firstMatch.exists)
+        XCTAssertTrue(item("Remove").exists)
+        for title in ["Quote", "Quote reply", "Copy"] { XCTAssertFalse(item(title).exists, title) }
     }
 
     func testQuotingAWholeReplyAndTakingItOut() throws {
@@ -171,15 +171,19 @@ final class QuoteTests: XCTestCase {
         XCTAssertEqual(try sent("s_receipts"), "> ```ts\n> await mail.send(receipt, {\n>   idempotencyKey: `receipt-${order.id}`,\n>   timeout: 10_000,\n> })\n> ```")
     }
 
-    func testDoubleTapSelectsInYourOwnMessage() throws {
+    func testYourOwnMessageIsNotQuoted() throws {
         try launch("s_receipts")
         app.swipeDown(velocity: .fast)
         app.swipeDown(velocity: .fast)
         sleep(1)
-        words("Some customers").coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: 20, dy: 12)).doubleTap()
-        sleep(1)
+        let word = words("Some customers").coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: 20, dy: 12))
+        word.doubleTap()
+        XCTAssertTrue(item("Look Up").waitForExistence(timeout: 8), "the system's edit menu")
         save("8-double-tap")
-        quote()
-        XCTAssertEqual(app.staticTexts["quote"].firstMatch.label, "Quote: Some")
+        XCTAssertFalse(item("Quote").exists)
+        app.buttons["turn-steps"].firstMatch.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: 300, dy: 8)).tap()
+        XCTAssertTrue(item("Look Up").waitForNonExistence(timeout: 8))
+        hold(word, for: "Look Up")
+        XCTAssertFalse(item("Quote").exists)
     }
 }

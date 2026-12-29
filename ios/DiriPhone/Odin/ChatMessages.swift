@@ -4,8 +4,6 @@ import UIKit
 /// views and keeps views only for the turns near the screen.
 @MainActor
 class TurnView: UIView, UIContextMenuInteractionDelegate {
-    /// Takes the words selected in this turn into the message being written.
-    var onQuote: ((String) -> Void)?
     /// What holding the turn offers.
     var contextMenu: (() -> UIMenu?)?
 
@@ -433,6 +431,8 @@ final class AgentTurn: TurnView {
     var onSelectStep: (ChatMessage.Step) -> Void = { _ in }
     var onOpenLink: ((URL) -> Void)?
     var onOpenMedia: ((String, Bool) -> Void)?
+    /// Takes the words selected in this reply into the message being written.
+    var onQuote: ((String) -> Void)?
     /// What holding one paragraph, list item, code block or table offers: its
     /// Markdown, and what a copy of it is.
     var passageMenu: ((_ source: String, _ copy: String) -> UIMenu?)?
