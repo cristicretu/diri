@@ -58,7 +58,7 @@ struct UsageView: View {
                 Text("Today")
                     .font(.caption.weight(.medium))
                     .foregroundStyle(Tokens.Ink.tertiary)
-                Text(formatUSD(data.today.costUsd))
+                Text(Self.formatBucketCost(data.today.costUsd, unpricedTokens: data.today.unpricedTokens))
                     .font(.system(size: 32, weight: .semibold).monospacedDigit())
                     .foregroundStyle(Tokens.Ink.primary)
                 HStack(spacing: 6) {
@@ -101,9 +101,9 @@ struct UsageView: View {
                                 .foregroundStyle(Tokens.Ink.tertiary)
                         }
                         Spacer(minLength: 12)
-                        Text(formatUSD(provider.costUsd))
+                        Text(Self.formatBucketCost(provider.costUsd, unpricedTokens: provider.unpricedTokens))
                             .font(.subheadline.monospacedDigit())
-                            .foregroundStyle(Tokens.Ink.primary)
+                            .foregroundStyle((provider.unpricedTokens ?? 0) > 0 && provider.costUsd <= 0 ? Tokens.Ink.tertiary : Tokens.Ink.primary)
                     }
                     .padding(.horizontal, 20)
                     .padding(.vertical, 11)
@@ -126,9 +126,9 @@ struct UsageView: View {
                                 .foregroundStyle(Tokens.Ink.tertiary)
                         }
                         Spacer(minLength: 12)
-                        Text(formatUSD(row.costUsd))
+                        Text(Self.formatBucketCost(row.costUsd, unpricedTokens: row.unpricedTokens))
                             .font(.subheadline.monospacedDigit())
-                            .foregroundStyle(Tokens.Ink.primary)
+                            .foregroundStyle((row.unpricedTokens ?? 0) > 0 && row.costUsd <= 0 ? Tokens.Ink.tertiary : Tokens.Ink.primary)
                     }
                     .padding(.horizontal, 20)
                     .padding(.vertical, 11)
@@ -147,22 +147,25 @@ struct UsageView: View {
     }
 
     private func weekStrip(_ days: [DiriClient.UsageSummary.Day]) -> some View {
-        let peak = max(days.map(\.costUsd).max() ?? 0, 0.01)
+        let peakCost = days.map(\.costUsd).max() ?? 0
+        let peakTokens = days.map(\.tokens).max() ?? 0
+        let useTokens = peakCost <= 0 && peakTokens > 0
         let weekTotal = days.reduce(0) { $0 + $1.costUsd }
+        let weekUnpriced = days.reduce(Int64(0)) { $0 + ($1.unpricedTokens ?? 0) }
         return VStack(alignment: .leading, spacing: 10) {
             HStack {
                 Text("Last \(days.count) days")
                     .font(.caption.weight(.medium))
                     .foregroundStyle(Tokens.Ink.tertiary)
                 Spacer()
-                Text(formatUSD(weekTotal))
+                Text(Self.formatBucketCost(weekTotal, unpricedTokens: weekUnpriced))
                     .font(.caption.monospacedDigit())
                     .foregroundStyle(Tokens.Ink.secondary)
             }
             HStack(alignment: .bottom, spacing: 8) {
                 ForEach(Array(days.enumerated()), id: \.offset) { index, day in
                     let isToday = index == days.count - 1
-                    let fraction = max(day.costUsd > 0 ? 0.08 : 0.03, day.costUsd / peak)
+                    let fraction = Self.barFraction(day: day, peakCost: peakCost, peakTokens: peakTokens, useTokens: useTokens)
                     VStack(spacing: 6) {
                         ZStack(alignment: .bottom) {
                             RoundedRectangle(cornerRadius: 4)
@@ -202,10 +205,28 @@ struct UsageView: View {
         }
     }
 
-    private func formatUSD(_ value: Double) -> String {
+    static func formatBucketCost(_ value: Double, unpricedTokens: Int64?) -> String {
+        let unpriced = (unpricedTokens ?? 0) > 0
+        if unpriced && value <= 0 { return "—" }
+        let base = formatUSD(value)
+        return unpriced ? "\(base)+" : base
+    }
+
+    static func barFraction(day: DiriClient.UsageSummary.Day, peakCost: Double, peakTokens: Int64, useTokens: Bool) -> Double {
+        if useTokens {
+            let ratio = peakTokens > 0 ? Double(day.tokens) / Double(peakTokens) : 0
+            return max(day.tokens > 0 ? 0.08 : 0.03, ratio)
+        }
+        let ratio = peakCost > 0 ? day.costUsd / peakCost : 0
+        return max(day.costUsd > 0 ? 0.08 : 0.03, ratio)
+    }
+
+    private static func formatUSD(_ value: Double) -> String {
         if value < 0.01 && value > 0 { return "<$0.01" }
         return String(format: "$%.2f", value)
     }
+
+    private func formatUSD(_ value: Double) -> String { Self.formatUSD(value) }
 
     private func formatTokens(_ count: Int64) -> String {
         if count >= 1_000_000 { return String(format: "%.1fM", Double(count) / 1_000_000) }

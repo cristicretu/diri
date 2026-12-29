@@ -398,6 +398,21 @@ final class DiriClientTests: XCTestCase {
         XCTAssertEqual(usage.today.totalTokens, 360)
         XCTAssertEqual(usage.providers.first?.name, "Claude")
         XCTAssertEqual(usage.models.first?.name, "claude-opus-4-6")
+
+        // Unpriced tokens decode cleanly and format like desktop ("—" or "$X.XX+").
+        StubProtocol.respond(json: """
+        {"today":{"costUsd":3.03,"inputTokens":1000,"outputTokens":0,"cacheReadTokens":0,"cacheWriteTokens":0,"turns":2,"cacheSavingsUsd":0.27,"unpricedTokens":500},
+         "providers":[{"id":"claude","name":"Claude Code","costUsd":3.03,"tokens":1000,"turns":2,"unpricedTokens":500}],
+         "models":[{"name":"claude-unlisted","provider":"claude","costUsd":0,"tokens":500,"turns":1,"unpricedTokens":500}],
+         "days":[{"dayUnix":1700000000,"costUsd":0,"tokens":500,"turns":1,"unpricedTokens":500}]}
+        """)
+        let unpricedUsage = try await client.usage()
+        XCTAssertEqual(unpricedUsage.today.unpricedTokens, 500)
+        XCTAssertEqual(UsageView.formatBucketCost(unpricedUsage.today.costUsd, unpricedTokens: unpricedUsage.today.unpricedTokens), "$3.03+")
+        XCTAssertEqual(UsageView.formatBucketCost(0, unpricedTokens: 500), "—")
+        XCTAssertEqual(UsageView.formatBucketCost(1.5, unpricedTokens: 0), "$1.50")
+        let day = try XCTUnwrap(unpricedUsage.days.first)
+        XCTAssertEqual(UsageView.barFraction(day: day, peakCost: 0, peakTokens: 500, useTokens: true), 1.0, accuracy: 0.0001)
     }
 
     func testTriageAndPermissionEndpoints() async throws {
