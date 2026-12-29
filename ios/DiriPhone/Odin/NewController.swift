@@ -99,7 +99,8 @@ final class NewController: UIViewController {
         composer.onSend = { [weak self] _ in self?.start() }
         composer.presenter = self
         composer.upload = { [model] in try await model.upload($0, for: nil) }
-        for part in [project, worktreeButton, heading, composer, terminal, note] as [UIView] { view.addSubview(part) }
+        for part in [project, worktreeButton, heading, composer, terminal, note, composer.picker.view] as [UIView] { view.addSubview(part) }
+        composer.picker.onLayout = { [weak self] in self?.placePicker() }
         let away = UITapGestureRecognizer(target: self, action: #selector(endTyping))
         away.cancelsTouchesInView = false
         away.delegate = self
@@ -185,6 +186,7 @@ final class NewController: UIViewController {
         composer.permissionButton.set(permission.title)
         composer.permissionButton.accessibilityIdentifier = "new-permission"
         composer.canAttach = features.contains("upload")
+        composer.picker.source = completions
         if let host = selectedHost {
             let folderTail = folder.map { $0 == "~" ? "~" : ($0 as NSString).lastPathComponent } ?? "~"
             project.set("\(host.name) · \(folderTail)", image: OdinIcon.globe.image(13), tint: Odin.Ink.secondary)
@@ -207,6 +209,22 @@ final class NewController: UIViewController {
         paintBorders()
         composer.setNeedsLayout()
         view.setNeedsLayout()
+    }
+
+    /// What the chosen agent can run in the chosen folder. A chat that starts
+    /// on another machine has none here, as on the Mac.
+    private var completions: CompletionSource? {
+        guard features.contains("skills"), selectedHost == nil, let chosen else { return nil }
+        let folder = folder
+        return CompletionSource(key: [chosen.id, chosen.provider, folder ?? ""].joined(separator: "\n")) { [model] in
+            try await model.skills(in: folder, modelID: chosen.id, agent: chosen.provider)
+        } expand: { [model] in
+            try await model.expandSkill($0, in: folder)
+        }
+    }
+
+    private func placePicker() {
+        composer.picker.view.place(over: composer.frame, top: view.safeAreaInsets.top + Odin.pt(8))
     }
 
     private func permissionMenu() -> UIMenu {
@@ -475,6 +493,7 @@ final class NewController: UIViewController {
         heading.frame = CGRect(x: left, y: y, width: width, height: headHeight)
         y += headHeight + Odin.pt(22)
         composer.frame = CGRect(x: left, y: y, width: width, height: field)
+        placePicker()
         y += field + Odin.pt(14)
         let gap = Odin.pt(8), widths = [terminal.fit + Odin.pt(6), note.fit + Odin.pt(6)]
         var x = middle - widths.reduce(gap, +) / 2
@@ -495,7 +514,7 @@ final class NewController: UIViewController {
 
 extension NewController: UIGestureRecognizerDelegate {
     func gestureRecognizer(_ gesture: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
-        touch.view.map { !$0.isDescendant(of: composer) } ?? true
+        touch.view.map { !$0.isDescendant(of: composer) && !$0.isDescendant(of: composer.picker.view) } ?? true
     }
 }
 

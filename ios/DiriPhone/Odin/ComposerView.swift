@@ -40,8 +40,14 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
             dictating.edited(newValue)
             refresh()
             grow()
+            // Words put here for someone are not being typed.
+            complete()
+            picker.dismiss()
         }
     }
+    /// The agent's commands and the skills, offered while one is typed. The
+    /// page adds its list to its own view, over everything, and places it.
+    let picker = CompletionPicker()
 
     let modelButton = MenuButton(), permissionButton = MenuButton()
     private let kind: Kind
@@ -78,6 +84,11 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
         field.onReturn = { [weak self] mode in
             self?.submit(mode)
         }
+        field.isPicking = { [weak self] in self?.picker.isOpen == true }
+        field.onPick = { [weak self] in self?.picker.press($0) }
+        picker.onEdit = { [weak self] in self?.apply($0) }
+        picker.onExpanding = { [weak self] in self?.refresh() }
+        picker.onError = { [weak self] in self?.presenter?.say($0) }
         field.accessibilityIdentifier = "composer-field"
         hint.isAccessibilityElement = false
         send.accessibilityIdentifier = "composer-send"
@@ -167,6 +178,7 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
         voice.fill = on ? Odin.Ink.primary : .clear
         voice.tintColor = on ? Odin.Ink.onPrimary : Odin.Ink.secondary
         refresh()
+        complete()
         UIView.performWithoutAnimation { layoutIfNeeded() }
         let change = {
             self.voiceLine.alpha = on ? 1 : 0
@@ -236,8 +248,10 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
     private var empty: Bool { field.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && pictures.isEmpty }
     private var uploading: Bool { pictures.contains { $0.upload == nil } }
 
+    private var ready: Bool { !empty && !uploading && !busy && !picker.isExpanding }
+
     private func submit(_ mode: SendMode) {
-        guard !empty, !uploading, !busy else { return }
+        guard ready else { return }
         dictating.stop()
         onSend(mode)
     }
@@ -255,7 +269,7 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
         mic.isHidden = showFollowups && !voiceOn
         mic.isUserInteractionEnabled = !voiceOn && !mic.isHidden
         modelButton.isUserInteractionEnabled = kind == .new || (canPickModel && !voiceOn)
-        let ready = !empty && !uploading && !busy
+        let ready = ready
         send.fill = ready ? Odin.Ink.primary : Odin.Ink.active
         send.tintColor = ready ? Odin.Ink.onPrimary : Odin.Ink.muted
         send.accessibilityTraits = ready ? .button : [.button, .notEnabled]
@@ -273,6 +287,34 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
         onEdit(textView.text)
         refresh()
         grow()
+        complete()
+    }
+
+    func textViewDidChangeSelection(_ textView: UITextView) { complete() }
+    func textViewDidBeginEditing(_ textView: UITextView) { picker.prepare(); complete() }
+    
+    func textViewDidEndEditing(_ textView: UITextView) {
+        // It still says it is the first responder here.
+        picker.sync(field.text, cursor: nil)
+    }
+
+    /// Tells the picker what is being typed, if anything is.
+    private func complete() {
+        let typing = field.isFirstResponder && field.selectedRange.length == 0 && field.markedTextRange == nil
+            && dictating.state == .off && !voiceOn
+        picker.sync(field.text, cursor: typing ? field.selectedRange.location : nil)
+    }
+
+    private func apply(_ edit: CompletionTrigger.Edit) {
+        guard let start = field.position(from: field.beginningOfDocument, offset: edit.range.location),
+              let end = field.position(from: start, offset: edit.range.length),
+              let range = field.textRange(from: start, to: end) else { return }
+        // Goes through the text system, so it can be undone.
+        field.replace(range, withText: edit.text)
+        field.selectedRange = NSRange(location: edit.cursor, length: 0)
+        textViewDidChange(field)
+        layoutIfNeeded()
+        if field.isScrollEnabled { field.scrollRangeToVisible(field.selectedRange) }
     }
 
     private func heard(_ words: String) {
@@ -290,6 +332,7 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
         guard !voiceOn else { return }
         pill.show()
         refresh()
+        complete()
         UIView.performWithoutAnimation { layoutIfNeeded() }
         UIView.animate(withDuration: 0.14, delay: 0, options: [.curveEaseOut, .beginFromCurrentState, .allowUserInteraction]) {
             self.pill.alpha = on ? 1 : 0
@@ -484,18 +527,34 @@ private final class ThumbView: UIView {
 /// text system types the key.
 final class ComposerField: UITextView {
     var onReturn: (SendMode) -> Void = { _ in }
+    /// While a list is open over the field, these keys are the list's.
+    var isPicking: () -> Bool = { false }
+    var onPick: (CompletionPicker.Key) -> Void = { _ in }
 
     override var keyCommands: [UIKeyCommand]? {
         let send = UIKeyCommand(title: "Send", action: #selector(returnKey), input: "\r", modifierFlags: [])
         let line = UIKeyCommand(title: "New line", action: #selector(newLineKey), input: "\r", modifierFlags: .shift)
         let steer = UIKeyCommand(title: "Steer", action: #selector(steerKey), input: "\r", modifierFlags: .command)
-        for command in [send, line, steer] { command.wantsPriorityOverSystemBehavior = true }
-        return [send, line, steer]
+        var all = [send, line, steer]
+        if isPicking() {
+            all += [UIKeyCommand(action: #selector(upKey), input: UIKeyCommand.inputUpArrow),
+                    UIKeyCommand(action: #selector(downKey), input: UIKeyCommand.inputDownArrow),
+                    UIKeyCommand(action: #selector(chooseKey), input: "\t"),
+                    UIKeyCommand(action: #selector(dismissKey), input: UIKeyCommand.inputEscape)]
+        }
+        for command in all { command.wantsPriorityOverSystemBehavior = true }
+        return all
     }
+
+    @objc private func upKey() { onPick(.up) }
+    @objc private func downKey() { onPick(.down) }
+    @objc private func chooseKey() { onPick(.choose) }
+    @objc private func dismissKey() { onPick(.dismiss) }
 
     @objc private func returnKey() {
         // Return also finishes a word being composed (Japanese, Chinese).
         if markedTextRange != nil { return unmarkText() }
+        if isPicking() { return onPick(.choose) }
         onReturn(.queue)
     }
 

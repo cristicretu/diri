@@ -29,6 +29,7 @@ purpose, for the app's reliability tests:
                    "ask" asks three questions, "ask": null withdraws it
     GET /fixture/answers      what the app sent to /answer, oldest first
     /fixture/code             a chat whose code blocks have long lines
+    /fixture/lacks {"features": ["skills"]}   an older Mac, without these
     /fixture/tables {"stream": false}  a chat whose tables hold lists and
                    line breaks as inline HTML; streamed if asked
     /fixture/stream {"sid": "s_long", "text": "…"}
@@ -516,9 +517,34 @@ NO_FILES = "Diri on your Mac is missing its files for build-box. Install Diri ag
 
 FEATURES = ["messages", "approvals", "ask", "stop", "sendOnce", "models", "projects", "diffFiles", "settle", "upload", "rowDetail",
             "notes", "projectIcons", "chatModel", "preview", "todos", "plan", "toolDetails", "history", "folders",
-            "approvalPreview", "triage", "chatPermission", "subagents", "usage", "queuedControl", "files", "chatSpeed"]
+            "approvalPreview", "triage", "chatPermission", "subagents", "usage", "queuedControl", "files", "chatSpeed", "skills"]
 NEW_KEYS = {"surface", "model", "preview", "activity", "turnStartedAt", "changes", "settled", "error",
             "approval", "approvalCount", "ask", "permMode", "snoozedUntil", "steerOk", "queueHeld"}
+
+# What each agent runs on "/", and the skills ":" puts into the message.
+COMMANDS = {
+    "claude": [
+        {"name": "review", "description": "Review the changes on this branch", "argumentHint": "[branch]", "builtin": True},
+        {"name": "compact", "description": "Shorten the conversation so far, keeping what matters", "argumentHint": "[what to keep]", "builtin": True},
+        {"name": "context", "description": "Show what fills the context window", "builtin": True},
+        {"name": "init", "description": "Write a CLAUDE.md that describes this project", "builtin": True},
+        {"name": "deploy", "description": "Ship the storefront to staging, then to production once the smoke tests pass", "skill": True},
+        {"name": "release-notes", "description": "Write release notes from the merged pull requests", "skill": True, "userInvocationOnly": True},
+        {"name": "store:refund", "description": "Refund an order in the test shop", "argumentHint": "<order>", "skill": True},
+    ],
+    "codex": [
+        {"name": "review", "description": "Review the changes on this branch", "builtin": True},
+        {"name": "lint", "description": "Fix what the linter reports", "skill": True},
+    ],
+    "gemini": [{"name": "stats", "description": "Show token use for this chat", "builtin": True}],
+}
+SKILLS = {
+    "accessibility": ("Check a screen with VoiceOver, larger text and more contrast", "Open the screen with VoiceOver on and read every control aloud."),
+    "deploy": ("Ship the storefront to staging, then to production once the smoke tests pass",
+               "Deploy the storefront:\n\n1. Run `pnpm test` and stop if anything fails.\n2. Deploy to staging and run the smoke tests.\n3. Ask me before going to production."),
+    "release-notes": ("Write release notes from the merged pull requests", "List the pull requests merged since the last tag, then write one line for each."),
+    "tidy": ("Remove dead code without changing what the app does", "Remove code nothing calls. Change no behavior."),
+}
 
 REPORT_HTML = """<!doctype html>
 <html lang="en">
@@ -904,6 +930,8 @@ class Handler(BaseHTTPRequestHandler):
                     f.write_note(body["id"], body["markdown"])
             elif parts[1] == "takes-notes":
                 f.state["takesNotes"] = bool(body.get("on"))
+            elif parts[1] == "lacks":
+                f.state["lacks"] = body.get("features", [])
             elif parts[1] == "down":
                 f.down_until = time.time() + float(body.get("seconds", 10))
             elif parts[1] == "fail":
@@ -1001,7 +1029,7 @@ class Handler(BaseHTTPRequestHandler):
         match (method, parts):
             case ("GET", ["api", "health"]):
                 return {"ok": True, "host": "Laptop" if f.laptop else "Studio", "daemon": "connected",
-                        **({"app": "odin", "features": [x for x in FEATURES if x != "notes" or f.state["takesNotes"]]} if new else {})}
+                        **({"app": "odin", "features": [x for x in FEATURES if (x != "notes" or f.state["takesNotes"]) and x not in f.state.get("lacks", [])]} if new else {})}
             case ("GET", ["api", "sessions"]):
                 return {"host": "Laptop" if f.laptop else "Studio", "projects": f.state["projects"],
                         "sessions": [f.public(s) for s in f.state["sessions"] if new or not s.get("settled")],
@@ -1052,6 +1080,10 @@ class Handler(BaseHTTPRequestHandler):
                 return self.folders_list(query.get("q", ""))
             case ("POST", ["api", "folders", "open"]) if new:
                 return self.folders_open(body)
+            case ("GET", ["api", "skills"]) if new:
+                return self.skills(query.get("model") or query.get("agent") or "", query.get("cwd", ""), bool(query.get("host")))
+            case ("POST", ["api", "skills", "expand"]) if new:
+                return self.expand_skill(body)
             case ("GET", ["api", "usage"]) if new:
                 return self.usage_summary()
             case ("POST", ["api", "upload"]) if new:
@@ -1206,6 +1238,18 @@ class Handler(BaseHTTPRequestHandler):
             f.state["projects"].append(existing)
         return {"path": path, "projectID": existing["id"], "name": existing["name"]}
 
+    def skills(self, model, cwd, remote=False):
+        agent = "codex" if model.startswith(("gpt", "codex")) else "gemini" if model.startswith("gemini") else "claude"
+        commands = [{"builtin": False, "skill": False, "userInvocationOnly": False, **c} for c in COMMANDS[agent]]
+        return {"agent": agent, "cwd": cwd, "remote": remote, "commands": [] if remote else commands,
+                "skills": [] if remote else [{"name": n, "description": d} for n, (d, _) in SKILLS.items()]}
+
+    def expand_skill(self, body):
+        name = (body.get("name") or "").removeprefix(":")
+        if name not in SKILLS:
+            return {"error": "no such skill"}, 404
+        return {"name": name, "description": SKILLS[name][0], "body": SKILLS[name][1], "truncated": False}
+
     def usage_summary(self):
         day = int(time.time()) // 86400 * 86400
         costs = [2.14, 4.82, 3.35, 6.18, 1.92, 5.44, 4.62]
@@ -1278,6 +1322,10 @@ class Handler(BaseHTTPRequestHandler):
             code, sentence = s["refuses"]
             return {"error": sentence}, code
         match (method, rest):
+            case ("GET", ["skills"]) if new:
+                return self.skills(query.get("model") or s.get("model", {}).get("id", ""), s["cwd"])
+            case ("POST", ["skills", "expand"]) if new:
+                return self.expand_skill(body)
             case ("GET", ["preview"]) if new:
                 return {"servers": PREVIEW_SERVERS.get(sid, [])}
             case ("GET", ["preview", port]) if new:

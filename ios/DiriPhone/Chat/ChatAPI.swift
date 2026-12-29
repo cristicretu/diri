@@ -568,6 +568,88 @@ extension DiriClient {
         try decode(ModelList.self, from: try await send(try request("/api/models")))
     }
 
+    // MARK: - Commands and skills
+
+    /// What can be typed as "/command" and ":skill", in a Mac that lists
+    /// `skills` among its features.
+    struct SkillList: Decodable, Equatable, Sendable {
+        struct Command: Decodable, Equatable, Sendable {
+            var name: String
+            var description: String
+            var argumentHint: String?
+
+            private enum CodingKeys: String, CodingKey { case name, description, argumentHint }
+
+            init(name: String, description: String = "", argumentHint: String? = nil) {
+                (self.name, self.description, self.argumentHint) = (name, description, argumentHint)
+            }
+
+            init(from decoder: Decoder) throws {
+                let c = try decoder.container(keyedBy: CodingKeys.self)
+                self.init(name: try c.decode(String.self, forKey: .name),
+                          description: try c.decodeIfPresent(String.self, forKey: .description) ?? "",
+                          argumentHint: try c.decodeIfPresent(String.self, forKey: .argumentHint))
+            }
+        }
+
+        struct Skill: Decodable, Equatable, Sendable {
+            var name: String
+            var description: String
+        }
+
+        var commands: [Command]
+        var skills: [Skill]
+
+        private enum CodingKeys: String, CodingKey { case commands, skills }
+
+        init(commands: [Command] = [], skills: [Skill] = []) { (self.commands, self.skills) = (commands, skills) }
+
+        /// A row this build cannot read is left out, not the whole list.
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            commands = try c.decodeIfPresent([Lossy<Command>].self, forKey: .commands)?.compactMap(\.value) ?? []
+            skills = try c.decodeIfPresent([Lossy<Skill>].self, forKey: .skills)?.compactMap(\.value) ?? []
+        }
+    }
+
+    /// A skill's instructions, without its front matter.
+    struct ExpandedSkill: Decodable, Equatable, Sendable {
+        var name: String
+        var body: String
+    }
+
+    func skills(sessionID: String, model: String? = nil) async throws -> SkillList {
+        try decode(SkillList.self, from: try await send(try request(
+            skillsPath("/api/session/\(escape(sessionID))/skills", [("model", model)])
+        )))
+    }
+
+    /// For a chat that has not started yet.
+    func skills(cwd: String?, model: String?, agent: String?) async throws -> SkillList {
+        try decode(SkillList.self, from: try await send(try request(
+            skillsPath("/api/skills", [("agent", agent), ("cwd", cwd), ("model", model)])
+        )))
+    }
+
+    func expandSkill(_ name: String, sessionID: String) async throws -> ExpandedSkill {
+        try decode(ExpandedSkill.self, from: try await send(try request(
+            "/api/session/\(escape(sessionID))/skills/expand", method: "POST", body: ["name": name]
+        )))
+    }
+
+    func expandSkill(_ name: String, cwd: String?) async throws -> ExpandedSkill {
+        try decode(ExpandedSkill.self, from: try await send(try request(
+            "/api/skills/expand", method: "POST", body: ["name": name, "cwd": cwd ?? ""]
+        )))
+    }
+
+    /// Not `queryPath`: it would escape an escaped id again, and leaves "+",
+    /// which the Mac reads as a space.
+    private func skillsPath(_ path: String, _ values: [(String, String?)]) -> String {
+        let query = values.compactMap { key, value in value.flatMap { $0.isEmpty ? nil : "\(key)=\(escape($0))" } }
+        return query.isEmpty ? path : path + "?" + query.joined(separator: "&")
+    }
+
     // MARK: - Session history (⌘Y)
 
     struct HistoryItem: Decodable, Hashable, Sendable {
