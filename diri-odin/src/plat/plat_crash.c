@@ -225,12 +225,14 @@ static void cr_image_headers(CrImage *im) {
 // only "other".
 static bool cr_known_path(const char *p, size_t n) {
     static const char *const DIRS[] = {"/usr/", "/lib/", "/lib64/", "/nix/store/", "/gnu/store/", "[vdso]"};
+    size_t k = strlen(g_cr_exe_dir);
+    if (k > 0 && n > k && memcmp(p, g_cr_exe_dir, k) == 0) return true;
+    if (n >= 11 && memcmp(p, "/usr/local/", 11) == 0) return false; // what the person installed
     for (size_t i = 0; i < sizeof DIRS / sizeof DIRS[0]; i++) {
-        size_t k = strlen(DIRS[i]);
+        k = strlen(DIRS[i]);
         if (n >= k && memcmp(p, DIRS[i], k) == 0) return true;
     }
-    size_t k = strlen(g_cr_exe_dir);
-    return k > 0 && n > k && memcmp(p, g_cr_exe_dir, k) == 0;
+    return false;
 }
 
 // One line of /proc/self/maps: "start-end perms offset dev inode   path". A file's mappings follow one

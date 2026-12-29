@@ -628,7 +628,9 @@ int32_t win_pick(bool folder, char *out, int32_t cap) {
     for (int i = 0; i < 2 && n < 0; i++) {
         char **argv = (i == 0) == kde ? (folder ? kdialog_dir : kdialog) : zenity;
         double t0 = plat_now_ms();
+        plat_crash_loop(true); // the person is choosing: not a hang
         n = run_read(argv, out, cap, -1);
+        plat_crash_loop(false);
         if (n < 0 && plat_now_ms() - t0 > 400) return 0; // cancelled, not missing
     }
     while (n > 0 && out[n - 1] == '\n') out[--n] = 0;

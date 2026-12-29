@@ -616,6 +616,9 @@ crash_test :: proc(how: string) {
 	case "panic":               panic("secret text that must never be recorded")
 	case "type":                fmt.eprintln(crash_test_type("secret"))
 	case "hang":                time.sleep(time.Duration(8) * time.Second)
+	case "picker": // a file picker left open: not a hang (Linux, with a stand-in zenity)
+		buf: [512]u8
+		_ = diri_os_pick_folder(raw_data(buf[:]), i32(len(buf)))
 	case "exit":                os.exit(0)
 	case:                       diri_crash_test(strings.clone_to_cstring(how, context.temp_allocator))
 	}

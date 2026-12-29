@@ -262,6 +262,21 @@ def hang():
     check(r.get("k") == "ui.stall" and r["f"].get("ms", 0) >= 4000 and "on_after_first_frame" in out, "sent as ui.stall with the main thread's stack (ms=%s)" % r["f"].get("ms"))
     check("time::sleep" in out and lines_near(out, L("main.odin", 'crash_test_from_env("app")')), "names what it was stuck in (time::sleep) and the line that called it")
 
+    if LINUX:  # the main loop waits for the picker's program
+        h = home("picker")
+        tools = os.path.join(h, "bin")
+        os.makedirs(tools)
+        with open(os.path.join(tools, "zenity"), "w") as f:
+            f.write('#!/bin/sh\necho > "$HOME/opened"\nsleep 7\necho > "$HOME/closed"\nexit 1\n')
+        os.chmod(f.name, 0o755)
+        p = start(h, "app:picker", PATH=tools + ":" + os.environ["PATH"])
+        took = wait(lambda: os.path.exists(os.path.join(h, "closed")), 25)
+        opened = os.path.exists(os.path.join(h, "opened"))
+        check(opened and took is not None and p.poll() is None and files(h) == [], "a file picker open for 7 s is not a hang: %s" % files(h))
+        p.kill()
+        p.wait()
+        stop_daemon(h)
+
 
 def limits():
     print("\n== Folding and limits ==")
