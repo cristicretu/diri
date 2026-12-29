@@ -4391,7 +4391,8 @@ measure_chat_message :: proc(live: ^Store_Thread, mi: int, col_w: f32, sm: Size_
 		u_att_h, u_bub_h, _, _ := chat_user_block_h(m, col_w, sm.body_pt) // msg_header.odin
 		return u_att_h + u_bub_h + USER_TURN_GAP + setup_cards_height_after_msg(live, mi, rw), 0
 	}
-	r_live := live.running && mi == len(live.messages) - 1
+	m_live := mi == grp_live // the drawing's rule: a tagged agent's reply under it is not the running one (group_chat.odin)
+	r_live := m_live || m.mention.pending
 	paged := turn_pages_on(live, mi) // turn_pages.odin
 	headed := !paged && len(m.steps) == 0 && turn_pages_head_only(m)
 	cy += chat_reply_pre_h(m, reply_head_kind(live.messages[:], mi, live.model_id), paged || headed || len(m.steps) > 0) // msg_header.odin
@@ -4406,17 +4407,16 @@ measure_chat_message :: proc(live: ^Store_Thread, mi: int, col_w: f32, sm: Size_
 	} else if headed {
 		cy += WL_HEAD_H + TP_DONE_GAP
 	} else if ps_n > 0 {
-		is_last := (mi == len(live.messages) - 1)
-		is_open := msg_steps_is_open(m, live.running && is_last)
+		is_open := msg_steps_is_open(m, m_live)
 		wsm := sub_slot(subagent_msg_key(live.id, mi), false)
 		psteps = ask_label_steps(m, psteps, wsm != nil ? wsm.parent_src[:] : nil, g_app.locale) // ask_ui.odin
 		wa := Work_Log_Args{
-			running = live.running && is_last, expanded = is_open,
+			running = m_live, expanded = is_open,
 			locale = g_app.locale,
 			thread_id = live.id, msg_idx = mi, cwd = live.cwd,
 			open_steps = wsm != nil ? wsm.open_steps[:] : nil,
 			src_map = wsm != nil ? wsm.parent_src[:] : nil,
-			folds = !(live.running && is_last) && turn_pages_folds(m),
+			folds = !m_live && turn_pages_folds(m),
 		}
 		sh, _, _ := measure_work_log(psteps, pmetas, rw, wa, g_app.size_tier, wsm != nil ? wsm.open_groups[:] : nil) // work_log.odin
 		cy += sh + (wa.folds ? turn_open_h(&g_app, live, mi, rw) + TP_DONE_GAP : 10.0)
@@ -4428,12 +4428,12 @@ measure_chat_message :: proc(live: ^Store_Thread, mi: int, col_w: f32, sm: Size_
 	text_y = cy
 	if !turn_pages_folds(m) do cy += turn_stopped_line(nil, m, 0, 0, rw, th, g_app.locale) // turn_pages.odin
 	if len(m.text) > 0 && m.text != STEERED_TEXT && !paged && m.text != TURN_STOPPED_TEXT {
-		is_streaming_msg := live.running && (mi == len(live.messages) - 1)
 		g_code_wrap_text = code_wrap_text_key(live.id, m) // words_code.odin
-		cy += words_layout_or_draw_metal(nil, m.text, is_streaming_msg, 0, cy, rw, sm, th, false, "", "", 0, 0, true) + 8.0
+		cy += words_layout_or_draw_metal(nil, m.text, m_live, 0, cy, rw, sm, th, false, "", "", 0, 0, true) + 8.0
 		g_code_wrap_text = 0
 	}
 	cy += pad_b
+	if m_live && mi != len(live.messages) - 1 && !paged && ps_n == 0 do cy += REPLY_THINK_H + 6.0 + 8.0 // its working line, above a tagged agent's reply
 	cy += ask_answered_rows(nil, m, 0, cy, rw, th, g_app.locale, true) // ask_ui.odin
 	r_ends := reply_run_ends(live.messages[:], mi, live.id, live.model_id, grp_live)
 	cy += reply_meta_h(r_live || !r_ends)
@@ -4468,8 +4468,9 @@ measure_chat_content_height :: proc(
 		} else {
 			for mi in from ..< n do cy += chat_msg_height(app, live, mi, &cl, grp_live, th).total_h
 		}
-		last_had_steps := n > 0 && len(subagents_parent_steps(&live.messages[n - 1], live.id, n - 1)) > 0
-		if live.running && !last_had_steps {
+		grp_inline := grp_live >= 0 && grp_live != n - 1 // its working line is in it (measure_chat_message)
+		last_had_steps := n > 0 && grp_live == n - 1 && len(subagents_parent_steps(&live.messages[n - 1], live.id, n - 1)) > 0
+		if live.running && !last_had_steps && !grp_inline {
 			lm := len(live.messages) > 0 ? &live.messages[len(live.messages) - 1] : nil
 			if lm == nil || lm.from_user do cy += reply_head_h(reply_head_for(live.messages[:], live.model_id, live.model_id))
 			if turn_pages_on(live, n) do cy += turn_pages_h() // turn_pages.odin

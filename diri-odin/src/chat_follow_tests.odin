@@ -373,6 +373,59 @@ test_chat_follow_send_stream_and_read :: proc(t: ^testing.T) {
 	chat_follow_on_send(&g_app, th.id, 0)
 	cf_settle(2)
 	testing.expect(t, cf_at_bottom() && cf_at_end(), "a send whose message is present settles at the end")
+
+	// 8. A tagged agent's reply at the end of the chat: the daemon's updates never move it.
+	ci := store_find_thread(&g_app.client.state, "t-cf-1")
+	if !testing.expect(t, ci >= 0, "the tagged agent's thread") do return
+	child := &g_app.client.state.threads[ci]
+	said := &child.messages[len(child.messages) - 1]
+	cf_append_msg(th, true, "@Opus look at the table parser")
+	cf_set_text(said, "")
+	append(&said.steps, strings.clone("Run cd ~/fun; for r in parser"))
+	group_post_block(th, child.id, "claude-opus-5-6", "You", "look at the table parser", 0)
+	child.running = true
+	cf_expect_update_still(t, th, "tagged agent at work")
+	cf_shot("11-tagged-at-work")
+	cf_set_text(said, cf_long("Tagged", 2))
+	cf_expect_update_still(t, th, "tagged agent writing")
+	child.running = false
+	group_settle_block(&th.messages[len(th.messages) - 1], said.text, 3, "", []string{"Edited src/a.odin", "Edited src/b.odin"})
+	cf_expect_update_still(t, th, "tagged agent done")
+
+	// The main agent answers while the tagged one's reply stands under it.
+	cf_append_msg(th, true, "And you?")
+	cf_append_msg(th, false, "")
+	th.running = true
+	group_post_block(th, child.id, "claude-opus-5-6", "You", "And you?", 0)
+	cf_set_text(said, "")
+	child.running = true
+	cf_expect_update_still(t, th, "both at work")
+	cf_set_text(&th.messages[len(th.messages) - 2], cf_long("Main", 2))
+	cf_expect_update_still(t, th, "main agent writing above")
+	child.running = false
+	group_settle_block(&th.messages[len(th.messages) - 1], cf_long("Tagged", 1), 3, "", []string{"Edited src/a.odin", "Edited src/b.odin"})
+	cf_expect_update_still(t, th, "tagged agent done first")
+	th.running = false
+	cf_expect_update_still(t, th, "both done")
+}
+
+// What a daemon update and a switch of chats measure is what was drawn: the chat does not jump for a frame.
+@(private = "file")
+cf_expect_update_still :: proc(t: ^testing.T, th: ^Store_Thread, label: string) {
+	g_app.client.dirty_version += 1
+	cf_settle(60)
+	testing.expectf(t, cf_at_bottom(), "%s: at the end", label)
+	c, sa := &g_app.chat_h_cache, &g_app.chat_scroll
+	theme := theme_current(&g_app)
+	drawn := sa.content_h
+	lay := chat_lay(c, c.laid_w, c.laid_sm, false, c.laid_inset)
+	mi, h := chat_follow_tp_before(th)
+	chat_follow_sync_live_h(th, &lay, sa, &theme, mi, h, true)
+	testing.expectf(t, abs(sa.content_h - drawn) < 0.01, "%s: an update moved the chat by %.1f", label, sa.content_h - drawn)
+	whole := measure_chat_content_height(&g_app, &g_app.agents[g_app.active_agent], th, c.laid_w, c.laid_sm, &theme, false, c.laid_inset)
+	testing.expectf(t, abs(whole - drawn) < 0.01, "%s: measured %.1f away from what was drawn", label, whole - drawn)
+	sa.content_h = drawn
+	cf_settle(2)
 }
 
 // Presses and releases at each point, then lets the frames settle; the chat must not move.
