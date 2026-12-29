@@ -332,19 +332,32 @@ final class ProseText: UITextView, UITextViewDelegate {
         return (index, lines)
     }
 
+    /// What also starts with holding the text, and keeps a menu around it
+    /// waiting: dragging it, and its own menu for a link. Set aside while the
+    /// turn has a menu, and given back when it has none.
+    private var aside: (drags: Bool, menus: [any UIInteraction])?
+
     override func didMoveToWindow() {
         super.didMoveToWindow()
-        // Dragging text also starts with holding it, and keeps a menu around
-        // it waiting. So does the text's own menu, for a link. Only a reply
-        // has a menu on all its words.
-        let alone = !(turn is AgentTurn)
-        textDragInteraction?.isEnabled = alone
-        if !alone { for own in interactions where own is UIContextMenuInteraction { removeInteraction(own) } }
+        yieldHolding()
+    }
+
+    func yieldHolding() {
+        if turn?.holds == true {
+            guard aside == nil else { return }
+            let menus = interactions.filter { $0 is UIContextMenuInteraction }
+            aside = (textDragInteraction?.isEnabled ?? false, menus)
+            textDragInteraction?.isEnabled = false
+            menus.forEach(removeInteraction)
+        } else if let (drags, menus) = aside {
+            aside = nil
+            textDragInteraction?.isEnabled = drags
+            menus.forEach(addInteraction)
+        }
     }
 
     override func addInteraction(_ interaction: any UIInteraction) {
-        if interaction is UIContextMenuInteraction, turn is AgentTurn { return }
-        super.addInteraction(interaction)
+        if interaction is UIContextMenuInteraction, aside != nil { aside?.menus.append(interaction) } else { super.addInteraction(interaction) }
     }
 
     /// Holding belongs to the turn's menu, when it has one. The two race

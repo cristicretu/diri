@@ -5,7 +5,13 @@ import UIKit
 @MainActor
 class TurnView: UIView, UIContextMenuInteractionDelegate {
     /// What holding the turn offers.
-    var contextMenu: (() -> UIMenu?)?
+    var contextMenu: (() -> UIMenu?)? {
+        didSet { if (oldValue == nil) != (contextMenu == nil) { TurnView.yieldHolding(in: self) } }
+    }
+
+    private static func yieldHolding(in view: UIView) {
+        if let text = view as? ProseText { text.yieldHolding() } else { view.subviews.forEach(yieldHolding) }
+    }
 
     /// Whether holding the turn's words is for its menu.
     var holds: Bool { contextMenu != nil }

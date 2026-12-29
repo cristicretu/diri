@@ -133,10 +133,19 @@ final class QuoteTests: XCTestCase {
         let text = try XCTUnwrap(find(ProseText.self, in: turn).first)
         XCTAssertNil(menu(text, NSRange(location: 0, length: 3)), "the system's own menu, as it is")
         XCTAssertTrue(text.gestureRecognizerShouldBegin(UILongPressGestureRecognizer()), "holding selects")
-        XCTAssertEqual(text.textDragInteraction?.isEnabled, ProseText().textDragInteraction?.isEnabled)
+        func menus() -> Int { text.interactions.filter { $0 is UIContextMenuInteraction }.count }
+        let drags = text.textDragInteraction?.isEnabled, own = menus()
+        XCTAssertEqual(drags, ProseText().textDragInteraction?.isEnabled)
         // A queued one has a menu, which holding is for.
         turn.contextMenu = { UIMenu() }
         XCTAssertFalse(text.gestureRecognizerShouldBegin(UILongPressGestureRecognizer()))
+        XCTAssertNotEqual(text.textDragInteraction?.isEnabled, true)
+        XCTAssertEqual(menus(), 0)
+        // Sent, the same view is as it was.
+        turn.contextMenu = nil
+        XCTAssertTrue(text.gestureRecognizerShouldBegin(UILongPressGestureRecognizer()))
+        XCTAssertEqual(text.textDragInteraction?.isEnabled, drags)
+        XCTAssertEqual(menus(), own)
     }
 
     // MARK: - Holding a part of a reply
