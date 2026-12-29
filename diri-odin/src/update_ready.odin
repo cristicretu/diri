@@ -480,7 +480,7 @@ update_note_usage_draw :: proc(dl: ^Draw_List, r: Rect, today, label: string, pt
 @(private = "file")
 un_open_rect :: proc(sg: ^Sidebar_Geom) -> Rect {
 	x := sg.usage_r.x
-	return Rect{x, sg.footer_r.y - g_un.h.value, sg.settings_r.x + sg.settings_r.w - x, g_un.h.value}
+	return skin_sidebar_note_rect(Rect{x, sg.footer_r.y - g_un.h.value, sg.settings_r.x + sg.settings_r.w - x, g_un.h.value})
 }
 
 // Height the open note takes from the bottom of the session list.
@@ -488,7 +488,7 @@ update_note_list_inset :: proc() -> f32 {
 	n := &g_un
 	if n.vis.value <= 0 do return 0
 	g := n.reduce ? (n.grow.target > 0.5 ? f32(1) : 0) : max(0, n.grow.value)
-	return max(0, (n.h.value + UN_GAP) * g)
+	return max(0, (n.h.value + skin_sidebar_note_gap() + UN_GAP) * g)
 }
 
 @(private = "file")

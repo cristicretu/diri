@@ -300,7 +300,6 @@ ctx_path_basename :: proc(p: string) -> string {
 	return s
 }
 
-@(private = "file")
 ctx_short_path :: proc(p: string, allocator := context.temp_allocator) -> string {
 	home := strings.trim_right(os.get_env("HOME", context.temp_allocator), "/")
 	if len(home) > 0 && strings.has_prefix(p, home) {

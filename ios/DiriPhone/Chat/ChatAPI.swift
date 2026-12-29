@@ -321,13 +321,15 @@ extension DiriClient {
         return try decode(SessionFileList.self, from: try await send(try request(path)))
     }
 
-    func sessionFileInfo(sessionID: String, path filePath: String) async throws -> SessionFileInfo {
-        let route = Self.sessionRoute(sessionID, "file/info", query: ["path": filePath])
+    /// `messageID`: the message the path was tapped in, whose folders the Mac
+    /// tries when a bare name isn't in the chat's own.
+    func sessionFileInfo(sessionID: String, path filePath: String, messageID: String? = nil) async throws -> SessionFileInfo {
+        let route = Self.sessionRoute(sessionID, "file/info", query: ["path": filePath, "message": messageID])
         return try decode(SessionFileInfo.self, from: try await send(try request(route)))
     }
 
-    nonisolated func sessionFileRoute(sessionID: String, path filePath: String) -> String {
-        Self.sessionRoute(sessionID, "file", query: ["path": filePath])
+    nonisolated func sessionFileRoute(sessionID: String, path filePath: String, messageID: String? = nil) -> String {
+        Self.sessionRoute(sessionID, "file", query: ["path": filePath, "message": messageID])
     }
 
     struct RawFileResponse: Sendable {

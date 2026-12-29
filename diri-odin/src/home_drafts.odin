@@ -587,7 +587,7 @@ home_draft_draw_row :: proc(dl: ^Draw_List, sg: ^Sidebar_Geom, ri: int, app: ^Ap
 	lid := sel ? model_current(app).logo_id : model_spec_by_id(string(d.model_buf[:d.model_len])).logo_id
 	sel_logo := skin_selection_fg(th, true, Color{1, 1, 1, 1})
 	sel_logo[3] = 0.92
-	p_th := blades_panel_theme(th)
+	p_th := skin_sidebar_theme(th)
 	pth := &p_th
 	ink := row_ink_for(pth, sel) // row_ink.odin
 	logo_col := sel_invert ? sel_logo : row_ink(&ink, dim(agent_logo_tint(lid, pth), sel_classic ? 1 : 0.45))

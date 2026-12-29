@@ -361,6 +361,16 @@ draw_surface :: proc(dl: ^Draw_List, r: Rect, level: int, radius: f32, th: ^Them
 		if level == 1 && skin_draw_canvas(dl, r, th) do return
 		if (level == 3 || level == 4) && shadow_tier >= 2 && skin_draw_popover_box(dl, r, th, level, radius, 1.0, shadow_tier) do return
 	}
+	if sp.chrome_material == .Luna {
+		if level == 0 {
+			draw_rect(dl, r, fill)
+			return
+		}
+		if (level == 3 || level == 4) && shadow_tier >= 2 {
+			luna_draw_menu(dl, r, fill)
+			return
+		}
+	}
 	if sp.chrome_material == .Blades {
 		if level == 1 {
 			if fill == sp.panel_bg do blades_draw_panel(dl, r, th)

@@ -901,6 +901,118 @@ STATIC float4 ios6_shade(float mode, float param, float2 local, float2 hs, float
     float a = lerp(color.a, 1.0, rim_in * 0.9) * cov;
     return float4(rgb * a, a);
 }
+// ── Luna materials (skin_luna.odin, kinds 33 and 34, uv.x from 30) ──────────
+// The same words as the other shader file (shader.metal / plat/quad.shader): change both.
+STATIC float luna_near(float2 p, float2 a, float2 b) { // how far p is from the line a to b
+    float2 v = b - a;
+    return length(p - a - v * saturate(dot(p - a, v) / dot(v, v)));
+}
+// The face of a caption tile, 19 across: 0 blue, 1 red, 2 green. A plane of colour, dimmed at its four
+// edges, lit at the top left, with a glow low on the right.
+STATIC float3 luna_tile(float which, float2 p) {
+    float u = p.x / 19.0, v = p.y / 19.0;
+    float l = exp(-p.x), t = exp(-p.y), r = exp(p.x - 19.0), b = exp(p.y - 19.0);
+    float2 h = p - float2(2.0, 2.0), g = p - float2(13.7, 13.7);
+    float hi = exp(-dot(h, h) / 9.0), lo = exp(-dot(g, g) / 32.5);
+    if (which < 0.5) return float3(0.553, 0.689, 0.965) - float3(0.273, 0.260, 0.023) * u - float3(0.420, 0.353, 0.010) * v
+        + float3(-0.081, 0.021, 0.026) * u * u + float3(0.158, 0.085, 0.050) * u * v + float3(0.087, 0.129, 0.009) * v * v
+        - float3(0.248, 0.188, 0.007) * l - float3(0.211, 0.157, 0.0) * t - float3(0.007, 0.146, 0.383) * r - float3(0.116, 0.219, 0.377) * b
+        + float3(0.140, 0.106, 0.018) * hi + float3(-0.038, 0.091, -0.010) * lo;
+    if (which < 1.5) return float3(0.922, 0.598, 0.516) - float3(0.045, 0.155, 0.154) * u - float3(0.048, 0.307, 0.343) * v
+        + float3(0.020, -0.104, -0.180) * u * u + float3(0.065, 0.104, 0.158) * u * v + float3(0.018, 0.060, 0.027) * v * v
+        - float3(0.024, 0.190, 0.228) * l - float3(0.017, 0.175, 0.208) * t - float3(0.358, 0.093, 0.009) * r - float3(0.360, 0.185, 0.125) * b
+        + float3(0.032, 0.139, 0.156) * hi + float3(0.011, 0.025, -0.060) * lo;
+    return float3(0.451, 0.723, 0.450) + float3(0.086, -0.076, 0.081) * u - float3(0.296, 0.106, 0.292) * v
+        - float3(0.376, 0.021, 0.371) * u * u + float3(0.135, 0.072, 0.137) * u * v + float3(0.007, -0.031, 0.003) * v * v
+        - float3(0.192, 0.109, 0.193) * l - float3(0.201, 0.089, 0.200) * t - float3(0.0, 0.275, 0.0) * r - float3(0.105, 0.250, 0.106) * b
+        + float3(0.199, 0.114, 0.200) * hi + float3(-0.076, 0.091, -0.077) * lo;
+}
+// What a tile shows, 21 across with its white line: how far p is outside it.
+STATIC float luna_glyph(float g, float2 p) {
+    float2 mid = float2(10.5, 10.5);
+    if (g < 0.5) return 9.0;
+    if (g < 1.5) return ios6_box(p - float2(8.5, 15.5), float2(3.5, 1.5), 0.0); // minimise
+    if (g < 2.5) return max(ios6_box(p - mid, float2(5.5, 5.5), 0.0), -ios6_box(p - float2(10.5, 11.5), float2(4.5, 3.5), 0.0)); // maximise
+    if (g < 3.5) return min(luna_near(p, float2(6.2, 6.2), float2(14.8, 14.8)), luna_near(p, float2(14.8, 6.2), float2(6.2, 14.8))) - 1.15; // close
+    if (g < 4.5) { // an arrow up
+        float head = min(luna_near(p, float2(10.5, 5.6), float2(5.6, 10.5)), luna_near(p, float2(10.5, 5.6), float2(15.4, 10.5))) - 1.2;
+        return min(head, ios6_box(p - float2(10.5, 11.0), float2(1.1, 5.4), 0.0));
+    }
+    if (g < 5.5) { // restore
+        float back = max(ios6_box(p - float2(12.5, 8.5), float2(4.0, 3.5), 0.0), -ios6_box(p - float2(12.5, 9.5), float2(3.0, 1.5), 0.0));
+        float front = max(ios6_box(p - float2(8.5, 12.5), float2(4.0, 3.5), 0.0), -ios6_box(p - float2(8.5, 13.5), float2(3.0, 1.5), 0.0));
+        return min(max(back, -ios6_box(p - float2(8.5, 12.5), float2(4.0, 3.5), 0.0)), front);
+    }
+    return ios6_box(p - mid, float2(4.0, 4.0), 0.0); // stop
+}
+STATIC float4 luna_shade(float mode, float param, float2 local, float2 hs, float4 color, float4 border, float radius, float amount) {
+    float3 white = float3(1.0, 1.0, 1.0);
+    float2 sz = max(hs * 2.0, float2(1.0, 1.0));
+    float2 n = saturate((local + hs) / sz);
+    float top = local.y + hs.y, bot = hs.y - local.y;
+    bool square = mode < 30.5 && amount > 0.5 && local.y > 0.0; // only the top corners are round
+    float d = ios6_box(local, hs, square ? 0.0 : radius);
+    float aa = max(fwidth(local.y), 0.01);
+    float cov = saturate(0.5 - d / aa);
+
+    if (mode < 30.5) { // a gradient. param: 0 down, 1 across, 2 across from 45%
+        float t = param < 0.5 ? n.y : (param < 1.5 ? n.x : saturate((n.x - 0.45) / 0.55));
+        float a = lerp(color.a, border.a, t) * cov;
+        return float4(lerp(color.rgb, border.rgb, t) * a, a);
+    }
+    if (mode < 31.5) { // a caption tile. param: its colour + 10 * what it shows; amount: 1 pointed at, 2 pressed; border.r: how far it fades
+        float glyph = floor(param * 0.1 + 0.001);
+        float k = sz.x / 21.0;
+        float2 p = (local + hs) / k;
+        float3 rgb = saturate(luna_tile(param - glyph * 10.0, clamp(p - float2(1.0, 1.0), float2(0.0, 0.0), float2(19.0, 19.0))));
+        if (amount > 1.5) rgb *= 0.74;
+        else if (amount > 0.5) rgb = saturate(rgb * 1.12 + float3(0.07, 0.07, 0.07));
+        float3 pale = float3(0.478, 0.588, 0.875);
+        rgb = lerp(rgb, pale, border.r);
+        rgb = lerp(rgb, lerp(white, pale, border.r), saturate(0.5 + (d + k) / aa));
+        rgb = lerp(rgb, white, saturate(0.5 - luna_glyph(glyph, p) * k / aa));
+        float a = color.a * cov;
+        return float4(rgb * a, a);
+    }
+    if (mode < 32.5) { // Back and Forward. param: 0 green, 1 grey; border.r: which way it points; amount as above
+        float2 p = local / hs.x;
+        float r = length(p);
+        float fall = p.x * 0.5 + p.y * 0.85;
+        float shine = saturate((-0.52 - p.x * 0.65 - p.y * 0.76) / 0.5) * (1.0 - smoothstep(0.86, 0.95, r));
+        bool grey = param > 0.5;
+        float3 rgb = lerp(grey ? float3(0.765, 0.765, 0.757) : float3(0.424, 0.761, 0.184), grey ? float3(0.635, 0.635, 0.627) : float3(0.071, 0.686, 0.020), smoothstep(-0.05, 0.95, fall));
+        rgb = lerp(rgb, grey ? float3(0.930, 0.930, 0.925) : float3(0.875, 0.949, 0.863), shine);
+        float3 rim = lerp(grey ? float3(0.690, 0.690, 0.680) : float3(0.004, 0.706, 0.004), grey ? float3(0.470, 0.470, 0.460) : float3(0.012, 0.271, 0.004), smoothstep(-0.6, 0.8, fall));
+        rgb = lerp(rgb, rim, smoothstep(0.86, 0.97, r));
+        if (amount > 1.5) rgb *= 0.78;
+        else if (amount > 0.5) rgb = saturate(rgb * 1.10 + float3(0.05, 0.05, 0.05));
+        float2 q = float2(p.x * border.r, p.y) * 11.0;
+        float arrow = min(min(luna_near(q, float2(6.6, 0.0), float2(0.8, -5.6)), luna_near(q, float2(6.6, 0.0), float2(0.8, 5.6))) - 1.5, ios6_box(q, float2(6.6, 1.25), 0.0));
+        rgb = lerp(rgb, white, saturate(0.5 - arrow * hs.x / 11.0 / aa));
+        float a = color.a * cov;
+        return float4(rgb * a, a);
+    }
+    // A push button. param: 0 plain, 1 pointed at, 2 pressed, 3 the default one, 4 off.
+    bool down = param > 1.5 && param < 2.5;
+    bool off = param > 3.5;
+    float3 rgb = n.y < 0.42 ? lerp(float3(0.996, 0.996, 0.996), float3(0.965, 0.965, 0.953), n.y / 0.42) : lerp(float3(0.965, 0.965, 0.953), float3(0.941, 0.941, 0.918), (n.y - 0.42) / 0.58);
+    rgb = lerp(rgb, float3(0.839, 0.816, 0.773), 0.95 * saturate(1.0 - (bot - 1.5) / 3.0));
+    if (down) rgb = lerp(float3(0.894, 0.890, 0.855), float3(0.949, 0.949, 0.945), n.y) - float3(0.10, 0.09, 0.08) * saturate(1.0 - (top - 1.5) / 2.0);
+    if ((param > 0.5 && param < 1.5) || (param > 2.5 && param < 3.5)) {
+        bool hot = param < 1.5;
+        float3 hi = hot ? float3(1.0, 0.941, 0.812) : float3(0.808, 0.906, 1.0);
+        float3 mid = hot ? float3(0.984, 0.780, 0.380) : float3(0.664, 0.765, 0.930);
+        float3 lo = hot ? float3(0.898, 0.592, 0.0) : float3(0.412, 0.510, 0.933);
+        rgb = lerp(rgb, n.y < 0.5 ? lerp(hi, mid, n.y * 2.0) : lerp(mid, lo, n.y * 2.0 - 1.0), saturate(0.5 + (d + 3.0) / aa));
+    }
+    if (off) rgb = float3(0.961, 0.957, 0.918);
+    rgb = lerp(rgb, off ? float3(0.788, 0.780, 0.729) : float3(0.0, 0.235, 0.455), saturate(0.5 + (d + 1.0) / aa));
+    float a = color.a * cov;
+    float away = (1.0 - cov) * saturate(1.5 - d) * color.a; // etched into what it is on: a shade above it, light below
+    float light = ((abs(local.x) - hs.x > abs(local.y) - hs.y) ? local.x : local.y) > 0.0 ? 0.40 * away : 0.0;
+    float shade = light > 0.0 ? 0.0 : 0.07 * away;
+    return float4(rgb * a + white * light, a + light + shade);
+}
 #endif
 
 STATIC float4 shade(float2 local, float2 screen, float2 uv, float2 half_size, float4 color, float4 border, float4 shape, float2 pixel, float4 uv_bounds) {
@@ -931,6 +1043,7 @@ STATIC float4 shade(float2 local, float2 screen, float2 uv, float2 half_size, fl
     if (kind > 19.5 && kind < 20.5) return breath(local, half_size, uv, color, border, shape, pixel);
     if (kind > 31.5 && kind < 32.5) return copy_sheen(local, half_size, uv, color.a, shape.x, shape.y);
 #ifdef HAS_SKINS
+    if (kind > 32.5 && kind < 36.5 && uv.x > 29.5) return luna_shade(uv.x, uv.y, local, half_size, color, border, shape.x, shape.y);
     if (kind > 32.5 && kind < 36.5 && uv.x > 19.5) return ios6_shade(uv.x, uv.y, local, half_size, screen, color, border, shape.x, shape.y);
     if (kind > 36.5 && kind < 37.5) return blades(local, half_size, uv, color, border, shape.xyz, max(fwidth(local.y), 0.01));
     if (kind > 32.5 && kind < 33.5) { // OS skin surface pattern (skin.odin, kind 33)
