@@ -44,6 +44,7 @@ struct SessionScreen: View {
                         terminal.send(Array(String(index + 1).utf8))
                     }
                 }
+                if let page = terminal.signIn { signInButton(page, terminal) }
                 if !typing {
                     composer(terminal)
                         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { composerHeight = $0 }
@@ -63,7 +64,11 @@ struct SessionScreen: View {
                             trailing: 0
                         ),
                         onCommand: onCommand,
-                        onFocus: { focused in typing = focused }
+                        onFocus: { focused in typing = focused },
+                        onLink: { url, view in
+                            terminal.noteOpened(url)
+                            LinkOpener.open(url, sessionID: sessionID, model: model, from: view)
+                        }
                     )
                     .accessibilityIdentifier("terminal-host")
 
@@ -112,6 +117,28 @@ struct SessionScreen: View {
             colors: [Tokens.Ink.background.opacity(0.92), Tokens.Ink.background.opacity(0)],
             startPoint: top ? .top : .bottom, endPoint: top ? .bottom : .top
         )
+    }
+
+    /// The link itself is small and often broken over several lines.
+    private func signInButton(_ page: SignInPage, _ terminal: TerminalSession) -> some View {
+        Button {
+            Haptics.play(.light)
+            terminal.noteOpened(page.url)
+            LinkOpener.open(page.url, sessionID: sessionID, model: model, from: TerminalRegistry.shared.existingView(sessionID))
+        } label: {
+            Text("Sign in to \(page.site)")
+                .font(Font(Odin.font(14, .medium)))
+                .foregroundStyle(Color(uiColor: Odin.Ink.onPrimary))
+                .lineLimit(1)
+                .truncationMode(.middle)
+                .padding(.horizontal, 16)
+                .frame(height: 40)
+                .background(Color(uiColor: Odin.Ink.primary), in: Capsule())
+                .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .padding(.bottom, typing ? 8 : 0)
+        .accessibilityIdentifier("terminal-sign-in")
     }
 
     // MARK: - Composer

@@ -7,6 +7,14 @@ extension DiriClient {
         case snapshot(GridSnapshot)
         case diff(GridDiff)
         case exit
+        /// A program asked for a web page, and the command was typed here.
+        case open(TerminalPage)
+    }
+
+    struct TerminalPage: Decodable, Sendable {
+        /// Grows with every page, so one sent twice is opened once.
+        var id: Int64
+        var url: URL
     }
 
     func grid(sessionID: String) async throws -> GridSnapshot {
@@ -62,7 +70,7 @@ extension DiriClient {
         let task = Task<StreamOutcome, Never> {
             defer { output.finish() }
             do {
-                var request = try request("/api/session/\(escape(sessionID))/stream")
+                var request = try request("/api/session/\(escape(sessionID))/stream?pages=1")
                 request.timeoutInterval = 60
                 request.setValue("text/event-stream", forHTTPHeaderField: "Accept")
                 let (bytes, response) = try await session.bytes(for: request)
@@ -87,6 +95,8 @@ extension DiriClient {
                             if let value = try? decoder.decode(GridDiff.self, from: data) { output.yield(.diff(value)) }
                         case "exit":
                             output.yield(.exit)
+                        case "open":
+                            if let value = try? decoder.decode(TerminalPage.self, from: data) { output.yield(.open(value)) }
                         default:
                             break
                         }
