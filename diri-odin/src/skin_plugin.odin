@@ -152,6 +152,7 @@ skin_parse_surface_material :: proc(s: string) -> (Skin_Surface_Material, bool) 
 	case "aero_glass":         return .Aero_Glass, true
 	case "ios6_linen":         return .IOS6_Linen, true
 	case "blades":             return .Blades, true
+	case "luna":               return .Luna, true
 	}
 	return .Flat, false
 }
@@ -165,6 +166,7 @@ skin_parse_button_style :: proc(s: string) -> (Skin_Button_Style, bool) {
 	case "aero_split":         return .Aero_Split, true
 	case "ios6_bezel":         return .IOS6_Bezel, true
 	case "blades_gloss":       return .Blades_Gloss, true
+	case "luna_push":          return .Luna_Push, true
 	}
 	return .Flat, false
 }
@@ -178,6 +180,7 @@ skin_parse_input_style :: proc(s: string) -> (Skin_Input_Style, bool) {
 	case "aero_box":           return .Aero_Box, true
 	case "ios6_field":         return .IOS6_Field, true
 	case "blades_field":       return .Blades_Field, true
+	case "luna_box":           return .Luna_Box, true
 	}
 	return .Flat, false
 }
@@ -189,6 +192,7 @@ skin_parse_scrollbar_style :: proc(s: string) -> (Skin_Scrollbar_Style, bool) {
 	case "aqua_gel_track":     return .Aqua_Gel_Track, true
 	case "classic_3d_track":   return .Classic_3D_Track, true
 	case "aero_track":         return .Aero_Track, true
+	case "luna_track":         return .Luna_Track, true
 	}
 	return .Overlay, false
 }
@@ -201,6 +205,7 @@ skin_parse_progress_style :: proc(s: string) -> (Skin_Progress_Style, bool) {
 	case "classic_blocks":     return .Classic_Blocks, true
 	case "aero_green_sweep":   return .Aero_Green_Sweep, true
 	case "blades_tube":        return .Blades_Tube, true
+	case "luna_blocks":        return .Luna_Blocks, true
 	}
 	return .Matrix_Dots, false
 }
@@ -225,6 +230,7 @@ skin_parse_traffic_style :: proc(s: string) -> (Skin_Traffic_Style, bool) {
 	case "classic_win95":      return .Classic_Win95, true
 	case "aero_caption":       return .Aero_Caption, true
 	case "blades_orb":         return .Blades_Orb, true
+	case "luna_caption":       return .Luna_Caption, true
 	}
 	return .Native_OS, false
 }
@@ -258,6 +264,7 @@ skin_plugin_parse :: proc(plugin_id, fallback_name: string, data: []u8) -> (spec
 	if len(name) == 0 do name = plugin_id
 	spec.name = name
 	spec.ui_font = plugin_clean_text(json_obj_str(obj, "ui_font"), 64)
+	spec.title_font = plugin_clean_text(json_obj_str(obj, "title_font"), 64)
 	if _, _, fonts_ok := skin_json_fonts(obj); !fonts_ok do return {}, {}, false, "skin.json: \"fonts\" must list up to 4 .ttf or .otf files in the plugin's folder"
 	if sv, has_sv := obj["screensaver"]; has_sv {
 		s, is_s := sv.(json.String)

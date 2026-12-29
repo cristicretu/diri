@@ -347,23 +347,23 @@ test_skin_plugin_lifecycle_install_disable_fallback :: proc(t: ^testing.T) {
 	testing.expect(t, aok, aerr)
 	skin_plugins_sync(force = true)
 
-	// Installed third-party skin plugin is verified, enabled, and discovered alongside the 6 built-ins.
+	// Installed third-party skin plugin is verified, enabled, and discovered alongside the 7 built-ins.
 	slot, found := skin_plugin_find("retro-bevel-sample")
 	testing.expect(t, found && slot > 0, "installed skin plugin must load")
 
-	// Settings › Appearance › Skin lists all 6 built-ins + the installed skin plugin.
+	// Settings › Appearance › Skin lists all 7 built-ins + the installed skin plugin.
 	g_app.skin = .Default
 	g_app.skin_plugin_slot = 0
 	g_app.skin_plugin_len = 0
 	opts: [SETTINGS_SELECT_MAX]string
 	n, cur := settings_select_options(.Skin, .EN, &opts)
-	testing.expect_value(t, n, 7)
+	testing.expect_value(t, n, 8)
 	testing.expect_value(t, cur, 0)
-	testing.expect_value(t, opts[3], "Glass 09")
-	testing.expect_value(t, opts[6], "Retro Bevel Sample")
+	testing.expect_value(t, opts[4], "Glass 09")
+	testing.expect_value(t, opts[7], "Retro Bevel Sample")
 
 	// Select the third-party skin plugin via Settings dropdown.
-	apply_settings_select(&g_app, .Skin, 6)
+	apply_settings_select(&g_app, .Skin, 7)
 	testing.expect_value(t, g_app.skin, Skin_Id.Plugin)
 	testing.expect_value(t, g_app.skin_plugin_slot, slot)
 	testing.expect_value(t, string(g_app.skin_plugin_buf[:g_app.skin_plugin_len]), "retro-bevel-sample")

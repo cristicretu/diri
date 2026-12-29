@@ -8,7 +8,7 @@ package diri
 // declaratively by `Skin_Spec` and rendered through `skin_draw_*` helpers backed by procedural
 // shader materials (Kinds 33..36 in shader.metal and plat/quad.shader).
 //
-// Adding future OS skins (Windows XP Luna, Macintosh System 1, Windows 95, NeXTSTEP):
+// Adding future OS skins (Macintosh System 1, NeXTSTEP):
 //   1. Add an enum member to `Skin_Id`
 //   2. Add its declarative `Skin_Spec` entry in `SKIN_SPECS` and palette in `skin_apply_theme`
 //   3. Add any new shader material variant in Kinds 33..36 if needed.
@@ -25,13 +25,15 @@ Skin_Id :: enum u8 {
 	Classic_95     = 4, // Built-in "Classic 95"
 	Linen_06       = 5, // Built-in "Linen 06"
 	Blades_05      = 6, // Built-in "Blades 05"
+	Cobalt_01      = 7, // Built-in "Cobalt 01" (skin_luna.odin)
 }
 
 // Display order in Settings > Appearance > Skin (followed by any installed skin plugins).
-SKIN_BUILTIN_ORDER :: [6]Skin_Id{
+SKIN_BUILTIN_ORDER :: [7]Skin_Id{
 	.Default,
 	.Mac_OS_X_Aqua,
 	.Classic_95,
+	.Cobalt_01,
 	.Windows_7_Aero,
 	.Linen_06,
 	.Blades_05,
@@ -44,6 +46,7 @@ Skin_Surface_Material :: enum u8 {
 	Aero_Glass,     // Windows 7 DWM frosted sky-blue glass + Explorer navigation/command chrome
 	IOS6_Linen,     // Woven linen canvas, graded silver bars, dark-framed popovers
 	Blades,         // One coloured panel held between silver blades (skin_blades.odin)
+	Luna,           // A blue window with a task pane down its left (skin_luna.odin)
 }
 
 Skin_Button_Style :: enum u8 {
@@ -53,6 +56,7 @@ Skin_Button_Style :: enum u8 {
 	Aero_Split,       // Windows 7 2-half glossy split-horizon push button with cyan hover & pulsing default glow
 	IOS6_Bezel,       // Recessed bar button: graded face, dark rim, light under its lower edge
 	Blades_Gloss,     // Framed button lit from above; the primary one is a round button when it is round
+	Luna_Push,        // Pale rounded button, ringed blue when it is the main one and orange when pointed at
 }
 
 Skin_Input_Style :: enum u8 {
@@ -62,6 +66,7 @@ Skin_Input_Style :: enum u8 {
 	Aero_Box,       // Crisp 2px-radius recessed white box with asymmetric border shifting icy blue on hover/focus
 	IOS6_Field,     // White rounded field with a soft shadow under its top edge
 	Blades_Field,   // Pale field sunk into the panel, dark outline, light line when focused
+	Luna_Box,       // Square white field in one thin blue-grey line
 }
 
 // What a chat message sits on.
@@ -81,6 +86,7 @@ Skin_Scrollbar_Style :: enum u8 {
 	Aqua_Gel_Track,   // Always-visible recessed track + glossy Aqua blue gel thumb capsule
 	Classic_3D_Track, // Classic dithered track + raised 3D bevel thumb + square arrow caps
 	Aero_Track,       // Always-visible recessed light-silver track + split glossy Aero thumb with grip lines
+	Luna_Track,       // Pale track, light-blue thumb with a grip, and a button at each end
 }
 
 Skin_Progress_Style :: enum u8 {
@@ -89,6 +95,7 @@ Skin_Progress_Style :: enum u8 {
 	Classic_Blocks,   // Sunken 3D trough with animated marching navy-blue blocks
 	Aero_Green_Sweep, // Glossy emerald-green cylinder inside recessed trough with sweeping light highlight
 	Blades_Tube,      // Rounded tube with a pale part running through it, in the palette's colours
+	Luna_Blocks,      // Green blocks that run through a white tube
 }
 
 Skin_Selection_Style :: enum u8 {
@@ -105,6 +112,7 @@ Skin_Traffic_Style :: enum u8 {
 	Classic_Win95, // Classic raised 3D square bevelled [ _ ] [ □ ] [ × ] caption buttons
 	Aero_Caption,  // Joined Windows 7 Aero glass Minimize/Maximize + wider Ruby-Red Close capsule
 	Blades_Orb,    // Gamepad buttons: red, yellow and green, lettered on hover
+	Luna_Caption,  // Two blue tiles and a red one, at the right of the caption on every system
 }
 
 Skin_Screensaver_Style :: enum u8 {
@@ -163,6 +171,7 @@ Skin_Spec :: struct {
 	idle_logo_alpha:     f32,
 	caption_bar_h:       f32, // >0: dedicated classic OS window caption bar above Diri's toolbar row (e.g. 26pt Win95)
 	ui_font:             string, // "" = system default; "Lucida Grande" for Aqua; "Segoe UI" for Win7
+	title_font:          string, // what Font_Style.Title is set in: a window's caption. "" = ui_font
 	pinstripe_hi:        Color,
 	pinstripe_lo:        Color,
 	selection_top:       Color,
@@ -528,6 +537,65 @@ SKIN_SPECS := [Skin_Id]Skin_Spec {
 		danger             = Color{0xA1 / 255.0, 0x12 / 255.0, 0x18 / 255.0, 1.0},
 		primary_btn_fg     = Color{0xFF / 255.0, 0xFF / 255.0, 0xFF / 255.0, 1.0},
 	},
+	.Cobalt_01 = {
+		id                 = .Cobalt_01,
+		name               = "Cobalt 01",
+		chrome_material    = .Luna,
+		button_style       = .Luna_Push,
+		input_style        = .Luna_Box,
+		scrollbar_style    = .Luna_Track,
+		progress_style     = .Luna_Blocks,
+		selection_style    = .Classic_Solid,
+		traffic_style      = .Luna_Caption,
+		screensaver        = .Win95_Mystify,
+		opaque_window      = true,
+		owns_palette       = true,
+		flush_sheet        = true,
+		always_scrollbars  = true,
+		window_frame_px    = 4.0,
+		sheet_radius       = 0.0,
+		dialog_radius      = 7.0,
+		menu_radius        = 0.0,
+		popover_radius     = 0.0,
+		card_radius        = 3.0,
+		tooltip_radius     = 0.0,
+		input_radius       = 0.0,
+		control_radius     = 3.0,
+		row_radius         = 0.0,
+		group_radius       = 0.0,
+		pane_radius        = 0.0,
+		traffic_orb_diam   = 21.0,
+		idle_logo_alpha    = 1.0,
+		caption_bar_h      = 30.0,
+		ui_font            = "Tahoma",
+		title_font         = "Trebuchet MS",
+		chrome_bg          = Color{0xEC / 255.0, 0xE9 / 255.0, 0xD8 / 255.0, 1.0},
+		pinstripe_hi       = Color{0xF1 / 255.0, 0xF2 / 255.0, 0xEE / 255.0, 1.0},
+		pinstripe_lo       = Color{0xED / 255.0, 0xEA / 255.0, 0xDB / 255.0, 1.0},
+		titlebar_left      = Color{0x00 / 255.0, 0x54 / 255.0, 0xE3 / 255.0, 1.0},
+		titlebar_right     = Color{0x00 / 255.0, 0x54 / 255.0, 0xE3 / 255.0, 1.0},
+		titlebar_fg        = Color{1.0, 1.0, 1.0, 1.0},
+		bevel_hi           = Color{1.0, 1.0, 1.0, 1.0},
+		bevel_hi_inner     = Color{0xF1 / 255.0, 0xEF / 255.0, 0xE2 / 255.0, 1.0},
+		bevel_lo_inner     = Color{0xAC / 255.0, 0xA8 / 255.0, 0x99 / 255.0, 1.0},
+		bevel_lo           = Color{0x71 / 255.0, 0x6F / 255.0, 0x64 / 255.0, 1.0},
+		progress_fill      = Color{0x2E / 255.0, 0xD3 / 255.0, 0x30 / 255.0, 1.0},
+		selection_top      = Color{0x31 / 255.0, 0x6A / 255.0, 0xC5 / 255.0, 1.0},
+		selection_bot      = Color{0x31 / 255.0, 0x6A / 255.0, 0xC5 / 255.0, 1.0},
+		selection_border   = Color{0x31 / 255.0, 0x6A / 255.0, 0xC5 / 255.0, 1.0},
+		selection_fg       = Color{1.0, 1.0, 1.0, 1.0},
+		selection_sub_fg   = Color{1.0, 1.0, 1.0, 0.90},
+		hover_top          = Color{0x31 / 255.0, 0x6A / 255.0, 0xC5 / 255.0, 0x1F / 255.0},
+		hover_bot          = Color{0x31 / 255.0, 0x6A / 255.0, 0xC5 / 255.0, 0x1F / 255.0},
+		hover_border       = Color{0x31 / 255.0, 0x6A / 255.0, 0xC5 / 255.0, 0.35},
+		divider            = Color{0xAC / 255.0, 0xA8 / 255.0, 0x99 / 255.0, 1.0},
+		focus_halo         = Color{0x31 / 255.0, 0x6A / 255.0, 0xC5 / 255.0, 1.0},
+		text_sel_bg        = Color{0x31 / 255.0, 0x6A / 255.0, 0xC5 / 255.0, 0x48 / 255.0},
+		user_bubble_bg     = Color{0xEF / 255.0, 0xF3 / 255.0, 0xFF / 255.0, 1.0},
+		user_bubble_border = Color{0x9D / 255.0, 0xB4 / 255.0, 0xE6 / 255.0, 1.0},
+		danger             = Color{0xC4 / 255.0, 0x1E / 255.0, 0x0C / 255.0, 1.0},
+		primary_btn_fg     = Color{0.0, 0.0, 0.0, 1.0},
+	},
 }
 
 skin_spec :: #force_inline proc(id: Skin_Id) -> Skin_Spec {
@@ -607,12 +675,15 @@ skin_window_frame_px :: #force_inline proc() -> f32 {
 }
 
 skin_has_glass_frame :: #force_inline proc(th: ^Theme) -> bool {
-	return theme_skin(th).window_frame_px > 0.5
+	sp := theme_skin(th)
+	return sp.window_frame_px > 0.5 && sp.chrome_material == .Aero_Glass
 }
 
 // Width of the classic non-overlay scrollbar track reserved on the right edge (0 for overlay skins).
 skin_scrollbar_gutter :: #force_inline proc() -> f32 {
-	return skin_spec(g_app.skin).always_scrollbars ? 15.0 : 0.0
+	sp := skin_spec(g_app.skin)
+	if !sp.always_scrollbars do return 0
+	return sp.scrollbar_style == .Luna_Track ? LUNA_BAR_W : 15.0
 }
 
 skin_sheet_radius :: #force_inline proc(th: ^Theme) -> f32 {
@@ -716,6 +787,8 @@ skin_parse_name :: proc(raw: string) -> (Skin_Id, bool) {
 		return .Linen_06, true
 	case "blades", "blades_05", "blades-05", "blades 05", "xbox360", "xbox-360", "xbox_360", "6":
 		return .Blades_05, true
+	case "cobalt", "cobalt_01", "cobalt-01", "cobalt 01", "xp", "winxp", "windowsxp", "windows-xp", "windows_xp", "windows xp", "luna", "7":
+		return .Cobalt_01, true
 	}
 	return .Default, false
 }
@@ -968,6 +1041,52 @@ skin_apply_theme :: proc(th: ^Theme, id: Skin_Id) {
 			0x001500, 0xB40E1C, 0x386A2F, 0x875307, 0x0D5C9E, 0x734AA8, 0x2B5E7D, 0x665C65,
 			0x595959, 0xB00D22, 0x3D6936, 0x8B5028, 0x306090, 0x634792, 0x105D89, 0x363638,
 		}
+	case .Cobalt_01:
+		th.dark = false
+		th.custom = true
+		th.grain = 0
+		th.surfaces = {
+			0 = LUNA_FACE,
+			1 = rgba_hex(0xFFFFFF, 1.0),
+			2 = rgba_hex(0xF7F6F0, 1.0),
+			3 = rgba_hex(0xFFFFFF, 1.0),
+			4 = rgba_hex(0xFFFFFF, 1.0),
+			5 = LUNA_FACE,
+			6 = rgba_hex(0xFFFFFF, 1.0),
+			7 = rgba_hex(0xFFFFFF, 1.0),
+		}
+		th.border         = rgba_hex(0xD0CDBE)
+		th.border_strong  = LUNA_SHADE
+		th.hover_fill     = sp.hover_bot
+		th.active_fill    = sp.selection_bot
+		th.pressed_fill   = Color{0x31 / 255.0, 0x6A / 255.0, 0xC5 / 255.0, 0x38 / 255.0}
+		th.text           = rgba_hex(0x000000)
+		th.text_secondary = rgba_hex(0x1F1F1F)
+		th.text_muted     = rgba_hex(0x5A594F)
+		th.primary_bg     = rgba_hex(0x316AC5)
+		th.primary_fg     = rgba_hex(0xFFFFFF)
+		th.focus_ring     = sp.focus_halo
+		th.backdrop       = Color{0, 0, 0, 0.28}
+		th.tooltip_bg     = rgba_hex(0xFFFFE1)
+		th.tooltip_fg     = rgba_hex(0x000000)
+		th.status_active  = rgba_hex(0x187818)
+		th.status_waiting = rgba_hex(0x9A5700)
+		th.status_ready   = rgba_hex(0x4A5F99)
+		th.tok = {
+			.Selection      = sp.text_sel_bg,
+			.Term_Selection = sp.text_sel_bg,
+			.Link           = LUNA_LINK,
+			.Kw             = rgba_hex(0x0000FF),
+			.Str            = rgba_hex(0xA31515),
+			.Num            = rgba_hex(0x0B6E4A),
+			.Typ            = rgba_hex(0x1F6F88),
+			.Fn             = rgba_hex(0x7A3E00),
+			.Tag            = rgba_hex(0x800000),
+		}
+		th.term_ansi = {
+			0x000000, 0x800000, 0x007A00, 0x7A6A00, 0x000080, 0x800080, 0x007A7A, 0x6E6E6E,
+			0x606060, 0xD00000, 0x0A7F0A, 0x946200, 0x0046D5, 0xB000B0, 0x007E8C, 0x1E1E1E,
+		}
 	}
 }
 
@@ -986,7 +1105,7 @@ skin_ensure_blades_fonts :: proc() {
 }
 
 @(private = "file")
-g_synced_skin_font: [64]u8
+g_synced_skin_font: [128]u8
 @(private = "file")
 g_synced_skin_font_len: int
 @(private = "file")
@@ -999,6 +1118,16 @@ g_synced_skin_init := false
 @(private = "file")
 g_synced_bubble: Skin_Bubble_Style
 
+// What diri_os_set_ui_font takes: the interface's families, then after a semicolon those of its titles.
+skin_font_families :: proc(sp: Skin_Spec) -> string {
+	pick :: proc(families: string) -> string {
+		when ODIN_OS == .Darwin do return families
+		else do return strings.trim_space(families[strings.last_index_byte(families, ',') + 1:]) // one family there: the last, which is the one most likely installed
+	}
+	if len(sp.title_font) == 0 do return pick(sp.ui_font)
+	return strings.concatenate({pick(sp.ui_font), ";", pick(sp.title_font)}, context.temp_allocator)
+}
+
 // Pushes skin-level platform state (UI font, custom/hidden traffic lights) only on change.
 skin_sync_platform :: proc(sp: Skin_Spec) {
 	if g_synced_bubble != sp.bubble_style { // a reply on a balloon is taller: measure the chats again
@@ -1007,19 +1136,16 @@ skin_sync_platform :: proc(sp: Skin_Spec) {
 	}
 	want_hide := sp.caption_bar_h > 0.5
 	want_tl := !want_hide && sp.traffic_style != .Native_OS
-	same_font := len(sp.ui_font) == g_synced_skin_font_len && string(g_synced_skin_font[:g_synced_skin_font_len]) == sp.ui_font
+	families := skin_font_families(sp)
+	same_font := string(g_synced_skin_font[:g_synced_skin_font_len]) == families
 	if g_synced_skin_init && same_font && g_synced_skin_custom_tl == want_tl && g_synced_skin_hide_tl == want_hide do return
-	g_synced_skin_font_len = copy(g_synced_skin_font[:], sp.ui_font)
+	g_synced_skin_font_len = copy(g_synced_skin_font[:], families)
 	g_synced_skin_custom_tl = want_tl
 	g_synced_skin_hide_tl = want_hide
 	g_synced_skin_init = true
 	if !same_font do ui_font_gen_bump()
 	when !ODIN_TEST {
 		if sp.id == .Blades_05 do skin_ensure_blades_fonts()
-		families := sp.ui_font
-		when ODIN_OS != .Darwin { // one family there: the last, which is the one most likely installed
-			families = strings.trim_space(families[strings.last_index_byte(families, ',') + 1:])
-		}
 		cfont := strings.clone_to_cstring(families, context.temp_allocator)
 		diri_os_set_ui_font(cfont)
 		diri_os_set_hide_traffic_lights(want_hide)
@@ -1228,6 +1354,7 @@ skin_draw_alert :: proc(dl: ^Draw_List, r: Rect, th: ^Theme, opaque: bool = fals
 			draw_rect(dl, r, under, rad)
 		}
 		draw_surface(dl, r, 5, 16.0, th, 3)
+		skin_draw_dialog_caption(dl, r, th)
 		return th
 	}
 	glass := new_clone(th^, context.temp_allocator)
@@ -1331,6 +1458,7 @@ skin_palette_clip :: proc(list: Rect) -> Rect {
 // Where the words go in that field.
 skin_palette_input_rect :: proc(panel: Rect) -> Rect {
 	if active_skin_spec().input_style == .IOS6_Field do return Rect{panel.x + 38, panel.y + 7, panel.w - 100, 36}
+	if active_skin_spec().input_style == .Luna_Box do return Rect{panel.x + 38, panel.y + 7, panel.w - 88, 36}
 	return Rect{panel.x + 38, panel.y + 8, panel.w - 88, 36}
 }
 
@@ -1341,6 +1469,10 @@ skin_draw_palette_chip :: proc(dl: ^Draw_List, panel: Rect, label: string, w: f3
 	} else if theme_skin(th).input_style == .Aero_Box {
 		draw_rect(dl, r, rgba_hex(0xDCEBFC), 2.0, rgba_hex(0x7DA2CE), 1.0)
 		draw_text_center(dl, label, r, 11.0, rgba_hex(0x1E395B), .Medium)
+	} else if theme_skin(th).input_style == .Luna_Box { // square, clear of the field's edge
+		r = Rect{math.round(panel.x + 38), math.round(panel.y + 16), math.round(w), 18}
+		draw_rect(dl, r, LUNA_BOX, 0, LUNA_FIELD, 1.0)
+		draw_text_center(dl, label, r, 11.0, th.text, .Regular)
 	} else {
 		r = Rect{panel.x + 38, panel.y + 15, w, 22}
 		draw_rect(dl, r, th.hover_fill, 11.0, th.border, 1.0)
@@ -1438,6 +1570,10 @@ skin_draw_card_icon :: proc(dl: ^Draw_List, r: Rect, th: ^Theme, alpha: f32) -> 
 // The bar a ruled sidebar's footer is on, down to the end of the clip.
 skin_draw_list_footer :: proc(dl: ^Draw_List, r: Rect, margin: f32, th: ^Theme) -> bool {
 	sp := theme_skin(th)
+	if sp.chrome_material == .Luna {
+		luna_draw_status(dl, Rect{r.x, r.y, r.w, dl.clip.y + dl.clip.h - r.y})
+		return true
+	}
 	if sp.chrome_material != .IOS6_Linen || sp.list_style != .Ruled do return false
 	b := Rect{r.x - margin, r.y, r.w + margin * 2, dl.clip.y + dl.clip.h - r.y}
 	skin_draw_ios6(dl, b, IOS6_BAR, 0, sp.pinstripe_hi, sp.pinstripe_lo)
@@ -1529,6 +1665,12 @@ skin_draw_chrome_backdrop :: proc(dl: ^Draw_List, r: Rect, th: ^Theme, radius: f
 		}
 		return true
 	}
+	if sp.chrome_material == .Luna {
+		if border_w > 0 do luna_draw_dialog(dl, r, surface_color(th, 5))
+		else if r.h <= 42.0 do luna_draw_bar(dl, r)
+		else do draw_rect(dl, r, LUNA_FACE)
+		return true
+	}
 	if sp.chrome_material == .Classic_Bevel {
 		bg := sp.chrome_bg[3] > 0.01 ? sp.chrome_bg : surface_color(th, 0)
 		if border_w > 0 {
@@ -1603,7 +1745,7 @@ skin_draw_chrome_backdrop :: proc(dl: ^Draw_List, r: Rect, th: ^Theme, radius: f
 // separating the real translucent 6px Aero Glass shell from the opaque client interior.
 skin_draw_window_body_frame :: proc(dl: ^Draw_List, width, height, hdr_h: f32, th: ^Theme) {
 	sp := theme_skin(th)
-	if sp.window_frame_px <= 0.5 do return
+	if !skin_has_glass_frame(th) do return
 	fw := sp.window_frame_px
 	body := Rect{fw, hdr_h, max(0, width - fw * 2), max(0, height - hdr_h - fw)}
 	if body.w <= 4 || body.h <= 4 do return
@@ -1617,6 +1759,11 @@ skin_draw_window_body_frame :: proc(dl: ^Draw_List, width, height, hdr_h: f32, t
 // Draws a classic Windows 7 Aero Glass dialog close button (glossy Ruby-Red capsule) centered cleanly on close_r.
 skin_draw_dialog_close :: proc(dl: ^Draw_List, dlg_r, close_r: Rect, hov: bool, th: ^Theme) -> bool {
 	sp := theme_skin(th)
+	if sp.traffic_style == .Luna_Caption {
+		if close_r.y + close_r.h * 0.5 - dlg_r.y > LUNA_CAP * 0.6 do return false // not on a caption
+		luna_draw_tile(dl, luna_dialog_close_rect(dlg_r), .Red, .Close, hov)
+		return true
+	}
 	if sp.traffic_style != .Aero_Caption do return false
 	z := (g_app.ui_zoom >= 0.70 && g_app.ui_zoom <= 1.60) ? g_app.ui_zoom : f32(1.0)
 	scale := max(diri_os_pixel_scale(), 1.0)
@@ -1641,6 +1788,10 @@ skin_draw_titlebar_band :: proc(dl: ^Draw_List, r: Rect, th: ^Theme, round_tl: b
 			draw_rect(dl, r, Color{c[0], c[1], c[2], 0.82})
 			skin_draw_row_rule(dl, r.x, r.y + r.h - 1.0, r.w, th)
 		}
+		return true
+	}
+	if sp.chrome_material == .Luna {
+		luna_draw_bar(dl, r)
 		return true
 	}
 	if sp.chrome_material == .Classic_Bevel {
@@ -1799,6 +1950,10 @@ skin_draw_button :: proc(
 		blades_push(dl, r, .Button, fill, edge, {rad, 0, 0}, state)
 		return true
 	}
+	if sp.button_style == .Luna_Push {
+		luna_draw_button(dl, r, kind, hovered, pressed)
+		return true
+	}
 	if sp.button_style == .Classic_3D_Bevel {
 		face := sp.chrome_bg[3] > 0.01 ? sp.chrome_bg : surface_color(th, 0)
 		if hovered && !pressed {
@@ -1937,6 +2092,10 @@ skin_draw_input_well :: proc(dl: ^Draw_List, r: Rect, radius: f32, th: ^Theme, f
 		blades_push(dl, r, .Field, fill, Color{edge[0] * 0.55, edge[1] * 0.55, edge[2] * 0.55, 1}, {allow_pill ? radius : min(radius, sp.input_radius), 0, 0}, focused ? 1.0 : 0.0)
 		return true
 	}
+	if sp.input_style == .Luna_Box {
+		luna_draw_field(dl, r, focused)
+		return true
+	}
 	if sp.input_style == .Classic_Sunken {
 		skin_draw_bevel_box(dl, r, rgba_hex(0xFFFFFF), sp, sunken = true)
 		if focused && r.w > 4 && r.h > 4 {
@@ -1986,6 +2145,11 @@ skin_draw_tooltip :: proc(dl: ^Draw_List, r: Rect, th: ^Theme, alpha: f32) -> bo
 		skin_draw_ios6(dl, r, IOS6_BUTTON, 1.0, hi, lo, sp.tooltip_radius)
 		return true
 	}
+	if sp.chrome_material == .Luna {
+		draw_shadow(dl, Rect{r.x + 2, r.y + 2, r.w, r.h}, 0, 4.0, 0, Color{0, 0, 0, 0.30 * alpha})
+		draw_rect(dl, r, Color{1, 1, 0xE1 / 255.0, alpha}, 0, Color{0, 0, 0, alpha}, 1.0)
+		return true
+	}
 	if sp.chrome_material != .Aero_Glass do return false
 	rad := sp.tooltip_radius
 	// Exact 7.css [role="tooltip"] drop shadow + crisp vertical #FFFFFF -> #E5E7F1 sheen + #767676 border
@@ -2007,6 +2171,10 @@ skin_draw_tooltip :: proc(dl: ^Draw_List, r: Rect, th: ^Theme, alpha: f32) -> bo
 // Draws iconic Windows 7 Explorer circular blue glass Back / Forward navigation orbs.
 skin_draw_nav_orb :: proc(dl: ^Draw_List, r: Rect, icon: UI_Icon, enabled, hov, pressed: bool, th: ^Theme) -> bool {
 	sp := theme_skin(th)
+	if sp.button_style == .Luna_Push && (icon == .Chevron_Left || icon == .Chevron_Right) {
+		luna_draw_orb(dl, r, icon == .Chevron_Right, enabled, hov, pressed)
+		return true
+	}
 	if sp.button_style != .Aero_Split do return false
 	d := min(r.w, r.h) - 4.0 // 24pt diameter: exact pixel match with [×|_|□], [|], and [::] in the toolbar row
 	if d < 12.0 do return false
@@ -2090,7 +2258,7 @@ skin_draw_dialog_footer :: proc(dl: ^Draw_List, dlg_r: Rect, footer_top_y: f32, 
 // Whether a dialog with a header (Settings, the command palette, What's new) has it on a bar of its own.
 skin_has_dialog_header :: #force_inline proc(th: ^Theme) -> bool {
 	m := theme_skin(th).chrome_material
-	return m == .Aero_Glass || m == .IOS6_Linen
+	return m == .Aero_Glass || m == .IOS6_Linen || m == .Luna
 }
 
 // How tall that bar is in Settings, and how far what is on it moves for it. 0, 0 without one.
@@ -2098,14 +2266,53 @@ skin_dialog_header :: proc(sp: Skin_Spec) -> (h, dy: f32) {
 	#partial switch sp.chrome_material {
 	case .Aero_Glass: return 54, 0
 	case .IOS6_Linen: return 44, -8 // a navigation bar
+	case .Luna: return LUNA_CAP, -15 // a window's caption
 	}
 	return 0, 0
+}
+
+// Where Settings writes the page's name: beside the dialog's own, or under a caption that has room for one.
+skin_settings_title_y :: proc(sp: Skin_Spec) -> f32 {
+	if sp.chrome_material == .Luna do return LUNA_CAP + 6
+	_, dy := skin_dialog_header(sp)
+	return 18 + dy
+}
+
+// The caption over a dialog that has none of its own. Its close button answers where a press outside
+// the dialog closes it, and is grey where the question has to be answered.
+skin_draw_dialog_caption :: proc(dl: ^Draw_List, r: Rect, th: ^Theme) {
+	if theme_skin(th).chrome_material != .Luna do return
+	top, ok := behavior_top_overlay(&g_app.beh)
+	luna_draw_dialog_caption(dl, r, ok && rect_contains(top.bounds, r.x + r.w * 0.5, r.y + r.h * 0.5))
+}
+
+// How far a dialog's own frame reaches in from its sides.
+skin_dialog_frame :: #force_inline proc(sp: Skin_Spec) -> f32 {
+	return sp.chrome_material == .Luna ? LUNA_FRAME : 0
+}
+
+skin_dialog_close_rect :: proc(dlg, usual: Rect) -> Rect {
+	return active_skin_spec().traffic_style == .Luna_Caption ? luna_dialog_close_rect(dlg) : usual
+}
+
+skin_draw_dialog_title :: proc(dl: ^Draw_List, text: string, x: f32, r: Rect, max_w, pt: f32, th: ^Theme) {
+	sp := theme_skin(th)
+	if sp.chrome_material == .Luna {
+		luna_draw_caption_text(dl, text, r.x - 10, r, max_w, true)
+		return
+	}
+	skin_draw_etched_text(dl, text, x, r, max_w, pt, skin_title_fg(th, th.text), sp.etched_chrome_text ? .Semibold : .Medium, th)
 }
 
 // The fill of a 2-pane dialog's navigation rail, below its header.
 skin_draw_dialog_rail :: proc(dl: ^Draw_List, dlg_r, rail_r: Rect, th: ^Theme) {
 	sp := theme_skin(th)
 	if !skin_has_dialog_header(th) do return
+	if sp.chrome_material == .Luna { // the task pane's blue
+		body := rect_intersect(rail_r, rect_inset(dlg_r, LUNA_FRAME))
+		draw_rect(dl, body, LUNA_BOX)
+		return
+	}
 	inner := rect_inset(dlg_r, 1.0)
 	clip_r := rect_intersect(rail_r, inner)
 	if clip_r.w <= 0 || clip_r.h <= 0 do return
@@ -2119,6 +2326,10 @@ skin_draw_dialog_rail :: proc(dl: ^Draw_List, dlg_r, rail_r: Rect, th: ^Theme) {
 skin_draw_dialog_header :: proc(dl: ^Draw_List, r: Rect, hdr_h: f32, th: ^Theme) {
 	sp := theme_skin(th)
 	if !skin_has_dialog_header(th) do return
+	if sp.chrome_material == .Luna {
+		luna_draw_dialog_header(dl, r, min(hdr_h, r.h))
+		return
+	}
 	radius := sp.dialog_radius
 	hh := min(hdr_h, r.h)
 	hdr_r := Rect{r.x, r.y, r.w, hh}
@@ -2154,6 +2365,10 @@ skin_draw_dialog_header :: proc(dl: ^Draw_List, r: Rect, hdr_h: f32, th: ^Theme)
 skin_draw_dialog_white_body :: proc(dl: ^Draw_List, dlg_r, body_r: Rect, th: ^Theme) {
 	sp := theme_skin(th)
 	if !skin_has_dialog_header(th) do return
+	if sp.chrome_material == .Luna {
+		draw_rect(dl, rect_intersect(body_r, rect_inset(dlg_r, LUNA_FRAME)), Color{1, 1, 1, 1})
+		return
+	}
 	rad := max(f32(0), sp.dialog_radius - 1.0)
 	clip_r := rect_intersect(body_r, rect_inset(dlg_r, 1.0))
 	if clip_r.w <= 0 || clip_r.h <= 0 do return
@@ -2170,6 +2385,10 @@ skin_draw_popover_box :: proc(dl: ^Draw_List, r: Rect, th: ^Theme, level: int = 
 		bg := surface_color(th, level)
 		bg[3] *= alpha
 		skin_draw_bevel_box(dl, r, bg, sp, sunken = false)
+		return true
+	}
+	if sp.chrome_material == .Luna {
+		luna_draw_menu(dl, r, surface_color(th, level), alpha, shadow_tier >= 1)
 		return true
 	}
 	rad := skin_surface_radius(th, level, fallback_r)
@@ -2225,6 +2444,10 @@ skin_draw_card :: proc(dl: ^Draw_List, r: Rect, th: ^Theme, hovered: bool = fals
 		return true
 	}
 	rad := min(fallback_r, sp.card_radius)
+	if sp.chrome_material == .Luna { // a group box
+		draw_rect(dl, r, hovered ? rgba_hex(0xF3F6FE, alpha) : rgba_hex(0xFFFFFF, alpha), rad, rgba_hex(0xD0D0BF, alpha), 1.0)
+		return true
+	}
 	if sp.chrome_material == .IOS6_Linen { // a grouped cell, etched into what it is on
 		draw_rect(dl, Rect{r.x, r.y + 1.0, r.w, r.h}, Color{1, 1, 1, 0.85 * alpha}, rad)
 		edge := rgba_hex(0xA6A9B1, alpha)
@@ -2261,6 +2484,10 @@ skin_draw_split_group :: proc(dl: ^Draw_List, r: Rect, th: ^Theme) -> bool {
 	if sp.chrome_material == .Classic_Bevel {
 		face := sp.chrome_bg[3] > 0.01 ? sp.chrome_bg : surface_color(th, 0)
 		skin_draw_bevel_box(dl, r, face, sp, sunken = true, soft = true)
+		return true
+	}
+	if sp.chrome_material == .Luna {
+		draw_rect(dl, r, Color{1, 1, 1, 0.45}, 0, rgba_hex(0x9DB4E6), 1.0)
 		return true
 	}
 	rad := sp.group_radius
@@ -2307,6 +2534,12 @@ skin_draw_split_divider :: proc(dl: ^Draw_List, ln: Rect, is_col, active, hovere
 			draw_rect(dl, Rect{ln.x, top, 1.0, max(0, bot - top)}, Color{c[0], c[1], c[2], active || hovered ? 1.0 : 0.80})
 			draw_rect(dl, Rect{ln.x + 1.0, top, 1.0, max(0, bot - top)}, Color{1, 1, 1, active || hovered ? 0.60 : 0.20})
 		}
+		return true
+	}
+	if sp.chrome_material == .Luna { // the face between two fields, as wide as it is grabbed
+		if is_col do draw_rect(dl, Rect{ln.x, ln.y - 1, ln.w, 3}, LUNA_FACE)
+		else do draw_rect(dl, Rect{ln.x - 1, ln.y, 3, ln.h}, LUNA_FACE)
+		draw_rect(dl, ln, active || hovered ? sp.focus_halo : sp.divider)
 		return true
 	}
 	line_col := active ? sp.focus_halo : (hovered ? rgba_hex(0x6C6C70) : sp.divider)
@@ -2364,6 +2597,10 @@ skin_draw_toolbar_strip :: proc(dl: ^Draw_List, r: Rect, th: ^Theme) -> bool {
 		draw_rect(dl, Rect{r.x, r.y + r.h - 1.0, r.w, 1.0}, sp.divider)
 		return true
 	}
+	if sp.chrome_material == .Luna {
+		luna_draw_bar(dl, r)
+		return true
+	}
 	if sp.chrome_material == .Aero_Glass {
 		// Authentic Windows 7 Explorer glossy teal-blue/silver Command Bar (#F1F5FB -> #E4ECF7 + #CCD9EA rule)
 		top_c := rgba_hex(0xF1F5FB)
@@ -2396,6 +2633,10 @@ skin_draw_toolbar_strip :: proc(dl: ^Draw_List, r: Rect, th: ^Theme) -> bool {
 skin_draw_tab :: proc(dl: ^Draw_List, r: Rect, active, hovered: bool, th: ^Theme, radius: f32 = -1.0) -> bool {
 	sp := theme_skin(th)
 	if sp.button_style == .Flat do return false
+	if sp.button_style == .Luna_Push {
+		luna_draw_tab(dl, r, active, hovered)
+		return true
+	}
 	if sp.button_style == .Classic_3D_Bevel {
 		if active {
 			draw_rect(dl, r, sp.selection_top, 0)
@@ -2423,6 +2664,7 @@ skin_draw_tab :: proc(dl: ^Draw_List, r: Rect, active, hovered: bool, th: ^Theme
 skin_tab_fg :: #force_inline proc(th: ^Theme, active, hovered: bool, fallback: Color) -> Color {
 	sp := theme_skin(th)
 	if sp.button_style == .Flat do return fallback
+	if sp.button_style == .Luna_Push do return th.text
 	if active do return sp.button_style == .IOS6_Bezel ? rgba_hex(0xFFFFFF) : sp.primary_btn_fg
 	return hovered ? th.text : th.text_secondary
 }
@@ -2436,6 +2678,10 @@ skin_draw_segmented_bar :: proc(dl: ^Draw_List, r: Rect, th: ^Theme) -> bool {
 		return true
 	}
 	if sp.button_style == .IOS6_Bezel do return skin_draw_button(dl, r, sp.control_radius, th, .Secondary, false, false, -1.0)
+	if sp.button_style == .Luna_Push { // the line its tabs stand on
+		draw_rect(dl, Rect{r.x, r.y + r.h - 1, r.w, 1}, rgba_hex(0x919B9C))
+		return true
+	}
 	rad := min(r.h * 0.5, 6.0)
 	draw_rect(dl, r, Color{0, 0, 0, 0.04}, rad, Color{0.68, 0.68, 0.70, 0.85}, 1.0)
 	return true
@@ -2445,6 +2691,7 @@ skin_draw_segmented_bar :: proc(dl: ^Draw_List, r: Rect, th: ^Theme) -> bool {
 skin_draw_jewel_dot :: proc(dl: ^Draw_List, r: Rect, fill, rim: Color, alpha: f32, th: ^Theme) -> bool {
 	sp := theme_skin(th)
 	if sp.button_style == .Flat do return false
+	if sp.button_style == .Luna_Push do return skin_draw_tinted_tile(dl, r, Color{fill[0], fill[1], fill[2], 1}, r.h, th, alpha)
 	draw_push(dl, Quad{
 		x = r.x, y = r.y, w = r.w, h = r.h,
 		r = fill[0], g = fill[1], b = fill[2], a = alpha,
@@ -2462,6 +2709,11 @@ skin_draw_tinted_tile :: proc(dl: ^Draw_List, r: Rect, fill: Color, radius: f32,
 	if sp.button_style == .Flat do return false
 	rad := min(radius, min(r.w, r.h) * 0.32)
 	base := Color{fill[0], fill[1], fill[2], fill[3] * alpha}
+	if sp.button_style == .Luna_Push { // as the caption's tiles: lit at the upper left, a white line round it
+		draw_rect(dl, r, mix_rgb(base, {1, 1, 1, 1}, 0.62, base[3]), 3.0)
+		luna_push(dl, rect_inset(r, 1), LUNA_GRAD, 0, mix_rgb(base, {1, 1, 1, 1}, 0.34, base[3]), base, 2)
+		return true
+	}
 	rim  := Color{fill[0] * 0.52, fill[1] * 0.52, fill[2] * 0.52, 0.92 * alpha}
 	draw_rect(dl, r, base, rad, rim, 1.0)
 	// Upper glass specular reflection cap
@@ -2493,7 +2745,7 @@ skin_draw_swatch_ring :: proc(dl: ^Draw_List, ring: Rect, selected, hovered: boo
 // Classic OS search field well (Jaguar recessed capsule pill, Win95 sunken box, or Win7 Aero recessed box).
 skin_draw_search_pill :: proc(dl: ^Draw_List, r: Rect, th: ^Theme, hovered: bool = false) -> bool {
 	sp := theme_skin(th)
-	if sp.input_style == .Classic_Sunken {
+	if sp.input_style == .Classic_Sunken || sp.input_style == .Luna_Box {
 		return skin_draw_input_well(dl, r, 0, th, hovered, allow_pill = false)
 	}
 	if sp.input_style == .Aero_Box {
@@ -2554,7 +2806,7 @@ skin_draw_groove :: proc(dl: ^Draw_List, x, y, w: f32, th: ^Theme) -> bool {
 		if sp.footer_band <= 0.5 do skin_draw_row_rule(dl, x, y, w, th) // the footer band has its own edge
 		return true
 	}
-	line_c := sp.chrome_material == .Classic_Bevel ? sp.bevel_lo_inner : (sp.chrome_material == .Aero_Glass ? Color{0, 0, 0, 0.22} : (sp.chrome_material == .IOS6_Linen ? th.border : rgba_hex(0xB4B4B4)))
+	line_c := sp.chrome_material == .Classic_Bevel || sp.chrome_material == .Luna ? sp.bevel_lo_inner : (sp.chrome_material == .Aero_Glass ? Color{0, 0, 0, 0.22} : (sp.chrome_material == .IOS6_Linen ? th.border : rgba_hex(0xB4B4B4)))
 	draw_rect(dl, Rect{x, y, w, 1.0}, line_c)
 	draw_rect(dl, Rect{x, y + 1.0, w, 1.0}, Color{1, 1, 1, 0.90})
 	return true
@@ -2569,6 +2821,14 @@ skin_draw_folder_badge :: proc(dl: ^Draw_List, r: Rect, label: string, th: ^Them
 		if len(label) > 0 {
 			lw := measure_text(label, 8.5, .Bold)
 			draw_text_centered_y(dl, label, r.x + (r.w - lw) * 0.5, r, 8.5, Color{0, 0, 0, alpha}, .Bold)
+		}
+		return true
+	}
+	if sp.button_style == .Luna_Push { // a yellow folder
+		luna_draw_folder(dl, r, alpha)
+		if len(label) > 0 {
+			lw := measure_text(label, 8.5, .Bold)
+			draw_text_centered_y(dl, label, r.x + (r.w - lw) * 0.5, Rect{r.x, r.y + r.h * 0.12, r.w, r.h * 0.88}, 8.5, rgba_hex(0x4A3200, alpha), .Bold)
 		}
 		return true
 	}
@@ -2647,6 +2907,9 @@ skin_draw_scrollbar_thumb :: proc(dl: ^Draw_List, thumb_r: Rect, th: ^Theme, hov
 		face := sp.chrome_bg[3] > 0.01 ? sp.chrome_bg : surface_color(th, 0)
 		skin_draw_bevel_box(dl, thumb_r, face, sp, sunken = false)
 		return true
+	case .Luna_Track:
+		luna_draw_thumb(dl, thumb_r, hover_t > 0.5, pressed)
+		return true
 	case .Aero_Track:
 		state := pressed ? f32(2.0) : clamp(hover_t, 0.0, 1.0)
 		draw_push(dl, Quad{
@@ -2667,6 +2930,10 @@ skin_draw_scrollbar :: proc(dl: ^Draw_List, vp: Rect, sa: ^Scroll_Area, th: ^The
 	sp := theme_skin(th)
 	if sp.scrollbar_style == .Overlay do return false
 	if sa.content_h <= vp.h + 1.0 do return true
+	if sp.scrollbar_style == .Luna_Track {
+		luna_draw_scrollbar(dl, vp, sa)
+		return true
+	}
 	is_aero := sp.scrollbar_style == .Aero_Track
 	track_w: f32 = is_aero ? 16.0 : 15.0
 	track_r := Rect{vp.x + vp.w - track_w, vp.y, track_w, vp.h}
@@ -2757,6 +3024,7 @@ skin_bar_period :: proc(style: Skin_Progress_Style, w: f32) -> f32 {
 	case .Aqua_Barber_Pole: return 1.0 / 1.45
 	case .Aero_Green_Sweep: return 1.0 / 0.38
 	case .Blades_Tube: return 1.0 / 0.55
+	case .Luna_Blocks: return (w - 6.0 + LUNA_BLOCK_W * LUNA_BLOCKS) / 90.0
 	}
 	return 1
 }
@@ -2787,6 +3055,8 @@ skin_bar_quads :: proc(dl: ^Draw_List, r: Rect, b: Skin_Bar, u: f32) {
 			kind = QUAD_SKIN_BARBER_POLE,
 			u0 = phase, v0 = 14.0, u1 = phase, v1 = 14.0,
 		})
+	case .Luna_Blocks:
+		luna_draw_progress(dl, r, u)
 	case .Blades_Tube:
 		blades_push(dl, r, .Tube, b.fill, b.edge, {r.h * 0.5, 0, 0}, phase)
 	case .Aero_Green_Sweep:
@@ -2906,6 +3176,7 @@ skin_selection_sub_fg :: #force_inline proc(th: ^Theme, sel: bool, fallback: Col
 skin_caption_btn_rects :: proc(win_w: f32) -> (mini_r, max_r, close_r: Rect) {
 	cap_h := skin_caption_bar_h()
 	if cap_h <= 0.5 do return
+	if active_skin_spec().traffic_style == .Luna_Caption do return luna_caption_btn_rects(win_w)
 	bw := f32(18.0)
 	bh := f32(16.0)
 	by := math.round((cap_h - bh) * 0.5)
@@ -2925,13 +3196,16 @@ skin_caption_btn_rects :: proc(win_w: f32) -> (mini_r, max_r, close_r: Rect) {
 
 // Draws the dedicated Row 1 classic OS window titlebar (26pt solid #000080 Windows 95 caption bar).
 skin_draw_caption_bar :: proc(dl: ^Draw_List, app: ^App_State, width: f32, th: ^Theme, mx, my: f32, blocked: bool) {
-	_ = app
 	sp := theme_skin(th)
 	if sp.caption_bar_h <= 0.5 do return
 	old_clip := dl.clip
 	dl.clip = {}
 	defer dl.clip = old_clip
 
+	if sp.chrome_material == .Luna {
+		luna_draw_window(dl, width, app.win_h, mx, my, blocked)
+		return
+	}
 	cap_h := sp.caption_bar_h
 	bar := Rect{0, 0, width, cap_h}
 	if sp.titlebar_left == sp.titlebar_right {
@@ -3237,6 +3511,10 @@ skin_draw_traffic_lights :: proc(dl: ^Draw_List, th: ^Theme, mx, my: f32) {
 skin_draw_switch :: proc(dl: ^Draw_List, r: Rect, on, hov: bool, th: ^Theme) -> bool {
 	sp := theme_skin(th)
 	if sp.button_style == .Flat do return false
+	if sp.button_style == .Luna_Push {
+		luna_draw_checkbox(dl, r, on, hov)
+		return true
+	}
 	if sp.button_style == .Classic_3D_Bevel {
 		sz := min(f32(15.0), r.h)
 		box := Rect{r.x + r.w - sz, r.y + (r.h - sz) * 0.5, sz, sz}

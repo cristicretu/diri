@@ -199,7 +199,7 @@ test_waiting_messages_can_be_read_in_every_skin :: proc(t: ^testing.T) {
 	defer delete(px)
 	png, has := os.lookup_env("DIRI_CHAT_SKIN_PNG", context.allocator)
 	defer delete(png)
-	for id in ([]Skin_Id{.Mac_OS_X_Aqua, .Classic_95, .Windows_7_Aero, .Linen_06, .Blades_05, .Plugin}) {
+	for id in ([]Skin_Id{.Mac_OS_X_Aqua, .Classic_95, .Windows_7_Aero, .Linen_06, .Blades_05, .Cobalt_01, .Plugin}) {
 		g_app.skin_plugin_slot = id == .Plugin ? slot : 0
 		csk_skin(id)
 		for _ in 0 ..< 40 do _ = hot_frame(CSK_W)
@@ -271,7 +271,7 @@ test_kept_layouts_are_made_again_for_another_font :: proc(t: ^testing.T) {
 	defer {delete(kept); delete(fresh)}
 	moved := 0 // how many came out different: the fonts do differ
 	last: [6]f32
-	for id in ([]Skin_Id{.Default, .Mac_OS_X_Aqua, .Blades_05, .Classic_95, .Default}) {
+	for id in ([]Skin_Id{.Default, .Mac_OS_X_Aqua, .Blades_05, .Classic_95, .Cobalt_01, .Default}) {
 		csk_skin(id)
 		now: [6]f32
 		for text, i in ([]string{chips, line}) {

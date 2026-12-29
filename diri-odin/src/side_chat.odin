@@ -496,12 +496,14 @@ side_chat_draw :: proc(dl: ^Draw_List, app: ^App_State, tid: string, th: ^Theme,
 
 	can := len(strings.trim_space(field_str(f))) > 0 && !side_waits(s)
 	g.send_r = Rect{g.box_r.x + g.box_r.w - 8 - 26, g.box_r.y + g.box_r.h - 8 - 26, 26, 26}
-	sc := b_th.text
-	if !can do sc[3] *= 0.14
-	draw_rect(dl, g.send_r, sc, 13)
-	ic := surface_color(th, 1)
-	if !can do ic = b_th.text_muted
-	draw_ui_icon(dl, .Arrow_Up, g.send_r.x + 13, g.send_r.y + 13, 13, ic)
+	if !skin_draw_go(dl, g.send_r, .Up, can && rect_contains(g.send_r, mx, my), b_th) {
+		sc := b_th.text
+		if !can do sc[3] *= 0.14
+		draw_rect(dl, g.send_r, sc, 13)
+		ic := surface_color(th, 1)
+		if !can do ic = b_th.text_muted
+		draw_ui_icon(dl, .Arrow_Up, g.send_r.x + 13, g.send_r.y + 13, 13, ic)
+	}
 
 	chip := model_chip(model_spec_by_id(side_model_id()), true, true)
 	chip_x := g.box_r.x + 14 - (COMPOSER_CHIP_LOGO_X - MLN_LOGO * 0.5) // its logo under the text's left edge

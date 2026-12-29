@@ -76,7 +76,7 @@ font_style_gen :: proc(style: Font_Style) -> u32 {
 	case .Mono:     return g_code_font_gen
 	case .Terminal: return g_term_font_gen
 	case .Math_Roman, .Math_Italic: return 0
-	case .Regular, .Medium, .Semibold, .Italic, .Bold_Italic, .Bold, .Tabular:
+	case .Regular, .Medium, .Semibold, .Italic, .Bold_Italic, .Bold, .Tabular, .Title:
 		return g_ui_font_gen
 	}
 	return 0

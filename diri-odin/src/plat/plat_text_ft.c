@@ -46,7 +46,7 @@ static FT_Library g_ft;
 static int32_t g_emoji = -2; // -2: not looked for, -1: none
 static char g_term_font[256] = {0};
 static char g_code_font[256] = {0};
-static char g_ui_font_override[256] = {0};
+static char g_ui_font_override[256] = {0}; // may hold a second family for titles, after a ";" (style 11)
 static plat_mutex g_mu = PLAT_MUTEX_INIT; // FreeType faces belong to one thread at a time
 
 static int32_t face_add(FcPattern *p, int32_t style) {
@@ -59,7 +59,7 @@ static int32_t face_add(FcPattern *p, int32_t style) {
     FcPatternGetBool(p, FC_VARIABLE, 0, &variable);
     FcPatternGetInteger(p, FC_WEIGHT, 0, &weight);
     FcPatternGetInteger(p, FC_SLANT, 0, &slant);
-    bool embolden = (style == 2 || style == 5 || style == 8) && weight < FC_WEIGHT_MEDIUM && !variable && !color;
+    bool embolden = (style == 2 || style == 5 || style == 8 || style == 11) && weight < FC_WEIGHT_MEDIUM && !variable && !color;
     bool slanted = (style == 4 || style == 5 || style == 7) && slant == FC_SLANT_ROMAN && !color;
     for (int32_t i = 0; i < g_face_n; i++) {
         Face *f = &g_faces[i];
@@ -108,7 +108,12 @@ static FcPattern *style_pattern(int32_t style) {
         FcPatternAddString(p, FC_FAMILY, (const FcChar8 *)"serif");
     } else {
         if (g_ui_font_override[0]) {
-            FcPatternAddString(p, FC_FAMILY, (const FcChar8 *)g_ui_font_override);
+            char own[256];
+            snprintf(own, sizeof own, "%s", g_ui_font_override);
+            char *title = strchr(own, ';');
+            if (title) *title++ = 0;
+            if (style == 11 && title && *title) FcPatternAddString(p, FC_FAMILY, (const FcChar8 *)title);
+            FcPatternAddString(p, FC_FAMILY, (const FcChar8 *)own);
             if (strcasecmp(g_ui_font_override, "Lucida Grande") == 0) {
                 FcPatternAddString(p, FC_FAMILY, (const FcChar8 *)"Lucida Sans Unicode");
                 FcPatternAddString(p, FC_FAMILY, (const FcChar8 *)"DejaVu Sans");
@@ -126,7 +131,7 @@ static FcPattern *style_pattern(int32_t style) {
         for (size_t i = 0; i < sizeof known / sizeof known[0]; i++) FcPatternAddString(p, FC_FAMILY, (const FcChar8 *)known[i]);
         FcPatternAddString(p, FC_FAMILY, (const FcChar8 *)"sans-serif");
     }
-    int weight = style == 8 ? FC_WEIGHT_BOLD : style == 1 ? FC_WEIGHT_MEDIUM : style == 2 || style == 5 ? FC_WEIGHT_DEMIBOLD : FC_WEIGHT_REGULAR;
+    int weight = style == 8 || style == 11 ? FC_WEIGHT_BOLD : style == 1 ? FC_WEIGHT_MEDIUM : style == 2 || style == 5 ? FC_WEIGHT_DEMIBOLD : FC_WEIGHT_REGULAR;
     FcPatternAddInteger(p, FC_WEIGHT, weight);
     FcPatternAddInteger(p, FC_SLANT, style == 4 || style == 5 || style == 7 ? FC_SLANT_ITALIC : FC_SLANT_ROMAN);
     FcPatternAddBool(p, FC_SCALABLE, FcTrue);
@@ -150,7 +155,7 @@ void txt_warm(void) {
 }
 
 static Style *style_get(int32_t style) {
-    if (style < 0 || style >= 11) style = 0;
+    if (style < 0 || style >= 12) style = 0;
     Style *s = &g_styles[style];
     if (s->ready) return s;
     start();
@@ -399,7 +404,7 @@ bool txt_set_ui_font(const char *family) {
         return false;
     }
     snprintf(g_ui_font_override, sizeof(g_ui_font_override), "%s", next);
-    static const int32_t ui_styles[] = {0, 1, 2, 4, 5, 8, 9};
+    static const int32_t ui_styles[] = {0, 1, 2, 4, 5, 8, 9, 11};
     for (size_t i = 0; i < sizeof(ui_styles) / sizeof(ui_styles[0]); i++) {
         Style *s = &g_styles[ui_styles[i]];
         if (s->rest) { FcFontSetDestroy(s->rest); s->rest = NULL; }

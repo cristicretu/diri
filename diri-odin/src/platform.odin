@@ -121,6 +121,7 @@ Font_Style :: enum i32 {
 	Bold        = 8,
 	Tabular     = 9,
 	Terminal    = 10,
+	Title       = 11, // a window's title: bold, in the skin's own title family if it has one
 }
 
 Cursor_Kind :: enum i32 {

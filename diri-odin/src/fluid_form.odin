@@ -600,6 +600,10 @@ FF_SEL_DARK :: Color{0.28, 0.56, 0.98, 0.36}
 FF_SEL_LIGHT :: Color{0.20, 0.50, 0.96, 0.24}
 
 ff_field_box :: proc(dl: ^Draw_List, r: Rect, focused, hov: bool, th: ^Theme, radius: f32 = 10) {
+	if theme_skin(th).input_style == .Luna_Box {
+		luna_draw_field(dl, r, focused)
+		return
+	}
 	draw_rect(dl, r, surface_color(th, th.dark ? 1 : 2), radius, focused ? th.border_strong : hov ? th.border_strong : th.border, 1)
 }
 

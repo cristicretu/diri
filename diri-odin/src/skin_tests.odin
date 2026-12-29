@@ -137,6 +137,101 @@ test_skin_specs_complete :: proc(t: ^testing.T) {
 	testing.expect_value(t, th_b05.text, rgba_hex(0x001500))
 	p_b05 := blades_panel_theme(&th_b05)
 	testing.expect_value(t, p_b05.text, rgba_hex(0xFFFFFF))
+
+	c01 := skin_spec(.Cobalt_01)
+	testing.expect_value(t, c01.name, "Cobalt 01")
+	testing.expect_value(t, c01.chrome_material, Skin_Surface_Material.Luna)
+	testing.expect_value(t, c01.button_style, Skin_Button_Style.Luna_Push)
+	testing.expect_value(t, c01.input_style, Skin_Input_Style.Luna_Box)
+	testing.expect_value(t, c01.scrollbar_style, Skin_Scrollbar_Style.Luna_Track)
+	testing.expect_value(t, c01.progress_style, Skin_Progress_Style.Luna_Blocks)
+	testing.expect_value(t, c01.traffic_style, Skin_Traffic_Style.Luna_Caption)
+	testing.expect_value(t, c01.caption_bar_h, f32(30.0))
+	th_c01 := theme_dark()
+	skin_apply_theme(&th_c01, .Cobalt_01)
+	testing.expect(t, !th_c01.dark)
+	testing.expect_value(t, th_c01.surfaces[0], rgba_hex(0xECE9D8))
+	testing.expect(t, skin_is_opaque(&th_c01))
+	testing.expect(t, skin_has_progress_bar(&th_c01))
+}
+
+// The three buttons stand in the caption with close outermost: at the left on a Mac, at the right elsewhere.
+@(test)
+test_cobalt_caption_buttons_side :: proc(t: ^testing.T) {
+	sync.mutex_lock(&g_dterm_test_mu)
+	defer sync.mutex_unlock(&g_dterm_test_mu)
+	saved := g_app.skin
+	defer {g_app.skin = saved; themes_bump()}
+	g_app.skin = .Cobalt_01
+	themes_bump()
+	for w in ([]f32{700, 1280, 2560}) {
+		mini, maxi, close := skin_caption_btn_rects(w)
+		if chrome_mac() {
+			testing.expect(t, close.x >= 0 && close.x + close.w <= mini.x && mini.x + mini.w <= maxi.x && maxi.x + maxi.w < w * 0.5)
+		} else {
+			testing.expect(t, mini.x > w * 0.5 && mini.x + mini.w <= maxi.x && maxi.x + maxi.w <= close.x && close.x + close.w <= w)
+		}
+		for r in ([]Rect{mini, maxi, close}) do testing.expect(t, r.w == r.h && r.y >= 0 && r.y + r.h <= skin_caption_bar_h())
+	}
+}
+
+// The New row spans what the boxes under it do: New, the clock and the filter, 4 pt apart, the last
+// one ending at the boxes' edge with its icon still over the chevrons.
+@(test)
+test_cobalt_new_row_ends_with_the_boxes :: proc(t: ^testing.T) {
+	sync.mutex_lock(&g_dterm_test_mu)
+	defer sync.mutex_unlock(&g_dterm_test_mu)
+	saved := g_app.skin
+	defer {g_app.skin = saved; themes_bump()}
+	row := Rect{15, 111.5, 220, 28}
+	usual := Rect{row.x + row.w - SBG_SLOT_DOT_INSET - SBG_SCOPE_BTN * 0.5, 113.5, SBG_SCOPE_BTN, SBG_SCOPE_BTN}
+	g_app.skin = .Default
+	themes_bump()
+	testing.expect_value(t, skin_sidebar_filter_rect(usual), usual)
+
+	g_app.skin = .Cobalt_01
+	themes_bump()
+	th := theme_dark()
+	skin_apply_theme(&th, .Cobalt_01)
+	box := skin_sidebar_control_rect(row, &th)
+	filter := skin_sidebar_filter_rect(usual)
+	testing.expect_value(t, filter.x + filter.w, box.x + box.w)
+	testing.expect_value(t, filter.x + filter.w * 0.5, usual.x + usual.w * 0.5)
+	clock := sched_button_rect_for(filter, true)
+	testing.expect_value(t, clock.x + clock.w + 4, filter.x)
+	for next in ([]Rect{filter, clock}) {
+		new_btn := skin_sidebar_control_rect(Rect{row.x, usual.y, next.x - row.x - 4, usual.h}, &th, last = false)
+		testing.expect_value(t, new_btn.x, box.x)
+		testing.expect(t, next.x - (new_btn.x + new_btn.w) >= 4 && next.x - (new_btn.x + new_btn.w) <= 5)
+		testing.expect_value(t, new_btn.y, next.y)
+	}
+}
+
+// A card over the footer stands clear of it, as wide as the boxes; other skins keep it on the footer.
+@(test)
+test_cobalt_footer_card_is_a_box :: proc(t: ^testing.T) {
+	sync.mutex_lock(&g_dterm_test_mu)
+	defer sync.mutex_unlock(&g_dterm_test_mu)
+	saved := g_app.skin
+	defer {g_app.skin = saved; themes_bump()}
+	at := Rect{16, 600, 236, 60}
+	g_app.skin = .Default
+	themes_bump()
+	testing.expect_value(t, skin_sidebar_note_rect(at), at)
+	testing.expect_value(t, skin_sidebar_note_gap(), f32(0))
+
+	g_app.skin = .Cobalt_01
+	themes_bump()
+	th := theme_dark()
+	skin_apply_theme(&th, .Cobalt_01)
+	card, box := skin_sidebar_note_rect(at), skin_sidebar_control_rect(at, &th)
+	testing.expect(t, card.x == box.x && card.w == box.w)
+	testing.expect_value(t, card.y + card.h + skin_sidebar_note_gap(), at.y + at.h)
+	testing.expect(t, skin_sidebar_note_gap() >= 10)
+
+	// The page's name in a search window's field is inside the field's edge, level with the words.
+	words := skin_palette_input_rect(Rect{0, 0, 480, 300})
+	testing.expect_value(t, words.y + words.h * 0.5, f32(12 + 26 * 0.5)) // the field: main.odin, ID_CMD_MENU
 }
 
 @(test)
@@ -159,6 +254,10 @@ test_skin_parse_name :: proc(t: ^testing.T) {
 	testing.expect(t, ok7 && id7 == .Linen_06)
 	id8, ok8 := skin_parse_name("blades-05")
 	testing.expect(t, ok8 && id8 == .Blades_05)
+	for name in ([]string{"cobalt-01", "cobalt", "xp", "luna"}) {
+		got, known := skin_parse_name(name)
+		testing.expectf(t, known && got == .Cobalt_01, "%s", name)
+	}
 	_, ok9 := skin_parse_name("nonexistent-skin")
 	testing.expect(t, !ok9)
 }
@@ -229,14 +328,15 @@ test_skin_settings_appearance_select :: proc(t: ^testing.T) {
 	g_app.skin_plugin_len = 0
 	opts: [SETTINGS_SELECT_MAX]string
 	n, cur := settings_select_options(.Skin, .EN, &opts)
-	testing.expect(t, n >= 6, "must list all 6 built-in skins")
+	testing.expect(t, n >= 7, "must list all 7 built-in skins")
 	testing.expect_value(t, cur, 0)
 	testing.expect_value(t, opts[0], "Default")
 	testing.expect_value(t, opts[1], "Pinstripe 02")
 	testing.expect_value(t, opts[2], "Classic 95")
-	testing.expect_value(t, opts[3], "Glass 09")
-	testing.expect_value(t, opts[4], "Linen 06")
-	testing.expect_value(t, opts[5], "Blades 05")
+	testing.expect_value(t, opts[3], "Cobalt 01")
+	testing.expect_value(t, opts[4], "Glass 09")
+	testing.expect_value(t, opts[5], "Linen 06")
+	testing.expect_value(t, opts[6], "Blades 05")
 
 	apply_settings_select(&g_app, .Skin, 1) // Pinstripe 02
 	testing.expect_value(t, g_app.skin, Skin_Id.Mac_OS_X_Aqua)
@@ -251,23 +351,28 @@ test_skin_settings_appearance_select :: proc(t: ^testing.T) {
 	testing.expect(t, skin_is_opaque(&th_c95))
 
 	// Switching live to Glass 09 keeps real translucent glass alive.
-	apply_settings_select(&g_app, .Skin, 3) // Glass 09
+	apply_settings_select(&g_app, .Skin, 4) // Glass 09
 	testing.expect_value(t, g_app.skin, Skin_Id.Windows_7_Aero)
 	th_aero := theme_current(&g_app)
 	testing.expect_value(t, th_aero.skin, Skin_Id.Windows_7_Aero)
 	testing.expect(t, !skin_is_opaque(&th_aero))
 
-	apply_settings_select(&g_app, .Skin, 4) // Linen 06
+	apply_settings_select(&g_app, .Skin, 5) // Linen 06
 	testing.expect_value(t, g_app.skin, Skin_Id.Linen_06)
 	th_l06 := theme_current(&g_app)
 	testing.expect_value(t, th_l06.skin, Skin_Id.Linen_06)
 	testing.expect(t, skin_is_opaque(&th_l06))
 
-	apply_settings_select(&g_app, .Skin, 5) // Blades 05
+	apply_settings_select(&g_app, .Skin, 6) // Blades 05
 	testing.expect_value(t, g_app.skin, Skin_Id.Blades_05)
 	th_b05 := theme_current(&g_app)
 	testing.expect_value(t, th_b05.skin, Skin_Id.Blades_05)
 	testing.expect(t, skin_is_opaque(&th_b05))
+
+	apply_settings_select(&g_app, .Skin, 3) // Cobalt 01
+	testing.expect_value(t, g_app.skin, Skin_Id.Cobalt_01)
+	th_c01 := theme_current(&g_app)
+	testing.expect_value(t, th_c01.skin, Skin_Id.Cobalt_01)
 
 	// Switching back to Default must always stick and restore Default theme/skin.
 	apply_settings_select(&g_app, .Skin, 0)
@@ -344,7 +449,11 @@ test_skin_aqua_visual_captures :: proc(t: ^testing.T) {
 		themes_bump()
 	}
 
-	testing.expect(t, diri_os_headless_init(2.0, 1.0), "headless Metal init")
+	// DIRI_SKIN=<name> draws the same screens in another skin, DIRI_SKIN_1X=1 a pixel to the point.
+	skin, other := skin_from_env()
+	if !other do skin = .Mac_OS_X_Aqua
+	one_x := os.get_env("DIRI_SKIN_1X", context.temp_allocator) == "1"
+	testing.expect(t, diri_os_headless_init(one_x ? 1.0 : 2.0, 1.0), "headless Metal init")
 	g_app.onboarding_completed = true
 	g_app.onboarding.active = false
 	g_app.sidebar_open = true
@@ -448,8 +557,9 @@ test_skin_aqua_visual_captures :: proc(t: ^testing.T) {
 	render_to(t, png_dir, "before_default_chat.png", quads, qcap, 120, 248)
 
 	// 2. After: Mac OS X Aqua active working chat (with sidebar row hover at y=248!)
-	g_app.skin = .Mac_OS_X_Aqua
-	diri_os_set_ui_font("Lucida Grande")
+	g_app.skin = skin
+	if skin == .Blades_05 do skin_ensure_blades_fonts()
+	diri_os_set_ui_font(strings.clone_to_cstring(skin_font_families(skin_spec(skin)), context.temp_allocator))
 	themes_bump()
 	render_to(t, png_dir, "aqua_chat_working.png", quads, qcap, 120, 248)
 

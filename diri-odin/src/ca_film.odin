@@ -153,7 +153,7 @@ films_finish :: proc(main: ^Draw_List, can_host: bool) {
 		}
 		seen := f.r
 		clip, fade := quad_clip(&main.quads[f.q1 - 1]), quad_fade(&main.quads[f.q1 - 1])
-		if f.kind == .Bar && f.bar.style == .Classic_Blocks do clip = quad_clip(&main.quads[f.q0]) // its blocks have a clip of their own
+		if f.kind == .Bar && (f.bar.style == .Classic_Blocks || f.bar.style == .Luna_Blocks) do clip = quad_clip(&main.quads[f.q0]) // its blocks have a clip of their own
 		if clip[2] > 0 && clip[3] > 0 do seen = rect_intersect(seen, Rect{clip[0], clip[1], clip[2], clip[3]})
 		white := Color{1, 1, 1, 1}
 		if !can_host || ODIN_OS != .Darwin || f.q1 - f.q0 > FILM_QUADS_MAX || !ca_uncovered(main, seen, f.q1, &white) || white != {1, 1, 1, 1} {
