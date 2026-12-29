@@ -642,7 +642,7 @@ final class ChatController: UIViewController, UIScrollViewDelegate {
     }
 
     private func placePicker() {
-        composer.picker.view.place(over: view.convert(composer.frame, from: dock), top: view.safeAreaInsets.top + Odin.pt(8))
+        composer.picker.place(over: view.convert(composer.frame, from: dock), top: view.safeAreaInsets.top + Odin.pt(8))
     }
 
     // MARK: - Model

@@ -80,6 +80,9 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
         field.textContainerInset = .zero
         field.textContainer.lineFragmentPadding = 0
         field.showsVerticalScrollIndicator = false
+        // The grey words iOS guesses are marked text: they would look like a
+        // word being composed, close the picker, and could be sent unaccepted.
+        field.inlinePredictionType = .no
         field.delegate = self
         field.onReturn = { [weak self] mode in
             self?.submit(mode)

@@ -234,6 +234,31 @@ final class CompletionPickerTests: XCTestCase {
         XCTAssertTrue(picker.isOpen, "to try again")
     }
 
+    func testStaysClosedWithoutRoomForARow() async {
+        let field = CGRect(x: 15, y: 500, width: 360, height: 94)
+        // As a page does: the list asks to be placed when it opens or closes.
+        var top: CGFloat = 0
+        picker.onLayout = { [unowned self] in picker.place(over: field, top: top) }
+        type("/re")
+        await wait("open") { self.picker.isOpen }
+        let row = picker.view.frame.height / 2
+
+        top = 500 - row
+        picker.place(over: field, top: top)
+        XCTAssertFalse(picker.isOpen, "less than a row is left over the field")
+        XCTAssertFalse(picker.view.isUserInteractionEnabled)
+        picker.press(.choose)
+        XCTAssertEqual(text, "/re", "nothing is chosen unseen")
+        type("/rev")
+        XCTAssertFalse(picker.isOpen)
+
+        top = 0
+        picker.place(over: field, top: top)
+        XCTAssertTrue(picker.isOpen, "back once there is room")
+        XCTAssertEqual(picker.view.items.map(\.title), ["/review"])
+        XCTAssertGreaterThan(picker.view.frame.height, 44)
+    }
+
     func testAnotherAgentHasItsOwnList() async {
         type("/re")
         await wait("open") { self.picker.isOpen }

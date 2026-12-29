@@ -224,7 +224,7 @@ final class NewController: UIViewController {
     }
 
     private func placePicker() {
-        composer.picker.view.place(over: composer.frame, top: view.safeAreaInsets.top + Odin.pt(8))
+        composer.picker.place(over: composer.frame, top: view.safeAreaInsets.top + Odin.pt(8))
     }
 
     private func permissionMenu() -> UIMenu {

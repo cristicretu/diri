@@ -36,6 +36,9 @@ final class CompletionPicker {
     }
 
     private(set) var isOpen = false
+    /// Whether a whole row fits over the field: on its side, a phone's keyboard
+    /// can leave less than that.
+    private var hasRoom = true
     var isExpanding: Bool { expanding != nil }
 
     private var text = ""
@@ -64,6 +67,16 @@ final class CompletionPicker {
         if found?.range.location != dismissed { dismissed = nil }
         stopExpanding()
         if found != nil, opens || list == nil { refresh() }
+        show()
+    }
+
+    /// Puts the list over `field`, no higher than `top`. Without room for a
+    /// row it closes, so no key chooses from a list nobody can see.
+    func place(over field: CGRect, top: CGFloat) {
+        view.place(over: field, top: top)
+        let fits = CompletionList.fits(over: field, top: top)
+        guard fits != hasRoom else { return }
+        hasRoom = fits
         show()
     }
 
@@ -105,7 +118,7 @@ final class CompletionPicker {
 
     private func show() {
         var items: [CompletionItem] = []
-        if let trigger, let list, dismissed == nil { items = CompletionItem.matching(trigger, in: list) }
+        if hasRoom, let trigger, let list, dismissed == nil { items = CompletionItem.matching(trigger, in: list) }
         let wasOpen = isOpen
         isOpen = !items.isEmpty
         // On the way out it keeps its rows while it fades.
@@ -226,10 +239,14 @@ final class CompletionList: UIView, UITableViewDataSource, UITableViewDelegate {
         }
     }
 
+    private static func floor(_ field: CGRect) -> CGFloat { field.minY - Odin.pt(6) }
+
+    static func fits(over field: CGRect, top: CGFloat) -> Bool { floor(field) - top >= row + inset * 2 }
+
     /// Over `field`, no higher than `top`. Half a row shows there are more.
     func place(over field: CGRect, top: CGFloat) {
         let rows = items.count > 4 ? 4.5 : CGFloat(items.count)
-        let floor = field.minY - Odin.pt(6)
+        let floor = Self.floor(field)
         let height = max(0, min(rows * Self.row + Self.inset * 2, floor - top))
         frame = CGRect(x: field.minX, y: floor - height, width: field.width, height: height)
         layoutIfNeeded()
