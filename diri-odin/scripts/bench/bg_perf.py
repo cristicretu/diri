@@ -477,7 +477,9 @@ def main():
             missed = {k for k, *_ in failures}
             print(f"\nMeasuring again: {', '.join(sorted(missed))}", flush=True)
             time.sleep(5)
-            a.cases = ",".join(sorted({k.split(".")[0] for k in missed}))
+            # Startup first, as in the whole run: the first process in a fresh folder compiles the software
+            # driver's shaders, which alone takes it from 48 to 77 MB on Linux. Later ones read them back.
+            a.cases = ",".join(["startup"] + sorted({k.split(".")[0] for k in missed} - {"startup"}))
             results = run_suite(a)
             failures = [f for f in check_budgets(results, a.budgets, ci=True) if f[0] in missed]
             failures += [(k, "not measured", "", "") for k in missed - set(flatten(results))]

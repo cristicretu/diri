@@ -759,6 +759,7 @@ static DiriMetrics g_metrics;
 static DiriVoidFn g_first_cb, g_quit_fn;
 static void *g_first_ctx;
 static int32_t g_wakes_render, g_wakes_after;
+static double anims_rest(double now);
 static int32_t g_timer_fires; // timed wakes that came due (headless live counts, as platform_macos.m's hl_wake(1))
 
 // Tests: only this thread's requests count, as the others belong to tests running beside it.
@@ -1063,6 +1064,8 @@ bool plat_tick(double *wait_ms) {
     }
     if (g_render_at && (wait < 0 || g_render_at - now < wait)) wait = g_render_at - now;
     if (g_pump_at && (wait < 0 || g_pump_at - now < wait)) wait = g_pump_at - now;
+    double rest = anims_rest(now);
+    if (rest >= 0 && (wait < 0 || rest < wait)) wait = rest;
     if (wait >= 0 && wait < 0.5) wait = 0.5;
     if (due && !g_shown) { // nobody sees it, but alerts and the badge still come from the frame
         double left = g_last_frame_ms + 200 - now;
@@ -1216,6 +1219,8 @@ bool diri_os_headless_init(float scale, float zoom) {
 }
 
 void diri_os_headless_images_async(void) { g_inline_images = false; }
+bool plat_images_now(void) { return g_inline_images; }
+bool plat_has_gfx(void) { return g_gfx; }
 DiriQuad *diri_os_headless_quad_buf(int32_t *cap) { if (cap) *cap = PLAT_MAX_QUADS; return g_quads; }
 void diri_os_headless_frame_tick(void) { g_serial++; }
 void diri_os_headless_keep_alpha(bool on) { g_keep_alpha = on; }
@@ -1307,6 +1312,14 @@ static uint8_t *file_read(const char *path, size_t *len) {
     fclose(f);
     *len = b ? (size_t)n : 0;
     return b;
+}
+
+uint8_t *plat_image_read(const char *path, int32_t *w, int32_t *h) {
+    size_t len = 0;
+    int c;
+    uint8_t *d = file_read(path, &len), *px = d ? stbi_load_from_memory(d, (int)len, w, h, &c, 4) : NULL;
+    free(d);
+    return px;
 }
 
 uint8_t *plat_png(const uint8_t *rgba, int32_t w, int32_t h, int32_t *len) {
@@ -1533,15 +1546,19 @@ static void image_decode(void *ctx) {
     ImageSlot *s = ctx;
     uint8_t *data = NULL;
     size_t len = 0;
+    int w = 0, h = 0, c;
+    uint8_t *px = NULL;
+#ifndef _WIN32
+    if (plat_is_video(s->url)) px = plat_video_poster(s->url, &w, &h);
+    else
+#endif
     if (strncmp(s->url, "http://", 7) == 0 || strncmp(s->url, "https://", 8) == 0) {
         int32_t n = plat_http_get(s->url, &data);
         len = n > 0 ? (size_t)n : 0;
     } else {
         data = file_read(strncmp(s->url, "file://", 7) == 0 ? s->url + 7 : s->url, &len);
     }
-    if (!data || !len) { free(data); return; }
-    int w = 0, h = 0, c;
-    uint8_t *px = stbi_load_from_memory(data, (int)len, &w, &h, &c, 4);
+    if (data && len) px = stbi_load_from_memory(data, (int)len, &w, &h, &c, 4);
     free(data);
     if (!px) return;
     s->w = (float)w;
@@ -1616,10 +1633,216 @@ int32_t diri_os_image_slot(const char *url, float *w, float *h, float *u0, float
     return 1;
 }
 
+// ── Animated GIFs (whats_new.odin, media_paths.odin) ─────────────────────────
+// A GIF keeps the place diri_os_image_slot gave its first frame; each later frame is decoded at that size
+// in the background and written over it. One decode per image at a time: a slow one skips frames rather
+// than queueing them. Only the frame at hand is in memory, never all of them, and that goes a few seconds
+// after the last was asked for.
+
+#define ANIMS 32
+#define ANIM_FRAMES 600
+#define ANIM_IDLE_MS 5000
+typedef struct {
+    stbi__context s;
+    stbi__gif g;
+    uint8_t *data, *last, *before; // the file; the two frames before the next, when it takes one back
+    size_t len;
+    bool takes_back;
+    int32_t at; // the frame in g.out, or -1
+} GifWalk;
+typedef struct {
+    char path[512];
+    int32_t state; // 0 free, 1 being read, 2 ready
+    int32_t count; // frames; 1: a still
+    float *delays; // ms
+    GifWalk *walk; // the job's while busy
+    int32_t shown;
+    bool busy;
+    double used_ms;
+    uint32_t used_frame;
+    int32_t want, pw, ph; // the job: this frame, at this size
+    uint8_t *px;
+} Anim;
+static Anim g_anim[ANIMS];
+static bool g_anim_walks; // one of them holds a file
+
+static void walk_rewind(GifWalk *k) {
+    free(k->g.out);
+    free(k->g.background);
+    free(k->g.history);
+    memset(&k->g, 0, sizeof k->g);
+    stbi__start_mem(&k->s, k->data, (int)k->len);
+    k->at = -1;
+}
+static void walk_free(GifWalk *k) {
+    if (!k) return;
+    walk_rewind(k);
+    free(k->last);
+    free(k->before);
+    free(k->data);
+    free(k);
+}
+
+// Its frames' delays from the blocks of the file, without decoding a pixel. The number of frames.
+static int32_t gif_scan(const uint8_t *d, size_t n, float *delays, bool *takes_back) {
+    if (n < 13 || memcmp(d, "GIF8", 4) != 0) return 0;
+    size_t at = 13 + (d[10] & 0x80 ? 3u << ((d[10] & 7) + 1) : 0);
+    int32_t count = 0;
+    float delay = 100;
+    while (at < n && count < ANIM_FRAMES) {
+        uint8_t kind = d[at++];
+        if (kind == 0x21 && at + 6 < n) {
+            if (d[at] == 0xF9 && d[at + 1] == 4) {
+                float ms = (float)le(d + at + 3, 2) * 10;
+                delay = ms <= 10 ? 100 : ms; // browsers draw 0 and 10 ms frames at 100 ms; so does this
+                *takes_back |= (d[at + 2] >> 2 & 7) == 3;
+            }
+            at++;
+        } else if (kind == 0x2C && at + 10 < n) {
+            at += 9 + (d[at + 8] & 0x80 ? 3u << ((d[at + 8] & 7) + 1) : 0) + 1;
+            delays[count++] = delay;
+            delay = 100;
+        } else break;
+        while (at < n && d[at]) at += d[at] + 1u;
+        at++;
+    }
+    return count;
+}
+
+static void anim_read(void *ctx) {
+    Anim *a = ctx;
+    size_t len = 0;
+    uint8_t *d = file_read(a->path, &len);
+    float delays[ANIM_FRAMES];
+    bool takes_back = false;
+    int32_t n = d ? gif_scan(d, len, delays, &takes_back) : 0;
+    a->count = n > 1 ? n : 1;
+    if (n > 1 && (a->delays = malloc((size_t)n * sizeof(float)))) memcpy(a->delays, delays, (size_t)n * sizeof(float));
+    else a->count = 1;
+    free(d);
+}
+static void anim_read_done(void *ctx) {
+    Anim *a = ctx;
+    a->state = 2;
+    diri_os_request_render();
+}
+
+static void anim_decode(void *ctx) {
+    Anim *a = ctx;
+    if (!a->walk) {
+        GifWalk *k = calloc(1, sizeof *k);
+        float delays[ANIM_FRAMES];
+        if (!k) return;
+        if (!(k->data = file_read(a->path, &k->len)) || gif_scan(k->data, k->len, delays, &k->takes_back) < 2) { free(k->data); free(k); return; }
+        k->at = -1;
+        walk_rewind(k);
+        a->walk = k;
+    }
+    GifWalk *k = a->walk;
+    if (a->want < k->at) walk_rewind(k);
+    while (k->at < a->want) {
+        int c;
+        uint8_t *px = stbi__gif_load_next(&k->s, &k->g, &c, 4, k->takes_back && k->at >= 1 ? k->before : NULL);
+        if (!px || px == (uint8_t *)&k->s) { walk_rewind(k); return; } // cut short
+        k->at++;
+        if (!k->takes_back) continue;
+        size_t size = (size_t)k->g.w * (size_t)k->g.h * 4;
+        uint8_t *t = k->before ? k->before : malloc(size);
+        if (!t) { walk_rewind(k); return; }
+        k->before = k->last;
+        k->last = t;
+        memcpy(t, px, size);
+    }
+    a->px = a->pw == k->g.w && a->ph == k->g.h ? malloc((size_t)a->pw * (size_t)a->ph * 4) : plat_resize_rgba(k->g.out, k->g.w, k->g.h, a->pw, a->ph);
+    if (a->px && a->pw == k->g.w && a->ph == k->g.h) memcpy(a->px, k->g.out, (size_t)a->pw * (size_t)a->ph * 4);
+}
+static void anim_decode_done(void *ctx) {
+    Anim *a = ctx;
+    a->busy = false;
+    g_anim_walks |= a->walk != NULL;
+    // Still the same picture at the same size; it may have moved in the atlas meanwhile.
+    for (int i = 0; a->px && i < 64; i++) {
+        ImageSlot *s = &g_images[i];
+        if (s->state != 2 || s->pw != a->pw || s->ph != a->ph || strcmp(s->url, a->path) != 0) continue;
+        gfx_upload(1, (int32_t)lroundf(s->uv[0] * PLAT_IMG_ATLAS), (int32_t)lroundf(s->uv[1] * PLAT_IMG_ATLAS), s->pw, s->ph, a->px);
+        free(s->px);
+        s->px = a->px;
+        a->px = NULL;
+        diri_os_request_render();
+        break;
+    }
+    a->shown = a->want; // a frame that can't be read isn't tried again until its turn comes round
+    free(a->px);
+    a->px = NULL;
+}
+
+static Anim *anim_of(const char *path, bool make) {
+    Anim *old = NULL;
+    double now = plat_now_ms();
+    for (int i = 0; i < ANIMS; i++) {
+        Anim *a = &g_anim[i];
+        if (a->state && strcmp(a->path, path) == 0) { a->used_ms = now; a->used_frame = g_serial; return a; }
+        // Not one that is in view: it would be asked for again, and take the next one's place in turn.
+        if (a->state && g_serial - a->used_frame < 2) continue;
+        if (a->state != 1 && !a->busy && (!old || a->used_ms < old->used_ms)) old = a;
+    }
+    if (!make || !old || strlen(path) >= sizeof old->path) return NULL;
+    walk_free(old->walk);
+    free(old->delays);
+    *old = (Anim){.state = 1, .used_ms = now, .used_frame = g_serial};
+    strcpy(old->path, path);
+    if (g_inline_images) { anim_read(old); anim_read_done(old); }
+    else diri_os_dispatch_async_bg(anim_read, anim_read_done, old);
+    return old;
+}
+
+// How long until files nobody has asked for lately can go: -1 when none is held. Lets them go when due.
+static double anims_rest(double now) {
+    if (!g_anim_walks) return -1;
+    double wait = -1;
+    for (int i = 0; i < ANIMS; i++) {
+        Anim *a = &g_anim[i];
+        if (!a->walk && !a->busy) continue;
+        double left = a->used_ms + ANIM_IDLE_MS - now;
+        if (left <= 0 && !a->busy) { walk_free(a->walk); a->walk = NULL; continue; }
+        if (left < 100) left = 100;
+        if (wait < 0 || left < wait) wait = left;
+    }
+    g_anim_walks = wait >= 0;
+    return wait;
+}
+
+int32_t diri_os_image_frames(const char *path, float *delays, int32_t cap) {
+    if (!path || !path[0]) return 0;
+    Anim *a = anim_of(path, true);
+    if (!a) return 1;
+    if (a->state != 2) return 0;
+    for (int32_t i = 0; delays && a->delays && i < cap && i < a->count; i++) delays[i] = a->delays[i];
+    return a->count;
+}
+
+int32_t diri_os_image_show_frame(const char *path, int32_t idx) {
+    if (!path || !path[0]) return -1;
+    Anim *a = anim_of(path, false);
+    if (!a || a->state != 2 || a->count < 2) return 0;
+    idx = ((idx % a->count) + a->count) % a->count;
+    if (idx == a->shown || a->busy) return a->shown;
+    ImageSlot *s = NULL;
+    for (int i = 0; i < 64 && !s; i++) if (g_images[i].state == 2 && strcmp(g_images[i].url, path) == 0) s = &g_images[i];
+    if (!s) return a->shown;
+    a->want = idx;
+    a->pw = s->pw;
+    a->ph = s->ph;
+    a->busy = true;
+    if (g_inline_images) { anim_decode(a); anim_decode_done(a); }
+    else diri_os_dispatch_async_bg(anim_decode, anim_decode_done, a);
+    return a->shown;
+}
+
 // ── Clipboard, dropped and picked files ──────────────────────────────────────
 
 static bool g_private_clip;
-static char *g_private_text;
+static char *g_private_text, *g_private_file; // the file of a picture copied
 static uint64_t g_private_revision;
 
 int64_t diri_os_clipboard_change(void) {
@@ -1627,7 +1850,12 @@ int64_t diri_os_clipboard_change(void) {
 }
 
 void plat_clip_private(bool on) { g_private_clip = on; }
-void diri_os_clipboard_use_private(bool on) { g_private_clip = on; free(g_private_text); g_private_text = NULL; }
+static void private_clear(void) {
+    free(g_private_text);
+    free(g_private_file);
+    g_private_text = g_private_file = NULL;
+}
+void diri_os_clipboard_use_private(bool on) { g_private_clip = on; private_clear(); }
 
 static char *clip_text(int32_t *len) {
     if (!g_private_clip && g_window_loop) return win_clip_get(len);
@@ -1639,7 +1867,7 @@ void diri_os_clipboard_set(const char *s, int32_t len) {
     if (!s || len < 0) return;
     if (!g_private_clip && g_window_loop) { win_clip_set(s, len); return; }
     g_private_revision++;
-    free(g_private_text);
+    private_clear();
     g_private_text = malloc((size_t)len + 1);
     memcpy(g_private_text, s, (size_t)len);
     g_private_text[len] = 0;
@@ -1663,12 +1891,24 @@ int32_t diri_os_clipboard_get(char *out, int32_t cap) {
     return n;
 }
 
-bool diri_os_clipboard_has_content(void) { return diri_os_clipboard_text_len() > 0; }
+bool diri_os_clipboard_has_content(void) { return g_private_file || diri_os_clipboard_text_len() > 0; }
 
 static int64_t wall_ms(void) { struct timespec t; timespec_get(&t, TIME_UTC); return (int64_t)t.tv_sec * 1000 + t.tv_nsec / 1000000; }
 
+#ifndef _WIN32
+bool plat_clip_picture(uint8_t *png, int32_t len, const char *path) {
+    if (!g_private_clip && g_window_loop) { win_clip_picture(png, len, path); return true; }
+    free(png);
+    g_private_revision++;
+    private_clear();
+    if (path) g_private_file = strdup(path);
+    return true;
+}
+#endif
+
 int32_t diri_os_clipboard_extract_files(const char *dir, char *out, int32_t cap) {
-    if (!out || cap <= 1 || g_private_clip || !g_window_loop) return 0;
+    if (!out || cap <= 1) return 0;
+    if (g_private_clip || !g_window_loop) return g_private_file ? (int32_t)snprintf(out, (size_t)cap, "%s", g_private_file) : 0;
     int32_t n = win_clip_files(out, cap);
     if (n > 0) return n;
     int32_t len = 0;

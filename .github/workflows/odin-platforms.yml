@@ -126,7 +126,7 @@ jobs:
         run: |
           sudo apt-get update -q
           sudo apt-get install -qy --no-install-recommends clang llvm libx11-dev libegl-dev libgles-dev libegl-mesa0 libgl1-mesa-dri \
-            libfreetype-dev libharfbuzz-dev libfontconfig-dev libsqlite3-dev xvfb openbox xdotool imagemagick xclip \
+            libfreetype-dev libharfbuzz-dev libfontconfig-dev libsqlite3-dev xvfb openbox xdotool imagemagick xclip ffmpeg \
             fonts-inter fonts-noto-color-emoji fonts-dejavu-core libglib2.0-bin gsettings-desktop-schemas dconf-gsettings-backend dbus-x11
       - name: No line that takes the compiler minutes
         run: python3 scripts/big_copies.py

@@ -75,6 +75,7 @@
           sqlite,
           curl,
           dconf,
+          ffmpeg-headless,
           git,
           glib,
           gobject-introspection,
@@ -261,6 +262,7 @@
               --suffix PATH : ${
                 lib.makeBinPath [
                   curl
+                  ffmpeg-headless # videos in a chat
                   git
                   gnutar
                   gsettings

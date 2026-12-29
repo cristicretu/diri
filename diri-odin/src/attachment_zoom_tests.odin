@@ -156,13 +156,13 @@ test_attachment_zoom_flight :: proc(t: ^testing.T) {
 	nw, nh: f32
 	q: Quad
 	seen: bool
-	when ODIN_OS == .Darwin {
+	when ODIN_OS != .Windows {
 		q, seen = zt_find(14)
 		testing.expect(t, seen, "the full-size copy is drawn (shader kind 14)")
 		testing.expect_value(t, diri_os_zoom_image(cimg, &nw, &nh), 1)
 		testing.expect(t, q.u0 < 0.001 && q.v0 < 0.001 && q.u1 > 0.999 && q.v1 > 0.999, "showing the whole image")
 	} else {
-		// Linux and Windows have no full-size texture yet (plat_stubs.c: diri_os_zoom_image is -1),
+		// Windows has no full-size texture yet (plat_stubs.c: diri_os_zoom_image is -1),
 		// so the atlas copy is what flies and fills the window, at the image's own proportions.
 		testing.expect_value(t, diri_os_zoom_image(cimg, &nw, &nh), -1)
 		u0, v0, u1, v1: f32
