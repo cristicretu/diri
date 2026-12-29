@@ -1115,7 +1115,7 @@ test_phone_usage_endpoint_loads_prices_and_reports_unpriced :: proc(t: ^testing.
 		usage_inc_reset(&g_usage_inc)
 	}
 
-	// Seed the LiteLLM price cache so usage_scan_today_with_prices loads it without hitting the network.
+	// Seed the LiteLLM price cache so the endpoint loads it without hitting the network.
 	diri_dir := fmt.tprintf("%s/.diri-odin", dir)
 	_ = os.make_directory_all(diri_dir)
 	_ = os.write_entire_file(usage_prices_cache_path(dir), transmute([]u8)string(USAGE_PRICES_FIXTURE))
@@ -1179,4 +1179,73 @@ test_phone_usage_endpoint_loads_prices_and_reports_unpriced :: proc(t: ^testing.
 		testing.expectf(t, abs(obj_f64(last, "costUsd", 0) - 3.03) < 0.001, "day cost")
 		testing.expect_value(t, json_obj_i64(last, "unpricedTokens", 0), i64(50000))
 	}
+}
+
+// The answer never waits for a slow price download, and a first list that arrives soon is used.
+@(test)
+test_phone_usage_answers_during_price_download :: proc(t: ^testing.T) {
+	sync.mutex_guard(&g_phone_test_mu)
+	dir := scratch("usage-slow")
+	defer scratch_end(dir)
+	old_home := test_home_save()
+	os.set_env("HOME", dir)
+	@(static) release: bool
+	@(static) calls: int
+	release, calls = false, 0
+	wait_done :: proc() -> bool {
+		for _ in 0 ..< 400 {
+			if !sync.atomic_load(&g_phone_usage_downloading) do return true
+			diri_sleep_ms(25)
+		}
+		return false
+	}
+	defer {
+		sync.atomic_store(&release, true)
+		testing.expect(t, wait_done())
+		g_phone_usage_fetch = usage_prices_fetch
+		g_usage_prices_last_attempt = 0
+		usage_price_table_destroy(&g_usage_prices)
+		usage_inc_reset(&g_usage_inc)
+		test_home_restore(old_home)
+	}
+	prices := usage_prices_cache_path(dir)
+	_ = os.make_directory_all(fmt.tprintf("%s/.diri-odin", dir))
+
+	testing.expect(t, wait_done()) // an earlier test's
+
+	// No list yet: the first one is waited for, so the first answer has prices.
+	g_usage_prices_last_attempt = 0
+	g_phone_usage_fetch = proc(home: string) -> bool {
+		sync.atomic_add(&calls, 1)
+		return os.write_entire_file(usage_prices_cache_path(home), transmute([]u8)string(USAGE_PRICES_FIXTURE)) == nil
+	}
+	res := phone_test_dispatch("GET", "/api/usage")
+	testing.expect_value(t, res.status, 200)
+	delete(res.body)
+	testing.expect(t, wait_done())
+	testing.expect_value(t, sync.atomic_load(&calls), 1)
+	testing.expect(t, g_usage_prices.count > 0)
+
+	// A list two days old and a download that hangs: both answers come before it ends.
+	old := time.time_add(time.now(), -48 * time.Hour)
+	testing.expect(t, os.change_times(prices, old, old) == nil)
+	g_usage_prices_last_attempt = 0
+	g_phone_usage_fetch = proc(home: string) -> bool {
+		sync.atomic_add(&calls, 1)
+		for _ in 0 ..< 400 {
+			if sync.atomic_load(&release) do break
+			diri_sleep_ms(25)
+		}
+		return false
+	}
+	for _ in 0 ..< 2 {
+		res = phone_test_dispatch("GET", "/api/usage")
+		testing.expect_value(t, res.status, 200)
+		delete(res.body)
+		testing.expect(t, sync.atomic_load(&g_phone_usage_downloading), "the answer waited for the download")
+	}
+	testing.expect(t, g_usage_prices.count > 0)
+	sync.atomic_store(&release, true)
+	testing.expect(t, wait_done())
+	testing.expect_value(t, sync.atomic_load(&calls), 2) // one download for both
 }

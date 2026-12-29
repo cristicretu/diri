@@ -1,21 +1,62 @@
 package diri
 
+import "base:runtime"
 import "core:fmt"
+import "core:os"
 import "core:slice"
 import "core:strings"
 import "core:sync"
+import "core:thread"
+import "core:time"
 
 // Read-only usage & spend summary for the iPhone app (`GET /api/usage`).
-// Loads cached LiteLLM model prices and scans local transcripts incrementally, matching the Mac Usage view.
+// Answers from the prices and billing already on disk, as the Mac Usage view counts them. Newer
+// ones are downloaded on another thread and show the next time: the iPhone gives up after 15 s,
+// and a download can take 90.
+
+PHONE_USAGE_FIRST_PRICES_MS :: 4000 // with no price list yet, how long an answer waits for one
 
 @(private = "file")
-g_phone_usage_mu: sync.Mutex
+g_phone_usage_mu: sync.Mutex // the loaded prices and the scan's totals
+g_phone_usage_downloading: bool // atomic; one download at a time
+g_phone_usage_fetch: proc(home: string) -> bool = usage_prices_fetch // tests put their own here
 
 phone_usage :: proc(res: ^Phone_Response) {
+	home := os.get_env("HOME", context.temp_allocator)
+	if len(home) > 0 {
+		st, err := os.stat(usage_prices_cache_path(home), context.temp_allocator)
+		missing := err != nil
+		phone_usage_download(home, missing || time.since(st.modification_time) > USAGE_PRICES_TTL_SEC * time.Second)
+		if missing {
+			for t0 := time.tick_now(); sync.atomic_load(&g_phone_usage_downloading) && time.tick_since(t0) < PHONE_USAGE_FIRST_PRICES_MS * time.Millisecond; {
+				diri_sleep_ms(25)
+			}
+		}
+	}
 	sync.mutex_guard(&g_phone_usage_mu)
 	s: Usage_Today_Summary
-	usage_scan_today_with_prices(&s, 0)
+	usage_scan_today_cached(&s, home)
 	phone_ok(res, phone_usage_json(&s, context.temp_allocator))
+}
+
+@(private = "file")
+phone_usage_download :: proc(home: string, prices: bool) {
+	if sync.atomic_exchange(&g_phone_usage_downloading, true) do return
+	context.allocator = runtime.heap_allocator() // outlives the request
+	home := strings.clone(home)
+	th := thread.create_and_start_with_poly_data2(home, prices, proc(home: string, prices: bool) {
+		context = runtime.default_context()
+		defer free_all(context.temp_allocator)
+		defer sync.atomic_store(&g_phone_usage_downloading, false)
+		defer delete(home)
+		now := time.to_unix_seconds(time.now())
+		if prices do _ = usage_prices_download(home, now, g_phone_usage_fetch)
+		usage_refresh_grok_billed_cache(home, now)
+	}, self_cleanup = true)
+	if th == nil {
+		delete(home)
+		sync.atomic_store(&g_phone_usage_downloading, false)
+	}
 }
 
 phone_usage_json :: proc(s: ^Usage_Today_Summary, allocator := context.temp_allocator) -> string {

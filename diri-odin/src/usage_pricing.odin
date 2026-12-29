@@ -17,7 +17,8 @@ import "core:time"
 // as "unpriced" and the UI shows "—" for its cost.
 //
 // Threading: the active table is only touched by the usage background job
-// (`usage_scan_today_with_prices`), which never runs concurrently with itself.
+// (`usage_scan_today_with_prices`), which never runs concurrently with itself, and in the
+// daemon by `phone_usage`, under its lock.
 
 USAGE_PRICES_URL           :: "https://raw.githubusercontent.com/BerriAI/litellm/main/model_prices_and_context_window.json"
 USAGE_PRICES_FILE          :: "litellm-prices.json"
@@ -516,13 +517,30 @@ usage_prices_fetch :: proc(home: string) -> bool {
 	return os.rename(tmp_path, final_path) == nil
 }
 
-@(private = "file")
-usage_prices_try_fetch :: proc(home: string, now_unix: i64) -> bool {
+// Downloads the price list to disk, at most once per USAGE_PRICES_RETRY_SEC. Doesn't touch the
+// loaded table, so a scan may run meanwhile. One caller at a time in each process.
+usage_prices_download :: proc(home: string, now_unix: i64, fetch := usage_prices_fetch) -> bool {
 	if g_usage_prices_last_attempt > 0 && now_unix - g_usage_prices_last_attempt < USAGE_PRICES_RETRY_SEC do return false
 	g_usage_prices_last_attempt = now_unix
-	if !usage_prices_fetch(home) do return false
+	return fetch(home)
+}
+
+@(private = "file")
+usage_prices_try_fetch :: proc(home: string, now_unix: i64) -> bool {
+	if !usage_prices_download(home, now_unix) do return false
 	usage_prices_load_cache(&g_usage_prices, usage_prices_cache_path(home))
 	return true
+}
+
+// Scans with the prices and billing already on disk; never goes online. The daemon's half of
+// usage_scan_today_with_prices (phone_usage.odin downloads on its own thread).
+usage_scan_today_cached :: proc(s: ^Usage_Today_Summary, home: string) {
+	g_usage_price_active = &g_usage_prices
+	defer g_usage_price_active = nil
+	if len(home) > 0 do usage_prices_load_cache(&g_usage_prices, usage_prices_cache_path(home))
+	usage_scan_today(s, 0)
+	s.prices_count = g_usage_prices.count
+	s.prices_updated_unix = g_usage_prices.source_mtime
 }
 
 // Background-job entry point: loads cached prices, scans transcripts, and refreshes
