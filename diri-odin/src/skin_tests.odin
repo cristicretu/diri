@@ -155,9 +155,9 @@ test_skin_specs_complete :: proc(t: ^testing.T) {
 	testing.expect(t, skin_has_progress_bar(&th_c01))
 }
 
-// Minimize, maximize and close stand at the right on every system, close outermost, all in the caption.
+// The three buttons stand in the caption with close outermost: at the left on a Mac, at the right elsewhere.
 @(test)
-test_cobalt_caption_buttons_at_the_right :: proc(t: ^testing.T) {
+test_cobalt_caption_buttons_side :: proc(t: ^testing.T) {
 	sync.mutex_lock(&g_dterm_test_mu)
 	defer sync.mutex_unlock(&g_dterm_test_mu)
 	saved := g_app.skin
@@ -166,7 +166,11 @@ test_cobalt_caption_buttons_at_the_right :: proc(t: ^testing.T) {
 	themes_bump()
 	for w in ([]f32{700, 1280, 2560}) {
 		mini, maxi, close := skin_caption_btn_rects(w)
-		testing.expect(t, mini.x > w * 0.5 && mini.x + mini.w <= maxi.x && maxi.x + maxi.w <= close.x && close.x + close.w <= w)
+		if chrome_mac() {
+			testing.expect(t, close.x >= 0 && close.x + close.w <= mini.x && mini.x + mini.w <= maxi.x && maxi.x + maxi.w < w * 0.5)
+		} else {
+			testing.expect(t, mini.x > w * 0.5 && mini.x + mini.w <= maxi.x && maxi.x + maxi.w <= close.x && close.x + close.w <= w)
+		}
 		for r in ([]Rect{mini, maxi, close}) do testing.expect(t, r.w == r.h && r.y >= 0 && r.y + r.h <= skin_caption_bar_h())
 	}
 }

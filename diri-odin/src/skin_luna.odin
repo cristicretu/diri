@@ -137,7 +137,16 @@ luna_draw_tile :: proc(dl: ^Draw_List, r: Rect, tile: Luna_Tile, glyph: Luna_Gly
 	luna_push(dl, r, LUNA_TILE, f32(tile) + 10 * f32(glyph), {1, 1, 1, 1}, {fade, 0, 0, 1}, 3.0 * r.w / LUNA_BTN, pressed ? 2 : hovered ? 1 : 0)
 }
 
+// Close first at the left on a Mac, as in every skin; close last at the right elsewhere.
 luna_caption_btn_rects :: proc(win_w: f32) -> (mini_r, max_r, close_r: Rect) {
+	if chrome_mac() {
+		close_r = Rect{6, 6, LUNA_BTN, LUNA_BTN}
+		mini_r = close_r
+		mini_r.x += LUNA_BTN + 2
+		max_r = mini_r
+		max_r.x += LUNA_BTN + 2
+		return
+	}
 	close_r = Rect{math.round(win_w) - 6 - LUNA_BTN, 6, LUNA_BTN, LUNA_BTN}
 	max_r = close_r
 	max_r.x -= LUNA_BTN + 2
@@ -174,8 +183,10 @@ luna_draw_window :: proc(dl: ^Draw_List, width, height: f32, mx, my: f32, blocke
 	active := luna_window_active()
 	luna_draw_caption(dl, Rect{0, 0, width, LUNA_CAP}, active)
 	mini_r, max_r, close_r := luna_caption_btn_rects(width)
-	luna_draw_caption_icon(dl, 7, 7)
-	luna_draw_caption_text(dl, "Diri", 28, Rect{0, 0, width, LUNA_CAP}, max(0, mini_r.x - 36), active)
+	icon_x, words_end := f32(7), mini_r.x - 8
+	if chrome_mac() do icon_x, words_end = max_r.x + max_r.w + 8, width - 8
+	luna_draw_caption_icon(dl, icon_x, 7)
+	luna_draw_caption_text(dl, "Diri", icon_x + 21, Rect{0, 0, width, LUNA_CAP}, max(0, words_end - icon_x - 21), active)
 	hov := proc(r: Rect, mx, my: f32, blocked: bool) -> bool {return !blocked && rect_contains(r, mx, my)}
 	luna_draw_tile(dl, mini_r, .Blue, .Minimize, hov(mini_r, mx, my, blocked), g_chrome.pressed == .Minimize, active)
 	luna_draw_tile(dl, max_r, .Blue, g_chrome.maximized ? .Restore : .Maximize, hov(max_r, mx, my, blocked), g_chrome.pressed == .Maximize, active)
