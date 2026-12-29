@@ -184,6 +184,12 @@ luna_draw_window :: proc(dl: ^Draw_List, width, height: f32, mx, my: f32, blocke
 	edge := LUNA_EDGE[active ? 0 : 1]
 	round := chrome_mac() ? math.round(diri_os_window_corner()) : 0 // the system cuts the window's corners
 	if round <= f32(len(edge[0])) do round = 0
+	for x in ([2]f32{0, width - round}) do if round > 0 { // outside the curve too, wherever the system cuts it
+		old := clip_push(dl, Rect{x, height - round, round, round})
+		out := math.ceil(round * 0.42) + 1
+		draw_rect(dl, Rect{-out, height - round * 4, width + out * 2, round * 4 + out}, {}, round + out, rgba_hex(edge[2][0]), out + 1)
+		dl.clip = old
+	}
 	for i in 0 ..< len(edge[0]) {
 		k := f32(i)
 		draw_rect(dl, Rect{k, LUNA_CAP, 1, height - LUNA_CAP - max(round, k)}, rgba_hex(edge[0][i]))
@@ -446,11 +452,17 @@ skin_sidebar_ground_theme :: proc(th: ^Theme) -> Theme {
 }
 
 LUNA_HEAD_H  :: f32(25.0)
-LUNA_BOX_PAD :: f32(4.0)
+LUNA_BOX_PAD :: f32(5.0) // over the first row and under the last
 
 @(private = "file")
 luna_heading_rect :: proc(r: Rect) -> Rect { // as wide as the box under it, whose edge is outside its rows
 	return luna_snap(Rect{r.x - 1, r.y + (r.h - LUNA_HEAD_H) * 0.5, r.w + 2, LUNA_HEAD_H})
+}
+
+// Search and New, as wide as the boxes under them.
+skin_sidebar_control_rect :: proc(r: Rect, th: ^Theme) -> Rect {
+	if !skin_is_luna(th) do return r
+	return Rect{r.x - 1, math.floor(r.y), r.w + 2, r.h}
 }
 
 // A box's heading: white, turning blue to the right.
@@ -461,7 +473,7 @@ skin_draw_list_heading :: proc(dl: ^Draw_List, r: Rect, th: ^Theme) -> bool {
 }
 
 skin_draw_heading_text :: proc(dl: ^Draw_List, text: string, x: f32, r: Rect, max_w, pt: f32, hovered: bool, th: ^Theme) {
-	draw_text_ellipsized(dl, text, x, r, max_w, pt, hovered ? rgba_hex(0x3B7BE8) : LUNA_LINK, .Bold)
+	draw_text_ellipsized(dl, text, x, Rect{r.x, r.y + 1, r.w, r.h}, max_w, pt, hovered ? rgba_hex(0x3B7BE8) : LUNA_LINK, .Bold)
 }
 
 // What the boxes give up for a scrollbar beside them.

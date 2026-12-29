@@ -1477,7 +1477,7 @@ sbg_word_rect :: proc(app: ^App_State, s: Str_Id, r: Rect) -> Rect {
 // The close button a row shows on hover, in place of its mark. A closed row has none: a click opens it.
 sbg_close_btn_rect :: proc(app: ^App_State, idx: int, sec: Sbg_Section, r: Rect) -> Rect {
 	if sec == .Settled || len(agent_id(&app.agents[idx])) == 0 do return {}
-	return Rect{r.x + r.w - 8 - 24, r.y + (r.h - 22) * 0.5, 24, 22}
+	return Rect{r.x + r.w - SBG_SLOT_DOT_INSET - 12, r.y + (r.h - 22) * 0.5, 24, 22} // centred where the mark was
 }
 
 // The word New a project's name shows on hover.

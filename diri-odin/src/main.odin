@@ -4153,7 +4153,7 @@ draw_sidebar_contents :: proc(
 				if row.r.y + row.r.h < vp_top || row.r.y > vp_bot do continue
 				s_hov := !blocked && !is_floating && rect_contains(row.r, lmx, lmy)
 				s_h := min(row.r.h - 4.0, SBG_SCOPE_BTN)
-				s_r := Rect{row.r.x, row.r.y + (row.r.h - s_h) * 0.5, row.r.w, s_h}
+				s_r := skin_sidebar_control_rect(Rect{row.r.x, row.r.y + (row.r.h - s_h) * 0.5, row.r.w, s_h}, th)
 				if skin_draw_search_pill(dl, s_r, th, s_hov) {
 					draw_search_icon(dl, icon_cx, mid_y, skin_search_icon_color(th))
 					draw_text_ellipsized(dl, tr(app.locale, .Search_Row), txt_x, row.r, txt_max, sm.body_pt - 1.0, th.text_muted, .Regular)
@@ -4170,7 +4170,7 @@ draw_sidebar_contents :: proc(
 				nh := sg.sbg.scope_r.w > 0 ? sg.sbg.scope_r.h : def_h
 				new_btn := Rect{row.r.x, ny, max(44.0, new_w), nh}
 				n_hov := !blocked && !is_floating && rect_contains(new_btn, lmx, lmy)
-				if skin_draw_button(dl, new_btn, new_btn.h * 0.5, th, .Secondary, n_hov, false, -1.0) {
+				if skin_draw_button(dl, skin_sidebar_control_rect(new_btn, th), new_btn.h * 0.5, th, .Secondary, n_hov, false, -1.0) {
 					draw_plus_icon(dl, icon_cx, mid_y, th.text, 4.5)
 					draw_text_ellipsized(dl, tr(app.locale, .New_Row), txt_x, row.r, max(0, new_btn.w - 38.0), sm.body_pt - 1.0, th.text, .Regular)
 				} else {
@@ -4239,7 +4239,7 @@ draw_sidebar_contents :: proc(
 	}
 
 	set_hov := !blocked && rect_contains(sg.settings_r, mx, my)
-	if !skin_draw_button(dl, rect_inset(sg.settings_r, 1.0), 13.0, th, .Secondary, set_hov, false, -1.0) {
+	if !skin_draw_button(dl, skin_has_list_boxes(theme_skin(th)) ? rect_inset(sg.settings_r, -1.0) : rect_inset(sg.settings_r, 1.0), 13.0, th, .Secondary, set_hov, false, -1.0) {
 		if set_hov do draw_rect(dl, sg.settings_r, th.hover_fill, 14.0)
 	}
 	draw_gear_icon(dl, sg.settings_r.x + 14, sg.settings_r.y + 14, (set_hov || theme_skin(th).button_style != .Flat) ? th.text : th.text_muted)
