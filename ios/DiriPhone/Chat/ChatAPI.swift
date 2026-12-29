@@ -470,6 +470,7 @@ extension DiriClient {
             var cacheWriteTokens: Int64
             var turns: Int
             var cacheSavingsUsd: Double
+            var unpricedTokens: Int64?
 
             var totalTokens: Int64 { inputTokens + outputTokens + cacheReadTokens + cacheWriteTokens }
         }
@@ -480,6 +481,7 @@ extension DiriClient {
             var costUsd: Double
             var tokens: Int64
             var turns: Int
+            var unpricedTokens: Int64?
         }
 
         struct ModelRow: Decodable, Identifiable, Sendable {
@@ -488,6 +490,7 @@ extension DiriClient {
             var costUsd: Double
             var tokens: Int64
             var turns: Int
+            var unpricedTokens: Int64?
             var id: String { "\(provider):\(name)" }
         }
 
@@ -496,6 +499,7 @@ extension DiriClient {
             var costUsd: Double
             var tokens: Int64
             var turns: Int
+            var unpricedTokens: Int64?
         }
 
         var today: Today

@@ -9,6 +9,7 @@ import "core:sync"
 import "../sysport/posix"
 import "core:testing"
 import "core:thread"
+import "core:time"
 
 // Parser, admission, files. The whole service against a real daemon is scripts/phone_e2e.py.
 // Nothing here reads 1.0's folder or Tailscale: a scratch folder, and a fake LocalAPI socket.
@@ -486,6 +487,157 @@ phone_test_dispatch :: proc(method, target: string, body := "", extra_headers :=
 	res: Phone_Response
 	phone_route(&c, &r, &res)
 	return res
+}
+
+// GET /api/usage loads cached LiteLLM prices (not leaving g_usage_price_active nil), computes
+// real dollar spend and cache savings, and reports unpriced tokens for unlisted models.
+@(test)
+test_phone_usage_endpoint_loads_prices_and_reports_unpriced :: proc(t: ^testing.T) {
+	sync.mutex_guard(&g_phone_test_mu)
+	dir := scratch("usage-prices")
+	defer scratch_end(dir)
+
+	old_home := test_home_save()
+	os.set_env("HOME", dir)
+	defer {
+		test_home_restore(old_home)
+		usage_price_table_destroy(&g_usage_prices)
+		usage_inc_reset(&g_usage_inc)
+	}
+
+	// Seed the LiteLLM price cache so the endpoint loads it without hitting the network.
+	diri_dir := fmt.tprintf("%s/.diri-odin", dir)
+	_ = os.make_directory_all(diri_dir)
+	_ = os.write_entire_file(usage_prices_cache_path(dir), transmute([]u8)string(USAGE_PRICES_FIXTURE))
+
+	// Write a today Claude transcript with one priced turn (1M input + 100k cache read on claude-sonnet-4-6)
+	// and one unpriced turn (50k input on an unlisted model).
+	now := time.now()
+	y, mo, day := time.date(now)
+	hr, mn, sc := time.clock_from_time(now)
+	ts := fmt.tprintf("%04d-%02d-%02dT%02d:%02d:%02dZ", y, int(mo), day, hr, mn, sc)
+	proj_dir := fmt.tprintf("%s/.claude/projects/-w-app", dir)
+	_ = os.make_directory_all(proj_dir)
+	jsonl := strings.concatenate({
+		fmt.tprintf(`{{"type":"assistant","timestamp":"%s","requestId":"r-1","message":{{"id":"m-1","model":"claude-sonnet-4-6","usage":{{"input_tokens":1000000,"cache_read_input_tokens":100000,"output_tokens":0}}}}}}` + "\n", ts),
+		fmt.tprintf(`{{"type":"assistant","timestamp":"%s","requestId":"r-2","message":{{"id":"m-2","model":"claude-unlisted-future","usage":{{"input_tokens":50000,"output_tokens":0}}}}}}` + "\n", ts),
+	}, context.temp_allocator)
+	_ = os.write_entire_file(fmt.tprintf("%s/sess.jsonl", proj_dir), transmute([]u8)jsonl)
+
+	res := phone_test_dispatch("GET", "/api/usage")
+	defer delete(res.body)
+	testing.expect_value(t, res.status, 200)
+
+	v, err := json.parse(res.body[:], allocator = context.temp_allocator)
+	if !testing.expect(t, err == .None, string(res.body[:])) do return
+	obj_f64 :: proc(o: json.Object, k: string, def: f64) -> f64 {
+		val, ok := o[k]
+		if !ok do return def
+		#partial switch x in val {
+		case json.Float:   return f64(x)
+		case json.Integer: return f64(x)
+		}
+		return def
+	}
+	root := v.(json.Object)
+	today := root["today"].(json.Object)
+	// 1M * $3/M + 100k * $0.30/M = $3.03; cache savings = 100k * ($3 - $0.30)/M = $0.27.
+	cost := obj_f64(today, "costUsd", 0)
+	savings := obj_f64(today, "cacheSavingsUsd", 0)
+	testing.expectf(t, abs(cost - 3.03) < 0.001, "expected today cost ~3.03, got %.4f (%s)", cost, string(res.body[:]))
+	testing.expectf(t, abs(savings - 0.27) < 0.001, "expected cache savings ~0.27, got %.4f", savings)
+	testing.expect_value(t, json_obj_i64(today, "unpricedTokens", 0), i64(50000))
+	testing.expect_value(t, json_obj_int(today, "turns", 0), 2)
+
+	// Models sorted descending by cost: priced model first, unpriced model second with unpricedTokens.
+	models := root["models"].(json.Array)
+	if testing.expect_value(t, len(models), 2) {
+		m0 := models[0].(json.Object)
+		m1 := models[1].(json.Object)
+		testing.expect_value(t, json_obj_str(m0, "name", ""), "claude-sonnet-4-6")
+		testing.expectf(t, abs(obj_f64(m0, "costUsd", 0) - 3.03) < 0.001, "m0 cost")
+		testing.expect_value(t, json_obj_i64(m0, "unpricedTokens", 0), i64(0))
+		testing.expect_value(t, json_obj_str(m1, "name", ""), "claude-unlisted-future")
+		testing.expect_value(t, obj_f64(m1, "costUsd", -1), f64(0.0))
+		testing.expect_value(t, json_obj_i64(m1, "unpricedTokens", 0), i64(50000))
+	}
+
+	// Last day in the 7-day strip reflects today's priced spend.
+	days := root["days"].(json.Array)
+	if testing.expect_value(t, len(days), 7) {
+		last := days[6].(json.Object)
+		testing.expectf(t, abs(obj_f64(last, "costUsd", 0) - 3.03) < 0.001, "day cost")
+		testing.expect_value(t, json_obj_i64(last, "unpricedTokens", 0), i64(50000))
+	}
+}
+
+// The answer never waits for a slow price download, and a first list that arrives soon is used.
+@(test)
+test_phone_usage_answers_during_price_download :: proc(t: ^testing.T) {
+	sync.mutex_guard(&g_phone_test_mu)
+	dir := scratch("usage-slow")
+	defer scratch_end(dir)
+	old_home := test_home_save()
+	os.set_env("HOME", dir)
+	@(static) release: bool
+	@(static) calls: int
+	release, calls = false, 0
+	wait_done :: proc() -> bool {
+		for _ in 0 ..< 400 {
+			if !sync.atomic_load(&g_phone_usage_downloading) do return true
+			diri_sleep_ms(25)
+		}
+		return false
+	}
+	defer {
+		sync.atomic_store(&release, true)
+		testing.expect(t, wait_done())
+		g_phone_usage_fetch = usage_prices_fetch
+		g_usage_prices_last_attempt = 0
+		usage_price_table_destroy(&g_usage_prices)
+		usage_inc_reset(&g_usage_inc)
+		test_home_restore(old_home)
+	}
+	prices := usage_prices_cache_path(dir)
+	_ = os.make_directory_all(fmt.tprintf("%s/.diri-odin", dir))
+
+	testing.expect(t, wait_done()) // an earlier test's
+
+	// No list yet: the first one is waited for, so the first answer has prices.
+	g_usage_prices_last_attempt = 0
+	g_phone_usage_fetch = proc(home: string) -> bool {
+		sync.atomic_add(&calls, 1)
+		return os.write_entire_file(usage_prices_cache_path(home), transmute([]u8)string(USAGE_PRICES_FIXTURE)) == nil
+	}
+	res := phone_test_dispatch("GET", "/api/usage")
+	testing.expect_value(t, res.status, 200)
+	delete(res.body)
+	testing.expect(t, wait_done())
+	testing.expect_value(t, sync.atomic_load(&calls), 1)
+	testing.expect(t, g_usage_prices.count > 0)
+
+	// A list two days old and a download that hangs: both answers come before it ends.
+	old := time.time_add(time.now(), -48 * time.Hour)
+	testing.expect(t, os.change_times(prices, old, old) == nil)
+	g_usage_prices_last_attempt = 0
+	g_phone_usage_fetch = proc(home: string) -> bool {
+		sync.atomic_add(&calls, 1)
+		for _ in 0 ..< 400 {
+			if sync.atomic_load(&release) do break
+			diri_sleep_ms(25)
+		}
+		return false
+	}
+	for _ in 0 ..< 2 {
+		res = phone_test_dispatch("GET", "/api/usage")
+		testing.expect_value(t, res.status, 200)
+		delete(res.body)
+		testing.expect(t, sync.atomic_load(&g_phone_usage_downloading), "the answer waited for the download")
+	}
+	testing.expect(t, g_usage_prices.count > 0)
+	sync.atomic_store(&release, true)
+	testing.expect(t, wait_done())
+	testing.expect_value(t, sync.atomic_load(&calls), 2) // one download for both
 }
 
 @(test)
