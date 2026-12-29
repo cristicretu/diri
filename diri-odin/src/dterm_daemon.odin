@@ -671,7 +671,14 @@ dt_apply_meta :: proc(t: ^Dterm, js: string) {
 	if err != .None do return
 	o, is_obj := v.(json.Object)
 	if !is_obj do return
-	if _, has := o["closed"]; has do t.closed = json_obj_bool(o, "closed", false)
+	if _, has := o["closed"]; has {
+		was := t.closed
+		t.closed = json_obj_bool(o, "closed", false)
+		if t.closed != was {
+			fam_touch()
+			phone_term_changed(t)
+		}
+	}
 	if _, has := o["dark"]; has do t.ts.dark_mode_hint = json_obj_bool(o, "dark", true)
 	if _, has := o["focus"]; has {
 		if t.d1 != nil do d1h_focus(t, json_obj_bool(o, "focus", false))
@@ -758,8 +765,13 @@ dt_attach :: proc(fd: i32, o: json.Object) -> bool {
 	t.conn_links = clamp(json_obj_int(o, "links", DTERM_LINKS_COMPAT), DTERM_LINKS_COMPAT, TERM_MAX_HYPERLINKS)
 	t.conn_clusters = json_obj_int(o, "clusters", 0) >= 1
 	if !keep_size do phone_term_mac_resize(t) // phone_term.odin: an attach brings the Mac's size too
+	was_closed := t.closed
 	t.closed = false
 	if _, has := o["closed"]; has do t.closed = json_obj_bool(o, "closed", false)
+	if t.closed != was_closed {
+		fam_touch()
+		phone_term_changed(t)
+	}
 	dt_send_snapshot(t)
 	if want := json_obj_str(o, "agent", ""); t.agent == .Shell && len(want) > 0 && want != "Shell" do dt_send(t, .Info, transmute([]u8)string(`{"agent":"Shell"}`)) // a shell opened instead (diri1_launch.odin), or the agent quit since
 	if t.running && t.d1 == nil && !keep_size && (cols != t.ts.primary.cols || rows != t.ts.primary.rows) do dt_resize(t, cols, rows)

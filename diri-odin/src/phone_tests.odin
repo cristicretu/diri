@@ -1097,3 +1097,119 @@ test_phone_files_media_and_range :: proc(t: ^testing.T) {
 	testing.expect(t, strings.contains(string(ires.body[:]), `"kind":"video"`))
 	testing.expect(t, strings.contains(string(ires.body[:]), `"size":32`))
 }
+
+// Closing a terminal through POST /api/session/<id>/kill removes it before replying, both when the
+// desktop app closes it via term_meta and when the desktop app is connected yet fails to drop it.
+@(test)
+test_phone_kill_terminal_does_not_reappear :: proc(t: ^testing.T) {
+	when ODIN_OS != .Windows {
+		sync.mutex_guard(&g_phone_test_mu)
+		sync.mutex_lock(&g_dterm_test_mu)
+		defer sync.mutex_unlock(&g_dterm_test_mu)
+		dir := scratch("term-kill")
+		defer scratch_end(dir)
+		g_phone_data_dir = dir
+		defer {
+			g_phone_data_dir = ""
+			phone_files_reset()
+			phone_logs_reset()
+		}
+
+		sock := fmt.tprintf("%s/d.sock", dir)
+		if !testing.expect(t, dterm_service_start(sock, ""), "dterm service") do return
+		defer dterm_service_stop(true)
+		tsock := dterm_sock_path(sock)
+		defer delete(tsock)
+
+		was_started := sync.atomic_exchange(&g_phone.started, true)
+		defer {
+			sync.atomic_store(&g_phone.started, was_started)
+			delete(g_phone.term_q)
+			g_phone.term_q = nil
+			prev_al := context.allocator
+			context.allocator = runtime.default_allocator()
+			phone_dterm_settle()
+			context.allocator = prev_al
+		}
+
+		d: Daemon
+		d.state_path = fmt.tprintf("%s/state.json", dir)
+		defer store_state_destroy(&d.state)
+		sv: [2]posix.FD
+		testing.expect_value(t, posix.socketpair(.UNIX, .STREAM, .IP, &sv), posix.result.OK)
+		defer {
+			posix.close(sv[0])
+			posix.close(sv[1])
+		}
+		diri_fd_set_blocking(i32(sv[0]), 0)
+		diri_fd_set_blocking(i32(sv[1]), 0)
+		append(&d.clients, Daemon_Client_Conn{fd = i32(sv[0]), is_app = true})
+		defer delete(d.clients)
+
+		pump := test_pump_start(&d)
+		defer test_pump_stop(pump)
+
+		spawn_one :: proc(id, dir: string) -> bool {
+			Arg :: struct {id, dir: string, ok: bool}
+			a := Arg{id = id, dir = dir}
+			reached := phone_on_term(&a, proc(_: ^Daemon, a: ^Arg) {
+				tr, _ := dterm_int_create(a.id, .Shell, a.dir, `{"title":"Shell"}`, 80, 24)
+				a.ok = tr != nil
+				if a.ok do phone_term_changed(tr)
+			})
+			if !reached || !a.ok do return false
+			for _ in 0 ..< 40 {
+				for row in phone_term_rows() do if row.id == id do return true
+				diri_sleep_ms(10)
+			}
+			return false
+		}
+
+		// Case 1: Desktop app is connected and marks the unattached terminal closed via term_meta.
+		id1 := "dt1111111111111111"
+		if !testing.expect(t, spawn_one(id1, dir), "term 1 listed") do return
+		Responder :: struct {
+			fd:    i32,
+			tsock: string,
+			id:    string,
+		}
+		resp := new(Responder)
+		resp^ = {fd = i32(sv[1]), tsock = tsock, id = id1}
+		th := thread.create_and_start_with_data(resp, proc(raw: rawptr) {
+			r := (^Responder)(raw)
+			buf: [1024]u8
+			for _ in 0 ..< 50 {
+				n := diri_fd_read_nonblock(r.fd, &buf[0], i32(len(buf)))
+				if n > 0 {
+					_ = dterm_request(r.tsock, fmt.tprintf(`{{"op":"term_meta","id":"%s","closed":true}}`, r.id), context.temp_allocator)
+					return
+				}
+				diri_sleep_ms(5)
+			}
+		})
+		defer {
+			thread.join(th)
+			thread.destroy(th)
+			free(resp)
+		}
+
+		k1 := phone_test_dispatch("POST", fmt.tprintf("/api/session/%s/kill", id1))
+		defer delete(k1.body)
+		testing.expect_value(t, k1.status, 200)
+		s1 := phone_test_dispatch("GET", "/api/sessions")
+		defer delete(s1.body)
+		testing.expect_value(t, s1.status, 200)
+		testing.expect(t, !strings.contains(string(s1.body[:]), id1), "closed terminal must not reappear on immediate refresh")
+
+		// Case 2: Desktop app is connected but never closes the terminal -> daemon fallback closes it.
+		id2 := "dt2222222222222222"
+		if !testing.expect(t, spawn_one(id2, dir), "term 2 listed") do return
+		k2 := phone_test_dispatch("POST", fmt.tprintf("/api/session/%s/kill", id2))
+		defer delete(k2.body)
+		testing.expect_value(t, k2.status, 200)
+		s2 := phone_test_dispatch("GET", "/api/sessions")
+		defer delete(s2.body)
+		testing.expect_value(t, s2.status, 200)
+		testing.expect(t, !strings.contains(string(s2.body[:]), id2), "fallback closes terminal when app ignores close")
+	}
+}

@@ -1543,6 +1543,12 @@ app_term_for_agent :: proc(app: ^App_State, idx: int) -> ^Term_Session {
 
 destroy_all_terminals :: proc(app: ^App_State) {
 	d1_rows_flush(app) // diri1_rows.odin
+	for i in 0 ..< app.undo_closed_count {
+		e := &app.undo_closed[i]
+		if !e.shelf && row_kind(&e.agent) == .Terminal && row_term(app, &e.agent) == nil && !remote_agent_is(&e.agent) {
+			term_row_end(app, &e.agent) // attached ones end on socket EOF when marked closed
+		}
+	}
 	g_dterm_quitting = true // dterm_client.odin: the daemon keeps them
 	for i in 0 ..< MAX_TERM_SESSIONS {
 		if app.terms[i] != nil {
@@ -2731,7 +2737,7 @@ undo_closed_push :: proc(app: ^App_State, e: Closed_Local_Entry, keep_redo := fa
 		if !app.undo_closed[0].shelf { // past undoing: now it is gone
 			evicted := app.undo_closed[0].agent
 			sandbox_on_session_archived(agent_id(&evicted))
-			row_release(app, &evicted)
+			term_row_end(app, &evicted)
 		}
 		for i in 0 ..< MAX_UNDO_CLOSED - 1 do app.undo_closed[i] = app.undo_closed[i + 1]
 		app.undo_closed_count = MAX_UNDO_CLOSED - 1
@@ -2892,14 +2898,7 @@ redo_close_session :: proc(app: ^App_State) -> bool {
 	// Push back onto undo stack without wiping redo stack!
 	saved := app.agents[target]
 	saved.turn = .Idle
-	if app.undo_closed_count >= MAX_UNDO_CLOSED {
-		for i in 0 ..< MAX_UNDO_CLOSED - 1 {
-			app.undo_closed[i] = app.undo_closed[i + 1]
-		}
-		app.undo_closed_count = MAX_UNDO_CLOSED - 1
-	}
-	app.undo_closed[app.undo_closed_count] = Closed_Local_Entry{orig_idx = target, agent = saved, split = split_undo_note(app, target), tick = undo_tick_next(app)}
-	app.undo_closed_count += 1
+	undo_closed_push(app, Closed_Local_Entry{orig_idx = target, agent = saved, split = split_undo_note(app, target), tick = undo_tick_next(app)}, keep_redo = true)
 	dterm_client_mark_closed(app, &saved, true)
 	thread_draft_closed(app, td_key_agent(app, target), true) // thread_drafts.odin
 

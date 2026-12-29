@@ -978,6 +978,17 @@ Close_Row :: struct {
 	told: bool,
 }
 
+@(private = "file")
+term_still_listed :: proc(id: string, remote: bool) -> bool {
+	if remote {
+		_, ok := phone_remote_record(id[len(REMOTE_ID_PREFIX):])
+		return ok
+	}
+	for t in phone_term_rows() do if t.id == id do return true
+	_, d1 := phone_d1_entry(id)
+	return d1
+}
+
 // Closing from the phone is closing the tab on the Mac: a chat goes to the history, a note's file
 // stays, and while the app runs ⌘Z brings them back. What runs in a terminal ends.
 @(private = "file")
@@ -1002,11 +1013,25 @@ kill :: proc(res: ^Phone_Response, id: string, surface: Phone_Surface) {
 		phone_unavailable(res)
 		return
 	}
-	if !q.told && surface == .Term {
-		t := Phone_Term_Req{id = id, end_it = true}
-		_ = phone_term_do(&t)
-		if remote do phone_remote_forget(id[len(REMOTE_ID_PREFIX):])
-		phone_d1_close(id)
+	if surface == .Term {
+		if q.told {
+			// Wait for the running Mac app to close the row (its off-screen tick runs at 5 Hz),
+			// so the phone's immediate refresh doesn't see the terminal reappear.
+			for _ in 0 ..< 30 {
+				if !term_still_listed(id, remote) do break
+				diri_sleep_ms(20)
+			}
+		}
+		if !q.told || term_still_listed(id, remote) {
+			t := Phone_Term_Req{id = id, end_it = true}
+			_ = phone_term_do(&t)
+			if remote do phone_remote_forget(id[len(REMOTE_ID_PREFIX):])
+			phone_d1_close(id)
+			for _ in 0 ..< 10 {
+				if !term_still_listed(id, remote) do break
+				diri_sleep_ms(10)
+			}
+		}
 	}
 	phone_list_changed()
 	phone_ok(res)

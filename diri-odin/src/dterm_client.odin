@@ -442,9 +442,20 @@ dterm_row_meta :: proc(app: ^App_State, a: ^Agent_Thread) -> string {
 }
 
 // close_session_at / undo: a closed row keeps running until its undo entry goes, as before; the
-// daemon ends it if the app goes away first.
+// daemon ends it if the app goes away first. Unattached rows (e.g. created on the phone or never
+// opened since launch) have no live socket, so mark them via term_meta on the terminal socket.
 dterm_client_mark_closed :: proc(app: ^App_State, a: ^Agent_Thread, closed: bool) {
-	if ts := row_term(app, a); ts != nil do dterm_client_meta(ts, closed ? `{"closed":true}` : `{"closed":false}`)
+	if ts := row_term(app, a); ts != nil {
+		dterm_client_meta(ts, closed ? `{"closed":true}` : `{"closed":false}`)
+		return
+	}
+	if row_kind(a) == .Terminal && !remote_agent_is(a) && len(row_dterm_id(a)) > 0 && len(g_dterm_sock) > 0 {
+		sb := strings.builder_make(context.temp_allocator)
+		strings.write_string(&sb, `{"op":"term_meta","id":`)
+		json_write_str(&sb, row_dterm_id(a))
+		strings.write_string(&sb, closed ? `,"closed":true}` : `,"closed":false}`)
+		_ = dterm_request(g_dterm_sock, strings.to_string(sb), context.temp_allocator)
+	}
 }
 
 // ── Hidden tabs ───────────────────────────────────────────────────────────────
