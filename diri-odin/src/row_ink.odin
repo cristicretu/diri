@@ -72,6 +72,7 @@ row_list_ground :: proc(th: ^Theme) -> (a, b: Color) {
 	sp := theme_skin(th)
 	base := surface_color(th, 0)
 	#partial switch sp.chrome_material {
+	case .Luna: return LUNA_BOX, LUNA_BOX
 	case .Blades: // the panel is lit in the middle and dull at its ends
 		p := sp.panel_bg
 		l := 0.299 * p[0] + 0.587 * p[1] + 0.114 * p[2]

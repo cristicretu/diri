@@ -23,6 +23,7 @@ static IDWriteTypography *g_tnum;
 static wchar_t g_term_font[256] = {0};
 static wchar_t g_code_font[256] = {0};
 static wchar_t g_ui_font[256] = {0};
+static wchar_t g_title_font[256] = {0}; // what came after a ";" in the interface font (style 11)
 static plat_mutex g_mu = PLAT_MUTEX_INIT;
 
 static bool start(void) {
@@ -44,6 +45,11 @@ static const wchar_t *family(int32_t style) {
         BOOL have = FALSE;
         if (SUCCEEDED(g_fonts->FindFamilyName(g_code_font, &idx, &have)) && have) return g_code_font;
     }
+    if (style == 11 && g_title_font[0]) {
+        UINT32 idx = 0;
+        BOOL have = FALSE;
+        if (SUCCEEDED(g_fonts->FindFamilyName(g_title_font, &idx, &have)) && have) return g_title_font;
+    }
     if (style != 3 && style != 10 && style != 6 && style != 7 && g_ui_font[0]) {
         UINT32 idx = 0;
         BOOL have = FALSE;
@@ -63,13 +69,13 @@ static const wchar_t *family(int32_t style) {
 }
 
 static Style *style_get(int32_t style) {
-    if (style < 0 || style >= 11) style = 0;
+    if (style < 0 || style >= 12) style = 0;
     Style *s = &g_styles[style];
     if (s->ready || !start()) return s;
     s->ready = true;
     s->line = 1.33f;
     const wchar_t *name = family(style);
-    DWRITE_FONT_WEIGHT w = style == 8 ? DWRITE_FONT_WEIGHT_BOLD : style == 1 ? DWRITE_FONT_WEIGHT_MEDIUM : style == 2 || style == 5 ? DWRITE_FONT_WEIGHT_SEMI_BOLD : DWRITE_FONT_WEIGHT_NORMAL;
+    DWRITE_FONT_WEIGHT w = style == 8 || style == 11 ? DWRITE_FONT_WEIGHT_BOLD : style == 1 ? DWRITE_FONT_WEIGHT_MEDIUM : style == 2 || style == 5 ? DWRITE_FONT_WEIGHT_SEMI_BOLD : DWRITE_FONT_WEIGHT_NORMAL;
     if (style == 1 && wcscmp(name, L"Segoe UI") == 0) w = DWRITE_FONT_WEIGHT_SEMI_BOLD; // it has no medium, and normal would lose the emphasis
     DWRITE_FONT_STYLE it = style == 4 || style == 5 || style == 7 ? DWRITE_FONT_STYLE_ITALIC : DWRITE_FONT_STYLE_NORMAL;
     wchar_t locale[LOCALE_NAME_MAX_LENGTH];
@@ -316,14 +322,20 @@ extern "C" bool txt_set_ui_font(const char *family_utf8) {
         MultiByteToWideChar(CP_UTF8, 0, family_utf8, -1, next, 255);
         next[255] = 0;
     }
+    wchar_t title[256] = {0};
+    if (wchar_t *at = wcschr(next, L';')) {
+        wcscpy(title, at + 1);
+        *at = 0;
+    }
     plat_lock(&g_mu);
-    if (wcscmp(g_ui_font, next) == 0) {
+    if (wcscmp(g_ui_font, next) == 0 && wcscmp(g_title_font, title) == 0) {
         plat_unlock(&g_mu);
         return false;
     }
     wcsncpy(g_ui_font, next, 255);
     g_ui_font[255] = 0;
-    static const int32_t ui_styles[] = {0, 1, 2, 4, 5, 8, 9};
+    wcscpy(g_title_font, title);
+    static const int32_t ui_styles[] = {0, 1, 2, 4, 5, 8, 9, 11};
     for (size_t i = 0; i < sizeof(ui_styles) / sizeof(ui_styles[0]); i++) {
         Style *s = &g_styles[ui_styles[i]];
         if (s->fmt) { s->fmt->Release(); s->fmt = NULL; }

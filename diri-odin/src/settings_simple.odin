@@ -20,7 +20,8 @@ settings_rows_y :: proc(app: ^App_State, pane: Rect) -> f32 {
 
 // The part of the pane those scroll in: all of it under the title.
 settings_general_vp :: proc(pane: Rect) -> Rect {
-	return Rect{pane.x, pane.y + 60, pane.w, max(0, pane.h - 60)}
+	edge := skin_dialog_frame(active_skin_spec()) // the scrollbar stands inside the dialog's frame
+	return Rect{pane.x, pane.y + 60, pane.w - edge, max(0, pane.h - 60 - edge)}
 }
 
 settings_row_pitch :: proc(tab: Settings_Tab) -> f32 {

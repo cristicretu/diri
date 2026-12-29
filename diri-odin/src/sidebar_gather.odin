@@ -762,6 +762,12 @@ sbu_draw_labels :: proc(dl: ^Draw_List, sg: ^Sidebar_Geom, app: ^App_State, th: 
 		r := g.label[k]
 		if k == 1 do r.y += app.sbg.up.lab.value
 		if r.w <= 0 || r.y + r.h < vp_top || r.y > vp_bot do continue
+		q0 := dl.count
+		if skin_draw_list_heading(dl, r, th) { // skin_luna.odin
+			skin_draw_heading_text(dl, tr(app.locale, s), r.x + 12, r, max(0, r.w - 24), sm.body_pt - 0.5, false, th)
+			arrive_fade_since(dl, q0, g.label_a[k])
+			continue
+		}
 		draw_text_ellipsized(dl, tr(app.locale, s), r.x + 32, r, max(0, r.w - 44), sm.cap_pt + 0.5, dim(th.text_muted, g.label_a[k]), .Regular)
 	}
 }

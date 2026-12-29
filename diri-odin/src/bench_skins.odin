@@ -52,7 +52,7 @@ bench_skins :: proc(png: string) -> int {
 	g_ca_marks_force = true
 	defer g_ca_marks_force = false
 	perf_init(replay = true)
-	names := [?]string{"default", "aqua", "win95", "aero", "linen", "blades"}
+	names := [?]string{"default", "aqua", "win95", "cobalt", "aero", "linen", "blades"}
 	order := SKIN_BUILTIN_ORDER
 	for id, si in order {
 		g_app.skin = id

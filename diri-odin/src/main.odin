@@ -3848,7 +3848,7 @@ Sidebar_Geom :: struct {
 }
 
 // Reusable geometry for BOTH pinned sidebar AND floating peek-on-hover sidebar!
-compute_sidebar_geom_in_box :: proc(app: ^App_State, content_x, top_y, full_w, box_y, box_h: f32, clip_r: Rect) -> Sidebar_Geom {
+compute_sidebar_geom_in_box :: proc(app: ^App_State, content_x, top_y, full_w, box_y, box_h: f32, clip_r: Rect, again := false) -> Sidebar_Geom {
 	sg: Sidebar_Geom
 	sg.bounds = Rect{content_x, box_y, full_w, box_h}
 	if clip_r.w < 1.0 do return sg
@@ -3868,6 +3868,8 @@ compute_sidebar_geom_in_box :: proc(app: ^App_State, content_x, top_y, full_w, b
 	update_note_layout(&sg, app.locale) // update_ready.odin
 
 	sg.list_vp_r = Rect{clip_r.x, top_y, clip_r.w, max(0, sg.footer_r.y - top_y - 4.0 - max(update_note_list_inset(), feature_tips_list_inset()))}
+	barred := app.sidebar_scroll.content_h > sg.list_vp_r.h + 1.0
+	if barred do inner_w = max(80.0, inner_w - skin_list_bar_w())
 
 	y := top_y - scroll_shown(&app.sidebar_scroll)
 	row_h := sm.row_h
@@ -3885,6 +3887,10 @@ compute_sidebar_geom_in_box :: proc(app: ^App_State, content_x, top_y, full_w, b
 	y = sbg_layout(app, &sg, inner_x, inner_w, y, top_y, row_h, row_step)
 
 	sg.content_h = (y + scroll_shown(&app.sidebar_scroll)) - top_y
+	if !again && barred != (sg.content_h > sg.list_vp_r.h + 1.0) && skin_list_bar_w() > 0 {
+		app.sidebar_scroll.content_h = sg.content_h
+		return compute_sidebar_geom_in_box(app, content_x, top_y, full_w, box_y, box_h, clip_r, again = true)
+	}
 	return sg
 }
 
@@ -4091,8 +4097,9 @@ draw_sidebar_contents :: proc(
 		lmx, lmy := mx, my // the pointer, for the rows
 		if !sbg_list_hit(sg, mx, my) || sbu_moving(app) || app.sbg.up.press do lmx, lmy = LAYER_AWAY, LAYER_AWAY
 
-		p_th := blades_panel_theme(th)
+		p_th := skin_sidebar_theme(th) // skin_luna.odin
 		pth := &p_th
+		skin_draw_list_boxes(dl, sg, app, th)
 		if !is_floating {
 			draw_fluid_hover(dl, &app.sb_hover, th.hover_fill, theme_skin(th).row_radius, list_margin = SBG_MARGIN, list_w = sg.row_count > 0 ? sg.rows[0].r.w : 0, on = pth)
 		}
@@ -4303,7 +4310,7 @@ compute_settings_geom :: proc(app: ^App_State, width, height: f32) -> Settings_G
 	sg.rail_r = Rect{sg.dlg_r.x, sg.dlg_r.y, rail_w, h}
 	sg.pane_r = Rect{sg.dlg_r.x + rail_w, sg.dlg_r.y, max(0, w - rail_w), h}
 	_, hdr_dy := skin_dialog_header(active_skin_spec())
-	sg.close_r = Rect{sg.dlg_r.x + w - 40, sg.dlg_r.y + 16 + hdr_dy, 26, 26}
+	sg.close_r = skin_dialog_close_rect(sg.dlg_r, Rect{sg.dlg_r.x + w - 40, sg.dlg_r.y + 16 + hdr_dy, 26, 26})
 
 	// In a short window the rows close up, so the last page can always be reached.
 	tabs := 0
@@ -7502,6 +7509,7 @@ app_frame :: proc "c" (
 			// Opaque classic #F0F0F0 .window-body strictly below hdr_h so 0..hdr_h stays real translucent Aero Glass!
 			draw_rect(&dl, Rect{lay.sidebar_clip_r.x, hdr_h, lay.sidebar_clip_r.w, max(0, lay.sidebar_clip_r.h - hdr_h)}, th.surfaces[5])
 		}
+		skin_draw_sidebar_ground(&dl, Rect{lay.sidebar_clip_r.x, hdr_h, lay.sidebar_clip_r.w, max(0, lay.sidebar_clip_r.y + lay.sidebar_clip_r.h - hdr_h)}, &th) // skin_luna.odin
 		if theme_skin(&th).flush_sheet {
 			_ = skin_draw_titlebar_band(&dl, Rect{lay.sidebar_clip_r.x, lay.sidebar_clip_r.y, lay.sidebar_clip_r.w, hdr_h}, &th)
 		}
@@ -7520,7 +7528,7 @@ app_frame :: proc "c" (
 				div_y := shell_top_y() + hdr_h - 2.0
 				draw_rect(&dl, Rect{div_x - 1.0, div_y, 1.0, max(0, height - div_y)}, sp.bevel_lo_inner)
 				draw_rect(&dl, Rect{div_x, div_y + 1.0, 1.0, max(0, height - div_y - 1.0)}, sp.bevel_lo)
-			} else {
+			} else if !skin_has_list_boxes(sp) {
 				div_y := skin_has_glass_frame(&th) ? hdr_h : f32(0)
 				draw_rect(&dl, Rect{div_x, div_y, 1.0, max(0, lay.sidebar_clip_r.h - div_y)}, sp.divider)
 			}
@@ -8370,6 +8378,7 @@ app_frame :: proc "c" (
 			draw_surface(&dl, peek_r, 3, 14.0, &th, 2)
 		}
 		old := clip_push(&dl, peek_r)
+		skin_draw_sidebar_ground(&dl, rect_inset(peek_r, 1.0), &th)
 		pk_fa, pk_aa := draw_sidebar_contents(&dl, &peek_sg, &g_app, &th, sm, pk_mx, pk_my, sb_blocked, dt)
 		anim |= pk_fa
 		ambient_anim |= pk_aa
@@ -8692,14 +8701,14 @@ app_frame :: proc "c" (
 			has_hdr := skin_has_dialog_header(&th)
 			hdr_bar_h, hdr_dy := skin_dialog_header(theme_skin(&th))
 			rail_div_y := set_g.rail_r.y + hdr_bar_h
-			rail_div_h := max(0, set_g.rail_r.h - hdr_bar_h)
+			rail_div_h := max(0, set_g.rail_r.h - hdr_bar_h - skin_dialog_frame(theme_skin(&th)))
 			if has_hdr {
 				// The header bar, with the rail under it
 				skin_draw_dialog_rail(&dl, dr, Rect{set_g.rail_r.x, rail_div_y, set_g.rail_r.w, rail_div_h}, &th)
 				skin_draw_dialog_header(&dl, dr, hdr_bar_h, &th)
 			}
 			draw_rect(&dl, Rect{set_g.rail_r.x + set_g.rail_r.w, rail_div_y, 1, rail_div_h}, theme_skin(&th).chrome_material != .Flat ? theme_skin(&th).divider : th.border)
-			skin_draw_etched_text(&dl, tr(g_app.locale, .Settings_Title), set_g.rail_r.x + 20, Rect{set_g.rail_r.x + 20, set_g.rail_r.y + 18 + hdr_dy, set_g.rail_r.w - 32, 24}, set_g.rail_r.w - 32, 15.0, skin_title_fg(&th, th.text), theme_skin(&th).etched_chrome_text ? .Semibold : .Medium, &th)
+			skin_draw_dialog_title(&dl, tr(g_app.locale, .Settings_Title), set_g.rail_r.x + 20, Rect{set_g.rail_r.x + 20, set_g.rail_r.y + 18 + hdr_dy, set_g.rail_r.w - 32, 24}, set_g.rail_r.w - 32, 15.0, &th)
 
 			draw_fluid_hover(&dl, &g_app.settings_nav_hover, th.hover_fill, theme_skin(&th).row_radius >= 0 ? theme_skin(&th).row_radius : 16.0, list_margin = 12.0)
 			for nr, tab in set_g.nav_rects {
@@ -8726,7 +8735,7 @@ app_frame :: proc "c" (
 
 			px := set_g.pane_r.x + 28
 			pw := max(100.0, set_g.pane_r.w - 56)
-			settings_title_draw(&dl, settings_tab_title(g_app.locale, g_app.settings_tab), px, set_g.pane_r.y + 18 + hdr_dy, pw - 36, &th, mx, my, is_top) // settings_simple.odin
+			settings_title_draw(&dl, settings_tab_title(g_app.locale, g_app.settings_tab), px, set_g.pane_r.y + skin_settings_title_y(theme_skin(&th)), pw - 36, &th, mx, my, is_top) // settings_simple.odin
 			if sub := settings_tab_subtitle(g_app.settings_tab); len(sub) > 0 do draw_text_ellipsized(&dl, sub, px, Rect{px, set_g.pane_r.y + 44, pw, 20}, pw, 12.5, th.text_muted, .Regular)
 
 			g_app.settings_update_btn_r = {}

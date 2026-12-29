@@ -284,7 +284,7 @@ static bool g_hide_traffic_lights = false;
 static bool g_traffic_lights_reposition = false;
 
 static inline bool font_style_is_ui(int32_t st) {
-    return st == 0 || st == 1 || st == 2 || st == 4 || st == 5 || st == 8 || st == 9;
+    return st == 0 || st == 1 || st == 2 || st == 4 || st == 5 || st == 8 || st == 9 || st == 11;
 }
 
 static uint64_t ui_font_family_hash(const char *family) {
@@ -399,9 +399,16 @@ bool diri_os_add_ui_font(const void *data, int32_t len) {
     return ok;
 }
 
-static CTFontRef make_ui_ct_font_family(float size_pt, int32_t style, const char *ui_family) { // styles 0, 1, 2, 4, 5, 8, 9; any thread
+static CTFontRef make_ui_ct_font_family(float size_pt, int32_t style, const char *ui_family) { // styles 0, 1, 2, 4, 5, 8, 9, 11; any thread
+    char part[256]; // "interface families;title families": titles without their own take the interface's
+    const char *title = ui_family ? strchr(ui_family, ';') : NULL;
+    if (title) {
+        strlcpy(part, style == 11 && title[1] ? title + 1 : ui_family, sizeof part);
+        if (style != 11 || !title[1]) part[MIN((size_t)(title - ui_family), sizeof part - 1)] = 0;
+        ui_family = part;
+    }
     if (ui_family && ui_family[0] != '\0') {
-        bool bold = (style == 2 || style == 5 || style == 8);
+        bool bold = (style == 2 || style == 5 || style == 8 || style == 11);
         bool ital = (style == 4 || style == 5);
         NSString *fam = nil;
         NSFont *nf = nil;
@@ -454,7 +461,7 @@ static CTFontRef make_ui_ct_font_family(float size_pt, int32_t style, const char
     } else if (style == 9) {
         nf = [NSFont monospacedDigitSystemFontOfSize:size_pt weight:NSFontWeightRegular];
     } else {
-        NSFontWeight w = style == 8 ? NSFontWeightBold : style == 1 ? NSFontWeightMedium : style == 2 ? NSFontWeightSemibold : NSFontWeightRegular;
+        NSFontWeight w = style == 8 || style == 11 ? NSFontWeightBold : style == 1 ? NSFontWeightMedium : style == 2 ? NSFontWeightSemibold : NSFontWeightRegular;
         nf = [NSFont systemFontOfSize:size_pt weight:w];
     }
     return (__bridge_retained CTFontRef)nf;
