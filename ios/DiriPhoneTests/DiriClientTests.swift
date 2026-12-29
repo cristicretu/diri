@@ -97,6 +97,49 @@ final class DiriClientTests: XCTestCase {
         XCTAssertEqual(StubProtocol.lastRequest?.timeoutInterval, 330)
     }
 
+    func testSkillsOfAChatAndOfAFolder() async throws {
+        StubProtocol.respond(json: """
+        {"agent":"claude","cwd":"/repo","remote":false,
+         "commands":[{"name":"review","description":"Review it","argumentHint":"<branch>","builtin":false,"skill":true,"userInvocationOnly":false},
+                     {"name":"init"},{"description":"no name"}],
+         "skills":[{"name":"better-ui","description":"Polish"},{"name":7}]}
+        """)
+        let list = try await client.skills(sessionID: "r:d1/a")
+        XCTAssertEqual(StubProtocol.lastRequest?.url?.absoluteString, "http://forge:7380/api/session/r%3Ad1%2Fa/skills")
+        XCTAssertEqual(list.commands, [.init(name: "review", description: "Review it", argumentHint: "<branch>"), .init(name: "init")], "a row it can't read is left out")
+        XCTAssertEqual(list.skills, [.init(name: "better-ui", description: "Polish")])
+
+        _ = try await client.skills(sessionID: "s_1", model: "gpt-5.6")
+        XCTAssertEqual(StubProtocol.lastRequest?.url?.query, "model=gpt%2D5%2E6")
+
+        StubProtocol.respond(json: #"{"agent":"","cwd":"","remote":true,"commands":[],"skills":[]}"#)
+        let none = try await client.skills(cwd: "/code/c++ & more", model: "", agent: "claude")
+        XCTAssertEqual(none, .init())
+        XCTAssertEqual(StubProtocol.lastRequest?.url?.path, "/api/skills")
+        XCTAssertEqual(StubProtocol.lastRequest?.url?.query, "agent=claude&cwd=%2Fcode%2Fc%2B%2B%20%26%20more", "a plus stays a plus")
+    }
+
+    func testExpandingASkillAsksByName() async throws {
+        StubProtocol.respond(json: #"{"name":"deploy","description":"Ship","body":"Do it.\n","truncated":false}"#)
+        let skill = try await client.expandSkill("deploy", sessionID: "s_1")
+        XCTAssertEqual(skill.body, "Do it.\n")
+        XCTAssertEqual(StubProtocol.lastRequest?.url?.path, "/api/session/s_1/skills/expand")
+        XCTAssertEqual(StubProtocol.lastRequest?.httpMethod, "POST")
+        XCTAssertEqual(try JSONSerialization.jsonObject(with: XCTUnwrap(StubProtocol.lastBody)) as? [String: String], ["name": "deploy"])
+
+        _ = try await client.expandSkill("deploy", cwd: "/repo")
+        XCTAssertEqual(StubProtocol.lastRequest?.url?.path, "/api/skills/expand")
+        XCTAssertEqual(try JSONSerialization.jsonObject(with: XCTUnwrap(StubProtocol.lastBody)) as? [String: String], ["name": "deploy", "cwd": "/repo"])
+
+        StubProtocol.respond(json: #"{"error":"no such skill"}"#, status: 404)
+        do {
+            _ = try await client.expandSkill("gone", sessionID: "s_1")
+            XCTFail("a missing skill is an error")
+        } catch let failure as DiriClient.Failure {
+            XCTAssertEqual(failure.sentence, "no such skill")
+        }
+    }
+
     func testReadinessUsesTheSelectedHostAndIncludesShell() async throws {
         StubProtocol.respond(json: #"{"agents":[{"kind":"shell","binary":""},{"kind":"codex","binary":"codex","path":"/bin/codex"},{"kind":"claude-code","binary":"claude"}]}"#)
         let agents = try await client.agents(host: "remote-a")

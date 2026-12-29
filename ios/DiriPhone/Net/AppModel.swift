@@ -793,6 +793,24 @@ final class AppModel {
         return try await client.models()
     }
 
+    func skills(for id: String, modelID: String? = nil) async throws -> DiriClient.SkillList {
+        try await requireClient(id).skills(sessionID: id, model: modelID)
+    }
+
+    func skills(in folder: String?, modelID: String?, agent: String?) async throws -> DiriClient.SkillList {
+        guard let client = liveClient else { throw DiriClient.Failure.daemonUnreachable("No paired computer answered.") }
+        return try await client.skills(cwd: folder, model: modelID, agent: agent)
+    }
+
+    func expandSkill(_ name: String, for id: String) async throws -> DiriClient.ExpandedSkill {
+        try await requireClient(id).expandSkill(name, sessionID: id)
+    }
+
+    func expandSkill(_ name: String, in folder: String?) async throws -> DiriClient.ExpandedSkill {
+        guard let client = liveClient else { throw DiriClient.Failure.daemonUnreachable("No paired computer answered.") }
+        return try await client.expandSkill(name, cwd: folder)
+    }
+
     func send(_ text: String, to id: String) async throws {
         try await requireClient(id).send(text: text, to: id)
     }

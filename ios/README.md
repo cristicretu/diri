@@ -155,6 +155,17 @@ every reachable gateway are listed together, tagged with the gateway's name.
 Writes always go to the gateway that owns the session. **Prefer this
 computer** moves a gateway to the top.
 
+## Commands and skills
+
+In a chat or a new one, "/" lists the commands and skills the agent can run and
+":" lists the skills in the project and home folders, over the message field.
+Choosing a command finishes its name; choosing a ":skill" puts its instructions
+into the message. What starts a list, the order and what a choice replaces
+follow the Mac's composer (`Chat/Completion.swift`, from `slash_menu.odin` and
+`skill_expand.odin`). With a hardware keyboard, the arrows, Return, Tab and Esc
+work the list. It needs a Mac that lists `skills` in `/api/health`; a chat on an
+SSH host has none.
+
 ## Dictation
 
 The microphone in any message field turns speech into text: the words appear

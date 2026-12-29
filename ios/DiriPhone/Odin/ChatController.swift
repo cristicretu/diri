@@ -116,6 +116,8 @@ final class ChatController: UIViewController, UIScrollViewDelegate {
             self?.attempt { try await $0.stop($1) }
         }
         composer.presenter = self
+        view.addSubview(composer.picker.view)
+        composer.picker.onLayout = { [weak self] in self?.placePicker() }
         composer.upload = { [model, sessionID] in try await model.upload($0, for: sessionID) }
         composer.onVoice = { [weak self] in
             guard let self else { return }
@@ -295,6 +297,7 @@ final class ChatController: UIViewController, UIScrollViewDelegate {
         composer.canAttach = features.contains("upload")
         composer.canPickModel = features.contains("chatModel")
         composer.canVoice = features.contains("messages")
+        composer.picker.source = completions(session, features)
         voice.observe(session, entries, outbox)
         if features.contains("chatModel"), models == nil { loadModels() }
         composer.placeholder = session?.approval != nil ? "Reply to deny with a note"
@@ -624,6 +627,24 @@ final class ChatController: UIViewController, UIScrollViewDelegate {
                            reading: voice.reading)
     }
 
+    // MARK: - Commands and skills
+
+    /// A chat on another machine has none here, as on the Mac.
+    private func completions(_ session: SessionRecord?, _ features: Set<String>) -> CompletionSource? {
+        guard features.contains("skills"), let session, session.host?.isEmpty != false else { return nil }
+        // A model chosen here can be of another agent, before the Mac's list says so.
+        let picked = picked
+        return CompletionSource(key: [picked ?? session.model?.id ?? "", session.effectiveKind.id, session.cwd].joined(separator: "\n")) { [model, sessionID] in
+            try await model.skills(for: sessionID, modelID: picked)
+        } expand: { [model, sessionID] in
+            try await model.expandSkill($0, for: sessionID)
+        }
+    }
+
+    private func placePicker() {
+        composer.picker.place(over: view.convert(composer.frame, from: dock), top: view.safeAreaInsets.top + Odin.pt(8))
+    }
+
     // MARK: - Model
 
     private func loadModels() {
@@ -687,6 +708,7 @@ final class ChatController: UIViewController, UIScrollViewDelegate {
         if let speed { pickedSpeed = speed }
         let shownEffort = (effort ?? pickedEffort).flatMap { $0 == item.defaultEffort ? "default" : $0 }
         composer.show(picked: item, effort: shownEffort, speed: speed ?? pickedSpeed)
+        composer.picker.source = completions(session, store.features)
         Task { [weak self, model, sessionID] in
             do {
                 try await model.setModel(item.id, effort: effort, speed: speed, for: sessionID)
@@ -696,6 +718,7 @@ final class ChatController: UIViewController, UIScrollViewDelegate {
                 pickedEffort = nil
                 pickedSpeed = nil
                 composer.show(picked: nil, effort: nil, speed: nil)
+                composer.picker.source = completions(session, store.features)
                 say(error)
             }
         }
@@ -807,6 +830,7 @@ final class ChatController: UIViewController, UIScrollViewDelegate {
         composer.frame = CGRect(x: left, y: top, width: column, height: height)
         let dockHeight = top + height + bottom
         dock.frame = CGRect(x: 0, y: view.bounds.height - dockHeight, width: view.bounds.width, height: dockHeight)
+        placePicker()
         fade.frame = CGRect(x: 0, y: dock.frame.minY - Odin.pt(32), width: view.bounds.width, height: Odin.pt(32))
         let side: CGFloat = 40
         jump.frame = CGRect(x: left + column / 2 - side / 2, y: dock.frame.minY - side - 10, width: side, height: side)
