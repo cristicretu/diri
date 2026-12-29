@@ -834,8 +834,10 @@ test_file_links_open_outside :: proc(t: ^testing.T) {
 	testing.expect(t, strings.has_suffix(string(g_fl_test_ext_opened[:g_fl_test_ext_len]), "/v2/cinema_studio.html"), "html path sent to default app")
 
 	g_fl_test_ext_len = 0
-	testing.expect(t, file_link_open_now(app, "diri-file:diri-launch-x.webm", repo), "a video Diri can't play opens externally")
-	testing.expect(t, strings.has_suffix(string(g_fl_test_ext_opened[:g_fl_test_ext_len]), "/out/diri-launch-x.webm"), "its path sent to default app")
+	if !file_is_playable_video("diri-launch-x.webm") { // Linux with ffmpeg plays it over the window (file_view_tests.odin)
+		testing.expect(t, file_link_open_now(app, "diri-file:diri-launch-x.webm", repo), "a video Diri can't play opens externally")
+		testing.expect(t, strings.has_suffix(string(g_fl_test_ext_opened[:g_fl_test_ext_len]), "/out/diri-launch-x.webm"), "its path sent to default app")
+	}
 
 	// Explicit line number in HTML does not launch externally (attempts Files pane instead).
 	g_fl_test_ext_len = 0

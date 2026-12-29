@@ -222,6 +222,7 @@ HAS_WAKE         :: ODIN_OS == .Darwin // a schedule can wake the machine
 HAS_KEEP_AWAKE   :: ODIN_OS == .Darwin || ODIN_OS == .Windows // hold off sleep while agents work (keep_awake.odin)
 HAS_SOUNDS       :: ODIN_OS == .Darwin
 HAS_SLACK        :: ODIN_OS == .Darwin
+HAS_COPY_PICTURE :: ODIN_OS == .Darwin || ODIN_OS == .Linux // a picture itself to the clipboard
 HAS_CRASHES      :: ODIN_OS == .Darwin // so nothing to share either
 
 TEST_TMP :: "/private/tmp" when ODIN_OS == .Darwin else "/tmp" // short enough for socket paths
@@ -241,6 +242,14 @@ PLATFORM_LIB :: "platform_windows.lib" when ODIN_OS == .Windows else "platform_l
 // Calls macOS has in its system libraries. Elsewhere the platform library has the few of them that
 // other systems lack (src/plat/plat_compat.c), next to what it shares with libc.
 SYSTEM_LIB :: "system:System" when ODIN_OS == .Darwin else PLATFORM_LIB
+
+when ODIN_OS == .Linux {
+	foreign import media_lib { PLATFORM_LIB }
+	@(default_calling_convention = "c")
+	foreign media_lib {
+		diri_os_video_plays :: proc() -> bool --- // plat_media.c: ffmpeg is installed
+	}
+}
 
 // Use the modifiers captured at click time, even if Command is released before the frame runs.
 link_opens_in_background :: proc(mods: u32) -> bool {
@@ -388,7 +397,7 @@ when NATIVE_PLATFORM {
 		diri_key_equivalent_route :: proc(key: i32, mods: u32, ch: u32, web_focused: bool) -> i32 ---
 		diri_os_clipboard_set    :: proc(utf8: rawptr, len: i32) ---
 		diri_os_clipboard_set_rich :: proc(utf8: rawptr, len: i32, html: rawptr, html_len: i32) --- // words_copy.odin; the text alone on Linux and Windows
-		diri_os_clipboard_set_picture :: proc(path: cstring) -> bool --- // file_open.odin; false on Linux and Windows
+		diri_os_clipboard_set_picture :: proc(path: cstring) -> bool --- // file_open.odin; false on Windows
 		diri_os_clipboard_text_len :: proc() -> i32 ---
 		diri_os_clipboard_get    :: proc(out_buf: [^]u8, cap: i32) -> i32 ---
 		diri_os_clipboard_extract_files :: proc(save_dir: cstring, out_buf: [^]u8, cap: i32) -> i32 ---

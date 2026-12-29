@@ -1,5 +1,6 @@
 // What macOS has and these systems don't yet: updates, crash reports, the browser, speech, the
-// welcome's sound and closing wave, Slack's socket, login items, QR codes, badges and system sounds.
+// welcome's sound and closing wave, Slack's socket, login items, QR codes, badges and system sounds; and on
+// Windows videos and full-size pictures (Linux: plat_media.c).
 // The app asks HAS_* (platform.odin) and leaves the control out.
 
 #include "plat.h"
@@ -180,6 +181,7 @@ float diri_os_titlebar_center_y(void) { return 26; }
 float diri_os_traffic_lights_right(void) { return 0; }
 float diri_os_window_corner(void) { return 0; }
 
+#ifdef _WIN32 // Linux: plat_media.c
 // Computer use recordings play on macOS only; their player stays closed here.
 bool diri_os_video_open(const char *path) { (void)path; return false; }
 void diri_os_video_close(void) {}
@@ -193,6 +195,7 @@ bool diri_os_video_poll(double *out_time_ms, double *out_dur_ms, float *out_w, f
     (void)out_time_ms; (void)out_dur_ms; (void)out_w; (void)out_h; (void)out_playing;
     return false;
 }
+#endif
 
 // "Show in Finder": the folder it is in, in the system's file manager.
 void diri_os_reveal_in_finder(const char *path) {
@@ -208,16 +211,14 @@ void diri_os_reveal_in_finder(const char *path) {
     free(dir);
 }
 
+#ifdef _WIN32
 // The attachment zoom view's full-size texture (attachment_zoom.odin): the atlas copy stands in.
 bool diri_os_clipboard_set_picture(const char *path) { (void)path; return false; }
+int32_t diri_os_zoom_image(const char *path, float *w, float *h) { (void)path; (void)w; (void)h; return -1; }
+#endif
 bool diri_os_clipboard_peek_begin(void) { return false; }
 void diri_os_clipboard_peek_end(void) {}
 int32_t diri_os_clipboard_peek_tex(float *aspect, float *u0, float *v0, float *u1, float *v1) { (void)aspect; (void)u0; (void)v0; (void)u1; (void)v1; return -1; }
-int32_t diri_os_zoom_image(const char *path, float *w, float *h) { (void)path; (void)w; (void)h; return -1; }
-
-// Animated images (whats_new.odin): Linux and Windows show the first frame.
-int32_t diri_os_image_frames(const char *path, float *delays, int32_t cap) { (void)path; (void)delays; (void)cap; return 1; }
-int32_t diri_os_image_show_frame(const char *path, int32_t idx) { (void)path; (void)idx; return 0; }
 int32_t diri_os_image_update_rgba(const char *key, const uint8_t *rgba, int32_t w, int32_t h, float *u0, float *v0, float *u1, float *v1) {
     (void)key; (void)rgba; (void)w; (void)h; (void)u0; (void)v0; (void)u1; (void)v1;
     return -1;

@@ -596,7 +596,7 @@ zoom_frame :: proc(dl: ^Draw_List, th: ^Theme, width, height, dt: f32, mx: f32 =
 		if landed && !g_ivid.lent do vid_has_frame = false
 	} else {
 		hw, hh: f32
-		hires = diri_os_zoom_image(cp, &hw, &hh) // 1 ready, 0 loading, -1 none (Linux and Windows: the atlas copy stays)
+		hires = diri_os_zoom_image(cp, &hw, &hh) // 1 ready, 0 loading, -1 none (Windows: the atlas copy stays)
 		hires_ok = hires == 1 && hw > 0 && hh > 0
 		if hires_ok do nat_w, nat_h = hw, hh
 		if landed do hires_ok = false // released below, before this frame reaches the GPU; the atlas copy is the thumbnail anyway
@@ -713,7 +713,8 @@ zoom_draw_controls :: proc(dl: ^Draw_List, width, height, a, dt, mx, my: f32) ->
 	S :: f32(28)
 	y := f32(6)
 	remote := strings.contains(z.path, "://")
-	x := width - 10 - S
+	right := width - chrome_right_lane() // off macOS the window's own buttons stay on top, in the corner
+	x := right - 10 - S
 	z.close_r = Rect{x, y, S, S}
 	x -= S + 2
 	z.ext_r = Rect{x, y, S, S}
@@ -721,11 +722,11 @@ zoom_draw_controls :: proc(dl: ^Draw_List, width, height, a, dt, mx, my: f32) ->
 		x -= S + 2
 		z.reveal_r = Rect{x, y, S, S}
 	}
-	if !z.is_video && !remote && ODIN_OS == .Darwin {
+	if !z.is_video && !remote && HAS_COPY_PICTURE {
 		x -= S + 2
 		z.copy_r = Rect{x, y, S, S}
 	}
-	backing(dl, Rect{x - 3, y - 3, width - 7 - x, S + 6}, a)
+	backing(dl, Rect{x - 3, y - 3, right - 7 - x, S + 6}, a)
 	if z.copied_t > 0 {
 		z.copied_t = max(0, z.copied_t - dt)
 		anim = true

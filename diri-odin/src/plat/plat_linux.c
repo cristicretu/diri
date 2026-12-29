@@ -373,6 +373,9 @@ static void read_state(void) {
 
 static char *g_clip;
 static int32_t g_clip_len;
+static uint8_t *g_clip_png; // a picture instead of text, and the file it is
+static int32_t g_clip_png_len;
+static char *g_clip_file, *g_clip_uri;
 
 static uint64_t g_clip_revision;
 
@@ -380,34 +383,71 @@ uint64_t win_clip_revision(void) {
     return XGetSelectionOwner(g_x, CLIPBOARD) == g_win ? g_clip_revision : 0;
 }
 
-void win_clip_set(const char *s, int32_t len) {
-    g_clip_revision++;
+static void clip_clear(void) {
     free(g_clip);
+    free(g_clip_png);
+    free(g_clip_file);
+    free(g_clip_uri);
+    g_clip = g_clip_file = g_clip_uri = NULL;
+    g_clip_png = NULL;
+    g_clip_len = g_clip_png_len = 0;
+}
+
+static void clip_own(void) {
+    g_clip_revision++;
+    XSetSelectionOwner(g_x, CLIPBOARD, g_win, g_time ? g_time : CurrentTime);
+    XFlush(g_x);
+}
+
+void win_clip_set(const char *s, int32_t len) {
+    clip_clear();
     g_clip = malloc((size_t)len + 1);
     memcpy(g_clip, s, (size_t)len);
     g_clip[len] = 0;
     g_clip_len = len;
-    XSetSelectionOwner(g_x, CLIPBOARD, g_win, g_time ? g_time : CurrentTime);
-    XFlush(g_x);
+    clip_own();
+}
+
+void win_clip_picture(uint8_t *png, int32_t len, const char *path) {
+    clip_clear();
+    g_clip_png = png;
+    g_clip_png_len = len;
+    clip_own();
+    if (!path) return;
+    g_clip_file = strdup(path);
+    g_clip_uri = malloc(strlen(path) * 3 + 16);
+    char *o = g_clip_uri + sprintf(g_clip_uri, "file://");
+    for (const unsigned char *p = (const unsigned char *)path; *p; p++) {
+        if (isalnum(*p) && *p < 128) *o++ = (char)*p;
+        else if (strchr("/-_.~", *p)) *o++ = (char)*p;
+        else o += sprintf(o, "%%%02X", *p);
+    }
+    strcpy(o, "\r\n");
+}
+
+// What we hold of the kind asked for.
+static const void *clip_as(Atom target, int32_t *len) {
+    if (g_clip && (target == UTF8_STRING || target == XA_STRING)) { *len = g_clip_len; return g_clip; }
+    if (g_clip_png && target == IMAGE_PNG) { *len = g_clip_png_len; return g_clip_png; }
+    if (g_clip_uri && target == URI_LIST) { *len = (int32_t)strlen(g_clip_uri); return g_clip_uri; }
+    return NULL;
 }
 
 static void selection_answer(XSelectionRequestEvent *r) {
     XEvent e = {0};
     e.xselection = (XSelectionEvent){.type = SelectionNotify, .requestor = r->requestor, .selection = r->selection, .target = r->target, .time = r->time};
     Atom prop = r->property ? r->property : r->target;
-    if (g_clip && r->selection == CLIPBOARD) {
+    if (r->selection == CLIPBOARD && (g_clip || g_clip_png)) {
+        int32_t len = 0, step = (int32_t)XMaxRequestSize(g_x) * 4 - 256;
+        const unsigned char *d = clip_as(r->target, &len);
         if (r->target == TARGETS) {
-            Atom have[3] = {TARGETS, UTF8_STRING, XA_STRING};
-            XChangeProperty(g_x, r->requestor, prop, XA_ATOM, 32, PropModeReplace, (unsigned char *)have, 3);
+            Atom text[3] = {TARGETS, UTF8_STRING, XA_STRING}, picture[3] = {TARGETS, IMAGE_PNG, URI_LIST};
+            XChangeProperty(g_x, r->requestor, prop, XA_ATOM, 32, PropModeReplace, (unsigned char *)(g_clip ? text : picture), g_clip || g_clip_uri ? 3 : 2);
             e.xselection.property = prop;
-        } else if ((r->target == UTF8_STRING || r->target == XA_STRING) && g_clip_len < (long)XMaxRequestSize(g_x) * 4 - 256) {
-            XChangeProperty(g_x, r->requestor, prop, r->target, 8, PropModeReplace, (unsigned char *)g_clip, g_clip_len);
-            e.xselection.property = prop;
-        } else if (r->target == UTF8_STRING || r->target == XA_STRING) { // too long for one request
-            int32_t step = (int32_t)XMaxRequestSize(g_x) * 4 - 256;
-            XChangeProperty(g_x, r->requestor, prop, r->target, 8, PropModeReplace, (unsigned char *)g_clip, 0);
-            for (int32_t at = 0; at < g_clip_len; at += step)
-                XChangeProperty(g_x, r->requestor, prop, r->target, 8, PropModeAppend, (unsigned char *)g_clip + at, g_clip_len - at < step ? g_clip_len - at : step);
+        } else if (d) { // in pieces when it is too long for one request
+            XChangeProperty(g_x, r->requestor, prop, r->target, 8, PropModeReplace, d, len < step ? len : step);
+            for (int32_t at = step; at < len; at += step)
+                XChangeProperty(g_x, r->requestor, prop, r->target, 8, PropModeAppend, d + at, len - at < step ? len - at : step);
             e.xselection.property = prop;
         }
     }
@@ -481,8 +521,13 @@ char *win_clip_get(int32_t *len) {
 }
 
 uint8_t *win_clip_image(int32_t *len, const char **ext) {
-    if (XGetSelectionOwner(g_x, CLIPBOARD) == g_win) return NULL;
     *ext = "png";
+    if (XGetSelectionOwner(g_x, CLIPBOARD) == g_win) {
+        uint8_t *own = g_clip_png ? malloc((size_t)g_clip_png_len) : NULL;
+        if (own) memcpy(own, g_clip_png, (size_t)g_clip_png_len);
+        *len = own ? g_clip_png_len : 0;
+        return own;
+    }
     uint8_t *d = selection_get(CLIPBOARD, IMAGE_PNG, len);
     if (d && *len > 8 && memcmp(d, "\x89PNG", 4) == 0) return d;
     free(d); // some programs answer with their text whatever they are asked for
@@ -517,7 +562,7 @@ static int32_t uris_to_paths(const char *s, char *out, int32_t cap) {
 }
 
 int32_t win_clip_files(char *out, int32_t cap) {
-    if (XGetSelectionOwner(g_x, CLIPBOARD) == g_win) return 0;
+    if (XGetSelectionOwner(g_x, CLIPBOARD) == g_win) return g_clip_file && access(g_clip_file, R_OK) == 0 ? (int32_t)snprintf(out, (size_t)cap, "%s", g_clip_file) : 0;
     int32_t len;
     char *s = (char *)selection_get(CLIPBOARD, URI_LIST, &len);
     int32_t n = s ? uris_to_paths(s, out, cap) : 0;
@@ -999,7 +1044,7 @@ static void handle(XEvent *e) {
         if (!(e->xcrossing.state & Button1Mask)) mouse_event(DIRI_EV_MOUSE_MOVE, -1000, -1000, 0, 0);
         break;
     case SelectionRequest: selection_answer(&e->xselectionrequest); break;
-    case SelectionClear: if (e->xselectionclear.selection == CLIPBOARD) { free(g_clip); g_clip = NULL; g_clip_len = 0; } break;
+    case SelectionClear: if (e->xselectionclear.selection == CLIPBOARD) clip_clear(); break;
     case SelectionNotify: if (g_drop_wait && e->xselection.selection == XdndSelection) drop_data(); break;
     case MappingNotify: XRefreshKeyboardMapping(&e->xmapping); break;
     case ClientMessage:

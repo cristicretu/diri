@@ -252,7 +252,8 @@ inline_video_render_main :: proc(args: []string) -> int {
 
 @(test)
 test_inline_video_walk :: proc(t: ^testing.T) {
-	when ODIN_OS == .Darwin { // elsewhere a video is a link that opens it in the system's player
+	when ODIN_OS != .Windows { // there a video is a link that opens it in the system's player
+		when ODIN_OS == .Linux do if !diri_os_video_plays() do return // and on Linux without ffmpeg
 		sync.mutex_lock(&g_dterm_test_mu) // swaps HOME and app-wide state
 		defer sync.mutex_unlock(&g_dterm_test_mu)
 		defer free_all(context.temp_allocator)

@@ -65,6 +65,10 @@ layout(location = 6) in vec4 a_fade;
 #define VARY in
 uniform sampler2D atlas;
 uniform sampler2D images;
+#ifdef HAS_MEDIA
+uniform sampler2D video; // gfx_picture
+uniform sampler2D whole;
+#endif
 out vec4 o_color;
 #endif
 VARY vec4 v_at;
@@ -1616,6 +1620,21 @@ STATIC float4 shade(float2 local, float2 screen, float2 uv, float2 half_size, fl
         return float4(color.rgb * a, a);
     }
     if (kind > 22.5 && kind < 23.5) return face_shade(local, half_size, color, uv, border, shape.z);
+    if ((kind > 11.5 && kind < 12.5) || (kind > 13.5 && kind < 14.5)) { // a video's frame; a picture at full size
+#ifdef HAS_MEDIA // Linux (plat_gl.c)
+        bool vid = kind < 13.0;
+        vec2 fp = uv_fw * vec2(vid ? textureSize(video, 0) : textureSize(whole, 0));
+        float lod = log2(max(max(fp.x, fp.y), 1.0));
+        vec4 pic = (vid ? textureLod(video, uv, lod) : textureLod(whole, uv, lod)) * (color.a * cov);
+        if (shape.y > 0.0 && border.a > 0.0) {
+            float ba = border.a * smoothstep(-aa * 0.5, aa * 0.5, d + shape.y) * cov;
+            return vec4(border.rgb * ba, ba) + pic * (1.0 - ba);
+        }
+        return pic;
+#else
+        return none;
+#endif
+    }
     if (kind > 10.5) { // film grain
         if (shape.x <= 0.0) cov = 1.0;
         float2 cell = uv.y > 0.0 ? floor(screen / uv.y) : floor(pixel);

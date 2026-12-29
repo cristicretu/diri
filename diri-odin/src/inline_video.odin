@@ -1,6 +1,7 @@
 package diri
 
 import "core:fmt"
+import "core:math"
 import "core:strings"
 
 // ── Videos in a reply ────────────────────────────────────────────────────────
@@ -91,7 +92,8 @@ video_bar_draw :: proc(dl: ^Draw_List, r: Rect, v: Video_Look, a, mx, my: f32, e
 	}
 	b.play = Rect{r.x + 6, r.y + 5, size, size}
 	pc := button(dl, b.play, a, mx, my)
-	draw_text_center(dl, v.playing ? "⏸" : "▶", Rect{b.play.x + (v.playing ? 0 : 1), b.play.y, size, size}, r.h * 0.3, pc, .Medium)
+	if v.playing do draw_media_glyph(dl, .Pause, b.play, r.h * 0.3, pc)
+	else do draw_text_center(dl, "▶", Rect{b.play.x + 1, b.play.y, size, size}, r.h * 0.3, pc, .Medium)
 
 	right := r.x + r.w - 6
 	if expand {
@@ -123,6 +125,34 @@ video_bar_draw :: proc(dl: ^Draw_List, r: Rect, v: Video_Look, a, mx, my: f32, e
 	if at > 0.5 do draw_rect(dl, Rect{b.track.x, y, at, th}, Color{1, 1, 1, 0.92 * a}, th * 0.5)
 	if hov do draw_rect(dl, Rect{b.track.x + at - 5, r.y + r.h * 0.5 - 5, 10, 10}, Color{1, 1, 1, a}, 5.0)
 	return
+}
+
+Media_Glyph :: enum u8 {
+	Previous,
+	Pause,
+	Next,
+}
+
+// Off macOS the only font with these characters is often the colour emoji one, so they are drawn there.
+draw_media_glyph :: proc(dl: ^Draw_List, g: Media_Glyph, r: Rect, pt: f32, c: Color, weight := Font_Style.Medium) {
+	when ODIN_OS == .Darwin {
+		CHARS := [Media_Glyph]string{.Previous = "⏮", .Pause = "⏸", .Next = "⏭"}
+		draw_text_center(dl, CHARS[g], r, pt, c, weight)
+	} else {
+		cx, cy, h, w := r.x + r.w * 0.5, r.y + r.h * 0.5, math.round(pt), max(2, math.round(pt * 0.24))
+		bar := Rect{cx, cy - h * 0.5, w, h}
+		switch g {
+		case .Pause:
+			draw_rect(dl, Rect{cx - w * 0.75 - w, bar.y, w, h}, c, 0.75)
+			draw_rect(dl, Rect{cx + w * 0.75, bar.y, w, h}, c, 0.75)
+		case .Previous:
+			draw_rect(dl, Rect{cx - pt * 0.5 - w * 0.5, bar.y, w, h}, c, 0.75)
+			draw_text_center(dl, "◀", Rect{r.x + w * 0.5, r.y, r.w, r.h}, pt * 0.9, c, .Medium)
+		case .Next:
+			draw_rect(dl, Rect{cx + pt * 0.5 - w * 0.5, bar.y, w, h}, c, 0.75)
+			draw_text_center(dl, "▶", Rect{r.x - w * 0.5, r.y, r.w, r.h}, pt * 0.9, c, .Medium)
+		}
+	}
 }
 
 // The timeline is thin; it takes a press from a little around it.

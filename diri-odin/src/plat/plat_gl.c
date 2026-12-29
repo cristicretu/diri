@@ -22,11 +22,13 @@ static EGLSurface g_surf = EGL_NO_SURFACE;
 static EGLConfig g_cfg;
 static GLuint g_prog, g_vao, g_vbo, g_tex[2], g_fbo, g_rbo;
 static GLint g_u_view, g_u_cut, g_u_origin;
-// g_prog is one of these two. The OS skins' kinds (33 to 37) are most of the shader, and llvmpipe keeps
+// g_prog is one of these. The OS skins' kinds (33 to 37) are most of the shader, and llvmpipe keeps
 // megabytes for each program it builds, so they get their own one, built the first frame that has one.
 typedef struct { GLuint prog; GLint view, cut, origin; } QuadProg;
-static QuadProg g_plain, g_skins;
-static bool g_skins_failed;
+static QuadProg g_plain, g_skins, g_media; // g_media: with a video or a full-size picture (kinds 12 and 14)
+static bool g_skins_failed, g_media_failed;
+static struct { GLuint tex; int32_t w, h; } g_pic[2]; // gfx_picture
+#define PIC_UNIT 4 // the blur has 2 and 3
 static uint64_t g_puts;  // writes to the textures so far
 static bool g_software;  // Mesa draws on the processor
 static int32_t g_img_size;
@@ -81,6 +83,8 @@ static bool quad_prog(QuadProg *q, const char *fs_head) {
     *q = (QuadProg){p, glGetUniformLocation(p, "u_view"), glGetUniformLocation(p, "u_cut"), glGetUniformLocation(p, "u_origin")};
     glUniform1i(glGetUniformLocation(p, "atlas"), 0);
     glUniform1i(glGetUniformLocation(p, "images"), 1);
+    glUniform1i(glGetUniformLocation(p, "video"), PIC_UNIT + GFX_VIDEO);
+    glUniform1i(glGetUniformLocation(p, "whole"), PIC_UNIT + GFX_WHOLE);
     return true;
 }
 
@@ -94,10 +98,14 @@ static void use_quad_prog(const QuadProg *q) {
 
 // The program for these quads: the skins' one only when one of them needs it.
 static void pick_quad_prog(const DiriQuad *q, int32_t n) {
-    bool skin = false;
-    for (int32_t i = 0; i < n && !skin; i++) skin = q[i].kind > 32.5f && q[i].kind < 37.5f;
-    if (skin && !g_skins.prog && !g_skins_failed) g_skins_failed = !quad_prog(&g_skins, "#version 300 es\n#define HAS_SKINS\n");
-    const QuadProg *want = skin && g_skins.prog ? &g_skins : &g_plain;
+    bool skin = false, media = false;
+    for (int32_t i = 0; i < n && !skin; i++) {
+        skin = q[i].kind > 32.5f && q[i].kind < 37.5f;
+        media |= q[i].kind == 12 || q[i].kind == 14;
+    }
+    if (skin && !g_skins.prog && !g_skins_failed) g_skins_failed = !quad_prog(&g_skins, "#version 300 es\n#define HAS_SKINS\n#define HAS_MEDIA\n");
+    if (media && !skin && !g_media.prog && !g_media_failed) g_media_failed = !quad_prog(&g_media, "#version 300 es\n#define HAS_MEDIA\n");
+    const QuadProg *want = skin && g_skins.prog ? &g_skins : media && g_media.prog ? &g_media : &g_plain;
     if (want->prog != g_prog) use_quad_prog(want);
 }
 
@@ -216,6 +224,37 @@ void gfx_upload(int32_t tex, int32_t x, int32_t y, int32_t w, int32_t h, const v
     glActiveTexture(GL_TEXTURE0 + (GLenum)tex);
     glTexSubImage2D(GL_TEXTURE_2D, 0, x, y, w, h, tex ? GL_RGBA : GL_RED, GL_UNSIGNED_BYTE, px ? px : zero);
     free(zero);
+}
+
+// With smaller copies of itself: a frame of 1920 pixels is drawn 440 wide in a reply.
+bool gfx_picture(int32_t which, int32_t w, int32_t h, const uint8_t *px) {
+    if (!g_current) return false;
+    g_puts++;
+    if (g_pic[which].tex && (!px || g_pic[which].w != w || g_pic[which].h != h)) {
+        glDeleteTextures(1, &g_pic[which].tex);
+        g_pic[which].tex = 0;
+    }
+    if (!px) return true;
+    glActiveTexture(GL_TEXTURE0 + PIC_UNIT + (GLenum)which);
+    if (!g_pic[which].tex) {
+        GLint most = 2048;
+        glGetIntegerv(GL_MAX_TEXTURE_SIZE, &most);
+        if (w < 1 || h < 1 || w > most || h > most) return false;
+        GLsizei levels = 1;
+        while ((w > h ? w : h) >> levels) levels++;
+        glGenTextures(1, &g_pic[which].tex);
+        glBindTexture(GL_TEXTURE_2D, g_pic[which].tex);
+        glTexStorage2D(GL_TEXTURE_2D, levels, GL_RGBA8, w, h);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        g_pic[which].w = w;
+        g_pic[which].h = h;
+    }
+    glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, px);
+    glGenerateMipmap(GL_TEXTURE_2D);
+    return true;
 }
 
 // ── Blur (plat_blur.h) ───────────────────────────────────────────────────────

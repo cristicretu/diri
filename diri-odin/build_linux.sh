@@ -23,7 +23,7 @@ cflags=(-std=gnu11 -O2 -g1 -ffunction-sections -Wall -Wextra -Wno-unused-functio
     -DDIRI_VERSION="\"${DIRI_VERSION:-2.0.0}\"" -DDIRI_BUILD="\"$tag\"" -DDIRI_BUILD_LABEL="\"$([[ "$release" == *true ]] || echo "dev $tag")\""
     "${text_cflags[@]}")
 objs=()
-for f in src/plat/{plat_common,plat_icons,plat_text_ft,plat_gl,plat_linux,plat_events,plat_compat,plat_stubs}.c src/{daemon_posix,phone_posix}.c; do
+for f in src/plat/{plat_common,plat_icons,plat_text_ft,plat_gl,plat_linux,plat_events,plat_compat,plat_stubs,plat_media}.c src/{daemon_posix,phone_posix}.c; do
     o="$out/$(basename "${f%.c}").o"
     "${CC:-clang}" "${cflags[@]}" -c "$f" -o "$o" &
     objs+=("$o")

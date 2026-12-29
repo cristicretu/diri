@@ -395,7 +395,7 @@ test_files_pane_through_app_frame :: proc(t: ^testing.T) {
 			fvt_shot("files-external-hover-dark")
 			ext_len = 0
 			fvt_click(rx, ry)
-			if ODIN_OS == .Darwin {
+			if file_is_playable_video("assets/demo.mp4") { // a Mac, or Linux with ffmpeg
 				testing.expect(t, zoom_is_open() && strings.has_suffix(g_zoom.path, "/assets/demo.mp4"), "clicking a video opens it over the window")
 				fvt_key(.Escape)
 				for _ in 0 ..< 120 do if g_zoom.active do fvt_frame()
@@ -644,7 +644,6 @@ test_files_open_by_kind :: proc(t: ^testing.T) {
 	}
 	mid :: proc(r: Rect) -> (f32, f32) {return r.x + r.w * 0.5, r.y + r.h * 0.5}
 	rest :: proc() {for _ in 0 ..< 200 do if g_zoom.active && !g_zoom.open || g_zoom.t.value < 0.999 && g_zoom.open do fvt_frame()}
-	mac := ODIN_OS == .Darwin
 
 	// A picture's name opens it over the chat, growing out of the name.
 	name := chat_link("lineup.png")
@@ -675,7 +674,7 @@ test_files_open_by_kind :: proc(t: ^testing.T) {
 	x, y = mid(g_zoom.next_r)
 	fvt_click(x, y)
 	testing.expect(t, zoom_is_open() && strings.has_suffix(g_zoom.path, "/assets/lineup.png"), "and › goes round")
-	when ODIN_OS == .Darwin {
+	when HAS_COPY_PICTURE {
 		fvt_key(.C, MOD_CMD)
 		testing.expect(t, diri_os_clipboard_has_content() && diri_os_clipboard_text_len() == 0, "⌘C takes the picture")
 		x, y = mid(g_zoom.reveal_r)
@@ -689,7 +688,7 @@ test_files_open_by_kind :: proc(t: ^testing.T) {
 	// A video plays over the chat too.
 	x, y = mid(chat_link("demo.mp4"))
 	fvt_click(x, y)
-	if mac {
+	if file_is_playable_video("assets/demo.mp4") {
 		testing.expect(t, zoom_is_open() && g_zoom.is_video, "a video's name plays it")
 		for _ in 0 ..< 80 {
 			fvt_frame()
@@ -749,7 +748,7 @@ test_files_open_by_kind :: proc(t: ^testing.T) {
 	fvt_shot("files-markdown")
 	// Its pictures and videos are looked for from its own folder, and open over the chat.
 	for name in ([]string{"logo.png", "demo.mp4"}) {
-		if name == "demo.mp4" && !mac do break // a link there
+		if name == "demo.mp4" && !file_is_playable_video(name) do break // a link there
 		px, py := g_fv.text_r.x + g_fv.text_r.w * 0.5 - 200, f32(0)
 		for y := g_fv.text_r.y; y < g_fv.text_r.y + g_fv.text_r.h && py == 0; y += 6 {
 			if !fr_ctx_file(px, y) do continue
@@ -814,7 +813,7 @@ test_files_open_by_kind :: proc(t: ^testing.T) {
 		time.sleep(2 * time.Millisecond)
 	}
 	testing.expectf(t, g_fv.pic.zoom > 4, "it zooms (%v)", g_fv.pic.zoom)
-	if mac do testing.expect(t, g_fv.hires_held, "from the full-size picture")
+	if ODIN_OS != .Windows do testing.expect(t, g_fv.hires_held, "from the full-size picture")
 	fvt_shot("files-picture-zoomed")
 	was := g_fv.pic.off
 	fvt_frame([]Event{{kind = .Mouse_Down, x = vp.x + 200, y = vp.y + 200}})

@@ -731,8 +731,9 @@ cua_rec_modal_draw :: proc(
 	for btn, bi in ([3]Rect{u.prev_r, u.play_r, u.next_r}) {
 		bh := is_top && rect_contains(btn, mx, my)
 		if bh do draw_rect(dl, btn, th.hover_fill, 6.0)
-		gl := bi == 0 ? "⏮" : (bi == 1 ? (u.playing ? "⏸" : "▶") : "⏭")
-		draw_text_center(dl, gl, btn, 12.5, bh ? th.text : th.text_secondary, .Regular)
+		col := bh ? th.text : th.text_secondary
+		if bi == 1 && !u.playing do draw_text_center(dl, "▶", btn, 12.5, col, .Regular)
+		else do draw_media_glyph(dl, bi == 0 ? .Previous : bi == 1 ? .Pause : .Next, btn, 12.5, col, .Regular) // inline_video.odin
 	}
 
 	time_txt := fmt.tprintf("%s / %s", cua_rec_fmt_ms(u.cur_ms), cua_rec_fmt_ms(u.dur_ms))

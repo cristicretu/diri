@@ -30,12 +30,17 @@ File_Act :: enum u8 {
 }
 
 FILE_PLAYABLE_EXTS :: [?]string{"mp4", "mov", "m4v"}
+FILE_PLAYABLE_FFMPEG :: [?]string{"mp4", "mov", "m4v", "webm", "mkv"} // Linux, where ffmpeg reads them (plat_media.c)
 
 file_is_playable_video :: proc(path: string) -> bool {
-	when ODIN_OS != .Darwin do return false
+	when ODIN_OS == .Windows do return false
 	buf: [8]u8
 	low, ok := file_ext_lower(path, buf[:])
 	if !ok do return false
+	when ODIN_OS == .Linux {
+		for e in FILE_PLAYABLE_FFMPEG do if low == e do return diri_os_video_plays()
+		return false
+	}
 	for e in FILE_PLAYABLE_EXTS do if low == e do return true
 	return false
 }
@@ -226,9 +231,15 @@ test_file_open_as :: proc(t: ^testing.T) {
 	testing.expect_value(t, file_open_as("PLAN.md", 4), File_Open_As.Files)
 	testing.expect_value(t, file_open_as("out/shot.PNG"), File_Open_As.Viewer)
 	testing.expect_value(t, file_open_as("out/shot.png", listed = true), File_Open_As.Files)
-	testing.expect_value(t, file_open_as("clip.mp4"), mac ? File_Open_As.Viewer : .Default_App)
-	testing.expect_value(t, file_open_as("clip.MOV", 1), mac ? File_Open_As.Viewer : .Default_App)
-	testing.expect_value(t, file_open_as("a\\b\\clip.webm"), File_Open_As.Default_App)
+	plays := mac
+	webm := File_Open_As.Default_App
+	when ODIN_OS == .Linux {
+		plays = diri_os_video_plays() // where ffmpeg is installed
+		if plays do webm = .Viewer
+	}
+	testing.expect_value(t, file_open_as("clip.mp4"), plays ? File_Open_As.Viewer : .Default_App)
+	testing.expect_value(t, file_open_as("clip.MOV", 1), plays ? File_Open_As.Viewer : .Default_App)
+	testing.expect_value(t, file_open_as("a\\b\\clip.webm"), webm)
 	testing.expect_value(t, file_open_as("v2/index.HTM"), mac ? File_Open_As.Browser : .Default_App)
 	testing.expect_value(t, file_open_as("index.html", 42), File_Open_As.Files)
 	testing.expect_value(t, file_open_as("spec.pdf"), mac ? File_Open_As.Browser : .Files)

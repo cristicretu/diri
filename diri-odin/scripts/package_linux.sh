@@ -98,7 +98,7 @@ Architecture: ${DEB_ARCH}
 Maintainer: Cristi Cretu
 Installed-Size: $(du -sk --exclude=DEBIAN "${deb_root}" | cut -f1)
 Depends: ${depends}
-Recommends: curl, git, xdg-utils, python3-gi, gir1.2-atspi-2.0, tesseract-ocr
+Recommends: curl, git, xdg-utils, ffmpeg, pulseaudio-utils | pipewire-bin | alsa-utils, python3-gi, gir1.2-atspi-2.0, tesseract-ocr
 Section: devel
 Priority: optional
 Homepage: https://github.com/cristicretu/diri

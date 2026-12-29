@@ -56,6 +56,10 @@ bool gfx_read(const DiriQuad *q, int32_t n, float lw, float lh, float scale, con
 // g_blur's regions, which count the quads they are given.
 extern DiriComposerBlurRegion g_blur[DIRI_COMPOSER_BLUR_MAX];
 extern int32_t g_blur_n;
+// Linux: a picture with a texture of its own, drawn by kinds 12 (a video's frame) and 14 (a picture at
+// full size). NULL lets it go. False: it is too large here.
+enum { GFX_VIDEO, GFX_WHOLE };
+bool gfx_picture(int32_t which, int32_t w, int32_t h, const uint8_t *premultiplied);
 bool gfx_blurs(void);              // false: the window is drawn in software, where a blur costs too much
 void gfx_blur_drop(void);          // frees its pictures
 int32_t gfx_blur_bytes(void);
@@ -96,6 +100,12 @@ bool plat_take_drag(void);                 // the app asked to move the window w
 bool plat_windowed(void);
 int32_t plat_click_count(float x, float y, double double_ms, float slop); // of the press happening now
 uint8_t *plat_resize_rgba(const uint8_t *px, int32_t w, int32_t h, int32_t pw, int32_t ph);
+uint8_t *plat_image_read(const char *path, int32_t *w, int32_t *h); // RGBA, malloc'd, or NULL
+bool plat_has_gfx(void);
+bool plat_images_now(void);                // tests and renders: pictures are read where they are asked for
+bool plat_is_video(const char *path);      // plat_media.c, from the name
+uint8_t *plat_video_poster(const char *path, int32_t *w, int32_t *h); // plat_media.c: its first frame
+bool plat_clip_picture(uint8_t *png, int32_t len, const char *path); // takes png; path: the file it is, or NULL
 uint8_t *plat_png(const uint8_t *rgba, int32_t w, int32_t h, int32_t *len); // malloc'd
 int32_t plat_http_get(const char *url, uint8_t **out); // plat_events.c: bytes, or -1
 void plat_drop_paths(char **paths, int32_t n); // takes the strings
@@ -104,6 +114,7 @@ void plat_clip_private(bool on);
 // System clipboard (window backends). get: malloc'd UTF-8 or NULL.
 uint64_t win_clip_revision(void);
 void win_clip_set(const char *utf8, int32_t len);
+void win_clip_picture(uint8_t *png, int32_t len, const char *path); // Linux; takes png
 char *win_clip_get(int32_t *len);
 uint8_t *win_clip_image(int32_t *len, const char **ext); // an encoded image, malloc'd
 void win_set_cursor(int32_t kind);
