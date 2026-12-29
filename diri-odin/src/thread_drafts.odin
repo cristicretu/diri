@@ -477,13 +477,17 @@ thread_draft_quotes_drop :: proc(app: ^App_State, key: Td_Key) {
 	app.thread_drafts.dirty = true
 }
 
-// The first line of an unsent draft, for a split pane that isn't focused. "" = none.
+// The first line of an unsent draft, with its attachments' numbers in it. "" = none.
 thread_draft_preview :: proc(app: ^App_State, key: Td_Key) -> string {
 	key := key
 	i := key.len > 0 ? td_find(&app.thread_drafts, td_str(&key)) : -1
 	if i < 0 do return ""
 	e := &app.thread_drafts.d[i]
-	s := strings.trim_space(inline_drop_quote_marks(e.body.text, e.body.quotes[:]))
+	mask: u32
+	for q in e.body.quotes do if q.n > 0 && q.n <= INLINE_QUOTE_MAX do mask |= 1 << u32(q.n)
+	quotes: Maybe(u32) = mask
+	if len(e.body.quotes) == 0 do quotes = nil // they are in the text
+	s := strings.trim_space(inline_drop_quote_marks(inline_refs_to_runes(e.body.text, e.body.atts[:], quotes = quotes), e.body.quotes[:]))
 	if len(s) == 0 && len(e.body.quotes) > 0 do s = strings.trim_space(e.body.quotes[0].text)
 	if len(s) == 0 && len(e.body.pastes) > 0 do s = paste_format_label(len(e.body.pastes[0]), paste_count_lines(e.body.pastes[0]))
 	if len(s) == 0 && len(e.body.atts) > 0 do s = att_base_name(e.body.atts[0])
@@ -491,23 +495,11 @@ thread_draft_preview :: proc(app: ^App_State, key: Td_Key) -> string {
 	return s
 }
 
-// An unsent draft for a split pane that isn't focused, with its attachments and where its caret was.
-// Quotes and pasted text aren't in the words: with nothing else in it, the draft is named by them.
-thread_draft_rest :: proc(app: ^App_State, key: Td_Key) -> (text: string, atts: []string, cursor: int) {
+// The unsent draft under `key`, for a pane without the focus (composer_rest.odin); nil = none.
+thread_draft_at :: proc(app: ^App_State, key: Td_Key) -> ^Thread_Draft {
 	key := key
 	i := key.len > 0 ? td_find(&app.thread_drafts, td_str(&key)) : -1
-	if i < 0 do return
-	e := &app.thread_drafts.d[i]
-	text, atts, cursor = e.body.text, e.body.atts[:], e.cursor
-	if len(e.body.quotes) > 0 {
-		text = strings.trim_space(inline_drop_quote_marks(text, e.body.quotes[:]))
-		cursor = len(text)
-	}
-	if len(text) == 0 && len(atts) == 0 {
-		text = thread_draft_preview(app, key)
-		cursor = len(text)
-	}
-	return
+	return i >= 0 ? &app.thread_drafts.d[i] : nil
 }
 
 // What ⌘Z in the composer belongs to: the chat itself, not its place in the sidebar.

@@ -804,9 +804,10 @@ composer_inline_num :: proc(key: int) -> int {
 
 // Numbers everything in the text by order of appearance.
 @(private = "file")
-ci_renumber :: proc(app: ^App_State) {
+ci_renumber :: proc(app: ^App_State) {composer_inline_renumber(field_str(&app.composer_field))}
+
+composer_inline_renumber :: proc(s: string) {
 	if len(g_cinline.entries) == 0 do return
-	s := field_str(&app.composer_field)
 	n := 0
 	taken := inline_quote_mask(s) // by quotes written out in the text (composer_go.odin joins notes with theirs)
 	for i := 0; i < len(s); i += 1 {
@@ -818,6 +819,19 @@ ci_renumber :: proc(app: ^App_State) {
 		}
 		i += 3
 	}
+}
+
+// For a pane at rest (composer_rest.odin): the entries are made anew and their paths stay the draft's.
+composer_inline_borrow_begin :: proc() {
+	if g_cinline.entries == nil do g_cinline.entries = make([dynamic]Inline_Entry, 0, 8, ci_alloc())
+	clear(&g_cinline.entries)
+	g_cinline.hover_key, g_cinline.hit_n, g_cinline.prev_n = -1, 0, 0
+}
+
+composer_inline_borrow :: proc(path: string, quote: bool) -> (key: int) {
+	key = INLINE_TOK_COMPOSER + len(g_cinline.entries)
+	append(&g_cinline.entries, Inline_Entry{key = u8(key), path = path, quote = quote})
+	return
 }
 
 // Every draft attachment forgotten (the box was sent or emptied).

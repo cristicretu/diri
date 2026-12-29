@@ -38,7 +38,7 @@ quote_tok_next :: proc(s: string, from: int) -> int {
 }
 
 composer_has_blocks :: proc(f: ^Text_Field, full: string) -> bool {
-	return f == &g_app.composer_field && g_cq.n > 0 && quote_tok_next(full, 0) >= 0
+	return composer_has_parts(f) && g_cq.n > 0 && quote_tok_next(full, 0) >= 0
 }
 
 // The box's text with what the input method is composing in its place.
@@ -63,7 +63,7 @@ Block_Wrap :: struct {
 }
 
 @(private = "file")
-g_block_wrap: [3]Block_Wrap // the box's height, what it draws, and a width on its way out
+g_block_wrap: [6]Block_Wrap // the box's height, what it draws, a width on its way out, and the panes without the focus
 @(private = "file")
 g_block_wrap_next: int
 
@@ -131,7 +131,7 @@ Composer_Rows :: struct {
 
 composer_rows :: proc(f: ^Text_Field, full: string, lines: []Composer_Wrapped_Line, w: f32) -> (rows: Composer_Rows) {
 	rows.lines = len(lines)
-	if f != &g_app.composer_field || g_cq.n == 0 do return
+	if !composer_has_parts(f) || g_cq.n == 0 do return
 	for ln, i in lines {
 		if ln.end - ln.start != 4 || rows.n == CQ_CAP || !quote_tok_at(full, ln.start) do continue
 		key, _ := inline_tok_at(full, ln.start)
@@ -180,7 +180,7 @@ composer_rows_caret_line :: proc(rows: ^Composer_Rows, lines: []Composer_Wrapped
 
 // Where the text may draw: with quotes, a little to the left too, for the caret beside one.
 composer_text_clip :: proc(f: ^Text_Field, r: Rect) -> Rect {
-	if f != &g_app.composer_field || g_cq.n == 0 do return r
+	if !composer_has_parts(f) || g_cq.n == 0 do return r
 	return Rect{r.x - CQ_CARET_OUT, r.y, r.w + CQ_CARET_OUT, r.h}
 }
 
