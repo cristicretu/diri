@@ -70,9 +70,16 @@ enum SidebarOutline {
 
     static let threadsShown = 6
 
+    /// What the Mac calls the project of a chat that has none.
+    static let noProject = "none"
+
+    private static func projectID(_ session: SessionRecord) -> String {
+        session.projectID.isEmpty ? noProject : session.projectID
+    }
+
     static func build(_ sessions: [SessionRecord], projects: [String: Project], state: State, now: Date = .now) -> [Item] {
         var items: [Item] = [.search, .new]
-        let visible = sessions.filter { !$0.isAuxiliaryTerminal && (state.scope == nil || $0.projectID == state.scope) }
+        let visible = sessions.filter { !$0.isAuxiliaryTerminal && (state.scope == nil || projectID($0) == state.scope) }
         let nowMs = now.timeIntervalSince1970 * 1000
         let snoozed = visible.filter {
             $0.settled != true && !$0.isArchived && ($0.snoozedUntil ?? 0) > nowMs
@@ -81,12 +88,14 @@ enum SidebarOutline {
         let live = visible.filter { $0.settled != true && !$0.isArchived && !snoozedIDs.contains($0.id) }
         let newest = live.sorted { ($0.updatedAt, $0.id) > ($1.updatedAt, $1.id) }
 
-        let pinned = newest.filter(\.pinned)
-        items += pinned.map { .session(row($0, now: now)) }
+        let unpinned = newest.filter { !$0.pinned }
+        // Chats with no project have no folder: all of them, over the pinned ones.
+        items += nested(unpinned.filter { projectID($0) == noProject }, now: now).map(Item.session)
+        items += newest.filter(\.pinned).map { .session(row($0, now: now)) }
 
         var byProject: [String: [SessionRecord]] = [:]
         var found: [String] = []
-        for session in newest where !session.pinned {
+        for session in unpinned where projectID(session) != noProject {
             if byProject[session.projectID] == nil { found.append(session.projectID) }
             byProject[session.projectID, default: []].append(session)
         }

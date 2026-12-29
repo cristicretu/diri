@@ -46,6 +46,43 @@ final class SidebarOutlineTests: XCTestCase {
         XCTAssertEqual(Set(rows(list).map(\.id)), ["a", "b"])
     }
 
+    func testChatsWithNoProjectComeFirstWithoutAFolder() throws {
+        let list = try [
+            session("in-project", updated: 9),
+            session("pin", updated: 8, extra: ["pinned": true]),
+            session("loose", project: "none", updated: 2),
+            session("child", project: "none", updated: 7, extra: ["parentID": "loose"]),
+            session("loose-new", project: "", updated: 3),
+            session("loose-pin", project: "none", updated: 1, extra: ["pinned": true]),
+        ]
+        var state = SidebarOutline.State()
+        // Closed while it still had a folder: its chats must not stay hidden.
+        state.closed = ["none"]
+        state.projectOrder = ["none", "/repo"]
+        let named = ["none": Project(id: "none", name: "No project", root: "")]
+        let items = SidebarOutline.build(list, projects: named, state: state)
+        XCTAssertEqual(items.map(\.key), [
+            "search", "new", "session:loose-new", "session:loose", "session:child",
+            "session:pin", "session:loose-pin", "folder:/repo", "session:in-project",
+        ])
+        XCTAssertEqual(rows(list, state).first { $0.id == "child" }?.depth, 1)
+    }
+
+    func testEveryChatWithNoProjectIsListed() throws {
+        let list = try (0 ..< 9).map { try session("s\($0)", project: "none", updated: Double($0)) }
+        let items = SidebarOutline.build(list, projects: [:], state: .init())
+        XCTAssertEqual(items.map(\.key), ["search", "new"] + (0 ..< 9).reversed().map { "session:s\($0)" })
+    }
+
+    func testScopeKeepsChatsWithNoProjectApart() throws {
+        let list = try [session("in", updated: 1), session("loose", project: "none", updated: 2), session("empty", project: "", updated: 3)]
+        var state = SidebarOutline.State()
+        state.scope = "/repo"
+        XCTAssertEqual(rows(list, state).map(\.id), ["in"])
+        state.scope = "none"
+        XCTAssertEqual(rows(list, state).map(\.id), ["empty", "loose"])
+    }
+
     func testOverAThousandSettledSessionsStayQuick() throws {
         let settled = try (0 ..< 1500).map { try session("d1_\($0)", project: "/p\($0 % 12)", updated: Double($0), extra: ["settled": true]) }
         let live = try (0 ..< 40).map { try session("s\($0)", project: "/p\($0 % 12)", updated: Double($0)) }
