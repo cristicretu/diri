@@ -207,6 +207,33 @@ test_cobalt_new_row_ends_with_the_boxes :: proc(t: ^testing.T) {
 	}
 }
 
+// A card over the footer stands clear of it, as wide as the boxes; other skins keep it on the footer.
+@(test)
+test_cobalt_footer_card_is_a_box :: proc(t: ^testing.T) {
+	sync.mutex_lock(&g_dterm_test_mu)
+	defer sync.mutex_unlock(&g_dterm_test_mu)
+	saved := g_app.skin
+	defer {g_app.skin = saved; themes_bump()}
+	at := Rect{16, 600, 236, 60}
+	g_app.skin = .Default
+	themes_bump()
+	testing.expect_value(t, skin_sidebar_note_rect(at), at)
+	testing.expect_value(t, skin_sidebar_note_gap(), f32(0))
+
+	g_app.skin = .Cobalt_01
+	themes_bump()
+	th := theme_dark()
+	skin_apply_theme(&th, .Cobalt_01)
+	card, box := skin_sidebar_note_rect(at), skin_sidebar_control_rect(at, &th)
+	testing.expect(t, card.x == box.x && card.w == box.w)
+	testing.expect_value(t, card.y + card.h + skin_sidebar_note_gap(), at.y + at.h)
+	testing.expect(t, skin_sidebar_note_gap() >= 10)
+
+	// The page's name in a search window's field is inside the field's edge, level with the words.
+	words := skin_palette_input_rect(Rect{0, 0, 480, 300})
+	testing.expect_value(t, words.y + words.h * 0.5, f32(12 + 26 * 0.5)) // the field: main.odin, ID_CMD_MENU
+}
+
 @(test)
 test_skin_parse_name :: proc(t: ^testing.T) {
 	id, ok := skin_parse_name("pinstripe-02")

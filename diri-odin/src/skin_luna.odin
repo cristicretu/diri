@@ -414,7 +414,16 @@ luna_draw_dialog_caption :: proc(dl: ^Draw_List, r_in: Rect, live: bool) {
 	old := dl.clip
 	dl.clip = {}
 	defer dl.clip = old
-	for x in ([2]f32{r.x, r.x + r.w - LUNA_FRAME}) do draw_rect(dl, Rect{x, r.y, LUNA_FRAME, LUNA_CORNER + 1}, rgba_hex(0x0054E3)) // the corners it had
+	for i := dl.count - 1; i >= max(0, dl.count - 24); i -= 1 { // the box's shadow is the caption's too
+		q := &dl.quads[i]
+		if q.kind != 2 || q.x != r_in.x || q.w != r_in.w || q.h != r_in.h do continue
+		q.y -= LUNA_CAP - LUNA_FRAME
+		q.h += LUNA_CAP - LUNA_FRAME
+	}
+	for right in ([2]bool{false, true}) { // the round corners it had
+		draw_rect(dl, Rect{right ? r.x + r.w - LUNA_FRAME : r.x, r.y, LUNA_FRAME, LUNA_CORNER + 1}, rgba_hex(0x0054E3))
+		draw_rect(dl, Rect{right ? r.x + r.w - 1 : r.x, r.y, 1, LUNA_CORNER + 1}, rgba_hex(right ? 0x00138C : 0x0019CF))
+	}
 	luna_draw_caption(dl, cap, true, LUNA_CORNER)
 	luna_draw_caption_text(dl, "Diri", cap.x + 8, cap, cap.w - LUNA_BTN - 24, true)
 	luna_draw_tile(dl, luna_dialog_close_rect(cap), .Red, .Close, active = live)
@@ -427,7 +436,7 @@ luna_draw_dialog_header :: proc(dl: ^Draw_List, r: Rect, h: f32) {
 		return
 	}
 	luna_draw_dialog_caption(dl, r, true)
-	bar := rect_inset(r, LUNA_FRAME)
+	bar := rect_inset(luna_snap(r), LUNA_FRAME)
 	bar.h = h - LUNA_FRAME
 	luna_push(dl, bar, LUNA_GRAD, 0, rgba_hex(0xF1F2EE), rgba_hex(0xEDEADB))
 	draw_rect(dl, Rect{bar.x, bar.y + bar.h - 1, bar.w, 1}, LUNA_RULE)
@@ -472,6 +481,14 @@ skin_sidebar_filter_rect :: proc(r: Rect) -> Rect {
 	if !skin_has_list_boxes(active_skin_spec()) do return r
 	w := (SBG_SLOT_DOT_INSET + 1) * 2
 	return Rect{r.x + r.w * 0.5 - w * 0.5, math.floor(r.y), w, r.h}
+}
+
+// The tip and the update note over the footer: a box among the boxes, with their gap under it.
+skin_sidebar_note_gap :: proc() -> f32 {return skin_has_list_boxes(active_skin_spec()) ? 13 : 0}
+
+skin_sidebar_note_rect :: proc(r: Rect) -> Rect {
+	if !skin_has_list_boxes(active_skin_spec()) do return r
+	return Rect{r.x - 1, r.y - skin_sidebar_note_gap(), r.w + 2, r.h}
 }
 
 skin_sidebar_btn_gap :: proc(usual: f32) -> f32 {return skin_has_list_boxes(active_skin_spec()) ? 4 : usual}

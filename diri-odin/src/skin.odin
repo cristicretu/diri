@@ -1458,6 +1458,7 @@ skin_palette_clip :: proc(list: Rect) -> Rect {
 // Where the words go in that field.
 skin_palette_input_rect :: proc(panel: Rect) -> Rect {
 	if active_skin_spec().input_style == .IOS6_Field do return Rect{panel.x + 38, panel.y + 7, panel.w - 100, 36}
+	if active_skin_spec().input_style == .Luna_Box do return Rect{panel.x + 38, panel.y + 7, panel.w - 88, 36}
 	return Rect{panel.x + 38, panel.y + 8, panel.w - 88, 36}
 }
 
@@ -1468,6 +1469,10 @@ skin_draw_palette_chip :: proc(dl: ^Draw_List, panel: Rect, label: string, w: f3
 	} else if theme_skin(th).input_style == .Aero_Box {
 		draw_rect(dl, r, rgba_hex(0xDCEBFC), 2.0, rgba_hex(0x7DA2CE), 1.0)
 		draw_text_center(dl, label, r, 11.0, rgba_hex(0x1E395B), .Medium)
+	} else if theme_skin(th).input_style == .Luna_Box { // square, clear of the field's edge
+		r = Rect{math.round(panel.x + 38), math.round(panel.y + 16), math.round(w), 18}
+		draw_rect(dl, r, LUNA_BOX, 0, LUNA_FIELD, 1.0)
+		draw_text_center(dl, label, r, 11.0, th.text, .Regular)
 	} else {
 		r = Rect{panel.x + 38, panel.y + 15, w, 22}
 		draw_rect(dl, r, th.hover_fill, 11.0, th.border, 1.0)
