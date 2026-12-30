@@ -162,6 +162,7 @@ mcpx_daemon_tick :: proc(d: ^Daemon) {
 	whatsapp_daemon_tick(d)
 	imessage_daemon_tick(d)
 	telegram_daemon_tick(d)
+	obsidian_daemon_tick(d)
 }
 
 // ── The gateway's key and the tokens agents get ──────────────────────────────
@@ -556,7 +557,7 @@ mcpx_daemon_handle_op :: proc(d: ^Daemon, client_fd: i32, op: string, obj: json.
 				n.callback_port = p.callback_port
 			}
 			apply_fields(&s.cfg, &n, so)
-			if len(n.url) == 0 && len(n.command) == 0 && n.preset != WHATSAPP_PRESET_KEY && n.preset != IMESSAGE_PRESET_KEY && n.preset != TELEGRAM_PRESET_KEY {
+			if len(n.url) == 0 && len(n.command) == 0 && n.preset != WHATSAPP_PRESET_KEY && n.preset != IMESSAGE_PRESET_KEY && n.preset != TELEGRAM_PRESET_KEY && n.preset != OBSIDIAN_PRESET_KEY {
 				mcpx_server_destroy(&n)
 				sync.mutex_unlock(&s.mu)
 				return true
@@ -575,7 +576,9 @@ mcpx_daemon_handle_op :: proc(d: ^Daemon, client_fd: i32, op: string, obj: json.
 			old_name := strings.clone(srv.name, context.temp_allocator)
 			old_url := strings.clone(srv.url, context.temp_allocator)
 			old_cmd := strings.clone(srv.command, context.temp_allocator)
+			old_args := strings.join(srv.args[:], "\x00", context.temp_allocator)
 			apply_fields(&s.cfg, srv, so)
+			new_args := strings.join(srv.args[:], "\x00", context.temp_allocator)
 			if srv.plugin_off && srv.enabled { // wanted without the plugin that brought it: it is the person's own now
 				replace_str(&srv.plugin, "")
 				srv.plugin_off, srv.plugin_was_on = false, false
@@ -584,7 +587,7 @@ mcpx_daemon_handle_op :: proc(d: ^Daemon, client_fd: i32, op: string, obj: json.
 				delete(srv.slug)
 				srv.slug = mcpx_make_slug(&s.cfg, srv.name, srv.id)
 			}
-			if srv.url != old_url || srv.command != old_cmd || !srv.enabled do reset_id = strings.clone(srv.id, context.temp_allocator)
+			if srv.url != old_url || srv.command != old_cmd || new_args != old_args || !srv.enabled do reset_id = strings.clone(srv.id, context.temp_allocator)
 		}
 		if apply_secrets(s, srv, so) {
 			save_secrets()

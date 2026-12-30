@@ -161,7 +161,7 @@ mcpx_palette_try_auto_connect :: proc(app: ^App_State, have_imports: bool) {
 	// 3. Preset matching `want`
 	for pr in MCPX_PRESETS {
 		if !strings.equal_fold(pr.key, want) && !strings.equal_fold(pr.name, want) do continue
-		if pr.auth == .Headers {
+		if pr.auth == .Headers || pr.key == OBSIDIAN_PRESET_KEY {
 			mcpx_palette_open_settings(app, pr.key)
 		} else {
 			mcpx_client_add_preset(&app.client, pr.key)
@@ -206,6 +206,7 @@ mcpx_pal_matches :: proc(q, a, b: string) -> bool {
 @(private = "file")
 mcpx_pal_has_url :: proc(u: ^Mcpx_Ui, url: string) -> bool {
 	want := strings.trim_right(strings.trim_space(url), "/")
+	if len(want) == 0 do return false
 	for &s in u.servers do if strings.trim_right(strings.trim_space(s.url), "/") == want do return true
 	return false
 }
@@ -213,6 +214,7 @@ mcpx_pal_has_url :: proc(u: ^Mcpx_Ui, url: string) -> bool {
 @(private = "file")
 mcpx_pal_import_has_url :: proc(u: ^Mcpx_Ui, url: string) -> bool {
 	want := strings.trim_right(strings.trim_space(url), "/")
+	if len(want) == 0 do return false
 	for &m in u.imports do if strings.trim_right(strings.trim_space(m.url), "/") == want do return true
 	return false
 }
@@ -292,7 +294,7 @@ mcpx_pal_activate :: proc(app: ^App_State, idx: int) {
 	case .Preset:
 		if row.preset_idx < 0 || row.preset_idx >= len(MCPX_PRESETS) do return
 		pr := MCPX_PRESETS[row.preset_idx]
-		if pr.auth == .Headers {
+		if pr.auth == .Headers || pr.key == OBSIDIAN_PRESET_KEY {
 			mcpx_palette_open_settings(app, pr.key)
 		} else {
 			mcpx_client_add_preset(&app.client, pr.key)
@@ -598,7 +600,8 @@ mcpx_palette_draw :: proc(dl: ^Draw_List, app: ^App_State, th: ^Theme, width, he
 				draw_ff_button(dl, br, bl, is_sel ? .Primary : .Outline, th, .Compact, rect_contains(br, mx, my), false, false)
 				tw := br.x - tx - 10
 				draw_text_ellipsized(dl, pr.name, tx, Rect{tx, rr.y + 6, tw, 20}, tw, 13.0, th.text, .Regular)
-				draw_text_ellipsized(dl, url_host(pr.url), tx, Rect{tx, rr.y + 25, tw, 16}, tw, 11.5, th.text_muted, .Regular)
+				sub := len(pr.url) > 0 ? url_host(pr.url) : (pr.key == OBSIDIAN_PRESET_KEY ? "Local vault" : "Local")
+				draw_text_ellipsized(dl, sub, tx, Rect{tx, rr.y + 25, tw, 16}, tw, 11.5, th.text_muted, .Regular)
 			}
 		}
 		y += ROW_H + 2

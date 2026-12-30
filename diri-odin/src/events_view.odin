@@ -632,7 +632,7 @@ events_preset_build :: proc(preset_idx: int, daemon: ^Daemon_Client) -> (src: Ev
 			routing_mode    = .Thread_Keyed,
 			approval_policy = .Review_Before_Send,
 		}
-	case: // Telegram (11)
+	case 11: // Telegram
 		src = Event_Source{
 			name    = strings.clone("telegram"),
 			kind    = .Telegram,
@@ -643,6 +643,20 @@ events_preset_build :: proc(preset_idx: int, daemon: ^Daemon_Client) -> (src: Ev
 			enabled         = true,
 			source_name     = strings.clone("telegram"),
 			event_glob      = strings.clone("message.dm"),
+			routing_mode    = .Thread_Keyed,
+			approval_policy = .Review_Before_Send,
+		}
+	case: // Obsidian (12)
+		src = Event_Source{
+			name    = strings.clone("obsidian"),
+			kind    = .Obsidian,
+			enabled = true,
+		}
+		rt = Event_Route{
+			name            = strings.clone("Obsidian notes"),
+			enabled         = true,
+			source_name     = strings.clone("obsidian"),
+			event_glob      = strings.clone("note.*"),
 			routing_mode    = .Thread_Keyed,
 			approval_policy = .Review_Before_Send,
 		}

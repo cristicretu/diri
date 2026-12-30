@@ -1602,7 +1602,7 @@ setup_card_needs_settings_form :: proc(app: ^App_State, c: ^Setup_Card) -> (open
 	}
 	// MCP: header-auth presets (e.g. GitHub PAT) or existing header-auth servers without keys open Settings › MCP.
 	if c.needs == .Install {
-		if p, has := mcpx_preset(c.integration_id); has && p.auth == .Headers {
+		if p, has := mcpx_preset(c.integration_id); has && (p.auth == .Headers || p.key == OBSIDIAN_PRESET_KEY) {
 			return true, p.key, false, .Webhook, -1
 		}
 	}

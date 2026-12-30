@@ -76,6 +76,10 @@ if [[ -x build/telegram/diri-telegram ]]; then
     install -d -m 0755 "${lib}/telegram"
     install -m 0755 build/telegram/diri-telegram "${lib}/telegram/diri-telegram"
 fi
+if [[ -x build/obsidian/diri-obsidian ]]; then
+    install -d -m 0755 "${lib}/obsidian"
+    install -m 0755 build/obsidian/diri-obsidian "${lib}/obsidian/diri-obsidian"
+fi
 install -m 0644 ../LICENSE ../NOTICE ../docs/third-party/*.txt "${lib}/licenses/"
 install -m 0644 ../LICENSE "${root}/usr/share/doc/diri/copyright"
 printf '%s-%s\n' "${VERSION}" "${DIRI_BUILD_TAG}" > "${lib}/build-id"

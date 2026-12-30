@@ -72,9 +72,10 @@ events_view_close_menu :: proc(ev: ^Events_View_State) -> bool {
 
 events_source_icon :: proc(k: Event_Source_Kind) -> UI_Icon {
 	#partial switch k {
-	case .Webhook: return .Globe_02
-	case .Folder:  return .Folder
-	case .Command: return .Terminal_Square
+	case .Webhook:  return .Globe_02
+	case .Folder:   return .Folder
+	case .Command:  return .Terminal_Square
+	case .Obsidian: return .Book_Open
 	}
 	return .Globe_02
 }
@@ -105,7 +106,7 @@ events_draw_kind_icon :: proc(dl: ^Draw_List, k: Event_Source_Kind, cx, cy, size
 // Providers the engine can synthesise a test event for.
 events_kind_has_test :: proc(k: Event_Source_Kind) -> bool {
 	#partial switch k {
-	case .Slack, .WhatsApp, .iMessage, .Telegram, .GitHub, .Linear, .Sentry, .Vercel:
+	case .Slack, .WhatsApp, .iMessage, .Telegram, .Obsidian, .GitHub, .Linear, .Sentry, .Vercel:
 		return true
 	}
 	return false
@@ -186,6 +187,8 @@ events_source_detail_line :: proc(s: ^Event_Source, loc: Locale) -> string {
 		return "Uses the iMessage server in Settings › MCP servers"
 	case .Telegram:
 		return "Uses the Telegram server paired in Settings › MCP servers"
+	case .Obsidian:
+		return "Uses the Obsidian vault connected in Settings › MCP servers"
 	case .Folder:
 		return fmt.tprintf(tr(loc, .Ev_Watching), fmt.tprintf("%s (%s)", len(s.path) > 0 ? s.path : "~", len(s.glob) > 0 ? s.glob : "*"))
 	case .Git:

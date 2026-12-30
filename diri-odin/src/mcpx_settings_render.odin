@@ -175,6 +175,16 @@ mcpx_settings_render_main :: proc(out_in: string) -> int {
 	mr_shot("mcp-rename")
 	mr_frame({Event{kind = .Key_Down, key = .Escape}}, 1.0 / 60)
 
+	// Obsidian inline vault-folder form.
+	mcpx_settings_open_form("obsidian")
+	field_clear(&g_mcpx_fields[1])
+	field_append_text(&g_mcpx_fields[1], "/Users/alex/Notes/Work")
+	mr_move(10, 10)
+	mr_settle(10)
+	mr_shot("mcp-obsidian-form")
+	mr_frame({Event{kind = .Key_Down, key = .Escape}}, 1.0 / 60)
+	mr_settle(3)
+
 	// WhatsApp QR pairing inline view.
 	mr_event(`{"ev":"mcpx","only_diri":false,"compact":false,"port":49321,"servers":[{"id":"m1","name":"Slack — Team A","slug":"slack-team-a","preset":"slack","url":"https://mcp.slack.com/mcp","enabled":true,"auth":"oauth","signed_in":true,"status":"ready","tools":23,"error":""},{"id":"m6","name":"WhatsApp","slug":"whatsapp","preset":"whatsapp","url":"","enabled":true,"auth":"qr","signed_in":false,"status":"idle","tools":0,"error":""}],"qr":{"preset":"whatsapp","server":"m6","status":"qr","code":"2@mock-whatsapp-pairing-token-for-diri-screenshot-rendering-only"},"activity":[]}`)
 	mr_move(10, 10)
@@ -261,6 +271,16 @@ mcpx_settings_render_main :: proc(out_in: string) -> int {
 	g_app.skin = .Cobalt_01
 	mr_settle()
 	mr_shot("mcp-ask-imessage-cobalt")
+	g_app.skin = .Default
+	ask(`{"ev":"mcpx_ask","asks":[{"id":"a6","kind":"obsidian_write","name":"Work — Projects/Roadmap.md","to":"append","target":"## Decisions\n- Q4 launch targets macOS, Linux, and Windows","local":false,"from":"Update project roadmap"}]}`)
+	mr_settle()
+	mr_shot("mcp-ask-obsidian-write")
+	ask(`{"ev":"mcpx_ask","asks":[{"id":"a7","kind":"obsidian_write","name":"Work — Archive/Old Draft.md","to":"delete","target":"Moves this note to the vault's .trash folder.","local":false,"from":"Clean up stale drafts"}]}`)
+	mr_settle()
+	mr_shot("mcp-ask-obsidian-delete")
+	g_app.skin = .Cobalt_01
+	mr_settle()
+	mr_shot("mcp-ask-obsidian-cobalt")
 	g_app.skin = .Default
 	g_app.dark_mode = false
 	mr_settle()
