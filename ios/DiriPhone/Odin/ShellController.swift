@@ -76,6 +76,10 @@ final class ShellController: UIViewController, UIGestureRecognizerDelegate {
         sidebar.didMove(toParent: self)
         sidebar.onOpen = { [weak self] in self?.open($0) }
         sidebar.onPullRequest = { [weak self] in self?.showPullRequest($1, of: $0.id) }
+        sidebar.onSpace = { [weak self] in self?.enter(space: $0) }
+        sidebar.onEditSpace = { [weak self] in self?.showSpace($0) }
+        sidebar.onGround = { [weak self] in self?.view.backgroundColor = $0 ?? Odin.Ink.surface0 }
+        sidebar.isInSight = { [weak self] in self?.isSidebarOut ?? false }
         header.more.opens { [weak self] in
             guard let self, let session = model.selectedSessionID.flatMap(model.session) else { return UIMenu() }
             return menu(session)
@@ -121,6 +125,13 @@ final class ShellController: UIViewController, UIGestureRecognizerDelegate {
         super.viewDidAppear(animated)
         // A hardware keyboard's shortcuts work before anything is tapped.
         takeKeys()
+        wear()
+    }
+
+    override func willMove(toParent parent: UIViewController?) {
+        super.willMove(toParent: parent)
+        // The first screen has the phone's own colours.
+        if parent == nil { undress() }
     }
 
     /// Takes the keyboard's shortcuts back after a page over the chat closes.
@@ -213,7 +224,8 @@ final class ShellController: UIViewController, UIGestureRecognizerDelegate {
         // Clear of a notch, a sensor bar or the status bar at the side.
         // Beside them, for a header at the window's top left.
         let beside = frame.minY < controls.y ? controls.x : safe.left
-        header.safeSides = (max(0, beside - frame.minX), max(0, frame.maxX - (bounds.width - safe.right)))
+        // What is off the screen while the sidebar is out takes nothing from it.
+        header.safeSides = (max(0, beside - frame.minX), min(safe.right, max(0, frame.maxX - (bounds.width - safe.right))))
         body.frame = CGRect(x: 0, y: header.frame.maxY, width: frame.width, height: frame.height - header.frame.maxY)
         cover.frame = sheet.bounds
         content?.view.frame = body.bounds
@@ -325,7 +337,8 @@ final class ShellController: UIViewController, UIGestureRecognizerDelegate {
             if wide, id != model.selectedSessionID { Haptics.play(.pick) }
             model.selectedSessionID = id
         case let .new(project):
-            newProject = project
+            // In the open space, unless a project was named.
+            newProject = project ?? model.spaces.open.flatMap { model.startProject(in: $0.id) }
             newFolder = nil
             newCount += 1
             model.selectedSessionID = nil
@@ -347,7 +360,112 @@ final class ShellController: UIViewController, UIGestureRecognizerDelegate {
         if !wide { setOpen(false) }
     }
 
+    // MARK: - Spaces
+
+    /// The space whose chat is on the sheet, and the look the window has on.
+    private var syncedSpace: String?
+    private var worn: SpaceColors?
+    private weak var dressed: UIWindow?
+
+    /// Opens another space, with the session it was left with. The sidebar
+    /// stays as it is.
+    func enter(space id: String) {
+        guard let destination = model.enter(space: id) else { return }
+        switch destination {
+        case let .session(session): model.selectedSessionID = session
+        case let .new(project):
+            newProject = project
+            newFolder = nil
+            newCount += 1
+            model.selectedSessionID = nil
+        default: break
+        }
+        sync()
+    }
+
+    /// The window takes the open space's look, and all that is drawn over it.
+    private func wear() {
+        guard let window = view.window, dressed !== window || worn != model.spaces.colors else { return }
+        worn = model.spaces.colors
+        dressed = window
+        window.traitOverrides[SpaceColorsTrait.self] = worn
+        window.overrideUserInterfaceStyle = worn?.style ?? .unspecified
+    }
+
+    private func undress() {
+        dressed?.traitOverrides.remove(SpaceColorsTrait.self)
+        dressed?.overrideUserInterfaceStyle = .unspecified
+        dressed = nil
+    }
+
+    /// All that is on the sheet goes, header, chat and message box as one, and
+    /// what the other space has comes in from its side. The sheet stays.
+    private func turnSheet(_ change: () -> Void, forward: Bool) {
+        let old = [header, body].compactMap { part -> UIView? in
+            let picture = part.snapshotView(afterScreenUpdates: false)
+            picture?.frame = part.frame
+            return picture
+        }
+        guard view.window != nil, !UIAccessibility.isReduceMotionEnabled, old.count == 2 else { change(); return }
+        let side: CGFloat = forward ? 1 : -1
+        leaving?.removeFromSuperview()
+        let ghost = UIView(frame: sheet.bounds)
+        leaving = ghost
+        ghost.isUserInteractionEnabled = false
+        ghost.accessibilityElementsHidden = true
+        // Its own ground, so that no edge shows beside what moves.
+        ghost.backgroundColor = Odin.Ink.surface1.resolvedColor(with: sheet.traitCollection)
+        old.forEach(ghost.addSubview)
+        change()
+        sheet.insertSubview(ghost, belowSubview: cover)
+        UIView.animate(withDuration: 0.14, delay: 0, options: [.curveEaseOut, .allowUserInteraction]) {
+            ghost.alpha = 0
+            old.forEach { $0.transform = CGAffineTransform(translationX: -side * Odin.pt(24), y: 0) }
+        } completion: { [weak self] _ in
+            ghost.removeFromSuperview()
+            if self?.leaving === ghost { self?.leaving = nil }
+        }
+        let fade = CABasicAnimation(keyPath: "opacity")
+        fade.fromValue = 0
+        fade.duration = 0.18
+        let come = CASpringAnimation(keyPath: "transform.translation.x")
+        come.mass = Spring.mass
+        come.stiffness = Self.spring.stiffness
+        come.damping = Self.spring.damping
+        come.fromValue = side * Odin.pt(48)
+        come.toValue = 0
+        come.duration = come.settlingDuration
+        for part in [header, body] {
+            for (key, move) in ["space.fade": fade, "space.come": come] as [String: CAAnimation] {
+                move.beginTime = part.layer.convertTime(CACurrentMediaTime(), from: nil) + 0.08
+                move.fillMode = .backwards
+                part.layer.add(move, forKey: key)
+            }
+        }
+    }
+
+    private weak var leaving: UIView?
+
     private func sync() {
+        let space = model.spaces.open?.id, before = syncedSpace
+        syncedSpace = space
+        if let space, let before, space != before {
+            let places = model.spaces.list.map(\.id)
+            // The sidebar takes a picture of its old page before the colours change.
+            sidebar.turn(to: space)
+            turnSheet({ wear(); draw() }, forward: (places.firstIndex(of: space) ?? 0) > (places.firstIndex(of: before) ?? 0))
+        } else {
+            if worn != model.spaces.colors, let window = view.window, dressed === window, !UIAccessibility.isReduceMotionEnabled {
+                // The open space was given another look.
+                UIView.transition(with: window, duration: 0.2, options: [.transitionCrossDissolve, .allowUserInteraction, .allowAnimatedContent]) { self.wear() }
+            } else {
+                wear()
+            }
+            draw()
+        }
+    }
+
+    private func draw() {
         let id = model.selectedSessionID
         let nonce = model.sessionOpenNonce
         if nonce != syncedOpenNonce {
@@ -496,6 +614,18 @@ final class ShellController: UIViewController, UIGestureRecognizerDelegate {
         present(usage, animated: true)
     }
 
+    private func showSpace(_ id: String) {
+        guard model.takesSpaces, model.spaces[id] != nil else { return }
+        let page = SheetHost(rootView: SpaceEditor(id: id).environment(model))
+        page.modalPresentationStyle = .pageSheet
+        if let presentation = page.sheetPresentationController {
+            presentation.detents = [.medium(), .large()]
+            presentation.prefersGrabberVisible = true
+        }
+        page.onClosed = { [weak self] in self?.takeKeys() }
+        present(page, animated: true)
+    }
+
     private func showSchedules() {
         let page = SheetHost(rootView: SchedulesView { [weak self] id in
             self?.dismiss(animated: true)
@@ -636,6 +766,11 @@ final class ShellController: UIViewController, UIGestureRecognizerDelegate {
             key("Next session", #selector(keyNext), "]", listed: false),
             key(isSidebarOut ? "Hide sidebar" : "Show sidebar", #selector(keySidebar), "b"),
         ]
+        if model.spaces.isOn {
+            keys.append(key("Previous space", #selector(keySpaceBefore), UIKeyCommand.inputLeftArrow, [.control, .command]))
+            keys.append(key("Next space", #selector(keySpaceAfter), UIKeyCommand.inputRightArrow, [.control, .command]))
+            for place in model.spaces.list.indices { keys.append(key("Space \(place + 1)", #selector(keySpace), "\(place + 1)", .control, listed: false)) }
+        }
         if model.liveFeatures.contains("history") { keys.append(key("Session history", #selector(keyHistory), "y")) }
         if model.liveFeatures.contains("folders") { keys.append(key("Open folder", #selector(keyFolders), "p")) }
         if canClose { keys.append(key("Close", #selector(keyClose), UIKeyCommand.inputEscape, [])) }
@@ -656,6 +791,12 @@ final class ShellController: UIViewController, UIGestureRecognizerDelegate {
     @objc func keyPrevious() { command(.previous) }
     @objc func keyNext() { command(.next) }
     @objc func keySidebar() { toggleSidebar() }
+    @objc private func keySpaceBefore() { keyGo(model.spaces.place - 1) }
+    @objc private func keySpaceAfter() { keyGo(model.spaces.place + 1) }
+    @objc private func keySpace(_ command: UIKeyCommand) { keyGo((command.input.flatMap(Int.init) ?? 0) - 1) }
+    private func keyGo(_ place: Int) {
+        if model.spaces.list.indices.contains(place) { enter(space: model.spaces.list[place].id) }
+    }
 
     /// Esc closes what is over the chat: a page shown on top of it, or the
     /// sidebar drawn across it. Menus and alerts close themselves; with

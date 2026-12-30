@@ -196,6 +196,7 @@ Ctx_Target_Kind :: enum {
 	Split_Whole,  // a split, by its map (split_motion.odin); target_idx = the split
 	File_Link,    // a file in the chat: a link to it or a picture (file_open.odin)
 	Move_Targets, // memory popover: Move to <host> target picker (machine_move.odin)
+	Space,        // spaces.odin; target_idx = the space
 }
 
 Ctx_File_Diff :: struct {
@@ -243,6 +244,12 @@ Ctx_Action :: enum {
 	File_Default_App,   // file_open.odin: these three
 	File_Reveal,
 	File_Copy_Path,
+	Move_To_Space,      // spaces.odin: arg = the space, -1 = a new one
+	Space_Edit,         // spaces.odin, from here on: arg = the space
+	Space_New_Session,
+	Space_Left,
+	Space_Right,
+	Space_Merge,
 }
 
 CTX_MENU_MAX :: 16
@@ -317,6 +324,7 @@ Cmd_Item_Kind :: enum {
 	Restore_Stash,      // prompt_stash.odin
 	Toggle_Privacy_Mode, // privacy_mode.odin
 	Start_Screensaver,   // screensaver.odin / skin_screensaver.odin
+	Space,               // spaces.odin: search_idx = the space, -1 = a new one; agent_idx = the project to move there, -1 = just go
 }
 
 Cmd_Entry :: struct {
@@ -719,12 +727,13 @@ app_active_store_thread :: proc(app: ^App_State) -> ^Store_Thread {
 }
 
 app_build_prefs_snapshot :: proc(app: ^App_State) -> Store_Prefs {
+	own_skin := themes_app_skin(app) // not a space's
 	return Store_Prefs{
 		onboarding_completed = app.onboarding_completed,
-		dark_mode            = app.dark_mode,
+		dark_mode            = themes_app_dark(app),
 		theme_preset         = app.theme_preset,
-		skin                 = app.skin,
-		skin_plugin          = app.skin == .Plugin && app.skin_plugin_len > 0 ? string(app.skin_plugin_buf[:app.skin_plugin_len]) : "",
+		skin                 = own_skin.id,
+		skin_plugin          = own_skin.id == .Plugin && own_skin.n > 0 ? strings.clone(string(own_skin.plugin[:own_skin.n]), context.temp_allocator) : "",
 		tint_surfaces        = app.tint_surfaces,
 		full_width           = app.full_width,
 		ui_zoom              = app.ui_zoom,
@@ -842,6 +851,7 @@ sync_app_from_daemon :: proc(app: ^App_State) {
 			}
 		}
 		skin_apply_env_once(app, force_boot = true)
+		themes_app_is()
 		app.tint_surfaces = st.prefs.tint_surfaces
 		themes_apply_prefs(app, &st.prefs) // custom theme selection + auto (themes.odin)
 		app.full_width = st.prefs.full_width
@@ -3186,6 +3196,7 @@ close_all_sessions_in_project :: proc(app: ^App_State, gidx: int) -> int {
 
 remove_project_group :: proc(app: ^App_State, gidx: int) {
 	if gidx < 0 || gidx >= app.group_count do return
+	spaces_project_gone(sbg_group_key(app, gidx)) // spaces.odin
 	next := sbc_next_without_group(app, gidx)
 	defer sbc_land(app, &next)
 	if daemon_client_connected(&app.client) {
@@ -3229,6 +3240,8 @@ build_ctx_menu_items :: proc(app: ^App_State, out: ^[CTX_MENU_MAX]Ctx_Menu_Item)
 		return n
 	case .Island:
 		return canvas_island_ctx_items(app, out) // canvas_menu.odin
+	case .Space:
+		spaces_own_ctx_items(app, app.ctx_menu.target_idx, out[:], &n) // spaces.odin
 	case .Split:
 		si := app.ctx_menu.target_idx
 		if si < 0 || si >= MAX_SPLITS || !app.splits[si].active do return 0
@@ -3268,11 +3281,11 @@ build_ctx_menu_items :: proc(app: ^App_State, out: ^[CTX_MENU_MAX]Ctx_Menu_Item)
 		n += 1
 		out[n] = Ctx_Menu_Item{.New_Terminal, tr(app.locale, .Ctx_New_Terminal), false, 0}
 		n += 1
-		if gidx > 0 {
+		if spaces_neighbour(app, gidx, -1) >= 0 {
 			out[n] = Ctx_Menu_Item{.Move_Up, tr(app.locale, .Ctx_Move_Up), false, 0}
 			n += 1
 		}
-		if gidx < app.group_count - 1 {
+		if spaces_neighbour(app, gidx, 1) >= 0 {
 			out[n] = Ctx_Menu_Item{.Move_Down, tr(app.locale, .Ctx_Move_Down), false, 0}
 			n += 1
 		}
@@ -3283,6 +3296,7 @@ build_ctx_menu_items :: proc(app: ^App_State, out: ^[CTX_MENU_MAX]Ctx_Menu_Item)
 				break
 			}
 		}
+		spaces_ctx_items(app, gidx, out[:], &n) // spaces.odin
 		if has_sessions {
 			out[n] = Ctx_Menu_Item{.Close_All_Sessions, tr(app.locale, .Ctx_Close_All_Sessions), true, 0}
 			n += 1
@@ -3331,13 +3345,13 @@ execute_ctx_action :: proc(app: ^App_State, act: Ctx_Action, arg := 0) {
 		if app.ctx_menu.target_kind == .Agent {
 			move_session_in_project(app, app.ctx_menu.target_idx, -1)
 		} else if app.ctx_menu.target_kind == .Group {
-			reorder_project_group(app, app.ctx_menu.target_idx, app.ctx_menu.target_idx - 1)
+			reorder_project_group(app, app.ctx_menu.target_idx, spaces_neighbour(app, app.ctx_menu.target_idx, -1))
 		}
 	case .Move_Down:
 		if app.ctx_menu.target_kind == .Agent {
 			move_session_in_project(app, app.ctx_menu.target_idx, 1)
 		} else if app.ctx_menu.target_kind == .Group {
-			reorder_project_group(app, app.ctx_menu.target_idx, app.ctx_menu.target_idx + 1)
+			reorder_project_group(app, app.ctx_menu.target_idx, spaces_neighbour(app, app.ctx_menu.target_idx, 1))
 		}
 	case .Mark_Unread:
 		if app.ctx_menu.target_kind == .Agent {
@@ -3404,6 +3418,10 @@ execute_ctx_action :: proc(app: ^App_State, act: Ctx_Action, arg := 0) {
 			g := app.ctx_menu.target_idx
 			if !sbc_group_asks(app, g, remove = true) do remove_project_group(app, g)
 		}
+	case .Move_To_Space:
+		if app.ctx_menu.target_kind == .Group do spaces_move(app, app.ctx_menu.target_idx, arg)
+	case .Space_Edit, .Space_New_Session, .Space_Left, .Space_Right, .Space_Merge:
+		spaces_ctx_run(app, act, arg)
 	case .Settle_Done, .Collapse_Island, .Split_Turn, .Split_Apart: // islands and whole splits only, above
 	}
 	app.ctx_menu.target_kind = .None
@@ -3446,6 +3464,7 @@ build_command_entries :: proc(app: ^App_State, query: string, out: ^[48]Cmd_Entr
 		{.Whats_New, .Whats_New, .None},
 	}
 	for act in actions {
+		if act.kind == .Toggle_Theme do n = spaces_cmd_append(app, query, out, n) // spaces.odin: after the other new ones
 		if act.kind == .New_Browser && !HAS_BROWSER do continue
 		if act.kind == .New_Phone && !HAS_PHONE_PANE do continue
 		if act.kind == .Import_Diri1 && !HAS_DIRI1 do continue
@@ -3512,6 +3531,7 @@ build_command_entries :: proc(app: ^App_State, query: string, out: ^[48]Cmd_Entr
 	}
 	search_room := search_palette_reserved(query)
 	for i in 0 ..< app.agent_count {
+		if spaces_on() && spaces_of_agent(app, i) != g_spaces.cur do continue // spaces.odin
 		lbl := agent_title(&app.agents[i], app.locale)
 		if contains_ci(lbl, query) && n < len(out) - search_room {
 			out[n] = Cmd_Entry{kind = .Select_Agent, agent_idx = i, label = lbl}
@@ -3616,6 +3636,8 @@ execute_command :: proc(app: ^App_State, entry: Cmd_Entry, dlg_r, settings_r: Re
 		prompt_stash_cmd_execute(app, entry.kind) // prompt_stash.odin
 	case .Toggle_Privacy_Mode:
 		privacy_cmd_execute(app) // privacy_mode.odin
+	case .Space:
+		spaces_cmd_execute(app, entry) // spaces.odin
 	case .Start_Screensaver:
 		ss_start(&g_ss, ss_now(&g_ss), max(app.win_w, 640), max(app.win_h, 480))
 		g_ss.eat_up = true // ignore release of the click/key that triggered it
@@ -3668,7 +3690,7 @@ settings_select_options :: proc(kind: Settings_Select_Kind, loc: Locale, out: ^[
 		out[3] = tr(loc, .Preset_Tokyo_Night)
 		out[4] = tr(loc, .Preset_Nord)
 		out[5] = tr(loc, .Preset_Gruvbox)
-		return 6, int(g_app.theme_preset)
+		return 6, int(themes_showing_preset(&g_app))
 	case .Surface_Tint:
 		out[0] = tr(loc, .Val_On)
 		out[1] = tr(loc, .Val_Off)
@@ -3765,6 +3787,7 @@ apply_settings_select :: proc(app: ^App_State, kind: Settings_Select_Kind, idx: 
 		themes_set_mode_index(app, idx)
 	case .Skin:
 		builtins := SKIN_BUILTIN_ORDER
+		if spaces_skin_pick(app, idx < len(builtins) ? builtins[max(idx, 0)] : .Plugin, u16(max(0, idx - len(builtins) + 1))) do return // spaces.odin
 		if idx >= 0 && idx < len(builtins) {
 			skin_mark_user_chosen()
 			app.skin = builtins[idx]
@@ -3875,6 +3898,14 @@ Sidebar_Geom :: struct {
 	sbg:          Sbg_Geom, // sidebar_g.odin
 	update_r:     Rect, // update_ready.odin: "Update ready", only once one is staged
 	mem_r:        Rect, // memory_pressure.odin: only while memory is low
+	spaces_r:     Rect, // spaces.odin: only with more than one
+}
+
+// Today's cost, without the tokens.
+usage_cost_word :: proc(app: ^App_State) -> string {
+	l := usage_summary_label(&app.usage_today)
+	if i := strings.index(l, " ·"); i >= 0 do return l[:i]
+	return l
 }
 
 // Reusable geometry for BOTH pinned sidebar AND floating peek-on-hover sidebar!
@@ -3896,6 +3927,7 @@ compute_sidebar_geom_in_box :: proc(app: ^App_State, content_x, top_y, full_w, b
 	sg.usage_r = Rect{inner_x, fy, max(60.0, sg.settings_r.x - inner_x - 8.0), btn_sz}
 	mem_pressure_layout(&sg) // memory_pressure.odin
 	update_note_layout(&sg, app.locale) // update_ready.odin
+	spaces_layout(&sg, inner_x, measure_text(usage_cost_word(app), sm.cap_pt, .Mono)) // spaces.odin
 
 	sg.list_vp_r = Rect{clip_r.x, top_y, clip_r.w, max(0, sg.footer_r.y - top_y - 4.0 - max(update_note_list_inset(), feature_tips_list_inset()))}
 	barred := app.sidebar_scroll.content_h > sg.list_vp_r.h + 1.0
@@ -4118,6 +4150,7 @@ draw_sidebar_contents :: proc(
 	fast_anim = false
 	ambient_anim = false
 	is_floating := sb_drag_floating(&app.sb_drag)
+	page_q0 := dl.count
 	{
 		vp, fade := sbg_list_clip(app, sg) // sidebar_g.odin: below Closed's name while it stays at the top
 		lv_old := clip_push(dl, vp)
@@ -4125,7 +4158,7 @@ draw_sidebar_contents :: proc(
 		sb_fade := dl.fade
 		dl.fade = fade
 		lmx, lmy := mx, my // the pointer, for the rows
-		if !sbg_list_hit(sg, mx, my) || sbu_moving(app) || app.sbg.up.press do lmx, lmy = LAYER_AWAY, LAYER_AWAY
+		if !sbg_list_hit(sg, mx, my) || sbu_moving(app) || spaces_moving() || app.sbg.up.press do lmx, lmy = LAYER_AWAY, LAYER_AWAY
 
 		p_th := skin_sidebar_theme(th) // skin_luna.odin
 		pth := &p_th
@@ -4234,13 +4267,16 @@ draw_sidebar_contents :: proc(
 		// 3. Dia-style lifted floating session (when inside sidebar!) OR floating project group rendered ON TOP!
 		//    (When detached past the safe zone, the mini preview card renders at the top layer outside sidebar clip!)
 		ambient_anim |= sb_draw_lifted(dl, sg, app, &app.sb_settle, th, sm, mx, my) // sidebar_drag_settle.odin: dragged > settling > rest
+		held_q0 := dl.count
 		ambient_anim |= sb_draw_lifted(dl, sg, app, &app.sb_drag, th, sm, mx, my)
+		if sb_drag_is_group(&app.sb_drag) do arrive_fade_since(dl, held_q0, spaces_block_alpha()) // spaces_drag.odin
 
 		scrollbar_paint(dl, sg.list_vp_r, &app.sidebar_scroll, th)
 	}
 	sbu_draw_grip(dl, sg, app, th, blocked || is_floating) // sidebar_gather.odin
 	if g := &sg.sbg; g.closed_bar || g.closed_stuck || g.closed_low || g.closed_moving do sbg_draw_closed(dl, sg, app, th, sm, mx, my, blocked, is_floating)
 	ad_draw_grains(dl, sg, app, th, sm) // archive_dissolve.odin: grains falling into the Closed count
+	spaces_draw_page(dl, sg, app, page_q0, th) // spaces.odin
 
 	// Footer: [Today · $XX.XX · X.XM]   [Settings gear] (No placeholder name, no dark mode toggle!)
 	list_th := th // what floats over the list keeps the list's ink
@@ -4250,7 +4286,7 @@ draw_sidebar_contents :: proc(
 		_ = skin_draw_groove(dl, sg.footer_r.x + 8.0, sg.footer_r.y, max(0, sg.footer_r.w - 16.0), th)
 	}
 	u_open := behavior_is_open(&app.beh, ID_USAGE_POPOVER)
-	u_hov := !blocked && rect_contains(sg.usage_r, mx, my)
+	u_hov := !blocked && rect_contains(sg.usage_r, mx, my) && spaces_cost_alpha() >= 1
 	if u_hov || u_open {
 		if !skin_draw_button(dl, rect_inset(sg.usage_r, 1.0), (sg.usage_r.h - 2.0) * 0.5, th, .Secondary, u_hov, u_open, -1.0) {
 			draw_rect(dl, sg.usage_r, th.hover_fill, 10.0)
@@ -4260,7 +4296,14 @@ draw_sidebar_contents :: proc(
 	val_lbl := usage_summary_label(&app.usage_today)
 	ux := sg.usage_r.x + 8.0
 	usage_val_c := (u_hov || u_open) ? th.text : th.text_secondary
-	usage_drawn := update_note_usage_draw(dl, sg.usage_r, today_lbl, val_lbl, sm.cap_pt, th.text_muted, usage_val_c) // update_ready.odin
+	usage_q0 := dl.count
+	usage_drawn := false
+	if spaces_on() && sg.spaces_r.w > 0 { // its amount only, beside the spaces
+		if sg.usage_r.w > 0 do draw_text_centered_y(dl, usage_cost_word(app), ux, sg.usage_r, sm.cap_pt, usage_val_c, .Mono)
+		usage_drawn = true
+	} else {
+		usage_drawn = update_note_usage_draw(dl, sg.usage_r, today_lbl, val_lbl, sm.cap_pt, th.text_muted, usage_val_c) // update_ready.odin
+	}
 	tw_today := measure_text(today_lbl, sm.cap_pt, .Regular)
 	if !usage_drawn do draw_text_ellipsized(dl, today_lbl, ux, sg.usage_r, max(24.0, tw_today + 4.0), sm.cap_pt, th.text_muted, .Regular)
 	vx := ux + tw_today + 7.0
@@ -4268,6 +4311,8 @@ draw_sidebar_contents :: proc(
 	if vmax > 16.0 && !usage_drawn {
 		draw_text_ellipsized(dl, val_lbl, vx, sg.usage_r, vmax, sm.cap_pt, usage_val_c, .Mono)
 	}
+	arrive_fade_since(dl, usage_q0, spaces_cost_alpha())
+	spaces_draw(dl, sg, app, th, mx, my, blocked || is_floating) // spaces.odin
 
 	set_hov := !blocked && rect_contains(sg.settings_r, mx, my)
 	if !skin_draw_button(dl, skin_has_list_boxes(theme_skin(th)) ? rect_inset(sg.settings_r, -1.0) : rect_inset(sg.settings_r, 1.0), 13.0, th, .Secondary, set_hov, false, -1.0) {
@@ -4280,6 +4325,7 @@ draw_sidebar_contents :: proc(
 	mem_pressure_draw_icon(dl, app, sg, th, mx, my, blocked, tip_clear) // memory_pressure.odin
 	tip_hov(u_hov && !u_open && tip_clear, sg.usage_r, tr(app.locale, .Tip_Usage))
 	tip_hov(set_hov && tip_clear, sg.settings_r, tr(app.locale, .Tip_Settings), keys_symbols(.Settings_Open))
+	spaces_draw_chip(dl, sg, app, list_th) // spaces_drag.odin
 	return fast_anim, ambient_anim
 }
 
@@ -5048,6 +5094,7 @@ app_frame :: proc "c" (
 		}
 		if layers_event(&g_app, ev, width, height) do continue // layers.odin: whatever floats over the sheet, topmost first
 		if keys_capture_event(&g_app, ev) do continue // keys_settings.odin: Settings › Keyboard is waiting for a key
+		if spaces_edit_event(&g_app, ev) do continue // spaces_edit.odin: a space's name
 		if rename_event(&g_app, ev) do continue // session_rename.odin: the name being edited comes first
 		if fam_ask_field_event(&g_app, ev) do continue // family_ask.odin: so does an answer being typed in its card
 		if layers_open_event(&g_app, ev, cev.y) do continue // layers.odin: a thumbnail, ⌘T, ⌘Y
@@ -5238,6 +5285,8 @@ app_frame :: proc "c" (
 					sbg_menu_hover(&g_app, ev.x, ev.y)
 				case ID_PROJECT_STYLE:
 					project_style_hover(&g_app, ev.x, ev.y)
+				case ID_SPACE_EDIT:
+					spaces_edit_hover(ev.x, ev.y)
 				case ID_BC_MENU:
 					bc_menu_hover(&g_app, ev.x, ev.y)
 				case ID_PROJECT_PICKER_MENU:
@@ -5299,6 +5348,7 @@ app_frame :: proc "c" (
 			case Sidebar_Drag_Out:
 				if !split_drag_drop(&g_app, &sg, ev.x, ev.y) do split_drag_settle(&g_app, &sg) // split_hold.odin
 			case Sidebar_Drag_Lifted:
+				if spaces_drop(&g_app, &sg, ev.x, ev.y) do break // spaces_drag.odin
 				drop := sbd_drop(&g_app, &sg, ev.x, ev.y) // sidebar_drop_settle.odin
 				split_hold_drop_list(&g_app, &sg, ev.y) // split_hold.odin: it joins or leaves a split
 				if drop == .Settle {
@@ -5381,10 +5431,12 @@ app_frame :: proc "c" (
 			if top, has_top := behavior_top_overlay(&g_app.beh); has_top && top.id == ID_CONTEXT_MENU {
 				behavior_dismiss_top(&g_app.beh)
 			}
-			if g_app.beh.overlay_count == 0 do sbsel_pointer_down(&g_app, &sg, sb_interactive, ev.x, ev.y, 0) // sidebar_select.odin: kept on a selected row
-			if g_app.beh.overlay_count == 0 && sb_interactive && sbg_list_hit(&sg, ev.x, ev.y) {
-				opened_ctx := false
-				if g, on := sbg_map_at(&sg, ev.x, ev.y); on { // a split's map: the whole of it
+			on_space := g_app.beh.overlay_count == 0 && sb_interactive && spaces_right_click(&g_app, &sg, ev.x, ev.y) // spaces.odin
+			if !on_space && g_app.beh.overlay_count == 0 do sbsel_pointer_down(&g_app, &sg, sb_interactive, ev.x, ev.y, 0) // sidebar_select.odin: kept on a selected row
+			if g_app.beh.overlay_count == 0 && sb_interactive && (on_space || sbg_list_hit(&sg, ev.x, ev.y)) {
+				opened_ctx := on_space
+				if on_space {
+				} else if g, on := sbg_map_at(&sg, ev.x, ev.y); on { // a split's map: the whole of it
 					g_app.ctx_menu = Ctx_Menu_State{target_kind = .Split_Whole, target_idx = g.si, pos_x = ev.x, pos_y = ev.y}
 					opened_ctx = true
 				}
@@ -5536,6 +5588,7 @@ app_frame :: proc "c" (
 
 		case .Scroll:
 			// sidebar_swipe.odin: a sideways trackpad swipe on a session row marks it unread or settles it
+			if spaces_swipe_event(&g_app, &sg, ev, sb_interactive && g_app.beh.overlay_count == 0) do continue // spaces.odin: sideways anywhere else in the sidebar
 			if sb_swipe_event(&g_app, &sg, ev, sb_interactive && g_app.beh.overlay_count == 0) do continue
 			if top, has_top := behavior_top_overlay(&g_app.beh); has_top && top.id == ID_RECORDING_MODAL {
 				cua_rec_modal_scroll(ev.dy)
@@ -5757,6 +5810,8 @@ app_frame :: proc "c" (
 			case .Session_Rename:
 				_ = rename_start(&g_app, g_app.active_agent) // session_rename.odin
 				continue
+			case .Space_Next, .Space_Previous, .Space_1 ..= .Space_6:
+				if spaces_key(&g_app, kc, ev.phase & KEY_PHASE_REPEAT != 0) do continue // spaces.odin
 			}
 			if ev.key == .Escape && sbu_drop(&g_app) do continue // sidebar_gather.odin: the grip goes back
 			if layers_popup_key(&g_app, ev) do continue // layers.odin: the composer's open menu or picker
@@ -5935,6 +5990,8 @@ app_frame :: proc "c" (
 			case .Sidebar_Flip:
 				toggle_sidebar_side(&g_app)
 				continue
+			case .Space_Next, .Space_Previous, .Space_1 ..= .Space_6: // keys of the person's own; the defaults are early
+				if spaces_key(&g_app, kc, ev.phase & KEY_PHASE_REPEAT != 0) do continue
 			case .Sidebar_Active:
 				if ev.phase & KEY_PHASE_REPEAT == 0 do sbu_toggle(&g_app, false) // sidebar_gather.odin; held, it would flip back and forth
 				continue
@@ -6420,6 +6477,8 @@ app_frame :: proc "c" (
 					sbg_menu_click(&g_app, ev.x, ev.y)
 				case ID_PROJECT_STYLE:
 					project_style_click(&g_app, ev.x, ev.y)
+				case ID_SPACE_EDIT:
+					spaces_edit_click(ev.x, ev.y)
 				case ID_BC_MENU:
 					bc_menu_click(&g_app, ev.x, ev.y)
 				case ID_PROJECT_PICKER_MENU:
@@ -6648,6 +6707,7 @@ app_frame :: proc "c" (
 				}
 				continue
 			}
+			if sb_interactive && spaces_mouse_down(&g_app, &sg, ev.x, ev.y) do continue // spaces.odin
 			if sb_interactive && sbu_mouse_down(&g_app, &sg, ev.x, ev.y) do continue // sidebar_gather.odin
 			if sb_interactive && sbg_closed_click(&g_app, &sg, ev.x, ev.y) do continue // sidebar_g.odin
 			if sb_interactive && rect_contains(sg.list_vp_r, ev.x, ev.y) {
@@ -7171,6 +7231,7 @@ app_frame :: proc "c" (
 
 	home_draft_frame_sync(&g_app)
 	thread_draft_bind(&g_app) // and so may an event
+	anim |= spaces_frame(&g_app, g_app.sidebar_open ? lay.sidebar_full_w : peek_r.w, dt, g_app.sidebar_open ? g_app.sidebar_open_sp.value > 0.5 : g_app.peek_sp.value > 0.5) // spaces.odin
 	pinned_sg := compute_sidebar_geom_in_box(&g_app, lay.sidebar_content_x, lay.sb_top_y, lay.sidebar_full_w, 0, height, lay.sidebar_clip_r)
 	peek_sg := compute_sidebar_geom_in_box(&g_app, peek_r.x, peek_r.y + 12, peek_r.w, peek_r.y, peek_r.h, peek_r)
 	active_sg := g_app.sidebar_open ? &pinned_sg : &peek_sg
@@ -7195,7 +7256,7 @@ app_frame :: proc "c" (
 
 	// Smooth top/bottom edge auto-scroll during sidebar drag (with live cross-project & sibling reorder!)
 	if sb_drag_lifted(&g_app.sb_drag) {
-		vel := sbg_closed_hit(active_sg, g_app.mouse_x, g_app.mouse_y) ? 0 : drag_edge_autoscroll_velocity(active_sg.list_vp_r, g_app.mouse_y)
+		vel := sbg_closed_hit(active_sg, g_app.mouse_x, g_app.mouse_y) || spaces_drag_below(&g_app, active_sg, g_app.mouse_x, g_app.mouse_y) ? 0 : drag_edge_autoscroll_velocity(active_sg.list_vp_r, g_app.mouse_y)
 		if vel != 0.0 {
 			max_s := max(0.0, g_app.sidebar_scroll.content_h - active_sg.list_vp_r.h)
 			new_off := clamp(g_app.sidebar_scroll.offset + vel * dt, 0.0, max_s)
@@ -7210,6 +7271,9 @@ app_frame :: proc "c" (
 			}
 		}
 	}
+
+	anim |= spaces_drag_frame(&g_app, active_sg, g_app.mouse_x, g_app.mouse_y, dt) // spaces_drag.odin
+	spaces_edit_frame(&g_app, active_sg) // spaces_edit.odin
 
 	// A file held over a row: its session, a folded project or the rest of one opens.
 	drop_relayout, drop_anim := drop_rows_frame(&g_app, active_sg, dt) // drop_rows.odin
@@ -7415,7 +7479,7 @@ app_frame :: proc "c" (
 	sb_hit_r: Rect
 	sb_hit := false
 	sb_visible := (g_app.sidebar_open && g_app.sidebar_open_sp.value > 0.85) || (!g_app.sidebar_open && g_app.peek_sp.value > 0.7)
-	if !sb_blocked && sb_visible && !sb_drag_floating(&g_app.sb_drag) && !sbu_moving(&g_app) && !g_app.sbg.up.press && sbg_list_hit(active_sg, sb_mx, sb_my) {
+	if !sb_blocked && sb_visible && !sb_drag_floating(&g_app.sb_drag) && !sbu_moving(&g_app) && !spaces_moving() && !g_app.sbg.up.press && sbg_list_hit(active_sg, sb_mx, sb_my) {
 		for ri in 0 ..< active_sg.row_count {
 			if rect_contains(active_sg.rows[ri].r, sb_mx, sb_my) {
 				if !(active_sg.rows[ri].kind == .Agent && ad_dissolving(active_sg.rows[ri].agent_idx)) { // archive_dissolve.odin
@@ -7524,7 +7588,7 @@ app_frame :: proc "c" (
 	// Track visible native WKWebView slots this frame so overlays/peek/drag never clip under WebKit!
 	vis_browser_slots := [4]i32{-1, -1, -1, -1}
 	vis_browser_n := 0
-	browser_obscured := layers_hide_pages(&g_app) || wave_covers() || (!g_app.sidebar_open && g_app.peek_sp.value > 0.02) || sb_drag_active(&g_app.sb_drag) || g_app.drag_hover_active
+	browser_obscured := layers_hide_pages(&g_app) || wave_covers() || spaces_pane_moving() || (!g_app.sidebar_open && g_app.peek_sp.value > 0.02) || sb_drag_active(&g_app.sb_drag) || g_app.drag_hover_active
 
 	perf_lap(.Anim)
 	layers_frame_begin()
@@ -7595,7 +7659,12 @@ app_frame :: proc "c" (
 		g_tip.mx, g_tip.my = -1e6, -1e6
 		g_caret_hidden = true
 	}
+	if !canvas_on && spaces_pane_moving() { // nor on what is still on its way in
+		mx, my = -1e6, -1e6
+		g_tip.mx, g_tip.my = -1e6, -1e6
+	}
 	comp_stack_top := comp_r.y
+	pane_q0 := dl.count
 	if !canvas_on || canvas_live_visible(&g_app) {
 		if skin_has_glass_frame(&th) {
 			// Draw opaque #FFFFFF reading canvas strictly below hdr_h so 0..hdr_h stays real translucent Aero Glass!
@@ -7607,6 +7676,7 @@ app_frame :: proc "c" (
 		defer dl.clip = old
 		edge_on := active_si < 0 || g_app.split_vis.gap_sp.value <= 0 // panes in hand are cards, apart from the sheet
 		edge_r, edge_q0 := sheet_inside(sheet, width, height), dl.count
+		pane_q0 = edge_q0
 		if edge_on do _ = clip_push(&dl, edge_r) // sheet_edge.odin: a tab never covers the sheet's outline
 		defer if edge_on do sheet_round_fills(&dl, edge_q0, edge_r)
 
@@ -8306,11 +8376,10 @@ app_frame :: proc "c" (
 		}
 	}
 
-	if sheet_input_hidden {
-		mx, my = sheet_mx, sheet_my
-		g_tip.mx, g_tip.my = tip_mx, tip_my
-		g_caret_hidden = false
-	}
+	mx, my = sheet_mx, sheet_my
+	g_tip.mx, g_tip.my = tip_mx, tip_my
+	if sheet_input_hidden do g_caret_hidden = false
+	spaces_pane_draw(&dl, pane_q0, sheet_inside(sheet, width, height), &th, canvas_on) // spaces_pane.odin
 
 	if canvas_on {
 		canvas_place_live(&dl, live_q0, &g_app)
@@ -8507,7 +8576,7 @@ app_frame :: proc "c" (
 		cursor = .NS_Resize // sidebar_gather.odin
 	} else if layer_at(&g_app, raw_mx, raw_my) == .Clip_Peek {
 		cursor = .Pointer
-	} else if rename_cursor_at(raw_mx, raw_my) || (!blocked && chat_find_cursor_at(mx, my)) || (!blocked && diff_view_ibeam_at(&g_app, mx, my)) {
+	} else if rename_cursor_at(raw_mx, raw_my) || spaces_edit_cursor_at(raw_mx, raw_my) || (!blocked && chat_find_cursor_at(mx, my)) || (!blocked && diff_view_ibeam_at(&g_app, mx, my)) {
 		cursor = .IBeam
 	} else if msg_rail_hov {
 		cursor = .Pointer
@@ -8701,6 +8770,8 @@ app_frame :: proc "c" (
 						draw_ui_icon(&dl, .Cloud, icx, icy, 13.0, icol)
 					case .Toggle_Privacy_Mode:
 						draw_ui_icon(&dl, .Eye_Off, icx, icy, 13.0, icol)
+					case .Space:
+						spaces_cmd_icon(&dl, e, icx, icy, icol, row_th)
 					case .Start_Screensaver:
 						draw_ui_icon(&dl, .Moon_01, icx, icy, 13.0, icol)
 					case .Plugin:
@@ -8955,6 +9026,9 @@ app_frame :: proc "c" (
 
 		case ID_PROJECT_STYLE:
 			project_style_popover_draw(&dl, &g_app, &th, sc)
+
+		case ID_SPACE_EDIT:
+			spaces_edit_draw(&dl, &g_app, &th, sc, out_ime_rect) // spaces_edit.odin
 
 		case ID_BC_MENU:
 			bc_menu_draw(&dl, &g_app, &th, ov.roving_index, sc)
@@ -9212,6 +9286,7 @@ app_frame :: proc "c" (
 	anim |= xm_frame_end(is_home, dt) // christmas.odin: nor does snow
 	out_quad_count^ = dl.count
 	update_wave_frame_end(&g_app, out_quad_count, width, height) // update_wave.odin: the empty window, then the wave
+	spaces_fade_frame_end(&g_app, width, height) // spaces_pane.odin
 	over_pages_frame_end(&dl, g_ss.on || wave_covers()) // over_pages.odin: tooltips above web pages
 	perf_lap(.Overlays)
 	perf_frame_end(&g_app, width, height, dl.count)
@@ -10064,6 +10139,7 @@ main :: proc() {
 	update_note_init() // update_ready.odin: are we back from "Restart"?
 	feature_tips_init() // feature_tips.odin: load used/dismissed tips
 	project_collapse_load() // project_collapse.odin: which projects are collapsed
+	spaces_load() // spaces.odin
 	diri1_rest_seed_window() // diri1_import_rest.odin: Diri 1.0's window frame, once, before the window opens
 	defer destroy_all_terminals(&g_app)
 	defer destroy_all_browsers(&g_app)

@@ -57,6 +57,8 @@ Sbg_Menu :: struct {
 	rect:        Rect,
 	anchor:      Rect,
 	scroll:      f32,  // rows scrolled past the top when the list is taller than SBG_MENU_MAX_ROWS
+	grps:        [MAX_GROUPS]i16, // Scope: the projects it lists, those of the space shown (spaces.odin)
+	grp_n:       int,
 }
 
 Sidebar_G_State :: struct {
@@ -458,6 +460,7 @@ sbg_rebuild :: proc(app: ^App_State, now: i64) {
 		if hs, held := ad_held(i); held do sec = hs // archive_dissolve.odin: settled, still crumbling in its place
 		if scope_grp >= 0 && a.group != scope_grp do sec = .Hidden
 		if !remote_scope_admits(a) do sec = .Hidden // remote.odin: machine filter
+		if !spaces_lists(a.group) do sec = .Hidden // spaces.odin
 		if row_dup_hidden(a) do sec = .Hidden // dup_resume.odin: another row shows this conversation
 		c.section[i] = sec
 	}
@@ -893,9 +896,12 @@ sbg_open_scope_menu :: proc(app: ^App_State, anchor: Rect, animate := true) {
 	m^ = Sbg_Menu{kind = .Scope}
 	w: f32 = 200
 	for g in 0 ..< app.group_count {
+		if !spaces_lists(g) do continue
+		m.grps[m.grp_n] = i16(g)
+		m.grp_n += 1
 		w = max(w, min(300, measure_text(group_label(&app.groups[g], app.locale), 12.5, .Regular) + 74))
 	}
-	sbg_open_menu(app, anchor, w, 1 + app.group_count + remote_scope_menu_extra(), true, animate)
+	sbg_open_menu(app, anchor, w, 1 + m.grp_n + remote_scope_menu_extra(), true, animate)
 }
 
 sbg_menu_confirm :: proc(app: ^App_State, i: int, animate: bool) {
@@ -904,10 +910,10 @@ sbg_menu_confirm :: proc(app: ^App_State, i: int, animate: bool) {
 	switch m.kind {
 	case .None:
 	case .Scope:
-		if i - 1 >= app.group_count {
-			remote_scope_menu_confirm(app, i - 1 - app.group_count) // remote_ui.odin: machines
+		if i - 1 >= m.grp_n {
+			remote_scope_menu_confirm(app, i - 1 - m.grp_n) // remote_ui.odin: machines
 		} else {
-			sbg_set_scope(app, i - 1)
+			sbg_set_scope(app, i > 0 ? int(m.grps[i - 1]) : -1)
 		}
 	}
 	m.kind = .None
@@ -965,16 +971,17 @@ sbg_menu_draw :: proc(dl: ^Draw_List, app: ^App_State, th: ^Theme, roving: i32, 
 		switch m.kind {
 		case .None:
 		case .Scope:
-			if i - 1 >= app.group_count {
-				remote_scope_menu_draw_item(dl, app, i - 1 - app.group_count, ir, rov, th) // remote_ui.odin
+			if i - 1 >= m.grp_n {
+				remote_scope_menu_draw_item(dl, app, i - 1 - m.grp_n, ir, rov, th) // remote_ui.odin
 				continue
 			}
-			on := (i == 0 && app.sbg.scope == 0) || (i > 0 && app.sbg.scope == i)
+			grp := i > 0 ? int(m.grps[i - 1]) : -1
+			on := app.sbg.scope == grp + 1
 			tx := ir.x + 32
 			lbl := tr(app.locale, .Sbg_All_Projects)
 			if i > 0 {
-				sbg_draw_tile(dl, app, i - 1, ir.x + 17, ir.y + ir.h * 0.5, th, 1.0)
-				lbl = group_label(&app.groups[i - 1], app.locale)
+				sbg_draw_tile(dl, app, grp, ir.x + 17, ir.y + ir.h * 0.5, th, 1.0)
+				lbl = grp < app.group_count ? group_label(&app.groups[grp], app.locale) : ""
 			} else {
 				draw_ui_icon(dl, .Filter_Lines, ir.x + 17, ir.y + ir.h * 0.5, 13.0, rov ? skin_selection_fg(th, true, th.text) : th.text_muted)
 			}
@@ -1116,6 +1123,7 @@ sbg_lay :: proc(app: ^App_State, sg: ^Sidebar_Geom, inner_x, inner_w, y_in, top_
 	for grp in 0 ..< sg.group_count {
 		sg.group_lbl_y[grp] = y
 		sg.group_end_y[grp] = y
+		if !spaces_lists(grp) do continue // spaces.odin
 		gl := int(c.grp_len[grp])
 		if gl == 0 && c.scope != grp + 1 && !home_draft_shows_folder(app, grp) {
 			quiet += 1
@@ -1194,7 +1202,7 @@ sbg_lay :: proc(app: ^App_State, sg: ^Sidebar_Geom, inner_x, inner_w, y_in, top_
 		left := c.quiet_all ? quiet : min(quiet, SBG_QUIET_FIRST)
 		g.quiet_more_n = i32(quiet - left)
 		for grp in 0 ..< sg.group_count {
-			if g.folder_vis[grp] || left == 0 do continue
+			if g.folder_vis[grp] || left == 0 || !spaces_lists(grp) do continue
 			left -= 1
 			g.quiet_r[grp] = Rect{inner_x, y, inner_w, SBG_FOLDER_H}
 			y += SBG_FOLDER_H

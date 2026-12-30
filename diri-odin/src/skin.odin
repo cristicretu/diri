@@ -644,6 +644,25 @@ skin_toolbar_has_dark_bg :: #force_inline proc(th: ^Theme) -> bool {
 	return sp.caption_bar_h <= 0.5 && sp.titlebar_fg[3] > 0.01
 }
 
+// A skin in small, to pick it by: its bar over its ground, or its accent on it when the bar has no colour.
+skin_draw_swatch :: proc(dl: ^Draw_List, r: Rect, id: Skin_Id, slot: u16, th: ^Theme) {
+	sp := themes_skin_spec(id, slot)
+	bar, ground := sp.titlebar_left, sp.chrome_bg
+	if bar[3] < 0.01 do ground = sp.pinstripe_lo
+	if ground[3] < 0.01 do ground = surface_color(th, 3)
+	ground[3] = 1
+	draw_rect(dl, r, ground, 5)
+	if bar[3] >= 0.01 {
+		old := clip_push(dl, Rect{r.x, r.y, r.w, r.h * 0.4})
+		draw_rect(dl, r, opaque_color(bar), 5)
+		dl.clip = old
+	} else {
+		acc := sp.selection_top[3] > 0.01 ? sp.selection_top : th.primary_bg
+		draw_rect(dl, rect_inset(r, r.w * 0.3), opaque_color(acc), 2)
+	}
+	draw_rect(dl, r, {}, 5, th.border_strong, 1)
+}
+
 skin_titlebar_fg :: #force_inline proc(th: ^Theme, fallback: Color) -> Color {
 	if skin_toolbar_has_dark_bg(th) do return theme_skin(th).titlebar_fg
 	return fallback

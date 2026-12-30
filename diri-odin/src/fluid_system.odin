@@ -126,6 +126,8 @@ Theme :: struct {
 	tok:            [Theme_Tok]Color,
 	term_ansi:      [16]u32,
 	custom:         bool,
+	mixed:          bool, // on its way from one theme to another (theme_mix)
+	term_own:       bool, // mixed only: `term_ansi` is one of theirs
 	fresh:          Color, // words that were just written (theme_fresh); unset: the link colour
 	grain:            f32, // film grain over the window background, 0 = none (themes.odin)
 	skin:             Skin_Id, // extensible OS skin (skin.odin)

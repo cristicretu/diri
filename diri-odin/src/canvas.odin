@@ -2054,11 +2054,14 @@ probe_content :: proc(src: []Quad, vp, sr: Rect, s: f32, ai: int) {
 
 @(private = "file")
 theme_fp :: proc(th: ^Theme) -> u64 {
+	@(static) last: u64
+	if th.mixed && last != 0 do return last // miniatures wait for the theme it is going to
 	h := u64(th.dark ? 1 : 2)
 	for k in 0 ..< 4 {
 		h = fnv1(h, u64(transmute(u32)th.surfaces[1][k]))
 		h = fnv1(h, u64(transmute(u32)th.text[k]))
 	}
+	last = h
 	return h
 }
 

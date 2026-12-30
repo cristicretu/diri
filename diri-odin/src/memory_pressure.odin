@@ -399,7 +399,7 @@ mem_pressure_draw_icon :: proc(dl: ^Draw_List, app: ^App_State, sg: ^Sidebar_Geo
 mem_pressure_popup_rect :: proc(sg: ^Sidebar_Geom, width, height: f32) -> Rect {
 	if sg.mem_r.w <= 0 do return {}
 	h := MEM_POP_HDR_H + f32(g_mem_pressure.row_count) * MEM_POP_ROW_H + MEM_POP_PAD
-	return anchor_popup(Rect{sg.usage_r.x, sg.mem_r.y, sg.mem_r.w, sg.mem_r.h}, min(MEM_POP_W, width - 20), h, width, height)
+	return anchor_popup(Rect{sg.footer_r.x + SBG_MARGIN, sg.mem_r.y, sg.mem_r.w, sg.mem_r.h}, min(MEM_POP_W, width - 20), h, width, height)
 }
 
 // Follows the list's height, and closes with the icon when memory is fine again.

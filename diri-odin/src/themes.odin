@@ -93,10 +93,45 @@ Theme_Store :: struct {
 	rev:          u32,  // bumped on any change that can alter the current theme
 	preview_on:   bool, // the editor is showing `preview` live
 	preview:      Theme_Seed,
-	cache_ok:     bool,
-	cache_key:    Theme_Key,
-	cache:        Theme,
+	cache:        [2]Theme_Slot,
+	cache_at:     int,
 	derive_us:    f32, // last derivation cost, microseconds
+	// A space may have a theme of its own (spaces.odin). The app's own light or dark is kept beside it.
+	own:          bool, // one is showing, at least in part
+	app_dark:     bool,
+	wrote_dark:   bool, // what theme_current last left in app.dark_mode
+	app_skin:     App_Skin, // the same for its skin
+	wrote_skin:   App_Skin,
+	real_skin:    App_Skin, // app_skin, or what stands in for a plugin that isn't there
+	pair:         [2]Theme_Pick, // the spaces it was last made of
+	last:         Theme,
+	last_ok:      bool,
+	from:         Theme, // a change with no slide to follow fades from here
+	fade:         f32,   // 1..0
+}
+
+Theme_Slot :: struct {
+	ok:  bool,
+	key: Theme_Key,
+	th:  Theme,
+}
+
+// The theme of a space: the app's, unless `own`. A skin takes its colours along, so it is picked instead of
+// a theme, and a theme picked while the app has such a skin is shown without it.
+Theme_Pick :: struct {
+	own:     bool,
+	preset:  Theme_Preset,
+	custom:  int, // index into items, -1 = `preset`
+	skinned: bool, // `skin`, with the app's theme if it has no colours of its own
+	skin:    Skin_Id,
+	slot:    u16, // .Plugin: which
+}
+
+App_Skin :: struct {
+	id:     Skin_Id,
+	slot:   u16,
+	plugin: [64]u8,
+	n:      int,
 }
 
 g_themes := Theme_Store{selected = -1}
@@ -473,7 +508,7 @@ theme_tok_default :: proc(t: Theme_Tok, dark: bool) -> Color {
 // colour, which every skin and plugin has. One that can hardly be told from
 // the text is made brighter, and one too pale for a page a little darker.
 theme_fresh :: proc(th: ^Theme) -> Color {
-	if th.fresh[3] > 0 && !th.custom do return th.fresh
+	if th.fresh[3] > 0 && (!th.custom || th.mixed) do return th.fresh
 	link := theme_tok(th, .Link)
 	h, c, l := color_hue_chroma(link)
 	_, _, tl := color_hue_chroma(th.text)
@@ -496,28 +531,110 @@ g_term_ansi_on: bool
 
 // ── Current theme ────────────────────────────────────────────────────────────
 
+// The custom theme that shows, -1 = a built-in one.
+themes_showing :: proc() -> int {
+	if p := spaces_theme_open(); p.own && !p.skinned do return p.custom
+	return g_themes.selected >= 0 && g_themes.selected < g_themes.count ? g_themes.selected : -1
+}
+
+themes_showing_preset :: proc(app: ^App_State) -> Theme_Preset {
+	if p := spaces_theme_open(); p.own && !p.skinned do return p.preset
+	return app.theme_preset
+}
+
 theme_selected_seed :: proc() -> (Theme_Seed, bool) {
 	if g_themes.preview_on do return g_themes.preview, true
-	if g_themes.selected >= 0 && g_themes.selected < g_themes.count {
-		return g_themes.items[g_themes.selected].seed, true
-	}
+	if i := themes_showing(); i >= 0 do return g_themes.items[i].seed, true
 	return {}, false
+}
+
+// The theme whose mode is what shows: a custom one carries its own, a space's built-in one goes with the app's.
+@(private = "file")
+themes_mode_of :: proc() -> int {
+	if i := themes_showing(); i >= 0 do return i
+	return g_themes.selected >= 0 && g_themes.selected < g_themes.count ? g_themes.selected : -1
 }
 
 // The mode the active theme asks for.
 theme_active_mode :: proc(app: ^App_State) -> Theme_Mode {
-	if s, ok := theme_selected_seed(); ok do return s.mode
+	if g_themes.preview_on do return g_themes.preview.mode
+	return theme_pick_mode(app, spaces_theme_open())
+}
+
+@(private = "file")
+theme_pick_mode :: proc(app: ^App_State, p: Theme_Pick) -> Theme_Mode {
+	if p.own && !p.skinned && p.custom >= 0 do return g_themes.items[p.custom].seed.mode
+	if g_themes.selected >= 0 && g_themes.selected < g_themes.count do return g_themes.items[g_themes.selected].seed.mode
 	if g_themes.builtin_auto do return .Auto
-	return app.dark_mode ? .Dark : .Light
+	return themes_app_dark(app) ? .Dark : .Light
+}
+
+// Light or dark as the app itself is set, whatever a space shows: what is saved.
+themes_app_dark :: proc(app: ^App_State) -> bool {
+	return g_themes.own && app.dark_mode == g_themes.wrote_dark ? g_themes.app_dark : app.dark_mode
+}
+
+// The skin the app itself is set to, whatever a space shows: what is saved.
+themes_app_skin :: proc(app: ^App_State) -> App_Skin {
+	now := app_skin_now(app)
+	return g_themes.own && now == g_themes.wrote_skin ? g_themes.app_skin : now
+}
+
+@(private = "file")
+app_skin_now :: proc(app: ^App_State) -> (s: App_Skin) {
+	s.id = app.skin
+	if app.skin != .Plugin do return
+	s.slot, s.n = app.skin_plugin_slot, app.skin_plugin_len
+	copy(s.plugin[:], app.skin_plugin_buf[:s.n])
+	return
+}
+
+@(private = "file")
+app_skin_put :: proc(app: ^App_State, s: App_Skin) {
+	s := s
+	app.skin, app.skin_plugin_slot, app.skin_plugin_len = s.id, s.slot, s.n
+	copy(app.skin_plugin_buf[:], s.plugin[:s.n])
+}
+
+// What app.dark_mode and app.skin say now is the app's own (prefs just came in), not what a space shows.
+themes_app_is :: proc() {
+	g_themes.own = false
+}
+
+themes_skin_spec :: proc(id: Skin_Id, slot: u16) -> Skin_Spec {
+	if id == .Plugin {
+		e := skin_plugin_at(slot)
+		return e != nil ? e.spec : skin_spec(.Default)
+	}
+	return skin_spec(id)
+}
+
+// The skin `p` is shown with.
+@(private = "file")
+theme_pick_skin :: proc(p: Theme_Pick) -> App_Skin {
+	if p.skinned {
+		s := App_Skin{id = p.skin, slot = p.slot}
+		if p.skin == .Plugin do if e := skin_plugin_at(p.slot); e != nil do s.n = copy(s.plugin[:], e.plugin_id)
+		return s
+	}
+	s := g_themes.real_skin
+	if p.own && themes_skin_spec(s.id, s.slot).owns_palette do return {}
+	return s
+}
+
+themes_same_skin :: proc(a, b: Theme_Pick) -> bool {
+	return theme_pick_skin(a) == theme_pick_skin(b)
 }
 
 // The app's theme this frame. Cached: re-derived only when something it depends on changes.
 theme_current :: proc(app: ^App_State) -> Theme {
-	mode := theme_active_mode(app)
+	g_themes.app_dark = themes_app_dark(app)
 	when !ODIN_TEST {
 		skin_plugins_sync()
 	}
 	skin_apply_env_once(app)
+	shown := app_skin_now(app)
+	if mine := themes_app_skin(app); mine != shown do app_skin_put(app, mine)
 	skin := app.skin
 	slot := app.skin_plugin_slot
 	if skin == .Plugin {
@@ -542,13 +659,67 @@ theme_current :: proc(app: ^App_State) -> Theme {
 		slot = 0
 		app.skin_plugin_slot = 0
 	}
-	active_sp := skin == .Plugin && slot > 0 ? skin_plugin_at(slot).spec : skin_spec(skin)
+	st := &g_themes
+	st.app_skin = app_skin_now(app)
+	st.real_skin = skin == app.skin ? st.app_skin : App_Skin{id = skin, slot = slot}
+	a, b, t := spaces_themes()
+	as, bs := theme_pick_skin(a), theme_pick_skin(b)
+	if as != bs do b, bs, t = a, as, 1 // two skins are never mixed: spaces_pane.odin fades the window from one to the other
+	if bs.id != skin || bs.slot != slot do app_skin_put(app, bs)
+	skin, slot = bs.id, bs.slot
+	active_sp := themes_skin_spec(skin, slot)
 	skin_sync_platform(active_sp)
+	if st.preview_on {
+		th := theme_make(app, {custom = -2}, st.preview.mode, skin, slot, active_sp)
+		st.fade, st.last, st.last_ok, st.own = 0, th, true, true
+		return theme_use(app, th)
+	}
+	th := theme_make(app, b, theme_pick_mode(app, b), skin, slot, active_sp)
+	if a != b && t < 1 do th = theme_mix(theme_make(app, a, theme_pick_mode(app, a), skin, slot, active_sp), th, t)
+	pair := [2]Theme_Pick{a, b}
+	if pair != st.pair {
+		// The fingers and the slide carry one theme into the next. Anything else that changes a space's
+		// theme (a pick, the keys with the sidebar away, a third space halfway there) fades.
+		// From one skin to another it does not: the shapes change at once, and so do their colours.
+		if st.last_ok && shown == app_skin_now(app) && theme_apart(st.last, th) > (spaces_moving() ? 0.1 : 0.004) do st.from, st.fade = st.last, 1
+		if shown != app_skin_now(app) do st.fade = 0
+		st.pair = pair
+	}
+	if st.fade > 0 do th = theme_mix(st.from, th, 1 - st.fade)
+	st.last, st.last_ok, st.own = th, true, a.own || b.own || st.fade > 0 // until the last of it is gone
+	return theme_use(app, th)
+}
+
+// Everything else that reads dark_mode (new terminals, onboarding) sees what shows. A terminal's own
+// colours are written into its lines, so they are always one theme's, never a mix.
+@(private = "file")
+theme_use :: proc(app: ^App_State, th: Theme) -> Theme {
+	app.dark_mode, g_themes.wrote_dark = th.dark, th.dark
+	g_themes.wrote_skin = app_skin_now(app)
+	g_term_ansi_on = th.custom && (!th.mixed || th.term_own)
+	if g_term_ansi_on do g_term_ansi = th.term_ansi
+	return th
+}
+
+THEME_FADE :: f32(0.22)
+
+// Once a frame, after theme_current. True while a change is still fading in.
+themes_fade_step :: proc(dt: f32) -> bool {
+	if g_themes.fade <= 0 do return false
+	g_themes.fade = max(0, g_themes.fade - dt / THEME_FADE)
+	return true
+}
+
+@(private = "file")
+theme_make :: proc(app: ^App_State, p: Theme_Pick, mode: Theme_Mode, skin: Skin_Id, slot: u16, active_sp: Skin_Spec) -> Theme {
+	st := &g_themes
+	own := p.own && !p.skinned
+	custom := own || p.custom == -2 ? p.custom : st.selected
 	key := Theme_Key{
-		preset           = app.theme_preset,
-		tint             = app.tint_surfaces,
-		selected         = g_themes.preview_on ? -2 : g_themes.selected,
-		rev              = g_themes.rev,
+		preset           = own ? p.preset : app.theme_preset,
+		tint             = own || app.tint_surfaces, // picked for a space to tell it by: always the whole window
+		selected         = custom,
+		rev              = st.rev,
 		skin             = skin,
 		skin_plugin_slot = slot,
 		skin_plugin_rev  = g_skin_plugins.rev,
@@ -563,29 +734,72 @@ theme_current :: proc(app: ^App_State) -> Theme {
 	} else if skin == .Plugin && slot > 0 {
 		if e := skin_plugin_at(slot); e != nil && e.spec.owns_palette do key.dark = e.palette.dark
 	}
-	// Everything else that reads dark_mode (new terminals, onboarding) sees the resolved mode.
-	app.dark_mode = key.dark
-	if g_themes.cache_ok && key == g_themes.cache_key do return g_themes.cache
+	for &c in st.cache do if c.ok && c.key == key do return c.th
 
 	t0 := time.tick_now()
 	th: Theme
-	if seed, ok := theme_selected_seed(); ok {
-		th = theme_derive(seed, key.dark)
+	if custom == -2 {
+		th = theme_derive(st.preview, key.dark)
+	} else if custom >= 0 && custom < st.count {
+		th = theme_derive(st.items[custom].seed, key.dark)
 	} else {
-		th = theme_build(app.theme_preset, key.dark, app.tint_surfaces)
+		th = theme_build(key.preset, key.dark, key.tint)
 	}
 	if skin == .Plugin && slot > 0 {
 		skin_plugin_apply_theme(&th, slot)
 	} else if skin != .Default {
 		skin_apply_theme(&th, skin)
 	}
-	g_themes.derive_us = f32(time.duration_microseconds(time.tick_since(t0)))
-	g_themes.cache = th
-	g_themes.cache_key = key
-	g_themes.cache_ok = true
-	g_term_ansi_on = th.custom
-	if th.custom do g_term_ansi = th.term_ansi
+	st.derive_us = f32(time.duration_microseconds(time.tick_since(t0)))
+	st.cache[st.cache_at] = {true, key, th}
+	st.cache_at = (st.cache_at + 1) % len(st.cache)
 	return th
+}
+
+// Between two themes. From light to dark the page goes evenly and what is written on it turns over in the
+// middle: mixed alike, both would be the same grey there and nothing could be read.
+theme_mix :: proc(a, b: Theme, t: f32) -> Theme {
+	a, b := a, b
+	if t <= 0 do return a
+	if t >= 1 do return b
+	out := t < 0.5 ? a : b
+	k := t
+	if a.dark != b.dark {
+		k = clamp((t - 0.42) / 0.16, 0, 1)
+		k = k * k * (3 - 2 * k)
+	}
+	mix :: proc(x, y: Color, t: f32) -> Color {return mix_rgb(x, y, t, x[3] + (y[3] - x[3]) * t)}
+	for &c, i in out.surfaces do c = mix(a.surfaces[i], b.surfaces[i], t)
+	out.tooltip_bg = mix(a.tooltip_bg, b.tooltip_bg, t)
+	out.backdrop = mix(a.backdrop, b.backdrop, t)
+	out.grain = a.grain + (b.grain - a.grain) * t
+	ia, ib, io := theme_inks(&a), theme_inks(&b), theme_inks(&out)
+	for c, i in io do c^ = mix(ia[i]^, ib[i]^, k)
+	out.fresh = mix(theme_fresh(&a), theme_fresh(&b), k)
+	for &c, tok in out.tok do c = mix(theme_tok(&a, tok), theme_tok(&b, tok), k)
+	near := t < 0.5 ? &a : &b
+	out.term_own = near.mixed ? near.term_own : near.custom
+	out.mixed, out.custom = true, true // its tokens are its own
+	return out
+}
+
+THEME_INKS :: 16
+
+// What is written and drawn on the surfaces.
+theme_inks :: proc(th: ^Theme) -> [THEME_INKS]^Color {
+	return {
+		&th.text, &th.text_secondary, &th.text_muted, &th.border, &th.border_strong, &th.hover_fill, &th.active_fill, &th.pressed_fill,
+		&th.primary_bg, &th.primary_fg, &th.focus_ring, &th.tooltip_fg, &th.status_active, &th.status_waiting, &th.status_ready, &th.fresh,
+	}
+}
+
+@(private = "file")
+theme_apart :: proc(a, b: Theme) -> (d: f32) {
+	a, b := a, b
+	for c, i in a.surfaces do for k in 0 ..< 4 do d = max(d, abs(c[k] - b.surfaces[i][k]))
+	ia, ib := theme_inks(&a), theme_inks(&b)
+	for c, i in ia[:15] do for k in 0 ..< 4 do d = max(d, abs(c[k] - ib[i][k]))
+	return
 }
 
 themes_bump :: proc() {
@@ -594,8 +808,8 @@ themes_bump :: proc() {
 
 // ⌘⇧L. Custom themes flip their own mode; auto built-ins drop auto. False = default toggle.
 themes_toggle_mode :: proc(app: ^App_State) -> bool {
-	if g_themes.selected >= 0 && g_themes.selected < g_themes.count && !g_themes.preview_on {
-		s := &g_themes.items[g_themes.selected].seed
+	if i := themes_mode_of(); i >= 0 && !g_themes.preview_on {
+		s := &g_themes.items[i].seed
 		s.mode = app.dark_mode ? .Light : .Dark
 		themes_bump()
 		themes_save()
@@ -624,8 +838,8 @@ themes_mode_index :: proc(app: ^App_State) -> int {
 
 themes_set_mode_index :: proc(app: ^App_State, idx: int) {
 	m := idx == 2 ? Theme_Mode.Auto : (idx == 1 ? Theme_Mode.Dark : Theme_Mode.Light)
-	if g_themes.selected >= 0 && g_themes.selected < g_themes.count {
-		g_themes.items[g_themes.selected].seed.mode = m
+	if i := themes_mode_of(); i >= 0 {
+		g_themes.items[i].seed.mode = m
 	} else {
 		g_themes.builtin_auto = m == .Auto
 		if m != .Auto do app.dark_mode = m == .Dark
@@ -634,7 +848,9 @@ themes_set_mode_index :: proc(app: ^App_State, idx: int) {
 	themes_save()
 }
 
+// Picks what shows: the open space's theme if it has one of its own, else the app's.
 themes_select_builtin :: proc(app: ^App_State, p: Theme_Preset) {
+	if spaces_theme_pick({own = true, preset = p, custom = -1}) do return
 	// A custom theme's mode carries over so switching never flips light/dark under you.
 	if g_themes.selected >= 0 && g_themes.selected < g_themes.count {
 		g_themes.builtin_auto = g_themes.items[g_themes.selected].seed.mode == .Auto
@@ -648,6 +864,7 @@ themes_select_builtin :: proc(app: ^App_State, p: Theme_Preset) {
 
 themes_select_custom :: proc(app: ^App_State, idx: int) {
 	if idx < 0 || idx >= g_themes.count do return
+	if spaces_theme_pick({own = true, custom = idx}) do return
 	g_themes.selected = idx
 	themes_bump()
 	themes_save()

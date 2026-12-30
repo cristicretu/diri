@@ -128,6 +128,11 @@ final class NewController: UIViewController {
         if folder == nil {
             let last = UserDefaults.standard.string(forKey: Keys.folder)
             folder = last.flatMap { saved in folders.contains(saved) ? saved : nil } ?? folders.first ?? model.liveProjects.first?.root
+            // One of the open space's.
+            if let space = model.spaces.open {
+                let inside = model.projects(in: space.id).compactMap { model.projects[$0]?.root }
+                if folder.map(inside.contains) != true { folder = model.startProject(in: space.id).flatMap { model.projects[$0]?.root } ?? folder }
+            }
         }
         _ = model.agents
         showChoices()

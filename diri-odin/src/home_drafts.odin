@@ -528,6 +528,7 @@ home_draft_shows_folder :: proc(app: ^App_State, grp: int) -> bool {
 
 // Emits the draft row of `grp` (-1 = no project) at `y`. Returns the new y.
 home_draft_emit_row :: proc(app: ^App_State, sg: ^Sidebar_Geom, grp: int, collapsed: bool, x, w, y, row_h, row_step: f32) -> f32 {
+	if !spaces_lists(grp) do return y // spaces.odin
 	i := home_draft_find(app, grp)
 	if sg.row_count >= len(sg.rows) do return y
 	if i < 0 { // a draft's pane in hand, or the page a session is being brought to

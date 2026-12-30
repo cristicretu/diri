@@ -58,6 +58,7 @@ import zlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, unquote, urlsplit
 
+import fixture_spaces
 import fixture_tasks
 
 TOKEN = "fixture"
@@ -527,7 +528,7 @@ NO_FILES = "Diri on your Mac is missing its files for build-box. Install Diri ag
 FEATURES = ["messages", "approvals", "ask", "stop", "sendOnce", "models", "projects", "diffFiles", "settle", "upload", "rowDetail",
             "notes", "projectIcons", "chatModel", "preview", "todos", "plan", "toolDetails", "history", "folders",
             "approvalPreview", "triage", "chatPermission", "subagents", "usage", "queuedControl", "files", "chatSpeed", "skills", "uploadFiles", "schedules", "newProject", "login", "accounts",
-            "mentions", "diffComments", "sideChat", "branch"]
+            "mentions", "diffComments", "sideChat", "branch", "spaces"]
 NEW_KEYS = {"surface", "model", "preview", "activity", "turnStartedAt", "changes", "settled", "error",
             "approval", "approvalCount", "ask", "permMode", "snoozedUntil", "steerOk", "queueHeld", "sideChat"}
 
@@ -1112,7 +1113,7 @@ class Handler(BaseHTTPRequestHandler):
             elif parts[1] == "stream":  # a long reply arrives a few words at a time
                 f.agent_turn(body.get("sid", "s_long"), body.get("text") or " ".join(LONG_REPLY for _ in range(int(body.get("repeat", 3)))),
                              pause=float(body.get("pause", 0.05)), chunk=int(body.get("chunk", 3)), wait=0)
-            elif fixture_tasks.fixture(f, parts[1], body):
+            elif fixture_tasks.fixture(f, parts[1], body) or fixture_spaces.fixture(f, parts[1], body):
                 pass
             elif parts[1] == "patch":  # the file changes on the Mac, or has no changes left
                 with f.lock:
@@ -1171,6 +1172,8 @@ class Handler(BaseHTTPRequestHandler):
         missing = ({"error": "no such endpoint"}, 404)
         if new and (tasks := fixture_tasks.route(self, method, parts, body)):
             return tasks
+        if new and (spaces := fixture_spaces.route(self, method, parts, body)):
+            return spaces
         match (method, parts):
             case ("GET", ["api", "health"]):
                 return {"ok": True, "host": "Laptop" if f.laptop else "Studio", "daemon": "connected",
@@ -1178,6 +1181,7 @@ class Handler(BaseHTTPRequestHandler):
             case ("GET", ["api", "sessions"]):
                 return {"host": "Laptop" if f.laptop else "Studio", "projects": f.state["projects"],
                         "sessions": [f.public(s) for s in f.state["sessions"] if new or not s.get("settled")],
+                        **({"spaces": fixture_spaces.listed(f.state)} if new and f.state.get("spaces") else {}),
                         "sidebar": {"projectOrder": [p["id"] for p in f.state["projects"]],
                                     "sessionOrder": [s["id"] for s in f.state["sessions"]],
                                     "pinnedSessions": [], "pinnedProjects": [], "reorderable": True}}

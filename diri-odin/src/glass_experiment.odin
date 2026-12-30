@@ -365,6 +365,15 @@ glass_surface_end :: proc(dl: ^Draw_List, tok: Glass_Token) {
 	_ = tok
 }
 
+// The glass under quads [q0, q1) goes where they went (spaces_pane.odin), and is cut at the sides of `sheet`.
+glass_surfaces_moved :: proc(q0, q1: i32, dx, a: f32, sheet: Rect) {
+	for &s in g_glass.surfaces[:g_glass.surf_count] do if s.q_at >= q0 && s.q_at < q1 {
+		x0, x1 := max(s.x + dx, sheet.x), min(s.x + dx + s.w, sheet.x + sheet.w)
+		s.x, s.w = x0, max(0, x1 - x0)
+		s.alpha *= a
+	}
+}
+
 glass_overlay_begin :: proc(dl: ^Draw_List, tier: i32 = -1) -> Glass_Token {
 	_ = dl
 	_ = tier

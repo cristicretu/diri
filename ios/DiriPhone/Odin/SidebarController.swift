@@ -1,9 +1,9 @@
 import UIKit
 
 /// Odin's sidebar: Search, New, projects with their threads, the Settled
-/// shelf at the bottom, and the footer.
+/// shelf at the bottom, and the footer. With spaces it lists the open one's.
 @MainActor
-final class SidebarController: UIViewController, UICollectionViewDelegate {
+final class SidebarController: UIViewController, UICollectionViewDelegate, UIGestureRecognizerDelegate {
     enum Destination: Equatable {
         case session(String)
         case new(project: String?)
@@ -19,6 +19,13 @@ final class SidebarController: UIViewController, UICollectionViewDelegate {
 
     var onOpen: (Destination) -> Void = { _ in }
     var onPullRequest: (SessionRecord, PullRequestMark) -> Void = { _, _ in }
+    /// Another space is to be opened, or this one's name and looks changed.
+    var onSpace: (String) -> Void = { _ in }
+    var onEditSpace: (String) -> Void = { _ in }
+    /// The colour behind the sidebar on its way from one space's to another's; nil once it is there.
+    var onGround: (UIColor?) -> Void = { _ in }
+    /// Whether anyone can see the list move.
+    var isInSight: () -> Bool = { true }
 
     private let model: AppModel
     private let follower = Follower()
@@ -35,6 +42,12 @@ final class SidebarController: UIViewController, UICollectionViewDelegate {
     private let footer = UIView()
     private let computer = UILabel(Odin.font(13), Odin.Ink.secondary)
     private let gear = OdinButton(.settings, 15, label: "Settings")
+    private let marks = SpacesRow()
+    private let swipe = UIPanGestureRecognizer()
+    private var slide: Slide?
+    /// The space whose page is listed, and what each was left with here.
+    private var drawn: String?
+    private var left: [String: (scope: String?, offset: CGFloat)] = [:]
 
     private static let closedKey = "sidebar.closedProjects"
     /// Everything a row draws, so a change elsewhere leaves it alone. `configure`
@@ -95,7 +108,15 @@ final class SidebarController: UIViewController, UICollectionViewDelegate {
         gear.accessibilityIdentifier = "settings"
         computer.accessibilityIdentifier = "computer"
         for sub in [list, footer] as [UIView] { view.addSubview(sub) }
-        for sub in [computer, gear] as [UIView] { footer.addSubview(sub) }
+        for sub in [computer, marks, gear] as [UIView] { footer.addSubview(sub) }
+        marks.onTap = { [weak self] in self?.tapped($0) }
+        marks.menu = { [weak self] in self?.spaceMenu($0) ?? UIMenu() }
+        swipe.delegate = self
+        swipe.maximumNumberOfTouches = 1
+        swipe.allowedScrollTypesMask = .continuous
+        swipe.addTarget(self, action: #selector(swiped))
+        view.addGestureRecognizer(swipe)
+        list.panGestureRecognizer.require(toFail: swipe)
         follower.follow { [weak self] in self?.reload() }
     }
 
@@ -114,12 +135,18 @@ final class SidebarController: UIViewController, UICollectionViewDelegate {
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
         let safe = view.safeAreaInsets
-        let footerHeight = Odin.pt(46)
+        // With the spaces in its place, the computer is only named when it can't be reached.
+        let bar = Odin.pt(46), above = spaced && !computer.isHidden ? Odin.pt(22) : 0
+        let footerHeight = bar + above
         footer.frame = CGRect(x: 0, y: view.bounds.height - max(safe.bottom - 10, 0) - footerHeight, width: view.bounds.width, height: footerHeight)
         let side = Odin.pt(34)
-        gear.frame = CGRect(x: footer.bounds.width - Odin.pt(12) - side, y: (footerHeight - side) / 2, width: side, height: side)
-        computer.frame = CGRect(x: Odin.pt(22), y: 0, width: gear.frame.minX - Odin.pt(30), height: footerHeight)
-        list.frame = CGRect(x: 0, y: 0, width: view.bounds.width, height: footer.frame.minY)
+        gear.frame = CGRect(x: footer.bounds.width - Odin.pt(12) - side, y: above + (bar - side) / 2, width: side, height: side)
+        computer.frame = CGRect(x: Odin.pt(22), y: 0, width: gear.frame.minX - Odin.pt(30), height: spaced ? above : bar)
+        // The first circle stands under the tiles of the projects.
+        marks.frame = CGRect(x: Odin.pt(10), y: above, width: max(0, gear.frame.minX - Odin.pt(14)), height: bar)
+        // By its middle: while a page is under way it stands elsewhere.
+        list.bounds.size = CGSize(width: view.bounds.width, height: footer.frame.minY)
+        list.center = CGPoint(x: view.bounds.midX, y: footer.frame.minY / 2)
         list.contentInsetAdjustmentBehavior = .never
         let inset = UIEdgeInsets(top: safe.top + Odin.pt(8), left: 0, bottom: Odin.pt(6), right: 0)
         if list.contentInset != inset {
@@ -134,7 +161,22 @@ final class SidebarController: UIViewController, UICollectionViewDelegate {
 
     // MARK: - Contents
 
+    /// The spaces are at the foot of the list.
+    private var spaced: Bool { model.spaces.isOn }
+
     private func reload() {
+        let open = model.spaces.open?.id
+        if slide == nil, open != drawn { turn(to: open) }
+        fill()
+    }
+
+    private func fill(animated: Bool = true) {
+        state.homes = model.spaces.homes
+        if let homes = state.homes {
+            if let at = model.spaces.list.firstIndex(where: { $0.id == drawn }) { state.homes?.open = at }
+            marks.show(model.spaces.list, calls: SidebarOutline.calls(model.sessions, homes: homes))
+            if slide == nil { marks.place = CGFloat(state.homes?.open ?? 0) }
+        }
         state.selected = model.selectedSessionID
         state.projectOrder = model.projectOrder
         let built = SidebarOutline.build(model.sessions, projects: model.projects, state: state)
@@ -152,7 +194,7 @@ final class SidebarController: UIViewController, UICollectionViewDelegate {
             snapshot.appendSections([0])
             snapshot.appendItems(order)
             snapshot.reconfigureItems(changed)
-            source.apply(snapshot, animatingDifferences: !before.isEmpty && view.window != nil)
+            source.apply(snapshot, animatingDifferences: animated && !before.isEmpty && view.window != nil)
         }
 
         switch model.connection {
@@ -162,6 +204,262 @@ final class SidebarController: UIViewController, UICollectionViewDelegate {
             computer.text = "Can’t reach \(model.gateways.first?.name ?? "your Mac")"
             computer.textColor = Odin.Ink.failed
         }
+        let away = switch model.connection { case .offline, .unconfigured: true; default: false }
+        if marks.isHidden == spaced || computer.isHidden != (spaced && !away) {
+            marks.isHidden = !spaced
+            computer.isHidden = spaced && !away
+            computer.font = Odin.font(spaced ? Odin.caption : 13)
+            view.setNeedsLayout()
+        }
+    }
+
+    // MARK: - Spaces
+
+    /// One space's page making way for another's. The page that leaves is a
+    /// picture of the list; the list itself is the one that comes.
+    private struct Slide {
+        var ghost: UIView?
+        var from: String, to: String
+        /// 1 when it comes from the right.
+        var side: CGFloat
+        var grounds: (from: UIColor, to: UIColor)
+        /// 0 is the old page, 1 the new one.
+        var progress: CGFloat = 0
+        var animator: UIViewPropertyAnimator?
+    }
+
+    private func index(_ id: String?) -> Int { model.spaces.list.firstIndex { $0.id == id } ?? 0 }
+
+    private func tapped(_ id: String) {
+        guard slide?.animator == nil || id != drawn else { return }
+        if id == drawn { onEditSpace(id); return }
+        Haptics.play(.pick)
+        onSpace(id)
+    }
+
+    /// Lists another space. In sight, its page slides in over the ground of the old one.
+    func turn(to id: String?) {
+        guard id != drawn else { return }
+        finishSlide()
+        guard id != drawn else { return }
+        guard let id, let from = drawn, model.spaces[id] != nil, model.spaces[from] != nil,
+              view.window != nil, isInSight(), !UIAccessibility.isReduceMotionEnabled else {
+            show(page: id)
+            fill(animated: false)
+            return
+        }
+        begin(from, to: id, side: index(id) > index(from) ? 1 : -1)
+        run(to: 1)
+    }
+
+    /// The list is `id`'s from here on, as it was left.
+    private func show(page id: String?) {
+        if let drawn { left[drawn] = (state.scope, list.contentOffset.y) }
+        drawn = id
+        state.scope = id.flatMap { left[$0]?.scope }
+        state.settledShown = 10
+    }
+
+    private func begin(_ from: String, to: String, side: CGFloat) {
+        let ghost = slide?.ghost ?? list.snapshotView(afterScreenUpdates: false)
+        if let ghost, ghost.superview == nil {
+            ghost.isUserInteractionEnabled = false
+            ghost.accessibilityElementsHidden = true
+            ghost.bounds.size = list.bounds.size
+            ghost.center = list.center
+            view.insertSubview(ghost, aboveSubview: list)
+        }
+        slide = Slide(ghost: ghost, from: from, to: to, side: side, grounds: (ground(of: from), ground(of: to)))
+        page(to)
+        place(0)
+    }
+
+    private func page(_ id: String) {
+        show(page: id)
+        wear(id)
+        fill(animated: false)
+        list.layoutIfNeeded()
+        let top = -list.contentInset.top
+        let end = list.contentSize.height + list.contentInset.bottom - list.bounds.height
+        list.contentOffset.y = min(max(left[id]?.offset ?? top, top), max(top, end))
+    }
+
+    /// The sidebar takes a space's look before the window does.
+    private func wear(_ id: String?) {
+        for part in [list, footer] as [UIView] {
+            guard let id else {
+                part.traitOverrides.remove(SpaceColorsTrait.self)
+                part.overrideUserInterfaceStyle = .unspecified
+                continue
+            }
+            let colors = model.spaces[id]?.colors
+            part.traitOverrides[SpaceColorsTrait.self] = colors
+            part.overrideUserInterfaceStyle = style(colors)
+        }
+    }
+
+    private func style(_ colors: SpaceColors?) -> UIUserInterfaceStyle {
+        if let own = colors?.style, own != .unspecified { return own }
+        return Appearance.system(view)
+    }
+
+    private func ground(of id: String) -> UIColor {
+        let colors = model.spaces[id]?.colors, style = style(colors)
+        return Odin.Ink.surface0.resolvedColor(with: view.traitCollection.modifyingTraits {
+            $0[SpaceColorsTrait.self] = colors
+            $0.userInterfaceStyle = style
+        })
+    }
+
+    private func place(_ progress: CGFloat) {
+        guard var slide else { return }
+        slide.progress = progress
+        self.slide = slide
+        let width = view.bounds.width * slide.side
+        slide.ghost?.transform = CGAffineTransform(translationX: -width * progress, y: 0)
+        list.transform = CGAffineTransform(translationX: width * (1 - progress), y: 0)
+        let between = slide.grounds.from.mixed(with: slide.grounds.to, progress)
+        view.backgroundColor = between
+        onGround(between)
+        marks.place = CGFloat(index(slide.from)) + CGFloat(index(slide.to) - index(slide.from)) * progress
+    }
+
+    /// Goes on by itself, from where the finger left it.
+    private func run(to end: CGFloat, velocity: CGFloat = 0) {
+        guard let slide else { return }
+        let spring = Spring(settling: 0.36), distance = (end - slide.progress) * view.bounds.width
+        let animator = spring.animator(start: spring.start(velocity, distance: distance))
+        animator.addAnimations { self.place(end) }
+        animator.addCompletion { [weak self, weak animator] _ in
+            guard let self, self.slide?.animator === animator else { return }
+            land()
+        }
+        self.slide?.animator = animator
+        animator.startAnimation()
+    }
+
+    /// Puts a page that is still moving by itself where it was going.
+    private func finishSlide() {
+        guard let animator = slide?.animator else { return }
+        slide?.animator = nil
+        animator.stopAnimation(true)
+        land()
+    }
+
+    private func land() {
+        guard let slide else { return }
+        let back = slide.progress < 0.5
+        self.slide = nil
+        slide.ghost?.removeFromSuperview()
+        list.transform = .identity
+        if back { page(slide.from) }
+        // The window wears it by now.
+        wear(nil)
+        view.backgroundColor = Odin.Ink.surface0
+        onGround(nil)
+        reload()
+    }
+
+    @objc private func swiped(_ pan: UIPanGestureRecognizer) {
+        switch pan.state {
+        case .began:
+            Haptics.prepare()
+            finishSlide()
+        case .changed: pull(by: pan.translation(in: view).x)
+        case .ended: letGo(velocity: pan.velocity(in: view).x)
+        case .cancelled, .failed: letGo(velocity: 0, cancelled: true)
+        default: break
+        }
+    }
+
+    /// The page goes with the finger, and gives a little where there is no other.
+    func pull(by distance: CGFloat) {
+        guard spaced, let from = slide?.from ?? drawn else { return }
+        let width = view.bounds.width, side: CGFloat = distance < 0 ? 1 : -1
+        let next = index(from) + Int(side)
+        guard distance != 0, model.spaces.list.indices.contains(next) else {
+            if slide != nil { place(0) }
+            (slide?.ghost ?? list).transform = CGAffineTransform(translationX: distance * 0.55 / (abs(distance) * 0.55 / width + 1) * 0.4, y: 0)
+            return
+        }
+        if slide?.side != side { begin(from, to: model.spaces.list[next].id, side: side) }
+        let was = slide?.progress ?? 0, now = min(1, abs(distance) / width)
+        if (was > 0.5) != (now > 0.5) { Haptics.play(.pick) }
+        place(now)
+    }
+
+    func letGo(velocity: CGFloat, cancelled: Bool = false) {
+        guard let slide else {
+            Odin.animate { self.list.transform = .identity }
+            return
+        }
+        let on = !cancelled && slide.progress - velocity * slide.side * 0.15 / view.bounds.width > 0.5
+        guard !UIAccessibility.isReduceMotionEnabled else {
+            place(on ? 1 : 0)
+            if on { onSpace(slide.to) }
+            land()
+            return
+        }
+        if on {
+            if slide.progress <= 0.5 { Haptics.play(.pick) }
+            onSpace(slide.to)
+        }
+        run(to: on ? 1 : 0, velocity: -velocity * slide.side)
+    }
+
+    func gestureRecognizerShouldBegin(_ gesture: UIGestureRecognizer) -> Bool {
+        guard gesture === swipe else { return true }
+        guard spaced else { return false }
+        let velocity = swipe.velocity(in: view)
+        guard abs(velocity.x) > abs(velocity.y) * 1.2 else { return false }
+        // A session's own swipe settles it.
+        guard let path = list.indexPathForItem(at: swipe.location(in: list)), list.frame.contains(swipe.location(in: view)) else { return true }
+        return session(at: path)?.origin != .odin
+    }
+
+    /// The Mac's menu for a space, in its order and words.
+    private func spaceMenu(_ id: String) -> UIMenu {
+        guard let space = model.spaces[id] else { return UIMenu() }
+        let at = index(id)
+        var parts = [UIAction(title: "New session") { [weak self] _ in
+            guard let self else { return }
+            onOpen(.new(project: model.startProject(in: id)))
+        }]
+        guard model.takesSpaces else { return UIMenu(children: parts) }
+        parts.append(UIAction(title: "Edit space") { [weak self] _ in self?.onEditSpace(id) })
+        if at > 0 { parts.append(UIAction(title: "Move left") { [weak self] _ in self?.change { try await $0.move(space: id, to: at - 1) } }) }
+        if at < model.spaces.list.count - 1 { parts.append(UIAction(title: "Move right") { [weak self] _ in self?.change { try await $0.move(space: id, to: at + 1) } }) }
+        if let heir = AppModel.beside(space.id, in: model.spaces.list) {
+            parts.append(UIAction(title: "Merge into \(heir.name)") { [weak self] _ in self?.change { try await $0.merge(space: id) } })
+        }
+        return UIMenu(children: parts)
+    }
+
+    private func change(_ work: @escaping @MainActor (AppModel) async throws -> Void) {
+        Haptics.play(.light)
+        run(work)
+    }
+
+    /// Where a project can go. Spaces are made here too: the first one starts them.
+    private func moves(of project: String) -> [UIMenuElement] {
+        guard model.takesSpaces, model.projects[project]?.gateway == model.liveGatewayID else { return [] }
+        let spaces = model.spaces.list, home = model.spaces.homes?.place(of: project)
+        var parts: [UIMenuElement] = spaces.enumerated().filter { $0.offset != home }.map { _, space in
+            UIAction(title: "Move to \(space.name)", image: SpaceMark.image(space, traits: traitCollection)) { [weak self] _ in
+                self?.change { try await $0.move(project: project, to: space.id) }
+            }
+        }
+        let beside = home.map { model.projects(in: spaces[$0].id).count } ?? model.liveProjects.count
+        if spaces.count < Spaces.most, beside > 1 {
+            parts.append(UIAction(title: "Move to new space", image: OdinIcon.plus.image(14)) { [weak self] _ in
+                self?.change { [weak self] model in
+                    let id = try await model.newSpace(with: project)
+                    self?.onSpace(id)
+                    self?.onEditSpace(id)
+                }
+            })
+        }
+        return parts
     }
 
     /// The session above or below, in the order drawn here.
@@ -374,7 +672,10 @@ final class SidebarController: UIViewController, UICollectionViewDelegate {
         guard let path = paths.first, let key = source.itemIdentifier(for: path) else { return nil }
         if case let .folder(folder)? = items[key] {
             return UIContextMenuConfiguration(identifier: key as NSString, previewProvider: nil) { [weak self] _ in
-                UIMenu(children: [UIAction(title: "New session") { _ in self?.onOpen(.new(project: folder.id)) }])
+                UIMenu(children: [
+                    UIAction(title: "New session") { _ in self?.onOpen(.new(project: folder.id)) },
+                    UIMenu(options: .displayInline, children: self?.moves(of: folder.id) ?? []),
+                ])
             }
         }
         guard let session = session(at: path) else { return nil }
@@ -516,6 +817,7 @@ final class SidebarController: UIViewController, UICollectionViewDelegate {
         var seen: Set<String> = []
         let used = state.projectOrder + model.sessions.map(\.projectID)
         for id in used where seen.insert(id).inserted {
+            if let homes = state.homes, homes.place(of: id) != homes.open { continue }
             guard let project = model.projects[id], model.sessions.contains(where: { $0.projectID == id }) else { continue }
             choices.append(UIAction(title: project.displayName, image: TileView.image(project.displayName, model.look(of: id), traits: traitCollection), state: state.scope == id ? .on : .off) { [weak self] _ in self?.scope(id) })
         }

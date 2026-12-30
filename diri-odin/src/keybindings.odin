@@ -69,6 +69,14 @@ Key_Cmd :: enum u8 {
 	Sidebar_Toggle,
 	Sidebar_Flip,
 	Sidebar_Active,
+	Space_Next,
+	Space_Previous,
+	Space_1,
+	Space_2,
+	Space_3,
+	Space_4,
+	Space_5,
+	Space_6,
 	Theme_Toggle,
 	Privacy_Mode,
 	Zoom_In,
@@ -129,6 +137,14 @@ KEY_CMD_ID := [Key_Cmd]string {
 	.Sidebar_Toggle    = "sidebar.toggle",
 	.Sidebar_Flip      = "sidebar.flip",
 	.Sidebar_Active    = "sidebar.activeOnTop",
+	.Space_Next        = "space.next",
+	.Space_Previous    = "space.previous",
+	.Space_1           = "space.goTo1",
+	.Space_2           = "space.goTo2",
+	.Space_3           = "space.goTo3",
+	.Space_4           = "space.goTo4",
+	.Space_5           = "space.goTo5",
+	.Space_6           = "space.goTo6",
 	.Theme_Toggle      = "theme.toggle",
 	.Privacy_Mode      = "view.privacyMode",
 	.Zoom_In           = "view.zoomIn",
@@ -436,6 +452,9 @@ Key_Default :: struct {
 	early:  bool,   // checked before the open menus and fields see the key (main.odin)
 }
 
+// ⌃1; off the Mac, where that is a session's, Ctrl+Alt+1.
+SPACE_MODS :: "ctrl+" when ODIN_OS == .Darwin else "cmd+alt+"
+
 @(private = "file")
 KEY_DEFAULTS := [?]Key_Default{
 	{.Session_New, "cmd+t", MOD_AC, "", false},
@@ -486,6 +505,14 @@ KEY_DEFAULTS := [?]Key_Default{
 	{.Sidebar_Toggle, "cmd+b", MOD_ANY, "", false},
 	{.Sidebar_Flip, "cmd+\\", MOD_ANY, "", false},
 	{.Sidebar_Active, "cmd+.", 0, "", false}, // sidebar_gather.odin
+	{.Space_Next, "ctrl+cmd+right", 0, "!dialogOpen", true}, // spaces.odin
+	{.Space_Previous, "ctrl+cmd+left", 0, "!dialogOpen", true},
+	{.Space_1, SPACE_MODS + "1", 0, "!dialogOpen", true},
+	{.Space_2, SPACE_MODS + "2", 0, "!dialogOpen", true},
+	{.Space_3, SPACE_MODS + "3", 0, "!dialogOpen", true},
+	{.Space_4, SPACE_MODS + "4", 0, "!dialogOpen", true},
+	{.Space_5, SPACE_MODS + "5", 0, "!dialogOpen", true},
+	{.Space_6, SPACE_MODS + "6", 0, "!dialogOpen", true},
 	{.Theme_Toggle, "cmd+shift+l", MOD_AC, "", false},
 	{.Privacy_Mode, "cmd+shift+h", 0, "", false},
 	{.Zoom_In, "cmd+=", MOD_ANY, "", false},

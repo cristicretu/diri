@@ -52,6 +52,15 @@ old_shortcut :: proc(ev: Event, dialog: bool) -> (cmd: Key_Cmd, early: bool) {
 		case .Period: return .Effort_Increase, false
 		}
 	}
+	if m == (ODIN_OS == .Darwin ? MOD_CTRL : MOD_CMD | MOD_ALT) && !dialog && ev.key >= .Num_1 && ev.key <= .Num_6 {
+		return Key_Cmd(int(Key_Cmd.Space_1) + int(ev.key) - int(Key_Code.Num_1)), true // spaces.odin, added after the table
+	}
+	if m == MOD_CMD | MOD_CTRL && !dialog { // spaces.odin, added after the table
+		#partial switch ev.key {
+		case .Left:  return .Space_Previous, true
+		case .Right: return .Space_Next, true
+		}
+	}
 	if !cmd_held do return .None, false
 	if m & MOD_ALT != 0 && m & MOD_CTRL == 0 { // canvas.odin, added after the table: ⌥ moved off text zoom
 		#partial switch ev.key {
