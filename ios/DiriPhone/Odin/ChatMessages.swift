@@ -95,6 +95,40 @@ final class UserTurn: TurnView {
         case quote(QuoteBlock.Look)
     }
 
+    /// A message's words, set in type once and measured once per width, shared
+    /// by the chat's measuring and the bubble, as `SetPart` is for a reply.
+    @MainActor
+    private final class Words {
+        let pieces: [Piece]
+        private var fitted: (width: CGFloat, size: CGSize, frames: [CGRect])?
+
+        private struct Key: Hashable { let text: String, opened: Bool }
+        private static var cache: [Key: Words] = [:]
+        private static var scale: CGFloat = 0
+
+        private init(_ pieces: [Piece]) { self.pieces = pieces }
+
+        static func of(_ content: Content) -> Words {
+            // A new text size sets everything again.
+            if scale != Odin.scale || cache.count > 1000 {
+                cache.removeAll()
+                scale = Odin.scale
+            }
+            let key = Key(text: content.text, opened: content.opened)
+            if let known = cache[key] { return known }
+            let words = Words(UserTurn.pieces(content))
+            cache[key] = words
+            return words
+        }
+
+        func fit(_ width: CGFloat) -> (size: CGSize, frames: [CGRect]) {
+            if let fitted, fitted.width == width { return (fitted.size, fitted.frames) }
+            let (size, frames) = UserTurn.fit(pieces, width)
+            fitted = (width, size, frames)
+            return (size, frames)
+        }
+    }
+
     private let bubble = BorderedView(), dashLayer = CAShapeLayer(), note = UILabel(Odin.font(12), Odin.Ink.muted)
     private let action = OdinButton(), other = OdinButton()
     /// Holds the pictures, so VoiceOver reads them as one when no words do.
@@ -104,7 +138,7 @@ final class UserTurn: TurnView {
     private var content = Content(text: "")
     private var shownImages: [ChatMessage.Attachment] = []
     private var shownFiles: [ChatMessage.Attachment] = []
-    private var pieces: [Piece] = []
+    private var words: Words?
     private var texts: [ProseText] = [], quotes: [QuoteBlock] = []
     private var scale: CGFloat = 0
     var load: (String) async -> UIImage? = { _ in nil }
@@ -172,7 +206,7 @@ final class UserTurn: TurnView {
     /// A view for each piece. Those a message needs no more wait, hidden, for the next one.
     private func fill() {
         var texts = 0, quotes = 0
-        for piece in pieces {
+        for piece in words?.pieces ?? [] {
             switch piece {
             case let .words(string):
                 if texts == self.texts.count {
@@ -198,9 +232,9 @@ final class UserTurn: TurnView {
     }
 
     func set(_ content: Content, remove: (() -> Void)? = nil, _ run: (() -> Void)? = nil) {
-        if content.text != self.content.text || content.opened != self.content.opened || pieces.isEmpty || scale != Odin.scale {
+        if content.text != self.content.text || content.opened != self.content.opened || words == nil || scale != Odin.scale {
             scale = Odin.scale
-            pieces = UserTurn.pieces(content)
+            words = Words.of(content)
             fill()
         }
         self.content = content
@@ -348,7 +382,7 @@ final class UserTurn: TurnView {
     }
 
     static func height(_ content: Content, _ width: CGFloat) -> CGFloat {
-        above(content) + fit(pieces(content), width).size.height + footer(content, width).height
+        above(content) + Words.of(content).fit(width).size.height + footer(content, width).height
     }
 
     override func layoutSubviews() {
@@ -371,14 +405,14 @@ final class UserTurn: TurnView {
             topY += chipH + (idx + 1 < fileButtons.count ? Odin.pt(6) : Odin.pt(8))
         }
 
-        let (size, frames) = UserTurn.fit(pieces, bounds.width)
+        let (size, frames) = words?.fit(bounds.width) ?? (.zero, [])
         bubble.frame = CGRect(x: bounds.width - size.width, y: UserTurn.above(content), width: size.width, height: size.height)
         if !dashLayer.isHidden {
             dashLayer.strokeColor = Odin.Ink.borderStrong.resolvedColor(with: traitCollection).cgColor
             dashLayer.path = UIBezierPath(roundedRect: bubble.bounds.insetBy(dx: 0.75, dy: 0.75), cornerRadius: bubble.layer.cornerRadius).cgPath
         }
         var texts = texts.makeIterator(), quotes = quotes.makeIterator()
-        for (piece, frame) in zip(pieces, frames) {
+        for (piece, frame) in zip(words?.pieces ?? [], frames) {
             switch piece {
             case .words: texts.next()?.frame = frame
             case .quote: quotes.next()?.frame = frame
