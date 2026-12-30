@@ -4117,6 +4117,13 @@ static bool ime_should_forward_key(
         _handled_ime_text, ic_handled, _ime_passed_command,
         is_control_key
     );
+    // Seen once (2026-12-30): macOS said it had handled Space, and typed nothing, for some seconds. With
+    // a plain keyboard layout Space always types something, so it is typed here.
+    if (!send_key && key == DIRI_KEY_SPACE && ic_handled && !was_marked && !now_marked && !_handled_ime_text && !_ime_passed_command &&
+        [self.inputContext.selectedKeyboardInputSource containsString:@".keylayout."]) {
+        send_key = YES;
+        NSLog(@"diri: macOS took a Space and typed nothing; typed it");
+    }
     if (send_key) {
         if (is_control_key || has_cmd_or_ctrl) {
             DiriEvent ev = { .kind = DIRI_EV_KEY_DOWN, .key = key, .mods = mods, .phase = key_phase_of(e), .timestamp_s = e.timestamp };
@@ -4487,6 +4494,37 @@ int32_t diri_os_test_view_frame(bool (*fn)(const DiriEvent *, int32_t, float)) {
 bool diri_os_test_view_wants_frame(void) { return g_test_view->_evq.n > 0; }
 
 @end
+
+// Tests: macOS's side of a key press, saying it handled the key and doing nothing with it.
+@interface DiriSwallowingInput : NSTextInputContext
+@property(copy) NSString *source;
+@end
+@implementation DiriSwallowingInput
+- (BOOL)handleEvent:(NSEvent *)e { (void)e; return YES; }
+- (NSTextInputSourceIdentifier)selectedKeyboardInputSource { return self.source; }
+- (void)invalidateCharacterCoordinates {} // main thread only
+@end
+@interface DiriSwallowedKeyView : DiriMetalView
+@property(strong) DiriSwallowingInput *input;
+- (int32_t)waiting;
+@end
+@implementation DiriSwallowedKeyView
+- (NSTextInputContext *)inputContext { return self.input; }
+- (int32_t)waiting { return _evq.n; }
+@end
+// What is typed when macOS swallows this key with this input source selected; what was being composed
+// before it, or "". -1: no view.
+int32_t diri_os_test_swallowed_key(uint16_t key_code, const char *chars, const char *source, const char *composing) {
+    DiriSwallowedKeyView *v = [[DiriSwallowedKeyView alloc] initWithFrame:NSMakeRect(0, 0, 100, 100)];
+    if (!v) return -1;
+    v.input = [[DiriSwallowingInput alloc] initWithClient:v];
+    v.input.source = @(source);
+    if (composing[0]) [v setMarkedText:@(composing) selectedRange:NSMakeRange(NSNotFound, 0) replacementRange:NSMakeRange(NSNotFound, 0)];
+    int32_t before = v.waiting;
+    [v keyDown:[NSEvent keyEventWithType:NSEventTypeKeyDown location:NSZeroPoint modifierFlags:0 timestamp:0 windowNumber:0 context:nil
+                              characters:@(chars) charactersIgnoringModifiers:@(chars) isARepeat:NO keyCode:key_code]];
+    return v.waiting - before;
+}
 
 static void setup_metal(void);
 
@@ -6956,6 +6994,13 @@ int32_t diri_os_zoom_image(const char *path, float *out_w, float *out_h) {
 }
 
 static void load_image_file_now(int slot, NSString *path) {
+    if (path && drag_path_is_video(path)) {
+        DecodedImage im = {0};
+        (void)diri_video_decode_poster(path.UTF8String, (float)IMG_ATLAS_MAX_W, (float)IMG_ATLAS_MAX_H,
+                                       &im.rgba, &im.pw, &im.ph, &im.nat_w, &im.nat_h);
+        upload_decoded_image_to_slot(slot, nil, im);
+        return;
+    }
     NSData *data = path ? [NSData dataWithContentsOfFile:path] : nil;
     bool svg = data_is_svg(data);
     upload_decoded_image_to_slot(slot, svg ? data : nil, svg ? (DecodedImage){0} : decode_image(data));
@@ -6967,6 +7012,17 @@ void diri_os_headless_images_hold(bool on) {
     for (int i = 0; !on && i < MAX_CACHED_IMAGES; i++) {
         if (g_img_cache[i].state == 1 && g_img_cache[i].url[0] == '/') load_image_file_now(i, [NSString stringWithUTF8String:g_img_cache[i].url]);
     }
+}
+
+// Tests, while held: the picture asked for first arrives, as they do in the app, one after the other.
+bool diri_os_headless_images_arrive(void) {
+    int first = -1;
+    for (int i = 0; i < MAX_CACHED_IMAGES; i++) {
+        if (g_img_cache[i].state != 1 || g_img_cache[i].url[0] != '/') continue;
+        if (first < 0 || g_img_cache[i].last_used < g_img_cache[first].last_used) first = i;
+    }
+    if (first >= 0) load_image_file_now(first, [NSString stringWithUTF8String:g_img_cache[first].url]);
+    return first >= 0;
 }
 
 // All taken: the one nobody has drawn for longest, if that is a while. Its place in the atlas stays as
@@ -7060,14 +7116,7 @@ int32_t diri_os_image_slot(
         if (g_headless_images_held) return 0;
         if (g_headless_images_inline) {
             // Headless renders have no main run loop to finish an async load: decode inline.
-            if (is_vid) {
-                DecodedImage im = {0};
-                (void)diri_video_decode_poster(fpath.UTF8String, (float)IMG_ATLAS_MAX_W, (float)IMG_ATLAS_MAX_H,
-                                               &im.rgba, &im.pw, &im.ph, &im.nat_w, &im.nat_h);
-                upload_decoded_image_to_slot(slot, nil, im);
-            } else {
-                load_image_file_now(slot, fpath);
-            }
+            load_image_file_now(slot, fpath);
             return diri_os_image_slot(url, out_w, out_h, out_u0, out_v0, out_u1, out_v1);
         }
         dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{

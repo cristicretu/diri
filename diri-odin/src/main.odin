@@ -4477,7 +4477,7 @@ measure_chat_content_height :: proc(
 		grp_live := group_live_idx(live)
 		from := chat_from(live)
 		if cache != nil && !in_split && !live.running &&
-		   chat_height_cache_fast_ok(cache, from, n, col_w, reply_inset, sm, cache.fast.find_room, table_wide, app.size_tier, app.locale, privacy_mode_active(), app.client.dirty_version, visual_state_rev(), code_wrap_rev(), tool_details_rev(), diri_os_image_gen()) {
+		   chat_height_cache_fast_ok(cache, from, n, col_w, reply_inset, sm, cache.fast.find_room, table_wide, app.size_tier, app.locale, privacy_mode_active(), app.client.dirty_version, visual_state_rev(), code_wrap_rev(), tool_details_version(live.id), diri_os_image_gen()) {
 			cy += cache.fast.total_h
 		} else {
 			for mi in from ..< n do cy += chat_msg_height(app, live, mi, &cl, grp_live, th).total_h

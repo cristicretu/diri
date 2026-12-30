@@ -77,7 +77,7 @@ chat_draw_stream :: proc(
 	n_msgs := len(live.messages)
 	chat_vis_rev := visual_state_rev()
 	chat_cw_rev := code_wrap_rev()
-	chat_td_rev := tool_details_rev()
+	chat_td_rev := tool_details_version(live.id)
 	chat_img_gen := diri_os_image_gen()
 	chat_priv := privacy_mode_active()
 	chat_tbl_wide := chat_table_room(v.vp)

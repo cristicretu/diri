@@ -1598,6 +1598,15 @@ void diri_os_headless_images_hold(bool on) {
     for (int i = 0; !on && i < 64; i++) if (g_images[i].state == 1) { image_decode(&g_images[i]); image_done(&g_images[i]); }
 }
 
+bool diri_os_headless_images_arrive(void) {
+    ImageSlot *s = NULL;
+    for (int i = 0; i < 64; i++) if (g_images[i].state == 1 && (!s || g_images[i].last_used < s->last_used)) s = &g_images[i];
+    if (!s) return false;
+    image_decode(s);
+    image_done(s);
+    return true;
+}
+
 int32_t diri_os_image_slot(const char *url, float *w, float *h, float *u0, float *v0, float *u1, float *v1) {
     if (!url || !url[0] || !g_gfx) return -1;
     ImageSlot *s = NULL, *old = NULL; // the one nobody has drawn for longest, if that is a while

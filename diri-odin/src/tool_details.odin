@@ -67,7 +67,8 @@ Tool_Detail :: struct {
 Thread_Tool_Details :: struct {
 	loaded:  bool,
 	dirty:   bool,
-	version: u64,
+	version: u64, // of its last change (td_changed_locked)
+	msg_ver: map[int]u64, // the same for each message changed since the app started
 	used:    time.Tick, // last read or written: the service lets go of what rests (tool_details_rest)
 	unread:  time.Tick, // since when its file can't be read
 	items:   [dynamic]Tool_Detail,
@@ -447,6 +448,15 @@ td_slot_locked :: proc(tid: string, create: bool) -> ^Thread_Tool_Details {
 	return slot
 }
 
+// Counted across all chats, so a chat let go of and read again never comes back to an earlier number.
+@(private = "file")
+td_changed_locked :: proc(slot: ^Thread_Tool_Details, msg_idx: int) {
+	g_tool_details_rev += 1
+	slot.version = g_tool_details_rev
+	if slot.msg_ver == nil do slot.msg_ver = make(map[int]u64, 16, td_heap())
+	slot.msg_ver[msg_idx] = g_tool_details_rev
+}
+
 @(private = "file")
 td_load_disk_locked :: proc(tid: string, slot: ^Thread_Tool_Details) {
 	if slot.loaded do return
@@ -461,6 +471,8 @@ td_load_disk_locked :: proc(tid: string, slot: ^Thread_Tool_Details) {
 	}
 	slot.loaded = true
 	if rerr != nil || len(data) == 0 do return
+	// Laid out without them while the file couldn't be read.
+	defer if slot.unread != {} do for &it in slot.items do td_changed_locked(slot, it.msg_idx)
 	val, err := json.parse(data, allocator = context.temp_allocator)
 	root, is_obj := val.(json.Object)
 	if err != .None || !is_obj {
@@ -681,8 +693,7 @@ tool_detail_upsert :: proc(thread_id: string, d: Tool_Detail, persist := false) 
 			td_merge_into(&ex, d, h)
 			td_time(&ex, was)
 			slot.dirty = true
-			slot.version += 1
-			g_tool_details_rev += 1
+			td_changed_locked(slot, d.msg_idx)
 			if persist do td_save_disk_locked(thread_id, slot)
 			return
 		}
@@ -692,12 +703,12 @@ tool_detail_upsert :: proc(thread_id: string, d: Tool_Detail, persist := false) 
 	td_time(&fresh, .Unknown)
 	append(&slot.items, fresh)
 	if len(slot.items) > TOOL_DETAIL_MAX_PER_FILE {
+		td_changed_locked(slot, slot.items[0].msg_idx)
 		tool_detail_free(&slot.items[0], h)
 		ordered_remove(&slot.items, 0)
 	}
 	slot.dirty = true
-	slot.version += 1
-	g_tool_details_rev += 1
+	td_changed_locked(slot, d.msg_idx)
 	if persist do td_save_disk_locked(thread_id, slot)
 }
 
@@ -726,8 +737,7 @@ tool_detail_append_output :: proc(thread_id: string, msg_idx, step_idx: int, del
 	target.output = strings.clone(tail_s, h)
 	target.output_truncated = target.output_truncated || tr
 	slot.dirty = true
-	slot.version += 1
-	g_tool_details_rev += 1
+	td_changed_locked(slot, msg_idx)
 	return td_clone_temp(target^), true
 }
 
@@ -755,8 +765,7 @@ tool_detail_append_diff :: proc(thread_id: string, msg_idx, step_idx: int, delta
 	delete(target.diff_text, h)
 	target.diff_text = strings.clone(clipped, h)
 	slot.dirty = true
-	slot.version += 1
-	g_tool_details_rev += 1
+	td_changed_locked(slot, msg_idx)
 	return td_clone_temp(target^), true
 }
 
@@ -827,18 +836,20 @@ tool_detail_has_body :: proc(d: Tool_Detail) -> bool {
 		len(d.pattern) > 0 || len(d.url) > 0 || len(d.images) > 0 || d.has_exit
 }
 
-tool_details_rev :: proc() -> u64 {
-	sync.mutex_lock(&g_tool_details_mu)
-	defer sync.mutex_unlock(&g_tool_details_mu)
-	return g_tool_details_rev
-}
-
 // One chat's own count of changes: what the other chats do leaves it alone (turn_pages.odin).
 tool_details_version :: proc(thread_id: string) -> u64 {
 	sync.mutex_lock(&g_tool_details_mu)
 	defer sync.mutex_unlock(&g_tool_details_mu)
 	slot := td_slot_locked(thread_id, false)
-	return slot != nil ? u64(slot.version) : 0
+	return slot != nil ? slot.version : 0
+}
+
+// The same for one message of it, for its height (chat_height_cache.odin).
+tool_details_msg_version :: proc(thread_id: string, msg_idx: int) -> u64 {
+	sync.mutex_lock(&g_tool_details_mu)
+	defer sync.mutex_unlock(&g_tool_details_mu)
+	slot := g_tool_details[thread_id]
+	return slot != nil ? slot.msg_ver[msg_idx] : 0
 }
 
 tool_details_clear_thread :: proc(tid: string) {
@@ -854,10 +865,10 @@ td_free_locked :: proc(tid: string) {
 	if slot, ok := g_tool_details[tid]; ok {
 		for &it in slot.items do tool_detail_free(&it, h)
 		delete(slot.items)
+		delete(slot.msg_ver)
 		free(slot, h)
 		k_owned, _ := delete_key(&g_tool_details, tid)
 		delete(k_owned, h)
-		g_tool_details_rev += 1
 	}
 }
 
@@ -885,11 +896,11 @@ tool_details_clear_all :: proc() {
 	for k, slot in g_tool_details {
 		for &it in slot.items do tool_detail_free(&it, h)
 		delete(slot.items)
+		delete(slot.msg_ver)
 		free(slot, h)
 		delete(k, h)
 	}
 	clear(&g_tool_details)
-	g_tool_details_rev += 1
 }
 
 // ── Daemon <-> Client wire helpers ───────────────────────────────────────────
