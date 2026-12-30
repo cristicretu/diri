@@ -167,6 +167,19 @@ final class ChatController: UIViewController, UIScrollViewDelegate {
         wentAway()
     }
 
+    /// Another chat is opened in place of this one, and has parts of the same kinds.
+    override func didMove(toParent parent: UIViewController?) {
+        super.didMove(toParent: parent)
+        guard parent == nil else { return }
+        for turn in shown.values.map(\.view) + spare {
+            turn.removeFromSuperview()
+            turn.giveParts()
+        }
+        shown = [:]
+        spare = []
+        viewIfLoaded?.setNeedsLayout()
+    }
+
     @objc private func cameBack() {
         guard reading == nil else { return }
         // Catching up on what happened meanwhile is not news to the hand.

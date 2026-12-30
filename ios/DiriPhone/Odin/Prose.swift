@@ -367,6 +367,10 @@ final class ProseText: UITextView, UITextViewDelegate {
         return super.gestureRecognizerShouldBegin(gesture)
     }
 
+    func deselect() {
+        if selectedRange.length > 0 { selectedTextRange = nil }
+    }
+
     /// Whether a point is on selected words or the handles at their ends.
     func isSelected(at point: CGPoint) -> Bool {
         guard let range = selectedTextRange, !range.isEmpty else { return false }
@@ -649,7 +653,8 @@ enum SpareParts {
     /// `view` is as good as new here: nothing of what it showed is left to see.
     static func keep(_ view: UIView) {
         switch view {
-        case let text as ProseText: if text.selectedRange.length > 0 { text.selectedTextRange = nil }
+        case let text as ProseText: text.deselect()
+        case let quote as QuoteView: quote.rewind()
         case let code as CodeView: code.rewind()
         case let table as TableView: table.rewind()
         // A picture that did not load is asked for again.
@@ -687,6 +692,9 @@ final class QuoteView: UIView, Sized {
     @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
 
     private var shown: SetPart?
+
+    /// Ready for another quote.
+    func rewind() { text.deselect() }
 
     func set(_ part: SetPart) {
         guard part !== shown else { return }
@@ -752,7 +760,8 @@ final class CodeView: UIView, Sized {
     /// Ready for other code.
     func rewind() {
         scroll.contentOffset = .zero
-        if text.selectedRange.length > 0 { text.selectedTextRange = nil }
+        text.deselect()
+        copyButton.setTitle("Copy", for: .normal)
     }
 
     @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
@@ -853,7 +862,10 @@ final class TableView: UIView, Sized {
     }
 
     /// Ready for another table.
-    func rewind() { scroll.contentOffset = .zero }
+    func rewind() {
+        scroll.contentOffset = .zero
+        for row in cells { row.forEach { $0.deselect() } }
+    }
 
     @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
 

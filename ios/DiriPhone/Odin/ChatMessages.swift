@@ -20,6 +20,9 @@ class TurnView: UIView, UIContextMenuInteractionDelegate {
         isHidden = true
     }
 
+    /// The turn is done with: its parts go to those that need some next.
+    func giveParts() {}
+
     /// Whether holding the turn's words is for its menu.
     var holds: Bool { contextMenu != nil }
 
@@ -203,6 +206,15 @@ final class UserTurn: TurnView {
         }
     }
 
+    override func giveParts() {
+        for text in texts {
+            text.removeFromSuperview()
+            SpareParts.keep(text)
+        }
+        texts = []
+        words = nil
+    }
+
     /// A view for each piece. Those a message needs no more wait, hidden, for the next one.
     private func fill() {
         var texts = 0, quotes = 0
@@ -210,7 +222,8 @@ final class UserTurn: TurnView {
             switch piece {
             case let .words(string):
                 if texts == self.texts.count {
-                    let view = ProseText()
+                    let view = SpareParts.take { ProseText() }
+                    view.isHidden = false
                     view.onOpenLink = { [weak self] url in self?.onOpenLink?(url) }
                     self.texts.append(view)
                     bubble.addSubview(view)
@@ -643,6 +656,10 @@ final class AgentTurn: TurnView {
         agent = AgentKind(id: provider).displayName.capitalized
         activity = thinking ? "Thinking" : nil
         describe()
+    }
+
+    override func giveParts() {
+        while let last = parts.popLast() { retire(last.view) }
     }
 
     override func rest() {

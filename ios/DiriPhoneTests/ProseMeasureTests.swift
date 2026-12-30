@@ -266,6 +266,29 @@ final class ProseMeasureTests: XCTestCase {
         XCTAssertEqual(try show(wrapped, a).bounds.height, a.parts[0].height(361, wrapped: true), "and back")
     }
 
+    func testAPartGivenAwayIsAsGoodAsNew() throws {
+        let draft = "Some words.\n\n```text\n\(tricky)\n```\n\n| a | b |\n|---|---|\n| 1 | 2 |"
+        let shape = AgentTurn.Shape(try message("m_given", draft), blocks: MarkdownBlock.parse(draft))
+        func show(_ turn: AgentTurn) throws {
+            turn.set(ChatStore.Entry(message: try message("m_given", draft), blocks: MarkdownBlock.parse(draft)), shape: shape, session: nil, live: false, open: false)
+            turn.frame = CGRect(x: 0, y: 0, width: 361, height: AgentTurn.height(shape, open: false, 361))
+            turn.layoutIfNeeded()
+        }
+        let first = AgentTurn(), next = AgentTurn()
+        try show(first)
+        let code = try XCTUnwrap(views(CodeView.self, in: first).first)
+        views(UIScrollView.self, in: code).first { !($0 is UITextView) }?.contentOffset.x = 40
+        let texts = views(ProseText.self, in: first).filter(\.isSelectable)
+        texts.forEach { $0.selectedRange = NSRange(location: 0, length: 1) }
+        first.giveParts()
+        XCTAssertTrue(views(ProseText.self, in: first).isEmpty)
+        try show(next)
+        XCTAssertTrue(views(CodeView.self, in: next).first === code, "the view is used again")
+        XCTAssertEqual(views(UIScrollView.self, in: code).first { !($0 is UITextView) }?.contentOffset, .zero)
+        XCTAssertEqual(texts.map(\.selectedRange.length), texts.map { _ in 0 }, "nothing of it is still selected")
+        XCTAssertEqual(views(ProseText.self, in: next).filter(\.isSelectable).map(\.text), texts.map(\.text))
+    }
+
     func testStepsHaveLinesOnlyOnceOpen() throws {
         func shown(_ id: String, _ steps: [String], open: Bool, in turn: AgentTurn) {
             var message = ChatMessage(id: id, role: "agent", text: "Done.")
