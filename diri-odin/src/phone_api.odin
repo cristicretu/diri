@@ -16,7 +16,7 @@ import "core:unicode/utf8"
 // The routes. The shapes the shipped app decodes are Diri 1.0's (diri-web/src/api.rs, terminal.rs);
 // everything under "features" in /api/health was added for Odin and older apps never ask for it.
 
-PHONE_FEATURES :: `["messages","approvals","approvalPreview","ask","stop","sendOnce","models","projects","diffFiles","settle","upload","rowDetail","notes","projectIcons","chatModel","chatPermission","preview","todos","plan","toolDetails","subagents","history","folders","triage","usage","cuaStream","queuedControl","files","chatSpeed","skills"]`
+PHONE_FEATURES :: `["messages","approvals","approvalPreview","ask","stop","sendOnce","models","projects","diffFiles","settle","upload","rowDetail","notes","projectIcons","chatModel","chatPermission","preview","todos","plan","toolDetails","subagents","history","folders","triage","usage","cuaStream","queuedControl","files","chatSpeed","skills","login"]`
 
 phone_body_limit :: proc(r: ^Phone_Request) -> int {
 	if r.method == .Post && r.seg_count == 2 && r.segs[0] == "api" && r.segs[1] == "upload" do return PHONE_UPLOAD_MAX
@@ -155,6 +155,10 @@ phone_route :: proc(c: ^Phone_Conn, r: ^Phone_Request, res: ^Phone_Response) {
 	} else if len(s) == 5 {
 		if s[3] == "preview" && r.method == .Get {
 			phone_preview_tunnel(c, r, res, id, surface, s[4])
+			return
+		}
+		if s[3] == "login" && r.method == .Get {
+			phone_preview_tunnel(c, r, res, id, surface, s[4], login = true) // phone_login.odin
 			return
 		}
 		if s[3] == "changes" && s[4] == "file" && get {
@@ -646,7 +650,10 @@ type_into :: proc(res: ^Phone_Response, id: string, surface: Phone_Surface, byte
 		else if q.found && len(q.why) > 0 do refused(res, &q)
 		else if !q.found do phone_error(res, 404, "no such session")
 		else if !q.ok do phone_error(res, 409, "this terminal has ended")
-		else do phone_ok(res)
+		else {
+			phone_login_typed(id)
+			phone_ok(res)
+		}
 	case: phone_error(res, 400, "a note can't be typed into")
 	}
 }

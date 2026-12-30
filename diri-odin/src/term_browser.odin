@@ -196,6 +196,12 @@ term_browser_handle_daemon_op :: proc(d: ^Daemon, client_fd: i32, obj: json.Obje
 	sid := strings.trim_space(json_obj_str(obj, "session_id", ""))
 	title := strings.trim_space(json_obj_str(obj, "title", ""))
 
+	phone_login_note(clean_url)
+	if phone_login_offer(sid, clean_url) { // typed on a phone: it opens there
+		if client_fd >= 0 do _ = daemon_send_line(client_fd, `{"ev":"mcp_result","ok":true,"routed":"phone"}`)
+		return
+	}
+
 	can_route := HAS_BROWSER && term_browser_has_app_client(d)
 	if !can_route {
 		reason := HAS_BROWSER ? "no_ui" : "unsupported"

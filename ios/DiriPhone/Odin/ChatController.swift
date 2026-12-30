@@ -422,13 +422,8 @@ final class ChatController: UIViewController, UIScrollViewDelegate {
             openFile(path: fileRef.path, line: fileRef.line, in: messageID)
             return
         }
-        if let local = FileLinkParser.parseLocalhostURL(url), let client = model.client(for: sessionID) {
-            Haptics.play(.light)
-            let server = PreviewServer(port: local.port, title: "localhost:\(local.port)", everywhere: false)
-            present(PreviewController(client: client, sessionID: sessionID, servers: [server], open: server, initialPath: local.path), animated: true)
-            return
-        }
-        UIApplication.shared.open(url)
+        if FileLinkParser.parseLocalhostURL(url) != nil { Haptics.play(.light) }
+        LinkOpener.open(url, sessionID: sessionID, model: model, from: view)
     }
 
     private func openFile(path: String, line: Int? = nil, in messageID: String? = nil) {
