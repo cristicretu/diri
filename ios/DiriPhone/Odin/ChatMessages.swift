@@ -649,35 +649,19 @@ final class AgentTurn: TurnView {
         onToggle(open)
     }
 
-    /// Part views this turn showed before, kept for the next reply it shows.
-    private var spareParts: [UIView] = []
-
     private func retire(_ view: UIView) {
         view.removeFromSuperview()
-        if spareParts.count < 8 { spareParts.append(view) }
+        SpareParts.keep(view)
     }
 
     private func reuse(_ part: ProsePart) -> UIView {
-        let fits: (UIView) -> Bool = switch part {
-        case .text: { $0 is ProseText }
-        case .quote: { $0 is QuoteView }
-        case .code: { $0 is CodeView }
-        case .table: { $0 is TableView }
-        case .media: { $0 is MediaBlockView }
-        case .rule: { $0 is RuleView }
-        }
-        if let index = spareParts.firstIndex(where: fits) { return spareParts.remove(at: index) }
-        return make(part)
-    }
-
-    private func make(_ part: ProsePart) -> UIView {
         switch part {
-        case .text: ProseText()
-        case .quote: QuoteView()
-        case .code: CodeView()
-        case .table: TableView()
-        case .media: MediaBlockView()
-        case .rule: RuleView()
+        case .text: SpareParts.take { ProseText() }
+        case .quote: SpareParts.take { QuoteView() }
+        case .code: SpareParts.take { CodeView() }
+        case .table: SpareParts.take { TableView() }
+        case .media: SpareParts.take { MediaBlockView() }
+        case .rule: SpareParts.take { RuleView() }
         }
     }
 
