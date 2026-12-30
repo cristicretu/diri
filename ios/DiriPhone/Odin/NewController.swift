@@ -344,6 +344,9 @@ final class NewController: UIViewController {
             folderActions.append(UIAction(title: "Search folders…", image: OdinIcon.search.image(15)) { [weak self] _ in self?.searchFolders() })
         }
         folderActions.append(UIAction(title: "Open folder…", image: OdinIcon.folder.image(15)) { [weak self] _ in self?.browse() })
+        if selectedHost == nil, features.contains("newProject") {
+            folderActions.append(UIAction(title: "New project…", image: OdinIcon.plus.image(15)) { [weak self] _ in self?.makeProject() })
+        }
         items.append(UIMenu(options: .displayInline, children: folderActions))
         if !hosts.isEmpty {
             let localTitle = model.host.isEmpty ? "This Mac" : model.host
@@ -407,6 +410,11 @@ final class NewController: UIViewController {
     private func browse() {
         let picker = FolderPicker(host: selectedHost?.name, initialPath: folder ?? selectedHost?.defaultCwd ?? "~") { [weak self] in self?.use($0) }
         present(SheetHost(rootView: picker.environment(model)), animated: true)
+    }
+
+    private func makeProject() {
+        let page = NewProjectView { [weak self] in self?.use($0) }
+        present(SheetHost(rootView: page.environment(model)), animated: true)
     }
 
     // MARK: - Starting
