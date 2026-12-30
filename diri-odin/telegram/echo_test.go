@@ -27,7 +27,8 @@ func TestTelegramEchoSuppressionSelfChatAndMentions(t *testing.T) {
 			2002: {ID: 2002, FirstName: "Alex"},
 		},
 		Chats: map[int64]*tg.Chat{
-			3003: {ID: 3003, Title: "Dev Squad"},
+			3003: {ID: 3003, Title: "Dev Squad", ParticipantsCount: 2},
+			4004: {ID: 4004, Title: "Diri Code", ParticipantsCount: 1},
 		},
 	}
 
@@ -66,5 +67,20 @@ func TestTelegramEchoSuppressionSelfChatAndMentions(t *testing.T) {
 	}, true)
 	if len(emitted) != 2 || emitted[1].EventType != "message.mention" || !emitted[1].MentionedMe || emitted[1].SenderID != "2002" {
 		t.Fatalf("expected message.mention from Alex, got %+v", emitted)
+	}
+
+	// 5. Dedicated 1-person solo group emits plain outgoing messages without @ or / (IsGroup=true, IsSelfChat=false),
+	// while a 2-person group still suppresses casual outgoing chatter without @ or /.
+	c.storeTGMessage(entities, &tg.Message{
+		ID: 6, Out: true, PeerID: &tg.PeerChat{ChatID: 3003}, Date: now, Message: "haha nice",
+	}, true)
+	if len(emitted) != 2 {
+		t.Fatalf("casual outgoing in 2-person group should not emit: %+v", emitted)
+	}
+	c.storeTGMessage(entities, &tg.Message{
+		ID: 7, Out: true, PeerID: &tg.PeerChat{ChatID: 4004}, Date: now, Message: "fix the sidebar flicker",
+	}, true)
+	if len(emitted) != 3 || emitted[2].EventType != "message.self" || !emitted[2].IsGroup || emitted[2].IsSelfChat || !emitted[2].IsFromMe {
+		t.Fatalf("expected solo 1-person group message.self, got %+v", emitted)
 	}
 }

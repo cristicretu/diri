@@ -827,12 +827,27 @@ func (c *TGClient) storeTGMessage(e tg.Entities, mc tg.MessageClass, live bool) 
 				selfIDStr = strconv.FormatInt(c.selfID, 10)
 			}
 			isSelfChat := !isGroup && !isChannel && selfIDStr != "" && chatID == selfIDStr
+			isSoloGroup := false
+			if isGroup {
+				switch p := msg.PeerID.(type) {
+				case *tg.PeerChat:
+					if ch, ok := e.Chats[p.ChatID]; ok && ch != nil && ch.ParticipantsCount == 1 {
+						isSoloGroup = true
+					}
+				case *tg.PeerChannel:
+					if ch, ok := e.Channels[p.ChannelID]; ok && ch != nil {
+						if cnt, ok := ch.GetParticipantsCount(); ok && cnt == 1 {
+							isSoloGroup = true
+						}
+					}
+				}
+			}
 			if msg.Out {
 				if c.echo.ConsumeIfEcho(chatID, m.ID, txt) {
 					return
 				}
 				trimmed := strings.TrimSpace(txt)
-				if !isSelfChat && !strings.HasPrefix(trimmed, "@") && !strings.HasPrefix(trimmed, "/") {
+				if !isSelfChat && !isSoloGroup && !strings.HasPrefix(trimmed, "@") && !strings.HasPrefix(trimmed, "/") {
 					return
 				}
 			}

@@ -366,10 +366,19 @@ func (c *WAClient) ingestLiveMessage(evt *events.Message) {
 		senderName = c.msgStore.ContactDisplayName(senderJID)
 	}
 
+	meJID := ""
+	if c.IsPaired() {
+		meJID = c.wa.Store.ID.ToNonAD().String()
+	}
+
 	chatName := ""
+	isSoloGroup := false
 	if isGroup {
 		if gi, err := c.wa.GetGroupInfo(context.Background(), evt.Info.Chat); err == nil && gi != nil {
 			chatName = gi.Name
+			if len(gi.Participants) == 1 && meJID != "" && sameWhatsAppUser(gi.Participants[0].JID.ToNonAD().String(), meJID) {
+				isSoloGroup = true
+			}
 		}
 	} else if !evt.Info.IsFromMe {
 		chatName = senderName
@@ -399,10 +408,6 @@ func (c *WAClient) ingestLiveMessage(evt *events.Message) {
 				text = fmt.Sprintf("[%s]", sm.MediaType)
 			}
 		}
-		meJID := ""
-		if c.IsPaired() {
-			meJID = c.wa.Store.ID.ToNonAD().String()
-		}
 		isSelfChat := !isGroup && meJID != "" && sameWhatsAppUser(chatJID, meJID)
 		mentionedMe := isJIDMentioned(extractMentionedJIDs(evt.Message), meJID)
 		if evt.Info.IsFromMe {
@@ -410,9 +415,10 @@ func (c *WAClient) ingestLiveMessage(evt *events.Message) {
 				return
 			}
 			// Never emit casual outgoing messages to other chats; only emit in self-chat
-			// ("Message Yourself") or when the owner explicitly invokes a @wake / /command.
+			// ("Message Yourself"), a dedicated 1-person solo group, or when the owner
+			// explicitly starts with @wake or /command.
 			trimmed := strings.TrimSpace(text)
-			if !isSelfChat && !strings.HasPrefix(trimmed, "@") && !strings.HasPrefix(trimmed, "/") {
+			if !isSelfChat && !isSoloGroup && !strings.HasPrefix(trimmed, "@") && !strings.HasPrefix(trimmed, "/") {
 				return
 			}
 		}
