@@ -298,6 +298,30 @@ final class ProseMeasureTests: XCTestCase {
         XCTAssertFalse(next.isHidden)
     }
 
+    /// An agent that asked no longer counts as working, so its reply is not live.
+    func testAReplySaysItWaitsForYou() throws {
+        func session(_ status: String) throws -> SessionRecord {
+            try JSONDecoder().decode(SessionRecord.self, from: Data(#"{"id":"s","kind":{"claudeCode":{}},"cwd":"/r","projectID":"/r","title":"t","status":\#(status),"pinned":false,"activity":"Running tests","createdAt":1,"updatedAt":2}"#.utf8))
+        }
+        let turn = AgentTurn()
+        func said(_ state: String, _ status: String) throws -> String {
+            let session = try session(status)
+            var message = ChatMessage(id: "m_waits", role: "agent", text: "Next I need the table.")
+            message.state = state
+            message.startedAt = (Date().timeIntervalSince1970 - 125) * 1000
+            message.steps = [ChatMessage.Step(label: "Read a")]
+            let blocks = MarkdownBlock.parse(message.text)
+            turn.set(ChatStore.Entry(message: message, blocks: blocks), shape: AgentTurn.Shape(message, blocks: blocks), session: session, live: session.attention == .working, open: false)
+            return try XCTUnwrap(views(OdinButton.self, in: turn).first { $0.accessibilityIdentifier == "turn-steps" }?.accessibilityLabel)
+        }
+        XCTAssertTrue(try said("streaming", #"{"working":{}}"#).hasPrefix("Running tests, 2m"))
+        for need in ["permission", "question"] {
+            XCTAssertTrue(try said("streaming", #"{"needsInput":{"_0":"\#(need)"}}"#).hasPrefix("Waiting for you, 2m"), need)
+        }
+        XCTAssertTrue(try said("streaming", #"{"working":{}}"#).hasPrefix("Running tests, 2m"), "answered")
+        XCTAssertEqual(try said("done", #"{"needsInput":{"_0":"question"}}"#), "Worked, 1 step", "a finished reply waits for nobody")
+    }
+
     func testStepsHaveLinesOnlyOnceOpen() throws {
         func shown(_ id: String, _ steps: [String], open: Bool, in turn: AgentTurn) {
             var message = ChatMessage(id: id, role: "agent", text: "Done.")

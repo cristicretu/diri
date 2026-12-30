@@ -594,13 +594,19 @@ final class AgentTurn: TurnView {
         live && message.isStreaming && !(message.steps ?? []).isEmpty
     }
 
+    /// Whether a reply stands still until someone answers its agent, which then
+    /// no longer counts as working.
+    static func waits(_ message: ChatMessage, _ session: SessionRecord?) -> Bool {
+        message.isStreaming && session?.attention == .needsInput
+    }
+
     func set(_ entry: ChatStore.Entry, shape: Shape, session: SessionRecord?, live: Bool, open: Bool) {
         // Steps just closed may still be folding away, so they keep their lines.
         let folding = message?.id == entry.id && steps.hasLines
         message = entry.message
         let running = live && entry.message.isStreaming
         activity = running ? session?.activity : nil
-        waits = running && session?.attention == .needsInput
+        waits = Self.waits(entry.message, session)
         started = entry.message.startedAt
         if let session {
             let image = session.mark(15)
@@ -614,7 +620,7 @@ final class AgentTurn: TurnView {
         describe()
         clock?.invalidate()
         clock = nil
-        if running {
+        if running || waits {
             clock = .scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
                 MainActor.assumeIsolated { self?.describe() }
             }
@@ -688,7 +694,7 @@ final class AgentTurn: TurnView {
         guard let message else { return }
         let count = message.steps?.count ?? 0
         let words: String, passed: String?
-        if activity != nil || (message.isStreaming && clockRuns) {
+        if waits || activity != nil || (message.isStreaming && clockRuns) {
             words = waits ? "Waiting for you" : activity ?? (message.text.isEmpty ? "Working" : "Writing")
             passed = started.map { SidebarOutline.worked(Date().timeIntervalSince1970 - $0 / 1000) }
         } else {
