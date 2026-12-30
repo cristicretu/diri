@@ -459,6 +459,8 @@ final class SetPart {
     }
 
     private var wrapped: (width: CGFloat, wrap: Wrap)?
+    /// The text size it was set in.
+    private let scale = Odin.scale
 
     private init(_ part: ProsePart) {
         self.part = part
@@ -552,6 +554,16 @@ final class SetPart {
         let set = SetPart(part)
         cache[part] = set
         return set
+    }
+
+    /// For a reply that changed: a part that is as it `was` stays. While the
+    /// reply is `arriving` its last part is another one every few words, and
+    /// none of those is ever asked for again.
+    static func of(_ part: ProsePart, was: SetPart?, arriving: Bool) -> SetPart {
+        let same = was.flatMap { $0.scale == Odin.scale && $0.part == part ? $0 : nil }
+        if arriving { return same ?? SetPart(part) }
+        if let same, cache[part] == nil { cache[part] = same }
+        return of(part)
     }
 }
 

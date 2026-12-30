@@ -206,6 +206,7 @@ final class ChatController: UIViewController, UIScrollViewDelegate {
                     versions += 1
                     row.kind = kind
                     row.version = versions
+                    row.before = row.shape ?? row.before
                     row.shape = nil
                     row.measured = nil
                 }
@@ -1077,8 +1078,9 @@ final class ChatController: UIViewController, UIScrollViewDelegate {
         }
         switch row.kind {
         case let .agent(entry, _, _, _):
-            let shape = row.shape ?? AgentTurn.Shape(entry.message, blocks: entry.blocks)
+            let shape = row.shape ?? AgentTurn.Shape(entry.message, blocks: entry.blocks, after: row.before)
             row.shape = shape
+            row.before = nil
             row.height = AgentTurn.height(shape, open: open, width)
         case let .user(content, _, _, _, _):
             row.height = UserTurn.height(content, width)
@@ -1298,6 +1300,8 @@ private struct Row {
     /// Changes whenever `kind` does, so a view knows to show it again.
     var version: Int
     var shape: AgentTurn.Shape?
+    /// The shape it had until `kind` changed.
+    var before: AgentTurn.Shape?
     var height: CGFloat = 0
     var measured: (width: CGFloat, open: Bool, scale: CGFloat)?
     var y: CGFloat = 0

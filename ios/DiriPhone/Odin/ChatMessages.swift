@@ -407,8 +407,12 @@ final class AgentTurn: TurnView {
         var notes: [NSAttributedString]
         var steps: Int
 
-        @MainActor init(_ message: ChatMessage, blocks: [MarkdownBlock]) {
-            parts = ProsePart.split(blocks).map(SetPart.of)
+        /// `before`: the same reply a few words ago, whose parts are mostly still right.
+        @MainActor init(_ message: ChatMessage, blocks: [MarkdownBlock], after before: Shape? = nil) {
+            let split = ProsePart.split(blocks)
+            parts = if let before {
+                split.enumerated().map { SetPart.of($1, was: $0 < before.parts.count ? before.parts[$0] : nil, arriving: message.isStreaming) }
+            } else { split.map(SetPart.of) }
             var code = 0
             keys = parts.map { set in
                 guard case .code = set.part else { return nil }

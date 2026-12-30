@@ -16,6 +16,29 @@ enum MarkdownBlock: Hashable, Sendable {
 
     static func parse(_ text: String) -> [MarkdownBlock] { read(text).blocks }
 
+    /// A reply as it arrives. Every few words the Mac sends all of it again,
+    /// and only its end is new: what comes before the last blank line with a
+    /// block right after it stays as it was read.
+    struct Arriving {
+        private var text = "", starts: [Int] = []
+        private(set) var blocks: [MarkdownBlock] = []
+
+        mutating func read(_ next: String) -> [MarkdownBlock] {
+            if next == text { return blocks }
+            var kept = 0
+            if next.utf8.starts(with: text.utf8) {
+                let lines = text.components(separatedBy: "\n")
+                // After a blank line nothing is open: no paragraph, code or table.
+                if let start = starts.last(where: { $0 > 0 && lines[$0 - 1].trimmingCharacters(in: .whitespaces).isEmpty }) {
+                    kept = starts.firstIndex(of: start) ?? 0
+                }
+            }
+            (blocks, starts) = MarkdownBlock.read(next, after: Array(blocks[..<kept]), Array(starts[..<kept]), at: kept > 0 ? starts[kept] : 0)
+            text = next
+            return blocks
+        }
+    }
+
     /// What a reader would point at as one thing, with the Markdown it was
     /// written in: each block alone, but the lines of a blockquote together.
     static func passages(_ text: String) -> [(blocks: Range<Int>, source: String)] {
@@ -42,11 +65,11 @@ enum MarkdownBlock: Hashable, Sendable {
     }
 
     /// The blocks, and the line each starts on.
-    private static func read(_ text: String) -> (blocks: [MarkdownBlock], starts: [Int]) {
-        var blocks: [MarkdownBlock] = [], starts: [Int] = []
+    private static func read(_ text: String, after before: [MarkdownBlock] = [], _ begun: [Int] = [], at line: Int = 0) -> (blocks: [MarkdownBlock], starts: [Int]) {
+        var blocks = before, starts = begun
         var paragraph: [String] = [], opening = 0
         let lines = text.components(separatedBy: "\n")
-        var index = 0
+        var index = line
 
         func flush() {
             guard !paragraph.isEmpty else { return }
