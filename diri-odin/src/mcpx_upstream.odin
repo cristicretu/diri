@@ -273,6 +273,8 @@ mcpx_up_incoming :: proc(up: ^Mcpx_Up, msg: string, want: i64 = -1, reply_fn: pr
 		if p := mcpx_raw(obj, "params"); len(p) > 0 do whatsapp_enqueue_incoming_event(up.id, p)
 	} else if method == "notifications/diri/imessage_event" {
 		if p := mcpx_raw(obj, "params"); len(p) > 0 do imessage_enqueue_incoming_event(up.id, p)
+	} else if method == "notifications/diri/telegram_event" {
+		if p := mcpx_raw(obj, "params"); len(p) > 0 do telegram_enqueue_incoming_event(up.id, p)
 	}
 	return false
 }
@@ -792,6 +794,17 @@ stdio_start :: proc(up: ^Mcpx_Up, srv: ^Mcpx_Server) -> (Mcpx_Err, string) {
 		append(&cmd, bin, "mcp")
 		im_emit_events = imessage_has_active_events()
 		if im_emit_events do append(&cmd, "--emit-events")
+	} else if telegram_is_preset_server(srv) {
+		sync.mutex_lock(&g_mcpx.mu)
+		base_dir := strings.clone(g_mcpx.dir, context.temp_allocator)
+		sync.mutex_unlock(&g_mcpx.mu)
+		if !telegram_is_paired(base_dir, srv.id) {
+			return .Sign_In, "Scan the QR code in Settings > MCP servers."
+		}
+		bin, ok := telegram_helper_path(context.temp_allocator)
+		if !ok do return .Connect, "Telegram helper binary is not installed in this build."
+		append(&cmd, bin, "mcp", "--data-dir", telegram_data_dir(base_dir, srv.id, context.temp_allocator))
+		if telegram_has_active_events() do append(&cmd, "--emit-events")
 	} else {
 		resolved_cmd: string
 		resolved_cmd, enriched_path = mcpx_stdio_path_and_cmd(srv.command, home, cur_path)
@@ -811,9 +824,11 @@ stdio_start :: proc(up: ^Mcpx_Up, srv: ^Mcpx_Server) -> (Mcpx_Err, string) {
 	extra := mcpx_server_env(srv.id)
 	extra_has_path := false
 	for x in extra do if x.key == "PATH" do extra_has_path = true
+	is_tg := telegram_is_preset_server(srv)
 	for e in env {
 		skip := false
 		if !extra_has_path && strings.has_prefix(e, "PATH=") do skip = true
+		if is_tg && (strings.has_prefix(e, "DIRI_TELEGRAM_API_ID=") || strings.has_prefix(e, "DIRI_TELEGRAM_API_HASH=")) do skip = true
 		for x in extra do if strings.has_prefix(e, x.key) && len(e) > len(x.key) && e[len(x.key)] == '=' do skip = true
 		// Diri's own: a server started for everyone isn't any one session's.
 		for k in ([]string{"DIRI_SESSION_ID", "DIRIJOR_SESSION_ID", "DIRI_MCP_TOKEN"}) do if strings.has_prefix(e, k) && len(e) > len(k) && e[len(k)] == '=' do skip = true
@@ -821,6 +836,12 @@ stdio_start :: proc(up: ^Mcpx_Up, srv: ^Mcpx_Server) -> (Mcpx_Err, string) {
 	}
 	if !extra_has_path && len(enriched_path) > 0 do append(&full, fmt.tprintf("PATH=%s", enriched_path))
 	for x in extra do append(&full, fmt.tprintf("%s=%s", x.key, x.value))
+	if is_tg {
+		if api_id, api_hash, has_creds := telegram_server_credentials(srv.id, context.temp_allocator); has_creds {
+			append(&full, fmt.tprintf("DIRI_TELEGRAM_API_ID=%s", api_id))
+			append(&full, fmt.tprintf("DIRI_TELEGRAM_API_HASH=%s", api_hash))
+		}
+	}
 	p, err := proc_start(os.Process_Desc{command = cmd[:], env = full[:], stdin = in_r, stdout = out_w, working_dir = home}, own_group = true)
 	os.close(in_r)
 	os.close(out_w)
@@ -881,6 +902,9 @@ mcpx_up_stop_idle :: proc(up: ^Mcpx_Up, now: i64) -> i64 {
 	}
 	if imessage_has_active_events() {
 		if srv, ok := mcpx_server_snapshot(up.id); ok && imessage_is_preset_server(&srv) do return MCPX_IDLE_MS
+	}
+	if telegram_has_active_events() {
+		if srv, ok := mcpx_server_snapshot(up.id); ok && telegram_is_preset_server(&srv) do return MCPX_IDLE_MS
 	}
 	if due > 0 do return due
 	mcpx_up_reset(up)

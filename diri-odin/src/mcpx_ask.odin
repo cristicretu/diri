@@ -78,7 +78,7 @@ mcpx_send_gate_finish :: proc(g: ^Mcpx_Send_Gate, allowed: bool, reason := "") {
 Mcpx_Ask :: struct {
 	id:      string,
 	fd:      i32,    // the asking MCP process
-	kind:    string, // add | remove | rename | turn_on | turn_off | whatsapp_send | imessage_send
+	kind:    string, // add | remove | rename | turn_on | turn_off | whatsapp_send | imessage_send | telegram_send
 	name:    string,
 	to:      string, // rename: the new name; *_send: message | file | reaction
 	target:  string, // the URL, the full command line, or the message/file preview
@@ -87,7 +87,8 @@ Mcpx_Ask :: struct {
 	session: string, // the asking session's id (the app names its agent, and a notification opens it)
 	op_line: string, // the mcpx_* op that runs on Allow
 	auth:    Mcpx_Auth,
-	gate:    ^Mcpx_Send_Gate, // *_send: blocked MCP gateway call waiting on this answer
+	gate:    ^Mcpx_Send_Gate, // whatsapp_send / imessage_send: blocked MCP gateway call waiting on this answer
+	tg_gate: ^Tg_Send_Gate,   // telegram_send: blocked MCP gateway call waiting on this answer
 }
 
 g_mcpx_asks: [dynamic]Mcpx_Ask // daemon thread only
@@ -103,6 +104,40 @@ ask_destroy :: proc(a: ^Mcpx_Ask) {
 		mcpx_send_gate_release(a.gate)
 		a.gate = nil
 	}
+	if a.tg_gate != nil {
+		tg_gate_finish(a.tg_gate, false, "Cancelled.")
+		tg_gate_release(a.tg_gate)
+		a.tg_gate = nil
+	}
+}
+
+// Queues a Telegram send confirmation dialog for a blocked MCP gateway call.
+mcpx_ask_queue_telegram_send :: proc(d: ^Daemon, g: ^Tg_Send_Gate) {
+	context.allocator = runtime.heap_allocator()
+	if !app_connected(d) {
+		tg_gate_finish(g, false, "Diri's window isn't open, so nobody can approve sending on Telegram.")
+		tg_gate_release(g)
+		return
+	}
+	if len(g_mcpx_asks) >= MCPX_ASKS_MAX {
+		tg_gate_finish(g, false, "Too many prompts are waiting in Diri. Try again after they are answered.")
+		tg_gate_release(g)
+		return
+	}
+	g_mcpx_ask_seq += 1
+	a := Mcpx_Ask{
+		id      = fmt.aprintf("ask-%d-%d", diri_now_unix(), g_mcpx_ask_seq),
+		fd      = -1,
+		kind    = strings.clone("telegram_send"),
+		name    = strings.clone(g.recipient),
+		to      = strings.clone(g.action),
+		target  = strings.clone(g.preview),
+		from    = strings.clone(session_title(d, g.session)),
+		session = strings.clone(g.session),
+		tg_gate = g,
+	}
+	append(&g_mcpx_asks, a)
+	broadcast_asks(d)
 }
 
 // Queues a native send confirmation dialog (WhatsApp or iMessage) for a blocked MCP gateway call.
@@ -300,7 +335,7 @@ mcpx_tool_op :: proc(d: ^Daemon, fd: i32, obj: json.Object) {
 			}
 		} else {
 			sync.mutex_unlock(&s.mu)
-			reply(fd, "Pass a preset (slack, whatsapp, imessage, linear, notion, github, sentry), a url, or a command.", true)
+			reply(fd, "Pass a preset (slack, whatsapp, imessage, telegram, linear, notion, github, sentry), a url, or a command.", true)
 			return
 		}
 		if len(s.cfg.servers) >= MCPX_SERVERS_MAX {
@@ -336,7 +371,7 @@ mcpx_tool_op :: proc(d: ^Daemon, fd: i32, obj: json.Object) {
 		a.local = len(url) == 0 && len(command) > 0
 		if len(url) > 0 do a.target = url
 		else if len(command) > 0 do a.target = mcpx_command_line(command, args[:])
-		else if preset_key == WHATSAPP_PRESET_KEY do a.target = "Local companion device"
+		else if preset_key == WHATSAPP_PRESET_KEY || preset_key == TELEGRAM_PRESET_KEY do a.target = "Local companion device"
 		else if preset_key == IMESSAGE_PRESET_KEY do a.target = "Messages on this Mac"
 		a.auth = auth
 
@@ -355,6 +390,7 @@ mcpx_tool_op :: proc(d: ^Daemon, fd: i32, obj: json.Object) {
 		if action == "sign_in" {
 			id := strings.clone(srv.id, context.temp_allocator)
 			name := strings.clone(srv.name, context.temp_allocator)
+			is_tg := telegram_is_preset_server(srv)
 			auth, enabled, is_remote := srv.auth, srv.enabled, len(srv.url) > 0
 			sync.mutex_unlock(&s.mu)
 			up_st := Mcpx_Status.Idle
@@ -373,8 +409,17 @@ mcpx_tool_op :: proc(d: ^Daemon, fd: i32, obj: json.Object) {
 				return
 			}
 			if auth == .Qr {
-				whatsapp_pair_begin_async(id)
-				reply(fd, fmt.tprintf("Showing a WhatsApp QR code for %s in Settings > MCP servers. Ask the person to scan it in WhatsApp > Linked Devices.", name))
+				if is_tg {
+					if !telegram_has_credentials(id) {
+						reply(fd, fmt.tprintf("%s needs a Telegram API ID and API hash first. Open Settings > MCP servers to enter them.", name))
+						return
+					}
+					telegram_pair_begin_async(id)
+					reply(fd, fmt.tprintf("Showing a Telegram QR code for %s in Settings > MCP servers. Ask the person to scan it in Telegram > Settings > Devices > Link Desktop Device.", name))
+				} else {
+					whatsapp_pair_begin_async(id)
+					reply(fd, fmt.tprintf("Showing a WhatsApp QR code for %s in Settings > MCP servers. Ask the person to scan it in WhatsApp > Linked Devices.", name))
+				}
 				return
 			}
 			_ = mcpx_gateway_start()
@@ -467,6 +512,11 @@ mcpx_answer_op :: proc(d: ^Daemon, client_fd: i32, obj: json.Object) {
 		mcpx_send_gate_finish(a.gate, allow, allow ? "" : "Cancelled by the user.")
 		return
 	}
+	if a.tg_gate != nil {
+		allow := json_obj_bool(obj, "allow")
+		tg_gate_finish(a.tg_gate, allow, allow ? "" : "Cancelled by the user.")
+		return
+	}
 	if !json_obj_bool(obj, "allow") {
 		reply(a.fd, fmt.tprintf("The person declined %s. Nothing changed.", ask_summary(&a)), true)
 		return
@@ -494,14 +544,24 @@ mcpx_answer_op :: proc(d: ^Daemon, client_fd: i32, obj: json.Object) {
 		}
 		n := &s.cfg.servers[len(s.cfg.servers) - 1]
 		id := strings.clone(n.id, context.temp_allocator)
+		is_tg := telegram_is_preset_server(n)
 		text := fmt.tprintf("Added %s as %s. %s", n.name, n.slug, live_note(compact))
 		sync.mutex_unlock(&s.mu)
 		if a.auth == .OAuth && app_connected(d) {
 			mcpx_oauth_begin_async(id)
 			text = fmt.tprintf("%s The sign-in page is opening in the browser; the person finishes it there. diri_mcp_servers_list shows it as connected once it's done.", text)
 		} else if a.auth == .Qr && app_connected(d) {
-			whatsapp_pair_begin_async(id)
-			text = fmt.tprintf("%s A QR code is ready in Settings > MCP servers; ask the person to scan it in WhatsApp > Linked Devices.", text)
+			if is_tg {
+				if telegram_has_credentials(id) {
+					telegram_pair_begin_async(id)
+					text = fmt.tprintf("%s A QR code is ready in Settings > MCP servers; ask the person to scan it in Telegram > Settings > Devices > Link Desktop Device.", text)
+				} else {
+					text = fmt.tprintf("%s Enter the Telegram API ID and API hash in Settings > MCP servers to start QR pairing.", text)
+				}
+			} else {
+				whatsapp_pair_begin_async(id)
+				text = fmt.tprintf("%s A QR code is ready in Settings > MCP servers; ask the person to scan it in WhatsApp > Linked Devices.", text)
+			}
 		} else if a.auth == .Headers {
 			text = fmt.tprintf("%s It needs a token, which the person adds in Settings > MCP servers.", text)
 		}
@@ -822,7 +882,7 @@ first :: proc() -> ^Mcpx_Ask_Item {
 mcpx_ask_open :: proc() -> bool {return current() != nil}
 
 Mcpx_Ask_Str :: enum {
-	Add, Remove, Rename, Turn_On, Turn_Off, Wa_Msg, Wa_File, Wa_React, Im_Msg, Im_File, Runs, From, From_Agent, Allow, Deny, Send, Cancel,
+	Add, Remove, Rename, Turn_On, Turn_Off, Wa_Msg, Wa_File, Wa_React, Im_Msg, Im_File, Tg_Msg, Tg_File, Tg_React, Runs, From, From_Agent, Allow, Deny, Send, Cancel,
 }
 
 MCPX_ASK_STRINGS := [Locale][Mcpx_Ask_Str]string{
@@ -837,6 +897,9 @@ MCPX_ASK_STRINGS := [Locale][Mcpx_Ask_Str]string{
 		.Wa_React   = "React on WhatsApp in \"%s\"?",
 		.Im_Msg     = "Send iMessage to \"%s\"?",
 		.Im_File    = "Send file via iMessage to \"%s\"?",
+		.Tg_Msg     = "Send Telegram message to \"%s\"?",
+		.Tg_File    = "Send Telegram file to \"%s\"?",
+		.Tg_React   = "React on Telegram in \"%s\"?",
 		.Runs       = "Runs this command on this computer:",
 		.From       = "Asked in \"%s\"",
 		.From_Agent = "Asked by an agent",
@@ -856,6 +919,9 @@ MCPX_ASK_STRINGS := [Locale][Mcpx_Ask_Str]string{
 		.Wa_React   = "¿Reaccionar en WhatsApp en \"%s\"?",
 		.Im_Msg     = "¿Enviar iMessage a \"%s\"?",
 		.Im_File    = "¿Enviar archivo por iMessage a \"%s\"?",
+		.Tg_Msg     = "¿Enviar mensaje de Telegram a \"%s\"?",
+		.Tg_File    = "¿Enviar archivo por Telegram a \"%s\"?",
+		.Tg_React   = "¿Reaccionar en Telegram en \"%s\"?",
 		.Runs       = "Ejecuta este comando en este equipo:",
 		.From       = "Pedido en \"%s\"",
 		.From_Agent = "Lo pide un agente",
@@ -875,6 +941,9 @@ MCPX_ASK_STRINGS := [Locale][Mcpx_Ask_Str]string{
 		.Wa_React   = "在 WhatsApp“%s”中添加表情回应？",
 		.Im_Msg     = "发送 iMessage 给“%s”？",
 		.Im_File    = "通过 iMessage 发送文件给“%s”？",
+		.Tg_Msg     = "发送 Telegram 消息给“%s”？",
+		.Tg_File    = "发送 Telegram 文件给“%s”？",
+		.Tg_React   = "在 Telegram“%s”中添加表情回应？",
 		.Runs       = "将在这台电脑上运行此命令：",
 		.From       = "来自“%s”",
 		.From_Agent = "由一个智能体请求",
@@ -894,6 +963,9 @@ MCPX_ASK_STRINGS := [Locale][Mcpx_Ask_Str]string{
 		.Wa_React   = "WhatsApp「%s」にリアクションしますか？",
 		.Im_Msg     = "「%s」に iMessage を送信しますか？",
 		.Im_File    = "「%s」に iMessage でファイルを送信しますか？",
+		.Tg_Msg     = "「%s」に Telegram メッセージを送信しますか？",
+		.Tg_File    = "「%s」に Telegram ファイルを送信しますか？",
+		.Tg_React   = "Telegram「%s」にリアクションしますか？",
 		.Runs       = "このコンピュータで次のコマンドを実行します：",
 		.From       = "「%s」からのリクエスト",
 		.From_Agent = "エージェントからのリクエスト",
@@ -913,6 +985,9 @@ MCPX_ASK_STRINGS := [Locale][Mcpx_Ask_Str]string{
 		.Wa_React   = "WhatsApp \"%s\"에 반응을 남길까요?",
 		.Im_Msg     = "\"%s\"에게 iMessage를 보낼까요?",
 		.Im_File    = "\"%s\"에게 iMessage로 파일을 보낼까요?",
+		.Tg_Msg     = "\"%s\"에게 Telegram 메시지를 보낼까요?",
+		.Tg_File    = "\"%s\"에게 Telegram 파일을 보낼까요?",
+		.Tg_React   = "Telegram \"%s\"에 반응을 남길까요?",
 		.Runs       = "이 컴퓨터에서 다음 명령을 실행합니다:",
 		.From       = "\"%s\"에서 요청함",
 		.From_Agent = "에이전트가 요청함",
@@ -940,6 +1015,12 @@ mcpx_ask_title :: proc(loc: Locale, a: ^Mcpx_Ask_Item) -> string {
 	case "imessage_send":
 		if a.to == "file" do return fmt.tprintf(t[.Im_File], a.name)
 		return fmt.tprintf(t[.Im_Msg], a.name)
+	case "telegram_send":
+		switch a.to {
+		case "file":     return fmt.tprintf(t[.Tg_File], a.name)
+		case "reaction": return fmt.tprintf(t[.Tg_React], a.name)
+		}
+		return fmt.tprintf(t[.Tg_Msg], a.name)
 	}
 	return a.name
 }
@@ -1011,7 +1092,7 @@ mcpx_ask_draw :: proc(dl: ^Draw_List, app: ^App_State, th: ^Theme, width, height
 	from := len(a.from) > 0 ? fmt.tprintf(t[.From], a.from) : t[.From_Agent]
 	skin_draw_alert_line(dl, from, Rect{x, y, tw, 18}, 12.5, th.text_muted, .Regular, th)
 
-	is_send := a.kind == "whatsapp_send" || a.kind == "imessage_send"
+	is_send := a.kind == "whatsapp_send" || a.kind == "imessage_send" || a.kind == "telegram_send"
 	ok_lbl := is_send ? t[.Send] : t[.Allow]
 	no_lbl := is_send ? t[.Cancel] : t[.Deny]
 	u.deny_r, u.allow_r = skin_alert_buttons(r, no_lbl, ok_lbl, th)
@@ -1062,7 +1143,7 @@ mcpx_ask_notify_ident :: proc(ask_id: string) -> string {
 }
 
 Mcpx_Notify_Str :: enum {
-	Add, Remove, Rename, Turn_On, Turn_Off, Wa_Send, Im_Send, Rename_Body, Someone,
+	Add, Remove, Rename, Turn_On, Turn_Off, Wa_Send, Im_Send, Tg_Send, Rename_Body, Someone,
 }
 
 MCPX_NOTIFY_STRINGS := [Locale][Mcpx_Notify_Str]string{
@@ -1074,6 +1155,7 @@ MCPX_NOTIFY_STRINGS := [Locale][Mcpx_Notify_Str]string{
 		.Turn_Off    = "%s wants to turn off an MCP server",
 		.Wa_Send     = "%s wants to send on WhatsApp",
 		.Im_Send     = "%s wants to send an iMessage",
+		.Tg_Send     = "%s wants to send on Telegram",
 		.Rename_Body = "\"%s\" to \"%s\"",
 		.Someone     = "An agent",
 	},
@@ -1085,6 +1167,7 @@ MCPX_NOTIFY_STRINGS := [Locale][Mcpx_Notify_Str]string{
 		.Turn_Off    = "%s quiere desactivar un servidor MCP",
 		.Wa_Send     = "%s quiere enviar por WhatsApp",
 		.Im_Send     = "%s quiere enviar un iMessage",
+		.Tg_Send     = "%s quiere enviar por Telegram",
 		.Rename_Body = "\"%s\" a \"%s\"",
 		.Someone     = "Un agente",
 	},
@@ -1096,6 +1179,7 @@ MCPX_NOTIFY_STRINGS := [Locale][Mcpx_Notify_Str]string{
 		.Turn_Off    = "%s 想关闭一个 MCP 服务器",
 		.Wa_Send     = "%s 想发送 WhatsApp 消息",
 		.Im_Send     = "%s 想发送 iMessage",
+		.Tg_Send     = "%s 想发送 Telegram 消息",
 		.Rename_Body = "“%s”改为“%s”",
 		.Someone     = "一个智能体",
 	},
@@ -1107,6 +1191,7 @@ MCPX_NOTIFY_STRINGS := [Locale][Mcpx_Notify_Str]string{
 		.Turn_Off    = "%s が MCP サーバーをオフにしようとしています",
 		.Wa_Send     = "%s が WhatsApp で送信しようとしています",
 		.Im_Send     = "%s が iMessage を送信しようとしています",
+		.Tg_Send     = "%s が Telegram で送信しようとしています",
 		.Rename_Body = "「%s」から「%s」へ",
 		.Someone     = "エージェント",
 	},
@@ -1118,6 +1203,7 @@ MCPX_NOTIFY_STRINGS := [Locale][Mcpx_Notify_Str]string{
 		.Turn_Off    = "%s에서 MCP 서버를 끄려고 합니다",
 		.Wa_Send     = "%s에서 WhatsApp으로 전송하려고 합니다",
 		.Im_Send     = "%s에서 iMessage를 보내려고 합니다",
+		.Tg_Send     = "%s에서 Telegram으로 전송하려고 합니다",
 		.Rename_Body = "\"%s\" → \"%s\"",
 		.Someone     = "에이전트",
 	},
@@ -1135,6 +1221,7 @@ mcpx_ask_notify_text :: proc(loc: Locale, agent: string, a: ^Mcpx_Ask_Item) -> (
 	case "turn_off":      k = .Turn_Off
 	case "whatsapp_send": k = .Wa_Send
 	case "imessage_send": k = .Im_Send
+	case "telegram_send": k = .Tg_Send
 	}
 	title = fmt.tprintf(t[k], who)
 	body = a.kind == "rename" ? fmt.tprintf(t[.Rename_Body], a.name, a.to) : a.name

@@ -17,7 +17,7 @@ MCPX_UI_ROWS :: 32
 
 Mcpx_Ui_Server :: struct {
 	id, name, preset, url, command, auth, status, error: string,
-	enabled, signed_in:                                 bool,
+	enabled, signed_in, has_creds:                      bool,
 	tools:                                              int,
 	last_used:                                          i64, // unix seconds of the latest call through Diri, 0 = none
 	plugin:                                             string, // name of the plugin that brought it
@@ -41,9 +41,12 @@ Mcpx_Ui :: struct {
 	compact_auto:   bool,
 	total_tools:    int,
 	notice:         string,
+	qr_preset:      string,
 	qr_server:      string,
 	qr_status:      string,
 	qr_code:        string,
+	qr_hint:        string,
+	qr_error:       string,
 	qr_last:        [512]u8,
 	qr_last_n:      int,
 	qr_img:         Phone_Qr,
@@ -71,8 +74,19 @@ Mcpx_Page :: struct {
 	add_menu_r:  Rect,
 	add_item_r:  [12]Rect, // presets, then Other…
 	add_items:   int,
-	qr_cancel_r: Rect,
+	qr_cancel_r:    Rect,
+	qr_pwd_r:       Rect,
+	qr_pwd_submit_r: Rect,
+	// Telegram API credentials inline step (before QR pairing when env/secrets aren't set yet)
+	tg_creds_open:    bool,
+	tg_creds_id_buf:  [24]u8,
+	tg_creds_id_len:  int,
+	tg_creds_link_r:  Rect,
+	tg_creds_r:       [2]Rect,
+	tg_creds_submit_r: Rect,
+	tg_creds_cancel_r: Rect,
 	// "Other…" form: 0 name, 1 URL or command, 2 key / environment; 3 is the row being renamed
+	// 4 = Telegram API ID, 5 = Telegram API hash, 6 = Telegram 2FA Cloud Password
 	form_open:   bool,
 	form_preset: string, // "github": the form adds that preset with its token
 	focus:       int,
@@ -105,8 +119,8 @@ Mcpx_Page :: struct {
 
 g_mcpx_page := Mcpx_Page{rename_row = -1, focus = -1}
 
-// Name, URL or command, key / environment, rename.
-g_mcpx_fields: [4]Text_Field
+// 0..2: Name, URL or command, key / environment; 3: rename; 4..5: Telegram API ID & hash; 6: Telegram 2FA password.
+g_mcpx_fields: [7]Text_Field
 
 Mcpx_Str :: enum u8 {
 	Title,
@@ -150,6 +164,14 @@ Mcpx_Str :: enum u8 {
 	Qr_Scan,
 	Qr_Note,
 	Qr_Starting,
+	Tg_Qr_Scan,
+	Tg_Qr_Note,
+	Tg_Creds_Link,
+	Tg_Api_Id,
+	Tg_Api_Hash,
+	Tg_Continue,
+	Tg_Pwd_Label,
+	Tg_Pwd_Hint,
 }
 
 MCPX_STRINGS := [Locale][Mcpx_Str]string{
@@ -195,6 +217,14 @@ MCPX_STRINGS := [Locale][Mcpx_Str]string{
 		.Qr_Scan       = "Open WhatsApp on your phone, go to Linked Devices, and scan this code.",
 		.Qr_Note       = "Stays local on this computer. Avoid bulk messaging.",
 		.Qr_Starting   = "Preparing QR code…",
+		.Tg_Qr_Scan    = "Open Telegram on your phone, go to Settings › Devices › Link Desktop Device, and scan this code.",
+		.Tg_Qr_Note    = "Stays local on this computer.",
+		.Tg_Creds_Link = "Get API credentials at my.telegram.org",
+		.Tg_Api_Id     = "API ID",
+		.Tg_Api_Hash   = "API hash",
+		.Tg_Continue   = "Continue",
+		.Tg_Pwd_Label  = "Two-step verification password",
+		.Tg_Pwd_Hint   = "Hint: %s",
 	},
 	.ES = {
 		.Title         = "Servidores MCP",
@@ -238,6 +268,14 @@ MCPX_STRINGS := [Locale][Mcpx_Str]string{
 		.Qr_Scan       = "Abre WhatsApp en tu teléfono, ve a Dispositivos vinculados y escanea este código.",
 		.Qr_Note       = "Permanece local en este equipo. Evita envíos masivos.",
 		.Qr_Starting   = "Preparando código QR…",
+		.Tg_Qr_Scan    = "Abre Telegram en tu teléfono, ve a Ajustes › Dispositivos › Vincular escritorio y escanea este código.",
+		.Tg_Qr_Note    = "Permanece local en este equipo.",
+		.Tg_Creds_Link = "Obtén credenciales API en my.telegram.org",
+		.Tg_Api_Id     = "API ID",
+		.Tg_Api_Hash   = "API hash",
+		.Tg_Continue   = "Continuar",
+		.Tg_Pwd_Label  = "Contraseña de verificación en dos pasos",
+		.Tg_Pwd_Hint   = "Pista: %s",
 	},
 	.ZH = {
 		.Title         = "MCP 服务器",
@@ -281,6 +319,14 @@ MCPX_STRINGS := [Locale][Mcpx_Str]string{
 		.Qr_Scan       = "在手机上打开 WhatsApp，前往“已关联的设备”并扫描此二维码。",
 		.Qr_Note       = "仅保存在本机。请避免群发消息。",
 		.Qr_Starting   = "正在生成二维码…",
+		.Tg_Qr_Scan    = "在手机上打开 Telegram，前往“设置 › 设备 › 关联桌面设备”并扫描此二维码。",
+		.Tg_Qr_Note    = "仅保存在本机。",
+		.Tg_Creds_Link = "在 my.telegram.org 获取 API 凭据",
+		.Tg_Api_Id     = "API ID",
+		.Tg_Api_Hash   = "API hash",
+		.Tg_Continue   = "继续",
+		.Tg_Pwd_Label  = "两步验证密码",
+		.Tg_Pwd_Hint   = "提示：%s",
 	},
 	.JA = {
 		.Title           = "MCP サーバー",
@@ -324,6 +370,14 @@ MCPX_STRINGS := [Locale][Mcpx_Str]string{
 		.Qr_Scan         = "スマートフォンで WhatsApp を開き、「リンク済みのデバイス」からこのコードをスキャンしてください。",
 		.Qr_Note         = "このコンピュータ内にのみ保存されます。一斉送信は避けてください。",
 		.Qr_Starting     = "QR コードを準備中…",
+		.Tg_Qr_Scan      = "スマートフォンで Telegram を開き、「設定 › デバイス › デスクトップデバイスをリンク」からこのコードをスキャンしてください。",
+		.Tg_Qr_Note      = "このコンピュータ内にのみ保存されます。",
+		.Tg_Creds_Link   = "my.telegram.org で API 認証情報を取得",
+		.Tg_Api_Id       = "API ID",
+		.Tg_Api_Hash     = "API hash",
+		.Tg_Continue     = "続行",
+		.Tg_Pwd_Label    = "2段階認証パスワード",
+		.Tg_Pwd_Hint     = "ヒント: %s",
 	},
 	.KO = {
 		.Title           = "MCP 서버",
@@ -367,6 +421,14 @@ MCPX_STRINGS := [Locale][Mcpx_Str]string{
 		.Qr_Scan         = "휴대폰에서 WhatsApp을 열고 '연결된 기기'에서 이 코드를 스캔하세요.",
 		.Qr_Note         = "이 컴퓨터에만 로컬로 저장됩니다. 대량 발송은 피하세요.",
 		.Qr_Starting     = "QR 코드 준비 중…",
+		.Tg_Qr_Scan      = "휴대폰에서 Telegram을 열고 '설정 › 기기 › 데스크톱 기기 연결'에서 이 코드를 스캔하세요.",
+		.Tg_Qr_Note      = "이 컴퓨터에만 로컬로 저장됩니다.",
+		.Tg_Creds_Link   = "my.telegram.org에서 API 자격 증명 받기",
+		.Tg_Api_Id       = "API ID",
+		.Tg_Api_Hash     = "API hash",
+		.Tg_Continue     = "계속",
+		.Tg_Pwd_Label    = "2단계 인증 비밀번호",
+		.Tg_Pwd_Hint     = "힌트: %s",
 	},
 }
 
@@ -385,7 +447,9 @@ mcpx_client_apply :: proc(c: ^Daemon_Client, obj: json.Object) -> bool {
 		if u.after_add && len(u.servers) > u.count_added {
 			u.after_add = false
 			n := &u.servers[len(u.servers) - 1]
-			if mcpx_ui_offers_sign_in(n) && len(n.preset) > 0 {
+			if n.preset == TELEGRAM_PRESET_KEY && !n.has_creds && !n.signed_in {
+				tg_creds_open(n.id)
+			} else if mcpx_ui_offers_sign_in(n) && len(n.preset) > 0 {
 				mcpx_client_send_id(c, "mcpx_signin", n.id) // a service with its own sign-in: open it now
 			} else if n.enabled {
 				mcpx_client_send_id(c, "mcpx_check", n.id) // anything else: connect once, to count its tools
@@ -417,11 +481,14 @@ mcpx_ui_parse :: proc(u: ^Mcpx_Ui, obj: json.Object) {
 	u.compact_auto = json_obj_bool(obj, "compact_auto")
 	u.total_tools = json_obj_int(obj, "total_tools", 0)
 	u.notice = strings.clone(json_obj_str(obj, "notice", ""), a)
-	u.qr_server, u.qr_status, u.qr_code = "", "", ""
+	u.qr_preset, u.qr_server, u.qr_status, u.qr_code, u.qr_hint, u.qr_error = "", "", "", "", "", ""
 	if qo, ok := obj["qr"].(json.Object); ok {
+		u.qr_preset = strings.clone(json_obj_str(qo, "preset"), a)
 		u.qr_server = strings.clone(json_obj_str(qo, "server"), a)
 		u.qr_status = strings.clone(json_obj_str(qo, "status"), a)
 		u.qr_code = strings.clone(json_obj_str(qo, "code"), a)
+		u.qr_hint = strings.clone(json_obj_str(qo, "hint"), a)
+		u.qr_error = strings.clone(json_obj_str(qo, "error"), a)
 	}
 	if len(u.qr_code) == 0 {
 		u.qr_last_n = 0
@@ -429,6 +496,15 @@ mcpx_ui_parse :: proc(u: ^Mcpx_Ui, obj: json.Object) {
 	} else if u.qr_code != string(u.qr_last[:u.qr_last_n]) {
 		u.qr_last_n = copy(u.qr_last[:], u.qr_code)
 		phone_qr_make(&u.qr_img, u.qr_code)
+	}
+	if u.qr_status == "password_needed" {
+		if g_mcpx_page.focus != 6 {
+			field_clear(&g_mcpx_fields[6])
+			g_mcpx_page.focus = 6
+		}
+	} else if g_mcpx_page.focus == 6 {
+		field_clear(&g_mcpx_fields[6])
+		g_mcpx_page.focus = -1
 	}
 	arr, _ := obj["servers"].(json.Array)
 	for v in arr {
@@ -445,6 +521,7 @@ mcpx_ui_parse :: proc(u: ^Mcpx_Ui, obj: json.Object) {
 			error     = strings.clone(json_obj_str(o, "error"), a),
 			enabled   = json_obj_bool(o, "enabled", true),
 			signed_in = json_obj_bool(o, "signed_in"),
+			has_creds = json_obj_bool(o, "has_creds", true),
 			tools     = json_obj_int(o, "tools"),
 			plugin    = strings.clone(plugin_server_from(json_obj_str(o, "plugin")), a),
 		})
@@ -782,8 +859,154 @@ draw_form :: proc(dl: ^Draw_List, loc: Locale, x, y, w: f32, th: ^Theme, mx, my:
 }
 
 @(private = "file")
+tg_creds_open :: proc(server_id: string) {
+	p := &g_mcpx_page
+	p.form_open = false
+	p.tg_creds_open = true
+	p.tg_creds_id_len = copy(p.tg_creds_id_buf[:], server_id)
+	field_clear(&g_mcpx_fields[4])
+	field_clear(&g_mcpx_fields[5])
+	p.focus = 4
+}
+
+mcpx_settings_open_tg_creds :: proc(server_id: string) {
+	tg_creds_open(server_id)
+}
+
+@(private = "file")
+tg_creds_close :: proc() {
+	p := &g_mcpx_page
+	p.tg_creds_open = false
+	p.tg_creds_id_len = 0
+	field_clear(&g_mcpx_fields[4])
+	field_clear(&g_mcpx_fields[5])
+	if p.focus == 4 || p.focus == 5 do p.focus = -1
+}
+
+@(private = "file")
+tg_creds_valid :: proc() -> bool {
+	id_s := strings.trim_space(field_str(&g_mcpx_fields[4]))
+	hash_s := strings.trim_space(field_str(&g_mcpx_fields[5]))
+	if len(id_s) == 0 || len(hash_s) == 0 do return false
+	for r in id_s do if r < '0' || r > '9' do return false
+	return true
+}
+
+@(private = "file")
+tg_creds_submit :: proc(app: ^App_State) {
+	p := &g_mcpx_page
+	if !tg_creds_valid() do return
+	sid := string(p.tg_creds_id_buf[:p.tg_creds_id_len])
+	id_s := strings.trim_space(field_str(&g_mcpx_fields[4]))
+	hash_s := strings.trim_space(field_str(&g_mcpx_fields[5]))
+	sb := strings.builder_make(context.temp_allocator)
+	strings.write_string(&sb, `{"op":"mcpx_upsert","server":{"id":`)
+	json_write_str(&sb, sid)
+	strings.write_string(&sb, `,"env":{"TELEGRAM_API_ID":`)
+	json_write_str(&sb, id_s)
+	strings.write_string(&sb, `,"TELEGRAM_API_HASH":`)
+	json_write_str(&sb, hash_s)
+	strings.write_string(&sb, "}}}")
+	_ = daemon_client_write_line(&app.client, strings.to_string(sb))
+	mcpx_client_send_id(&app.client, "mcpx_signin", sid)
+	tg_creds_close()
+}
+
+@(private = "file")
+tg_pwd_submit :: proc(app: ^App_State) {
+	u := &g_mcpx_ui
+	if len(u.qr_server) == 0 || u.qr_status != "password_needed" do return
+	pwd := field_str(&g_mcpx_fields[6])
+	if len(pwd) == 0 do return
+	sb := strings.builder_make(context.temp_allocator)
+	strings.write_string(&sb, `{"op":"mcpx_signin_password","id":`)
+	json_write_str(&sb, u.qr_server)
+	strings.write_string(&sb, `,"password":`)
+	json_write_str(&sb, pwd)
+	strings.write_byte(&sb, '}')
+	_ = daemon_client_write_line(&app.client, strings.to_string(sb))
+	field_clear(&g_mcpx_fields[6])
+}
+
+@(private = "file")
+draw_tg_creds :: proc(dl: ^Draw_List, loc: Locale, x, y, w: f32, th: ^Theme, mx, my: f32, live: bool) -> f32 {
+	p := &g_mcpx_page
+	FIELD_H :: f32(32)
+	fw := min(w, 440.0)
+	cy := y
+
+	link_lbl := mtr(loc, .Tg_Creds_Link)
+	lw := min(fw, measure_text(link_lbl, 12.5, .Regular) + 2)
+	lr := Rect{x, cy, lw, 18}
+	p.tg_creds_link_r = lr
+	lhov := live && rect_contains(lr, mx, my)
+	draw_text_ellipsized(dl, link_lbl, lr.x, lr, lr.w, 12.5, lhov ? th.text : th.text_secondary, .Regular)
+	draw_rect(dl, Rect{lr.x, lr.y + 16, lr.w, 1}, lhov ? th.text : th.border_strong)
+	cy += 28
+
+	labels := [2]string{mtr(loc, .Tg_Api_Id), mtr(loc, .Tg_Api_Hash)}
+	for i in 0 ..< 2 {
+		field_label(dl, labels[i], x, cy, fw, th)
+		r := Rect{x, cy + 20, fw, FIELD_H}
+		p.tg_creds_r[i] = r
+		ime: [4]f32
+		draw_ff_text_input(dl, r, &g_mcpx_fields[4 + i], "", p.focus == 4 + i, th, &ime, 9.0)
+		cy += 20 + FIELD_H + 12
+	}
+
+	can := tg_creds_valid()
+	cl := mtr(loc, .Tg_Continue)
+	sr := Rect{x, cy + 2, measure_text(cl, 13.5, .Regular) + 32, 30}
+	draw_ff_button(dl, sr, cl, can ? .Primary : .Outline, th, .Compact, live && can && rect_contains(sr, mx, my), false, false)
+	p.tg_creds_submit_r = can ? sr : {}
+	xl := mtr(loc, .Cancel)
+	cr := Rect{sr.x + sr.w + 8, sr.y, measure_text(xl, 13.5, .Regular) + 32, 30}
+	draw_ff_button(dl, cr, xl, .Ghost, th, .Compact, live && rect_contains(cr, mx, my), false, false)
+	p.tg_creds_cancel_r = cr
+	bot := cr.y + cr.h + 18
+	draw_rect(dl, Rect{x, bot - 8, w, 1}, th.border)
+	return bot + 4
+}
+
+@(private = "file")
 draw_qr_pair :: proc(dl: ^Draw_List, loc: Locale, u: ^Mcpx_Ui, x, y, w: f32, th: ^Theme, mx, my: f32, live: bool) -> f32 {
 	p := &g_mcpx_page
+	p.qr_pwd_r = {}
+	p.qr_pwd_submit_r = {}
+
+	if u.qr_status == "password_needed" {
+		fw := min(w, 360.0)
+		cy := y + 4
+		field_label(dl, mtr(loc, .Tg_Pwd_Label), x, cy, fw, th)
+		cy += 20
+		if len(u.qr_hint) > 0 {
+			hint_s := fmt.tprintf(mtr(loc, .Tg_Pwd_Hint), u.qr_hint)
+			draw_text_ellipsized(dl, hint_s, x, Rect{x, cy, fw, 18}, fw, 12.0, th.text_muted, .Regular)
+			cy += 20
+		}
+		pr := Rect{x, cy, fw, 32}
+		p.qr_pwd_r = pr
+		ime: [4]f32
+		draw_ff_text_input(dl, pr, &g_mcpx_fields[6], "", p.focus == 6, th, &ime, 9.0, masked = true)
+		cy += 40
+		if len(u.qr_error) > 0 {
+			draw_text_ellipsized(dl, u.qr_error, x, Rect{x, cy, fw, 18}, fw, 12.0, th.text_secondary, .Regular)
+			cy += 22
+		}
+		can := len(field_str(&g_mcpx_fields[6])) > 0
+		sl := mtr(loc, .Sign_In)
+		sr := Rect{x, cy, measure_text(sl, 13.0, .Regular) + 28, 28}
+		draw_ff_button(dl, sr, sl, can ? .Primary : .Outline, th, .Compact, live && can && rect_contains(sr, mx, my), false, false)
+		p.qr_pwd_submit_r = can ? sr : {}
+		cl := mtr(loc, .Cancel)
+		cr := Rect{sr.x + sr.w + 8, sr.y, measure_text(cl, 13.0, .Regular) + 28, 28}
+		draw_ff_button(dl, cr, cl, .Outline, th, .Compact, live && rect_contains(cr, mx, my), false, false)
+		p.qr_cancel_r = cr
+		bot := cr.y + cr.h + 16
+		draw_rect(dl, Rect{x, bot - 8, w, 1}, th.border)
+		return bot + 4
+	}
+
 	q := &u.qr_img
 	side := f32(0)
 	if q.side > 0 {
@@ -804,9 +1027,13 @@ draw_qr_pair :: proc(dl: ^Draw_List, loc: Locale, u: ^Mcpx_Ui, x, y, w: f32, th:
 	tx := side > 0 ? x + side + 22 : x
 	tw := max(160.0, w - (tx - x))
 	ty := y + 4
+	is_tg := u.qr_preset == TELEGRAM_PRESET_KEY
+	if !is_tg && len(u.qr_server) > 0 {
+		if srv := server_by_id(u.qr_server); srv != nil && srv.preset == TELEGRAM_PRESET_KEY do is_tg = true
+	}
 	if q.side > 0 {
-		ty += draw_text_wrapped(dl, mtr(loc, .Qr_Scan), tx, ty, tw, 13.0, 19.0, th.text, .Regular) + 6
-		ty += draw_text_wrapped(dl, mtr(loc, .Qr_Note), tx, ty, tw, 12.0, 17.0, th.text_muted, .Regular) + 12
+		ty += draw_text_wrapped(dl, mtr(loc, is_tg ? .Tg_Qr_Scan : .Qr_Scan), tx, ty, tw, 13.0, 19.0, th.text, .Regular) + 6
+		ty += draw_text_wrapped(dl, mtr(loc, is_tg ? .Tg_Qr_Note : .Qr_Note), tx, ty, tw, 12.0, 17.0, th.text_muted, .Regular) + 12
 	} else {
 		ty += draw_text_wrapped(dl, mtr(loc, .Qr_Starting), tx, ty, tw, 13.0, 19.0, th.text_secondary, .Regular) + 12
 	}
@@ -868,7 +1095,14 @@ mcpx_settings_draw :: proc(dl: ^Draw_List, app: ^App_State, pane: Rect, th: ^The
 	}
 
 	p.qr_cancel_r = {}
+	p.qr_pwd_r = {}
+	p.qr_pwd_submit_r = {}
+	p.tg_creds_link_r = {}
+	p.tg_creds_r = {}
+	p.tg_creds_submit_r = {}
+	p.tg_creds_cancel_r = {}
 	if p.form_open do y = draw_form(dl, loc, px, y, min(pw, 440), th, mx, my, live)
+	if p.tg_creds_open do y = draw_tg_creds(dl, loc, px, y, pw, th, mx, my, live)
 	if len(u.qr_server) > 0 do y = draw_qr_pair(dl, loc, u, px, y, pw, th, mx, my, live)
 
 	ROW_H :: f32(50)
@@ -1157,8 +1391,35 @@ mcpx_settings_click :: proc(app: ^App_State, x, y: f32) -> bool {
 		return true
 	}
 	if hit(p.qr_cancel_r, x, y) {
+		field_clear(&g_mcpx_fields[6])
 		_ = daemon_client_write_line(c, `{"op":"mcpx_signin_cancel"}`)
 		return true
+	}
+	if hit(p.qr_pwd_r, x, y) {
+		p.focus = 6
+		return true
+	}
+	if hit(p.qr_pwd_submit_r, x, y) {
+		tg_pwd_submit(app)
+		return true
+	}
+	if p.tg_creds_open {
+		if hit(p.tg_creds_link_r, x, y) {
+			diri_os_open_url(TELEGRAM_APPS_URL)
+			return true
+		}
+		for i in 0 ..< 2 do if hit(p.tg_creds_r[i], x, y) {
+			p.focus = 4 + i
+			return true
+		}
+		if hit(p.tg_creds_submit_r, x, y) {
+			tg_creds_submit(app)
+			return true
+		}
+		if hit(p.tg_creds_cancel_r, x, y) {
+			tg_creds_close()
+			return true
+		}
 	}
 	if p.form_open {
 		for i in 0 ..< 3 do if hit(p.field_r[i], x, y) {
@@ -1188,7 +1449,11 @@ mcpx_settings_click :: proc(app: ^App_State, x, y: f32) -> bool {
 			return true
 		}
 		if hit(p.signin_r[i], x, y) {
-			mcpx_client_send_id(c, "mcpx_signin", s.id)
+			if s.preset == TELEGRAM_PRESET_KEY && !s.has_creds {
+				tg_creds_open(s.id)
+			} else {
+				mcpx_client_send_id(c, "mcpx_signin", s.id)
+			}
 			return true
 		}
 		if hit(p.more_r[i], x, y) {
@@ -1227,8 +1492,10 @@ mcpx_settings_escape :: proc(app: ^App_State) -> bool {
 	case p.add_open:        p.add_open = false
 	case p.menu_open:       p.menu_open = false
 	case p.rename_row >= 0: p.rename_row = -1; p.focus = p.form_open ? 0 : -1
+	case p.tg_creds_open:   tg_creds_close()
 	case p.form_open:       form_close()
 	case len(g_mcpx_ui.qr_server) > 0:
+		field_clear(&g_mcpx_fields[6])
 		_ = daemon_client_write_line(&app.client, `{"op":"mcpx_signin_cancel"}`)
 	case:                   return false
 	}
@@ -1239,6 +1506,8 @@ mcpx_settings_escape :: proc(app: ^App_State) -> bool {
 focused_field :: proc() -> ^Text_Field {
 	p := &g_mcpx_page
 	if p.rename_row >= 0 do return &g_mcpx_fields[3]
+	if p.tg_creds_open && (p.focus == 4 || p.focus == 5) do return &g_mcpx_fields[p.focus]
+	if len(g_mcpx_ui.qr_server) > 0 && g_mcpx_ui.qr_status == "password_needed" && p.focus == 6 do return &g_mcpx_fields[6]
 	if p.form_open && p.focus >= 0 && p.focus < 3 do return &g_mcpx_fields[p.focus]
 	return nil
 }
@@ -1256,10 +1525,13 @@ mcpx_settings_key :: proc(app: ^App_State, e: Event) -> bool {
 		return mcpx_settings_escape(app)
 	case .Enter:
 		if p.rename_row >= 0 do rename_commit(app)
+		else if p.tg_creds_open do tg_creds_submit(app)
+		else if p.focus == 6 do tg_pwd_submit(app)
 		else do form_submit(app)
 		return true
 	case .Tab:
-		if p.rename_row < 0 do p.focus = (p.focus + ((e.mods & MOD_SHIFT) != 0 ? 2 : 1)) % 3
+		if p.tg_creds_open do p.focus = p.focus == 4 ? 5 : 4
+		else if p.rename_row < 0 && p.form_open do p.focus = (p.focus + ((e.mods & MOD_SHIFT) != 0 ? 2 : 1)) % 3
 		return true
 	}
 	if cmd := edit_cmd_from_key(e.key, e.mods); cmd != .None {

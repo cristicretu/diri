@@ -842,6 +842,14 @@ evr_write_source_reply :: proc(d: ^Daemon, s: ^Event_Source, generated_secret :=
 		} else {
 			next = "Source is active via the local iMessage MCP server."
 		}
+	case .Telegram:
+		if _, paired := telegram_find_paired_server_id(); !paired {
+			next = "Pair Telegram under Settings > MCP servers (enter API credentials and scan QR in Telegram > Settings > Devices), then create a route with diri_create_route."
+		} else if !has_route {
+			next = "Create a route with diri_create_route (e.g. event=message.dm, message.group, or message.channel)."
+		} else {
+			next = "Source is active via the paired Telegram MCP server."
+		}
 	}
 	strings.write_string(&sb, `,"next":`)
 	json_write_str(&sb, next)
@@ -917,7 +925,7 @@ evr_op_connect :: proc(d: ^Daemon, o: json.Object) -> string {
 		}
 		interval_secs = clamp(json_obj_int(o, "interval_secs", 60), 5, 86400)
 
-	case .Slack, .WhatsApp, .iMessage, .GitHub, .Linear, .Sentry, .Vercel, .Webhook:
+	case .Slack, .WhatsApp, .iMessage, .Telegram, .GitHub, .Linear, .Sentry, .Vercel, .Webhook:
 		// All fields already validated above.
 	}
 
