@@ -99,7 +99,7 @@ enum DiffComments {
         let there = Shown(lines, side)
         return DiffComment(
             path: path, side: side, first: first, last: last,
-            lines: picked.prefix(mostLines).map { clip($0.signed) },
+            lines: picked.prefix(mostLines).map { $0.mark + clip($0.text) },
             before: there.text(first - 1).map(clip), after: there.text(last + 1).map(clip), text: ""
         )
     }
@@ -154,11 +154,11 @@ enum DiffComments {
 extension DiffLine {
     func number(on side: DiffComment.Side) -> Int? { side == .old ? old : new }
 
-    var signed: String {
+    var mark: String {
         switch kind {
-        case .added: "+" + text
-        case .removed: "-" + text
-        case .context, .gap: " " + text
+        case .added: "+"
+        case .removed: "-"
+        case .context, .gap: " "
         }
     }
 }
