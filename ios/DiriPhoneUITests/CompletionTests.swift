@@ -1,7 +1,7 @@
 import XCTest
 
-/// Opt-in, against `scripts/fixture-gateway.py`: "/" commands and ":" skills
-/// in a chat and in a new one. Uses the same variables as `ScreenshotTests`.
+/// Opt-in, against `scripts/fixture-gateway.py`: "/" commands, ":" skills
+/// and "@" files in a chat and in a new one. Uses the same variables as `ScreenshotTests`.
 @MainActor
 final class CompletionTests: XCTestCase {
     private var app: XCUIApplication!
@@ -141,8 +141,40 @@ final class CompletionTests: XCTestCase {
         XCTAssertTrue(reads("/lint " + instructions))
     }
 
+    func testMentioningAFileInAChat() throws {
+        try launch()
+        field.typeText("Look at (@")
+        XCTAssertTrue(row("Opus").waitForExistence(timeout: 5))
+        save("chat-mentions")
+        field.typeText("rec")
+        XCTAssertTrue(row("src/receipts/").waitForExistence(timeout: 5))
+        XCTAssertFalse(row("Opus").exists)
+        save("chat-mentions-files")
+        row("src/receipts/send.ts").tap()
+        XCTAssertTrue(reads("Look at (@src/receipts/send.ts "))
+        field.typeText("@mega")
+        XCTAssertTrue(app.cells.matching(NSPredicate(format: "identifier BEGINSWITH 'completion-packages/'")).firstMatch.waitForExistence(timeout: 5))
+        save("chat-mentions-long-path")
+    }
+
+    func testMentioningAFileInANewChat() throws {
+        try launch(nil)
+        field.typeText("@tax")
+        XCTAssertTrue(row("src/billing/tax.ts").waitForExistence(timeout: 5))
+        save("new-mentions")
+        row("src/billing/tax.ts").tap()
+        XCTAssertTrue(reads("@src/billing/tax.ts "))
+    }
+
+    func testAnAddressOpensNothing() throws {
+        try launch()
+        field.typeText("mail sam@src")
+        sleep(1)
+        XCTAssertFalse(app.cells.matching(NSPredicate(format: "identifier BEGINSWITH 'completion-'")).firstMatch.exists)
+    }
+
     func testAnOlderMacOffersNothing() throws {
-        try launch(lacks: #"["skills"]"#)
+        try launch(lacks: #"["skills", "mentions"]"#)
         field.typeText("/")
         sleep(2)
         XCTAssertFalse(row("review").exists)

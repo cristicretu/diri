@@ -155,7 +155,7 @@ every reachable gateway are listed together, tagged with the gateway's name.
 Writes always go to the gateway that owns the session. **Prefer this
 computer** moves a gateway to the top.
 
-## Commands and skills
+## Commands, skills and mentions
 
 In a chat or a new one, "/" lists the commands and skills the agent can run and
 ":" lists the skills in the project and home folders, over the message field.
@@ -165,6 +165,12 @@ follow the Mac's composer (`Chat/Completion.swift`, from `slash_menu.odin` and
 `skill_expand.odin`). With a hardware keyboard, the arrows, Return, Tab and Esc
 work the list. It needs a Mac that lists `skills` in `/api/health`; a chat on an
 SSH host has none.
+
+"@" lists the project's files and folders and, in a chat, the agents that can be
+tagged. The Mac does the looking (`phone_mentions.odin`), by its own composer's
+rules, and leaves out what git ignores. Choosing one finishes its name. A new
+chat lists no agents, and a chat on an SSH host lists nothing else. It needs a
+Mac that lists `mentions`.
 
 ## Quoting
 
@@ -176,6 +182,21 @@ message being written, up to eight, and are kept with the draft. They are sent
 as the Mac sends them (`Chat/Quotes.swift`, `composer_quotes.odin`): Markdown
 blockquotes, led by `[1]`, `[2]` when there is more than one or there are
 pictures.
+
+## Comments on the changes
+
+In a session's changes, tap a line to comment on it, and tap another to reach
+from one to the other. ↑ and ↓ move the end touched last by a line, for a tap
+that landed beside it. A comment is kept from its first letter. It waits in the
+message box, as quotes do, and goes to the agent with the next message in the
+Mac's form (`Chat/DiffComments.swift`, `diff_comments.odin`). Tap a waiting
+comment to change it; ✕ removes it.
+
+When the file changes, a comment goes along with its lines. One whose lines are
+gone is listed above the changes and still sent, with the lines it was written
+on. An agent in a terminal gets its comments pasted, so it needs a program that
+takes pasted text. All of it needs a Mac that lists `diffComments`; shells and
+SSH hosts have none.
 
 ## Dictation
 
