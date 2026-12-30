@@ -16,11 +16,11 @@ import "core:time"
 MCPX_UI_ROWS :: 32
 
 Mcpx_Ui_Server :: struct {
-	id, name, preset, url, command, auth, status, error: string,
-	enabled, signed_in, has_creds:                      bool,
-	tools:                                              int,
-	last_used:                                          i64, // unix seconds of the latest call through Diri, 0 = none
-	plugin:                                             string, // name of the plugin that brought it
+	id, name, preset, url, command, vault, auth, status, error: string,
+	enabled, signed_in, has_creds:                              bool,
+	tools:                                                      int,
+	last_used:                                                  i64, // unix seconds of the latest call through Diri, 0 = none
+	plugin:                                                     string, // name of the plugin that brought it
 }
 
 Mcpx_Ui_Import :: struct {
@@ -172,6 +172,11 @@ Mcpx_Str :: enum u8 {
 	Tg_Continue,
 	Tg_Pwd_Label,
 	Tg_Pwd_Hint,
+	Vault_Folder,
+	Vault_Ph,
+	Set_Vault,
+	Vault_For,
+	Needs_Vault,
 }
 
 MCPX_STRINGS := [Locale][Mcpx_Str]string{
@@ -225,6 +230,11 @@ MCPX_STRINGS := [Locale][Mcpx_Str]string{
 		.Tg_Continue   = "Continue",
 		.Tg_Pwd_Label  = "Two-step verification password",
 		.Tg_Pwd_Hint   = "Hint: %s",
+		.Vault_Folder  = "Vault folder",
+		.Vault_Ph      = "/path/to/your/vault",
+		.Set_Vault     = "Change vault",
+		.Vault_For     = "Vault folder for %s",
+		.Needs_Vault   = "Choose a vault folder",
 	},
 	.ES = {
 		.Title         = "Servidores MCP",
@@ -276,6 +286,11 @@ MCPX_STRINGS := [Locale][Mcpx_Str]string{
 		.Tg_Continue   = "Continuar",
 		.Tg_Pwd_Label  = "Contraseña de verificación en dos pasos",
 		.Tg_Pwd_Hint   = "Pista: %s",
+		.Vault_Folder  = "Carpeta de bóveda",
+		.Vault_Ph      = "/ruta/a/tu/boveda",
+		.Set_Vault     = "Cambiar bóveda",
+		.Vault_For     = "Carpeta de bóveda para %s",
+		.Needs_Vault   = "Elige una carpeta de bóveda",
 	},
 	.ZH = {
 		.Title         = "MCP 服务器",
@@ -327,6 +342,11 @@ MCPX_STRINGS := [Locale][Mcpx_Str]string{
 		.Tg_Continue   = "继续",
 		.Tg_Pwd_Label  = "两步验证密码",
 		.Tg_Pwd_Hint   = "提示：%s",
+		.Vault_Folder  = "库文件夹",
+		.Vault_Ph      = "/path/to/your/vault",
+		.Set_Vault     = "更改库文件夹",
+		.Vault_For     = "%s 的库文件夹",
+		.Needs_Vault   = "选择库文件夹",
 	},
 	.JA = {
 		.Title           = "MCP サーバー",
@@ -378,6 +398,11 @@ MCPX_STRINGS := [Locale][Mcpx_Str]string{
 		.Tg_Continue     = "続行",
 		.Tg_Pwd_Label    = "2段階認証パスワード",
 		.Tg_Pwd_Hint     = "ヒント: %s",
+		.Vault_Folder    = "保管庫フォルダ",
+		.Vault_Ph        = "/path/to/your/vault",
+		.Set_Vault       = "保管庫を変更",
+		.Vault_For       = "%s の保管庫フォルダ",
+		.Needs_Vault     = "保管庫フォルダを選択",
 	},
 	.KO = {
 		.Title           = "MCP 서버",
@@ -429,6 +454,11 @@ MCPX_STRINGS := [Locale][Mcpx_Str]string{
 		.Tg_Continue     = "계속",
 		.Tg_Pwd_Label    = "2단계 인증 비밀번호",
 		.Tg_Pwd_Hint     = "힌트: %s",
+		.Vault_Folder    = "보관함 폴더",
+		.Vault_Ph        = "/path/to/your/vault",
+		.Set_Vault       = "보관함 변경",
+		.Vault_For       = "%s의 보관함 폴더",
+		.Needs_Vault     = "보관함 폴더를 선택하세요",
 	},
 }
 
@@ -510,12 +540,19 @@ mcpx_ui_parse :: proc(u: ^Mcpx_Ui, obj: json.Object) {
 	for v in arr {
 		o, ok := v.(json.Object)
 		if !ok do continue
+		vault := ""
+		if aarr, has_a := o["args"].(json.Array); has_a {
+			args_tmp := make([dynamic]string, 0, len(aarr), context.temp_allocator)
+			for ae in aarr do if as, is_s := ae.(json.String); is_s do append(&args_tmp, string(as))
+			vault = obsidian_vault_path_from_args(args_tmp[:], a)
+		}
 		append(&u.servers, Mcpx_Ui_Server{
 			id        = strings.clone(json_obj_str(o, "id"), a),
 			name      = strings.clone(json_obj_str(o, "name"), a),
 			preset    = strings.clone(json_obj_str(o, "preset"), a),
 			url       = strings.clone(json_obj_str(o, "url"), a),
 			command   = strings.clone(json_obj_str(o, "command"), a),
+			vault     = vault,
 			auth      = strings.clone(json_obj_str(o, "auth", "none"), a),
 			status    = strings.clone(json_obj_str(o, "status", "idle"), a),
 			error     = strings.clone(json_obj_str(o, "error"), a),
@@ -585,9 +622,12 @@ mcpx_ui_status_words :: proc(loc: Locale, s: ^Mcpx_Ui_Server, now: i64) -> (word
 	case "connecting":
 		return mtr(loc, .Connecting), false
 	}
+	if s.preset == OBSIDIAN_PRESET_KEY && len(s.vault) == 0 {
+		return mtr(loc, .Needs_Vault), true
+	}
 	if s.tools > 0 || s.status == "ready" {
 		words = s.tools == 1 ? mtr(loc, .Tools_1) : fmt.tprintf(mtr(loc, .Tools_N), s.tools)
-	} else if len(s.command) > 0 {
+	} else if len(s.command) > 0 || s.preset == OBSIDIAN_PRESET_KEY {
 		words = mtr(loc, .Local_Idle)
 	} else {
 		words = mtr(loc, .Not_Connected)
@@ -731,6 +771,19 @@ mcpx_client_add_preset :: proc(c: ^Daemon_Client, key: string) {
 
 // The JSON of an upsert from the form; "" when the form has nothing to add.
 mcpx_ui_form_json :: proc(preset, name, target, key: string) -> string {
+	if preset == OBSIDIAN_PRESET_KEY {
+		vp := strings.trim_space(target)
+		if len(vp) == 0 do return ""
+		nm := strings.trim_space(name)
+		if len(nm) == 0 do nm = "Obsidian"
+		sb := strings.builder_make(context.temp_allocator)
+		strings.write_string(&sb, `{"op":"mcpx_upsert","server":{"preset":"obsidian","name":`)
+		json_write_str(&sb, nm)
+		strings.write_string(&sb, `,"args":["--vault",`)
+		json_write_str(&sb, vp)
+		strings.write_string(&sb, `],"auth":"none"}}`)
+		return strings.to_string(sb)
+	}
 	url, command, args := mcpx_ui_parse_target(target)
 	if len(url) == 0 && len(command) == 0 do return ""
 	sb := strings.builder_make(context.temp_allocator)
@@ -783,10 +836,20 @@ write_key :: proc(sb: ^strings.Builder, k: string, remote: bool) {
 	}
 }
 
-// The JSON that gives a server its key; "" when nothing usable was typed.
+// The JSON that gives a server its key (or Obsidian vault folder); "" when nothing usable was typed.
 mcpx_ui_key_json :: proc(s: ^Mcpx_Ui_Server, key: string) -> string {
 	k := strings.trim_space(key)
-	if len(k) == 0 || (len(s.command) > 0 && len(mcpx_ui_parse_env(k)) == 0) do return ""
+	if len(k) == 0 do return ""
+	if s.preset == OBSIDIAN_PRESET_KEY {
+		sb := strings.builder_make(context.temp_allocator)
+		strings.write_string(&sb, `{"op":"mcpx_upsert","server":{"id":`)
+		json_write_str(&sb, s.id)
+		strings.write_string(&sb, `,"args":["--vault",`)
+		json_write_str(&sb, k)
+		strings.write_string(&sb, `]}}`)
+		return strings.to_string(sb)
+	}
+	if len(s.command) > 0 && len(mcpx_ui_parse_env(k)) == 0 do return ""
 	sb := strings.builder_make(context.temp_allocator)
 	strings.write_string(&sb, `{"op":"mcpx_upsert","server":{"id":`)
 	json_write_str(&sb, s.id)
@@ -829,16 +892,27 @@ field_label :: proc(dl: ^Draw_List, s: string, x, y, w: f32, th: ^Theme) {
 	draw_text_ellipsized(dl, s, x, Rect{x, y, w, 18}, w, 12.0, th.text_muted, .Regular)
 }
 
-// The "Other…" form (and GitHub's, which only needs its token). Returns its bottom.
+// The "Other…" form (GitHub's token form, or Obsidian's vault folder form). Returns its bottom.
 @(private = "file")
 draw_form :: proc(dl: ^Draw_List, loc: Locale, x, y, w: f32, th: ^Theme, mx, my: f32, live: bool) -> f32 {
 	p := &g_mcpx_page
 	FIELD_H :: f32(32)
 	cy := y
+	is_obs := p.form_preset == OBSIDIAN_PRESET_KEY
+	n_fields := is_obs ? 2 : 3
 	_, cmd, _ := mcpx_ui_parse_target(field_str(&g_mcpx_fields[1]))
-	labels := [3]string{mtr(loc, .Name), mtr(loc, .Target), mtr(loc, len(cmd) > 0 ? .Env : .Key)}
-	phs := [3]string{"", mtr(loc, .Target_Ph), len(cmd) > 0 ? mtr(loc, .Env_Ph) : ""}
-	for i in 0 ..< 3 {
+	labels := [3]string{
+		mtr(loc, .Name),
+		mtr(loc, is_obs ? .Vault_Folder : .Target),
+		mtr(loc, len(cmd) > 0 ? .Env : .Key),
+	}
+	phs := [3]string{
+		"",
+		mtr(loc, is_obs ? .Vault_Ph : .Target_Ph),
+		len(cmd) > 0 ? mtr(loc, .Env_Ph) : "",
+	}
+	p.field_r = {}
+	for i in 0 ..< n_fields {
 		field_label(dl, labels[i], x, cy, w, th)
 		r := Rect{x, cy + 20, w, FIELD_H}
 		p.field_r[i] = r
@@ -846,7 +920,7 @@ draw_form :: proc(dl: ^Draw_List, loc: Locale, x, y, w: f32, th: ^Theme, mx, my:
 		draw_ff_text_input(dl, r, &g_mcpx_fields[i], phs[i], p.focus == i, th, &ime, 9.0)
 		cy += 20 + FIELD_H + 12
 	}
-	can := len(mcpx_ui_form_json(p.form_preset, "", field_str(&g_mcpx_fields[1]), "")) > 0
+	can := len(mcpx_ui_form_json(p.form_preset, field_str(&g_mcpx_fields[0]), field_str(&g_mcpx_fields[1]), "")) > 0
 	al := mtr(loc, .Add_Btn)
 	ar := Rect{x, cy + 2, measure_text(al, 13.5, .Regular) + 32, 30}
 	draw_ff_button(dl, ar, al, can ? .Primary : .Outline, th, .Compact, live && can && rect_contains(ar, mx, my), false, false)
@@ -1157,7 +1231,11 @@ mcpx_settings_draw :: proc(dl: ^Draw_List, app: ^App_State, pane: Rect, th: ^The
 			r := Rect{tx - 6, rr.y + 5, min(tw, 320), 24}
 			p.rename_r = r
 			ime: [4]f32
-			ph := p.rename_key ? fmt.tprintf(mtr(loc, len(s.command) > 0 ? .Env_For : .Key_For), s.name) : "" // the field covers the name
+			ph := ""
+			if p.rename_key {
+				if s.preset == OBSIDIAN_PRESET_KEY do ph = fmt.tprintf(mtr(loc, .Vault_For), s.name)
+				else do ph = fmt.tprintf(mtr(loc, len(s.command) > 0 ? .Env_For : .Key_For), s.name)
+			}
 			draw_ff_text_input(dl, r, &g_mcpx_fields[3], ph, true, th, &ime, 7.0)
 		} else {
 			draw_text_ellipsized(dl, s.name, tx, Rect{tx, rr.y + 7, tw, 20}, tw, 13.0, th.text, .Regular)
@@ -1251,7 +1329,9 @@ mcpx_settings_draw :: proc(dl: ^Draw_List, app: ^App_State, pane: Rect, th: ^The
 			col := th.text
 			#partial switch p.menu_items[k] {
 			case .Rename:   lbl = mtr(loc, .Rename)
-			case .Key:      lbl = mtr(loc, len(s.command) > 0 ? .Set_Env : .Set_Key)
+			case .Key:
+				if s.preset == OBSIDIAN_PRESET_KEY do lbl = mtr(loc, .Set_Vault)
+				else do lbl = mtr(loc, len(s.command) > 0 ? .Set_Env : .Set_Key)
 			case .Sign_Out: lbl = mtr(loc, .Sign_Out)
 			case .Remove:   lbl, col = mtr(loc, .Remove), skin_danger()
 			}
@@ -1276,8 +1356,15 @@ form_reset :: proc(preset: string) {
 	p.focus = 0
 	if pr, ok := mcpx_preset(preset); ok {
 		field_append_text(&g_mcpx_fields[0], pr.name)
-		field_append_text(&g_mcpx_fields[1], pr.url)
-		p.focus = 2
+		if preset == OBSIDIAN_PRESET_KEY {
+			if _, vpath, found := obsidian_discover_first_vault(); found {
+				field_append_text(&g_mcpx_fields[1], vpath)
+			}
+			p.focus = 1
+		} else {
+			field_append_text(&g_mcpx_fields[1], pr.url)
+			p.focus = 2
+		}
 	}
 }
 
@@ -1308,6 +1395,9 @@ rename_start :: proc(i: int, key := false) {
 	field_clear(&g_mcpx_fields[3])
 	if !key {
 		field_append_text(&g_mcpx_fields[3], s.name)
+		field_select_all(&g_mcpx_fields[3])
+	} else if s.preset == OBSIDIAN_PRESET_KEY && len(s.vault) > 0 {
+		field_append_text(&g_mcpx_fields[3], s.vault)
 		field_select_all(&g_mcpx_fields[3])
 	}
 	p.rename_row = i
@@ -1354,8 +1444,8 @@ mcpx_settings_click :: proc(app: ^App_State, x, y: f32) -> bool {
 		for k in 0 ..< p.add_items do if hit(p.add_item_r[k], x, y) {
 			if k == p.add_items - 1 {
 				form_reset("")
-			} else if pr := MCPX_PRESETS[k]; pr.auth == .Headers {
-				form_reset(pr.key) // GitHub: needs its token first
+			} else if pr := MCPX_PRESETS[k]; pr.auth == .Headers || pr.key == OBSIDIAN_PRESET_KEY {
+				form_reset(pr.key) // GitHub needs its token; Obsidian needs its vault folder
 			} else {
 				mcpx_client_add_preset(c, pr.key)
 			}
@@ -1530,8 +1620,12 @@ mcpx_settings_key :: proc(app: ^App_State, e: Event) -> bool {
 		else do form_submit(app)
 		return true
 	case .Tab:
-		if p.tg_creds_open do p.focus = p.focus == 4 ? 5 : 4
-		else if p.rename_row < 0 && p.form_open do p.focus = (p.focus + ((e.mods & MOD_SHIFT) != 0 ? 2 : 1)) % 3
+		if p.tg_creds_open {
+			p.focus = p.focus == 4 ? 5 : 4
+		} else if p.rename_row < 0 && p.form_open {
+			n := p.form_preset == OBSIDIAN_PRESET_KEY ? 2 : 3
+			p.focus = (p.focus + ((e.mods & MOD_SHIFT) != 0 ? n - 1 : 1)) % n
+		}
 		return true
 	}
 	if cmd := edit_cmd_from_key(e.key, e.mods); cmd != .None {

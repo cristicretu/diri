@@ -435,7 +435,12 @@ mcpx_rpc :: proc(session, slug, body: string, exposure := "") -> (status: int, r
 			mcpx_record_call(session, id, tool, dterm_now_ms() - t0, false)
 			return 200, rpc_result(idv, tool_text(deny_tg, true))
 		}
-		fwd_params = rewritten_tg
+		ok_obs, obs_rewritten, obs_deny := obsidian_gate_tool_call(session, id, tool, targs, rewritten_tg)
+		if !ok_obs {
+			mcpx_record_call(session, id, tool, dterm_now_ms() - t0, false)
+			return 200, rpc_result(idv, tool_text(obs_deny, true))
+		}
+		fwd_params = obs_rewritten
 	}
 	resp, e, d := mcpx_up_request(up, method, fwd_params, session = session)
 	defer delete(resp, runtime.heap_allocator())
@@ -537,7 +542,12 @@ compact_rpc :: proc(session, idv, method: string, po: json.Object, exposure := "
 				mcpx_record_call(session, id, tool, dterm_now_ms() - t0, false)
 				return rpc_result(idv, tool_text(deny_tg, true))
 			}
-			resp, e, d := mcpx_up_request(mcpx_up_for(id), "tools/call", rewritten_tg, session = session)
+			ok_obs, obs_rewritten, obs_deny := obsidian_gate_tool_call(session, id, tool, targs, rewritten_tg)
+			if !ok_obs {
+				mcpx_record_call(session, id, tool, dterm_now_ms() - t0, false)
+				return rpc_result(idv, tool_text(obs_deny, true))
+			}
+			resp, e, d := mcpx_up_request(mcpx_up_for(id), "tools/call", obs_rewritten, session = session)
 			defer delete(resp, runtime.heap_allocator())
 			if e != .None {
 				mcpx_record_call(session, id, tool, dterm_now_ms() - t0, false)

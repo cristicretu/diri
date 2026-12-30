@@ -72,6 +72,7 @@ when ODIN_OS == .Darwin {
 		{key = "whatsapp", name = "WhatsApp", auth = .Qr},
 		{key = "imessage", name = "iMessage", auth = .None},
 		{key = "telegram", name = "Telegram", auth = .Qr},
+		{key = "obsidian", name = "Obsidian", auth = .None},
 		{key = "linear",   name = "Linear",   url = "https://mcp.linear.app/mcp",        auth = .OAuth},
 		{key = "notion",   name = "Notion",   url = "https://mcp.notion.com/mcp",        auth = .OAuth},
 		{key = "github",   name = "GitHub",   url = "https://api.githubcopilot.com/mcp/", auth = .Headers, header = "Authorization"},
@@ -82,6 +83,7 @@ when ODIN_OS == .Darwin {
 } else {
 	MCPX_PRESETS := [?]Mcpx_Preset{
 		{key = "slack",    name = "Slack",    url = "https://mcp.slack.com/mcp",         auth = .OAuth, client_id = "1601185624273.8899143856786", callback_port = 3118},
+		{key = "obsidian", name = "Obsidian", auth = .None},
 		{key = "linear",   name = "Linear",   url = "https://mcp.linear.app/mcp",        auth = .OAuth},
 		{key = "notion",   name = "Notion",   url = "https://mcp.notion.com/mcp",        auth = .OAuth},
 		{key = "github",   name = "GitHub",   url = "https://api.githubcopilot.com/mcp/", auth = .Headers, header = "Authorization"},
@@ -153,7 +155,7 @@ mcpx_config_destroy :: proc(c: ^Mcpx_Config) {
 	c^ = {}
 }
 
-mcpx_is_local :: proc(s: ^Mcpx_Server) -> bool {return len(s.command) > 0 || s.preset == WHATSAPP_PRESET_KEY || s.preset == IMESSAGE_PRESET_KEY || s.preset == TELEGRAM_PRESET_KEY}
+mcpx_is_local :: proc(s: ^Mcpx_Server) -> bool {return len(s.command) > 0 || s.preset == WHATSAPP_PRESET_KEY || s.preset == IMESSAGE_PRESET_KEY || s.preset == TELEGRAM_PRESET_KEY || s.preset == OBSIDIAN_PRESET_KEY}
 
 mcpx_find :: proc(c: ^Mcpx_Config, id: string) -> ^Mcpx_Server {
 	for &s in c.servers do if s.id == id do return &s
@@ -264,6 +266,8 @@ mcpx_write_server_json :: proc(sb: ^strings.Builder, s: ^Mcpx_Server) {
 	if len(s.command) > 0 {
 		strings.write_string(sb, `,"command":`)
 		json_write_str(sb, s.command)
+	}
+	if len(s.command) > 0 || len(s.args) > 0 {
 		strings.write_string(sb, `,"args":[`)
 		for a, i in s.args {
 			if i > 0 do strings.write_byte(sb, ',')
@@ -368,7 +372,7 @@ mcpx_config_load :: proc(dir: string, out: ^Mcpx_Config, allocator := context.al
 			o, is_o := e.(json.Object)
 			if !is_o || len(out.servers) >= MCPX_SERVERS_MAX do continue
 			s := mcpx_parse_server(o, allocator)
-			if len(s.id) == 0 || !mcpx_valid_slug(s.slug) || (len(s.url) == 0 && len(s.command) == 0 && s.preset != WHATSAPP_PRESET_KEY && s.preset != IMESSAGE_PRESET_KEY && s.preset != TELEGRAM_PRESET_KEY) {
+			if len(s.id) == 0 || !mcpx_valid_slug(s.slug) || (len(s.url) == 0 && len(s.command) == 0 && s.preset != WHATSAPP_PRESET_KEY && s.preset != IMESSAGE_PRESET_KEY && s.preset != TELEGRAM_PRESET_KEY && s.preset != OBSIDIAN_PRESET_KEY) {
 				mcpx_server_destroy(&s)
 				continue
 			}

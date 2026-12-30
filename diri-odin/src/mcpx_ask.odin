@@ -76,19 +76,20 @@ mcpx_send_gate_finish :: proc(g: ^Mcpx_Send_Gate, allowed: bool, reason := "") {
 }
 
 Mcpx_Ask :: struct {
-	id:      string,
-	fd:      i32,    // the asking MCP process
-	kind:    string, // add | remove | rename | turn_on | turn_off | whatsapp_send | imessage_send | telegram_send
-	name:    string,
-	to:      string, // rename: the new name; *_send: message | file | reaction
-	target:  string, // the URL, the full command line, or the message/file preview
-	local:   bool,   // target is a command
-	from:    string, // the asking session's title
-	session: string, // the asking session's id (the app names its agent, and a notification opens it)
-	op_line: string, // the mcpx_* op that runs on Allow
-	auth:    Mcpx_Auth,
-	gate:    ^Mcpx_Send_Gate, // whatsapp_send / imessage_send: blocked MCP gateway call waiting on this answer
-	tg_gate: ^Tg_Send_Gate,   // telegram_send: blocked MCP gateway call waiting on this answer
+	id:       string,
+	fd:       i32,    // the asking MCP process
+	kind:     string, // add | remove | rename | turn_on | turn_off | whatsapp_send | imessage_send | telegram_send | obsidian_write
+	name:     string,
+	to:       string, // rename: the new name; *_send: message | file | reaction; obsidian_write: create | overwrite | append | patch | delete | delete_permanent
+	target:   string, // the URL, the full command line, or the write/send preview
+	local:    bool,   // target is a command
+	from:     string, // the asking session's title
+	session:  string, // the asking session's id (the app names its agent, and a notification opens it)
+	op_line:  string, // the mcpx_* op that runs on Allow
+	auth:     Mcpx_Auth,
+	gate:     ^Mcpx_Send_Gate,      // whatsapp_send / imessage_send: blocked MCP gateway call waiting on this answer
+	tg_gate:  ^Tg_Send_Gate,        // telegram_send: blocked MCP gateway call waiting on this answer
+	obs_gate: ^Obsidian_Write_Gate, // obsidian_write: blocked MCP gateway call waiting on this answer
 }
 
 g_mcpx_asks: [dynamic]Mcpx_Ask // daemon thread only
@@ -108,6 +109,11 @@ ask_destroy :: proc(a: ^Mcpx_Ask) {
 		tg_gate_finish(a.tg_gate, false, "Cancelled.")
 		tg_gate_release(a.tg_gate)
 		a.tg_gate = nil
+	}
+	if a.obs_gate != nil {
+		obs_gate_finish(a.obs_gate, false, "Cancelled.")
+		obs_gate_release(a.obs_gate)
+		a.obs_gate = nil
 	}
 }
 
@@ -135,6 +141,36 @@ mcpx_ask_queue_telegram_send :: proc(d: ^Daemon, g: ^Tg_Send_Gate) {
 		from    = strings.clone(session_title(d, g.session)),
 		session = strings.clone(g.session),
 		tg_gate = g,
+	}
+	append(&g_mcpx_asks, a)
+	broadcast_asks(d)
+}
+
+// Queues an Obsidian write/delete confirmation dialog for a blocked MCP gateway call.
+mcpx_ask_queue_obsidian_write :: proc(d: ^Daemon, g: ^Obsidian_Write_Gate) {
+	context.allocator = runtime.heap_allocator()
+	if !app_connected(d) {
+		obs_gate_finish(g, false, "Diri's window isn't open, so nobody can approve modifying Obsidian notes.")
+		obs_gate_release(g)
+		return
+	}
+	if len(g_mcpx_asks) >= MCPX_ASKS_MAX {
+		obs_gate_finish(g, false, "Too many prompts are waiting in Diri. Try again after they are answered.")
+		obs_gate_release(g)
+		return
+	}
+	g_mcpx_ask_seq += 1
+	display_name := len(g.vault_name) > 0 ? fmt.aprintf("%s — %s", g.vault_name, g.path) : strings.clone(g.path)
+	a := Mcpx_Ask{
+		id       = fmt.aprintf("ask-%d-%d", diri_now_unix(), g_mcpx_ask_seq),
+		fd       = -1,
+		kind     = strings.clone("obsidian_write"),
+		name     = display_name,
+		to       = strings.clone(g.action),
+		target   = strings.clone(g.preview),
+		from     = strings.clone(session_title(d, g.session)),
+		session  = strings.clone(g.session),
+		obs_gate = g,
 	}
 	append(&g_mcpx_asks, a)
 	broadcast_asks(d)
@@ -335,7 +371,7 @@ mcpx_tool_op :: proc(d: ^Daemon, fd: i32, obj: json.Object) {
 			}
 		} else {
 			sync.mutex_unlock(&s.mu)
-			reply(fd, "Pass a preset (slack, whatsapp, imessage, telegram, linear, notion, github, sentry), a url, or a command.", true)
+			reply(fd, "Pass a preset (slack, whatsapp, imessage, telegram, obsidian, linear, notion, github, sentry), a url, or a command.", true)
 			return
 		}
 		if len(s.cfg.servers) >= MCPX_SERVERS_MAX {
@@ -364,6 +400,13 @@ mcpx_tool_op :: proc(d: ^Daemon, fd: i32, obj: json.Object) {
 				json_write_str(&sb, x)
 			}
 			strings.write_byte(&sb, ']')
+		} else if len(args) > 0 {
+			strings.write_string(&sb, `,"args":[`)
+			for x, i in args {
+				if i > 0 do strings.write_byte(&sb, ',')
+				json_write_str(&sb, x)
+			}
+			strings.write_byte(&sb, ']')
 		}
 		strings.write_string(&sb, "}}")
 		a.kind = "add"
@@ -373,6 +416,10 @@ mcpx_tool_op :: proc(d: ^Daemon, fd: i32, obj: json.Object) {
 		else if len(command) > 0 do a.target = mcpx_command_line(command, args[:])
 		else if preset_key == WHATSAPP_PRESET_KEY || preset_key == TELEGRAM_PRESET_KEY do a.target = "Local companion device"
 		else if preset_key == IMESSAGE_PRESET_KEY do a.target = "Messages on this Mac"
+		else if preset_key == OBSIDIAN_PRESET_KEY {
+			vp := obsidian_vault_path_from_args(args[:])
+			a.target = len(vp) > 0 ? vp : "Local Obsidian vault"
+		}
 		a.auth = auth
 
 	case "update", "remove", "sign_in":
@@ -515,6 +562,11 @@ mcpx_answer_op :: proc(d: ^Daemon, client_fd: i32, obj: json.Object) {
 	if a.tg_gate != nil {
 		allow := json_obj_bool(obj, "allow")
 		tg_gate_finish(a.tg_gate, allow, allow ? "" : "Cancelled by the user.")
+		return
+	}
+	if a.obs_gate != nil {
+		allow := json_obj_bool(obj, "allow")
+		obs_gate_finish(a.obs_gate, allow, allow ? "" : "Cancelled by the user.")
 		return
 	}
 	if !json_obj_bool(obj, "allow") {
@@ -882,119 +934,161 @@ first :: proc() -> ^Mcpx_Ask_Item {
 mcpx_ask_open :: proc() -> bool {return current() != nil}
 
 Mcpx_Ask_Str :: enum {
-	Add, Remove, Rename, Turn_On, Turn_Off, Wa_Msg, Wa_File, Wa_React, Im_Msg, Im_File, Tg_Msg, Tg_File, Tg_React, Runs, From, From_Agent, Allow, Deny, Send, Cancel,
+	Add, Remove, Rename, Turn_On, Turn_Off, Wa_Msg, Wa_File, Wa_React, Im_Msg, Im_File, Tg_Msg, Tg_File, Tg_React,
+	Obs_Create, Obs_Overwrite, Obs_Append, Obs_Patch, Obs_Delete, Obs_Delete_Perm,
+	Runs, From, From_Agent, Allow, Deny, Send, Write, Delete, Cancel,
 }
 
 MCPX_ASK_STRINGS := [Locale][Mcpx_Ask_Str]string{
 	.EN = {
-		.Add        = "Add the MCP server \"%s\"?",
-		.Remove     = "Remove the MCP server \"%s\"?",
-		.Rename     = "Rename \"%s\" to \"%s\"?",
-		.Turn_On    = "Turn on \"%s\"?",
-		.Turn_Off   = "Turn off \"%s\"?",
-		.Wa_Msg     = "Send WhatsApp message to \"%s\"?",
-		.Wa_File    = "Send WhatsApp file to \"%s\"?",
-		.Wa_React   = "React on WhatsApp in \"%s\"?",
-		.Im_Msg     = "Send iMessage to \"%s\"?",
-		.Im_File    = "Send file via iMessage to \"%s\"?",
-		.Tg_Msg     = "Send Telegram message to \"%s\"?",
-		.Tg_File    = "Send Telegram file to \"%s\"?",
-		.Tg_React   = "React on Telegram in \"%s\"?",
-		.Runs       = "Runs this command on this computer:",
-		.From       = "Asked in \"%s\"",
-		.From_Agent = "Asked by an agent",
-		.Allow      = "Allow",
-		.Deny       = "Deny",
-		.Send       = "Send",
-		.Cancel     = "Cancel",
+		.Add             = "Add the MCP server \"%s\"?",
+		.Remove          = "Remove the MCP server \"%s\"?",
+		.Rename          = "Rename \"%s\" to \"%s\"?",
+		.Turn_On         = "Turn on \"%s\"?",
+		.Turn_Off        = "Turn off \"%s\"?",
+		.Wa_Msg          = "Send WhatsApp message to \"%s\"?",
+		.Wa_File         = "Send WhatsApp file to \"%s\"?",
+		.Wa_React        = "React on WhatsApp in \"%s\"?",
+		.Im_Msg          = "Send iMessage to \"%s\"?",
+		.Im_File         = "Send file via iMessage to \"%s\"?",
+		.Tg_Msg          = "Send Telegram message to \"%s\"?",
+		.Tg_File         = "Send Telegram file to \"%s\"?",
+		.Tg_React        = "React on Telegram in \"%s\"?",
+		.Obs_Create      = "Create Obsidian note \"%s\"?",
+		.Obs_Overwrite   = "Overwrite Obsidian note \"%s\"?",
+		.Obs_Append      = "Append to Obsidian note \"%s\"?",
+		.Obs_Patch       = "Edit Obsidian note \"%s\"?",
+		.Obs_Delete      = "Move Obsidian note \"%s\" to trash?",
+		.Obs_Delete_Perm = "Permanently delete Obsidian note \"%s\"?",
+		.Runs            = "Runs this command on this computer:",
+		.From            = "Asked in \"%s\"",
+		.From_Agent      = "Asked by an agent",
+		.Allow           = "Allow",
+		.Deny            = "Deny",
+		.Send            = "Send",
+		.Write           = "Write",
+		.Delete          = "Delete",
+		.Cancel          = "Cancel",
 	},
 	.ES = {
-		.Add        = "¿Añadir el servidor MCP \"%s\"?",
-		.Remove     = "¿Quitar el servidor MCP \"%s\"?",
-		.Rename     = "¿Renombrar \"%s\" a \"%s\"?",
-		.Turn_On    = "¿Activar \"%s\"?",
-		.Turn_Off   = "¿Desactivar \"%s\"?",
-		.Wa_Msg     = "¿Enviar mensaje de WhatsApp a \"%s\"?",
-		.Wa_File    = "¿Enviar archivo por WhatsApp a \"%s\"?",
-		.Wa_React   = "¿Reaccionar en WhatsApp en \"%s\"?",
-		.Im_Msg     = "¿Enviar iMessage a \"%s\"?",
-		.Im_File    = "¿Enviar archivo por iMessage a \"%s\"?",
-		.Tg_Msg     = "¿Enviar mensaje de Telegram a \"%s\"?",
-		.Tg_File    = "¿Enviar archivo por Telegram a \"%s\"?",
-		.Tg_React   = "¿Reaccionar en Telegram en \"%s\"?",
-		.Runs       = "Ejecuta este comando en este equipo:",
-		.From       = "Pedido en \"%s\"",
-		.From_Agent = "Lo pide un agente",
-		.Allow      = "Permitir",
-		.Deny       = "Denegar",
-		.Send       = "Enviar",
-		.Cancel     = "Cancelar",
+		.Add             = "¿Añadir el servidor MCP \"%s\"?",
+		.Remove          = "¿Quitar el servidor MCP \"%s\"?",
+		.Rename          = "¿Renombrar \"%s\" a \"%s\"?",
+		.Turn_On         = "¿Activar \"%s\"?",
+		.Turn_Off        = "¿Desactivar \"%s\"?",
+		.Wa_Msg          = "¿Enviar mensaje de WhatsApp a \"%s\"?",
+		.Wa_File         = "¿Enviar archivo por WhatsApp a \"%s\"?",
+		.Wa_React        = "¿Reaccionar en WhatsApp en \"%s\"?",
+		.Im_Msg          = "¿Enviar iMessage a \"%s\"?",
+		.Im_File         = "¿Enviar archivo por iMessage a \"%s\"?",
+		.Tg_Msg          = "¿Enviar mensaje de Telegram a \"%s\"?",
+		.Tg_File         = "¿Enviar archivo por Telegram a \"%s\"?",
+		.Tg_React        = "¿Reaccionar en Telegram en \"%s\"?",
+		.Obs_Create      = "¿Crear la nota de Obsidian \"%s\"?",
+		.Obs_Overwrite   = "¿Sobrescribir la nota de Obsidian \"%s\"?",
+		.Obs_Append      = "¿Añadir a la nota de Obsidian \"%s\"?",
+		.Obs_Patch       = "¿Editar la nota de Obsidian \"%s\"?",
+		.Obs_Delete      = "¿Mover la nota de Obsidian \"%s\" a la papelera?",
+		.Obs_Delete_Perm = "¿Eliminar permanentemente la nota de Obsidian \"%s\"?",
+		.Runs            = "Ejecuta este comando en este equipo:",
+		.From            = "Pedido en \"%s\"",
+		.From_Agent      = "Lo pide un agente",
+		.Allow           = "Permitir",
+		.Deny            = "Denegar",
+		.Send            = "Enviar",
+		.Write           = "Escribir",
+		.Delete          = "Eliminar",
+		.Cancel          = "Cancelar",
 	},
 	.ZH = {
-		.Add        = "添加 MCP 服务器“%s”？",
-		.Remove     = "移除 MCP 服务器“%s”？",
-		.Rename     = "将“%s”重命名为“%s”？",
-		.Turn_On    = "开启“%s”？",
-		.Turn_Off   = "关闭“%s”？",
-		.Wa_Msg     = "发送 WhatsApp 消息给“%s”？",
-		.Wa_File    = "发送 WhatsApp 文件给“%s”？",
-		.Wa_React   = "在 WhatsApp“%s”中添加表情回应？",
-		.Im_Msg     = "发送 iMessage 给“%s”？",
-		.Im_File    = "通过 iMessage 发送文件给“%s”？",
-		.Tg_Msg     = "发送 Telegram 消息给“%s”？",
-		.Tg_File    = "发送 Telegram 文件给“%s”？",
-		.Tg_React   = "在 Telegram“%s”中添加表情回应？",
-		.Runs       = "将在这台电脑上运行此命令：",
-		.From       = "来自“%s”",
-		.From_Agent = "由一个智能体请求",
-		.Allow      = "允许",
-		.Deny       = "拒绝",
-		.Send       = "发送",
-		.Cancel     = "取消",
+		.Add             = "添加 MCP 服务器“%s”？",
+		.Remove          = "移除 MCP 服务器“%s”？",
+		.Rename          = "将“%s”重命名为“%s”？",
+		.Turn_On         = "开启“%s”？",
+		.Turn_Off        = "关闭“%s”？",
+		.Wa_Msg          = "发送 WhatsApp 消息给“%s”？",
+		.Wa_File         = "发送 WhatsApp 文件给“%s”？",
+		.Wa_React        = "在 WhatsApp“%s”中添加表情回应？",
+		.Im_Msg          = "发送 iMessage 给“%s”？",
+		.Im_File         = "通过 iMessage 发送文件给“%s”？",
+		.Tg_Msg          = "发送 Telegram 消息给“%s”？",
+		.Tg_File         = "发送 Telegram 文件给“%s”？",
+		.Tg_React        = "在 Telegram“%s”中添加表情回应？",
+		.Obs_Create      = "创建 Obsidian 笔记“%s”？",
+		.Obs_Overwrite   = "覆盖 Obsidian 笔记“%s”？",
+		.Obs_Append      = "追加内容到 Obsidian 笔记“%s”？",
+		.Obs_Patch       = "修改 Obsidian 笔记“%s”？",
+		.Obs_Delete      = "将 Obsidian 笔记“%s”移至废纸篓？",
+		.Obs_Delete_Perm = "永久删除 Obsidian 笔记“%s”？",
+		.Runs            = "将在这台电脑上运行此命令：",
+		.From            = "来自“%s”",
+		.From_Agent      = "由一个智能体请求",
+		.Allow           = "允许",
+		.Deny            = "拒绝",
+		.Send            = "发送",
+		.Write           = "写入",
+		.Delete          = "删除",
+		.Cancel          = "取消",
 	},
 	.JA = {
-		.Add        = "MCP サーバー「%s」を追加しますか？",
-		.Remove     = "MCP サーバー「%s」を削除しますか？",
-		.Rename     = "「%s」の名前を「%s」に変更しますか？",
-		.Turn_On    = "「%s」をオンにしますか？",
-		.Turn_Off   = "「%s」をオフにしますか？",
-		.Wa_Msg     = "「%s」に WhatsApp メッセージを送信しますか？",
-		.Wa_File    = "「%s」に WhatsApp ファイルを送信しますか？",
-		.Wa_React   = "WhatsApp「%s」にリアクションしますか？",
-		.Im_Msg     = "「%s」に iMessage を送信しますか？",
-		.Im_File    = "「%s」に iMessage でファイルを送信しますか？",
-		.Tg_Msg     = "「%s」に Telegram メッセージを送信しますか？",
-		.Tg_File    = "「%s」に Telegram ファイルを送信しますか？",
-		.Tg_React   = "Telegram「%s」にリアクションしますか？",
-		.Runs       = "このコンピュータで次のコマンドを実行します：",
-		.From       = "「%s」からのリクエスト",
-		.From_Agent = "エージェントからのリクエスト",
-		.Allow      = "許可",
-		.Deny       = "拒否",
-		.Send       = "送信",
-		.Cancel     = "キャンセル",
+		.Add             = "MCP サーバー「%s」を追加しますか？",
+		.Remove          = "MCP サーバー「%s」を削除しますか？",
+		.Rename          = "「%s」の名前を「%s」に変更しますか？",
+		.Turn_On         = "「%s」をオンにしますか？",
+		.Turn_Off        = "「%s」をオフにしますか？",
+		.Wa_Msg          = "「%s」に WhatsApp メッセージを送信しますか？",
+		.Wa_File         = "「%s」に WhatsApp ファイルを送信しますか？",
+		.Wa_React        = "WhatsApp「%s」にリアクションしますか？",
+		.Im_Msg          = "「%s」に iMessage を送信しますか？",
+		.Im_File         = "「%s」に iMessage でファイルを送信しますか？",
+		.Tg_Msg          = "「%s」に Telegram メッセージを送信しますか？",
+		.Tg_File         = "「%s」に Telegram ファイルを送信しますか？",
+		.Tg_React        = "Telegram「%s」にリアクションしますか？",
+		.Obs_Create      = "Obsidian ノート「%s」を作成しますか？",
+		.Obs_Overwrite   = "Obsidian ノート「%s」を上書きしますか？",
+		.Obs_Append      = "Obsidian ノート「%s」に追記しますか？",
+		.Obs_Patch       = "Obsidian ノート「%s」を編集しますか？",
+		.Obs_Delete      = "Obsidian ノート「%s」をゴミ箱に移動しますか？",
+		.Obs_Delete_Perm = "Obsidian ノート「%s」を完全に削除しますか？",
+		.Runs            = "このコンピュータで次のコマンドを実行します：",
+		.From            = "「%s」からのリクエスト",
+		.From_Agent      = "エージェントからのリクエスト",
+		.Allow           = "許可",
+		.Deny            = "拒否",
+		.Send            = "送信",
+		.Write           = "書き込む",
+		.Delete          = "削除",
+		.Cancel          = "キャンセル",
 	},
 	.KO = {
-		.Add        = "\"%s\" MCP 서버를 추가할까요?",
-		.Remove     = "\"%s\" MCP 서버를 제거할까요?",
-		.Rename     = "\"%s\" 이름을 \"%s\"(으)로 변경할까요?",
-		.Turn_On    = "\"%s\" 서버를 켤까요?",
-		.Turn_Off   = "\"%s\" 서버를 끌까요?",
-		.Wa_Msg     = "\"%s\"에게 WhatsApp 메시지를 보낼까요?",
-		.Wa_File    = "\"%s\"에게 WhatsApp 파일을 보낼까요?",
-		.Wa_React   = "WhatsApp \"%s\"에 반응을 남길까요?",
-		.Im_Msg     = "\"%s\"에게 iMessage를 보낼까요?",
-		.Im_File    = "\"%s\"에게 iMessage로 파일을 보낼까요?",
-		.Tg_Msg     = "\"%s\"에게 Telegram 메시지를 보낼까요?",
-		.Tg_File    = "\"%s\"에게 Telegram 파일을 보낼까요?",
-		.Tg_React   = "Telegram \"%s\"에 반응을 남길까요?",
-		.Runs       = "이 컴퓨터에서 다음 명령을 실행합니다:",
-		.From       = "\"%s\"에서 요청함",
-		.From_Agent = "에이전트가 요청함",
-		.Allow      = "허용",
-		.Deny       = "거부",
-		.Send       = "보내기",
-		.Cancel     = "취소",
+		.Add             = "\"%s\" MCP 서버를 추가할까요?",
+		.Remove          = "\"%s\" MCP 서버를 제거할까요?",
+		.Rename          = "\"%s\" 이름을 \"%s\"(으)로 변경할까요?",
+		.Turn_On         = "\"%s\" 서버를 켤까요?",
+		.Turn_Off        = "\"%s\" 서버를 끌까요?",
+		.Wa_Msg          = "\"%s\"에게 WhatsApp 메시지를 보낼까요?",
+		.Wa_File         = "\"%s\"에게 WhatsApp 파일을 보낼까요?",
+		.Wa_React        = "WhatsApp \"%s\"에 반응을 남길까요?",
+		.Im_Msg          = "\"%s\"에게 iMessage를 보낼까요?",
+		.Im_File         = "\"%s\"에게 iMessage로 파일을 보낼까요?",
+		.Tg_Msg          = "\"%s\"에게 Telegram 메시지를 보낼까요?",
+		.Tg_File         = "\"%s\"에게 Telegram 파일을 보낼까요?",
+		.Tg_React        = "Telegram \"%s\"에 반응을 남길까요?",
+		.Obs_Create      = "Obsidian 노트 \"%s\"을(를) 만들까요?",
+		.Obs_Overwrite   = "Obsidian 노트 \"%s\"을(를) 덮어쓸까요?",
+		.Obs_Append      = "Obsidian 노트 \"%s\"에 추가할까요?",
+		.Obs_Patch       = "Obsidian 노트 \"%s\"을(를) 수정할까요?",
+		.Obs_Delete      = "Obsidian 노트 \"%s\"을(를) 휴지통으로 옮길까요?",
+		.Obs_Delete_Perm = "Obsidian 노트 \"%s\"을(를) 영구 삭제할까요?",
+		.Runs            = "이 컴퓨터에서 다음 명령을 실행합니다:",
+		.From            = "\"%s\"에서 요청함",
+		.From_Agent      = "에이전트가 요청함",
+		.Allow           = "허용",
+		.Deny            = "거부",
+		.Send            = "보내기",
+		.Write           = "쓰기",
+		.Delete          = "삭제",
+		.Cancel          = "취소",
 	},
 }
 
@@ -1021,6 +1115,15 @@ mcpx_ask_title :: proc(loc: Locale, a: ^Mcpx_Ask_Item) -> string {
 		case "reaction": return fmt.tprintf(t[.Tg_React], a.name)
 		}
 		return fmt.tprintf(t[.Tg_Msg], a.name)
+	case "obsidian_write":
+		switch a.to {
+		case "overwrite":        return fmt.tprintf(t[.Obs_Overwrite], a.name)
+		case "append":           return fmt.tprintf(t[.Obs_Append], a.name)
+		case "patch":            return fmt.tprintf(t[.Obs_Patch], a.name)
+		case "delete":           return fmt.tprintf(t[.Obs_Delete], a.name)
+		case "delete_permanent": return fmt.tprintf(t[.Obs_Delete_Perm], a.name)
+		}
+		return fmt.tprintf(t[.Obs_Create], a.name)
 	}
 	return a.name
 }
@@ -1093,8 +1196,15 @@ mcpx_ask_draw :: proc(dl: ^Draw_List, app: ^App_State, th: ^Theme, width, height
 	skin_draw_alert_line(dl, from, Rect{x, y, tw, 18}, 12.5, th.text_muted, .Regular, th)
 
 	is_send := a.kind == "whatsapp_send" || a.kind == "imessage_send" || a.kind == "telegram_send"
-	ok_lbl := is_send ? t[.Send] : t[.Allow]
-	no_lbl := is_send ? t[.Cancel] : t[.Deny]
+	ok_lbl := t[.Allow]
+	no_lbl := t[.Deny]
+	if is_send {
+		ok_lbl = t[.Send]
+		no_lbl = t[.Cancel]
+	} else if a.kind == "obsidian_write" {
+		ok_lbl = (a.to == "delete" || a.to == "delete_permanent") ? t[.Delete] : t[.Write]
+		no_lbl = t[.Cancel]
+	}
 	u.deny_r, u.allow_r = skin_alert_buttons(r, no_lbl, ok_lbl, th)
 	skin_draw_dialog_footer(dl, r, u.allow_r.y - 11, th)
 	draw_ff_button(dl, u.deny_r, no_lbl, .Outline, th, .Compact, rect_contains(u.deny_r, mx, my), false, false)
@@ -1143,7 +1253,7 @@ mcpx_ask_notify_ident :: proc(ask_id: string) -> string {
 }
 
 Mcpx_Notify_Str :: enum {
-	Add, Remove, Rename, Turn_On, Turn_Off, Wa_Send, Im_Send, Tg_Send, Rename_Body, Someone,
+	Add, Remove, Rename, Turn_On, Turn_Off, Wa_Send, Im_Send, Tg_Send, Obs_Write, Obs_Delete, Rename_Body, Someone,
 }
 
 MCPX_NOTIFY_STRINGS := [Locale][Mcpx_Notify_Str]string{
@@ -1156,6 +1266,8 @@ MCPX_NOTIFY_STRINGS := [Locale][Mcpx_Notify_Str]string{
 		.Wa_Send     = "%s wants to send on WhatsApp",
 		.Im_Send     = "%s wants to send an iMessage",
 		.Tg_Send     = "%s wants to send on Telegram",
+		.Obs_Write   = "%s wants to edit an Obsidian note",
+		.Obs_Delete  = "%s wants to delete an Obsidian note",
 		.Rename_Body = "\"%s\" to \"%s\"",
 		.Someone     = "An agent",
 	},
@@ -1168,6 +1280,8 @@ MCPX_NOTIFY_STRINGS := [Locale][Mcpx_Notify_Str]string{
 		.Wa_Send     = "%s quiere enviar por WhatsApp",
 		.Im_Send     = "%s quiere enviar un iMessage",
 		.Tg_Send     = "%s quiere enviar por Telegram",
+		.Obs_Write   = "%s quiere editar una nota de Obsidian",
+		.Obs_Delete  = "%s quiere eliminar una nota de Obsidian",
 		.Rename_Body = "\"%s\" a \"%s\"",
 		.Someone     = "Un agente",
 	},
@@ -1180,6 +1294,8 @@ MCPX_NOTIFY_STRINGS := [Locale][Mcpx_Notify_Str]string{
 		.Wa_Send     = "%s 想发送 WhatsApp 消息",
 		.Im_Send     = "%s 想发送 iMessage",
 		.Tg_Send     = "%s 想发送 Telegram 消息",
+		.Obs_Write   = "%s 想编辑 Obsidian 笔记",
+		.Obs_Delete  = "%s 想删除 Obsidian 笔记",
 		.Rename_Body = "“%s”改为“%s”",
 		.Someone     = "一个智能体",
 	},
@@ -1192,6 +1308,8 @@ MCPX_NOTIFY_STRINGS := [Locale][Mcpx_Notify_Str]string{
 		.Wa_Send     = "%s が WhatsApp で送信しようとしています",
 		.Im_Send     = "%s が iMessage を送信しようとしています",
 		.Tg_Send     = "%s が Telegram で送信しようとしています",
+		.Obs_Write   = "%s が Obsidian ノートを編集しようとしています",
+		.Obs_Delete  = "%s が Obsidian ノートを削除しようとしています",
 		.Rename_Body = "「%s」から「%s」へ",
 		.Someone     = "エージェント",
 	},
@@ -1204,6 +1322,8 @@ MCPX_NOTIFY_STRINGS := [Locale][Mcpx_Notify_Str]string{
 		.Wa_Send     = "%s에서 WhatsApp으로 전송하려고 합니다",
 		.Im_Send     = "%s에서 iMessage를 보내려고 합니다",
 		.Tg_Send     = "%s에서 Telegram으로 전송하려고 합니다",
+		.Obs_Write   = "%s에서 Obsidian 노트를 편집하려고 합니다",
+		.Obs_Delete  = "%s에서 Obsidian 노트를 삭제하려고 합니다",
 		.Rename_Body = "\"%s\" → \"%s\"",
 		.Someone     = "에이전트",
 	},
@@ -1215,13 +1335,14 @@ mcpx_ask_notify_text :: proc(loc: Locale, agent: string, a: ^Mcpx_Ask_Item) -> (
 	who := len(agent) > 0 ? agent : t[.Someone]
 	k := Mcpx_Notify_Str.Add
 	switch a.kind {
-	case "remove":        k = .Remove
-	case "rename":        k = .Rename
-	case "turn_on":       k = .Turn_On
-	case "turn_off":      k = .Turn_Off
-	case "whatsapp_send": k = .Wa_Send
-	case "imessage_send": k = .Im_Send
-	case "telegram_send": k = .Tg_Send
+	case "remove":         k = .Remove
+	case "rename":         k = .Rename
+	case "turn_on":        k = .Turn_On
+	case "turn_off":       k = .Turn_Off
+	case "whatsapp_send":  k = .Wa_Send
+	case "imessage_send":  k = .Im_Send
+	case "telegram_send":  k = .Tg_Send
+	case "obsidian_write": k = (a.to == "delete" || a.to == "delete_permanent") ? .Obs_Delete : .Obs_Write
 	}
 	title = fmt.tprintf(t[k], who)
 	body = a.kind == "rename" ? fmt.tprintf(t[.Rename_Body], a.name, a.to) : a.name

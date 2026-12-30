@@ -172,6 +172,12 @@ mcpx_up_stdio_emit_events :: proc(up: ^Mcpx_Up) -> (running: bool, emit_events: 
 	return up.kind == .Stdio && up.pid > 0, up.emit_events
 }
 
+mcpx_up_emit_events :: proc(up: ^Mcpx_Up) -> (emit: bool, busy: bool) {
+	if up == nil do return false, false
+	sync.mutex_guard(&up.mu)
+	return up.emit_events, up.busy > 0
+}
+
 // Forgets the connection: the next request starts a new one. A local server is stopped.
 mcpx_up_reset :: proc(up: ^Mcpx_Up, keep_status := false) {
 	context.allocator = runtime.heap_allocator() // shared with other threads: one allocator for all of it
@@ -281,6 +287,8 @@ mcpx_up_incoming :: proc(up: ^Mcpx_Up, msg: string, want: i64 = -1, reply_fn: pr
 		if p := mcpx_raw(obj, "params"); len(p) > 0 do imessage_enqueue_incoming_event(up.id, p)
 	} else if method == "notifications/diri/telegram_event" {
 		if p := mcpx_raw(obj, "params"); len(p) > 0 do telegram_enqueue_incoming_event(up.id, p)
+	} else if method == "notifications/diri/obsidian_event" {
+		if p := mcpx_raw(obj, "params"); len(p) > 0 do obsidian_enqueue_incoming_event(up.id, p)
 	}
 	return false
 }
@@ -813,6 +821,16 @@ stdio_start :: proc(up: ^Mcpx_Up, srv: ^Mcpx_Server) -> (Mcpx_Err, string) {
 		emit_events = telegram_has_active_events()
 		append(&cmd, bin, "mcp", "--data-dir", telegram_data_dir(base_dir, srv.id, context.temp_allocator))
 		if emit_events do append(&cmd, "--emit-events")
+	} else if obsidian_is_preset_server(srv) {
+		vault := obsidian_vault_path_from_args(srv.args[:], context.temp_allocator)
+		if len(vault) == 0 || !obsidian_vault_valid(vault) {
+			return .Connect, "Choose an Obsidian vault folder in Settings > MCP servers."
+		}
+		bin, ok := obsidian_helper_path(context.temp_allocator)
+		if !ok do return .Connect, "Obsidian helper binary is not installed in this build."
+		emit_events = obsidian_has_active_events()
+		append(&cmd, bin, "mcp", "--vault", vault)
+		if emit_events do append(&cmd, "--emit-events")
 	} else {
 		resolved_cmd: string
 		resolved_cmd, enriched_path = mcpx_stdio_path_and_cmd(srv.command, home, cur_path)
@@ -913,6 +931,9 @@ mcpx_up_stop_idle :: proc(up: ^Mcpx_Up, now: i64) -> i64 {
 	}
 	if telegram_has_active_events() {
 		if srv, ok := mcpx_server_snapshot(up.id); ok && telegram_is_preset_server(&srv) do return MCPX_IDLE_MS
+	}
+	if obsidian_has_active_events() {
+		if srv, ok := mcpx_server_snapshot(up.id); ok && obsidian_is_preset_server(&srv) do return MCPX_IDLE_MS
 	}
 	if due > 0 do return due
 	mcpx_up_reset(up)
