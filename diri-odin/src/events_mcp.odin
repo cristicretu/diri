@@ -826,6 +826,14 @@ evr_write_source_reply :: proc(d: ^Daemon, s: ^Event_Source, generated_secret :=
 		} else {
 			next = "Source is active."
 		}
+	case .WhatsApp:
+		if _, paired := whatsapp_find_paired_server_id(); !paired {
+			next = "Pair WhatsApp under Settings > MCP servers (scan QR in WhatsApp > Linked Devices), then create a route with diri_create_route."
+		} else if !has_route {
+			next = "Create a route with diri_create_route (e.g. event=message.dm or message.group)."
+		} else {
+			next = "Source is active via the paired WhatsApp MCP server."
+		}
 	}
 	strings.write_string(&sb, `,"next":`)
 	json_write_str(&sb, next)
@@ -901,7 +909,7 @@ evr_op_connect :: proc(d: ^Daemon, o: json.Object) -> string {
 		}
 		interval_secs = clamp(json_obj_int(o, "interval_secs", 60), 5, 86400)
 
-	case .Slack, .GitHub, .Linear, .Sentry, .Vercel, .Webhook:
+	case .Slack, .WhatsApp, .GitHub, .Linear, .Sentry, .Vercel, .Webhook:
 		// All fields already validated above.
 	}
 

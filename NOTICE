@@ -187,3 +187,21 @@ docs/third-party/quickjs-ng.txt and `diri-odin/src/vendor/quickjs/LICENSE`.
 
 Diri Odin embeds QuickJS-NG (without `quickjs-libc`) in
 `diri-odin/src/vendor/quickjs/` to run plugin tabs in sandboxed processes.
+
+whatsmeow (https://github.com/tulir/whatsmeow)
+----------------------------------------------
+Licensed under the Mozilla Public License, Version 2.0 (MPL-2.0). The full text
+is in docs/third-party/MPL-2.0.txt.
+
+Diri Odin's local WhatsApp companion-device MCP helper (`diri-odin/whatsapp/`,
+bundled as `diri-whatsapp`) imports `go.mau.fi/whatsmeow` unmodified to speak
+WhatsApp's end-to-end encrypted multi-device protocol directly from the user's
+machine.
+
+modernc.org/sqlite (https://gitlab.com/cznic/sqlite)
+----------------------------------------------------
+Licensed under the BSD 3-Clause License. The full text is in
+docs/third-party/modernc-sqlite-BSD-3-Clause.txt.
+
+Used by `diri-odin/whatsapp/` for local-only SQLite FTS5 message caching and
+session storage without requiring CGo.

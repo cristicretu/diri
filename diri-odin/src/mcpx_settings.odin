@@ -41,6 +41,12 @@ Mcpx_Ui :: struct {
 	compact_auto:   bool,
 	total_tools:    int,
 	notice:         string,
+	qr_server:      string,
+	qr_status:      string,
+	qr_code:        string,
+	qr_last:        [512]u8,
+	qr_last_n:      int,
+	qr_img:         Phone_Qr,
 	// After adding: the next event's new row signs in (a service with its own sign-in) or connects once.
 	after_add:   bool,
 	count_added: int, // rows before the add
@@ -65,6 +71,7 @@ Mcpx_Page :: struct {
 	add_menu_r:  Rect,
 	add_item_r:  [12]Rect, // presets, then Other…
 	add_items:   int,
+	qr_cancel_r: Rect,
 	// "Other…" form: 0 name, 1 URL or command, 2 key / environment; 3 is the row being renamed
 	form_open:   bool,
 	form_preset: string, // "github": the form adds that preset with its token
@@ -140,6 +147,9 @@ Mcpx_Str :: enum u8 {
 	Compact_Auto,
 	Import_N,
 	And,
+	Qr_Scan,
+	Qr_Note,
+	Qr_Starting,
 }
 
 MCPX_STRINGS := [Locale][Mcpx_Str]string{
@@ -182,6 +192,9 @@ MCPX_STRINGS := [Locale][Mcpx_Str]string{
 		.Compact_Auto  = "On automatically for %d tools",
 		.Import_N      = "Import %d from %s",
 		.And           = " and ",
+		.Qr_Scan       = "Open WhatsApp on your phone, go to Linked Devices, and scan this code.",
+		.Qr_Note       = "Stays local on this computer. Avoid bulk messaging.",
+		.Qr_Starting   = "Preparing QR code…",
 	},
 	.ES = {
 		.Title         = "Servidores MCP",
@@ -222,6 +235,9 @@ MCPX_STRINGS := [Locale][Mcpx_Str]string{
 		.Compact_Auto  = "Activado automáticamente para %d herramientas",
 		.Import_N      = "Importar %d de %s",
 		.And           = " y ",
+		.Qr_Scan       = "Abre WhatsApp en tu teléfono, ve a Dispositivos vinculados y escanea este código.",
+		.Qr_Note       = "Permanece local en este equipo. Evita envíos masivos.",
+		.Qr_Starting   = "Preparando código QR…",
 	},
 	.ZH = {
 		.Title         = "MCP 服务器",
@@ -262,6 +278,9 @@ MCPX_STRINGS := [Locale][Mcpx_Str]string{
 		.Compact_Auto  = "已为 %d 个工具自动开启",
 		.Import_N      = "导入 %d 个（来自 %s）",
 		.And           = "和",
+		.Qr_Scan       = "在手机上打开 WhatsApp，前往“已关联的设备”并扫描此二维码。",
+		.Qr_Note       = "仅保存在本机。请避免群发消息。",
+		.Qr_Starting   = "正在生成二维码…",
 	},
 	.JA = {
 		.Title           = "MCP サーバー",
@@ -302,6 +321,9 @@ MCPX_STRINGS := [Locale][Mcpx_Str]string{
 		.Compact_Auto    = "%d 個のツールのため自動的にオン",
 		.Import_N        = "%d 件を読み込む（%s）",
 		.And             = "と",
+		.Qr_Scan         = "スマートフォンで WhatsApp を開き、「リンク済みのデバイス」からこのコードをスキャンしてください。",
+		.Qr_Note         = "このコンピュータ内にのみ保存されます。一斉送信は避けてください。",
+		.Qr_Starting     = "QR コードを準備中…",
 	},
 	.KO = {
 		.Title           = "MCP 서버",
@@ -342,6 +364,9 @@ MCPX_STRINGS := [Locale][Mcpx_Str]string{
 		.Compact_Auto    = "도구 %d개에 대해 자동으로 켜짐",
 		.Import_N        = "%d개 가져오기 (%s)",
 		.And             = " 및 ",
+		.Qr_Scan         = "휴대폰에서 WhatsApp을 열고 '연결된 기기'에서 이 코드를 스캔하세요.",
+		.Qr_Note         = "이 컴퓨터에만 로컬로 저장됩니다. 대량 발송은 피하세요.",
+		.Qr_Starting     = "QR 코드 준비 중…",
 	},
 }
 
@@ -392,6 +417,19 @@ mcpx_ui_parse :: proc(u: ^Mcpx_Ui, obj: json.Object) {
 	u.compact_auto = json_obj_bool(obj, "compact_auto")
 	u.total_tools = json_obj_int(obj, "total_tools", 0)
 	u.notice = strings.clone(json_obj_str(obj, "notice", ""), a)
+	u.qr_server, u.qr_status, u.qr_code = "", "", ""
+	if qo, ok := obj["qr"].(json.Object); ok {
+		u.qr_server = strings.clone(json_obj_str(qo, "server"), a)
+		u.qr_status = strings.clone(json_obj_str(qo, "status"), a)
+		u.qr_code = strings.clone(json_obj_str(qo, "code"), a)
+	}
+	if len(u.qr_code) == 0 {
+		u.qr_last_n = 0
+		u.qr_img.side = 0
+	} else if u.qr_code != string(u.qr_last[:u.qr_last_n]) {
+		u.qr_last_n = copy(u.qr_last[:], u.qr_code)
+		phone_qr_make(&u.qr_img, u.qr_code)
+	}
 	arr, _ := obj["servers"].(json.Array)
 	for v in arr {
 		o, ok := v.(json.Object)
@@ -440,8 +478,9 @@ mcpx_ui_parse_imports :: proc(u: ^Mcpx_Ui, obj: json.Object) {
 
 // ── Words ────────────────────────────────────────────────────────────────────
 
-// A service that signs in in the browser and has no login yet.
+// A service that signs in in the browser or with a QR code and has no login yet.
 mcpx_ui_offers_sign_in :: proc(s: ^Mcpx_Ui_Server) -> bool {
+	if s.auth == "qr" do return !s.signed_in && s.status != "ready"
 	if s.auth == "headers" || s.signed_in || len(s.url) == 0 do return false
 	if s.status == "sign_in" do return true
 	return s.auth == "oauth" && s.status != "ready"
@@ -742,6 +781,44 @@ draw_form :: proc(dl: ^Draw_List, loc: Locale, x, y, w: f32, th: ^Theme, mx, my:
 	return cr.y + cr.h + 18
 }
 
+@(private = "file")
+draw_qr_pair :: proc(dl: ^Draw_List, loc: Locale, u: ^Mcpx_Ui, x, y, w: f32, th: ^Theme, mx, my: f32, live: bool) -> f32 {
+	p := &g_mcpx_page
+	q := &u.qr_img
+	side := f32(0)
+	if q.side > 0 {
+		m := max(f32(2), f32(int(180 / f32(q.side + 8))))
+		side = m * f32(q.side + 8)
+		draw_rect(dl, Rect{x, y, side, side}, Color{1, 1, 1, 1}, 10)
+		for r in 0 ..< q.side do for c := 0; c < q.side; {
+			if q.mods[r * q.side + c] == 0 {
+				c += 1
+				continue
+			}
+			n := 1
+			for c + n < q.side && q.mods[r * q.side + c + n] != 0 do n += 1
+			draw_rect(dl, Rect{x + f32(c + 4) * m, y + f32(r + 4) * m, f32(n) * m, m}, Color{0, 0, 0, 1})
+			c += n
+		}
+	}
+	tx := side > 0 ? x + side + 22 : x
+	tw := max(160.0, w - (tx - x))
+	ty := y + 4
+	if q.side > 0 {
+		ty += draw_text_wrapped(dl, mtr(loc, .Qr_Scan), tx, ty, tw, 13.0, 19.0, th.text, .Regular) + 6
+		ty += draw_text_wrapped(dl, mtr(loc, .Qr_Note), tx, ty, tw, 12.0, 17.0, th.text_muted, .Regular) + 12
+	} else {
+		ty += draw_text_wrapped(dl, mtr(loc, .Qr_Starting), tx, ty, tw, 13.0, 19.0, th.text_secondary, .Regular) + 12
+	}
+	cl := mtr(loc, .Cancel)
+	cr := Rect{tx, ty, measure_text(cl, 13.0, .Regular) + 28, 28}
+	draw_ff_button(dl, cr, cl, .Outline, th, .Compact, live && rect_contains(cr, mx, my), false, false)
+	p.qr_cancel_r = cr
+	bot := max(y + side, cr.y + cr.h) + 16
+	draw_rect(dl, Rect{x, bot - 8, w, 1}, th.border)
+	return bot + 4
+}
+
 mcpx_settings_draw :: proc(dl: ^Draw_List, app: ^App_State, pane: Rect, th: ^Theme, mx, my: f32, is_top: bool, dt: f32) -> (anim: bool) {
 	p := &g_mcpx_page
 	u := &g_mcpx_ui
@@ -790,7 +867,9 @@ mcpx_settings_draw :: proc(dl: ^Draw_List, app: ^App_State, pane: Rect, th: ^The
 		y += 24
 	}
 
+	p.qr_cancel_r = {}
 	if p.form_open do y = draw_form(dl, loc, px, y, min(pw, 440), th, mx, my, live)
+	if len(u.qr_server) > 0 do y = draw_qr_pair(dl, loc, u, px, y, pw, th, mx, my, live)
 
 	ROW_H :: f32(50)
 	p.count = 0
@@ -820,7 +899,7 @@ mcpx_settings_draw :: proc(dl: ^Draw_List, app: ^App_State, pane: Rect, th: ^The
 		bx := more.x - 6
 		p.signin_r[i] = {}
 		p.turn_off_r[i] = {}
-		if s.enabled && mcpx_ui_offers_sign_in(&s) {
+		if s.enabled && mcpx_ui_offers_sign_in(&s) && s.id != u.qr_server {
 			sl := mtr(loc, .Sign_In)
 			sw2 := measure_text(sl, 13.5, .Regular) + 24
 			sr := Rect{bx - sw2, rr.y + 13, sw2, 24}
@@ -1077,6 +1156,10 @@ mcpx_settings_click :: proc(app: ^App_State, x, y: f32) -> bool {
 		mcpx_client_connect_all(c, true, mcpx_active_cwd(app))
 		return true
 	}
+	if hit(p.qr_cancel_r, x, y) {
+		_ = daemon_client_write_line(c, `{"op":"mcpx_signin_cancel"}`)
+		return true
+	}
 	if p.form_open {
 		for i in 0 ..< 3 do if hit(p.field_r[i], x, y) {
 			p.focus = i
@@ -1145,6 +1228,8 @@ mcpx_settings_escape :: proc(app: ^App_State) -> bool {
 	case p.menu_open:       p.menu_open = false
 	case p.rename_row >= 0: p.rename_row = -1; p.focus = p.form_open ? 0 : -1
 	case p.form_open:       form_close()
+	case len(g_mcpx_ui.qr_server) > 0:
+		_ = daemon_client_write_line(&app.client, `{"op":"mcpx_signin_cancel"}`)
 	case:                   return false
 	}
 	return true

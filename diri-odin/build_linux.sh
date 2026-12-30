@@ -53,6 +53,9 @@ if [[ "$test" == 1 ]]; then
 fi
 odin build src "$opt" "${debug[@]}" "$release" -define:DIRI_BUILD_TAG="$tag" -define:DEFAULT_TEMP_ALLOCATOR_BACKING_SIZE=262144 -out:"$out/diri-odin" -extra-linker-flags:"$libs"
 if [[ "$release" == *true ]]; then scripts/linux_symbols.sh "$out/diri-odin"; fi
+if command -v go >/dev/null 2>&1; then
+    whatsapp/build.sh
+fi
 ls -l "$out/diri-odin"
 
 # Keep test builds independent of the engine. Cache the bundled copy separately

@@ -53,7 +53,7 @@ Events_View_State :: struct {
 	copy_url_r:      Rect,
 	copied_timer:    f32,
 	sub_tab_rects:   [3]Rect,
-	preset_rects:    [9]Rect,
+	preset_rects:    [len(Event_Source_Kind)]Rect,
 	add_route_r:     Rect,
 	test_btn_rects:  [5]Rect,
 	src_rows:        [EVENTS_MAX_UI_ROWS]Events_Source_Row_Hit,
@@ -588,7 +588,7 @@ events_preset_build :: proc(preset_idx: int, daemon: ^Daemon_Client) -> (src: Ev
 			routing_mode    = .Shared_Thread,
 			approval_policy = .Review_Before_Send,
 		}
-	case: // Command
+	case 8: // Command
 		src = Event_Source{
 			name          = strings.clone("healthcheck"),
 			kind          = .Command,
@@ -602,6 +602,20 @@ events_preset_build :: proc(preset_idx: int, daemon: ^Daemon_Client) -> (src: Ev
 			source_name     = strings.clone("healthcheck"),
 			event_glob      = strings.clone("command.failed"),
 			routing_mode    = .Shared_Thread,
+			approval_policy = .Review_Before_Send,
+		}
+	case: // WhatsApp (9)
+		src = Event_Source{
+			name    = strings.clone("whatsapp"),
+			kind    = .WhatsApp,
+			enabled = true,
+		}
+		rt = Event_Route{
+			name            = strings.clone("WhatsApp messages"),
+			enabled         = true,
+			source_name     = strings.clone("whatsapp"),
+			event_glob      = strings.clone("message.dm"),
+			routing_mode    = .Thread_Keyed,
 			approval_policy = .Review_Before_Send,
 		}
 	}

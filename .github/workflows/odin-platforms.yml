@@ -55,6 +55,11 @@ jobs:
       - uses: ./.github/actions/odin
       - name: Build
         run: DIRI_ARCHS=arm64 ./build.sh --release
+      - name: WhatsApp helper tests
+        run: |
+          if command -v go >/dev/null 2>&1; then
+            (cd whatsapp && CGO_ENABLED=0 go test -v ./...)
+          fi
       - name: Perf budgets
         run: python3 scripts/bench/bg_perf.py --bin build/diri-odin --work "$RUNNER_TEMP/bg-perf" --cases startup,long_msgs,giant_reply,typing,idle,memory,vt --assert-budgets --ci
       - name: Daemon survives crashes, power cuts and races

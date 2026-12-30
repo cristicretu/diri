@@ -261,6 +261,8 @@ mcpx_up_incoming :: proc(up: ^Mcpx_Up, msg: string, want: i64 = -1, reply_fn: pr
 		replace_str(&up.tools, "")
 		sync.mutex_unlock(&up.mu)
 		mcpx_changed()
+	} else if method == "notifications/diri/whatsapp_event" {
+		if p := mcpx_raw(obj, "params"); len(p) > 0 do whatsapp_enqueue_incoming_event(up.id, p)
 	}
 	return false
 }
@@ -759,6 +761,26 @@ mcpx_stdio_path_and_cmd :: proc(command, home, cur_path: string, allocator := co
 
 @(private = "file")
 stdio_start :: proc(up: ^Mcpx_Up, srv: ^Mcpx_Server) -> (Mcpx_Err, string) {
+	home := os.get_env("HOME", context.temp_allocator)
+	cur_path := os.get_env("PATH", context.temp_allocator)
+	enriched_path := cur_path
+	cmd := make([dynamic]string, 0, len(srv.args) + 4, context.temp_allocator)
+	if whatsapp_is_preset_server(srv) {
+		sync.mutex_lock(&g_mcpx.mu)
+		base_dir := strings.clone(g_mcpx.dir, context.temp_allocator)
+		sync.mutex_unlock(&g_mcpx.mu)
+		if !whatsapp_is_paired(base_dir, srv.id) {
+			return .Sign_In, "Scan the QR code in Settings > MCP servers."
+		}
+		bin, ok := whatsapp_helper_path(context.temp_allocator)
+		if !ok do return .Connect, "WhatsApp helper binary is not installed in this build."
+		append(&cmd, bin, "mcp", "--data-dir", whatsapp_data_dir(base_dir, srv.id, context.temp_allocator), "--events")
+	} else {
+		resolved_cmd: string
+		resolved_cmd, enriched_path = mcpx_stdio_path_and_cmd(srv.command, home, cur_path)
+		append(&cmd, resolved_cmd)
+		for a in srv.args do append(&cmd, a)
+	}
 	in_r, in_w, e1 := os.pipe()
 	if e1 != nil do return .Connect, "Couldn't start the server."
 	out_r, out_w, e2 := os.pipe()
@@ -767,12 +789,6 @@ stdio_start :: proc(up: ^Mcpx_Up, srv: ^Mcpx_Server) -> (Mcpx_Err, string) {
 		os.close(in_w)
 		return .Connect, "Couldn't start the server."
 	}
-	home := os.get_env("HOME", context.temp_allocator)
-	cur_path := os.get_env("PATH", context.temp_allocator)
-	resolved_cmd, enriched_path := mcpx_stdio_path_and_cmd(srv.command, home, cur_path)
-	cmd := make([dynamic]string, 0, len(srv.args) + 1, context.temp_allocator)
-	append(&cmd, resolved_cmd)
-	for a in srv.args do append(&cmd, a)
 	env, _ := os.environ(context.temp_allocator)
 	full := make([dynamic]string, 0, len(env) + 8, context.temp_allocator)
 	extra := mcpx_server_env(srv.id)
@@ -842,6 +858,9 @@ mcpx_up_stop_idle :: proc(up: ^Mcpx_Up, now: i64) -> i64 {
 	busy := up.busy > 0
 	sync.mutex_unlock(&up.mu)
 	if !local || busy do return local ? MCPX_IDLE_MS : -1
+	if whatsapp_has_active_events() {
+		if srv, ok := mcpx_server_snapshot(up.id); ok && whatsapp_is_preset_server(&srv) do return MCPX_IDLE_MS
+	}
 	if due > 0 do return due
 	mcpx_up_reset(up)
 	return -1

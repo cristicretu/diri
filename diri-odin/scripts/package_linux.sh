@@ -68,6 +68,10 @@ install -m 0644 "${cua_helpers}/manifest.tsv" "${lib}/cua/manifest.tsv"
 cp -R "${cua_src}/browser-extension" "${lib}/cua/"
 find "${lib}/cua/browser-extension" -type d -exec chmod 0755 {} +
 find "${lib}/cua/browser-extension" -type f -exec chmod 0644 {} +
+if [[ -x build/whatsapp/diri-whatsapp ]]; then
+    install -d -m 0755 "${lib}/whatsapp"
+    install -m 0755 build/whatsapp/diri-whatsapp "${lib}/whatsapp/diri-whatsapp"
+fi
 install -m 0644 ../LICENSE ../NOTICE ../docs/third-party/*.txt "${lib}/licenses/"
 install -m 0644 ../LICENSE "${root}/usr/share/doc/diri/copyright"
 printf '%s-%s\n' "${VERSION}" "${DIRI_BUILD_TAG}" > "${lib}/build-id"

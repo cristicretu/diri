@@ -162,6 +162,8 @@ setup_fields :: proc(f: ^Events_Add_Flow, glob: string) {
 	case .Git:
 	case .Command:
 		f.field_kinds[0] = .Command
+	case .WhatsApp:
+		f.field_kinds[0] = .Event_Filter
 	}
 	for i in 0 ..< EVENTS_FLOW_FIELDS {
 		if f.field_kinds[i] == .Event_Filter do field_append_text(&f.fields[i], glob)
@@ -314,6 +316,7 @@ events_flow_build :: proc(f: ^Events_Add_Flow, daemon: ^Daemon_Client) -> (src: 
 		ints := EVENTS_FLOW_INTERVALS
 		src.interval_secs = ints[clamp(f.interval, 0, len(ints) - 1)]
 		replace(&rt.event_glob, f.also_changes ? "command.*" : "command.failed")
+	case .WhatsApp:
 	}
 	if g := field_of(f, .Event_Filter); len(g) > 0 do replace(&rt.event_glob, g)
 	replace(&rt.model_id, events_flow_model(f))

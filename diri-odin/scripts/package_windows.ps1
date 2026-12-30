@@ -51,6 +51,15 @@ if ($Step -ne "assemble") {
     }
     # LF line endings as host/build.sh wrote it; the app reads it with split_lines.
     [IO.File]::WriteAllText("$payload\host\manifest.tsv", (($lines -join "`n") + "`n"))
+    if (Get-Command go -ErrorAction SilentlyContinue) {
+        New-Item -ItemType Directory -Force "$payload\whatsapp" | Out-Null
+        Push-Location whatsapp
+        try {
+            $env:CGO_ENABLED = "0"
+            go build -trimpath -ldflags="-s -w" -o "$payload\whatsapp\diri-whatsapp.exe" .
+            if ($LASTEXITCODE) { throw "diri-whatsapp build failed ($LASTEXITCODE)" }
+        } finally { Pop-Location }
+    }
     Copy-Item ..\LICENSE, ..\NOTICE "$payload\licenses\"
     Copy-Item ..\docs\third-party\*.txt "$payload\licenses\"
     Get-ChildItem -Recurse $payload | Format-Table FullName, Length

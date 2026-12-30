@@ -37,15 +37,16 @@ MCPX_ASK_ARM_MS  :: 400           // clicks this soon after the dialog appears a
 Mcpx_Ask :: struct {
 	id:      string,
 	fd:      i32,    // the asking MCP process
-	kind:    string, // add | remove | rename | turn_on | turn_off
+	kind:    string, // add | remove | rename | turn_on | turn_off | whatsapp_send
 	name:    string,
-	to:      string, // rename: the new name
-	target:  string, // the URL, or the full command line
+	to:      string, // rename: the new name; whatsapp_send: message | file | reaction
+	target:  string, // the URL, the full command line, or the WhatsApp message/file preview
 	local:   bool,   // target is a command
 	from:    string, // the asking session's title
 	session: string, // the asking session's id (the app names its agent, and a notification opens it)
 	op_line: string, // the mcpx_* op that runs on Allow
 	auth:    Mcpx_Auth,
+	gate:    ^Wa_Send_Gate, // whatsapp_send: blocked MCP gateway call waiting on this answer
 }
 
 g_mcpx_asks: [dynamic]Mcpx_Ask // daemon thread only
@@ -56,6 +57,40 @@ g_mcpx_ask_test_app: bool // tests: act as if the app were connected
 ask_destroy :: proc(a: ^Mcpx_Ask) {
 	h := runtime.heap_allocator() // made in mcpx_tool_op, whose allocator is the heap's
 	delete(a.id, h); delete(a.kind, h); delete(a.name, h); delete(a.to, h); delete(a.target, h); delete(a.from, h); delete(a.session, h); delete(a.op_line, h)
+	if a.gate != nil {
+		wa_gate_finish(a.gate, false, "Cancelled.")
+		wa_gate_release(a.gate)
+		a.gate = nil
+	}
+}
+
+// Queues a WhatsApp send confirmation dialog for a blocked MCP gateway call.
+mcpx_ask_queue_whatsapp_send :: proc(d: ^Daemon, g: ^Wa_Send_Gate) {
+	context.allocator = runtime.heap_allocator()
+	if !app_connected(d) {
+		wa_gate_finish(g, false, "Diri's window isn't open, so nobody can approve sending on WhatsApp.")
+		wa_gate_release(g)
+		return
+	}
+	if len(g_mcpx_asks) >= MCPX_ASKS_MAX {
+		wa_gate_finish(g, false, "Too many prompts are waiting in Diri. Try again after they are answered.")
+		wa_gate_release(g)
+		return
+	}
+	g_mcpx_ask_seq += 1
+	a := Mcpx_Ask{
+		id      = fmt.aprintf("ask-%d-%d", diri_now_unix(), g_mcpx_ask_seq),
+		fd      = -1,
+		kind    = strings.clone("whatsapp_send"),
+		name    = strings.clone(g.recipient),
+		to      = strings.clone(g.action),
+		target  = strings.clone(g.preview),
+		from    = strings.clone(session_title(d, g.session)),
+		session = strings.clone(g.session),
+		gate    = g,
+	}
+	append(&g_mcpx_asks, a)
+	broadcast_asks(d)
 }
 
 @(private = "file")
@@ -223,7 +258,7 @@ mcpx_tool_op :: proc(d: ^Daemon, fd: i32, obj: json.Object) {
 			}
 		} else {
 			sync.mutex_unlock(&s.mu)
-			reply(fd, "Pass a preset (slack, linear, notion, github, sentry), a url, or a command.", true)
+			reply(fd, "Pass a preset (slack, whatsapp, linear, notion, github, sentry), a url, or a command.", true)
 			return
 		}
 		if len(s.cfg.servers) >= MCPX_SERVERS_MAX {
@@ -243,7 +278,7 @@ mcpx_tool_op :: proc(d: ^Daemon, fd: i32, obj: json.Object) {
 			if len(preset_key) == 0 {
 				fmt.sbprintf(&sb, `,"auth":"%s"`, mcpx_auth_name(auth))
 			}
-		} else {
+		} else if len(command) > 0 {
 			strings.write_string(&sb, `,"command":`)
 			json_write_str(&sb, command)
 			strings.write_string(&sb, `,"args":[`)
@@ -256,8 +291,10 @@ mcpx_tool_op :: proc(d: ^Daemon, fd: i32, obj: json.Object) {
 		strings.write_string(&sb, "}}")
 		a.kind = "add"
 		a.name = name
-		a.local = len(url) == 0
-		a.target = a.local ? mcpx_command_line(command, args[:]) : url
+		a.local = len(url) == 0 && len(command) > 0
+		if len(url) > 0 do a.target = url
+		else if len(command) > 0 do a.target = mcpx_command_line(command, args[:])
+		else if preset_key == WHATSAPP_PRESET_KEY do a.target = "Local companion device"
 		a.auth = auth
 
 	case "update", "remove", "sign_in":
@@ -280,8 +317,8 @@ mcpx_tool_op :: proc(d: ^Daemon, fd: i32, obj: json.Object) {
 			up_st := Mcpx_Status.Idle
 			if up := mcpx_up_find(id); up != nil do up_st, _, _ = mcpx_up_status(up)
 			can_oauth := auth == .OAuth || (auth == .None && is_remote && up_st == .Sign_In)
-			if !can_oauth {
-				reply(fd, fmt.tprintf("%s doesn't sign in through a browser. Its key or environment is set in Settings > MCP servers.", name), true)
+			if !can_oauth && auth != .Qr {
+				reply(fd, fmt.tprintf("%s doesn't sign in through a browser or QR code. Its key or environment is set in Settings > MCP servers.", name), true)
 				return
 			}
 			if !enabled {
@@ -289,7 +326,12 @@ mcpx_tool_op :: proc(d: ^Daemon, fd: i32, obj: json.Object) {
 				return
 			}
 			if !app_connected(d) {
-				reply(fd, "Diri's window isn't open, and the sign-in page opens from there. Ask the person to open Diri.", true)
+				reply(fd, "Diri's window isn't open, and sign-in happens from there. Ask the person to open Diri.", true)
+				return
+			}
+			if auth == .Qr {
+				whatsapp_pair_begin_async(id)
+				reply(fd, fmt.tprintf("Showing a WhatsApp QR code for %s in Settings > MCP servers. Ask the person to scan it in WhatsApp > Linked Devices.", name))
 				return
 			}
 			_ = mcpx_gateway_start()
@@ -377,6 +419,11 @@ mcpx_answer_op :: proc(d: ^Daemon, client_fd: i32, obj: json.Object) {
 	ordered_remove(&g_mcpx_asks, idx)
 	defer ask_destroy(&a)
 	broadcast_asks(d)
+	if a.gate != nil {
+		allow := json_obj_bool(obj, "allow")
+		wa_gate_finish(a.gate, allow, allow ? "" : "Cancelled by the user.")
+		return
+	}
 	if !json_obj_bool(obj, "allow") {
 		reply(a.fd, fmt.tprintf("The person declined %s. Nothing changed.", ask_summary(&a)), true)
 		return
@@ -409,6 +456,9 @@ mcpx_answer_op :: proc(d: ^Daemon, client_fd: i32, obj: json.Object) {
 		if a.auth == .OAuth && app_connected(d) {
 			mcpx_oauth_begin_async(id)
 			text = fmt.tprintf("%s The sign-in page is opening in the browser; the person finishes it there. diri_mcp_servers_list shows it as connected once it's done.", text)
+		} else if a.auth == .Qr && app_connected(d) {
+			whatsapp_pair_begin_async(id)
+			text = fmt.tprintf("%s A QR code is ready in Settings > MCP servers; ask the person to scan it in WhatsApp > Linked Devices.", text)
 		} else if a.auth == .Headers {
 			text = fmt.tprintf("%s It needs a token, which the person adds in Settings > MCP servers.", text)
 		}
@@ -550,7 +600,8 @@ mcpx_tool_list_text :: proc(event: string, allocator: mem.Allocator) -> string {
 mcpx_tool_status :: proc(so: json.Object) -> string {
 	if !json_obj_bool(so, "enabled") do return "off"
 	st := json_obj_str(so, "status")
-	if st == "sign_in" || (json_obj_str(so, "auth") == "oauth" && !json_obj_bool(so, "signed_in")) do return "needs sign-in"
+	auth := json_obj_str(so, "auth")
+	if st == "sign_in" || ((auth == "oauth" || auth == "qr") && !json_obj_bool(so, "signed_in")) do return "needs sign-in"
 	switch st {
 	case "ready":      return "connected"
 	case "connecting": return "connecting"
@@ -728,7 +779,7 @@ first :: proc() -> ^Mcpx_Ask_Item {
 mcpx_ask_open :: proc() -> bool {return current() != nil}
 
 Mcpx_Ask_Str :: enum {
-	Add, Remove, Rename, Turn_On, Turn_Off, Runs, From, From_Agent, Allow, Deny,
+	Add, Remove, Rename, Turn_On, Turn_Off, Wa_Msg, Wa_File, Wa_React, Runs, From, From_Agent, Allow, Deny, Send, Cancel,
 }
 
 MCPX_ASK_STRINGS := [Locale][Mcpx_Ask_Str]string{
@@ -738,11 +789,16 @@ MCPX_ASK_STRINGS := [Locale][Mcpx_Ask_Str]string{
 		.Rename     = "Rename \"%s\" to \"%s\"?",
 		.Turn_On    = "Turn on \"%s\"?",
 		.Turn_Off   = "Turn off \"%s\"?",
+		.Wa_Msg     = "Send WhatsApp message to \"%s\"?",
+		.Wa_File    = "Send WhatsApp file to \"%s\"?",
+		.Wa_React   = "React on WhatsApp in \"%s\"?",
 		.Runs       = "Runs this command on this computer:",
 		.From       = "Asked in \"%s\"",
 		.From_Agent = "Asked by an agent",
 		.Allow      = "Allow",
 		.Deny       = "Deny",
+		.Send       = "Send",
+		.Cancel     = "Cancel",
 	},
 	.ES = {
 		.Add        = "¿Añadir el servidor MCP \"%s\"?",
@@ -750,11 +806,16 @@ MCPX_ASK_STRINGS := [Locale][Mcpx_Ask_Str]string{
 		.Rename     = "¿Renombrar \"%s\" a \"%s\"?",
 		.Turn_On    = "¿Activar \"%s\"?",
 		.Turn_Off   = "¿Desactivar \"%s\"?",
+		.Wa_Msg     = "¿Enviar mensaje de WhatsApp a \"%s\"?",
+		.Wa_File    = "¿Enviar archivo por WhatsApp a \"%s\"?",
+		.Wa_React   = "¿Reaccionar en WhatsApp en \"%s\"?",
 		.Runs       = "Ejecuta este comando en este equipo:",
 		.From       = "Pedido en \"%s\"",
 		.From_Agent = "Lo pide un agente",
 		.Allow      = "Permitir",
 		.Deny       = "Denegar",
+		.Send       = "Enviar",
+		.Cancel     = "Cancelar",
 	},
 	.ZH = {
 		.Add        = "添加 MCP 服务器“%s”？",
@@ -762,11 +823,16 @@ MCPX_ASK_STRINGS := [Locale][Mcpx_Ask_Str]string{
 		.Rename     = "将“%s”重命名为“%s”？",
 		.Turn_On    = "开启“%s”？",
 		.Turn_Off   = "关闭“%s”？",
+		.Wa_Msg     = "发送 WhatsApp 消息给“%s”？",
+		.Wa_File    = "发送 WhatsApp 文件给“%s”？",
+		.Wa_React   = "在 WhatsApp“%s”中添加表情回应？",
 		.Runs       = "将在这台电脑上运行此命令：",
 		.From       = "来自“%s”",
 		.From_Agent = "由一个智能体请求",
 		.Allow      = "允许",
 		.Deny       = "拒绝",
+		.Send       = "发送",
+		.Cancel     = "取消",
 	},
 	.JA = {
 		.Add        = "MCP サーバー「%s」を追加しますか？",
@@ -774,11 +840,16 @@ MCPX_ASK_STRINGS := [Locale][Mcpx_Ask_Str]string{
 		.Rename     = "「%s」の名前を「%s」に変更しますか？",
 		.Turn_On    = "「%s」をオンにしますか？",
 		.Turn_Off   = "「%s」をオフにしますか？",
+		.Wa_Msg     = "「%s」に WhatsApp メッセージを送信しますか？",
+		.Wa_File    = "「%s」に WhatsApp ファイルを送信しますか？",
+		.Wa_React   = "WhatsApp「%s」にリアクションしますか？",
 		.Runs       = "このコンピュータで次のコマンドを実行します：",
 		.From       = "「%s」からのリクエスト",
 		.From_Agent = "エージェントからのリクエスト",
 		.Allow      = "許可",
 		.Deny       = "拒否",
+		.Send       = "送信",
+		.Cancel     = "キャンセル",
 	},
 	.KO = {
 		.Add        = "\"%s\" MCP 서버를 추가할까요?",
@@ -786,11 +857,16 @@ MCPX_ASK_STRINGS := [Locale][Mcpx_Ask_Str]string{
 		.Rename     = "\"%s\" 이름을 \"%s\"(으)로 변경할까요?",
 		.Turn_On    = "\"%s\" 서버를 켤까요?",
 		.Turn_Off   = "\"%s\" 서버를 끌까요?",
+		.Wa_Msg     = "\"%s\"에게 WhatsApp 메시지를 보낼까요?",
+		.Wa_File    = "\"%s\"에게 WhatsApp 파일을 보낼까요?",
+		.Wa_React   = "WhatsApp \"%s\"에 반응을 남길까요?",
 		.Runs       = "이 컴퓨터에서 다음 명령을 실행합니다:",
 		.From       = "\"%s\"에서 요청함",
 		.From_Agent = "에이전트가 요청함",
 		.Allow      = "허용",
 		.Deny       = "거부",
+		.Send       = "보내기",
+		.Cancel     = "취소",
 	},
 }
 
@@ -802,6 +878,12 @@ mcpx_ask_title :: proc(loc: Locale, a: ^Mcpx_Ask_Item) -> string {
 	case "rename":   return fmt.tprintf(t[.Rename], a.name, a.to)
 	case "turn_on":  return fmt.tprintf(t[.Turn_On], a.name)
 	case "turn_off": return fmt.tprintf(t[.Turn_Off], a.name)
+	case "whatsapp_send":
+		switch a.to {
+		case "file":     return fmt.tprintf(t[.Wa_File], a.name)
+		case "reaction": return fmt.tprintf(t[.Wa_React], a.name)
+		}
+		return fmt.tprintf(t[.Wa_Msg], a.name)
 	}
 	return a.name
 }
@@ -873,10 +955,12 @@ mcpx_ask_draw :: proc(dl: ^Draw_List, app: ^App_State, th: ^Theme, width, height
 	from := len(a.from) > 0 ? fmt.tprintf(t[.From], a.from) : t[.From_Agent]
 	skin_draw_alert_line(dl, from, Rect{x, y, tw, 18}, 12.5, th.text_muted, .Regular, th)
 
-	u.deny_r, u.allow_r = skin_alert_buttons(r, t[.Deny], t[.Allow], th)
+	ok_lbl := a.kind == "whatsapp_send" ? t[.Send] : t[.Allow]
+	no_lbl := a.kind == "whatsapp_send" ? t[.Cancel] : t[.Deny]
+	u.deny_r, u.allow_r = skin_alert_buttons(r, no_lbl, ok_lbl, th)
 	skin_draw_dialog_footer(dl, r, u.allow_r.y - 11, th)
-	draw_ff_button(dl, u.deny_r, t[.Deny], .Outline, th, .Compact, rect_contains(u.deny_r, mx, my), false, false)
-	draw_ff_button(dl, u.allow_r, t[.Allow], .Primary, th, .Compact, rect_contains(u.allow_r, mx, my), false, false)
+	draw_ff_button(dl, u.deny_r, no_lbl, .Outline, th, .Compact, rect_contains(u.deny_r, mx, my), false, false)
+	draw_ff_button(dl, u.allow_r, ok_lbl, .Primary, th, .Compact, rect_contains(u.allow_r, mx, my), false, false)
 	return false
 }
 
@@ -921,7 +1005,7 @@ mcpx_ask_notify_ident :: proc(ask_id: string) -> string {
 }
 
 Mcpx_Notify_Str :: enum {
-	Add, Remove, Rename, Turn_On, Turn_Off, Rename_Body, Someone,
+	Add, Remove, Rename, Turn_On, Turn_Off, Wa_Send, Rename_Body, Someone,
 }
 
 MCPX_NOTIFY_STRINGS := [Locale][Mcpx_Notify_Str]string{
@@ -931,6 +1015,7 @@ MCPX_NOTIFY_STRINGS := [Locale][Mcpx_Notify_Str]string{
 		.Rename      = "%s wants to rename an MCP server",
 		.Turn_On     = "%s wants to turn on an MCP server",
 		.Turn_Off    = "%s wants to turn off an MCP server",
+		.Wa_Send     = "%s wants to send on WhatsApp",
 		.Rename_Body = "\"%s\" to \"%s\"",
 		.Someone     = "An agent",
 	},
@@ -940,6 +1025,7 @@ MCPX_NOTIFY_STRINGS := [Locale][Mcpx_Notify_Str]string{
 		.Rename      = "%s quiere renombrar un servidor MCP",
 		.Turn_On     = "%s quiere activar un servidor MCP",
 		.Turn_Off    = "%s quiere desactivar un servidor MCP",
+		.Wa_Send     = "%s quiere enviar por WhatsApp",
 		.Rename_Body = "\"%s\" a \"%s\"",
 		.Someone     = "Un agente",
 	},
@@ -949,6 +1035,7 @@ MCPX_NOTIFY_STRINGS := [Locale][Mcpx_Notify_Str]string{
 		.Rename      = "%s 想重命名一个 MCP 服务器",
 		.Turn_On     = "%s 想开启一个 MCP 服务器",
 		.Turn_Off    = "%s 想关闭一个 MCP 服务器",
+		.Wa_Send     = "%s 想发送 WhatsApp 消息",
 		.Rename_Body = "“%s”改为“%s”",
 		.Someone     = "一个智能体",
 	},
@@ -958,6 +1045,7 @@ MCPX_NOTIFY_STRINGS := [Locale][Mcpx_Notify_Str]string{
 		.Rename      = "%s が MCP サーバーの名前を変更しようとしています",
 		.Turn_On     = "%s が MCP サーバーをオンにしようとしています",
 		.Turn_Off    = "%s が MCP サーバーをオフにしようとしています",
+		.Wa_Send     = "%s が WhatsApp で送信しようとしています",
 		.Rename_Body = "「%s」から「%s」へ",
 		.Someone     = "エージェント",
 	},
@@ -967,6 +1055,7 @@ MCPX_NOTIFY_STRINGS := [Locale][Mcpx_Notify_Str]string{
 		.Rename      = "%s에서 MCP 서버 이름을 변경하려고 합니다",
 		.Turn_On     = "%s에서 MCP 서버를 켜려고 합니다",
 		.Turn_Off    = "%s에서 MCP 서버를 끄려고 합니다",
+		.Wa_Send     = "%s에서 WhatsApp으로 전송하려고 합니다",
 		.Rename_Body = "\"%s\" → \"%s\"",
 		.Someone     = "에이전트",
 	},
@@ -978,10 +1067,11 @@ mcpx_ask_notify_text :: proc(loc: Locale, agent: string, a: ^Mcpx_Ask_Item) -> (
 	who := len(agent) > 0 ? agent : t[.Someone]
 	k := Mcpx_Notify_Str.Add
 	switch a.kind {
-	case "remove":   k = .Remove
-	case "rename":   k = .Rename
-	case "turn_on":  k = .Turn_On
-	case "turn_off": k = .Turn_Off
+	case "remove":        k = .Remove
+	case "rename":        k = .Rename
+	case "turn_on":       k = .Turn_On
+	case "turn_off":      k = .Turn_Off
+	case "whatsapp_send": k = .Wa_Send
 	}
 	title = fmt.tprintf(t[k], who)
 	body = a.kind == "rename" ? fmt.tprintf(t[.Rename_Body], a.name, a.to) : a.name

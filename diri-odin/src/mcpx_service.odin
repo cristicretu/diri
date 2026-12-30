@@ -85,6 +85,7 @@ mcpx_shutdown :: proc() {
 	mcpx_gateway_stop()
 	mcpx_elicit_shutdown()
 	mcpx_exposure_store_destroy(&s.exposure)
+	whatsapp_pair_cancel()
 	for up in s.ups do mcpx_up_reset(up)
 	sync.mutex_lock(&s.mu)
 	mcpx_config_destroy(&s.cfg)
@@ -157,6 +158,7 @@ mcpx_daemon_tick :: proc(d: ^Daemon) {
 		setup_cards_reconcile_mcp(d)
 	}
 	mcpx_elicit_daemon_tick(d)
+	whatsapp_daemon_tick(d)
 }
 
 // ── The gateway's key and the tokens agents get ──────────────────────────────
@@ -216,7 +218,7 @@ mcpx_auth_headers :: proc(srv: ^Mcpx_Server) -> []string {
 	s := &g_mcpx
 	out := make([dynamic]string, 0, 4, context.temp_allocator)
 	switch srv.auth {
-	case .None:
+	case .None, .Qr:
 	case .Headers:
 		sync.mutex_guard(&s.mu)
 		if sec := mcpx_secret_for(&s.secrets, srv.id); sec != nil {
@@ -335,15 +337,25 @@ mcpx_state_event :: proc(allocator := context.temp_allocator) -> string {
 		mcpx_write_server_json(&one, &srv)
 		j := strings.to_string(one)
 		sec := mcpx_secret_for(&s.secrets, srv.id)
+		is_signed := srv.auth == .Qr ? whatsapp_is_paired(s.dir, srv.id) : (sec != nil && len(sec.token.access) > 0)
 		append(&rows, Row{
 			json         = j[:len(j) - 1],
 			id           = strings.clone(srv.id, context.temp_allocator),
-			signed       = sec != nil && len(sec.token.access) > 0,
+			signed       = is_signed,
 			enabled      = srv.enabled,
 			cached_tools = srv.cached_tools,
 		})
 	}
 	strings.write_string(&tail, "]")
+	if qa, qsrv, qst, qcode := whatsapp_pair_snapshot(); qa {
+		strings.write_string(&tail, `,"qr":{"server":`)
+		json_write_str(&tail, qsrv)
+		strings.write_string(&tail, `,"status":`)
+		json_write_str(&tail, qst)
+		strings.write_string(&tail, `,"code":`)
+		json_write_str(&tail, qcode)
+		strings.write_byte(&tail, '}')
+	}
 	if len(s.notice) > 0 {
 		strings.write_string(&tail, `,"notice":`)
 		json_write_str(&tail, s.notice)
@@ -512,7 +524,7 @@ mcpx_daemon_handle_op :: proc(d: ^Daemon, client_fd: i32, op: string, obj: json.
 				n.callback_port = p.callback_port
 			}
 			apply_fields(&s.cfg, &n, so)
-			if len(n.url) == 0 && len(n.command) == 0 {
+			if len(n.url) == 0 && len(n.command) == 0 && n.preset != WHATSAPP_PRESET_KEY {
 				mcpx_server_destroy(&n)
 				sync.mutex_unlock(&s.mu)
 				return true
@@ -551,7 +563,10 @@ mcpx_daemon_handle_op :: proc(d: ^Daemon, client_fd: i32, op: string, obj: json.
 
 	case "mcpx_delete":
 		id := json_obj_str(obj, "id")
+		was_wa := false
+		base_dir := ""
 		sync.mutex_lock(&s.mu)
+		base_dir = strings.clone(s.dir, context.temp_allocator)
 		for &srv, i in s.cfg.servers do if srv.id == id {
 			if len(srv.plugin) > 0 { // it comes with a plugin, and would only be back: off, without its keys
 				srv.enabled = false
@@ -560,6 +575,7 @@ mcpx_daemon_handle_op :: proc(d: ^Daemon, client_fd: i32, op: string, obj: json.
 				clear(&srv.secret_keys)
 				break
 			}
+			was_wa = whatsapp_is_preset_server(&srv)
 			mcpx_server_destroy(&srv)
 			ordered_remove(&s.cfg.servers, i)
 			break
@@ -570,6 +586,7 @@ mcpx_daemon_handle_op :: proc(d: ^Daemon, client_fd: i32, op: string, obj: json.
 		save_secrets()
 		sync.mutex_unlock(&s.mu)
 		reset_id = strings.clone(id, context.temp_allocator)
+		if was_wa do whatsapp_logout_async(base_dir, id, true)
 
 	case "mcpx_settings":
 		sync.mutex_lock(&s.mu)
@@ -587,23 +604,38 @@ mcpx_daemon_handle_op :: proc(d: ^Daemon, client_fd: i32, op: string, obj: json.
 		// Ensure the gateway is listening so its callback port is ready, and upgrade remote
 		// servers whose auth was "none" to "oauth" when the user explicitly signs in.
 		_ = mcpx_gateway_start()
+		is_qr := false
 		sync.mutex_lock(&s.mu)
-		if srv := mcpx_find(&s.cfg, id); srv != nil && len(srv.url) > 0 && srv.auth == .None {
-			srv.auth = .OAuth
-			save_cfg()
+		if srv := mcpx_find(&s.cfg, id); srv != nil {
+			if srv.auth == .Qr {
+				is_qr = true
+			} else if len(srv.url) > 0 && srv.auth == .None {
+				srv.auth = .OAuth
+				save_cfg()
+			}
 		}
 		sync.mutex_unlock(&s.mu)
-		mcpx_oauth_begin_async(id)
+		if is_qr do whatsapp_pair_begin_async(id)
+		else do mcpx_oauth_begin_async(id)
+		return true
+
+	case "mcpx_signin_cancel":
+		whatsapp_pair_cancel()
 		return true
 
 	case "mcpx_signout":
 		id := json_obj_str(obj, "id")
+		was_wa := false
+		base_dir := ""
 		sync.mutex_lock(&s.mu)
+		base_dir = strings.clone(s.dir, context.temp_allocator)
+		if srv := mcpx_find(&s.cfg, id); srv != nil && whatsapp_is_preset_server(srv) do was_wa = true
 		if sec := mcpx_secret_for(&s.secrets, id); sec != nil do mcpx_token_destroy(&sec.token)
 		mcpx_refresh_state_clear_locked(s, id)
 		save_secrets()
 		sync.mutex_unlock(&s.mu)
 		reset_id = strings.clone(id, context.temp_allocator)
+		if was_wa do whatsapp_logout_async(base_dir, id, false)
 
 	case "mcpx_check": // connect now and count its tools (a thread: the network may be slow)
 		mcpx_check_async(json_obj_str(obj, "id"))

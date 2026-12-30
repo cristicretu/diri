@@ -189,6 +189,13 @@ if ! has_archs build/cua/diri-cua || [[ -n "$(find cua/src cua/shims -type f -ne
     fi
 fi
 
+# Local WhatsApp companion-device MCP helper (whatsapp/build.sh): rebuilt when its Go sources change.
+if command -v go >/dev/null 2>&1; then
+    if [[ ! -f build/whatsapp/diri-whatsapp ]] || ! has_archs build/whatsapp/diri-whatsapp || [[ -n "$(find whatsapp -maxdepth 1 \( -name '*.go' -o -name 'go.mod' -o -name 'go.sum' -o -name 'build.sh' \) -newer build/whatsapp/diri-whatsapp 2>/dev/null)" ]]; then
+        also whatsapp/build.sh
+    fi
+fi
+
 # One executable per kind of Mac, its symbols taken out, then joined.
 slices=()
 slice_for() { # arch
@@ -230,6 +237,10 @@ if [[ "${build_app}" -eq 1 ]]; then
     cp -R build/host "${app_dir}/Contents/Resources/host"
     rm -rf "${app_dir}/Contents/Resources/cua"
     cp -R build/cua "${app_dir}/Contents/Resources/cua"
+    rm -rf "${app_dir}/Contents/Resources/whatsapp"
+    if [[ -d "build/whatsapp" ]]; then
+        cp -R build/whatsapp "${app_dir}/Contents/Resources/whatsapp"
+    fi
     # The way back, in the build that takes Diri 1.0's place (docs/cutover.md, "Going back").
     rm -f "${app_dir}/Contents/Resources/go-back-to-diri-1.sh"
     if [[ "${DIRI_BUNDLE_ID:-}" == "com.dirijor.diri" ]]; then

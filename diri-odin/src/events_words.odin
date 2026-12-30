@@ -102,6 +102,12 @@ events_trigger_words :: proc(sources: []Event_Source, source_name, glob_in: stri
 	case .Webhook:
 		if glob == "*" do return fmt.tprintf("a request arrives at the %s link", source_name)
 		return fmt.tprintf("a request of type “%s” arrives at the %s link", glob, source_name)
+	case .WhatsApp:
+		switch glob {
+		case "message.dm":    return "someone messages you directly on WhatsApp"
+		case "message.group": return "a message arrives in a WhatsApp group"
+		case "message.*", "*": return "a WhatsApp message arrives"
+		}
 	}
 	if glob == "*" do return fmt.tprintf("anything arrives from %s", prov)
 	return fmt.tprintf("%s sends “%s”", prov, glob)
@@ -182,7 +188,8 @@ events_sessions_words :: proc(r: ^Event_Route, sources: []Event_Source) -> strin
 	_, kind, has := events_route_source(sources, r.source_name)
 	if has {
 		#partial switch kind {
-		case .Slack:  return "One session per Slack thread; replies in a thread join it"
+		case .Slack:    return "One session per Slack thread; replies in a thread join it"
+		case .WhatsApp: return "One session per WhatsApp chat"
 		case .GitHub: return "One session per pull request or issue"
 		case .Linear: return "One session per issue"
 		case .Sentry: return "One session per Sentry issue"
