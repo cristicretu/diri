@@ -225,7 +225,8 @@ final class SidebarController: UIViewController, UICollectionViewDelegate {
 
     private func configure(_ cell: SidebarCell, _ face: Face) {
         let item = face.item
-        cell.fixedHeight = face.height
+        // Asked now: the list may have turned or grown since the face was made.
+        cell.fixedHeight = height(item.key)
         let row = cell.row
         row.reset(keepsFilter: item == .new, keepsHistory: item == .search)
         switch item {
@@ -807,6 +808,12 @@ final class SidebarRowView: UIView {
     override var accessibilityLabel: String? {
         get { title.text }
         set { super.accessibilityLabel = newValue }
+    }
+
+    /// The line's colour is worked out in layout.
+    override func traitCollectionDidChange(_ previous: UITraitCollection?) {
+        super.traitCollectionDidChange(previous)
+        setNeedsLayout()
     }
 
     private func paint() {

@@ -766,7 +766,8 @@ final class ChatController: UIViewController, UIScrollViewDelegate {
     }
 
     private func modelMenu() -> UIMenu {
-        ModelMenu.make(
+        if models == nil, store.features.contains("chatModel") { loadModels() }
+        return ModelMenu.make(
             models ?? [], current: picked ?? session?.model?.id, effort: pickedEffort ?? session?.model?.effort,
             speed: pickedSpeed ?? session?.model?.speed, speeds: store.features.contains("chatSpeed")
         ) { [weak self] in self?.pick($0, effort: $1, speed: $2) }

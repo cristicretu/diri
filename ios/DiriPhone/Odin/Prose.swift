@@ -645,13 +645,17 @@ extension UIScrollView {
 @MainActor
 enum SpareParts {
     private static var views: [ObjectIdentifier: [UIView]] = [:]
+    /// Some are made for one text size, so after a change to it none are shared.
+    private static let scale = Odin.scale
 
     static func take<Part: UIView>(_ make: () -> Part) -> Part {
-        views[ObjectIdentifier(Part.self)]?.popLast() as? Part ?? make()
+        guard scale == Odin.scale else { return make() }
+        return views[ObjectIdentifier(Part.self)]?.popLast() as? Part ?? make()
     }
 
     /// `view` is as good as new here: nothing of what it showed is left to see.
     static func keep(_ view: UIView) {
+        guard scale == Odin.scale else { return }
         switch view {
         case let text as ProseText: text.deselect()
         case let quote as QuoteView: quote.rewind()

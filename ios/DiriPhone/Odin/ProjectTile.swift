@@ -198,6 +198,12 @@ final class TileView: UIView {
         setNeedsLayout()
     }
 
+    /// The edge's colour is worked out in layout.
+    override func traitCollectionDidChange(_ previous: UITraitCollection?) {
+        super.traitCollectionDidChange(previous)
+        setNeedsLayout()
+    }
+
     override func layoutSubviews() {
         super.layoutSubviews()
         layer.cornerRadius = bounds.height * 0.28
