@@ -372,6 +372,9 @@ done
 [[ "${PUBLISHED}" == 0.0.0 ]] || python3 -I "${SRC}/diri-odin/scripts/check_update_offer.py" --known "${PUBLISHED}" "${WORK}/published.xml" \
     || fail "${PUBLISHED} is released, but it is neither in the Mac feed nor in scripts/withdrawn.xml at ${SHA:0:12}, so Macs on it might never be offered ${VERSION}. Add it (docs/releasing.md, \"Taking a release back\")"
 
+# WhatsApp and the like are downloaded when someone adds them: this build must be able to.
+"${SRC}/diri-odin/scripts/package_connectors.sh" --online || fail "the connectors this build downloads aren't ready (above); nothing is released"
+
 TAGGED=""; [[ "${MODE}" == full ]] || TAGGED=1
 mac_failed() {
     echo

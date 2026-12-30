@@ -23,53 +23,16 @@ import "core:time"
 import "../sysport/posix"
 
 WHATSAPP_PRESET_KEY :: "whatsapp"
-WHATSAPP_BINARY_NAME :: "diri-whatsapp" when ODIN_OS != .Windows else "diri-whatsapp.exe"
 
 // ── Binary discovery & local data paths ──────────────────────────────────────
 
-@(private = "file")
-wa_is_executable :: proc(path: string) -> bool {
-	if len(path) == 0 do return false
-	st, err := os.stat(path, context.temp_allocator)
-	if err != nil do return false
-	if st.type != .Regular do return false
-	when ODIN_OS == .Darwin || ODIN_OS == .Linux {
-		mode := transmute(u32)st.mode
-		return (mode & 0o111) != 0
-	} else {
-		return true
-	}
+whatsapp_helper_path :: proc(allocator := context.temp_allocator) -> (string, bool) {
+	return connector_find(WHATSAPP_PRESET_KEY, "DIRI_WHATSAPP_BIN", allocator)
 }
 
-whatsapp_helper_path :: proc(allocator := context.temp_allocator) -> (string, bool) {
-	if env_bin := os.get_env("DIRI_WHATSAPP_BIN", context.temp_allocator); len(env_bin) > 0 {
-		if wa_is_executable(env_bin) do return strings.clone(env_bin, allocator), true
-	}
-	exe_buf: [4096]u8
-	if n := diri_exe_path(raw_data(exe_buf[:]), i32(len(exe_buf))); n > 0 {
-		exe := string(exe_buf[:n])
-		if slash := strings.last_index_any(exe, "/\\"); slash > 0 {
-			exe_dir := exe[:slash]
-			bundled := [2]string{
-				fmt.tprintf("%s/whatsapp/%s", exe_dir, WHATSAPP_BINARY_NAME),
-				fmt.tprintf("%s/../Resources/whatsapp/%s", exe_dir, WHATSAPP_BINARY_NAME),
-			}
-			for cand in bundled {
-				if wa_is_executable(cand) do return strings.clone(cand, allocator), true
-			}
-		}
-	}
-	for rel in ([2]string{
-		fmt.tprintf("build/whatsapp/%s", WHATSAPP_BINARY_NAME),
-		fmt.tprintf("diri-odin/build/whatsapp/%s", WHATSAPP_BINARY_NAME),
-	}) {
-		if wa_is_executable(rel) do return strings.clone(rel, allocator), true
-	}
-	if home := os.get_env("HOME", context.temp_allocator); len(home) > 0 {
-		cand := fmt.tprintf("%s/.diri-odin/bin/%s", home, WHATSAPP_BINARY_NAME)
-		if wa_is_executable(cand) do return strings.clone(cand, allocator), true
-	}
-	return "", false
+// The same, downloaded first if this computer doesn't have it (connectors.odin). Blocks.
+whatsapp_helper_ensure :: proc(allocator := context.temp_allocator) -> (path, why: string) {
+	return connector_ensure(WHATSAPP_PRESET_KEY, "WhatsApp", "DIRI_WHATSAPP_BIN", allocator)
 }
 
 whatsapp_data_dir :: proc(base_dir, server_id: string, allocator := context.temp_allocator) -> string {
@@ -208,10 +171,10 @@ wa_pair_thread :: proc(job: ^Wa_Pair_Job) {
 		free_all(context.temp_allocator)
 	}
 
-	bin, ok := whatsapp_helper_path(context.temp_allocator)
-	if !ok {
+	bin, why := whatsapp_helper_ensure(context.temp_allocator)
+	if len(why) > 0 {
 		whatsapp_pair_cancel(job.server_id)
-		wa_set_notice("WhatsApp helper binary isn't built yet. Run diri-odin/whatsapp/build.sh.")
+		wa_set_notice(why)
 		return
 	}
 	data_dir := whatsapp_data_dir(job.base_dir, job.server_id, context.temp_allocator)
@@ -336,6 +299,12 @@ whatsapp_logout_async :: proc(base_dir, server_id: string, remove_dir := false) 
 }
 
 @(private = "file")
+whatsapp_logout_bin :: proc() -> string {
+	bin, _ := whatsapp_helper_ensure(context.temp_allocator)
+	return bin
+}
+
+@(private = "file")
 wa_logout_thread :: proc(job: ^Wa_Logout_Job) {
 	context = runtime.default_context()
 	defer {
@@ -345,7 +314,7 @@ wa_logout_thread :: proc(job: ^Wa_Logout_Job) {
 		free_all(context.temp_allocator)
 	}
 	data_dir := whatsapp_data_dir(job.base_dir, job.server_id, context.temp_allocator)
-	if bin, ok := whatsapp_helper_path(context.temp_allocator); ok && os.exists(data_dir) {
+	if bin := os.exists(data_dir) ? whatsapp_logout_bin() : ""; len(bin) > 0 {
 		cmd := [4]string{bin, "logout", "--data-dir", data_dir}
 		if p, err := proc_start(os.Process_Desc{command = cmd[:]}); err == nil {
 			_, _ = os.process_wait(p, 8 * time.Second)

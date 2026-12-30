@@ -185,6 +185,12 @@ mcpx_settings_render_main :: proc(out_in: string) -> int {
 	mr_frame({Event{kind = .Key_Down, key = .Escape}}, 1.0 / 60)
 	mr_settle(3)
 
+	// WhatsApp just added: its helper is being downloaded.
+	mr_event(`{"ev":"mcpx","only_diri":false,"compact":false,"port":49321,"servers":[{"id":"m1","name":"Slack — Team A","slug":"slack-team-a","preset":"slack","url":"https://mcp.slack.com/mcp","enabled":true,"auth":"oauth","signed_in":true,"status":"ready","tools":23,"error":""},{"id":"m6","name":"WhatsApp","slug":"whatsapp","preset":"whatsapp","url":"","enabled":true,"auth":"qr","signed_in":false,"status":"idle","tools":0,"error":""}],"qr":{"preset":"whatsapp","server":"m6","status":"starting","code":""},"downloading":"whatsapp","activity":[]}`)
+	mr_move(10, 10)
+	mr_settle()
+	mr_shot("mcp-whatsapp-downloading")
+
 	// WhatsApp QR pairing inline view.
 	mr_event(`{"ev":"mcpx","only_diri":false,"compact":false,"port":49321,"servers":[{"id":"m1","name":"Slack — Team A","slug":"slack-team-a","preset":"slack","url":"https://mcp.slack.com/mcp","enabled":true,"auth":"oauth","signed_in":true,"status":"ready","tools":23,"error":""},{"id":"m6","name":"WhatsApp","slug":"whatsapp","preset":"whatsapp","url":"","enabled":true,"auth":"qr","signed_in":false,"status":"idle","tools":0,"error":""}],"qr":{"preset":"whatsapp","server":"m6","status":"qr","code":"2@mock-whatsapp-pairing-token-for-diri-screenshot-rendering-only"},"activity":[]}`)
 	mr_move(10, 10)

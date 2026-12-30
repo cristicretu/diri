@@ -19,53 +19,16 @@ import "core:sync"
 import "core:time"
 
 IMESSAGE_PRESET_KEY :: "imessage"
-IMESSAGE_BINARY_NAME :: "diri-imessage"
 
 // ── Binary discovery ─────────────────────────────────────────────────────────
 
-@(private = "file")
-im_is_executable :: proc(path: string) -> bool {
-	if len(path) == 0 do return false
-	st, err := os.stat(path, context.temp_allocator)
-	if err != nil do return false
-	if st.type != .Regular do return false
-	when ODIN_OS == .Darwin || ODIN_OS == .Linux {
-		mode := transmute(u32)st.mode
-		return (mode & 0o111) != 0
-	} else {
-		return true
-	}
+imessage_helper_path :: proc(allocator := context.temp_allocator) -> (string, bool) {
+	return connector_find(IMESSAGE_PRESET_KEY, "DIRI_IMESSAGE_BIN", allocator)
 }
 
-imessage_helper_path :: proc(allocator := context.temp_allocator) -> (string, bool) {
-	if env_bin := os.get_env("DIRI_IMESSAGE_BIN", context.temp_allocator); len(env_bin) > 0 {
-		if im_is_executable(env_bin) do return strings.clone(env_bin, allocator), true
-	}
-	exe_buf: [4096]u8
-	if n := diri_exe_path(raw_data(exe_buf[:]), i32(len(exe_buf))); n > 0 {
-		exe := string(exe_buf[:n])
-		if slash := strings.last_index_any(exe, "/\\"); slash > 0 {
-			exe_dir := exe[:slash]
-			bundled := [2]string{
-				fmt.tprintf("%s/imessage/%s", exe_dir, IMESSAGE_BINARY_NAME),
-				fmt.tprintf("%s/../Resources/imessage/%s", exe_dir, IMESSAGE_BINARY_NAME),
-			}
-			for cand in bundled {
-				if im_is_executable(cand) do return strings.clone(cand, allocator), true
-			}
-		}
-	}
-	for rel in ([2]string{
-		fmt.tprintf("build/imessage/%s", IMESSAGE_BINARY_NAME),
-		fmt.tprintf("diri-odin/build/imessage/%s", IMESSAGE_BINARY_NAME),
-	}) {
-		if im_is_executable(rel) do return strings.clone(rel, allocator), true
-	}
-	if home := os.get_env("HOME", context.temp_allocator); len(home) > 0 {
-		cand := fmt.tprintf("%s/.diri-odin/bin/%s", home, IMESSAGE_BINARY_NAME)
-		if im_is_executable(cand) do return strings.clone(cand, allocator), true
-	}
-	return "", false
+// The same, downloaded first if this computer doesn't have it (connectors.odin). Blocks.
+imessage_helper_ensure :: proc(allocator := context.temp_allocator) -> (path, why: string) {
+	return connector_ensure(IMESSAGE_PRESET_KEY, "iMessage", "DIRI_IMESSAGE_BIN", allocator)
 }
 
 imessage_is_preset_server :: proc(s: ^Mcpx_Server) -> bool {

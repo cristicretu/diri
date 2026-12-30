@@ -56,10 +56,9 @@ plutil -replace DiriBuildLabel -string "${LABEL}" "${P}"
 chmod -R u=rwX,go=rX "${APP}"
 
 bins=("${APP}/Contents/MacOS/diri-odin" "${APP}/Contents/Resources/cua/diri-cua" "${APP}/Contents/Frameworks/Sparkle.framework/Versions/B/Sparkle")
-[[ ! -f "${APP}/Contents/Resources/whatsapp/diri-whatsapp" ]] || bins+=("${APP}/Contents/Resources/whatsapp/diri-whatsapp")
-[[ ! -f "${APP}/Contents/Resources/imessage/diri-imessage" ]] || bins+=("${APP}/Contents/Resources/imessage/diri-imessage")
-[[ ! -f "${APP}/Contents/Resources/telegram/diri-telegram" ]] || bins+=("${APP}/Contents/Resources/telegram/diri-telegram")
-[[ ! -f "${APP}/Contents/Resources/obsidian/diri-obsidian" ]] || bins+=("${APP}/Contents/Resources/obsidian/diri-obsidian")
+for c in whatsapp imessage telegram obsidian; do # downloaded when added, 97 MB if they were in here
+    [[ ! -e "${APP}/Contents/Resources/${c}" ]] || { echo "error: ${c} is in the app; build with --release" >&2; exit 1; }
+done
 for f in "${bins[@]}"; do
     for a in ${ARCHS}; do # one per call: lipo takes the rest for input files
         lipo "${f}" -verify_arch "${a}" || { echo "error: ${f} has no ${a}" >&2; exit 1; }
@@ -77,8 +76,7 @@ sign "${B}/Autoupdate"
 sign "${B}/Updater.app"
 sign "${FW}"
 # Bundled executables: remote host helpers (only the Mach-O ones; the Linux ones are data here),
-# Computer use and the browser extension's native messaging host (both diri-cua), and the local
-# WhatsApp companion-device helper (diri-whatsapp).
+# Computer use and the browser extension's native messaging host (both diri-cua).
 for f in "${APP}"/Contents/Resources/host/* "${APP}/Contents/Resources/cua/diri-cua"; do
     if file -b "${f}" | grep -q '^Mach-O'; then
         sign "${f}"
@@ -86,18 +84,6 @@ for f in "${APP}"/Contents/Resources/host/* "${APP}/Contents/Resources/cua/diri-
         scripts/helper_manifest.sh update "$(dirname "${f}")" "$(basename "${f}")"
     fi
 done
-if [[ -f "${APP}/Contents/Resources/whatsapp/diri-whatsapp" ]] && file -b "${APP}/Contents/Resources/whatsapp/diri-whatsapp" | grep -q '^Mach-O'; then
-    sign "${APP}/Contents/Resources/whatsapp/diri-whatsapp"
-fi
-if [[ -f "${APP}/Contents/Resources/imessage/diri-imessage" ]] && file -b "${APP}/Contents/Resources/imessage/diri-imessage" | grep -q '^Mach-O'; then
-    sign "${APP}/Contents/Resources/imessage/diri-imessage"
-fi
-if [[ -f "${APP}/Contents/Resources/telegram/diri-telegram" ]] && file -b "${APP}/Contents/Resources/telegram/diri-telegram" | grep -q '^Mach-O'; then
-    sign "${APP}/Contents/Resources/telegram/diri-telegram"
-fi
-if [[ -f "${APP}/Contents/Resources/obsidian/diri-obsidian" ]] && file -b "${APP}/Contents/Resources/obsidian/diri-obsidian" | grep -q '^Mach-O'; then
-    sign "${APP}/Contents/Resources/obsidian/diri-obsidian"
-fi
 sign --entitlements assets/diri.entitlements "${APP}"
 codesign --verify --deep --strict "${APP}"
 scripts/helper_manifest.sh check "${APP}/Contents/Resources/host" "${APP}/Contents/Resources/cua"

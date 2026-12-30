@@ -194,7 +194,7 @@ Licensed under the Mozilla Public License, Version 2.0 (MPL-2.0). The full text
 is in docs/third-party/MPL-2.0.txt.
 
 Diri Odin's local WhatsApp companion-device MCP helper (`diri-odin/whatsapp/`,
-bundled as `diri-whatsapp`) imports `go.mau.fi/whatsmeow` unmodified to speak
+downloaded as `diri-whatsapp`) imports `go.mau.fi/whatsmeow` unmodified to speak
 WhatsApp's end-to-end encrypted multi-device protocol directly from the user's
 machine.
 

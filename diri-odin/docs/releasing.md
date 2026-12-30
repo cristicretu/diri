@@ -53,6 +53,20 @@ except the Macs it was tried on, which need a higher build number (`DIRI_BUILD_N
 and prints each publishing command instead of running it. The log is `release.log` in the work
 folder.
 
+## Connectors
+
+The WhatsApp, Telegram, iMessage and Obsidian helpers are not in the app: Diri downloads the one
+somebody adds, for their system, from a release of its own (`connectors-1`, a prerelease that no feed
+or page points at). `src/connectors_pins.odin` holds the size and SHA-256 of each file, and Diri runs
+nothing else. When their Go sources change (`whatsapp/`, `telegram/`, `imessage/`, `obsidian/`):
+
+1. `scripts/package_connectors.sh <next number>` builds, signs and notarizes them and writes the pins.
+2. Publish them with the command it prints.
+3. Merge the pins.
+
+`release.sh` stops if the sources changed without this, or if a pinned file isn't online. Never
+replace or delete the files of a released `connectors-N`: older copies of Diri still download them.
+
 ## Taking a release back
 
 Done for 2.0.20 on 2026-12-27, the evening it went out: Google refused every Gemini chat in it.

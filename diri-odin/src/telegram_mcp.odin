@@ -27,54 +27,17 @@ import "core:time"
 import "../sysport/posix"
 
 TELEGRAM_PRESET_KEY  :: "telegram"
-TELEGRAM_BINARY_NAME :: "diri-telegram" when ODIN_OS != .Windows else "diri-telegram.exe"
 TELEGRAM_APPS_URL    :: "https://my.telegram.org/apps"
 
 // ── Binary discovery, credentials & local data paths ─────────────────────────
 
-@(private = "file")
-tg_is_executable :: proc(path: string) -> bool {
-	if len(path) == 0 do return false
-	st, err := os.stat(path, context.temp_allocator)
-	if err != nil do return false
-	if st.type != .Regular do return false
-	when ODIN_OS == .Darwin || ODIN_OS == .Linux {
-		mode := transmute(u32)st.mode
-		return (mode & 0o111) != 0
-	} else {
-		return true
-	}
+telegram_helper_path :: proc(allocator := context.temp_allocator) -> (string, bool) {
+	return connector_find(TELEGRAM_PRESET_KEY, "DIRI_TELEGRAM_BIN", allocator)
 }
 
-telegram_helper_path :: proc(allocator := context.temp_allocator) -> (string, bool) {
-	if env_bin := os.get_env("DIRI_TELEGRAM_BIN", context.temp_allocator); len(env_bin) > 0 {
-		if tg_is_executable(env_bin) do return strings.clone(env_bin, allocator), true
-	}
-	exe_buf: [4096]u8
-	if n := diri_exe_path(raw_data(exe_buf[:]), i32(len(exe_buf))); n > 0 {
-		exe := string(exe_buf[:n])
-		if slash := strings.last_index_any(exe, "/\\"); slash > 0 {
-			exe_dir := exe[:slash]
-			bundled := [2]string{
-				fmt.tprintf("%s/telegram/%s", exe_dir, TELEGRAM_BINARY_NAME),
-				fmt.tprintf("%s/../Resources/telegram/%s", exe_dir, TELEGRAM_BINARY_NAME),
-			}
-			for cand in bundled {
-				if tg_is_executable(cand) do return strings.clone(cand, allocator), true
-			}
-		}
-	}
-	for rel in ([2]string{
-		fmt.tprintf("build/telegram/%s", TELEGRAM_BINARY_NAME),
-		fmt.tprintf("diri-odin/build/telegram/%s", TELEGRAM_BINARY_NAME),
-	}) {
-		if tg_is_executable(rel) do return strings.clone(rel, allocator), true
-	}
-	if home := os.get_env("HOME", context.temp_allocator); len(home) > 0 {
-		cand := fmt.tprintf("%s/.diri-odin/bin/%s", home, TELEGRAM_BINARY_NAME)
-		if tg_is_executable(cand) do return strings.clone(cand, allocator), true
-	}
-	return "", false
+// The same, downloaded first if this computer doesn't have it (connectors.odin). Blocks.
+telegram_helper_ensure :: proc(allocator := context.temp_allocator) -> (path, why: string) {
+	return connector_ensure(TELEGRAM_PRESET_KEY, "Telegram", "DIRI_TELEGRAM_BIN", allocator)
 }
 
 telegram_data_dir :: proc(base_dir, server_id: string, allocator := context.temp_allocator) -> string {
@@ -317,10 +280,10 @@ tg_pair_thread :: proc(job: ^Tg_Pair_Job) {
 		free_all(context.temp_allocator)
 	}
 
-	bin, ok := telegram_helper_path(context.temp_allocator)
-	if !ok {
+	bin, why := telegram_helper_ensure(context.temp_allocator)
+	if len(why) > 0 {
 		telegram_pair_cancel(job.server_id)
-		tg_set_notice("Telegram helper binary isn't built yet. Run diri-odin/telegram/build.sh.")
+		tg_set_notice(why)
 		return
 	}
 	data_dir := telegram_data_dir(job.base_dir, job.server_id, context.temp_allocator)
@@ -494,6 +457,12 @@ telegram_logout_async :: proc(base_dir, server_id: string, remove_dir := false, 
 }
 
 @(private = "file")
+telegram_logout_bin :: proc() -> string {
+	bin, _ := telegram_helper_ensure(context.temp_allocator)
+	return bin
+}
+
+@(private = "file")
 tg_logout_thread :: proc(job: ^Tg_Logout_Job) {
 	context = runtime.default_context()
 	defer {
@@ -505,7 +474,7 @@ tg_logout_thread :: proc(job: ^Tg_Logout_Job) {
 		free_all(context.temp_allocator)
 	}
 	data_dir := telegram_data_dir(job.base_dir, job.server_id, context.temp_allocator)
-	if bin, ok := telegram_helper_path(context.temp_allocator); ok && os.exists(data_dir) {
+	if bin := os.exists(data_dir) ? telegram_logout_bin() : ""; len(bin) > 0 {
 		cmd := [4]string{bin, "logout", "--data-dir", data_dir}
 		has_creds := len(job.api_id) > 0 && len(job.api_hash) > 0
 		env := telegram_child_env_with_creds(job.api_id, job.api_hash, has_creds, context.temp_allocator)

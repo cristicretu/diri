@@ -389,6 +389,10 @@ mcpx_state_event :: proc(allocator := context.temp_allocator) -> string {
 		}
 		strings.write_byte(&tail, '}')
 	}
+	if key := connector_downloading(); len(key) > 0 {
+		strings.write_string(&tail, `,"downloading":`)
+		json_write_str(&tail, key)
+	}
 	if len(s.notice) > 0 {
 		strings.write_string(&tail, `,"notice":`)
 		json_write_str(&tail, s.notice)
