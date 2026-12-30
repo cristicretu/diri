@@ -105,7 +105,7 @@ events_draw_kind_icon :: proc(dl: ^Draw_List, k: Event_Source_Kind, cx, cy, size
 // Providers the engine can synthesise a test event for.
 events_kind_has_test :: proc(k: Event_Source_Kind) -> bool {
 	#partial switch k {
-	case .Slack, .WhatsApp, .GitHub, .Linear, .Sentry, .Vercel:
+	case .Slack, .WhatsApp, .iMessage, .GitHub, .Linear, .Sentry, .Vercel:
 		return true
 	}
 	return false
@@ -182,6 +182,8 @@ events_source_detail_line :: proc(s: ^Event_Source, loc: Locale) -> string {
 		return tr(loc, .Ev_Slack_Direct)
 	case .WhatsApp:
 		return "Uses the WhatsApp server paired in Settings › MCP servers"
+	case .iMessage:
+		return "Uses the iMessage server in Settings › MCP servers"
 	case .Folder:
 		return fmt.tprintf(tr(loc, .Ev_Watching), fmt.tprintf("%s (%s)", len(s.path) > 0 ? s.path : "~", len(s.glob) > 0 ? s.glob : "*"))
 	case .Git:
@@ -557,7 +559,7 @@ events_view_handle_click :: proc(
 		// Integrations first; the generic kinds under a quiet separator.
 		for k in Event_Source_Kind {
 			if k == .Slack && !HAS_SLACK do continue
-			if k == .WhatsApp && ODIN_OS != .Darwin do continue
+			if (k == .WhatsApp || k == .iMessage) && ODIN_OS != .Darwin do continue
 			ev_ui.menu.items[ev_ui.menu.count] = Events_Menu_Item{action = .Add_Preset, arg = int(k), sep_before = k == .Webhook}
 			ev_ui.menu.count += 1
 		}

@@ -60,6 +60,11 @@ jobs:
           if command -v go >/dev/null 2>&1; then
             (cd whatsapp && CGO_ENABLED=0 go test -v ./...)
           fi
+      - name: iMessage helper tests
+        run: |
+          if command -v go >/dev/null 2>&1; then
+            (cd imessage && CGO_ENABLED=0 go test -v ./... && go test -race -v ./...)
+          fi
       - name: Perf budgets
         run: python3 scripts/bench/bg_perf.py --bin build/diri-odin --work "$RUNNER_TEMP/bg-perf" --cases startup,long_msgs,giant_reply,typing,idle,memory,vt --assert-budgets --ci
       - name: Daemon survives crashes, power cuts and races

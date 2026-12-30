@@ -42,6 +42,8 @@ events_outbound_start :: proc(d: ^Daemon, client_fd: i32, approval_id, source_na
 		msg := OUTBOUND_NO_URL
 		if kind == .Whatsapp_Reply {
 			msg = len(extra) > 0 ? extra : "WhatsApp is not signed in. Open Settings > MCP servers to pair."
+		} else if kind == .Imessage_Reply {
+			msg = len(extra) > 0 ? extra : "Add iMessage in Settings > MCP servers first."
 		}
 		j.resp, j.done = strings.clone(msg, h), true
 		return
@@ -61,6 +63,20 @@ outbound_worker :: proc(j: ^Outbound_Job) {
 			wa_ok, wa_msg := whatsapp_mcp_reply_ok(resp, runtime.heap_allocator())
 			j.status = wa_ok ? 200 : 502
 			j.resp = wa_msg
+		}
+		sync.atomic_store(&j.done, true)
+		return
+	}
+	if j.kind == .Imessage_Reply {
+		resp, merr, detail := mcpx_up_request(mcpx_up_for(j.extra), "tools/call", j.body)
+		defer delete(resp, runtime.heap_allocator())
+		if merr != .None {
+			j.status = -1
+			j.resp = strings.clone(len(detail) > 0 ? detail : "iMessage reply failed.", runtime.heap_allocator())
+		} else {
+			im_ok, im_msg := imessage_mcp_reply_ok(resp, runtime.heap_allocator())
+			j.status = im_ok ? 200 : 502
+			j.resp = im_msg
 		}
 		sync.atomic_store(&j.done, true)
 		return
@@ -91,6 +107,12 @@ outbound_taken :: proc(kind: Outbound_Action, status: i32, resp: string) -> (tak
 		// outbound_worker already unwrapped JSON-RPC; if raw JSON-RPC is passed directly, validate it too.
 		if strings.contains(resp, `"jsonrpc"`) {
 			return whatsapp_mcp_reply_ok(resp, context.temp_allocator)
+		}
+		return true, resp
+	}
+	if kind == .Imessage_Reply {
+		if strings.contains(resp, `"jsonrpc"`) {
+			return imessage_mcp_reply_ok(resp, context.temp_allocator)
 		}
 		return true, resp
 	}

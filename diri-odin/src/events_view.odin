@@ -604,7 +604,7 @@ events_preset_build :: proc(preset_idx: int, daemon: ^Daemon_Client) -> (src: Ev
 			routing_mode    = .Shared_Thread,
 			approval_policy = .Review_Before_Send,
 		}
-	case: // WhatsApp (9)
+	case 9: // WhatsApp
 		src = Event_Source{
 			name    = strings.clone("whatsapp"),
 			kind    = .WhatsApp,
@@ -614,6 +614,20 @@ events_preset_build :: proc(preset_idx: int, daemon: ^Daemon_Client) -> (src: Ev
 			name            = strings.clone("WhatsApp messages"),
 			enabled         = true,
 			source_name     = strings.clone("whatsapp"),
+			event_glob      = strings.clone("message.dm"),
+			routing_mode    = .Thread_Keyed,
+			approval_policy = .Review_Before_Send,
+		}
+	case: // iMessage (10)
+		src = Event_Source{
+			name    = strings.clone("imessage"),
+			kind    = .iMessage,
+			enabled = true,
+		}
+		rt = Event_Route{
+			name            = strings.clone("iMessage messages"),
+			enabled         = true,
+			source_name     = strings.clone("imessage"),
 			event_glob      = strings.clone("message.dm"),
 			routing_mode    = .Thread_Keyed,
 			approval_policy = .Review_Before_Send,

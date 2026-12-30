@@ -39,6 +39,7 @@ Event_Source_Kind :: enum {
 	Git,
 	Command,
 	WhatsApp,
+	iMessage,
 }
 
 Event_Trust :: enum {
@@ -242,6 +243,7 @@ event_source_kind_str :: proc(k: Event_Source_Kind) -> string {
 	case .Git:      return "git"
 	case .Command:  return "command"
 	case .WhatsApp: return "whatsapp"
+	case .iMessage: return "imessage"
 	}
 	return "webhook"
 }
@@ -258,6 +260,7 @@ event_source_kind_label :: proc(k: Event_Source_Kind) -> string {
 	case .Git:      return "Git"
 	case .Command:  return "Command"
 	case .WhatsApp: return "WhatsApp"
+	case .iMessage: return "iMessage"
 	}
 	return "Webhook"
 }
@@ -275,6 +278,7 @@ event_source_kind_from_str :: proc(s: string) -> (Event_Source_Kind, bool) {
 	case "git":      return .Git, true
 	case "command":  return .Command, true
 	case "whatsapp": return .WhatsApp, true
+	case "imessage": return .iMessage, true
 	}
 	return .Webhook, false
 }
@@ -1122,6 +1126,26 @@ events_build_state_payload_json :: proc(eng: ^Event_Engine, sb: ^strings.Builder
 					lerr = "Sign in to WhatsApp in Settings > MCP servers"
 				}
 			}
+		} else if s.kind == .iMessage {
+			if active_ref {
+				if im_id, ok := imessage_find_enabled_server_id(); ok {
+					if up := mcpx_up_find(im_id); up != nil {
+						ust, uerr, _ := mcpx_up_status(up)
+						switch ust {
+						case .Ready:      st = "live"
+						case .Connecting: st = "connecting"
+						case .Failed:     st = "error"; lerr = uerr
+						case .Sign_In:    st = "error"; lerr = "Add iMessage in Settings > MCP servers"
+						case .Idle:       st = "connecting"
+						}
+					} else {
+						st = "connecting"
+					}
+				} else {
+					st = "error"
+					lerr = "Add iMessage in Settings > MCP servers"
+				}
+			}
 		} else if event_source_is_webhook_kind(s.kind) {
 			if eng.webhook_running && active_ref {
 				st = "live"
@@ -1423,6 +1447,28 @@ events_normalize_payload :: proc(
 		ev.identifier = strings.clone(msg_id, allocator)
 		ev.thread_key = len(wa_server) > 0 ? fmt.aprintf("whatsapp:%s:%s", wa_server, chat_jid, allocator = allocator) : fmt.aprintf("whatsapp:%s", chat_jid, allocator = allocator)
 		ev.reply_target = strings.clone(chat_jid, allocator)
+		ev.reply_ref = strings.clone(msg_id, allocator)
+
+	case .iMessage:
+		etype := has_json ? json_path_str(root, "event_type", "message.dm") : "message.dm"
+		chat_id := has_json ? json_path_str(root, "chat_id", "") : ""
+		chat_name := has_json ? json_path_str(root, "chat_name", chat_id) : ""
+		sender := has_json ? json_path_str(root, "sender_name", json_path_str(root, "sender_id", "")) : ""
+		text := has_json ? json_path_str(root, "text", "") : ""
+		msg_id := has_json ? json_path_str(root, "message_id", "") : ""
+		im_server := events_header_lookup(headers_flat, "x-diri-imessage-server")
+		if len(im_server) == 0 && has_json {
+			im_server = json_path_str(root, "server_id", "")
+		}
+
+		ev.event_type = strings.clone(etype, allocator)
+		ev.channel = strings.clone(chat_id, allocator)
+		ev.sender = strings.clone(sender, allocator)
+		ev.text = strings.clone(text, allocator)
+		ev.title = strings.clone(len(chat_name) > 0 ? chat_name : "iMessage", allocator)
+		ev.identifier = strings.clone(msg_id, allocator)
+		ev.thread_key = len(im_server) > 0 ? fmt.aprintf("imessage:%s:%s", im_server, chat_id, allocator = allocator) : fmt.aprintf("imessage:%s", chat_id, allocator = allocator)
+		ev.reply_target = strings.clone(chat_id, allocator)
 		ev.reply_ref = strings.clone(msg_id, allocator)
 
 	case .Slack:
@@ -1769,7 +1815,7 @@ events_format_thread_title :: proc(ev: ^Normalized_Event, allocator := context.a
 		sub = len(ev.title) > 0 ? ev.title : ev.event_type
 	case .Webhook, .Folder, .Git, .Command:
 		sub = len(ev.title) > 0 ? ev.title : ev.event_type
-	case .WhatsApp:
+	case .WhatsApp, .iMessage:
 		who := len(ev.title) > 0 ? ev.title : ev.sender
 		snip := strings.trim_space(ev.text)
 		if len(snip) > 40 do snip = snip[:40]
@@ -2476,6 +2522,7 @@ events_sync_lazy_transports :: proc(eng: ^Event_Engine, tick := false) {
 	need_webhook := false
 	need_slack := false
 	need_whatsapp := false
+	need_imessage := false
 	slack_src_idx := -1
 
 	for &s, i in eng.config.sources {
@@ -2486,6 +2533,8 @@ events_sync_lazy_transports :: proc(eng: ^Event_Engine, tick := false) {
 			need_webhook = true
 		} else if s.kind == .WhatsApp {
 			need_whatsapp = true
+		} else if s.kind == .iMessage {
+			need_imessage = true
 		} else if s.kind == .Slack {
 			app_t := events_expand_env(s.app_token, context.temp_allocator)
 			if len(app_t) > 0 {
@@ -2549,6 +2598,57 @@ events_sync_lazy_transports :: proc(eng: ^Event_Engine, tick := false) {
 			if ust == .Idle do mcpx_check_async(wa_id)
 		}
 	}
+
+	im_changed := imessage_set_events_listening(need_imessage)
+	if need_imessage {
+		for im_id in imessage_list_enabled_server_ids() {
+			up := mcpx_up_for(im_id)
+			ust, _, _ := mcpx_up_status(up)
+			if im_changed || (ust == .Ready && !mcpx_up_imessage_emit_events(up)) {
+				mcpx_up_reset(up)
+				ust = .Idle
+			}
+			if ust == .Idle do mcpx_check_async(im_id)
+		}
+	} else if im_changed {
+		for im_id in imessage_list_enabled_server_ids() {
+			up := mcpx_up_for(im_id)
+			if mcpx_up_imessage_emit_events(up) do mcpx_up_reset(up)
+		}
+	}
+}
+
+// Routes an incoming live message notification from `diri-imessage` into enabled iMessage sources,
+// preserving the originating MCP server ID so replies go out through the same server.
+events_ingest_imessage_json :: proc(d: ^Daemon, server_id, raw_json: string) {
+	eng := &d.events
+	slug, srv_name, _ := imessage_server_meta(server_id)
+	src_name := ""
+	if len(server_id) > 0 {
+		for &s in eng.config.sources {
+			if !s.enabled || s.kind != .iMessage || !events_source_has_enabled_route(&eng.config, s.name) do continue
+			match_target := len(s.api_url) > 0 ? s.api_url : s.name
+			if match_target == server_id ||
+			   (len(slug) > 0 && strings.equal_fold(match_target, slug)) ||
+			   (len(srv_name) > 0 && strings.equal_fold(match_target, srv_name)) {
+				src_name = strings.clone(s.name, context.temp_allocator)
+				break
+			}
+		}
+	}
+	if len(src_name) == 0 {
+		for &s in eng.config.sources {
+			if s.enabled && s.kind == .iMessage && len(s.api_url) == 0 && events_source_has_enabled_route(&eng.config, s.name) {
+				src_name = strings.clone(s.name, context.temp_allocator)
+				break
+			}
+		}
+	}
+	if len(src_name) == 0 do return
+	headers_flat := len(server_id) > 0 ? fmt.tprintf("x-diri-imessage-server:%s\n", server_id) : ""
+	ev := events_normalize_payload(.iMessage, src_name, headers_flat, raw_json, events_now_ms(eng), context.allocator)
+	_ = events_ingest_normalized(d, &ev)
+	normalized_event_destroy(&ev)
 }
 
 // Routes an incoming live message notification from `diri-whatsapp` into enabled WhatsApp sources,
@@ -2746,6 +2846,18 @@ events_build_outbound :: proc(
 		}
 		strings.write_string(&body_sb, "}}")
 
+	case .Imessage_Reply:
+		hint := src != nil ? src.api_url : source_name
+		im_id, ok_im, im_err := imessage_resolve_server_id(hint)
+		if !ok_im do return "", "", im_err, ""
+		url = "imessage"
+		extra = im_id
+		strings.write_string(&body_sb, `{"name":"send_message","arguments":{"recipient":`)
+		json_write_str(&body_sb, channel_or_url)
+		strings.write_string(&body_sb, `,"text":`)
+		json_write_str(&body_sb, text)
+		strings.write_string(&body_sb, "}}")
+
 	case .Github_Comment:
 		url = channel_or_url
 		if !strings.has_prefix(url, "http") && strings.contains(thread_ts_or_ref, "#") {
@@ -2806,6 +2918,8 @@ events_execute_outbound_reply :: proc(
 		msg := OUTBOUND_NO_URL
 		if action_kind == .Whatsapp_Reply {
 			msg = len(extra) > 0 ? extra : "WhatsApp is not signed in. Open Settings > MCP servers to pair."
+		} else if action_kind == .Imessage_Reply {
+			msg = len(extra) > 0 ? extra : "Add iMessage in Settings > MCP servers first."
 		}
 		return false, -1, strings.clone(msg, allocator)
 	}
@@ -2816,6 +2930,14 @@ events_execute_outbound_reply :: proc(
 		wa_ok, wa_msg := whatsapp_mcp_reply_ok(resp, allocator)
 		if !wa_ok do return false, 502, wa_msg
 		return true, 200, wa_msg
+	}
+	if action_kind == .Imessage_Reply {
+		resp, merr, detail := mcpx_up_request(mcpx_up_for(extra), "tools/call", body)
+		defer delete(resp, runtime.heap_allocator())
+		if merr != .None do return false, -1, strings.clone(len(detail) > 0 ? detail : "iMessage reply failed.", allocator)
+		im_ok, im_msg := imessage_mcp_reply_ok(resp, allocator)
+		if !im_ok do return false, 502, im_msg
+		return true, 200, im_msg
 	}
 	if d.events.mock_http_post != nil {
 		st, r := d.events.mock_http_post(url, auth, extra, body)
@@ -2857,6 +2979,18 @@ events_request_reply :: proc(
 				}
 			}
 		}
+		// Preserve the originating iMessage MCP server identity recorded in thread_key ("imessage:<server_id>:<chat_id>").
+		if action_kind == .Imessage_Reply && strings.has_prefix(th.event_thread_key, "imessage:") {
+			rest := th.event_thread_key[len("imessage:"):]
+			if colon := strings.index_byte(rest, ':'); colon > 0 {
+				orig_srv := rest[:colon]
+				if len(source_name) == 0 {
+					eff_source = orig_srv
+				} else if sidx := events_find_source_by_name(&eng.config, source_name); sidx >= 0 && eng.config.sources[sidx].kind == .iMessage && len(eng.config.sources[sidx].api_url) == 0 {
+					eff_source = orig_srv
+				}
+			}
+		}
 		if len(th.event_route_id) > 0 {
 			if ridx := events_find_route_by_id(&eng.config, th.event_route_id); ridx >= 0 {
 				policy = eng.config.routes[ridx].approval_policy
@@ -2865,10 +2999,13 @@ events_request_reply :: proc(
 	}
 
 	eff_label := target_label
-	if len(eff_label) == 0 {
+	if action_kind == .Imessage_Reply {
+		eff_label = fmt.tprintf("Reply via iMessage to %s", channel_or_url)
+	} else if len(eff_label) == 0 {
 		switch action_kind {
 		case .Slack_Reply:    eff_label = fmt.tprintf("Reply to Slack %s", channel_or_url)
 		case .Whatsapp_Reply: eff_label = fmt.tprintf("Reply on WhatsApp to %s", channel_or_url)
+		case .Imessage_Reply: eff_label = fmt.tprintf("Reply via iMessage to %s", channel_or_url)
 		case .Github_Comment: eff_label = fmt.tprintf("Comment on GitHub %s", len(thread_ts_or_ref) > 0 ? thread_ts_or_ref : channel_or_url)
 		case .Linear_Comment: eff_label = fmt.tprintf("Comment on Linear %s", thread_ts_or_ref)
 		case .Webhook_Post:   eff_label = fmt.tprintf("POST to %s", len(eff_source) > 0 ? eff_source : channel_or_url)
@@ -3048,6 +3185,8 @@ events_emit_synthetic_test :: proc(d: ^Daemon, provider_str: string, source_over
 		raw = `{"event_type":"command.changed","title":"healthcheck (exit 0)","text":"All checks green","thread_key":"command:test"}`
 	case .WhatsApp:
 		raw = `{"event_type":"message.dm","chat_jid":"15551234567@s.whatsapp.net","chat_name":"Alex Rivera","sender_jid":"15551234567@s.whatsapp.net","sender_name":"Alex Rivera","message_id":"WA-TEST-1","text":"Hey! Are we still meeting at 7?"}`
+	case .iMessage:
+		raw = `{"event_type":"message.dm","chat_id":"iMessage;-;+15551234567","chat_name":"Alex Rivera","sender_id":"+15551234567","sender_name":"Alex Rivera","message_id":"IM-TEST-1","text":"Hey! Are we still meeting at 7?"}`
 	}
 
 	ev := events_normalize_payload(kind, src_name, hdrs, raw, events_now_ms(&d.events), context.allocator)

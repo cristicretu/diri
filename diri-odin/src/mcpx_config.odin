@@ -64,11 +64,13 @@ Mcpx_Preset :: struct {
 
 // Remote servers their makers run. OAuth ones register Diri on first sign-in unless they require a
 // pre-registered client (Slack does not expose RFC 7591 dynamic registration).
-// WhatsApp QR pairing relies on `diri_os_qr_modules`, which is currently implemented on macOS only.
+// WhatsApp QR pairing relies on `diri_os_qr_modules` (macOS only), and iMessage reads
+// macOS Messages (`~/Library/Messages/chat.db`) and sends via Messages.app.
 when ODIN_OS == .Darwin {
 	MCPX_PRESETS := [?]Mcpx_Preset{
 		{key = "slack",    name = "Slack",    url = "https://mcp.slack.com/mcp",         auth = .OAuth, client_id = "1601185624273.8899143856786", callback_port = 3118},
 		{key = "whatsapp", name = "WhatsApp", auth = .Qr},
+		{key = "imessage", name = "iMessage", auth = .None},
 		{key = "linear",   name = "Linear",   url = "https://mcp.linear.app/mcp",        auth = .OAuth},
 		{key = "notion",   name = "Notion",   url = "https://mcp.notion.com/mcp",        auth = .OAuth},
 		{key = "github",   name = "GitHub",   url = "https://api.githubcopilot.com/mcp/", auth = .Headers, header = "Authorization"},
@@ -150,7 +152,7 @@ mcpx_config_destroy :: proc(c: ^Mcpx_Config) {
 	c^ = {}
 }
 
-mcpx_is_local :: proc(s: ^Mcpx_Server) -> bool {return len(s.command) > 0 || s.preset == WHATSAPP_PRESET_KEY}
+mcpx_is_local :: proc(s: ^Mcpx_Server) -> bool {return len(s.command) > 0 || s.preset == WHATSAPP_PRESET_KEY || s.preset == IMESSAGE_PRESET_KEY}
 
 mcpx_find :: proc(c: ^Mcpx_Config, id: string) -> ^Mcpx_Server {
 	for &s in c.servers do if s.id == id do return &s
@@ -365,7 +367,7 @@ mcpx_config_load :: proc(dir: string, out: ^Mcpx_Config, allocator := context.al
 			o, is_o := e.(json.Object)
 			if !is_o || len(out.servers) >= MCPX_SERVERS_MAX do continue
 			s := mcpx_parse_server(o, allocator)
-			if len(s.id) == 0 || !mcpx_valid_slug(s.slug) || (len(s.url) == 0 && len(s.command) == 0 && s.preset != WHATSAPP_PRESET_KEY) {
+			if len(s.id) == 0 || !mcpx_valid_slug(s.slug) || (len(s.url) == 0 && len(s.command) == 0 && s.preset != WHATSAPP_PRESET_KEY && s.preset != IMESSAGE_PRESET_KEY) {
 				mcpx_server_destroy(&s)
 				continue
 			}
