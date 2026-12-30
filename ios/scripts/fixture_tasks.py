@@ -197,7 +197,7 @@ def projects(f, t, method, rest, body):
     name = body.get("name") or re.split(r"[/:]", url.rstrip("/"))[-1].removesuffix(".git")
     path = body["parent"].rstrip("/") + "/" + name
     if any(p["root"] == path for p in f.state["projects"]):
-        return {"error": f"There is already a “{name}” in that folder."}, 409
+        return {"error": f"“{name}” is already in that folder."}, 409
     j = {"id": body["id"], "kind": body["kind"], "name": name, "path": path, "state": "running", "from": time.time()}
     t["jobs"].append(j)
     step(f, t, j)

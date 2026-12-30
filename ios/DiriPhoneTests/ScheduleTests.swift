@@ -89,7 +89,7 @@ final class ScheduleTests: XCTestCase {
         let tokyo = #"{"offset":32400,"later":32400,"name":"Asia/Tokyo"}"#
         XCTAssertNil(try other(tokyo, "Asia/Tokyo"))
         XCTAssertNil(try other(tokyo, "Asia/Seoul"), "another name for the same clock")
-        XCTAssertEqual(try other(tokyo, "Europe/Bucharest"), "Japan Time")
+        XCTAssertEqual(try other(tokyo, "Europe/Bucharest")?.hasPrefix("Japan"), true) // "Japan Time" or "Japan Standard Time"
         // Same clock in December, another one in June.
         XCTAssertNotNil(try other(#"{"offset":0,"later":0,"name":"Atlantic/Reykjavik"}"#, "Europe/London"))
         XCTAssertEqual(try other(#"{"offset":19800,"later":19800}"#, "Europe/London"), "GMT+5:30")

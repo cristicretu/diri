@@ -166,6 +166,26 @@ follow the Mac's composer (`Chat/Completion.swift`, from `slash_menu.odin` and
 work the list. It needs a Mac that lists `skills` in `/api/health`; a chat on an
 SSH host has none.
 
+## Scheduled
+
+The alarm in the sidebar opens the Mac's scheduled tasks: when each runs next,
+how its last run went, and its recent runs, whose sessions open from there. They
+can be made, edited, paused, run now and deleted. The Mac writes the words for
+its times (`diri-odin/src/phone_schedules.odin`), on its own clock; the phone
+says which time zone that is when its own differs. The editor leaves out
+arguments, the pre-run check and templates, which are set on the Mac. Only what
+changed is sent, so they stay as they were, and so does a rule the editor can't
+show. It needs a Mac that lists `schedules` in `/api/health`.
+
+## New project
+
+**New project…** in the folder menu of a new session makes an empty folder with
+git set up, or clones an https, ssh or GitHub owner/name address with the Mac's
+own git sign-in (`diri-odin/src/phone_new_project.odin`). The Mac does the work,
+so it goes on when the page or the app closes. Projects are made on the paired
+Mac, not on its SSH hosts. It needs a Mac that lists `newProject` in
+`/api/health`.
+
 ## Quoting
 
 Hold a paragraph, list item, code block or table of a reply to quote or copy

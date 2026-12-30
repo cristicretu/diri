@@ -389,7 +389,8 @@ write_state :: proc(d: ^Daemon, q: ^Ask, session: string) {
 			strings.write_string(sb, `{"id":`)
 			phone_json_str(sb, r.rid)
 			fmt.sbprintf(sb, `,"state":"%s","seen":%v`, sched_run_state_str(r.state), r.seen)
-			put(sb, "at", sched_cap(sched_when_words(sched_run_time(&r), now, e.zone, .EN)))
+			// One started this second is not "in a minute".
+			put(sb, "at", sched_cap(sched_when_words(min(sched_run_time(&r), now - 1), now, e.zone, .EN)))
 			put(sb, "words", phone_clip(sched_run_words(&r, .EN), 2000))
 			put(sb, "session", r.tid)
 			strings.write_byte(sb, '}')

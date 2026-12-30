@@ -308,7 +308,7 @@ phone_new_project :: proc(r: ^Phone_Request, res: ^Phone_Response) {
 	}
 	path := strings.concatenate({parent == "/" ? "" : parent, "/", name}, context.temp_allocator)
 	if err := os.make_directory(path); err != nil {
-		if _, e := os.lstat(path, context.temp_allocator); e == nil do phone_error(res, 409, fmt.tprintf("There is already a “%s” in that folder.", name))
+		if _, e := os.lstat(path, context.temp_allocator); e == nil do phone_error(res, 409, fmt.tprintf("“%s” is already in that folder.", name))
 		else do phone_error(res, 403, "Diri can't make a folder there.")
 		return
 	}
