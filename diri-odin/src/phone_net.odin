@@ -270,6 +270,7 @@ phone_stop :: proc() {
 	phone_chats_reset()
 	phone_fronts_reset()
 	phone_logs_reset()
+	phone_signins_reset()
 	phone_watch_close()
 	phone_files_reset()
 	phone_folders_reset()

@@ -337,6 +337,7 @@ Spawn :: struct {
 	chat:    bool,
 	cwd, project, host, prompt, title, model, effort, perm, once: string,
 	atts:    []string,
+	cols:    int, // a terminal's width; 0 = 120
 	// out
 	id:      string, // heap
 	err:     string,
@@ -443,7 +444,7 @@ phone_spawn :: proc(r: ^Phone_Request, res: ^Phone_Response) {
 		sync.mutex_unlock(&g_spawned_mu)
 	}
 	spawned(res, strings.clone(q.id, context.temp_allocator))
-	if !q.chat && len(q.prompt) > 0 && res.status == 200 do type_prompt(q.id, q.prompt, q.kind)
+	if !q.chat && len(q.prompt) > 0 && res.status == 200 do _ = type_prompt(q.id, q.prompt, q.kind)
 }
 
 @(private = "file")
@@ -626,7 +627,7 @@ spawn_term :: proc(q: ^Spawn) {
 	fmt.sbprintf(&sb, `,"ts":%d}}`, now)
 	n := New_Term{q = q, id = id, meta = strings.to_string(sb)}
 	reached := phone_on_term(&n, proc(_: ^Daemon, n: ^New_Term) {
-		t, _ := dterm_int_create(n.id, n.q.kind, n.q.cwd, n.meta, 120, 32)
+		t, _ := dterm_int_create(n.id, n.q.kind, n.q.cwd, n.meta, n.q.cols > 0 ? n.q.cols : 120, 32)
 		n.ok = t != nil
 		if n.ok do phone_term_changed(t)
 	})
@@ -654,7 +655,7 @@ spawn_term :: proc(q: ^Spawn) {
 
 // Types the first prompt once the program is ready for it: it has drawn something and gone quiet.
 @(private = "file")
-type_prompt :: proc(id, prompt: string, kind: Tui_Agent_Kind) {
+type_prompt :: proc(id, prompt: string, kind: Tui_Agent_Kind) -> bool {
 	id := strings.clone(id)
 	defer delete(id)
 	g: Phone_Grid
@@ -662,10 +663,10 @@ type_prompt :: proc(id, prompt: string, kind: Tui_Agent_Kind) {
 	last := ""
 	same := 0
 	for _ in 0 ..< 60 {
-		if sync.atomic_load(&g_phone.stopping) do return
+		if sync.atomic_load(&g_phone.stopping) do return false
 		diri_sleep_ms(250)
 		q := Phone_Term_Req{id = id, grid = &g}
-		if !phone_term_do(&q) || !q.found || q.ended do return
+		if !phone_term_do(&q) || !q.found || q.ended do return false
 		now := phone_grid_text(&g)
 		if now == last && len(strings.trim_space(now)) > 0 do same += 1
 		else do same = 0
@@ -674,6 +675,19 @@ type_prompt :: proc(id, prompt: string, kind: Tui_Agent_Kind) {
 	}
 	res: Phone_Response
 	phone_type_text(&res, id, prompt, true, "")
+	return res.status == 200
+}
+
+phone_type_when_ready :: proc(id, line: string) -> bool {
+	return type_prompt(id, line, .Shell)
+}
+
+// A shell in the home folder. `id` is on the heap.
+phone_spawn_shell :: proc(title: string, cols: int) -> (id, err: string) {
+	home := os.get_env("HOME", context.temp_allocator)
+	q := Spawn{kind = .Shell, cwd = home, project = home, title = title, cols = cols}
+	spawn_term(&q)
+	return q.id, q.err
 }
 
 @(private = "file")

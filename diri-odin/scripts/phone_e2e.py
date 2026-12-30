@@ -34,6 +34,22 @@ import dterm_e2e as T
 FAKE = r'''#!/usr/bin/env python3
 import json, os, sys, time
 args = sys.argv[1:]
+store = os.environ.get("CLAUDE_CONFIG_DIR") or os.environ.get("CLAUDE_SECURESTORAGE_CONFIG_DIR") or os.path.expanduser("~")
+if args[:2] == ["auth", "login"]:  # as the real one: a page through $BROWSER, the answer on localhost
+    import http.server, subprocess, urllib.parse
+    class H(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            q = dict(urllib.parse.parse_qsl(urllib.parse.urlsplit(self.path).query))
+            self.send_response(200); self.end_headers(); self.wfile.write(b"Signed in")
+            json.dump({"oauthAccount": {"emailAddress": q["code"] + "@example.test"}}, open(store + "/.claude.json", "w"))
+            open(store + "/.credentials.json", "w").write('{"token":"tok-' + q["code"] + '"}')
+        def log_message(self, *a): pass
+    s = http.server.HTTPServer(("127.0.0.1", 0), H)
+    url = "https://claude.example/oauth/authorize?redirect_uri=" + urllib.parse.quote("http://localhost:%d/callback" % s.server_port, safe="") + "&state=st4te"
+    print("Opening browser to sign in", flush=True)
+    subprocess.run([os.environ["BROWSER"], "--no-fallback", url], check=True)
+    s.handle_request()
+    print("Login successful."); sys.exit(0)
 if "--input-format" not in args:
     print("Fake title"); sys.exit(0)
 def out(o): sys.stdout.write(json.dumps(o, separators=(",", ":")) + "\n"); sys.stdout.flush()
@@ -54,6 +70,9 @@ text = content if isinstance(content, str) else "".join(c.get("text", "") for c 
 out({"type": "system", "subtype": "init", "session_id": "s-%d" % os.getpid()})
 out({"type": "stream_event", "event": {"type": "message_start"}})
 if "voice check" in text: time.sleep(8)
+if "NEEDLOGIN" in text and not os.path.exists(store + "/.claude.json"):
+    out({"type": "result", "subtype": "success", "is_error": True, "result": "Not logged in \u00b7 Please run /login", "session_id": "s"}); sys.exit(1)
+if "WHO" in text: delta("store " + os.path.basename(os.environ.get("CLAUDE_SECURESTORAGE_CONFIG_DIR", "own")) + ". ")
 if "SLOW" in text:
     for i in range(400): delta("word%d " % i); time.sleep(0.02)
 elif "APPROVE" in text:
@@ -1126,7 +1145,87 @@ def t_login(env):
     return "answer back in %d ms" % (took * 1000)
 
 
-TESTS = [t_login, t_auth, t_missing, t_terminal, t_chat, t_asks, t_places, t_note, t_newnote, t_icons, t_folders, t_staleicon, t_model, t_handoff, t_hostile, t_slow, t_settings, t_mac, t_d1, t_host, t_nohelper, t_idle, t_preview]
+def sign_in(env, start, code):
+    """What the app does: shows the terminal, has the login typed, carries the page's answer back."""
+    p = env.phone
+    sid = p("POST", "/api/accounts/signin", start)["id"]
+    st = p.stream("/api/session/%s/stream?pages=1" % sid)
+    until(lambda: st.of("snapshot"), what="the sign-in's terminal")
+    p("POST", "/api/accounts/signin/run", {"session": sid})
+    p("POST", "/api/accounts/signin/run", {"session": sid})  # a resend types nothing more
+    page = until(lambda: st.of("open"), what="the sign-in page")[0]
+    if code:
+        port = int(re.search(r"localhost%3A(\d+)%2F", page["url"]).group(1))
+        st_, _, body = tunnel(env, sid, port, ("GET /callback?code=%s&state=st4te HTTP/1.1\r\nHost: localhost\r\n\r\n" % code).encode(), route="login")
+        assert st_ == 200 and b"Signed in" in body, (st_, body)
+        until(lambda: st.of("exit"), what="the sign-in's terminal closing")
+    assert len(st.of("open")) == 1
+    st.close()
+    after = p("POST", "/api/accounts/signin/end", {"session": sid})
+    p("POST", "/api/session/%s/kill" % sid, {})
+    until(lambda: p.row(sid) is None, what="the terminal gone")
+    return after
+
+
+def t_accounts(env):
+    env.up()
+    p = env.phone
+    assert "accounts" in p("GET", "/api/health")["features"]
+    a = p("GET", "/api/accounts")
+    assert a["accounts"] == [] and a["rotate"] is False, a
+    assert {x["id"]: x["installed"] for x in a["agents"]} == {"claude": True, "codex": False, "gemini": False, "grok": False}, a["agents"]
+    last = lambda sid: p("GET", "/api/session/%s/messages" % sid)["messages"][-1]
+
+    # Signed out: the chat says who to sign in to. Then it goes on.
+    chat = env.spawn(kind="claude-code", prompt="NEEDLOGIN then hello")["id"]
+    m = until(lambda: (lambda m: m if m["state"] == "failed" else None)(last(chat)), what="the turn failing")
+    assert m["signIn"] == {"agent": "claude", "name": "Claude"}, m
+    sign_in(env, {"agent": "claude"}, "me")
+    p("POST", "/api/session/%s/retry" % chat, {})
+    m = until(lambda: (lambda m: m if m["state"] == "done" and m["role"] == "agent" else None)(last(chat)), what="the turn sent again")
+    assert m["text"] == "You said: NEEDLOGIN then hello" and "signIn" not in m, m
+    assert len([m for m in p("GET", "/api/session/%s/messages" % chat)["messages"] if m["role"] == "user"]) == 1
+    p("POST", "/api/session/%s/retry" % chat, {}, want=409)
+
+    # Another account. One given up on leaves nothing behind.
+    a = sign_in(env, {"agent": "claude", "add": True}, None)
+    assert [(x["name"], x["active"], x["signedIn"], x["removable"]) for x in a["accounts"]] == [("me@example.test", True, True, False)], a
+    a = sign_in(env, {"agent": "claude", "add": True, "cols": 60}, "work")
+    own, work = a["accounts"]
+    assert (work["name"], work["active"], work["signedIn"], work["removable"]) == ("work@example.test", False, True, True), a
+
+    # Switching lets a running turn finish on its account; the next one is on the new one.
+    slow = env.spawn(kind="claude-code", prompt="WHO SLOW")["id"]
+    until(lambda: "word3" in last(slow)["text"], what="a turn running")
+    a = p("POST", "/api/accounts/use", {"id": work["id"]})
+    assert [x["id"] for x in a["accounts"] if x["active"]] == [work["id"]], a
+    m = until(lambda: (lambda m: m if m["state"] == "done" else None)(last(slow)), 30, "the running turn")
+    assert m["text"].startswith("store own. ") and "word399" in m["text"], m["text"][:80]
+    p("POST", "/api/session/%s/send" % slow, {"text": "WHO now"})
+    until(lambda: last(slow)["text"].startswith("store " + work["id"]), what="the next turn on the other account")
+
+    assert p("POST", "/api/accounts/rotate", {"on": True})["rotate"] is True
+    p("POST", "/api/accounts/rotate", {}, want=400)
+    for bad in ("nope", "", "../../x"): p("POST", "/api/accounts/use", {"id": bad}, want=404)
+    p("POST", "/api/accounts/signin", {"agent": "codex"}, want=409)  # not installed
+    p("POST", "/api/accounts/signin", {"agent": "--help"}, want=400)
+    p("POST", "/api/accounts/signin", {}, want=400)
+    p("POST", "/api/accounts/signin/run", {"session": slow}, want=409)
+    p("POST", "/api/accounts/remove", {"id": own["id"]}, want=409)
+    a = p("POST", "/api/accounts/remove", {"id": work["id"]})
+    assert [(x["id"], x["active"]) for x in a["accounts"]] == [(own["id"], True)], a
+    p("POST", "/api/accounts/remove", {"id": work["id"]}, want=404)
+    # What the login files hold stays in them.
+    seen = json.dumps([p("GET", "/api/accounts"), p.rows(), p("GET", "/api/session/%s/messages" % chat)])
+    assert "tok-" not in seen and "st4te" not in seen
+    for root, _, names in os.walk(os.path.join(env.home, ".diri-odin")):
+        for n in names:
+            if n != ".credentials.json" and os.path.isfile(os.path.join(root, n)):
+                data = open(os.path.join(root, n), "rb").read()
+                assert b"tok-" not in data and b"st4te" not in data, os.path.join(root, n)
+
+
+TESTS = [t_accounts, t_login, t_auth, t_missing, t_terminal, t_chat, t_asks, t_places, t_note, t_newnote, t_icons, t_folders, t_staleicon, t_model, t_handoff, t_hostile, t_slow, t_settings, t_mac, t_d1, t_host, t_nohelper, t_idle, t_preview]
 
 
 def serve(env):

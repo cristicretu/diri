@@ -16,7 +16,7 @@ import "core:unicode/utf8"
 // The routes. The shapes the shipped app decodes are Diri 1.0's (diri-web/src/api.rs, terminal.rs);
 // everything under "features" in /api/health was added for Odin and older apps never ask for it.
 
-PHONE_FEATURES :: `["messages","approvals","approvalPreview","ask","stop","sendOnce","models","projects","diffFiles","settle","upload","rowDetail","notes","projectIcons","chatModel","chatPermission","preview","todos","plan","toolDetails","subagents","history","folders","triage","usage","cuaStream","queuedControl","files","chatSpeed","skills","login"]`
+PHONE_FEATURES :: `["messages","approvals","approvalPreview","ask","stop","sendOnce","models","projects","diffFiles","settle","upload","rowDetail","notes","projectIcons","chatModel","chatPermission","preview","todos","plan","toolDetails","subagents","history","folders","triage","usage","cuaStream","queuedControl","files","chatSpeed","skills","login","accounts"]`
 
 phone_body_limit :: proc(r: ^Phone_Request) -> int {
 	if r.method == .Post && r.seg_count == 2 && r.segs[0] == "api" && r.segs[1] == "upload" do return PHONE_UPLOAD_MAX
@@ -35,6 +35,7 @@ phone_route :: proc(c: ^Phone_Conn, r: ^Phone_Request, res: ^Phone_Response) {
 		not_found(r, res)
 		return
 	}
+	if s[1] == "accounts" && phone_accounts_route(r, res, s[2:]) do return // phone_accounts.odin
 	if len(s) == 2 {
 		switch s[1] {
 		case "health":      if get {health(res); return}
@@ -130,6 +131,7 @@ phone_route :: proc(c: ^Phone_Conn, r: ^Phone_Request, res: ^Phone_Response) {
 		case "pin":        if post && surface == .Chat {chat_pin(r, res, id); return}
 		case "rename":     if post && surface == .Chat {chat_rename(r, res, id); return}
 		case "permission": if post && surface == .Chat {chat_permission(r, res, id); return}
+		case "retry":      if post && surface == .Chat {phone_chat_retry(res, id); return} // phone_accounts.odin
 		case "kill":       if post {kill(res, id, surface); return}
 		case "note":
 			if surface != .Note {

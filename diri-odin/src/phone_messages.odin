@@ -321,6 +321,7 @@ write_message :: proc(sb: ^strings.Builder, th: ^Store_Thread, i: int, seq: u64)
 	if failed {
 		strings.write_string(sb, `,"error":`)
 		phone_json_str(sb, phone_clip(th.last_error, 2000))
+		phone_write_signin(sb, th) // phone_accounts.odin
 	}
 	fmt.sbprintf(sb, `,"state":"%s","seq":%d}`, live ? "streaming" : failed ? "failed" : "done", seq)
 }
