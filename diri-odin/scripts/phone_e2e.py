@@ -1053,13 +1053,107 @@ def t_preview(env):
     assert st in (403, 502), (st, body)
 
 
-TESTS = [t_auth, t_missing, t_terminal, t_chat, t_asks, t_places, t_note, t_newnote, t_icons, t_folders, t_staleicon, t_model, t_handoff, t_hostile, t_slow, t_settings, t_mac, t_d1, t_host, t_nohelper, t_idle, t_preview]
+def far_repo(env):
+    """A repository behind a pretend ssh: ok.test serves it, no.test refuses the key, slow.test never ends."""
+    subprocess.run(["git", "clone", "-q", "--bare", env.repo, os.path.join(env.root, "far.git")], check=True, env=env.env)
+    core = subprocess.run(["git", "--exec-path"], check=True, capture_output=True, text=True).stdout.strip()
+    q = os.path.join(env.home, ".local", "bin", "ssh")
+    open(q, "w").write("""#!/bin/sh
+echo "$@" >> '%s/ssh.log'
+case "$*" in
+  *ok.test*) exec '%s/git-upload-pack' '%s/far.git';;
+  *slow.test*) echo "Receiving objects:  12%% (1/9)" >&2; sleep 600;;
+  *) echo "git@no.test: Permission denied (publickey)." >&2; exit 255;;
+esac
+""" % (env.root, core, env.root))
+    os.chmod(q, 0o755)
+
+
+def t_schedules(env):
+    env.up()
+    p = env.phone
+    assert {"schedules", "newProject"} <= set(p("GET", "/api/health")["features"])
+    assert p("GET", "/api/schedules")["schedules"] == []
+    p("POST", "/api/folders/open", {"path": env.repo})
+    new = {"id": "ph-1", "prompt": "Check the build", "project": env.repo, "when": {"repeat": "daily", "minute": 540}}
+    for _ in range(2):
+        l = p("POST", "/api/schedules", new)["schedules"]
+        assert len(l) == 1, l
+    assert l[0]["name"] == "Check the build" and l[0]["rule"] == "Every day at 9:00" and l[0]["next"] and l[0]["project"] == "harbor", l
+    p("POST", "/api/schedules", dict(new, id="ph-2", when={"repeat": "once", "day": "2020-01-01", "minute": 1}), want=400)
+    # One tap, sent twice, and once more after an upgrade of the daemon: one run, one session.
+    a = p("POST", "/api/schedules/ph-1/run", {"run": "tap-1"})["session"]
+    assert p("POST", "/api/schedules/ph-1/run", {"run": "tap-1"})["session"] == a
+    done = lambda: (lambda r: r if r and r["state"] == "done" else None)((p("GET", "/api/schedules")["schedules"][0]["runs"] or [None])[0])
+    r = until(done, what="the run")
+    assert r["session"] == a and "You said: Check the build" in p("GET", "/api/session/%s/screen" % a)["text"], r
+    code, txt = env.cli(env.bins[1], "--daemon-upgrade")
+    assert code == 0, txt
+    until(env.alive_http, 10, "the gateway after the upgrade")
+    assert p("POST", "/api/schedules/ph-1/run", {"run": "tap-1"})["session"] == a
+    s = p("GET", "/api/schedules")["schedules"][0]
+    assert len(s["runs"]) == 1 and s["runs"][0]["id"] == "tap-1", s["runs"]
+    s = p("POST", "/api/schedules/ph-1/set", {"paused": True})["schedules"][0]
+    assert s["paused"] and "next" not in s, s
+    p("POST", "/api/schedules/ph-1/delete", {})
+    assert p("POST", "/api/schedules/ph-1/delete", {})["schedules"] == []
+    assert p.row(a), "the run's session stays"
+
+
+def t_newproject(env):
+    far_repo(env)
+    env.up()
+    p = env.phone
+    job = lambda i: next(j for j in p("GET", "/api/projects/new")["jobs"] if j["id"] == i)
+    end = lambda i: until(lambda: (lambda j: j if j["state"] != "running" else None)(job(i)), what=i)
+    ask = lambda i, want=200, **kw: p("POST", "/api/projects/new", dict({"id": i, "kind": "clone", "parent": env.work}, **kw), want=want)
+    ask("n-1", kind="empty", name="fresh")
+    assert end("n-1")["state"] == "done" and os.path.isdir(os.path.join(env.work, "fresh", ".git")), job("n-1")
+    ask("n-2", url="git@ok.test:me/site.git"); ask("n-2", url="git@ok.test:me/site.git")
+    j = end("n-2")
+    assert j["state"] == "done" and j["path"] == os.path.join(env.work, "site") and os.path.isfile(os.path.join(j["path"], "src", "client.ts")), j
+    assert {q["root"] for q in p("GET", "/api/projects")["projects"]} >= {j["path"], os.path.join(env.work, "fresh")}
+    s = env.spawn(kind="claude-code", cwd=j["path"], prompt="hello")
+    assert s["cwd"] == j["path"], s
+    assert "BatchMode=yes" in open(os.path.join(env.root, "ssh.log")).read()
+    ask("n-3", 409, url="git@ok.test:me/site.git")
+    for bad in ("ext::sh -c id", "file:///etc", "--upload-pack=id", "ssh://-oProxyCommand=id/x", "https://me:hunter2@ok.test/a/b"):
+        e = ask("n-4", 400, url=bad)["error"]
+        assert "hunter2" not in e, e
+    ask("n-5", url="git@no.test:me/no.git")
+    j = end("n-5")
+    assert j["state"] == "failed" and j["error"] == "no.test didn't accept your Mac's SSH key." and not os.path.exists(j["path"]), j
+    ask("n-6", url="git@slow.test:me/slow.git")
+    until(lambda: job("n-6").get("percent") == 12, what="progress")
+    p("POST", "/api/projects/new/n-6/cancel", {})
+    j = end("n-6")
+    assert j["state"] == "cancelled" and not os.path.exists(j["path"]), j
+    # Cut off by an upgrade of the daemon: said, and cleared up.
+    ask("n-7", url="git@slow.test:me/slow.git")
+    until(lambda: job("n-7").get("percent") == 12, what="progress")
+    code, txt = env.cli(env.bins[1], "--daemon-upgrade")
+    assert code == 0, txt
+    until(env.alive_http, 10, "the gateway after the upgrade")
+    until(lambda: not os.path.exists(os.path.join(env.work, "slow")), what="the half clone going")
+    until(lambda: not subprocess.run(["pgrep", "-f", os.path.join(env.work, "slow")], capture_output=True).stdout, what="git ending")
+    log = open(os.path.join(env.root, "daemon.log"), errors="replace").read()
+    assert "hunter2" not in log
+
+
+TESTS = [t_auth, t_missing, t_terminal, t_chat, t_asks, t_places, t_note, t_newnote, t_icons, t_folders, t_staleicon, t_model, t_handoff, t_hostile, t_slow, t_settings, t_mac, t_d1, t_host, t_nohelper, t_idle, t_preview, t_schedules, t_newproject]
 
 
 def serve(env):
     env.note()
+    far_repo(env)
     env.up()
     p = env.phone
+    p("POST", "/api/folders/open", {"path": env.repo})
+    day = {"repeat": "weekdays", "minute": 540}
+    p("POST", "/api/schedules", {"id": "s-ci", "name": "Morning CI check", "prompt": "Look at the failing checks on main and fix the flaky ones.", "project": env.repo, "when": day})
+    p("POST", "/api/schedules/s-ci/run", {"run": "r-1"})
+    p("POST", "/api/schedules", {"id": "s-deps", "prompt": "Audit the dependencies for known advisories.", "project": env.repo, "when": {"repeat": "chosen", "days": 2, "minute": 600}})
+    p("POST", "/api/schedules/s-deps/set", {"paused": True})
     ids = {}
     ids["shell"] = env.spawn(kind="shell", title="Dev server")["id"]
     until(lambda: "$" in p("GET", "/api/session/%s/screen" % ids["shell"])["text"], what="the prompt")
