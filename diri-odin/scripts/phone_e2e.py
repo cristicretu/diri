@@ -1173,7 +1173,8 @@ def t_accounts(env):
     assert "accounts" in p("GET", "/api/health")["features"]
     a = p("GET", "/api/accounts")
     assert a["accounts"] == [] and a["rotate"] is False, a
-    assert {x["id"]: x["installed"] for x in a["agents"]} == {"claude": True, "codex": False, "gemini": False, "grok": False}, a["agents"]
+    has = {x["id"]: x["installed"] for x in a["agents"]}  # Homebrew's folder is searched too: only `claude` is ours
+    assert list(has) == ["claude", "codex", "gemini", "grok"] and has["claude"], a["agents"]
     last = lambda sid: p("GET", "/api/session/%s/messages" % sid)["messages"][-1]
 
     # Signed out: the chat says who to sign in to. Then it goes on.
@@ -1207,7 +1208,8 @@ def t_accounts(env):
     assert p("POST", "/api/accounts/rotate", {"on": True})["rotate"] is True
     p("POST", "/api/accounts/rotate", {}, want=400)
     for bad in ("nope", "", "../../x"): p("POST", "/api/accounts/use", {"id": bad}, want=404)
-    p("POST", "/api/accounts/signin", {"agent": "codex"}, want=409)  # not installed
+    for agent, there in has.items():
+        if not there: p("POST", "/api/accounts/signin", {"agent": agent}, want=409)
     p("POST", "/api/accounts/signin", {"agent": "--help"}, want=400)
     p("POST", "/api/accounts/signin", {}, want=400)
     p("POST", "/api/accounts/signin/run", {"session": slow}, want=409)
