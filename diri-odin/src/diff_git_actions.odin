@@ -535,9 +535,15 @@ Dga_Action_Job :: struct {
 
 g_dga_job: Dga_Action_Job
 
+// How a command is run: the phone (phone_ship.odin) sets a time limit and leaves nothing to ask on a terminal.
+Dga_Run :: struct {
+	env:        []string,
+	timeout_ms: int,
+}
+
 @(private = "file")
-dga_exec :: proc(cwd: string, argv: []string) -> (ok: bool, stdout_txt, stderr_txt: string) {
-	st, out_b, err_b, err := proc_exec(os.Process_Desc{working_dir = cwd, command = argv}, context.temp_allocator)
+dga_exec :: proc(cwd: string, argv: []string, run := Dga_Run{}) -> (ok: bool, stdout_txt, stderr_txt: string) {
+	st, out_b, err_b, err := proc_exec(os.Process_Desc{working_dir = cwd, command = argv, env = run.env}, context.temp_allocator, run.timeout_ms)
 	stdout_txt = string(out_b)
 	stderr_txt = string(err_b)
 	ok = err == nil && st.exited && st.exit_code == 0
@@ -564,21 +570,84 @@ dga_write_temp_patch :: proc(patch_txt: string) -> (path: string, ok: bool) {
 	return
 }
 
+// Everything a failed command said, for a place with room for more than its first line.
+@(private = "file")
+dga_said :: proc(stderr_txt, stdout_txt: string) -> string {
+	e, o := strings.trim_space(stderr_txt), strings.trim_space(stdout_txt)
+	if len(e) == 0 do return o
+	if len(o) == 0 do return e
+	return strings.concatenate({o, "\n", e}, context.temp_allocator)
+}
+
 // Synchronous git operations (called on background thread by dga_action_work and directly in tests).
 diff_git_commit_sync :: proc(cwd, message: string, staged_only: bool) -> (ok: bool, err_msg: string) {
+	ok, err_msg, _ = diff_git_commit_run(cwd, message, staged_only)
+	return
+}
+
+// `detail` is all the failed command said. A commit that didn't happen leaves staged what was staged before.
+diff_git_commit_run :: proc(cwd, message: string, staged_only: bool, run := Dga_Run{}) -> (ok: bool, err_msg, detail: string) {
 	git := workspace_find_bin("git")
-	if len(git) == 0 do return false, "git not found"
+	if len(git) == 0 do return false, "git not found", ""
+	_, before, _ := dga_exec(cwd, {git, "rev-parse", "--verify", "--quiet", "HEAD"})
+	index := ""
 	if !staged_only {
-		if aok, aout, aerr := dga_exec(cwd, diff_git_stage_all_argv(git)); !aok {
+		if tok, tree, _ := dga_exec(cwd, {git, "write-tree"}); tok do index = strings.trim_space(tree)
+	}
+	if !staged_only {
+		if aok, aout, aerr := dga_exec(cwd, diff_git_stage_all_argv(git), run); !aok {
+			if len(index) > 0 do _, _, _ = dga_exec(cwd, {git, "read-tree", index})
 			msg := diff_git_first_error_line(aerr, aout)
-			return false, len(msg) > 0 ? msg : "Could not stage changes"
+			return false, len(msg) > 0 ? msg : "Could not stage changes", dga_said(aerr, aout)
 		}
 	}
-	if cok, cout, cerr := dga_exec(cwd, diff_git_commit_argv(git, message)); !cok {
+	if cok, cout, cerr := dga_exec(cwd, diff_git_commit_argv(git, message), run); !cok {
+		// Ended while its last hook ran: the commit is there.
+		if hok, parent, _ := dga_exec(cwd, {git, "rev-parse", "--verify", "--quiet", "HEAD^"}); hok && len(before) > 0 && parent == before do return true, "", ""
+		if len(index) > 0 do _, _, _ = dga_exec(cwd, {git, "read-tree", index})
 		msg := diff_git_first_error_line(cerr, cout)
-		return false, len(msg) > 0 ? msg : "Commit failed"
+		return false, len(msg) > 0 ? msg : "Commit failed", dga_said(cerr, cout)
 	}
-	return true, ""
+	return true, "", ""
+}
+
+// The line of a failed push that says why. git starts with where it pushed to.
+diff_git_push_error_line :: proc(stderr_txt, stdout_txt: string) -> string {
+	rest := stderr_txt
+	for line in strings.split_lines_iterator(&rest) {
+		t := strings.trim_space(line)
+		if strings.has_prefix(t, "! [") || strings.has_prefix(t, "fatal:") || strings.has_prefix(t, "remote: error") do return t
+	}
+	rest = stderr_txt
+	for line in strings.split_lines_iterator(&rest) {
+		t := strings.trim_space(line)
+		if len(t) > 0 && !strings.has_prefix(t, "To ") do return t
+	}
+	return diff_git_first_error_line("", stdout_txt)
+}
+
+diff_git_push_run :: proc(cwd, branch: string, set_upstream: bool, run := Dga_Run{}) -> (ok: bool, err_msg, detail: string) {
+	git := workspace_find_bin("git")
+	if len(git) == 0 do return false, "git not found", ""
+	if pok, pout, perr := dga_exec(cwd, diff_git_push_argv(git, branch, set_upstream), run); !pok {
+		msg := diff_git_push_error_line(perr, pout)
+		return false, len(msg) > 0 ? msg : "Push failed", dga_said(perr, pout)
+	}
+	return true, "", ""
+}
+
+diff_git_open_run :: proc(cwd: string, forge: Forge_Kind, title, body: string, run := Dga_Run{}) -> (ok: bool, err_msg, detail, url: string, number: int) {
+	mr := forge == .GitLab
+	bin := workspace_find_bin(mr ? "glab" : "gh")
+	if len(bin) == 0 do return false, mr ? "glab not found" : "gh not found", "", "", 0
+	gok, gout, gerr := dga_exec(cwd, mr ? diff_git_open_mr_argv(bin, title, body) : diff_git_open_pr_argv(bin, title, body), run)
+	if !gok {
+		msg := diff_git_first_error_line(gerr, gout)
+		return false, len(msg) > 0 ? msg : (mr ? "Could not open merge request" : "Could not open pull request"), dga_said(gerr, gout), "", 0
+	}
+	url, number = diff_git_extract_pr_url(gout)
+	if len(url) == 0 && mr do url, number = diff_git_extract_pr_url(gerr)
+	return true, "", "", url, number
 }
 
 diff_git_stage_file_sync :: proc(cwd, rel: string) -> (ok: bool, err_msg: string) {
@@ -749,56 +818,14 @@ dga_action_work :: proc "c" (_: rawptr) {
 		j.ok = ok
 		if !ok do j.err = strings.clone(em, h)
 	case .Push:
-		git := workspace_find_bin("git")
-		if len(git) == 0 {
-			j.err = strings.clone("git not found", h)
-			return
-		}
-		if pok, pout, perr := dga_exec(j.cwd, diff_git_push_argv(git, j.arg1, j.set_upstream)); !pok {
-			msg := diff_git_first_error_line(perr, pout)
-			j.err = strings.clone(len(msg) > 0 ? msg : "Push failed", h)
-			return
-		}
-		j.ok = true
+		ok, em, _ := diff_git_push_run(j.cwd, j.arg1, j.set_upstream)
+		j.ok = ok
+		if !ok do j.err = strings.clone(em, h)
 	case .Open_PR:
-		if j.forge_kind == .GitLab {
-			glab := workspace_find_bin("glab")
-			if len(glab) == 0 {
-				j.err = strings.clone("glab not found", h)
-				return
-			}
-			if gok, gout, gerr := dga_exec(j.cwd, diff_git_open_mr_argv(glab, j.arg1, "")); !gok {
-				msg := diff_git_first_error_line(gerr, gout)
-				j.err = strings.clone(len(msg) > 0 ? msg : "Could not open merge request", h)
-				return
-			} else {
-				u, num := diff_git_extract_pr_url(gout)
-				if len(u) == 0 do u, num = diff_git_extract_pr_url(gerr)
-				if len(u) > 0 {
-					j.pr_url = strings.clone(u, h)
-					j.pr_num = num
-				}
-				j.ok = true
-			}
-		} else {
-			gh := workspace_find_bin("gh")
-			if len(gh) == 0 {
-				j.err = strings.clone("gh not found", h)
-				return
-			}
-			if gok, gout, gerr := dga_exec(j.cwd, diff_git_open_pr_argv(gh, j.arg1, "")); !gok {
-				msg := diff_git_first_error_line(gerr, gout)
-				j.err = strings.clone(len(msg) > 0 ? msg : "Could not open pull request", h)
-				return
-			} else {
-				u, num := diff_git_extract_pr_url(gout)
-				if len(u) > 0 {
-					j.pr_url = strings.clone(u, h)
-					j.pr_num = num
-				}
-				j.ok = true
-			}
-		}
+		ok, em, _, url, num := diff_git_open_run(j.cwd, j.forge_kind, j.arg1, "")
+		j.ok = ok
+		if !ok do j.err = strings.clone(em, h)
+		if len(url) > 0 do j.pr_url, j.pr_num = strings.clone(url, h), num
 	case .None:
 	}
 }
