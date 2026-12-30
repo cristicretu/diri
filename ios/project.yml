@@ -119,6 +119,9 @@ targets:
       - path: DiriPhone/Net/NoRedirects.swift
       - path: DiriPhone/Net/Gateways.swift
       - path: DiriPhone/Chat/ChatAPI.swift
+      - path: DiriPhone/Chat/SideChatAPI.swift
+      - path: DiriPhone/Net/AccountsAPI.swift
+      - path: DiriPhone/Net/ShipAPI.swift
       - path: DiriPhone/Model
       - path: DiriPhone/LiveStream/LiveStreamProtocol.swift
       - path: DiriPhone/Design/BrandMark.swift
@@ -172,6 +175,9 @@ targets:
       - path: DiriPhone/Net/NoRedirects.swift
       - path: DiriPhone/Net/Gateways.swift
       - path: DiriPhone/Chat/ChatAPI.swift
+      - path: DiriPhone/Chat/SideChatAPI.swift
+      - path: DiriPhone/Net/AccountsAPI.swift
+      - path: DiriPhone/Net/ShipAPI.swift
       - path: DiriPhone/Model
       - path: DiriPhone/LiveStream/LiveStreamProtocol.swift
       - path: DiriPhone/Design/BrandMark.swift

@@ -1493,11 +1493,11 @@ def t_accounts(env):
     m = until(lambda: (lambda m: m if m["state"] == "failed" else None)(last(chat)), what="the turn failing")
     assert m["signIn"] == {"agent": "claude", "name": "Claude"}, m
     sign_in(env, {"agent": "claude"}, "me")
-    p("POST", "/api/session/%s/retry" % chat, {})
+    p("POST", "/api/session/%s/try-again" % chat, {})
     m = until(lambda: (lambda m: m if m["state"] == "done" and m["role"] == "agent" else None)(last(chat)), what="the turn sent again")
     assert m["text"] == "You said: NEEDLOGIN then hello" and "signIn" not in m, m
     assert len([m for m in p("GET", "/api/session/%s/messages" % chat)["messages"] if m["role"] == "user"]) == 1
-    p("POST", "/api/session/%s/retry" % chat, {}, want=409)
+    p("POST", "/api/session/%s/try-again" % chat, {}, want=409)
 
     # Another account. One given up on leaves nothing behind.
     a = sign_in(env, {"agent": "claude", "add": True}, None)

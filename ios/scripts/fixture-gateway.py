@@ -1607,7 +1607,7 @@ class Handler(BaseHTTPRequestHandler):
                 s["lastSeenAt"] = now()
                 f.row(sid)
                 return {"ok": True}
-            case ("POST", ["retry"]) if new:
+            case ("POST", ["try-again"]) if new:
                 if not log or log[-1]["state"] != "failed":
                     return {"error": "There is nothing to try again."}, 409
                 log.pop()

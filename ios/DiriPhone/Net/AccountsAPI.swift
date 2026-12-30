@@ -90,6 +90,6 @@ extension DiriClient {
 
     /// The failed turn again, as the Mac's Retry.
     func retry(sessionID: String) async throws {
-        _ = try await send(try request("/api/session/\(escape(sessionID))/retry", method: "POST"))
+        _ = try await send(try request("/api/session/\(escape(sessionID))/try-again", method: "POST"))
     }
 }

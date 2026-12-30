@@ -146,7 +146,7 @@ phone_route :: proc(c: ^Phone_Conn, r: ^Phone_Request, res: ^Phone_Response) {
 		case "pin":        if post && surface == .Chat {chat_pin(r, res, id); return}
 		case "rename":     if post && surface == .Chat {chat_rename(r, res, id); return}
 		case "permission": if post && surface == .Chat {chat_permission(r, res, id); return}
-		case "retry":      if post && surface == .Chat {phone_chat_retry(res, id); return} // phone_accounts.odin
+		case "try-again":  if post && surface == .Chat {phone_chat_retry(res, id); return} // phone_accounts.odin
 		case "kill":       if post {kill(res, id, surface); return}
 		case "note":
 			if surface != .Note {

@@ -16,7 +16,7 @@ import "core:strings"
 //                              "cols"               the terminal's width
 //   POST /api/accounts/signin/run  {"session"}
 //   POST /api/accounts/signin/end  {"session"}
-//   POST /api/session/<id>/retry                    a turn that failed, sent again
+//   POST /api/session/<id>/try-again                a turn that failed, sent again
 //
 // A sign-in is the agent's own, in a terminal, as on the Mac. The page it opens goes to the phone only
 // while the phone shows that terminal (phone_login.odin), so `signin` starts a shell and answers with

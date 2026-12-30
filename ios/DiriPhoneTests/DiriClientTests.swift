@@ -70,7 +70,7 @@ final class DiriClientTests: XCTestCase {
         try await client.runSignIn("s_1")
         XCTAssertEqual(StubProtocol.lastRequest?.url?.path, "/api/accounts/signin/run")
         try await client.retry(sessionID: "s_1")
-        XCTAssertEqual(StubProtocol.lastRequest?.url?.path, "/api/session/s_1/retry")
+        XCTAssertEqual(StubProtocol.lastRequest?.url?.path, "/api/session/s_1/try-again")
 
         XCTAssertEqual(AgentLogin.again(agent: "claude").body as? [String: AnyHashable], ["agent": "claude"])
         XCTAssertEqual(AgentLogin.another(agent: "codex").body as? [String: AnyHashable], ["agent": "codex", "add": true])
