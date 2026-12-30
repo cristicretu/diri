@@ -271,6 +271,28 @@ on. An agent in a terminal gets its comments pasted, so it needs a program that
 takes pasted text. All of it needs a Mac that lists `diffComments`; shells and
 SSH hosts have none.
 
+## Side chats
+
+A question about a chat that is not added to it, also while the agent works.
+Hold a reply and choose **Ask in side chat** to ask with that reply quoted, or
+send `/btw` and a question; `/btw` alone opens the side chat. It has its own
+model and level, and later questions know the earlier ones. The Mac keeps it
+(`diri-odin/src/phone_side.odin`), so an answer that comes while the phone is
+away is there when it returns, and a question whose reply got lost is sent
+again under the same id and asked once. Side chats asked on the Mac are the
+Mac's own, and both end when Diri quits. Only chats the Mac can ask offer this:
+Claude, on the Mac itself.
+
+## Forking, retry and edit
+
+While the agent isn't working, holding a message offers **Fork from here**: a
+new chat with everything up to it. Forked from your own message, that message
+waits in the new chat's field instead. **Fork** in the menu at the top of a chat
+copies all of it. The fork is next to the chat it came from in the sidebar, as on the
+Mac. **Retry** sends your message again and **Edit** replaces it; what came
+after it goes, and stays recoverable on the Mac with ⌘⇧T. Files the agent
+changed stay as they are: only the Mac can put those back.
+
 ## Dictation
 
 The microphone in any message field turns speech into text: the words appear

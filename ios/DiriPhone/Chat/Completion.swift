@@ -106,7 +106,8 @@ struct CompletionItem: Equatable, Sendable {
     static func matching(_ trigger: CompletionTrigger, in list: DiriClient.SkillList) -> [CompletionItem] {
         let all: [CompletionItem] = switch trigger.kind {
         case .command:
-            list.commands.map { .init(kind: .command, name: $0.name, hint: $0.argumentHint.flatMap { $0.isEmpty ? nil : $0 }, detail: $0.description) }
+            // A question on the side is the whole message.
+            list.commands.filter { $0.name != SideChat.command || trigger.range.location == 0 }.map { .init(kind: .command, name: $0.name, hint: $0.argumentHint.flatMap { $0.isEmpty ? nil : $0 }, detail: $0.description) }
         case .skill:
             list.skills.map { .init(kind: .skill, name: $0.name, hint: nil, detail: $0.description) }
         case .mention: [] // the Mac looks for those (`MentionFinder`)

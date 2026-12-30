@@ -361,6 +361,9 @@ final class FakeMac: URLProtocol, @unchecked Sendable {
 
     static func accepted(_ path: String) -> Int { lock.withLock { _accepted[path] ?? 0 } }
 
+    /// What `path` answers from now on.
+    static func answer(_ path: String, with body: String) { on(path) { _, _ in (200, body) } }
+
     static func heal(_ path: String) { lock.withLock { rules[path] = nil } }
 
     static func reset() {

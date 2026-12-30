@@ -53,6 +53,10 @@ final class ChatStore {
     var quotes: [ChatQuote] = [] { didSet { if quotes != oldValue { keep() } } }
     /// Comments on the session's changes. They go with the next message, after its words.
     var comments: [DiffComment] = [] { didSet { if comments != oldValue { keep() } } }
+    /// Files a fork took along from the message it starts before, for its field.
+    @ObservationIgnored var carried: [ChatMessage.Attachment] = []
+    /// Questions beside this chat.
+    @ObservationIgnored let side: SideChatStore
     /// How far someone got with the agent's questions, while the chat is away.
     @ObservationIgnored var question: (ask: String, progress: QuestionCard.Progress)?
 
@@ -75,7 +79,9 @@ final class ChatStore {
         self.sessionID = sessionID
         self.model = model
         self.saved = saved
-        if let kept = Unsent.all(saved)[sessionID] { // property observers are quiet in here
+        let kept = Unsent.all(saved)[sessionID]
+        side = SideChatStore(sessionID: sessionID, model: model, kept: kept?.side)
+        if let kept { // property observers are quiet in here
             let written = kept.held.reversed().reduce(Written(quotes: kept.quotes ?? [], words: kept.draft, comments: kept.comments ?? [])) {
                 Self.returned($1.words, $1.comments, to: $0)
             }
@@ -84,6 +90,7 @@ final class ChatStore {
             outbox = kept.outbox
             for index in outbox.indices where outbox[index].state == .sending { outbox[index].state = .waiting }
         }
+        side.onKeep = { [weak self] in self?.keep() }
         let left = outbox.filter { $0.state == .waiting }.map(\.id)
         if !left.isEmpty { Task { [weak self] in await self?.resume(left) } }
     }
@@ -100,6 +107,7 @@ final class ChatStore {
         var held: [Held] = []
         var outbox: [Outgoing] = []
         var gateway: String?
+        var side: SideChatStore.Kept?
         var at = Date()
 
         static func all(_ saved: UserDefaults) -> [String: Unsent] {
@@ -117,9 +125,10 @@ final class ChatStore {
         var all = Unsent.all(saved)
         let left = outbox.filter { $0.state != .sent }
         gateway = model.gateway(of: sessionID) ?? gateway
-        all[sessionID] = draft.isEmpty && quotes.isEmpty && comments.isEmpty && held.isEmpty && left.isEmpty ? nil
+        let side = side.kept
+        all[sessionID] = draft.isEmpty && quotes.isEmpty && comments.isEmpty && held.isEmpty && left.isEmpty && side == nil ? nil
             : Unsent(draft: draft, quotes: quotes.isEmpty ? nil : quotes, comments: comments.isEmpty ? nil : comments,
-                     held: held, outbox: left, gateway: gateway)
+                     held: held, outbox: left, gateway: gateway, side: side)
         Unsent.write(all, saved)
     }
 
@@ -290,6 +299,7 @@ final class ChatStore {
             self.todos = todos
             self.plan = plan.flatMap { $0.isEmpty ? nil : $0 }
             self.planLive = planLive
+        case let .side(chat): side.take(chat)
         case .reset:
             seq = 0
         }
@@ -428,7 +438,10 @@ final class ChatStore {
     }
 
     /// Nothing more is sent or kept from here.
-    func forget() { gone = true }
+    func forget() {
+        gone = true
+        side.forget()
+    }
 
     func discard(_ id: String) {
         guard let item = outbox.first(where: { $0.id == id }) else { return }
@@ -448,7 +461,7 @@ final class ChatRegistry {
     func resume(model: AppModel) {
         let all = ChatStore.Unsent.all(.standard)
         ChatStore.Unsent.write(all, .standard) // without what got too old
-        for (id, kept) in all where !kept.outbox.isEmpty { _ = store(for: id, model: model) }
+        for (id, kept) in all where !kept.outbox.isEmpty || kept.side?.ask != nil { _ = store(for: id, model: model) }
     }
 
     /// A Mac was unpaired: its chats' words go with it.

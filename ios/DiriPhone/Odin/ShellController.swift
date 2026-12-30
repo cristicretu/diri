@@ -443,6 +443,12 @@ final class ShellController: UIViewController, UIGestureRecognizerDelegate {
                     (self?.content as? ChatController)?.openFind()
                 },
             ]
+            if model.liveFeatures.contains("branch"), session.isOdinChat, session.host?.isEmpty != false, ![.working, .needsInput].contains(session.attention) {
+                chatActions.append(UIAction(title: "Fork", image: OdinIcon.branch.image(14)) { [weak self, model] _ in
+                    Haptics.play(.light)
+                    Task { do { model.selectedSessionID = try await model.fork(session.id).id } catch { self?.say(error) } }
+                })
+            }
             if model.liveFeatures.contains("chatPermission"), session.isOdinChat {
                 let current = session.permMode ?? "auto"
                 let modes: [(id: String, title: String)] = [

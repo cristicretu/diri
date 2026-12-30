@@ -7,7 +7,8 @@ package diri
 // works while Claude is working. In a wide window the pane takes its own room beside the chat; in a
 // split or a narrow window it lies over the chat's right side (a layer, layers.odin).
 //
-// Questions and answers live in the app until it quits, one side chat per session. They are never
+// Questions and answers live in the app until it quits, one side chat per session (the phone's own are
+// in phone_side.odin). They are never
 // part of the session: not in its messages, its files, or what Claude reads next turn.
 //
 // It answers with the session's model and level until another is picked under its box, in the same
@@ -104,18 +105,19 @@ side_thread :: proc(tid: string, make_it := false) -> ^Side_Thread {
 	return s
 }
 
-@(private = "file")
 side_item_free :: proc(it: ^Side_Item) {
 	delete(it.id); delete(it.quote); delete(it.question); delete(it.answer); delete(it.error)
 }
 
+side_thread_free :: proc(s: ^Side_Thread) {
+	for &it in s.items do side_item_free(&it)
+	delete(s.items); delete(s.tid); delete(s.quote); delete(s.draft)
+	delete(s.own.model_id); delete(s.own.efforts); delete(s.own.speed)
+	free(s)
+}
+
 side_chat_reset :: proc() {
-	for s in g_side.threads {
-		for &it in s.items do side_item_free(&it)
-		delete(s.items); delete(s.tid); delete(s.quote); delete(s.draft)
-		delete(s.own.model_id); delete(s.own.efforts); delete(s.own.speed)
-		free(s)
-	}
+	for s in g_side.threads do side_thread_free(s)
 	delete(g_side.threads)
 	delete(g_side.field.ext)
 	delete(g_side.field_for)
@@ -151,7 +153,6 @@ side_model_id :: proc() -> string {
 	return side_model_of(side_settings())
 }
 
-@(private = "file")
 side_model_of :: proc(th: ^Store_Thread) -> string {
 	id := th != nil && len(th.model_id) > 0 ? th.model_id : model_default_id()
 	return side_can_ask(model_spec_by_id(id).provider) ? id : model_cli_default_id(.Claude)
@@ -165,9 +166,13 @@ side_can_ask :: proc(p: Agent_Provider) -> bool {
 @(private = "file")
 side_own :: proc() -> ^Store_Thread {
 	s := side_thread(g_side.field_for)
-	if s == nil do return nil
+	return s != nil ? side_own_of(s, side_settings_of(s)) : nil
+}
+
+// Its own settings from now on, which start as its session's.
+side_own_of :: proc(s: ^Side_Thread, th: ^Store_Thread) -> ^Store_Thread {
 	if !s.picked {
-		if th := side_settings_of(s); th != nil do s.own = {model_id = strings.clone(side_model_of(th)), efforts = strings.clone(th.efforts), speed = strings.clone(th.speed)}
+		if th != nil do s.own = {model_id = strings.clone(side_model_of(th)), efforts = strings.clone(th.efforts), speed = strings.clone(th.speed)}
 		s.picked = true
 	}
 	return &s.own
@@ -216,9 +221,9 @@ side_question_text :: proc(quote, question: string, allocator := context.temp_al
 	return strings.to_string(sb)
 }
 
-side_ask_op :: proc(s: ^Side_Thread, i: int, allocator := context.temp_allocator) -> string {
+// The op that asks item `i`, with the settings of `th`.
+side_ask_op :: proc(s: ^Side_Thread, i: int, th: ^Store_Thread, allocator := context.temp_allocator) -> string {
 	it := &s.items[i]
-	th := side_settings_of(s)
 	model := side_model_of(th)
 	sb := strings.builder_make(allocator)
 	strings.write_string(&sb, `{"op":"side_ask","thread_id":`)
@@ -260,7 +265,7 @@ side_put :: proc(app: ^App_State, s: ^Side_Thread, i: int) {
 	it.asked_at = app.elapsed_sec
 	s.reveal = true
 	it.by = model_spec_by_id(side_model_of(side_settings_of(s))).provider
-	if !daemon_client_write_line(&app.client, side_ask_op(s, i)) do it.error = strings.clone(side_failed(it.by))
+	if !daemon_client_write_line(&app.client, side_ask_op(s, i, side_settings_of(s))) do it.error = strings.clone(side_failed(it.by))
 }
 
 side_ask :: proc(app: ^App_State, s: ^Side_Thread, question: string) -> bool {

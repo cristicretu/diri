@@ -272,6 +272,7 @@ phone_stop :: proc() {
 	phone_fronts_reset()
 	phone_logs_reset()
 	phone_signins_reset()
+	phone_sides_reset()
 	phone_watch_close()
 	phone_files_reset()
 	phone_folders_reset()
@@ -493,7 +494,9 @@ phone_handoff_write :: proc(sb: ^strings.Builder) {
 		if i > 0 do strings.write_byte(sb, ',')
 		phone_json_str(sb, k)
 	}
-	strings.write_string(sb, "]}")
+	strings.write_byte(sb, ']')
+	phone_side_handoff_write(sb) // phone_side.odin
+	strings.write_byte(sb, '}')
 }
 
 phone_handoff_adopt :: proc(root: json.Object) {
@@ -502,6 +505,7 @@ phone_handoff_adopt :: proc(root: json.Object) {
 	g_phone.seq = u64(max(json_obj_i64(o, "seq", 0), 0)) + 1
 	arr, _ := o["ledger"].(json.Array)
 	for e in arr do if k, ok := e.(json.String); ok && len(k) < 512 do phone_ledger_add(string(k))
+	phone_side_handoff_adopt(o)
 }
 
 // ── Supervisor ───────────────────────────────────────────────────────────────

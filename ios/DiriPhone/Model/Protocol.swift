@@ -314,6 +314,8 @@ struct SessionRecord: Identifiable, Hashable, Sendable {
     var queueHeld: Bool?
     /// The pull request the Mac's sidebar marks this row with.
     var pr: PullRequestMark?
+    /// It can be asked on the side.
+    var sideChat: Bool?
 
     var isSnoozed: Bool {
         guard let snoozedUntil else { return false }
@@ -375,7 +377,7 @@ extension SessionRecord: Decodable {
     private enum CodingKeys: String, CodingKey {
         case id, kind, foregroundAgent, cwd, projectID, worktreePath, gitBranch, title, status, needsInput, parent, parentID
         case createdAt, updatedAt, lastSeenAt, pinned, archivedAt, host, hibernation, noteId
-        case surface, model, preview, activity, turnStartedAt, changes, settled, error, approval, approvalCount, ask, permMode, snoozedUntil, steerOk, queueHeld, pr
+        case surface, model, preview, activity, turnStartedAt, changes, settled, error, approval, approvalCount, ask, permMode, snoozedUntil, steerOk, queueHeld, pr, sideChat
     }
 
     init(from decoder: Decoder) throws {
@@ -425,6 +427,7 @@ extension SessionRecord: Decodable {
         queueHeld = try optional(.queueHeld)
         // A state only a newer Mac knows costs the mark, not the row.
         pr = (try? optional(.pr)) ?? nil
+        sideChat = try optional(.sideChat)
         if ask == nil, approval == nil, case .needsInput = status { ask = needsInput.flatMap(AgentAsk.init(menu:)) }
     }
 }

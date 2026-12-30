@@ -527,9 +527,16 @@ NO_FILES = "Diri on your Mac is missing its files for build-box. Install Diri ag
 FEATURES = ["messages", "approvals", "ask", "stop", "sendOnce", "models", "projects", "diffFiles", "settle", "upload", "rowDetail",
             "notes", "projectIcons", "chatModel", "preview", "todos", "plan", "toolDetails", "history", "folders",
             "approvalPreview", "triage", "chatPermission", "subagents", "usage", "queuedControl", "files", "chatSpeed", "skills", "uploadFiles", "schedules", "newProject", "login", "accounts",
-            "mentions", "diffComments"]
+            "mentions", "diffComments", "sideChat", "branch"]
 NEW_KEYS = {"surface", "model", "preview", "activity", "turnStartedAt", "changes", "settled", "error",
-            "approval", "approvalCount", "ask", "permMode", "snoozedUntil", "steerOk", "queueHeld"}
+            "approval", "approvalCount", "ask", "permMode", "snoozedUntil", "steerOk", "queueHeld", "sideChat"}
+
+SIDE_ANSWER = """Only dropped connections are tried again:
+
+- a **timeout** or a closed socket waits 1 s, 2 s, then 4 s
+- a `500` comes back to the caller as it is
+
+`fetchWithRetry` never repeats a `POST` without an idempotency key."""
 
 # What each agent runs on "/", and the skills ":" puts into the message.
 COMMANDS = {
@@ -652,6 +659,8 @@ class Fixture:
         s = copy.deepcopy(session)
         for key in ("refuses", "login", "ran", "done"):
             s.pop(key, None)
+        if s.get("surface") == "chat" and s["kind"] == {"claudeCode": {}}:
+            s["sideChat"] = True
         if self.today:
             for key in NEW_KEYS:
                 s.pop(key, None)
@@ -665,6 +674,78 @@ class Fixture:
         s["updatedAt"] = s["lastSeenAt"] = now()
         self.row(sid)
         return self.state["notes"][sid]["version"]
+
+    def side(self, sid):
+        """A chat's side chat, as `phone_side.odin` answers it."""
+        s = self.session(sid)
+        chat = self.state.setdefault("side", {}).setdefault(sid, {"seq": 0, "items": []})
+        return {"seq": chat["seq"], "items": copy.deepcopy(chat["items"]),
+                "model": copy.deepcopy(chat.get("model") or {"provider": "claude", **s.get("model", {})})}
+
+    def side_ask(self, sid, body):
+        chat = self.side(sid) and self.state["side"][sid]
+        items = chat["items"]
+        if any(x["id"] == body["id"] for x in items):
+            return self.side(sid)
+        if items and items[-1]["state"] == "waiting":
+            return {"error": "Still answering the last question"}, 409
+        if items and items[-1]["id"] == body.get("again"):
+            items.pop()
+        item = {"id": body["id"], "question": body["question"], "agent": "claude", "state": "waiting"}
+        if body.get("quote"):
+            item["quote"] = body["quote"]
+        items.append(item)
+        self.state["seq"] += 1
+        chat["seq"] = self.state["seq"]
+        failed = "fail" in item["question"] and not body.get("again")
+
+        def run():
+            time.sleep(2.5)
+            with self.lock:
+                item.update({"state": "failed", "error": "Claude couldn't answer."} if failed else {"state": "done", "answer": SIDE_ANSWER})
+                self.state["seq"] += 1
+                chat["seq"] = self.state["seq"]
+                self.publish("side", self.side(sid), sid)
+
+        threading.Thread(target=run, daemon=True).start()
+        self.publish("side", self.side(sid), sid)
+        return self.side(sid)
+
+    def branch(self, s, what, body):
+        """Forks, retries and edits, as `phone_branch.odin` does them."""
+        sid, log = s["id"], self.state["messages"][s["id"]]
+        done = self.state.setdefault("branched", {})
+        if body["id"] in done:
+            return done[body["id"]]
+        if "working" in s["status"]:
+            return {"error": "The agent is still working in this chat"}, 409
+        at = next((i for i, m in enumerate(log) if m["id"] == body.get("message")), None if body.get("message") else len(log) - 1)
+        if at is None:
+            return {"error": "That message isn't in the chat any more"}, 409
+        if what == "fork":
+            keep = at if body.get("message") and log[at]["role"] == "user" else at + 1
+            new = {**copy.deepcopy(s), "id": f"s_fork{len(done)}", "title": s["title"].removesuffix(" (fork)") + " (fork)", "updatedAt": now()}
+            self.state["sessions"].insert(self.state["sessions"].index(s), new)
+            self.state["messages"][new["id"]] = copy.deepcopy(log[:keep])
+            self.row(new["id"])
+            done[body["id"]] = self.public(new)
+            return done[body["id"]]
+        while at > 0 and log[at]["role"] != "user":
+            at -= 1
+        old = log[at]
+        message = {**old, "id": f"m_{time.time_ns()}", "startedAt": now()}
+        if what == "edit":
+            message["text"] = body["text"]
+            message["attachments"] = [{"name": f"{i + 1}.png", "url": x if x.startswith("/") else f"/api/session/{sid}/attachment/{message['id']}/{i}"}
+                                      for i, x in enumerate(body.get("attachments") or [])]
+        for gone in log[at:]:
+            self.state["seq"] += 1
+            self.publish("removed", {"id": gone["id"], "seq": self.state["seq"]}, sid)
+        log[at:] = [message]
+        self.changed(sid, message)
+        self.agent_turn(sid, "Starting again from there.")
+        done[body["id"]] = {"ok": True}
+        return {"ok": True}
 
     def publish(self, event, data, sid=None):
         for q, wanted in list(self.listeners):
@@ -1584,7 +1665,24 @@ class Handler(BaseHTTPRequestHandler):
                     return {"error": "no such picture"}, 404
                 return lambda: self.picture(shot_png(int(n)))
             case ("GET", ["messages", "stream"]):
-                return lambda: self.sse([], sid=sid)
+                return lambda: self.sse([("side", f.side(sid))] if f.public(s).get("sideChat") else [], sid=sid)
+            case ("GET", ["side"]):
+                return f.side(sid)
+            case ("POST", ["side", "ask"]):
+                f.state.setdefault("asked", []).append(body)
+                return f.side_ask(sid, body)
+            case ("POST", ["side", "model"]):
+                known = {"claude-opus-5-5": ("Opus 5.5", "claude"), "claude-sonnet-5-5": ("Sonnet 5.5", "claude"), "gpt-5.6": ("GPT-5.6", "codex")}
+                if body.get("model") not in known:
+                    return {"error": "that model isn't available on your Mac"}, 400
+                label, provider = known[body["model"]]
+                f.side(sid)
+                f.state["seq"] += 1
+                f.state["side"][sid].update(seq=f.state["seq"], model={"id": body["model"], "label": label, "provider": provider, **(
+                    {"effort": body["effort"]} if body.get("effort") not in (None, "default") else {})})
+                return f.side(sid)
+            case ("POST", ["fork" | "retry" | "edit" as what]):
+                return f.branch(s, what, body)
             case ("POST", ["plan"]):
                 act = body.get("action")
                 if act not in ("approve", "dismiss"):

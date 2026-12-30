@@ -472,6 +472,7 @@ Tail :: struct {
 	id:    string,
 	after: u64,
 	meta:  u64,
+	side:  u64, // the side chat's version the phone has (phone_side.odin)
 	first: bool,
 	reset: bool,
 	found: bool,
@@ -527,6 +528,12 @@ tail_copy :: proc(d: ^Daemon, q: ^Tail) {
 		write_meta_json(&b, th.id)
 		phone_sse_frame(&q.sb, "meta", strings.to_string(b))
 	}
+	if v := phone_side_version(th.id); v != q.side && (v > 0 || side_chat_available(th)) {
+		q.side = v
+		b := strings.builder_make(context.temp_allocator)
+		phone_side_json(&b, d, th.id)
+		phone_sse_frame(&q.sb, "side", strings.to_string(b))
+	}
 }
 
 phone_message_stream :: proc(c: ^Phone_Conn, r: ^Phone_Request, res: ^Phone_Response, id_in: string) {
@@ -550,10 +557,11 @@ phone_message_stream :: proc(c: ^Phone_Conn, r: ^Phone_Request, res: ^Phone_Resp
 	defer phone_sub_close(&sub)
 	if !phone_stream_begin(c, res) do return
 	row, meta: u64
+	side := max(u64) // said on connecting, also when there is none: this Diri may not be the one that had it
 	first := true
 	for {
 		free_all(context.temp_allocator)
-		q := Tail{id = id, after = after, meta = meta, first = first}
+		q := Tail{id = id, after = after, meta = meta, side = side, first = first}
 		q.sb = strings.builder_make()
 		defer strings.builder_destroy(&q.sb)
 		if !phone_on_main(&q, tail_copy) || !q.found do return
@@ -561,7 +569,7 @@ phone_message_stream :: proc(c: ^Phone_Conn, r: ^Phone_Request, res: ^Phone_Resp
 			_ = phone_send_all(c.fd, "event: reset\ndata: {}\n\n")
 			return
 		}
-		meta = q.meta
+		meta, side = q.meta, q.side
 		arena: mem.Dynamic_Arena
 		l, ok := phone_list_build(phone_arena_begin(&arena), id)
 		defer mem.dynamic_arena_destroy(&arena)
