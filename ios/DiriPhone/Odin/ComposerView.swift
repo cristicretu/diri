@@ -31,6 +31,8 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
     /// A chat's model can be changed only on a Mac that offers it.
     var canPickModel = false { didSet { setModel(lastSession) } }
     var busy = false { didSet { refresh() } }
+    /// A quote alone is nothing to send.
+    var needsWords = false { didSet { refresh() } }
     var placeholder = "" { didSet { hint.text = placeholder; field.accessibilityLabel = placeholder } }
     var text: String {
         get { field.text }
@@ -267,7 +269,9 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
     private var empty: Bool { field.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && pictures.isEmpty && quotes.isEmpty }
     private var uploading: Bool { pictures.contains { $0.upload == nil } }
 
-    private var ready: Bool { !empty && !uploading && !busy && !picker.isExpanding }
+    private var ready: Bool {
+        !empty && !uploading && !busy && !picker.isExpanding && !(needsWords && field.text.allSatisfy(\.isWhitespace))
+    }
 
     private func submit(_ mode: SendMode) {
         guard ready else { return }
@@ -548,6 +552,21 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
         onResize()
     }
 
+    /// Files that are on the Mac already, from a message written again. Their
+    /// address there stands for an upload.
+    func carry(_ files: [ChatMessage.Attachment], load: @escaping (String) async -> UIImage?) {
+        for file in files {
+            guard let url = file.url else { continue }
+            let id = hold(), thumb = thumbs[id]
+            pictures[pictures.count - 1].upload = url
+            thumb?.name(file.name)
+            thumb?.ready()
+            if file.isImage { Task { if let image = await load(url) { thumb?.show(image) } } }
+        }
+        refresh()
+        onResize()
+    }
+
     private func hold() -> UUID {
         let picture = Picture(), thumb = ThumbView()
         thumb.onRemove = { [weak self] in Haptics.play(.light); self?.remove(picture.id) }
@@ -607,6 +626,7 @@ private struct Unreadable: LocalizedError {
 private final class ThumbView: UIView {
     var onRemove: () -> Void = {}
     private let image = UIImageView(), remove = OdinButton(.close, 11, label: "Remove picture"), spinner = LoaderView()
+    private let words = UILabel(Odin.font(11), Odin.Ink.secondary, lines: 3)
 
     init() {
         super.init(frame: .zero)
@@ -620,17 +640,22 @@ private final class ThumbView: UIView {
         remove.tintColor = Odin.Ink.text
         remove.reach = 12
         remove.onTap = { [weak self] in self?.onRemove() }
-        for view in [image, spinner, remove] as [UIView] { addSubview(view) }
+        words.textAlignment = .center
+        words.lineBreakMode = .byTruncatingMiddle
+        for view in [image, words, spinner, remove] as [UIView] { addSubview(view) }
     }
 
     @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
 
-    func show(_ picture: UIImage) { image.image = picture; image.backgroundColor = nil }
+    func show(_ picture: UIImage) { image.image = picture; image.backgroundColor = nil; words.isHidden = true }
+    /// For a file that has no picture, or none yet.
+    func name(_ name: String) { words.text = name; remove.accessibilityLabel = "Remove \(name)" }
     func ready() { spinner.isHidden = true; image.alpha = 1 }
 
     override func layoutSubviews() {
         super.layoutSubviews()
         image.frame = bounds
+        words.frame = bounds.insetBy(dx: Odin.pt(5), dy: Odin.pt(5))
         spinner.bounds.size = spinner.intrinsicContentSize
         spinner.center = CGPoint(x: bounds.midX, y: bounds.midY)
         let side = Odin.pt(18)

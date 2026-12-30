@@ -221,6 +221,7 @@ extension DiriClient {
         case removed(String)
         case session(SessionRecord)
         case meta(todos: [ChatTodo], plan: String?, planLive: Bool)
+        case side(SideChat)
         case reset
     }
 
@@ -253,6 +254,8 @@ extension DiriClient {
                                 if let value = try? decoder.decode(Meta.self, from: data) {
                                     continuation.yield(.meta(todos: value.todos ?? [], plan: value.plan, planLive: value.planLive == true))
                                 }
+                            case "side":
+                                if let value = try? decoder.decode(SideChat.self, from: data) { continuation.yield(.side(value)) }
                             case "reset":
                                 continuation.yield(.reset)
                             default: break

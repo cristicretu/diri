@@ -12,8 +12,8 @@ import "core:strings"
 // the phone sent is answered whether or not it is still connected, and the answer waits for it. The
 // phone names each question, and the same name twice is one question. A newer daemon takes them over.
 //
-//   GET  /api/session/<id>/side        {"seq","model":{…},"items":[{"id","quote","question","state",
-//                                      "answer" or "error"}]}
+//   GET  /api/session/<id>/side        {"seq","model":{…},"items":[{"id","quote","question","agent",
+//                                      "state","answer" or "error"}]}
 //   POST /api/session/<id>/side/ask    {"id","question","quote","again"} -> the same
 //   POST /api/session/<id>/side/model  {"model","effort","speed"}        -> the same
 //
@@ -99,6 +99,7 @@ phone_side_json :: proc(sb: ^strings.Builder, d: ^Daemon, tid: string) {
 		phone_json_str(sb, it.id)
 		if len(it.quote) > 0 do phone_row_str(sb, "quote", it.quote)
 		phone_row_str(sb, "question", it.question)
+		phone_row_str(sb, "agent", phone_provider_id(it.by))
 		switch {
 		case len(it.answer) > 0: phone_row_str(sb, "answer", it.answer)
 		case len(it.error) > 0:  phone_row_str(sb, "error", it.error)
@@ -263,6 +264,7 @@ phone_side_handoff_write :: proc(sb: ^strings.Builder) {
 			phone_json_str(sb, it.id)
 			phone_row_str(sb, "quote", it.quote)
 			phone_row_str(sb, "question", it.question)
+			phone_row_str(sb, "agent", phone_provider_id(it.by))
 			phone_row_str(sb, "answer", it.answer)
 			phone_row_str(sb, "error", it.error)
 			strings.write_byte(sb, '}')
@@ -291,7 +293,8 @@ phone_side_handoff_adopt :: proc(phone: json.Object) {
 				question = strings.clone(json_obj_str(io, "question", "")), answer = strings.clone(json_obj_str(io, "answer", "")),
 				error = strings.clone(json_obj_str(io, "error", "")),
 			}
-			if side_item_waits(&it) do it.error = strings.clone(side_failed(.Claude))
+			for p in Agent_Provider do if phone_provider_id(p) == json_obj_str(io, "agent", "") do it.by = p
+			if side_item_waits(&it) do it.error = strings.clone(side_failed(it.by))
 			append(&s.chat.items, it)
 		}
 		s.ver = phone_next_seq()

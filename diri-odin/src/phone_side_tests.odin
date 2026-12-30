@@ -31,12 +31,12 @@ test_phone_side_chat_kept_and_carried_over :: proc(t: ^testing.T) {
 	testing.expect_value(t, phone_side_version("t-side"), 0)
 	testing.expect(t, strings.contains(json_of(&d), `"items":[]`))
 	adopt(`{"sides":[{"chat":"t-side","model":"claude-opus-5-5","efforts":"claude-opus-5-5\tlow\n","items":[
-		{"id":"q-1","quote":"the \"quote\"","question":"why?","answer":"because"},{"id":"q-2","question":"and?"}]},{"chat":""},7]}`)
+		{"id":"q-1","quote":"the \"quote\"","question":"why?","answer":"because"},{"id":"q-2","question":"and?","agent":"codex"}]},{"chat":""},7]}`)
 	v := phone_side_version("t-side")
 	testing.expect(t, v > 0)
 	s := json_of(&d)
-	testing.expect(t, strings.contains(s, `{"id":"q-1","quote":"the \"quote\"","question":"why?","answer":"because","state":"done"}`), s)
-	testing.expect(t, strings.contains(s, `{"id":"q-2","question":"and?","error":"Claude couldn't answer.","state":"failed"}`), "nothing is left waiting for a daemon that is gone")
+	testing.expect(t, strings.contains(s, `{"id":"q-1","quote":"the \"quote\"","question":"why?","agent":"claude","answer":"because","state":"done"}`), s)
+	testing.expect(t, strings.contains(s, `{"id":"q-2","question":"and?","agent":"codex","error":"Codex couldn't answer.","state":"failed"}`), "nothing is left waiting for a daemon that is gone")
 
 	// Written and read again it is the same.
 	sb := strings.builder_make(context.temp_allocator)
