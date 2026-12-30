@@ -454,6 +454,9 @@ Key_Default :: struct {
 
 // ⌃1; off the Mac, where that is a session's, Ctrl+Alt+1.
 SPACE_MODS :: "ctrl+" when ODIN_OS == .Darwin else "cmd+alt+"
+// ⌃⌘→; off the Mac Ctrl is ⌘ and Ctrl+Alt+→ goes between panes, so Ctrl+Alt+PgDn.
+SPACE_NEXT :: "ctrl+cmd+right" when ODIN_OS == .Darwin else "cmd+alt+pagedown"
+SPACE_PREVIOUS :: "ctrl+cmd+left" when ODIN_OS == .Darwin else "cmd+alt+pageup"
 
 @(private = "file")
 KEY_DEFAULTS := [?]Key_Default{
@@ -505,8 +508,8 @@ KEY_DEFAULTS := [?]Key_Default{
 	{.Sidebar_Toggle, "cmd+b", MOD_ANY, "", false},
 	{.Sidebar_Flip, "cmd+\\", MOD_ANY, "", false},
 	{.Sidebar_Active, "cmd+.", 0, "", false}, // sidebar_gather.odin
-	{.Space_Next, "ctrl+cmd+right", 0, "!dialogOpen", true}, // spaces.odin
-	{.Space_Previous, "ctrl+cmd+left", 0, "!dialogOpen", true},
+	{.Space_Next, SPACE_NEXT, 0, "!dialogOpen", true}, // spaces.odin
+	{.Space_Previous, SPACE_PREVIOUS, 0, "!dialogOpen", true},
 	{.Space_1, SPACE_MODS + "1", 0, "!dialogOpen", true},
 	{.Space_2, SPACE_MODS + "2", 0, "!dialogOpen", true},
 	{.Space_3, SPACE_MODS + "3", 0, "!dialogOpen", true},

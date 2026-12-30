@@ -26,8 +26,8 @@ Press <kbd>⌘</kbd><kbd>/</kbd> in Diri for a short list. To do something witho
 | <kbd>⇧</kbd><kbd>⌘</kbd><kbd>[</kbd> or <kbd>]</kbd> | Previous or next session |
 | <kbd>⌥</kbd><kbd>⌘</kbd><kbd>↑</kbd> or <kbd>↓</kbd> | Part of a split above or below, or previous or next session |
 | <kbd>⌘</kbd><kbd>[</kbd> or <kbd>]</kbd> | Previous or next part of a split, or session |
-| <kbd>⌃</kbd><kbd>⌘</kbd><kbd>←</kbd> or <kbd>→</kbd> | Previous or next [space](/docs/sessions/#spaces) |
-| <kbd>⌃</kbd><kbd>1</kbd> to <kbd>⌃</kbd><kbd>6</kbd> | Open that space |
+| <kbd>⌃</kbd><kbd>⌘</kbd><kbd>←</kbd> or <kbd>→</kbd> | Previous or next [space](/docs/sessions/#spaces). On Linux and Windows, <kbd>Ctrl</kbd><kbd>Alt</kbd><kbd>PgUp</kbd> or <kbd>PgDn</kbd> |
+| <kbd>⌃</kbd><kbd>1</kbd> to <kbd>⌃</kbd><kbd>6</kbd> | Open that space. On Linux and Windows, <kbd>Ctrl</kbd><kbd>Alt</kbd> with the number |
 
 In a search list, <kbd>↑</kbd> <kbd>↓</kbd> move, <kbd>Return</kbd> opens and <kbd>Esc</kbd> closes. <kbd>⇧</kbd><kbd>Return</kbd> in <kbd>⌘</kbd><kbd>K</kbd> opens in a split. In history, <kbd>⌥</kbd><kbd>Return</kbd> opens a chat as a terminal, or a terminal as a chat.
 
