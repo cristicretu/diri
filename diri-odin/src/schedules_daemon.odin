@@ -755,10 +755,11 @@ daemon_sched_boot :: proc(d: ^Daemon) {
 
 // ── Firing ──────────────────────────────────────────────────────────────────
 
-sched_new_run :: proc(e: ^Sched_Engine, s: ^Schedule, due, now: i64, state: Sched_Run_State, why: Sched_Why, missed: int) -> ^Sched_Run {
+// `rid`: the run's id when whoever asked for it chose one.
+sched_new_run :: proc(e: ^Sched_Engine, s: ^Schedule, due, now: i64, state: Sched_Run_State, why: Sched_Why, missed: int, rid := "") -> ^Sched_Run {
 	e.seq += 1
 	append(&s.runs, Sched_Run{
-		rid    = fmt.aprintf("r%d-%d", now, e.seq),
+		rid    = len(rid) > 0 ? strings.clone(rid) : fmt.aprintf("r%d-%d", now, e.seq),
 		due    = due,
 		off    = sched_zone_offset(e.zone, due),
 		off_ok = true,
@@ -832,13 +833,13 @@ sched_mark_seen :: proc(s: ^Schedule, rid: string) -> (changed: bool) {
 }
 
 // Starts a run in the schedule's conversation (opening it the first time). Returns the run.
-sched_fire :: proc(d: ^Daemon, si: int, due, now: i64, why: Sched_Why, missed: int) -> ^Sched_Run {
+sched_fire :: proc(d: ^Daemon, si: int, due, now: i64, why: Sched_Why, missed: int, rid := "") -> ^Sched_Run {
 	e := &d.schedules
 	s := &e.list[si]
 	spec := model_spec_by_id(s.model_id)
 	spec.effort = effort_clamp(spec, s.effort)
 	tidx := sched_continue_thread(d, s, spec) // before this run joins the list
-	run := sched_new_run(e, s, due, now, .Running, why, missed)
+	run := sched_new_run(e, s, due, now, .Running, why, missed, rid)
 
 	if tidx < 0 {
 		d.next_seq += 1
@@ -1555,9 +1556,17 @@ sched_handle_op :: proc(d: ^Daemon, op: string, obj: json.Object) -> string {
 	case "sched_run_now":
 		i := sched_find(e, id)
 		if i < 0 do return sched_reply(false, "No schedule with that id")
-		if sched_last_run_working(d, &e.list[i]) do return sched_reply(false, "The last run is still working")
-		now := sched_now(e)
-		r := sched_fire(d, i, now, now, .Manual, 0)
+		// A caller that may have to ask twice (the phone) names the run: asking again finds the first.
+		rid := json_obj_str(obj, "rid", "")
+		if !sched_id_ok(rid) do rid = ""
+		r: ^Sched_Run
+		if ri := len(rid) > 0 ? sched_find_run(&e.list[i], rid) : -1; ri >= 0 {
+			r = &e.list[i].runs[ri]
+		} else {
+			if sched_last_run_working(d, &e.list[i]) do return sched_reply(false, "The last run is still working")
+			now := sched_now(e)
+			r = sched_fire(d, i, now, now, .Manual, 0, rid)
+		}
 		sb := strings.builder_make(context.temp_allocator)
 		strings.write_string(&sb, `,"session_id":`)
 		json_write_str(&sb, r.tid)
@@ -1583,13 +1592,14 @@ sched_handle_op :: proc(d: ^Daemon, op: string, obj: json.Object) -> string {
 }
 
 // daemon.odin calls this for every sched_* op; the reply goes back to the asking client.
-daemon_sched_op :: proc(d: ^Daemon, client_fd: i32, op: string, obj: json.Object) {
-	reply := sched_handle_op(d, op, obj)
+daemon_sched_op :: proc(d: ^Daemon, client_fd: i32, op: string, obj: json.Object) -> (reply: string) {
+	reply = sched_handle_op(d, op, obj)
 	if client_fd >= 0 do daemon_send_line(client_fd, reply)
 	if d.schedules.dirty {
 		d.schedules.dirty = false
 		daemon_broadcast_line(d, sched_build_state_json(&d.schedules, "sched_state", 20))
 	}
+	return
 }
 
 daemon_sched_send_state :: proc(d: ^Daemon, fd: i32) {
