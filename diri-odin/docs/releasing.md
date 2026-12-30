@@ -42,6 +42,13 @@ jobs; fix them (or `gh run rerun <run> --failed`), then `scripts/release.sh 2.0.
 If the Mac build fails after the tag is pushed, nothing is published (the workflow's release is a
 draft); fix it and run again with `--resume`, which builds the tag's commit.
 
+To try the real app before anyone is offered it, add `--hold`: it does everything up to the first
+public step and stops. The notarized Mac app is in the work folder's `out`, the tag is pushed, and
+Linux and Windows wait in a draft. `scripts/release.sh 2.0.5 --publish` then releases those same
+files without building again. If the try finds a bug, delete the draft and the tag
+(`gh release delete odin-v2.0.5 --cleanup-tag`), fix it and start over: nobody has seen the version,
+except the Macs it was tried on, which need a higher build number (`DIRI_BUILD_NUMBER`).
+
 `--dry-run` does every check and the Mac build (signed, not notarized; `SKIP_BUILD=1` skips it)
 and prints each publishing command instead of running it. The log is `release.log` in the work
 folder.

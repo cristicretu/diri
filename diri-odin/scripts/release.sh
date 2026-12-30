@@ -9,6 +9,12 @@
 #   scripts/release.sh X.Y.Z --notes <file> --resume
 #                                                  the tag is pushed but the Mac half failed: build
 #                                                  the tag's commit and release it
+#   scripts/release.sh X.Y.Z --notes <file> --hold  everything up to the first public step, then stop:
+#                                                  the notarized app is there to be tried by hand, and
+#                                                  Linux and Windows wait in a draft
+#   scripts/release.sh X.Y.Z --publish [--notes <file>]
+#                                                  release what --hold left, the same files, nothing
+#                                                  built again
 # options: --dry-run    check and build everything locally, print every publishing command, run none
 #          --allow-red  release even if the Odin checks on main failed (prints a warning)
 #          --skip-agent claude|codex|gemini
@@ -51,9 +57,9 @@ REQUIRED_CHECKS="linux macos windows" # jobs of .github/workflows/odin-platforms
 
 fail() { echo "error: $*" >&2; exit 1; }
 say() { echo "==> $*"; }
-usage() { sed -n '2,21p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
+usage() { sed -n '2,28p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
 
-VERSION=""; NOTES=""; DRY=""; ALLOW_RED=""; SKIP_AGENTS=(); MODE=full
+VERSION=""; NOTES=""; DRY=""; HOLD=""; ALLOW_RED=""; SKIP_AGENTS=(); MODE=full
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --notes) NOTES="${2:?--notes needs a file}"; shift ;;
@@ -62,6 +68,8 @@ while [[ $# -gt 0 ]]; do
         --skip-agent) SKIP_AGENTS+=(--skip "${2:?--skip-agent needs claude, codex or gemini}"); shift ;;
         --desktop-only) MODE=desktop ;;
         --resume) MODE=resume ;;
+        --hold) HOLD=1 ;;
+        --publish) MODE=publish ;;
         -h|--help) usage ;;
         -*) fail "unknown option $1" ;;
         *) [[ -z "${VERSION}" ]] || fail "one version only"; VERSION="$1" ;;
@@ -71,6 +79,7 @@ done
 [[ -n "${VERSION}" ]] || usage
 [[ "${VERSION}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "version must be X.Y.Z"
 (( ${VERSION%%.*} >= 2 )) || fail "version must be 2.0.0 or later"
+[[ -z "${HOLD}" || "${MODE}" == full || "${MODE}" == resume ]] || fail "--hold goes with a release that is still to be built"
 TAG="odin-v${VERSION}"
 BREW_TAG="v${VERSION}"
 BASE="diri-${VERSION}-mac"
@@ -81,6 +90,7 @@ WORK="${DIRI_RELEASE_WORK:-${TMPDIR:-/tmp}/diri-release-${VERSION}}"
 WORK="${WORK%/}"
 SRC="${WORK}/src"
 OUT="${WORK}/out"
+HELD="${WORK}/held" # what --hold leaves for --publish: the commit, the notes and the files' checksums
 mkdir -p "${WORK}"
 exec > >(tee -a "${WORK}/release.log") 2>&1
 START=$(date +%s)
@@ -111,15 +121,22 @@ desktop_published() {
         | python3 -I -c 'import json,sys; print(json.load(sys.stdin)["version"])'
 }
 
+if [[ "${MODE}" == publish ]]; then
+    [[ -s "${HELD}/commit" ]] || fail "nothing is held for ${VERSION} in ${WORK}; start with --hold"
+    [[ -n "${NOTES}" ]] || NOTES="${HELD}/notes.md"
+    (cd "${OUT}" && shasum -a 256 -c "${HELD}/SHA256SUMS") || fail "the packages in ${OUT} are not the ones that were held (above)"
+fi
 if [[ "${MODE}" != desktop ]]; then
     [[ -n "${NOTES}" ]] || fail "--notes <file> is required: the release notes"
     [[ -s "${NOTES}" ]] || fail "notes file ${NOTES} is missing or empty"
     NOTES="$(cd "$(dirname "${NOTES}")" && pwd)/$(basename "${NOTES}")"
-    [[ -n "${DIRI1_APP:-}" ]] || fail "set DIRI1_APP to a published Diri 1.0 diri.app (0.12 or later, from the v0.12.0 release): its bin/ ships inside the Mac app"
-    DIRI1_APP="$(cd "${DIRI1_APP}" 2>/dev/null && pwd || echo "${DIRI1_APP}")"
-    [[ -x "${DIRI1_APP}/Contents/Resources/bin/dirijord-rs" ]] || fail "DIRI1_APP=${DIRI1_APP} is not a Diri 1.0 app (no Contents/Resources/bin/dirijord-rs)"
-    one_id="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "${DIRI1_APP}/Contents/Info.plist")"
-    [[ "${one_id}" == com.dirijor.diri ]] || fail "DIRI1_APP is ${one_id}, not com.dirijor.diri"
+    if [[ "${MODE}" != publish ]]; then
+        [[ -n "${DIRI1_APP:-}" ]] || fail "set DIRI1_APP to a published Diri 1.0 diri.app (0.12 or later, from the v0.12.0 release): its bin/ ships inside the Mac app"
+        DIRI1_APP="$(cd "${DIRI1_APP}" 2>/dev/null && pwd || echo "${DIRI1_APP}")"
+        [[ -x "${DIRI1_APP}/Contents/Resources/bin/dirijord-rs" ]] || fail "DIRI1_APP=${DIRI1_APP} is not a Diri 1.0 app (no Contents/Resources/bin/dirijord-rs)"
+        one_id="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "${DIRI1_APP}/Contents/Info.plist")"
+        [[ "${one_id}" == com.dirijor.diri ]] || fail "DIRI1_APP is ${one_id}, not com.dirijor.diri"
+    fi
 
     # Newest odin-vX.Y.Z that is out (drafts don't count).
     PUBLISHED="$(gh release list --repo "${REPO}" --limit 200 --json tagName,isDraft \
@@ -139,13 +156,14 @@ if [[ "${MODE}" != desktop ]]; then
         SHA="$(git -C "${REPO_DIR}" rev-parse origin/main)"
         say "Building origin/main at ${SHA:0:12}"
     else
-        [[ -n "${tag_sha}" ]] || fail "--resume needs the tag ${TAG}, and it doesn't exist; run without --resume"
+        [[ -n "${tag_sha}" ]] || fail "--${MODE} needs the tag ${TAG}, and it doesn't exist"
         if [[ "$(release_json "${TAG}" isDraft .isDraft || true)" == false ]]; then
             fail "${TAG} is already released; for Linux and Windows use --desktop-only"
         fi
         git -C "${REPO_DIR}" fetch -q origin "refs/tags/${TAG}"
         SHA="$(git -C "${REPO_DIR}" rev-parse "FETCH_HEAD^{commit}")"
-        say "Resuming ${TAG} at ${SHA:0:12}"
+        [[ "${MODE}" != publish || "${SHA}" == "$(cat "${HELD}/commit")" ]] || fail "${TAG} is not the commit that was held"
+        if [[ "${MODE}" == publish ]]; then say "Releasing the held ${TAG} at ${SHA:0:12}"; else say "Resuming ${TAG} at ${SHA:0:12}"; fi
     fi
 fi
 
@@ -212,6 +230,12 @@ workflow_run() { # newest odin-release.yml run on the tag: "<id> <status> <concl
 desktop_failed() {
     local id="$1" why="$2"
     echo
+    if [[ -n "${HOLD}" ]]; then
+        echo "Linux and Windows are not ready: ${why}"
+        [[ -z "${id}" ]] || echo "For a flaky job, or a signature nobody approved in time: gh run rerun ${id} --repo ${REPO} --failed"
+        echo "Nothing is released. The Mac app is held in ${OUT}; --publish releases it and then waits for Linux and Windows."
+        exit 3
+    fi
     echo "Linux and Windows are NOT released: ${why}"
     if [[ -n "${id}" ]]; then
         echo "Failed jobs (https://github.com/${REPO}/actions/runs/${id}):"
@@ -254,14 +278,14 @@ release_desktop() {
     gh release download "${TAG}" --repo "${REPO}" -D "${dir}" -p odin-release.json -p SHA256SUMS-linux-windows \
         || desktop_failed "${id}" "${TAG} has no odin-release.json or SHA256SUMS-linux-windows"
     gh release view "${TAG}" --repo "${REPO}" --json assets,isDraft > "${dir}/release.json"
-    python3 -I - "${dir}" "${VERSION}" "${TAG}" "${REPO}" <<'PY' || desktop_failed "${id}" "the files on ${TAG} don't match odin-release.json (above)"
+    python3 -I - "${dir}" "${VERSION}" "${TAG}" "${REPO}" "${HOLD}" <<'PY' || desktop_failed "${id}" "the files on ${TAG} don't match odin-release.json (above)"
 import json, os, sys
-folder, version, tag, repo = sys.argv[1:]
+folder, version, tag, repo, hold = sys.argv[1:]
 feed = json.load(open(os.path.join(folder, "odin-release.json")))
 release = json.load(open(os.path.join(folder, "release.json")))
 assets = {a["name"]: a for a in release["assets"]}
 problems = []
-if release["isDraft"]:
+if release["isDraft"] and not hold:
     problems.append(f"{tag} is still a draft: its downloads are not public")
 if feed.get("version") != version or feed.get("tag") != tag or feed.get("product") != "diri":
     problems.append(f"odin-release.json is for {feed.get('product')} {feed.get('version')} ({feed.get('tag')})")
@@ -294,6 +318,7 @@ for p in problems:
 sys.exit(1 if problems else 0)
 PY
     say "Every package in odin-release.json matches ${TAG}"
+    [[ -z "${HOLD}" ]] || return 0
     publish gh release upload odin-latest --repo "${REPO}" --clobber "${dir}/odin-release.json"
     DESKTOP_DONE=1
 }
@@ -347,7 +372,7 @@ done
 [[ "${PUBLISHED}" == 0.0.0 ]] || python3 -I "${SRC}/diri-odin/scripts/check_update_offer.py" --known "${PUBLISHED}" "${WORK}/published.xml" \
     || fail "${PUBLISHED} is released, but it is neither in the Mac feed nor in scripts/withdrawn.xml at ${SHA:0:12}, so Macs on it might never be offered ${VERSION}. Add it (docs/releasing.md, \"Taking a release back\")"
 
-TAGGED=""; [[ "${MODE}" != resume ]] || TAGGED=1
+TAGGED=""; [[ "${MODE}" == full ]] || TAGGED=1
 mac_failed() {
     echo
     echo "The Mac build failed; nothing is released. The log is ${WORK}/release.log, the checkout ${SRC}."
@@ -364,7 +389,9 @@ mac_failed() {
 # fail, or Ctrl+C, end all of it.
 
 DMG="${OUT}/${BASE}.dmg"; ZIP="${OUT}/${BASE}.zip"
-if [[ -n "${DRY}" && -n "${SKIP_BUILD:-}" ]]; then
+if [[ "${MODE}" == publish ]]; then
+    : # built, notarized and checked by --hold
+elif [[ -n "${DRY}" && -n "${SKIP_BUILD:-}" ]]; then
     say "SKIP_BUILD: not building the Mac app. Would run in ${SRC}/diri-odin:"
     printf '  NOTARIZE=1 DIRI1_APP=%q DIRI_CUTOVER_OUT=%q scripts/package_cutover.sh %s --odin\n' "${DIRI1_APP}" "${OUT}" "${VERSION}"
 else
@@ -380,7 +407,7 @@ else
     trap 'exit 130' INT TERM HUP
 fi
 
-check_main_green
+[[ "${MODE}" == publish ]] || check_main_green
 
 # 2.0.20 went out with every Gemini chat refused by Google; no test talks to the real thing.
 if [[ -n "${BUILT_MARK}" ]]; then
@@ -417,6 +444,21 @@ if [[ -z "${DRY}" || -z "${SKIP_BUILD:-}" ]]; then
         python3 -I "${SRC}/diri-odin/scripts/check_update_offer.py" "${OUT}/diri-appcast.xml" --version "${VERSION}" \
             || { echo "error: some copies would not be offered ${VERSION} (above)" >&2; mac_failed; }
     fi
+fi
+
+if [[ -n "${HOLD}" ]]; then
+    if [[ -n "${DRY}" ]]; then say "Would hold here: nothing public until --publish"; cleanup; exit 0; fi
+    rm -rf "${HELD}"; mkdir -p "${HELD}"
+    cp "${NOTES}" "${HELD}/notes.md"
+    (cd "${OUT}" && find . -maxdepth 1 -type f -exec shasum -a 256 {} + > "${HELD}/SHA256SUMS")
+    echo "${SHA}" > "${HELD}/commit"
+    say "[$(stamp)] The Mac app is ready to try: ${DMG}"
+    release_desktop
+    cleanup
+    say "[$(stamp)] Held: nobody is offered ${VERSION} yet. To release these files:"
+    echo
+    echo "  scripts/release.sh ${VERSION} --publish"
+    exit 0
 fi
 
 say "[$(stamp)] Releasing the Mac app"

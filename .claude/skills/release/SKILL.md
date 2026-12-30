@@ -45,6 +45,8 @@ Run it in the background (it waits for main's running checks by itself):
 cd <checkout>/diri-odin && DIRI1_APP=<…>/diri.app scripts/release.sh X.Y.Z --notes <…>/notes-X.Y.Z.md
 ```
 
+When the owner wants to try the app first, add `--hold`. It stops before anything is public; give them the DMG it names. On their go, run `scripts/release.sh X.Y.Z --publish` from the same Mac: it releases the files they tried. Their go for a held release is only for that version.
+
 ## 4. When main is red
 
 release.sh refuses with `error: main is not green at <sha>: <jobs> failure`. Find out why before suggesting anything:
