@@ -1136,9 +1136,11 @@ final class ChatController: UIViewController, UIScrollViewDelegate {
         }
         let keep = Set(wanted.map { rows[$0].id })
         for (id, item) in shown where !keep.contains(id) {
-            item.view.removeFromSuperview()
             shown[id] = nil
-            if spare.count < 12 { spare.append(item.view) }
+            if spare.count < 12 {
+                item.view.rest()
+                spare.append(item.view)
+            } else { item.view.removeFromSuperview() }
         }
         let start = Perf.on ? CACurrentMediaTime() : 0
         let before = shown.count
@@ -1214,12 +1216,13 @@ final class ChatController: UIViewController, UIScrollViewDelegate {
                 view = turn
             }
             if let current, current.view !== view { current.view.removeFromSuperview() }
+            view?.isHidden = false
         }
         guard let view else { return }
         shown[row.id] = (view, row.version)
         let frame = CGRect(x: columnFrame.minX, y: row.y, width: columnFrame.width, height: row.height)
-        if view.superview !== column {
-            column.addSubview(view)
+        if view !== current?.view {
+            if view.superview === column { column.bringSubviewToFront(view) } else { column.addSubview(view) }
             UIView.performWithoutAnimation {
                 view.frame = frame
                 view.layoutIfNeeded()

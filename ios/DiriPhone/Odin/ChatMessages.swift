@@ -13,6 +13,13 @@ class TurnView: UIView, UIContextMenuInteractionDelegate {
         if let text = view as? ProseText { text.yieldHolding() } else { view.subviews.forEach(yieldHolding) }
     }
 
+    /// Scrolled away, until another turn is shown in it. It stays where it is,
+    /// hidden: taking it out and putting it back goes through all its views.
+    func rest() {
+        endEditing(true) // words selected in it
+        isHidden = true
+    }
+
     /// Whether holding the turn's words is for its menu.
     var holds: Bool { contextMenu != nil }
 
@@ -602,6 +609,12 @@ final class AgentTurn: TurnView {
         agent = AgentKind(id: provider).displayName.capitalized
         activity = thinking ? "Thinking" : nil
         describe()
+    }
+
+    override func rest() {
+        super.rest()
+        clock?.invalidate()
+        clock = nil
     }
 
     override func didMoveToWindow() {
