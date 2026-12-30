@@ -148,6 +148,10 @@ actor DiriClient {
         } catch {
             throw Failure.daemonUnreachable(error.localizedDescription)
         }
+        return try Self.answer(data, response)
+    }
+
+    static func answer(_ data: Data, _ response: URLResponse) throws -> Data {
         guard let http = response as? HTTPURLResponse else { throw Failure.malformed }
         switch http.statusCode {
         case 200 ..< 300:

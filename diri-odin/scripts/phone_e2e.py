@@ -379,6 +379,17 @@ def t_places(env):
     m = p("GET", "/api/session/%s/messages" % c)["messages"][0]
     assert p.raw("GET", m["attachments"][0]["url"])[1] == png
     p("POST", "/api/spawn", {"kind": "claude-code", "cwd": env.repo, "prompt": "x", "attachments": ["/etc/passwd"]}, want=400)
+    # A shared file keeps its name, and only its name.
+    st, b, _ = p.raw("POST", "/api/upload?name=..%2F..%2Fnotes%20a%2Bb.csv", b"a,b\n1,2\n", {"Content-Type": "application/octet-stream"})
+    up = json.loads(b)
+    assert st == 200 and len(up["id"]) == 32, (st, b)
+    assert p.raw("POST", "/api/upload?name=x.txt", b"")[0] == 400 == p.raw("POST", "/api/upload?name=..", b"x")[0]
+    a = p("POST", "/api/session/%s/send" % c, {"text": "", "id": "share-0001", "attachments": [up["id"]]})
+    assert a == p("POST", "/api/session/%s/send" % c, {"text": "", "id": "share-0001", "attachments": [up["id"]]}), a
+    with_file = [m for m in p("GET", "/api/session/%s/messages" % c)["messages"] if m["id"] == "share-0001"]
+    assert len(with_file) == 1 and with_file[0]["attachments"][0]["name"] == "notes a+b.csv", with_file
+    assert p.raw("GET", with_file[0]["attachments"][0]["url"])[1] == b"a,b\n1,2\n"
+    p("POST", "/api/session/%s/send" % c, {"text": "x", "id": "share-0002", "attachments": ["0" * 32]}, want=400)
     assert p("POST", "/api/voice", {"readAloud": True}) == {"readAloud": True} == p("GET", "/api/voice")
 
 

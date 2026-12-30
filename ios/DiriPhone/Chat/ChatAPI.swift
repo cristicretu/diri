@@ -397,6 +397,25 @@ extension DiriClient {
         return try decode(Payload.self, from: try await send(upload)).id
     }
 
+    /// Sends a file from disk without reading it into memory. With a name it
+    /// can be any file, on a Mac that lists `uploadFiles`; without, a picture.
+    func upload(file: URL, name: String?) async throws -> String {
+        struct Payload: Decodable { var id: String }
+        // Not `queryPath`, which leaves "+": the Mac reads it as a space.
+        var upload = try request(name.map { "/api/upload?name=\(escape($0))" } ?? "/api/upload", method: "POST")
+        upload.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
+        upload.timeoutInterval = 120
+        // A missing file must not look like a missing Mac.
+        guard FileManager.default.isReadableFile(atPath: file.path) else { throw CocoaError(.fileReadNoSuchFile) }
+        let (data, response): (Data, URLResponse)
+        do {
+            (data, response) = try await session.upload(for: upload, fromFile: file)
+        } catch {
+            throw Failure.daemonUnreachable(error.localizedDescription)
+        }
+        return try decode(Payload.self, from: try Self.answer(data, response)).id
+    }
+
     func picture(_ path: String) async throws -> Data {
         try await send(try request(path))
     }
