@@ -204,30 +204,31 @@ actor DiriClient {
             sidebar = try? container.decodeIfPresent(SidebarLayout.self, forKey: .sidebar)
         }
 
-        /// This list with one event's row changed, added or removed; nil when
-        /// the event does not carry everything the list would.
-        func applying(_ event: ServerEvent) -> SessionsResponse? {
+        /// Changes, adds or removes one event's row; false when the event does
+        /// not carry everything the list would. `row` gets a row that only
+        /// changed: every other row is where it was.
+        mutating func apply(_ event: ServerEvent, changed row: inout SessionRecord?) -> Bool {
             struct Change: Decodable {
                 struct Params: Decodable { var session: SessionRecord?; var sessionID: String? }
                 var params: Params
             }
             guard ["session.created", "session.updated", "session.removed"].contains(event.name),
                   let change = try? JSONDecoder().decode(Change.self, from: Data(event.data.utf8)).params
-            else { return nil }
-            var copy = self
+            else { return false }
             if event.name == "session.removed" {
-                guard let id = change.sessionID else { return nil }
-                copy.sessions.removeAll { $0.id == id }
-                return copy
+                guard let id = change.sessionID else { return false }
+                sessions.removeAll { $0.id == id }
+                return true
             }
             guard let session = change.session, session.origin == .odin,
-                  projects?.contains(where: { $0.id == session.projectID }) != false else { return nil }
+                  projects?.contains(where: { $0.id == session.projectID }) != false else { return false }
             if let index = sessions.firstIndex(where: { $0.id == session.id }) {
-                copy.sessions[index] = session
+                sessions[index] = session
+                row = session
             } else {
-                copy.sessions.append(session)
+                sessions.append(session)
             }
-            return copy
+            return true
         }
     }
 
