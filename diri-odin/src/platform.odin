@@ -290,6 +290,7 @@ when NATIVE_PLATFORM {
 			diri_os_test_view_push        :: proc(kind: i32) ---
 			diri_os_test_view_frame       :: proc(fn: proc "c" (events: [^]Event, n: i32, dt: f32) -> bool) -> i32 ---
 			diri_os_test_view_wants_frame :: proc() -> bool ---
+			diri_os_test_swallowed_key :: proc(key_code: u16, chars, source, composing: cstring) -> i32 ---
 			diri_os_open_url_background :: proc "c" (url: cstring) ---
 			diri_os_fonts_held         :: proc "c" () -> i32 --- // the last three: tests and benches
 			diri_os_run_kept           :: proc "c" (utf8: [^]u8, len: i32, size_pt: f32, style: i32) -> bool ---
@@ -370,6 +371,7 @@ when NATIVE_PLATFORM {
 		diri_os_atlas_gen        :: proc() -> u32 ---
 		diri_os_headless_images_async :: proc() ---
 		diri_os_headless_images_hold  :: proc(on: bool) --- // images stay "loading" until it is off again
+		diri_os_headless_images_arrive :: proc() -> bool --- // while held: one of them loads; false when none is waiting
 		diri_os_headless_gpu_ms  :: proc(quad_count: i32, logical_w, logical_h, sx, sy, sw, sh: f32, reps: i32) -> f64 ---
 		diri_os_over_pages_set   :: proc(rects: ^Rect, spans: ^[2]i32, n: i32) --- // over_pages.odin
 		diri_os_marks_set        :: proc(marks: [^]Ca_Mark_Out, n: i32) ---

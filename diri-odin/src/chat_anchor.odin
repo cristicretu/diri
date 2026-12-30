@@ -183,7 +183,7 @@ msg_look :: proc(app: ^App_State, live: ^Store_Thread, mi: int, cl: ^Chat_Lay, g
 	if c := cl.cache; c.slide && mi < len(c.entries) && (mi < c.near || mi > c.far) && c.entries[mi].w > 0 {
 		w, inset, k.old = c.entries[mi].w, c.entries[mi].inset, true
 	}
-	k.key = chat_msg_height_key_cached(cl.cache, mi, m, w, cl.sm.body_pt, k.live, len(m.steps) > 0 && msg_steps_is_open(m, k.live), inset, vis_rev)
+	k.key = chat_msg_height_key_cached(cl.cache, mi, m, w, cl.sm.body_pt, k.live, len(m.steps) > 0 && msg_steps_is_open(m, k.live), inset, vis_rev, len(m.steps) > 0 ? tool_details_msg_version(live.id, mi) : 0)
 	k.key = group_height_salt(k.key, app, m, k.live && !last)
 	k.head = m.from_user ? Reply_Head.First : reply_head_kind(live.messages[:], mi, live.model_id)
 	k.ends = m.from_user ? true : reply_run_ends(live.messages[:], mi, live.id, live.model_id, grp_live)
@@ -346,7 +346,7 @@ chat_place :: proc(app: ^App_State, a: ^Agent_Thread, live: ^Store_Thread, cl: ^
 	from := chat_from(live)
 	e: Chat_Height_Entry
 	if !cl.split && !live.running &&
-	   chat_height_cache_fast_ok(c, from, len(live.messages), cl.w, cl.reply_inset, cl.sm, c.fast.find_room, cl.table_wide, app.size_tier, app.locale, privacy_mode_active(), app.client.dirty_version, visual_state_rev(), code_wrap_rev(), tool_details_rev(), diri_os_image_gen()) &&
+	   chat_height_cache_fast_ok(c, from, len(live.messages), cl.w, cl.reply_inset, cl.sm, c.fast.find_room, cl.table_wide, app.size_tier, app.locale, privacy_mode_active(), app.client.dirty_version, visual_state_rev(), code_wrap_rev(), tool_details_version(live.id), diri_os_image_gen()) &&
 	   mi >= from && mi < len(c.entries) {
 		y += c.entries[mi].y_off
 		e = c.entries[mi]

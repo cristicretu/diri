@@ -277,7 +277,7 @@ chat_height_cache_find_first_vis :: proc(c: ^Chat_Height_Cache, from, count: int
 // Everything that changes a message's laid-out height, apart from images (Chat_Height_Entry.waiting).
 // Uses per-entry cached text & step hashes when `c` is provided (O(1) on scroll frames instead of
 // re-hashing every message's full text) and an O(1) head/tail fingerprint while streaming.
-chat_msg_height_key_cached :: proc(c: ^Chat_Height_Cache, mi: int, m: ^Store_Message, col_w, body_pt: f32, live_run, steps_open: bool, reply_inset: f32, vis_rev: u64) -> u64 {
+chat_msg_height_key_cached :: proc(c: ^Chat_Height_Cache, mi: int, m: ^Store_Message, col_w, body_pt: f32, live_run, steps_open: bool, reply_inset: f32, vis_rev: u64, tool_rev: u64 = 0) -> u64 {
 	h: u64 = 0xcbf29ce484222325
 	mix :: #force_inline proc(h: u64, v: u64) -> u64 {
 		x := h ~ v
@@ -346,7 +346,7 @@ chat_msg_height_key_cached :: proc(c: ^Chat_Height_Cache, mi: int, m: ^Store_Mes
 	h = mix(h, u64(len(m.asked)) * 17) // answered-question rows (ask_ui.odin)
 	h = mix(h, vis_rev) // Source/Visual toggle on inline visual cards (visual_render.odin)
 	h = mix(h, code_wrap_rev()) // Wrap on code blocks (words_code.odin)
-	h = mix(h, tool_details_rev()) // live tool detail updates (tool_details.odin)
+	h = mix(h, tool_rev) // this message's tool details (tool_details.odin)
 	h = mix(h, u64(g_code_font_gen)) // custom code font change (term_font.odin)
 	h = mix(h, u64(g_ui_font_gen)) // OS skin UI font change (skin.odin)
 	h = mix(h, u64(g_app.locale) << 8 | u64(g_app.size_tier)) // the work log's words and sizes
@@ -426,7 +426,7 @@ test_chat_height_cache_lru_pool_and_invalidation :: proc(t: ^testing.T) {
 
 	sm := size_metrics(.Default)
 	cw := code_wrap_rev()
-	td := tool_details_rev()
+	td := u64(3)
 	ig := diri_os_image_gen()
 
 	// 1. Multi-thread LRU pool preserves recently visited threads and evicts LRU past CHAT_HEIGHT_POOL_MAX.

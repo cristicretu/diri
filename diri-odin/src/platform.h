@@ -310,6 +310,7 @@ double diri_os_media_time(void); // CACurrentMediaTime: the clock of frames and 
 double diri_os_frame_time(void); // the same clock, fixed for the frame being built (its vsync when one drove it); now outside a frame
 void diri_os_headless_images_async(void);
 void diri_os_headless_images_hold(bool on);
+bool diri_os_headless_images_arrive(void);
 double diri_os_headless_gpu_ms(int32_t quad_count, float logical_w, float logical_h, float sx, float sy, float sw, float sh, int32_t reps);
 void diri_os_marks_set(const DiriMark *marks, int32_t n);
 // Tooltips above web pages (over_pages.odin): n rects (x, y, w, h) and their quad spans [from, to).
@@ -324,6 +325,7 @@ bool diri_os_test_view_open(float w, float h);
 void diri_os_test_view_push(int32_t kind);
 int32_t diri_os_test_view_frame(bool (*fn)(const DiriEvent *ev, int32_t n, float dt));
 bool diri_os_test_view_wants_frame(void);
+int32_t diri_os_test_swallowed_key(uint16_t key_code, const char *chars, const char *source, const char *composing);
 void diri_os_test_view_close(void);
 int32_t diri_os_marks_frames(float *out_xywh, uint64_t *out_keys, int32_t cap, int32_t *out_builds);
 typedef bool (*DiriPumpFn)(void);
