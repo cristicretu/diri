@@ -48,7 +48,10 @@ final class ChatStore {
     private(set) var features: Set<String> = []
     private(set) var hasEarlier = false
     private var loadingEarlier = false
-    var draft = "" { didSet { if draft != oldValue { keep() } } }
+    var draft = "" { didSet { if draft != oldValue { written = draft; keep() } } }
+    /// The draft, for a page that shows more than it and must not be laid out
+    /// again for each letter.
+    @ObservationIgnored private(set) var written = ""
     /// What the draft quotes, above its words.
     var quotes: [ChatQuote] = [] { didSet { if quotes != oldValue { keep() } } }
     /// Comments on the session's changes. They go with the next message, after its words.
@@ -86,6 +89,7 @@ final class ChatStore {
                 Self.returned($1.words, $1.comments, to: $0)
             }
             (quotes, draft, comments) = (written.quotes, written.words, written.comments)
+            self.written = draft
             gateway = kept.gateway
             outbox = kept.outbox
             for index in outbox.indices where outbox[index].state == .sending { outbox[index].state = .waiting }
