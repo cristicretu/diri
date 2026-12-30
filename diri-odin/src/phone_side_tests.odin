@@ -2,6 +2,7 @@ package diri
 
 import "core:encoding/json"
 import "core:fmt"
+import "core:os"
 import "core:strings"
 import "core:sync"
 import "core:testing"
@@ -58,4 +59,60 @@ test_phone_side_chat_kept_and_carried_over :: proc(t: ^testing.T) {
 	// Not without end: the oldest side chat goes.
 	for i in 0 ..< PHONE_SIDES_MAX do adopt(fmt.tprintf(`{{"sides":[{{"chat":"t-%d","items":[]}}]}}`, i))
 	testing.expect_value(t, phone_side_version("t-side"), 0)
+}
+
+// The side chat's model and level are its own: the chat it is beside keeps its.
+@(test)
+test_phone_side_chat_picks_its_model :: proc(t: ^testing.T) {
+	sync.mutex_guard(&g_phone_test_mu)
+	dir, derr := os.make_directory_temp("", "diri-pside-*", context.temp_allocator)
+	if !testing.expect(t, derr == nil) do return
+	g_phone_data_dir = dir
+	phone_sides_reset()
+	defer {
+		phone_sides_reset()
+		phone_files_reset()
+		g_phone_data_dir = ""
+		os.remove_all(dir)
+	}
+	prev := models_bank_published()
+	per: [Agent_Provider][dynamic]Model_Entry
+	for p in Agent_Provider do per[p] = make([dynamic]Model_Entry, 0, 4, context.temp_allocator)
+	append(&per[.Claude], Model_Entry{id = "claude-opus-5-5", label = "Opus 5.5", provider = .Claude, listed = true, efforts = {.Low, .High}, default_effort = .High})
+	append(&per[.Claude], Model_Entry{id = "claude-sonnet-5", label = "Sonnet 5", provider = .Claude, listed = true, efforts = {.Low, .High}, default_effort = .High})
+	append(&per[.Acp], Model_Entry{id = "acp:opencode", label = "OpenCode", provider = .Acp, listed = true})
+	status: [Agent_Provider]Model_Provider_Status
+	bank := model_bank_build(&per, status, 1, context.temp_allocator)
+	models_bank_publish(bank)
+	sync.atomic_store(&g_model_bank_threads, bank)
+	defer {
+		models_bank_publish(prev)
+		sync.atomic_store(&g_model_bank_threads, nil)
+	}
+	d: Daemon
+	defer store_state_destroy(&d.state)
+	append(&d.state.threads, Store_Thread{id = strings.clone("t-pick"), model_id = strings.clone("claude-opus-5-5"), claude_sid = strings.clone("s"), last_provider = .Claude})
+	append(&d.state.threads, Store_Thread{id = strings.clone("t-new"), model_id = strings.clone("claude-opus-5-5")})
+	append(&d.state.threads, Store_Thread{id = strings.clone("t-host"), model_id = strings.clone("claude-opus-5-5"), claude_sid = strings.clone("s"), last_provider = .Claude, host = strings.clone("box")})
+	pump := test_pump_start(&d)
+	defer test_pump_stop(pump)
+	pick :: proc(t: ^testing.T, id, body: string, want: int, loc := #caller_location) -> string {
+		res := phone_test_dispatch("POST", fmt.tprintf("/api/session/%s/side/model", id), body)
+		defer delete(res.body)
+		testing.expect_value(t, res.status, want, loc = loc)
+		return strings.clone(string(res.body[:]), context.temp_allocator)
+	}
+
+	s := pick(t, "t-pick", `{"model":"claude-sonnet-5","effort":"low"}`, 200)
+	testing.expect(t, strings.contains(s, `"model":{"id":"claude-sonnet-5","label":"Sonnet 5","provider":"claude","effort":"low"}`), s)
+	s = pick(t, "t-pick", `{"effort":"default"}`, 200)
+	testing.expect(t, strings.contains(s, `"id":"claude-sonnet-5"`) && !strings.contains(s, `"effort"`), s)
+	th := &d.state.threads[0]
+	testing.expect(t, th.model_id == "claude-opus-5-5" && len(th.efforts) == 0, "the chat's own stay")
+	_ = pick(t, "t-pick", `{"model":"acp:opencode"}`, 400)
+	_ = pick(t, "t-pick", `{"model":"--resume"}`, 400)
+	_ = pick(t, "t-pick", `{"effort":"bogus"}`, 400)
+	_ = pick(t, "t-pick", `{"speed":"warp"}`, 400)
+	_ = pick(t, "t-new", `{"model":"claude-sonnet-5"}`, 409) // nothing to ask about yet
+	_ = pick(t, "t-host", `{"model":"claude-sonnet-5"}`, 409) // as on the Mac
 }

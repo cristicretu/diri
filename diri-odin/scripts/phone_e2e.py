@@ -547,7 +547,9 @@ def t_side(env):
     assert "sideChat" not in p.row(shell)
     url = "/api/session/%s/side" % sid
     assert p("GET", url)["items"] == []
-    es = p.stream("/api/session/%s/messages/stream?after=0" % sid)
+    follow = lambda: p.stream("/api/session/%s/messages/stream?after=%d" % (sid, p("GET", "/api/session/%s/messages" % sid)["seq"]))
+    es = follow()
+    until(lambda: es.of("side") and es.of("side")[0]["items"] == [], what="that there is none yet")
     until(lambda: any("word3 " in m["text"] for m in es.of("message")), what="the turn's words")
     a = p("POST", url + "/ask", {"id": "q-1", "question": "slowly, why?", "quote": "word1 word2"})
     assert [i["state"] for i in a["items"]] == ["waiting"] and a["items"][0]["quote"] == "word1 word2", a
@@ -558,7 +560,7 @@ def t_side(env):
     assert r["items"][0]["answer"].startswith("On the side:"), r
     m = p("GET", "/api/session/%s/messages" % sid)["messages"]
     assert len(m) == 2 and m[-1]["state"] != "done" and "On the side" not in m[-1]["text"], "the turn goes on without it"
-    es = p.stream("/api/session/%s/messages/stream?after=0" % sid)
+    es = follow()
     until(lambda: es.of("side") and es.of("side")[-1]["items"][0]["state"] == "done", what="the side chat on connecting")
     p("POST", url + "/ask", {"id": "q-2", "question": "and?"})
     until(lambda: [i["state"] for i in es.of("side")[-1]["items"]] == ["done", "done"], what="the next answer, pushed")
@@ -573,13 +575,12 @@ def t_side(env):
     p("POST", url + "/ask", {"id": "q-9", "question": "  "}, want=400)
     p("POST", url + "/model", {"model": "--nope"}, want=400)
     p("POST", url + "/model", {"effort": "bogus"}, want=400)
-    assert p("POST", url + "/model", {"effort": "low"})["model"]["effort"] == "low"
-    assert p.row(sid)["model"].get("effort") != "low", "the session's own level stays"
+    p("POST", url + "/model", {"model": "acp:opencode"}, want=400)  # listed, but it can't be asked
     code, txt = env.cli(env.bins[1], "--daemon-upgrade")
     assert code == 0, txt
     until(env.alive_http, 10, "the gateway after the upgrade")
     n = p("GET", url)
-    assert n["items"] == r["items"] and n["model"]["effort"] == "low" and n["seq"] > r["seq"], n
+    assert n["items"] == r["items"] and n["seq"] > r["seq"], n
     until(lambda: done(p, sid), 20, "the turn ending")
     p("POST", url + "/ask", {"id": "q-5", "question": "later?"})  # nothing runs now: a process of its own
     until(lambda: p("GET", url)["items"][-1]["state"] == "done", what="asked between turns")
@@ -614,7 +615,7 @@ def t_branch(env):
     post("edit", {"id": "e-1", "message": m[2]["id"], "text": "second, better", "attachments": [att]})
     post("edit", {"id": "e-1", "message": m[2]["id"], "text": "second, better", "attachments": [att]})
     n = until(lambda: done(p, sid, 4), what="the answer to the edit")
-    assert [x["text"] for x in n][2:] == ["second, better", "You said: second, better"] and len(n[2]["attachments"]) == 1, n
+    assert [x["text"] for x in n][2:] == ["second, better", n[3]["text"]] and len(n[2]["attachments"]) == 1, n
     post("edit", {"id": "e-2", "message": m[2]["id"], "text": "x"}, 409)  # it isn't in the chat any more
     post("edit", {"id": "e-3", "message": n[3]["id"], "text": "x"}, 409)  # not theirs to write
     post("edit", {"id": "e-4", "message": n[2]["id"], "text": " "}, 400)

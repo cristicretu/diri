@@ -38,6 +38,13 @@ phone_branch :: proc(r: ^Phone_Request, res: ^Phone_Response, id, what: string) 
 		phone_error(res, 400, "missing message")
 		return
 	}
+	key := fmt.tprintf("%s/%s/%s", id, what, q.id)
+	first := phone_once_begin(key)
+	defer if first do phone_once_end(key)
+	if !first && what != "fork" { // done before, and what it named may be gone; a fork is found again by its id
+		phone_ok(res)
+		return
+	}
 	if what == "edit" {
 		q.atts, ok = phone_attachment_paths(o)
 		if !ok {
@@ -48,13 +55,6 @@ phone_branch :: proc(r: ^Phone_Request, res: ^Phone_Response, id, what: string) 
 			phone_error(res, 400, "missing text")
 			return
 		}
-	}
-	key := fmt.tprintf("%s/%s/%s", id, what, q.id)
-	first := phone_once_begin(key)
-	defer if first do phone_once_end(key)
-	if !first && what != "fork" { // done before; a fork is found again by its id
-		phone_ok(res)
-		return
 	}
 	if !phone_on_main(&q, branch_do) {
 		phone_unavailable(res)
