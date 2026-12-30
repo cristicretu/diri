@@ -13,6 +13,16 @@ class TurnView: UIView, UIContextMenuInteractionDelegate {
         if let text = view as? ProseText { text.yieldHolding() } else { view.subviews.forEach(yieldHolding) }
     }
 
+    /// Scrolled away, until another turn is shown in it. It stays where it is,
+    /// hidden: taking it out and putting it back goes through all its views.
+    func rest() {
+        endEditing(true) // words selected in it
+        isHidden = true
+    }
+
+    /// The turn is done with: its parts go to those that need some next.
+    func giveParts() {}
+
     /// Whether holding the turn's words is for its menu.
     var holds: Bool { contextMenu != nil }
 
@@ -88,6 +98,40 @@ final class UserTurn: TurnView {
         case quote(QuoteBlock.Look)
     }
 
+    /// A message's words, set in type once and measured once per width, shared
+    /// by the chat's measuring and the bubble, as `SetPart` is for a reply.
+    @MainActor
+    private final class Words {
+        let pieces: [Piece]
+        private var fitted: (width: CGFloat, size: CGSize, frames: [CGRect])?
+
+        private struct Key: Hashable { let text: String, opened: Bool }
+        private static var cache: [Key: Words] = [:]
+        private static var scale: CGFloat = 0
+
+        private init(_ pieces: [Piece]) { self.pieces = pieces }
+
+        static func of(_ content: Content) -> Words {
+            // A new text size sets everything again.
+            if scale != Odin.scale || cache.count > 1000 {
+                cache.removeAll()
+                scale = Odin.scale
+            }
+            let key = Key(text: content.text, opened: content.opened)
+            if let known = cache[key] { return known }
+            let words = Words(UserTurn.pieces(content))
+            cache[key] = words
+            return words
+        }
+
+        func fit(_ width: CGFloat) -> (size: CGSize, frames: [CGRect]) {
+            if let fitted, fitted.width == width { return (fitted.size, fitted.frames) }
+            let (size, frames) = UserTurn.fit(pieces, width)
+            fitted = (width, size, frames)
+            return (size, frames)
+        }
+    }
+
     private let bubble = BorderedView(), dashLayer = CAShapeLayer(), note = UILabel(Odin.font(12), Odin.Ink.muted)
     private let action = OdinButton(), other = OdinButton()
     /// Holds the pictures, so VoiceOver reads them as one when no words do.
@@ -97,7 +141,7 @@ final class UserTurn: TurnView {
     private var content = Content(text: "")
     private var shownImages: [ChatMessage.Attachment] = []
     private var shownFiles: [ChatMessage.Attachment] = []
-    private var pieces: [Piece] = []
+    private var words: Words?
     private var texts: [ProseText] = [], quotes: [QuoteBlock] = []
     private var scale: CGFloat = 0
     var load: (String) async -> UIImage? = { _ in nil }
@@ -162,14 +206,24 @@ final class UserTurn: TurnView {
         }
     }
 
+    override func giveParts() {
+        for text in texts {
+            text.removeFromSuperview()
+            SpareParts.keep(text)
+        }
+        texts = []
+        words = nil
+    }
+
     /// A view for each piece. Those a message needs no more wait, hidden, for the next one.
     private func fill() {
         var texts = 0, quotes = 0
-        for piece in pieces {
+        for piece in words?.pieces ?? [] {
             switch piece {
             case let .words(string):
                 if texts == self.texts.count {
-                    let view = ProseText()
+                    let view = SpareParts.take { ProseText() }
+                    view.isHidden = false
                     view.onOpenLink = { [weak self] url in self?.onOpenLink?(url) }
                     self.texts.append(view)
                     bubble.addSubview(view)
@@ -191,9 +245,9 @@ final class UserTurn: TurnView {
     }
 
     func set(_ content: Content, remove: (() -> Void)? = nil, _ run: (() -> Void)? = nil) {
-        if content.text != self.content.text || content.opened != self.content.opened || pieces.isEmpty || scale != Odin.scale {
+        if content.text != self.content.text || content.opened != self.content.opened || words == nil || scale != Odin.scale {
             scale = Odin.scale
-            pieces = UserTurn.pieces(content)
+            words = Words.of(content)
             fill()
         }
         self.content = content
@@ -341,7 +395,7 @@ final class UserTurn: TurnView {
     }
 
     static func height(_ content: Content, _ width: CGFloat) -> CGFloat {
-        above(content) + fit(pieces(content), width).size.height + footer(content, width).height
+        above(content) + Words.of(content).fit(width).size.height + footer(content, width).height
     }
 
     override func layoutSubviews() {
@@ -364,14 +418,14 @@ final class UserTurn: TurnView {
             topY += chipH + (idx + 1 < fileButtons.count ? Odin.pt(6) : Odin.pt(8))
         }
 
-        let (size, frames) = UserTurn.fit(pieces, bounds.width)
+        let (size, frames) = words?.fit(bounds.width) ?? (.zero, [])
         bubble.frame = CGRect(x: bounds.width - size.width, y: UserTurn.above(content), width: size.width, height: size.height)
         if !dashLayer.isHidden {
             dashLayer.strokeColor = Odin.Ink.borderStrong.resolvedColor(with: traitCollection).cgColor
             dashLayer.path = UIBezierPath(roundedRect: bubble.bounds.insetBy(dx: 0.75, dy: 0.75), cornerRadius: bubble.layer.cornerRadius).cgPath
         }
         var texts = texts.makeIterator(), quotes = quotes.makeIterator()
-        for (piece, frame) in zip(pieces, frames) {
+        for (piece, frame) in zip(words?.pieces ?? [], frames) {
             switch piece {
             case .words: texts.next()?.frame = frame
             case .quote: quotes.next()?.frame = frame
@@ -407,8 +461,12 @@ final class AgentTurn: TurnView {
         var notes: [NSAttributedString]
         var steps: Int
 
-        @MainActor init(_ message: ChatMessage, blocks: [MarkdownBlock]) {
-            parts = ProsePart.split(blocks).map(SetPart.of)
+        /// `before`: the same reply a few words ago, whose parts are mostly still right.
+        @MainActor init(_ message: ChatMessage, blocks: [MarkdownBlock], after before: Shape? = nil) {
+            let split = ProsePart.split(blocks)
+            parts = if let before {
+                split.enumerated().map { SetPart.of($1, was: $0 < before.parts.count ? before.parts[$0] : nil, arriving: message.isStreaming) }
+            } else { split.map(SetPart.of) }
             var code = 0
             keys = parts.map { set in
                 guard case .code = set.part else { return nil }
@@ -531,6 +589,8 @@ final class AgentTurn: TurnView {
     }
 
     func set(_ entry: ChatStore.Entry, shape: Shape, session: SessionRecord?, live: Bool, open: Bool) {
+        // Steps just closed may still be folding away, so they keep their lines.
+        let folding = message?.id == entry.id && steps.hasLines
         message = entry.message
         let running = live && entry.message.isStreaming
         activity = running ? session?.activity : nil
@@ -542,7 +602,7 @@ final class AgentTurn: TurnView {
             mark.tintColor = image.tint
         }
         self.open = open
-        steps.set(entry.message.steps ?? [], live: running)
+        steps.set(entry.message.steps ?? [], live: running, shown: open || folding)
         describe()
         clock?.invalidate()
         clock = nil
@@ -598,6 +658,16 @@ final class AgentTurn: TurnView {
         describe()
     }
 
+    override func giveParts() {
+        while let last = parts.popLast() { retire(last.view) }
+    }
+
+    override func rest() {
+        super.rest()
+        clock?.invalidate()
+        clock = nil
+    }
+
     override func didMoveToWindow() {
         super.didMoveToWindow()
         if window == nil {
@@ -637,39 +707,25 @@ final class AgentTurn: TurnView {
         guard message?.steps?.isEmpty == false else { return }
         Haptics.play(.pick)
         open.toggle()
+        // In place before the turn unfolds over them.
+        if open { UIView.performWithoutAnimation { steps.show() } }
         describe()
         onToggle(open)
     }
 
-    /// Part views this turn showed before, kept for the next reply it shows.
-    private var spareParts: [UIView] = []
-
     private func retire(_ view: UIView) {
         view.removeFromSuperview()
-        if spareParts.count < 8 { spareParts.append(view) }
+        SpareParts.keep(view)
     }
 
     private func reuse(_ part: ProsePart) -> UIView {
-        let fits: (UIView) -> Bool = switch part {
-        case .text: { $0 is ProseText }
-        case .quote: { $0 is QuoteView }
-        case .code: { $0 is CodeView }
-        case .table: { $0 is TableView }
-        case .media: { $0 is MediaBlockView }
-        case .rule: { $0 is RuleView }
-        }
-        if let index = spareParts.firstIndex(where: fits) { return spareParts.remove(at: index) }
-        return make(part)
-    }
-
-    private func make(_ part: ProsePart) -> UIView {
         switch part {
-        case .text: ProseText()
-        case .quote: QuoteView()
-        case .code: CodeView()
-        case .table: TableView()
-        case .media: MediaBlockView()
-        case .rule: RuleView()
+        case .text: SpareParts.take { ProseText() }
+        case .quote: SpareParts.take { QuoteView() }
+        case .code: SpareParts.take { CodeView() }
+        case .table: SpareParts.take { TableView() }
+        case .media: SpareParts.take { MediaBlockView() }
+        case .rule: SpareParts.take { RuleView() }
         }
     }
 
@@ -777,10 +833,27 @@ final class StepsView: UIView {
     private var rowHeight: CGFloat { StepsView.rowHeight }
     private var limit: CGFloat { StepsView.limit }
 
-    func set(_ steps: [ChatMessage.Step], live: Bool) {
-        guard steps != items || live != self.live else { return }
+    var hasLines: Bool { !rows.isEmpty }
+
+    /// Lines are made only for steps that are open: most turns are read with
+    /// theirs closed, and six views a step is most of what a turn is made of.
+    func set(_ steps: [ChatMessage.Step], live: Bool, shown: Bool) {
+        guard steps != items || live != self.live || (shown ? rows.count != steps.count : hasLines) else { return }
         items = steps
         self.live = live
+        fill(shown ? steps : [])
+        setNeedsLayout()
+    }
+
+    /// The reader opens the steps.
+    func show() {
+        guard rows.count != items.count else { return }
+        fill(items)
+        setNeedsLayout()
+        layoutIfNeeded()
+    }
+
+    private func fill(_ steps: [ChatMessage.Step]) {
         while rows.count < steps.count {
             let button = OdinButton()
             button.radius = Odin.pt(6)
@@ -878,7 +951,6 @@ final class StepsView: UIView {
             row.button.accessibilityIdentifier = inspectable ? "step-detail-\(index)" : nil
             row.button.onTap = inspectable ? { [weak self] in self?.onSelect(step) } : {}
         }
-        setNeedsLayout()
     }
 
     static func height(count: Int) -> CGFloat { min(limit, CGFloat(count) * rowHeight) }

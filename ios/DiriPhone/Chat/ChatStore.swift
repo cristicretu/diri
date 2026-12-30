@@ -72,6 +72,8 @@ final class ChatStore {
 
     private let model: AppModel
     private var seq: UInt64 = 0
+    /// The reply being written.
+    @ObservationIgnored private var arriving: (id: String, reading: MarkdownBlock.Arriving)?
     private let saved: UserDefaults
     private var gone = false
 
@@ -279,12 +281,20 @@ final class ChatStore {
         if keepsIDs { outbox.removeAll { $0.state == .sent } }
     }
 
+    private func read(_ message: ChatMessage) -> [MarkdownBlock] {
+        var reading = arriving?.id == message.id ? arriving!.reading : .init()
+        arriving = nil
+        let blocks = reading.read(message.text)
+        if message.isStreaming { arriving = (message.id, reading) }
+        return blocks
+    }
+
     private func apply(_ event: DiriClient.ChatEvent) {
         switch event {
         case let .message(message):
             // Reconnecting with the highest number brings exactly what was missed.
             seq = max(seq, message.seq ?? 0)
-            let entry = Entry(message: message, blocks: MarkdownBlock.parse(message.text))
+            let entry = Entry(message: message, blocks: read(message))
             if let index = entries.lastIndex(where: { $0.id == message.id }) {
                 entries[index] = entry
             } else {

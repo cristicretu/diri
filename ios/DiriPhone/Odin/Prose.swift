@@ -367,6 +367,10 @@ final class ProseText: UITextView, UITextViewDelegate {
         return super.gestureRecognizerShouldBegin(gesture)
     }
 
+    func deselect() {
+        if selectedRange.length > 0 { selectedTextRange = nil }
+    }
+
     /// Whether a point is on selected words or the handles at their ends.
     func isSelected(at point: CGPoint) -> Bool {
         guard let range = selectedTextRange, !range.isEmpty else { return false }
@@ -459,6 +463,8 @@ final class SetPart {
     }
 
     private var wrapped: (width: CGFloat, wrap: Wrap)?
+    /// The text size it was set in.
+    private let scale = Odin.scale
 
     private init(_ part: ProsePart) {
         self.part = part
@@ -553,6 +559,16 @@ final class SetPart {
         cache[part] = set
         return set
     }
+
+    /// For a reply that changed: a part that is as it `was` stays. While the
+    /// reply is `arriving` its last part is another one every few words, and
+    /// none of those is ever asked for again.
+    static func of(_ part: ProsePart, was: SetPart?, arriving: Bool) -> SetPart {
+        let same = was.flatMap { $0.scale == Odin.scale && $0.part == part ? $0 : nil }
+        if arriving { return same ?? SetPart(part) }
+        if let same, cache[part] == nil { cache[part] = same }
+        return of(part)
+    }
 }
 
 private final class ChipLayout: NSLayoutManager {
@@ -624,6 +640,32 @@ extension UIScrollView {
     }
 }
 
+/// Views of parts no reply shows now, for the next one that has such a part.
+/// A text view is slow to make, and turns differ in what they are made of.
+@MainActor
+enum SpareParts {
+    private static var views: [ObjectIdentifier: [UIView]] = [:]
+
+    static func take<Part: UIView>(_ make: () -> Part) -> Part {
+        views[ObjectIdentifier(Part.self)]?.popLast() as? Part ?? make()
+    }
+
+    /// `view` is as good as new here: nothing of what it showed is left to see.
+    static func keep(_ view: UIView) {
+        switch view {
+        case let text as ProseText: text.deselect()
+        case let quote as QuoteView: quote.rewind()
+        case let code as CodeView: code.rewind()
+        case let table as TableView: table.rewind()
+        // A picture that did not load is asked for again.
+        case let media as MediaBlockView: if media.isBlank { return }
+        default: break
+        }
+        let kind = ObjectIdentifier(type(of: view))
+        if views[kind, default: []].count < 24 { views[kind, default: []].append(view) }
+    }
+}
+
 /// Anything that can say how tall it is at a width.
 @MainActor
 protocol Sized: UIView {
@@ -650,6 +692,9 @@ final class QuoteView: UIView, Sized {
     @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
 
     private var shown: SetPart?
+
+    /// Ready for another quote.
+    func rewind() { text.deselect() }
 
     func set(_ part: SetPart) {
         guard part !== shown else { return }
@@ -710,6 +755,13 @@ final class CodeView: UIView, Sized {
         for view in [language, wrapButton, copyButton, line, scroll] as [UIView] { box.addSubview(view) }
         scroll.addSubview(numbers)
         scroll.addSubview(text)
+    }
+
+    /// Ready for other code.
+    func rewind() {
+        scroll.contentOffset = .zero
+        text.deselect()
+        copyButton.setTitle("Copy", for: .normal)
     }
 
     @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
@@ -809,6 +861,12 @@ final class TableView: UIView, Sized {
         scroll.addSubview(head)
     }
 
+    /// Ready for another table.
+    func rewind() {
+        scroll.contentOffset = .zero
+        for row in cells { row.forEach { $0.deselect() } }
+    }
+
     @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
 
     private var shown: SetPart?
@@ -816,18 +874,18 @@ final class TableView: UIView, Sized {
     func set(_ part: SetPart) {
         guard part !== shown else { return }
         shown = part
-        // Cells and lines are kept for the next table this view shows.
-        var spare = cells.flatMap { $0 }
+        // Cells and lines are kept for the next table, in the order they are read.
+        var spare = ArraySlice(cells.flatMap { $0 })
         cells = part.cells.map { row in
             row.map { string in
-                let cell = spare.popLast() ?? ProseText()
+                let cell = spare.popFirst() ?? SpareParts.take { ProseText() }
                 cell.onOpenLink = onOpenLink
                 cell.attributedText = string
                 if cell.superview == nil { scroll.addSubview(cell) }
                 return cell
             }
         }
-        spare.forEach { $0.removeFromSuperview() }
+        spare.forEach { $0.removeFromSuperview(); SpareParts.keep($0) }
         let count = max(0, part.cells.count - 1)
         while lines.count < count {
             let line = UIView()
@@ -888,6 +946,7 @@ final class RuleView: UIView, Sized {
 /// `FilePreviewController` (full native AVPlayer for videos, zoomable viewer for images).
 final class MediaBlockView: UIView, Sized {
     var onOpen: ((String, Bool) -> Void)?
+    var isBlank: Bool { imageView.image == nil }
 
     private let frameBox = BorderedView()
     private let imageView = UIImageView()
