@@ -57,6 +57,41 @@ final class QuestionCardTests: XCTestCase {
         ]])
     }
 
+    /// Submit sends what the composer quotes, as its send button does.
+    func testNextSendsTheQuotesToo() throws {
+        let code = AgentAsk(id: "a", questions: [ask.questions[1], ask.questions[1]])
+        let card = card(code)
+        var taken = 0
+        card.onQuotesTaken = { taken += 1 }
+        let next = try XCTUnwrap(button(card, "question-next"))
+        XCTAssertFalse(next.isEnabled)
+        card.quotes = [ChatQuote(text: "a line")]
+        XCTAssertTrue(next.isEnabled, "a quote alone is an answer, as in the composer")
+        try tap(card, "Diffs")
+        card.edit("not this one")
+        try tap(card, "question-next")
+        XCTAssertEqual(taken, 1)
+        XCTAssertEqual(card.quotes, [])
+        XCTAssertFalse(next.isEnabled, "sent once")
+        try tap(card, "Inline code")
+        try tap(card, "question-next")
+        XCTAssertEqual(taken, 1)
+        XCTAssertEqual(sent.map(flat), [[
+            "Which code gets the dark theme? |  | > a line\n\nDiffs, not this one",
+            "Which code gets the dark theme? | Inline code | -",
+        ]])
+    }
+
+    /// Text that was in the composer before the card is the person's, and so is what it quotes.
+    func testNextLeavesADraftsQuotes() throws {
+        let card = card(AgentAsk(id: "a", questions: [ask.questions[1]]), .init(holds: false))
+        card.quotes = [ChatQuote(text: "a line")]
+        try tap(card, "Diffs")
+        try tap(card, "question-next")
+        XCTAssertEqual(card.quotes.map(\.text), ["a line"])
+        XCTAssertEqual(sent.map(flat), [["Which code gets the dark theme? | Diffs | -"]])
+    }
+
     func testASingleQuestionStillGoesAtOnce() {
         let card = card(AgentAsk(id: "a", questions: [ask.questions[0]]))
         card.send("Hero only")

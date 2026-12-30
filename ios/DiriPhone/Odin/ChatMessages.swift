@@ -3,10 +3,62 @@ import UIKit
 /// One turn in the chat, laid out by hand. The chat measures turns without
 /// views and keeps views only for the turns near the screen.
 @MainActor
-class TurnView: UIView {}
+class TurnView: UIView, UIContextMenuInteractionDelegate {
+    /// What holding the turn offers.
+    var contextMenu: (() -> UIMenu?)? {
+        didSet { if (oldValue == nil) != (contextMenu == nil) { TurnView.yieldHolding(in: self) } }
+    }
+
+    private static func yieldHolding(in view: UIView) {
+        if let text = view as? ProseText { text.yieldHolding() } else { view.subviews.forEach(yieldHolding) }
+    }
+
+    /// Whether holding the turn's words is for its menu.
+    var holds: Bool { contextMenu != nil }
+
+    func contextMenuInteraction(_ interaction: UIContextMenuInteraction, configurationForMenuAtLocation location: CGPoint) -> UIContextMenuConfiguration? {
+        // The view that is held may be a part of the turn, as a bubble is.
+        guard !isSelected(at: convert(location, from: interaction.view)), let menu = contextMenu?() else { return nil }
+        return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { _ in menu }
+    }
+
+    /// The app holds the keyboard's shortcuts, and iOS brings the keyboard up
+    /// for that when a menu opens, over the menu. It lets go until it closes.
+    private weak var shortcuts: UIResponder?
+
+    final func contextMenuInteraction(_ interaction: UIContextMenuInteraction, willDisplayMenuFor configuration: UIContextMenuConfiguration, animator: (any UIContextMenuInteractionAnimating)?) {
+        var holder: UIResponder? = next
+        while let current = holder, !current.isFirstResponder { holder = current.next }
+        shortcuts = holder
+        holder?.resignFirstResponder()
+    }
+
+    final func contextMenuInteraction(_ interaction: UIContextMenuInteraction, willEndFor configuration: UIContextMenuConfiguration, animator: (any UIContextMenuInteractionAnimating)?) {
+        guard let shortcuts else { return }
+        self.shortcuts = nil
+        let back = { [weak self] in
+            // Quote starts typing, which keeps the keyboard.
+            guard let window = self?.window, !TurnView.isTyping(in: window) else { return }
+            shortcuts.becomeFirstResponder()
+        }
+        if let animator { animator.addCompletion(back) } else { back() }
+    }
+
+    private static func isTyping(in view: UIView) -> Bool { view.isFirstResponder || view.subviews.contains(where: isTyping) }
+
+    /// Selected words keep their handles: resting on one is no hold.
+    final func isSelected(at point: CGPoint) -> Bool {
+        var view = hitTest(point, with: nil)
+        while let current = view, current !== self {
+            if let text = current as? ProseText { return text.isSelected(at: convert(point, to: text)) }
+            view = current.superview
+        }
+        return false
+    }
+}
 
 /// What the person wrote: a bubble on the right, at most 80% of the column.
-final class UserTurn: TurnView, UIContextMenuInteractionDelegate {
+final class UserTurn: TurnView {
     /// Everything that decides how the turn looks and how tall it is.
     struct Content: Equatable {
         var text: String
@@ -17,6 +69,8 @@ final class UserTurn: TurnView, UIContextMenuInteractionDelegate {
         var dashed = false
         var action: String?
         var removable = false
+        /// Long quotes show whole.
+        var opened = false
 
         var imageAttachments: [ChatMessage.Attachment] {
             if !attachments.isEmpty { return attachments.filter { $0.url != nil && $0.isImage } }
@@ -28,7 +82,13 @@ final class UserTurn: TurnView, UIContextMenuInteractionDelegate {
         }
     }
 
-    private let bubble = BorderedView(), dashLayer = CAShapeLayer(), text = ProseText(), note = UILabel(Odin.font(12), Odin.Ink.muted)
+    /// What a bubble holds, top to bottom.
+    private enum Piece {
+        case words(NSAttributedString)
+        case quote(QuoteBlock.Look)
+    }
+
+    private let bubble = BorderedView(), dashLayer = CAShapeLayer(), note = UILabel(Odin.font(12), Odin.Ink.muted)
     private let action = OdinButton(), other = OdinButton()
     /// Holds the pictures, so VoiceOver reads them as one when no words do.
     private let strip = UIView()
@@ -37,16 +97,15 @@ final class UserTurn: TurnView, UIContextMenuInteractionDelegate {
     private var content = Content(text: "")
     private var shownImages: [ChatMessage.Attachment] = []
     private var shownFiles: [ChatMessage.Attachment] = []
-    private var string = NSAttributedString()
+    private var pieces: [Piece] = []
+    private var texts: [ProseText] = [], quotes: [QuoteBlock] = []
     private var scale: CGFloat = 0
     var load: (String) async -> UIImage? = { _ in nil }
     var onTapAttachment: ((ChatMessage.Attachment) -> Void)?
     var onTapBubble: (() -> Void)?
-    var onOpenLink: ((URL) -> Void)? {
-        get { text.onOpenLink }
-        set { text.onOpenLink = newValue }
-    }
-    var contextMenu: (() -> UIMenu?)?
+    /// The reader opened or closed the message's long quotes.
+    var onToggleQuotes: (() -> Void)?
+    var onOpenLink: ((URL) -> Void)?
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -57,13 +116,12 @@ final class UserTurn: TurnView, UIContextMenuInteractionDelegate {
         dashLayer.lineDashPattern = [5, 4]
         dashLayer.isHidden = true
         bubble.layer.addSublayer(dashLayer)
-        bubble.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(bubbleTapped)))
+        bubble.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(bubbleTapped(_:))))
         bubble.addInteraction(UIContextMenuInteraction(delegate: self))
         addSubview(strip)
         strip.accessibilityTraits = .image
         strip.accessibilityIdentifier = "message-pictures"
         addSubview(bubble)
-        bubble.addSubview(text)
         addSubview(note)
         note.numberOfLines = 0
         note.textAlignment = .right
@@ -77,11 +135,9 @@ final class UserTurn: TurnView, UIContextMenuInteractionDelegate {
 
     @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
 
-    @objc private func bubbleTapped() { onTapBubble?() }
-
-    func contextMenuInteraction(_ interaction: UIContextMenuInteraction, configurationForMenuAtLocation location: CGPoint) -> UIContextMenuConfiguration? {
-        guard let menu = contextMenu?() else { return nil }
-        return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { _ in menu }
+    @objc private func bubbleTapped(_ tap: UITapGestureRecognizer) {
+        let block = quotes.first { !$0.isHidden && $0.frame.contains(tap.location(in: bubble)) }
+        if let block, content.opened || QuoteBlock.isCut(block.look, width: block.bounds.width) { onToggleQuotes?() } else { onTapBubble?() }
     }
 
     private static func style(_ button: OdinButton) {
@@ -96,11 +152,49 @@ final class UserTurn: TurnView, UIContextMenuInteractionDelegate {
         return Prose.inline(attributed, size: Odin.body, height: 22)
     }
 
+    private static func pieces(_ content: Content) -> [Piece] {
+        guard !content.text.isEmpty else { return [] }
+        return Quotes.parts(content.text).map { part in
+            switch part {
+            case let .text(words): .words(string(words))
+            case let .quote(words, number): .quote(.init(text: Quotes.preview(words), number: number, lines: content.opened ? 0 : 6))
+            }
+        }
+    }
+
+    /// A view for each piece. Those a message needs no more wait, hidden, for the next one.
+    private func fill() {
+        var texts = 0, quotes = 0
+        for piece in pieces {
+            switch piece {
+            case let .words(string):
+                if texts == self.texts.count {
+                    let view = ProseText()
+                    view.onOpenLink = { [weak self] url in self?.onOpenLink?(url) }
+                    self.texts.append(view)
+                    bubble.addSubview(view)
+                }
+                self.texts[texts].attributedText = string
+                texts += 1
+            case let .quote(look):
+                if quotes == self.quotes.count {
+                    let view = QuoteBlock()
+                    self.quotes.append(view)
+                    bubble.addSubview(view)
+                }
+                self.quotes[quotes].set(look)
+                quotes += 1
+            }
+        }
+        for (index, view) in self.texts.enumerated() { view.isHidden = index >= texts }
+        for (index, view) in self.quotes.enumerated() { view.isHidden = index >= quotes }
+    }
+
     func set(_ content: Content, remove: (() -> Void)? = nil, _ run: (() -> Void)? = nil) {
-        if content.text != self.content.text || string.length == 0 || scale != Odin.scale {
+        if content.text != self.content.text || content.opened != self.content.opened || pieces.isEmpty || scale != Odin.scale {
             scale = Odin.scale
-            string = UserTurn.string(content.text)
-            text.attributedText = string
+            pieces = UserTurn.pieces(content)
+            fill()
         }
         self.content = content
         bubble.isHidden = content.text.isEmpty
@@ -227,15 +321,27 @@ final class UserTurn: TurnView, UIContextMenuInteractionDelegate {
         return h
     }
 
-    private static func fit(_ string: NSAttributedString, _ content: Content, _ width: CGFloat) -> CGSize {
-        guard !content.text.isEmpty else { return .zero }
-        let side = Odin.pt(14)
-        let size = Measure.size(string, width: width * 0.8 - side * 2)
-        return CGSize(width: size.width + side * 2, height: size.height + Odin.pt(18))
+    /// The bubble's size, and where each piece goes in it.
+    private static func fit(_ pieces: [Piece], _ width: CGFloat) -> (size: CGSize, frames: [CGRect]) {
+        guard !pieces.isEmpty else { return (.zero, []) }
+        let side = Odin.pt(14), top = Odin.pt(9), room = width * 0.8 - side * 2
+        var y = top, wide: CGFloat = 0, frames: [CGRect] = []
+        for piece in pieces {
+            let size = switch piece {
+            case let .words(string): Measure.size(string, width: room)
+            case let .quote(look): QuoteBlock.size(look, width: room)
+            }
+            if !frames.isEmpty { y += Odin.pt(8) }
+            frames.append(CGRect(origin: CGPoint(x: side, y: y), size: size))
+            y += size.height
+            wide = max(wide, size.width)
+        }
+        for index in frames.indices { frames[index].size.width = wide }
+        return (CGSize(width: wide + side * 2, height: y + top), frames)
     }
 
     static func height(_ content: Content, _ width: CGFloat) -> CGFloat {
-        above(content) + fit(string(content.text), content, width).height + footer(content, width).height
+        above(content) + fit(pieces(content), width).size.height + footer(content, width).height
     }
 
     override func layoutSubviews() {
@@ -258,13 +364,19 @@ final class UserTurn: TurnView, UIContextMenuInteractionDelegate {
             topY += chipH + (idx + 1 < fileButtons.count ? Odin.pt(6) : Odin.pt(8))
         }
 
-        let size = UserTurn.fit(string, content, bounds.width)
+        let (size, frames) = UserTurn.fit(pieces, bounds.width)
         bubble.frame = CGRect(x: bounds.width - size.width, y: UserTurn.above(content), width: size.width, height: size.height)
         if !dashLayer.isHidden {
             dashLayer.strokeColor = Odin.Ink.borderStrong.resolvedColor(with: traitCollection).cgColor
             dashLayer.path = UIBezierPath(roundedRect: bubble.bounds.insetBy(dx: 0.75, dy: 0.75), cornerRadius: bubble.layer.cornerRadius).cgPath
         }
-        text.frame = bubble.bounds.insetBy(dx: Odin.pt(14), dy: Odin.pt(9))
+        var texts = texts.makeIterator(), quotes = quotes.makeIterator()
+        for (piece, frame) in zip(pieces, frames) {
+            switch piece {
+            case .words: texts.next()?.frame = frame
+            case .quote: quotes.next()?.frame = frame
+            }
+        }
         let footer = UserTurn.footer(content, bounds.width), line = Odin.pt(17)
         let actions = footer.buttons.reduce(0, +) + Odin.pt(14) * CGFloat(max(0, footer.buttons.count - 1))
         let anchorBottom = content.text.isEmpty ? max(strip.frame.maxY, fileButtons.last?.frame.maxY ?? 0) : bubble.frame.maxY
@@ -326,9 +438,16 @@ final class AgentTurn: TurnView {
     var onSelectStep: (ChatMessage.Step) -> Void = { _ in }
     var onOpenLink: ((URL) -> Void)?
     var onOpenMedia: ((String, Bool) -> Void)?
+    /// Takes the words selected in this reply into the message being written.
+    var onQuote: ((String) -> Void)?
+    /// What holding one paragraph, list item, code block or table offers: its
+    /// Markdown, and what a copy of it is.
+    var passageMenu: ((_ source: String, _ copy: String) -> UIMenu?)?
     var mediaContext: (sessionID: String, client: DiriClient?) = ("", nil)
 
     private let mark = UIImageView(), head = UILabel(), chevron = UIImageView(), headButton = OdinButton()
+    /// What the open menu is about.
+    private(set) var held = CGRect.zero
     private let steps = StepsView()
     private var notes: [ProseText] = []
     private var shownNotes: [NSAttributedString] = []
@@ -354,9 +473,57 @@ final class AgentTurn: TurnView {
         steps.clipsToBounds = true
         steps.onSelect = { [weak self] step in self?.onSelectStep(step) }
         for view in [mark, head, chevron, steps, headButton] as [UIView] { addSubview(view) }
+        // Holding is for this; a double tap selects words.
+        addInteraction(UIContextMenuInteraction(delegate: self))
     }
 
     @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
+
+    override func contextMenuInteraction(_ interaction: UIContextMenuInteraction, configurationForMenuAtLocation location: CGPoint) -> UIContextMenuConfiguration? {
+        if open, steps.frame.contains(location) { return nil }
+        guard !isSelected(at: location), let passage = passage(at: location), let menu = passageMenu?(passage.source, passage.copy) else {
+            held = bounds
+            return super.contextMenuInteraction(interaction, configurationForMenuAtLocation: location)
+        }
+        held = passage.frame
+        return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { _ in menu }
+    }
+
+    /// The part of the reply at a point; nil between parts, and for a reply
+    /// that is all one.
+    func passage(at point: CGPoint) -> (source: String, copy: String, frame: CGRect)? {
+        guard let message, let index = parts.firstIndex(where: { $0.view.frame.contains(point) }) else { return nil }
+        // Each view's first block, counted as `ProsePart.split` joined them.
+        var firsts: [Int] = [], count = 0
+        for item in parts {
+            firsts.append(count)
+            if case let .text(blocks) = item.set.part { count += blocks.count } else { count += 1 }
+        }
+        var block = firsts[index], frame = parts[index].view.frame, copy: String?
+        switch parts[index].set.part {
+        case .text:
+            guard let text = parts[index].view as? ProseText, let found = text.block(at: convert(point, to: text)) else { return nil }
+            block += found.index
+            frame = CGRect(x: 0, y: frame.minY + found.lines.minY, width: bounds.width, height: found.lines.height)
+        case let .code(_, code): copy = code
+        case .rule: return nil
+        case .quote, .table, .media: break
+        }
+        let passages = MarkdownBlock.passages(message.text)
+        guard passages.count > 1, let passage = passages.first(where: { $0.blocks.contains(block) }) else { return nil }
+        // A blockquote has a view a line.
+        for (first, item) in zip(firsts, parts) where passage.blocks.count > 1 && passage.blocks.contains(first) { frame = frame.union(item.view.frame) }
+        return (passage.source, copy ?? passage.source, frame)
+    }
+
+    /// Something long lifts only around the finger, so the menu has room.
+    func contextMenuInteraction(_ interaction: UIContextMenuInteraction, configuration: UIContextMenuConfiguration, highlightPreviewForItemWithIdentifier identifier: any NSCopying) -> UITargetedPreview? {
+        let finger = interaction.location(in: self).y, tall = min(held.height, Odin.pt(240)), top = min(max(held.minY, finger - tall / 2), held.maxY - tall)
+        let look = UIPreviewParameters()
+        look.backgroundColor = Odin.Ink.surface1
+        look.visiblePath = UIBezierPath(roundedRect: CGRect(x: held.minX, y: top, width: held.width, height: tall).insetBy(dx: -Odin.pt(8), dy: -Odin.pt(held == bounds ? 8 : 4)), cornerRadius: Odin.pt(held == bounds ? 14 : 10))
+        return UITargetedPreview(view: self, parameters: look)
+    }
 
     /// Whether a turn's steps show before anyone touched them: while it runs.
     static func opensByItself(_ message: ChatMessage, live: Bool) -> Bool {
@@ -448,7 +615,7 @@ final class AgentTurn: TurnView {
         }
         if head.attributedText != line { head.attributedText = line }
         chevron.isHidden = count == 0
-        headButton.isEnabled = count > 0
+        headButton.accessibilityTraits = count > 0 ? .button : .staticText
         headButton.accessibilityLabel = line.string
         headButton.accessibilityValue = count > 0 ? (open ? "Open" : "Closed") : nil
         setNeedsLayout()
@@ -457,6 +624,7 @@ final class AgentTurn: TurnView {
     private var clockRuns: Bool { clock?.isValid ?? false }
 
     private func toggle() {
+        guard message?.steps?.isEmpty == false else { return }
         Haptics.play(.pick)
         open.toggle()
         describe()

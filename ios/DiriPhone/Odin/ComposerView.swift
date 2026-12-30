@@ -49,6 +49,15 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
     /// page adds its list to its own view, over everything, and places it.
     let picker = CompletionPicker()
 
+    var onQuotes: ([ChatQuote]) -> Void = { _ in }
+    /// Shown above the text, the newest in view.
+    var quotes: [ChatQuote] = [] {
+        didSet {
+            guard quotes != oldValue else { return }
+            showQuotes()
+        }
+    }
+
     let modelButton = MenuButton(), permissionButton = MenuButton()
     private let kind: Kind
     private let box = BorderedView(), field = ComposerField(), hint = UILabel(Odin.font(Odin.body), Odin.Ink.muted)
@@ -60,6 +69,10 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
     private lazy var pill = DictationPill(dictating)
     private var pictures: [Picture] = []
     private var thumbs: [UUID: ThumbView] = [:]
+    private let quoteScroll = UIScrollView()
+    private var quoteBlocks: [UUID: QuoteBlock] = [:]
+    /// Read from their Markdown once: the box is measured on every key.
+    private var quotePreviews: [UUID: String] = [:]
     private var lastHeight: CGFloat = 0
 
     init(kind: Kind) {
@@ -131,7 +144,9 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
         voiceLine.isUserInteractionEnabled = true
         voiceLine.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(voiceTapped)))
         voiceLine.alpha = 0
-        for view in [field, hint, plus, modelButton, permissionButton, mic, pill, voice, voiceLine, send, stop, queue, steer] as [UIView] { box.addSubview(view) }
+        quoteScroll.showsVerticalScrollIndicator = false
+        quoteScroll.withoutEdgeEffects()
+        for view in [quoteScroll, field, hint, plus, modelButton, permissionButton, mic, pill, voice, voiceLine, send, stop, queue, steer] as [UIView] { box.addSubview(view) }
         for button in [plus, mic, voice] { button.reach = 4 }
 
         plus.onTap = { [weak self] in self?.pick() }
@@ -249,7 +264,7 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
         setNeedsLayout()
     }
 
-    private var empty: Bool { field.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && pictures.isEmpty }
+    private var empty: Bool { field.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && pictures.isEmpty && quotes.isEmpty }
     private var uploading: Bool { pictures.contains { $0.upload == nil } }
 
     private var ready: Bool { !empty && !uploading && !busy && !picker.isExpanding }
@@ -364,7 +379,7 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
     private var shelf: CGFloat { pictures.isEmpty ? 0 : Odin.pt(64 + 12) }
 
     func height(_ width: CGFloat) -> CGFloat {
-        max(Odin.pt(94), Odin.pt(15) + shelf + textHeight(width) + Odin.pt(12 + 32 + 10))
+        max(Odin.pt(94), Odin.pt(15) + shelf + quotesHeight(width) + textHeight(width) + Odin.pt(12 + 32 + 10))
     }
 
     override func layoutSubviews() {
@@ -377,7 +392,8 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
             thumbs[picture.id]?.frame = CGRect(x: x, y: Odin.pt(14), width: Odin.pt(64), height: Odin.pt(64))
             x += Odin.pt(72)
         }
-        let textTop = Odin.pt(15) + shelf, height = textHeight(bounds.width)
+        placeQuotes()
+        let textTop = Odin.pt(15) + shelf + quotesHeight(bounds.width), height = textHeight(bounds.width)
         field.frame = CGRect(x: Odin.pt(18), y: textTop, width: bounds.width - Odin.pt(36), height: height)
         field.isScrollEnabled = height >= Odin.pt(150)
         hint.frame = CGRect(x: Odin.pt(18), y: textTop, width: bounds.width - Odin.pt(36), height: ceil(field.font!.lineHeight))
@@ -422,6 +438,78 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
         modelWidth = min(modelWidth, room - permissionWidth)
         modelButton.frame = CGRect(x: left, y: y, width: modelWidth, height: side)
         permissionButton.frame = CGRect(x: modelButton.frame.maxX, y: y, width: permissionWidth, height: side)
+    }
+
+    // MARK: - Quotes
+
+    private static let quoteGap: CGFloat = 8
+
+    private func looks() -> [(id: UUID, look: QuoteBlock.Look)] {
+        let numbered = Quotes.areNumbered(quotes.count, attachments: !pictures.isEmpty)
+        return quotes.enumerated().map { index, quote in
+            (quote.id, QuoteBlock.Look(text: quotePreviews[quote.id] ?? "", number: numbered ? index + 1 : nil, removable: true))
+        }
+    }
+
+    private func quoteStack(_ width: CGFloat) -> [CGFloat] {
+        looks().map { QuoteBlock.size($0.look, width: width - Odin.pt(36)).height }
+    }
+
+    /// What the quotes take above the text. More than about three scroll.
+    private func quotesHeight(_ width: CGFloat) -> CGFloat {
+        guard !quotes.isEmpty else { return 0 }
+        let gap = Odin.pt(Self.quoteGap), stack = quoteStack(width)
+        return min(stack.reduce(0, +) + gap * CGFloat(stack.count - 1), Odin.pt(124)) + Odin.pt(10)
+    }
+
+    private func showQuotes() {
+        let here = Set(quotes.map(\.id))
+        for (id, block) in quoteBlocks where !here.contains(id) {
+            block.removeFromSuperview()
+            quoteBlocks[id] = nil
+            quotePreviews[id] = nil
+        }
+        var fresh: [QuoteBlock] = []
+        for quote in quotes where quoteBlocks[quote.id] == nil {
+            let block = QuoteBlock()
+            block.onRemove = { [weak self] in self?.removeQuote(quote.id) }
+            quoteBlocks[quote.id] = block
+            quotePreviews[quote.id] = Quotes.preview(quote.text)
+            quoteScroll.addSubview(block)
+            fresh.append(block)
+        }
+        refresh()
+        // In place before the box grows around them, so they fade in rather than fly.
+        UIView.performWithoutAnimation {
+            placeQuotes()
+            quoteBlocks.values.forEach { $0.layoutIfNeeded() }
+            if !fresh.isEmpty { quoteScroll.contentOffset.y = max(0, quoteScroll.contentSize.height - quoteScroll.bounds.height) }
+            fresh.forEach { $0.alpha = 0 }
+        }
+        UIView.animate(withDuration: 0.14, delay: 0, options: [.curveEaseOut, .allowUserInteraction]) { fresh.forEach { $0.alpha = 1 } }
+        onResize()
+    }
+
+    private func placeQuotes() {
+        guard bounds.width > 0 else { return }
+        let width = bounds.width - Odin.pt(36), gap = Odin.pt(Self.quoteGap)
+        var y: CGFloat = 0
+        for (id, look) in looks() {
+            guard let block = quoteBlocks[id] else { continue }
+            block.set(look)
+            block.frame = CGRect(x: 0, y: y, width: width, height: QuoteBlock.size(look, width: width).height)
+            y = block.frame.maxY + gap
+        }
+        quoteScroll.isHidden = quotes.isEmpty
+        quoteScroll.frame = CGRect(x: Odin.pt(18), y: Odin.pt(15) + shelf, width: width, height: max(0, quotesHeight(bounds.width) - Odin.pt(10)))
+        quoteScroll.contentSize = CGSize(width: width, height: max(0, y - gap))
+        quoteScroll.isScrollEnabled = quoteScroll.contentSize.height > quoteScroll.bounds.height + 0.5
+    }
+
+    private func removeQuote(_ id: UUID) {
+        Haptics.play(.light)
+        quotes.removeAll { $0.id == id }
+        onQuotes(quotes)
     }
 
     // MARK: - Pictures

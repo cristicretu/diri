@@ -45,6 +45,8 @@ final class ChatStore {
     private(set) var hasEarlier = false
     private var loadingEarlier = false
     var draft = "" { didSet { if draft != oldValue { keep() } } }
+    /// What the draft quotes, above its words.
+    var quotes: [ChatQuote] = [] { didSet { if quotes != oldValue { keep() } } }
     /// How far someone got with the agent's questions, while the chat is away.
     @ObservationIgnored var question: (ask: String, progress: QuestionCard.Progress)?
 
@@ -64,7 +66,7 @@ final class ChatStore {
         self.model = model
         self.saved = saved
         if let kept = Unsent.all(saved)[sessionID] { // property observers are quiet in here
-            draft = kept.held.map(\.words).reversed().reduce(kept.draft) { Self.joined($1, $0) }
+            (quotes, draft) = kept.held.map(\.words).reversed().reduce((kept.quotes ?? [], kept.draft)) { Self.returned($1, to: $0) }
             gateway = kept.gateway
             outbox = kept.outbox
             for index in outbox.indices where outbox[index].state == .sending { outbox[index].state = .waiting }
@@ -80,6 +82,7 @@ final class ChatStore {
     struct Unsent: Codable {
         static let key = "chat.unsent"
         var draft = ""
+        var quotes: [ChatQuote]?
         var held: [Held] = []
         var outbox: [Outgoing] = []
         var gateway: String?
@@ -100,7 +103,8 @@ final class ChatStore {
         var all = Unsent.all(saved)
         let left = outbox.filter { $0.state != .sent }
         gateway = model.gateway(of: sessionID) ?? gateway
-        all[sessionID] = draft.isEmpty && held.isEmpty && left.isEmpty ? nil : Unsent(draft: draft, held: held, outbox: left, gateway: gateway)
+        all[sessionID] = draft.isEmpty && quotes.isEmpty && held.isEmpty && left.isEmpty ? nil
+            : Unsent(draft: draft, quotes: quotes.isEmpty ? nil : quotes, held: held, outbox: left, gateway: gateway)
         Unsent.write(all, saved)
     }
 
@@ -108,17 +112,26 @@ final class ChatStore {
         first.isEmpty || second.isEmpty ? first + second : first + "\n" + second
     }
 
-    /// Takes the field's words for a note or an answer.
+    /// Words that did not arrive go back in front of the draft, and what they
+    /// quoted is quotes again. More quotes than fit stay text.
+    private static func returned(_ words: String, to draft: ([ChatQuote], String)) -> ([ChatQuote], String) {
+        let (quotes, _, typed) = Quotes.split(words)
+        guard quotes.count + draft.0.count <= Quotes.most else { return (draft.0, joined(words, draft.1)) }
+        return (quotes + draft.0, joined(typed, draft.1))
+    }
+
+    /// Takes the field's words, and what they quote, for a note or an answer.
     func hold(_ words: String) -> UUID {
         let item = Held(id: UUID(), words: words)
         held.append(item)
         draft = ""
+        quotes = []
         return item.id
     }
 
     func release(_ id: UUID, arrived: Bool) {
         guard let item = held.first(where: { $0.id == id }) else { return }
-        if !arrived { draft = Self.joined(item.words, draft) }
+        if !arrived { (quotes, draft) = Self.returned(item.words, to: (quotes, draft)) }
         held.removeAll { $0.id == id }
     }
 
@@ -283,9 +296,10 @@ final class ChatStore {
     }
 
     func send(attachments: [String] = [], mode: SendMode = .queue) {
-        let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        let text = Quotes.compose(quotes, draft, attachments: !attachments.isEmpty)
         guard !text.isEmpty || !attachments.isEmpty else { return }
         draft = ""
+        quotes = []
         let item = Outgoing(
             id: UUID().uuidString,
             text: text,
@@ -358,7 +372,7 @@ final class ChatStore {
     func discard(_ id: String) {
         guard let item = outbox.first(where: { $0.id == id }) else { return }
         outbox.removeAll { $0.id == id }
-        if draft.isEmpty { draft = item.text }
+        if draft.isEmpty, quotes.isEmpty { (quotes, draft) = Self.returned(item.text, to: ([], "")) }
     }
 }
 

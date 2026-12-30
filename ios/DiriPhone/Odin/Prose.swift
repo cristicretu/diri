@@ -48,6 +48,10 @@ enum ProsePart: Hashable {
 
 extension NSAttributedString.Key {
     static let codeChip = NSAttributedString.Key("odin.codeChip")
+    /// What a list marker or the end of a block is in Markdown.
+    static let source = NSAttributedString.Key("odin.source")
+    /// Which of the blocks set together a character belongs to.
+    static let block = NSAttributedString.Key("odin.block")
     /// A table cell list item's bullet or number, drawn in the gutter before its line.
     static let cellMarker = NSAttributedString.Key("odin.cellMarker")
     /// A table cell's widened gutter width, when numbered markers exceed `Prose.cellGutter`.
@@ -82,11 +86,18 @@ enum Prose {
                 let all = NSRange(location: 0, length: lead.length)
                 lead.removeAttribute(.codeChip, range: all)
                 lead.addAttributes([.foregroundColor: Odin.Ink.muted, .font: Odin.font(Odin.body)], range: all)
+                lead.removeAttribute(.link, range: all)
+                let written = ["•": "-", "☐": "- [ ]", "☑": "- [x]"][marker] ?? marker
+                lead.addAttribute(.source, value: String(repeating: "  ", count: depth) + written + " ", range: all)
                 line.insert(lead, at: 0)
             default: continue
             }
             if !last { line.append(NSAttributedString(string: "\n", attributes: line.length > 0 ? line.attributes(at: line.length - 1, effectiveRange: nil) : [:])) }
-            if let end = line.length > 0 ? NSRange(location: line.length - 1, length: 1) : nil, !last { line.removeAttribute(.codeChip, range: end) }
+            if let end = line.length > 0 ? NSRange(location: line.length - 1, length: 1) : nil, !last {
+                line.removeAttribute(.codeChip, range: end)
+                line.addAttribute(.source, value: gap == 4 ? "\n" : "\n\n", range: end)
+            }
+            line.addAttribute(.block, value: index, range: NSRange(location: 0, length: line.length))
             result.append(line)
         }
         return result
@@ -127,6 +138,26 @@ enum Prose {
                 piece.addAttribute(.kern, value: pad, range: NSRange(location: piece.length - 1, length: 1))
             }
             result.append(piece)
+        }
+        return result
+    }
+
+    /// Selected words as they are quoted: bare when they are all one thing,
+    /// else with the paragraphs, lists and code they were written with.
+    static func markdown(_ text: NSAttributedString) -> String {
+        let all = NSRange(location: 0, length: text.length)
+        var plain = true
+        text.enumerateAttribute(.source, in: all) { source, _, _ in if source != nil { plain = false } }
+        text.enumerateAttribute(.codeChip, in: all) { chip, range, _ in if chip != nil, range != all { plain = false } }
+        guard !plain else { return text.string }
+        var result = ""
+        text.enumerateAttribute(.source, in: all) { source, range, _ in
+            if let source = source as? String { result += source; return }
+            text.enumerateAttribute(.codeChip, in: range) { chip, range, _ in
+                let words = (text.string as NSString).substring(with: range)
+                let ticks = words.contains("`") ? "``" : "`"
+                result += chip == nil ? words : ticks + words + ticks
+            }
         }
         return result
     }
@@ -259,12 +290,88 @@ final class ProseText: UITextView, UITextViewDelegate {
 
     @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
 
+    /// The turn it is part of. Only an agent's can be quoted.
+    private var turn: TurnView? {
+        var view = superview
+        while let current = view {
+            if let turn = current as? TurnView { return turn }
+            view = current.superview
+        }
+        return nil
+    }
+
+    func textView(_ textView: UITextView, editMenuForTextIn range: NSRange, suggestedActions: [UIMenuElement]) -> UIMenu? {
+        guard let onQuote = (turn as? AgentTurn)?.onQuote, range.length > 0, range.upperBound <= attributedText.length else { return nil }
+        let words = Prose.markdown(attributedText.attributedSubstring(from: range))
+        guard !words.allSatisfy(\.isWhitespace) else { return nil }
+        let quote = UIAction(title: "Quote", image: OdinIcon.quote.image(14)) { [weak self] _ in
+            self?.selectedTextRange = nil
+            onQuote(words)
+        }
+        return UIMenu(children: [quote] + suggestedActions)
+    }
+
     func textView(_ textView: UITextView, primaryActionFor textItem: UITextItem, defaultAction: UIAction) -> UIAction? {
         guard case let .link(url) = textItem.content, let onOpenLink else { return defaultAction }
         return UIAction { _ in onOpenLink(url) }
     }
 
     func height(_ width: CGFloat) -> CGFloat { Measure.size(attributedText, width: width).height }
+
+    /// The block at a point (`Prose.string`), and the lines it covers.
+    func block(at point: CGPoint) -> (index: Int, lines: CGRect)? {
+        guard textStorage.length > 0 else { return nil }
+        let at = layoutManager.characterIndexForGlyph(at: layoutManager.glyphIndex(for: point, in: textContainer))
+        var range = NSRange()
+        let all = NSRange(location: 0, length: textStorage.length)
+        guard let index = textStorage.attribute(.block, at: min(at, all.length - 1), longestEffectiveRange: &range, in: all) as? Int else { return nil }
+        var lines = CGRect.null
+        layoutManager.enumerateLineFragments(forGlyphRange: layoutManager.glyphRange(forCharacterRange: range, actualCharacterRange: nil)) { _, used, _, _, _ in
+            lines = lines.union(used)
+        }
+        return (index, lines)
+    }
+
+    /// What also starts with holding the text, and keeps a menu around it
+    /// waiting: dragging it, and its own menu for a link. Set aside while the
+    /// turn has a menu, and given back when it has none.
+    private var aside: (drags: Bool, menus: [any UIInteraction])?
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        yieldHolding()
+    }
+
+    func yieldHolding() {
+        if turn?.holds == true {
+            guard aside == nil else { return }
+            let menus = interactions.filter { $0 is UIContextMenuInteraction }
+            aside = (textDragInteraction?.isEnabled ?? false, menus)
+            textDragInteraction?.isEnabled = false
+            menus.forEach(removeInteraction)
+        } else if let (drags, menus) = aside {
+            aside = nil
+            textDragInteraction?.isEnabled = drags
+            menus.forEach(addInteraction)
+        }
+    }
+
+    override func addInteraction(_ interaction: any UIInteraction) {
+        if interaction is UIContextMenuInteraction, aside != nil { aside?.menus.append(interaction) } else { super.addInteraction(interaction) }
+    }
+
+    /// Holding belongs to the turn's menu, when it has one. The two race
+    /// otherwise, and whichever starts first wins. Selected words keep it.
+    override func gestureRecognizerShouldBegin(_ gesture: UIGestureRecognizer) -> Bool {
+        if gesture is UILongPressGestureRecognizer, turn?.holds == true, !isSelected(at: gesture.location(in: self)) { return false }
+        return super.gestureRecognizerShouldBegin(gesture)
+    }
+
+    /// Whether a point is on selected words or the handles at their ends.
+    func isSelected(at point: CGPoint) -> Bool {
+        guard let range = selectedTextRange, !range.isEmpty else { return false }
+        return selectionRects(for: range).contains { $0.rect.insetBy(dx: -22, dy: -22).contains(point) }
+    }
 }
 
 /// Text sizes from one TextKit stack set up like `ProseText`'s. Asking a
