@@ -223,8 +223,8 @@ upsert_line :: proc(d: ^Daemon, q: ^Ask, i: int) -> (line: string, ok: bool) {
 	}
 	if v, has := q.o["model"].(json.String); has {
 		m, found := mention_resolve_model(string(v))
-		if !found do m = model_spec_by_id(string(v))
-		if !found && m.id != string(v) {
+		if !found do for c in model_catalog_slice() do if c.id == string(v) do m, found = c, true
+		if !found {
 			refuse(q, 400, "that model isn't available on your Mac")
 			return
 		}

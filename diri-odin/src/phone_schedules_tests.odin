@@ -10,6 +10,20 @@ import "core:testing"
 // phone_schedules.odin: what the phone's schedule list says and changes, against a daemon of its own.
 
 @(private = "file")
+scratch :: proc(name: string) -> string {
+	dir := fmt.aprintf("%s/diri-%s-%d", strings.trim_right(os.get_env("TMPDIR", context.temp_allocator), "/"), name, os.get_pid())
+	os.remove_all(dir)
+	_ = os.make_directory(dir)
+	return dir
+}
+
+@(private = "file")
+scratch_end :: proc(dir: string) {
+	os.remove_all(dir)
+	delete(dir)
+}
+
+@(private = "file")
 launch :: proc(d: ^Daemon, tidx: int, s: ^Schedule) {
 	th := &d.state.threads[tidx]
 	th.running = true
@@ -80,7 +94,7 @@ test_phone_schedules_make_edit_run_delete :: proc(t: ^testing.T) {
 	testing.expect_value(t, json_obj_int(o["zone"].(json.Object), "offset", 0), 9 * 3600)
 
 	// New. The phone gives the Mac's wall clock; asking twice makes one.
-	new_ := `{"id":"p-1","prompt":"  Check CI  ","project":"/src/app","model":"claude-opus-5-5","when":{"repeat":"weekdays","minute":540}}`
+	new_ := fmt.tprintf(`{{"id":"p-1","prompt":"  Check CI  ","project":"/src/app","model":"%s","when":{{"repeat":"weekdays","minute":540}}}}`, model_catalog_slice()[0].id)
 	for _ in 0 ..< 2 do o = call(t, "POST", "/api/schedules", new_)
 	testing.expect_value(t, len(list), 1)
 	s := nth(o, 0)
@@ -116,7 +130,7 @@ test_phone_schedules_make_edit_run_delete :: proc(t: ^testing.T) {
 	testing.expect_value(t, json_obj_int(w, "minute", 0), 615)
 
 	// Refused, and nothing changed.
-	for c in ([?][2]string{
+	bad := [?][2]string{
 		{`{"when":{"repeat":"once","day":"2026-12-31","minute":60}}`, "That time has passed."},
 		{`{"when":{"repeat":"once","day":"2027-02-30","minute":60}}`, "That isn't a date."},
 		{`{"when":{"repeat":"chosen","days":0,"minute":60}}`, "Choose at least one day."},
@@ -127,7 +141,8 @@ test_phone_schedules_make_edit_run_delete :: proc(t: ^testing.T) {
 		{`{"when":{"repeat":"keep","minute":1}}`, "say when it runs"},
 		{`{"prompt":"  "}`, "Write a prompt first."},
 		{`{"model":"no-such-model-9"}`, "that model isn't available on your Mac"},
-	}) do testing.expect_value(t, json_obj_str(call(t, "POST", "/api/schedules/p-1", c[0], 400), "error", ""), c[1])
+	}
+	for c in bad do testing.expect_value(t, json_obj_str(call(t, "POST", "/api/schedules/p-1", c[0], 400), "error", ""), c[1])
 	_ = call(t, "POST", "/api/schedules/p-1", `{"project":"/etc"}`, 409)
 	_ = call(t, "POST", "/api/schedules", `{"id":"../x","prompt":"a","when":{"repeat":"daily","minute":1}}`, 400)
 	_ = call(t, "POST", "/api/schedules", `{"id":"p-2","prompt":"a"}`, 400)
@@ -205,8 +220,7 @@ test_phone_schedules_keep_a_rule_they_cannot_say :: proc(t: ^testing.T) {
 	defer scratch_end(dir)
 	d := daemon_new(dir, sched_days_from_civil(2026, 12, 30) * 86400)
 	defer daemon_free(d)
-	daemon_handle_client_line(d, -1, `{"op":"sched_upsert","cron":"*/25 9-17 * * *","prompt":"Look","new_id":"mac-1"}`)
-	if len(d.schedules.list) == 0 do daemon_handle_client_line(d, -1, `{"op":"sched_upsert","when":"every hour from 9 to 17","prompt":"Look","new_id":"mac-1"}`)
+	daemon_handle_client_line(d, -1, `{"op":"sched_upsert","rule":{"kind":"interval","every":60,"mins":"0,25,50","hours":261632},"prompt":"Look","new_id":"mac-1"}`)
 	if !testing.expect_value(t, len(d.schedules.list), 1) do return
 	pump := test_pump_start(d)
 	defer test_pump_stop(pump)
@@ -221,9 +235,6 @@ test_phone_schedules_keep_a_rule_they_cannot_say :: proc(t: ^testing.T) {
 
 @(test)
 test_phone_zone_name :: proc(t: ^testing.T) {
-	when ODIN_OS == .Darwin {
-		n := phone_zone_name()
-		testing.expect(t, len(n) == 0 || !strings.has_prefix(n, "/"))
-	}
-	_ :: os.get_env
+	n := phone_zone_name()
+	testing.expect(t, !strings.has_prefix(n, "/") && !strings.contains(n, "zoneinfo"))
 }
