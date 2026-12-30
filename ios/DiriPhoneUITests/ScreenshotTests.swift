@@ -229,7 +229,7 @@ final class ScreenshotTests: XCTestCase {
         settle(0.8)
         app.any("settings").tap()
         settle(0.7)
-        let usageAction = app.buttons["Usage"].firstMatch
+        let usageAction = app.buttons["Usage and accounts"].firstMatch
         XCTAssertTrue(usageAction.waitForExistence(timeout: 3))
         usageAction.tap()
         settle(1.0)

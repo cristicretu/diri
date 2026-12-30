@@ -155,6 +155,20 @@ lets in only the address the link named. Tools that open the Mac's browser
 themselves (npm, Wrangler) still do that too. A session on an SSH host can show
 the page but not take the answer back.
 
+### Signing agents in
+
+**Usage and accounts** in the sidebar's settings lists the agents' accounts on
+the Mac (`Odin/AccountsSection.swift`, `phone_accounts.odin`): which one is in
+use, switch, sign in again, add, remove. A turn that is running finishes on the
+account it started with. An older Mac shows usage only.
+
+Signing in runs the agent's own login in a terminal on the Mac, shown in a sheet
+(`Odin/AgentSignIn.swift`), so its page opens here as above. The terminal closes
+once the login worked. When a chat stops because its agent is signed out, a card
+above the message box offers to sign in and then to try the message again. The
+app gets account names, never a login: codes and tokens stay on the Mac or pass
+through memory.
+
 Sessions are grouped by computer. On a narrow screen the list is a drawer
 (left-edge swipe or the sidebar button); at 700 pt and wider it is a sidebar.
 

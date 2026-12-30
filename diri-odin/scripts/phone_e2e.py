@@ -44,8 +44,9 @@ if args[:2] == ["auth", "login"]:  # as the real one: a page through $BROWSER, t
             json.dump({"oauthAccount": {"emailAddress": q["code"] + "@example.test"}}, open(store + "/.claude.json", "w"))
             open(store + "/.credentials.json", "w").write('{"token":"tok-' + q["code"] + '"}')
         def log_message(self, *a): pass
-    s = http.server.HTTPServer(("127.0.0.1", 0), H)
-    url = "https://claude.example/oauth/authorize?redirect_uri=" + urllib.parse.quote("http://localhost:%d/callback" % s.server_port, safe="") + "&state=st4te"
+    s = http.server.HTTPServer(("127.0.0.1", int(os.environ.get("PORT", "0"))), H)
+    url = os.environ.get("SIGNIN_AT", "https://claude.example/oauth/authorize") + "?redirect_uri=" + urllib.parse.quote("http://localhost:%d/callback" % int(os.environ.get("SAY_PORT", s.server_port)), safe="") + "&state=st4te"
+    if "SAY_PORT" in os.environ: print("test: https://auth.example/?redirect_uri=http://localhost:%d" % s.server_port)  # see serve_login
     print("Opening browser to sign in", flush=True)
     subprocess.run([os.environ["BROWSER"], "--no-fallback", url], check=True)
     s.handle_request()
@@ -1249,7 +1250,7 @@ def serve(env):
 
 
 def serve_login(env, auth_host):
-    """For DiriPhoneUITests/TerminalSignInTests. A simulator shares this computer's localhost, so a
+    """For DiriPhoneUITests' TerminalSignInTests and AccountsTests. A simulator shares this computer's localhost, so a
     sign-in there could work without the phone's relay. Here the tool says it waits on SAY_PORT and
     really waits on another port; only the relay's tunnel is led from the one to the other."""
     say, real, auth_port, front = free_port(), free_port(), free_port(), free_port()
@@ -1296,7 +1297,8 @@ def serve_login(env, auth_host):
     open(tool, "w").write(SIGNIN)
     os.chmod(tool, 0o755)
     sid = env.spawn(kind="shell", title="Sign in")["id"]
-    print(json.dumps({"url": "http://127.0.0.1:%d/?token=%s" % (front, env.token), "session": sid}), flush=True)
+    chat = env.spawn(kind="claude-code", prompt="NEEDLOGIN then hello", title="Signed out")["id"]
+    print(json.dumps({"url": "http://127.0.0.1:%d/?token=%s" % (front, env.token), "session": sid, "chat": chat}), flush=True)
     signal.sigwait([signal.SIGTERM, signal.SIGINT])
 
 

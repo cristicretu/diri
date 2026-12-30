@@ -404,8 +404,11 @@ final class ChatController: UIViewController, UIScrollViewDelegate {
 
     /// The last turn failed because its agent is signed out.
     private func signInCard() -> (key: String, make: () -> CardView)? {
-        guard store.features.contains("accounts"), store.outbox.isEmpty,
-              let last = store.entries.last?.message, let need = last.signIn else { return nil }
+        guard store.features.contains("accounts"), store.outbox.isEmpty, let last = store.entries.last?.message else { return nil }
+        guard let need = last.signIn else {
+            signedInFor = nil // running again: a second refusal asks to sign in again
+            return nil
+        }
         let done = signedInFor == last.id
         return ("sign-in:\(last.id):\(done)", { [weak self] in
             SignInCard(need.name, signedIn: done, onSignIn: { self?.signIn(need, for: last.id) }, onRetry: {
