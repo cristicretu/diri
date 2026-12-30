@@ -306,7 +306,8 @@ extension DiriClient.Failure {
 
 /// Asks again when the answer was lost. Only for requests that are the same
 /// thing when they arrive twice.
-func untilAnswered<T: Sendable>(tries: Int = 3, pause: Duration = .seconds(1), _ work: @Sendable () async throws -> T) async throws -> T {
+@MainActor
+func untilAnswered<T: Sendable>(tries: Int = 3, pause: Duration = .seconds(1), _ work: () async throws -> T) async throws -> T {
     var left = tries
     while true {
         left -= 1
@@ -315,5 +316,22 @@ func untilAnswered<T: Sendable>(tries: Int = 3, pause: Duration = .seconds(1), _
         } catch let failure as DiriClient.Failure where failure.isLost && left > 0 {
             try await Task.sleep(for: pause)
         }
+    }
+}
+
+extension AppModel {
+    func requireLiveClient() throws -> DiriClient {
+        guard let client = liveClient else { throw DiriClient.Failure.daemonUnreachable("No paired computer answered.") }
+        return client
+    }
+
+    /// A run's session, taken out of the history again when it was closed.
+    func openRun(_ session: String) async throws -> String {
+        if self.session(session) == nil { await refresh() }
+        if self.session(session) != nil { return session }
+        return try await openHistory(.init(
+            key: session, kind: "chat", origin: "", agent: "", section: "", action: "", title: "",
+            ts: 0, archived: false, closed: true, working: false, resumable: true
+        )).id
     }
 }

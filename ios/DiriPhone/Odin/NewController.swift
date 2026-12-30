@@ -413,7 +413,11 @@ final class NewController: UIViewController {
     }
 
     private func makeProject() {
-        let page = NewProjectView { [weak self] in self?.use($0) }
+        let page = NewProjectView { [weak self] path in
+            // A folder without a commit can't have a worktree.
+            self?.useWorktree = false
+            self?.use(path)
+        }
         present(SheetHost(rootView: page.environment(model)), animated: true)
     }
 
