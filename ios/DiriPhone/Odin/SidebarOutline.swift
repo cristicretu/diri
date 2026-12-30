@@ -83,78 +83,82 @@ enum SidebarOutline {
     static func build(_ sessions: [SessionRecord], projects: [String: Project], state: State, now: Date = .now) -> [Item] {
         var items: [Item] = [.search, .new]
         let nowMs = now.timeIntervalSince1970 * 1000
-        // Places in `sessions`, not copies: a Mac keeps a thousand settled
-        // chats, and this runs on every change of any of them.
-        var liveAt: [Int] = [], snoozedAt: [Int] = [], settledAt: [Int] = []
+        // Places in `sessions`, not copies: a Mac can list a thousand chats,
+        // and this runs on every change of any of them.
+        var live: [Int] = [], snoozed: [Int] = [], settled: [Int] = []
         for at in sessions.indices {
             guard !sessions[at].isAuxiliaryTerminal, state.scope == nil || projectID(sessions[at]) == state.scope else { continue }
             // Diri 1.0 archives without a `settled` flag: those rows are settled
             // too, not hidden from both places.
             if sessions[at].settled == true || sessions[at].isArchived {
-                settledAt.append(at)
+                settled.append(at)
             } else if (sessions[at].snoozedUntil ?? 0) > nowMs {
-                snoozedAt.append(at)
+                snoozed.append(at)
             } else {
-                liveAt.append(at)
+                live.append(at)
             }
         }
-        let snoozed = snoozedAt.map { sessions[$0] }.sorted { ($0.snoozedUntil ?? 0, $0.id) < ($1.snoozedUntil ?? 0, $1.id) }
-        let newest = liveAt.map { sessions[$0] }.sorted { ($0.updatedAt, $0.id) > ($1.updatedAt, $1.id) }
+        let newest = latestFirst(live, sessions) { $0.updatedAt }
+        func rows(_ threads: some Sequence<(at: Int, depth: Int)>) -> [Row] {
+            threads.map { thread in
+                var row = row(sessions[thread.at], now: now)
+                row.depth = thread.depth
+                return row
+            }
+        }
 
-        let underPinned = helpersOfPinned(newest)
-        let unpinned = newest.filter { !$0.pinned && !underPinned.contains($0.id) }
+        let underPinned = helpersOfPinned(newest, sessions)
+        let unpinned = newest.filter { !sessions[$0].pinned && !underPinned.contains($0) }
         // Chats with no project have no folder: all of them, over the pinned ones.
-        let loose = nested(unpinned.filter { projectID($0) == noProject }, now: now)
-        var pinned = nested(newest.filter { $0.pinned || underPinned.contains($0.id) }, now: now)
+        let loose = rows(nested(unpinned.filter { projectID(sessions[$0]) == noProject }, sessions))
+        var pinned = rows(nested(newest.filter { sessions[$0].pinned || underPinned.contains($0) }, sessions))
         if !loose.isEmpty, !pinned.isEmpty { pinned[0].startsGroup = true }
         items += (loose + pinned).map(Item.session)
 
-        var byProject: [String: [SessionRecord]] = [:]
+        var byProject: [String: [Int]] = [:]
         var found: [String] = []
-        for session in unpinned where projectID(session) != noProject {
-            if byProject[session.projectID] == nil { found.append(session.projectID) }
-            byProject[session.projectID, default: []].append(session)
+        for at in unpinned where projectID(sessions[at]) != noProject {
+            if byProject[sessions[at].projectID] == nil { found.append(sessions[at].projectID) }
+            byProject[sessions[at].projectID, default: []].append(at)
         }
         let placed = state.projectOrder.filter { byProject[$0] != nil }
         for project in placed + found.filter({ !placed.contains($0) }) {
             let threads = byProject[project] ?? []
             let open = !state.closed.contains(project)
-            let name = projects[project]?.displayName ?? (threads[0].cwd as NSString).lastPathComponent
+            let name = projects[project]?.displayName ?? (sessions[threads[0]].cwd as NSString).lastPathComponent
             items.append(.folder(Folder(
                 id: project, name: name, open: open, count: threads.count,
-                signal: open ? nil : threads.compactMap(signal).min { $0.rawValue < $1.rawValue }
+                signal: open ? nil : threads.compactMap { signal(sessions[$0]) }.min { $0.rawValue < $1.rawValue }
             )))
             guard open else { continue }
-            let rows = nested(threads, now: now)
-            let all = state.expanded.contains(project)
+            let all = nested(threads, sessions)
+            let expanded = state.expanded.contains(project)
             // The open chat never disappears behind "Show more".
-            let shown = all ? rows : rows.enumerated().filter { $0.offset < threadsShown || $0.element.id == state.selected }.map(\.element)
-            items += shown.map(Item.session)
-            if rows.count > threadsShown { items.append(.more(project: project, hidden: all ? 0 : rows.count - shown.count)) }
+            let shown = expanded ? all : all.enumerated().filter { $0.offset < threadsShown || sessions[$0.element.at].id == state.selected }.map(\.element)
+            items += rows(shown).map(Item.session)
+            if all.count > threadsShown { items.append(.more(project: project, hidden: expanded ? 0 : all.count - shown.count)) }
         }
 
-        if !snoozed.isEmpty || !settledAt.isEmpty {
+        if !snoozed.isEmpty || !settled.isEmpty {
             items.append(.gap)
         }
         if !snoozed.isEmpty {
             items.append(.snoozed(count: snoozed.count, open: state.snoozedOpen))
             if state.snoozedOpen {
-                items += snoozed.map { session in
-                    let label = snoozeRemaining(session.snoozedUntil ?? 0, now: now)
-                    return .session(Row(id: session.id, trailing: .age(label), news: false, snoozed: true))
+                let soonest = snoozed.map { (until: sessions[$0].snoozedUntil ?? 0, id: sessions[$0].id) }.sorted { ($0.until, $0.id) < ($1.until, $1.id) }
+                items += soonest.map {
+                    .session(Row(id: $0.id, trailing: .age(snoozeRemaining($0.until, now: now)), news: false, snoozed: true))
                 }
             }
         }
-        if !settledAt.isEmpty {
-            items.append(.settled(count: settledAt.count, open: state.settledOpen))
+        if !settled.isEmpty {
+            items.append(.settled(count: settled.count, open: state.settledOpen))
             if state.settledOpen {
-                let newest = settledAt
-                    .map { (when: sessions[$0].archivedAt ?? sessions[$0].updatedAt, id: sessions[$0].id) }
-                    .sorted { ($0.when, $0.id) > ($1.when, $1.id) }
-                items += newest.prefix(state.settledShown).map {
-                    .session(Row(id: $0.id, trailing: .age(age($0.when, now: now)), news: false, settled: true))
+                items += latestFirst(settled, sessions) { $0.archivedAt ?? $0.updatedAt }.prefix(state.settledShown).map { at in
+                    let when = sessions[at].archivedAt ?? sessions[at].updatedAt
+                    return .session(Row(id: sessions[at].id, trailing: .age(age(when, now: now)), news: false, settled: true))
                 }
-                if settledAt.count > state.settledShown { items.append(.moreSettled) }
+                if settled.count > state.settledShown { items.append(.moreSettled) }
             }
         }
         return items
@@ -167,42 +171,49 @@ enum SidebarOutline {
         return "\(Int(ceil(seconds / 86400)))d"
     }
 
+    private static func latestFirst(_ places: [Int], _ sessions: [SessionRecord], by when: (SessionRecord) -> Double) -> [Int] {
+        places.map { (when: when(sessions[$0]), id: sessions[$0].id, at: $0) }
+            .sorted { ($0.when, $0.id) > ($1.when, $1.id) }.map(\.at)
+    }
+
+    private static func parent(_ session: SessionRecord) -> String? { session.parentID ?? session.parent }
+
     /// What a pinned chat started in its own project, and what those started: listed with it.
-    private static func helpersOfPinned(_ threads: [SessionRecord]) -> Set<String> {
-        let byID = Dictionary(threads.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        var found: Set<String> = []
-        for thread in threads where !thread.pinned {
-            var seen: Set<String> = [thread.id]
+    private static func helpersOfPinned(_ threads: [Int], _ sessions: [SessionRecord]) -> Set<Int> {
+        guard threads.contains(where: { sessions[$0].pinned }), threads.contains(where: { parent(sessions[$0]) != nil }) else { return [] }
+        let byID = Dictionary(threads.map { (sessions[$0].id, $0) }, uniquingKeysWith: { first, _ in first })
+        var found: Set<Int> = []
+        for thread in threads where !sessions[thread].pinned {
+            var seen: Set<String> = [sessions[thread].id]
             var at = thread
-            while let id = at.parentID ?? at.parent, seen.insert(id).inserted,
-                  let parent = byID[id], projectID(parent) == projectID(thread) {
-                if parent.pinned { found.insert(thread.id); break }
-                at = parent
+            while let id = parent(sessions[at]), seen.insert(id).inserted,
+                  let above = byID[id], projectID(sessions[above]) == projectID(sessions[thread]) {
+                if sessions[above].pinned { found.insert(thread); break }
+                at = above
             }
         }
         return found
     }
 
     /// Threads another thread started sit under it, two levels at most.
-    private static func nested(_ threads: [SessionRecord], now: Date) -> [Row] {
-        let ids = Set(threads.map(\.id))
-        var children: [String: [SessionRecord]] = [:]
-        var tops: [SessionRecord] = []
+    private static func nested(_ threads: [Int], _ sessions: [SessionRecord]) -> [(at: Int, depth: Int)] {
+        guard threads.contains(where: { parent(sessions[$0]) != nil }) else { return threads.map { ($0, 0) } }
+        let ids = Set(threads.map { sessions[$0].id })
+        var children: [String: [Int]] = [:]
+        var tops: [Int] = []
         for thread in threads {
-            if let parent = thread.parentID ?? thread.parent, parent != thread.id, ids.contains(parent) {
+            if let parent = parent(sessions[thread]), parent != sessions[thread].id, ids.contains(parent) {
                 children[parent, default: []].append(thread)
             } else {
                 tops.append(thread)
             }
         }
-        var rows: [Row] = []
-        var seen: Set<String> = []
-        func add(_ thread: SessionRecord, _ depth: Int) {
-            guard seen.insert(thread.id).inserted else { return }
-            var row = row(thread, now: now)
-            row.depth = min(depth, 2)
-            rows.append(row)
-            for child in children[thread.id] ?? [] { add(child, depth + 1) }
+        var rows: [(at: Int, depth: Int)] = []
+        var seen: Set<Int> = []
+        func add(_ thread: Int, _ depth: Int) {
+            guard seen.insert(thread).inserted else { return }
+            rows.append((thread, min(depth, 2)))
+            for child in children[sessions[thread].id] ?? [] { add(child, depth + 1) }
         }
         tops.forEach { add($0, 0) }
         // A loop of parents has no top; its threads are still listed.
