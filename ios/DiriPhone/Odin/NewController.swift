@@ -99,6 +99,7 @@ final class NewController: UIViewController {
         composer.onSend = { [weak self] _ in self?.start() }
         composer.presenter = self
         composer.upload = { [model] in try await model.upload($0, for: nil) }
+        composer.uploadShared = { [model] in try await model.upload($0, for: nil) }
         for part in [project, worktreeButton, heading, composer, terminal, note, composer.picker.view] as [UIView] { view.addSubview(part) }
         composer.picker.onLayout = { [weak self] in self?.placePicker() }
         let away = UITapGestureRecognizer(target: self, action: #selector(endTyping))
@@ -126,7 +127,23 @@ final class NewController: UIViewController {
 
     private var loadedFrom: String?
 
+    /// What was shared here and left as a draft, or came back.
+    private func takeShared() {
+        let inbox = ShareInbox.shared
+        for words in inbox.words() {
+            if !words.text.isEmpty {
+                let text = composer.text.isEmpty ? words.text : composer.text + "\n" + words.text
+                UserDefaults.standard.set(text, forKey: Keys.draft)
+                composer.text = text
+            }
+            if let path = words.folder, words.gateway == model.liveGatewayID, selectedHost == nil { folder = path }
+            inbox.took(words)
+            if let problem = words.problem { say(VoiceProblem(errorDescription: problem)) }
+        }
+    }
+
     private func sync() {
+        takeShared()
         let folders = model.recentDirectories
         if folder == nil {
             let last = UserDefaults.standard.string(forKey: Keys.folder)
@@ -186,6 +203,7 @@ final class NewController: UIViewController {
         composer.permissionButton.set(permission.title)
         composer.permissionButton.accessibilityIdentifier = "new-permission"
         composer.canAttach = features.contains("upload")
+        if composer.canAttach { composer.addShared(ShareInbox.shared.files(.new)) }
         composer.picker.source = completions
         if let host = selectedHost {
             let folderTail = folder.map { $0 == "~" ? "~" : ($0 as NSString).lastPathComponent } ?? "~"
@@ -413,7 +431,7 @@ final class NewController: UIViewController {
 
     private func start() {
         guard let chosen else { return }
-        let kind = ["claude": "claude-code", "openai": "codex"][chosen.provider] ?? chosen.provider
+        let kind = chosen.chatKind
         var options = DiriClient.StartOptions()
         if features.contains("models") {
             options.surface = "chat"

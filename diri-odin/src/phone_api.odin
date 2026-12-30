@@ -16,7 +16,7 @@ import "core:unicode/utf8"
 // The routes. The shapes the shipped app decodes are Diri 1.0's (diri-web/src/api.rs, terminal.rs);
 // everything under "features" in /api/health was added for Odin and older apps never ask for it.
 
-PHONE_FEATURES :: `["messages","approvals","approvalPreview","ask","stop","sendOnce","models","projects","diffFiles","settle","upload","rowDetail","notes","projectIcons","chatModel","chatPermission","preview","todos","plan","toolDetails","subagents","history","folders","triage","usage","cuaStream","queuedControl","files","chatSpeed","skills","gitActions","pullRequest"]`
+PHONE_FEATURES :: `["messages","approvals","approvalPreview","ask","stop","sendOnce","models","projects","diffFiles","settle","upload","rowDetail","notes","projectIcons","chatModel","chatPermission","preview","todos","plan","toolDetails","subagents","history","folders","triage","usage","cuaStream","queuedControl","files","chatSpeed","skills","gitActions","pullRequest","uploadFiles"]`
 
 phone_body_limit :: proc(r: ^Phone_Request) -> int {
 	if r.method == .Post && r.seg_count == 2 && r.segs[0] == "api" && r.segs[1] == "upload" do return PHONE_UPLOAD_MAX
@@ -1463,6 +1463,10 @@ phone_image_type :: proc(path: string) -> string {
 }
 
 phone_upload :: proc(r: ^Phone_Request, res: ^Phone_Response) {
+	if name, named := phone_query(r, "name"); named {
+		phone_upload_file(r, res, upload_dir(), name) // phone_upload.odin
+		return
+	}
 	ext := image_ext(r.body)
 	if len(ext) == 0 {
 		phone_error(res, 400, "send a JPEG, PNG, GIF, WebP or HEIC picture")
@@ -1482,6 +1486,7 @@ phone_upload :: proc(r: ^Phone_Request, res: ^Phone_Response) {
 
 @(private = "file")
 upload_path :: proc(id: string) -> (string, bool) {
+	if len(id) == 32 do return phone_uploaded_file(upload_dir(), id)
 	if len(id) < 35 || len(id) > 38 || id[32] != '.' do return "", false
 	for c in transmute([]u8)id do if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || c == '.') do return "", false
 	p := fmt.tprintf("%s/%s", upload_dir(), id)

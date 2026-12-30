@@ -28,6 +28,12 @@ protocol SecretStore: AnyObject, Sendable {
     func read(_ account: String) -> Data?
     /// `nil` deletes. Returns whether the store now holds `data`.
     @discardableResult func write(_ account: String, _ data: Data?) -> Bool
+    /// Nil when it can't tell, as before the iPhone is first unlocked.
+    func holds(_ account: String) -> Bool?
+}
+
+extension SecretStore {
+    func holds(_ account: String) -> Bool? { read(account) != nil }
 }
 
 final class KeychainSecretStore: SecretStore, @unchecked Sendable {
@@ -44,6 +50,14 @@ final class KeychainSecretStore: SecretStore, @unchecked Sendable {
         var item: CFTypeRef?
         guard SecItemCopyMatching(query as CFDictionary, &item) == errSecSuccess else { return nil }
         return item as? Data
+    }
+
+    func holds(_ account: String) -> Bool? {
+        switch SecItemCopyMatching(baseQuery(account) as CFDictionary, nil) {
+        case errSecSuccess: true
+        case errSecItemNotFound: false
+        default: nil
+        }
     }
 
     /// Replaces in place: deleting first would unpair the phone if adding
@@ -110,6 +124,12 @@ enum GatewayStore {
         // a failed write cannot unpair the phone.
         if save(migrated, to: store) { store.write(legacyAccount, nil) }
         return migrated
+    }
+
+    /// The list as it is, changing nothing. Empty when it can't be read.
+    static func peek(_ store: SecretStore) -> [Gateway] {
+        guard let data = store.read(listAccount), (try? Stored.version(of: data)) == 1 else { return [] }
+        return (try? Stored.decode(V1.self, from: data).gateways) ?? []
     }
 
     private static func read(_ data: Data, from store: SecretStore) throws -> [Gateway] {

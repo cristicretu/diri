@@ -206,33 +206,16 @@ struct UsageView: View {
     }
 
     static func formatBucketCost(_ value: Double, unpricedTokens: Int64?) -> String {
-        let unpriced = (unpricedTokens ?? 0) > 0
-        if unpriced && value <= 0 { return "—" }
-        let base = formatUSD(value)
-        return unpriced ? "\(base)+" : base
+        UsageFormat.cost(value, unpricedTokens: unpricedTokens)
     }
 
     static func barFraction(day: DiriClient.UsageSummary.Day, peakCost: Double, peakTokens: Int64, useTokens: Bool) -> Double {
-        if useTokens {
-            let ratio = peakTokens > 0 ? Double(day.tokens) / Double(peakTokens) : 0
-            return max(day.tokens > 0 ? 0.08 : 0.03, ratio)
-        }
-        let ratio = peakCost > 0 ? day.costUsd / peakCost : 0
-        return max(day.costUsd > 0 ? 0.08 : 0.03, ratio)
+        UsageFormat.barFraction(cost: day.costUsd, tokens: day.tokens, peakCost: peakCost, peakTokens: peakTokens, useTokens: useTokens)
     }
 
-    private static func formatUSD(_ value: Double) -> String {
-        if value < 0.01 && value > 0 { return "<$0.01" }
-        return String(format: "$%.2f", value)
-    }
+    private func formatUSD(_ value: Double) -> String { UsageFormat.usd(value) }
 
-    private func formatUSD(_ value: Double) -> String { Self.formatUSD(value) }
-
-    private func formatTokens(_ count: Int64) -> String {
-        if count >= 1_000_000 { return String(format: "%.1fM", Double(count) / 1_000_000) }
-        if count >= 1_000 { return String(format: "%.1fk", Double(count) / 1_000) }
-        return "\(count)"
-    }
+    private func formatTokens(_ count: Int64) -> String { UsageFormat.tokens(count) }
 
     private func weekdayLabel(_ unix: Double) -> String {
         let date = Date(timeIntervalSince1970: unix)

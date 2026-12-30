@@ -34,6 +34,7 @@ purpose, for the app's reliability tests:
                    line breaks as inline HTML; streamed if asked
     /fixture/stream {"sid": "s_long", "text": "…"}
                    a reply arrives a few words at a time
+    GET /fixture/uploads      the names files were uploaded under
     GET /fixture/log          how many requests each path answered with 200
 
 `--also-port N` serves a second Mac ("Laptop") on port N, with sessions of its
@@ -363,7 +364,7 @@ def build_state(settled=0, laptop=False):
             "plan": "# Round tax per line\n\nCompute tax on each line item in integer cents before summing the invoice total, so exported PDFs and Stripe charges always agree.\n\n1. Move rounding into `calcLineTax(cents, rateBps)` in `src/billing/tax.ts`.\n2. Update `sumInvoice` to total line subtotals and line taxes separately.\n3. Add a property test across 1,000 mixed-rate baskets.\n4. Update `InvoiceRow` formatting to show per-line tax.",
         },
     }
-    return {"projects": projects, "sessions": sessions, "messages": messages, "meta": meta, "seq": 1, "sent": set(),
+    return {"projects": projects, "sessions": sessions, "messages": messages, "meta": meta, "seq": 1, "sent": set(), "spawned": {},
             "notes": {"s_note": {"markdown": NOTE, "version": "v1"}}, "takesNotes": True}
 
 
@@ -390,7 +391,7 @@ def laptop_state():
     sessions = [session("l_bench", "p_lab", "Benchmark the parser on the laptop", 3),
                 session("l_store", "p_store", "Try checkout on Safari", 12)]
     messages = {s["id"]: [] for s in sessions}
-    return {"projects": projects, "sessions": sessions, "messages": messages, "meta": {}, "seq": 1, "sent": set(),
+    return {"projects": projects, "sessions": sessions, "messages": messages, "meta": {}, "seq": 1, "sent": set(), "spawned": {},
             "notes": {}, "takesNotes": True}
 
 
@@ -517,7 +518,7 @@ NO_FILES = "Diri on your Mac is missing its files for build-box. Install Diri ag
 
 FEATURES = ["messages", "approvals", "ask", "stop", "sendOnce", "models", "projects", "diffFiles", "settle", "upload", "rowDetail",
             "notes", "projectIcons", "chatModel", "preview", "todos", "plan", "toolDetails", "history", "folders",
-            "approvalPreview", "triage", "chatPermission", "subagents", "usage", "queuedControl", "files", "chatSpeed", "skills"]
+            "approvalPreview", "triage", "chatPermission", "subagents", "usage", "queuedControl", "files", "chatSpeed", "skills", "uploadFiles"]
 NEW_KEYS = {"surface", "model", "preview", "activity", "turnStartedAt", "changes", "settled", "error",
             "approval", "approvalCount", "ask", "permMode", "snoozedUntil", "steerOk", "queueHeld"}
 
@@ -619,6 +620,7 @@ class Fixture:
         self.down_until = 0
         self.rules = {}  # path -> list of ("fail", status) / ("slow", seconds), used up in order
         self.served = {}  # path -> requests answered with 200
+        self.uploads = []  # the name each came under, "" for a picture
         self.streams = 0  # bumped to end every open event stream
         self.state = build_state(Fixture.settled, laptop)
 
@@ -921,7 +923,7 @@ class Handler(BaseHTTPRequestHandler):
         if parts[0] == "fixture":
             if parts[1] == "reset":
                 with f.lock:
-                    f.rules, f.served = {}, {}
+                    f.rules, f.served, f.uploads = {}, {}, []
                     f.state = build_state(Fixture.settled, f.laptop)
                     PREVIEW_LOADS["orders"] = 0
                 f.publish("updated", {})
@@ -994,6 +996,8 @@ class Handler(BaseHTTPRequestHandler):
                              pause=float(body.get("pause", 0.05)), chunk=int(body.get("chunk", 3)), wait=0)
             elif parts[1] == "log":
                 return self.reply(f.served)
+            elif parts[1] == "uploads":  # the names files came under, "" for a picture
+                return self.reply(f.uploads)
             return self.reply({"ok": True})
         if time.time() < f.down_until:
             self.close_connection = True
@@ -1087,7 +1091,8 @@ class Handler(BaseHTTPRequestHandler):
             case ("GET", ["api", "usage"]) if new:
                 return self.usage_summary()
             case ("POST", ["api", "upload"]) if new:
-                return {"id": f"up_{now()}", "url": "/api/upload/1"}
+                f.uploads.append(query.get("name", ""))
+                return {"id": f"up_{len(f.uploads)}", "url": f"/api/upload/up_{len(f.uploads)}"}
             case ("POST", ["api", "spawn"]):
                 return self.spawn(body)
             case (_, ["api", "session", sid, *rest]):
@@ -1297,6 +1302,8 @@ class Handler(BaseHTTPRequestHandler):
                 f.write_note(sid, body.get("markdown") or "")
             return f.public(f.session(sid))
         prompt = body.get("prompt") or ""
+        if body.get("id") and (started := f.session(f.state["spawned"].get(body["id"]))):
+            return f.public(started)
         sid = f"s_new{len(f.state['sessions'])}"
         project = next((p for p in f.state["projects"] if p["root"] == body.get("cwd")), f.state["projects"][0])
         kind = {"claude-code": "claudeCode"}.get(body.get("kind"), body.get("kind") or "claudeCode")
@@ -1307,6 +1314,8 @@ class Handler(BaseHTTPRequestHandler):
              "model": {"id": body.get("model") or "claude-opus-5-5", "label": "Opus 5.5"}}
         f.state["sessions"].insert(0, s)
         f.state["messages"][sid] = []
+        if body.get("id"):
+            f.state["spawned"][body["id"]] = sid
         if prompt:
             f.state["messages"][sid].append({"id": "m_1", "role": "user", "text": prompt, "startedAt": t, "state": "done"})
             f.agent_turn(sid, "I read through the project first. I'll start with the smallest change that could work and show you the diff.")
