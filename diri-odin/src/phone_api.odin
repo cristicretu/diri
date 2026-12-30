@@ -16,7 +16,7 @@ import "core:unicode/utf8"
 // The routes. The shapes the shipped app decodes are Diri 1.0's (diri-web/src/api.rs, terminal.rs);
 // everything under "features" in /api/health was added for Odin and older apps never ask for it.
 
-PHONE_FEATURES :: `["messages","approvals","approvalPreview","ask","stop","sendOnce","models","projects","diffFiles","settle","upload","rowDetail","notes","projectIcons","chatModel","chatPermission","preview","todos","plan","toolDetails","subagents","history","folders","triage","usage","cuaStream","queuedControl","files","chatSpeed","skills"]`
+PHONE_FEATURES :: `["messages","approvals","approvalPreview","ask","stop","sendOnce","models","projects","diffFiles","settle","upload","rowDetail","notes","projectIcons","chatModel","chatPermission","preview","todos","plan","toolDetails","subagents","history","folders","triage","usage","cuaStream","queuedControl","files","chatSpeed","skills","mentions","diffComments"]`
 
 phone_body_limit :: proc(r: ^Phone_Request) -> int {
 	if r.method == .Post && r.seg_count == 2 && r.segs[0] == "api" && r.segs[1] == "upload" do return PHONE_UPLOAD_MAX
@@ -52,6 +52,7 @@ phone_route :: proc(c: ^Phone_Conn, r: ^Phone_Request, res: ^Phone_Response) {
 		case "folders":     if get {phone_folders(r, res); return}
 		case "usage":       if get {phone_usage(res); return}
 		case "skills":      if get {phone_skills(r, res); return}
+		case "mentions":    if get {phone_mentions(r, res); return} // phone_mentions.odin
 		}
 		not_found(r, res)
 		return
@@ -145,6 +146,7 @@ phone_route :: proc(c: ^Phone_Conn, r: ^Phone_Request, res: ^Phone_Response) {
 		case "files":      if get {phone_session_files(r, res, id, surface); return}
 		case "file":       if get {phone_file_get(c, r, res, id, surface); return}
 		case "skills":     if get {phone_session_skills(r, res, id, surface); return}
+		case "mentions":   if get {phone_session_mentions(r, res, id, surface); return}
 		case "messages":   if get && surface == .Chat {phone_messages(r, res, id); return}
 		case "approval", "answer", "stop", "unqueue", "plan", "steer", "edit-queued":
 			if post && surface == .Chat {
@@ -749,7 +751,7 @@ send :: proc(r: ^Phone_Request, res: ^Phone_Response, id: string, surface: Phone
 			type_into(res, id, surface, transmute([]u8)strings.concatenate({"\x1b[200~", text, "\x1b[201~"}, context.temp_allocator), ledger)
 			return
 		}
-		done := phone_chat_submit(id, text, mid, mode, atts)
+		done := phone_chat_submit(id, text, mid, mode, atts, json_obj_str(o, "typed", ""))
 		defer delete(done.out_id)
 		if !done.found {
 			phone_error(res, 404, "no such session")
@@ -767,14 +769,15 @@ send :: proc(r: ^Phone_Request, res: ^Phone_Response, id: string, surface: Phone
 			}
 			text = strings.to_string(sb)
 		}
-		phone_type_text(res, id, text, do_submit, ledger)
+		phone_type_text(res, id, text, do_submit, ledger, json_obj_bool(o, "paste", false))
 		if res.status == 200 && len(mid) > 0 do phone_ok(res, PHONE_ONCE)
 	case: phone_error(res, 400, "a note can't be messaged")
 	}
 }
 
 // Text as a paste, so its line breaks don't submit, then Return.
-phone_type_text :: proc(res: ^Phone_Response, id, text: string, submit: bool, ledger: string) {
+// `whole`: only as one paste. Where the program takes none, each line would be a message of its own.
+phone_type_text :: proc(res: ^Phone_Response, id, text: string, submit: bool, ledger: string, whole := false) {
 	q := Phone_Term_Req{id = id, start = true}
 	if !phone_term_do(&q) {
 		phone_unavailable(res)
@@ -782,6 +785,10 @@ phone_type_text :: proc(res: ^Phone_Response, id, text: string, submit: bool, le
 	}
 	if q.found && len(q.why) > 0 {
 		refused(res, &q)
+		return
+	}
+	if whole && q.found && !q.paste {
+		phone_error(res, 409, "nothing in this terminal takes comments right now")
 		return
 	}
 	t, _ := strings.replace_all(text_lf(text), "\n", "\r", context.temp_allocator)

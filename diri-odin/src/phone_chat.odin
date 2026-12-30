@@ -785,6 +785,7 @@ Phone_Chat_Do :: struct {
 	op:       Phone_Chat_Op,
 	text:     string,
 	msg_id:   string, // Send: the phone's id for it; the same id twice is one message
+	typed:    string, // Send: the person's own words in it, where an "@agent" tags one (phone_mentions.odin)
 	mode:     string,
 	atts:     []string,
 	item:     string, // approval, question or queued message id
@@ -822,6 +823,29 @@ op_run :: proc(d: ^Daemon, sb: ^strings.Builder) {
 	phone_chat_line(d, strings.to_string(sb^))
 }
 
+// The Mac's own op for a message that tags agents (group_chat.odin).
+@(private = "file")
+tag_agents :: proc(d: ^Daemon, th: ^Store_Thread, q: ^Phone_Chat_Do, tags: []Model_Spec, mid: string) {
+	sb := strings.builder_make(context.temp_allocator)
+	strings.write_string(&sb, `{"op":"tag_agent","parent_session_id":`)
+	phone_json_str(&sb, q.tid)
+	fmt.sbprintf(&sb, `,"group_idx":%d`, th.group_idx)
+	op_str(&sb, "model_id", tags[0].id)
+	op_str(&sb, "sender_model_id", "user")
+	op_str(&sb, "prompt", q.text)
+	op_str(&sb, "cwd", th.cwd)
+	op_str(&sb, "msg_id", mid)
+	for list, k in ([2][]string{group_mention_ids(tags), q.atts}) {
+		strings.write_string(&sb, k == 0 ? `,"agents":[` : `,"attachments":[`)
+		for v, i in list {
+			if i > 0 do strings.write_byte(&sb, ',')
+			phone_json_str(&sb, v)
+		}
+		strings.write_byte(&sb, ']')
+	}
+	op_run(d, &sb)
+}
+
 phone_chat_do :: proc(d: ^Daemon, q: ^Phone_Chat_Do) {
 	ti := store_find_thread(&d.state, q.tid)
 	if ti < 0 || d.state.threads[ti].closed_bg do return
@@ -836,6 +860,13 @@ phone_chat_do :: proc(d: ^Daemon, q: ^Phone_Chat_Do) {
 				q.out_id = strings.clone(q.msg_id)
 				return
 			}
+		}
+		if tags := phone_mention_targets(q.typed); len(tags) > 0 {
+			mid := journal_jid_ok(q.msg_id) ? q.msg_id : journal_new_jid(context.temp_allocator)
+			q.out_id = strings.clone(mid)
+			q.done = true
+			tag_agents(d, th, q, tags, mid)
+			break
 		}
 		spec := model_spec_by_id(th.model_id)
 		sb := op_open("send", q.tid)
@@ -1022,8 +1053,8 @@ phone_effort :: proc(th: ^Store_Thread, spec: Model_Spec) -> Effort_Level {
 
 // What one submitted text means: an answer when something is asked, else a message.
 @(private = "file")
-submit :: proc(st: ^Phone_Chat_State, q: ^Phone_Chat_Snap, text_in, msg_id, mode: string, atts: []string, keys: []string) -> Phone_Chat_Do {
-	do_ := Phone_Chat_Do{tid = st.id, op = .Send, text = strings.clone(text_in, context.temp_allocator), msg_id = msg_id, mode = mode, atts = atts, keys = keys}
+submit :: proc(st: ^Phone_Chat_State, q: ^Phone_Chat_Snap, text_in, msg_id, mode: string, atts: []string, keys: []string, typed := "") -> Phone_Chat_Do {
+	do_ := Phone_Chat_Do{tid = st.id, op = .Send, text = strings.clone(text_in, context.temp_allocator), msg_id = msg_id, mode = mode, atts = atts, keys = keys, typed = typed}
 	text := strings.trim_space(do_.text)
 	if q.fresh || len(atts) > 0 {
 		_ = phone_on_main(&do_, phone_chat_do)
@@ -1107,12 +1138,12 @@ peek :: proc(st: ^Phone_Chat_State, q: ^Phone_Chat_Snap) -> bool {
 }
 
 // A whole message from the phone's composer (/send).
-phone_chat_submit :: proc(id, text, msg_id, mode: string, atts: []string) -> (do_: Phone_Chat_Do) {
+phone_chat_submit :: proc(id, text, msg_id, mode: string, atts: []string, typed := "") -> (do_: Phone_Chat_Do) {
 	st := phone_chat_state(id)
 	sync.mutex_guard(&st.mu)
 	q: Phone_Chat_Snap
 	if !peek(st, &q) do return
-	do_ = submit(st, &q, text, msg_id, mode, atts, nil)
+	do_ = submit(st, &q, text, msg_id, mode, atts, nil, typed)
 	phone_notify(.Chat, id)
 	return
 }

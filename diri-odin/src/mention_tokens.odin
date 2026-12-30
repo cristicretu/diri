@@ -1078,10 +1078,12 @@ mention_files_request :: proc(root: string) {
 }
 
 // List files under root: tracked + untracked-not-ignored via git, else a bounded walk.
-mention_files_list :: proc(root: string, allocator: runtime.Allocator) -> (blob: []u8, paths: [dynamic]string) {
+// `untracked` = false: only what git has in its index, which it answers at once at any size.
+mention_files_list :: proc(root: string, allocator: runtime.Allocator, limit := MENTION_FILES_MAX, untracked := true) -> (blob: []u8, paths: [dynamic]string) {
 	paths = make([dynamic]string, 0, 256, allocator)
 	if git := workspace_find_bin("git"); len(git) > 0 {
 		cmd := []string{git, "-c", "core.fsmonitor=false", "-c", "core.quotePath=false", "ls-files", "-z", "--cached", "--others", "--exclude-standard"}
+		if !untracked do cmd = cmd[:len(cmd) - 2]
 		st, stdout, _, err := proc_exec(os.Process_Desc{working_dir = root, command = cmd}, context.temp_allocator)
 		if err == nil && st.exited && st.exit_code == 0 && len(stdout) > 0 {
 			blob = make([]u8, len(stdout), allocator)
@@ -1094,11 +1096,12 @@ mention_files_list :: proc(root: string, allocator: runtime.Allocator) -> (blob:
 				start = i + 1
 				if len(p) == 0 || strings.index_byte(p, ' ') >= 0 do continue
 				append(&paths, p)
-				if len(paths) >= MENTION_FILES_MAX do break
+				if len(paths) >= limit do break
 			}
 			return
 		}
 	}
+	if !untracked do return
 	// No git: a shallow walk that skips dot folders and build output.
 	sb := strings.builder_make(context.temp_allocator)
 	Dir :: struct { rel: string, depth: int }
