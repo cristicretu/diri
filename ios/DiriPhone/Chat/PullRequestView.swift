@@ -250,11 +250,16 @@ struct PullRequestView: View {
             VStack(alignment: .leading, spacing: 0) {
                 ForEach(open, id: \.self) { check($0) }
                 if !rest.isEmpty {
-                    fold(rest.count == 1 ? "1 passed" : "\(rest.count) passed", open: showsPassed) { showsPassed.toggle() }
+                    fold(Self.settled(rest), open: showsPassed) { showsPassed.toggle() }
                     if showsPassed { ForEach(rest, id: \.self) { check($0) } }
                 }
             }
         }
+    }
+
+    static func settled(_ checks: [PullRequest.Check]) -> String {
+        let skipped = checks.count { $0.state == "skipped" }, passed = checks.count - skipped
+        return [passed > 0 ? "\(passed) passed" : nil, skipped > 0 ? "\(skipped) skipped" : nil].compactMap(\.self).joined(separator: ", ")
     }
 
     private func check(_ check: PullRequest.Check) -> some View {

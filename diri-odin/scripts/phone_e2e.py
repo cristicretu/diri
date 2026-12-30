@@ -1085,7 +1085,7 @@ def t_ship(env):
     sid = env.spawn(kind="claude-code", prompt="hello", cwd=tree)["id"]
     at = "/api/session/%s/" % sid
     s = p("GET", at + "git")
-    assert s["actions"] == ["commit"] and s["branch"] == "feat/retry" and s["dirty"] == 2, s
+    assert s["actions"] == ["commit"] and s["branch"] == "feat/retry" and s["dirty"] == 2 and s["remote"] is True, s
     req = {"id": "ship-0001", "branch": s["branch"], "head": s["head"], "staged": False, "message": "Retry a dropped connection", "push": True}
     # Two taps on the wire at once, and one after: one commit, pushed once, main left alone.
     got = []
