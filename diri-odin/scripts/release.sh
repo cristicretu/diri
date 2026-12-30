@@ -115,6 +115,7 @@ release_json() { gh release view "$1" --repo "${REPO}" --json "$2" -q "$3" 2>/de
 # --- 1. Checks ---------------------------------------------------------------------------------
 
 gh auth status >/dev/null 2>&1 || fail "gh is not signed in (gh auth login)"
+export GH_TOKEN="${GH_TOKEN:-$(gh auth token)}" # the checks below also ask GitHub without gh: 60 an hour otherwise
 
 desktop_published() {
     gh release download odin-latest --repo "${REPO}" -p odin-release.json -O - 2>/dev/null \
