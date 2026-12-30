@@ -24,6 +24,8 @@ final class SidebarController: UIViewController, UICollectionViewDelegate {
     private let follower = Follower()
     private var state = SidebarOutline.State()
     private var items: [String: SidebarOutline.Item] = [:]
+    /// What each row was last asked to show.
+    private var faces: [String: Face] = [:]
     private var order: [String] = []
     private var clock: Timer?
     private var flatHeight: CGFloat = 0
@@ -35,6 +37,23 @@ final class SidebarController: UIViewController, UICollectionViewDelegate {
     private let gear = OdinButton(.settings, 15, label: "Settings")
 
     private static let closedKey = "sidebar.closedProjects"
+    /// Everything a row draws, so a change elsewhere leaves it alone. `configure`
+    /// reads nothing else of the model.
+    private struct Face: Equatable {
+        var item: SidebarOutline.Item
+        var height: CGFloat
+        var title = ""
+        var mark: UIImage?
+        var tint: UIColor?
+        var project = ""
+        var look = ProjectLook.letter
+        var chosen = false
+        /// The New row's filter is on.
+        var filtered = false
+        /// The Mac can answer the button at the end of the row.
+        var button = false
+    }
+
     /// Between the chats with no project and the pinned ones, as on the Mac.
     private static let groupGap: CGFloat = 6
 
@@ -62,8 +81,8 @@ final class SidebarController: UIViewController, UICollectionViewDelegate {
         list.refreshControl = refresh
 
         let registration = UICollectionView.CellRegistration<SidebarCell, String> { [weak self] cell, _, key in
-            guard let self, let item = items[key] else { return }
-            configure(cell, item)
+            guard let self, let face = faces[key] else { return }
+            configure(cell, face)
         }
         source = .init(collectionView: list) { list, path, key in
             list.dequeueConfiguredReusableCell(using: registration, for: path, item: key)
@@ -118,20 +137,23 @@ final class SidebarController: UIViewController, UICollectionViewDelegate {
     private func reload() {
         state.selected = model.selectedSessionID
         state.projectOrder = model.projectOrder
-        _ = model.liveFeatures
         let built = SidebarOutline.build(model.sessions, projects: model.projects, state: state)
-        let before = items
+        let before = faces, drawn = order
         items = Dictionary(built.map { ($0.key, $0) }, uniquingKeysWith: { first, _ in first })
         var seen: Set<String> = []
         order = built.map(\.key).filter { seen.insert($0).inserted }
 
-        var snapshot = NSDiffableDataSourceSnapshot<Int, String>()
-        snapshot.appendSections([0])
-        snapshot.appendItems(order)
-        // Titles and selection live on the session, so every kept row is
-        // refreshed; a row that is on screen costs microseconds.
-        snapshot.reconfigureItems(order.filter { before[$0] != nil })
-        source.apply(snapshot, animatingDifferences: !before.isEmpty && view.window != nil)
+        faces = items.reduce(into: [:]) { $0[$1.key] = face($1.key, $1.value) }
+        // Titles and selection live on the session, so a kept row can change
+        // without moving; most changes touch one row, or none that is listed.
+        let changed = order.filter { key in before[key].map { $0 != faces[key] } ?? false }
+        if order != drawn || !changed.isEmpty {
+            var snapshot = NSDiffableDataSourceSnapshot<Int, String>()
+            snapshot.appendSections([0])
+            snapshot.appendItems(order)
+            snapshot.reconfigureItems(changed)
+            source.apply(snapshot, animatingDifferences: !before.isEmpty && view.window != nil)
+        }
 
         switch model.connection {
         case let .online(host): computer.text = host; computer.textColor = Odin.Ink.secondary
@@ -178,15 +200,39 @@ final class SidebarController: UIViewController, UICollectionViewDelegate {
         return UICollectionViewCompositionalLayout.list(using: config)
     }
 
-    private func configure(_ cell: SidebarCell, _ item: SidebarOutline.Item) {
-        cell.fixedHeight = height(item.key)
+    private func face(_ key: String, _ item: SidebarOutline.Item) -> Face {
+        var face = Face(item: item, height: height(key))
+        switch item {
+        case .search: face.button = model.liveFeatures.contains("history")
+        case .new:
+            face.button = model.liveFeatures.contains("schedules")
+            face.filtered = state.scope != nil
+        case let .folder(folder): face.look = model.look(of: folder.id)
+        case let .session(entry):
+            guard let session = model.session(entry.id) else { break }
+            face.title = session.displayTitle
+            face.chosen = entry.id == model.selectedSessionID
+            if entry.settled {
+                face.project = model.project(of: session)
+                face.look = model.look(of: session.projectID)
+            } else {
+                (face.mark, face.tint) = session.mark(15)
+            }
+        default: break
+        }
+        return face
+    }
+
+    private func configure(_ cell: SidebarCell, _ face: Face) {
+        let item = face.item
+        cell.fixedHeight = face.height
         let row = cell.row
         row.reset(keepsFilter: item == .new, keepsHistory: item == .search)
         switch item {
         case .search:
             row.lead(OdinIcon.search.image(15), Odin.Ink.muted)
             row.title.text = "Search…"
-            if model.liveFeatures.contains("history") {
+            if face.button {
                 row.history { [weak self] in self?.onOpen(.history) }
             } else {
                 row.clearHistory()
@@ -195,11 +241,11 @@ final class SidebarController: UIViewController, UICollectionViewDelegate {
         case .new:
             row.lead(OdinIcon.plus.image(15), Odin.Ink.muted)
             row.title.text = "New"
-            row.filter(active: state.scope != nil) { [weak self] in self?.scopeMenu() ?? UIMenu() }
-            row.schedules(model.liveFeatures.contains("schedules") ? { [weak self] in self?.onOpen(.schedules) } : nil)
+            row.filter(active: face.filtered) { [weak self] in self?.scopeMenu() ?? UIMenu() }
+            row.schedules(face.button ? { [weak self] in self?.onOpen(.schedules) } : nil)
         case let .folder(folder):
             row.top = cell.fixedHeight - Odin.pt(34)
-            row.tile(folder.name, model.look(of: folder.id))
+            row.tile(folder.name, face.look)
             row.title.text = folder.name
             row.title.font = Odin.font(Odin.row, .medium)
             row.title.alpha = 0.92
@@ -209,24 +255,21 @@ final class SidebarController: UIViewController, UICollectionViewDelegate {
             row.accessibilityIdentifier = "project-" + folder.id
             row.accessibilityValue = folder.open ? "Open" : "Closed"
         case let .session(entry):
-            guard let session = model.session(entry.id) else { return }
-            let chosen = entry.id == model.selectedSessionID
             row.depth = entry.depth
             if entry.startsGroup { row.top = Odin.pt(Self.groupGap) }
             if entry.settled {
-                row.tile(model.project(of: session), model.look(of: session.projectID))
+                row.tile(face.project, face.look)
                 row.icon.alpha = 0.45
                 row.tileView.alpha = 0.45
             } else {
-                let mark = session.mark(15)
-                row.lead(mark.image, mark.tint)
+                if let mark = face.mark, let tint = face.tint { row.lead(mark, tint) }
                 if entry.snoozed { row.icon.alpha = 0.55 }
             }
-            row.title.text = session.displayTitle
-            row.title.textColor = chosen || entry.news ? Odin.Ink.text : (entry.settled || entry.snoozed) ? Odin.Ink.muted : Odin.Ink.secondary
+            row.title.text = face.title
+            row.title.textColor = face.chosen || entry.news ? Odin.Ink.text : (entry.settled || entry.snoozed) ? Odin.Ink.muted : Odin.Ink.secondary
             row.trailing(entry.trailing)
-            row.selected = chosen
-            row.faded = entry.trailing == .working && !chosen
+            row.selected = face.chosen
+            row.faded = entry.trailing == .working && !face.chosen
             row.accessibilityIdentifier = "session-row-" + entry.id
         case let .more(_, hidden):
             row.title.text = hidden > 0 ? "Show \(hidden) more" : "Show less"

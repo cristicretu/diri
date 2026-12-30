@@ -82,14 +82,24 @@ enum SidebarOutline {
 
     static func build(_ sessions: [SessionRecord], projects: [String: Project], state: State, now: Date = .now) -> [Item] {
         var items: [Item] = [.search, .new]
-        let visible = sessions.filter { !$0.isAuxiliaryTerminal && (state.scope == nil || projectID($0) == state.scope) }
         let nowMs = now.timeIntervalSince1970 * 1000
-        let snoozed = visible.filter {
-            $0.settled != true && !$0.isArchived && ($0.snoozedUntil ?? 0) > nowMs
-        }.sorted { ($0.snoozedUntil ?? 0, $0.id) < ($1.snoozedUntil ?? 0, $1.id) }
-        let snoozedIDs = Set(snoozed.map(\.id))
-        let live = visible.filter { $0.settled != true && !$0.isArchived && !snoozedIDs.contains($0.id) }
-        let newest = live.sorted { ($0.updatedAt, $0.id) > ($1.updatedAt, $1.id) }
+        // Places in `sessions`, not copies: a Mac keeps a thousand settled
+        // chats, and this runs on every change of any of them.
+        var liveAt: [Int] = [], snoozedAt: [Int] = [], settledAt: [Int] = []
+        for at in sessions.indices {
+            guard !sessions[at].isAuxiliaryTerminal, state.scope == nil || projectID(sessions[at]) == state.scope else { continue }
+            // Diri 1.0 archives without a `settled` flag: those rows are settled
+            // too, not hidden from both places.
+            if sessions[at].settled == true || sessions[at].isArchived {
+                settledAt.append(at)
+            } else if (sessions[at].snoozedUntil ?? 0) > nowMs {
+                snoozedAt.append(at)
+            } else {
+                liveAt.append(at)
+            }
+        }
+        let snoozed = snoozedAt.map { sessions[$0] }.sorted { ($0.snoozedUntil ?? 0, $0.id) < ($1.snoozedUntil ?? 0, $1.id) }
+        let newest = liveAt.map { sessions[$0] }.sorted { ($0.updatedAt, $0.id) > ($1.updatedAt, $1.id) }
 
         let underPinned = helpersOfPinned(newest)
         let unpinned = newest.filter { !$0.pinned && !underPinned.contains($0.id) }
@@ -123,11 +133,7 @@ enum SidebarOutline {
             if rows.count > threadsShown { items.append(.more(project: project, hidden: all ? 0 : rows.count - shown.count)) }
         }
 
-        // Diri 1.0 archives without a `settled` flag: those rows are settled
-        // too, not hidden from both places.
-        let settled = visible.filter { $0.settled == true || $0.isArchived }
-            .sorted { ($0.archivedAt ?? $0.updatedAt, $0.id) > ($1.archivedAt ?? $1.updatedAt, $1.id) }
-        if !snoozed.isEmpty || !settled.isEmpty {
+        if !snoozed.isEmpty || !settledAt.isEmpty {
             items.append(.gap)
         }
         if !snoozed.isEmpty {
@@ -139,13 +145,16 @@ enum SidebarOutline {
                 }
             }
         }
-        if !settled.isEmpty {
-            items.append(.settled(count: settled.count, open: state.settledOpen))
+        if !settledAt.isEmpty {
+            items.append(.settled(count: settledAt.count, open: state.settledOpen))
             if state.settledOpen {
-                items += settled.prefix(state.settledShown).map { session in
-                    .session(Row(id: session.id, trailing: .age(age(session.archivedAt ?? session.updatedAt, now: now)), news: false, settled: true))
+                let newest = settledAt
+                    .map { (when: sessions[$0].archivedAt ?? sessions[$0].updatedAt, id: sessions[$0].id) }
+                    .sorted { ($0.when, $0.id) > ($1.when, $1.id) }
+                items += newest.prefix(state.settledShown).map {
+                    .session(Row(id: $0.id, trailing: .age(age($0.when, now: now)), news: false, settled: true))
                 }
-                if settled.count > state.settledShown { items.append(.moreSettled) }
+                if settledAt.count > state.settledShown { items.append(.moreSettled) }
             }
         }
         return items
