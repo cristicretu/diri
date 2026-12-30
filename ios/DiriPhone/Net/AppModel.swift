@@ -853,6 +853,26 @@ final class AppModel {
         return record
     }
 
+    /// A Mac's accounts and sign-ins (`AccountsAPI.swift`): the one that owns
+    /// `sessionID`, or the live one.
+    func accountsClient(for sessionID: String? = nil) throws -> DiriClient {
+        guard let client = sessionID.flatMap(client(for:)) ?? liveClient else {
+            throw DiriClient.Failure.daemonUnreachable("No paired computer answered.")
+        }
+        return client
+    }
+
+    /// Opens the terminal an agent's own login runs in.
+    func startSignIn(_ login: AgentLogin, for sessionID: String?) async throws -> SessionRecord {
+        let owner = sessionID.flatMap { sessionOwner[$0] } ?? liveGatewayID
+        let record = try await accountsClient(for: sessionID).startSignIn(login)
+        if let owner {
+            sessionOwner[record.id] = owner
+            await refresh(gateway: owner)
+        }
+        return record
+    }
+
     /// A new note, at once and on this phone: the Mac gets it with its first
     /// words. Diri 1.0 can only make an empty one itself.
     func newNote(folder: String?) async throws -> SessionRecord {

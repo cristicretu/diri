@@ -196,11 +196,11 @@ change_do :: proc(d: ^Daemon, q: ^Change) {
 	}
 	a := accounts_find(s, q.id)
 	if a == nil {
-		q.status, q.why = 404, "that account isn't on your Mac any more"
+		q.status, q.why = 404, "That account isn't on your Mac any more."
 		return
 	}
 	if q.op == "remove" && a.builtin {
-		q.status, q.why = 409, "this is the agent's own login. It can't be removed here"
+		q.status, q.why = 409, "This is the agent's own login. It can't be removed here."
 		return
 	}
 	p := a.provider // `a` doesn't outlive the op
@@ -209,7 +209,7 @@ change_do :: proc(d: ^Daemon, q: ^Change) {
 	phone_json_str(&sb, q.id)
 	strings.write_byte(&sb, '}')
 	phone_chat_line(d, strings.to_string(sb))
-	if q.op == "use" && s.active[p] != q.id do q.status, q.why = 409, "that account isn't signed in"
+	if q.op == "use" && s.active[p] != q.id do q.status, q.why = 409, "That account isn't signed in."
 }
 
 // ── Signing in ───────────────────────────────────────────────────────────────
@@ -234,7 +234,7 @@ signin :: proc(res: ^Phone_Response, o: json.Object) {
 			return
 		}
 		if !agent_installed(p) {
-			phone_error(res, 409, fmt.tprintf("%s isn't installed on your Mac", agent_name(p)))
+			phone_error(res, 409, fmt.tprintf("%s isn't installed on your Mac.", agent_name(p)))
 			return
 		}
 	}
@@ -277,7 +277,7 @@ signin_begin :: proc(d: ^Daemon, q: ^Begin) {
 	if len(q.id) > 0 {
 		a = accounts_find(s, q.id)
 		if a == nil {
-			q.status, q.why = 404, "that account isn't on your Mac any more"
+			q.status, q.why = 404, "That account isn't on your Mac any more."
 			return
 		}
 		x.prov = a.provider
@@ -291,7 +291,7 @@ signin_begin :: proc(d: ^Daemon, q: ^Begin) {
 		if q.add {
 			id, cmd, aok := accounts_add(s, p)
 			if !aok {
-				q.status, q.why = 500, "your Mac couldn't add an account"
+				q.status, q.why = 500, "Your Mac couldn't add an account."
 				return
 			}
 			x.account, x.cmd, x.added = strings.clone(id), strings.clone(phone_signin_line(cmd)), true
@@ -348,9 +348,9 @@ signin_run :: proc(res: ^Phone_Response, session: string) {
 	defer delete(q.cmd)
 	switch {
 	case !reached: phone_unavailable(res)
-	case !q.found: phone_error(res, 409, "this sign-in is over. Start it again")
+	case !q.found: phone_error(res, 409, "This sign-in is over. Start it again.")
 	case len(q.cmd) == 0: phone_ok(res)
-	case !phone_type_when_ready(session, q.cmd): phone_error(res, 409, "the terminal on your Mac didn't start")
+	case !phone_type_when_ready(session, q.cmd): phone_error(res, 409, "The terminal on your Mac didn't start.")
 	case: phone_ok(res)
 	}
 }
@@ -447,7 +447,7 @@ phone_chat_retry :: proc(res: ^Phone_Response, id: string) {
 	switch {
 	case !reached: phone_unavailable(res)
 	case !q.found: phone_error(res, 404, "no such session")
-	case !q.done:  phone_error(res, 409, "there is nothing to try again")
+	case !q.done:  phone_error(res, 409, "There is nothing to try again.")
 	case:          phone_ok(res)
 	}
 }

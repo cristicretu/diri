@@ -47,6 +47,8 @@ final class ChatController: UIViewController, UIScrollViewDelegate {
     private var lastAttention: AttentionLevel?
     private var refused: Set<String> = []
     private var stopping = false
+    /// The failed reply whose agent was signed in to since, here.
+    private var signedInFor: String?
     /// The Mac's models to switch to, `nil` until asked for; `picked` waits for the list to show it.
     private var models: [DiriClient.Model]?
     private var picked: String?
@@ -369,6 +371,7 @@ final class ChatController: UIViewController, UIScrollViewDelegate {
                 })
             }
         }
+        if wanted == nil { wanted = signInCard() }
         if wanted == nil, let plan, !plan.isEmpty {
             wanted = ("plan:\(planLive ? "live" : "ready"):\(plan.count):\(plan.prefix(64))", { [weak self] in
                 PlanCard(
@@ -397,6 +400,32 @@ final class ChatController: UIViewController, UIScrollViewDelegate {
         view.setNeedsLayout()
         card?.view.alpha = 0
         Odin.animate(0.28, { self.card?.view.alpha = 1; old?.alpha = 0; self.view.layoutIfNeeded() }, done: { old?.removeFromSuperview() })
+    }
+
+    /// The last turn failed because its agent is signed out.
+    private func signInCard() -> (key: String, make: () -> CardView)? {
+        guard store.features.contains("accounts"), store.outbox.isEmpty,
+              let last = store.entries.last?.message, let need = last.signIn else { return nil }
+        let done = signedInFor == last.id
+        return ("sign-in:\(last.id):\(done)", { [weak self] in
+            SignInCard(need.name, signedIn: done, onSignIn: { self?.signIn(need, for: last.id) }, onRetry: {
+                self?.attempt { try await $0.accountsClient(for: $1).retry(sessionID: $1) }
+            })
+        })
+    }
+
+    private func signIn(_ need: SignInNeed, for message: String) {
+        let flow = AgentSignIn(.again(agent: need.agent), name: need.name, model: model, near: sessionID)
+        let sheet = SheetHost(rootView: AgentSignInView(flow: flow).environment(model))
+        sheet.modalPresentationStyle = .pageSheet
+        sheet.isModalInPresentation = true // Cancel ends the login on the Mac
+        sheet.onClosed = { [weak self] in
+            flow.settle()
+            guard let self, flow.worked else { return }
+            signedInFor = message
+            sync()
+        }
+        present(sheet, animated: true)
     }
 
     private func presentStepDetail(_ step: ChatMessage.Step) {
