@@ -5,6 +5,7 @@ import "core:os"
 import "core:slice"
 import "core:strconv"
 import "core:strings"
+import "core:time"
 
 // Files, media and outputs for a session: lets the phone play videos (with HTTP Range), render
 // local HTML pages with their assets, zoom images, view PDFs and inspect code/text outputs.
@@ -350,6 +351,8 @@ phone_send_file :: proc(c: ^Phone_Conn, r: ^Phone_Request, res: ^Phone_Response,
 	extra := strings.builder_make(context.temp_allocator)
 	strings.write_string(&extra, "Accept-Ranges: bytes\r\n")
 	fmt.sbprintf(&extra, "X-Diri-File-Kind: %s\r\nX-Diri-File-Size: %d\r\n", kind, total)
+	// An agent often writes a new video over the old one: this is how the phone tells them apart.
+	fmt.sbprintf(&extra, "ETag: \"%x-%x\"\r\n", time.to_unix_nanoseconds(fi.modification_time), total)
 	if has_range {
 		fmt.sbprintf(&extra, "Content-Range: bytes %d-%d/%d\r\n", start, end, total)
 	}

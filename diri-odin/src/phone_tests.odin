@@ -1244,6 +1244,35 @@ test_phone_files_media_and_range :: proc(t: ^testing.T) {
 	testing.expect_value(t, ires.status, 200)
 	testing.expect(t, strings.contains(string(ires.body[:]), `"kind":"video"`))
 	testing.expect(t, strings.contains(string(ires.body[:]), `"size":32`))
+
+	// 6. A video written over the old one, as long as it, has another ETag; the same file keeps its own.
+	etag :: proc(extra: string) -> string {
+		at := strings.index(extra, "ETag: ")
+		return at < 0 ? "" : extra[at:][:strings.index(extra[at:], "\r\n")]
+	}
+	demo := fmt.tprintf("%s/out/demo.mp4", dir)
+	probe :: proc() -> Phone_Response {return phone_test_dispatch("GET", "/api/session/t-fl/file?path=out/demo.mp4", "", "Range: bytes=0-0\r\n")}
+	one := probe()
+	defer delete(one.body)
+	testing.expect_value(t, one.status, 206)
+	testing.expect(t, len(etag(one.extra)) > 0, one.extra)
+	same := probe()
+	defer delete(same.body)
+	testing.expect_value(t, etag(same.extra), etag(one.extra))
+	bytes, rerr := os.read_entire_file(demo, context.temp_allocator)
+	testing.expect(t, rerr == nil)
+	time.sleep(5 * time.Millisecond)
+	testing.expect(t, os.write_entire_file(demo, bytes) == nil)
+	two := probe()
+	defer delete(two.body)
+	testing.expect(t, etag(two.extra) != etag(one.extra), two.extra)
+
+	// Asking works for a file too large to answer in one piece.
+	testing.expect(t, os.write_entire_file(demo, make([]u8, int(PHONE_FILE_INLINE_MAX) + 1, context.temp_allocator)) == nil)
+	big := probe()
+	defer delete(big.body)
+	testing.expect_value(t, big.status, 206)
+	testing.expect_value(t, len(big.body), 1)
 }
 
 // A bare name in a reply is looked for in the folders the chat names with it, not only in the chat's own.

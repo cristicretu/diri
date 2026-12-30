@@ -964,6 +964,7 @@ final class MediaBlockView: UIView, Sized {
     private var mediaURL = ""
     private var isVideo = false
     private var loadTask: Task<Void, Never>?
+    private var load: (@MainActor () async -> Void)?
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -1002,6 +1003,7 @@ final class MediaBlockView: UIView, Sized {
         addSubview(frameBox)
         for v in [imageView, fallbackLabel, playBadge, durationLabel] as [UIView] { frameBox.addSubview(v) }
         addSubview(captionLabel)
+        NotificationCenter.default.addObserver(self, selector: #selector(thumbChanged), name: SessionMediaCache.thumbChanged, object: nil)
     }
 
     @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
@@ -1036,15 +1038,26 @@ final class MediaBlockView: UIView, Sized {
         fallbackLabel.text = (url as NSString).lastPathComponent
         fallbackLabel.isHidden = false
 
-        if let cached = SessionMediaCache.shared.cachedThumb(for: key) {
-            apply(cached)
-            return
-        }
-        loadTask = Task { [weak self] in
+        if let cached = SessionMediaCache.shared.cachedThumb(for: key) { apply(cached) }
+        load = { [weak self] in
             let thumb = await SessionMediaCache.shared.thumb(client: client, sessionID: sessionID, url: url, isVideo: isVideo)
             guard let self, self.currentKey == key, !Task.isCancelled else { return }
-            if let thumb { self.apply(thumb) }
+            if let thumb, thumb.image !== self.imageView.image { self.apply(thumb) }
         }
+        reload()
+    }
+
+    /// Looks whether the Mac has a newer picture; the one shown stays until it's here.
+    private func reload() {
+        guard let load else { return }
+        loadTask?.cancel()
+        loadTask = Task { await load() }
+    }
+
+    /// Another block showed the same file and found it changed.
+    @objc private func thumbChanged(_ note: Notification) {
+        guard note.object as? String == currentKey, let thumb = SessionMediaCache.shared.cachedThumb(for: currentKey) else { return }
+        apply(thumb)
     }
 
     private func apply(_ thumb: SessionMediaCache.MediaThumb) {
@@ -1056,12 +1069,15 @@ final class MediaBlockView: UIView, Sized {
             durationLabel.text = String(format: "%d:%02d", secs / 60, secs % 60)
             durationLabel.isHidden = false
             setNeedsLayout()
+        } else {
+            durationLabel.isHidden = true
         }
     }
 
     @objc private func tapped() {
         Haptics.play(.light)
         onOpen?(mediaURL, isVideo)
+        reload() // so closing the preview doesn't show the old picture under it
     }
 
     override func layoutSubviews() {
