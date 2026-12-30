@@ -266,6 +266,35 @@ final class ProseMeasureTests: XCTestCase {
         XCTAssertEqual(try show(wrapped, a).bounds.height, a.parts[0].height(361, wrapped: true), "and back")
     }
 
+    func testStepsHaveLinesOnlyOnceOpen() throws {
+        func shown(_ id: String, _ steps: [String], open: Bool, in turn: AgentTurn) {
+            var message = ChatMessage(id: id, role: "agent", text: "Done.")
+            message.steps = steps.map { ChatMessage.Step(label: $0) }
+            let shape = AgentTurn.Shape(message, blocks: MarkdownBlock.parse(message.text))
+            turn.set(ChatStore.Entry(message: message, blocks: MarkdownBlock.parse(message.text)), shape: shape, session: nil, live: false, open: open)
+            turn.frame = CGRect(x: 0, y: 0, width: 340, height: AgentTurn.height(shape, open: open, 340))
+            turn.layoutIfNeeded()
+        }
+        func lines(_ turn: AgentTurn) -> [String] {
+            views(StepsView.self, in: turn).flatMap { views(UILabel.self, in: $0) }.compactMap(\.text).filter { !$0.isEmpty }
+        }
+        let turn = AgentTurn()
+        shown("m_one", ["Read a", "Read b"], open: false, in: turn)
+        XCTAssertEqual(lines(turn), [])
+        let toggle = try XCTUnwrap(views(OdinButton.self, in: turn).first { $0.accessibilityIdentifier == "turn-steps" })
+        toggle.onTap?()
+        XCTAssertEqual(lines(turn), ["Read a", "Read b"])
+        toggle.onTap?()
+        shown("m_one", ["Read a", "Read b", "Run c"], open: false, in: turn)
+        XCTAssertEqual(lines(turn), ["Read a", "Read b", "Run c"], "still folding away")
+        shown("m_two", ["Edit d"], open: false, in: turn)
+        XCTAssertEqual(lines(turn), [], "nothing of the turn before")
+        toggle.onTap?()
+        XCTAssertEqual(lines(turn), ["Edit d"])
+        shown("m_three", ["Run e", "Run f"], open: true, in: turn)
+        XCTAssertEqual(lines(turn), ["Run e", "Run f"])
+    }
+
     func testShortCodeDoesNotOfferWrap() throws {
         for (id, draft) in [("m_short", "```sh\npnpm test\n```"), ("m_fits", "```sh\npnpm install\n\npnpm test\npnpm build\n```")] {
             let shape = AgentTurn.Shape(try message(id, draft), blocks: MarkdownBlock.parse(draft))

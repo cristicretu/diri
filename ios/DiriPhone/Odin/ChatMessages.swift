@@ -531,6 +531,8 @@ final class AgentTurn: TurnView {
     }
 
     func set(_ entry: ChatStore.Entry, shape: Shape, session: SessionRecord?, live: Bool, open: Bool) {
+        // Steps just closed may still be folding away, so they keep their lines.
+        let folding = message?.id == entry.id && steps.hasLines
         message = entry.message
         let running = live && entry.message.isStreaming
         activity = running ? session?.activity : nil
@@ -542,7 +544,7 @@ final class AgentTurn: TurnView {
             mark.tintColor = image.tint
         }
         self.open = open
-        steps.set(entry.message.steps ?? [], live: running)
+        steps.set(entry.message.steps ?? [], live: running, shown: open || folding)
         describe()
         clock?.invalidate()
         clock = nil
@@ -637,6 +639,8 @@ final class AgentTurn: TurnView {
         guard message?.steps?.isEmpty == false else { return }
         Haptics.play(.pick)
         open.toggle()
+        // In place before the turn unfolds over them.
+        if open { UIView.performWithoutAnimation { steps.show() } }
         describe()
         onToggle(open)
     }
@@ -777,10 +781,27 @@ final class StepsView: UIView {
     private var rowHeight: CGFloat { StepsView.rowHeight }
     private var limit: CGFloat { StepsView.limit }
 
-    func set(_ steps: [ChatMessage.Step], live: Bool) {
-        guard steps != items || live != self.live else { return }
+    var hasLines: Bool { !rows.isEmpty }
+
+    /// Lines are made only for steps that are open: most turns are read with
+    /// theirs closed, and six views a step is most of what a turn is made of.
+    func set(_ steps: [ChatMessage.Step], live: Bool, shown: Bool) {
+        guard steps != items || live != self.live || (shown ? rows.count != steps.count : hasLines) else { return }
         items = steps
         self.live = live
+        fill(shown ? steps : [])
+        setNeedsLayout()
+    }
+
+    /// The reader opens the steps.
+    func show() {
+        guard rows.count != items.count else { return }
+        fill(items)
+        setNeedsLayout()
+        layoutIfNeeded()
+    }
+
+    private func fill(_ steps: [ChatMessage.Step]) {
         while rows.count < steps.count {
             let button = OdinButton()
             button.radius = Odin.pt(6)
@@ -878,7 +899,6 @@ final class StepsView: UIView {
             row.button.accessibilityIdentifier = inspectable ? "step-detail-\(index)" : nil
             row.button.onTap = inspectable ? { [weak self] in self?.onSelect(step) } : {}
         }
-        setNeedsLayout()
     }
 
     static func height(count: Int) -> CGFloat { min(limit, CGFloat(count) * rowHeight) }
