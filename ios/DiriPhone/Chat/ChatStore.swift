@@ -30,6 +30,10 @@ final class ChatStore {
         var state: State
         /// Messages here with the same words that are not this one.
         var others: Set<String>? = nil
+        /// Its comments on the changes, which end `text`.
+        var comments: [DiffComment]? = nil
+        /// What was typed, without what it quotes: only there is an agent tagged with "@".
+        var typed: String? = nil
 
         var sendMode: SendMode { steer ? .steer : .queue }
     }
@@ -47,13 +51,19 @@ final class ChatStore {
     var draft = "" { didSet { if draft != oldValue { keep() } } }
     /// What the draft quotes, above its words.
     var quotes: [ChatQuote] = [] { didSet { if quotes != oldValue { keep() } } }
+    /// Comments on the session's changes. They go with the next message, after its words.
+    var comments: [DiffComment] = [] { didSet { if comments != oldValue { keep() } } }
     /// How far someone got with the agent's questions, while the chat is away.
     @ObservationIgnored var question: (ask: String, progress: QuestionCard.Progress)?
 
     /// A note or an answer on its way to the Mac. It goes back into the field
     /// if it doesn't get there, or if the app was closed meanwhile.
     private var held: [Held] = [] { didSet { if held != oldValue { keep() } } }
-    struct Held: Codable, Equatable { let id: UUID; let words: String }
+    struct Held: Codable, Equatable {
+        let id: UUID
+        let words: String
+        var comments: [DiffComment]?
+    }
     private var gateway: String?
 
     private let model: AppModel
@@ -66,7 +76,10 @@ final class ChatStore {
         self.model = model
         self.saved = saved
         if let kept = Unsent.all(saved)[sessionID] { // property observers are quiet in here
-            (quotes, draft) = kept.held.map(\.words).reversed().reduce((kept.quotes ?? [], kept.draft)) { Self.returned($1, to: $0) }
+            let written = kept.held.reversed().reduce(Written(quotes: kept.quotes ?? [], words: kept.draft, comments: kept.comments ?? [])) {
+                Self.returned($1.words, $1.comments, to: $0)
+            }
+            (quotes, draft, comments) = (written.quotes, written.words, written.comments)
             gateway = kept.gateway
             outbox = kept.outbox
             for index in outbox.indices where outbox[index].state == .sending { outbox[index].state = .waiting }
@@ -83,6 +96,7 @@ final class ChatStore {
         static let key = "chat.unsent"
         var draft = ""
         var quotes: [ChatQuote]?
+        var comments: [DiffComment]?
         var held: [Held] = []
         var outbox: [Outgoing] = []
         var gateway: String?
@@ -103,8 +117,9 @@ final class ChatStore {
         var all = Unsent.all(saved)
         let left = outbox.filter { $0.state != .sent }
         gateway = model.gateway(of: sessionID) ?? gateway
-        all[sessionID] = draft.isEmpty && quotes.isEmpty && held.isEmpty && left.isEmpty ? nil
-            : Unsent(draft: draft, quotes: quotes.isEmpty ? nil : quotes, held: held, outbox: left, gateway: gateway)
+        all[sessionID] = draft.isEmpty && quotes.isEmpty && comments.isEmpty && held.isEmpty && left.isEmpty ? nil
+            : Unsent(draft: draft, quotes: quotes.isEmpty ? nil : quotes, comments: comments.isEmpty ? nil : comments,
+                     held: held, outbox: left, gateway: gateway)
         Unsent.write(all, saved)
     }
 
@@ -112,26 +127,52 @@ final class ChatStore {
         first.isEmpty || second.isEmpty ? first + second : first + "\n" + second
     }
 
-    /// Words that did not arrive go back in front of the draft, and what they
-    /// quoted is quotes again. More quotes than fit stay text.
-    private static func returned(_ words: String, to draft: ([ChatQuote], String)) -> ([ChatQuote], String) {
-        let (quotes, _, typed) = Quotes.split(words)
-        guard quotes.count + draft.0.count <= Quotes.most else { return (draft.0, joined(words, draft.1)) }
-        return (quotes + draft.0, joined(typed, draft.1))
+    /// A message being written.
+    private struct Written {
+        var quotes: [ChatQuote] = []
+        var words = ""
+        var comments: [DiffComment] = []
     }
 
-    /// Takes the field's words, and what they quote, for a note or an answer.
-    func hold(_ words: String) -> UUID {
-        let item = Held(id: UUID(), words: words)
+    /// Words that did not arrive go back in front of the draft, and what they
+    /// quoted is quotes again. More quotes than fit stay text. Comments sent
+    /// with them wait again.
+    private static func returned(_ message: String, _ comments: [DiffComment]?, to draft: Written) -> Written {
+        let comments = comments ?? [], back = Set(comments.map(\.id))
+        let words = comments.isEmpty ? message : DiffComments.split(message).words
+        let waiting = comments + draft.comments.filter { !back.contains($0.id) }
+        let (quotes, _, typed) = Quotes.split(words)
+        guard quotes.count + draft.quotes.count <= Quotes.most else {
+            return Written(quotes: draft.quotes, words: joined(words, draft.words), comments: waiting)
+        }
+        return Written(quotes: quotes + draft.quotes, words: joined(typed, draft.words), comments: waiting)
+    }
+
+    private func putBack(_ message: String, _ comments: [DiffComment]?) {
+        let written = Self.returned(message, comments, to: Written(quotes: quotes, words: draft, comments: self.comments))
+        (quotes, draft, self.comments) = (written.quotes, written.words, written.comments)
+    }
+
+    /// Takes the field's words, what they quote and the comments that end
+    /// them, for a note or an answer.
+    func hold(_ words: String, comments sent: [DiffComment] = []) -> UUID {
+        let item = Held(id: UUID(), words: words, comments: sent.isEmpty ? nil : sent)
         held.append(item)
         draft = ""
         quotes = []
+        drop(sent)
         return item.id
+    }
+
+    /// These comments are on their way.
+    func drop(_ sent: [DiffComment]) {
+        let ids = Set(sent.map(\.id))
+        comments.removeAll { ids.contains($0.id) }
     }
 
     func release(_ id: UUID, arrived: Bool) {
         guard let item = held.first(where: { $0.id == id }) else { return }
-        if !arrived { (quotes, draft) = Self.returned(item.words, to: (quotes, draft)) }
+        if !arrived { putBack(item.words, item.comments) }
         held.removeAll { $0.id == id }
     }
 
@@ -296,17 +337,21 @@ final class ChatStore {
     }
 
     func send(attachments: [String] = [], mode: SendMode = .queue) {
-        let text = Quotes.compose(quotes, draft, attachments: !attachments.isEmpty)
+        let text = DiffComments.compose(Quotes.compose(quotes, draft, attachments: !attachments.isEmpty), comments)
         guard !text.isEmpty || !attachments.isEmpty else { return }
+        let sent = comments, typed = draft
         draft = ""
         quotes = []
+        comments = []
         let item = Outgoing(
             id: UUID().uuidString,
             text: text,
             attachments: attachments,
             steer: mode == .steer,
             state: .sending,
-            others: same(text)
+            others: same(text),
+            comments: sent.isEmpty ? nil : sent,
+            typed: features.contains("mentions") && typed.contains("@") ? typed : nil
         )
         outbox.append(item)
         Task { await deliver(item.id) }
@@ -342,7 +387,8 @@ final class ChatStore {
             }
             do {
                 try await client.sendMessage(
-                    outbox[index].text, to: sessionID, id: id, mode: outbox[index].sendMode, attachments: outbox[index].attachments
+                    outbox[index].text, to: sessionID, id: id, mode: outbox[index].sendMode, attachments: outbox[index].attachments,
+                    typed: outbox[index].typed
                 )
                 guard let index = outbox.firstIndex(where: { $0.id == id }) else { return }
                 outbox[index].state = .sent
@@ -372,7 +418,8 @@ final class ChatStore {
     func discard(_ id: String) {
         guard let item = outbox.first(where: { $0.id == id }) else { return }
         outbox.removeAll { $0.id == id }
-        if draft.isEmpty, quotes.isEmpty { (quotes, draft) = Self.returned(item.text, to: ([], "")) }
+        // A draft written since then stays as it is, but comments always wait again.
+        putBack(draft.isEmpty && quotes.isEmpty ? item.text : "", item.comments)
     }
 }
 

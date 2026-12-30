@@ -72,7 +72,12 @@ struct ChangesView: View {
     }
 
     let sessionID: String
+    /// The comment to go on with, when one was tapped in the message box.
+    var comment: UUID?
+    /// Leaves for the message box.
+    var onWrite: () -> Void = {}
     @Environment(AppModel.self) private var model
+    @State private var review: DiffReview?
     @Environment(\.dismiss) private var dismiss
     @State private var tab: Tab = .changes
     @State private var supportsFiles = false
@@ -151,6 +156,7 @@ struct ChangesView: View {
     private var changesBody: some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 0, pinnedViews: .sectionHeaders) {
+                if let review { LostComments(review: review, comments: review.unlisted) }
                 ForEach(files ?? []) { file in
                     Section {
                         if open.contains(file.path) { content(file) }
@@ -158,6 +164,7 @@ struct ChangesView: View {
                 }
             }
         }
+        .commenting(review, onWrite: onWrite)
         .overlay {
             if let problem {
                 Text("Can’t load the changes. \(problem)")
@@ -329,6 +336,7 @@ struct ChangesView: View {
 
     @ViewBuilder
     private func content(_ file: FileChange) -> some View {
+        if let review { LostComments(review: review, comments: review.lost(in: file.path)) }
         if file.binary == true {
             if supportsFiles, file.status != "deleted" {
                 Button {
@@ -351,7 +359,7 @@ struct ChangesView: View {
                 Text("Not a text file").font(.subheadline).foregroundStyle(Tokens.Ink.tertiary).padding(16)
             }
         } else if let lines = patches[file.path] {
-            ForEach(Array(lines.enumerated()), id: \.offset) { _, line in DiffLineView(line: line) }
+            DiffRows(path: file.path, lines: lines, review: review)
         } else {
             ProgressView().frame(maxWidth: .infinity).padding(24)
         }
@@ -379,7 +387,13 @@ struct ChangesView: View {
             // Open what fits a glance; a big change starts as its file list.
             let list = files ?? []
             if list.reduce(0, { $0 + $1.added + $1.removed }) <= 400 { open = Set(list.map(\.path)) }
+            if features.contains("diffComments"), let session = model.session(sessionID), DiffReview.isFor(session) {
+                let review = DiffReview(ChatRegistry.shared.store(for: sessionID, model: model))
+                open.formUnion(review.listed(list))
+                self.review = review
+            }
             for file in list where open.contains(file.path) { await loadPatch(file) }
+            if let comment { review?.edit(comment) }
         } catch {
             problem = error.localizedDescription
         }
@@ -397,7 +411,9 @@ struct ChangesView: View {
     private func loadPatch(_ file: FileChange) async {
         guard patches[file.path] == nil, file.binary != true, let client = model.client(for: sessionID) else { return }
         if let patch = try? await client.patch(sessionID: sessionID, path: file.path, oldPath: file.oldPath) {
-            patches[file.path] = DiffLine.parse(patch)
+            let lines = DiffLine.parse(patch)
+            patches[file.path] = lines
+            review?.show(lines, of: file.path)
         }
     }
 }

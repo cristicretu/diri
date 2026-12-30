@@ -377,6 +377,7 @@ final class ShellController: UIViewController, UIGestureRecognizerDelegate {
             } else {
                 let chat = ChatController(sessionID: id, model: model)
                 // A 1.0 session with no readable conversation is its terminal.
+                chat.onComment = { [weak self] in self?.showChanges(at: $0) }
                 chat.onTerminalOnly = { [weak self] in self?.replaceWithTerminal(id) }
                 controller = chat
             }
@@ -390,7 +391,8 @@ final class ShellController: UIViewController, UIGestureRecognizerDelegate {
     }
 
     private func terminalScreen(_ id: String) -> UIViewController {
-        let host = UIHostingController(rootView: SessionScreen(sessionID: id, onCommand: { [weak self] in self?.command($0) })
+        let host = UIHostingController(rootView: SessionScreen(sessionID: id, onCommand: { [weak self] in self?.command($0) },
+                                                                onComment: { [weak self] in self?.showChanges(at: $0) })
             .environment(model))
         host.view.backgroundColor = Odin.Ink.surface1
         return host
@@ -496,9 +498,12 @@ final class ShellController: UIViewController, UIGestureRecognizerDelegate {
         present(viewer, animated: true)
     }
 
-    private func showChanges() {
+    /// The changes, at a comment to go on with when one was tapped.
+    private func showChanges(at comment: DiffComment? = nil) {
         guard let id = model.selectedSessionID else { return }
-        let changes = SheetHost(rootView: ChangesView(sessionID: id).environment(model))
+        let changes = SheetHost(rootView: ChangesView(sessionID: id, comment: comment?.id, onWrite: { [weak self] in
+            self?.dismiss(animated: true) { (self?.content as? ChatController)?.write() }
+        }).environment(model))
         changes.onClosed = { [weak self] in self?.takeKeys() }
         present(changes, animated: true)
     }

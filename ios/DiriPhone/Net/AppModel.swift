@@ -820,8 +820,8 @@ final class AppModel {
         return try await client.mentions(query, cwd: folder)
     }
 
-    func send(_ text: String, to id: String) async throws {
-        try await requireClient(id).send(text: text, to: id)
+    func send(_ text: String, to id: String, paste: Bool = false) async throws {
+        try await requireClient(id).send(text: text, to: id, paste: paste)
     }
 
     func send(_ key: TerminalKey, to id: String) async throws {

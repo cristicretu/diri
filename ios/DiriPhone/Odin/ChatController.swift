@@ -6,6 +6,8 @@ import UIKit
 @MainActor
 final class ChatController: UIViewController, UIScrollViewDelegate {
     var onTerminalOnly: () -> Void = {}
+    /// A waiting comment on the changes was tapped.
+    var onComment: (DiffComment) -> Void = { _ in }
 
     private let sessionID: String
     private let model: AppModel
@@ -104,6 +106,9 @@ final class ChatController: UIViewController, UIScrollViewDelegate {
         composer.text = store.draft
         composer.quotes = store.quotes
         composer.onQuotes = { [weak self] in self?.store.quotes = $0 }
+        composer.comments = store.comments
+        composer.onComments = { [weak self] in self?.store.comments = $0 }
+        composer.onComment = { [weak self] in self?.onComment($0) }
         composer.onEdit = { [weak self] text in
             guard let self else { return }
             // The card's text is never the chat's draft.
@@ -179,7 +184,7 @@ final class ChatController: UIViewController, UIScrollViewDelegate {
         let session = session
         // Read here so the follower hears about every one of them.
         let entries = store.entries, outbox = store.outbox, phase = store.phase, features = store.features
-        let todos = store.todos, plan = store.plan, quotes = store.quotes
+        let todos = store.todos, plan = store.plan, quotes = store.quotes, comments = store.comments
         if phase == .terminalOnly { onTerminalOnly(); return }
 
         switch phase {
@@ -308,6 +313,7 @@ final class ChatController: UIViewController, UIScrollViewDelegate {
         let text = asking?.progress.holds == true ? asking?.progress.box : nil
         if composer.text != text ?? store.draft { composer.text = text ?? store.draft }
         composer.quotes = quotes
+        composer.comments = comments
         asking?.quotes = quotes
         view.setNeedsLayout()
         if grewAbove {
@@ -597,13 +603,18 @@ final class ChatController: UIViewController, UIScrollViewDelegate {
     // MARK: - Sending
 
     private func send(mode: SendMode) {
-        // Quotes go with whatever is sent, a note or an answer too.
-        let words = Quotes.compose(store.quotes, composer.text)
+        // Quotes and comments go with whatever is sent, a note or an answer too.
+        let comments = store.comments
+        let words = DiffComments.compose(Quotes.compose(store.quotes, composer.text), comments)
         if let approval = session?.approval, !words.isEmpty {
             Haptics.play(.stop)
             let note = Quotes.note(store.quotes, composer.text)
+            // The Mac cuts a long note at its end: comments that don't fit wait for the next message.
+            var fit = DiffComments.fitting(comments, beside: note, in: Quotes.longestNote)
+            if note.isEmpty, fit.isEmpty { fit = Array(comments.prefix(1)) }
+            let said = DiffComments.compose(Quotes.compose(store.quotes, composer.text), fit)
             composer.text = ""
-            attempt(with: words) { try await $0.decide(.deny, approval: approval.id, note: note, sessionID: $1) }
+            attempt(with: said, comments: fit) { try await $0.decide(.deny, approval: approval.id, note: DiffComments.compose(note, fit), sessionID: $1) }
             return
         }
         if let asking, session?.ask != nil, !words.isEmpty {
@@ -611,6 +622,7 @@ final class ChatController: UIViewController, UIScrollViewDelegate {
             guard asking.isUserInteractionEnabled else { return }
             if !asking.progress.holds { store.draft = "" }
             store.quotes = []
+            store.comments = []
             asking.quotes = []
             asking.send(words)
             return
@@ -619,7 +631,7 @@ final class ChatController: UIViewController, UIScrollViewDelegate {
             Haptics.play(.yes)
             composer.text = ""
             let answers = ask.questions.map { (question: $0.question, labels: [String](), text: Optional(words)) }
-            attempt(with: words) { try await $0.answer(ask, answers, sessionID: $1) }
+            attempt(with: words, comments: comments) { try await $0.answer(ask, answers, sessionID: $1) }
             return
         }
         store.draft = composer.text
@@ -750,6 +762,7 @@ final class ChatController: UIViewController, UIScrollViewDelegate {
         asking?.letGo()
         composer.text = store.draft
         composer.quotes = store.quotes
+        composer.comments = store.comments
     }
 
     // MARK: - Quoting
@@ -763,6 +776,9 @@ final class ChatController: UIViewController, UIScrollViewDelegate {
         composer.quotes = quotes
         composer.focus()
     }
+
+    /// Goes on with the message.
+    func write() { composer.focus() }
 
     /// For the whole of a reply.
     private func replyMenu(_ text: String) -> UIMenu? {
@@ -801,7 +817,9 @@ final class ChatController: UIViewController, UIScrollViewDelegate {
     private func editQueued(_ message: ChatMessage) {
         Haptics.play(.light)
         // One line to type in, so the quotes stay out of it, and as they were.
-        let (_, lead, typed) = Quotes.split(message.text)
+        // Comments on the changes, which end it, too.
+        let (words, comments) = DiffComments.split(message.text)
+        let (_, lead, typed) = Quotes.split(words)
         let alert = UIAlertController(title: "Edit queued message", message: nil, preferredStyle: .alert)
         alert.addTextField { field in
             field.text = typed
@@ -811,7 +829,7 @@ final class ChatController: UIViewController, UIScrollViewDelegate {
         alert.addAction(UIAlertAction(title: "Cancel", style: .cancel))
         alert.addAction(UIAlertAction(title: "Save", style: .default) { [weak self, weak alert] _ in
             let words = alert?.textFields?.first?.text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            let updated = [lead, words].filter { !$0.isEmpty }.joined(separator: "\n\n")
+            let updated = [lead, words, comments].filter { !$0.isEmpty }.joined(separator: "\n\n")
             guard !updated.isEmpty, updated != message.text else { return }
             self?.attempt { try await $0.editQueued(message.id, text: updated, sessionID: $1) }
         })
@@ -837,8 +855,8 @@ final class ChatController: UIViewController, UIScrollViewDelegate {
     }
 
     /// `words` typed for it come back into the field if they don't arrive.
-    private func attempt(with words: String = "", _ work: @escaping @MainActor (AppModel, String) async throws -> Void) {
-        let held = words.isEmpty ? nil : store.hold(words)
+    private func attempt(with words: String = "", comments: [DiffComment] = [], _ work: @escaping @MainActor (AppModel, String) async throws -> Void) {
+        let held = words.isEmpty ? nil : store.hold(words, comments: comments)
         Task {
             var arrived = false
             defer { if let held { store.release(held, arrived: arrived) } }

@@ -17,8 +17,8 @@ struct DiffComment: Codable, Equatable, Identifiable, Sendable {
     var before: String?
     var after: String?
     var text: String
-    /// What the lines were compared with, in the Mac's words.
-    var scope: String?
+
+    var isWritten: Bool { !text.allSatisfy(\.isWhitespace) }
 
     /// "client.ts, lines 12–14".
     var place: String { (path as NSString).lastPathComponent + ", " + span }
@@ -41,14 +41,15 @@ enum DiffComments {
     private static let quoted = 6
     /// Kept of a comment's lines, and of one line, in bytes. A minified file is one long line.
     private static let mostLines = 60, longestLine = 400
-    private static let title = "Review comments on the diff"
+    /// The phone shows what is not committed yet, in the Mac's words.
+    private static let title = "Review comments on the diff (Uncommitted, vs HEAD):"
 
     // MARK: - Sending
 
     /// What the agent reads, or nothing.
     static func compose(_ comments: [DiffComment]) -> String {
-        let written = comments.filter { !$0.text.allSatisfy(\.isWhitespace) }
-        guard let last = written.last else { return "" }
+        let written = comments.filter(\.isWritten)
+        guard !written.isEmpty else { return "" }
         let blocks = written.map { comment in
             let numbers = comment.first == comment.last ? "\(comment.first)" : "\(comment.first)-\(comment.last)"
             var block = ["\(comment.path):\(numbers)\(comment.side == .old ? " (old)" : "")"]
@@ -57,7 +58,7 @@ enum DiffComments {
             block.append(comment.text.trimmingCharacters(in: .whitespacesAndNewlines))
             return block.joined(separator: "\n")
         }
-        return (["\(title) (\(last.scope ?? "Uncommitted, vs HEAD")):"] + blocks).joined(separator: "\n\n")
+        return ([title] + blocks).joined(separator: "\n\n")
     }
 
     /// A message with its comments, as the Mac puts them: after what is typed.
@@ -67,16 +68,9 @@ enum DiffComments {
 
     /// A message without its comments, and those as they were sent.
     static func split(_ message: String) -> (words: String, block: String) {
-        var from = message.startIndex, start: String.Index?
-        while let found = message.range(of: title, range: from ..< message.endIndex) {
-            from = found.upperBound
-            guard found.lowerBound == message.startIndex || message[..<found.lowerBound].hasSuffix("\n\n") else { continue }
-            let line = message[found.upperBound...].prefix { $0 != "\n" }
-            guard line == ":" || (line.hasPrefix(" (") && line.hasSuffix("):")), message[line.endIndex...].hasPrefix("\n\n") else { continue }
-            start = found.lowerBound
-        }
-        guard let start else { return (message, "") }
-        return (message[..<start].trimmingCharacters(in: .newlines), String(message[start...]))
+        guard let found = message.range(of: title + "\n\n", options: .backwards),
+              found.lowerBound == message.startIndex || message[..<found.lowerBound].hasSuffix("\n\n") else { return (message, "") }
+        return (message[..<found.lowerBound].trimmingCharacters(in: .newlines), String(message[found.lowerBound...]))
     }
 
     /// As many of the first comments as fit beside `words` in `room` bytes.
