@@ -227,6 +227,16 @@ mcpx_settings_render_main :: proc(out_in: string) -> int {
 	ask(`{"ev":"mcpx_ask","asks":[{"id":"a3","kind":"whatsapp_send","name":"Alex Rivera","to":"message","target":"On my way now — grabbing coffee first, see you in 10.","local":false,"from":"Reply to Alex"}]}`)
 	mr_settle()
 	mr_shot("mcp-ask-whatsapp")
+	ask(`{"ev":"mcpx_ask","asks":[{"id":"a4","kind":"imessage_send","name":"Alex Rivera (iMessage;-;+15550001111)","to":"message","target":"On my way now — grabbing coffee first, see you in 10.","local":false,"from":"Reply to Alex"}]}`)
+	mr_settle()
+	mr_shot("mcp-ask-imessage")
+	ask(`{"ev":"mcpx_ask","asks":[{"id":"a5","kind":"imessage_send","name":"Alex Rivera (iMessage;-;+15550001111)","to":"file","target":"/Users/me/Documents/roadmap.pdf — Q4 milestones","local":false,"from":"Send the roadmap"}]}`)
+	mr_settle()
+	mr_shot("mcp-ask-imessage-file")
+	g_app.skin = .Cobalt_01
+	mr_settle()
+	mr_shot("mcp-ask-imessage-cobalt")
+	g_app.skin = .Default
 	g_app.dark_mode = false
 	mr_settle()
 	mr_shot("mcp-ask-local-light")

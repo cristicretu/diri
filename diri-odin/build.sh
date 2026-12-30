@@ -194,6 +194,9 @@ if command -v go >/dev/null 2>&1; then
     if [[ ! -f build/whatsapp/diri-whatsapp ]] || ! has_archs build/whatsapp/diri-whatsapp || [[ -n "$(find whatsapp -maxdepth 1 \( -name '*.go' -o -name 'go.mod' -o -name 'go.sum' -o -name 'build.sh' \) -newer build/whatsapp/diri-whatsapp 2>/dev/null)" ]]; then
         also whatsapp/build.sh
     fi
+    if [[ ! -f build/imessage/diri-imessage ]] || ! has_archs build/imessage/diri-imessage || [[ -n "$(find imessage -maxdepth 1 \( -name '*.go' -o -name 'go.mod' -o -name 'go.sum' -o -name 'build.sh' \) -newer build/imessage/diri-imessage 2>/dev/null)" ]]; then
+        also imessage/build.sh
+    fi
 fi
 
 # One executable per kind of Mac, its symbols taken out, then joined.
@@ -240,6 +243,10 @@ if [[ "${build_app}" -eq 1 ]]; then
     rm -rf "${app_dir}/Contents/Resources/whatsapp"
     if [[ -d "build/whatsapp" ]]; then
         cp -R build/whatsapp "${app_dir}/Contents/Resources/whatsapp"
+    fi
+    rm -rf "${app_dir}/Contents/Resources/imessage"
+    if [[ -d "build/imessage" ]]; then
+        cp -R build/imessage "${app_dir}/Contents/Resources/imessage"
     fi
     # The way back, in the build that takes Diri 1.0's place (docs/cutover.md, "Going back").
     rm -f "${app_dir}/Contents/Resources/go-back-to-diri-1.sh"

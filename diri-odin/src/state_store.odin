@@ -103,6 +103,7 @@ Outbound_Action :: enum u8 {
 	Github_Comment,
 	Linear_Comment,
 	Whatsapp_Reply,
+	Imessage_Reply,
 }
 
 @(rodata)
@@ -112,6 +113,7 @@ OUTBOUND_ACTION_WIRE := [Outbound_Action]string {
 	.Github_Comment = "github_comment",
 	.Linear_Comment = "linear_comment",
 	.Whatsapp_Reply = "whatsapp_reply",
+	.Imessage_Reply = "imessage_reply",
 }
 
 outbound_action_parse :: proc(s: string) -> Outbound_Action {

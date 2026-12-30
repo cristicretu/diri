@@ -834,6 +834,14 @@ evr_write_source_reply :: proc(d: ^Daemon, s: ^Event_Source, generated_secret :=
 		} else {
 			next = "Source is active via the paired WhatsApp MCP server."
 		}
+	case .iMessage:
+		if _, enabled := imessage_find_enabled_server_id(); !enabled {
+			next = "Add iMessage under Settings > MCP servers and grant Full Disk Access to Diri, then create a route with diri_create_route."
+		} else if !has_route {
+			next = "Create a route with diri_create_route (e.g. event=message.dm or message.group)."
+		} else {
+			next = "Source is active via the local iMessage MCP server."
+		}
 	}
 	strings.write_string(&sb, `,"next":`)
 	json_write_str(&sb, next)
@@ -909,7 +917,7 @@ evr_op_connect :: proc(d: ^Daemon, o: json.Object) -> string {
 		}
 		interval_secs = clamp(json_obj_int(o, "interval_secs", 60), 5, 86400)
 
-	case .Slack, .WhatsApp, .GitHub, .Linear, .Sentry, .Vercel, .Webhook:
+	case .Slack, .WhatsApp, .iMessage, .GitHub, .Linear, .Sentry, .Vercel, .Webhook:
 		// All fields already validated above.
 	}
 

@@ -159,6 +159,7 @@ mcpx_daemon_tick :: proc(d: ^Daemon) {
 	}
 	mcpx_elicit_daemon_tick(d)
 	whatsapp_daemon_tick(d)
+	imessage_daemon_tick(d)
 }
 
 // ── The gateway's key and the tokens agents get ──────────────────────────────
@@ -524,7 +525,7 @@ mcpx_daemon_handle_op :: proc(d: ^Daemon, client_fd: i32, op: string, obj: json.
 				n.callback_port = p.callback_port
 			}
 			apply_fields(&s.cfg, &n, so)
-			if len(n.url) == 0 && len(n.command) == 0 && n.preset != WHATSAPP_PRESET_KEY {
+			if len(n.url) == 0 && len(n.command) == 0 && n.preset != WHATSAPP_PRESET_KEY && n.preset != IMESSAGE_PRESET_KEY {
 				mcpx_server_destroy(&n)
 				sync.mutex_unlock(&s.mu)
 				return true

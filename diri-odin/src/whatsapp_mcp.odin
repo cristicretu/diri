@@ -361,51 +361,14 @@ wa_logout_thread :: proc(job: ^Wa_Logout_Job) {
 
 // ── Permission-mode-aware send gating ────────────────────────────────────────
 
-Wa_Send_Gate :: struct {
-	mu:        sync.Mutex,
-	refs:      int,
-	done:      sync.Sema,
-	resolved:  bool,
-	allowed:   bool,
-	reason:    string, // heap
-	session:   string, // heap
-	recipient: string, // heap
-	action:    string, // "message" | "file" | "reaction"
-	preview:   string, // heap
-}
+Wa_Send_Gate :: Mcpx_Send_Gate
+wa_gate_release :: mcpx_send_gate_release
+wa_gate_finish :: mcpx_send_gate_finish
 
 @(private = "file")
 g_wa_gate_mu: sync.Mutex
 @(private = "file")
 g_wa_gates: [dynamic]^Wa_Send_Gate
-
-wa_gate_release :: proc(g: ^Wa_Send_Gate) {
-	context.allocator = runtime.heap_allocator()
-	sync.mutex_lock(&g.mu)
-	g.refs -= 1
-	dead := g.refs <= 0
-	sync.mutex_unlock(&g.mu)
-	if dead {
-		delete(g.reason)
-		delete(g.session)
-		delete(g.recipient)
-		delete(g.action)
-		delete(g.preview)
-		free(g)
-	}
-}
-
-wa_gate_finish :: proc(g: ^Wa_Send_Gate, allowed: bool, reason := "") {
-	context.allocator = runtime.heap_allocator()
-	sync.mutex_lock(&g.mu)
-	if !g.resolved {
-		g.resolved = true
-		g.allowed = allowed
-		if len(reason) > 0 do replace_str(&g.reason, reason)
-		sync.sema_post(&g.done)
-	}
-	sync.mutex_unlock(&g.mu)
-}
 
 @(private = "file")
 wa_send_preview :: proc(tool: string, args: json.Object, resolved_recipient: string) -> (recipient, action, preview: string) {
@@ -623,7 +586,7 @@ whatsapp_daemon_tick :: proc(d: ^Daemon) {
 			wa_gate_release(g)
 			continue
 		}
-		mcpx_ask_queue_whatsapp_send(d, g)
+		mcpx_ask_queue_send(d, "whatsapp_send", g)
 	}
 
 	// 2. Drain incoming WhatsApp events into the reactive Events engine.

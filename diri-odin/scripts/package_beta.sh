@@ -57,6 +57,7 @@ chmod -R u=rwX,go=rX "${APP}"
 
 bins=("${APP}/Contents/MacOS/diri-odin" "${APP}/Contents/Resources/cua/diri-cua" "${APP}/Contents/Frameworks/Sparkle.framework/Versions/B/Sparkle")
 [[ ! -f "${APP}/Contents/Resources/whatsapp/diri-whatsapp" ]] || bins+=("${APP}/Contents/Resources/whatsapp/diri-whatsapp")
+[[ ! -f "${APP}/Contents/Resources/imessage/diri-imessage" ]] || bins+=("${APP}/Contents/Resources/imessage/diri-imessage")
 for f in "${bins[@]}"; do
     for a in ${ARCHS}; do # one per call: lipo takes the rest for input files
         lipo "${f}" -verify_arch "${a}" || { echo "error: ${f} has no ${a}" >&2; exit 1; }
@@ -85,6 +86,9 @@ for f in "${APP}"/Contents/Resources/host/* "${APP}/Contents/Resources/cua/diri-
 done
 if [[ -f "${APP}/Contents/Resources/whatsapp/diri-whatsapp" ]] && file -b "${APP}/Contents/Resources/whatsapp/diri-whatsapp" | grep -q '^Mach-O'; then
     sign "${APP}/Contents/Resources/whatsapp/diri-whatsapp"
+fi
+if [[ -f "${APP}/Contents/Resources/imessage/diri-imessage" ]] && file -b "${APP}/Contents/Resources/imessage/diri-imessage" | grep -q '^Mach-O'; then
+    sign "${APP}/Contents/Resources/imessage/diri-imessage"
 fi
 sign --entitlements assets/diri.entitlements "${APP}"
 codesign --verify --deep --strict "${APP}"

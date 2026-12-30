@@ -263,6 +263,8 @@ mcpx_up_incoming :: proc(up: ^Mcpx_Up, msg: string, want: i64 = -1, reply_fn: pr
 		mcpx_changed()
 	} else if method == "notifications/diri/whatsapp_event" {
 		if p := mcpx_raw(obj, "params"); len(p) > 0 do whatsapp_enqueue_incoming_event(up.id, p)
+	} else if method == "notifications/diri/imessage_event" {
+		if p := mcpx_raw(obj, "params"); len(p) > 0 do imessage_enqueue_incoming_event(up.id, p)
 	}
 	return false
 }
@@ -775,6 +777,11 @@ stdio_start :: proc(up: ^Mcpx_Up, srv: ^Mcpx_Server) -> (Mcpx_Err, string) {
 		bin, ok := whatsapp_helper_path(context.temp_allocator)
 		if !ok do return .Connect, "WhatsApp helper binary is not installed in this build."
 		append(&cmd, bin, "mcp", "--data-dir", whatsapp_data_dir(base_dir, srv.id, context.temp_allocator), "--events")
+	} else if imessage_is_preset_server(srv) {
+		bin, ok := imessage_helper_path(context.temp_allocator)
+		if !ok do return .Connect, "iMessage helper binary is not installed in this build."
+		append(&cmd, bin, "mcp")
+		if imessage_has_active_events() do append(&cmd, "--emit-events")
 	} else {
 		resolved_cmd: string
 		resolved_cmd, enriched_path = mcpx_stdio_path_and_cmd(srv.command, home, cur_path)
@@ -860,6 +867,9 @@ mcpx_up_stop_idle :: proc(up: ^Mcpx_Up, now: i64) -> i64 {
 	if !local || busy do return local ? MCPX_IDLE_MS : -1
 	if whatsapp_has_active_events() {
 		if srv, ok := mcpx_server_snapshot(up.id); ok && whatsapp_is_preset_server(&srv) do return MCPX_IDLE_MS
+	}
+	if imessage_has_active_events() {
+		if srv, ok := mcpx_server_snapshot(up.id); ok && imessage_is_preset_server(&srv) do return MCPX_IDLE_MS
 	}
 	if due > 0 do return due
 	mcpx_up_reset(up)

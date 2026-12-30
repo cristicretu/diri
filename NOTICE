@@ -203,5 +203,5 @@ modernc.org/sqlite (https://gitlab.com/cznic/sqlite)
 Licensed under the BSD 3-Clause License. The full text is in
 docs/third-party/modernc-sqlite-BSD-3-Clause.txt.
 
-Used by `diri-odin/whatsapp/` for local-only SQLite FTS5 message caching and
-session storage without requiring CGo.
+Used by `diri-odin/whatsapp/` and `diri-odin/imessage/` for local-only SQLite
+access without requiring CGo.

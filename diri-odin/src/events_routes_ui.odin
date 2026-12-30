@@ -74,7 +74,7 @@ evr_can_reply :: proc(sources: []Event_Source, r: ^Event_Route) -> bool {
 	_, kind, has := events_route_source(sources, r.source_name)
 	if !has do return false
 	#partial switch kind {
-	case .Slack, .WhatsApp, .GitHub, .Linear, .Webhook: return true
+	case .Slack, .WhatsApp, .iMessage, .GitHub, .Linear, .Webhook: return true
 	}
 	return false
 }

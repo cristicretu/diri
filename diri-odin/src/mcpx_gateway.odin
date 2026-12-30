@@ -425,7 +425,12 @@ mcpx_rpc :: proc(session, slug, body: string, exposure := "") -> (status: int, r
 			mcpx_record_call(session, id, tool, dterm_now_ms() - t0, false)
 			return 200, rpc_result(idv, tool_text(deny, true))
 		}
-		fwd_params = rewritten
+		ok_im, rewritten_im, deny_im := imessage_gate_tool_call(session, id, tool, targs, rewritten)
+		if !ok_im {
+			mcpx_record_call(session, id, tool, dterm_now_ms() - t0, false)
+			return 200, rpc_result(idv, tool_text(deny_im, true))
+		}
+		fwd_params = rewritten_im
 	}
 	resp, e, d := mcpx_up_request(up, method, fwd_params, session = session)
 	defer delete(resp, runtime.heap_allocator())
@@ -517,7 +522,12 @@ compact_rpc :: proc(session, idv, method: string, po: json.Object, exposure := "
 				mcpx_record_call(session, id, tool, dterm_now_ms() - t0, false)
 				return rpc_result(idv, tool_text(deny, true))
 			}
-			resp, e, d := mcpx_up_request(mcpx_up_for(id), "tools/call", rewritten, session = session)
+			ok_im, rewritten_im, deny_im := imessage_gate_tool_call(session, id, tool, targs, rewritten)
+			if !ok_im {
+				mcpx_record_call(session, id, tool, dterm_now_ms() - t0, false)
+				return rpc_result(idv, tool_text(deny_im, true))
+			}
+			resp, e, d := mcpx_up_request(mcpx_up_for(id), "tools/call", rewritten_im, session = session)
 			defer delete(resp, runtime.heap_allocator())
 			if e != .None {
 				mcpx_record_call(session, id, tool, dterm_now_ms() - t0, false)
