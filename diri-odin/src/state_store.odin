@@ -102,6 +102,7 @@ Outbound_Action :: enum u8 {
 	Slack_Reply,
 	Github_Comment,
 	Linear_Comment,
+	Whatsapp_Reply,
 }
 
 @(rodata)
@@ -110,6 +111,7 @@ OUTBOUND_ACTION_WIRE := [Outbound_Action]string {
 	.Slack_Reply    = "slack_reply",
 	.Github_Comment = "github_comment",
 	.Linear_Comment = "linear_comment",
+	.Whatsapp_Reply = "whatsapp_reply",
 }
 
 outbound_action_parse :: proc(s: string) -> Outbound_Action {
@@ -652,6 +654,9 @@ diri_data_dir :: proc(allocator := context.allocator) -> string {
 		if len(g_test_data_dir) > 0 do return strings.clone(g_test_data_dir, allocator)
 		tmp := strings.trim_right(os.get_env("TMPDIR", context.temp_allocator), "/")
 		return fmt.aprintf("%s/diri-odin-test-data", len(tmp) > 0 ? tmp : "/tmp", allocator = allocator)
+	}
+	if env_dir := os.get_env("DIRI_DATA_DIR", context.temp_allocator); len(env_dir) > 0 {
+		return strings.clone(strings.trim_right(env_dir, "/\\"), allocator)
 	}
 	home := os.get_env("HOME", context.temp_allocator)
 	if len(home) == 0 do return strings.clone("/tmp/.diri-odin", allocator)

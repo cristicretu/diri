@@ -39,7 +39,8 @@ events_outbound_start :: proc(d: ^Daemon, client_fd: i32, approval_id, source_na
 	if g_outbound == nil do g_outbound = make([dynamic]^Outbound_Job, 0, 4, h)
 	append(&g_outbound, j)
 	if len(url) == 0 {
-		j.resp, j.done = strings.clone(OUTBOUND_NO_URL, h), true
+		msg := kind == .Whatsapp_Reply ? "WhatsApp is not signed in. Open Settings > MCP servers to pair." : OUTBOUND_NO_URL
+		j.resp, j.done = strings.clone(msg, h), true
 		return
 	}
 	if thread.create_and_start_with_poly_data(j, outbound_worker, self_cleanup = true) == nil do j.done = true
@@ -47,6 +48,19 @@ events_outbound_start :: proc(d: ^Daemon, client_fd: i32, approval_id, source_na
 
 @(private = "file")
 outbound_worker :: proc(j: ^Outbound_Job) {
+	if j.kind == .Whatsapp_Reply {
+		resp, merr, detail := mcpx_up_request(mcpx_up_for(j.extra), "tools/call", j.body)
+		defer delete(resp)
+		if merr != .None {
+			j.status = -1
+			j.resp = strings.clone(len(detail) > 0 ? detail : "WhatsApp reply failed.", runtime.heap_allocator())
+		} else {
+			j.status = 200
+			j.resp = strings.clone(resp, runtime.heap_allocator())
+		}
+		sync.atomic_store(&j.done, true)
+		return
+	}
 	st, r := outbound_post(j.url, j.auth, j.extra, j.body)
 	j.status, j.resp = st, strings.clone(r, runtime.heap_allocator())
 	sync.atomic_store(&j.done, true)

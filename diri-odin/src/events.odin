@@ -38,6 +38,7 @@ Event_Source_Kind :: enum {
 	Folder,
 	Git,
 	Command,
+	WhatsApp,
 }
 
 Event_Trust :: enum {
@@ -238,23 +239,25 @@ event_source_kind_str :: proc(k: Event_Source_Kind) -> string {
 	case .Vercel:  return "vercel"
 	case .Webhook: return "webhook"
 	case .Folder:  return "folder"
-	case .Git:     return "git"
-	case .Command: return "command"
+	case .Git:      return "git"
+	case .Command:  return "command"
+	case .WhatsApp: return "whatsapp"
 	}
 	return "webhook"
 }
 
 event_source_kind_label :: proc(k: Event_Source_Kind) -> string {
 	switch k {
-	case .Slack:   return "Slack"
-	case .GitHub:  return "GitHub"
-	case .Linear:  return "Linear"
-	case .Sentry:  return "Sentry"
-	case .Vercel:  return "Vercel"
-	case .Webhook: return "Webhook"
-	case .Folder:  return "Folder"
-	case .Git:     return "Git"
-	case .Command: return "Command"
+	case .Slack:    return "Slack"
+	case .GitHub:   return "GitHub"
+	case .Linear:   return "Linear"
+	case .Sentry:   return "Sentry"
+	case .Vercel:   return "Vercel"
+	case .Webhook:  return "Webhook"
+	case .Folder:   return "Folder"
+	case .Git:      return "Git"
+	case .Command:  return "Command"
+	case .WhatsApp: return "WhatsApp"
 	}
 	return "Webhook"
 }
@@ -262,15 +265,16 @@ event_source_kind_label :: proc(k: Event_Source_Kind) -> string {
 event_source_kind_from_str :: proc(s: string) -> (Event_Source_Kind, bool) {
 	low := strings.to_lower(strings.trim_space(s), context.temp_allocator)
 	switch low {
-	case "slack":   return .Slack, true
-	case "github":  return .GitHub, true
-	case "linear":  return .Linear, true
-	case "sentry":  return .Sentry, true
-	case "vercel":  return .Vercel, true
-	case "webhook": return .Webhook, true
-	case "folder":  return .Folder, true
-	case "git":     return .Git, true
-	case "command": return .Command, true
+	case "slack":    return .Slack, true
+	case "github":   return .GitHub, true
+	case "linear":   return .Linear, true
+	case "sentry":   return .Sentry, true
+	case "vercel":   return .Vercel, true
+	case "webhook":  return .Webhook, true
+	case "folder":   return .Folder, true
+	case "git":      return .Git, true
+	case "command":  return .Command, true
+	case "whatsapp": return .WhatsApp, true
 	}
 	return .Webhook, false
 }
@@ -1098,6 +1102,26 @@ events_build_state_payload_json :: proc(eng: ^Event_Engine, sb: ^strings.Builder
 			} else if active_ref {
 				st = "connecting"
 			}
+		} else if s.kind == .WhatsApp {
+			if active_ref {
+				if wa_id, ok := whatsapp_find_paired_server_id(); ok {
+					if up := mcpx_up_find(wa_id); up != nil {
+						ust, uerr, _ := mcpx_up_status(up)
+						switch ust {
+						case .Ready:      st = "live"
+						case .Connecting: st = "connecting"
+						case .Failed:     st = "error"; lerr = uerr
+						case .Sign_In:    st = "error"; lerr = "Sign in to WhatsApp in Settings > MCP servers"
+						case .Idle:       st = "connecting"
+						}
+					} else {
+						st = "connecting"
+					}
+				} else {
+					st = "error"
+					lerr = "Sign in to WhatsApp in Settings > MCP servers"
+				}
+			}
 		} else if event_source_is_webhook_kind(s.kind) {
 			if eng.webhook_running && active_ref {
 				st = "live"
@@ -1379,6 +1403,24 @@ events_normalize_payload :: proc(
 	root: json.Value = has_json ? val : nil
 
 	switch kind {
+	case .WhatsApp:
+		etype := has_json ? json_path_str(root, "event_type", "message.dm") : "message.dm"
+		chat_jid := has_json ? json_path_str(root, "chat_jid", "") : ""
+		chat_name := has_json ? json_path_str(root, "chat_name", chat_jid) : ""
+		sender := has_json ? json_path_str(root, "sender_name", json_path_str(root, "sender_jid", "")) : ""
+		text := has_json ? json_path_str(root, "text", "") : ""
+		msg_id := has_json ? json_path_str(root, "message_id", "") : ""
+
+		ev.event_type = strings.clone(etype, allocator)
+		ev.channel = strings.clone(chat_jid, allocator)
+		ev.sender = strings.clone(sender, allocator)
+		ev.text = strings.clone(text, allocator)
+		ev.title = strings.clone(len(chat_name) > 0 ? chat_name : "WhatsApp", allocator)
+		ev.identifier = strings.clone(msg_id, allocator)
+		ev.thread_key = fmt.aprintf("whatsapp:%s", chat_jid, allocator = allocator)
+		ev.reply_target = strings.clone(chat_jid, allocator)
+		ev.reply_ref = strings.clone(msg_id, allocator)
+
 	case .Slack:
 		// Socket Mode delivers {"event": {...}, ...} or inner event directly
 		ev_node := root
@@ -1723,6 +1765,11 @@ events_format_thread_title :: proc(ev: ^Normalized_Event, allocator := context.a
 		sub = len(ev.title) > 0 ? ev.title : ev.event_type
 	case .Webhook, .Folder, .Git, .Command:
 		sub = len(ev.title) > 0 ? ev.title : ev.event_type
+	case .WhatsApp:
+		who := len(ev.title) > 0 ? ev.title : ev.sender
+		snip := strings.trim_space(ev.text)
+		if len(snip) > 40 do snip = snip[:40]
+		sub = len(snip) > 0 && len(who) > 0 ? fmt.tprintf("%s · %s", who, snip) : (len(who) > 0 ? who : ev.event_type)
 	}
 	if len(sub) == 0 do sub = ev.event_type
 	if len(sub) > 56 {
@@ -2424,6 +2471,7 @@ events_sync_lazy_transports :: proc(eng: ^Event_Engine, tick := false) {
 	if eng.disable_spawn_in_tests do return
 	need_webhook := false
 	need_slack := false
+	need_whatsapp := false
 	slack_src_idx := -1
 
 	for &s, i in eng.config.sources {
@@ -2432,6 +2480,8 @@ events_sync_lazy_transports :: proc(eng: ^Event_Engine, tick := false) {
 			// Start loopback listener as soon as an enabled webhook source exists so provider
 			// verification pings succeed during setup before a route is attached.
 			need_webhook = true
+		} else if s.kind == .WhatsApp {
+			need_whatsapp = true
 		} else if s.kind == .Slack {
 			app_t := events_expand_env(s.app_token, context.temp_allocator)
 			if len(app_t) > 0 {
@@ -2486,6 +2536,31 @@ events_sync_lazy_transports :: proc(eng: ^Event_Engine, tick := false) {
 		eng.slack_source_name = ""
 		eng.state_dirty = true
 	}
+
+	whatsapp_set_events_listening(need_whatsapp)
+	if need_whatsapp {
+		if wa_id, ok := whatsapp_find_paired_server_id(); ok {
+			up := mcpx_up_for(wa_id)
+			ust, _, _ := mcpx_up_status(up)
+			if ust == .Idle do mcpx_check_async(wa_id)
+		}
+	}
+}
+
+// Routes an incoming live message notification from `diri-whatsapp` into enabled WhatsApp sources.
+events_ingest_whatsapp_json :: proc(d: ^Daemon, raw_json: string) {
+	eng := &d.events
+	src_name := ""
+	for &s in eng.config.sources {
+		if s.enabled && s.kind == .WhatsApp && events_source_has_enabled_route(&eng.config, s.name) {
+			src_name = strings.clone(s.name, context.temp_allocator)
+			break
+		}
+	}
+	if len(src_name) == 0 do return
+	ev := events_normalize_payload(.WhatsApp, src_name, "", raw_json, events_now_ms(eng), context.allocator)
+	_ = events_ingest_normalized(d, &ev)
+	normalized_event_destroy(&ev)
 }
 
 events_tick :: proc(d: ^Daemon) {
@@ -2632,6 +2707,21 @@ events_build_outbound :: proc(
 		json_write_str(&body_sb, text)
 		strings.write_byte(&body_sb, '}')
 
+	case .Whatsapp_Reply:
+		wa_id, ok_wa := whatsapp_find_paired_server_id()
+		if !ok_wa do return "", "", "", ""
+		url = "whatsapp"
+		extra = wa_id
+		strings.write_string(&body_sb, `{"name":"send_message","arguments":{"recipient":`)
+		json_write_str(&body_sb, channel_or_url)
+		strings.write_string(&body_sb, `,"text":`)
+		json_write_str(&body_sb, text)
+		if len(thread_ts_or_ref) > 0 {
+			strings.write_string(&body_sb, `,"reply_to_message_id":`)
+			json_write_str(&body_sb, thread_ts_or_ref)
+		}
+		strings.write_string(&body_sb, "}}")
+
 	case .Github_Comment:
 		url = channel_or_url
 		if !strings.has_prefix(url, "http") && strings.contains(thread_ts_or_ref, "#") {
@@ -2688,7 +2778,16 @@ events_execute_outbound_reply :: proc(
 	allocator := context.temp_allocator,
 ) -> (ok: bool, http_status: i32, resp_msg: string) {
 	url, auth, extra, body := events_build_outbound(d, source_name, action_kind, channel_or_url, thread_ts_or_ref, text)
-	if len(url) == 0 do return false, -1, strings.clone(OUTBOUND_NO_URL, allocator)
+	if len(url) == 0 {
+		msg := action_kind == .Whatsapp_Reply ? "WhatsApp is not signed in. Open Settings > MCP servers to pair." : OUTBOUND_NO_URL
+		return false, -1, strings.clone(msg, allocator)
+	}
+	if action_kind == .Whatsapp_Reply {
+		resp, merr, detail := mcpx_up_request(mcpx_up_for(extra), "tools/call", body)
+		defer delete(resp)
+		if merr != .None do return false, -1, strings.clone(len(detail) > 0 ? detail : "WhatsApp reply failed.", allocator)
+		return true, 200, strings.clone(resp, allocator)
+	}
 	if d.events.mock_http_post != nil {
 		st, r := d.events.mock_http_post(url, auth, extra, body)
 		taken, why := outbound_taken(action_kind, st, r)
@@ -2728,6 +2827,7 @@ events_request_reply :: proc(
 	if len(eff_label) == 0 {
 		switch action_kind {
 		case .Slack_Reply:    eff_label = fmt.tprintf("Reply to Slack %s", channel_or_url)
+		case .Whatsapp_Reply: eff_label = fmt.tprintf("Reply on WhatsApp to %s", channel_or_url)
 		case .Github_Comment: eff_label = fmt.tprintf("Comment on GitHub %s", len(thread_ts_or_ref) > 0 ? thread_ts_or_ref : channel_or_url)
 		case .Linear_Comment: eff_label = fmt.tprintf("Comment on Linear %s", thread_ts_or_ref)
 		case .Webhook_Post:   eff_label = fmt.tprintf("POST to %s", len(eff_source) > 0 ? eff_source : channel_or_url)
@@ -2905,6 +3005,8 @@ events_emit_synthetic_test :: proc(d: ^Daemon, provider_str: string, source_over
 		raw = `{"event_type":"git.commit","title":"Commit a1b2c3d4 on main","text":"New commit a1b2c3d4 on main","thread_key":"git:test:main"}`
 	case .Command:
 		raw = `{"event_type":"command.changed","title":"healthcheck (exit 0)","text":"All checks green","thread_key":"command:test"}`
+	case .WhatsApp:
+		raw = `{"event_type":"message.dm","chat_jid":"15551234567@s.whatsapp.net","chat_name":"Alex Rivera","sender_jid":"15551234567@s.whatsapp.net","sender_name":"Alex Rivera","message_id":"WA-TEST-1","text":"Hey! Are we still meeting at 7?"}`
 	}
 
 	ev := events_normalize_payload(kind, src_name, hdrs, raw, events_now_ms(&d.events), context.allocator)
