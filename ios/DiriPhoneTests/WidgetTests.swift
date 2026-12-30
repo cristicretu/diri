@@ -49,6 +49,14 @@ final class WidgetTests: XCTestCase {
         XCTAssertEqual(SessionsSnapshot.ordered(rows).map(\.id), ["new", "old", "x", "f", "w"])
     }
 
+    /// Under "1 needs you" stands that one, not also what merely works.
+    func testTheHeadlineCountsWhatIsUnderIt() {
+        XCTAssertEqual(SessionsContent.example.headline, "1 needs you")
+        XCTAssertEqual(SessionsContent.example.headlined.map(\.title), ["Send each receipt once"])
+        XCTAssertEqual(SessionsContent.example.rest, "1 finished, 1 working")
+        XCTAssertNil(SessionsContent(kind: .sessions, rows: [row("w", .working)], counts: [.working: 1]).rest)
+    }
+
     func testAnAnswerGetsOlder() {
         let plan = SessionsTimeline.plan([studio], ["g": .value(mac("g", [row("a", .needsYou), row("b", .needsYou)]))], last: nil, now: now)
         let fresh = shown(plan.moments, after: 10)

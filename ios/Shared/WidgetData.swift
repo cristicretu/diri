@@ -109,19 +109,26 @@ struct SessionsContent: Equatable, Sendable {
     /// Macs whose sessions are missing here.
     var silent: [String] = []
 
-    /// "2 need you", or the loudest thing there is.
-    var headline: String {
-        for state in SessionsSnapshot.State.allCases {
-            guard let count = counts[state], count > 0 else { continue }
-            return switch state {
-            case .needsYou: count == 1 ? "1 needs you" : "\(count) need you"
-            case .failed: "\(count) failed"
-            case .finished: "\(count) finished"
-            case .working: "\(count) working"
-            }
+    /// The states there are, what needs someone first.
+    private var states: [SessionsSnapshot.State] { SessionsSnapshot.State.allCases.filter { (counts[$0] ?? 0) > 0 } }
+    var loudest: SessionsSnapshot.State? { states.first }
+
+    private func count(_ state: SessionsSnapshot.State) -> String {
+        let count = counts[state] ?? 0
+        return switch state {
+        case .needsYou: count == 1 ? "1 needs you" : "\(count) need you"
+        case .failed: "\(count) failed"
+        case .finished: "\(count) finished"
+        case .working: "\(count) working"
         }
-        return "Nothing working"
     }
+
+    /// "2 need you", or the loudest thing there is.
+    var headline: String { loudest.map(count) ?? "Nothing working" }
+    /// The sessions the headline counts.
+    var headlined: [SessionsSnapshot.Row] { rows.filter { $0.state == loudest } }
+    /// "1 finished, 3 working": what the headline leaves out.
+    var rest: String? { states.count > 1 ? states.dropFirst().map(count).joined(separator: ", ") : nil }
 
     /// In place of sessions.
     var plain: String? {
@@ -132,6 +139,9 @@ struct SessionsContent: Equatable, Sendable {
         case .unreachable: "Can’t reach your Mac"
         }
     }
+
+    /// For the one line above the clock.
+    var oneLine: String { kind == .refused ? "Connect your Mac again" : plain ?? headline }
 
     /// One line under everything.
     var footer: String? {

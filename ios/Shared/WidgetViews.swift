@@ -27,7 +27,7 @@ struct SessionsWidgetView: View {
     var body: some View {
         Group {
             switch size {
-            case .accessoryInline: Text(content.plain ?? content.headline)
+            case .accessoryInline: Text(content.oneLine)
             case .accessoryCircular: circular
             case .accessoryRectangular: rectangular
             case .systemSmall: small
@@ -58,12 +58,15 @@ struct SessionsWidgetView: View {
             } else {
                 Text(content.headline)
                     .font(.headline)
-                    .foregroundStyle(content.rows[0].state == .needsYou ? Tokens.Ink.attention : Tokens.Ink.primary)
+                    .foregroundStyle(content.loudest == .needsYou ? Tokens.Ink.attention : Tokens.Ink.primary)
                     .widgetAccentable()
                     .lineLimit(1)
                     .minimumScaleFactor(0.7)
-                ForEach(content.rows.prefix(3)) { row in
+                ForEach(content.headlined.prefix(content.rest == nil || content.footer == nil ? 3 : 2)) { row in
                     Text(row.title).font(.footnote).foregroundStyle(Tokens.Ink.secondary).lineLimit(1).privacySensitive()
+                }
+                if let rest = content.rest {
+                    Text(rest).font(.caption).foregroundStyle(Tokens.Ink.tertiary).lineLimit(1).minimumScaleFactor(0.7)
                 }
             }
             Spacer(minLength: 0)
@@ -73,19 +76,28 @@ struct SessionsWidgetView: View {
         .accessibilityElement(children: .combine)
     }
 
+    /// As many rows as fit at the text size chosen on this iPhone.
     private func list(_ most: Int) -> some View {
         VStack(alignment: .leading, spacing: 0) {
             if let plain = content.plain {
                 note(plain)
             } else {
-                ForEach(content.rows.prefix(most)) { row in
-                    if let url = OutsideLink.session(row.id) { Link(destination: url) { line(row) } } else { line(row) }
+                ViewThatFits(in: .vertical) {
+                    ForEach((1 ... most).reversed(), id: \.self) { rows($0) }
                 }
             }
             Spacer(minLength: 0)
             footer
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    }
+
+    private func rows(_ count: Int) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            ForEach(content.rows.prefix(count)) { row in
+                if let url = OutsideLink.session(row.id) { Link(destination: url) { line(row) } } else { line(row) }
+            }
+        }
     }
 
     private func line(_ row: SessionsSnapshot.Row) -> some View {
@@ -103,7 +115,6 @@ struct SessionsWidgetView: View {
                 .widgetAccentable(row.state == .needsYou)
                 .fixedSize()
         }
-        .padding(.bottom, 7)
         .contentShape(.rect)
         .accessibilityElement(children: .combine)
     }
@@ -116,9 +127,10 @@ struct SessionsWidgetView: View {
                 Text(plain).font(.caption).lineLimit(3)
             } else {
                 Text(content.headline).font(.headline).widgetAccentable().lineLimit(1)
-                ForEach(content.rows.prefix(content.footer == nil ? 2 : 1)) { row in
+                ForEach(content.headlined.prefix(content.footer == nil && content.rest == nil ? 2 : 1)) { row in
                     Text(row.title).font(.caption).foregroundStyle(.secondary).lineLimit(1).privacySensitive()
                 }
+                if content.footer == nil, let rest = content.rest { Text(rest).font(.caption).foregroundStyle(.secondary).lineLimit(1) }
             }
             if let footer = content.footer { Text(footer).font(.caption2).foregroundStyle(.secondary).lineLimit(1) }
         }
@@ -127,7 +139,7 @@ struct SessionsWidgetView: View {
     }
 
     private var circular: some View {
-        let loud = SessionsSnapshot.State.allCases.first { (content.counts[$0] ?? 0) > 0 }
+        let loud = content.loudest
         return ZStack {
             AccessoryWidgetBackground()
             if content.kind == .sessions {
