@@ -323,6 +323,7 @@ final class FakeMac: URLProtocol, @unchecked Sendable {
     nonisolated(unsafe) private static var rules: [String: [Int]] = [:]
     nonisolated(unsafe) private static var counts: [String: Int] = [:]
     nonisolated(unsafe) private static var streams: [FakeMac] = []
+    nonisolated(unsafe) private static var _answers: [String: String] = [:]
 
     static let endpoint = DiriClient.Endpoint(baseURL: URL(string: "http://fake-mac:7380")!, token: "t")
 
@@ -360,12 +361,15 @@ final class FakeMac: URLProtocol, @unchecked Sendable {
 
     static func accepted(_ path: String) -> Int { lock.withLock { _accepted[path] ?? 0 } }
 
+    /// What `path` answers from now on.
+    static func answer(_ path: String, with body: String) { lock.withLock { _answers[path] = body } }
+
     static func heal(_ path: String) { lock.withLock { rules[path] = nil } }
 
     static func reset() {
         messages = nil
         features = ["messages"]
-        lock.withLock { (_bodies, _accepted) = ([:], [:]) }
+        lock.withLock { (_bodies, _accepted, _answers) = ([:], [:], [:]) }
         let open = lock.withLock {
             _sessions = [row("s_a", "A"), row("s_b", "B")]
             rules = [:]
@@ -422,6 +426,7 @@ final class FakeMac: URLProtocol, @unchecked Sendable {
             if rule == 0 { return client!.urlProtocol(self, didFailWithError: URLError(.networkConnectionLost)) }
             return answer(rule, Data(#"{"error":"busy"}"#.utf8))
         }
+        if let body = Self.lock.withLock({ Self._answers[path] }) { return answer(200, Data(body.utf8)) }
         switch path {
         case _ where path.hasSuffix("/send") || path.hasSuffix("/input"):
             Self.lock.withLock { Self._accepted[path, default: 0] += 1 }
