@@ -35,7 +35,7 @@ final class WidgetTests: XCTestCase {
         let busy = { (id: String, more: String) in
             FakeMac.row(id, id).replacingOccurrences(of: #""status":{"idle":{}}"#, with: #""status":{"working":{}}\#(more)"#)
         }
-        let rows = [busy("s_works", ""), busy("s_settled", #","settled":true"#), busy("s_later", #","snoozedUntil":99999999999999"#), FakeMac.row("s_idle", "idle")]
+        let rows = [busy("s_works", ""), busy("s_settled", #","settled":true"#), busy("s_later", #","snoozedUntil":99999999999999"#), FakeMac.row("s_seen", "seen").replacingOccurrences(of: #""pinned""#, with: #""lastSeenAt":3,"pinned""#)]
         let list = try JSONDecoder().decode(DiriClient.SessionsResponse.self, from: Data(
             #"{"host":"Studio","sessions":[\#(rows.joined(separator: ","))],"projects":[{"id":"/c/app","name":"storefront"}]}"#.utf8))
         let mac = SessionsSnapshot.mac(studio, list, now: now)

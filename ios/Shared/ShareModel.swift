@@ -54,7 +54,7 @@ final class ShareModel {
         guard let box else { phase = .unusable("This build of diri can’t take shares."); return }
         guard !gateways.isEmpty else { phase = .unusable("Open diri and connect your Mac first."); return }
         catalog = ShareCatalog.load(box).keeping(gateways.map(\.id))
-        if let last = catalog.last { target = last }
+        target = catalog.last
         checkTarget()
         do {
             let key = try box.begin()
@@ -95,6 +95,7 @@ final class ShareModel {
             }
         }
         catalog = catalog.keeping(gateways.map(\.id))
+        if target == nil { target = catalog.last }
         checkTarget()
         catalog.save(box)
     }

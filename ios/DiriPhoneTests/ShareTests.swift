@@ -19,6 +19,7 @@ final class ShareTests: XCTestCase {
             (200, #"{"models":[{"id":"gone","label":"Gone","provider":"openai","available":false},{"id":"opus","label":"Opus","provider":"claude","efforts":["high"]}]}"#)
         }
         root = FileManager.default.temporaryDirectory.appendingPathComponent("share-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         box = ShareBox(root: root.appendingPathComponent("share", isDirectory: true))
         UserDefaults.standard.removeObject(forKey: ChatStore.Unsent.key)
     }
@@ -165,9 +166,9 @@ final class ShareTests: XCTestCase {
 
     // MARK: - Where it can go
 
-    private func mac(_ rows: [String] = [FakeMac.row("s_a", "A"), FakeMac.row("s_b", "B")], features: [String] = ShareTests.able) -> ShareCatalog.Mac {
+    private func mac(_ rows: [String] = [FakeMac.row("s_a", "A"), FakeMac.row("s_b", "B")], features: [String]? = nil) -> ShareCatalog.Mac {
         let sessions = rows.compactMap { try? JSONDecoder().decode(SessionRecord.self, from: Data($0.utf8)) }
-        return .init(id: "g", name: "Studio", sessions: sessions, projects: [Project(id: "/c/app", name: "app", root: "/c/app")], features: Set(features))
+        return .init(id: "g", name: "Studio", sessions: sessions, projects: [Project(id: "/c/app", name: "app", root: "/c/app")], features: Set(features ?? Self.able))
     }
 
     func testListsOpenChatsAndFolders() {

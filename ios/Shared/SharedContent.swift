@@ -55,7 +55,9 @@ enum SharedReader {
         // A link is also "data" to iOS, so it never counts as a file's type.
         let data = types.filter { $0.conforms(to: .data) && !$0.conforms(to: .url) }
         let isFile = types.contains { $0.conforms(to: .fileURL) }
-        let name = provider.suggestedName
+        var name = provider.suggestedName
+        // Without one, the copy iOS hands over is only called "PDF document".
+        if name == nil, isFile { name = try? await url(provider)?.lastPathComponent }
         do {
             if let type = data.first(where: { $0.conforms(to: .image) }) {
                 try await file(provider, type, name, into: &content, folder)
