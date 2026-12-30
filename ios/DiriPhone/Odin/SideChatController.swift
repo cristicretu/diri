@@ -70,6 +70,7 @@ final class SideChatController: UIViewController {
             // The Mac asks no agent that it runs over ACP on the side.
             models = list.filter { $0.available != false && $0.provider != "acp" }
             speeds = features.contains("chatSpeed")
+            showModel(store.chat?.model)
         }
     }
 
@@ -205,13 +206,12 @@ final class SideChatController: UIViewController {
     private func showModel(_ now: SideChat.Model?) {
         composer.modelButton.isHidden = now == nil
         guard let now else { return }
-        var parts = [now.label]
-        if let effort = now.effort, effort != "default" { parts.append(DiriClient.Model.effortLabel(effort)) }
-        if let speed = now.speed, speed != "default" {
-            parts.append(models.first { $0.id == now.id }?.tiers?.first { $0.id == speed }?.name ?? speed.capitalized)
-        }
         let logo = OdinLogo(kind: now.provider ?? "")
-        composer.modelButton.set(parts.joined(separator: " · "), image: logo?.image(14), tint: logo?.tint ?? Odin.Ink.muted)
+        composer.modelButton.set(
+            ModelTitle(now.label, id: now.id, provider: now.provider ?? ""),
+            level: DiriClient.Model.said(now.effort, now.speed, of: models.first { $0.id == now.id }),
+            image: logo?.image(14), tint: logo?.tint ?? Odin.Ink.muted
+        )
         composer.setNeedsLayout()
     }
 

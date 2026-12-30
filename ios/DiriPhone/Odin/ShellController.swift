@@ -377,6 +377,8 @@ final class ShellController: UIViewController, UIGestureRecognizerDelegate {
         } ?? []
         header.title.text = session?.displayTitle
         header.hasSession = session != nil
+        header.lead(session)
+        header.ruled = !(content is ChatController)
         header.hasChanges = session.map { !$0.isNote } ?? false
         header.previews = session.map { previews.known($0.id) } ?? []
         if let session, !session.isNote { previews.look(session, model: model) }
@@ -448,25 +450,6 @@ final class ShellController: UIViewController, UIGestureRecognizerDelegate {
                     Haptics.play(.light)
                     Task { do { model.selectedSessionID = try await model.fork(session.id).id } catch { self?.say(error) } }
                 })
-            }
-            if model.liveFeatures.contains("chatPermission"), session.isOdinChat {
-                let current = session.permMode ?? "auto"
-                let modes: [(id: String, title: String)] = [
-                    ("full", "Full access"),
-                    ("auto", "Auto"),
-                    ("ask", "Ask first"),
-                    ("plan", "Plan"),
-                ]
-                let permMenu = UIMenu(title: "Permission", children: modes.map { mode in
-                    UIAction(title: mode.title, state: current == mode.id ? .on : .off) { [weak self] _ in
-                        guard let self, current != mode.id else { return }
-                        Haptics.play(.pick)
-                        Task {
-                            do { try await self.model.setPermission(mode.id, for: session.id) } catch { self.say(error) }
-                        }
-                    }
-                })
-                chatActions.append(permMenu)
             }
             parts.append(UIMenu(options: .displayInline, children: chatActions))
         }
@@ -699,9 +682,9 @@ final class ShellController: UIViewController, UIGestureRecognizerDelegate {
     }
 }
 
-/// Where this session is, as on the Mac: its project, the sessions it was
-/// started from, its title. Each step but the last opens. The sidebar button
-/// is on the left, the changed files on the right.
+/// Where this session is, as on the Mac: its agent, its project, the sessions
+/// it was started from, its title, with slashes between. Each step but the last
+/// opens. The sidebar button is on the left, the changed files on the right.
 @MainActor
 final class SheetHeader: UIView {
     struct Crumb: Equatable {
@@ -709,7 +692,7 @@ final class SheetHeader: UIView {
         var opens: SidebarController.Destination
     }
 
-    let title = UILabel(Odin.font(13.5), Odin.Ink.text)
+    let title = UILabel(Odin.font(13.5, .medium), Odin.Ink.text)
     let more = OdinButton(.dots, 16, label: "Session options")
     var onSidebar: () -> Void = {}
     var onChanges: () -> Void = {}
@@ -721,6 +704,18 @@ final class SheetHeader: UIView {
     var safeSides: (left: CGFloat, right: CGFloat) = (0, 0) { didSet { if safeSides != oldValue { setNeedsLayout() } } }
     var hasSession = false
     var hasChanges = false
+    /// A terminal's text runs right up to the bar, so a line ends it. A chat fades out under it.
+    var ruled = false
+    /// The agent's logo, or the nine dots while it works.
+    func lead(_ session: SessionRecord?) {
+        let look = session?.mark(15)
+        mark.image = look?.image
+        mark.tintColor = look?.tint
+        working = session.map { SidebarOutline.signal($0) == .working } ?? false
+    }
+
+    private var working = false
+    private let mark = UIImageView(), loader = LoaderView()
     /// The session's web servers on the Mac; the globe shows when there are any.
     var previews: [PreviewServer] = [] {
         didSet {
@@ -739,7 +734,7 @@ final class SheetHeader: UIView {
     private let changes = OdinButton(.folder, 16, label: "Changes")
     private let folded = OdinButton(.dots, 14, label: "More steps")
     private var steps: [CrumbButton] = []
-    private var chevrons: [UIImageView] = []
+    private var slashes: [UILabel] = []
     private let line = UIView()
 
     override init(frame: CGRect) {
@@ -767,13 +762,13 @@ final class SheetHeader: UIView {
         }
         title.accessibilityTraits = .header
         title.accessibilityIdentifier = "session-title"
-        for view in [toggle, title, changes, preview, folded, more, line] as [UIView] { addSubview(view) }
+        for view in [toggle, mark, loader, title, changes, preview, folded, more, line] as [UIView] { addSubview(view) }
     }
 
     @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
 
     private func build() {
-        (steps as [UIView] + chevrons).forEach { $0.removeFromSuperview() }
+        (steps as [UIView] + slashes).forEach { $0.removeFromSuperview() }
         steps = crumbs.enumerated().map { index, crumb in
             let button = CrumbButton(crumb.name)
             button.accessibilityIdentifier = index == 0 ? "crumb-project" : "crumb-parent"
@@ -781,13 +776,14 @@ final class SheetHeader: UIView {
             button.onTap = { [weak self] in self?.onCrumb(crumb.opens) }
             return button
         }
-        chevrons = crumbs.map { _ in
-            let view = UIImageView(image: OdinIcon.chevronRight.image(12))
-            view.tintColor = Odin.Ink.muted
-            view.contentMode = .center
-            return view
+        slashes = crumbs.map { _ in
+            let slash = UILabel(Odin.font(13.5), Odin.Ink.muted.withAlphaComponent(0.65))
+            slash.text = "/"
+            slash.textAlignment = .center
+            slash.isAccessibilityElement = false
+            return slash
         }
-        (steps as [UIView] + chevrons).forEach { insertSubview($0, at: 0) }
+        (steps as [UIView] + slashes).forEach { insertSubview($0, at: 0) }
         setNeedsLayout()
     }
 
@@ -795,7 +791,13 @@ final class SheetHeader: UIView {
         super.layoutSubviews()
         let height = bounds.height - safeTop, middle = safeTop + height / 2, side: CGFloat = 44
         toggle.frame = CGRect(x: safeSides.left + 8, y: middle - side / 2, width: side, height: side)
-        for view in [title, more, line] as [UIView] { view.isHidden = !hasSession }
+        for view in [title, more] as [UIView] { view.isHidden = !hasSession }
+        line.isHidden = !hasSession || !ruled
+        mark.isHidden = !hasSession || working
+        loader.isHidden = !hasSession || !working
+        let logo = Odin.pt(15)
+        mark.frame = CGRect(x: toggle.frame.maxX, y: middle - logo / 2, width: logo, height: logo)
+        loader.frame = mark.frame
         changes.isHidden = !hasSession || !hasChanges
         more.frame = CGRect(x: bounds.width - safeSides.right - 8 - side, y: middle - side / 2, width: side, height: side)
         changes.frame = more.frame.offsetBy(dx: -side + 4, dy: 0)
@@ -805,19 +807,19 @@ final class SheetHeader: UIView {
 
         // The title matters more than the way to it: it keeps its room, and
         // the steps in between fold into a menu when they would take it.
-        let end = (!preview.isHidden ? preview.frame.minX : changes.isHidden ? more.frame.minX : changes.frame.minX) - 4, start = toggle.frame.maxX + 4, room = end - start
-        let arrow = Odin.pt(12), gap = Odin.pt(4), between = arrow + gap * 2
+        let end = (!preview.isHidden ? preview.frame.minX : changes.isHidden ? more.frame.minX : changes.frame.minX) - 4, start = mark.frame.maxX + Odin.pt(8), room = end - start
+        let slash = Odin.pt(6), gap = Odin.pt(5), between = slash + gap * 2
         let widths = steps.enumerated().map { min($0.element.fit, room * ($0.offset == 0 ? 0.34 : 0.28)) }
         let folds = steps.count > 1 && widths.reduce(0, +) + between * CGFloat(steps.count) > room * 0.62
         folded.isHidden = !folds || !hasSession
         var x = start
-        func chevron(_ index: Int) {
-            chevrons[index].frame = CGRect(x: x + gap, y: middle - arrow / 2, width: arrow, height: arrow)
+        func divide(_ index: Int) {
+            slashes[index].frame = CGRect(x: x + gap, y: middle - side / 2, width: slash, height: side)
             x += between
         }
         for (index, step) in steps.enumerated() {
             step.isHidden = folds && index > 0
-            chevrons[index].isHidden = folds && index > 1
+            slashes[index].isHidden = folds && index > 1
             if folds, index > 1 { continue }
             if folds, index == 1 {
                 folded.frame = CGRect(x: x - 8, y: middle - side / 2, width: Odin.pt(14) + 16, height: side)
@@ -828,7 +830,7 @@ final class SheetHeader: UIView {
                 step.frame = CGRect(x: x, y: middle - side / 2, width: widths[index], height: side)
                 x += widths[index]
             }
-            chevron(index)
+            divide(index)
         }
         let line1 = ceil(title.font.lineHeight)
         title.frame = CGRect(x: x, y: middle - line1 / 2, width: max(0, end - x), height: line1)

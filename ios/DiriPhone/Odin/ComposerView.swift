@@ -1,7 +1,9 @@
 import PhotosUI
 import UIKit
 
-/// Odin's message field: text on top, one row of controls under it.
+/// Odin's message field, in the Mac's shape (`composer_split.odin`): a box for
+/// writing with one button in it, and under the box a quiet row with the model
+/// and permission on the left, voice, pictures and the microphone on the right.
 @MainActor
 final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegate, PHPickerViewControllerDelegate, Sized {
     enum Kind { case chat, new }
@@ -73,12 +75,12 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
         }
     }
 
-    let modelButton = MenuButton(), permissionButton = MenuButton()
+    let modelButton = ModelButton(), permissionButton = PermissionButton()
     private let kind: Kind
     private let box = BorderedView(), field = ComposerField(), hint = UILabel(Odin.font(Odin.body), Odin.Ink.muted)
-    private let plus = OdinButton(.plus, 16, label: "Add a picture"), mic = OdinButton(.microphone, 16, label: "Dictate")
-    private let send = OdinButton(.arrowUp, 16, label: "Send"), stop = OdinButton(), square = UIView(), queue = OdinButton(), steer = OdinButton()
-    private let voice = OdinButton(frame: .zero), voiceLine = UILabel(Odin.font(12.5), Odin.Ink.secondary)
+    private let plus = OdinButton(.plus, 15, label: "Add a picture"), mic = OdinButton(.microphone, 15, label: "Dictate")
+    private let send = OdinButton(.arrowUp, 16, label: "Send"), stop = OdinButton(), square = UIView()
+    private let voice = OdinButton(frame: .zero), voiceLine = UILabel(Odin.font(13), Odin.Ink.secondary)
     private var voiceOn = false
     private let dictating = Dictating()
     private lazy var pill = DictationPill(dictating)
@@ -101,7 +103,7 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
         layer.shadowOffset = CGSize(width: 0, height: 4)
         box.backgroundColor = Odin.Ink.field
         box.border = Odin.Ink.borderStrong
-        box.layer.cornerRadius = Odin.pt(22)
+        box.layer.cornerRadius = Odin.pt(Self.radius)
         addSubview(box)
         field.font = Odin.font(Odin.body)
         field.textColor = Odin.Ink.text
@@ -134,20 +136,14 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
         square.layer.cornerRadius = Odin.pt(2)
         square.isUserInteractionEnabled = false
         stop.addSubview(square)
-        queue.setTitle("Queue", for: .normal)
-        queue.titleLabel?.font = Odin.font(12, .medium)
-        queue.setTitleColor(Odin.Ink.text, for: .normal)
-        queue.fill = Odin.Ink.active
-        queue.accessibilityIdentifier = "composer-queue"
+        // While the agent works, Send waits its turn, as Return does on the Mac.
+        // Held, it offers what ⌘Return does there.
+        send.menu = UIMenu(children: [UIAction(title: "Steer now", subtitle: "Send while the agent works", image: OdinIcon.arrowUp.image(14)) { [weak self] _ in
+            self?.submit(.steer)
+        }])
+        send.showsMenuAsPrimaryAction = false
 
-        steer.setTitle("Steer", for: .normal)
-        steer.titleLabel?.font = Odin.font(12, .medium)
-        steer.setTitleColor(Odin.Ink.onPrimary, for: .normal)
-        steer.fill = Odin.Ink.primary
-        steer.accessibilityLabel = "Steer"
-        steer.accessibilityIdentifier = "composer-steer"
-
-        voice.setImage(Self.voiceIcon(16), for: .normal)
+        voice.setImage(Self.voiceIcon(15), for: .normal)
         voice.tintColor = Odin.Ink.secondary
         voice.accessibilityLabel = "Voice mode"
         voice.accessibilityIdentifier = "voice-mode"
@@ -163,8 +159,10 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
         voiceLine.alpha = 0
         quoteScroll.showsVerticalScrollIndicator = false
         quoteScroll.withoutEdgeEffects()
-        for view in [quoteScroll, field, hint, plus, modelButton, permissionButton, mic, pill, voice, voiceLine, send, stop, queue, steer] as [UIView] { box.addSubview(view) }
-        for button in [plus, mic, voice] { button.reach = 4 }
+        for view in [quoteScroll, field, hint, send, stop] as [UIView] { box.addSubview(view) }
+        for view in [plus, modelButton, permissionButton, mic, pill, voice, voiceLine] as [UIView] { addSubview(view) }
+        for button in [plus, mic, voice] { button.reach = 5 }
+        for button in [modelButton, permissionButton] as [OdinButton] { button.reach = 7 }
 
         plus.onTap = { [weak self] in self?.pick() }
         mic.onTap = { [weak self] in self.map { $0.dictating.start(from: $0.text) } }
@@ -173,15 +171,11 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
         pill.alpha = 0
         stop.onTap = { [weak self] in self?.onStop() }
         send.onTap = { [weak self] in self?.submit(.queue) }
-        queue.onTap = { [weak self] in self?.submit(.queue) }
-        steer.onTap = { [weak self] in self?.submit(.steer) }
         let focusTap = UITapGestureRecognizer(target: self, action: #selector(focus))
         focusTap.cancelsTouchesInView = false
         focusTap.delegate = self
         addGestureRecognizer(focusTap)
         permissionButton.isHidden = kind == .chat
-        modelButton.compact = true
-        permissionButton.compact = true
         modelButton.isUserInteractionEnabled = kind == .new
         refresh()
     }
@@ -251,6 +245,9 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
         setModel(lastSession)
     }
 
+    /// The Mac's list, for the level a chat runs at when it says none.
+    var models: [DiriClient.Model] = [] { didSet { if models != oldValue { setModel(lastSession) } } }
+
     func setModel(_ session: SessionRecord?) {
         guard kind == .chat else { return }
         lastSession = session
@@ -267,16 +264,17 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
             }
         }
         let mark = session.mark(14)
-        let base = picked?.label ?? session.model?.label ?? session.effectiveKind.displayName.capitalized
-        var parts = [base]
-        if let effort = pickedEffort ?? session.model?.effort, !effort.isEmpty, effort != "default" {
-            parts.append(DiriClient.Model.effortLabel(effort))
-        }
-        if let speed = pickedSpeed ?? session.model?.speed, !speed.isEmpty, speed != "default", speed != "unset" {
-            let speedLabel = picked?.tiers?.first(where: { $0.id == speed })?.name ?? speed.capitalized
-            parts.append(speedLabel)
-        }
-        modelButton.set(parts.joined(separator: " · "), image: mark.image, tint: mark.tint, chevron: canPickModel)
+        let model = picked ?? models.first { $0.id == session.model?.id }
+        // Another model runs at its own level, not at the last one's.
+        let own = picked == nil || picked?.id == session.model?.id
+        let effort = pickedEffort ?? (own ? session.model?.effort : picked?.effort)
+        let speed = pickedSpeed ?? (own ? session.model?.speed : nil)
+        let logo = picked.flatMap { OdinLogo(kind: $0.provider) }
+        modelButton.set(
+            picked?.title ?? session.modelTitle ?? ModelTitle(name: session.effectiveKind.displayName.capitalized),
+            level: DiriClient.Model.said(effort, speed, of: model),
+            image: logo?.image(14) ?? mark.image, tint: logo?.tint ?? mark.tint
+        )
         modelButton.accessibilityIdentifier = "chat-model"
         setNeedsLayout()
     }
@@ -296,25 +294,21 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
 
     private func refresh() {
         hint.isHidden = !field.text.isEmpty
-        plus.isHidden = !canAttach
-        let stops = working && canStop
+        plus.isHidden = !canAttach || dictating.state != .off
+        // One place for the button, so the text never wraps anew when a turn
+        // starts or ends: Stop while there is nothing to send, else Send.
+        let stops = working && canStop && empty
         stop.isHidden = !stops
         send.isHidden = stops
-        let showFollowups = stops && !empty && dictating.state == .off
-        queue.isHidden = !showFollowups
-        steer.isHidden = !showFollowups || !canSteer
-        voice.isHidden = !canVoice || (dictating.state != .off && !voiceOn) || (showFollowups && !voiceOn)
-        mic.isHidden = showFollowups && !voiceOn
-        mic.isUserInteractionEnabled = !voiceOn && !mic.isHidden
-        modelButton.isUserInteractionEnabled = kind == .new || (canPickModel && !voiceOn)
+        send.isContextMenuInteractionEnabled = working && canSteer && !empty
+        voice.isHidden = !canVoice || (dictating.state != .off && !voiceOn)
+        mic.isUserInteractionEnabled = !voiceOn
+        modelButton.isUserInteractionEnabled = (kind == .new || canPickModel) && !voiceOn
+        permissionButton.isUserInteractionEnabled = !voiceOn
         let ready = ready
         send.fill = ready ? Odin.Ink.primary : Odin.Ink.active
         send.tintColor = ready ? Odin.Ink.onPrimary : Odin.Ink.muted
         send.accessibilityTraits = ready ? .button : [.button, .notEnabled]
-        steer.alpha = ready ? 1 : 0.5
-        steer.isEnabled = ready
-        queue.alpha = ready ? 1 : 0.5
-        queue.isEnabled = ready
         setNeedsLayout()
     }
 
@@ -390,73 +384,89 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
         if abs(height - lastHeight) > 0.5, bounds.width > 0 { onResize() }
     }
 
+    // The Mac's measures. Its row is 24 pt, for a pointer.
+    private static let radius: CGFloat = 18, pad: CGFloat = 8, button: CGFloat = 32, inset: CGFloat = 16
+    private static let rowGap: CGFloat = 6, row: CGFloat = 28
+
     private func textHeight(_ width: CGFloat) -> CGFloat {
-        let fit = field.sizeThatFits(CGSize(width: width - Odin.pt(36), height: .greatestFiniteMagnitude)).height
+        let room = width - Odin.pt(Self.inset + 6 + Self.button + Self.pad)
+        let fit = field.sizeThatFits(CGSize(width: room, height: .greatestFiniteMagnitude)).height
         return min(max(ceil(fit), ceil(field.font!.lineHeight)), Odin.pt(150))
     }
 
     private var shelf: CGFloat { pictures.isEmpty ? 0 : Odin.pt(64 + 12) }
+    /// What is over the text.
+    private func over(_ width: CGFloat) -> CGFloat { shelf + quotesHeight(width) }
 
-    func height(_ width: CGFloat) -> CGFloat {
-        max(Odin.pt(94), Odin.pt(15) + shelf + quotesHeight(width) + textHeight(width) + Odin.pt(12 + 32 + 10))
+    private func boxHeight(_ width: CGFloat) -> CGFloat {
+        let line = ceil(field.font!.lineHeight)
+        return over(width) + textHeight(width) + max(0, Odin.pt(Self.button) - line) + Odin.pt(Self.pad * 2)
     }
+
+    func height(_ width: CGFloat) -> CGFloat { boxHeight(width) + Odin.pt(Self.rowGap + Self.row) }
 
     override func layoutSubviews() {
         super.layoutSubviews()
         lastHeight = bounds.height
-        box.frame = bounds
-        layer.shadowPath = UIBezierPath(roundedRect: bounds, cornerRadius: Odin.pt(22)).cgPath
+        let row = Odin.pt(Self.row)
+        box.frame = CGRect(x: 0, y: 0, width: bounds.width, height: max(0, bounds.height - Odin.pt(Self.rowGap) - row))
+        layer.shadowPath = UIBezierPath(roundedRect: box.frame, cornerRadius: Odin.pt(Self.radius)).cgPath
         var x = Odin.pt(14)
         for picture in pictures {
             thumbs[picture.id]?.frame = CGRect(x: x, y: Odin.pt(14), width: Odin.pt(64), height: Odin.pt(64))
             x += Odin.pt(72)
         }
         placeQuotes()
-        let textTop = Odin.pt(15) + shelf + quotesHeight(bounds.width), height = textHeight(bounds.width)
-        field.frame = CGRect(x: Odin.pt(18), y: textTop, width: bounds.width - Odin.pt(36), height: height)
-        field.isScrollEnabled = height >= Odin.pt(150)
-        hint.frame = CGRect(x: Odin.pt(18), y: textTop, width: bounds.width - Odin.pt(36), height: ceil(field.font!.lineHeight))
 
-        let side = Odin.pt(32), y = bounds.height - Odin.pt(10) - side
-        var left = Odin.pt(8)
-        if !plus.isHidden {
-            plus.frame = CGRect(x: left, y: y, width: side, height: side)
-            left = plus.frame.maxX
-        }
-        var right = bounds.width - Odin.pt(8)
-        for button in [stop, send] where !button.isHidden {
-            button.frame = CGRect(x: right - side, y: y, width: side, height: side)
-            right = button.frame.minX - Odin.pt(2)
-        }
+        // One line of text stands level with the button; more grow upwards.
+        let side = Odin.pt(Self.button), pad = Odin.pt(Self.pad), line = ceil(field.font!.lineHeight)
+        let go = CGRect(x: box.bounds.width - pad - side, y: box.bounds.height - pad - side, width: side, height: side)
+        for button in [stop, send] { button.frame = go }
         square.bounds.size = CGSize(width: Odin.pt(9), height: Odin.pt(9))
         square.center = CGPoint(x: side / 2, y: side / 2)
-        if !steer.isHidden {
-            let width = ceil(steer.titleLabel!.intrinsicContentSize.width) + Odin.pt(20)
-            steer.frame = CGRect(x: right - width, y: y + Odin.pt(2), width: width, height: Odin.pt(28))
-            right = steer.frame.minX - Odin.pt(4)
+        let height = textHeight(bounds.width), left = Odin.pt(Self.inset)
+        let text = CGRect(x: left, y: over(bounds.width) + pad + max(0, side - line) / 2, width: go.minX - Odin.pt(6) - left, height: height)
+        field.frame = text
+        field.isScrollEnabled = height >= Odin.pt(150)
+        hint.frame = CGRect(x: text.minX, y: text.minY, width: text.width, height: line)
+
+        // The microphone is under Send, the logo under the text's first letter.
+        let y = bounds.height - row
+        mic.frame = CGRect(x: go.midX - row / 2, y: y, width: row, height: row)
+        var right = mic.frame.minX - Odin.pt(4)
+        for button in [plus, voice] where !button.isHidden {
+            button.frame = CGRect(x: right - row, y: y, width: row, height: row)
+            right = button.frame.minX - Odin.pt(4)
         }
-        if !queue.isHidden {
-            let width = ceil(queue.titleLabel!.intrinsicContentSize.width) + Odin.pt(20)
-            queue.frame = CGRect(x: right - width, y: y + Odin.pt(2), width: width, height: Odin.pt(28))
-            right = queue.frame.minX - Odin.pt(2)
+        if dictating.state != .off {
+            let end = go.maxX, wide = min(pill.fit, end - left)
+            pill.frame = CGRect(x: end - wide, y: y, width: wide, height: row)
         }
-        let spoken = min(pill.fit, right - left - Odin.pt(4))
-        if dictating.state != .off { pill.frame = CGRect(x: right - spoken, y: y, width: spoken, height: side) }
-        if !mic.isHidden {
-            mic.frame = CGRect(x: right - side, y: y, width: side, height: side)
-            if !voiceOn { right = mic.frame.minX - Odin.pt(2) }
-        }
-        if !voice.isHidden {
-            voice.frame = CGRect(x: right - side, y: y, width: side, height: side)
-            right = voice.frame.minX - Odin.pt(2)
-        }
-        voiceLine.frame = CGRect(x: left + Odin.pt(8), y: y, width: max(0, right - left - Odin.pt(8)), height: side)
-        let room = right - left
-        var modelWidth = modelButton.isHidden ? 0 : modelButton.fit
-        let permissionWidth = permissionButton.isHidden ? 0 : permissionButton.fit
-        modelWidth = min(modelWidth, room - permissionWidth)
-        modelButton.frame = CGRect(x: left, y: y, width: modelWidth, height: side)
-        permissionButton.frame = CGRect(x: modelButton.frame.maxX, y: y, width: permissionWidth, height: side)
+        voiceLine.frame = CGRect(x: left, y: y, width: max(0, right - left - Odin.pt(4)), height: row)
+        placeSettings(CGRect(x: left, y: y, width: max(0, right - left - Odin.pt(2)), height: row))
+    }
+
+    /// The model and the permission give way in the Mac's order
+    /// (`composer_footer.odin`): the permission's short word, the model's
+    /// level, then the permission itself. The model's name is the last to be cut.
+    private func placeSettings(_ room: CGRect) {
+        let hasModel = !modelButton.isHidden, hasPermission = !permissionButton.isHidden
+        let model: (full: CGFloat, least: CGFloat) = hasModel ? (modelButton.fit, modelButton.least) : (0, 0)
+        let permission: (full: CGFloat, least: CGFloat) = hasPermission ? (permissionButton.fit, permissionButton.least) : (0, 0)
+        let gap = hasModel && hasPermission ? Odin.pt(14) : 0
+        // A little closer together before the level goes.
+        let tries = [(model.full, gap, permission.full), (model.full, gap, permission.least), (model.full, gap * 0.6, permission.least), (model.least, gap, permission.least)]
+        let (wide, between, word) = tries.first { $0.0 + $0.1 + $0.2 <= room.width } ?? (min(model.least, room.width), 0, 0)
+        modelButton.frame = CGRect(x: room.minX, y: room.minY, width: wide, height: room.height)
+        permissionButton.frame = CGRect(x: room.minX + wide + between, y: room.minY, width: word, height: room.height)
+        permissionButton.accessibilityElementsHidden = word < 1
+    }
+
+    /// The model's menu, with the permissions in it when the row had no room for their word.
+    func modelMenu(_ models: UIMenu, permissions: UIMenu) -> UIMenu {
+        guard !permissionButton.isHidden, permissionButton.frame.width < 1 else { return models }
+        let more = UIMenu(title: "Permissions", subtitle: permissionButton.mode.title, children: permissions.children)
+        return UIMenu(children: models.children + [UIMenu(options: .displayInline, children: [more])])
     }
 
     // MARK: - Quotes
@@ -471,7 +481,7 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
     }
 
     private func quoteStack(_ width: CGFloat) -> [CGFloat] {
-        looks().map { QuoteBlock.size($0.look, width: width - Odin.pt(36)).height }
+        looks().map { QuoteBlock.size($0.look, width: width - Odin.pt(Self.inset * 2)).height }
     }
 
     /// What the quotes take above the text. More than about three scroll.
@@ -519,7 +529,7 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
 
     private func placeQuotes() {
         guard bounds.width > 0 else { return }
-        let width = bounds.width - Odin.pt(36), gap = Odin.pt(Self.quoteGap)
+        let width = bounds.width - Odin.pt(Self.inset * 2), gap = Odin.pt(Self.quoteGap)
         var y: CGFloat = 0
         for (id, look) in looks() {
             guard let block = quoteBlocks[id] else { continue }
@@ -528,7 +538,7 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
             y = block.frame.maxY + gap
         }
         quoteScroll.isHidden = quotes.isEmpty && comments.isEmpty
-        quoteScroll.frame = CGRect(x: Odin.pt(18), y: Odin.pt(15) + shelf, width: width, height: max(0, quotesHeight(bounds.width) - Odin.pt(10)))
+        quoteScroll.frame = CGRect(x: Odin.pt(Self.inset), y: Odin.pt(14) + shelf, width: width, height: max(0, quotesHeight(bounds.width) - Odin.pt(10)))
         quoteScroll.contentSize = CGSize(width: width, height: max(0, y - gap))
         quoteScroll.isScrollEnabled = quoteScroll.contentSize.height > quoteScroll.bounds.height + 0.5
     }
@@ -806,9 +816,8 @@ final class ComposerField: UITextView {
     }
 }
 
-/// Mark, words and a small chevron: the composer's and the New page's menus.
+/// Mark, words and a small chevron: the New page's menus.
 final class MenuButton: OdinButton {
-    var compact = false { didSet { setNeedsLayout() } }
     private let mark = UIImageView(), words = UILabel(Odin.font(12.5), Odin.Ink.secondary), arrow = UIImageView(image: OdinIcon.chevronDown.image(10))
 
     override init(frame: CGRect) {
@@ -829,9 +838,9 @@ final class MenuButton: OdinButton {
         setNeedsLayout()
     }
 
-    private var sideInset: CGFloat { Odin.pt(compact ? 5 : 9) }
-    private var lead: CGFloat { mark.image.map { $0.size.width + Odin.pt(compact ? 4 : 6) } ?? 0 }
-    private var tail: CGFloat { arrow.isHidden ? 0 : Odin.pt(compact ? 12 : 15) }
+    private var sideInset: CGFloat { Odin.pt(9) }
+    private var lead: CGFloat { mark.image.map { $0.size.width + Odin.pt(6) } ?? 0 }
+    private var tail: CGFloat { arrow.isHidden ? 0 : Odin.pt(15) }
 
     var fit: CGFloat { sideInset * 2 + lead + ceil(words.intrinsicContentSize.width) + 2 + tail }
 
@@ -839,14 +848,10 @@ final class MenuButton: OdinButton {
         super.layoutSubviews()
         let side = sideInset, size = mark.image?.size ?? .zero
         let textRoom = max(0, bounds.width - side * 2 - lead - tail)
-        // When squeezed (e.g. Queue + Steer + Stop all visible), show the clean brand mark + chevron
-        // instead of an awkward lone "...".
-        let showWords = mark.image == nil || textRoom >= Odin.pt(26)
-        words.isHidden = !showWords
         mark.frame = CGRect(x: side, y: (bounds.height - size.height) / 2, width: size.width, height: size.height)
-        words.frame = CGRect(x: side + lead, y: 0, width: showWords ? textRoom : 0, height: bounds.height)
+        words.frame = CGRect(x: side + lead, y: 0, width: textRoom, height: bounds.height)
         let arrowSize = arrow.image?.size ?? .zero
-        let arrowX = showWords ? words.frame.maxX + Odin.pt(compact ? 2 : 4) : mark.frame.maxX + Odin.pt(4)
+        let arrowX = words.frame.maxX + Odin.pt(4)
         arrow.frame = CGRect(x: arrowX, y: (bounds.height - arrowSize.height) / 2, width: arrowSize.width, height: arrowSize.height)
     }
 }

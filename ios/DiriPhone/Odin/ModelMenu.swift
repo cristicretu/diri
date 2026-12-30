@@ -9,12 +9,12 @@ enum ModelMenu {
         pick: @escaping (_ model: DiriClient.Model, _ effort: String?, _ speed: String?) -> Void
     ) -> UIMenu {
         let active = models.first { $0.id == current }
-        let effort = effort ?? active?.effort ?? active?.defaultEffort
+        let level = active?.level(effort)
         let speed = speed ?? "default"
         var children: [UIMenuElement] = []
-        if let active, let efforts = active.efforts, efforts.count > 1 {
-            children.append(UIMenu(title: "Reasoning effort", options: .displayInline, children: efforts.map { level in
-                UIAction(title: DiriClient.Model.effortLabel(level), state: (effort ?? "medium") == level ? .on : .off) { _ in pick(active, level, nil) }
+        if let active, !active.levels.isEmpty {
+            children.append(UIMenu(title: "Reasoning effort", options: .displayInline, children: active.levels.map { item in
+                UIAction(title: DiriClient.Model.effortLabel(item), state: item == level ? .on : .off) { _ in pick(active, item, nil) }
             }))
         }
         if speeds, let active, let tiers = active.tiers, !tiers.isEmpty {
@@ -29,7 +29,7 @@ enum ModelMenu {
             UIMenu(options: .displayInline, children: models.filter { $0.provider == provider }.map { item in
                 let logo = OdinLogo(kind: provider)
                 let image = logo.map { $0.image(15).withTintColor($0.tint, renderingMode: .alwaysOriginal) }
-                return UIAction(title: item.label, image: image, state: item.id == current ? .on : .off) { _ in pick(item, nil, nil) }
+                return UIAction(title: item.title.text, image: image, state: item.id == current ? .on : .off) { _ in pick(item, nil, nil) }
             })
         })
         return UIMenu(children: children)

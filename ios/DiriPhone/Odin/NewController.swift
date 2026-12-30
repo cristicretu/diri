@@ -22,7 +22,7 @@ final class NewController: UIViewController {
     private var models: [DiriClient.Model] = []
     private var chosen: DiriClient.Model?
     private var chosenEffort: String?
-    private var permission = Permission.full
+    private var permission = PermissionMode.full
     private var features: Set<String> = []
     private var keyboard: CGFloat = 0
     /// One id per message, so trying again can't start two chats.
@@ -32,32 +32,12 @@ final class NewController: UIViewController {
         static let folder = "newTask.folder", model = "newTask.model", effort = "newTask.effort", permission = "newTask.permission", draft = "newTask.draft"
     }
 
-    enum Permission: String, CaseIterable {
-        case full, auto, ask, plan
-        var title: String {
-            switch self {
-            case .full: "Full access"
-            case .auto: "Auto"
-            case .ask: "Ask first"
-            case .plan: "Plan"
-            }
-        }
-        var detail: String {
-            switch self {
-            case .full: "Runs everything without asking"
-            case .auto: "Asks only before risky actions"
-            case .ask: "Asks before edits and commands"
-            case .plan: "Reads and plans, changes nothing"
-            }
-        }
-    }
-
     init(model: AppModel, project id: String?, folder path: String? = nil) {
         self.model = model
         super.init(nibName: nil, bundle: nil)
         folder = path ?? id.flatMap { model.projects[$0]?.root }
         if let path { UserDefaults.standard.set(path, forKey: Keys.folder) }
-        permission = UserDefaults.standard.string(forKey: Keys.permission).flatMap(Permission.init) ?? .full
+        permission = UserDefaults.standard.string(forKey: Keys.permission).flatMap(PermissionMode.init) ?? .full
     }
 
     @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
@@ -72,7 +52,7 @@ final class NewController: UIViewController {
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        composer.modelButton.opens { [weak self] in self?.modelMenu() ?? UIMenu() }
+        composer.modelButton.opens { [weak self] in self.map { $0.composer.modelMenu($0.modelMenu(), permissions: $0.permissionMenu()) } ?? UIMenu() }
         composer.permissionButton.opens { [weak self] in self?.permissionMenu() ?? UIMenu() }
         project.opens { [weak self] in self?.projectMenu() ?? UIMenu() }
         worktreeButton.opens { [weak self] in self?.worktreeMenu() ?? UIMenu() }
@@ -168,15 +148,15 @@ final class NewController: UIViewController {
     }
 
     private func reconcileEffort() {
-        guard let chosen, let efforts = chosen.efforts, efforts.count > 1 else {
+        guard let chosen, !chosen.levels.isEmpty else {
             chosenEffort = nil
             return
         }
-        if let current = chosenEffort, efforts.contains(current) { return }
-        if let saved = UserDefaults.standard.string(forKey: Keys.effort), efforts.contains(saved) {
+        if let current = chosenEffort, chosen.levels.contains(current) { return }
+        if let saved = UserDefaults.standard.string(forKey: Keys.effort), chosen.levels.contains(saved) {
             chosenEffort = saved
         } else {
-            chosenEffort = chosen.effort ?? chosen.defaultEffort ?? efforts.first
+            chosenEffort = chosen.level(chosen.effort) ?? chosen.levels.first
         }
     }
 
@@ -189,18 +169,16 @@ final class NewController: UIViewController {
         }
         if let chosen {
             let logo = OdinLogo(kind: chosen.provider)
-            let showEffort = chosenEffort.flatMap { level in
-                let isDefault = level == (chosen.defaultEffort ?? "medium") && (chosen.efforts?.count ?? 0) > 1
-                return (level != "default" && !isDefault) ? DiriClient.Model.effortLabel(level) : nil
-            }
-            let title = showEffort.map { "\(chosen.label) · \($0)" } ?? chosen.label
-            composer.modelButton.set(title, image: logo?.image(14), tint: logo?.tint ?? Odin.Ink.muted)
+            composer.modelButton.set(
+                chosen.title, level: DiriClient.Model.said(chosenEffort, nil, of: chosen),
+                image: logo?.image(14), tint: logo?.tint ?? Odin.Ink.muted
+            )
         }
         composer.modelButton.isHidden = chosen == nil
         composer.modelButton.accessibilityIdentifier = "new-model"
         // Only Odin takes a permission with a new chat.
         composer.permissionButton.isHidden = !features.contains("models")
-        composer.permissionButton.set(permission.title)
+        composer.permissionButton.set(permission)
         composer.permissionButton.accessibilityIdentifier = "new-permission"
         composer.canAttach = features.contains("upload")
         if composer.canAttach { composer.addShared(ShareInbox.shared.files(.new)) }
@@ -249,41 +227,26 @@ final class NewController: UIViewController {
     }
 
     private func permissionMenu() -> UIMenu {
-        UIMenu(children: Permission.allCases.map { choice in
-            UIAction(title: choice.title, subtitle: choice.detail, state: choice == permission ? .on : .off) { [weak self] _ in
-                self?.permission = choice
-                UserDefaults.standard.set(choice.rawValue, forKey: Keys.permission)
-                self?.showChoices()
-            }
-        })
+        PermissionMode.menu(permission) { [weak self] choice in
+            self?.permission = choice
+            UserDefaults.standard.set(choice.rawValue, forKey: Keys.permission)
+            self?.showChoices()
+        }
     }
 
     private func modelMenu() -> UIMenu {
-        var children: [UIMenuElement] = []
-        if let chosen, let efforts = chosen.efforts, efforts.count > 1 {
-            children.append(UIMenu(title: "Reasoning effort", options: .displayInline, children: efforts.map { level in
-                UIAction(title: DiriClient.Model.effortLabel(level), state: level == chosenEffort ? .on : .off) { [weak self] _ in
-                    self?.chosenEffort = level
-                    UserDefaults.standard.set(level, forKey: Keys.effort)
-                    self?.showChoices()
-                }
-            }))
+        ModelMenu.make(models, current: chosen?.id, effort: chosenEffort, speed: nil, speeds: false) { [weak self] item, level, _ in
+            guard let self else { return }
+            if let level {
+                chosenEffort = level
+                UserDefaults.standard.set(level, forKey: Keys.effort)
+            } else {
+                chosen = item
+                UserDefaults.standard.set(item.id, forKey: Keys.model)
+                reconcileEffort()
+            }
+            showChoices()
         }
-        var order: [String] = []
-        for item in models where !order.contains(item.provider) { order.append(item.provider) }
-        children.append(contentsOf: order.map { provider in
-            UIMenu(options: .displayInline, children: models.filter { $0.provider == provider }.map { item in
-                let logo = OdinLogo(kind: provider)
-                let image = logo.map { $0.image(15).withTintColor($0.tint, renderingMode: .alwaysOriginal) }
-                return UIAction(title: item.label, image: image, state: item == chosen ? .on : .off) { [weak self] _ in
-                    self?.chosen = item
-                    UserDefaults.standard.set(item.id, forKey: Keys.model)
-                    self?.reconcileEffort()
-                    self?.showChoices()
-                }
-            })
-        })
-        return UIMenu(children: children)
     }
 
     private func worktreeMenu() -> UIMenu {
