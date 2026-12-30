@@ -2522,17 +2522,41 @@ send_has_draft :: proc(app: ^App_State) -> bool {
 	return app.composer_field.len > 0 || app.composer_field.marked_len > 0 || len(app.composer_attachments) > 0 || g_paste_chips.n > 0 || g_secret_chips.n > 0
 }
 
-// The round button in the composer: sends, or stops when there is nothing to send.
-send_btn_act :: proc(app: ^App_State, live: ^Store_Thread, comp: Composer_Send, mods: u32) {
+// The last send from the round button: when and where. Sending empties the box, and an empty box
+// over a working agent turns the same button into Stop, so the second click of a double-click on
+// Send or Steer landed on Stop and stopped the agent it had just been sent to.
+Send_Press :: struct {
+	at:   f64, // event_time, 0 = none yet
+	x, y: f32,
+}
+g_send_press: Send_Press
+
+SEND_REPEAT_S  :: 0.5 // a press on Stop this soon after a send, ...
+SEND_REPEAT_PX :: 10  // ... and this close to it, is the send's repeat, not a Stop
+
+// Whether a press on Stop at (`t`, `x`, `y`) is the second half of a double-click on the send just
+// before it. A later press, one aimed elsewhere, Esc and the stop shortcut all stop at once.
+stop_press_repeats_send :: proc(last: Send_Press, t: f64, x, y: f32) -> bool {
+	if last.at <= 0 || t < last.at || t - last.at > SEND_REPEAT_S do return false
+	dx, dy := x - last.x, y - last.y
+	return dx * dx + dy * dy <= SEND_REPEAT_PX * SEND_REPEAT_PX
+}
+
+// The round button in the composer: sends, or stops when there is nothing to send. `ev`: the press
+// (or, after a pull, the release) that pushed it.
+send_btn_act :: proc(app: ^App_State, live: ^Store_Thread, comp: Composer_Send, mods: u32, ev: Event) {
 	txt := field_str(&app.composer_field)
 	has_draft := send_has_draft(app)
 	if (has_draft || cgo_away(app) || cgo_has_notes()) && cgo_enter(app, live, comp, (mods & MOD_CMD) != 0 ? Followup_Mode.Steer : .Queue) { // composer_go.odin
+		g_send_press = {event_time(ev), ev.x, ev.y}
 	} else if comp.stop && !has_draft { // Stop also stops tagged agents (group_chat.odin)
+		if stop_press_repeats_send(g_send_press, event_time(ev), ev.x, ev.y) do return
 		stop_active_agent(app)
 	} else if len(txt) > 0 || len(app.composer_attachments) > 0 || g_paste_chips.n > 0 || g_secret_chips.n > 0 {
 		mode: Maybe(Followup_Mode)
 		if (mods & MOD_CMD) != 0 do mode = .Steer
 		submit_prompt(app, txt, false, mode)
+		g_send_press = {event_time(ev), ev.x, ev.y}
 	}
 }
 
@@ -4998,7 +5022,11 @@ app_frame :: proc "c" (
 		haptic_note_event(ev) // haptics.odin: did the finger on the trackpad do this?
 		clip_peek_note_event(&g_app, ev) // clip_peek.odin: typing, or a press elsewhere, puts the copied picture away
 		if taken, launch := sling_event(&g_app, ev); taken { // slingshot.odin: the send button is held
-			if launch && send_has_draft(&g_app) do send_btn_act(&g_app, active_live, comp, g_sling.mods)
+			if launch && send_has_draft(&g_app) {
+				at := ev // let go now, but a repeat click comes back to where it was pressed, not where it was let go
+				at.x, at.y = g_sling.press.x, g_sling.press.y
+				send_btn_act(&g_app, active_live, comp, g_sling.mods, at)
+			}
 			g_sling.next = {}
 			continue
 		}
@@ -6876,7 +6904,7 @@ app_frame :: proc "c" (
 			} else if !active_no_composer && rect_contains(send_btn_r, ev.x, ev.y) {
 				g_app.beh.active_id = ID_SEND_BTN
 				g_app.send_btn_scale.target = 0.94
-				if !sling_press(&g_app, send_btn_r, ev, {width, height}) do send_btn_act(&g_app, active_live, comp, ev.mods) // slingshot.odin: sends when let go
+				if !sling_press(&g_app, send_btn_r, ev, {width, height}) do send_btn_act(&g_app, active_live, comp, ev.mods, ev) // slingshot.odin: sends when let go
 			} else if !active_no_composer && cgo_away(&g_app) && rect_contains(comp_g.box, ev.x, ev.y) && !rect_contains(cgo_box_r(comp_r), ev.x, ev.y) {
 				cgo_go(&g_app, {}) // composer_go.odin: back to the end of the chat
 			} else if !active_no_composer && rect_contains(cgo_box_r(comp_r), ev.x, ev.y) {
