@@ -65,6 +65,15 @@ final class AppModel {
     /// Each session's place in `sessions`, once asked for; nil after rows
     /// came, went or moved.
     @ObservationIgnored private var places: [String: Int]?
+    /// The sessions someone asked for by id. `sessions` changes with every row
+    /// on the Mac; an open chat hears only of its own.
+    @ObservationIgnored private var followed: [String: Followed] = [:]
+
+    @MainActor @Observable
+    fileprivate final class Followed {
+        var record: SessionRecord?
+        init(_ record: SessionRecord?) { self.record = record }
+    }
     private var eventTasks: [String: Task<Void, Never>] = [:]
     private var pollTask: Task<Void, Never>?
     private var refreshing: Set<String> = []
@@ -224,6 +233,7 @@ final class AppModel {
             connection = .unconfigured
             places = nil
             sessions = []
+            tellFollowers()
             projectOrder = []
             sessionOwner = [:]
             features = [:]
@@ -467,6 +477,7 @@ final class AppModel {
         var row = row
         row.gateway = sessions[place].gateway
         sessions[place] = row
+        if let session = followed[row.id], session.record != row { session.record = row }
         return true
     }
 
@@ -522,6 +533,14 @@ final class AppModel {
         projectOrder = merged.projectOrder
         for (gateway, payload) in ordered { notes.follow(gateway.id, payload.sessions) }
         addNotes()
+        tellFollowers()
+    }
+
+    private func tellFollowers() {
+        for (id, session) in followed {
+            let record = row(id)
+            if session.record != record { session.record = record }
+        }
     }
 
     /// Notes the Mac does not list yet, or cannot be asked about, and words
@@ -726,8 +745,16 @@ final class AppModel {
         return opened
     }
 
+    /// One session. Whoever reads it here hears of its changes alone.
     func session(_ id: String) -> SessionRecord? {
-        // Read even when there is no such session: whoever asks waits for it.
+        if let session = followed[id] { return session.record }
+        let session = Followed(row(id))
+        followed[id] = session
+        return session.record
+    }
+
+    /// The same for a list, which follows `sessions` anyway.
+    func row(_ id: String) -> SessionRecord? {
         let list = sessions
         return place(of: id).map { list[$0] }
     }

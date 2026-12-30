@@ -209,7 +209,7 @@ final class SidebarController: UIViewController, UICollectionViewDelegate {
             face.filtered = state.scope != nil
         case let .folder(folder): face.look = model.look(of: folder.id)
         case let .session(entry):
-            guard let session = model.session(entry.id) else { break }
+            guard let session = model.row(entry.id) else { break }
             face.title = session.displayTitle
             face.chosen = entry.id == model.selectedSessionID
             if entry.settled {
@@ -353,7 +353,7 @@ final class SidebarController: UIViewController, UICollectionViewDelegate {
 
     private func session(at path: IndexPath) -> SessionRecord? {
         guard let key = source.itemIdentifier(for: path), case let .session(row)? = items[key] else { return nil }
-        return model.session(row.id)
+        return model.row(row.id)
     }
 
     private func swipe(_ path: IndexPath) -> UISwipeActionsConfiguration? {
