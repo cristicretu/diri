@@ -1069,13 +1069,17 @@ esac
     os.chmod(q, 0o755)
 
 
+# The fake `claude` answers for it. Without a model a schedule takes the Mac's default, which can be a real agent installed here.
+FAKE_MODEL = "claude:default"
+
+
 def t_schedules(env):
     env.up()
     p = env.phone
     assert {"schedules", "newProject"} <= set(p("GET", "/api/health")["features"])
     assert p("GET", "/api/schedules")["schedules"] == []
     p("POST", "/api/folders/open", {"path": env.repo})
-    new = {"id": "ph-1", "prompt": "Check the build", "project": env.repo, "when": {"repeat": "daily", "minute": 540}}
+    new = {"id": "ph-1", "prompt": "Check the build", "model": FAKE_MODEL, "project": env.repo, "when": {"repeat": "daily", "minute": 540}}
     for _ in range(2):
         l = p("POST", "/api/schedules", new)["schedules"]
         assert len(l) == 1, l
@@ -1150,9 +1154,9 @@ def serve(env):
     p = env.phone
     p("POST", "/api/folders/open", {"path": env.repo})
     day = {"repeat": "weekdays", "minute": 540}
-    p("POST", "/api/schedules", {"id": "s-ci", "name": "Morning CI check", "prompt": "Look at the failing checks on main and fix the flaky ones.", "project": env.repo, "when": day})
+    p("POST", "/api/schedules", {"id": "s-ci", "name": "Morning CI check", "prompt": "Look at the failing checks on main and fix the flaky ones.", "model": FAKE_MODEL, "project": env.repo, "when": day})
     p("POST", "/api/schedules/s-ci/run", {"run": "r-1"})
-    p("POST", "/api/schedules", {"id": "s-deps", "prompt": "Audit the dependencies for known advisories.", "project": env.repo, "when": {"repeat": "chosen", "days": 2, "minute": 600}})
+    p("POST", "/api/schedules", {"id": "s-deps", "prompt": "Audit the dependencies for known advisories.", "model": FAKE_MODEL, "project": env.repo, "when": {"repeat": "chosen", "days": 2, "minute": 600}})
     p("POST", "/api/schedules/s-deps/set", {"paused": True})
     ids = {}
     ids["shell"] = env.spawn(kind="shell", title="Dev server")["id"]
