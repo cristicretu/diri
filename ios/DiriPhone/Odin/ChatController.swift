@@ -287,7 +287,7 @@ final class ChatController: UIViewController, UIScrollViewDelegate {
                 add(entry.id, .user(content, message: entry.message, run: run, remove: remove, edit: edit), spacing: index == 0 ? 0 : 24)
             } else {
                 let live = index == lastAgent && working
-                add(entry.id, .agent(entry, live: live, activity: live ? session?.activity : nil, mark: mark), spacing: index == 0 ? 0 : 16)
+                add(entry.id, .agent(entry, live: live, waits: AgentTurn.waits(entry.message, session), activity: live ? session?.activity : nil, mark: mark), spacing: index == 0 ? 0 : 16)
             }
         }
         for item in outbox {
@@ -607,7 +607,7 @@ final class ChatController: UIViewController, UIScrollViewDelegate {
         switch row.kind {
         case let .user(content, _, _, _, _):
             return content.text.localizedCaseInsensitiveContains(needle)
-        case let .agent(entry, _, _, _):
+        case let .agent(entry, _, _, _, _):
             if entry.message.text.localizedCaseInsensitiveContains(needle) { return true }
             if let steps = entry.message.steps, steps.contains(where: { $0.label.localizedCaseInsensitiveContains(needle) }) {
                 return true
@@ -1139,7 +1139,7 @@ final class ChatController: UIViewController, UIScrollViewDelegate {
     }
 
     private func isOpen(_ row: Row) -> Bool {
-        guard case let .agent(entry, live, _, _) = row.kind else { return false }
+        guard case let .agent(entry, live, _, _, _) = row.kind else { return false }
         return opened[row.id] ?? AgentTurn.opensByItself(entry.message, live: live)
     }
 
@@ -1155,7 +1155,7 @@ final class ChatController: UIViewController, UIScrollViewDelegate {
             row.version = versions
         }
         switch row.kind {
-        case let .agent(entry, _, _, _):
+        case let .agent(entry, _, _, _, _):
             let shape = row.shape ?? AgentTurn.Shape(entry.message, blocks: entry.blocks, after: row.before)
             row.shape = shape
             row.before = nil
@@ -1229,7 +1229,7 @@ final class ChatController: UIViewController, UIScrollViewDelegate {
         var view = current?.view
         if current?.version != row.version {
             switch row.kind {
-            case let .agent(entry, live, _, _):
+            case let .agent(entry, live, _, _, _):
                 let turn = view as? AgentTurn ?? reuse { AgentTurn() }
                 let id = row.id
                 let messageID = entry.message.id
@@ -1371,7 +1371,7 @@ private struct Row {
     }
 
     enum Kind: Equatable {
-        case agent(ChatStore.Entry, live: Bool, activity: String?, mark: String)
+        case agent(ChatStore.Entry, live: Bool, waits: Bool, activity: String?, mark: String)
         case user(UserTurn.Content, message: ChatMessage?, run: Tap, remove: Tap, edit: Tap)
     }
 
