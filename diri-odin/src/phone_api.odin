@@ -788,7 +788,7 @@ phone_type_text :: proc(res: ^Phone_Response, id, text: string, submit: bool, le
 		return
 	}
 	if whole && q.found && !q.paste {
-		phone_error(res, 409, "nothing in this terminal takes comments right now")
+		phone_error(res, 409, "this terminal can't take comments right now")
 		return
 	}
 	t, _ := strings.replace_all(text_lf(text), "\n", "\r", context.temp_allocator)

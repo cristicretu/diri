@@ -31,6 +31,7 @@ private struct DiffRow: View {
                 review.tap(id.row, of: id.path)
             } label: {
                 DiffLineView(line: line)
+                    .multilineTextAlignment(.leading)
                     .background(picked ? Color(uiColor: Odin.Ink.active) : .clear)
                     .overlay(alignment: .leading) { if picked { Tokens.Ink.primary.frame(width: 3) } }
                     .contentShape(.rect)
@@ -153,9 +154,8 @@ private struct Commenting: ViewModifier {
                 .safeAreaInset(edge: .bottom, spacing: 0) {
                     if let review { dock(review) }
                 }
-                .onChange(of: review?.anchor) { old, next in
-                    guard let next else { return }
-                    keepInView(next, proxy, center: old?.path != next.path)
+                .onChange(of: review?.anchor) { _, next in
+                    if let next { keepInView(next, proxy) }
                 }
                 .onChange(of: writing) { _, on in
                     // The keyboard takes half the screen: the lines stay above it.
@@ -164,13 +164,12 @@ private struct Commenting: ViewModifier {
         }
     }
 
-    /// Once the field or the keyboard has taken its room.
-    private func keepInView(_ row: DiffRowID, _ proxy: ScrollViewProxy, center: Bool = false) {
-        // Picked by hand it is on screen; opened from the message box it can be anywhere.
-        let far = center && review?.isNew == false
+    /// Once the field or the keyboard has taken its room. A line picked by hand
+    /// hardly moves; one opened from the message box can be anywhere.
+    private func keepInView(_ row: DiffRowID, _ proxy: ScrollViewProxy) {
         Task {
             try? await Task.sleep(for: .milliseconds(writing ? 350 : 50))
-            withAnimation(.smooth(duration: 0.2)) { proxy.scrollTo(row, anchor: far ? .center : nil) }
+            withAnimation(.smooth(duration: 0.2)) { proxy.scrollTo(row) }
         }
     }
 
