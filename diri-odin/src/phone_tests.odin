@@ -441,7 +441,6 @@ test_phone_says_why_on_the_screen :: proc(t: ^testing.T) {
 	for line in strings.split_lines(text, context.temp_allocator) do testing.expect(t, len(line) < g.cols)
 }
 
-@(private = "file")
 Test_Daemon_Pump :: struct {
 	d:    ^Daemon,
 	ctx:  runtime.Context,
@@ -449,7 +448,6 @@ Test_Daemon_Pump :: struct {
 	th:   ^thread.Thread,
 }
 
-@(private = "file")
 test_pump_start :: proc(d: ^Daemon) -> ^Test_Daemon_Pump {
 	g_phone.closed_q = false
 	g_phone.main_w = -1
@@ -467,7 +465,6 @@ test_pump_start :: proc(d: ^Daemon) -> ^Test_Daemon_Pump {
 	return p
 }
 
-@(private = "file")
 test_pump_stop :: proc(p: ^Test_Daemon_Pump) {
 	sync.atomic_store(&p.stop, true)
 	thread.join(p.th)
@@ -477,7 +474,6 @@ test_pump_stop :: proc(p: ^Test_Daemon_Pump) {
 	free(p)
 }
 
-@(private = "file")
 phone_test_dispatch :: proc(method, target: string, body := "", extra_headers := "") -> Phone_Response {
 	r: Phone_Request
 	raw := fmt.tprintf("%s %s HTTP/1.1\r\nHost: 127.0.0.1:7380\r\nContent-Length: %d\r\n%s\r\n", method, target, len(body), extra_headers)
