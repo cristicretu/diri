@@ -2,7 +2,7 @@ import Observation
 import UIKit
 
 /// How a project's tile looks, as chosen or found on the Mac.
-enum ProjectLook {
+enum ProjectLook: Equatable {
     case letter
     case picture(UIImage)
     case style(glyph: String?, color: UIColor?)
@@ -13,8 +13,11 @@ enum ProjectLook {
 /// The glyphs (Lucide, ISC) and colours a project can wear, under the names
 /// the Mac keeps them by (`project_style.odin`).
 enum ProjectStyles {
-    static func color(_ name: String) -> UIColor? {
-        guard let (light, dark) = colors[name] else { return nil }
+    static func color(_ name: String) -> UIColor? { made[name] }
+
+    /// Made once: two colours that follow the theme are equal only when they
+    /// are the same object, and a row asks whether its look changed.
+    private static let made = colors.mapValues { light, dark in
         func color(_ hex: UInt32) -> UIColor {
             UIColor(red: CGFloat(hex >> 16 & 0xFF) / 255, green: CGFloat(hex >> 8 & 0xFF) / 255, blue: CGFloat(hex & 0xFF) / 255, alpha: 1)
         }
@@ -192,6 +195,12 @@ final class TileView: UIView {
     func set(_ name: String, _ look: ProjectLook) {
         self.look = look
         letter.text = name.first.map { String($0).uppercased() }
+        setNeedsLayout()
+    }
+
+    /// The edge's colour is worked out in layout.
+    override func traitCollectionDidChange(_ previous: UITraitCollection?) {
+        super.traitCollectionDidChange(previous)
         setNeedsLayout()
     }
 

@@ -62,6 +62,21 @@ final class AppModel {
     private var clientEndpoints: [String: DiriClient.Endpoint] = [:]
     private var payloads: [String: DiriClient.SessionsResponse] = [:]
     private var sessionOwner: [String: String] = [:]
+    /// Each session's place in `sessions`, once asked for; nil after rows
+    /// came, went or moved.
+    @ObservationIgnored private var places: [String: Int]?
+    /// The sessions someone asked for by id. `sessions` changes with every row
+    /// on the Mac; an open chat hears only of its own, and of whole lists.
+    @ObservationIgnored private var followed: [String: Followed] = [:]
+    /// Rises when the lists are joined again, at least at every backstop. What
+    /// failed for an open chat (its models, marking it read) is tried again then.
+    private var joined = 0
+
+    @MainActor @Observable
+    fileprivate final class Followed {
+        var record: SessionRecord?
+        init(_ record: SessionRecord?) { self.record = record }
+    }
     private var eventTasks: [String: Task<Void, Never>] = [:]
     private var pollTask: Task<Void, Never>?
     private var refreshing: Set<String> = []
@@ -219,7 +234,9 @@ final class AppModel {
             probeClients = [:]
             clientEndpoints = [:]
             connection = .unconfigured
+            places = nil
             sessions = []
+            tellFollowers()
             projectOrder = []
             sessionOwner = [:]
             features = [:]
@@ -446,10 +463,24 @@ final class AppModel {
     /// 1.0 row lacks what the list adds to it, and so does anything unknown.
     private func take(_ event: DiriClient.ServerEvent, from id: String) -> Bool {
         if event.name == "turn_finished" { return true }
-        guard let payload = payloads[id], let changed = payload.applying(event) else { return false }
+        var row: SessionRecord?
+        guard payloads[id]?.apply(event, changed: &row) == true else { return false }
         if refreshing.contains(id) { stale.insert(id) }
-        payloads[id] = changed
+        if let row, replace(row, from: id) { return true }
         rebuild()
+        return true
+    }
+
+    /// Puts a changed row where it already is in `sessions`: joining every
+    /// list again ends the same. False when that is not certain: a row another
+    /// Mac's list wins, a note, or words written here that the Mac still lacks.
+    private func replace(_ row: SessionRecord, from id: String) -> Bool {
+        guard !row.isNote, sessionOwner[row.id] == id, !notes.notes.values.contains(where: \.unsaved),
+              let place = place(of: row.id) else { return false }
+        var row = row
+        row.gateway = sessions[place].gateway
+        sessions[place] = row
+        followed[row.id]?.record = row
         return true
     }
 
@@ -498,12 +529,19 @@ final class AppModel {
     private func rebuild() {
         let ordered = gateways.compactMap { gateway in payloads[gateway.id].map { (gateway, $0) } }
         let merged = Self.merge(ordered)
+        places = nil
         sessions = merged.sessions
         projects = merged.projects
         sessionOwner = merged.owner
         projectOrder = merged.projectOrder
         for (gateway, payload) in ordered { notes.follow(gateway.id, payload.sessions) }
         addNotes()
+        tellFollowers()
+    }
+
+    private func tellFollowers() {
+        for (id, session) in followed { session.record = row(id) }
+        joined += 1
     }
 
     /// Notes the Mac does not list yet, or cannot be asked about, and words
@@ -518,6 +556,7 @@ final class AppModel {
                 sessions[place].updatedAt = note.updatedAt
                 sessions[place].lastSeenAt = note.updatedAt
             } else {
+                self.places = nil
                 sessions.append(note.session)
                 if let gateway = note.gateway { sessionOwner[note.id] = gateway }
                 if projects[note.projectID] == nil, let name = note.project { projects[note.projectID] = Project(id: note.projectID, name: name) }
@@ -707,8 +746,26 @@ final class AppModel {
         return opened
     }
 
+    /// One session. Whoever reads it here does not hear of changes to others.
     func session(_ id: String) -> SessionRecord? {
-        sessions.first { $0.id == id }
+        _ = joined
+        if let session = followed[id] { return session.record }
+        let session = Followed(row(id))
+        followed[id] = session
+        return session.record
+    }
+
+    /// The same for a list, which follows `sessions` anyway.
+    func row(_ id: String) -> SessionRecord? {
+        let list = sessions
+        return place(of: id).map { list[$0] }
+    }
+
+    /// Where a session is in `sessions`: asked for each row of the sidebar.
+    private func place(of id: String) -> Int? {
+        let known = places ?? Dictionary(sessions.enumerated().map { ($0.element.id, $0.offset) }, uniquingKeysWith: { first, _ in first })
+        places = known
+        return known[id]
     }
 
     func computerName(of session: SessionRecord) -> String {

@@ -618,14 +618,21 @@ private final class StubProtocol: URLProtocol {
         func event(_ name: String, _ params: String) -> DiriClient.ServerEvent { .init(name: name, data: #"{"seq":1,"params":{\#(params)}}"#) }
         let list = try JSONDecoder().decode(DiriClient.SessionsResponse.self, from: Data(
             #"{"host":"Mac","projects":[{"id":"p","name":"p","root":"/r"}],"sessions":[\#(row("a", "A")),\#(row("b", "B"))]}"#.utf8))
+        func after(_ event: DiriClient.ServerEvent) -> (list: [SessionRecord], changed: String?)? {
+            var copy = list, row: SessionRecord?
+            return copy.apply(event, changed: &row) ? (copy.sessions, row?.id) : nil
+        }
 
-        XCTAssertEqual(list.applying(event("session.updated", #""session":\#(row("b", "New"))"#))?.sessions.map(\.title), ["A", "New"])
-        XCTAssertEqual(list.applying(event("session.created", #""session":\#(row("c", "C"))"#))?.sessions.map(\.id), ["a", "b", "c"])
-        XCTAssertEqual(list.applying(event("session.removed", #""sessionID":"a""#))?.sessions.map(\.id), ["b"])
+        XCTAssertEqual(after(event("session.updated", #""session":\#(row("b", "New"))"#))?.list.map(\.title), ["A", "New"])
+        XCTAssertEqual(after(event("session.created", #""session":\#(row("c", "C"))"#))?.list.map(\.id), ["a", "b", "c"])
+        XCTAssertEqual(after(event("session.removed", #""sessionID":"a""#))?.list.map(\.id), ["b"])
+        XCTAssertEqual(after(event("session.updated", #""session":\#(row("b", "New"))"#))?.changed, "b", "only this row moved nothing")
+        XCTAssertNil(after(event("session.created", #""session":\#(row("c", "C"))"#))?.changed)
+        XCTAssertNil(after(event("session.removed", #""sessionID":"a""#))?.changed)
         // These need the whole list again.
-        XCTAssertNil(list.applying(event("session.updated", #""session":\#(row("b", "New", surface: nil))"#)), "a Diri 1.0 row")
-        XCTAssertNil(list.applying(event("session.created", #""session":\#(row("c", "C", project: "q"))"#)), "a project not seen before")
-        XCTAssertNil(list.applying(event("sidebar", "")))
-        XCTAssertNil(list.applying(event("ready", "")))
+        XCTAssertNil(after(event("session.updated", #""session":\#(row("b", "New", surface: nil))"#)), "a Diri 1.0 row")
+        XCTAssertNil(after(event("session.created", #""session":\#(row("c", "C", project: "q"))"#)), "a project not seen before")
+        XCTAssertNil(after(event("sidebar", "")))
+        XCTAssertNil(after(event("ready", "")))
     }
 }

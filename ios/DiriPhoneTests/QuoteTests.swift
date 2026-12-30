@@ -271,6 +271,50 @@ final class QuoteTests: XCTestCase {
         XCTAssertEqual(composer.height(360), empty)
     }
 
+    /// The height is measured once for each change of the words, whoever makes it.
+    func testTheBoxFitsHoweverItsWordsChange() throws {
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844)), composer = ComposerView(kind: .chat)
+        composer.frame = CGRect(x: 0, y: 100, width: 360, height: 200)
+        window.addSubview(composer)
+        window.isHidden = false
+        defer { window.isHidden = true }
+        let field = try XCTUnwrap(find(ComposerField.self, in: composer).first)
+        composer.canStop = true
+        composer.working = true
+        let long = String(repeating: "words that wrap ", count: 9)
+        func check(_ step: String) {
+            composer.frame.size.height = composer.height(360)
+            composer.layoutIfNeeded()
+            let fresh = ComposerView(kind: .chat)
+            fresh.canStop = true
+            fresh.working = true
+            fresh.text = field.text
+            fresh.frame = CGRect(x: 0, y: 0, width: 360, height: fresh.height(360))
+            fresh.layoutIfNeeded()
+            XCTAssertEqual(composer.frame.height, fresh.frame.height, step)
+            let there = find(ComposerField.self, in: fresh).first
+            XCTAssertEqual(field.frame, there?.frame, step)
+            XCTAssertEqual(field.isScrollEnabled, there?.isScrollEnabled, step)
+            func buttons(_ view: ComposerView) -> [String] {
+                view.subviews[0].subviews.compactMap { $0 as? OdinButton }.filter { !$0.isHidden }.map { "\($0.frame)" }
+            }
+            XCTAssertEqual(buttons(composer), buttons(fresh), step)
+        }
+        check("empty")
+        field.insertText("a"); check("the first letter")
+        field.insertText(long); check("lines")
+        field.insertText("\n"); check("an empty line")
+        field.deleteBackward(); check("one back")
+        field.selectedRange = NSRange(location: 3, length: 100)
+        field.insertText(""); check("a selection taken out")
+        field.setMarkedText(long, selectedRange: NSRange(location: 0, length: 0)); check("a word being composed")
+        field.unmarkText(); check("and done")
+        field.undoManager?.undo(); check("undone")
+        composer.text = long + long + long + long; check("words put there, which scroll")
+        composer.text = ""; check("sent")
+        XCTAssertNotNil(field.textLayoutManager)
+    }
+
     func testAQuoteAloneCanBeSent() throws {
         let composer = ComposerView(kind: .chat)
         var sends = 0

@@ -41,6 +41,16 @@ final class ChatTests: XCTestCase {
     func testEveryPrefixParses() {
         let text = "## A\n- **b** `c\n```\ncode\n```\n| x |\n|--|\n| y |\n[l](u)"
         for end in text.indices { _ = MarkdownBlock.parse(String(text[..<end])) }
+        // Read as it arrives, a letter or a few at a time, it comes out the same.
+        let hard = text + "\n\n- a\n\n  more of a\n\n  - b\n\n---x\n\n> q\n> r\n\n![a](b.png) ![c](d.png)\n\n```\n\nx\n\n```\n\nLast\r\n \t\n1. one\n---\ntwo"
+        for step in [1, 3, 7] {
+            var arriving = MarkdownBlock.Arriving()
+            for count in stride(from: 0, through: hard.count, by: step) {
+                let part = String(hard.prefix(count))
+                XCTAssertEqual(arriving.read(part), MarkdownBlock.parse(part), part)
+            }
+            XCTAssertEqual(arriving.read("Another\n\nreply"), MarkdownBlock.parse("Another\n\nreply"), "written over")
+        }
         XCTAssertEqual(MarkdownBlock.parse("```\nopen"), [.code(language: nil, "open")])
     }
 

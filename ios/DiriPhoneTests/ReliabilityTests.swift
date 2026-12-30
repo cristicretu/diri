@@ -147,6 +147,32 @@ final class ReliabilityTests: XCTestCase {
         FakeMac.push("session.updated", #"{"seq":2,"params":{"session":\#(FakeMac.row("s_b", "Moved on"))}}"#)
         try await until("the change") { model.session("s_b")?.title == "Moved on" }
         XCTAssertEqual(FakeMac.hits("/api/sessions"), fetches)
+        XCTAssertEqual(model.sessions.map(\.title), ["A", "Moved on"])
+    }
+
+    /// An open chat is not drawn again for each step of every other agent,
+    /// but a whole list wakes it: what failed is tried again then.
+    func testOneSessionIsFollowedAlone() async throws {
+        let model = model()
+        try await until("the list and the stream") { model.sessions.count == 2 && FakeMac.openStreams == 1 }
+        try await Task.sleep(for: .milliseconds(300))
+        XCTAssertEqual(model.session("s_a")?.title, "A")
+        var heard = 0
+        let follower = Follower()
+        follower.follow { _ = model.session("s_a"); heard += 1 }
+        heard = 0
+        FakeMac.push("session.updated", #"{"seq":2,"params":{"session":\#(FakeMac.row("s_b", "Moved on"))}}"#)
+        try await until("the other row") { model.session("s_b")?.title == "Moved on" }
+        try await Task.sleep(for: .milliseconds(50))
+        XCTAssertEqual(heard, 0, "another chat's change")
+        FakeMac.push("session.updated", #"{"seq":3,"params":{"session":\#(FakeMac.row("s_a", "Mine"))}}"#)
+        try await until("its own change") { heard > 0 && model.session("s_a")?.title == "Mine" }
+        heard = 0
+        await model.refresh()
+        try await until("a whole list") { heard > 0 }
+        FakeMac.push("session.removed", #"{"seq":4,"params":{"sessionID":"s_a"}}"#)
+        try await until("its end") { model.session("s_a") == nil }
+        XCTAssertEqual(model.session("s_b")?.title, "Moved on", "looked up where it was before a row went")
     }
 
     // MARK: - What was typed
@@ -268,6 +294,28 @@ final class ReliabilityTests: XCTestCase {
         try await until("the question") { model.session("s_a")?.approval != nil }
         try await until("the person to be asked", timeout: 6) { store.outbox.first?.state == .uncertain }
         XCTAssertEqual(FakeMac.hits(send), 1)
+    }
+
+    /// Each letter writes its own chat's words beside the others', as one JSON.
+    func testALetterLeavesTheOtherChatsWordsAlone() async throws {
+        let (model, saved) = try await chat()
+        let first = ChatStore(sessionID: "s_a", model: model, saved: saved), second = ChatStore(sessionID: "s_b", model: model, saved: saved)
+        first.draft = "say \"hi\"\n\\ and 👋"
+        for words in ["o", "on", "one"] { second.draft = words }
+        let all = ChatStore.Unsent.all(saved)
+        XCTAssertEqual(all.mapValues(\.draft), ["s_a": "say \"hi\"\n\\ and 👋", "s_b": "one"])
+        // Changed by something else in between: a name JSON must escape, and one too old to keep.
+        ChatStore.Unsent.write(["s \"c\"": .init(draft: "there"), "s_old": .init(draft: "gone", at: .now - 31 * 24 * 3600)], saved)
+        second.draft = "two"
+        XCTAssertEqual(ChatStore.Unsent.all(saved).mapValues(\.draft), ["s \"c\"": "there", "s_b": "two"], "wrote what it had before")
+        let raw = try XCTUnwrap(saved.data(forKey: ChatStore.Unsent.key))
+        XCTAssertEqual(try JSONDecoder().decode([String: ChatStore.Unsent].self, from: raw).count, 2, "the old one is written again")
+        // The same words in another place are another place's.
+        let other = try XCTUnwrap(UserDefaults(suiteName: "unsent-\(UUID().uuidString)"))
+        ChatStore(sessionID: "s_a", model: model, saved: other).draft = "elsewhere"
+        XCTAssertEqual(ChatStore.Unsent.all(other).mapValues(\.draft), ["s_a": "elsewhere"])
+        second.draft = ""
+        XCTAssertEqual(ChatStore.Unsent.all(saved).mapValues(\.draft), ["s \"c\"": "there"])
     }
 
     func testUnpairingForgetsWhatWasTyped() async throws {

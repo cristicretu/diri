@@ -201,6 +201,18 @@ final class MotionTests: XCTestCase {
         XCTAssertGreaterThan(steps.reduce(0, +), 5, "there were some to make")
         XCTAssertLessThanOrEqual(steps.max() ?? 0, 1, "\(made)")
         XCTAssertFalse(chat.isMakingTurns, "and the display link sleeps")
+
+        // Turns scrolled away wait hidden, and each is shown once wherever the reader goes.
+        let scroll = try XCTUnwrap(chat.view.subviews.first { $0.accessibilityIdentifier == "chat" } as? UIScrollView)
+        let end = scroll.contentOffset.y
+        for y in [end / 2, 0, end / 3, end] {
+            scroll.contentOffset.y = y
+            wait(until: { !chat.isMakingTurns })
+            let turns = scroll.subviews.flatMap(\.subviews).filter { $0 is TurnView && !$0.isHidden }.sorted { $0.frame.minY < $1.frame.minY }
+            XCTAssertEqual(turns.count, chat.turnsMade)
+            XCTAssertTrue(turns.contains { $0.frame.intersects(scroll.bounds) })
+            for (one, next) in zip(turns, turns.dropFirst()) { XCTAssertLessThanOrEqual(one.frame.maxY, next.frame.minY) }
+        }
     }
 
     // MARK: -

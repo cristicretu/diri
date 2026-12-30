@@ -236,6 +236,7 @@ final class ShellController: UIViewController, UIGestureRecognizerDelegate {
         feel(open)
         let target: CGFloat = open ? 1 : 0
         cover.isHidden = false
+        defer { if !open { markSeen() } }
         guard !UIAccessibility.isReduceMotionEnabled else { progress = target; place(); return }
         let spring = Self.spring, position = progress * reveal
         let speed = travel.velocity(finger: velocity, at: position, spring: spring)
@@ -383,8 +384,19 @@ final class ShellController: UIViewController, UIGestureRecognizerDelegate {
         header.previews = session.map { previews.known($0.id) } ?? []
         if let session, !session.isNote { previews.look(session, model: model) }
         header.setNeedsLayout()
-        if let id, let session, session.attention == .doneUnseen, view.window != nil, wide || progress < 0.5 {
-            Task { await model.markSeen(id) }
+        markSeen()
+    }
+
+    /// The chat being marked read now.
+    private var marking: String?
+
+    /// A chat that finished is read once it is in sight.
+    private func markSeen() {
+        guard let id = model.selectedSessionID, model.session(id)?.attention == .doneUnseen, view.window != nil, wide || progress < 0.5, marking != id else { return }
+        marking = id
+        Task {
+            await model.markSeen(id)
+            if marking == id { marking = nil }
         }
     }
 
