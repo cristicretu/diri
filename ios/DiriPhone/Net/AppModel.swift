@@ -66,8 +66,11 @@ final class AppModel {
     /// came, went or moved.
     @ObservationIgnored private var places: [String: Int]?
     /// The sessions someone asked for by id. `sessions` changes with every row
-    /// on the Mac; an open chat hears only of its own.
+    /// on the Mac; an open chat hears only of its own, and of whole lists.
     @ObservationIgnored private var followed: [String: Followed] = [:]
+    /// Rises when the lists are joined again, at least at every backstop. What
+    /// failed for an open chat (its models, marking it read) is tried again then.
+    private var joined = 0
 
     @MainActor @Observable
     fileprivate final class Followed {
@@ -477,7 +480,7 @@ final class AppModel {
         var row = row
         row.gateway = sessions[place].gateway
         sessions[place] = row
-        if let session = followed[row.id], session.record != row { session.record = row }
+        followed[row.id]?.record = row
         return true
     }
 
@@ -537,10 +540,8 @@ final class AppModel {
     }
 
     private func tellFollowers() {
-        for (id, session) in followed {
-            let record = row(id)
-            if session.record != record { session.record = record }
-        }
+        for (id, session) in followed { session.record = row(id) }
+        joined += 1
     }
 
     /// Notes the Mac does not list yet, or cannot be asked about, and words
@@ -745,8 +746,9 @@ final class AppModel {
         return opened
     }
 
-    /// One session. Whoever reads it here hears of its changes alone.
+    /// One session. Whoever reads it here does not hear of changes to others.
     func session(_ id: String) -> SessionRecord? {
+        _ = joined
         if let session = followed[id] { return session.record }
         let session = Followed(row(id))
         followed[id] = session

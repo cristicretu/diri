@@ -147,6 +147,32 @@ final class ReliabilityTests: XCTestCase {
         FakeMac.push("session.updated", #"{"seq":2,"params":{"session":\#(FakeMac.row("s_b", "Moved on"))}}"#)
         try await until("the change") { model.session("s_b")?.title == "Moved on" }
         XCTAssertEqual(FakeMac.hits("/api/sessions"), fetches)
+        XCTAssertEqual(model.sessions.map(\.title), ["A", "Moved on"])
+    }
+
+    /// An open chat is not drawn again for each step of every other agent,
+    /// but a whole list wakes it: what failed is tried again then.
+    func testOneSessionIsFollowedAlone() async throws {
+        let model = model()
+        try await until("the list and the stream") { model.sessions.count == 2 && FakeMac.openStreams == 1 }
+        try await Task.sleep(for: .milliseconds(300))
+        XCTAssertEqual(model.session("s_a")?.title, "A")
+        var heard = 0
+        let follower = Follower()
+        follower.follow { _ = model.session("s_a"); heard += 1 }
+        heard = 0
+        FakeMac.push("session.updated", #"{"seq":2,"params":{"session":\#(FakeMac.row("s_b", "Moved on"))}}"#)
+        try await until("the other row") { model.session("s_b")?.title == "Moved on" }
+        try await Task.sleep(for: .milliseconds(50))
+        XCTAssertEqual(heard, 0, "another chat's change")
+        FakeMac.push("session.updated", #"{"seq":3,"params":{"session":\#(FakeMac.row("s_a", "Mine"))}}"#)
+        try await until("its own change") { heard > 0 && model.session("s_a")?.title == "Mine" }
+        heard = 0
+        await model.refresh()
+        try await until("a whole list") { heard > 0 }
+        FakeMac.push("session.removed", #"{"seq":4,"params":{"sessionID":"s_a"}}"#)
+        try await until("its end") { model.session("s_a") == nil }
+        XCTAssertEqual(model.session("s_b")?.title, "Moved on", "looked up where it was before a row went")
     }
 
     // MARK: - What was typed
