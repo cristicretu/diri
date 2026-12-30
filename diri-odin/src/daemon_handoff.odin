@@ -191,6 +191,11 @@ daemon_handoff_write_json :: proc(d: ^Daemon, sb: ^strings.Builder) {
 			n += 1
 		}
 	}
+	for p in phone_new_halt() { // phone_new_project.odin: a clone for the phone ends here
+		if n > 0 do strings.write_byte(sb, ',')
+		fmt.sbprintf(sb, "%d", p)
+		n += 1
+	}
 	strings.write_byte(sb, ']')
 	handoff_write_closed(d, sb)
 	bg_compact_handoff_write(d, sb) // bg_compaction.odin

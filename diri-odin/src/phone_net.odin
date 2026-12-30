@@ -211,6 +211,7 @@ phone_boot :: proc(d: ^Daemon) {
 	if _, loop := phone_loopback_port(); loop { // a scratch daemon's tests never reach a real host either
 		if v, ok := os.lookup_env("DIRI_PHONE_SSH", context.temp_allocator); ok && len(g_remote_cfg.ssh_path) == 0 do g_remote_cfg.ssh_path = strings.clone(v)
 	}
+	phone_new_boot(d.state_path[:max(strings.last_index_byte(d.state_path, '/'), 0)]) // phone_new_project.odin
 	phone_config_load(d.state_path)
 	if g_phone_cfg.enabled do _ = phone_start(d)
 	else do phone_awake_end()

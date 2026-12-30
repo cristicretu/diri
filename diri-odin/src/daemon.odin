@@ -3437,6 +3437,7 @@ daemon_run :: proc(sock_path, state_path: string) -> int {
 	}
 	if is_owner_daemon do phone_boot(&d) // phone_net.odin: the iPhone app's API, when it is on
 	defer phone_stop()
+	defer phone_new_halt() // phone_new_project.odin
 	if is_owner_daemon {
 		mcpx_boot(diri_data_dir(context.temp_allocator), sock_path) // mcpx_service.odin: shared MCP + built-in /mcp/_diri
 		plugin_skills_sweep() // plugin_agents.odin
