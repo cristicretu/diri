@@ -1017,6 +1017,18 @@ prt_dispatch_resolve :: proc(app: ^App_State, st: ^Store_Thread) {
 	prt_dispatch(.Resolve)
 }
 
+// Something else just read this PR from GitHub. Records that say otherwise are polled on the next
+// tick, so the sidebar and the card do not disagree with it for up to PRT_POLL_SECS.
+prt_note_state :: proc(url: string, state: Pr_State) {
+	for i in 0 ..< g_prt_count {
+		r := &g_prt[i]
+		for pi in 0 ..< r.pr_count {
+			p := &r.prs[pi]
+			if prt_pr_is_active(p) && p.state != state && prt_pr_url(p) == url do r.polled_at = 0
+		}
+	}
+}
+
 // Whether a chat last touched at `touched`, its pull request last read at `polled`, is due another look.
 prt_poll_due :: proc(now, touched, polled: i64) -> bool {
 	age := now - touched

@@ -1020,10 +1020,13 @@ ws_pr_state_label :: proc(state: Pr_State) -> string {
 
 // ── Live PR metadata for links in the thread ─────────────────────────────────
 // A PR URL in a message is only a claim; `gh pr view <url>` supplies its real number, title and
-// state (open/merged/closed/draft). Fetched off the main thread, cached for the session.
+// state (open/merged/closed/draft). Fetched off the main thread. While the popover is open, a link
+// that is not merged is read again, so a merge done on GitHub shows here; merged is final.
 
 PR_META_CAP :: 48
 PR_META_BATCH :: 8
+PR_META_FRESH_SECS :: 15
+PR_META_RETRY_SECS :: 60 // after a failed read: offline, signed out, no access
 
 PR_Meta :: struct {
 	url_buf:   [256]u8,
@@ -1032,8 +1035,9 @@ PR_Meta :: struct {
 	title_buf: [120]u8,
 	title_len: int,
 	state:     Pr_State,
-	done:      bool,   // fetched (ok or not)
-	ok:        bool,
+	read_at:   i64,    // unix time of the last read, ok or not
+	failed:    bool,   // the last read failed; the fields keep what an earlier one said
+	ok:        bool,   // some read worked
 }
 
 g_pr_meta:           [PR_META_CAP]PR_Meta
@@ -1052,14 +1056,31 @@ pr_meta_find :: proc(url: string) -> ^PR_Meta {
 
 pr_meta_title :: proc(m: ^PR_Meta) -> string { return string(m.title_buf[:m.title_len]) }
 
-// Queue PR URLs that have no metadata yet; starts one background batch at a time.
-pr_meta_request :: proc(arts: []Captured_Artifact) {
+// Whether a link already read is due another look.
+pr_meta_due :: proc(m: ^PR_Meta, now: i64) -> bool {
+	if m.state == .Merged do return false
+	return now - m.read_at >= (m.failed ? PR_META_RETRY_SECS : PR_META_FRESH_SECS)
+}
+
+// Puts a finished read in the cache. A failed one keeps the title and state already known.
+pr_meta_take :: proc(m, read: ^PR_Meta) {
+	if read.ok {
+		m^ = read^
+		return
+	}
+	m.read_at, m.failed = read.read_at, true
+}
+
+// Queue PR URLs that have no metadata yet, and with `refresh` those due another look; starts one
+// background batch at a time.
+pr_meta_request :: proc(arts: []Captured_Artifact, refresh := false) {
 	if g_pr_bg_in_flight || len(workspace_find_bin_cached("gh")) == 0 do return // runs every frame the popover is open
 	g_pr_bg_job_count = 0
+	now := diri_now_unix()
 	for &a in arts {
 		if a.kind != .Pull_Request do continue
 		u := artifact_url(&a)
-		if pr_meta_find(u) != nil do continue
+		if m := pr_meta_find(u); m != nil && !(refresh && pr_meta_due(m, now)) do continue
 		if g_pr_bg_job_count >= PR_META_BATCH do break
 		j := &g_pr_bg_jobs[g_pr_bg_job_count]
 		j^ = {}
@@ -1069,6 +1090,7 @@ pr_meta_request :: proc(arts: []Captured_Artifact) {
 	if g_pr_bg_job_count == 0 do return
 	// Reserve cache slots now so the same URLs are not queued again while in flight.
 	for i in 0 ..< g_pr_bg_job_count {
+		if pr_meta_find(string(g_pr_bg_jobs[i].url_buf[:g_pr_bg_jobs[i].url_len])) != nil do continue // a second look
 		if g_pr_meta_count >= PR_META_CAP {
 			copy(g_pr_meta[:PR_META_CAP - 1], g_pr_meta[1:]) // drop oldest
 			g_pr_meta_count -= 1
@@ -1086,7 +1108,7 @@ pr_meta_bg_work :: proc "c" (_: rawptr) {
 	gh := workspace_find_bin("gh")
 	for i in 0 ..< g_pr_bg_job_count {
 		j := &g_pr_bg_jobs[i]
-		j.done = true
+		j.read_at = diri_now_unix()
 		js, ok := ws_run("", {gh, "pr", "view", string(j.url_buf[:j.url_len]), "--json", "number,title,state,isDraft"})
 		if !ok do continue
 		val, jerr := json.parse(transmute([]u8)js)
@@ -1105,7 +1127,8 @@ pr_meta_bg_done :: proc "c" (_: rawptr) {
 	context = runtime.default_context()
 	for i in 0 ..< g_pr_bg_job_count {
 		j := &g_pr_bg_jobs[i]
-		if m := pr_meta_find(string(j.url_buf[:j.url_len])); m != nil do m^ = j^
+		if m := pr_meta_find(string(j.url_buf[:j.url_len])); m != nil do pr_meta_take(m, j)
+		if j.ok do prt_note_state(string(j.url_buf[:j.url_len]), j.state)
 	}
 	g_pr_bg_in_flight = false
 	diri_os_request_render()
@@ -1115,6 +1138,28 @@ workspace_open_in_finder :: proc(cwd: string) {
 	if len(cwd) == 0 do return
 	when ODIN_OS == .Darwin do _, _ = proc_start(os.Process_Desc{command = {"/usr/bin/open", cwd}})
 	else do diri_os_open_url(strings.clone_to_cstring(cwd, context.temp_allocator))
+}
+
+// A PR merged on GitHub after its link was first read: read again, then left alone.
+@(test)
+test_pr_meta_reads_again_until_merged :: proc(t: ^testing.T) {
+	m := PR_Meta{number = 7, state = .Open, ok = true, read_at = 1000}
+	testing.expect(t, !pr_meta_due(&m, 1000 + PR_META_FRESH_SECS - 1), "just read")
+	testing.expect(t, pr_meta_due(&m, 1000 + PR_META_FRESH_SECS), "an open one is read again")
+
+	failed := PR_Meta{read_at = 1020}
+	pr_meta_take(&m, &failed)
+	testing.expect(t, m.ok && m.number == 7 && m.state == .Open, "a failed read keeps what was known")
+	testing.expect(t, !pr_meta_due(&m, 1020 + PR_META_RETRY_SECS - 1), "a failed read waits longer")
+	testing.expect(t, pr_meta_due(&m, 1020 + PR_META_RETRY_SECS), "and is tried again")
+
+	merged := PR_Meta{number = 7, state = .Merged, ok = true, read_at = 1100}
+	pr_meta_take(&m, &merged)
+	testing.expect(t, m.state == .Merged && !m.failed, "the merge shows")
+	testing.expect(t, !pr_meta_due(&m, 1100 + 24 * 60 * 60), "merged is final")
+
+	closed := PR_Meta{state = .Closed, ok = true, read_at = 1000}
+	testing.expect(t, pr_meta_due(&closed, 1000 + PR_META_FRESH_SECS), "a closed one can be reopened")
 }
 
 // ── Automated Workspace & Diri 1.0 Artifact Capture Proofs ─────────────────────

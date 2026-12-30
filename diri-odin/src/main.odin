@@ -4929,7 +4929,10 @@ app_frame :: proc "c" (
 	ws_arts: [MAX_CAPTURED_ARTIFACTS]Captured_Artifact
 	ws_art_count := (!is_home && behavior_is_open(&g_app.beh, ID_WORKSPACE_POPOVER)) ? workspace_collect_session_artifacts(&g_app, g_app.active_agent, &ws_arts) : 0
 	ws_vis_arts := min(ws_art_count, 6)
-	if ws_art_count > 0 do pr_meta_request(ws_arts[:ws_art_count])
+	if ws_art_count > 0 {
+		pr_meta_request(ws_arts[:ws_art_count], refresh = true)
+		diri_os_request_render_after(PR_META_FRESH_SECS * 1000) // the next look, with the popover left open
+	}
 	ws_popup_w: f32 = WS_POP_W
 	ws_pop_x := clamp(ws_btn_r.x + ws_btn_r.w - ws_popup_w, 12.0, max(12.0, width - ws_popup_w - 12.0))
 	ws_pop_y := max(sheet.y + hdr_h + 8.0, ws_btn_r.y + ws_btn_r.h + 8.0)
