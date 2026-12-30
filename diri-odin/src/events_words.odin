@@ -104,14 +104,17 @@ events_trigger_words :: proc(sources: []Event_Source, source_name, glob_in: stri
 		return fmt.tprintf("a request of type “%s” arrives at the %s link", glob, source_name)
 	case .WhatsApp:
 		switch glob {
-		case "message.dm":    return "someone messages you directly on WhatsApp"
-		case "message.group": return "a message arrives in a WhatsApp group"
-		case "message.*", "*": return "a WhatsApp message arrives"
+		case "message.dm":      return "someone messages you directly on WhatsApp"
+		case "message.group":   return "a message arrives in a WhatsApp group"
+		case "message.mention": return "someone tags you on WhatsApp"
+		case "message.self":    return "you message yourself on WhatsApp"
+		case "message.*", "*":  return "a WhatsApp message arrives"
 		}
 	case .iMessage:
 		switch glob {
 		case "message.dm":     return "someone messages you directly on iMessage"
 		case "message.group":  return "a message arrives in an iMessage group"
+		case "message.self":   return "you message yourself on iMessage"
 		case "message.*", "*": return "an iMessage arrives"
 		}
 	case .Telegram:
@@ -119,6 +122,8 @@ events_trigger_words :: proc(sources: []Event_Source, source_name, glob_in: stri
 		case "message.dm":      return "someone messages you directly on Telegram"
 		case "message.group":   return "a message arrives in a Telegram group"
 		case "message.channel": return "a post arrives in a Telegram channel"
+		case "message.mention": return "someone tags you on Telegram"
+		case "message.self":    return "you message Saved Messages on Telegram"
 		case "message.*", "*":  return "a Telegram message arrives"
 		}
 	case .Obsidian:
@@ -224,7 +229,34 @@ events_sessions_words :: proc(r: ^Event_Route, sources: []Event_Source) -> strin
 
 // Whether the agent's replies (Slack message, GitHub or Linear comment) post on their own.
 events_replies_words :: proc(r: ^Event_Route) -> string {
+	if r.auto_reply_origin do return "Auto-reply to originating chat"
 	return r.approval_policy == .Auto_Send ? "Posted without asking" : "Wait for your OK before posting"
+}
+
+// Concise plain-English summary of messaging coding-chat guardrails, or "" when none are set.
+events_chat_guards_words :: proc(r: ^Event_Route) -> string {
+	if !event_route_has_chat_guards(r) do return ""
+	sb := strings.builder_make(context.temp_allocator)
+	add := proc(sb: ^strings.Builder, part: string) {
+		if strings.builder_len(sb^) > 0 do strings.write_string(sb, " · ")
+		strings.write_string(sb, part)
+	}
+	if r.self_chat_only do add(&sb, "Self-chat only")
+	if len(r.wake_word) > 0 do add(&sb, fmt.tprintf("Wake “%s”", r.wake_word))
+	if len(r.allowed_chats) == 1 {
+		add(&sb, "1 chat")
+	} else if len(r.allowed_chats) > 1 {
+		add(&sb, fmt.tprintf("%d chats", len(r.allowed_chats)))
+	}
+	if len(r.allowed_senders) == 1 {
+		add(&sb, "1 sender")
+	} else if len(r.allowed_senders) > 1 {
+		add(&sb, fmt.tprintf("%d senders", len(r.allowed_senders)))
+	}
+	if len(r.reply_prefix) > 0 do add(&sb, fmt.tprintf("Tag “%s”", r.reply_prefix))
+	if r.owner_self_trust && !r.self_chat_only do add(&sb, "Owner trust")
+	if r.paused_by_chat do add(&sb, "Paused from chat")
+	return strings.to_string(sb)
 }
 
 events_cap_first :: proc(s: string) -> string {

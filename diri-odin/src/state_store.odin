@@ -395,6 +395,13 @@ Store_Thread :: struct {
 	// Reactive Event Engine routing & provenance taint state
 	event_route_id:          string,
 	event_thread_key:        string,
+	event_reply_provider:    string, // "whatsapp" | "imessage" | "telegram"
+	event_reply_server:      string, // Originating MCP server_id
+	event_reply_target:      string, // Originating chat_jid / chat_id
+	event_reply_ref:         string, // Latest message_id to quote-reply to
+	event_auto_reply:        bool,   // Auto-post final answer strictly back to origin chat
+	event_reply_prefix:      string, // Optional "[Diri · Name]" tag
+	event_reply_hop:         int,    // Consecutive multi-agent hop counter
 	tainted:                 bool,
 	taint_source:            string,
 	taint_since_ms:          i64,
@@ -556,6 +563,11 @@ store_thread_destroy :: proc(t: ^Store_Thread) {
 	delete(t.last_error)
 	delete(t.event_route_id)
 	delete(t.event_thread_key)
+	delete(t.event_reply_provider)
+	delete(t.event_reply_server)
+	delete(t.event_reply_target)
+	delete(t.event_reply_ref)
+	delete(t.event_reply_prefix)
 	delete(t.taint_source)
 	delete(t.ctx_model)
 	delete(t.ctx_parts)
@@ -978,6 +990,32 @@ store_state_write_json :: proc(sb: ^strings.Builder, s: ^Store_State, include_ru
 		if len(t.event_thread_key) > 0 {
 			strings.write_string(sb, ",\"event_thread_key\":")
 			json_write_str(sb, t.event_thread_key)
+		}
+		if len(t.event_reply_provider) > 0 {
+			strings.write_string(sb, ",\"event_reply_provider\":")
+			json_write_str(sb, t.event_reply_provider)
+		}
+		if len(t.event_reply_server) > 0 {
+			strings.write_string(sb, ",\"event_reply_server\":")
+			json_write_str(sb, t.event_reply_server)
+		}
+		if len(t.event_reply_target) > 0 {
+			strings.write_string(sb, ",\"event_reply_target\":")
+			json_write_str(sb, t.event_reply_target)
+		}
+		if len(t.event_reply_ref) > 0 {
+			strings.write_string(sb, ",\"event_reply_ref\":")
+			json_write_str(sb, t.event_reply_ref)
+		}
+		if t.event_auto_reply {
+			strings.write_string(sb, ",\"event_auto_reply\":true")
+		}
+		if len(t.event_reply_prefix) > 0 {
+			strings.write_string(sb, ",\"event_reply_prefix\":")
+			json_write_str(sb, t.event_reply_prefix)
+		}
+		if t.event_reply_hop > 0 {
+			fmt.sbprintf(sb, ",\"event_reply_hop\":%d", t.event_reply_hop)
 		}
 		if t.tainted {
 			strings.write_string(sb, ",\"tainted\":true")
@@ -1404,6 +1442,13 @@ store_state_parse_obj :: proc(root: json.Object, out: ^Store_State) -> bool {
 						main_synced_msg_count   = json_obj_int(tobj, "main_synced_msg_count", 0),
 						event_route_id          = strings.clone(json_obj_str(tobj, "event_route_id", "")),
 						event_thread_key        = strings.clone(json_obj_str(tobj, "event_thread_key", "")),
+						event_reply_provider    = strings.clone(json_obj_str(tobj, "event_reply_provider", "")),
+						event_reply_server      = strings.clone(json_obj_str(tobj, "event_reply_server", "")),
+						event_reply_target      = strings.clone(json_obj_str(tobj, "event_reply_target", "")),
+						event_reply_ref         = strings.clone(json_obj_str(tobj, "event_reply_ref", "")),
+						event_auto_reply        = json_obj_bool(tobj, "event_auto_reply", false),
+						event_reply_prefix      = strings.clone(json_obj_str(tobj, "event_reply_prefix", "")),
+						event_reply_hop         = json_obj_int(tobj, "event_reply_hop", 0),
 						tainted                 = json_obj_bool(tobj, "tainted", false),
 						taint_source            = strings.clone(json_obj_str(tobj, "taint_source", "")),
 						taint_since_ms          = json_obj_i64(tobj, "taint_since_ms", 0),
@@ -2613,6 +2658,13 @@ sjp_parse_thread :: proc(p: ^Store_Json_Parser, th: ^Store_Thread) -> bool {
 			}
 		case "event_route_id":          vok = sjp_val_str(p, &th.event_route_id)
 		case "event_thread_key":        vok = sjp_val_str(p, &th.event_thread_key)
+		case "event_reply_provider":    vok = sjp_val_str(p, &th.event_reply_provider)
+		case "event_reply_server":      vok = sjp_val_str(p, &th.event_reply_server)
+		case "event_reply_target":      vok = sjp_val_str(p, &th.event_reply_target)
+		case "event_reply_ref":         vok = sjp_val_str(p, &th.event_reply_ref)
+		case "event_auto_reply":        th.event_auto_reply, vok = sjp_val_bool(p, false)
+		case "event_reply_prefix":      vok = sjp_val_str(p, &th.event_reply_prefix)
+		case "event_reply_hop":         th.event_reply_hop, vok = sjp_val_int(p, 0)
 		case "tainted":                 th.tainted, vok = sjp_val_bool(p, false)
 		case "taint_source":            vok = sjp_val_str(p, &th.taint_source)
 		case "taint_since_ms":          th.taint_since_ms, vok = sjp_val_i64(p, 0)

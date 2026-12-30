@@ -47,6 +47,9 @@ type IncomingEvent struct {
 	Filename    string `json:"filename,omitempty"`
 	TimestampMs int64  `json:"timestamp_ms"`
 	IsGroup     bool   `json:"is_group"`
+	IsFromMe    bool   `json:"is_from_me,omitempty"`
+	IsSelfChat  bool   `json:"is_self_chat,omitempty"`
+	MentionedMe bool   `json:"mentioned_me,omitempty"`
 }
 
 type WAClient struct {
@@ -55,6 +58,7 @@ type WAClient struct {
 	wa        *whatsmeow.Client
 	msgStore  *MessageStore
 	limiter   *SendLimiter
+	echo      *EchoTracker
 
 	mu          sync.RWMutex
 	connected   bool
@@ -146,6 +150,7 @@ func NewWAClient(ctx context.Context, dataDir string, onIncoming func(IncomingEv
 		wa:         wa,
 		msgStore:   msgStore,
 		limiter:    NewSendLimiter(),
+		echo:       NewEchoTracker(),
 		onIncoming: onIncoming,
 	}
 	if dev.ID != nil {
@@ -382,7 +387,7 @@ func (c *WAClient) ingestLiveMessage(evt *events.Message) {
 	_ = c.msgStore.UpsertChat(chatJID, chatName, isGroup, ts, unreadDelta)
 	_ = c.msgStore.UpsertMessage(sm)
 
-	if !evt.Info.IsFromMe && c.onIncoming != nil {
+	if c.onIncoming != nil {
 		text := sm.Content
 		if text == "" {
 			text = sm.Caption
@@ -394,13 +399,36 @@ func (c *WAClient) ingestLiveMessage(evt *events.Message) {
 				text = fmt.Sprintf("[%s]", sm.MediaType)
 			}
 		}
+		meJID := ""
+		if c.IsPaired() {
+			meJID = c.wa.Store.ID.ToNonAD().String()
+		}
+		isSelfChat := !isGroup && meJID != "" && sameWhatsAppUser(chatJID, meJID)
+		mentionedMe := isJIDMentioned(extractMentionedJIDs(evt.Message), meJID)
+		if evt.Info.IsFromMe {
+			if c.echo.ConsumeIfEcho(evt.Info.ID, chatJID, text) {
+				return
+			}
+			// Never emit casual outgoing messages to other chats; only emit in self-chat
+			// ("Message Yourself") or when the owner explicitly invokes a @wake / /command.
+			trimmed := strings.TrimSpace(text)
+			if !isSelfChat && !strings.HasPrefix(trimmed, "@") && !strings.HasPrefix(trimmed, "/") {
+				return
+			}
+		}
 		resolvedChat := chatName
 		if resolvedChat == "" {
 			resolvedChat = c.msgStore.ContactDisplayName(chatJID)
 		}
 		evType := "message.dm"
-		if isGroup {
-			evType = "message.group"
+		if evt.Info.IsFromMe {
+			evType = "message.self"
+		} else if isGroup {
+			if mentionedMe {
+				evType = "message.mention"
+			} else {
+				evType = "message.group"
+			}
 		}
 		c.onIncoming(IncomingEvent{
 			EventType:   evType,
@@ -414,6 +442,9 @@ func (c *WAClient) ingestLiveMessage(evt *events.Message) {
 			Filename:    sm.Filename,
 			TimestampMs: ts * 1000,
 			IsGroup:     isGroup,
+			IsFromMe:    evt.Info.IsFromMe,
+			IsSelfChat:  isSelfChat,
+			MentionedMe: mentionedMe,
 		})
 	}
 }
@@ -738,10 +769,12 @@ func (c *WAClient) SendMessage(ctx context.Context, recipient, text, replyToID s
 		msg = &waE2E.Message{Conversation: proto.String(text)}
 	}
 
+	c.echo.RememberPending(to.String(), text)
 	resp, err := c.wa.SendMessage(ctx, to, msg)
 	if err != nil {
 		return nil, fmt.Errorf("send message: %w", err)
 	}
+	c.echo.RememberID(resp.ID)
 	ts := resp.Timestamp.Unix()
 	if ts <= 0 {
 		ts = time.Now().Unix()
@@ -895,10 +928,12 @@ func (c *WAClient) SendFile(ctx context.Context, recipient, filePath, caption, f
 		}
 	}
 
+	c.echo.RememberPending(to.String(), caption)
 	resp, err := c.wa.SendMessage(ctx, to, msg)
 	if err != nil {
 		return nil, fmt.Errorf("send file: %w", err)
 	}
+	c.echo.RememberID(resp.ID)
 	ts := resp.Timestamp.Unix()
 	if ts <= 0 {
 		ts = time.Now().Unix()

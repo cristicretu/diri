@@ -231,7 +231,12 @@ type IncomingEvent struct {
 	RowID          int64  `json:"row_id"`
 	Text           string `json:"text"`
 	Timestamp      int64  `json:"timestamp"`
+	TimestampMs    int64  `json:"timestamp_ms"`
 	HasAttachments bool   `json:"has_attachments"`
+	IsGroup        bool   `json:"is_group,omitempty"`
+	IsFromMe       bool   `json:"is_from_me,omitempty"`
+	IsSelfChat     bool   `json:"is_self_chat,omitempty"`
+	MentionedMe    bool   `json:"mentioned_me,omitempty"`
 }
 
 type msgSchemaCols struct {
@@ -240,6 +245,7 @@ type msgSchemaCols struct {
 	hasAssocGUID        bool
 	hasAssocType        bool
 	hasAssocEmoji       bool
+	hasChatAccountLogin bool
 }
 
 type Store struct {
@@ -321,6 +327,21 @@ func inspectMessageColumns(db *sql.DB) msgSchemaCols {
 			c.hasAssocType = true
 		case "associated_message_emoji":
 			c.hasAssocEmoji = true
+		}
+	}
+	if crows, cerr := db.Query(`PRAGMA table_info(chat)`); cerr == nil {
+		defer crows.Close()
+		for crows.Next() {
+			var cid int
+			var name, typ string
+			var notnull, pk int
+			var dflt sql.NullString
+			if err := crows.Scan(&cid, &name, &typ, &notnull, &dflt, &pk); err != nil {
+				continue
+			}
+			if name == "account_login" {
+				c.hasChatAccountLogin = true
+			}
 		}
 	}
 	return c
@@ -1758,15 +1779,26 @@ func (s *Store) MaxMessageRowID() (int64, error) {
 // PollIncomingSince returns new incoming (is_from_me = 0) non-tapback messages
 // strictly after `cursor` along with the updated max ROWID cursor.
 func (s *Store) PollIncomingSince(cursor int64) ([]IncomingEvent, int64, error) {
+	return s.PollEventsSince(cursor, false, nil)
+}
+
+// PollEventsSince returns new non-tapback messages strictly after `cursor`.
+// When includeSelf is true, human-typed outgoing (is_from_me = 1) messages are
+// emitted as `message.self` unless suppressed by `echo` as a Diri-sent reply.
+func (s *Store) PollEventsSince(cursor int64, includeSelf bool, echo *EchoTracker) ([]IncomingEvent, int64, error) {
 	db, cols, err := s.ensureDB()
 	if err != nil {
 		return nil, cursor, err
 	}
 	attrExpr, _, _, assocTypeExpr, _ := cols.selectExprs()
+	acctExpr := "''"
+	if cols.hasChatAccountLogin {
+		acctExpr = "COALESCE(c.account_login, '')"
+	}
 
 	rows, err := db.Query(fmt.Sprintf(`
 		SELECT m.ROWID, COALESCE(m.guid, ''), COALESCE(c.guid, ''), COALESCE(c.chat_identifier, ''),
-		       COALESCE(c.display_name, ''), COALESCE(c.style, 0),
+		       COALESCE(c.display_name, ''), COALESCE(c.style, 0), %s,
 		       COALESCE(h.id, ''), COALESCE(m.is_from_me, 0), COALESCE(m.date, 0),
 		       COALESCE(m.text, ''), %s, %s, COALESCE(m.cache_has_attachments, 0)
 		FROM message m
@@ -1775,7 +1807,7 @@ func (s *Store) PollIncomingSince(cursor int64) ([]IncomingEvent, int64, error) 
 		LEFT JOIN handle h ON h.ROWID = m.handle_id
 		WHERE m.ROWID > ?
 		ORDER BY m.ROWID ASC
-	`, attrExpr, assocTypeExpr), cursor)
+	`, acctExpr, attrExpr, assocTypeExpr), cursor)
 	if err != nil {
 		return nil, cursor, err
 	}
@@ -1785,12 +1817,12 @@ func (s *Store) PollIncomingSince(cursor int64) ([]IncomingEvent, int64, error) 
 	var events []IncomingEvent
 	for rows.Next() {
 		var rowID, rawDate, assocType int64
-		var msgGUID, chatGUID, chatIdent, chatDisplay, handleID, text string
+		var msgGUID, chatGUID, chatIdent, chatDisplay, acctLogin, handleID, text string
 		var style, fromMe, hasAtt int
 		var attr []byte
 		if err := rows.Scan(
 			&rowID, &msgGUID, &chatGUID, &chatIdent,
-			&chatDisplay, &style,
+			&chatDisplay, &style, &acctLogin,
 			&handleID, &fromMe, &rawDate,
 			&text, &attr, &assocType, &hasAtt,
 		); err != nil {
@@ -1799,20 +1831,40 @@ func (s *Store) PollIncomingSince(cursor int64) ([]IncomingEvent, int64, error) 
 		if rowID > nextCursor {
 			nextCursor = rowID
 		}
-		if fromMe != 0 || assocType != 0 {
+		if assocType != 0 {
+			continue
+		}
+		isFromMe := fromMe != 0
+		if isFromMe && !includeSelf {
+			continue
+		}
+		decodedText := extractMessageText(text, attr)
+		if isFromMe && echo != nil && echo.ConsumeIfEcho(chatGUID, chatIdent, handleID, decodedText, hasAtt != 0) {
 			continue
 		}
 		if msgGUID == "" {
 			msgGUID = strconv.FormatInt(rowID, 10)
 		}
 		grp := isGroupChat(chatGUID, style)
+		isSelfChat := !grp && isSelfAccountHandle(chatIdent, acctLogin)
+		if isFromMe {
+			trimmed := strings.TrimSpace(decodedText)
+			if !isSelfChat && !strings.HasPrefix(trimmed, "@") && !strings.HasPrefix(trimmed, "/") {
+				continue
+			}
+		}
 		evType := "message.dm"
-		if grp {
+		if isFromMe {
+			evType = "message.self"
+		} else if grp {
 			evType = "message.group"
 		}
-		senderName := s.contacts.LookupHandle(handleID)
-		if senderName == "" {
-			senderName = handleID
+		senderName := "Me"
+		if !isFromMe {
+			senderName = s.contacts.LookupHandle(handleID)
+			if senderName == "" {
+				senderName = handleID
+			}
 		}
 		chatName := chatDisplay
 		if chatName == "" {
@@ -1826,6 +1878,7 @@ func (s *Store) PollIncomingSince(cursor int64) ([]IncomingEvent, int64, error) 
 				chatName = chatIdent
 			}
 		}
+		ts := AppleTimeToUnix(rawDate)
 		events = append(events, IncomingEvent{
 			EventType:      evType,
 			ChatID:         chatGUID,
@@ -1834,9 +1887,13 @@ func (s *Store) PollIncomingSince(cursor int64) ([]IncomingEvent, int64, error) 
 			SenderName:     senderName,
 			MessageID:      msgGUID,
 			RowID:          rowID,
-			Text:           extractMessageText(text, attr),
-			Timestamp:      AppleTimeToUnix(rawDate),
+			Text:           decodedText,
+			Timestamp:      ts,
+			TimestampMs:    ts * 1000,
 			HasAttachments: hasAtt != 0,
+			IsGroup:        grp,
+			IsFromMe:       isFromMe,
+			IsSelfChat:     isSelfChat,
 		})
 	}
 	return events, nextCursor, nil

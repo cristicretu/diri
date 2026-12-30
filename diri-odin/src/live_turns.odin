@@ -759,6 +759,7 @@ live_settle :: proc(d: ^Daemon, job: ^Daemon_Job, next_is_new: bool) {
 	// background work ends (live_finish no longer does it).
 	_ = daemon_notify_completion_on_finish(d, th.id, job.stopped_by_user, job.exit_code)
 	th = daemon_deliver_to_parent(d, job)
+	events_on_turn_finish(d, th, job.msg_idx, job.stopped_by_user) // events_chat_guard.odin
 	fam_turn_finished(d, th, job)
 	fam_turn_report_clear(th)
 	th.relay_check = true // group_chat.odin

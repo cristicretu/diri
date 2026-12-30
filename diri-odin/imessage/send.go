@@ -94,6 +94,7 @@ func defaultOSAScriptRunner(ctx context.Context, script string, argv []string) e
 type Sender struct {
 	store   *Store
 	limiter *SendLimiter
+	echo    *EchoTracker
 	runFn   ScriptRunner
 }
 
@@ -104,6 +105,7 @@ func NewSender(store *Store, limiter *SendLimiter) *Sender {
 	return &Sender{
 		store:   store,
 		limiter: limiter,
+		echo:    NewEchoTracker(),
 		runFn:   defaultOSAScriptRunner,
 	}
 }
@@ -124,6 +126,7 @@ func (s *Sender) SendMessage(ctx context.Context, recipient, text string) (map[s
 	}
 
 	if res.IsGroup {
+		s.echo.RememberPending(res.ID, "", text, false)
 		if err := s.runFn(ctx, appleScriptSendGroupText, []string{res.ID, text}); err != nil {
 			return nil, err
 		}
@@ -136,6 +139,7 @@ func (s *Sender) SendMessage(ctx context.Context, recipient, text string) (map[s
 		if handle == "" {
 			handle = res.ID
 		}
+		s.echo.RememberPending(chatGuid, handle, text, false)
 		if err := s.runFn(ctx, appleScriptSendDMText, []string{chatGuid, handle, text}); err != nil {
 			return nil, err
 		}
@@ -185,6 +189,7 @@ func (s *Sender) SendFile(ctx context.Context, recipient, filePath, caption stri
 	if handle == "" {
 		handle = res.ID
 	}
+	s.echo.RememberPending(res.ID, handle, "", true)
 	if res.IsGroup {
 		if err := s.runFn(ctx, appleScriptSendChatFile, []string{res.ID, absPath}); err != nil {
 			return nil, err
@@ -207,6 +212,7 @@ func (s *Sender) SendFile(ctx context.Context, recipient, filePath, caption stri
 	// Step 2: Only after the attachment succeeded, send the optional caption on the
 	// same route without ever re-sending the attachment if the caption fails.
 	if caption != "" {
+		s.echo.RememberPending(res.ID, handle, caption, false)
 		var capErr error
 		if usedChatID {
 			capErr = s.runFn(ctx, appleScriptSendGroupText, []string{res.ID, caption})
