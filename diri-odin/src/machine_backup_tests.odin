@@ -165,6 +165,7 @@ test_backup_full_roundtrip_renamed_home :: proc(t: ^testing.T) {
 	bkt_write(fmt.tprintf("%s/terms/dt1.snap", old_data), "SNAP-BYTES-XYZ")
 	bkt_write(fmt.tprintf("%s/layout.json", old_data), fmt.tprintf(`{{"version":1,"active":{{"home":"%s"}}}}`, old_proj))
 	bkt_write(fmt.tprintf("%s/project-style.json", old_data), fmt.tprintf(`{{"version":1,"projects":{{"%s":{{"icon":"rocket"}}}}}}`, old_proj))
+	bkt_write(fmt.tprintf("%s/spaces.json", old_data), fmt.tprintf(`{{"version":1,"spaces":[{{"id":"a","name":"Work","projects":["%s"]}}]}}`, old_proj))
 	bkt_write(fmt.tprintf("%s/collapsed.json", old_data), fmt.tprintf(`{{"version":1,"collapsed":["%s"]}}`, old_proj))
 	bkt_write(fmt.tprintf("%s/remote-sessions.json", old_data), fmt.tprintf(`{{"version":1,"sessions":[{{"sid":"rs1","host":"forge","cwd":"%s/remote","project":"%s"}}]}}`, old_home, old_proj))
 	bkt_write(fmt.tprintf("%s/notes/n1.json", old_data), fmt.tprintf(`{{"id":"n1","title":"Plan","project_path":"%s"}}`, old_proj))
@@ -253,6 +254,7 @@ test_backup_full_roundtrip_renamed_home :: proc(t: ^testing.T) {
 
 	// Verify auxiliary files
 	testing.expect(t, strings.contains(bkt_read(fmt.tprintf("%s/project-style.json", new_data)), new_proj), "project-style key relocated")
+	testing.expect(t, strings.contains(bkt_read(fmt.tprintf("%s/spaces.json", new_data)), new_proj), "a space keeps its project")
 	testing.expect(t, strings.contains(bkt_read(fmt.tprintf("%s/collapsed.json", new_data)), new_proj), "collapsed path relocated")
 	testing.expect(t, strings.contains(bkt_read(fmt.tprintf("%s/notes/n1.json", new_data)), new_proj), "note project_path relocated")
 	rs := bkt_read(fmt.tprintf("%s/remote-sessions.json", new_data))
