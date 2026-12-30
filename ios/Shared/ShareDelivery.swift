@@ -72,7 +72,7 @@ enum ShareDelivery {
         var options = DiriClient.StartOptions(surface: "chat", model: model.id, permission: start.permission, id: item.id, attachments: attachments)
         options.effort = start.effort.flatMap { model.efforts?.contains($0) == true ? $0 : nil }
         do {
-            let record = try await client.spawn(kind: kind(of: model), cwd: start.folder, prompt: item.text, start: options)
+            let record = try await client.spawn(kind: model.chatKind, cwd: start.folder, prompt: item.text, start: options)
             return .sent(session: record.id)
         } catch DiriClient.Failure.conflict {
             // Started by an earlier try whose answer got lost.
@@ -84,10 +84,6 @@ enum ShareDelivery {
     static func pick(_ wanted: String?, from list: DiriClient.ModelList) -> DiriClient.Model? {
         let able = list.models.filter { $0.available != false }
         return able.first { $0.id == wanted } ?? able.first
-    }
-
-    static func kind(of model: DiriClient.Model) -> String {
-        ["claude": "claude-code", "openai": "codex"][model.provider] ?? model.provider
     }
 
     static func outcome(of error: Error) -> Outcome {

@@ -558,6 +558,13 @@ extension DiriClient {
         var effort: String?
         var tiers: [Tier]?
 
+        /// The `kind` that starts a chat with it. In a chat the model decides
+        /// what runs, but the Mac refuses a kind it has no name for, and
+        /// "acp" (OpenCode and the like) is none.
+        var chatKind: String {
+            ["claude": "claude-code", "openai": "codex", "acp": "claude-code"][provider] ?? provider
+        }
+
         static func effortLabel(_ raw: String) -> String {
             switch raw {
             case "minimal": "Minimal"

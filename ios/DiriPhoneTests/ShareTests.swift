@@ -252,6 +252,15 @@ final class ShareTests: XCTestCase {
         XCTAssertEqual(again, .sent(session: nil))
     }
 
+    /// The Mac answers "unknown agent" to a kind it has no name for.
+    func testEveryModelStartsAsAKindTheMacKnows() throws {
+        let known: Set = ["claude-code", "codex", "gemini", "grok"]
+        for provider in ["claude", "openai", "codex", "gemini", "grok", "acp"] {
+            let model = try JSONDecoder().decode(DiriClient.Model.self, from: Data(#"{"id":"m","label":"M","provider":"\#(provider)"}"#.utf8))
+            XCTAssertTrue(known.contains(model.chatKind), "\(provider) starts as \(model.chatKind)")
+        }
+    }
+
     func testOutcomes() {
         XCTAssertEqual(ShareDelivery.outcome(of: DiriClient.Failure.unauthorized), .unpaired)
         XCTAssertEqual(ShareDelivery.outcome(of: DiriClient.Failure.http(404, "This chat was closed.")), .refused("This chat was closed."))

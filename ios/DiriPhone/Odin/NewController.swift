@@ -431,7 +431,7 @@ final class NewController: UIViewController {
 
     private func start() {
         guard let chosen else { return }
-        let kind = ["claude": "claude-code", "openai": "codex"][chosen.provider] ?? chosen.provider
+        let kind = chosen.chatKind
         var options = DiriClient.StartOptions()
         if features.contains("models") {
             options.surface = "chat"
