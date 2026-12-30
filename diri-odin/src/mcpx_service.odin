@@ -598,6 +598,8 @@ mcpx_daemon_handle_op :: proc(d: ^Daemon, client_fd: i32, op: string, obj: json.
 		was_wa := false
 		was_tg := false
 		base_dir := ""
+		tg_api_id := ""
+		tg_api_hash := ""
 		sync.mutex_lock(&s.mu)
 		base_dir = strings.clone(s.dir, context.temp_allocator)
 		for &srv, i in s.cfg.servers do if srv.id == id {
@@ -614,6 +616,9 @@ mcpx_daemon_handle_op :: proc(d: ^Daemon, client_fd: i32, op: string, obj: json.
 			ordered_remove(&s.cfg.servers, i)
 			break
 		}
+		if was_tg {
+			tg_api_id, tg_api_hash, _ = telegram_server_credentials_locked(s, id, context.temp_allocator)
+		}
 		mcpx_secret_remove(&s.secrets, id)
 		mcpx_refresh_state_clear_locked(s, id)
 		save_cfg()
@@ -621,7 +626,7 @@ mcpx_daemon_handle_op :: proc(d: ^Daemon, client_fd: i32, op: string, obj: json.
 		sync.mutex_unlock(&s.mu)
 		reset_id = strings.clone(id, context.temp_allocator)
 		if was_wa do whatsapp_logout_async(base_dir, id, true)
-		if was_tg do telegram_logout_async(base_dir, id, true)
+		if was_tg do telegram_logout_async(base_dir, id, true, tg_api_id, tg_api_hash)
 
 	case "mcpx_settings":
 		sync.mutex_lock(&s.mu)
@@ -676,11 +681,16 @@ mcpx_daemon_handle_op :: proc(d: ^Daemon, client_fd: i32, op: string, obj: json.
 		was_wa := false
 		was_tg := false
 		base_dir := ""
+		tg_api_id := ""
+		tg_api_hash := ""
 		sync.mutex_lock(&s.mu)
 		base_dir = strings.clone(s.dir, context.temp_allocator)
 		if srv := mcpx_find(&s.cfg, id); srv != nil {
 			was_wa = whatsapp_is_preset_server(srv)
 			was_tg = telegram_is_preset_server(srv)
+		}
+		if was_tg {
+			tg_api_id, tg_api_hash, _ = telegram_server_credentials_locked(s, id, context.temp_allocator)
 		}
 		if sec := mcpx_secret_for(&s.secrets, id); sec != nil do mcpx_token_destroy(&sec.token)
 		mcpx_refresh_state_clear_locked(s, id)
@@ -688,7 +698,7 @@ mcpx_daemon_handle_op :: proc(d: ^Daemon, client_fd: i32, op: string, obj: json.
 		sync.mutex_unlock(&s.mu)
 		reset_id = strings.clone(id, context.temp_allocator)
 		if was_wa do whatsapp_logout_async(base_dir, id, false)
-		if was_tg do telegram_logout_async(base_dir, id, false)
+		if was_tg do telegram_logout_async(base_dir, id, false, tg_api_id, tg_api_hash)
 
 	case "mcpx_check": // connect now and count its tools (a thread: the network may be slow)
 		mcpx_check_async(json_obj_str(obj, "id"))

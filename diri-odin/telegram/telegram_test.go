@@ -1,9 +1,12 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -11,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/gotd/td/telegram/auth"
 	"github.com/gotd/td/tg"
 	"github.com/gotd/td/tgerr"
 )
@@ -358,5 +362,123 @@ func TestCredentialsResolution(t *testing.T) {
 	id, hash, err := resolveCredentials()
 	if err != nil || id != 12345 || hash != "0123456789abcdef0123456789abcdef" {
 		t.Fatalf("unexpected credentials: id=%d err=%v", id, err)
+	}
+}
+
+func TestUsernameRemovalReassignmentAndPartialSync(t *testing.T) {
+	dir := t.TempDir()
+	st, err := OpenMessageStore(filepath.Join(dir, "messages.db"))
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer st.Close()
+
+	userA := "300001"
+	userB := "300002"
+
+	// 1. User A owns @alex.
+	if err := st.UpsertContact(Contact{UserID: userA, Username: "alex", DisplayName: "Alex Old"}); err != nil {
+		t.Fatalf("upsert contact A: %v", err)
+	}
+	if err := st.UpsertChat(Chat{ChatID: userA, PeerType: "user", PeerID: 300001, Name: "Alex Old", Username: "alex"}); err != nil {
+		t.Fatalf("upsert chat A: %v", err)
+	}
+	if got, _, err := st.ResolveChatOrContact("@alex"); err != nil || got != userA {
+		t.Fatalf("expected @alex -> %s, got %q err=%v", userA, got, err)
+	}
+
+	// 2. Partial message-only update without entity info must NOT clobber @alex.
+	if err := st.UpsertChat(Chat{ChatID: userA, PeerType: "user", PeerID: 300001, LastMessageTime: 1700000500, UnreadCount: -1, PreserveUsername: true}); err != nil {
+		t.Fatalf("partial upsert chat A: %v", err)
+	}
+	if got, _, err := st.ResolveChatOrContact("@alex"); err != nil || got != userA {
+		t.Fatalf("partial sync clobbered @alex: got %q err=%v", got, err)
+	}
+
+	// 3. Authoritative sync of user A with empty username clears @alex from both contacts and chats.
+	if err := st.UpsertContact(Contact{UserID: userA, Username: "", DisplayName: "Alex Old"}); err != nil {
+		t.Fatalf("clear contact A username: %v", err)
+	}
+	if err := st.UpsertChat(Chat{ChatID: userA, PeerType: "user", PeerID: 300001, Name: "Alex Old", Username: ""}); err != nil {
+		t.Fatalf("clear chat A username: %v", err)
+	}
+	if got, _, err := st.ResolveChatOrContact("@alex"); err == nil {
+		t.Fatalf("expected @alex to fail after removal, got %q", got)
+	}
+
+	// 4. User A has @alex again, then User B takes over @alex without A being re-synced first.
+	if err := st.UpsertContact(Contact{UserID: userA, Username: "alex", DisplayName: "Alex Old"}); err != nil {
+		t.Fatalf("re-set contact A username: %v", err)
+	}
+	if err := st.UpsertChat(Chat{ChatID: userA, PeerType: "user", PeerID: 300001, Name: "Alex Old", Username: "alex"}); err != nil {
+		t.Fatalf("re-set chat A username: %v", err)
+	}
+	if err := st.UpsertContact(Contact{UserID: userB, Username: "alex", DisplayName: "Alex New"}); err != nil {
+		t.Fatalf("upsert contact B with @alex: %v", err)
+	}
+	if err := st.UpsertChat(Chat{ChatID: userB, PeerType: "user", PeerID: 300002, Name: "Alex New", Username: "alex"}); err != nil {
+		t.Fatalf("upsert chat B with @alex: %v", err)
+	}
+	if got, _, err := st.ResolveChatOrContact("@alex"); err != nil || got != userB {
+		t.Fatalf("expected @alex -> %s after takeover, got %q err=%v", userB, got, err)
+	}
+	if chatA, err := st.GetChat(userA); err != nil || chatA.Username != "" {
+		t.Fatalf("expected stale username cleared on user A chat, got %+v err=%v", chatA, err)
+	}
+	if contactA, err := st.GetContact(userA); err != nil || contactA.Username != "" {
+		t.Fatalf("expected stale username cleared on user A contact, got %+v err=%v", contactA, err)
+	}
+}
+
+func TestInvalidPasswordErrAnd2FARetry(t *testing.T) {
+	if !isInvalidPasswordErr(auth.ErrPasswordInvalid) {
+		t.Fatalf("auth.ErrPasswordInvalid must be treated as invalid password")
+	}
+	if !isInvalidPasswordErr(fmt.Errorf("check password: %w", auth.ErrPasswordInvalid)) {
+		t.Fatalf("wrapped auth.ErrPasswordInvalid must be treated as invalid password")
+	}
+	if !isInvalidPasswordErr(tgerr.New(400, "PASSWORD_HASH_INVALID")) {
+		t.Fatalf("PASSWORD_HASH_INVALID must be treated as invalid password")
+	}
+	if isInvalidPasswordErr(errors.New("network timeout")) {
+		t.Fatalf("unrelated error must not be treated as invalid password")
+	}
+	if isInvalidPasswordErr(nil) {
+		t.Fatalf("nil error must not be treated as invalid password")
+	}
+
+	// Verify 2FA loop retries on both auth.ErrPasswordInvalid and PASSWORD_HASH_INVALID.
+	var emitted []map[string]any
+	sc := bufio.NewScanner(strings.NewReader("wrong1\nwrong2\nsecret\n"))
+	attempt := 0
+	err := complete2FAWith(context.Background(), "my hint", sc, func(ev map[string]any) {
+		emitted = append(emitted, ev)
+	}, func(_ context.Context, pwd string) error {
+		attempt++
+		switch attempt {
+		case 1:
+			return auth.ErrPasswordInvalid
+		case 2:
+			return tgerr.New(400, "PASSWORD_HASH_INVALID")
+		default:
+			if pwd != "secret" {
+				return errors.New("unexpected password")
+			}
+			return nil
+		}
+	})
+	if err != nil {
+		t.Fatalf("expected 2FA retry to succeed, got %v", err)
+	}
+	if len(emitted) != 3 {
+		t.Fatalf("expected 3 password_needed prompts, got %d: %+v", len(emitted), emitted)
+	}
+	if emitted[0]["state"] != "password_needed" || emitted[0]["hint"] != "my hint" {
+		t.Fatalf("unexpected first prompt: %+v", emitted[0])
+	}
+	for _, idx := range []int{1, 2} {
+		if emitted[idx]["state"] != "password_needed" || emitted[idx]["error"] != "Incorrect password. Try again." {
+			t.Fatalf("expected retry error on prompt %d, got %+v", idx, emitted[idx])
+		}
 	}
 }

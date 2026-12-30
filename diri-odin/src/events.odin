@@ -2667,11 +2667,19 @@ events_sync_lazy_transports :: proc(eng: ^Event_Engine, tick := false) {
 	}
 
 	telegram_set_events_listening(need_telegram)
-	if need_telegram {
-		for tg_id in telegram_list_paired_server_ids() {
-			up := mcpx_up_for(tg_id)
-			ust, _, _ := mcpx_up_status(up)
-			if ust == .Idle do mcpx_check_async(tg_id)
+	for tg_id in telegram_list_paired_server_ids() {
+		up := mcpx_up_for(tg_id)
+		ust, _, _ := mcpx_up_status(up)
+		running, emit_events := mcpx_up_stdio_emit_events(up)
+		if need_telegram {
+			if ust == .Idle {
+				mcpx_check_async(tg_id)
+			} else if running && emit_events != need_telegram {
+				mcpx_up_reset(up)
+				mcpx_check_async(tg_id)
+			}
+		} else if running && emit_events {
+			mcpx_up_reset(up)
 		}
 	}
 }
@@ -3130,6 +3138,32 @@ events_request_reply :: proc(
 	eff_label := target_label
 	if action_kind == .Imessage_Reply {
 		eff_label = fmt.tprintf("Reply via iMessage to %s", channel_or_url)
+	} else if action_kind == .Telegram_Reply {
+		// Always build the approval card label from the real destination (and resolved account),
+		// never letting an agent-supplied target_label hide the actual chat_id.
+		tg_acct_label := ""
+		tg_hint := eff_source
+		if sidx := events_find_source_by_name(&eng.config, eff_source); sidx >= 0 {
+			tg_hint = eng.config.sources[sidx].api_url
+		}
+		if tg_id, ok_tg, _ := telegram_resolve_server_id(tg_hint); ok_tg {
+			if _, srv_name, ok_m := telegram_server_meta(tg_id); ok_m && len(srv_name) > 0 {
+				tg_acct_label = srv_name
+			} else {
+				tg_acct_label = tg_id
+			}
+		} else if len(tg_hint) > 0 {
+			if _, srv_name, ok_m := telegram_server_meta(tg_hint); ok_m && len(srv_name) > 0 {
+				tg_acct_label = srv_name
+			} else {
+				tg_acct_label = tg_hint
+			}
+		}
+		if len(tg_acct_label) > 0 {
+			eff_label = fmt.tprintf("Reply on Telegram to %s (%s)", channel_or_url, tg_acct_label)
+		} else {
+			eff_label = fmt.tprintf("Reply on Telegram to %s", channel_or_url)
+		}
 	} else if len(eff_label) == 0 {
 		switch action_kind {
 		case .Slack_Reply:    eff_label = fmt.tprintf("Reply to Slack %s", channel_or_url)

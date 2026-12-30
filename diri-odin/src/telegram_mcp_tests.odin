@@ -151,6 +151,48 @@ test_telegram_events_normalization :: proc(t: ^testing.T) {
 	testing.expect_value(t, events_trigger_words(nil, "telegram", "message.channel"), "a post arrives in a Telegram channel")
 }
 
+@(test)
+test_telegram_approval_label_always_shows_destination :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	h := runtime.heap_allocator()
+	d: Daemon
+	d.events.disable_spawn_in_tests = true
+	d.state.threads = make([dynamic]Store_Thread, h)
+	d.state.pending_approvals = make([dynamic]Pending_Approval, h)
+	d.events.config.sources = make([dynamic]Event_Source, h)
+	d.events.config.routes = make([dynamic]Event_Route, h)
+	append(&d.state.threads, Store_Thread{
+		id           = strings.clone("t-tg-label", h),
+		model_id     = strings.clone("claude-opus-5-5", h),
+		tainted      = true,
+		taint_source = strings.clone("telegram", h),
+		group_idx    = -1,
+	})
+	defer {
+		context.allocator = h
+		for &th in d.state.threads do store_thread_destroy(&th)
+		delete(d.state.threads)
+		for &pa in d.state.pending_approvals do pending_approval_destroy(&pa)
+		delete(d.state.pending_approvals)
+		for &s in d.events.config.sources do event_source_destroy(&s)
+		delete(d.events.config.sources)
+		for &r in d.events.config.routes do event_route_destroy(&r)
+		delete(d.events.config.routes)
+	}
+
+	{
+		context.allocator = h
+		_, ok := events_request_reply(&d, "t-tg-label", "telegram", .Telegram_Reply, "Team", "777000111", "88", "hello")
+		testing.expect(t, ok, "events_request_reply should succeed")
+	}
+	testing.expect_value(t, len(d.state.pending_approvals), 1)
+	if len(d.state.pending_approvals) == 1 {
+		lbl := d.state.pending_approvals[0].target_label
+		testing.expect(t, strings.contains(lbl, "777000111"), lbl)
+		testing.expect(t, lbl != "Team", lbl)
+	}
+}
+
 when ODIN_OS == .Darwin {
 @(test)
 test_telegram_end_to_end_gateway_gating_qr_2fa_and_events :: proc(t: ^testing.T) {
@@ -195,13 +237,24 @@ if sub == "logout":
     p = os.path.join(data_dir, "paired.json")
     if os.path.exists(p):
         os.remove(p)
+    rec = {
+        "api_id": os.environ.get("DIRI_TELEGRAM_API_ID", ""),
+        "api_hash": os.environ.get("DIRI_TELEGRAM_API_HASH", ""),
+    }
+    parent_dir = os.path.dirname(data_dir.rstrip("/"))
+    acct = os.path.basename(data_dir.rstrip("/"))
+    if parent_dir:
+        os.makedirs(parent_dir, exist_ok=True)
+        with open(os.path.join(parent_dir, f"logout-{acct}.json"), "w") as f:
+            json.dump(rec, f)
     with open(os.path.join(data_dir, "logout.ran"), "w") as f:
-        f.write("ok")
+        json.dump(rec, f)
     print(json.dumps({"logged_out": True}), flush=True)
     sys.exit(0)
 
 if sub == "mcp":
     account_tag = os.path.basename(data_dir.rstrip("/"))
+    emit_events = "--emit-events" in sys.argv
     for raw in sys.stdin:
         raw = raw.strip()
         if not raw:
@@ -230,7 +283,7 @@ if sub == "mcp":
             p = req.get("params", {})
             name = p.get("name", "")
             args = p.get("arguments", {})
-            if name == "search_messages" and args.get("emit_live"):
+            if name == "search_messages" and args.get("emit_live") and emit_events:
                 print(json.dumps({"jsonrpc": "2.0", "method": "notifications/diri/telegram_event", "params": {
                     "event_type": "message.dm",
                     "chat_id": "999888777",
@@ -245,7 +298,7 @@ if sub == "mcp":
             if name == "send_message" and args.get("text") == "TRIGGER_ERROR":
                 print(json.dumps({"jsonrpc": "2.0", "id": mid, "result": {"content": [{"type": "text", "text": "rate limit reached"}], "isError": True}}), flush=True)
                 continue
-            res = {"ok": True, "account": account_tag, "tool": name, "args": args, "has_env": bool(os.environ.get("DIRI_TELEGRAM_API_ID") and os.environ.get("DIRI_TELEGRAM_API_HASH"))}
+            res = {"ok": True, "account": account_tag, "tool": name, "args": args, "emit_events": emit_events, "has_env": bool(os.environ.get("DIRI_TELEGRAM_API_ID") and os.environ.get("DIRI_TELEGRAM_API_HASH"))}
             print(json.dumps({"jsonrpc": "2.0", "id": mid, "result": {"content": [{"type": "text", "text": json.dumps(res)}], "isError": False}}), flush=True)
 `
 	testing.expect(t, os.write_entire_file(fake_bin, fake_py) == nil)
@@ -280,14 +333,16 @@ if sub == "mcp":
 		Store_Thread{id = strings.clone("t-ask", h), title = strings.clone("Ask chat", h), model_id = strings.clone("claude-opus-5-5", h), perm_mode = .Ask, group_idx = -1},
 		Store_Thread{id = strings.clone("t-taint", h), title = strings.clone("Tainted chat", h), model_id = strings.clone("claude-opus-5-5", h), perm_mode = .Full, taint_source = strings.clone("telegram", h), group_idx = -1},
 	)
-	append(&d.events.config.sources, Event_Source{id = strings.clone("src-tg", h), name = strings.clone("telegram", h), kind = .Telegram, enabled = true})
+	append(&d.events.config.sources, Event_Source{id = strings.clone("src-tg", h), name = strings.clone("telegram", h), kind = .Telegram, enabled = false})
 	append(&d.events.config.routes, Event_Route{
 		id = strings.clone("rt-tg", h), name = strings.clone("TG DMs", h), enabled = true,
 		source_name = strings.clone("telegram", h), event_glob = strings.clone("message.dm", h),
 		routing_mode = .Thread_Keyed, approval_policy = .Review_Before_Send, group_idx = -1,
 		model_id = strings.clone("claude-opus-5-5", h),
 	})
+	telegram_set_events_listening(false)
 	defer {
+		telegram_set_events_listening(false)
 		context.allocator = h
 		for &th in d.state.threads do store_thread_destroy(&th)
 		delete(d.state.threads)
@@ -349,9 +404,34 @@ if sub == "mcp":
 	testing.expect(t, sent_pwd, "pairing should prompt for 2FA password and accept stdin submission")
 	testing.expect(t, paired, "pairing should write paired.json and clear active QR")
 
-	// 3. Read tool runs cleanly in Ask mode and helper receives DIRI_TELEGRAM_API_ID/HASH via env.
+	// 3a. Read tool runs cleanly while Events is disabled (helper starts WITHOUT --emit-events).
+	_, r_read_no_ev := mcpx_rpc("t-ask", "telegram", `{"jsonrpc":"2.0","id":20,"method":"tools/call","params":{"name":"search_messages","arguments":{"query":"hi","emit_live":true}}}`)
+	testing.expect(t, strings.contains(r_read_no_ev, `"isError":false`) && strings.contains(r_read_no_ev, `has_env\": true`) && strings.contains(r_read_no_ev, `emit_events\": false`), r_read_no_ev)
+	run_before, emit_before := mcpx_up_stdio_emit_events(mcpx_up_for(tg_id))
+	testing.expect(t, run_before && !emit_before, "helper should be running without --emit-events before Events is enabled")
+	mcpx_daemon_tick(&d)
+	testing.expect_value(t, len(d.events.log_entries), 0)
+
+	// 3b. Enabling the Telegram Event source AFTER pairing/running restarts the helper WITH --emit-events.
+	d.events.config.sources[0].enabled = true
+	d.events.disable_spawn_in_tests = false
+	events_sync_lazy_transports(&d.events, false)
+	d.events.disable_spawn_in_tests = true
+	restarted_with_events := false
+	for _ in 0 ..< 80 {
+		ust, _, _ := mcpx_up_status(mcpx_up_for(tg_id))
+		run_now, emit_now := mcpx_up_stdio_emit_events(mcpx_up_for(tg_id))
+		if ust == .Ready && run_now && emit_now {
+			restarted_with_events = true
+			break
+		}
+		time.sleep(25 * time.Millisecond)
+	}
+	testing.expect(t, restarted_with_events, "enabling Telegram Events after pairing must restart helper with --emit-events")
+
+	// Read tool now runs on the restarted helper WITH --emit-events and live events arrive.
 	_, r_read := mcpx_rpc("t-ask", "telegram", `{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"search_messages","arguments":{"query":"hi","emit_live":true}}}`)
-	testing.expect(t, strings.contains(r_read, `"isError":false`) && strings.contains(r_read, `has_env\": true`), r_read)
+	testing.expect(t, strings.contains(r_read, `"isError":false`) && strings.contains(r_read, `has_env\": true`) && strings.contains(r_read, `emit_events\": true`), r_read)
 
 	// Drain live incoming Telegram event into Events engine and verify originating server_id is preserved.
 	for _ in 0 ..< 20 {
@@ -454,6 +534,7 @@ if sub == "mcp":
 	tg2_id := strings.clone(g_mcpx.cfg.servers[1].id, context.temp_allocator)
 	tg2_slug := strings.clone(g_mcpx.cfg.servers[1].slug, context.temp_allocator)
 	sync.mutex_unlock(&g_mcpx.mu)
+	op(&d, fmt.tprintf(`{{"op":"mcpx_upsert","server":{{"id":"%s","env":{{"TELEGRAM_API_ID":"98765","TELEGRAM_API_HASH":"cafebabe"}}}}}}`, tg2_id))
 	t2dir := telegram_data_dir(dir, tg2_id)
 	wl_mkdir_all(t2dir)
 	_ = os.write_entire_file(fmt.tprintf("%s/paired.json", t2dir), `{"user_id":555666777,"username":"work","phone":"15558887777","name":"Work","paired_at":1700000000}`)
@@ -471,31 +552,69 @@ if sub == "mcp":
 		time.sleep(20 * time.Millisecond)
 	}
 	testing.expect(t, len(d.events.log_entries) > prev_logs, "second account live event reached events log")
+	pa_tg2_source := ""
+	pa_tg2_channel := ""
+	pa_tg2_ref := ""
+	pa_tg2_draft := ""
 	if len(d.events.log_entries) > prev_logs {
 		tid2 := d.events.log_entries[len(d.events.log_entries) - 1].thread_id
 		{
 			context.allocator = h
-			_, _ = events_request_reply(&d, tid2, "telegram", .Telegram_Reply, "", "999888777", "88", "reply from work")
+			// Agent supplies misleading target_label="Team"; approval card MUST still display the real destination + account.
+			_, _ = events_request_reply(&d, tid2, "telegram", .Telegram_Reply, "Team", "999888777", "88", "reply from work")
 		}
 		testing.expect(t, len(d.state.pending_approvals) > 0, "reply queued for approval")
 		if len(d.state.pending_approvals) > 0 {
 			pa := d.state.pending_approvals[len(d.state.pending_approvals) - 1]
 			testing.expect_value(t, pa.source_name, tg2_id)
+			testing.expect(t, strings.contains(pa.target_label, "999888777") && strings.contains(pa.target_label, "Telegram Work") && pa.target_label != "Team", pa.target_label)
+			pa_tg2_source = strings.clone(pa.source_name, context.temp_allocator)
+			pa_tg2_channel = strings.clone(pa.channel_or_url, context.temp_allocator)
+			pa_tg2_ref = strings.clone(pa.thread_ts_or_ref, context.temp_allocator)
+			pa_tg2_draft = strings.clone(pa.draft_text, context.temp_allocator)
 			ok_t2, st_t2, msg_t2 := events_execute_outbound_reply(&d, pa.source_name, .Telegram_Reply, pa.channel_or_url, pa.thread_ts_or_ref, pa.draft_text)
 			testing.expect(t, ok_t2 && st_t2 == 200 && strings.contains(msg_t2, tg2_id), fmt.tprintf("ok=%v st=%d msg=%s", ok_t2, st_t2, msg_t2))
 		}
 	}
 
-	// 9. Sign out invokes logout and clears paired.json.
-	op(&d, fmt.tprintf(`{{"op":"mcpx_signout","id":"%s"}}`, tg_id))
-	logged_out := false
+	// 8b. Removing tg2 (mcpx_delete) MUST:
+	//   (a) pass tg2's snapshotted API credentials to `diri-telegram logout` even though mcp-secrets.json is wiped immediately, and
+	//   (b) make executing the pending reply originating from tg2 FAIL CLOSED instead of sending via tg1!
+	op(&d, fmt.tprintf(`{{"op":"mcpx_delete","id":"%s"}}`, tg2_id))
+	testing.expect(t, !telegram_has_credentials(tg2_id), "mcpx_delete immediately removes server secrets")
+
+	ok_removed, st_removed, msg_removed := events_execute_outbound_reply(&d, pa_tg2_source, .Telegram_Reply, pa_tg2_channel, pa_tg2_ref, pa_tg2_draft)
+	testing.expect(t, !ok_removed && st_removed == -1 && strings.contains(msg_removed, "no longer connected") && !strings.contains(msg_removed, tg_id), fmt.tprintf("ok=%v st=%d msg=%s", ok_removed, st_removed, msg_removed))
+
+	tg2_logout_rec_path := fmt.tprintf("%s/telegram/logout-%s.json", dir, tg2_id)
+	tg2_logout_ok := false
 	for _ in 0 ..< 80 {
-		if !telegram_is_paired(dir, tg_id) && os.exists(fmt.tprintf("%s/logout.ran", telegram_data_dir(dir, tg_id))) {
-			logged_out = true
-			break
+		if data, rerr := os.read_entire_file_from_path(tg2_logout_rec_path, context.temp_allocator); rerr == nil && !os.exists(t2dir) {
+			txt := string(data)
+			if strings.contains(txt, `"api_id": "98765"`) && strings.contains(txt, `"api_hash": "cafebabe"`) {
+				tg2_logout_ok = true
+				break
+			}
 		}
 		time.sleep(25 * time.Millisecond)
 	}
-	testing.expect(t, logged_out, "mcpx_signout should invoke logout and clear paired.json")
+	testing.expect(t, tg2_logout_ok, "mcpx_delete must pass saved API credentials to logout and remove data dir")
+
+	// 9. Sign out invokes logout with saved API credentials and clears paired.json.
+	op(&d, fmt.tprintf(`{{"op":"mcpx_signout","id":"%s"}}`, tg_id))
+	logged_out := false
+	for _ in 0 ..< 80 {
+		if !telegram_is_paired(dir, tg_id) {
+			if data, rerr := os.read_entire_file_from_path(fmt.tprintf("%s/logout.ran", telegram_data_dir(dir, tg_id)), context.temp_allocator); rerr == nil {
+				txt := string(data)
+				if strings.contains(txt, `"api_id": "12345"`) && strings.contains(txt, `"api_hash": "deadbeef"`) {
+					logged_out = true
+					break
+				}
+			}
+		}
+		time.sleep(25 * time.Millisecond)
+	}
+	testing.expect(t, logged_out, "mcpx_signout should invoke logout with saved credentials and clear paired.json")
 }
 }

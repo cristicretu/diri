@@ -76,13 +76,13 @@ Mcpx_Up :: struct {
 	err:        string,
 	next_id:    i64,
 	pending:    [dynamic]^Mcpx_Wait,
-	pid:        int,
-	proc_h:     os.Process,
-	in_f:                 ^os.File, // stdin of a local server; its stdout belongs to the reader thread
-	last_used:            i64, // ms
-	busy:                 int,
-	last_session:         string, // heap: most recent caller session id (for elicitation UI)
-	imessage_emit_events: bool,   // stdio iMessage helper was spawned with --emit-events
+	pid:          int,
+	proc_h:       os.Process,
+	in_f:         ^os.File, // stdin of a local server; its stdout belongs to the reader thread
+	emit_events:  bool,     // local helper was spawned with live event emission enabled
+	last_used:    i64,      // ms
+	busy:         int,
+	last_session: string, // heap: most recent caller session id (for elicitation UI)
 }
 
 // ── Messages ─────────────────────────────────────────────────────────────────
@@ -163,7 +163,13 @@ mcpx_up_status :: proc(up: ^Mcpx_Up) -> (st: Mcpx_Status, err: string, tools: in
 mcpx_up_imessage_emit_events :: proc(up: ^Mcpx_Up) -> bool {
 	if up == nil do return false
 	sync.mutex_guard(&up.mu)
-	return up.imessage_emit_events
+	return up.emit_events
+}
+
+mcpx_up_stdio_emit_events :: proc(up: ^Mcpx_Up) -> (running: bool, emit_events: bool) {
+	if up == nil do return false, false
+	sync.mutex_guard(&up.mu)
+	return up.kind == .Stdio && up.pid > 0, up.emit_events
 }
 
 // Forgets the connection: the next request starts a new one. A local server is stopped.
@@ -172,8 +178,8 @@ mcpx_up_reset :: proc(up: ^Mcpx_Up, keep_status := false) {
 	sync.mutex_lock(&up.mu)
 	up.gen += 1
 	up.ready = false
-	up.imessage_emit_events = false
 	up.kind = .Unknown
+	up.emit_events = false
 	replace_str(&up.session, "")
 	replace_str(&up.sse_post, "")
 	up.sse_stop = true
@@ -777,7 +783,7 @@ stdio_start :: proc(up: ^Mcpx_Up, srv: ^Mcpx_Server) -> (Mcpx_Err, string) {
 	cur_path := os.get_env("PATH", context.temp_allocator)
 	enriched_path := cur_path
 	cmd := make([dynamic]string, 0, len(srv.args) + 4, context.temp_allocator)
-	im_emit_events := false
+	emit_events := false
 	if whatsapp_is_preset_server(srv) {
 		sync.mutex_lock(&g_mcpx.mu)
 		base_dir := strings.clone(g_mcpx.dir, context.temp_allocator)
@@ -787,13 +793,14 @@ stdio_start :: proc(up: ^Mcpx_Up, srv: ^Mcpx_Server) -> (Mcpx_Err, string) {
 		}
 		bin, ok := whatsapp_helper_path(context.temp_allocator)
 		if !ok do return .Connect, "WhatsApp helper binary is not installed in this build."
+		emit_events = true
 		append(&cmd, bin, "mcp", "--data-dir", whatsapp_data_dir(base_dir, srv.id, context.temp_allocator), "--events")
 	} else if imessage_is_preset_server(srv) {
 		bin, ok := imessage_helper_path(context.temp_allocator)
 		if !ok do return .Connect, "iMessage helper binary is not installed in this build."
 		append(&cmd, bin, "mcp")
-		im_emit_events = imessage_has_active_events()
-		if im_emit_events do append(&cmd, "--emit-events")
+		emit_events = imessage_has_active_events()
+		if emit_events do append(&cmd, "--emit-events")
 	} else if telegram_is_preset_server(srv) {
 		sync.mutex_lock(&g_mcpx.mu)
 		base_dir := strings.clone(g_mcpx.dir, context.temp_allocator)
@@ -803,8 +810,9 @@ stdio_start :: proc(up: ^Mcpx_Up, srv: ^Mcpx_Server) -> (Mcpx_Err, string) {
 		}
 		bin, ok := telegram_helper_path(context.temp_allocator)
 		if !ok do return .Connect, "Telegram helper binary is not installed in this build."
+		emit_events = telegram_has_active_events()
 		append(&cmd, bin, "mcp", "--data-dir", telegram_data_dir(base_dir, srv.id, context.temp_allocator))
-		if telegram_has_active_events() do append(&cmd, "--emit-events")
+		if emit_events do append(&cmd, "--emit-events")
 	} else {
 		resolved_cmd: string
 		resolved_cmd, enriched_path = mcpx_stdio_path_and_cmd(srv.command, home, cur_path)
@@ -855,7 +863,7 @@ stdio_start :: proc(up: ^Mcpx_Up, srv: ^Mcpx_Server) -> (Mcpx_Err, string) {
 	up.pid = p.pid
 	up.proc_h = p
 	up.in_f = in_w
-	up.imessage_emit_events = im_emit_events
+	up.emit_events = emit_events
 	gen := up.gen
 	sync.mutex_unlock(&up.mu)
 	rd := new(Stdio_Reader)

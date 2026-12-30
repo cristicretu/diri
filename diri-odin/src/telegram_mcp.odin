@@ -137,7 +137,7 @@ telegram_has_credentials :: proc(server_id: string) -> bool {
 }
 
 // Variant for callers already holding `g_mcpx.mu`.
-telegram_has_credentials_locked :: proc(s: ^Mcpx_Service, server_id: string) -> bool {
+telegram_server_credentials_locked :: proc(s: ^Mcpx_Service, server_id: string, allocator := context.temp_allocator) -> (api_id, api_hash: string, ok: bool) {
 	id_val, hash_val := "", ""
 	if sec := mcpx_secret_for(&s.secrets, server_id); sec != nil {
 		for e in sec.env {
@@ -151,13 +151,18 @@ telegram_has_credentials_locked :: proc(s: ^Mcpx_Service, server_id: string) -> 
 	}
 	if len(id_val) == 0 do id_val = strings.trim_space(os.get_env("DIRI_TELEGRAM_API_ID", context.temp_allocator))
 	if len(hash_val) == 0 do hash_val = strings.trim_space(os.get_env("DIRI_TELEGRAM_API_HASH", context.temp_allocator))
-	return len(id_val) > 0 && len(hash_val) > 0
+	if len(id_val) == 0 || len(hash_val) == 0 do return "", "", false
+	return strings.clone(id_val, allocator), strings.clone(hash_val, allocator), true
+}
+
+telegram_has_credentials_locked :: proc(s: ^Mcpx_Service, server_id: string) -> bool {
+	_, _, ok := telegram_server_credentials_locked(s, server_id, context.temp_allocator)
+	return ok
 }
 
 // Appends DIRI_TELEGRAM_API_ID and DIRI_TELEGRAM_API_HASH into a child env slice (overriding prior values).
-telegram_child_env :: proc(server_id: string, allocator := context.temp_allocator) -> []string {
+telegram_child_env_with_creds :: proc(api_id, api_hash: string, has_creds: bool, allocator := context.temp_allocator) -> []string {
 	env, _ := os.environ(context.temp_allocator)
-	api_id, api_hash, has_creds := telegram_server_credentials(server_id, context.temp_allocator)
 	full := make([dynamic]string, 0, len(env) + 4, allocator)
 	for kv in env {
 		if has_creds && (strings.has_prefix(kv, "DIRI_TELEGRAM_API_ID=") || strings.has_prefix(kv, "DIRI_TELEGRAM_API_HASH=")) {
@@ -170,6 +175,11 @@ telegram_child_env :: proc(server_id: string, allocator := context.temp_allocato
 		append(&full, fmt.aprintf("DIRI_TELEGRAM_API_HASH=%s", api_hash, allocator = allocator))
 	}
 	return full[:]
+}
+
+telegram_child_env :: proc(server_id: string, allocator := context.temp_allocator) -> []string {
+	api_id, api_hash, has_creds := telegram_server_credentials(server_id, context.temp_allocator)
+	return telegram_child_env_with_creds(api_id, api_hash, has_creds, allocator)
 }
 
 // ── QR pairing + 2FA Cloud Password flow ─────────────────────────────────────
@@ -451,18 +461,34 @@ tg_pair_thread :: proc(job: ^Tg_Pair_Job) {
 Tg_Logout_Job :: struct {
 	base_dir:   string,
 	server_id:  string,
+	api_id:     string,
+	api_hash:   string,
 	remove_dir: bool,
 }
 
-telegram_logout_async :: proc(base_dir, server_id: string, remove_dir := false) {
+telegram_logout_async :: proc(base_dir, server_id: string, remove_dir := false, api_id := "", api_hash := "") {
 	context.allocator = runtime.heap_allocator()
 	telegram_pair_cancel(server_id)
 	if up := mcpx_up_find(server_id); up != nil do mcpx_up_reset(up)
+	snap_id, snap_hash := api_id, api_hash
+	if len(snap_id) == 0 || len(snap_hash) == 0 {
+		if cid, chash, ok := telegram_server_credentials(server_id, context.temp_allocator); ok {
+			snap_id, snap_hash = cid, chash
+		}
+	}
 	job := new(Tg_Logout_Job)
-	job^ = {base_dir = strings.clone(base_dir), server_id = strings.clone(server_id), remove_dir = remove_dir}
+	job^ = {
+		base_dir   = strings.clone(base_dir),
+		server_id  = strings.clone(server_id),
+		api_id     = strings.clone(snap_id),
+		api_hash   = strings.clone(snap_hash),
+		remove_dir = remove_dir,
+	}
 	if thread.create_and_start_with_poly_data(job, tg_logout_thread, self_cleanup = true) == nil {
 		delete(job.base_dir)
 		delete(job.server_id)
+		delete(job.api_id)
+		delete(job.api_hash)
 		free(job)
 	}
 }
@@ -473,13 +499,16 @@ tg_logout_thread :: proc(job: ^Tg_Logout_Job) {
 	defer {
 		delete(job.base_dir)
 		delete(job.server_id)
+		delete(job.api_id)
+		delete(job.api_hash)
 		free(job)
 		free_all(context.temp_allocator)
 	}
 	data_dir := telegram_data_dir(job.base_dir, job.server_id, context.temp_allocator)
 	if bin, ok := telegram_helper_path(context.temp_allocator); ok && os.exists(data_dir) {
 		cmd := [4]string{bin, "logout", "--data-dir", data_dir}
-		env := telegram_child_env(job.server_id, context.temp_allocator)
+		has_creds := len(job.api_id) > 0 && len(job.api_hash) > 0
+		env := telegram_child_env_with_creds(job.api_id, job.api_hash, has_creds, context.temp_allocator)
 		if p, err := proc_start(os.Process_Desc{command = cmd[:], env = env}); err == nil {
 			_, _ = os.process_wait(p, 8 * time.Second)
 		}
@@ -840,6 +869,7 @@ telegram_resolve_server_id :: proc(hint: string, allocator := context.temp_alloc
 				return "", false, strings.clone("That Telegram account isn't signed in. Open Settings > MCP servers to pair.", allocator)
 			}
 		}
+		return "", false, strings.clone("That Telegram account is no longer connected.", allocator)
 	}
 
 	paired := make([dynamic]string, 0, len(entries), context.temp_allocator)

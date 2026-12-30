@@ -20,6 +20,7 @@ import (
 
 	"github.com/gotd/td/session"
 	"github.com/gotd/td/telegram"
+	"github.com/gotd/td/telegram/auth"
 	"github.com/gotd/td/telegram/auth/qrlogin"
 	"github.com/gotd/td/telegram/downloader"
 	"github.com/gotd/td/telegram/uploader"
@@ -239,12 +240,28 @@ func RunPair(ctx context.Context, dataDir string, in io.Reader, emit func(map[st
 	})
 }
 
+func isInvalidPasswordErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	return errors.Is(err, auth.ErrPasswordInvalid) || tgerr.Is(err, "PASSWORD_HASH_INVALID")
+}
+
 func complete2FA(ctx context.Context, client *telegram.Client, sc *bufio.Scanner, emit func(map[string]any)) error {
 	hint := ""
 	if pwdInfo, err := client.API().AccountGetPassword(ctx); err == nil {
 		hint = pwdInfo.Hint
 	}
+	return complete2FAWith(ctx, hint, sc, emit, func(ctx context.Context, pwd string) error {
+		_, err := client.Auth().Password(ctx, pwd)
+		return err
+	})
+}
+
+func complete2FAWith(ctx context.Context, hint string, sc *bufio.Scanner, emit func(map[string]any), verify func(context.Context, string) error) error {
+	const maxAttempts = 10
 	errMsg := ""
+	attempts := 0
 	for {
 		payload := map[string]any{"state": "password_needed", "hint": hint}
 		if errMsg != "" {
@@ -275,8 +292,12 @@ func complete2FA(ctx context.Context, client *telegram.Client, sc *bufio.Scanner
 			errMsg = "Password cannot be empty."
 			continue
 		}
-		if _, err := client.Auth().Password(ctx, pwd); err != nil {
-			if tgerr.Is(err, "PASSWORD_HASH_INVALID") {
+		attempts++
+		if err := verify(ctx, pwd); err != nil {
+			if isInvalidPasswordErr(err) {
+				if attempts >= maxAttempts {
+					return fmt.Errorf("too many incorrect password attempts")
+				}
 				errMsg = "Incorrect password. Try again."
 				continue
 			}
@@ -565,14 +586,15 @@ func (c *TGClient) initialSync(ctx context.Context, api *tg.Client) {
 		case *tg.Channel:
 			chanMap[ch.ID] = ch
 			_ = c.msgStore.UpsertChat(Chat{
-				ChatID:     canonicalChatID("channel", ch.ID),
-				PeerType:   "channel",
-				PeerID:     ch.ID,
-				AccessHash: ch.AccessHash,
-				Name:       ch.Title,
-				Username:   ch.Username,
-				IsGroup:    ch.Megagroup,
-				IsChannel:  ch.Broadcast,
+				ChatID:           canonicalChatID("channel", ch.ID),
+				PeerType:         "channel",
+				PeerID:           ch.ID,
+				AccessHash:       ch.AccessHash,
+				Name:             ch.Title,
+				Username:         ch.Username,
+				IsGroup:          ch.Megagroup,
+				IsChannel:        ch.Broadcast,
+				PreserveUsername: ch.Min && ch.Username == "",
 			})
 		}
 	}
@@ -582,21 +604,22 @@ func (c *TGClient) initialSync(ctx context.Context, api *tg.Client) {
 		if !ok {
 			continue
 		}
-		chatID, peerType, peerID, accessHash, name, uname, phone, isGroup, isChannel := peerMetaFromMaps(d.Peer, userMap, chatMap, chanMap)
+		chatID, peerType, peerID, accessHash, name, uname, phone, isGroup, isChannel, hasEntity := peerMetaFromMaps(d.Peer, userMap, chatMap, chanMap)
 		if chatID == "" {
 			continue
 		}
 		_ = c.msgStore.UpsertChat(Chat{
-			ChatID:      chatID,
-			PeerType:    peerType,
-			PeerID:      peerID,
-			AccessHash:  accessHash,
-			Name:        name,
-			Username:    uname,
-			Phone:       phone,
-			IsGroup:     isGroup,
-			IsChannel:   isChannel,
-			UnreadCount: d.UnreadCount,
+			ChatID:           chatID,
+			PeerType:         peerType,
+			PeerID:           peerID,
+			AccessHash:       accessHash,
+			Name:             name,
+			Username:         uname,
+			Phone:            phone,
+			IsGroup:          isGroup,
+			IsChannel:        isChannel,
+			UnreadCount:      d.UnreadCount,
+			PreserveUsername: !hasEntity,
 		})
 	}
 
@@ -616,24 +639,27 @@ func (c *TGClient) cacheUser(u *tg.User) {
 	}
 	uid := strconv.FormatInt(u.ID, 10)
 	name := userDisplayName(u)
+	preserveUsername := u.Min && u.Username == ""
 	_ = c.msgStore.UpsertContact(Contact{
-		UserID:      uid,
-		AccessHash:  u.AccessHash,
-		Phone:       u.Phone,
-		Username:    u.Username,
-		FirstName:   u.FirstName,
-		LastName:    u.LastName,
-		DisplayName: name,
+		UserID:           uid,
+		AccessHash:       u.AccessHash,
+		Phone:            u.Phone,
+		Username:         u.Username,
+		FirstName:        u.FirstName,
+		LastName:         u.LastName,
+		DisplayName:      name,
+		PreserveUsername: preserveUsername,
 	})
 	_ = c.msgStore.UpsertChat(Chat{
-		ChatID:      uid,
-		PeerType:    "user",
-		PeerID:      u.ID,
-		AccessHash:  u.AccessHash,
-		Name:        name,
-		Username:    u.Username,
-		Phone:       u.Phone,
-		UnreadCount: -1,
+		ChatID:           uid,
+		PeerType:         "user",
+		PeerID:           u.ID,
+		AccessHash:       u.AccessHash,
+		Name:             name,
+		Username:         u.Username,
+		Phone:            u.Phone,
+		UnreadCount:      -1,
+		PreserveUsername: preserveUsername,
 	})
 }
 
@@ -653,7 +679,7 @@ func peerMetaFromMaps(
 	users map[int64]*tg.User,
 	chats map[int64]*tg.Chat,
 	chans map[int64]*tg.Channel,
-) (chatID, peerType string, peerID, accessHash int64, name, username, phone string, isGroup, isChannel bool) {
+) (chatID, peerType string, peerID, accessHash int64, name, username, phone string, isGroup, isChannel, hasEntity bool) {
 	switch v := p.(type) {
 	case *tg.PeerUser:
 		peerType = "user"
@@ -664,6 +690,7 @@ func peerMetaFromMaps(
 			name = userDisplayName(u)
 			username = u.Username
 			phone = u.Phone
+			hasEntity = !u.Min
 		}
 	case *tg.PeerChat:
 		peerType = "chat"
@@ -672,6 +699,7 @@ func peerMetaFromMaps(
 		isGroup = true
 		if ch := chats[v.ChatID]; ch != nil {
 			name = ch.Title
+			hasEntity = true
 		}
 	case *tg.PeerChannel:
 		peerType = "channel"
@@ -683,6 +711,7 @@ func peerMetaFromMaps(
 			username = ch.Username
 			isGroup = ch.Megagroup
 			isChannel = ch.Broadcast
+			hasEntity = !ch.Min
 		}
 	}
 	return
@@ -700,7 +729,7 @@ func (c *TGClient) storeTGMessage(e tg.Entities, mc tg.MessageClass, live bool) 
 	for _, u := range e.Users {
 		c.cacheUser(u)
 	}
-	chatID, peerType, peerID, accessHash, chatName, uname, phone, isGroup, isChannel := peerMetaFromMaps(msg.PeerID, e.Users, e.Chats, e.Channels)
+	chatID, peerType, peerID, accessHash, chatName, uname, phone, isGroup, isChannel, hasEntity := peerMetaFromMaps(msg.PeerID, e.Users, e.Chats, e.Channels)
 	if chatID == "" {
 		return
 	}
@@ -712,17 +741,18 @@ func (c *TGClient) storeTGMessage(e tg.Entities, mc tg.MessageClass, live bool) 
 		}
 	}
 	_ = c.msgStore.UpsertChat(Chat{
-		ChatID:          chatID,
-		PeerType:        peerType,
-		PeerID:          peerID,
-		AccessHash:      accessHash,
-		Name:            chatName,
-		Username:        uname,
-		Phone:           phone,
-		IsGroup:         isGroup,
-		IsChannel:       isChannel,
-		LastMessageTime: int64(msg.Date),
-		UnreadCount:     -1,
+		ChatID:           chatID,
+		PeerType:         peerType,
+		PeerID:           peerID,
+		AccessHash:       accessHash,
+		Name:             chatName,
+		Username:         uname,
+		Phone:            phone,
+		IsGroup:          isGroup,
+		IsChannel:        isChannel,
+		LastMessageTime:  int64(msg.Date),
+		UnreadCount:      -1,
+		PreserveUsername: !hasEntity,
 	})
 
 	senderID, senderName := "", ""
@@ -732,7 +762,7 @@ func (c *TGClient) storeTGMessage(e tg.Entities, mc tg.MessageClass, live bool) 
 		c.mu.RUnlock()
 		senderName = "Me"
 	} else if msg.FromID != nil {
-		sid, _, _, _, sname, _, _, _, _ := peerMetaFromMaps(msg.FromID, e.Users, e.Chats, e.Channels)
+		sid, _, _, _, sname, _, _, _, _, _ := peerMetaFromMaps(msg.FromID, e.Users, e.Chats, e.Channels)
 		senderID, senderName = sid, sname
 	} else if peerType == "user" {
 		senderID, senderName = chatID, chatName
@@ -869,14 +899,15 @@ func (c *TGClient) resolveInputPeer(ctx context.Context, recipient string) (chat
 					for _, cc := range resolved.Chats {
 						if ch, ok := cc.(*tg.Channel); ok {
 							_ = c.msgStore.UpsertChat(Chat{
-								ChatID:     canonicalChatID("channel", ch.ID),
-								PeerType:   "channel",
-								PeerID:     ch.ID,
-								AccessHash: ch.AccessHash,
-								Name:       ch.Title,
-								Username:   ch.Username,
-								IsGroup:    ch.Megagroup,
-								IsChannel:  ch.Broadcast,
+								ChatID:           canonicalChatID("channel", ch.ID),
+								PeerType:         "channel",
+								PeerID:           ch.ID,
+								AccessHash:       ch.AccessHash,
+								Name:             ch.Title,
+								Username:         ch.Username,
+								IsGroup:          ch.Megagroup,
+								IsChannel:        ch.Broadcast,
+								PreserveUsername: ch.Min && ch.Username == "",
 							})
 						}
 					}

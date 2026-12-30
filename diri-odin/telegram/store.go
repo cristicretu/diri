@@ -14,29 +14,31 @@ import (
 )
 
 type Chat struct {
-	ChatID          string `json:"chat_id"`
-	PeerType        string `json:"peer_type"` // user | chat | channel
-	PeerID          int64  `json:"peer_id"`
-	AccessHash      int64  `json:"-"`
-	Name            string `json:"name"`
-	Username        string `json:"username,omitempty"`
-	Phone           string `json:"phone,omitempty"`
-	IsGroup         bool   `json:"is_group"`
-	IsChannel       bool   `json:"is_channel,omitempty"`
-	LastMessageTime int64  `json:"last_message_time"`
-	LastMessage     string `json:"last_message,omitempty"`
-	LastSender      string `json:"last_sender,omitempty"`
-	UnreadCount     int    `json:"unread_count"`
+	ChatID           string `json:"chat_id"`
+	PeerType         string `json:"peer_type"` // user | chat | channel
+	PeerID           int64  `json:"peer_id"`
+	AccessHash       int64  `json:"-"`
+	Name             string `json:"name"`
+	Username         string `json:"username,omitempty"`
+	Phone            string `json:"phone,omitempty"`
+	IsGroup          bool   `json:"is_group"`
+	IsChannel        bool   `json:"is_channel,omitempty"`
+	LastMessageTime  int64  `json:"last_message_time"`
+	LastMessage      string `json:"last_message,omitempty"`
+	LastSender       string `json:"last_sender,omitempty"`
+	UnreadCount      int    `json:"unread_count"`
+	PreserveUsername bool   `json:"-"`
 }
 
 type Contact struct {
-	UserID      string `json:"user_id"`
-	AccessHash  int64  `json:"-"`
-	Phone       string `json:"phone,omitempty"`
-	Username    string `json:"username,omitempty"`
-	FirstName   string `json:"first_name,omitempty"`
-	LastName    string `json:"last_name,omitempty"`
-	DisplayName string `json:"display_name"`
+	UserID           string `json:"user_id"`
+	AccessHash       int64  `json:"-"`
+	Phone            string `json:"phone,omitempty"`
+	Username         string `json:"username,omitempty"`
+	FirstName        string `json:"first_name,omitempty"`
+	LastName         string `json:"last_name,omitempty"`
+	DisplayName      string `json:"display_name"`
+	PreserveUsername bool   `json:"-"`
 }
 
 type Message struct {
@@ -247,6 +249,20 @@ func (s *MessageStore) UpsertChat(c Chat) error {
 	if c.PeerType == "" {
 		c.PeerType = "user"
 	}
+	uname := strings.TrimPrefix(strings.TrimSpace(c.Username), "@")
+	if uname != "" {
+		low := strings.ToLower(uname)
+		if _, err := s.db.Exec(`UPDATE chats SET username = '' WHERE LOWER(username) = ? AND chat_id != ?`, low, c.ChatID); err != nil {
+			return err
+		}
+		if _, err := s.db.Exec(`UPDATE contacts SET username = '' WHERE LOWER(username) = ? AND user_id != ?`, low, c.ChatID); err != nil {
+			return err
+		}
+	}
+	usernameClause := `username = excluded.username,`
+	if c.PreserveUsername {
+		usernameClause = `username = CASE WHEN excluded.username != '' THEN excluded.username ELSE chats.username END,`
+	}
 	_, err := s.db.Exec(`
 		INSERT INTO chats(chat_id, peer_type, peer_id, access_hash, name, username, phone, is_group, is_channel, last_message_time, unread_count)
 		VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -255,14 +271,20 @@ func (s *MessageStore) UpsertChat(c Chat) error {
 			peer_id = CASE WHEN excluded.peer_id != 0 THEN excluded.peer_id ELSE chats.peer_id END,
 			access_hash = CASE WHEN excluded.access_hash != 0 THEN excluded.access_hash ELSE chats.access_hash END,
 			name = CASE WHEN excluded.name != '' THEN excluded.name ELSE chats.name END,
-			username = CASE WHEN excluded.username != '' THEN excluded.username ELSE chats.username END,
+			`+usernameClause+`
 			phone = CASE WHEN excluded.phone != '' THEN excluded.phone ELSE chats.phone END,
 			is_group = CASE WHEN excluded.is_group = 1 THEN 1 ELSE chats.is_group END,
 			is_channel = CASE WHEN excluded.is_channel = 1 THEN 1 ELSE chats.is_channel END,
 			last_message_time = MAX(chats.last_message_time, excluded.last_message_time),
 			unread_count = CASE WHEN excluded.unread_count >= 0 THEN excluded.unread_count ELSE chats.unread_count END
-	`, c.ChatID, c.PeerType, c.PeerID, c.AccessHash, c.Name, strings.TrimPrefix(c.Username, "@"), normalizePhoneDigits(c.Phone), ig, ic, c.LastMessageTime, c.UnreadCount)
-	return err
+	`, c.ChatID, c.PeerType, c.PeerID, c.AccessHash, c.Name, uname, normalizePhoneDigits(c.Phone), ig, ic, c.LastMessageTime, c.UnreadCount)
+	if err != nil {
+		return err
+	}
+	if !c.PreserveUsername && c.PeerType == "user" {
+		_, _ = s.db.Exec(`UPDATE contacts SET username = ? WHERE user_id = ?`, uname, c.ChatID)
+	}
+	return nil
 }
 
 func (s *MessageStore) IncrementUnread(chatID string, delta int, lastTime int64) error {
@@ -286,18 +308,38 @@ func (s *MessageStore) UpsertContact(c Contact) error {
 	if full == "" {
 		full = strings.TrimSpace(strings.TrimSpace(c.FirstName) + " " + strings.TrimSpace(c.LastName))
 	}
+	uname := strings.TrimPrefix(strings.TrimSpace(c.Username), "@")
+	if uname != "" {
+		low := strings.ToLower(uname)
+		if _, err := s.db.Exec(`UPDATE contacts SET username = '' WHERE LOWER(username) = ? AND user_id != ?`, low, c.UserID); err != nil {
+			return err
+		}
+		if _, err := s.db.Exec(`UPDATE chats SET username = '' WHERE LOWER(username) = ? AND chat_id != ?`, low, c.UserID); err != nil {
+			return err
+		}
+	}
+	usernameClause := `username = excluded.username,`
+	if c.PreserveUsername {
+		usernameClause = `username = CASE WHEN excluded.username != '' THEN excluded.username ELSE contacts.username END,`
+	}
 	_, err := s.db.Exec(`
 		INSERT INTO contacts(user_id, access_hash, phone, username, first_name, last_name, full_name)
 		VALUES(?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(user_id) DO UPDATE SET
 			access_hash = CASE WHEN excluded.access_hash != 0 THEN excluded.access_hash ELSE contacts.access_hash END,
 			phone = CASE WHEN excluded.phone != '' THEN excluded.phone ELSE contacts.phone END,
-			username = CASE WHEN excluded.username != '' THEN excluded.username ELSE contacts.username END,
+			`+usernameClause+`
 			first_name = CASE WHEN excluded.first_name != '' THEN excluded.first_name ELSE contacts.first_name END,
 			last_name = CASE WHEN excluded.last_name != '' THEN excluded.last_name ELSE contacts.last_name END,
 			full_name = CASE WHEN excluded.full_name != '' THEN excluded.full_name ELSE contacts.full_name END
-	`, c.UserID, c.AccessHash, normalizePhoneDigits(c.Phone), strings.TrimPrefix(c.Username, "@"), c.FirstName, c.LastName, full)
-	return err
+	`, c.UserID, c.AccessHash, normalizePhoneDigits(c.Phone), uname, c.FirstName, c.LastName, full)
+	if err != nil {
+		return err
+	}
+	if !c.PreserveUsername {
+		_, _ = s.db.Exec(`UPDATE chats SET username = ? WHERE chat_id = ? AND peer_type = 'user'`, uname, c.UserID)
+	}
+	return nil
 }
 
 func (s *MessageStore) UpsertMessage(m Message) error {
