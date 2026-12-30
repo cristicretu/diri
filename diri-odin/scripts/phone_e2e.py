@@ -1061,6 +1061,10 @@ def t_mentions(env):
     w("src/net/retry.ts")
     open(os.path.join(env.work, "client-private.ts"), "w").write("x")
     os.symlink(env.work, os.path.join(env.repo, "up"))
+    entry = lambda i, l: {"id": i, "label": l, "short": l, "listed": True, "supports": []}
+    lists = {"claude": {"status": "ok", "models": [entry("claude-opus-5-5", "Opus 5.5"), entry("claude-sonnet-4-6", "Sonnet 4.6"), entry("claude-haiku-4-5", "Haiku 4.5")]},
+             "codex": {"status": "unavailable", "models": [entry("gpt-6.2-sol", "GPT-6.2 Sol")]}}
+    json.dump({"version": 2, "fetched_at": int(time.time()), "providers": lists}, open(os.path.join(env.home, ".diri-odin", "model-cache.json"), "w"))
     env.up()
     p = env.phone
     assert "mentions" in p("GET", "/api/health")["features"]
@@ -1079,7 +1083,9 @@ def t_mentions(env):
     assert paths(ask(chat, "retry")) == ["src/net/retry.ts"]
     first = ask(chat, "")
     assert [i["name"] for i in first if i["kind"] == "agent"][0] == "@Claude" and "src/" in paths(first), first
-    assert all(i["provider"] == "claude" for i in first if i["kind"] == "agent"), first  # the only agent on this Mac
+    assert len([i for i in first if i["kind"] == "agent"]) == 4, first
+    assert ask(chat, "sonnet")[0] == {"kind": "agent", "name": "@Sonnet", "detail": "Sonnet 4.6", "provider": "claude"}, ask(chat, "sonnet")
+    assert not [i for i in ask(chat, "sol") if i["kind"] == "agent"], ask(chat, "sol")  # Codex isn't on this Mac
     shell = env.spawn(kind="shell")["id"]
     assert [i["kind"] for i in ask("/api/session/%s/mentions" % shell, "client")] == ["file"]
     p("GET", "/api/session/nope/mentions?q=a", want=404)

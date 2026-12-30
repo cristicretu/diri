@@ -62,7 +62,7 @@ test_phone_mentions_files_and_folders :: proc(t: ^testing.T) {
 	pmt_write(root, "src/client_new.ts") // not in git yet
 
 	testing.expect_value(t, pmt_list(root, "client"), `{"items":[{"kind":"file","path":"src/client.ts"},{"kind":"file","path":"src/client_new.ts"}],"indexing":false}`)
-	testing.expect_value(t, pmt_list(root, "ne"), `{"items":[{"kind":"folder","path":"src/net/"},{"kind":"file","path":"src/client_new.ts"},{"kind":"file","path":"src/net/retry.ts"}],"indexing":false}`)
+	testing.expect_value(t, pmt_list(root, "src/n"), `{"items":[{"kind":"folder","path":"src/net/"},{"kind":"file","path":"src/net/retry.ts"},{"kind":"file","path":"src/client.ts"},{"kind":"file","path":"src/client_new.ts"}],"indexing":false}`)
 	testing.expect_value(t, pmt_list(root, "net/"), `{"items":[{"kind":"file","path":"src/net/retry.ts"}],"indexing":false}`)
 	testing.expect_value(t, pmt_list(root, ""), `{"items":[{"kind":"folder","path":"src/"},{"kind":"file","path":".gitignore"},{"kind":"file","path":"README.md"}],"indexing":false}`)
 	testing.expect_value(t, pmt_list(root, "secret"), `{"items":[],"indexing":false}`)
