@@ -16,7 +16,7 @@ import "core:unicode/utf8"
 // The routes. The shapes the shipped app decodes are Diri 1.0's (diri-web/src/api.rs, terminal.rs);
 // everything under "features" in /api/health was added for Odin and older apps never ask for it.
 
-PHONE_FEATURES :: `["messages","approvals","approvalPreview","ask","stop","sendOnce","models","projects","diffFiles","settle","upload","rowDetail","notes","projectIcons","chatModel","chatPermission","preview","todos","plan","toolDetails","subagents","history","folders","triage","usage","cuaStream","queuedControl","files","chatSpeed","skills","gitActions","pullRequest","uploadFiles","schedules","newProject","login","accounts","mentions","diffComments","sideChat","branch"]`
+PHONE_FEATURES :: `["messages","approvals","approvalPreview","ask","stop","sendOnce","models","projects","diffFiles","settle","upload","rowDetail","notes","projectIcons","chatModel","chatPermission","preview","todos","plan","toolDetails","subagents","history","folders","triage","usage","cuaStream","queuedControl","files","chatSpeed","skills","gitActions","pullRequest","uploadFiles","schedules","newProject","login","accounts","mentions","diffComments","sideChat","branch","spaces"]`
 
 phone_body_limit :: proc(r: ^Phone_Request) -> int {
 	if r.method == .Post && r.seg_count == 2 && r.segs[0] == "api" && r.segs[1] == "upload" do return PHONE_UPLOAD_MAX
@@ -55,6 +55,9 @@ phone_route :: proc(c: ^Phone_Conn, r: ^Phone_Request, res: ^Phone_Response) {
 		case "skills":      if get {phone_skills(r, res); return}
 		case "schedules":   if get || post {phone_schedules(r, res); return} // phone_schedules.odin
 		case "mentions":    if get {phone_mentions(r, res); return} // phone_mentions.odin
+		case "spaces": // phone_spaces.odin
+			if get {phone_space_looks(res); return}
+			if post {phone_space_change(r, res); return}
 		}
 		not_found(r, res)
 		return
@@ -452,7 +455,7 @@ events :: proc(c: ^Phone_Conn, r: ^Phone_Request, res: ^Phone_Response) {
 		if !ok do return
 		sb := strings.builder_make(context.temp_allocator)
 		live := make(map[string]bool, len(l.rows), context.temp_allocator)
-		o := hash.fnv64a(transmute([]u8)l.projects)
+		o := hash.fnv64a(transmute([]u8)l.projects) ~ hash.fnv64a(transmute([]u8)l.spaces)
 		for row in l.rows {
 			live[row.id] = true
 			o = o * 1099511628211 ~ hash.fnv64a(transmute([]u8)row.id)

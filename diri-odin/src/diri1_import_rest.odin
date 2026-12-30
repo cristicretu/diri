@@ -372,6 +372,7 @@ diri1_rest_apply :: proc(app: ^App_State, m: ^D1_Marker, p: ^Diri1_Prefs, collap
 		m.prefs = true
 		if p.has_theme {
 			app.dark_mode = p.theme_dark
+			themes_app_is()
 			g_themes.builtin_auto = false
 			when ODIN_TEST {
 				g_themes.selected = -1

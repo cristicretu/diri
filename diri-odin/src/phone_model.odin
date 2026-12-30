@@ -32,6 +32,7 @@ Phone_Files :: struct {
 	notes:    []Phone_Note_Row,
 	d1:       D1_Rows, // sessions from Diri 1.0 (phone_d1.odin)
 	styles:   map[string]string, // project root -> the tile picked for it, as JSON (phone_icons.odin)
+	spaces:   Phone_Spaces, // phone_spaces.odin
 }
 
 @(private = "file")
@@ -59,7 +60,7 @@ stat_stamp :: proc(path: string) -> (stamp: u64, mtime: i64) {
 files_stamp :: proc() -> u64 {
 	dir := phone_data_dir()
 	h := u64(1)
-	for name in ([?]string{"ui-state.json", "remote-sessions.json", "hosts.json", "notes", "notes/.closed", "diri1_rows.json", "project-style.json"}) {
+	for name in ([?]string{"ui-state.json", "remote-sessions.json", "hosts.json", "notes", "notes/.closed", "diri1_rows.json", "project-style.json", "spaces.json", "themes.json", "plugins/lock.json"}) {
 		s, _ := stat_stamp(fmt.tprintf("%s/%s", dir, name))
 		h = h * 1099511628211 ~ s
 	}
@@ -92,6 +93,7 @@ phone_files :: proc() -> ^Phone_Files {
 	if root, _ := store_read(.Hosts, fmt.tprintf("%s/hosts.json", dir)); root != nil do f.hosts = remote_hosts_from_json(root, al)[:]
 	read_notes(f, al)
 	f.styles = phone_styles_read(dir, al)
+	f.spaces = phone_spaces_read(dir, al)
 	phone_d1_load(&f.d1, dir, al)
 	return f
 }
@@ -105,7 +107,7 @@ phone_files_reset :: proc() {
 	if g_files.loaded do mem.dynamic_arena_destroy(&g_files.arena)
 	g_files.loaded, g_files.stamp = false, 0
 	g_files.views, g_files.remotes, g_files.hosts, g_files.notes = nil, nil, nil, nil
-	g_files.d1, g_files.styles = {}, nil
+	g_files.d1, g_files.styles, g_files.spaces = {}, nil, {}
 }
 
 @(private = "file")
@@ -218,6 +220,7 @@ Phone_List :: struct {
 	rows:     [dynamic]Phone_Row,
 	projects: string, // JSON array
 	order:    string, // JSON array of project ids
+	spaces:   string, // JSON array (phone_spaces.odin), "" without any
 	files:    ^Phone_Files,
 	al:       mem.Allocator,
 	only:     string, // build just this chat
@@ -597,6 +600,7 @@ phone_list_build :: proc(al: mem.Allocator, only := "") -> (l: Phone_List, ok: b
 		phone_d1_list(&l, &l.have)
 		list_notes(&l)
 		phone_list_close_projects(&l)
+		l.spaces = strings.clone(f.spaces.json, al)
 	}
 	for &r in l.rows do r.hash = hash.fnv64a(transmute([]u8)r.json)
 	slice.stable_sort_by(l.rows[:], proc(a, b: Phone_Row) -> bool {
@@ -706,7 +710,12 @@ phone_list_json :: proc(sb: ^strings.Builder, l: ^Phone_List) {
 		if i > 0 do strings.write_byte(sb, ',')
 		phone_json_str(sb, r.id)
 	}
-	strings.write_string(sb, `],"pinnedSessions":[],"pinnedProjects":[],"reorderable":false}}`)
+	strings.write_string(sb, `],"pinnedSessions":[],"pinnedProjects":[],"reorderable":false}`)
+	if len(l.spaces) > 0 {
+		strings.write_string(sb, `,"spaces":`)
+		strings.write_string(sb, l.spaces)
+	}
+	strings.write_byte(sb, '}')
 }
 
 // ── What a session id is ─────────────────────────────────────────────────────

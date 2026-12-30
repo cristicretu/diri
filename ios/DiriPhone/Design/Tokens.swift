@@ -21,26 +21,25 @@ extension Color {
 
 extension Tokens {
     /// Diri Odin's neutral theme (`theme_dark` / `theme_light` in
-    /// `fluid_system.odin`). It follows the system appearance. Terminals keep
+    /// `fluid_system.odin`), or the open space's own look. It follows the system appearance. Terminals keep
     /// their own dark palette, so their screens pin the dark half.
     enum Ink {
-        static let primary = dynamic(light: 0x111111, dark: 0xF5F5F7)
-        static let secondary = dynamic(light: 0x48484D, dark: 0xBDBDC2)
-        static let tertiary = dynamic(light: 0x63636A, dark: 0x8E8E93)
-        static let background = dynamic(light: 0xFFFFFF, dark: 0x161617)
+        static let primary = dynamic(.text, light: 0x111111, dark: 0xF5F5F7)
+        static let secondary = dynamic(.secondary, light: 0x48484D, dark: 0xBDBDC2)
+        static let tertiary = dynamic(.muted, light: 0x63636A, dark: 0x8E8E93)
+        static let background = dynamic(.page, light: 0xFFFFFF, dark: 0x161617)
         /// Message bubbles and code.
-        static let surface = dynamic(light: 0xF2F2F4, dark: 0x1E1E20)
-        static let floatingSurface = dynamic(light: 0xFFFFFF, dark: 0x252528)
+        static let surface = dynamic(.card, light: 0xF2F2F4, dark: 0x1E1E20)
+        static let floatingSurface = dynamic(.raised, light: 0xFFFFFF, dark: 0x252528)
         static let floatingStroke = hairline
-        static let hairline = Color(uiColor: UIColor { $0.userInterfaceStyle == .dark
-            ? UIColor(white: 1, alpha: 0.10) : UIColor(white: 0, alpha: 0.10) })
+        static let hairline = Color(uiColor: Palette.Ink.border.color(UIColor(white: 0, alpha: 0.10), UIColor(white: 1, alpha: 0.10)))
         /// Text on a `primary` fill.
-        static let onPrimary = dynamic(light: 0xFFFFFF, dark: 0x0F0F10)
+        static let onPrimary = dynamic(.onPrimary, light: 0xFFFFFF, dark: 0x0F0F10)
 
         static let added = dynamic(light: 0x1A7F37, dark: 0x4ADE80)
         static let removed = dynamic(light: 0xC4312A, dark: 0xF87171)
 
-        static let attention = dynamic(light: 0xB45309, dark: 0xFBBF24)
+        static let attention = dynamic(.waiting, light: 0xB45309, dark: 0xFBBF24)
         static let danger = Color(f32: 0.961, 0.271, 0.227)
         static let fresh = Color(f32: 0.204, 0.780, 0.349)
         static let genericWorking = Color(f32: 0.541, 0.561, 0.596)
@@ -110,12 +109,13 @@ extension Tokens {
     }
 }
 
-private func dynamic(light: UInt32, dark: UInt32) -> Color {
+private func dynamic(_ ink: Palette.Ink? = nil, light: UInt32, dark: UInt32) -> Color {
     func color(_ hex: UInt32) -> UIColor {
         UIColor(red: CGFloat(hex >> 16 & 0xFF) / 255, green: CGFloat(hex >> 8 & 0xFF) / 255,
                 blue: CGFloat(hex & 0xFF) / 255, alpha: 1)
     }
-    return Color(uiColor: UIColor { $0.userInterfaceStyle == .dark ? color(dark) : color(light) })
+    guard let ink else { return Color(uiColor: UIColor { $0.userInterfaceStyle == .dark ? color(dark) : color(light) }) }
+    return Color(uiColor: ink.color(color(light), color(dark)))
 }
 
 // MARK: - Row fill

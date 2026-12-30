@@ -184,15 +184,18 @@ actor DiriClient {
         /// The Mac sidebar's order. Absent from a gateway with no Mac app
         /// behind it, which then orders the way the Mac would by default.
         var sidebar: SidebarLayout?
+        /// Absent until someone makes one on the Mac.
+        var spaces: [Space]?
 
-        init(host: String, sessions: [SessionRecord], projects: [Project]? = nil, sidebar: SidebarLayout? = nil) {
+        init(host: String, sessions: [SessionRecord], projects: [Project]? = nil, sidebar: SidebarLayout? = nil, spaces: [Space]? = nil) {
             self.host = host
             self.sessions = sessions
             self.projects = projects
             self.sidebar = sidebar
+            self.spaces = spaces
         }
 
-        private enum CodingKeys: String, CodingKey { case host, sessions, projects, sidebar }
+        private enum CodingKeys: String, CodingKey { case host, sessions, projects, sidebar, spaces }
 
         /// A row this build cannot read is left out, not the whole list: one
         /// odd session from a newer Mac must not empty the sidebar.
@@ -202,6 +205,7 @@ actor DiriClient {
             sessions = try container.decode([Lossy<SessionRecord>].self, forKey: .sessions).compactMap(\.value)
             projects = try container.decodeIfPresent([Lossy<Project>].self, forKey: .projects)?.compactMap(\.value)
             sidebar = try? container.decodeIfPresent(SidebarLayout.self, forKey: .sidebar)
+            spaces = (try? container.decodeIfPresent([Lossy<Space>].self, forKey: .spaces))?.compactMap(\.value)
         }
 
         /// Changes, adds or removes one event's row; false when the event does

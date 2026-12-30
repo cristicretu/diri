@@ -847,7 +847,7 @@ ft_smooth :: proc(t, a, b: f32) -> f32 {
 feature_tips_draw :: proc(dl: ^Draw_List, sg: ^Sidebar_Geom, loc: Locale, th: ^Theme, mx, my: f32, blocked: bool) {
 	f := &g_ftips
 	if f.vis.value <= 0.004 || f.h <= 0 do return
-	x := sg.usage_r.x
+	x := sg.footer_r.x + SBG_MARGIN
 	ft_draw_at(dl, skin_sidebar_note_rect(Rect{x, sg.footer_r.y - f.h - ft_gap(), sg.settings_r.x + sg.settings_r.w - x, f.h}), loc, th, blocked)
 }
 

@@ -36,7 +36,7 @@ KEYS_ROW_ORDER := [?]Key_Cmd{
 	.Pane_Move_Left, .Pane_Move_Right, .Pane_Move_Up, .Pane_Move_Down, .Pane_Big,
 	.Session_Previous, .Session_Next, .Session_Mru_Next, .Session_Mru_Previous,
 	.Session_1, .Session_2, .Session_3, .Session_4, .Session_5, .Session_6, .Session_7, .Session_8, .Session_9,
-	.Sidebar_Toggle, .Sidebar_Flip, .Sidebar_Active, .Theme_Toggle, .Privacy_Mode, .Zoom_In, .Zoom_Out, .Zoom_Reset,
+	.Sidebar_Toggle, .Sidebar_Flip, .Sidebar_Active, .Space_Next, .Space_Previous, .Space_1, .Space_2, .Space_3, .Space_4, .Space_5, .Space_6, .Theme_Toggle, .Privacy_Mode, .Zoom_In, .Zoom_Out, .Zoom_Reset,
 	.Canvas_Out, .Canvas_In, .Canvas_All,
 	.Settings_Open, .Settings_Keyboard,
 }
@@ -220,6 +220,9 @@ KEY_CMD_LABELS := [Locale][Key_Cmd]string {
 		.Sidebar_Toggle = "Show or hide sidebar",
 		.Sidebar_Flip = "Move sidebar to the other side",
 		.Sidebar_Active = "Active chats on top, or back",
+		.Space_Next = "Next space",
+		.Space_Previous = "Previous space",
+		.Space_1 = "Go to space 1", .Space_2 = "Go to space 2", .Space_3 = "Go to space 3", .Space_4 = "Go to space 4", .Space_5 = "Go to space 5", .Space_6 = "Go to space 6",
 		.Theme_Toggle = "Switch light and dark",
 		.Privacy_Mode = "Privacy mode",
 		.Zoom_In = "Zoom in",
@@ -272,6 +275,9 @@ KEY_CMD_LABELS := [Locale][Key_Cmd]string {
 		.Sidebar_Toggle = "Mostrar u ocultar barra",
 		.Sidebar_Flip = "Mover la barra al otro lado",
 		.Sidebar_Active = "Chats activos arriba, o volver",
+		.Space_Next = "Espacio siguiente",
+		.Space_Previous = "Espacio anterior",
+		.Space_1 = "Ir al espacio 1", .Space_2 = "Ir al espacio 2", .Space_3 = "Ir al espacio 3", .Space_4 = "Ir al espacio 4", .Space_5 = "Ir al espacio 5", .Space_6 = "Ir al espacio 6",
 		.Theme_Toggle = "Cambiar entre claro y oscuro",
 		.Privacy_Mode = "Modo privacidad",
 		.Zoom_In = "Ampliar",
@@ -324,6 +330,9 @@ KEY_CMD_LABELS := [Locale][Key_Cmd]string {
 		.Sidebar_Toggle = "展开或收起侧边栏",
 		.Sidebar_Flip = "把侧边栏移到另一侧",
 		.Sidebar_Active = "活跃对话置顶或还原",
+		.Space_Next = "下一个空间",
+		.Space_Previous = "上一个空间",
+		.Space_1 = "转到空间 1", .Space_2 = "转到空间 2", .Space_3 = "转到空间 3", .Space_4 = "转到空间 4", .Space_5 = "转到空间 5", .Space_6 = "转到空间 6",
 		.Theme_Toggle = "切换浅色和深色",
 		.Privacy_Mode = "隐私模式",
 		.Zoom_In = "放大",
@@ -376,6 +385,9 @@ KEY_CMD_LABELS := [Locale][Key_Cmd]string {
 		.Sidebar_Toggle = "サイドバーを表示 / 非表示",
 		.Sidebar_Flip = "サイドバーを反対側へ移動",
 		.Sidebar_Active = "アクティブなチャットを上に、または元に戻す",
+		.Space_Next = "次のスペース",
+		.Space_Previous = "前のスペース",
+		.Space_1 = "スペース 1 へ移動", .Space_2 = "スペース 2 へ移動", .Space_3 = "スペース 3 へ移動", .Space_4 = "スペース 4 へ移動", .Space_5 = "スペース 5 へ移動", .Space_6 = "スペース 6 へ移動",
 		.Theme_Toggle = "ライト / ダークを切り替え",
 		.Privacy_Mode = "プライバシーモード",
 		.Zoom_In = "拡大",
@@ -428,6 +440,9 @@ KEY_CMD_LABELS := [Locale][Key_Cmd]string {
 		.Sidebar_Toggle = "사이드바 표시 또는 숨기기",
 		.Sidebar_Flip = "사이드바를 반대쪽으로 이동",
 		.Sidebar_Active = "활성 채팅을 위로, 또는 되돌리기",
+		.Space_Next = "다음 공간",
+		.Space_Previous = "이전 공간",
+		.Space_1 = "공간 1(으)로 이동", .Space_2 = "공간 2(으)로 이동", .Space_3 = "공간 3(으)로 이동", .Space_4 = "공간 4(으)로 이동", .Space_5 = "공간 5(으)로 이동", .Space_6 = "공간 6(으)로 이동",
 		.Theme_Toggle = "라이트 / 다크 전환",
 		.Privacy_Mode = "프라이버시 모드",
 		.Zoom_In = "확대",
@@ -507,7 +522,7 @@ keys_settings_draw :: proc(dl: ^Draw_List, app: ^App_State, pane: Rect, th: ^The
 	}
 
 	for c in KEYS_ROW_ORDER {
-		if !key_cmd_here(c) do continue
+		if !key_cmd_here(c) || !spaces_key_shown(c) do continue
 		rr := Rect{x - 10, y, w + 20, KEYS_ROW_H}
 		u.rows[c] = rr
 		hov := live && rect_contains(rr, mx, my)

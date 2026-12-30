@@ -51,6 +51,19 @@ enum ProjectStyles {
         "pink": (0xD5548C, 0xBA497A),
     ]
 
+    /// In the Mac's order, for choosing one.
+    static let colorNames = [
+        "gray", "red", "orange", "yellow", "green", "teal", "blue", "indigo", "purple", "pink",
+    ]
+
+    static let glyphNames = [
+        "folder", "briefcase", "money", "wallet", "chart", "building", "mail", "calendar", "code", "terminal", "database",
+        "chip", "bug", "robot", "cloud", "globe", "book", "school", "pen", "lightbulb", "brain", "flask", "puzzle", "target",
+        "palette", "image", "camera", "film", "music", "headphones", "gamepad", "phone", "chat", "people", "bell", "lock",
+        "key", "shield", "wrench", "flag", "home", "cart", "gift", "coffee", "food", "heart", "star", "trophy", "rocket",
+        "plane", "map", "mountain", "leaf", "bolt", "anchor", "paw",
+    ]
+
     static let glyphs: [String: String] = [
         "folder": "M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z",
         "briefcase": "M16 20V4a2 2 0 0 0-2-2h-4a2 2 0 0 0-2 2v16 M4 6h16a2 2 0 0 1 2 2v10a2 2 0 0 1 -2 2h-16a2 2 0 0 1 -2 -2v-10a2 2 0 0 1 2 -2Z",

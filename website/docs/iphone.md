@@ -37,6 +37,7 @@ If your Mac is out of reach, you can still write a reply. It waits on the iPhone
 - **Use a terminal.** Type with extra keys above the keyboard. **Resize to this phone** makes the text fit, and **Resize back to Mac** undoes it.
 - **Review changes.** Open a session's changes to read the diff.
 - **Tidy up.** Swipe a session to settle it. Touch and hold for **Stop** and **Close session**.
+- **Switch spaces.** Tap a [space](/docs/sessions/#spaces) at the bottom of the list, or swipe sideways beside the sessions. Touch and hold a project to move it to another space or a new one.
 
 Sessions on your [remote machines](/docs/remote-hosts/) are in the list too. New sessions started from the phone run on the Mac.
 

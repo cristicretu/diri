@@ -61,6 +61,10 @@ phone_app_apply :: proc(app: ^App_State, o: json.Object) {
 		phone_app_note(app, json_obj_str(o, "id", ""), action == "new_note")
 		return
 	}
+	if action == "space" {
+		spaces_ask(app, json_obj_str(o, "change", "")) // spaces.odin
+		return
+	}
 	idx := -1
 	dt := json_obj_str(o, "dt", "")
 	id := json_obj_str(o, "id", "")

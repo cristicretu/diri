@@ -479,7 +479,7 @@ update_note_usage_draw :: proc(dl: ^Draw_List, r: Rect, today, label: string, pt
 
 @(private = "file")
 un_open_rect :: proc(sg: ^Sidebar_Geom) -> Rect {
-	x := sg.usage_r.x
+	x := sg.footer_r.x + SBG_MARGIN
 	return skin_sidebar_note_rect(Rect{x, sg.footer_r.y - g_un.h.value, sg.settings_r.x + sg.settings_r.w - x, g_un.h.value})
 }
 

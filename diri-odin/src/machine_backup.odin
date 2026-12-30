@@ -16,7 +16,7 @@ package diri
 //   - `~/.diri-odin/` (state.json, journal/, terms/, layout.json, notes/, pasted-images/,
 //     diff-comments/, hosts.json, remote-sessions.json, themes.json, keybindings.json,
 //     agent-defaults.json, agents.json, accounts.json, events.json, mcp-servers.json,
-//     mcp-secrets.json, project-style.json, collapsed.json, ui-state.json, prompt-stash.json, …)
+//     mcp-secrets.json, project-style.json, spaces.json, collapsed.json, ui-state.json, prompt-stash.json, …)
 //     excluding runtime sockets, logs, locks, crashes, and rebuildable caches (search.sqlite,
 //     model-cache.json, text-widths).
 //   - Referenced agent CLI transcripts from `~/.claude/projects/`, `~/.codex/sessions/`, and
@@ -275,7 +275,7 @@ backup_is_path_field :: proc(key: string, mode: Backup_Rewrite_Mode) -> bool {
 backup_is_path_array_field :: proc(key: string, mode: Backup_Rewrite_Mode) -> bool {
 	if mode == .Remote_Sessions || mode == .Transcript do return false
 	switch key {
-	case "attachments", "atts", "collapsed", "args":
+	case "attachments", "atts", "collapsed", "args", "projects":
 		return true
 	}
 	return false
@@ -1038,7 +1038,7 @@ backup_dstate_rewrite :: proc(rel: string, data: []u8, old_home, new_home: strin
 		return backup_rewrite_json_bytes(data, old_home, new_home, .Remote_Sessions)
 	case "terms/index.json":
 		return backup_rewrite_json_bytes(data, old_home, new_home, .Terms_Index)
-	case "state.json", "layout.json", "project-style.json", "collapsed.json",
+	case "state.json", "layout.json", "project-style.json", "spaces.json", "collapsed.json",
 	     "accounts.json", "events.json", "mcp-servers.json", "prompt-stash.json",
 	     "diri1_rows.json", "worktree-cleanup.json", "moves.json":
 		return backup_rewrite_json_bytes(data, old_home, new_home, .General)

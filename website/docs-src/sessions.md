@@ -74,6 +74,16 @@ The filter button beside **New** shows one project at a time.
 
 To see every session that is working or waiting for you in one place, drag down the small handle under **New**, click it, or press <kbd>⌘</kbd><kbd>.</kbd>. The handle is there while a session is active. Do the same again to put them back in their projects.
 
+## Spaces
+
+Spaces keep some projects apart from the rest, such as a client's from your own. The sidebar shows one space at a time. Your accounts and settings are the same in all of them.
+
+To make one, right-click a project and choose **Move to new space**, or press <kbd>⌘</kbd><kbd>K</kbd> and type **New space**. You can also drag a project to the bottom of the sidebar. The rest of your projects stay together in the first space. You can have up to six.
+
+Switch by clicking a space at the bottom of the sidebar, swiping sideways on the sidebar with two fingers, or pressing <kbd>⌃</kbd><kbd>⌘</kbd><kbd>←</kbd> or <kbd>→</kbd>. Each space opens with the session you left it with. A dot on a space means a session there has finished or needs you.
+
+Click the open space to change its name, color, theme and icon. Right-click a space to move it or merge it into the one beside it. Merging moves its projects and closes nothing.
+
 ## Usage
 
 The bottom of the sidebar shows what today's work would cost at API prices. This is an estimate, and it isn't what your plan charges. Click it for your Claude and Codex limits. Settings › Usage has the last 7 and 30 days.

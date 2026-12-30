@@ -69,6 +69,8 @@ enum SidebarOutline {
         var settledShown = 10
         var selected: String?
         var projectOrder: [String] = []
+        /// Only what is in the open one of the Mac's spaces.
+        var homes: SpaceHomes?
     }
 
     static let threadsShown = 6
@@ -86,7 +88,9 @@ enum SidebarOutline {
         // Places in `sessions`, not copies: a Mac can list a thousand chats,
         // and this runs on every change of any of them.
         var live: [Int] = [], snoozed: [Int] = [], settled: [Int] = []
+        let places = state.homes?.places(of: sessions)
         for at in sessions.indices {
+            if let places, places[at] != state.homes?.open { continue }
             guard !sessions[at].isAuxiliaryTerminal, state.scope == nil || projectID(sessions[at]) == state.scope else { continue }
             // Diri 1.0 archives without a `settled` flag: those rows are settled
             // too, not hidden from both places.
@@ -245,6 +249,21 @@ enum SidebarOutline {
         default: return nil
         }
     }
+
+    /// What each space that is not open has to say, by its place.
+    static func calls(_ sessions: [SessionRecord], homes: SpaceHomes, now: Date = .now) -> [Int: Call] {
+        let places = homes.places(of: sessions), nowMs = now.timeIntervalSince1970 * 1000
+        var found: [Int: Call] = [:]
+        for (at, session) in sessions.enumerated() where places[at] != homes.open {
+            guard !session.isAuxiliaryTerminal, session.settled != true, !session.isArchived, (session.snoozedUntil ?? 0) <= nowMs else { continue }
+            guard let signal = signal(session), signal != .working else { continue }
+            let call: Call = signal == .unread ? .finished : .needsYou
+            if found[places[at]] != .needsYou { found[places[at]] = call }
+        }
+        return found
+    }
+
+    enum Call { case finished, needsYou }
 
     /// now, 5m, 3h, 2d, 1w.
     static func age(_ millis: Double, now: Date) -> String {

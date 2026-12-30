@@ -255,6 +255,8 @@ Press <kbd>⌘</kbd><kbd>/</kbd> in Diri for a short list. To do something witho
 | <kbd>⇧</kbd><kbd>⌘</kbd><kbd>[</kbd> or <kbd>]</kbd> | Previous or next session |
 | <kbd>⌥</kbd><kbd>⌘</kbd><kbd>↑</kbd> or <kbd>↓</kbd> | Part of a split above or below, or previous or next session |
 | <kbd>⌘</kbd><kbd>[</kbd> or <kbd>]</kbd> | Previous or next part of a split, or session |
+| <kbd>⌃</kbd><kbd>⌘</kbd><kbd>←</kbd> or <kbd>→</kbd> | Previous or next [space](/docs/sessions/#spaces) |
+| <kbd>⌃</kbd><kbd>1</kbd> to <kbd>⌃</kbd><kbd>6</kbd> | Open that space |
 
 In a search list, <kbd>↑</kbd> <kbd>↓</kbd> move, <kbd>Return</kbd> opens and <kbd>Esc</kbd> closes. <kbd>⇧</kbd><kbd>Return</kbd> in <kbd>⌘</kbd><kbd>K</kbd> opens in a split. In history, <kbd>⌥</kbd><kbd>Return</kbd> opens a chat as a terminal, or a terminal as a chat.
 
@@ -620,6 +622,16 @@ Drag projects or sessions to put them in your own order. To go back, right-click
 The filter button beside **New** shows one project at a time.
 
 To see every session that is working or waiting for you in one place, drag down the small handle under **New**, click it, or press <kbd>⌘</kbd><kbd>.</kbd>. The handle is there while a session is active. Do the same again to put them back in their projects.
+
+## Spaces
+
+Spaces keep some projects apart from the rest, such as a client's from your own. The sidebar shows one space at a time. Your accounts and settings are the same in all of them.
+
+To make one, right-click a project and choose **Move to new space**, or press <kbd>⌘</kbd><kbd>K</kbd> and type **New space**. You can also drag a project to the bottom of the sidebar. The rest of your projects stay together in the first space. You can have up to six.
+
+Switch by clicking a space at the bottom of the sidebar, swiping sideways on the sidebar with two fingers, or pressing <kbd>⌃</kbd><kbd>⌘</kbd><kbd>←</kbd> or <kbd>→</kbd>. Each space opens with the session you left it with. A dot on a space means a session there has finished or needs you.
+
+Click the open space to change its name, color, theme and icon. Right-click a space to move it or merge it into the one beside it. Merging moves its projects and closes nothing.
 
 ## Usage
 
@@ -1047,6 +1059,7 @@ If your Mac is out of reach, you can still write a reply. It waits on the iPhone
 - **Use a terminal.** Type with extra keys above the keyboard. **Resize to this phone** makes the text fit, and **Resize back to Mac** undoes it.
 - **Review changes.** Open a session's changes to read the diff.
 - **Tidy up.** Swipe a session to settle it. Touch and hold for **Stop** and **Close session**.
+- **Switch spaces.** Tap a [space](/docs/sessions/#spaces) at the bottom of the list, or swipe sideways beside the sessions. Touch and hold a project to move it to another space or a new one.
 
 Sessions on your [remote machines](/docs/remote-hosts/) are in the list too. New sessions started from the phone run on the Mac.
 

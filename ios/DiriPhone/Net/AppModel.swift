@@ -35,11 +35,16 @@ final class AppModel {
     private(set) var liveGatewayID: String?
 
     var selectedSessionID: String? {
-        didSet { if let oldValue, oldValue != selectedSessionID { notes.left(oldValue) } }
+        didSet {
+            if let oldValue, oldValue != selectedSessionID { notes.left(oldValue) }
+            followSpace()
+        }
     }
     /// Notes are kept on this phone and matched with the Mac's.
     let notes: NoteStore
     let icons: ProjectIcons
+    /// The live Mac's spaces (`SpacesAPI.swift`).
+    let spaces: Spaces
     /// `-session <id>`, the companion to `-endpoint`: opens straight into one
     /// session so the detail screen can be driven without a human tapping.
     let initialSessionID: String? = {
@@ -117,6 +122,7 @@ final class AppModel {
         self.transport = transport
         icons = transport == nil ? ProjectIcons() : ProjectIcons(directory: FileManager.default.temporaryDirectory
             .appendingPathComponent("project-icons-\(UUID().uuidString)", isDirectory: true))
+        spaces = Spaces(defaults: transport == nil ? .standard : nil)
         // `-endpoint <enrolment url>` seeds one gateway without going through
         // the keychain, which is how the simulator gets pointed at a real host.
         // Each `-endpoint` is one more Mac, for tests of several at once.
@@ -242,6 +248,7 @@ final class AppModel {
             features = [:]
             agents = []
             projects = [:]
+            spaces.take([], heard: true)
             host = ""
             selectedSessionID = nil
             banner = nil
@@ -536,7 +543,22 @@ final class AppModel {
         projectOrder = merged.projectOrder
         for (gateway, payload) in ordered { notes.follow(gateway.id, payload.sessions) }
         addNotes()
+        // A Mac that is away for a moment keeps its spaces, as it keeps its list.
+        if let live = liveGatewayID { spacesFrom = live }
+        let told = spacesFrom.flatMap { payloads[$0] }
+        spaces.take(told?.spaces ?? [], heard: told != nil)
+        followSpace()
         tellFollowers()
+    }
+
+    /// The gateway whose spaces are shown.
+    @ObservationIgnored private var spacesFrom: String?
+
+    /// The open session's space is the open one, from wherever it was opened.
+    private func followSpace() {
+        guard let id = selectedSessionID else { return spaces.follow(nil) { _ in nil } }
+        // Not listed yet, or not any more: once it is.
+        if let session = row(id) { spaces.follow(session) { row($0) } }
     }
 
     private func tellFollowers() {
@@ -700,6 +722,10 @@ final class AppModel {
     /// Refetches the list of the Mac that owns `sessionID`.
     func refreshOwner(of sessionID: String) async {
         if let owner = sessionOwner[sessionID] { await refresh(gateway: owner) }
+    }
+
+    func refreshLive() async {
+        if let live = liveGatewayID { await refresh(gateway: live) }
     }
 
     func hosts() async throws -> [DiriClient.Host] {

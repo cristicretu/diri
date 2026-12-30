@@ -30,47 +30,49 @@ enum Odin {
     static let caption: CGFloat = 12.5
 
     enum Ink {
-        static let surface0 = ink(0xF2F2F4, 0x0F0F10)
-        static let surface1 = ink(0xFFFFFF, 0x161617)
-        static let surface2 = ink(0xF7F7F9, 0x1E1E20)
-        static let surface3 = ink(0xFFFFFF, 0x252528)
+        static let surface0 = ink(.side, 0xF2F2F4, 0x0F0F10)
+        static let surface1 = ink(.page, 0xFFFFFF, 0x161617)
+        static let surface2 = ink(.card, 0xF7F7F9, 0x1E1E20)
+        static let surface3 = ink(.raised, 0xFFFFFF, 0x252528)
         /// The composer sits on white in light and on surface 2 in dark.
-        static let field = ink(0xFFFFFF, 0x1E1E20)
-        static let border = veil(light: 0.085, dark: 0.09)
-        static let borderStrong = veil(light: 0.16, dark: 0.17)
-        static let hover = veil(light: 0.055, dark: 0.06)
-        static let active = veil(light: 0.095, dark: 0.11)
-        static let tile = veil(light: 0.08, dark: 0.10)
-        static let text = ink(0x111111, 0xF5F5F7)
-        static let secondary = ink(0x48484D, 0xBDBDC2)
-        static let muted = ink(0x63636A, 0x8E8E93)
-        static let primary = ink(0x171717, 0xF5F5F7)
-        static let onPrimary = ink(0xFFFFFF, 0x0F0F10)
-        static let running = ink(0x22C55E, 0x4ADE80)
+        static let field = ink(.field, 0xFFFFFF, 0x1E1E20)
+        static let border = veil(.border, light: 0.085, dark: 0.09)
+        static let borderStrong = veil(.borderStrong, light: 0.16, dark: 0.17)
+        static let hover = veil(.hover, light: 0.055, dark: 0.06)
+        static let active = veil(.active, light: 0.095, dark: 0.11)
+        static let tile = veil(.tile, light: 0.08, dark: 0.10)
+        static let text = ink(.text, 0x111111, 0xF5F5F7)
+        static let secondary = ink(.secondary, 0x48484D, 0xBDBDC2)
+        static let muted = ink(.muted, 0x63636A, 0x8E8E93)
+        static let primary = ink(.primary, 0x171717, 0xF5F5F7)
+        static let onPrimary = ink(.onPrimary, 0xFFFFFF, 0x0F0F10)
+        static let running = ink(.running, 0x22C55E, 0x4ADE80)
         /// Text needs more contrast on white than the desktop's amber dot has.
-        static let waiting = ink(0xB45309, 0xFBBF24)
+        static let waiting = ink(.waiting, 0xB45309, 0xFBBF24)
         /// The Mac's amber, for a mark that holds no words.
-        static let asks = ink(0xF59E0B, 0xFBBF24)
-        static let failed = ink(0xDC2626, 0xF87171)
-        static let keyword = ink(0x8738BD, 0xC791F5)
-        static let string = ink(0x1C8040, 0x8FD69E)
-        static let number = ink(0xB85C14, 0xEDB873)
-        static let type = ink(0x1A6BB8, 0x85C7F7)
-        static let function = ink(0x8C5C05, 0xF2D48C)
-        static let link = ink(0x1F70DB, 0x75B8FC)
+        static let asks = ink(.asks, 0xF59E0B, 0xFBBF24)
+        static let failed = ink(.failed, 0xDC2626, 0xF87171)
+        static let keyword = ink(.keyword, 0x8738BD, 0xC791F5)
+        static let string = ink(.string, 0x1C8040, 0x8FD69E)
+        static let number = ink(.number, 0xB85C14, 0xEDB873)
+        static let type = ink(.type, 0x1A6BB8, 0x85C7F7)
+        static let function = ink(.function, 0x8C5C05, 0xF2D48C)
+        static let link = ink(.link, 0x1F70DB, 0x75B8FC)
         static let claude = UIColor(red: 0.85, green: 0.47, blue: 0.34, alpha: 1)
         static let gemini = UIColor(red: 0.31, green: 0.56, blue: 0.98, alpha: 1)
     }
 
-    private static func ink(_ light: UInt32, _ dark: UInt32) -> UIColor {
+    /// The phone's own colours. A space with a look of its own has others
+    /// (`Space.swift`), which take their place wherever it is worn.
+    private static func ink(_ ink: Palette.Ink, _ light: UInt32, _ dark: UInt32) -> UIColor {
         func color(_ hex: UInt32) -> UIColor {
             UIColor(red: CGFloat(hex >> 16 & 0xFF) / 255, green: CGFloat(hex >> 8 & 0xFF) / 255, blue: CGFloat(hex & 0xFF) / 255, alpha: 1)
         }
-        return UIColor { $0.userInterfaceStyle == .dark ? color(dark) : color(light) }
+        return ink.color(color(light), color(dark))
     }
 
-    private static func veil(light: CGFloat, dark: CGFloat) -> UIColor {
-        UIColor { $0.userInterfaceStyle == .dark ? UIColor(white: 1, alpha: dark) : UIColor(white: 0, alpha: light) }
+    private static func veil(_ ink: Palette.Ink, light: CGFloat, dark: CGFloat) -> UIColor {
+        ink.color(UIColor(white: 0, alpha: light), UIColor(white: 1, alpha: dark))
     }
 
     /// Moves on the desktop's spring, from wherever an earlier one had it.
@@ -80,6 +82,25 @@ enum Odin {
         animator.addAnimations(changes)
         if let done { animator.addCompletion { _ in done() } }
         animator.startAnimation()
+    }
+}
+
+extension UIColor {
+    /// Part of the way to another colour. Both are plain ones.
+    func mixed(with other: UIColor, _ share: CGFloat) -> UIColor {
+        var a: (CGFloat, CGFloat, CGFloat, CGFloat) = (0, 0, 0, 0), b = a
+        getRed(&a.0, green: &a.1, blue: &a.2, alpha: &a.3)
+        other.getRed(&b.0, green: &b.1, blue: &b.2, alpha: &b.3)
+        let t = min(max(share, 0), 1)
+        return UIColor(red: a.0 + (b.0 - a.0) * t, green: a.1 + (b.1 - a.1) * t, blue: a.2 + (b.2 - a.2) * t, alpha: a.3 + (b.3 - a.3) * t)
+    }
+}
+
+/// Light or dark as the person has the phone, whatever a space's look makes of a window.
+@MainActor
+enum Appearance {
+    static func system(_ view: UIView) -> UIUserInterfaceStyle {
+        view.window?.windowScene?.traitCollection.userInterfaceStyle ?? UITraitCollection.current.userInterfaceStyle
     }
 }
 

@@ -231,7 +231,7 @@ theme_editor_open :: proc(app: ^App_State, idx: int) {
 		if s, ok := theme_selected_seed(); ok {
 			te.seed = s
 		} else {
-			te.seed = theme_preset_seed(int(app.theme_preset), mode)
+			te.seed = theme_preset_seed(int(themes_showing_preset(app)), mode)
 		}
 		te.seed.mode = mode
 		te.name_auto = true
@@ -292,7 +292,7 @@ te_commit :: proc(app: ^App_State) {
 	nb: [48]u8
 	if auto do name = theme_auto_name(te.seed, nb[:])
 	idx := themes_upsert(&g_themes, te.editing, name, te.seed, auto)
-	if idx >= 0 do g_themes.selected = idx
+	if idx >= 0 && !spaces_theme_pick({own = true, custom = idx}) do g_themes.selected = idx
 	te_close(app)
 	themes_save()
 	persist_prefs_to_daemon(app)
@@ -971,6 +971,15 @@ Swatch_Cache :: struct {
 @(private = "file")
 g_sw_cache: Swatch_Cache
 
+@(rodata)
+THEME_PRESET_NAMES := [6]Str_Id{.Preset_Neutral, .Preset_Rose_Pine, .Preset_Catppuccin, .Preset_Tokyo_Night, .Preset_Nord, .Preset_Gruvbox}
+
+// The two colours of swatch `i`: the built-ins, then the custom ones.
+theme_swatch_colors :: proc(app: ^App_State, i: int, dark: bool) -> (bg, acc: Color) {
+	swatch_cache_refresh(app, dark)
+	return g_sw_cache.bg[i], g_sw_cache.acc[i]
+}
+
 @(private = "file")
 swatch_cache_refresh :: proc(app: ^App_State, dark: bool) {
 	c := &g_sw_cache
@@ -996,7 +1005,7 @@ theme_swatches_draw :: proc(dl: ^Draw_List, app: ^App_State, sel_r: Rect, th: ^T
 	row := theme_swatch_row(sel_r, g_themes.count)
 	swatch_cache_refresh(app, th.dark)
 	loc := app.locale
-	preset_names := [6]Str_Id{.Preset_Neutral, .Preset_Rose_Pine, .Preset_Catppuccin, .Preset_Tokyo_Night, .Preset_Nord, .Preset_Gruvbox}
+	showing := themes_showing()
 	for i in 0 ..< row.count {
 		r := row.rects[i]
 		hov := is_top && rect_contains(rect_inset(r, -4), mx, my)
@@ -1009,11 +1018,11 @@ theme_swatches_draw :: proc(dl: ^Draw_List, app: ^App_State, sel_r: Rect, th: ^T
 		selected := false
 		label: string
 		if i < 6 {
-			selected = g_themes.selected < 0 && int(app.theme_preset) == i
-			label = tr(loc, preset_names[i])
+			selected = showing < 0 && int(themes_showing_preset(app)) == i
+			label = tr(loc, THEME_PRESET_NAMES[i])
 		} else {
 			ci := i - 6
-			selected = g_themes.selected == ci
+			selected = showing == ci
 			label = selected ? te_tr(loc, .Edit_Theme) : custom_theme_name(&g_themes.items[ci])
 		}
 		theme_swatch_paint(dl, r, g_sw_cache.bg[i], g_sw_cache.acc[i], selected, hov, th)
@@ -1032,7 +1041,7 @@ theme_swatches_click :: proc(app: ^App_State, sel_r: Rect, x, y: f32) -> bool {
 			te_open_from_settings(app, -1)
 		case i < 6:
 			themes_select_builtin(app, Theme_Preset(i))
-		case g_themes.selected == i - 6:
+		case themes_showing() == i - 6:
 			te_open_from_settings(app, i - 6)
 		case:
 			themes_select_custom(app, i - 6)
