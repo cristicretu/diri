@@ -39,41 +39,33 @@ const appleScriptSendDMText = `on run argv
 	end tell
 end run`
 
-const appleScriptSendGroupFile = `on run argv
+const appleScriptSendChatFile = `on run argv
 	set chatGuid to item 1 of argv
 	set filePath to item 2 of argv
-	set msgCaption to item 3 of argv
 	set theFile to POSIX file filePath
 	tell application "Messages"
 		send theFile to chat id chatGuid
-		if msgCaption is not "" then
-			send msgCaption to chat id chatGuid
-		end if
 	end tell
 end run`
 
-const appleScriptSendDMFile = `on run argv
-	set chatGuid to item 1 of argv
-	set handleId to item 2 of argv
-	set filePath to item 3 of argv
-	set msgCaption to item 4 of argv
+const appleScriptSendBuddyFile = `on run argv
+	set handleId to item 1 of argv
+	set filePath to item 2 of argv
 	set theFile to POSIX file filePath
 	tell application "Messages"
-		if chatGuid is not "" then
-			try
-				send theFile to chat id chatGuid
-				if msgCaption is not "" then
-					send msgCaption to chat id chatGuid
-				end if
-				return "sent"
-			end try
-		end if
 		set targetService to 1st account whose service type = iMessage
 		set targetBuddy to participant handleId of targetService
 		send theFile to targetBuddy
-		if msgCaption is not "" then
-			send msgCaption to targetBuddy
-		end if
+	end tell
+end run`
+
+const appleScriptSendBuddyText = `on run argv
+	set handleId to item 1 of argv
+	set msgText to item 2 of argv
+	tell application "Messages"
+		set targetService to 1st account whose service type = iMessage
+		set targetBuddy to participant handleId of targetService
+		send msgText to targetBuddy
 	end tell
 end run`
 
@@ -186,21 +178,43 @@ func (s *Sender) SendFile(ctx context.Context, recipient, filePath, caption stri
 		return nil, err
 	}
 
+	// Step 1: Send ONLY the attachment (falling back from chat id to buddy ONLY
+	// if the attachment send itself fails, so a caption error can never duplicate the file).
+	usedChatID := false
+	handle := res.Handle
+	if handle == "" {
+		handle = res.ID
+	}
 	if res.IsGroup {
-		if err := s.runFn(ctx, appleScriptSendGroupFile, []string{res.ID, absPath, caption}); err != nil {
+		if err := s.runFn(ctx, appleScriptSendChatFile, []string{res.ID, absPath}); err != nil {
 			return nil, err
+		}
+		usedChatID = true
+	} else if res.HasChat && res.ID != "" {
+		if err := s.runFn(ctx, appleScriptSendChatFile, []string{res.ID, absPath}); err == nil {
+			usedChatID = true
+		} else {
+			if err := s.runFn(ctx, appleScriptSendBuddyFile, []string{handle, absPath}); err != nil {
+				return nil, err
+			}
 		}
 	} else {
-		chatGuid := ""
-		if res.HasChat {
-			chatGuid = res.ID
-		}
-		handle := res.Handle
-		if handle == "" {
-			handle = res.ID
-		}
-		if err := s.runFn(ctx, appleScriptSendDMFile, []string{chatGuid, handle, absPath, caption}); err != nil {
+		if err := s.runFn(ctx, appleScriptSendBuddyFile, []string{handle, absPath}); err != nil {
 			return nil, err
+		}
+	}
+
+	// Step 2: Only after the attachment succeeded, send the optional caption on the
+	// same route without ever re-sending the attachment if the caption fails.
+	if caption != "" {
+		var capErr error
+		if usedChatID {
+			capErr = s.runFn(ctx, appleScriptSendGroupText, []string{res.ID, caption})
+		} else {
+			capErr = s.runFn(ctx, appleScriptSendBuddyText, []string{handle, caption})
+		}
+		if capErr != nil {
+			return nil, fmt.Errorf("file was sent, but caption failed: %w", capErr)
 		}
 	}
 

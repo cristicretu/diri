@@ -2603,9 +2603,17 @@ events_sync_lazy_transports :: proc(eng: ^Event_Engine, tick := false) {
 	if need_imessage {
 		for im_id in imessage_list_enabled_server_ids() {
 			up := mcpx_up_for(im_id)
-			if im_changed do mcpx_up_reset(up)
 			ust, _, _ := mcpx_up_status(up)
+			if im_changed || (ust == .Ready && !mcpx_up_imessage_emit_events(up)) {
+				mcpx_up_reset(up)
+				ust = .Idle
+			}
 			if ust == .Idle do mcpx_check_async(im_id)
+		}
+	} else if im_changed {
+		for im_id in imessage_list_enabled_server_ids() {
+			up := mcpx_up_for(im_id)
+			if mcpx_up_imessage_emit_events(up) do mcpx_up_reset(up)
 		}
 	}
 }
@@ -2991,11 +2999,13 @@ events_request_reply :: proc(
 	}
 
 	eff_label := target_label
-	if len(eff_label) == 0 {
+	if action_kind == .Imessage_Reply {
+		eff_label = fmt.tprintf("Reply via iMessage to %s", channel_or_url)
+	} else if len(eff_label) == 0 {
 		switch action_kind {
 		case .Slack_Reply:    eff_label = fmt.tprintf("Reply to Slack %s", channel_or_url)
 		case .Whatsapp_Reply: eff_label = fmt.tprintf("Reply on WhatsApp to %s", channel_or_url)
-		case .Imessage_Reply: eff_label = fmt.tprintf("Reply on iMessage to %s", channel_or_url)
+		case .Imessage_Reply: eff_label = fmt.tprintf("Reply via iMessage to %s", channel_or_url)
 		case .Github_Comment: eff_label = fmt.tprintf("Comment on GitHub %s", len(thread_ts_or_ref) > 0 ? thread_ts_or_ref : channel_or_url)
 		case .Linear_Comment: eff_label = fmt.tprintf("Comment on Linear %s", thread_ts_or_ref)
 		case .Webhook_Post:   eff_label = fmt.tprintf("POST to %s", len(eff_source) > 0 ? eff_source : channel_or_url)

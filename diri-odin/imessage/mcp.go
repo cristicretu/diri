@@ -149,6 +149,10 @@ func (s *MCPServer) Serve(ctx context.Context, in io.Reader) error {
 func (s *MCPServer) handleRequest(ctx context.Context, req rpcRequest) {
 	switch req.Method {
 	case "initialize":
+		if ok, msg := CheckAccessible(s.store.dbPath); !ok {
+			s.sendError(req.ID, -32001, msg)
+			return
+		}
 		var p struct {
 			ProtocolVersion string `json:"protocolVersion"`
 		}
@@ -191,6 +195,10 @@ func (s *MCPServer) handleRequest(ctx context.Context, req rpcRequest) {
 			"is_group":     res.IsGroup,
 		})
 	case "tools/list":
+		if ok, msg := CheckAccessible(s.store.dbPath); !ok {
+			s.sendError(req.ID, -32001, msg)
+			return
+		}
 		s.sendResult(req.ID, map[string]any{"tools": imessageTools()})
 	case "tools/call":
 		var p struct {

@@ -78,10 +78,11 @@ Mcpx_Up :: struct {
 	pending:    [dynamic]^Mcpx_Wait,
 	pid:        int,
 	proc_h:     os.Process,
-	in_f:         ^os.File, // stdin of a local server; its stdout belongs to the reader thread
-	last_used:    i64, // ms
-	busy:         int,
-	last_session: string, // heap: most recent caller session id (for elicitation UI)
+	in_f:                 ^os.File, // stdin of a local server; its stdout belongs to the reader thread
+	last_used:            i64, // ms
+	busy:                 int,
+	last_session:         string, // heap: most recent caller session id (for elicitation UI)
+	imessage_emit_events: bool,   // stdio iMessage helper was spawned with --emit-events
 }
 
 // ── Messages ─────────────────────────────────────────────────────────────────
@@ -159,12 +160,19 @@ mcpx_up_status :: proc(up: ^Mcpx_Up) -> (st: Mcpx_Status, err: string, tools: in
 	return up.status, strings.clone(up.err, context.temp_allocator), up.tool_count
 }
 
+mcpx_up_imessage_emit_events :: proc(up: ^Mcpx_Up) -> bool {
+	if up == nil do return false
+	sync.mutex_guard(&up.mu)
+	return up.imessage_emit_events
+}
+
 // Forgets the connection: the next request starts a new one. A local server is stopped.
 mcpx_up_reset :: proc(up: ^Mcpx_Up, keep_status := false) {
 	context.allocator = runtime.heap_allocator() // shared with other threads: one allocator for all of it
 	sync.mutex_lock(&up.mu)
 	up.gen += 1
 	up.ready = false
+	up.imessage_emit_events = false
 	up.kind = .Unknown
 	replace_str(&up.session, "")
 	replace_str(&up.sse_post, "")
@@ -767,6 +775,7 @@ stdio_start :: proc(up: ^Mcpx_Up, srv: ^Mcpx_Server) -> (Mcpx_Err, string) {
 	cur_path := os.get_env("PATH", context.temp_allocator)
 	enriched_path := cur_path
 	cmd := make([dynamic]string, 0, len(srv.args) + 4, context.temp_allocator)
+	im_emit_events := false
 	if whatsapp_is_preset_server(srv) {
 		sync.mutex_lock(&g_mcpx.mu)
 		base_dir := strings.clone(g_mcpx.dir, context.temp_allocator)
@@ -781,7 +790,8 @@ stdio_start :: proc(up: ^Mcpx_Up, srv: ^Mcpx_Server) -> (Mcpx_Err, string) {
 		bin, ok := imessage_helper_path(context.temp_allocator)
 		if !ok do return .Connect, "iMessage helper binary is not installed in this build."
 		append(&cmd, bin, "mcp")
-		if imessage_has_active_events() do append(&cmd, "--emit-events")
+		im_emit_events = imessage_has_active_events()
+		if im_emit_events do append(&cmd, "--emit-events")
 	} else {
 		resolved_cmd: string
 		resolved_cmd, enriched_path = mcpx_stdio_path_and_cmd(srv.command, home, cur_path)
@@ -824,6 +834,7 @@ stdio_start :: proc(up: ^Mcpx_Up, srv: ^Mcpx_Server) -> (Mcpx_Err, string) {
 	up.pid = p.pid
 	up.proc_h = p
 	up.in_f = in_w
+	up.imessage_emit_events = im_emit_events
 	gen := up.gen
 	sync.mutex_unlock(&up.mu)
 	rd := new(Stdio_Reader)
@@ -900,7 +911,11 @@ mcpx_up_tools :: proc(up: ^Mcpx_Up) -> (tools: string, err: Mcpx_Err, detail: st
 		v, perr := json.parse(transmute([]u8)r, parse_integers = true, allocator = context.temp_allocator)
 		obj, ok := v.(json.Object)
 		if perr != .None || !ok do return "", .Protocol, "The server's tool list wasn't MCP."
-		if eo, is_err := obj["error"].(json.Object); is_err do return "", .Protocol, strings.clone(json_obj_str(eo, "message", "The server refused to list its tools."), context.temp_allocator)
+		if eo, is_err := obj["error"].(json.Object); is_err {
+			msg := strings.clone(json_obj_str(eo, "message", "The server refused to list its tools."), context.temp_allocator)
+			set_status(up, .Failed, msg)
+			return "", .Protocol, msg
+		}
 		res, has_res := obj["result"].(json.Object)
 		if !has_res do return "", .Protocol, "The server's tool list wasn't MCP."
 		if arr, is_a := res["tools"].(json.Array); is_a {

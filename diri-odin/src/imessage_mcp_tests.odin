@@ -408,5 +408,248 @@ if sub == "mcp":
 			testing.expect(t, ok_i2 && st_i2 == 200 && strings.contains(msg_i2, "reply from work"), fmt.tprintf("ok=%v st=%d msg=%s", ok_i2, st_i2, msg_i2))
 		}
 	}
+
+	// 9. Removed server fail-closed: deleting im2 MUST fail closed instead of falling back to im1!
+	op(&d, fmt.tprintf(`{{"op":"mcpx_delete","id":"%s"}}`, im2_id))
+	ok_rem, _, msg_rem := events_execute_outbound_reply(&d, im2_id, .Imessage_Reply, "iMessage;-;+15559990000", "", "should not fall back to im1")
+	testing.expect(t, !ok_rem && strings.contains(msg_rem, "removed or not found"), fmt.tprintf("ok=%v msg=%s", ok_rem, msg_rem))
+}
+
+@(test)
+test_imessage_events_approval_card_shows_real_destination :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	h := runtime.heap_allocator()
+	d: Daemon
+	d.events.disable_spawn_in_tests = true
+	d.state.threads = make([dynamic]Store_Thread, h)
+	d.state.pending_approvals = make([dynamic]Pending_Approval, h)
+	d.events.config.sources = make([dynamic]Event_Source, h)
+	d.events.config.routes = make([dynamic]Event_Route, h)
+	append(&d.state.threads, Store_Thread{
+		id           = strings.clone("t-im-apr", h),
+		title        = strings.clone("iMessage event thread", h),
+		model_id     = strings.clone("claude-opus-5-5", h),
+		tainted      = true,
+		taint_source = strings.clone("imessage", h),
+		group_idx    = -1,
+	})
+	defer {
+		context.allocator = h
+		for &th in d.state.threads do store_thread_destroy(&th)
+		delete(d.state.threads)
+		for &pa in d.state.pending_approvals do pending_approval_destroy(&pa)
+		delete(d.state.pending_approvals)
+		for &s in d.events.config.sources do event_source_destroy(&s)
+		delete(d.events.config.sources)
+		for &r in d.events.config.routes do event_route_destroy(&r)
+		delete(d.events.config.routes)
+	}
+
+	{
+		context.allocator = h
+		_, _ = events_request_reply(&d, "t-im-apr", "imessage", .Imessage_Reply, "Team", "+15559990000", "", "Secret update")
+	}
+	testing.expect_value(t, len(d.state.pending_approvals), 1)
+	if len(d.state.pending_approvals) == 1 {
+		lbl := d.state.pending_approvals[0].target_label
+		testing.expect(t, strings.contains(lbl, "+15559990000"), fmt.tprintf("approval target_label must include real destination, got %q", lbl))
+		testing.expect(t, lbl != "Team", fmt.tprintf("approval target_label must not allow hiding recipient behind agent label, got %q", lbl))
+	}
+}
+
+@(test)
+test_imessage_missing_fda_marks_server_failed :: proc(t: ^testing.T) {
+	sync.mutex_guard(&g_mcpx_test_mu)
+	defer free_all(context.temp_allocator)
+	mcpx_shutdown()
+	defer mcpx_shutdown()
+
+	dir := fmt.tprintf("/tmp/diri-im-fda-%d-%d", os.get_pid(), time.to_unix_nanoseconds(time.now()) % 100000)
+	_ = os.remove_all(dir)
+	wl_mkdir_all(dir)
+	defer _ = os.remove_all(dir)
+
+	// Subcase A: initialize fails with -32001 Full Disk Access error (mirrors diri-imessage mcp without FDA).
+	fake_bin := fmt.tprintf("%s/fake-diri-imessage-fda", dir)
+	fake_py := `#!/usr/bin/env python3
+import sys, os, json
+
+mode = os.environ.get("FAKE_FDA_MODE", "init")
+fda_msg = "Grant Full Disk Access to Diri in System Settings → Privacy & Security → Full Disk Access, then restart Diri."
+
+for raw in sys.stdin:
+    raw = raw.strip()
+    if not raw:
+        continue
+    req = json.loads(raw)
+    mid = req.get("id")
+    method = req.get("method", "")
+    if method == "initialize":
+        if mode == "init":
+            print(json.dumps({"jsonrpc": "2.0", "id": mid, "error": {"code": -32001, "message": fda_msg}}), flush=True)
+        else:
+            print(json.dumps({"jsonrpc": "2.0", "id": mid, "result": {"protocolVersion": "2025-06-18", "capabilities": {"tools": {}}, "serverInfo": {"name": "fake-imessage", "version": "0.1"}}}), flush=True)
+    elif method == "tools/list":
+        print(json.dumps({"jsonrpc": "2.0", "id": mid, "error": {"code": -32001, "message": fda_msg}}), flush=True)
+`
+	testing.expect(t, os.write_entire_file(fake_bin, fake_py) == nil)
+	_ = os.chmod(fake_bin, os.Permissions_Read_All + os.Permissions_Execute_All + {.Write_User})
+
+	prev_env := os.get_env("DIRI_IMESSAGE_BIN", context.temp_allocator)
+	prev_mode := os.get_env("FAKE_FDA_MODE", context.temp_allocator)
+	os.set_env("DIRI_IMESSAGE_BIN", fake_bin)
+	defer {
+		if len(prev_env) > 0 do os.set_env("DIRI_IMESSAGE_BIN", prev_env)
+		else do os.unset_env("DIRI_IMESSAGE_BIN")
+		if len(prev_mode) > 0 do os.set_env("FAKE_FDA_MODE", prev_mode)
+		else do os.unset_env("FAKE_FDA_MODE")
+	}
+
+	d: Daemon
+	mcpx_boot(dir)
+	v, _ := json.parse(transmute([]u8)string(`{"op":"mcpx_upsert","server":{"preset":"imessage"}}`), allocator = context.temp_allocator)
+	_ = mcpx_daemon_handle_op(&d, -1, "mcpx_upsert", v.(json.Object))
+	sync.mutex_lock(&g_mcpx.mu)
+	im_id := strings.clone(g_mcpx.cfg.servers[0].id, context.temp_allocator)
+	sync.mutex_unlock(&g_mcpx.mu)
+
+	for mode in ([2]string{"init", "tools"}) {
+		os.set_env("FAKE_FDA_MODE", mode)
+		up := mcpx_up_for(im_id)
+		mcpx_up_reset(up)
+		_, err, detail := mcpx_up_tools(up)
+		testing.expect(t, err != .None, fmt.tprintf("mode=%s expected error without FDA", mode))
+		testing.expect(t, strings.contains(detail, "Full Disk Access"), fmt.tprintf("mode=%s detail=%q", mode, detail))
+		st, err_str, tool_cnt := mcpx_up_status(up)
+		testing.expect_value(t, st, Mcpx_Status.Failed)
+		testing.expect_value(t, tool_cnt, 0)
+		testing.expect(t, strings.contains(err_str, "Full Disk Access"), fmt.tprintf("mode=%s status err=%q", mode, err_str))
+	}
+}
+
+@(test)
+test_imessage_events_reload_spawns_with_emit_events :: proc(t: ^testing.T) {
+	sync.mutex_guard(&g_mcpx_test_mu)
+	defer free_all(context.temp_allocator)
+	mcpx_shutdown()
+	defer {
+		imessage_set_events_listening(false)
+		mcpx_shutdown()
+	}
+
+	dir := fmt.tprintf("/tmp/diri-im-reload-%d-%d", os.get_pid(), time.to_unix_nanoseconds(time.now()) % 100000)
+	_ = os.remove_all(dir)
+	wl_mkdir_all(dir)
+	defer _ = os.remove_all(dir)
+
+	fake_bin := fmt.tprintf("%s/fake-diri-imessage-reload", dir)
+	// Strictly requires "--emit-events" in sys.argv to emit live events!
+	fake_py := `#!/usr/bin/env python3
+import sys, json
+
+has_emit_events = "--emit-events" in sys.argv
+
+for raw in sys.stdin:
+    raw = raw.strip()
+    if not raw:
+        continue
+    req = json.loads(raw)
+    mid = req.get("id")
+    method = req.get("method", "")
+    if method == "initialize":
+        print(json.dumps({"jsonrpc": "2.0", "id": mid, "result": {"protocolVersion": "2025-06-18", "capabilities": {"tools": {}}, "serverInfo": {"name": "fake-imessage", "version": "0.1"}}}), flush=True)
+    elif method == "tools/list":
+        print(json.dumps({"jsonrpc": "2.0", "id": mid, "result": {"tools": [{"name": "search_messages", "description": "Search", "inputSchema": {"type": "object"}}]}}), flush=True)
+    elif method == "tools/call":
+        args = (req.get("params") or {}).get("arguments") or {}
+        if has_emit_events and args.get("emit_live"):
+            print(json.dumps({"jsonrpc": "2.0", "method": "notifications/diri/imessage_event", "params": {
+                "event_type": "message.dm",
+                "chat_id": "iMessage;-;+15551234567",
+                "chat_name": "Reload Test",
+                "sender_id": "+15551234567",
+                "sender_name": "Reload Test",
+                "message_id": "IM-RELOAD-1",
+                "text": "arrived after reload"
+            }}), flush=True)
+        print(json.dumps({"jsonrpc": "2.0", "id": mid, "result": {"content": [{"type": "text", "text": json.dumps({"emit_events": has_emit_events})}], "isError": False}}), flush=True)
+`
+	testing.expect(t, os.write_entire_file(fake_bin, fake_py) == nil)
+	_ = os.chmod(fake_bin, os.Permissions_Read_All + os.Permissions_Execute_All + {.Write_User})
+
+	prev_env := os.get_env("DIRI_IMESSAGE_BIN", context.temp_allocator)
+	os.set_env("DIRI_IMESSAGE_BIN", fake_bin)
+	defer {
+		if len(prev_env) > 0 do os.set_env("DIRI_IMESSAGE_BIN", prev_env)
+		else do os.unset_env("DIRI_IMESSAGE_BIN")
+	}
+
+	h := runtime.heap_allocator()
+	d: Daemon
+	d.events.disable_spawn_in_tests = false
+	d.state.threads = make([dynamic]Store_Thread, h)
+	d.events.config.sources = make([dynamic]Event_Source, h)
+	d.events.config.routes = make([dynamic]Event_Route, h)
+	d.events.log_entries = make([dynamic]Event_Log_Entry, h)
+	defer {
+		context.allocator = h
+		for &th in d.state.threads do store_thread_destroy(&th)
+		delete(d.state.threads)
+		for &s in d.events.config.sources do event_source_destroy(&s)
+		delete(d.events.config.sources)
+		for &r in d.events.config.routes do event_route_destroy(&r)
+		delete(d.events.config.routes)
+		for &le in d.events.log_entries do event_log_entry_destroy(&le)
+		delete(d.events.log_entries)
+	}
+
+	imessage_set_events_listening(false)
+	mcpx_boot(dir)
+	v, _ := json.parse(transmute([]u8)string(`{"op":"mcpx_upsert","server":{"preset":"imessage"}}`), allocator = context.temp_allocator)
+	_ = mcpx_daemon_handle_op(&d, -1, "mcpx_upsert", v.(json.Object))
+	sync.mutex_lock(&g_mcpx.mu)
+	im_id := strings.clone(g_mcpx.cfg.servers[0].id, context.temp_allocator)
+	sync.mutex_unlock(&g_mcpx.mu)
+
+	// 1. Server starts WITHOUT --emit-events and reaches .Ready.
+	_, r1 := mcpx_rpc("t-1", "imessage", `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"search_messages","arguments":{"emit_live":true}}}`)
+	testing.expect(t, strings.contains(r1, `\"emit_events\": false`), r1)
+	up := mcpx_up_for(im_id)
+	st1, _, _ := mcpx_up_status(up)
+	testing.expect_value(t, st1, Mcpx_Status.Ready)
+	testing.expect(t, !mcpx_up_imessage_emit_events(up), "should not have --emit-events before Events is enabled")
+
+	// 2. Enable iMessage Events source + route AFTER the server is already .Ready, then sync transports.
+	append(&d.events.config.sources, Event_Source{id = strings.clone("src-im", h), name = strings.clone("imessage", h), kind = .iMessage, enabled = true})
+	append(&d.events.config.routes, Event_Route{
+		id = strings.clone("rt-im", h), name = strings.clone("iMessage DMs", h), enabled = true,
+		source_name = strings.clone("imessage", h), event_glob = strings.clone("message.dm", h),
+		routing_mode = .Thread_Keyed, approval_policy = .Review_Before_Send, group_idx = -1,
+		model_id = strings.clone("claude-opus-5-5", h),
+	})
+	events_sync_lazy_transports(&d.events)
+
+	// 3. Wait for async respawn to reach .Ready WITH --emit-events.
+	reloaded := false
+	for _ in 0 ..< 80 {
+		st2, _, _ := mcpx_up_status(up)
+		if st2 == .Ready && mcpx_up_imessage_emit_events(up) {
+			reloaded = true
+			break
+		}
+		time.sleep(25 * time.Millisecond)
+	}
+	testing.expect(t, reloaded, "iMessage helper should reset and respawn with --emit-events when Events is enabled")
+
+	// 4. Live event now emits ONLY because the respawned helper received --emit-events!
+	d.events.disable_spawn_in_tests = true
+	_, r2 := mcpx_rpc("t-1", "imessage", `{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"search_messages","arguments":{"emit_live":true}}}`)
+	testing.expect(t, strings.contains(r2, `\"emit_events\": true`), r2)
+	for _ in 0 ..< 30 {
+		mcpx_daemon_tick(&d)
+		if len(d.events.log_entries) > 0 do break
+		time.sleep(20 * time.Millisecond)
+	}
+	testing.expect(t, len(d.events.log_entries) > 0, "live event emitted after --emit-events reload should reach events log")
 }
 }

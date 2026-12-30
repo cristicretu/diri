@@ -787,8 +787,28 @@ func handlesMatch(a, b string) bool {
 	if ka == kb {
 		return true
 	}
-	if !strings.Contains(a, "@") && !strings.Contains(b, "@") && len(ka) >= 10 && len(kb) >= 10 {
-		return ka[len(ka)-10:] == kb[len(kb)-10:]
+	if strings.Contains(a, "@") || strings.Contains(b, "@") {
+		return false
+	}
+	pa, pb := parsePhone(a), parsePhone(b)
+	if pa.digits == "" || pb.digits == "" {
+		return false
+	}
+	if pa.digits == pb.digits {
+		return true
+	}
+	// If BOTH numbers specify a country code (leading '+', '00', or >10 digits),
+	// require an exact full-digit match and NEVER fall back to last-10-digits.
+	if pa.hasCountryCode && pb.hasCountryCode {
+		return false
+	}
+	// Only match by last-10-digits when one side is a bare local 10-digit number
+	// and the other has a country code with at least 10 digits.
+	if !pa.hasCountryCode && len(pa.digits) == 10 && pb.hasCountryCode && len(pb.digits) >= 10 {
+		return pa.digits == pb.digits[len(pb.digits)-10:]
+	}
+	if !pb.hasCountryCode && len(pb.digits) == 10 && pa.hasCountryCode && len(pa.digits) >= 10 {
+		return pb.digits == pa.digits[len(pa.digits)-10:]
 	}
 	return false
 }
@@ -858,7 +878,45 @@ func (s *Store) ResolveRecipient(raw string) (ResolvedRecipient, error) {
 			}
 		}
 		if len(phoneMatches) > 0 {
-			best := preferIMessageChat(phoneMatches)
+			best, ambiguous := pickBestOrAmbiguousChat(phoneMatches)
+			if ambiguous {
+				return ResolvedRecipient{}, formatAmbiguousError(q, phoneMatches)
+			}
+			// If the input is a bare 10-digit local number, also ensure no other
+			// AddressBook contact has a different country-coded number sharing those 10 digits.
+			if looksLikePhone(q) && !parsePhone(q).hasCountryCode {
+				bestKey := canonicalHandleKey(best.ChatIdentifier)
+				extraCands := []ResolvedRecipient{{
+					ID:          best.ChatID,
+					Handle:      best.ChatIdentifier,
+					DisplayName: best.DisplayName,
+					IsGroup:     false,
+					HasChat:     true,
+				}}
+				seenKeys := map[string]bool{bestKey: true}
+				for _, e := range s.contacts.Entries() {
+					for _, p := range e.Phones {
+						if !handlesMatch(p, q) {
+							continue
+						}
+						pk := canonicalHandleKey(p)
+						if seenKeys[pk] {
+							continue
+						}
+						seenKeys[pk] = true
+						extraCands = append(extraCands, ResolvedRecipient{
+							ID:          p,
+							Handle:      p,
+							DisplayName: e.Name,
+							IsGroup:     false,
+							HasChat:     false,
+						})
+					}
+				}
+				if len(extraCands) > 1 {
+					return ResolvedRecipient{}, formatCandidateAmbiguity(q, extraCands)
+				}
+			}
 			return ResolvedRecipient{
 				ID:          best.ChatID,
 				Handle:      best.ChatIdentifier,
@@ -866,6 +924,33 @@ func (s *Store) ResolveRecipient(raw string) (ResolvedRecipient, error) {
 				IsGroup:     false,
 				HasChat:     true,
 			}, nil
+		}
+		// Check AddressBook ambiguity for bare 10-digit local numbers with no existing chat.
+		if looksLikePhone(q) && !parsePhone(q).hasCountryCode {
+			var abCands []ResolvedRecipient
+			seenKeys := make(map[string]bool)
+			for _, e := range s.contacts.Entries() {
+				for _, p := range e.Phones {
+					if !handlesMatch(p, q) {
+						continue
+					}
+					pk := canonicalHandleKey(p)
+					if seenKeys[pk] {
+						continue
+					}
+					seenKeys[pk] = true
+					abCands = append(abCands, ResolvedRecipient{
+						ID:          p,
+						Handle:      p,
+						DisplayName: e.Name,
+						IsGroup:     false,
+						HasChat:     false,
+					})
+				}
+			}
+			if len(abCands) > 1 {
+				return ResolvedRecipient{}, formatCandidateAmbiguity(q, abCands)
+			}
 		}
 		// New direct handle not yet in chat.db.
 		norm := q

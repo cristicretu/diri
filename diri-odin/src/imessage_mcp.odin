@@ -382,6 +382,7 @@ imessage_resolve_server_id :: proc(hint: string, allocator := context.temp_alloc
 				return "", false, strings.clone("That iMessage server is turned off in Settings > MCP servers.", allocator)
 			}
 		}
+		return "", false, strings.clone("That iMessage server was removed or not found in Settings > MCP servers.", allocator)
 	}
 
 	enabled := make([dynamic]string, 0, len(entries), context.temp_allocator)

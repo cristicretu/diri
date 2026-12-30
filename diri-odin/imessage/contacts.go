@@ -21,12 +21,14 @@ type ContactEntry struct {
 // loaded from AddressBook-v22.abcddb files. Missing or unreadable databases
 // degrade gracefully to an empty book.
 type AddressBook struct {
-	byEmail   map[string]string   // lower(email) -> display name
-	byPhone   map[string]string   // normalized phone (+digits or digits) -> display name
-	byLast10  map[string]string   // last-10-digits -> display name ("" when ambiguous)
-	last10Dup map[string]bool     // tracks ambiguous last-10-digit collisions
-	entries   []ContactEntry      // all loaded contacts
-	byNameKey map[string][]string // lower(name) -> identifiers
+	byEmail        map[string]string   // lower(email) -> display name
+	byPhone        map[string]string   // normalized phone (+digits or digits) -> display name
+	byLast10       map[string]string   // last-10-digits -> display name (for bare 10-digit queries)
+	last10Dup      map[string]bool     // tracks ambiguous last-10-digit collisions
+	byLast10Local  map[string]string   // bare 10-digit local AddressBook phones -> display name
+	last10LocalDup map[string]bool     // tracks ambiguous local 10-digit collisions
+	entries        []ContactEntry      // all loaded contacts
+	byNameKey      map[string][]string // lower(name) -> identifiers
 }
 
 func DefaultContactsDir() string {
@@ -36,11 +38,13 @@ func DefaultContactsDir() string {
 
 func LoadAddressBook(contactsDir string) *AddressBook {
 	ab := &AddressBook{
-		byEmail:   make(map[string]string),
-		byPhone:   make(map[string]string),
-		byLast10:  make(map[string]string),
-		last10Dup: make(map[string]bool),
-		byNameKey: make(map[string][]string),
+		byEmail:        make(map[string]string),
+		byPhone:        make(map[string]string),
+		byLast10:       make(map[string]string),
+		last10Dup:      make(map[string]bool),
+		byLast10Local:  make(map[string]string),
+		last10LocalDup: make(map[string]bool),
+		byNameKey:      make(map[string][]string),
 	}
 	if contactsDir == "" {
 		return ab
@@ -119,21 +123,28 @@ func (ab *AddressBook) loadOneDB(dbPath string, seenContact map[string]int) {
 			if norm == "" {
 				continue
 			}
+			p := parsePhone(raw)
 			if _, exists := ab.byPhone[norm]; !exists {
 				ab.byPhone[norm] = name
 			}
-			digits := phoneDigits(norm)
-			if digits != "" {
-				if _, exists := ab.byPhone[digits]; !exists {
-					ab.byPhone[digits] = name
+			if p.digits != "" {
+				if _, exists := ab.byPhone[p.digits]; !exists {
+					ab.byPhone[p.digits] = name
 				}
 			}
-			if len(digits) >= 10 {
-				l10 := digits[len(digits)-10:]
+			if len(p.digits) >= 10 {
+				l10 := p.digits[len(p.digits)-10:]
 				if prev, exists := ab.byLast10[l10]; exists && prev != name {
 					ab.last10Dup[l10] = true
 				} else if !exists {
 					ab.byLast10[l10] = name
+				}
+				if !p.hasCountryCode && len(p.digits) == 10 {
+					if prev, exists := ab.byLast10Local[l10]; exists && prev != name {
+						ab.last10LocalDup[l10] = true
+					} else if !exists {
+						ab.byLast10Local[l10] = name
+					}
 				}
 			}
 			idx := ensureEntry(name)
@@ -207,18 +218,26 @@ func (ab *AddressBook) LookupHandle(handle string) string {
 	if norm == "" {
 		return ""
 	}
+	p := parsePhone(h)
 	if name, ok := ab.byPhone[norm]; ok {
 		return name
 	}
-	digits := phoneDigits(norm)
-	if name, ok := ab.byPhone[digits]; ok {
+	if name, ok := ab.byPhone[p.digits]; ok {
 		return name
 	}
-	if len(digits) >= 10 {
-		l10 := digits[len(digits)-10:]
-		if !ab.last10Dup[l10] {
-			if name, ok := ab.byLast10[l10]; ok {
-				return name
+	if len(p.digits) >= 10 {
+		l10 := p.digits[len(p.digits)-10:]
+		if !p.hasCountryCode && len(p.digits) == 10 {
+			if !ab.last10Dup[l10] {
+				if name, ok := ab.byLast10[l10]; ok {
+					return name
+				}
+			}
+		} else if p.hasCountryCode {
+			if !ab.last10LocalDup[l10] {
+				if name, ok := ab.byLast10Local[l10]; ok {
+					return name
+				}
 			}
 		}
 	}
@@ -233,23 +252,45 @@ func (ab *AddressBook) Entries() []ContactEntry {
 	return ab.entries
 }
 
-// NormalizePhone strips punctuation while preserving a leading '+' when present.
+type parsedPhone struct {
+	digits         string
+	hasCountryCode bool
+}
+
+func parsePhone(raw string) parsedPhone {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return parsedPhone{}
+	}
+	hasPlus := strings.HasPrefix(s, "+")
+	digits := phoneDigits(s)
+	if len(digits) < 3 {
+		return parsedPhone{}
+	}
+	has00 := !hasPlus && strings.HasPrefix(digits, "00") && len(digits) >= 9
+	if has00 {
+		digits = digits[2:]
+	}
+	return parsedPhone{
+		digits:         digits,
+		hasCountryCode: hasPlus || has00 || len(digits) > 10,
+	}
+}
+
+// NormalizePhone strips punctuation while preserving a leading '+' when present
+// (converting a leading '00' international dialing prefix to '+').
 func NormalizePhone(raw string) string {
 	s := strings.TrimSpace(raw)
 	if s == "" {
 		return ""
 	}
-	var b strings.Builder
-	b.Grow(len(s))
 	hasPlus := strings.HasPrefix(s, "+")
-	for _, r := range s {
-		if unicode.IsDigit(r) {
-			b.WriteRune(r)
-		}
-	}
-	digits := b.String()
+	digits := phoneDigits(s)
 	if len(digits) < 3 {
 		return ""
+	}
+	if !hasPlus && strings.HasPrefix(digits, "00") && len(digits) >= 9 {
+		return "+" + digits[2:]
 	}
 	if hasPlus {
 		return "+" + digits

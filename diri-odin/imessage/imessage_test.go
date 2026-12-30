@@ -439,11 +439,13 @@ func TestSenderInjectionProofAndValidation(t *testing.T) {
 	lim.minInterval = 0
 	sender := NewSender(store, lim)
 
-	var lastScript string
-	var lastArgv []string
+	type scriptCall struct {
+		script string
+		argv   []string
+	}
+	var calls []scriptCall
 	sender.runFn = func(ctx context.Context, script string, argv []string) error {
-		lastScript = script
-		lastArgv = append([]string(nil), argv...)
+		calls = append(calls, scriptCall{script: script, argv: append([]string(nil), argv...)})
 		return nil
 	}
 
@@ -453,11 +455,12 @@ func TestSenderInjectionProofAndValidation(t *testing.T) {
 	if err != nil || res["sent"] != true {
 		t.Fatalf("SendMessage DM: %+v err=%v", res, err)
 	}
-	if strings.Contains(lastScript, "rm -rf") || strings.Contains(lastScript, "+15550001111") {
+	last := calls[len(calls)-1]
+	if strings.Contains(last.script, "rm -rf") || strings.Contains(last.script, "+15550001111") {
 		t.Fatalf("AppleScript source must never interpolate user inputs!")
 	}
-	if len(lastArgv) != 3 || lastArgv[0] != "iMessage;-;+15550001111" || lastArgv[1] != "+15550001111" || lastArgv[2] != evil {
-		t.Fatalf("unexpected DM argv: %#v", lastArgv)
+	if len(last.argv) != 3 || last.argv[0] != "iMessage;-;+15550001111" || last.argv[1] != "+15550001111" || last.argv[2] != evil {
+		t.Fatalf("unexpected DM argv: %#v", last.argv)
 	}
 
 	// Send Group chat
@@ -465,14 +468,15 @@ func TestSenderInjectionProofAndValidation(t *testing.T) {
 	if err != nil || res["is_group"] != true {
 		t.Fatalf("SendMessage group: %+v err=%v", res, err)
 	}
-	if len(lastArgv) != 2 || lastArgv[0] != "iMessage;+;chat998877" || lastArgv[1] != "On my way" {
-		t.Fatalf("unexpected group argv: %#v", lastArgv)
+	last = calls[len(calls)-1]
+	if len(last.argv) != 2 || last.argv[0] != "iMessage;+;chat998877" || last.argv[1] != "On my way" {
+		t.Fatalf("unexpected group argv: %#v", last.argv)
 	}
 
 	// Ambiguous recipient fails before invoking osascript
-	lastArgv = nil
-	if _, err := sender.SendMessage(context.Background(), "Alex", "hi"); err == nil || lastArgv != nil {
-		t.Fatalf("ambiguous send should fail before osascript: err=%v argv=%v", err, lastArgv)
+	callsBefore := len(calls)
+	if _, err := sender.SendMessage(context.Background(), "Alex", "hi"); err == nil || len(calls) != callsBefore {
+		t.Fatalf("ambiguous send should fail before osascript: err=%v newCalls=%d", err, len(calls)-callsBefore)
 	}
 
 	// SendFile rejects directory and missing files
@@ -483,13 +487,190 @@ func TestSenderInjectionProofAndValidation(t *testing.T) {
 		t.Fatalf("SendFile must reject missing files")
 	}
 
-	// SendFile valid file + caption
+	// SendFile valid file + caption sends attachment and caption in separate scripts
+	calls = nil
 	res, err = sender.SendFile(context.Background(), "Alex Rivera", attPath, "Here is the PDF")
 	if err != nil || res["sent"] != true {
 		t.Fatalf("SendFile valid: %+v err=%v", res, err)
 	}
-	if len(lastArgv) != 4 || lastArgv[2] != attPath || lastArgv[3] != "Here is the PDF" {
-		t.Fatalf("unexpected SendFile argv: %#v", lastArgv)
+	if len(calls) != 2 {
+		t.Fatalf("expected 2 decoupled calls (file + caption), got %d: %#v", len(calls), calls)
+	}
+	if calls[0].script != appleScriptSendChatFile || len(calls[0].argv) != 2 || calls[0].argv[0] != "iMessage;-;+15550001111" || calls[0].argv[1] != attPath {
+		t.Fatalf("unexpected SendFile attachment call: %#v", calls[0])
+	}
+	if calls[1].script != appleScriptSendGroupText || len(calls[1].argv) != 2 || calls[1].argv[0] != "iMessage;-;+15550001111" || calls[1].argv[1] != "Here is the PDF" {
+		t.Fatalf("unexpected SendFile caption call: %#v", calls[1])
+	}
+}
+
+func TestInternationalPhoneResolutionAndAmbiguity(t *testing.T) {
+	dir := t.TempDir()
+	dbPath, contactsDir, _ := createFixtureChatDB(t, dir)
+
+	// Seed US number +17700900123 in chat.db and AddressBook.
+	wdb, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := wdb.Exec(`
+		INSERT INTO handle VALUES (10, '+17700900123', 'iMessage');
+		INSERT INTO chat VALUES (10, 'iMessage;-;+17700900123', '+17700900123', '', 'iMessage', 45);
+		INSERT INTO chat_handle_join VALUES (10, 10);
+	`); err != nil {
+		t.Fatal(err)
+	}
+	_ = wdb.Close()
+
+	abPath := filepath.Join(contactsDir, "Sources", "SRC-1", "AddressBook-v22.abcddb")
+	ab, err := sql.Open("sqlite", abPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ab.Exec(`
+		INSERT INTO ZABCDRECORD VALUES (10, 'Jordan', 'US', '', '');
+		INSERT INTO ZABCDPHONENUMBER VALUES (10, 10, '+1 770-090-0123');
+	`); err != nil {
+		t.Fatal(err)
+	}
+	_ = ab.Close()
+
+	store := NewStore(dbPath, contactsDir)
+	defer store.Close()
+
+	// 1. UK number +447700900123 MUST NOT resolve to US +17700900123!
+	resUK, err := store.ResolveRecipient("+447700900123")
+	if err != nil {
+		t.Fatalf("ResolveRecipient(+447700900123): %v", err)
+	}
+	if resUK.ID != "+447700900123" || resUK.Handle != "+447700900123" || resUK.HasChat {
+		t.Fatalf("UK number wrongly resolved: got %+v, want +447700900123 (HasChat=false)", resUK)
+	}
+	if resUK.DisplayName != "+447700900123" {
+		t.Fatalf("UK number wrongly inherited US contact name: got %q", resUK.DisplayName)
+	}
+
+	// 0044 international dialing prefix MUST also resolve to +447700900123, NEVER +17700900123!
+	resUK00, err := store.ResolveRecipient("00447700900123")
+	if err != nil {
+		t.Fatalf("ResolveRecipient(00447700900123): %v", err)
+	}
+	if resUK00.ID != "+447700900123" || resUK00.HasChat {
+		t.Fatalf("0044 number wrongly resolved: got %+v", resUK00)
+	}
+
+	// >10 digits without '+' (447700900123) MUST also NOT match +17700900123!
+	resUKBareCC, err := store.ResolveRecipient("447700900123")
+	if err != nil {
+		t.Fatalf("ResolveRecipient(447700900123): %v", err)
+	}
+	if strings.Contains(resUKBareCC.ID, "17700900123") || resUKBareCC.HasChat {
+		t.Fatalf("447700900123 wrongly matched US number: got %+v", resUKBareCC)
+	}
+
+	// 2. Now seed +447700900123 in chat.db as well.
+	wdb2, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := wdb2.Exec(`
+		INSERT INTO handle VALUES (11, '+447700900123', 'iMessage');
+		INSERT INTO chat VALUES (11, 'iMessage;-;+447700900123', '+447700900123', '', 'iMessage', 45);
+		INSERT INTO chat_handle_join VALUES (11, 11);
+	`); err != nil {
+		t.Fatal(err)
+	}
+	_ = wdb2.Close()
+
+	// Bare 10-digit local number 7700900123 MUST return an ambiguity error listing BOTH handles!
+	if _, err := store.ResolveRecipient("7700900123"); err == nil {
+		t.Fatalf("expected ambiguity error for bare local 7700900123 when both +1 and +44 exist")
+	} else {
+		em := err.Error()
+		if !strings.Contains(em, "+17700900123") || !strings.Contains(em, "+447700900123") {
+			t.Fatalf("ambiguity error must list both full handles, got: %s", em)
+		}
+	}
+
+	// Explicit international numbers still resolve unambiguously to their exact chats.
+	rUKChat, err := store.ResolveRecipient("+447700900123")
+	if err != nil || rUKChat.ID != "iMessage;-;+447700900123" || !rUKChat.HasChat {
+		t.Fatalf("explicit UK chat resolve: %+v err=%v", rUKChat, err)
+	}
+	rUK00Chat, err := store.ResolveRecipient("00447700900123")
+	if err != nil || rUK00Chat.ID != "iMessage;-;+447700900123" || !rUK00Chat.HasChat {
+		t.Fatalf("0044 UK chat resolve: %+v err=%v", rUK00Chat, err)
+	}
+	rUSChat, err := store.ResolveRecipient("+17700900123")
+	if err != nil || rUSChat.ID != "iMessage;-;+17700900123" || !rUSChat.HasChat {
+		t.Fatalf("explicit US chat resolve: %+v err=%v", rUSChat, err)
+	}
+}
+
+func TestSendFileNoDuplicateOnCaptionFailure(t *testing.T) {
+	dir := t.TempDir()
+	dbPath, contactsDir, attPath := createFixtureChatDB(t, dir)
+	store := NewStore(dbPath, contactsDir)
+	defer store.Close()
+
+	lim := NewSendLimiter()
+	lim.minInterval = 0
+	sender := NewSender(store, lim)
+
+	// Case 1: DM attachment succeeds via chat id, caption fails -> attachment MUST NOT be re-sent via buddy!
+	fileSends := 0
+	buddyFileSends := 0
+	captionSends := 0
+	sender.runFn = func(ctx context.Context, script string, argv []string) error {
+		switch script {
+		case appleScriptSendChatFile:
+			fileSends++
+			return nil
+		case appleScriptSendBuddyFile:
+			buddyFileSends++
+			return nil
+		case appleScriptSendGroupText:
+			captionSends++
+			return fmt.Errorf("caption transient error")
+		default:
+			t.Fatalf("unexpected script invoked: %s", script)
+			return nil
+		}
+	}
+	_, err := sender.SendFile(context.Background(), "Alex Rivera", attPath, "Look at this")
+	if err == nil || !strings.Contains(err.Error(), "file was sent") || !strings.Contains(err.Error(), "caption failed") {
+		t.Fatalf("expected caption-failed error noting file was sent, got: %v", err)
+	}
+	if fileSends != 1 || buddyFileSends != 0 || captionSends != 1 {
+		t.Fatalf("expected fileSends=1 buddyFileSends=0 captionSends=1, got file=%d buddyFile=%d caption=%d",
+			fileSends, buddyFileSends, captionSends)
+	}
+
+	// Case 2: DM chat id file send fails, buddy file send succeeds, buddy caption fails -> buddy file sent ONCE!
+	fileSends, buddyFileSends, captionSends = 0, 0, 0
+	sender.runFn = func(ctx context.Context, script string, argv []string) error {
+		switch script {
+		case appleScriptSendChatFile:
+			fileSends++
+			return fmt.Errorf("chat id missing")
+		case appleScriptSendBuddyFile:
+			buddyFileSends++
+			return nil
+		case appleScriptSendBuddyText:
+			captionSends++
+			return fmt.Errorf("buddy caption failed")
+		default:
+			t.Fatalf("unexpected script invoked in buddy fallback: %s", script)
+			return nil
+		}
+	}
+	_, err = sender.SendFile(context.Background(), "Alex Rivera", attPath, "Fallback caption")
+	if err == nil || !strings.Contains(err.Error(), "file was sent") || !strings.Contains(err.Error(), "caption failed") {
+		t.Fatalf("expected buddy caption-failed error noting file was sent, got: %v", err)
+	}
+	if fileSends != 1 || buddyFileSends != 1 || captionSends != 1 {
+		t.Fatalf("expected chatFile=1 buddyFile=1 buddyCaption=1, got chatFile=%d buddyFile=%d buddyCaption=%d",
+			fileSends, buddyFileSends, captionSends)
 	}
 }
 
@@ -695,4 +876,63 @@ func (lw *lockedWriter) Write(p []byte) (int, error) {
 	lw.mu.Lock()
 	defer lw.mu.Unlock()
 	return lw.w.Write(p)
+}
+
+func TestMCPServerMissingFullDiskAccessFailsHandshakeAndToolsList(t *testing.T) {
+	dir := t.TempDir()
+	missingDB := filepath.Join(dir, "nonexistent", "chat.db")
+	lockedDB := filepath.Join(dir, "locked.db")
+	if err := os.WriteFile(lockedDB, []byte("unreadable"), 0o000); err != nil {
+		t.Fatal(err)
+	}
+	defer os.Chmod(lockedDB, 0o600)
+
+	for _, tc := range []struct {
+		name   string
+		dbPath string
+	}{
+		{"missing_db", missingDB},
+		{"unreadable_db", lockedDB},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			store := NewStore(tc.dbPath, "")
+			defer store.Close()
+			var outBuf bytes.Buffer
+			var outMu sync.Mutex
+			srv := NewMCPServer(store, NewSender(store, NewSendLimiter()), false, &lockedWriter{mu: &outMu, w: &outBuf})
+
+			input := strings.Join([]string{
+				`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}`,
+				`{"jsonrpc":"2.0","id":2,"method":"tools/list"}`,
+			}, "\n") + "\n"
+			if err := srv.Serve(context.Background(), strings.NewReader(input)); err != nil {
+				t.Fatalf("Serve error: %v", err)
+			}
+
+			lines := strings.Split(strings.TrimSpace(outBuf.String()), "\n")
+			if len(lines) != 2 {
+				t.Fatalf("expected 2 JSON-RPC responses, got %d: %s", len(lines), outBuf.String())
+			}
+			for _, line := range lines {
+				var m map[string]any
+				if err := json.Unmarshal([]byte(line), &m); err != nil {
+					t.Fatalf("bad JSON %q: %v", line, err)
+				}
+				if _, hasRes := m["result"]; hasRes {
+					t.Fatalf("expected JSON-RPC error without FDA, got result: %s", line)
+				}
+				errObj, ok := m["error"].(map[string]any)
+				if !ok {
+					t.Fatalf("missing error object: %s", line)
+				}
+				if int(errObj["code"].(float64)) != -32001 {
+					t.Fatalf("expected code -32001, got: %s", line)
+				}
+				msg, _ := errObj["message"].(string)
+				if !strings.Contains(msg, FullDiskAccessMessage) {
+					t.Fatalf("expected Full Disk Access guidance, got: %q", msg)
+				}
+			}
+		})
+	}
 }
