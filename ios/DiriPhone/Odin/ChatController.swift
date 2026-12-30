@@ -198,24 +198,34 @@ final class ChatController: UIViewController, UIScrollViewDelegate {
         default: status.text = entries.isEmpty && outbox.isEmpty ? "No messages yet" : nil
         }
 
-        var old = Dictionary(rows.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        var next: [Row] = []
+        let firstRow = rows.first?.id, hadRows = !rows.isEmpty
+        // Turns are nearly always where they were, and stay there. From the
+        // first that is not, they are found by their ids.
+        var next = rows, count = 0
+        var moved: [String: Row]?
+        rows = []
         func add(_ id: String, _ kind: Row.Kind, spacing: CGFloat) {
-            if var row = old.removeValue(forKey: id) {
-                if row.kind != kind {
-                    versions += 1
-                    row.kind = kind
-                    row.version = versions
-                    row.before = row.shape ?? row.before
-                    row.shape = nil
-                    row.measured = nil
-                }
-                row.spacing = spacing
-                next.append(row)
-            } else {
-                versions += 1
-                next.append(Row(id: id, kind: kind, spacing: spacing, version: versions))
+            defer { count += 1 }
+            if moved == nil, count >= next.count || next[count].id != id {
+                moved = Dictionary(next[count...].map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+                next.removeSubrange(count...)
             }
+            if moved != nil {
+                guard let row = moved?.removeValue(forKey: id) else {
+                    versions += 1
+                    next.append(Row(id: id, kind: kind, spacing: spacing, version: versions))
+                    return
+                }
+                next.append(row)
+            }
+            next[count].spacing = spacing
+            guard next[count].kind != kind else { return }
+            versions += 1
+            next[count].kind = kind
+            next[count].version = versions
+            next[count].before = next[count].shape ?? next[count].before
+            next[count].shape = nil
+            next[count].measured = nil
         }
         let lastAgent = entries.lastIndex { !$0.message.isUser }
         let mark = session.map { $0.effectiveKind.displayName } ?? ""
@@ -279,7 +289,8 @@ final class ChatController: UIViewController, UIScrollViewDelegate {
             }
             add(item.id, .user(content, message: nil, run: run, remove: remove, edit: .none), spacing: 24)
         }
-        let grewAbove = !rows.isEmpty && next.first?.id != rows.first?.id && !atEnd
+        next.removeSubrange(count...)
+        let grewAbove = hadRows && next.first?.id != firstRow && !atEnd
         let before = scroll.contentSize.height - scroll.contentOffset.y
         rows = next
         lastSession = session
@@ -305,13 +316,13 @@ final class ChatController: UIViewController, UIScrollViewDelegate {
             }
         }
         composer.setModel(session)
-        composer.working = working
-        composer.canStop = features.contains("stop")
-        composer.canSteer = features.contains("messages")
-        composer.canAttach = features.contains("upload")
+        tell(\.working, working)
+        tell(\.canStop, features.contains("stop"))
+        tell(\.canSteer, features.contains("messages"))
+        tell(\.canAttach, features.contains("upload"))
         if composer.canAttach { composer.addShared(ShareInbox.shared.files(.chat(sessionID))) }
-        composer.canPickModel = features.contains("chatModel")
-        composer.canVoice = features.contains("messages")
+        tell(\.canPickModel, features.contains("chatModel"))
+        tell(\.canVoice, features.contains("messages"))
         composer.picker.source = completions(session, features)
         voice.observe(session, entries, outbox)
         if features.contains("chatModel"), models == nil { loadModels() }
@@ -327,6 +338,11 @@ final class ChatController: UIViewController, UIScrollViewDelegate {
             view.layoutIfNeeded()
             scroll.contentOffset.y = scroll.contentSize.height - before
         }
+    }
+
+    /// The composer goes over all of its buttons for each of these.
+    private func tell(_ what: ReferenceWritableKeyPath<ComposerView, Bool>, _ now: Bool) {
+        if composer[keyPath: what] != now { composer[keyPath: what] = now }
     }
 
     private var watching: Bool {
