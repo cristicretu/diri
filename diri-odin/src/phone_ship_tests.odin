@@ -67,7 +67,19 @@ ship_up :: proc(w: ^Ship_T, t: ^testing.T, name: string, branch := "feat/retry",
 	if branch != "main" do sg(w, w.repo, "checkout", "-q", "-b", branch, "--track", "origin/main")
 
 	g_shell_env_test_home, g_shell_env_test_use_own, g_shell_env_test_path, g_shell_env_test_no_sysdir = w.dir, true, "", true
-	g_shell_env_test_own_path = fmt.aprintf("%s/bin:/usr/bin:/bin", w.dir)
+	if gh {
+		g_shell_env_test_own_path = fmt.aprintf("%s/bin:/usr/bin:/bin", w.dir)
+	} else { // a Linux machine can have the real gh in /usr/bin, next to git
+		for name in ([?]string{"git", "sh"}) {
+			for d in ([?]string{"/usr/bin", "/bin"}) {
+				if from := fmt.tprintf("%s/%s", d, name); os.exists(from) {
+					testing.expect(t, os.symlink(from, fmt.tprintf("%s/bin/%s", w.dir, name)) == nil)
+					break
+				}
+			}
+		}
+		g_shell_env_test_own_path = fmt.aprintf("%s/bin", w.dir)
+	}
 	w.home = test_home_save()
 	os.set_env("HOME", w.dir)
 	g_phone_data_dir = w.dir
