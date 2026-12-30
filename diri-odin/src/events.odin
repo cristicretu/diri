@@ -2171,20 +2171,26 @@ events_dispatch_to_route :: proc(d: ^Daemon, route: ^Event_Route, ev: ^Normalize
 			th.taint_since_ms = now_ms
 		}
 	}
-	// Record origin-chat reply routing for messaging auto-reply & multiplayer hop tracking.
+	// Build per-turn messaging origin reply metadata. Do NOT overwrite an active running turn's
+	// reply origin — if busy, the metadata rides along on the queued message until its own turn starts!
+	tr: Event_Turn_Reply
+	tr_ptr: ^Event_Turn_Reply = nil
 	if event_provider_is_messaging(ev.provider) && len(ev.reply_target) > 0 {
-		delete(th.event_reply_provider)
-		th.event_reply_provider = strings.clone(event_source_kind_str(ev.provider))
-		delete(th.event_reply_server)
-		th.event_reply_server = strings.clone(ev.server_id)
-		delete(th.event_reply_target)
-		th.event_reply_target = strings.clone(ev.reply_target)
-		delete(th.event_reply_ref)
-		th.event_reply_ref = strings.clone(ev.reply_ref)
-		th.event_auto_reply = route.auto_reply_origin
-		delete(th.event_reply_prefix)
-		th.event_reply_prefix = strings.clone(route.reply_prefix)
-		th.event_reply_hop = next_hop
+		is_grp := ev.event_type == "message.group" || ev.event_type == "message.mention" ||
+			strings.has_suffix(ev.reply_target, "@g.us") || strings.contains(ev.reply_target, ";+;") ||
+			strings.has_prefix(ev.reply_target, "-")
+		tr = Event_Turn_Reply{
+			armed      = true,
+			auto_reply = route.auto_reply_origin,
+			provider   = event_source_kind_str(ev.provider),
+			server     = ev.server_id,
+			target     = ev.reply_target,
+			ref        = ev.reply_ref,
+			prefix     = route.reply_prefix,
+			hop        = next_hop,
+			is_group   = is_grp,
+		}
+		tr_ptr = &tr
 	}
 	target_tid := strings.clone(th.id, context.temp_allocator)
 
@@ -2204,8 +2210,9 @@ events_dispatch_to_route :: proc(d: ^Daemon, route: ^Event_Route, ev: ^Normalize
 	// Route into thread: queue if running, otherwise launch turn!
 	if eng.disable_spawn_in_tests {
 		if th.running {
-			_ = daemon_enqueue_message(d, tidx, spec, prompt, req_cwd, nil)
+			_ = daemon_enqueue_message(d, tidx, spec, prompt, req_cwd, nil, event_reply = tr_ptr)
 		} else {
+			events_apply_turn_reply(th, tr_ptr)
 			append(&th.messages, Store_Message{
 				from_user = true,
 				model_id  = strings.clone(spec.id),
@@ -2216,7 +2223,7 @@ events_dispatch_to_route :: proc(d: ^Daemon, route: ^Event_Route, ev: ^Normalize
 		return target_tid
 	}
 
-	_ = daemon_submit(d, tidx, spec, prompt, req_cwd, nil, is_new = is_new) // waits for a running turn
+	_ = daemon_submit(d, tidx, spec, prompt, req_cwd, nil, is_new = is_new, event_reply = tr_ptr) // waits for a running turn
 	return target_tid
 }
 
@@ -2228,17 +2235,16 @@ events_ingest_normalized :: proc(d: ^Daemon, ev: ^Normalized_Event) -> int {
 
 	// Drop duplicate messaging reconnect/WAL deliveries before evaluating routes.
 	if events_seen_message_check_and_mark(eng, ev) {
-		summary := len(ev.title) > 0 ? ev.title : (len(ev.text) > 0 ? ev.text : ev.event_type)
-		if len(summary) > 120 do summary = summary[:120]
 		_ = events_record_log(
 			eng, ev.source, event_source_kind_str(ev.provider), ev.event_type,
-			"untrusted", "duplicate", "", "", summary, ev.raw_payload,
+			"untrusted", "duplicate", "", "", "", "",
 		)
 		return 0
 	}
 
 	matched_any_route := false
 	dispatched := 0
+	is_msg := event_provider_is_messaging(ev.provider)
 
 	for ri := 0; ri < len(eng.config.routes); ri += 1 {
 		r := &eng.config.routes[ri]
@@ -2251,12 +2257,15 @@ events_ingest_normalized :: proc(d: ^Daemon, ev: ^Normalized_Event) -> int {
 		summary := len(ev.title) > 0 ? ev.title : (len(ev.text) > 0 ? ev.text : ev.event_type)
 		if len(summary) > 120 do summary = summary[:120]
 
-		// 0. Messaging coding-chat & multiplayer guardrails (allowlists, wake word, spam, hops, /commands)
-		guard_res, guard_outcome, clean_text, next_hop := events_chat_guard_eval(d, r, ev, now_ms)
+		// 0. Messaging coding-chat & multiplayer guardrails (allowlists, wake word, when filters, spam, hops, /commands)
+		guard_res, guard_outcome, clean_text, next_hop := events_chat_guard_eval(d, r, ev, now_ms, daemon_busy)
 		if guard_res != .Allow {
+			// Never serialize private excluded/dropped messaging bodies into the Events log.
+			log_sum := (is_msg && guard_res == .Drop) ? "" : summary
+			log_raw := (is_msg && guard_res == .Drop) ? "" : ev.raw_payload
 			_ = events_record_log(
 				eng, ev.source, event_source_kind_str(ev.provider), ev.event_type,
-				event_trust_str(trust), guard_outcome, r.name, "", summary, ev.raw_payload, r.id,
+				event_trust_str(trust), guard_outcome, r.name, "", log_sum, log_raw, r.id,
 			)
 			continue
 		}
@@ -2265,8 +2274,8 @@ events_ingest_normalized :: proc(d: ^Daemon, ev: ^Normalized_Event) -> int {
 		work_ev := ev^
 		work_ev.text = clean_text
 
-		// 1. Zero-LLM deterministic `when` predicates
-		if !events_eval_when_conds(r.when_conds[:], &work_ev, daemon_busy) {
+		// 1. Zero-LLM deterministic `when` predicates (messaging routes already evaluated these before commands)
+		if !is_msg && !events_eval_when_conds(r.when_conds[:], &work_ev, daemon_busy) {
 			_ = events_record_log(
 				eng, ev.source, event_source_kind_str(ev.provider), ev.event_type,
 				event_trust_str(trust), "filtered_when", r.name, "", summary, ev.raw_payload, r.id,
@@ -2282,9 +2291,11 @@ events_ingest_normalized :: proc(d: ^Daemon, ev: ^Normalized_Event) -> int {
 		if r.throttle_ms > 0 {
 			if last_ms, has_last := eng.throttle_last_ms[full_key]; has_last {
 				if now_ms - last_ms < i64(r.throttle_ms) {
+					log_sum := is_msg ? "" : summary
+					log_raw := is_msg ? "" : ev.raw_payload
 					_ = events_record_log(
 						eng, ev.source, event_source_kind_str(ev.provider), ev.event_type,
-						event_trust_str(trust), "throttled", r.name, "", summary, ev.raw_payload, r.id,
+						event_trust_str(trust), "throttled", r.name, "", log_sum, log_raw, r.id,
 					)
 					continue
 				}
@@ -2298,7 +2309,7 @@ events_ingest_normalized :: proc(d: ^Daemon, ev: ^Normalized_Event) -> int {
 				if pd.key == full_key {
 					pd.fire_at_ms = now_ms + i64(r.debounce_ms)
 					if next_hop > pd.hop do pd.hop = next_hop
-					if event_provider_is_messaging(work_ev.provider) && len(pd.event.text) > 0 && len(work_ev.text) > 0 {
+					if is_msg && len(pd.event.text) > 0 && len(work_ev.text) > 0 {
 						merged := fmt.tprintf("%s\n%s", pd.event.text, work_ev.text)
 						if len(merged) > CHAT_GUARD_MAX_TEXT_BYTES do merged = clip_utf8(merged, CHAT_GUARD_MAX_TEXT_BYTES)
 						delete(pd.event.text)
@@ -2308,6 +2319,20 @@ events_ingest_normalized :: proc(d: ^Daemon, ev: ^Normalized_Event) -> int {
 						delete(pd.event.identifier)
 						pd.event.identifier = strings.clone(work_ev.identifier)
 						pd.event.timestamp_ms = work_ev.timestamp_ms
+						// Monotonic trust downgrade: if any contributor in the coalesced batch is not the
+						// owner, the whole combined turn runs untrusted (never let a friend inherit owner trust).
+						if !work_ev.is_from_me {
+							pd.event.is_from_me = false
+							pd.event.is_self_chat = false
+							if len(work_ev.sender_id) > 0 {
+								delete(pd.event.sender_id)
+								pd.event.sender_id = strings.clone(work_ev.sender_id)
+							}
+							if len(work_ev.sender) > 0 {
+								delete(pd.event.sender)
+								pd.event.sender = strings.clone(work_ev.sender)
+							}
+						}
 					} else {
 						normalized_event_destroy(&pd.event)
 						pd.event = normalized_event_clone(&work_ev)
@@ -2346,11 +2371,16 @@ events_ingest_normalized :: proc(d: ^Daemon, ev: ^Normalized_Event) -> int {
 
 	if !matched_any_route {
 		trust := event_source_is_local_kind(ev.provider) ? "owner" : "untrusted"
-		summary := len(ev.title) > 0 ? ev.title : (len(ev.text) > 0 ? ev.text : ev.event_type)
-		if len(summary) > 120 do summary = summary[:120]
+		log_sum := ""
+		log_raw := ""
+		if !is_msg {
+			log_sum = len(ev.title) > 0 ? ev.title : (len(ev.text) > 0 ? ev.text : ev.event_type)
+			if len(log_sum) > 120 do log_sum = log_sum[:120]
+			log_raw = ev.raw_payload
+		}
 		_ = events_record_log(
 			eng, ev.source, event_source_kind_str(ev.provider), ev.event_type,
-			trust, "no_route", "", "", summary, ev.raw_payload,
+			trust, "no_route", "", "", log_sum, log_raw,
 		)
 	}
 	return dispatched
@@ -2372,7 +2402,7 @@ events_flush_debounces :: proc(d: ^Daemon) -> int {
 			}
 			if ridx := events_find_route_by_id(&eng.config, pd.route_id); ridx >= 0 {
 				r := &eng.config.routes[ridx]
-				if r.enabled {
+				if r.enabled && !r.paused_by_chat {
 					if r.throttle_ms > 0 {
 						if _, ok := eng.throttle_last_ms[pd.key]; ok {
 							eng.throttle_last_ms[pd.key] = now_ms
@@ -3491,7 +3521,15 @@ events_request_reply :: proc(
 	// any attempt to message a DIFFERENT chat/recipient still requires owner approval!
 	origin_auto_ok := false
 	if tidx := store_find_thread(&d.state, thread_id); tidx >= 0 {
-		origin_auto_ok = events_reply_matches_thread_origin(&d.state.threads[tidx], action_kind, eff_source, channel_or_url)
+		th_o := &d.state.threads[tidx]
+		route_active := true
+		if len(th_o.event_route_id) > 0 {
+			ridx := events_find_route_by_id(&eng.config, th_o.event_route_id)
+			route_active = ridx >= 0 && eng.config.routes[ridx].enabled && !eng.config.routes[ridx].paused_by_chat && eng.config.routes[ridx].auto_reply_origin
+		}
+		if route_active {
+			origin_auto_ok = events_reply_matches_thread_origin(th_o, action_kind, eff_source, channel_or_url)
+		}
 	}
 
 	// Enforce Taint / Review_Before_Send Approval Gate!

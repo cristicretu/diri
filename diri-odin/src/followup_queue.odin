@@ -43,6 +43,7 @@ daemon_enqueue_message :: proc(
 	before: string = "",
 	is_tag_prompt: bool = false,
 	defer_sync: bool = false,
+	event_reply: ^Event_Turn_Reply = nil,
 ) -> string {
 	if tidx < 0 || tidx >= len(d.state.threads) do return ""
 	th := &d.state.threads[tidx]
@@ -58,6 +59,7 @@ daemon_enqueue_message :: proc(
 		by            = strings.clone(by),
 		steer         = steer,
 		is_tag_prompt = is_tag_prompt,
+		event_reply   = event_turn_reply_clone(event_reply),
 	}
 	for att in attachments {
 		if len(att) > 0 do append(&qm.attachments, strings.clone(att))
@@ -191,7 +193,8 @@ daemon_pop_and_launch_queued :: proc(d: ^Daemon, tidx: int, qidx: int, is_steer:
 		}
 	}
 	// `before`: the process may close its input at this very moment, and the message keeps its place.
-	ch_choice := daemon_submit(d, tidx, spec, prompt_tmp, cwd_tmp, atts_tmp, is_steer, by = strings.clone(q.by, context.temp_allocator), cli_prompt = cli_prompt, before = before, is_tag_prompt = q.is_tag_prompt)
+	q_reply: ^Event_Turn_Reply = q.event_reply.armed ? &q.event_reply : nil
+	ch_choice := daemon_submit(d, tidx, spec, prompt_tmp, cwd_tmp, atts_tmp, is_steer, by = strings.clone(q.by, context.temp_allocator), cli_prompt = cli_prompt, before = before, is_tag_prompt = q.is_tag_prompt, event_reply = q_reply)
 	if next_synced >= 0 && ch_choice != .Queue {
 		if ci := store_find_thread(&d.state, th.id); ci >= 0 {
 			group_apply_child_sync(&d.state.threads[ci], next_synced, next_pending[:])

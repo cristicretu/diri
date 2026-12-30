@@ -166,11 +166,13 @@ chat_guard_match_wake_word :: proc(wake_word, text: string, mentioned_me: bool) 
 	return true, rest
 }
 
-// Deduplicate reconnect/WAL replays by <provider>:<server_id>:<message_id>.
+// Deduplicate reconnect/WAL replays by <provider>:<server_id>:<channel>:<message_id>.
+// Channel is included because Telegram message IDs are per-chat rather than globally unique.
 events_seen_message_check_and_mark :: proc(eng: ^Event_Engine, ev: ^Normalized_Event) -> bool {
 	if eng == nil || ev == nil || len(ev.identifier) == 0 do return false
 	if !event_provider_is_messaging(ev.provider) do return false
-	key := fmt.tprintf("%s:%s:%s", event_source_kind_str(ev.provider), ev.server_id, ev.identifier)
+	chat_scope := len(ev.channel) > 0 ? ev.channel : ev.thread_key
+	key := fmt.tprintf("%s:%s:%s:%s", event_source_kind_str(ev.provider), ev.server_id, chat_scope, ev.identifier)
 	for existing in eng.seen_msg_ids {
 		if existing == key do return true
 	}
@@ -317,6 +319,57 @@ chat_guard_is_token_char :: proc(c: u8) -> bool {
 	return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-'
 }
 
+// Drops any pending debounced events for `route_id` (and optionally a specific `thread_key`).
+events_cancel_pending_debounces :: proc(eng: ^Event_Engine, route_id: string, thread_key := "") {
+	if eng == nil || len(route_id) == 0 do return
+	i := 0
+	for i < len(eng.pending_debounces) {
+		pd := &eng.pending_debounces[i]
+		match := pd.route_id == route_id && (len(thread_key) == 0 || pd.event.thread_key == thread_key)
+		if match {
+			delete(pd.key)
+			delete(pd.route_id)
+			normalized_event_destroy(&pd.event)
+			ordered_remove(&eng.pending_debounces, i)
+		} else {
+			i += 1
+		}
+	}
+}
+
+// Applies per-turn messaging reply origin onto a thread when a turn launches, or disarms
+// auto-reply when a desktop / non-event turn starts so manual follow-ups never leak to chat.
+events_apply_turn_reply :: proc(th: ^Store_Thread, tr: ^Event_Turn_Reply) {
+	if th == nil do return
+	if tr == nil || !tr.armed {
+		th.event_turn_armed = false
+		return
+	}
+	delete(th.event_reply_provider)
+	th.event_reply_provider = strings.clone(tr.provider)
+	delete(th.event_reply_server)
+	th.event_reply_server = strings.clone(tr.server)
+	delete(th.event_reply_target)
+	th.event_reply_target = strings.clone(tr.target)
+	delete(th.event_reply_ref)
+	th.event_reply_ref = strings.clone(tr.ref)
+	th.event_auto_reply = tr.auto_reply
+	th.event_turn_armed = tr.auto_reply
+	th.event_reply_is_group = tr.is_group
+	delete(th.event_reply_prefix)
+	th.event_reply_prefix = strings.clone(tr.prefix)
+	th.event_reply_hop = tr.hop
+}
+
+@(private = "file")
+chat_guard_is_owner_kill_switch :: proc(cmd_body: string) -> bool {
+	t := strings.trim_space(cmd_body)
+	if !strings.has_prefix(t, "/") do return false
+	word := t
+	if sp := strings.index_any(t, " \t\n\r"); sp > 0 do word = t[:sp]
+	return strings.equal_fold(word, "/pause") || strings.equal_fold(word, "/stop")
+}
+
 // Handles deterministic zero-LLM chat control commands (/stop, /new, /status, /model, /pause, /resume).
 // Returns (handled=true, reply_text) when the message was a control command.
 events_handle_chat_command :: proc(d: ^Daemon, r: ^Event_Route, ev: ^Normalized_Event, cmd_body: string) -> (handled: bool, reply: string) {
@@ -333,6 +386,7 @@ events_handle_chat_command :: proc(d: ^Daemon, r: ^Event_Route, ev: ^Normalized_
 	case "/pause":
 		if !ev.is_from_me do return true, "Only the owner can pause this route."
 		r.paused_by_chat = true
+		events_cancel_pending_debounces(&d.events, r.id)
 		daemon_save_events_config(d)
 		daemon_broadcast_events_state(d)
 		return true, "Paused this chat route. Send /resume to re-enable."
@@ -344,6 +398,7 @@ events_handle_chat_command :: proc(d: ^Daemon, r: ^Event_Route, ev: ^Normalized_
 		return true, "Resumed this chat route."
 	case "/stop":
 		if !ev.is_from_me do return true, "Only the owner can stop this session."
+		events_cancel_pending_debounces(&d.events, r.id, r.routing_mode == .Shared_Thread ? "" : ev.thread_key)
 		tidx := events_find_route_thread(d, r, ev)
 		if tidx >= 0 {
 			th := &d.state.threads[tidx]
@@ -358,6 +413,7 @@ events_handle_chat_command :: proc(d: ^Daemon, r: ^Event_Route, ev: ^Normalized_
 		return true, "Stopped."
 	case "/new":
 		if !ev.is_from_me do return true, "Only the owner can start a new session."
+		events_cancel_pending_debounces(&d.events, r.id, r.routing_mode == .Shared_Thread ? "" : ev.thread_key)
 		tidx := events_find_route_thread(d, r, ev)
 		if tidx >= 0 {
 			th := &d.state.threads[tidx]
@@ -429,6 +485,7 @@ events_chat_guard_eval :: proc(
 	r: ^Event_Route,
 	ev: ^Normalized_Event,
 	now_ms: i64,
+	daemon_busy := false,
 ) -> (res: Chat_Guard_Result, outcome: string, clean_text: string, next_hop: int) {
 	if !event_provider_is_messaging(ev.provider) {
 		return .Allow, "", ev.text, 0
@@ -482,7 +539,16 @@ events_chat_guard_eval :: proc(
 		}
 	}
 
-	// 7. Handle route pause state: only owner /resume can bypass.
+	// 7. Route `when` filters MUST pass before any side-effecting commands or rate-limit replies run.
+	if len(r.when_conds) > 0 {
+		cond_ev := ev^
+		cond_ev.text = cmd_candidate
+		if !events_eval_when_conds(r.when_conds[:], &cond_ev, daemon_busy) {
+			return .Drop, "filtered_when", "", 0
+		}
+	}
+
+	// 8. Handle route pause state: only owner /resume can bypass.
 	if r.paused_by_chat {
 		if ev.is_from_me && strings.equal_fold(strings.trim_space(cmd_candidate), "/resume") {
 			_, reply := events_handle_chat_command(d, r, ev, cmd_candidate)
@@ -494,8 +560,9 @@ events_chat_guard_eval :: proc(
 		return .Drop, "paused", "", 0
 	}
 
-	// 8. Zero-LLM control commands (/stop, /new, /status, /model, /pause, /resume).
-	if !from_agent {
+	// 9. Owner emergency kill-switches (/pause, /stop) always bypass spam rate caps so the owner
+	// can shut down a noisy or flooded group immediately.
+	if !from_agent && ev.is_from_me && chat_guard_is_owner_kill_switch(cmd_candidate) {
 		if handled, reply := events_handle_chat_command(d, r, ev, cmd_candidate); handled {
 			if r.auto_reply_origin && len(reply) > 0 {
 				events_send_origin_reply(d, prov_name, ev.server_id, ev.reply_target, ev.reply_ref, reply)
@@ -504,11 +571,16 @@ events_chat_guard_eval :: proc(
 		}
 	}
 
-	// 9. Multi-agent ping-pong hop circuit breaker.
+	// 10. Multi-agent ping-pong hop circuit breaker (checked before rate cap so the outcome is
+	// accurately reported as max_bot_hops; pause notice itself still respects the rate cap).
+	eff_per_min := r.max_per_min
+	if eff_per_min == 0 && guarded do eff_per_min = CHAT_GUARD_DEFAULT_PER_MIN
+	rate_key := fmt.tprintf("%s:%s", r.id, ev.thread_key)
+
 	eff_max_hops := r.max_bot_hops > 0 ? r.max_bot_hops : CHAT_GUARD_DEFAULT_MAX_HOPS
 	if from_agent {
 		if incoming_hop >= eff_max_hops {
-			if r.auto_reply_origin {
+			if r.auto_reply_origin && (eff_per_min <= 0 || events_chat_rate_allow(&d.events, rate_key, eff_per_min, now_ms)) {
 				notice := fmt.tprintf("Paused after %d agent-to-agent turns — send a message to continue.", eff_max_hops)
 				events_send_origin_reply(d, prov_name, ev.server_id, ev.reply_target, ev.reply_ref, notice)
 			}
@@ -519,17 +591,24 @@ events_chat_guard_eval :: proc(
 		next_hop = 0
 	}
 
-	// 10. Per-chat sliding-window spam rate limiter.
-	eff_per_min := r.max_per_min
-	if eff_per_min == 0 && guarded do eff_per_min = CHAT_GUARD_DEFAULT_PER_MIN
+	// 11. Per-chat sliding-window spam rate limiter (covers both normal messages and /status etc.).
 	if eff_per_min > 0 {
-		rate_key := fmt.tprintf("%s:%s", r.id, ev.thread_key)
 		if !events_chat_rate_allow(&d.events, rate_key, eff_per_min, now_ms) {
 			return .Drop, "rate_limited", "", 0
 		}
 	}
 
-	// 11. Size cap on prompt payload.
+	// 12. Zero-LLM control commands (/status, /new, /model, non-owner command denials).
+	if !from_agent {
+		if handled, reply := events_handle_chat_command(d, r, ev, cmd_candidate); handled {
+			if r.auto_reply_origin && len(reply) > 0 {
+				events_send_origin_reply(d, prov_name, ev.server_id, ev.reply_target, ev.reply_ref, reply)
+			}
+			return .Command_Handled, "command", "", 0
+		}
+	}
+
+	// 13. Size cap on prompt payload.
 	if len(cmd_candidate) > CHAT_GUARD_MAX_TEXT_BYTES {
 		cmd_candidate = clip_utf8(cmd_candidate, CHAT_GUARD_MAX_TEXT_BYTES)
 	}
@@ -565,7 +644,7 @@ events_format_auto_reply :: proc(prefix: string, hop, max_hops: int, raw_text: s
 // If the thread was woken by a messaging route with `auto_reply_origin`, automatically posts the
 // assistant's final message strictly back to the originating chat (with secret redaction).
 events_on_turn_finish :: proc(d: ^Daemon, th: ^Store_Thread, msg_idx: int, stopped_by_user: bool) {
-	if d == nil || th == nil || stopped_by_user || !th.event_auto_reply do return
+	if d == nil || th == nil || stopped_by_user || !th.event_auto_reply || !th.event_turn_armed do return
 	if len(th.event_reply_provider) == 0 || len(th.event_reply_target) == 0 do return
 	if msg_idx < 0 || msg_idx >= len(th.messages) do return
 	msg := &th.messages[msg_idx]
@@ -576,16 +655,27 @@ events_on_turn_finish :: proc(d: ^Daemon, th: ^Store_Thread, msg_idx: int, stopp
 	max_hops := CHAT_GUARD_DEFAULT_MAX_HOPS
 	prefix := th.event_reply_prefix
 	if len(th.event_route_id) > 0 {
-		if ridx := events_find_route_by_id(&d.events.config, th.event_route_id); ridx >= 0 {
-			rt := &d.events.config.routes[ridx]
-			if rt.max_bot_hops > 0 do max_hops = rt.max_bot_hops
-			// On shared/group routes, tag replies with [Diri] even if reply_prefix was left empty
-			// so humans see it came from the agent and multiplayer hop counting always engages.
-			if len(prefix) == 0 && !rt.self_chat_only && len(rt.wake_word) > 0 {
-				prefix = "Diri"
-			}
+		ridx := events_find_route_by_id(&d.events.config, th.event_route_id)
+		if ridx < 0 {
+			th.event_turn_armed = false
+			return
 		}
+		rt := &d.events.config.routes[ridx]
+		if !rt.enabled || rt.paused_by_chat || !rt.auto_reply_origin {
+			th.event_turn_armed = false
+			return
+		}
+		if rt.max_bot_hops > 0 do max_hops = rt.max_bot_hops
+		// On shared/group routes, tag replies with [Diri] even without a wake word or custom prefix
+		// so humans see it came from the agent and multiplayer hop counting always engages.
+		if len(prefix) == 0 && !rt.self_chat_only && (th.event_reply_is_group || len(rt.wake_word) > 0 || len(rt.allowed_senders) > 0) {
+			prefix = "Diri"
+		}
+	} else if len(prefix) == 0 && th.event_reply_is_group {
+		prefix = "Diri"
 	}
+	// Consume the one-shot per-turn latch so later desktop follow-ups never auto-reply to chat.
+	th.event_turn_armed = false
 	formatted := events_format_auto_reply(prefix, th.event_reply_hop, max_hops, txt, context.temp_allocator)
 	events_send_origin_reply(d, th.event_reply_provider, th.event_reply_server, th.event_reply_target, th.event_reply_ref, formatted)
 }

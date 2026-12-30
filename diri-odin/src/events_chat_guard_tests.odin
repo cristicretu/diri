@@ -180,7 +180,7 @@ test_chat_guard_spam_dedup_stale_coalescing_commands_and_multiplayer_hops :: pro
 		auto_reply_origin = true,
 		reply_prefix      = strings.clone("Giga"),
 		max_bot_hops      = 3,
-		max_per_min       = 3,
+		max_per_min       = 4,
 		max_age_secs      = 60,
 		debounce_ms       = 1500,
 		group_idx         = -1,
@@ -585,4 +585,219 @@ test_chat_guard_events_ui_visual_png :: proc(t: ^testing.T) {
 	testing.expect(t, save_png(png_dir, "events-coding-routes-dark.png", w, h), "dark png")
 	g_app.dark_mode = false
 	testing.expect(t, save_png(png_dir, "events-coding-routes-light.png", w, h), "light png")
+}
+
+// Regression tests for messaging coding-chat guardrails (mixed trust coalescing, shared-thread
+// origin isolation, /stop & /pause debounce cancellation, command rate-limiting & when filters,
+// per-chat Telegram dedup, group auto-tagging without wake word, disabled-route & desktop follow-up
+// silence, and private excluded-chat log redaction).
+@(thread_local)
+g_review_chat_sink: struct {
+	count:    int,
+	target:   [128]u8,
+	target_n: int,
+	text:     [1024]u8,
+	text_n:   int,
+}
+
+@(private = "file")
+review_chat_sink :: proc(provider, server_id, target, ref, text: string) {
+	_ = provider
+	_ = server_id
+	_ = ref
+	g_review_chat_sink.target_n = copy(g_review_chat_sink.target[:], target)
+	g_review_chat_sink.text_n = copy(g_review_chat_sink.text[:], text)
+	g_review_chat_sink.count += 1
+}
+
+@(private = "file")
+review_fixture :: proc(d: ^Daemon, debounce: int = 1500) -> Normalized_Event {
+	cg_make_test_daemon(d, 1_700_000_000_000)
+	g_review_chat_sink = {}
+	d.events.test_origin_reply_sink = review_chat_sink
+	r := Event_Route{
+		id = strings.clone("review"), name = strings.clone("Test"), enabled = true, source_name = strings.clone("whatsapp"),
+		event_glob = strings.clone("message.*"), wake_word = strings.clone("@giga"), routing_mode = .Thread_Keyed,
+		auto_reply_origin = true, owner_self_trust = true, debounce_ms = debounce, group_idx = -1,
+	}
+	append(&r.allowed_chats, strings.clone("100000001@g.us"), strings.clone("100000002@g.us"))
+	append(&r.allowed_senders, strings.clone("15552220000@s.whatsapp.net"))
+	append(&d.events.config.routes, r)
+	return Normalized_Event{
+		provider = .WhatsApp, source = "whatsapp", server_id = "wa1", event_type = "message.self",
+		identifier = "A", is_from_me = true, thread_key = "whatsapp:wa1:100000001@g.us", sender_id = "15551110000@s.whatsapp.net",
+		channel = "100000001@g.us", reply_target = "100000001@g.us", text = "@giga run tests", timestamp_ms = 1_700_000_000_000,
+	}
+}
+
+@(test)
+test_chat_guard_mixed_trust_coalesce_downgrades :: proc(t: ^testing.T) {
+	d: Daemon
+	ev := review_fixture(&d)
+	defer cg_destroy_test_daemon(&d)
+	_ = events_ingest_normalized(&d, &ev)
+	ev.identifier = "B"
+	ev.event_type = "message.group"
+	ev.is_from_me = false
+	ev.sender_id = "15552220000@s.whatsapp.net"
+	ev.text = "@giga run lint too"
+	d.events.now_ms_override += 300
+	_ = events_ingest_normalized(&d, &ev)
+	d.events.now_ms_override += 2000
+	_ = events_flush_debounces(&d)
+	testing.expect(t, d.state.threads[0].tainted, "friend contribution should stay untrusted")
+}
+
+@(test)
+test_chat_guard_shared_thread_origin_preserved_while_running :: proc(t: ^testing.T) {
+	d: Daemon
+	ev := review_fixture(&d, 0)
+	defer cg_destroy_test_daemon(&d)
+	d.events.config.routes[0].routing_mode = .Shared_Thread
+	_ = events_ingest_normalized(&d, &ev)
+	th := &d.state.threads[0]
+	th.running = true
+	append(&th.messages, Store_Message{text = strings.clone("tests finished")})
+	ev.identifier = "B"
+	ev.thread_key = "whatsapp:wa1:100000002@g.us"
+	ev.channel = "100000002@g.us"
+	ev.reply_target = ev.channel
+	ev.text = "@giga lint"
+	_ = events_ingest_normalized(&d, &ev)
+	testing.expect_value(t, len(th.queued), 1)
+	testing.expect_value(t, th.queued[0].event_reply.target, "100000002@g.us")
+	events_on_turn_finish(&d, th, 1, false)
+	testing.expect_value(t, string(g_review_chat_sink.target[:g_review_chat_sink.target_n]), "100000001@g.us")
+}
+
+@(test)
+test_chat_guard_stop_cancels_pending_debounce :: proc(t: ^testing.T) {
+	d: Daemon
+	ev := review_fixture(&d)
+	defer cg_destroy_test_daemon(&d)
+	_ = events_ingest_normalized(&d, &ev)
+	ev.identifier = "B"
+	ev.text = "@giga /stop"
+	d.events.now_ms_override += 300
+	_ = events_ingest_normalized(&d, &ev)
+	testing.expect_value(t, string(g_review_chat_sink.text[:g_review_chat_sink.text_n]), "Stopped.")
+	d.events.now_ms_override += 2000
+	testing.expect_value(t, events_flush_debounces(&d), 0)
+}
+
+@(test)
+test_chat_guard_status_command_is_rate_limited :: proc(t: ^testing.T) {
+	d: Daemon
+	ev := review_fixture(&d)
+	defer cg_destroy_test_daemon(&d)
+	ev.event_type = "message.group"
+	ev.is_from_me = false
+	ev.sender_id = "15552220000@s.whatsapp.net"
+	ev.text = "@giga /status"
+	for i in 0 ..< 8 {
+		ev.identifier = fmt.tprintf("st-%d", i)
+		_ = events_ingest_normalized(&d, &ev)
+	}
+	testing.expect(t, g_review_chat_sink.count <= 6, fmt.tprintf("sent %d replies", g_review_chat_sink.count))
+}
+
+@(test)
+test_chat_guard_when_filter_runs_before_commands :: proc(t: ^testing.T) {
+	d: Daemon
+	ev := review_fixture(&d)
+	defer cg_destroy_test_daemon(&d)
+	r := &d.events.config.routes[0]
+	append(&r.when_conds, Event_When_Cond{path = strings.clone("channel"), op = .Eq, value = strings.clone("100000002@g.us")})
+	ev.event_type = "message.group"
+	ev.is_from_me = false
+	ev.sender_id = "15552220000@s.whatsapp.net"
+	ev.text = "@giga /status"
+	testing.expect(t, !events_eval_when_conds(r.when_conds[:], &ev, false))
+	_ = events_ingest_normalized(&d, &ev)
+	testing.expect_value(t, g_review_chat_sink.count, 0)
+}
+
+@(test)
+test_chat_guard_telegram_dedup_scoped_per_chat :: proc(t: ^testing.T) {
+	d: Daemon
+	cg_make_test_daemon(&d, 1_700_000_000_000)
+	defer cg_destroy_test_daemon(&d)
+	ev := Normalized_Event{provider = .Telegram, server_id = "tg1", channel = "-1007000001", identifier = "54", thread_key = "telegram:tg1:-1007000001"}
+	testing.expect(t, !events_seen_message_check_and_mark(&d.events, &ev))
+	ev.channel = "-1007000002"
+	ev.thread_key = "telegram:tg1:-1007000002"
+	testing.expect(t, !events_seen_message_check_and_mark(&d.events, &ev), "IDs in different groups are independent")
+}
+
+@(test)
+test_chat_guard_group_auto_reply_tagged_without_wake_word :: proc(t: ^testing.T) {
+	d: Daemon
+	ev := review_fixture(&d, 0)
+	defer cg_destroy_test_daemon(&d)
+	r := &d.events.config.routes[0]
+	delete(r.wake_word)
+	r.wake_word = ""
+	ev.event_type = "message.group"
+	ev.is_from_me = false
+	ev.sender_id = "15552220000@s.whatsapp.net"
+	ev.text = "run tests"
+	_ = events_ingest_normalized(&d, &ev)
+	th := &d.state.threads[0]
+	append(&th.messages, Store_Message{text = strings.clone("tests finished")})
+	events_on_turn_finish(&d, th, 1, false)
+	sent := string(g_review_chat_sink.text[:g_review_chat_sink.text_n])
+	tagged, _, _ := chat_guard_parse_agent_header(sent)
+	testing.expect(t, tagged, "group auto-reply should count as a bot hop without a wake word")
+}
+
+@(test)
+test_chat_guard_disabled_route_and_desktop_followup_stay_silent :: proc(t: ^testing.T) {
+	d: Daemon
+	ev := review_fixture(&d, 0)
+	defer cg_destroy_test_daemon(&d)
+	_ = events_ingest_normalized(&d, &ev)
+	th := &d.state.threads[0]
+	append(&th.messages, Store_Message{text = strings.clone("tests finished")})
+	events_on_turn_finish(&d, th, 1, false)
+	testing.expect_value(t, g_review_chat_sink.count, 1)
+	d.events.config.routes[0].enabled = false
+	append(&th.messages, Store_Message{from_user = true, text = strings.clone("desktop followup")})
+	append(&th.messages, Store_Message{text = strings.clone("desktop response")})
+	events_on_turn_finish(&d, th, 3, false)
+	testing.expect_value(t, g_review_chat_sink.count, 1)
+}
+
+@(test)
+test_chat_guard_pause_cancels_pending_debounce :: proc(t: ^testing.T) {
+	d: Daemon
+	ev := review_fixture(&d)
+	defer cg_destroy_test_daemon(&d)
+	_ = events_ingest_normalized(&d, &ev)
+	ev.identifier = "B"
+	ev.text = "@giga /pause"
+	d.events.now_ms_override += 300
+	_ = events_ingest_normalized(&d, &ev)
+	testing.expect(t, d.events.config.routes[0].paused_by_chat)
+	d.events.now_ms_override += 2000
+	testing.expect_value(t, events_flush_debounces(&d), 0)
+}
+
+@(test)
+test_chat_guard_excluded_chat_body_not_logged :: proc(t: ^testing.T) {
+	d: Daemon
+	ev := review_fixture(&d)
+	defer cg_destroy_test_daemon(&d)
+	ev.channel = "15551110000@s.whatsapp.net"
+	ev.reply_target = ev.channel
+	ev.thread_key = "whatsapp:wa1:15551110000@s.whatsapp.net"
+	ev.is_self_chat = true
+	ev.text = "synthetic shopping list"
+	ev.title = "My notes"
+	ev.raw_payload = `{"event_type":"message.self","text":"synthetic shopping list","is_from_me":true,"is_self_chat":true}`
+	testing.expect_value(t, events_ingest_normalized(&d, &ev), 0)
+	for &entry in d.events.log_entries {
+		sb := strings.builder_make(context.temp_allocator)
+		event_log_entry_write_json(&sb, &entry)
+		testing.expect(t, !strings.contains(strings.to_string(sb), ev.text), "excluded chat body should not be serialized")
+	}
 }

@@ -263,6 +263,42 @@ store_message_append_text :: proc(m: ^Store_Message, delta: string) {
 	m.stream_buf_cap = new_cap
 }
 
+Event_Turn_Reply :: struct {
+	armed:      bool, // true only for turns dispatched by a messaging event route
+	auto_reply: bool,
+	provider:   string,
+	server:     string,
+	target:     string,
+	ref:        string,
+	prefix:     string,
+	hop:        int,
+	is_group:   bool,
+}
+
+event_turn_reply_clone :: proc(src: ^Event_Turn_Reply) -> Event_Turn_Reply {
+	if src == nil || !src.armed do return {}
+	return Event_Turn_Reply{
+		armed      = src.armed,
+		auto_reply = src.auto_reply,
+		provider   = strings.clone(src.provider),
+		server     = strings.clone(src.server),
+		target     = strings.clone(src.target),
+		ref        = strings.clone(src.ref),
+		prefix     = strings.clone(src.prefix),
+		hop        = src.hop,
+		is_group   = src.is_group,
+	}
+}
+
+event_turn_reply_destroy :: proc(r: ^Event_Turn_Reply) {
+	delete(r.provider)
+	delete(r.server)
+	delete(r.target)
+	delete(r.ref)
+	delete(r.prefix)
+	r^ = {}
+}
+
 Queued_Message :: struct {
 	id:          string,
 	prompt:      string,
@@ -276,6 +312,7 @@ Queued_Message :: struct {
 	by:            string, // session that queued it; "" = the person (term_family.odin)
 	steer:         bool,   // Next: the person pressed Steer and it could not go yet (followup_queue.odin)
 	is_tag_prompt: bool,   // queued via @tag: compute fresh parent context delta on drain (group_chat.odin)
+	event_reply:   Event_Turn_Reply, // per-turn messaging origin (events_chat_guard.odin)
 }
 
 queued_message_destroy :: proc(q: ^Queued_Message) {
@@ -288,6 +325,7 @@ queued_message_destroy :: proc(q: ^Queued_Message) {
 	delete(q.cwd)
 	for a in q.attachments do delete(a)
 	delete(q.attachments)
+	event_turn_reply_destroy(&q.event_reply)
 	q^ = {}
 }
 
@@ -400,6 +438,8 @@ Store_Thread :: struct {
 	event_reply_target:      string, // Originating chat_jid / chat_id
 	event_reply_ref:         string, // Latest message_id to quote-reply to
 	event_auto_reply:        bool,   // Auto-post final answer strictly back to origin chat
+	event_turn_armed:        bool,   // One-shot per-turn latch armed only for event-dispatched turns
+	event_reply_is_group:    bool,   // True when originating chat is a multi-user group
 	event_reply_prefix:      string, // Optional "[Diri · Name]" tag
 	event_reply_hop:         int,    // Consecutive multi-agent hop counter
 	tainted:                 bool,

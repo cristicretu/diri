@@ -424,6 +424,7 @@ daemon_submit :: proc(
 	no_queue := false, // .Queue then means it was not sent and not kept (agent_send.odin)
 	is_tag_prompt := false,
 	defer_sync := false,
+	event_reply: ^Event_Turn_Reply = nil,
 ) -> Send_Choice {
 	if len(by) == 0 && prompt_at < 0 do d.state.threads[tidx].relay_held = false // the person (or a schedule) speaks again
 	th := &d.state.threads[tidx]
@@ -463,6 +464,7 @@ daemon_submit :: proc(
 	if choice == .Live {
 		if live_send(d, tidx, spec, prompt, cwd, atts, turn_by, relayed, prompt_at, by, no_resend = no_queue, defer_sync = defer_sync) {
 			th = &d.state.threads[tidx]
+			events_apply_turn_reply(th, event_reply)
 			if prompt_at < 0 do group_task_from(th, by)
 			if main_sync_to >= 0 do group_apply_main_sync(th, main_sync_to, main_pend[:])
 			group_relay_taken(&d.state, th.id)
@@ -475,8 +477,9 @@ daemon_submit :: proc(
 	if choice == .Queue {
 		if no_queue do return choice
 		if prompt_at >= 0 do return choice // never queued: daemon_relay_pump tries again when the turn ends
-		_ = daemon_enqueue_message(d, tidx, spec, prompt, cwd, atts, by, steer && len(by) == 0, before, is_tag_prompt = is_tag_prompt, defer_sync = defer_sync)
+		_ = daemon_enqueue_message(d, tidx, spec, prompt, cwd, atts, by, steer && len(by) == 0, before, is_tag_prompt = is_tag_prompt, defer_sync = defer_sync, event_reply = event_reply)
 	} else {
+		events_apply_turn_reply(th, event_reply)
 		if prompt_at < 0 do group_task_from(th, by)
 		if main_sync_to >= 0 do group_apply_main_sync(th, main_sync_to, main_pend[:])
 		group_relay_taken(&d.state, th.id)
