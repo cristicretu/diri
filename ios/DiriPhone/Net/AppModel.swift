@@ -125,8 +125,9 @@ final class AppModel {
             isSeeded = true
             persists = false
         } else {
-            gateways = GatewayStore.load(from: store)
-            Outside.loaded(gateways, from: store)
+            let paired = GatewayStore.load(from: store)
+            gateways = paired
+            Outside.loaded(paired, from: store)
         }
         // A seeded launch never touches the person's own notes.
         let folder = transport != nil

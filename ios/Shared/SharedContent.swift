@@ -106,6 +106,7 @@ enum SharedReader {
         content.files.append(file)
     }
 
+    @MainActor
     private static func url(_ provider: NSItemProvider) async throws -> URL? {
         try await withCheckedThrowingContinuation { done in
             _ = provider.loadObject(ofClass: URL.self) { url, error in
@@ -114,6 +115,7 @@ enum SharedReader {
         }
     }
 
+    @MainActor
     private static func text(_ provider: NSItemProvider) async throws -> String? {
         try await withCheckedThrowingContinuation { done in
             _ = provider.loadObject(ofClass: String.self) { text, error in

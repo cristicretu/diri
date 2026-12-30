@@ -42,6 +42,7 @@ final class VoiceOnLockScreen {
     }
 
     private func update(_ activity: Activity<VoiceActivity>, _ state: VoiceActivity.ContentState) {
+        nonisolated(unsafe) let activity = activity // ActivityKit's own, safe from any thread
         let content = Self.content(state), before = last
         last = Task {
             await before?.value
@@ -67,10 +68,11 @@ final class VoiceOnLockScreen {
         beat = nil
         guard let activity else { return }
         self.activity = nil
+        nonisolated(unsafe) let ending = activity
         let before = last
         last = Task {
             await before?.value
-            await activity.end(nil, dismissalPolicy: .immediate)
+            await ending.end(nil, dismissalPolicy: .immediate)
         }
     }
 }
