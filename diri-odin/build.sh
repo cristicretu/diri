@@ -189,28 +189,14 @@ if ! has_archs build/cua/diri-cua || [[ -n "$(find cua/src cua/shims -type f -ne
     fi
 fi
 
-# Local WhatsApp companion-device MCP helper (whatsapp/build.sh): rebuilt when its Go sources change.
-if command -v go >/dev/null 2>&1; then
-    if [[ ! -f build/whatsapp/diri-whatsapp ]] || ! has_archs build/whatsapp/diri-whatsapp || [[ -n "$(find whatsapp -maxdepth 1 \( -name '*.go' -o -name 'go.mod' -o -name 'go.sum' -o -name 'build.sh' \) -newer build/whatsapp/diri-whatsapp 2>/dev/null)" ]]; then
-        also whatsapp/build.sh
-    fi
-    if [[ ! -f build/imessage/diri-imessage ]] || ! has_archs build/imessage/diri-imessage || [[ -n "$(find imessage -maxdepth 1 \( -name '*.go' -o -name 'go.mod' -o -name 'go.sum' -o -name 'build.sh' \) -newer build/imessage/diri-imessage 2>/dev/null)" ]]; then
-        also imessage/build.sh
-    fi
-fi
-
-# Local Telegram MTProto MCP helper (telegram/build.sh): rebuilt when its Go sources change.
-if command -v go >/dev/null 2>&1; then
-    if [[ ! -f build/telegram/diri-telegram ]] || ! has_archs build/telegram/diri-telegram || [[ -n "$(find telegram -maxdepth 1 \( -name '*.go' -o -name 'go.mod' -o -name 'go.sum' -o -name 'build.sh' \) -newer build/telegram/diri-telegram 2>/dev/null)" ]]; then
-        also telegram/build.sh
-    fi
-fi
-
-# Local Obsidian vault MCP helper (obsidian/build.sh): pure Go stdlib, rebuilt when its Go sources change.
-if command -v go >/dev/null 2>&1; then
-    if [[ ! -f build/obsidian/diri-obsidian ]] || ! has_archs build/obsidian/diri-obsidian || [[ -n "$(find obsidian -maxdepth 1 \( -name '*.go' -o -name 'go.mod' -o -name 'build.sh' \) -newer build/obsidian/diri-obsidian 2>/dev/null)" ]]; then
-        also obsidian/build.sh
-    fi
+# The WhatsApp, iMessage, Telegram and Obsidian helpers, for a dev build only: a release downloads the
+# one somebody adds (src/connectors.odin). Rebuilt when their Go sources change.
+if [[ "${release_build}" -eq 0 ]] && command -v go >/dev/null 2>&1; then
+    for c in whatsapp imessage telegram obsidian; do
+        if [[ ! -f "build/${c}/diri-${c}" ]] || ! has_archs "build/${c}/diri-${c}" || [[ -n "$(find "${c}" -maxdepth 1 \( -name '*.go' -o -name 'go.mod' -o -name 'go.sum' -o -name 'build.sh' \) -newer "build/${c}/diri-${c}" 2>/dev/null)" ]]; then
+            also "${c}/build.sh"
+        fi
+    done
 fi
 
 # One executable per kind of Mac, its symbols taken out, then joined.
@@ -254,22 +240,10 @@ if [[ "${build_app}" -eq 1 ]]; then
     cp -R build/host "${app_dir}/Contents/Resources/host"
     rm -rf "${app_dir}/Contents/Resources/cua"
     cp -R build/cua "${app_dir}/Contents/Resources/cua"
-    rm -rf "${app_dir}/Contents/Resources/whatsapp"
-    if [[ -d "build/whatsapp" ]]; then
-        cp -R build/whatsapp "${app_dir}/Contents/Resources/whatsapp"
-    fi
-    rm -rf "${app_dir}/Contents/Resources/imessage"
-    if [[ -d "build/imessage" ]]; then
-        cp -R build/imessage "${app_dir}/Contents/Resources/imessage"
-    fi
-    rm -rf "${app_dir}/Contents/Resources/telegram"
-    if [[ -d "build/telegram" ]]; then
-        cp -R build/telegram "${app_dir}/Contents/Resources/telegram"
-    fi
-    rm -rf "${app_dir}/Contents/Resources/obsidian"
-    if [[ -d "build/obsidian" ]]; then
-        cp -R build/obsidian "${app_dir}/Contents/Resources/obsidian"
-    fi
+    for c in whatsapp imessage telegram obsidian; do
+        rm -rf "${app_dir}/Contents/Resources/${c}"
+        [[ "${release_build}" -eq 1 || ! -d "build/${c}" ]] || cp -R "build/${c}" "${app_dir}/Contents/Resources/${c}"
+    done
     # The way back, in the build that takes Diri 1.0's place (docs/cutover.md, "Going back").
     rm -f "${app_dir}/Contents/Resources/go-back-to-diri-1.sh"
     if [[ "${DIRI_BUNDLE_ID:-}" == "com.dirijor.diri" ]]; then

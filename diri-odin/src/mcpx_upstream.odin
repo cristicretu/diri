@@ -799,13 +799,13 @@ stdio_start :: proc(up: ^Mcpx_Up, srv: ^Mcpx_Server) -> (Mcpx_Err, string) {
 		if !whatsapp_is_paired(base_dir, srv.id) {
 			return .Sign_In, "Scan the QR code in Settings > MCP servers."
 		}
-		bin, ok := whatsapp_helper_path(context.temp_allocator)
-		if !ok do return .Connect, "WhatsApp helper binary is not installed in this build."
+		bin, why := whatsapp_helper_ensure(context.temp_allocator)
+		if len(why) > 0 do return .Connect, why
 		emit_events = true
 		append(&cmd, bin, "mcp", "--data-dir", whatsapp_data_dir(base_dir, srv.id, context.temp_allocator), "--events")
 	} else if imessage_is_preset_server(srv) {
-		bin, ok := imessage_helper_path(context.temp_allocator)
-		if !ok do return .Connect, "iMessage helper binary is not installed in this build."
+		bin, why := imessage_helper_ensure(context.temp_allocator)
+		if len(why) > 0 do return .Connect, why
 		append(&cmd, bin, "mcp")
 		emit_events = imessage_has_active_events()
 		if emit_events do append(&cmd, "--emit-events")
@@ -816,8 +816,8 @@ stdio_start :: proc(up: ^Mcpx_Up, srv: ^Mcpx_Server) -> (Mcpx_Err, string) {
 		if !telegram_is_paired(base_dir, srv.id) {
 			return .Sign_In, "Scan the QR code in Settings > MCP servers."
 		}
-		bin, ok := telegram_helper_path(context.temp_allocator)
-		if !ok do return .Connect, "Telegram helper binary is not installed in this build."
+		bin, why := telegram_helper_ensure(context.temp_allocator)
+		if len(why) > 0 do return .Connect, why
 		emit_events = telegram_has_active_events()
 		append(&cmd, bin, "mcp", "--data-dir", telegram_data_dir(base_dir, srv.id, context.temp_allocator))
 		if emit_events do append(&cmd, "--emit-events")
@@ -826,8 +826,8 @@ stdio_start :: proc(up: ^Mcpx_Up, srv: ^Mcpx_Server) -> (Mcpx_Err, string) {
 		if len(vault) == 0 || !obsidian_vault_valid(vault) {
 			return .Connect, "Choose an Obsidian vault folder in Settings > MCP servers."
 		}
-		bin, ok := obsidian_helper_path(context.temp_allocator)
-		if !ok do return .Connect, "Obsidian helper binary is not installed in this build."
+		bin, why := obsidian_helper_ensure(context.temp_allocator)
+		if len(why) > 0 do return .Connect, why
 		emit_events = obsidian_has_active_events()
 		append(&cmd, bin, "mcp", "--vault", vault)
 		if emit_events do append(&cmd, "--emit-events")

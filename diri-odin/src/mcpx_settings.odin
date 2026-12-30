@@ -41,6 +41,7 @@ Mcpx_Ui :: struct {
 	compact_auto:   bool,
 	total_tools:    int,
 	notice:         string,
+	downloading:    string, // the preset whose helper is being downloaded
 	qr_preset:      string,
 	qr_server:      string,
 	qr_status:      string,
@@ -148,6 +149,7 @@ Mcpx_Str :: enum u8 {
 	Needs_Sign_In,
 	Sign_In_Expired,
 	Connecting,
+	Downloading,
 	Tools_1,
 	Tools_N,
 	Local_Idle,
@@ -206,6 +208,7 @@ MCPX_STRINGS := [Locale][Mcpx_Str]string{
 		.Needs_Sign_In   = "Needs sign-in",
 		.Sign_In_Expired = "Sign-in expired",
 		.Connecting      = "Connecting…",
+		.Downloading     = "Downloading…",
 		.Tools_1       = "1 tool",
 		.Tools_N       = "%d tools",
 		.Local_Idle    = "Starts when an agent needs it",
@@ -262,6 +265,7 @@ MCPX_STRINGS := [Locale][Mcpx_Str]string{
 		.Needs_Sign_In   = "Falta iniciar sesión",
 		.Sign_In_Expired = "La sesión caducó",
 		.Connecting      = "Conectando…",
+		.Downloading     = "Descargando…",
 		.Tools_1       = "1 herramienta",
 		.Tools_N       = "%d herramientas",
 		.Local_Idle    = "Se inicia cuando un agente lo necesita",
@@ -318,6 +322,7 @@ MCPX_STRINGS := [Locale][Mcpx_Str]string{
 		.Needs_Sign_In   = "需要登录",
 		.Sign_In_Expired = "登录已过期",
 		.Connecting      = "正在连接…",
+		.Downloading     = "正在下载…",
 		.Tools_1       = "1 个工具",
 		.Tools_N       = "%d 个工具",
 		.Local_Idle    = "智能体需要时启动",
@@ -374,6 +379,7 @@ MCPX_STRINGS := [Locale][Mcpx_Str]string{
 		.Needs_Sign_In   = "サインインが必要",
 		.Sign_In_Expired = "サインイン期限切れ",
 		.Connecting      = "接続中…",
+		.Downloading     = "ダウンロード中…",
 		.Tools_1         = "1 個のツール",
 		.Tools_N         = "%d 個のツール",
 		.Local_Idle      = "エージェントが必要とする時に起動",
@@ -430,6 +436,7 @@ MCPX_STRINGS := [Locale][Mcpx_Str]string{
 		.Needs_Sign_In   = "로그인 필요",
 		.Sign_In_Expired = "로그인 만료됨",
 		.Connecting      = "연결 중…",
+		.Downloading     = "다운로드 중…",
 		.Tools_1         = "도구 1개",
 		.Tools_N         = "도구 %d개",
 		.Local_Idle      = "에이전트가 필요할 때 시작됨",
@@ -511,6 +518,7 @@ mcpx_ui_parse :: proc(u: ^Mcpx_Ui, obj: json.Object) {
 	u.compact_auto = json_obj_bool(obj, "compact_auto")
 	u.total_tools = json_obj_int(obj, "total_tools", 0)
 	u.notice = strings.clone(json_obj_str(obj, "notice", ""), a)
+	u.downloading = strings.clone(json_obj_str(obj, "downloading"), a)
 	u.qr_preset, u.qr_server, u.qr_status, u.qr_code, u.qr_hint, u.qr_error = "", "", "", "", "", ""
 	if qo, ok := obj["qr"].(json.Object); ok {
 		u.qr_preset = strings.clone(json_obj_str(qo, "preset"), a)
@@ -609,6 +617,7 @@ mcpx_ui_pending_signins :: proc(u: ^Mcpx_Ui) -> int {
 // What a row says under its name, and whether that is a problem.
 mcpx_ui_status_words :: proc(loc: Locale, s: ^Mcpx_Ui_Server, now: i64) -> (words: string, bad: bool) {
 	if !s.enabled do return mtr(loc, .Off), false
+	if len(s.preset) > 0 && s.preset == g_mcpx_ui.downloading do return mtr(loc, .Downloading), false
 	if s.status == "sign_in" || mcpx_ui_offers_sign_in(s) {
 		e := strings.trim_right(strings.trim_space(s.error), ".")
 		if e == "Sign-in expired" do return mtr(loc, .Sign_In_Expired), true
@@ -1109,7 +1118,7 @@ draw_qr_pair :: proc(dl: ^Draw_List, loc: Locale, u: ^Mcpx_Ui, x, y, w: f32, th:
 		ty += draw_text_wrapped(dl, mtr(loc, is_tg ? .Tg_Qr_Scan : .Qr_Scan), tx, ty, tw, 13.0, 19.0, th.text, .Regular) + 6
 		ty += draw_text_wrapped(dl, mtr(loc, is_tg ? .Tg_Qr_Note : .Qr_Note), tx, ty, tw, 12.0, 17.0, th.text_muted, .Regular) + 12
 	} else {
-		ty += draw_text_wrapped(dl, mtr(loc, .Qr_Starting), tx, ty, tw, 13.0, 19.0, th.text_secondary, .Regular) + 12
+		ty += draw_text_wrapped(dl, mtr(loc, len(u.downloading) > 0 && u.downloading == u.qr_preset ? .Downloading : .Qr_Starting), tx, ty, tw, 13.0, 19.0, th.text_secondary, .Regular) + 12
 	}
 	cl := mtr(loc, .Cancel)
 	cr := Rect{tx, ty, measure_text(cl, 13.0, .Regular) + 28, 28}

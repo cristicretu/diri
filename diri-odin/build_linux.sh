@@ -53,7 +53,8 @@ if [[ "$test" == 1 ]]; then
 fi
 odin build src "$opt" "${debug[@]}" "$release" -define:DIRI_BUILD_TAG="$tag" -define:DEFAULT_TEMP_ALLOCATOR_BACKING_SIZE=262144 -out:"$out/diri-odin" -extra-linker-flags:"$libs"
 if [[ "$release" == *true ]]; then scripts/linux_symbols.sh "$out/diri-odin"; fi
-if command -v go >/dev/null 2>&1; then
+# A release downloads the one somebody adds (src/connectors.odin).
+if [[ "$release" != *true ]] && command -v go >/dev/null 2>&1; then
     whatsapp/build.sh
     telegram/build.sh
     obsidian/build.sh
