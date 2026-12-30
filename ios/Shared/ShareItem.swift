@@ -36,6 +36,8 @@ struct ShareItem: Codable, Equatable, Identifiable, Sendable {
     var isDraft: Bool
     var text: String
     var files: [File] = []
+    /// Why it is a draft, when someone had wanted it sent.
+    var problem: String?
 }
 
 /// Where the share sheet leaves what it was given and the app picks it up: a

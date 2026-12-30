@@ -324,6 +324,21 @@ final class ChatStore {
         Task { await deliver(id) }
     }
 
+    /// Words shared into this chat to be sent later, behind any there already.
+    func addShared(_ words: String, gateway: String) {
+        self.gateway = self.gateway ?? gateway
+        draft = Self.joined(draft, words)
+    }
+
+    /// A message from the share sheet, under the id it may already have been
+    /// sent with.
+    func sendShared(_ text: String, id: String, attachments: [String], gateway: String) {
+        guard !outbox.contains(where: { $0.id == id }), !entries.contains(where: { $0.id == id }) else { return }
+        self.gateway = self.gateway ?? gateway
+        outbox.append(Outgoing(id: id, text: text, attachments: attachments, state: .waiting, others: same(text)))
+        Task { await resume([id]) }
+    }
+
     /// With a Mac that delivers each id once, a lost reply is simply retried.
     /// Without that promise the person decides: it may have arrived.
     func deliver(_ id: String, again: Bool = false) async {

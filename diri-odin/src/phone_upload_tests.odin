@@ -17,7 +17,7 @@ test_phone_upload_name_is_only_a_name :: proc(t: ^testing.T) {
 	is(t, ".bashrc", "bashrc")
 	is(t, "-rf.sh", "rf.sh")
 	is(t, "a\nb\x00c\u202etxt.exe", "abctxt.exe")
-	is(t, "$(id)`x`:1?.csv", "-(id)-x--1-.csv")
+	is(t, "$(id)`x`:1?.csv", "(id)-x--1-.csv")
 	is(t, "con.txt", "file-con.txt")
 	is(t, "COM1", "file-COM1")
 	is(t, "trailing. . ", "trailing")

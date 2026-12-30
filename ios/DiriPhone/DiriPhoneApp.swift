@@ -17,10 +17,25 @@ struct DiriPhoneApp: App {
             }
             .environment(model)
             .tint(Tokens.Ink.primary)
-            .task { ChatRegistry.shared.resume(model: model) }
-            .onChange(of: scenePhase) { _, phase in model.setActive(phase != .background) }
+            .task {
+                ChatRegistry.shared.resume(model: model)
+                ShareInbox.shared.look(model)
+                // Voice mode doesn't outlive the app, so neither may its Live Activity.
+                if VoiceControl.handle == nil { await VoiceControl.clear() }
+            }
+            .onChange(of: scenePhase) { _, phase in
+                if phase == .background { Outside.leaving(model) }
+                model.setActive(phase != .background)
+                if phase == .active { ShareInbox.shared.look(model) }
+            }
             .onOpenURL { url in
-                if let endpoint = LiveStreamEndpoint.parse(url.absoluteString) {
+                if let id = SessionLink.id(from: url) {
+                    deepLinkedStream = nil
+                    model.openSession(id)
+                } else if let link = OutsideLink(url) {
+                    deepLinkedStream = nil
+                    open(link)
+                } else if let endpoint = LiveStreamEndpoint.parse(url.absoluteString) {
                     RecentLiveStreams.record(endpoint)
                     deepLinkedStream = endpoint
                 }
@@ -32,6 +47,19 @@ struct DiriPhoneApp: App {
             }
         }
         .commands { SessionCommands() }
+    }
+
+    private func open(_ link: OutsideLink) {
+        switch link {
+        case .usage: model.openUsage()
+        case let .voice(id):
+            model.openSession(id)
+            Task {
+                // The microphone opens only for an app in front.
+                for _ in 0 ..< 20 where UIApplication.shared.applicationState != .active { try? await Task.sleep(for: .milliseconds(100)) }
+                await VoiceControl.run(.resume, id)
+            }
+        }
     }
 
     /// Debug builds take `-frameSize 669x951` to lay the app out at a size

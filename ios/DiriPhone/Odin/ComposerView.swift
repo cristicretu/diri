@@ -10,6 +10,8 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
         let id = UUID()
         /// Nil until the Mac has it. Nothing is sent before then.
         var upload: String?
+        /// The file the share sheet left it in, kept until it is sent.
+        var shared: URL?
     }
 
     var onEdit: (String) -> Void = { _ in }
@@ -22,6 +24,7 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
     var onVoiceTap: () -> Void = {}
     var canVoice = false { didSet { refresh() } }
     var upload: (Data) async throws -> String = { _ in "" }
+    var uploadShared: (ShareInbox.SharedFile) async throws -> String = { _ in "" }
     weak var presenter: UIViewController?
 
     var working = false { didSet { refresh() } }
@@ -69,6 +72,8 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
     private lazy var pill = DictationPill(dictating)
     private var pictures: [Picture] = []
     private var thumbs: [UUID: ThumbView] = [:]
+    /// Offered once: one that failed waits for the page to open again.
+    private var sharedSeen: Set<URL> = []
     private let quoteScroll = UIScrollView()
     private var quoteBlocks: [UUID: QuoteBlock] = [:]
     /// Read from their Markdown once: the box is measured on every key.
@@ -550,7 +555,11 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
 
     private func hold() -> UUID {
         let picture = Picture(), thumb = ThumbView()
-        thumb.onRemove = { [weak self] in Haptics.play(.light); self?.remove(picture.id) }
+        thumb.onRemove = { [weak self] in
+            Haptics.play(.light)
+            self?.letGo(picture.id)
+            self?.remove(picture.id)
+        }
         pictures.append(picture)
         thumbs[picture.id] = thumb
         box.addSubview(thumb)
@@ -578,6 +587,43 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
         }
     }
 
+    /// Files left here by the share sheet.
+    func addShared(_ files: [ShareInbox.SharedFile]) {
+        let fresh = files.filter { sharedSeen.insert($0.url).inserted }
+        guard !fresh.isEmpty else { return }
+        for file in fresh {
+            let id = hold()
+            if let index = pictures.firstIndex(where: { $0.id == id }) { pictures[index].shared = file.url }
+            Task { await fill(id, with: file) }
+        }
+        refresh()
+        onResize()
+    }
+
+    private func fill(_ id: UUID, with file: ShareInbox.SharedFile) async {
+        if file.isPicture, let picture = await UIImage(contentsOfFile: file.url.path)?.byPreparingThumbnail(ofSize: CGSize(width: 400, height: 400)) {
+            thumbs[id]?.show(picture)
+        } else {
+            thumbs[id]?.show(name: file.name)
+        }
+        do {
+            let upload = try await uploadShared(file)
+            guard let index = pictures.firstIndex(where: { $0.id == id }) else { return }
+            pictures[index].upload = upload
+            thumbs[id]?.ready()
+            refresh()
+        } catch {
+            guard thumbs[id] != nil else { return }
+            remove(id)
+            presenter?.say(error)
+        }
+    }
+
+    /// The person took it out, so the share sheet's copy goes too.
+    private func letGo(_ id: UUID) {
+        if let file = pictures.first(where: { $0.id == id })?.shared { ShareInbox.shared.done(file) }
+    }
+
     private func remove(_ id: UUID) {
         pictures.removeAll { $0.id == id }
         thumbs.removeValue(forKey: id)?.removeFromSuperview()
@@ -590,6 +636,7 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
     /// The uploaded ids, leaving the field empty.
     func takeAttachments() -> [String] {
         let ids = attachments
+        pictures.forEach { letGo($0.id) }
         pictures = []
         thumbs.values.forEach { $0.removeFromSuperview() }
         thumbs = [:]
@@ -607,6 +654,7 @@ private struct Unreadable: LocalizedError {
 private final class ThumbView: UIView {
     var onRemove: () -> Void = {}
     private let image = UIImageView(), remove = OdinButton(.close, 11, label: "Remove picture"), spinner = LoaderView()
+    private var name: UILabel?
 
     init() {
         super.init(frame: .zero)
@@ -626,11 +674,25 @@ private final class ThumbView: UIView {
     @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
 
     func show(_ picture: UIImage) { image.image = picture; image.backgroundColor = nil }
-    func ready() { spinner.isHidden = true; image.alpha = 1 }
+    func ready() { spinner.isHidden = true; image.alpha = 1; name?.alpha = 1 }
+
+    /// A file that isn't a picture is its name.
+    func show(name text: String) {
+        let label = UILabel(Odin.font(10.5), Odin.Ink.secondary, lines: 3)
+        label.text = text
+        label.textAlignment = .center
+        label.lineBreakMode = .byCharWrapping
+        label.alpha = 0.5
+        insertSubview(label, belowSubview: spinner)
+        name = label
+        remove.accessibilityLabel = "Remove \(text)"
+        setNeedsLayout()
+    }
 
     override func layoutSubviews() {
         super.layoutSubviews()
         image.frame = bounds
+        name?.frame = bounds.insetBy(dx: Odin.pt(6), dy: Odin.pt(14))
         spinner.bounds.size = spinner.intrinsicContentSize
         spinner.center = CGPoint(x: bounds.midX, y: bounds.midY)
         let side = Odin.pt(18)

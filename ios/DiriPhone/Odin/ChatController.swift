@@ -121,6 +121,7 @@ final class ChatController: UIViewController, UIScrollViewDelegate {
         view.addSubview(composer.picker.view)
         composer.picker.onLayout = { [weak self] in self?.placePicker() }
         composer.upload = { [model, sessionID] in try await model.upload($0, for: sessionID) }
+        composer.uploadShared = { [model, sessionID] in try await model.upload($0, for: sessionID) }
         composer.onVoice = { [weak self] in
             guard let self else { return }
             Haptics.play(.light)
@@ -298,6 +299,7 @@ final class ChatController: UIViewController, UIScrollViewDelegate {
         composer.canStop = features.contains("stop")
         composer.canSteer = features.contains("messages")
         composer.canAttach = features.contains("upload")
+        if composer.canAttach { composer.addShared(ShareInbox.shared.files(.chat(sessionID))) }
         composer.canPickModel = features.contains("chatModel")
         composer.canVoice = features.contains("messages")
         composer.picker.source = completions(session, features)

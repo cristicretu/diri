@@ -386,7 +386,7 @@ def t_places(env):
     assert p.raw("POST", "/api/upload?name=x.txt", b"")[0] == 400 == p.raw("POST", "/api/upload?name=..", b"x")[0]
     a = p("POST", "/api/session/%s/send" % c, {"text": "", "id": "share-0001", "attachments": [up["id"]]})
     assert a == p("POST", "/api/session/%s/send" % c, {"text": "", "id": "share-0001", "attachments": [up["id"]]}), a
-    with_file = [m for m in p("GET", "/api/session/%s/messages" % c)["messages"] if m["id"] == "share-0001"]
+    with_file = until(lambda: [m for m in p("GET", "/api/session/%s/messages" % c)["messages"] if m["id"] == "share-0001" and m.get("state") != "queued"], what="the shared file sent")
     assert len(with_file) == 1 and with_file[0]["attachments"][0]["name"] == "notes a+b.csv", with_file
     assert p.raw("GET", with_file[0]["attachments"][0]["url"])[1] == b"a,b\n1,2\n"
     p("POST", "/api/session/%s/send" % c, {"text": "x", "id": "share-0002", "attachments": ["0" * 32]}, want=400)
