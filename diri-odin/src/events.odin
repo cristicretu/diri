@@ -1410,6 +1410,10 @@ events_normalize_payload :: proc(
 		sender := has_json ? json_path_str(root, "sender_name", json_path_str(root, "sender_jid", "")) : ""
 		text := has_json ? json_path_str(root, "text", "") : ""
 		msg_id := has_json ? json_path_str(root, "message_id", "") : ""
+		wa_server := events_header_lookup(headers_flat, "x-diri-whatsapp-server")
+		if len(wa_server) == 0 && has_json {
+			wa_server = json_path_str(root, "server_id", "")
+		}
 
 		ev.event_type = strings.clone(etype, allocator)
 		ev.channel = strings.clone(chat_jid, allocator)
@@ -1417,7 +1421,7 @@ events_normalize_payload :: proc(
 		ev.text = strings.clone(text, allocator)
 		ev.title = strings.clone(len(chat_name) > 0 ? chat_name : "WhatsApp", allocator)
 		ev.identifier = strings.clone(msg_id, allocator)
-		ev.thread_key = fmt.aprintf("whatsapp:%s", chat_jid, allocator = allocator)
+		ev.thread_key = len(wa_server) > 0 ? fmt.aprintf("whatsapp:%s:%s", wa_server, chat_jid, allocator = allocator) : fmt.aprintf("whatsapp:%s", chat_jid, allocator = allocator)
 		ev.reply_target = strings.clone(chat_jid, allocator)
 		ev.reply_ref = strings.clone(msg_id, allocator)
 
@@ -2539,7 +2543,7 @@ events_sync_lazy_transports :: proc(eng: ^Event_Engine, tick := false) {
 
 	whatsapp_set_events_listening(need_whatsapp)
 	if need_whatsapp {
-		if wa_id, ok := whatsapp_find_paired_server_id(); ok {
+		for wa_id in whatsapp_list_paired_server_ids() {
 			up := mcpx_up_for(wa_id)
 			ust, _, _ := mcpx_up_status(up)
 			if ust == .Idle do mcpx_check_async(wa_id)
@@ -2547,18 +2551,37 @@ events_sync_lazy_transports :: proc(eng: ^Event_Engine, tick := false) {
 	}
 }
 
-// Routes an incoming live message notification from `diri-whatsapp` into enabled WhatsApp sources.
-events_ingest_whatsapp_json :: proc(d: ^Daemon, raw_json: string) {
+// Routes an incoming live message notification from `diri-whatsapp` into enabled WhatsApp sources,
+// preserving the originating MCP server ID so replies go out through the same account.
+events_ingest_whatsapp_json :: proc(d: ^Daemon, server_id, raw_json: string) {
 	eng := &d.events
+	slug, srv_name, _ := whatsapp_server_meta(server_id)
 	src_name := ""
-	for &s in eng.config.sources {
-		if s.enabled && s.kind == .WhatsApp && events_source_has_enabled_route(&eng.config, s.name) {
-			src_name = strings.clone(s.name, context.temp_allocator)
-			break
+	// First prefer a WhatsApp source explicitly bound to this MCP server (by api_url or name).
+	if len(server_id) > 0 {
+		for &s in eng.config.sources {
+			if !s.enabled || s.kind != .WhatsApp || !events_source_has_enabled_route(&eng.config, s.name) do continue
+			match_target := len(s.api_url) > 0 ? s.api_url : s.name
+			if match_target == server_id ||
+			   (len(slug) > 0 && strings.equal_fold(match_target, slug)) ||
+			   (len(srv_name) > 0 && strings.equal_fold(match_target, srv_name)) {
+				src_name = strings.clone(s.name, context.temp_allocator)
+				break
+			}
+		}
+	}
+	// Fall back to an unbound (wildcard) WhatsApp source.
+	if len(src_name) == 0 {
+		for &s in eng.config.sources {
+			if s.enabled && s.kind == .WhatsApp && len(s.api_url) == 0 && events_source_has_enabled_route(&eng.config, s.name) {
+				src_name = strings.clone(s.name, context.temp_allocator)
+				break
+			}
 		}
 	}
 	if len(src_name) == 0 do return
-	ev := events_normalize_payload(.WhatsApp, src_name, "", raw_json, events_now_ms(eng), context.allocator)
+	headers_flat := len(server_id) > 0 ? fmt.tprintf("x-diri-whatsapp-server:%s\n", server_id) : ""
+	ev := events_normalize_payload(.WhatsApp, src_name, headers_flat, raw_json, events_now_ms(eng), context.allocator)
 	_ = events_ingest_normalized(d, &ev)
 	normalized_event_destroy(&ev)
 }
@@ -2708,8 +2731,9 @@ events_build_outbound :: proc(
 		strings.write_byte(&body_sb, '}')
 
 	case .Whatsapp_Reply:
-		wa_id, ok_wa := whatsapp_find_paired_server_id()
-		if !ok_wa do return "", "", "", ""
+		hint := src != nil ? src.api_url : source_name
+		wa_id, ok_wa, wa_err := whatsapp_resolve_server_id(hint)
+		if !ok_wa do return "", "", wa_err, ""
 		url = "whatsapp"
 		extra = wa_id
 		strings.write_string(&body_sb, `{"name":"send_message","arguments":{"recipient":`)
@@ -2779,14 +2803,19 @@ events_execute_outbound_reply :: proc(
 ) -> (ok: bool, http_status: i32, resp_msg: string) {
 	url, auth, extra, body := events_build_outbound(d, source_name, action_kind, channel_or_url, thread_ts_or_ref, text)
 	if len(url) == 0 {
-		msg := action_kind == .Whatsapp_Reply ? "WhatsApp is not signed in. Open Settings > MCP servers to pair." : OUTBOUND_NO_URL
+		msg := OUTBOUND_NO_URL
+		if action_kind == .Whatsapp_Reply {
+			msg = len(extra) > 0 ? extra : "WhatsApp is not signed in. Open Settings > MCP servers to pair."
+		}
 		return false, -1, strings.clone(msg, allocator)
 	}
 	if action_kind == .Whatsapp_Reply {
 		resp, merr, detail := mcpx_up_request(mcpx_up_for(extra), "tools/call", body)
-		defer delete(resp)
+		defer delete(resp, runtime.heap_allocator())
 		if merr != .None do return false, -1, strings.clone(len(detail) > 0 ? detail : "WhatsApp reply failed.", allocator)
-		return true, 200, strings.clone(resp, allocator)
+		wa_ok, wa_msg := whatsapp_mcp_reply_ok(resp, allocator)
+		if !wa_ok do return false, 502, wa_msg
+		return true, 200, wa_msg
 	}
 	if d.events.mock_http_post != nil {
 		st, r := d.events.mock_http_post(url, auth, extra, body)
@@ -2815,6 +2844,18 @@ events_request_reply :: proc(
 		tainted = th.tainted
 		if len(eff_source) == 0 && len(th.taint_source) > 0 {
 			eff_source = th.taint_source
+		}
+		// Preserve the originating WhatsApp MCP server identity recorded in thread_key ("whatsapp:<server_id>:<chat_jid>").
+		if action_kind == .Whatsapp_Reply && strings.has_prefix(th.event_thread_key, "whatsapp:") {
+			rest := th.event_thread_key[len("whatsapp:"):]
+			if colon := strings.index_byte(rest, ':'); colon > 0 {
+				orig_srv := rest[:colon]
+				if len(source_name) == 0 {
+					eff_source = orig_srv
+				} else if sidx := events_find_source_by_name(&eng.config, source_name); sidx >= 0 && eng.config.sources[sidx].kind == .WhatsApp && len(eng.config.sources[sidx].api_url) == 0 {
+					eff_source = orig_srv
+				}
+			}
 		}
 		if len(th.event_route_id) > 0 {
 			if ridx := events_find_route_by_id(&eng.config, th.event_route_id); ridx >= 0 {

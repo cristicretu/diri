@@ -64,15 +64,28 @@ Mcpx_Preset :: struct {
 
 // Remote servers their makers run. OAuth ones register Diri on first sign-in unless they require a
 // pre-registered client (Slack does not expose RFC 7591 dynamic registration).
-MCPX_PRESETS := [?]Mcpx_Preset{
-	{key = "slack",    name = "Slack",    url = "https://mcp.slack.com/mcp",         auth = .OAuth, client_id = "1601185624273.8899143856786", callback_port = 3118},
-	{key = "whatsapp", name = "WhatsApp", auth = .Qr},
-	{key = "linear",   name = "Linear",   url = "https://mcp.linear.app/mcp",        auth = .OAuth},
-	{key = "notion",   name = "Notion",   url = "https://mcp.notion.com/mcp",        auth = .OAuth},
-	{key = "github",   name = "GitHub",   url = "https://api.githubcopilot.com/mcp/", auth = .Headers, header = "Authorization"},
-	{key = "sentry",   name = "Sentry",   url = "https://mcp.sentry.dev/mcp",        auth = .OAuth},
-	{key = "vercel",   name = "Vercel",   url = "https://mcp.vercel.com",            auth = .OAuth},
-	{key = "posthog",  name = "PostHog",  url = "https://mcp.posthog.com/mcp",       auth = .OAuth},
+// WhatsApp QR pairing relies on `diri_os_qr_modules`, which is currently implemented on macOS only.
+when ODIN_OS == .Darwin {
+	MCPX_PRESETS := [?]Mcpx_Preset{
+		{key = "slack",    name = "Slack",    url = "https://mcp.slack.com/mcp",         auth = .OAuth, client_id = "1601185624273.8899143856786", callback_port = 3118},
+		{key = "whatsapp", name = "WhatsApp", auth = .Qr},
+		{key = "linear",   name = "Linear",   url = "https://mcp.linear.app/mcp",        auth = .OAuth},
+		{key = "notion",   name = "Notion",   url = "https://mcp.notion.com/mcp",        auth = .OAuth},
+		{key = "github",   name = "GitHub",   url = "https://api.githubcopilot.com/mcp/", auth = .Headers, header = "Authorization"},
+		{key = "sentry",   name = "Sentry",   url = "https://mcp.sentry.dev/mcp",        auth = .OAuth},
+		{key = "vercel",   name = "Vercel",   url = "https://mcp.vercel.com",            auth = .OAuth},
+		{key = "posthog",  name = "PostHog",  url = "https://mcp.posthog.com/mcp",       auth = .OAuth},
+	}
+} else {
+	MCPX_PRESETS := [?]Mcpx_Preset{
+		{key = "slack",    name = "Slack",    url = "https://mcp.slack.com/mcp",         auth = .OAuth, client_id = "1601185624273.8899143856786", callback_port = 3118},
+		{key = "linear",   name = "Linear",   url = "https://mcp.linear.app/mcp",        auth = .OAuth},
+		{key = "notion",   name = "Notion",   url = "https://mcp.notion.com/mcp",        auth = .OAuth},
+		{key = "github",   name = "GitHub",   url = "https://api.githubcopilot.com/mcp/", auth = .Headers, header = "Authorization"},
+		{key = "sentry",   name = "Sentry",   url = "https://mcp.sentry.dev/mcp",        auth = .OAuth},
+		{key = "vercel",   name = "Vercel",   url = "https://mcp.vercel.com",            auth = .OAuth},
+		{key = "posthog",  name = "PostHog",  url = "https://mcp.posthog.com/mcp",       auth = .OAuth},
+	}
 }
 
 mcpx_preset :: proc(key: string) -> (Mcpx_Preset, bool) {

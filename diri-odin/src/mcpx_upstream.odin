@@ -262,7 +262,7 @@ mcpx_up_incoming :: proc(up: ^Mcpx_Up, msg: string, want: i64 = -1, reply_fn: pr
 		sync.mutex_unlock(&up.mu)
 		mcpx_changed()
 	} else if method == "notifications/diri/whatsapp_event" {
-		if p := mcpx_raw(obj, "params"); len(p) > 0 do whatsapp_enqueue_incoming_event(p)
+		if p := mcpx_raw(obj, "params"); len(p) > 0 do whatsapp_enqueue_incoming_event(up.id, p)
 	}
 	return false
 }

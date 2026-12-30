@@ -557,6 +557,7 @@ events_view_handle_click :: proc(
 		// Integrations first; the generic kinds under a quiet separator.
 		for k in Event_Source_Kind {
 			if k == .Slack && !HAS_SLACK do continue
+			if k == .WhatsApp && ODIN_OS != .Darwin do continue
 			ev_ui.menu.items[ev_ui.menu.count] = Events_Menu_Item{action = .Add_Preset, arg = int(k), sep_before = k == .Webhook}
 			ev_ui.menu.count += 1
 		}

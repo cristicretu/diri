@@ -408,26 +408,29 @@ wa_gate_finish :: proc(g: ^Wa_Send_Gate, allowed: bool, reason := "") {
 }
 
 @(private = "file")
-wa_send_preview :: proc(tool: string, args: json.Object) -> (recipient, action, preview: string) {
+wa_send_preview :: proc(tool: string, args: json.Object, resolved_recipient: string) -> (recipient, action, preview: string) {
+	recipient = resolved_recipient
 	switch tool {
 	case "send_file":
-		recipient = json_obj_str(args, "recipient")
+		if len(recipient) == 0 do recipient = json_obj_str(args, "recipient")
 		action = "file"
 		fp := json_obj_str(args, "file_path")
-		fname := json_obj_str(args, "filename")
-		if len(fname) == 0 {
-			if s := strings.last_index_any(fp, "/\\"); s >= 0 && s + 1 < len(fp) do fname = fp[s + 1:]
-			else do fname = fp
+		fname := strings.trim_space(json_obj_str(args, "filename"))
+		base := fp
+		if s := strings.last_index_any(fp, "/\\"); s >= 0 && s + 1 < len(fp) do base = fp[s + 1:]
+		file_label := fp
+		if len(fname) > 0 && fname != base && fname != fp {
+			file_label = fmt.tprintf("%s (as %s)", fp, fname)
 		}
 		cap := strings.trim_space(json_obj_str(args, "caption"))
-		preview = len(cap) > 0 ? fmt.tprintf("%s — %s", fname, cap) : fname
+		preview = len(cap) > 0 ? fmt.tprintf("%s — %s", file_label, cap) : file_label
 	case "send_reaction":
-		recipient = json_obj_str(args, "chat_jid")
+		if len(recipient) == 0 do recipient = json_obj_str(args, "chat_jid")
 		action = "reaction"
 		emoji := json_obj_str(args, "emoji")
 		preview = len(emoji) > 0 ? emoji : "(remove reaction)"
 	case:
-		recipient = json_obj_str(args, "recipient")
+		if len(recipient) == 0 do recipient = json_obj_str(args, "recipient")
 		action = "message"
 		preview = json_obj_str(args, "text")
 	}
@@ -435,20 +438,103 @@ wa_send_preview :: proc(tool: string, args: json.Object) -> (recipient, action, 
 	return
 }
 
+// Resolves a WhatsApp recipient name, phone number, or JID through the running helper so
+// ambiguous names fail before prompting and the user's approval is bound to an exact JID.
+whatsapp_resolve_send_recipient :: proc(
+	up: ^Mcpx_Up,
+	raw_recipient: string,
+	allocator := context.temp_allocator,
+) -> (jid, label, err_msg: string, ok: bool) {
+	raw := strings.trim_space(raw_recipient)
+	if len(raw) == 0 do return "", "", strings.clone("recipient is required", allocator), false
+
+	sb := strings.builder_make(context.temp_allocator)
+	strings.write_string(&sb, `{"recipient":`)
+	json_write_str(&sb, raw)
+	strings.write_byte(&sb, '}')
+	resp, merr, detail := mcpx_up_request(up, "diri/resolve_recipient", strings.to_string(sb), timeout_ms = 5000)
+	defer delete(resp, runtime.heap_allocator())
+	if merr != .None {
+		return "", "", strings.clone(len(detail) > 0 ? detail : "Could not reach WhatsApp helper to resolve recipient.", allocator), false
+	}
+
+	v, perr := json.parse(transmute([]u8)resp, parse_integers = true, allocator = context.temp_allocator)
+	ro, is_obj := v.(json.Object)
+	if perr != .None || !is_obj {
+		return "", "", strings.clone("Invalid recipient resolution response from WhatsApp helper.", allocator), false
+	}
+	if eo, has_err := ro["error"].(json.Object); has_err {
+		code := json_obj_int(eo, "code")
+		// Legacy / test helpers without diri/resolve_recipient still work if an explicit JID was passed.
+		if code == -32601 && strings.contains(raw, "@") {
+			return strings.clone(raw, allocator), strings.clone(raw, allocator), "", true
+		}
+		msg := json_obj_str(eo, "message", "Could not resolve WhatsApp recipient.")
+		return "", "", strings.clone(msg, allocator), false
+	}
+	res, has_res := ro["result"].(json.Object)
+	if !has_res {
+		return "", "", strings.clone("Could not resolve WhatsApp recipient.", allocator), false
+	}
+	resolved_jid := strings.trim_space(json_obj_str(res, "jid"))
+	if len(resolved_jid) == 0 {
+		return "", "", strings.clone("Could not resolve WhatsApp recipient.", allocator), false
+	}
+	display := strings.trim_space(json_obj_str(res, "display_name"))
+	lbl := (len(display) > 0 && display != resolved_jid) ? fmt.tprintf("%s (%s)", display, resolved_jid) : resolved_jid
+	return strings.clone(resolved_jid, allocator), strings.clone(lbl, allocator), "", true
+}
+
+@(private = "file")
+wa_rewrite_tool_params_recipient :: proc(tool: string, args: json.Object, rec_key, resolved_jid: string, allocator := context.temp_allocator) -> string {
+	sb := strings.builder_make(allocator)
+	strings.write_string(&sb, `{"name":`)
+	json_write_str(&sb, tool)
+	strings.write_string(&sb, `,"arguments":{`)
+	first := true
+	json_write_str(&sb, rec_key)
+	strings.write_byte(&sb, ':')
+	json_write_str(&sb, resolved_jid)
+	first = false
+	for k, _ in args {
+		if k == rec_key do continue
+		raw_val := mcpx_raw(args, k)
+		if len(raw_val) == 0 do continue
+		if !first do strings.write_byte(&sb, ',')
+		json_write_str(&sb, k)
+		strings.write_byte(&sb, ':')
+		strings.write_string(&sb, raw_val)
+		first = false
+	}
+	strings.write_string(&sb, "}}")
+	return strings.to_string(sb)
+}
+
 // Called from a gateway thread before forwarding a WhatsApp write tool upstream.
-// Returns (true, "") when permitted, or (false, reason) when denied.
-whatsapp_gate_tool_call :: proc(session, server_id, tool: string, args: json.Object) -> (allowed: bool, reason: string) {
-	if !whatsapp_is_send_tool(tool) do return true, ""
+// Resolves the recipient to an exact JID, prompts when required by session permission mode,
+// and returns rewritten `tools/call` params bound to that approved JID.
+whatsapp_gate_tool_call :: proc(
+	session, server_id, tool: string,
+	args: json.Object,
+	raw_params: string,
+) -> (allowed: bool, rewritten_params: string, reason: string) {
+	if !whatsapp_is_send_tool(tool) do return true, raw_params, ""
 	is_wa := false
 	sync.mutex_lock(&g_mcpx.mu)
 	if srv := mcpx_find(&g_mcpx.cfg, server_id); srv != nil && whatsapp_is_preset_server(srv) do is_wa = true
 	sync.mutex_unlock(&g_mcpx.mu)
-	if !is_wa do return true, ""
+	if !is_wa do return true, raw_params, ""
 
 	// Daemon loop must be running to inspect thread permission mode and prompt the user.
-	if g_mcpx.main_w <= 0 do return false, "Diri daemon is unavailable to verify WhatsApp send permission."
+	if g_mcpx.main_w <= 0 do return false, "", "Diri daemon is unavailable to verify WhatsApp send permission."
 
-	rec, act, prev := wa_send_preview(tool, args)
+	rec_key := tool == "send_reaction" ? "chat_jid" : "recipient"
+	raw_rec := json_obj_str(args, rec_key)
+	resolved_jid, resolved_label, resolve_err, ok_res := whatsapp_resolve_send_recipient(mcpx_up_for(server_id), raw_rec)
+	if !ok_res do return false, "", resolve_err
+
+	bound_params := wa_rewrite_tool_params_recipient(tool, args, rec_key, resolved_jid)
+	rec, act, prev := wa_send_preview(tool, args, resolved_label)
 	context.allocator = runtime.heap_allocator()
 	g := new(Wa_Send_Gate)
 	g.refs = 2 // gateway + daemon queue
@@ -473,7 +559,7 @@ whatsapp_gate_tool_call :: proc(session, server_id, tool: string, args: json.Obj
 	sync.mutex_unlock(&g.mu)
 	wa_gate_release(g)
 	if !ok && len(why) == 0 do why = "Cancelled by the user."
-	return ok, why
+	return ok, ok ? bound_params : "", why
 }
 
 // Effective permission decision for a session on the daemon thread.
@@ -493,16 +579,25 @@ whatsapp_session_needs_approval :: proc(d: ^Daemon, session: string) -> bool {
 // ── Incoming WhatsApp events queue (MCP reader thread → daemon loop) ─────────
 
 @(private = "file")
+Wa_Incoming_Event :: struct {
+	server_id: string,
+	raw_json:  string,
+}
+
+@(private = "file")
 g_wa_ev_mu: sync.Mutex
 @(private = "file")
-g_wa_ev_queue: [dynamic]string
+g_wa_ev_queue: [dynamic]Wa_Incoming_Event
 
-whatsapp_enqueue_incoming_event :: proc(params_json: string) {
+whatsapp_enqueue_incoming_event :: proc(server_id, params_json: string) {
 	if len(params_json) == 0 do return
 	context.allocator = runtime.heap_allocator()
 	sync.mutex_lock(&g_wa_ev_mu)
 	if len(g_wa_ev_queue) < 256 {
-		append(&g_wa_ev_queue, strings.clone(params_json))
+		append(&g_wa_ev_queue, Wa_Incoming_Event{
+			server_id = strings.clone(server_id),
+			raw_json  = strings.clone(params_json),
+		})
 	}
 	sync.mutex_unlock(&g_wa_ev_mu)
 	if g_mcpx.main_w > 0 do phone_wake_fd(g_mcpx.main_w)
@@ -538,11 +633,12 @@ whatsapp_daemon_tick :: proc(d: ^Daemon) {
 			sync.mutex_unlock(&g_wa_ev_mu)
 			break
 		}
-		raw := g_wa_ev_queue[0]
+		ev := g_wa_ev_queue[0]
 		ordered_remove(&g_wa_ev_queue, 0)
 		sync.mutex_unlock(&g_wa_ev_mu)
-		events_ingest_whatsapp_json(d, raw)
-		delete(raw)
+		events_ingest_whatsapp_json(d, ev.server_id, ev.raw_json)
+		delete(ev.server_id)
+		delete(ev.raw_json)
 	}
 }
 
@@ -557,8 +653,18 @@ whatsapp_set_events_listening :: proc(on: bool) {
 
 g_wa_events_listening: bool
 
-// Find the first enabled & paired WhatsApp MCP server id (used by Events).
-whatsapp_find_paired_server_id :: proc(allocator := context.temp_allocator) -> (string, bool) {
+// Look up slug and display name for a WhatsApp MCP server ID.
+whatsapp_server_meta :: proc(server_id: string, allocator := context.temp_allocator) -> (slug, name: string, ok: bool) {
+	if len(server_id) == 0 do return "", "", false
+	sync.mutex_guard(&g_mcpx.mu)
+	if srv := mcpx_find(&g_mcpx.cfg, server_id); srv != nil && whatsapp_is_preset_server(srv) {
+		return strings.clone(srv.slug, allocator), strings.clone(srv.name, allocator), true
+	}
+	return "", "", false
+}
+
+// List all enabled & paired WhatsApp MCP server IDs (used to keep every paired account listening for Events).
+whatsapp_list_paired_server_ids :: proc(allocator := context.temp_allocator) -> []string {
 	sync.mutex_lock(&g_mcpx.mu)
 	dir := strings.clone(g_mcpx.dir, context.temp_allocator)
 	ids := make([dynamic]string, 0, 4, context.temp_allocator)
@@ -568,8 +674,93 @@ whatsapp_find_paired_server_id :: proc(allocator := context.temp_allocator) -> (
 		}
 	}
 	sync.mutex_unlock(&g_mcpx.mu)
+	out := make([dynamic]string, 0, len(ids), allocator)
 	for id in ids {
-		if whatsapp_is_paired(dir, id) do return strings.clone(id, allocator), true
+		if whatsapp_is_paired(dir, id) do append(&out, strings.clone(id, allocator))
 	}
-	return "", false
+	return out[:]
+}
+
+// Find the first enabled & paired WhatsApp MCP server id (for status display).
+whatsapp_find_paired_server_id :: proc(allocator := context.temp_allocator) -> (string, bool) {
+	ids := whatsapp_list_paired_server_ids(context.temp_allocator)
+	if len(ids) == 0 do return "", false
+	return strings.clone(ids[0], allocator), true
+}
+
+// Resolve a WhatsApp MCP server ID for an outbound Events reply.
+// Matches an explicit server ID, slug, or display name first; fails closed if multiple accounts
+// are paired and the hint doesn't uniquely identify one.
+whatsapp_resolve_server_id :: proc(hint: string, allocator := context.temp_allocator) -> (id: string, ok: bool, err_msg: string) {
+	Wa_Entry :: struct {
+		id, slug, name: string,
+		enabled:        bool,
+	}
+	sync.mutex_lock(&g_mcpx.mu)
+	dir := strings.clone(g_mcpx.dir, context.temp_allocator)
+	entries := make([dynamic]Wa_Entry, 0, 4, context.temp_allocator)
+	for &srv in g_mcpx.cfg.servers {
+		if whatsapp_is_preset_server(&srv) {
+			append(&entries, Wa_Entry{
+				id      = strings.clone(srv.id, context.temp_allocator),
+				slug    = strings.clone(srv.slug, context.temp_allocator),
+				name    = strings.clone(srv.name, context.temp_allocator),
+				enabled = srv.enabled,
+			})
+		}
+	}
+	sync.mutex_unlock(&g_mcpx.mu)
+
+	h := strings.trim_space(hint)
+	if len(h) > 0 {
+		for e in entries {
+			if e.id == h || strings.equal_fold(e.slug, h) || strings.equal_fold(e.name, h) {
+				if e.enabled && whatsapp_is_paired(dir, e.id) {
+					return strings.clone(e.id, allocator), true, ""
+				}
+				return "", false, strings.clone("That WhatsApp account isn't signed in. Open Settings > MCP servers to pair.", allocator)
+			}
+		}
+	}
+
+	paired := make([dynamic]string, 0, len(entries), context.temp_allocator)
+	for e in entries {
+		if e.enabled && whatsapp_is_paired(dir, e.id) {
+			append(&paired, e.id)
+		}
+	}
+	if len(paired) == 0 {
+		return "", false, strings.clone("WhatsApp is not signed in. Open Settings > MCP servers to pair.", allocator)
+	}
+	if len(paired) == 1 {
+		return strings.clone(paired[0], allocator), true, ""
+	}
+	return "", false, strings.clone("Multiple WhatsApp accounts are paired. Specify the WhatsApp server ID or name as source_name.", allocator)
+}
+
+// Inspect a raw JSON-RPC response from `diri-whatsapp` tools/call and detect both JSON-RPC errors
+// and MCP tool-level `isError: true` failures.
+whatsapp_mcp_reply_ok :: proc(resp: string, allocator := context.temp_allocator) -> (ok: bool, msg: string) {
+	v, perr := json.parse(transmute([]u8)resp, parse_integers = true, allocator = context.temp_allocator)
+	ro, is_obj := v.(json.Object)
+	if perr != .None || !is_obj {
+		return false, strings.clone(len(resp) > 0 ? resp : "Invalid response from WhatsApp helper.", allocator)
+	}
+	if eo, has_err := ro["error"].(json.Object); has_err {
+		return false, strings.clone(json_obj_str(eo, "message", "WhatsApp reply failed."), allocator)
+	}
+	res, has_res := ro["result"].(json.Object)
+	if !has_res {
+		return false, strings.clone("Invalid response from WhatsApp helper.", allocator)
+	}
+	txt := ""
+	if arr, has_c := res["content"].(json.Array); has_c && len(arr) > 0 {
+		if first, is_o := arr[0].(json.Object); is_o {
+			txt = json_obj_str(first, "text")
+		}
+	}
+	if json_obj_bool(res, "isError") {
+		return false, strings.clone(len(txt) > 0 ? txt : "WhatsApp reply failed.", allocator)
+	}
+	return true, strings.clone(len(txt) > 0 ? txt : resp, allocator)
 }

@@ -39,7 +39,10 @@ events_outbound_start :: proc(d: ^Daemon, client_fd: i32, approval_id, source_na
 	if g_outbound == nil do g_outbound = make([dynamic]^Outbound_Job, 0, 4, h)
 	append(&g_outbound, j)
 	if len(url) == 0 {
-		msg := kind == .Whatsapp_Reply ? "WhatsApp is not signed in. Open Settings > MCP servers to pair." : OUTBOUND_NO_URL
+		msg := OUTBOUND_NO_URL
+		if kind == .Whatsapp_Reply {
+			msg = len(extra) > 0 ? extra : "WhatsApp is not signed in. Open Settings > MCP servers to pair."
+		}
 		j.resp, j.done = strings.clone(msg, h), true
 		return
 	}
@@ -50,13 +53,14 @@ events_outbound_start :: proc(d: ^Daemon, client_fd: i32, approval_id, source_na
 outbound_worker :: proc(j: ^Outbound_Job) {
 	if j.kind == .Whatsapp_Reply {
 		resp, merr, detail := mcpx_up_request(mcpx_up_for(j.extra), "tools/call", j.body)
-		defer delete(resp)
+		defer delete(resp, runtime.heap_allocator())
 		if merr != .None {
 			j.status = -1
 			j.resp = strings.clone(len(detail) > 0 ? detail : "WhatsApp reply failed.", runtime.heap_allocator())
 		} else {
-			j.status = 200
-			j.resp = strings.clone(resp, runtime.heap_allocator())
+			wa_ok, wa_msg := whatsapp_mcp_reply_ok(resp, runtime.heap_allocator())
+			j.status = wa_ok ? 200 : 502
+			j.resp = wa_msg
 		}
 		sync.atomic_store(&j.done, true)
 		return
@@ -79,10 +83,17 @@ outbound_post :: proc(url, auth, extra, body: string) -> (status: i32, resp: str
 	return status, string(buf[:n])
 }
 
-// Slack and Linear answer 200 to what they refuse, and say so inside.
+// Slack, Linear and WhatsApp can return transport 200 while refusing inside the payload.
 outbound_taken :: proc(kind: Outbound_Action, status: i32, resp: string) -> (taken: bool, why: string) {
 	if status == -4 do return false, OUTBOUND_UNSURE // timed out
 	if status < 200 || status >= 300 do return false, resp
+	if kind == .Whatsapp_Reply {
+		// outbound_worker already unwrapped JSON-RPC; if raw JSON-RPC is passed directly, validate it too.
+		if strings.contains(resp, `"jsonrpc"`) {
+			return whatsapp_mcp_reply_ok(resp, context.temp_allocator)
+		}
+		return true, resp
+	}
 	if kind != .Slack_Reply && kind != .Linear_Comment do return true, resp
 	val, err := json.parse(transmute([]u8)resp, allocator = context.temp_allocator)
 	root, is_obj := val.(json.Object)

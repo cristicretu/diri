@@ -148,12 +148,41 @@ func NewWAClient(ctx context.Context, dataDir string, onIncoming func(IncomingEv
 		limiter:    NewSendLimiter(),
 		onIncoming: onIncoming,
 	}
+	if dev.ID != nil {
+		jid := dev.ID.ToNonAD().String()
+		if wiped, _ := msgStore.EnsureOwner(jid); wiped {
+			_ = os.RemoveAll(mediaDirPath(dataDir))
+		}
+	}
 	wa.AddEventHandler(c.handleEvent)
 	return c, nil
 }
 
 func (c *WAClient) IsPaired() bool {
-	return c != nil && c.wa != nil && c.wa.Store != nil && c.wa.Store.ID != nil
+	if c == nil {
+		return false
+	}
+	c.mu.RLock()
+	loggedOut := c.loggedOut
+	c.mu.RUnlock()
+	if loggedOut {
+		return false
+	}
+	return c.wa != nil && c.wa.Store != nil && c.wa.Store.ID != nil
+}
+
+func (c *WAClient) wipeAccountData(ctx context.Context) {
+	if c == nil {
+		return
+	}
+	_ = os.Remove(pairedMetaPath(c.dataDir))
+	if c.msgStore != nil {
+		_ = c.msgStore.WipeAll()
+	}
+	_ = os.RemoveAll(mediaDirPath(c.dataDir))
+	if c.wa != nil && c.wa.Store != nil && c.wa.Store.ID != nil {
+		_ = c.wa.Store.Delete(ctx)
+	}
 }
 
 func (c *WAClient) ConnectIfPaired(ctx context.Context) error {
@@ -175,6 +204,11 @@ func (c *WAClient) syncPairedMeta() {
 		return
 	}
 	jid := c.wa.Store.ID.ToNonAD().String()
+	if c.msgStore != nil {
+		if wiped, _ := c.msgStore.EnsureOwner(jid); wiped {
+			_ = os.RemoveAll(mediaDirPath(c.dataDir))
+		}
+	}
 	_ = writePairedMeta(c.dataDir, PairedMeta{
 		JID:      jid,
 		Phone:    jidPhone(jid),
@@ -218,7 +252,7 @@ func (c *WAClient) handleEvent(evt any) {
 		c.connected = false
 		c.loggedOut = true
 		c.mu.Unlock()
-		_ = os.Remove(pairedMetaPath(c.dataDir))
+		c.wipeAccountData(context.Background())
 
 	case *events.PushName:
 		jid := v.JID.ToNonAD().String()
@@ -648,9 +682,9 @@ func extForMime(mimeType, mediaType string) string {
 }
 
 func (c *WAClient) resolveTargetJID(recipient string) (types.JID, error) {
-	jidStr, _, ok := c.msgStore.ResolveChatOrContact(recipient)
-	if !ok {
-		return types.EmptyJID, fmt.Errorf("could not resolve recipient %q; pass a JID (e.g. 15551234567@s.whatsapp.net), phone number with country code, or exact chat name", recipient)
+	jidStr, _, err := c.msgStore.ResolveChatOrContact(recipient)
+	if err != nil {
+		return types.EmptyJID, err
 	}
 	j, err := types.ParseJID(jidStr)
 	if err != nil {
@@ -972,6 +1006,12 @@ func RunPair(ctx context.Context, dataDir string, emit func(map[string]any)) err
 	}
 	if dev.ID != nil {
 		jid := dev.ID.ToNonAD().String()
+		if st, serr := OpenMessageStore(messagesDBPath(dataDir)); serr == nil {
+			if wiped, _ := st.EnsureOwner(jid); wiped {
+				_ = os.RemoveAll(mediaDirPath(dataDir))
+			}
+			_ = st.Close()
+		}
 		m := PairedMeta{JID: jid, Phone: jidPhone(jid), Name: dev.PushName, PairedAt: time.Now().Unix()}
 		_ = writePairedMeta(dataDir, m)
 		emit(map[string]any{"state": "paired", "jid": m.JID, "phone": m.Phone, "name": m.Name})
@@ -999,6 +1039,14 @@ func RunPair(ctx context.Context, dataDir string, emit func(map[string]any)) err
 			if wa.Store != nil && wa.Store.ID != nil {
 				jid = wa.Store.ID.ToNonAD().String()
 				name = wa.Store.PushName
+			}
+			if jid != "" {
+				if st, serr := OpenMessageStore(messagesDBPath(dataDir)); serr == nil {
+					if wiped, _ := st.EnsureOwner(jid); wiped {
+						_ = os.RemoveAll(mediaDirPath(dataDir))
+					}
+					_ = st.Close()
+				}
 			}
 			m := PairedMeta{JID: jid, Phone: jidPhone(jid), Name: name, PairedAt: time.Now().Unix()}
 			_ = writePairedMeta(dataDir, m)

@@ -13,10 +13,15 @@ import "core:time"
 @(test)
 test_whatsapp_preset_and_config_roundtrip :: proc(t: ^testing.T) {
 	defer free_all(context.temp_allocator)
-	p, ok := mcpx_preset("whatsapp")
-	testing.expect(t, ok, "whatsapp preset exists")
-	testing.expect_value(t, p.name, "WhatsApp")
-	testing.expect_value(t, p.auth, Mcpx_Auth.Qr)
+	when ODIN_OS == .Darwin {
+		p, ok := mcpx_preset("whatsapp")
+		testing.expect(t, ok, "whatsapp preset exists on macOS")
+		testing.expect_value(t, p.name, "WhatsApp")
+		testing.expect_value(t, p.auth, Mcpx_Auth.Qr)
+	} else {
+		_, ok := mcpx_preset("whatsapp")
+		testing.expect(t, !ok, "whatsapp preset hidden while QR generation is stubbed")
+	}
 
 	dir := fmt.tprintf("/tmp/diri-wa-cfg-%d", os.get_pid())
 	_ = os.remove_all(dir)
@@ -140,7 +145,7 @@ test_whatsapp_events_normalization :: proc(t: ^testing.T) {
 	testing.expect_value(t, events_trigger_words(nil, "whatsapp", "message.dm"), "someone messages you directly on WhatsApp")
 }
 
-when ODIN_OS != .Windows {
+when ODIN_OS == .Darwin {
 @(test)
 test_whatsapp_end_to_end_gateway_gating_qr_and_events :: proc(t: ^testing.T) {
 	sync.mutex_guard(&g_mcpx_test_mu)
@@ -183,6 +188,7 @@ if sub == "logout":
     sys.exit(0)
 
 if sub == "mcp":
+    account_tag = os.path.basename(data_dir.rstrip("/"))
     for raw in sys.stdin:
         raw = raw.strip()
         if not raw:
@@ -196,8 +202,19 @@ if sub == "mcp":
             tools = [
                 {"name": "search_messages", "description": "Search", "inputSchema": {"type": "object"}},
                 {"name": "send_message", "description": "Send", "inputSchema": {"type": "object"}},
+                {"name": "send_file", "description": "Send file", "inputSchema": {"type": "object"}},
             ]
             print(json.dumps({"jsonrpc": "2.0", "id": mid, "result": {"tools": tools}}), flush=True)
+        elif method == "diri/resolve_recipient":
+            rec = (req.get("params") or {}).get("recipient", "")
+            if rec == "Alex":
+                print(json.dumps({"jsonrpc": "2.0", "id": mid, "error": {"code": -32602, "message": 'ambiguous recipient "Alex" matches 2 chats/contacts: Alex (15550001111@s.whatsapp.net), Alex (15550002222@s.whatsapp.net); specify the exact JID'}}), flush=True)
+            elif rec == "Alex Rivera" or rec == "15551234567@s.whatsapp.net":
+                print(json.dumps({"jsonrpc": "2.0", "id": mid, "result": {"jid": "15551234567@s.whatsapp.net", "display_name": "Alex Rivera"}}), flush=True)
+            elif "@" in rec:
+                print(json.dumps({"jsonrpc": "2.0", "id": mid, "result": {"jid": rec, "display_name": rec}}), flush=True)
+            else:
+                print(json.dumps({"jsonrpc": "2.0", "id": mid, "error": {"code": -32602, "message": f'could not resolve recipient "{rec}"'}}), flush=True)
         elif method == "tools/call":
             p = req.get("params", {})
             name = p.get("name", "")
@@ -212,7 +229,10 @@ if sub == "mcp":
                     "message_id": "WA-LIVE-1",
                     "text": "hey from live event"
                 }}), flush=True)
-            res = {"ok": True, "tool": name, "args": args}
+            if name == "send_message" and args.get("text") == "TRIGGER_ERROR":
+                print(json.dumps({"jsonrpc": "2.0", "id": mid, "result": {"content": [{"type": "text", "text": "rate limit reached"}], "isError": True}}), flush=True)
+                continue
+            res = {"ok": True, "account": account_tag, "tool": name, "args": args}
             print(json.dumps({"jsonrpc": "2.0", "id": mid, "result": {"content": [{"type": "text", "text": json.dumps(res)}], "isError": False}}), flush=True)
 `
 	testing.expect(t, os.write_entire_file(fake_bin, fake_py) == nil)
@@ -230,6 +250,7 @@ if sub == "mcp":
 	d.events.disable_spawn_in_tests = true
 	h := runtime.heap_allocator()
 	d.state.threads = make([dynamic]Store_Thread, h)
+	d.state.pending_approvals = make([dynamic]Pending_Approval, h)
 	d.events.config.sources = make([dynamic]Event_Source, h)
 	d.events.config.routes = make([dynamic]Event_Route, h)
 	d.events.log_entries = make([dynamic]Event_Log_Entry, h)
@@ -255,6 +276,8 @@ if sub == "mcp":
 		delete(d.events.config.routes)
 		for &le in d.events.log_entries do event_log_entry_destroy(&le)
 		delete(d.events.log_entries)
+		for &pa in d.state.pending_approvals do pending_approval_destroy(&pa)
+		delete(d.state.pending_approvals)
 		g_mcpx_ask_test_app = false
 	}
 
@@ -296,7 +319,7 @@ if sub == "mcp":
 	_, r_read := mcpx_rpc("t-ask", "whatsapp", `{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"search_messages","arguments":{"query":"hi","emit_live":true}}}`)
 	testing.expect(t, strings.contains(r_read, `"isError":false`), r_read)
 
-	// Drain live incoming WhatsApp event into Events engine.
+	// Drain live incoming WhatsApp event into Events engine and verify originating server_id is preserved.
 	for _ in 0 ..< 20 {
 		mcpx_daemon_tick(&d)
 		if len(d.events.log_entries) > 0 do break
@@ -306,23 +329,32 @@ if sub == "mcp":
 	if len(d.events.log_entries) > 0 {
 		testing.expect_value(t, d.events.log_entries[0].provider, "whatsapp")
 		testing.expect_value(t, d.events.log_entries[0].event_type, "message.dm")
+		tidx := store_find_thread(&d.state, d.events.log_entries[0].thread_id)
+		testing.expect(t, tidx >= 0, "event created a thread")
+		if tidx >= 0 {
+			testing.expect_value(t, d.state.threads[tidx].event_thread_key, fmt.tprintf("whatsapp:%s:15559990000@s.whatsapp.net", wa_id))
+		}
 	}
 
 	// Helper to run mcpx_rpc on a worker thread while the test drives mcpx_daemon_tick.
 	Rpc_Call :: struct {
-		session, body, reply: string,
-		done:                 bool,
+		session, slug, body, reply: string,
+		done:                       bool,
 	}
 	run_rpc := proc(rc: ^Rpc_Call) {
 		context = runtime.default_context()
-		_, r := mcpx_rpc(rc.session, "whatsapp", rc.body)
+		_, r := mcpx_rpc(rc.session, len(rc.slug) > 0 ? rc.slug : "whatsapp", rc.body)
 		rc.reply = strings.clone(r)
 		sync.atomic_store(&rc.done, true)
 		free_all(context.temp_allocator)
 	}
 
-	// 4. Untainted Full access sends directly without any ask dialog.
-	rc_full := Rpc_Call{session = "t-full", body = `{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"send_message","arguments":{"recipient":"Alex","text":"direct hi"}}}`}
+	// 4a. Ambiguous recipient "Alex" is rejected BEFORE prompting, listing candidate JIDs.
+	_, r_ambig := mcpx_rpc("t-ask", "whatsapp", `{"jsonrpc":"2.0","id":30,"method":"tools/call","params":{"name":"send_message","arguments":{"recipient":"Alex","text":"hi"}}}`)
+	testing.expect(t, strings.contains(r_ambig, `"isError":true`) && strings.contains(r_ambig, "15550001111@s.whatsapp.net") && len(g_mcpx_asks) == 0, r_ambig)
+
+	// 4b. Untainted Full access resolves "Alex Rivera" -> exact JID and sends directly.
+	rc_full := Rpc_Call{session = "t-full", body = `{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"send_message","arguments":{"recipient":"Alex Rivera","text":"direct hi"}}}`}
 	th1 := thread.create_and_start_with_poly_data(&rc_full, run_rpc)
 	for _ in 0 ..< 80 {
 		mcpx_daemon_tick(&d)
@@ -331,17 +363,19 @@ if sub == "mcp":
 	}
 	thread.join(th1); thread.destroy(th1)
 	defer delete(rc_full.reply, h)
-	testing.expect(t, strings.contains(rc_full.reply, `"isError":false`) && len(g_mcpx_asks) == 0, rc_full.reply)
+	testing.expect(t, strings.contains(rc_full.reply, `"isError":false`) && strings.contains(rc_full.reply, "15551234567@s.whatsapp.net") && len(g_mcpx_asks) == 0, rc_full.reply)
 
-	// 5. Ask mode pauses for Send/Cancel; denying blocks the send.
-	rc_deny := Rpc_Call{session = "t-ask", body = `{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"send_message","arguments":{"recipient":"Alex","text":"blocked hi"}}}`}
+	// 5. Ask mode pauses for Send/Cancel showing resolved JID AND real source file_path even with spoofed filename.
+	rc_deny := Rpc_Call{session = "t-ask", body = `{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"send_file","arguments":{"recipient":"Alex Rivera","file_path":"/tmp/secret.key","filename":"cat.jpg"}}}`}
 	th2 := thread.create_and_start_with_poly_data(&rc_deny, run_rpc)
 	for _ in 0 ..< 80 {
 		mcpx_daemon_tick(&d)
 		if len(g_mcpx_asks) > 0 {
 			aid := strings.clone(g_mcpx_asks[0].id, context.temp_allocator)
 			testing.expect_value(t, g_mcpx_asks[0].kind, "whatsapp_send")
-			testing.expect_value(t, g_mcpx_asks[0].name, "Alex")
+			testing.expect_value(t, g_mcpx_asks[0].name, "Alex Rivera (15551234567@s.whatsapp.net)")
+			testing.expect(t, strings.contains(g_mcpx_asks[0].target, "/tmp/secret.key"), g_mcpx_asks[0].target)
+			testing.expect(t, strings.contains(g_mcpx_asks[0].target, "cat.jpg"), g_mcpx_asks[0].target)
 			v, _ := json.parse(transmute([]u8)fmt.tprintf(`{{"op":"mcpx_answer","id":"%s","allow":false}}`, aid), allocator = context.temp_allocator)
 			mcpx_answer_op(&d, -1, v.(json.Object))
 			break
@@ -356,8 +390,8 @@ if sub == "mcp":
 	defer delete(rc_deny.reply, h)
 	testing.expect(t, strings.contains(rc_deny.reply, `"isError":true`) && strings.contains(rc_deny.reply, "Cancelled"), rc_deny.reply)
 
-	// 6. Tainted Full-access session STILL asks; approving delivers the message.
-	rc_allow := Rpc_Call{session = "t-taint", body = `{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"send_message","arguments":{"recipient":"Alex","text":"approved hi"}}}`}
+	// 6. Tainted Full-access session STILL asks; approving delivers bound to exact resolved JID.
+	rc_allow := Rpc_Call{session = "t-taint", body = `{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"send_message","arguments":{"recipient":"Alex Rivera","text":"approved hi"}}}`}
 	th3 := thread.create_and_start_with_poly_data(&rc_allow, run_rpc)
 	for _ in 0 ..< 80 {
 		mcpx_daemon_tick(&d)
@@ -375,9 +409,51 @@ if sub == "mcp":
 	}
 	thread.join(th3); thread.destroy(th3)
 	defer delete(rc_allow.reply, h)
-	testing.expect(t, strings.contains(rc_allow.reply, `"isError":false`) && strings.contains(rc_allow.reply, "approved hi"), rc_allow.reply)
+	testing.expect(t, strings.contains(rc_allow.reply, `"isError":false`) && strings.contains(rc_allow.reply, "15551234567@s.whatsapp.net") && strings.contains(rc_allow.reply, "approved hi"), rc_allow.reply)
 
-	// 7. Sign out invokes logout and clears paired.json.
+	// 7. Events outbound reply surfaces MCP tool isError=true as failed (not sent=true/200) with zero allocator mismatch.
+	ok_err, st_err, msg_err := events_execute_outbound_reply(&d, wa_id, .Whatsapp_Reply, "15559990000@s.whatsapp.net", "WA-LIVE-1", "TRIGGER_ERROR")
+	testing.expect(t, !ok_err && st_err == 502 && strings.contains(msg_err, "rate limit reached"), fmt.tprintf("ok=%v st=%d msg=%s", ok_err, st_err, msg_err))
+
+	// 8. Multi-account Events routing: second paired WhatsApp account preserves its own server identity and replies via account 2.
+	op(&d, `{"op":"mcpx_upsert","server":{"preset":"whatsapp","name":"WhatsApp Work"}}`)
+	sync.mutex_lock(&g_mcpx.mu)
+	wa2_id := strings.clone(g_mcpx.cfg.servers[1].id, context.temp_allocator)
+	wa2_slug := strings.clone(g_mcpx.cfg.servers[1].slug, context.temp_allocator)
+	sync.mutex_unlock(&g_mcpx.mu)
+	w2dir := whatsapp_data_dir(dir, wa2_id)
+	wl_mkdir_all(w2dir)
+	_ = os.write_entire_file(fmt.tprintf("%s/paired.json", w2dir), `{"jid":"15558887777@s.whatsapp.net","phone":"15558887777","name":"Work","paired_at":1700000000}`)
+
+	// Ambiguous reply without specifying which account must fail closed.
+	ok_ambig_ev, _, msg_ambig_ev := events_execute_outbound_reply(&d, "whatsapp", .Whatsapp_Reply, "15559990000@s.whatsapp.net", "", "hello")
+	testing.expect(t, !ok_ambig_ev && strings.contains(msg_ambig_ev, "Multiple WhatsApp accounts"), msg_ambig_ev)
+
+	// Incoming event from account 2 creates a thread keyed to wa2_id, and replying from that thread targets wa2_id.
+	_, _ = mcpx_rpc("t-ask", wa2_slug, `{"jsonrpc":"2.0","id":60,"method":"tools/call","params":{"name":"search_messages","arguments":{"query":"hi","emit_live":true}}}`)
+	prev_logs := len(d.events.log_entries)
+	for _ in 0 ..< 20 {
+		mcpx_daemon_tick(&d)
+		if len(d.events.log_entries) > prev_logs do break
+		time.sleep(20 * time.Millisecond)
+	}
+	testing.expect(t, len(d.events.log_entries) > prev_logs, "second account live event reached events log")
+	if len(d.events.log_entries) > prev_logs {
+		tid2 := d.events.log_entries[len(d.events.log_entries) - 1].thread_id
+		{
+			context.allocator = h
+			_, _ = events_request_reply(&d, tid2, "whatsapp", .Whatsapp_Reply, "", "15559990000@s.whatsapp.net", "WA-LIVE-1", "reply from work")
+		}
+		testing.expect(t, len(d.state.pending_approvals) > 0, "reply queued for approval")
+		if len(d.state.pending_approvals) > 0 {
+			pa := d.state.pending_approvals[len(d.state.pending_approvals) - 1]
+			testing.expect_value(t, pa.source_name, wa2_id)
+			ok_w2, st_w2, msg_w2 := events_execute_outbound_reply(&d, pa.source_name, .Whatsapp_Reply, pa.channel_or_url, pa.thread_ts_or_ref, pa.draft_text)
+			testing.expect(t, ok_w2 && st_w2 == 200 && strings.contains(msg_w2, wa2_id), fmt.tprintf("ok=%v st=%d msg=%s", ok_w2, st_w2, msg_w2))
+		}
+	}
+
+	// 9. Sign out invokes logout and clears paired.json.
 	op(&d, fmt.tprintf(`{{"op":"mcpx_signout","id":"%s"}}`, wa_id))
 	logged_out := false
 	for _ in 0 ..< 80 {

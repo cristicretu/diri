@@ -99,6 +99,11 @@ func (s *MessageStore) Close() error {
 
 func (s *MessageStore) migrate() error {
 	schema := `
+CREATE TABLE IF NOT EXISTS meta (
+	key TEXT PRIMARY KEY,
+	value TEXT NOT NULL DEFAULT ''
+);
+
 CREATE TABLE IF NOT EXISTS chats (
 	jid TEXT PRIMARY KEY,
 	name TEXT NOT NULL DEFAULT '',
@@ -163,6 +168,70 @@ CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5(
 		s.hasFTS = true
 	}
 	return nil
+}
+
+func (s *MessageStore) GetMeta(key string) string {
+	if s == nil || s.db == nil {
+		return ""
+	}
+	var val string
+	if err := s.db.QueryRow(`SELECT value FROM meta WHERE key = ?`, key).Scan(&val); err != nil {
+		return ""
+	}
+	return val
+}
+
+func (s *MessageStore) SetMeta(key, value string) error {
+	if s == nil || s.db == nil {
+		return nil
+	}
+	_, err := s.db.Exec(`INSERT INTO meta(key, value) VALUES(?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value`, key, value)
+	return err
+}
+
+// WipeAll removes all cached conversations, messages, contacts, search entries, and metadata,
+// then vacuums the SQLite file so removed content does not remain on disk.
+func (s *MessageStore) WipeAll() error {
+	if s == nil || s.db == nil {
+		return nil
+	}
+	stmts := []string{
+		`DELETE FROM messages`,
+		`DELETE FROM chats`,
+		`DELETE FROM contacts`,
+		`DELETE FROM meta`,
+	}
+	if s.hasFTS {
+		stmts = append(stmts, `DELETE FROM messages_fts`)
+	}
+	for _, q := range stmts {
+		if _, err := s.db.Exec(q); err != nil {
+			return err
+		}
+	}
+	_, _ = s.db.Exec(`VACUUM`)
+	return nil
+}
+
+// EnsureOwner ensures the local cache belongs to ownerJID; if a different account previously
+// owned this database, all cached rows are wiped first.
+func (s *MessageStore) EnsureOwner(ownerJID string) (wiped bool, err error) {
+	if s == nil || s.db == nil || strings.TrimSpace(ownerJID) == "" {
+		return false, nil
+	}
+	prev := s.GetMeta("owner_jid")
+	if prev != "" && prev != ownerJID {
+		if err := s.WipeAll(); err != nil {
+			return false, err
+		}
+		wiped = true
+	}
+	if prev != ownerJID {
+		if err := s.SetMeta("owner_jid", ownerJID); err != nil {
+			return wiped, err
+		}
+	}
+	return wiped, nil
 }
 
 func (s *MessageStore) UpsertChat(jid, name string, isGroup bool, lastTime int64, unreadDelta int) error {
@@ -378,41 +447,116 @@ func (s *MessageStore) SearchContacts(query string, limit int) ([]Contact, error
 	return out, rows.Err()
 }
 
-func (s *MessageStore) ResolveChatOrContact(input string) (jid string, displayName string, found bool) {
+func looksLikePhoneInput(raw string) bool {
+	digits := 0
+	for _, r := range raw {
+		switch {
+		case r >= '0' && r <= '9':
+			digits++
+		case r == '+' || r == '-' || r == '(' || r == ')' || r == ' ' || r == '.' || r == '\t':
+		default:
+			return false
+		}
+	}
+	return digits >= 7
+}
+
+func (s *MessageStore) ResolveChatOrContact(input string) (jid string, displayName string, err error) {
 	raw := strings.TrimSpace(input)
 	if raw == "" {
-		return "", "", false
+		return "", "", fmt.Errorf("recipient is required")
 	}
 	if strings.Contains(raw, "@") {
-		return raw, s.ContactDisplayName(raw), true
+		return raw, s.ContactDisplayName(raw), nil
 	}
-	// Strip formatting if it looks like a phone number.
-	digits := cleanPhone(raw)
-	if len(digits) >= 7 {
+	if looksLikePhoneInput(raw) {
+		digits := cleanPhone(raw)
 		cand := digits + "@s.whatsapp.net"
-		return cand, s.ContactDisplayName(cand), true
+		return cand, s.ContactDisplayName(cand), nil
 	}
-	// Try exact/prefix match on chats or contacts by name.
-	var matchedJID, matchedName string
-	err := s.db.QueryRow(`
+
+	type candidate struct {
+		jid  string
+		name string
+	}
+	seen := make(map[string]candidate)
+	addCandidate := func(j, name string) {
+		if j == "" {
+			return
+		}
+		if cur, ok := seen[j]; ok {
+			if cur.name == "" || cur.name == j {
+				if name != "" {
+					seen[j] = candidate{jid: j, name: name}
+				}
+			}
+			return
+		}
+		if name == "" {
+			name = s.ContactDisplayName(j)
+		}
+		seen[j] = candidate{jid: j, name: name}
+	}
+
+	if rows, qerr := s.db.Query(`
 		SELECT c.jid, COALESCE(NULLIF(c.name,''), c.jid)
 		FROM chats c
 		WHERE LOWER(c.name) = LOWER(?)
-		ORDER BY c.last_message_time DESC LIMIT 1
-	`, raw).Scan(&matchedJID, &matchedName)
-	if err == nil && matchedJID != "" {
-		return matchedJID, matchedName, true
+		ORDER BY c.jid ASC
+	`, raw); qerr == nil {
+		for rows.Next() {
+			var j, n string
+			if rows.Scan(&j, &n) == nil {
+				addCandidate(j, n)
+			}
+		}
+		_ = rows.Close()
 	}
-	err = s.db.QueryRow(`
-		SELECT jid, COALESCE(NULLIF(full_name,''), NULLIF(push_name,''), jid)
+
+	if rows, qerr := s.db.Query(`
+		SELECT jid, COALESCE(NULLIF(full_name,''), NULLIF(business_name,''), NULLIF(push_name,''), jid)
 		FROM contacts
-		WHERE LOWER(full_name) = LOWER(?) OR LOWER(push_name) = LOWER(?)
-		LIMIT 1
-	`, raw, raw).Scan(&matchedJID, &matchedName)
-	if err == nil && matchedJID != "" {
-		return matchedJID, matchedName, true
+		WHERE LOWER(full_name) = LOWER(?) OR LOWER(push_name) = LOWER(?) OR LOWER(business_name) = LOWER(?)
+		ORDER BY jid ASC
+	`, raw, raw, raw); qerr == nil {
+		for rows.Next() {
+			var j, n string
+			if rows.Scan(&j, &n) == nil {
+				addCandidate(j, n)
+			}
+		}
+		_ = rows.Close()
 	}
-	return "", "", false
+
+	if len(seen) == 0 {
+		return "", "", fmt.Errorf("could not resolve recipient %q; pass a JID (e.g. 15551234567@s.whatsapp.net), phone number with country code, or exact chat name", raw)
+	}
+	if len(seen) == 1 {
+		for _, c := range seen {
+			return c.jid, c.name, nil
+		}
+	}
+
+	// Deterministic sorted candidate list for disambiguation.
+	jids := make([]string, 0, len(seen))
+	for j := range seen {
+		jids = append(jids, j)
+	}
+	for i := 1; i < len(jids); i++ {
+		for k := i; k > 0 && jids[k] < jids[k-1]; k-- {
+			jids[k], jids[k-1] = jids[k-1], jids[k]
+		}
+	}
+	parts := make([]string, 0, len(jids))
+	for _, j := range jids {
+		c := seen[j]
+		if c.name != "" && c.name != c.jid {
+			parts = append(parts, fmt.Sprintf("%s (%s)", c.name, c.jid))
+		} else {
+			parts = append(parts, c.jid)
+		}
+	}
+	return "", "", fmt.Errorf("ambiguous recipient %q matches %d chats/contacts: %s; specify the exact JID", raw, len(jids), strings.Join(parts, ", "))
 }
 
 func scanMessage(scanner interface{ Scan(...any) error }) (Message, error) {

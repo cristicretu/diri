@@ -34,13 +34,15 @@ func (l *SendLimiter) Allow(chatJID string) error {
 	defer l.mu.Unlock()
 
 	now := l.nowFn()
-	if !l.lastSend.IsZero() && l.minInterval > 0 {
-		if wait := l.minInterval - now.Sub(l.lastSend); wait > 0 {
-			l.mu.Unlock()
-			time.Sleep(wait)
-			l.mu.Lock()
-			now = l.nowFn()
+	for !l.lastSend.IsZero() && l.minInterval > 0 {
+		wait := l.minInterval - now.Sub(l.lastSend)
+		if wait <= 0 {
+			break
 		}
+		l.mu.Unlock()
+		time.Sleep(wait)
+		l.mu.Lock()
+		now = l.nowFn()
 	}
 
 	cutoff := now.Add(-time.Minute)

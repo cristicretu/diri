@@ -795,7 +795,11 @@ test_mcpx_ask_words :: proc(t: ^testing.T) {
 	want := [?]string{"needs sign-in", "not connected yet (connects when first used)", "error: Couldn't reach mcp.sentry.dev.", "off"}
 	for w, i in want do testing.expect_value(t, json_obj_str(servers[i].(json.Object), "status"), w)
 	testing.expect(t, !strings.contains(out, "sekrit"), out)
-	testing.expect(t, strings.contains(out, `"presets":["slack","whatsapp","linear","notion","github","sentry","vercel","posthog"]`), out)
+	when ODIN_OS == .Darwin {
+		testing.expect(t, strings.contains(out, `"presets":["slack","whatsapp","linear","notion","github","sentry","vercel","posthog"]`), out)
+	} else {
+		testing.expect(t, strings.contains(out, `"presets":["slack","linear","notion","github","sentry","vercel","posthog"]`), out)
+	}
 	// The tool catalog is valid JSON with the MCP tools.
 	cat := mcp_build_tools_list_json(context.temp_allocator)
 	cv, cerr := json.parse(transmute([]u8)cat, allocator = context.temp_allocator)

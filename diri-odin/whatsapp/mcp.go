@@ -61,6 +61,7 @@ func (s *MCPServer) EmitIncomingEvent(ev IncomingEvent) {
 func (s *MCPServer) Serve(ctx context.Context, in io.Reader) error {
 	sc := bufio.NewScanner(in)
 	sc.Buffer(make([]byte, 64*1024), 16*1024*1024)
+	var wg sync.WaitGroup
 	for sc.Scan() {
 		line := sc.Bytes()
 		if len(line) == 0 {
@@ -76,8 +77,13 @@ func (s *MCPServer) Serve(ctx context.Context, in io.Reader) error {
 		if len(req.ID) == 0 || string(req.ID) == "null" {
 			continue // notification
 		}
-		go s.handleRequest(ctx, req)
+		wg.Add(1)
+		go func(r rpcRequest) {
+			defer wg.Done()
+			s.handleRequest(ctx, r)
+		}(req)
 	}
+	wg.Wait()
 	return sc.Err()
 }
 
@@ -106,6 +112,27 @@ func (s *MCPServer) handleRequest(ctx context.Context, req rpcRequest) {
 		})
 	case "ping":
 		s.sendResult(req.ID, map[string]any{})
+	case "diri/resolve_recipient":
+		var p struct {
+			Recipient string `json:"recipient"`
+		}
+		if err := json.Unmarshal(req.Params, &p); err != nil {
+			s.sendError(req.ID, -32602, "invalid params")
+			return
+		}
+		if s.client == nil || !s.client.IsPaired() || s.client.msgStore == nil {
+			s.sendError(req.ID, -32001, "WhatsApp is not signed in. Open Diri → Settings → MCP servers and scan the QR code.")
+			return
+		}
+		jid, display, err := s.client.msgStore.ResolveChatOrContact(p.Recipient)
+		if err != nil {
+			s.sendError(req.ID, -32602, err.Error())
+			return
+		}
+		s.sendResult(req.ID, map[string]any{
+			"jid":          jid,
+			"display_name": display,
+		})
 	case "tools/list":
 		s.sendResult(req.ID, map[string]any{"tools": whatsappTools()})
 	case "tools/call":
@@ -221,9 +248,9 @@ func (s *MCPServer) callTool(ctx context.Context, name string, args map[string]a
 		return map[string]any{"chats": chats, "count": len(chats)}, nil
 
 	case "get_chat":
-		jid := strArg(args, "jid")
-		if resolved, _, ok := s.client.msgStore.ResolveChatOrContact(jid); ok {
-			jid = resolved
+		jid, _, err := s.client.msgStore.ResolveChatOrContact(strArg(args, "jid"))
+		if err != nil {
+			return nil, err
 		}
 		chat, err := s.client.msgStore.GetChat(jid)
 		if err != nil {
@@ -241,9 +268,11 @@ func (s *MCPServer) callTool(ctx context.Context, name string, args map[string]a
 	case "list_messages":
 		chatJID := strArg(args, "chat_jid")
 		if chatJID != "" {
-			if resolved, _, ok := s.client.msgStore.ResolveChatOrContact(chatJID); ok {
-				chatJID = resolved
+			resolved, _, err := s.client.msgStore.ResolveChatOrContact(chatJID)
+			if err != nil {
+				return nil, err
 			}
+			chatJID = resolved
 		}
 		msgs, err := s.client.msgStore.ListMessages(
 			chatJID,
@@ -261,9 +290,11 @@ func (s *MCPServer) callTool(ctx context.Context, name string, args map[string]a
 	case "search_messages":
 		chatJID := strArg(args, "chat_jid")
 		if chatJID != "" {
-			if resolved, _, ok := s.client.msgStore.ResolveChatOrContact(chatJID); ok {
-				chatJID = resolved
+			resolved, _, err := s.client.msgStore.ResolveChatOrContact(chatJID)
+			if err != nil {
+				return nil, err
 			}
+			chatJID = resolved
 		}
 		msgs, err := s.client.msgStore.SearchMessages(
 			strArg(args, "query"),
@@ -280,9 +311,9 @@ func (s *MCPServer) callTool(ctx context.Context, name string, args map[string]a
 		return map[string]any{"messages": msgs, "count": len(msgs)}, nil
 
 	case "get_message_context":
-		chatJID := strArg(args, "chat_jid")
-		if resolved, _, ok := s.client.msgStore.ResolveChatOrContact(chatJID); ok {
-			chatJID = resolved
+		chatJID, _, err := s.client.msgStore.ResolveChatOrContact(strArg(args, "chat_jid"))
+		if err != nil {
+			return nil, err
 		}
 		before, target, after, err := s.client.msgStore.GetMessageContext(
 			chatJID,
@@ -296,9 +327,9 @@ func (s *MCPServer) callTool(ctx context.Context, name string, args map[string]a
 		return map[string]any{"before": before, "message": target, "after": after}, nil
 
 	case "download_media":
-		chatJID := strArg(args, "chat_jid")
-		if resolved, _, ok := s.client.msgStore.ResolveChatOrContact(chatJID); ok {
-			chatJID = resolved
+		chatJID, _, err := s.client.msgStore.ResolveChatOrContact(strArg(args, "chat_jid"))
+		if err != nil {
+			return nil, err
 		}
 		return s.client.DownloadMedia(ctx, chatJID, strArg(args, "message_id"))
 

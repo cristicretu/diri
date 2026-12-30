@@ -28,10 +28,10 @@ if [[ "${host_os}" == "Darwin" ]]; then
     else
         lipo -create "${slices[@]}" -output ../build/whatsapp/diri-whatsapp
     fi
-    chmod 700 ../build/whatsapp/diri-whatsapp
+    chmod 755 ../build/whatsapp/diri-whatsapp
 else
     CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o ../build/whatsapp/diri-whatsapp .
-    chmod 700 ../build/whatsapp/diri-whatsapp
+    chmod 755 ../build/whatsapp/diri-whatsapp
 fi
 
 size=$(du -h ../build/whatsapp/diri-whatsapp | awk '{print $1}')
