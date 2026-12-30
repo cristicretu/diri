@@ -44,6 +44,8 @@ events_outbound_start :: proc(d: ^Daemon, client_fd: i32, approval_id, source_na
 			msg = len(extra) > 0 ? extra : "WhatsApp is not signed in. Open Settings > MCP servers to pair."
 		} else if kind == .Imessage_Reply {
 			msg = len(extra) > 0 ? extra : "Add iMessage in Settings > MCP servers first."
+		} else if kind == .Telegram_Reply {
+			msg = len(extra) > 0 ? extra : "Telegram is not signed in. Open Settings > MCP servers to pair."
 		}
 		j.resp, j.done = strings.clone(msg, h), true
 		return
@@ -81,6 +83,20 @@ outbound_worker :: proc(j: ^Outbound_Job) {
 		sync.atomic_store(&j.done, true)
 		return
 	}
+	if j.kind == .Telegram_Reply {
+		resp, merr, detail := mcpx_up_request(mcpx_up_for(j.extra), "tools/call", j.body)
+		defer delete(resp, runtime.heap_allocator())
+		if merr != .None {
+			j.status = -1
+			j.resp = strings.clone(len(detail) > 0 ? detail : "Telegram reply failed.", runtime.heap_allocator())
+		} else {
+			tg_ok, tg_msg := telegram_mcp_reply_ok(resp, runtime.heap_allocator())
+			j.status = tg_ok ? 200 : 502
+			j.resp = tg_msg
+		}
+		sync.atomic_store(&j.done, true)
+		return
+	}
 	st, r := outbound_post(j.url, j.auth, j.extra, j.body)
 	j.status, j.resp = st, strings.clone(r, runtime.heap_allocator())
 	sync.atomic_store(&j.done, true)
@@ -113,6 +129,12 @@ outbound_taken :: proc(kind: Outbound_Action, status: i32, resp: string) -> (tak
 	if kind == .Imessage_Reply {
 		if strings.contains(resp, `"jsonrpc"`) {
 			return imessage_mcp_reply_ok(resp, context.temp_allocator)
+		}
+		return true, resp
+	}
+	if kind == .Telegram_Reply {
+		if strings.contains(resp, `"jsonrpc"`) {
+			return telegram_mcp_reply_ok(resp, context.temp_allocator)
 		}
 		return true, resp
 	}

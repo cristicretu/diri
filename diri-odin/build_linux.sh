@@ -55,6 +55,7 @@ odin build src "$opt" "${debug[@]}" "$release" -define:DIRI_BUILD_TAG="$tag" -de
 if [[ "$release" == *true ]]; then scripts/linux_symbols.sh "$out/diri-odin"; fi
 if command -v go >/dev/null 2>&1; then
     whatsapp/build.sh
+    telegram/build.sh
 fi
 ls -l "$out/diri-odin"
 

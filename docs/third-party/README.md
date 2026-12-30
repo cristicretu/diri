@@ -9,7 +9,7 @@ their own terms.
 - `Apache-2.0.txt` covers Apache-2.0 dependencies and the herdr-adapted rules listed in `NOTICE`.
 - `distortion-waves.txt` and `fluid-functionalism.txt` cover the MIT-licensed designs Diri Odin ports.
 - `quickjs-ng.txt` covers QuickJS-NG, vendored in `diri-odin/src/vendor/quickjs/` for plugin tabs.
-- `MPL-2.0.txt` and `modernc-sqlite-BSD-3-Clause.txt` cover the Go dependencies bundled in Diri Odin's local `diri-whatsapp` helper.
+- `MPL-2.0.txt`, `gotd-td-MIT.txt`, and `modernc-sqlite-BSD-3-Clause.txt` cover the Go dependencies bundled in Diri Odin's local `diri-whatsapp` and `diri-telegram` helpers.
 
 [`scripts/license-policy.json`](../../scripts/license-policy.json) records the
 reviewed npm packages. The [license check](../../scripts/check-licenses.py) fails when

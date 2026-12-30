@@ -76,13 +76,13 @@ Mcpx_Up :: struct {
 	err:        string,
 	next_id:    i64,
 	pending:    [dynamic]^Mcpx_Wait,
-	pid:        int,
-	proc_h:     os.Process,
-	in_f:                 ^os.File, // stdin of a local server; its stdout belongs to the reader thread
-	last_used:            i64, // ms
-	busy:                 int,
-	last_session:         string, // heap: most recent caller session id (for elicitation UI)
-	imessage_emit_events: bool,   // stdio iMessage helper was spawned with --emit-events
+	pid:          int,
+	proc_h:       os.Process,
+	in_f:         ^os.File, // stdin of a local server; its stdout belongs to the reader thread
+	emit_events:  bool,     // local helper was spawned with live event emission enabled
+	last_used:    i64,      // ms
+	busy:         int,
+	last_session: string, // heap: most recent caller session id (for elicitation UI)
 }
 
 // ── Messages ─────────────────────────────────────────────────────────────────
@@ -163,7 +163,13 @@ mcpx_up_status :: proc(up: ^Mcpx_Up) -> (st: Mcpx_Status, err: string, tools: in
 mcpx_up_imessage_emit_events :: proc(up: ^Mcpx_Up) -> bool {
 	if up == nil do return false
 	sync.mutex_guard(&up.mu)
-	return up.imessage_emit_events
+	return up.emit_events
+}
+
+mcpx_up_stdio_emit_events :: proc(up: ^Mcpx_Up) -> (running: bool, emit_events: bool) {
+	if up == nil do return false, false
+	sync.mutex_guard(&up.mu)
+	return up.kind == .Stdio && up.pid > 0, up.emit_events
 }
 
 // Forgets the connection: the next request starts a new one. A local server is stopped.
@@ -172,8 +178,8 @@ mcpx_up_reset :: proc(up: ^Mcpx_Up, keep_status := false) {
 	sync.mutex_lock(&up.mu)
 	up.gen += 1
 	up.ready = false
-	up.imessage_emit_events = false
 	up.kind = .Unknown
+	up.emit_events = false
 	replace_str(&up.session, "")
 	replace_str(&up.sse_post, "")
 	up.sse_stop = true
@@ -273,6 +279,8 @@ mcpx_up_incoming :: proc(up: ^Mcpx_Up, msg: string, want: i64 = -1, reply_fn: pr
 		if p := mcpx_raw(obj, "params"); len(p) > 0 do whatsapp_enqueue_incoming_event(up.id, p)
 	} else if method == "notifications/diri/imessage_event" {
 		if p := mcpx_raw(obj, "params"); len(p) > 0 do imessage_enqueue_incoming_event(up.id, p)
+	} else if method == "notifications/diri/telegram_event" {
+		if p := mcpx_raw(obj, "params"); len(p) > 0 do telegram_enqueue_incoming_event(up.id, p)
 	}
 	return false
 }
@@ -775,7 +783,7 @@ stdio_start :: proc(up: ^Mcpx_Up, srv: ^Mcpx_Server) -> (Mcpx_Err, string) {
 	cur_path := os.get_env("PATH", context.temp_allocator)
 	enriched_path := cur_path
 	cmd := make([dynamic]string, 0, len(srv.args) + 4, context.temp_allocator)
-	im_emit_events := false
+	emit_events := false
 	if whatsapp_is_preset_server(srv) {
 		sync.mutex_lock(&g_mcpx.mu)
 		base_dir := strings.clone(g_mcpx.dir, context.temp_allocator)
@@ -785,13 +793,26 @@ stdio_start :: proc(up: ^Mcpx_Up, srv: ^Mcpx_Server) -> (Mcpx_Err, string) {
 		}
 		bin, ok := whatsapp_helper_path(context.temp_allocator)
 		if !ok do return .Connect, "WhatsApp helper binary is not installed in this build."
+		emit_events = true
 		append(&cmd, bin, "mcp", "--data-dir", whatsapp_data_dir(base_dir, srv.id, context.temp_allocator), "--events")
 	} else if imessage_is_preset_server(srv) {
 		bin, ok := imessage_helper_path(context.temp_allocator)
 		if !ok do return .Connect, "iMessage helper binary is not installed in this build."
 		append(&cmd, bin, "mcp")
-		im_emit_events = imessage_has_active_events()
-		if im_emit_events do append(&cmd, "--emit-events")
+		emit_events = imessage_has_active_events()
+		if emit_events do append(&cmd, "--emit-events")
+	} else if telegram_is_preset_server(srv) {
+		sync.mutex_lock(&g_mcpx.mu)
+		base_dir := strings.clone(g_mcpx.dir, context.temp_allocator)
+		sync.mutex_unlock(&g_mcpx.mu)
+		if !telegram_is_paired(base_dir, srv.id) {
+			return .Sign_In, "Scan the QR code in Settings > MCP servers."
+		}
+		bin, ok := telegram_helper_path(context.temp_allocator)
+		if !ok do return .Connect, "Telegram helper binary is not installed in this build."
+		emit_events = telegram_has_active_events()
+		append(&cmd, bin, "mcp", "--data-dir", telegram_data_dir(base_dir, srv.id, context.temp_allocator))
+		if emit_events do append(&cmd, "--emit-events")
 	} else {
 		resolved_cmd: string
 		resolved_cmd, enriched_path = mcpx_stdio_path_and_cmd(srv.command, home, cur_path)
@@ -811,9 +832,11 @@ stdio_start :: proc(up: ^Mcpx_Up, srv: ^Mcpx_Server) -> (Mcpx_Err, string) {
 	extra := mcpx_server_env(srv.id)
 	extra_has_path := false
 	for x in extra do if x.key == "PATH" do extra_has_path = true
+	is_tg := telegram_is_preset_server(srv)
 	for e in env {
 		skip := false
 		if !extra_has_path && strings.has_prefix(e, "PATH=") do skip = true
+		if is_tg && (strings.has_prefix(e, "DIRI_TELEGRAM_API_ID=") || strings.has_prefix(e, "DIRI_TELEGRAM_API_HASH=")) do skip = true
 		for x in extra do if strings.has_prefix(e, x.key) && len(e) > len(x.key) && e[len(x.key)] == '=' do skip = true
 		// Diri's own: a server started for everyone isn't any one session's.
 		for k in ([]string{"DIRI_SESSION_ID", "DIRIJOR_SESSION_ID", "DIRI_MCP_TOKEN"}) do if strings.has_prefix(e, k) && len(e) > len(k) && e[len(k)] == '=' do skip = true
@@ -821,6 +844,12 @@ stdio_start :: proc(up: ^Mcpx_Up, srv: ^Mcpx_Server) -> (Mcpx_Err, string) {
 	}
 	if !extra_has_path && len(enriched_path) > 0 do append(&full, fmt.tprintf("PATH=%s", enriched_path))
 	for x in extra do append(&full, fmt.tprintf("%s=%s", x.key, x.value))
+	if is_tg {
+		if api_id, api_hash, has_creds := telegram_server_credentials(srv.id, context.temp_allocator); has_creds {
+			append(&full, fmt.tprintf("DIRI_TELEGRAM_API_ID=%s", api_id))
+			append(&full, fmt.tprintf("DIRI_TELEGRAM_API_HASH=%s", api_hash))
+		}
+	}
 	p, err := proc_start(os.Process_Desc{command = cmd[:], env = full[:], stdin = in_r, stdout = out_w, working_dir = home}, own_group = true)
 	os.close(in_r)
 	os.close(out_w)
@@ -834,7 +863,7 @@ stdio_start :: proc(up: ^Mcpx_Up, srv: ^Mcpx_Server) -> (Mcpx_Err, string) {
 	up.pid = p.pid
 	up.proc_h = p
 	up.in_f = in_w
-	up.imessage_emit_events = im_emit_events
+	up.emit_events = emit_events
 	gen := up.gen
 	sync.mutex_unlock(&up.mu)
 	rd := new(Stdio_Reader)
@@ -881,6 +910,9 @@ mcpx_up_stop_idle :: proc(up: ^Mcpx_Up, now: i64) -> i64 {
 	}
 	if imessage_has_active_events() {
 		if srv, ok := mcpx_server_snapshot(up.id); ok && imessage_is_preset_server(&srv) do return MCPX_IDLE_MS
+	}
+	if telegram_has_active_events() {
+		if srv, ok := mcpx_server_snapshot(up.id); ok && telegram_is_preset_server(&srv) do return MCPX_IDLE_MS
 	}
 	if due > 0 do return due
 	mcpx_up_reset(up)

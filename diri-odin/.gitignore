@@ -2,6 +2,7 @@ build/
 cua/build/
 whatsapp/build/
 imessage/build/
+telegram/build/
 src/platform_macos.a
 src/platform_linux.a
 src/platform_windows.lib
