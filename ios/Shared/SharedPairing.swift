@@ -47,6 +47,14 @@ final class SharedKeychain: SecretStore, Sendable {
         return item as? Data
     }
 
+    func holds(_ account: String) -> Bool? {
+        switch SecItemCopyMatching(base(account) as CFDictionary, nil) {
+        case errSecSuccess: true
+        case errSecInteractionNotAllowed: nil
+        default: false
+        }
+    }
+
     @discardableResult
     func write(_ account: String, _ data: Data?) -> Bool {
         // Without a group it would land in the app's own, for nobody.

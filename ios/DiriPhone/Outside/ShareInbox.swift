@@ -34,6 +34,9 @@ final class ShareInbox {
     @ObservationIgnored private let box: ShareBox?
     @ObservationIgnored private let chats: ChatRegistry
     @ObservationIgnored private var sending: Task<Void, Never>?
+    /// Between two tries, cut short when there may be something new.
+    @ObservationIgnored private var pause: Task<Void, Never>?
+    @ObservationIgnored private var wait: Duration = .zero
     @ObservationIgnored var retry: Duration = .seconds(2)
 
     init(box: ShareBox? = ShareBox.shared, chats: ChatRegistry = .shared) {
@@ -45,13 +48,9 @@ final class ShareInbox {
     func look(_ model: AppModel) {
         guard let box else { return }
         box.sweep()
-        for var item in box.items() where item.isDraft && !item.text.isEmpty {
-            guard let chat = item.chat, model.gatewayIDs.contains(item.gateway) else { continue }
-            chats.store(for: chat, model: model).addShared(item.text, gateway: item.gateway)
-            item.text = ""
-            settle(item)
-        }
         read()
+        wait = retry
+        pause?.cancel()
         guard sending == nil else { return }
         sending = Task { [weak self, weak model] in
             await self?.send(model)
@@ -119,14 +118,15 @@ final class ShareInbox {
 
     private func send(_ model: AppModel?) async {
         guard let box, let model else { return }
-        var wait = retry
-        while !Task.isCancelled {
-            let items = box.items().filter { !$0.isDraft && model.gatewayIDs.contains($0.gateway) }
+        while true {
+            let items = box.items().filter { model.gatewayIDs.contains($0.gateway) && (!$0.isDraft || $0.chat != nil) }
             var left = false
             for item in items where await !deliver(item, box, model) { left = true }
             guard left else { return }
-            try? await Task.sleep(for: wait)
+            let pause = Task { [wait] in _ = try? await Task.sleep(for: wait) }
             wait = min(wait * 2, .seconds(15))
+            self.pause = pause
+            await pause.value
         }
     }
 
@@ -148,6 +148,15 @@ final class ShareInbox {
             var moved = item
             moved.chat = nil
             keep(moved, because: "The chat you shared this to was closed.")
+            return true
+        }
+        if item.isDraft {
+            guard !item.text.isEmpty else { return true }
+            var left = item
+            chats.store(for: chat, model: model).addShared(item.text, gateway: item.gateway)
+            left.text = ""
+            settle(left)
+            read()
             return true
         }
         do {
