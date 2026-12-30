@@ -346,6 +346,38 @@ extension DiriClient {
         var statusCode: Int
         var contentRange: String?
         var totalSize: Int64?
+        var version: String?
+    }
+
+    /// Which writing of a file an answer holds. An older Mac sends no
+    /// ETag, and there its size has to do.
+    private nonisolated static func fileVersion(_ http: HTTPURLResponse) -> String? {
+        http.value(forHTTPHeaderField: "ETag") ?? http.value(forHTTPHeaderField: "X-Diri-File-Size")
+    }
+
+    /// Whether the Mac now has another file at `route` than the one of `version`.
+    /// No answer within `limit` counts as no, so what the phone has still opens offline.
+    func fileChanged(route: String, since version: String?, limit: Duration = .seconds(4)) async -> Bool {
+        // One byte, not HEAD: the Mac refuses HEAD for a file over 8 MB.
+        guard var req = try? request(route) else { return false }
+        req.setValue("bytes=0-0", forHTTPHeaderField: "Range")
+        let probe = req
+        let session = session
+        let now = await withTaskGroup(of: String?.self) { group in
+            group.addTask {
+                guard let (_, response) = try? await session.data(for: probe),
+                      let http = response as? HTTPURLResponse, (200 ... 299).contains(http.statusCode) else { return nil }
+                return Self.fileVersion(http)
+            }
+            group.addTask {
+                try? await Task.sleep(for: limit)
+                return nil
+            }
+            let first = await group.next() ?? nil
+            group.cancelAll()
+            return first
+        }
+        return now != nil && now != version
     }
 
     /// Reads a file (or byte range) from a session or direct gateway path (e.g. `/api/session/.../attachment/...`).
@@ -361,12 +393,13 @@ extension DiriClient {
         let mime = http.value(forHTTPHeaderField: "Content-Type") ?? "application/octet-stream"
         let contentRange = http.value(forHTTPHeaderField: "Content-Range")
         let total = http.value(forHTTPHeaderField: "X-Diri-File-Size").flatMap(Int64.init)
-        return RawFileResponse(data: data, mime: mime, statusCode: http.statusCode, contentRange: contentRange, totalSize: total)
+        return RawFileResponse(data: data, mime: mime, statusCode: http.statusCode, contentRange: contentRange, totalSize: total,
+                               version: Self.fileVersion(http))
     }
 
     /// Downloads a potentially large file (such as an MP4 recording) straight to a local temporary file
     /// without buffering the entire payload in memory.
-    func downloadFileToDisk(route: String, suggestedExtension ext: String) async throws -> URL {
+    func downloadFileToDisk(route: String, suggestedExtension ext: String) async throws -> (url: URL, version: String?) {
         var req = try request(route)
         req.timeoutInterval = 180
         let (tempURL, response) = try await session.download(for: req)
@@ -386,7 +419,7 @@ extension DiriClient {
         let dest = cacheDir.appendingPathComponent(filename)
         try? FileManager.default.removeItem(at: dest)
         try FileManager.default.moveItem(at: tempURL, to: dest)
-        return dest
+        return (dest, Self.fileVersion(http))
     }
 
     private func parseErrorMessage(_ data: Data) -> String {
