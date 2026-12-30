@@ -151,7 +151,7 @@ if start("windows-working", "left", "dark"): # an agent that thinks: only its ma
     print("working: %.2f s of processor in 5 s" % used)
     shot("windows-working"); time.sleep(0.3); shot("windows-working-later")
     check("the working marks move", open(os.path.join(out, "windows-working.png"), "rb").read() != open(os.path.join(out, "windows-working-later.png"), "rb").read())
-    check("a working agent costs little", used <= 2.5); stop() # software drawing: 6.1 s when the whole window was drawn again
+    check("a working agent costs little", used <= 3.5); stop() # software drawing: 6.1 s when the whole window was drawn again; 0.6 to 3.1 s otherwise, by the machine
 if start("windows-use", "left", "dark"):
     x, y, a, b = seen_rect(win)
     time.sleep(12); was = cpu(); time.sleep(5); used = cpu() - was
