@@ -296,6 +296,28 @@ final class ReliabilityTests: XCTestCase {
         XCTAssertEqual(FakeMac.hits(send), 1)
     }
 
+    /// Each letter writes its own chat's words beside the others', as one JSON.
+    func testALetterLeavesTheOtherChatsWordsAlone() async throws {
+        let (model, saved) = try await chat()
+        let first = ChatStore(sessionID: "s_a", model: model, saved: saved), second = ChatStore(sessionID: "s_b", model: model, saved: saved)
+        first.draft = "say \"hi\"\n\\ and 👋"
+        for words in ["o", "on", "one"] { second.draft = words }
+        let all = ChatStore.Unsent.all(saved)
+        XCTAssertEqual(all.mapValues(\.draft), ["s_a": "say \"hi\"\n\\ and 👋", "s_b": "one"])
+        // Changed by something else in between: a name JSON must escape, and one too old to keep.
+        ChatStore.Unsent.write(["s \"c\"": .init(draft: "there"), "s_old": .init(draft: "gone", at: .now - 31 * 24 * 3600)], saved)
+        second.draft = "two"
+        XCTAssertEqual(ChatStore.Unsent.all(saved).mapValues(\.draft), ["s \"c\"": "there", "s_b": "two"], "wrote what it had before")
+        let raw = try XCTUnwrap(saved.data(forKey: ChatStore.Unsent.key))
+        XCTAssertEqual(try JSONDecoder().decode([String: ChatStore.Unsent].self, from: raw).count, 2, "the old one is written again")
+        // The same words in another place are another place's.
+        let other = try XCTUnwrap(UserDefaults(suiteName: "unsent-\(UUID().uuidString)"))
+        ChatStore(sessionID: "s_a", model: model, saved: other).draft = "elsewhere"
+        XCTAssertEqual(ChatStore.Unsent.all(other).mapValues(\.draft), ["s_a": "elsewhere"])
+        second.draft = ""
+        XCTAssertEqual(ChatStore.Unsent.all(saved).mapValues(\.draft), ["s \"c\"": "there"])
+    }
+
     func testUnpairingForgetsWhatWasTyped() async throws {
         let (model, saved) = try await chat()
         ChatStore(sessionID: "s_a", model: model, saved: saved).draft = "private"

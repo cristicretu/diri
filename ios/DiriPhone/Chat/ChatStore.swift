@@ -48,7 +48,10 @@ final class ChatStore {
     private(set) var features: Set<String> = []
     private(set) var hasEarlier = false
     private var loadingEarlier = false
-    var draft = "" { didSet { if draft != oldValue { keep() } } }
+    var draft = "" { didSet { if draft != oldValue { written = draft; keep() } } }
+    /// The draft, for a page that shows more than it and must not be laid out
+    /// again for each letter.
+    @ObservationIgnored private(set) var written = ""
     /// What the draft quotes, above its words.
     var quotes: [ChatQuote] = [] { didSet { if quotes != oldValue { keep() } } }
     /// Comments on the session's changes. They go with the next message, after its words.
@@ -88,6 +91,7 @@ final class ChatStore {
                 Self.returned($1.words, $1.comments, to: $0)
             }
             (quotes, draft, comments) = (written.quotes, written.words, written.comments)
+            self.written = draft
             gateway = kept.gateway
             outbox = kept.outbox
             for index in outbox.indices where outbox[index].state == .sending { outbox[index].state = .waiting }
@@ -114,24 +118,53 @@ final class ChatStore {
 
         static func all(_ saved: UserDefaults) -> [String: Unsent] {
             let all = saved.data(forKey: key).flatMap { try? JSONDecoder().decode([String: Unsent].self, from: $0) } ?? [:]
-            return all.filter { $0.value.at > .now - 30 * 24 * 3600 }
+            return all.filter { isRecent($0.value.at) }
         }
 
         static func write(_ all: [String: Unsent], _ saved: UserDefaults) {
             saved.set(all.isEmpty ? nil : try? JSONEncoder().encode(all), forKey: key)
         }
+
+        /// Each chat's part of what is written, and the whole it makes.
+        private struct Parts {
+            var whole = Data()
+            var each: [String: (at: Date, json: Data)] = [:]
+        }
+        @MainActor private static var parts = Parts()
+
+        /// Keeps one chat's, or nothing of it. This runs on every letter, so the
+        /// other chats' parts are read again only when they are not what was
+        /// last written here.
+        @MainActor static func keep(_ kept: Unsent?, of sessionID: String, _ saved: UserDefaults) {
+            var parts = parts
+            if (saved.data(forKey: key) ?? Data()) != parts.whole {
+                parts.each = all(saved).compactMapValues { one in (try? JSONEncoder().encode(one)).map { (one.at, $0) } }
+            }
+            let json = kept.flatMap { try? JSONEncoder().encode($0) }
+            parts.each[sessionID] = json.map { (kept!.at, $0) }
+            parts.each = parts.each.filter { isRecent($0.value.at) }
+            parts.whole = Data()
+            for (id, part) in parts.each {
+                guard let name = try? JSONEncoder().encode(id) else { continue }
+                parts.whole += Data((parts.whole.isEmpty ? "{" : ",").utf8) + name + Data(":".utf8) + part.json
+            }
+            if !parts.whole.isEmpty { parts.whole += Data("}".utf8) }
+            saved.set(parts.whole.isEmpty ? nil : parts.whole, forKey: key)
+            Self.parts = parts
+        }
+
+        private static func isRecent(_ at: Date) -> Bool { at > .now - 30 * 24 * 3600 }
     }
 
     private func keep() {
         guard !gone else { return }
-        var all = Unsent.all(saved)
         let left = outbox.filter { $0.state != .sent }
         gateway = model.gateway(of: sessionID) ?? gateway
         let side = side.kept
-        all[sessionID] = draft.isEmpty && quotes.isEmpty && comments.isEmpty && held.isEmpty && left.isEmpty && side == nil ? nil
+        let kept = draft.isEmpty && quotes.isEmpty && comments.isEmpty && held.isEmpty && left.isEmpty && side == nil ? nil
             : Unsent(draft: draft, quotes: quotes.isEmpty ? nil : quotes, comments: comments.isEmpty ? nil : comments,
                      held: held, outbox: left, gateway: gateway, side: side)
-        Unsent.write(all, saved)
+        Unsent.keep(kept, of: sessionID, saved)
     }
 
     private static func joined(_ first: String, _ second: String) -> String {

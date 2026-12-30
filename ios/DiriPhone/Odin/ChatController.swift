@@ -12,7 +12,7 @@ final class ChatController: UIViewController, UIScrollViewDelegate {
     private let sessionID: String
     private let model: AppModel
     private let store: ChatStore
-    private let follower = Follower()
+    private let follower = Follower(), words = Follower()
     private let scroll = UIScrollView(), column = UIView()
     private let dock = UIView(), fade = FadeView(), jump = OdinButton(.arrowDown, 16, label: "Latest")
     private let findBar = ChatFindBar()
@@ -150,6 +150,11 @@ final class ChatController: UIViewController, UIScrollViewDelegate {
         center.addObserver(self, selector: #selector(wentAway), name: UIApplication.didEnterBackgroundNotification, object: nil)
         center.addObserver(self, selector: #selector(cameBack), name: UIApplication.willEnterForegroundNotification, object: nil)
         follower.follow { [weak self] in self?.sync() }
+        // Apart from the rest: a letter changes the draft, and nothing else here.
+        words.follow { [weak self] in
+            _ = self?.store.draft
+            self?.showWords()
+        }
     }
 
     override func viewWillAppear(_ animated: Bool) {
@@ -341,8 +346,7 @@ final class ChatController: UIViewController, UIScrollViewDelegate {
         if features.contains("chatModel"), models == nil { loadModels() }
         composer.placeholder = session?.approval != nil ? "Reply to deny with a note"
             : session?.ask?.isTerminalMenu == false ? "Type your own answer..." : "Message..."
-        let text = asking?.progress.holds == true ? asking?.progress.box : nil
-        if composer.text != text ?? store.draft { composer.text = text ?? store.draft }
+        showWords()
         composer.quotes = quotes
         composer.comments = comments
         asking?.quotes = quotes
@@ -356,6 +360,12 @@ final class ChatController: UIViewController, UIScrollViewDelegate {
     /// The composer goes over all of its buttons for each of these.
     private func tell(_ what: ReferenceWritableKeyPath<ComposerView, Bool>, _ now: Bool) {
         if composer[keyPath: what] != now { composer[keyPath: what] = now }
+    }
+
+    /// The field shows the draft, or the answer being written to the card.
+    private func showWords() {
+        let text = asking?.progress.holds == true ? asking?.progress.box : nil
+        if composer.text != text ?? store.written { composer.text = text ?? store.written }
     }
 
     private var watching: Bool {

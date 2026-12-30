@@ -91,6 +91,8 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
     /// Read from their Markdown once: the box is measured on every key.
     private var quotePreviews: [UUID: String] = [:]
     private var lastHeight: CGFloat = 0
+    /// How tall the words are at one width, until they change.
+    private var measured: (width: CGFloat, height: CGFloat)?
 
     init(kind: Kind) {
         self.kind = kind
@@ -114,6 +116,8 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
         // word being composed, close the picker, and could be sent unaccepted.
         field.inlinePredictionType = .no
         field.delegate = self
+        // Whoever changes the words: a key, a paste, dictation or this phone's own code.
+        NotificationCenter.default.addObserver(self, selector: #selector(wordsChanged), name: NSTextStorage.didProcessEditingNotification, object: field.textStorage)
         field.onReturn = { [weak self] mode in
             self?.submit(mode)
         }
@@ -390,7 +394,23 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
         if abs(height - lastHeight) > 0.5, bounds.width > 0 { onResize() }
     }
 
+    @objc private func wordsChanged() { measured = nil }
+
+    override func traitCollectionDidChange(_ previous: UITraitCollection?) {
+        super.traitCollectionDidChange(previous)
+        measured = nil
+    }
+
+    /// Asked several times for each letter, and measuring lays the text out
+    /// for another height and back.
     private func textHeight(_ width: CGFloat) -> CGFloat {
+        if let measured, measured.width == width { return measured.height }
+        let height = measureText(width)
+        measured = (width, height)
+        return height
+    }
+
+    private func measureText(_ width: CGFloat) -> CGFloat {
         let fit = field.sizeThatFits(CGSize(width: width - Odin.pt(36), height: .greatestFiniteMagnitude)).height
         return min(max(ceil(fit), ceil(field.font!.lineHeight)), Odin.pt(150))
     }
