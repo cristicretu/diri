@@ -496,7 +496,7 @@ final class SidebarController: UIViewController, UICollectionViewDelegate {
             return menu
         }
         if model.liveFeatures.contains("usage") {
-            parts.append(UIAction(title: "Usage", image: OdinIcon.clock.image(14)) { [weak self] _ in self?.onOpen(.usage) })
+            parts.append(UIAction(title: UsageView.title(model), image: OdinIcon.clock.image(14)) { [weak self] _ in self?.onOpen(.usage) })
         }
         parts.append(UIAction(title: "Live screen…", image: UIImage(systemName: "macwindow")) { [weak self] _ in self?.onOpen(.liveView) })
         parts.append(UIAction(title: "Connect a Mac…", image: OdinIcon.plus.image(14)) { [weak self] _ in self?.onOpen(.connect) })

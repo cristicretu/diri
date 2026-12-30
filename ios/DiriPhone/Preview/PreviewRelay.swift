@@ -22,12 +22,12 @@ extension DiriClient {
 
     /// The request that turns one gateway connection into a pipe to `port`
     /// on the Mac's loopback.
-    nonisolated func tunnelHead(sessionID: String, port: Int) -> Data {
+    nonisolated func tunnelHead(sessionID: String, port: Int, route: String = "preview") -> Data {
         let id = sessionID.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? sessionID
         var host = endpoint.baseURL.host ?? "localhost"
         if host.contains(":") { host = "[\(host)]" }
         if let port = endpoint.baseURL.port { host += ":\(port)" }
-        return Data(("GET /api/session/\(id)/preview/\(port) HTTP/1.1\r\nHost: \(host)\r\nX-Diri-Token: \(endpoint.token)\r\n"
+        return Data(("GET /api/session/\(id)/\(route)/\(port) HTTP/1.1\r\nHost: \(host)\r\nX-Diri-Token: \(endpoint.token)\r\n"
             + "Upgrade: diri-preview\r\nConnection: Upgrade\r\n\r\n").utf8)
     }
 }
@@ -44,6 +44,9 @@ extension DiriClient {
 /// Only the web view gets in: its first request on a connection must carry a
 /// cookie with a secret made for this preview. The listeners exist only while
 /// the preview is on screen and only on 127.0.0.1 and ::1.
+///
+/// A sign-in uses it too (`SignIn`): Safari has no such cookie, so there the
+/// first request must be the one the tool on the Mac waits for.
 final class PreviewRelay: @unchecked Sendable {
     enum Trouble: Sendable, Equatable {
         /// The Mac says nothing listens there any more (or never did).
@@ -63,10 +66,19 @@ final class PreviewRelay: @unchecked Sendable {
     private var stopped = false
     /// Called on the main queue.
     var onTrouble: (@MainActor @Sendable (Trouble) -> Void)?
+    /// The tool on the Mac has replied and the browser asks for nothing more. Called once, on the main queue.
+    var onAnswered: (@MainActor @Sendable () -> Void)?
+    private let waitingFor: SignInPage.Return?
+    private var cameBack = false // these two on `queue` only
+    private var answered = false
+    private var finished = false
+    private var moves = 0
+    private var lost: [(NWEndpoint.Host, Int, Int)] = []
 
-    init(client: DiriClient, sessionID: String) {
+    init(client: DiriClient, sessionID: String, waitingFor: SignInPage.Return? = nil) {
         self.client = client
         self.sessionID = sessionID
+        self.waitingFor = waitingFor
     }
 
     deinit {
@@ -104,6 +116,26 @@ final class PreviewRelay: @unchecked Sendable {
         }
     }
 
+    /// iOS may close the listeners of an app that was away: opens them again.
+    func revive() {
+        queue.async { [self] in
+            let again = lost
+            lost = []
+            guard !stopped else { return }
+            for (host, port, mac) in again { listenAgain(host, port, mac, tries: 5) }
+        }
+    }
+
+    private func listenAgain(_ host: NWEndpoint.Host, _ port: Int, _ mac: Int, tries: Int) {
+        Task {
+            guard await listen(host, port: port, mac: mac) == nil else { return }
+            queue.asyncAfter(deadline: .now() + 1) { [weak self] in
+                guard let self, !stopped else { return }
+                if tries > 1 { listenAgain(host, port, mac, tries: tries - 1) } else { lost.append((host, port, mac)) }
+            }
+        }
+    }
+
     private func listen(_ host: NWEndpoint.Host, port: Int, mac: Int) async -> Int? {
         guard let local = NWEndpoint.Port(rawValue: UInt16(clamping: port)) else { return nil }
         let parameters = NWParameters.tcp
@@ -113,12 +145,25 @@ final class PreviewRelay: @unchecked Sendable {
         return await withCheckedContinuation { (done: CheckedContinuation<Int?, Never>) in
             final class Once: @unchecked Sendable { var done = false } // touched on `queue` only
             let answered = Once()
-            listener.stateUpdateHandler = { [weak self] state in
-                guard !answered.done else { return }
+            listener.stateUpdateHandler = { [weak self, weak listener] state in
+                if answered.done {
+                    if case .failed = state, let self, let listener, listeners.contains(where: { $0 === listener }) {
+                        listeners.removeAll { $0 === listener }
+                        listener.cancel()
+                        // This can come after the app is back, when nobody calls `revive` any more.
+                        listenAgain(host, port, mac, tries: 5)
+                    }
+                    return
+                }
+                guard let listener else { return }
                 switch state {
                 case .ready:
                     answered.done = true
-                    self?.listeners.append(listener)
+                    guard let self, !stopped else {
+                        listener.cancel()
+                        return done.resume(returning: nil)
+                    }
+                    listeners.append(listener)
                     done.resume(returning: listener.port.map { Int($0.rawValue) })
                 case .failed, .cancelled, .waiting:
                     answered.done = true
@@ -141,7 +186,8 @@ final class PreviewRelay: @unchecked Sendable {
     fileprivate func ended(_ pipe: Pipe) { pipes[ObjectIdentifier(pipe)] = nil }
 
     fileprivate func trouble(_ trouble: Trouble) {
-        guard let onTrouble else { return }
+        // The tool may stop as soon as it has its answer; the browser still asks for an icon.
+        guard let onTrouble, !answered else { return }
         Task { @MainActor in onTrouble(trouble) }
     }
 
@@ -154,7 +200,53 @@ final class PreviewRelay: @unchecked Sendable {
         return NWConnection(host: NWEndpoint.Host(host), port: port, using: parameters)
     }
 
-    fileprivate func head(port: Int) -> Data { client.tunnelHead(sessionID: sessionID, port: port) }
+    fileprivate func head(port: Int) -> Data { client.tunnelHead(sessionID: sessionID, port: port, route: waitingFor == nil ? "preview" : "login") }
+
+    /// Whether the first request of a connection may go through.
+    fileprivate func admits(_ head: Data) -> Bool {
+        guard let waitingFor else { return Self.admits(head, secret: secret) }
+        if waitingFor.matches(head) { cameBack = true }
+        return cameBack // then also what the tool's own page loads
+    }
+
+    /// The browser asked for something, or the tool replied (`reply`). Once
+    /// the tool has replied and it is quiet, the sign-in is done: a moment
+    /// later, so that the tool's own "you're signed in" can be seen.
+    fileprivate func moved(reply: Data? = nil) {
+        guard waitingFor != nil, !finished else { return }
+        if reply != nil { answered = true }
+        guard answered else { return }
+        moves += 1
+        let now = moves
+        let more = reply.map(Self.redirectsHere) ?? false
+        queue.asyncAfter(deadline: .now() + (more ? 10 : 1.5)) { [weak self] in
+            guard let self, moves == now else { return }
+            guard pipes.values.contains(where: \.waits) else { return finish() }
+            queue.asyncAfter(deadline: .now() + 8.5) { [weak self] in
+                if let self, moves == now { finish() }
+            }
+        }
+    }
+
+    private func finish() {
+        guard !finished, !stopped, let onAnswered else { return }
+        finished = true
+        Task { @MainActor in onAnswered() }
+    }
+
+    /// Whether a response sends the browser to another page of the tool's.
+    static func redirectsHere(_ head: Data) -> Bool {
+        guard 300 ..< 400 ~= status(of: head) else { return false }
+        for line in String(decoding: head, as: UTF8.self).components(separatedBy: "\r\n").dropFirst() {
+            if line.isEmpty { break }
+            guard line.lowercased().hasPrefix("location:") else { continue }
+            let to = line.dropFirst(9).trimmingCharacters(in: .whitespaces)
+            if let host = URLComponents(string: to)?.host { return ["localhost", "127.0.0.1", "[::1]"].contains(host.lowercased()) }
+            return true
+        }
+        return false
+    }
+
     fileprivate var queueForPipes: DispatchQueue { queue }
 
     /// Whether a request head carries this preview's cookie.
@@ -187,6 +279,8 @@ private final class Pipe: @unchecked Sendable {
     private var buffered = Data()
     private var closed = false
     private var open = 2 // directions still running
+    /// A request went to the Mac and nothing came back yet.
+    private(set) var waits = false
 
     init(relay: PreviewRelay, local: NWConnection, mac: Int) {
         self.relay = relay
@@ -209,7 +303,7 @@ private final class Pipe: @unchecked Sendable {
             guard let self, !closed else { return }
             if let data { buffered.append(data) }
             if let end = buffered.range(of: Data("\r\n\r\n".utf8)) {
-                guard let relay, PreviewRelay.admits(buffered[..<end.upperBound], secret: relay.secret) else {
+                guard let relay, relay.admits(buffered[..<end.upperBound]) else {
                     return refuse("403 Forbidden", "")
                 }
                 return dial()
@@ -220,6 +314,8 @@ private final class Pipe: @unchecked Sendable {
     }
 
     private func dial() {
+        waits = true
+        relay?.moved()
         guard let relay, let remote = relay.upstream() else { return refuse("502 Bad Gateway", "", trouble: .unreachable) }
         self.remote = remote
         remote.stateUpdateHandler = { [weak self] state in
@@ -253,7 +349,7 @@ private final class Pipe: @unchecked Sendable {
             let early = got[end.upperBound...]
             remote?.send(content: buffered, completion: .contentProcessed { _ in })
             buffered = Data()
-            if !early.isEmpty { local.send(content: Data(early), completion: .contentProcessed { _ in }) }
+            if !early.isEmpty { waits = false; relay?.moved(reply: Data(early)); local.send(content: Data(early), completion: .contentProcessed { _ in }) }
             if let remote { copy(from: local, to: remote); copy(from: remote, to: local) }
         }
     }
@@ -262,6 +358,8 @@ private final class Pipe: @unchecked Sendable {
         source.receive(minimumIncompleteLength: 1, maximumLength: 65536) { [weak self] data, _, complete, error in
             guard let self, !closed else { return }
             if let data, !data.isEmpty {
+                waits = source === local
+                relay?.moved(reply: waits ? nil : data)
                 target.send(content: data, completion: .contentProcessed { [weak self] sent in
                     if sent != nil { self?.close() }
                 })

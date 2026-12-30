@@ -86,7 +86,6 @@ accounts_own_slot_dir :: proc(s: ^Accounts_Store, a: ^Account, allocator := cont
 	return fmt.aprintf("%s/logins/%s/%s", s.dir, provider_name(a.provider), a.id, allocator = allocator)
 }
 
-@(private = "file")
 acc_mkdirs :: proc(path: string) {
 	// Every level we create is owner-only.
 	parts := strings.split(path, "/", context.temp_allocator)

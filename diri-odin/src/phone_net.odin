@@ -71,6 +71,7 @@ Phone_Sub :: struct {
 	dirty:   bool,
 	turns:   [dynamic]Phone_Turn, // Events: finished turns not sent yet (under subs_mu)
 	missed:  bool,
+	pages:   bool, // Term: this phone opens the pages a program asks for (under subs_mu; phone_login.odin)
 }
 
 Phone_Turn :: struct {
@@ -266,9 +267,11 @@ phone_stop :: proc() {
 	}
 	phone_remote_stop_all()
 	preview_forget_all()
+	phone_login_forget_all()
 	phone_chats_reset()
 	phone_fronts_reset()
 	phone_logs_reset()
+	phone_signins_reset()
 	phone_watch_close()
 	phone_files_reset()
 	phone_folders_reset()
@@ -395,6 +398,19 @@ phone_notify :: proc(kind: Phone_Sub_Kind, id := "") {
 		if !sync.atomic_exchange(&sub.dirty, true) do phone_wake_fd(sub.w)
 	}
 	sync.mutex_unlock(&g_phone.subs_mu)
+}
+
+// Whether a phone that opens pages has this terminal on screen.
+phone_takes_pages :: proc(id: string) -> bool {
+	if sync.atomic_load(&g_phone.sub_count[.Term]) == 0 do return false
+	sync.mutex_guard(&g_phone.subs_mu)
+	for sub in g_phone.subs do if sub.kind == .Term && sub.pages && sub.id == id do return true
+	return false
+}
+
+phone_sub_takes_pages :: proc(sub: ^Phone_Sub) {
+	sync.mutex_guard(&g_phone.subs_mu)
+	sub.pages = true
 }
 
 phone_list_changed :: proc() {

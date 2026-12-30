@@ -124,6 +124,8 @@ struct ChatMessage: Codable, Hashable, Identifiable, Sendable {
     var workedSeconds: Double?
     var state: String?
     var error: String?
+    /// The turn failed because its agent is signed out, on the Mac itself.
+    var signIn: SignInNeed?
     var attachments: [Attachment]?
     var steer: Bool?
     var seq: UInt64?

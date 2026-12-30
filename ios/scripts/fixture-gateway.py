@@ -29,6 +29,7 @@ purpose, for the app's reliability tests:
                    "ask" asks three questions, "ask": null withdraws it
     GET /fixture/answers      what the app sent to /answer, oldest first
     /fixture/code             a chat whose code blocks have long lines
+    /fixture/signed-out       a chat that stopped because Claude is signed out
     /fixture/lacks {"features": ["skills"]}   an older Mac, without these
     /fixture/tables {"stream": false}  a chat whose tables hold lists and
                    line breaks as inline HTML; streamed if asked
@@ -521,7 +522,7 @@ NO_FILES = "Diri on your Mac is missing its files for build-box. Install Diri ag
 
 FEATURES = ["messages", "approvals", "ask", "stop", "sendOnce", "models", "projects", "diffFiles", "settle", "upload", "rowDetail",
             "notes", "projectIcons", "chatModel", "preview", "todos", "plan", "toolDetails", "history", "folders",
-            "approvalPreview", "triage", "chatPermission", "subagents", "usage", "queuedControl", "files", "chatSpeed", "skills", "uploadFiles", "schedules", "newProject"]
+            "approvalPreview", "triage", "chatPermission", "subagents", "usage", "queuedControl", "files", "chatSpeed", "skills", "uploadFiles", "schedules", "newProject", "login", "accounts"]
 NEW_KEYS = {"surface", "model", "preview", "activity", "turnStartedAt", "changes", "settled", "error",
             "approval", "approvalCount", "ask", "permMode", "snoozedUntil", "steerOk", "queueHeld"}
 
@@ -637,7 +638,8 @@ class Fixture:
 
     def public(self, session):
         s = copy.deepcopy(session)
-        s.pop("refuses", None)
+        for key in ("refuses", "login", "ran", "done"):
+            s.pop(key, None)
         if self.today:
             for key in NEW_KEYS:
                 s.pop(key, None)
@@ -738,6 +740,20 @@ class Fixture:
         ]
         self.row("s_code")
 
+    def add_signed_out(self):
+        if self.session("s_signin"):
+            return
+        t = now()
+        self.state["sessions"].insert(0, {
+            "id": "s_signin", "kind": {"claudeCode": {}}, "cwd": "/Users/sam/code/storefront", "projectID": "p_store",
+            "title": "Round prices to the cent", "status": {"idle": {}}, "createdAt": t - 5 * MINUTE, "updatedAt": t, "lastSeenAt": t,
+            "pinned": False, "surface": "chat", "model": {"id": "claude-opus-5-5", "label": "Opus 5.5"}})
+        self.state["messages"]["s_signin"] = [
+            {"id": "m_1", "role": "user", "text": "Round every price in the cart to the cent.", "startedAt": t - 2 * MINUTE, "state": "done"},
+            {"id": "m_2", "role": "agent", "model": "Opus 5.5", "text": "", "startedAt": t - 2 * MINUTE, "state": "failed", "steps": [],
+             "error": "Not logged in · Please run /login", "signIn": {"agent": "claude", "name": "Claude"}}]
+        self.row("s_signin")
+
     def add_tables(self):
         if self.session("s_tables"):
             return
@@ -795,6 +811,9 @@ def terminal_lines(session):
     def line(*runs):
         return {"runs": [dict(t=t, **({"fg": fg} if fg is not None else {}), **({"a": a} if a else {})) for t, fg, a in runs]}
 
+    if "login" in session:
+        return [line(("~ ", 4, 0)), line(("$ ", 8, 0), ("claude auth login && exit", None, 0)),
+                line(("Opening browser to sign in…", None, 0)), line()]
     if "shell" in session["kind"]:
         return [line(("~/code/storefront ", 4, 0), ("main", 2, 0)), line(("$ ", 8, 0), ("pnpm dev", None, 0)), line(),
                 line(("  VITE ", 2, 1), ("v8.1.0  ready in 412 ms", None, 0)), line(),
@@ -989,6 +1008,9 @@ class Handler(BaseHTTPRequestHandler):
             elif parts[1] == "code":  # a chat of code blocks with long lines
                 with f.lock:
                     f.add_code()
+            elif parts[1] == "signed-out":
+                with f.lock:
+                    f.add_signed_out()
             elif parts[1] == "tables":  # lists and line breaks in table cells
                 with f.lock:
                     f.add_tables()
@@ -1060,6 +1082,8 @@ class Handler(BaseHTTPRequestHandler):
             case ("GET", ["api", "directories"]):
                 return {"path": query.get("path", "~"), "parent": "/Users/sam", "truncated": False,
                         "entries": [{"name": p["name"], "path": p["root"]} for p in f.state["projects"]]}
+            case (_, ["api", "accounts", *rest]) if new:
+                return self.accounts(method, rest, body)
             case ("GET", ["api", "voice"]):
                 return {"readAloud": False}
             case ("POST", ["api", "voice"]):
@@ -1262,6 +1286,81 @@ class Handler(BaseHTTPRequestHandler):
             return {"error": "no such skill"}, 404
         return {"name": name, "description": SKILLS[name][0], "body": SKILLS[name][1], "truncated": False}
 
+    def accounts(self, method, rest, body):
+        """The agents' accounts, and logins that work after a moment."""
+        f = self.fixture
+        state = f.state.setdefault("accounts", {"rotate": False, "accounts": [
+            {"id": "claude", "agent": "claude", "name": "sam@example.com", "active": True, "signedIn": True, "removable": False,
+             "limitedUntil": now() + 150 * MINUTE},
+            {"id": "a_work", "agent": "claude", "name": "sam@studio.example", "active": False, "signedIn": True, "removable": True,
+             "hosts": ["build-box"]},
+            {"id": "a_old", "agent": "claude", "name": "Claude 3", "active": False, "signedIn": False, "removable": True},
+            {"id": "codex", "agent": "codex", "name": "sam@example.com", "active": True, "signedIn": True, "removable": False}]})
+        agents = [{"id": i, "name": n, "installed": i != "grok"} for i, n in
+                  (("claude", "Claude Code"), ("codex", "Codex"), ("gemini", "Gemini"), ("grok", "Grok Build"))]
+        shown = lambda: {**copy.deepcopy(state), "agents": agents}
+        find = lambda i: next((a for a in state["accounts"] if a["id"] == i), None)
+
+        def use(account):
+            for other in state["accounts"]:
+                if other["agent"] == account["agent"]:
+                    other["active"] = other is account
+
+        match (method, rest):
+            case ("GET", []):
+                return shown()
+            case ("POST", ["use" | "remove" as what]):
+                account = find(body.get("id"))
+                if not account:
+                    return {"error": "That account isn't on your Mac any more."}, 404
+                if what == "use" and not account["signedIn"]:
+                    return {"error": "That account isn't signed in."}, 409
+                if what == "use":
+                    use(account)
+                elif not account["removable"]:
+                    return {"error": "This is the agent's own login. It can't be removed here."}, 409
+                else:
+                    state["accounts"].remove(account)
+                    left = next((a for a in state["accounts"] if a["agent"] == account["agent"] and a["signedIn"]), None)
+                    if account["active"] and left:
+                        use(left)
+                return shown()
+            case ("POST", ["rotate"]):
+                state["rotate"] = bool(body.get("on"))
+                return shown()
+            case ("POST", ["signin"]):
+                t = now()
+                s = {"id": f"s_login{t}", "kind": {"shell": {}}, "cwd": "/Users/sam", "projectID": "none", "title": "Sign in",
+                     "status": {"idle": {}}, "createdAt": t, "updatedAt": t, "lastSeenAt": t, "pinned": False, "login": body}
+                f.state["sessions"].insert(0, s)
+                f.state["messages"][s["id"]] = []
+                f.row(s["id"])
+                return f.public(s)
+            case ("POST", ["signin", "run"]):
+                s = f.session(body.get("session"))
+                if not s or "login" not in s:
+                    return {"error": "This sign-in is over. Start it again."}, 409
+                if not s.get("ran"):
+                    s["ran"] = True
+
+                    def worked():
+                        s["done"] = True
+                        f.publish("exit", {}, "terminal:" + s["id"])
+
+                    threading.Timer(4, worked).start()
+                return {"ok": True}
+            case ("POST", ["signin", "end"]):
+                s = f.session(body.get("session"))
+                if s and s.pop("done", None):
+                    login = s["login"]
+                    if login.get("add"):
+                        state["accounts"].append({"id": f"a_{now()}", "agent": login["agent"], "name": "new@example.com",
+                                                  "active": False, "signedIn": True, "removable": True})
+                    elif find(login.get("id")):
+                        find(login["id"]).update(signedIn=True, name="old@example.com")
+                return shown()
+        return {"error": "no such endpoint"}, 404
+
     def usage_summary(self):
         day = int(time.time()) // 86400 * 86400
         costs = [2.14, 4.82, 3.35, 6.18, 1.92, 5.44, 4.62]
@@ -1384,6 +1483,12 @@ class Handler(BaseHTTPRequestHandler):
             case ("POST", ["seen"]):
                 s["lastSeenAt"] = now()
                 f.row(sid)
+                return {"ok": True}
+            case ("POST", ["retry"]) if new:
+                if not log or log[-1]["state"] != "failed":
+                    return {"error": "There is nothing to try again."}, 409
+                log.pop()
+                f.agent_turn(sid, "Every price in the cart is rounded to the cent now, and the total adds up from the rounded prices.")
                 return {"ok": True}
             case ("POST", ["kill"]):
                 f.state["sessions"].remove(s)

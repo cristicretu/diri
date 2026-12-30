@@ -1,16 +1,22 @@
 import SwiftUI
 
-/// Read-only spend and token summary from the paired Mac (`GET /api/usage`).
+/// Spend and tokens from the paired Mac (`GET /api/usage`), and the accounts
+/// they are spent with.
 struct UsageView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
     @State private var summary: DiriClient.UsageSummary?
     @State private var problem: String?
+    @State private var accounts: DiriClient.AccountList?
+
+    static func title(_ model: AppModel) -> String {
+        model.liveFeatures.contains("accounts") ? "Usage and accounts" : "Usage"
+    }
 
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 8) {
-                Text("Usage")
+                Text(Self.title(model))
                     .foregroundStyle(Tokens.Ink.primary)
                 Spacer()
                 Button { dismiss() } label: {
@@ -31,15 +37,17 @@ struct UsageView: View {
             ScrollView {
                 if let summary {
                     content(summary)
-                }
-            }
-            .overlay {
-                if let problem {
+                } else if let problem {
                     Text("Can’t load usage. \(problem)")
                         .multilineTextAlignment(.center)
                         .foregroundStyle(Tokens.Ink.tertiary)
+                        .frame(maxWidth: .infinity)
                         .padding(32)
-                } else if summary == nil {
+                    accountsSection
+                }
+            }
+            .overlay {
+                if summary == nil, problem == nil {
                     ProgressView()
                 }
             }
@@ -81,6 +89,8 @@ struct UsageView: View {
             if !data.days.isEmpty {
                 weekStrip(data.days)
             }
+
+            accountsSection
 
             if !data.providers.isEmpty {
                 sectionHeader("By agent")
@@ -188,6 +198,14 @@ struct UsageView: View {
         .overlay(alignment: .bottom) { Tokens.Ink.hairline.frame(height: 1) }
     }
 
+    @ViewBuilder
+    private var accountsSection: some View {
+        if let list = Binding($accounts) {
+            sectionHeader("Accounts")
+            AccountsSection(list: list)
+        }
+    }
+
     private func sectionHeader(_ title: String) -> some View {
         Text(title)
             .font(.caption.weight(.medium))
@@ -198,9 +216,14 @@ struct UsageView: View {
     }
 
     private func load() async {
+        // Both before either shows, so nothing moves under a finger.
+        async let known = model.liveFeatures.contains("accounts") ? try? model.accountsClient().accounts() : nil
         do {
-            summary = try await model.usage()
+            let usage = try await model.usage()
+            accounts = await known
+            summary = usage
         } catch {
+            accounts = await known
             problem = error.localizedDescription
         }
     }

@@ -47,6 +47,45 @@ final class DiriClientTests: XCTestCase {
         XCTAssertEqual(StubProtocol.lastRequest?.url?.path, "/api/session/s_a/answer")
     }
 
+    func testAccountsAndSigningIn() async throws {
+        func sent() throws -> [String: AnyHashable] {
+            try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(StubProtocol.lastBody)) as? [String: AnyHashable])
+        }
+        StubProtocol.respond(json: AccountsTests.list)
+        let list = try await client.accounts()
+        XCTAssertEqual(StubProtocol.lastRequest?.url?.path, "/api/accounts")
+        XCTAssertEqual(list.accounts.map(\.id), ["claude", "a_work", "codex"])
+        _ = try await client.useAccount("a_work")
+        XCTAssertEqual(StubProtocol.lastRequest?.url?.path, "/api/accounts/use")
+        XCTAssertEqual(try sent(), ["id": "a_work"])
+        _ = try await client.removeAccount("a_work")
+        XCTAssertEqual(StubProtocol.lastRequest?.url?.path, "/api/accounts/remove")
+        _ = try await client.rotateAccounts(true)
+        XCTAssertEqual(try sent(), ["on": true])
+        try await client.endSignIn("s_1")
+        XCTAssertEqual(StubProtocol.lastRequest?.url?.path, "/api/accounts/signin/end")
+        XCTAssertEqual(try sent(), ["session": "s_1"])
+
+        StubProtocol.respond(json: #"{"ok":true}"#)
+        try await client.runSignIn("s_1")
+        XCTAssertEqual(StubProtocol.lastRequest?.url?.path, "/api/accounts/signin/run")
+        try await client.retry(sessionID: "s_1")
+        XCTAssertEqual(StubProtocol.lastRequest?.url?.path, "/api/session/s_1/retry")
+
+        XCTAssertEqual(AgentLogin.again(agent: "claude").body as? [String: AnyHashable], ["agent": "claude"])
+        XCTAssertEqual(AgentLogin.another(agent: "codex").body as? [String: AnyHashable], ["agent": "codex", "add": true])
+        XCTAssertEqual(AgentLogin.account("a_old").body as? [String: AnyHashable], ["id": "a_old"])
+
+        // The Mac's own words reach the person.
+        StubProtocol.respond(json: #"{"error":"That account isn't signed in."}"#, status: 409)
+        do {
+            _ = try await client.useAccount("a_old")
+            XCTFail("a refusal passed for an answer")
+        } catch {
+            XCTAssertEqual(error.localizedDescription, "That account isn't signed in.")
+        }
+    }
+
     func testInputNamesTheBatchAndLearnsWhetherResendIsSafe() async throws {
         StubProtocol.respond(json: #"{"ok":true,"once":true}"#)
         let once = try await client.input(Array("hi\r".utf8), to: "s_a", batchID: "b1")

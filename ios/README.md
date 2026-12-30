@@ -156,6 +156,39 @@ tab; ⌘V pastes (bracketed when the program asked for it), ⌘K switches
 session, ⌘[ / ⌘] go to the previous / next one, ⌘N starts one. The message
 field below the terminal still sends whole prompts through `/send`.
 
+Tapping a link opens it: a localhost address in the preview, a sign-in page over
+the app, anything else in Safari. Holding shows Copy Link, Paste and Select
+Text, which puts the last 3,000 lines on a page to select from. The Mac marks
+the rows that carry on in the next one, so a long link is one link.
+
+### Signing in to a command-line tool
+
+A login typed here finishes here (`Net/SignIn.swift`, `phone_login.odin`). A
+tool that opens its page through `$BROWSER` (Claude Code) has it opened on this
+iPhone when the terminal is on screen and was last typed into from here. For
+one that only prints its link, **Sign in to <site>** appears above the keys.
+
+The page uses Safari's cookies and passwords. If the tool waits on
+`localhost:<port>` for the answer, the app listens on that port here while the
+page is open and carries the answer to the Mac through the paired gateway. It
+lets in only the address the link named. Tools that open the Mac's browser
+themselves (npm, Wrangler) still do that too. A session on an SSH host can show
+the page but not take the answer back.
+
+### Signing agents in
+
+**Usage and accounts** in the sidebar's settings lists the agents' accounts on
+the Mac (`Odin/AccountsSection.swift`, `phone_accounts.odin`): which one is in
+use, switch, sign in again, add, remove. A turn that is running finishes on the
+account it started with. An older Mac shows usage only.
+
+Signing in runs the agent's own login in a terminal on the Mac, shown in a sheet
+(`Odin/AgentSignIn.swift`), so its page opens here as above. The terminal closes
+once the login worked. When a chat stops because its agent is signed out, a card
+above the message box offers to sign in and then to try the message again. The
+app gets account names, never a login: codes and tokens stay on the Mac or pass
+through memory.
+
 Sessions are grouped by computer. On a narrow screen the list is a drawer
 (left-edge swipe or the sidebar button); at 700 pt and wider it is a sidebar.
 
@@ -396,8 +429,8 @@ The glyphs, colours and ordering are unchanged.
 
 - **Push notifications when a session needs input.** The highest-value missing
   piece: today you have to open the app to discover that something is waiting.
-- **Mouse reporting and text selection in the terminal.** Taps focus the
-  keyboard; they are not sent to programs that asked for the mouse.
+- **Mouse reporting in the terminal.** Taps open links and focus the keyboard;
+  they are not sent to programs that asked for the mouse.
 - **Archived bucket, rename, drag-to-reorder.** The projection already computes
   the archived list and honours a manual order; no UI reaches them.
 
