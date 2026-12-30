@@ -289,6 +289,15 @@ final class ProseMeasureTests: XCTestCase {
         XCTAssertEqual(views(ProseText.self, in: next).filter(\.isSelectable).map(\.text), texts.map(\.text))
     }
 
+    func testATextHiddenInAMessageIsSeenInAReply() {
+        let hidden = ProseText()
+        hidden.isHidden = true
+        SpareParts.keep(hidden)
+        let next = SpareParts.take { ProseText() }
+        XCTAssertTrue(next === hidden, "the last one kept is the next one used")
+        XCTAssertFalse(next.isHidden)
+    }
+
     func testStepsHaveLinesOnlyOnceOpen() throws {
         func shown(_ id: String, _ steps: [String], open: Bool, in turn: AgentTurn) {
             var message = ChatMessage(id: id, role: "agent", text: "Done.")

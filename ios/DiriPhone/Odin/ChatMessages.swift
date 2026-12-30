@@ -223,7 +223,6 @@ final class UserTurn: TurnView {
             case let .words(string):
                 if texts == self.texts.count {
                     let view = SpareParts.take { ProseText() }
-                    view.isHidden = false
                     view.onOpenLink = { [weak self] url in self?.onOpenLink?(url) }
                     self.texts.append(view)
                     bubble.addSubview(view)
@@ -724,7 +723,7 @@ final class AgentTurn: TurnView {
         case .quote: SpareParts.take { QuoteView() }
         case .code: SpareParts.take { CodeView() }
         case .table: SpareParts.take { TableView() }
-        case .media: SpareParts.take { MediaBlockView() }
+        case .media: MediaBlockView()
         case .rule: SpareParts.take { RuleView() }
         }
     }

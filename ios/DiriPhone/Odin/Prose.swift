@@ -657,10 +657,12 @@ enum SpareParts {
         case let quote as QuoteView: quote.rewind()
         case let code as CodeView: code.rewind()
         case let table as TableView: table.rewind()
-        // A picture that did not load is asked for again.
-        case let media as MediaBlockView: if media.isBlank { return }
+        // Would keep its picture in memory after the chat is closed.
+        case is MediaBlockView: return
         default: break
         }
+        // A sent message hides the texts it has no words for.
+        view.isHidden = false
         let kind = ObjectIdentifier(type(of: view))
         if views[kind, default: []].count < 24 { views[kind, default: []].append(view) }
     }
@@ -946,7 +948,6 @@ final class RuleView: UIView, Sized {
 /// `FilePreviewController` (full native AVPlayer for videos, zoomable viewer for images).
 final class MediaBlockView: UIView, Sized {
     var onOpen: ((String, Bool) -> Void)?
-    var isBlank: Bool { imageView.image == nil }
 
     private let frameBox = BorderedView()
     private let imageView = UIImageView()
