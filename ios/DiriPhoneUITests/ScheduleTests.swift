@@ -143,6 +143,13 @@ final class ScheduleUITests: XCTestCase {
         choose("schedule-repeat", "Every few minutes or hours")
         appears(any("schedule-every"))
         save("schedule-new-interval")
+        any("schedule-every").tap()
+        any("schedule-every").typeText("0")
+        app.buttons["schedule-save"].tap() // 20 hours, without leaving the field first
+        appears(words("Every 20 hours"))
+        app.buttons["schedule-new"].tap()
+        appears(prompt)
+        prompt.typeText("Check the links on the site")
         choose("schedule-repeat", "Once")
         appears(any("schedule-date"))
         save("schedule-new-once")

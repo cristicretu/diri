@@ -20,6 +20,7 @@ final class ScheduleStore {
     @ObservationIgnored private var changes = 0
     @ObservationIgnored private var waiting = 0
     @ObservationIgnored private var overlapped = false
+    @ObservationIgnored private var unanswered: ScheduleDraft?
     /// The run a tap asked for, by schedule, while nobody has said it started.
     @ObservationIgnored private var asked: [String: (run: String, at: Date)] = [:]
 
@@ -68,10 +69,24 @@ final class ScheduleStore {
     }
 
     func save(_ draft: ScheduleDraft, from old: ScheduleDraft?) async throws {
+        guard let old else { return try await create(draft) }
         guard !draft.body(from: old).isEmpty else { return }
-        try await change {
-            old == nil ? try await $0.createSchedule(draft.body(from: nil)) : try await $0.changeSchedule(draft.id, nil, draft.body(from: old))
+        try await change { try await $0.changeSchedule(draft.id, nil, draft.body(from: old)) }
+    }
+
+    /// One whose answer was lost may be on the Mac already, as it was then. So
+    /// it is asked for again as it was, and what changed since is an edit.
+    private func create(_ draft: ScheduleDraft) async throws {
+        let first = unanswered?.id == draft.id ? unanswered! : draft
+        do {
+            try await change { try await $0.createSchedule(first.body(from: nil)) }
+        } catch {
+            unanswered = (error as? DiriClient.Failure)?.isLost == true ? first : nil
+            throw error
         }
+        unanswered = first
+        try await save(draft, from: first)
+        unanswered = nil
     }
 
     /// The switch moves at once, and back when the Mac says no.

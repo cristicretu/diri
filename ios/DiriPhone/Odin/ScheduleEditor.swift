@@ -187,7 +187,10 @@ struct ScheduleEditor: View {
         case .interval:
             row("Every") {
                 HStack(spacing: 10) {
-                    TextField("", value: $draft.when.every, format: .number.grouping(.never))
+                    // Every digit counts at once: a number field waits until it is left.
+                    TextField("", text: Binding { draft.when.every == 0 ? "" : String(draft.when.every) } set: {
+                        draft.when.every = Int($0.filter(\.isNumber).prefix(5)) ?? 0
+                    })
                         .keyboardType(.numberPad)
                         .multilineTextAlignment(.trailing)
                         .frame(minWidth: 44)

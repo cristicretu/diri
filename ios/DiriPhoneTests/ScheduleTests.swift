@@ -181,6 +181,19 @@ final class ScheduleTests: XCTestCase {
         XCTAssertNil(store.schedule("s-1"))
     }
 
+    func testChangingANewOneAfterALostAnswerIsAnEdit() async throws {
+        let list = Self.list(Self.row())
+        let store = store([.lost, .lost, .lost, .json(list), .json(list), .json(list)])
+        var draft = ScheduleDraft(tomorrow: "2026-12-31")
+        draft.prompt = "Look"
+        do { try await store.save(draft, from: nil); XCTFail("nobody answered") } catch {}
+        draft.prompt = "Look again"
+        try await store.save(draft, from: nil)
+        let sent = ScriptedMac.requests.map { [$0.path, $0.body["prompt"] as? String ?? ""] }
+        XCTAssertEqual(Array(sent.suffix(2)), [["/api/schedules", "Look"], ["/api/schedules/\(draft.id)", "Look again"]])
+        XCTAssertEqual(sent.count, 5)
+    }
+
     // MARK: - New projects
 
     func testACloneIsNamedAsGitNamesIt() {

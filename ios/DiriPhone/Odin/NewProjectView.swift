@@ -60,6 +60,8 @@ struct NewProjectView: View {
         .sheet(isPresented: $choosing) {
             FolderPicker(host: nil, initialPath: place) { parent = $0 }.environment(model)
         }
+        // Changed after a lost answer, it is another project.
+        .onChange(of: [address, name, place, cloning ? "clone" : "empty"]) { if !asking { id = Self.newID() } }
         .task { await resume() }
         .task(id: job?.running == true ? job?.id : nil) { await follow() }
         .accessibilityElement(children: .contain)
