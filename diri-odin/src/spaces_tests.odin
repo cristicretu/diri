@@ -480,10 +480,21 @@ test_spaces_frames :: proc(t: ^testing.T) {
 
 	// The keys, for real.
 	sp_mods := u32(ODIN_OS == .Darwin ? MOD_CTRL : MOD_CMD | MOD_ALT)
-	sc_key(.Left, MOD_CTRL | MOD_CMD)
+	mac := ODIN_OS == .Darwin
+	for spaced in ([2]bool{true, false}) { // off the Mac, in a terminal: the program's until there are spaces
+		n := g_spaces.n
+		if !spaced do g_spaces.n = 0
+		for mods in ([2]u32{MOD_CTRL | MOD_ALT, MOD_CTRL}) {
+			ev := [1]Event{{kind = .Key_Down, key = .Page_Up, mods = mods}}
+			platform_keys_map(ev[:], true)
+			testing.expect_value(t, ev[0].mods, spaced && mods != MOD_CTRL ? MOD_CMD | MOD_ALT : mods)
+		}
+		g_spaces.n = n
+	}
+	sc_key(mac ? .Left : .Page_Up, mac ? MOD_CTRL | MOD_CMD : MOD_CTRL | MOD_ALT)
 	sc_settle(60)
 	testing.expect_value(t, sc_rows(), "abcdij")
-	sc_key(.Right, MOD_CTRL | MOD_CMD)
+	sc_key(mac ? .Right : .Page_Down, mac ? MOD_CTRL | MOD_CMD : MOD_CTRL | MOD_ALT)
 	sc_settle(60)
 	testing.expect_value(t, sc_rows(), "efghkl")
 	sc_key(.Num_1, sp_mods)
@@ -724,6 +735,7 @@ spt_all_away :: proc(rest: []Quad) -> bool {
 	left := side.x + side.w
 	seen := 0
 	for r in rest do if r.x > left + 8 && r.x + r.w < 1100 - 8 && r.kind < 1.5 && r.w > 2 {
+		if !chrome_mac() && r.y < 40 && r.x > 1100 - 130 do continue // the window's own buttons stay
 		seen += 1
 		for q in g_sc.quads[:g_sc.qc] do if q.kind == r.kind && q.x == r.x && q.y == r.y && q.w == r.w && q.u0 == r.u0 && q.v0 == r.v0 do return false
 	}
@@ -876,7 +888,7 @@ test_spaces_page_and_skins :: proc(t: ^testing.T) {
 	for k in ([2]int{0, 1}) {
 		spaces_go(&g_app, k)
 		sc_settle(3)
-		testing.expect(t, wave_playing())
+		testing.expect_value(t, wave_playing(), ODIN_OS == .Darwin) // elsewhere there is no fade: it changes at once
 		testing.expect(t, !spaces_moving() && !spaces_pane_moving())
 		testing.expect_value(t, g_app.skin, k == 0 ? Skin_Id.Default : Skin_Id.Blades_05)
 		sc_settle(60)
