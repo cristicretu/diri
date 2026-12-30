@@ -69,54 +69,75 @@ enum FilePreviewKind: Equatable, Sendable {
     }
 }
 
-/// Shared on-device cache for inline images, video thumbnails, and downloaded local media files so
-/// scrolling a chat never re-fetches an MP4 or PNG from the Mac.
+/// Shared on-device cache for inline images, video thumbnails, and downloaded local media files, so
+/// scrolling a chat never re-fetches an MP4 or PNG that is still the same on the Mac. An agent often
+/// writes a new video to the path of the old one, so each use asks the Mac whether it changed.
 @MainActor
 final class SessionMediaCache {
     static let shared = SessionMediaCache()
+
+    /// Posted with a thumb's key when a newer one took its place.
+    static let thumbChanged = Notification.Name("SessionMediaCache.thumbChanged")
 
     struct MediaThumb {
         let image: UIImage
         let duration: Double?
         let aspect: CGFloat
+        var version: String?
+    }
+
+    private struct LocalFile {
+        let url: URL
+        let version: String?
+        /// The file this one replaced, kept because a player may still have it open.
+        let replaced: URL?
     }
 
     private var thumbs: [String: MediaThumb] = [:]
-    private var localFiles: [String: URL] = [:]
+    private var localFiles: [String: LocalFile] = [:]
     private var inflightThumbs: [String: Task<MediaThumb?, Never>] = [:]
-    private var inflightFiles: [String: Task<URL?, Error>] = [:]
+    private var inflightFiles: [String: Task<LocalFile, Error>] = [:]
 
     func cachedThumb(for key: String) -> MediaThumb? { thumbs[key] }
 
+    /// The file as the Mac has it now. Without an answer from the Mac, the copy already here.
     func localFile(client: DiriClient, route: String, ext: String) async throws -> URL {
+        try await currentFile(client: client, route: route, ext: ext).url
+    }
+
+    private func currentFile(client: DiriClient, route: String, ext: String) async throws -> LocalFile {
         let key = "\(client.endpoint.baseURL.absoluteString)|\(route)"
-        if let existing = localFiles[key], FileManager.default.fileExists(atPath: existing.path) {
-            return existing
-        }
-        if let task = inflightFiles[key] {
-            if let url = try await task.value { return url }
-            throw DiriClient.Failure.malformed
-        }
-        let task = Task<URL?, Error> {
-            try await client.downloadFileToDisk(route: route, suggestedExtension: ext)
+        if let task = inflightFiles[key] { return try await task.value }
+        let task = Task<LocalFile, Error> {
+            let known = localFiles[key].flatMap { FileManager.default.fileExists(atPath: $0.url.path) ? $0 : nil }
+            if let known, await !client.fileChanged(route: route, since: known.version) { return known }
+            do {
+                let (url, version) = try await client.downloadFileToDisk(route: route, suggestedExtension: ext)
+                if let old = known?.replaced { try? FileManager.default.removeItem(at: old) }
+                let file = LocalFile(url: url, version: version, replaced: known?.url)
+                localFiles[key] = file
+                return file
+            } catch {
+                if let known { return known }
+                throw error
+            }
         }
         inflightFiles[key] = task
         defer { inflightFiles[key] = nil }
-        guard let url = try await task.value else { throw DiriClient.Failure.malformed }
-        localFiles[key] = url
-        return url
+        return try await task.value
     }
 
+    /// The picture as the Mac has it now. `cachedThumb` has the last one, to show meanwhile.
     func thumb(client: DiriClient?, sessionID: String, url rawURL: String, isVideo: Bool) async -> MediaThumb? {
         let key = "\(sessionID)|\(rawURL)|\(isVideo ? "v" : "i")"
-        if let cached = thumbs[key] { return cached }
         if let task = inflightThumbs[key] { return await task.value }
+        let known = thumbs[key]
         let task = Task<MediaThumb?, Never> {
-            let result = await loadThumb(client: client, sessionID: sessionID, rawURL: rawURL, isVideo: isVideo)
-            if let result {
-                if thumbs.count > 120 { thumbs.removeAll() }
-                thumbs[key] = result
-            }
+            guard let result = await loadThumb(client: client, sessionID: sessionID, rawURL: rawURL, isVideo: isVideo, known: known) else { return known }
+            if result.image === known?.image { return known }
+            if thumbs.count > 120 { thumbs.removeAll() }
+            thumbs[key] = result
+            if known != nil { NotificationCenter.default.post(name: Self.thumbChanged, object: key) }
             return result
         }
         inflightThumbs[key] = task
@@ -124,34 +145,39 @@ final class SessionMediaCache {
         return await task.value
     }
 
-    private func loadThumb(client: DiriClient?, sessionID: String, rawURL: String, isVideo: Bool) async -> MediaThumb? {
+    private func loadThumb(client: DiriClient?, sessionID: String, rawURL: String, isVideo: Bool, known: MediaThumb?) async -> MediaThumb? {
         let isWeb = rawURL.hasPrefix("https://") || rawURL.hasPrefix("http://")
+        if isWeb, let known { return known }
         if isVideo {
-            let assetURL: URL?
             if isWeb {
-                assetURL = URL(string: rawURL)
-            } else if let client {
-                let route = rawURL.hasPrefix("/api/") ? rawURL : client.sessionFileRoute(sessionID: sessionID, path: rawURL)
-                let ext = (rawURL as NSString).pathExtension
-                assetURL = try? await localFile(client: client, route: route, ext: ext.isEmpty ? "mp4" : ext)
-            } else {
-                assetURL = nil
+                guard let webURL = URL(string: rawURL) else { return nil }
+                return await Self.videoThumb(url: webURL)
             }
-            guard let assetURL else { return nil }
-            return await Self.videoThumb(url: assetURL)
+            guard let client else { return nil }
+            let route = rawURL.hasPrefix("/api/") ? rawURL : client.sessionFileRoute(sessionID: sessionID, path: rawURL)
+            let ext = (rawURL as NSString).pathExtension
+            guard let file = try? await currentFile(client: client, route: route, ext: ext.isEmpty ? "mp4" : ext) else { return nil }
+            if let known, known.version == file.version { return known }
+            var thumb = await Self.videoThumb(url: file.url)
+            thumb?.version = file.version
+            return thumb
         } else {
             let data: Data?
+            var version: String?
             if isWeb, let webURL = URL(string: rawURL) {
                 data = try? await URLSession.shared.data(from: webURL).0
             } else if let client {
                 let route = rawURL.hasPrefix("/api/") ? rawURL : client.sessionFileRoute(sessionID: sessionID, path: rawURL)
-                data = try? await client.fetchRawFile(route: route).data
+                if let known, await !client.fileChanged(route: route, since: known.version) { return known }
+                let answer = try? await client.fetchRawFile(route: route)
+                data = answer?.data
+                version = answer?.version
             } else {
                 data = nil
             }
             guard let data, let image = Self.decodeImage(data: data, maxDimension: 1200) else { return nil }
             let aspect = image.size.height > 0 ? image.size.width / image.size.height : 16.0 / 9.0
-            return MediaThumb(image: image, duration: nil, aspect: aspect)
+            return MediaThumb(image: image, duration: nil, aspect: aspect, version: version)
         }
     }
 
