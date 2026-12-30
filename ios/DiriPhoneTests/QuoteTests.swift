@@ -226,6 +226,21 @@ final class QuoteTests: XCTestCase {
 
     // MARK: - The composer and the sent bubble
 
+    /// The bubble is held, not the whole row, and it sits on the right.
+    func testSelectedWordsInAQueuedMessageKeepTheirHandles() throws {
+        let content = UserTurn.Content(text: "fix it"), turn = UserTurn()
+        turn.contextMenu = { UIMenu() }
+        turn.frame = CGRect(x: 0, y: 0, width: 360, height: UserTurn.height(content, 360))
+        turn.set(content)
+        turn.layoutIfNeeded()
+        let text = try XCTUnwrap(find(ProseText.self, in: turn).first), bubble = try XCTUnwrap(text.superview)
+        let hold = try XCTUnwrap(bubble.interactions.compactMap { $0 as? UIContextMenuInteraction }.first)
+        let words = bubble.convert(CGPoint(x: text.bounds.midX, y: text.bounds.midY), from: text)
+        XCTAssertNotNil(turn.contextMenuInteraction(hold, configurationForMenuAtLocation: words))
+        text.selectedRange = NSRange(location: 0, length: 6)
+        XCTAssertNil(turn.contextMenuInteraction(hold, configurationForMenuAtLocation: words))
+    }
+
     func testComposerGrowsWithQuotesAndShrinksBack() {
         let composer = ComposerView(kind: .chat)
         composer.frame = CGRect(x: 0, y: 0, width: 360, height: composer.height(360))

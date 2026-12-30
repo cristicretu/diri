@@ -17,7 +17,8 @@ class TurnView: UIView, UIContextMenuInteractionDelegate {
     var holds: Bool { contextMenu != nil }
 
     func contextMenuInteraction(_ interaction: UIContextMenuInteraction, configurationForMenuAtLocation location: CGPoint) -> UIContextMenuConfiguration? {
-        guard !isSelected(at: location), let menu = contextMenu?() else { return nil }
+        // The view that is held may be a part of the turn, as a bubble is.
+        guard !isSelected(at: convert(location, from: interaction.view)), let menu = contextMenu?() else { return nil }
         return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { _ in menu }
     }
 
