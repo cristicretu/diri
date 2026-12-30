@@ -16,7 +16,7 @@ import "core:unicode/utf8"
 // The routes. The shapes the shipped app decodes are Diri 1.0's (diri-web/src/api.rs, terminal.rs);
 // everything under "features" in /api/health was added for Odin and older apps never ask for it.
 
-PHONE_FEATURES :: `["messages","approvals","approvalPreview","ask","stop","sendOnce","models","projects","diffFiles","settle","upload","rowDetail","notes","projectIcons","chatModel","chatPermission","preview","todos","plan","toolDetails","subagents","history","folders","triage","usage","cuaStream","queuedControl","files","chatSpeed","skills","gitActions","pullRequest","uploadFiles"]`
+PHONE_FEATURES :: `["messages","approvals","approvalPreview","ask","stop","sendOnce","models","projects","diffFiles","settle","upload","rowDetail","notes","projectIcons","chatModel","chatPermission","preview","todos","plan","toolDetails","subagents","history","folders","triage","usage","cuaStream","queuedControl","files","chatSpeed","skills","gitActions","pullRequest","uploadFiles","schedules","newProject"]`
 
 phone_body_limit :: proc(r: ^Phone_Request) -> int {
 	if r.method == .Post && r.seg_count == 2 && r.segs[0] == "api" && r.segs[1] == "upload" do return PHONE_UPLOAD_MAX
@@ -52,6 +52,7 @@ phone_route :: proc(c: ^Phone_Conn, r: ^Phone_Request, res: ^Phone_Response) {
 		case "folders":     if get {phone_folders(r, res); return}
 		case "usage":       if get {phone_usage(res); return}
 		case "skills":      if get {phone_skills(r, res); return}
+		case "schedules":   if get || post {phone_schedules(r, res); return} // phone_schedules.odin
 		}
 		not_found(r, res)
 		return
@@ -64,12 +65,25 @@ phone_route :: proc(c: ^Phone_Conn, r: ^Phone_Request, res: ^Phone_Response) {
 		phone_folders_open(r, res)
 		return
 	}
+	if (len(s) == 3 || len(s) == 4) && s[1] == "schedules" && post {
+		phone_schedule_act(r, res, s[2], len(s) == 4 ? s[3] : "")
+		return
+	}
 	if len(s) == 3 && s[1] == "skills" && s[2] == "expand" && post {
 		phone_skill_expand(r, res)
 		return
 	}
 	if len(s) == 3 && s[1] == "sidebar" && s[2] == "move" && post {
 		sidebar_move(r, res)
+		return
+	}
+	if len(s) == 3 && s[1] == "projects" && s[2] == "new" && (get || post) { // phone_new_project.odin
+		if post do phone_new_project(r, res)
+		else do phone_new_projects(res)
+		return
+	}
+	if len(s) == 5 && s[1] == "projects" && s[2] == "new" && s[4] == "cancel" && post {
+		phone_new_project_cancel(res, s[3])
 		return
 	}
 	if len(s) == 3 && s[1] == "project" && s[2] == "icon" && get {

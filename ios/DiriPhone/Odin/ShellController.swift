@@ -339,6 +339,7 @@ final class ShellController: UIViewController, UIGestureRecognizerDelegate {
         case .folders: showSearch(mode: .folders); return
         case .history: showHistory(); return
         case .usage: showUsage(); return
+        case .schedules: showSchedules(); return
         case .liveView: showLiveStreams(); return
         case .connect: showConnect(); return
         }
@@ -492,6 +493,15 @@ final class ShellController: UIViewController, UIGestureRecognizerDelegate {
         present(usage, animated: true)
     }
 
+    private func showSchedules() {
+        let page = SheetHost(rootView: SchedulesView { [weak self] id in
+            self?.dismiss(animated: true)
+            self?.open(.session(id))
+        }.environment(model))
+        page.onClosed = { [weak self] in self?.takeKeys() }
+        present(page, animated: true)
+    }
+
     private func showLiveStreams() {
         let sheet = SheetHost(rootView: LiveStreamsSheet { [weak self] endpoints in
             self?.dismiss(animated: true) {
@@ -566,7 +576,7 @@ final class ShellController: UIViewController, UIGestureRecognizerDelegate {
         let search = SearchController(model: model, mode: mode)
         search.onOpen = { [weak self] destination in
             let needsModal: Bool = switch destination {
-            case .search, .folders, .history, .usage, .liveView, .connect: true
+            case .search, .folders, .history, .usage, .schedules, .liveView, .connect: true
             case .session, .new, .newFolder: false
             }
             if needsModal {

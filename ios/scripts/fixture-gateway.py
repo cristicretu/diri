@@ -35,6 +35,7 @@ purpose, for the app's reliability tests:
     /fixture/stream {"sid": "s_long", "text": "…"}
                    a reply arrives a few words at a time
     GET /fixture/uploads      the names files were uploaded under
+    /fixture/schedules, /fixture/lose, /fixture/clone     see fixture_tasks.py
     GET /fixture/log          how many requests each path answered with 200
 
 `--also-port N` serves a second Mac ("Laptop") on port N, with sessions of its
@@ -51,6 +52,8 @@ import time
 import zlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, unquote, urlsplit
+
+import fixture_tasks
 
 TOKEN = "fixture"
 MINUTE = 60_000
@@ -518,7 +521,7 @@ NO_FILES = "Diri on your Mac is missing its files for build-box. Install Diri ag
 
 FEATURES = ["messages", "approvals", "ask", "stop", "sendOnce", "models", "projects", "diffFiles", "settle", "upload", "rowDetail",
             "notes", "projectIcons", "chatModel", "preview", "todos", "plan", "toolDetails", "history", "folders",
-            "approvalPreview", "triage", "chatPermission", "subagents", "usage", "queuedControl", "files", "chatSpeed", "skills", "uploadFiles"]
+            "approvalPreview", "triage", "chatPermission", "subagents", "usage", "queuedControl", "files", "chatSpeed", "skills", "uploadFiles", "schedules", "newProject"]
 NEW_KEYS = {"surface", "model", "preview", "activity", "turnStartedAt", "changes", "settled", "error",
             "approval", "approvalCount", "ask", "permMode", "snoozedUntil", "steerOk", "queueHeld"}
 
@@ -994,6 +997,8 @@ class Handler(BaseHTTPRequestHandler):
             elif parts[1] == "stream":  # a long reply arrives a few words at a time
                 f.agent_turn(body.get("sid", "s_long"), body.get("text") or " ".join(LONG_REPLY for _ in range(int(body.get("repeat", 3)))),
                              pause=float(body.get("pause", 0.05)), chunk=int(body.get("chunk", 3)), wait=0)
+            elif fixture_tasks.fixture(f, parts[1], body):
+                pass
             elif parts[1] == "log":
                 return self.reply(f.served)
             elif parts[1] == "uploads":  # the names files came under, "" for a picture
@@ -1030,6 +1035,8 @@ class Handler(BaseHTTPRequestHandler):
         f = self.fixture
         new = not f.today
         missing = ({"error": "no such endpoint"}, 404)
+        if new and (tasks := fixture_tasks.route(self, method, parts, body)):
+            return tasks
         match (method, parts):
             case ("GET", ["api", "health"]):
                 return {"ok": True, "host": "Laptop" if f.laptop else "Studio", "daemon": "connected",

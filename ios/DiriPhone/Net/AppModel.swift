@@ -562,7 +562,7 @@ final class AppModel {
         agents = result
     }
 
-    private var liveClient: DiriClient? { liveGatewayID.flatMap { clients[$0] } }
+    var liveClient: DiriClient? { liveGatewayID.flatMap { clients[$0] } }
 
     /// Features already reported by the live Mac, observable by views.
     var liveFeatures: Set<String> { liveGatewayID.flatMap { features[$0] } ?? [] }
