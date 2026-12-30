@@ -2,7 +2,7 @@ import UIKit
 
 /// A sheet's name and the button that closes it, like the other sheets have.
 @MainActor
-final class SheetHeader: UIView {
+final class SheetBar: UIView {
     static var height: CGFloat { Odin.pt(54) }
     var onClose: () -> Void = {}
     private let title: UILabel, close: OdinButton, line = UIView()

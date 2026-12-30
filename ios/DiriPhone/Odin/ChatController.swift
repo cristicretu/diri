@@ -599,7 +599,7 @@ final class ChatController: UIViewController, UIScrollViewDelegate {
     // MARK: - Sending
 
     private func send(mode: SendMode) {
-        if asksOnSide(composer.text) { return }
+        if sentToSide(composer.text) { return }
         // Quotes go with whatever is sent, a note or an answer too.
         let words = Quotes.compose(store.quotes, composer.text)
         if let approval = session?.approval, !words.isEmpty {
@@ -783,7 +783,7 @@ final class ChatController: UIViewController, UIScrollViewDelegate {
     private var front: UIViewController { presentedViewController as? SideChatController ?? self }
 
     /// "/btw" and a question: asked on the side at once, and not a message.
-    private func asksOnSide(_ words: String) -> Bool {
+    private func sentToSide(_ words: String) -> Bool {
         guard asksOnSide, composer.attachments.isEmpty, let question = SideChat.question(in: words) else { return false }
         if !store.quotes.isEmpty { store.side.quoting(store.quotes.map(\.text).joined(separator: "\n\n")) }
         if !question.isEmpty { store.side.ask(question) }

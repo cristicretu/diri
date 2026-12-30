@@ -120,9 +120,9 @@ final class SideChatStore {
         if let chat, new.seq > 0, new.seq < chat.seq { return }
         // The Mac has it: nothing more to send.
         if let ask, new.items.contains(where: { $0.id == ask.id }) { self.ask = nil }
-        // Diri quit before it answered, and side chats end with it.
+        // Diri quit meanwhile, and its side chats ended with it.
         if ask == nil, new.seq == 0, let lost = chat?.items.last, lost.isWaiting {
-            ask = Ask(question: lost.question, quote: lost.quote, state: .refused("Diri was closed before it answered."))
+            ask = Ask(question: lost.question, quote: lost.quote, state: .refused("Diri restarted before it answered."))
         }
         if chat != new { chat = new }
     }

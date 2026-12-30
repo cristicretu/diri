@@ -7,7 +7,6 @@ final class SideChatController: UIViewController {
     /// Opens a link in an answer, over this sheet.
     var onOpenLink: (URL) -> Void = { _ in }
     var onOpenMedia: (String, Bool) -> Void = { _, _ in }
-    var onClosed: () -> Void = {}
 
     private enum Turn: Equatable {
         case question(UserTurn.Content, again: Bool, back: Bool)
@@ -18,9 +17,11 @@ final class SideChatController: UIViewController {
     private let model: AppModel
     private let store: SideChatStore
     private let follower = Follower()
-    private let header = SheetHeader("Side chat"), scroll = UIScrollView(), dock = UIView()
+    private let header = SheetBar("Side chat"), scroll = UIScrollView(), dock = UIView()
     private let composer = ComposerView(kind: .new)
     private var turns: [(id: String, turn: Turn, view: TurnView)] = []
+    /// Answers set in type, which is what their height comes from.
+    private var shapes: [String: AgentTurn.Shape] = [:]
     private var opened: Set<String> = []
     private var models: [DiriClient.Model] = []
     private var speeds = false
@@ -76,11 +77,6 @@ final class SideChatController: UIViewController {
         super.viewDidAppear(animated)
         // Opened to ask, unless an answer is there to read or on its way.
         if store.quote != nil || !store.draft.isEmpty || turns.isEmpty { composer.focus() }
-    }
-
-    override func viewDidDisappear(_ animated: Bool) {
-        super.viewDidDisappear(animated)
-        if isBeingDismissed || presentingViewController == nil { onClosed() }
     }
 
     override var keyCommands: [UIKeyCommand]? { [EscapeKey.command(#selector(closeKey))] }
@@ -142,7 +138,10 @@ final class SideChatController: UIViewController {
             if view.superview == nil { scroll.addSubview(view) }
             return (id, turn, view)
         }
-        for gone in old.values { gone.view.removeFromSuperview() }
+        for gone in old.values {
+            gone.view.removeFromSuperview()
+            shapes[gone.id] = nil
+        }
     }
 
     private func fill(_ turn: Turn, _ id: String, _ had: TurnView?) -> TurnView {
@@ -167,7 +166,9 @@ final class SideChatController: UIViewController {
             view.onWrap = { [weak self] in self?.settle() }
             view.contextMenu = message.isStreaming ? nil : { Self.copyMenu(message.text) }
             view.passageMenu = { Self.copyMenu($1) }
-            view.set(entry, shape: AgentTurn.Shape(message, blocks: entry.blocks), session: nil, live: message.isStreaming, open: false)
+            let shape = AgentTurn.Shape(message, blocks: entry.blocks)
+            shapes[id] = shape
+            view.set(entry, shape: shape, session: nil, live: message.isStreaming, open: false)
             view.sign(agent ?? "", thinking: message.isStreaming)
             return view
         }
@@ -236,7 +237,7 @@ final class SideChatController: UIViewController {
         super.viewDidLayoutSubviews()
         let safe = view.safeAreaInsets, room = view.bounds.width - safe.left - safe.right
         let column = max(0, min(Odin.pt(640), room - Odin.pt(room >= 700 ? 32 : 15) * 2)), left = safe.left + (room - column) / 2
-        header.frame = CGRect(x: 0, y: 0, width: view.bounds.width, height: SheetHeader.height)
+        header.frame = CGRect(x: 0, y: 0, width: view.bounds.width, height: SheetBar.height)
         let bottom = keyboard > 0 ? keyboard + Odin.pt(8) : max(safe.bottom - 6, Odin.pt(12)), height = composer.height(column)
         dock.frame = CGRect(x: 0, y: view.bounds.height - bottom - height, width: view.bounds.width, height: height + bottom)
         composer.frame = CGRect(x: left, y: 0, width: column, height: height)
@@ -249,9 +250,9 @@ final class SideChatController: UIViewController {
                 if index > 0 { y += Odin.pt(24) }
                 height = UserTurn.height(content, column)
                 if item.id == reveal { top = y - Odin.pt(20) }
-            case let .answer(message, _):
+            case .answer:
                 y += Odin.pt(16)
-                height = AgentTurn.height(AgentTurn.Shape(message, blocks: MarkdownBlock.parse(message.text)), open: false, column)
+                height = shapes[item.id].map { AgentTurn.height($0, open: false, column) } ?? 0
             }
             let frame = CGRect(x: left, y: y, width: column, height: height)
             if item.view.frame.isEmpty { UIView.performWithoutAnimation { item.view.frame = frame; item.view.layoutIfNeeded() } } else { item.view.frame = frame }

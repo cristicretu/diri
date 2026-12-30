@@ -3,8 +3,7 @@ import UIKit
 /// A sent message, written again. Sending it puts it in the old one's place.
 @MainActor
 final class EditMessageController: UIViewController {
-    var onClosed: () -> Void = {}
-    private let header = SheetHeader("Edit message", close: "Cancel")
+    private let header = SheetBar("Edit message", close: "Cancel")
     private let composer = ComposerView(kind: .new)
     private let message: ChatMessage
     private let save: (String, [String]) async throws -> Void
@@ -49,11 +48,6 @@ final class EditMessageController: UIViewController {
         composer.focus()
     }
 
-    override func viewDidDisappear(_ animated: Bool) {
-        super.viewDidDisappear(animated)
-        if isBeingDismissed || presentingViewController == nil { onClosed() }
-    }
-
     override var keyCommands: [UIKeyCommand]? { [EscapeKey.command(#selector(closeKey))] }
     @objc private func closeKey() { dismiss(animated: true) }
 
@@ -74,7 +68,7 @@ final class EditMessageController: UIViewController {
     }
 
     private var column: CGFloat { max(0, min(Odin.pt(640), (view.window?.bounds.width ?? view.bounds.width) - Odin.pt(15) * 2)) }
-    private var fitting: CGFloat { SheetHeader.height + Odin.pt(15) + composer.height(column) + Odin.pt(12) }
+    private var fitting: CGFloat { SheetBar.height + Odin.pt(15) + composer.height(column) + Odin.pt(12) }
 
     private func grow() {
         sheetPresentationController?.animateChanges { sheetPresentationController?.invalidateDetents() }
@@ -83,7 +77,7 @@ final class EditMessageController: UIViewController {
 
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
-        header.frame = CGRect(x: 0, y: 0, width: view.bounds.width, height: SheetHeader.height)
+        header.frame = CGRect(x: 0, y: 0, width: view.bounds.width, height: SheetBar.height)
         let width = min(column, view.bounds.width - Odin.pt(15) * 2)
         composer.frame = CGRect(x: (view.bounds.width - width) / 2, y: header.frame.maxY + Odin.pt(15), width: width, height: composer.height(width))
     }
