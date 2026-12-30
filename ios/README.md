@@ -36,6 +36,19 @@ xcodebuild -project DiriPhone.xcodeproj -scheme DiriPhone \
   -destination 'platform=iOS Simulator,name=iPhone 17 Pro' test
 ```
 
+`Shared/` is compiled into the app and both extensions, `DiriShare` and
+`DiriWidgets`. An unsigned simulator build runs the app and its tests, but has no
+App Group and no shared keychain group, so there the widgets say "Connect your
+Mac in diri" and the share sheet takes nothing. To try them in a simulator, sign
+to run locally, which needs no account, and pair by pasting the link in the app
+(`-endpoint` hands nothing to the extensions):
+
+```sh
+xcodebuild -project DiriPhone.xcodeproj -scheme DiriPhone \
+  -destination 'platform=iOS Simulator,name=iPhone 17 Pro' \
+  CODE_SIGNING_ALLOWED=YES CODE_SIGN_IDENTITY=- build
+```
+
 ## Set up phone access (no terminal required)
 
 1. Install a signed Diri iPhone build. Distribution is described below.
@@ -218,6 +231,53 @@ It needs a Mac with chats (`messages` in `/api/health`); elsewhere the button
 is hidden. It keeps running with the screen locked (the audio background
 mode), so the microphone indicator stays on while it is on.
 
+While it is on, a Live Activity on the Lock Screen and in the Dynamic Island
+says whether it is listening, sending, waiting for the agent, reading aloud or
+paused, with buttons to pause or go on and to end it. It never shows what was
+said or answered. The buttons are events the state machine already has
+(`VoiceDriver.control`): a pause is a call's interruption, going on is its end.
+Paused from there, it stays paused until someone says to go on. Before iOS 18
+only an app in front may open the microphone, so there the button to go on
+opens diri. The app renews the activity every minute while it runs; without
+that for 150 seconds it reads "Voice mode ended". Nothing is pushed.
+
+## Share sheet
+
+diri is in other apps' share sheets for text, links, pictures and files. Choose
+an open chat or a new one in a project, add a line, and send it or save it as a
+draft. A new chat starts with the model, effort and permission last chosen on
+the New page; the sheet names the model and the permission.
+
+A share is written down before it is sent (`Shared/ShareItem.swift`, one folder
+each in the App Group) and removed once the Mac has it. If the Mac doesn't
+answer it stays, and the app sends it when it is next open
+(`Outside/ShareInbox.swift`). The share sheet and the app may both try: they use
+one message id, which the Mac delivers once (`sendOnce`), and a Mac without
+that is not offered. If the Mac refuses it, or its chat was closed meanwhile,
+it becomes a draft. A draft for a chat waits in that chat's message field.
+
+Pictures are made at most 2000 pixels on the long side, one at a time and
+without opening the full size, as an extension has about 120 MB. Other files go
+up as they are, up to 12 MB each and ten at once, to a Mac that lists
+`uploadFiles` in `/api/health`.
+
+## Widgets
+
+**Sessions** (Home Screen in three sizes, Lock Screen in three) shows what needs
+you, failed, finished or is working, from every paired Mac; a tap opens the
+session. **Usage** (small, medium and two on the Lock Screen) shows today's
+spend, and the last days in medium; a tap opens the Usage page.
+
+They ask the paired Macs themselves, over the same API as the app. iOS allows
+some 40 to 70 refreshes a day, so Sessions asks for one every 20 minutes while
+something is going on and every 40 otherwise, and Usage every hour and just
+after midnight. The app also asks for one each time it leaves the screen. Each
+answer is shown with its age from 30 minutes on (usage: 90). A Mac that stopped
+answering keeps its last sessions for an hour, with their age, and then the
+widget only says that it can't be reached. See `Shared/WidgetData.swift`.
+
+`diri://session/<id>` opens a session, `diri://usage` the Usage page.
+
 ## Notes
 
 A note is written on the phone first (`Notes/NoteStore.swift`, one file each in
@@ -235,6 +295,17 @@ changing one. Files from before versions are brought forward when they are
 first read. A payload this build cannot read is kept as it was, in
 `notes/unreadable/` or the `gateways.unreadable` keychain item, and the reason,
 never the contents, goes to the log (`dev.dirijor.ios`, `storage`).
+
+The app reads the paired Macs only from its own keychain item, which is where
+every build has kept them. The widgets and the share sheet read a copy
+(`Shared/SharedPairing.swift`) in the keychain group
+`<team>.dev.dirijor.ios.shared`, written each time the app loads or changes the
+list. So nobody pairs again after updating, and an older build put back on
+finds its pairings. The tokens are in no file and no preference.
+
+The App Group `group.dev.dirijor.ios` holds what was shared and not sent yet,
+and `catalog.json`: the titles of the chats and folders last seen, so a share
+can be addressed while no Mac answers.
 
 ## Pairing link
 

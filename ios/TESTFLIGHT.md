@@ -11,6 +11,23 @@ External testers install Diri through TestFlight, not Xcode.
 - The team is `A56RVNJ69X` and the App ID is `dev.dirijor.ios`, owned by the
   existing App Store Connect record "Dirijor" (app id 6788779680). Do not
   change it between beta builds.
+- The share sheet and the widgets need the identifiers below. In the Developer
+  portal, under Certificates, Identifiers & Profiles:
+
+  | What | Identifier | Capabilities |
+  | --- | --- | --- |
+  | App Group (new) | `group.dev.dirijor.ios` | |
+  | App ID (exists) | `dev.dirijor.ios` | add App Groups, with that group |
+  | App ID (new) | `dev.dirijor.ios.share` | App Groups, with that group |
+  | App ID (new) | `dev.dirijor.ios.widgets` | none |
+
+  The shared keychain group `A56RVNJ69X.dev.dirijor.ios.shared` is only an
+  entitlement: every profile of the team allows `A56RVNJ69X.*`, so there is
+  nothing to create. Live Activities need no capability.
+- Make three App Store profiles, one per App ID. The app's existing profile
+  stops working when its capabilities change, so make that one again too.
+  Xcode-managed signing does all of this with
+  `DIRI_ALLOW_PROVISIONING_UPDATES=1`.
 - Choose a feedback email, beta contact details, and a hosted privacy-policy
   URL. These are owner-supplied values; this repository does not invent them.
 - Review Apple's export-compliance questionnaire. The app uses Apple's
@@ -24,8 +41,18 @@ Connect API key (App Manager) kept outside the repo in
 `~/.appstoreconnect/private_keys/`; pass it to `xcodebuild -exportArchive` with
 `-authenticationKeyPath/-authenticationKeyID/-authenticationKeyIssuerID`. An
 App Manager key cannot use cloud signing, so the Apple Distribution certificate
-must be in the login keychain and the App Store profile installed for a manual
-export.
+must be in the login keychain and the three App Store profiles installed for a
+manual export. The export options then need all three:
+
+```xml
+<key>signingStyle</key><string>manual</string>
+<key>provisioningProfiles</key>
+<dict>
+    <key>dev.dirijor.ios</key><string>PROFILE NAME</string>
+    <key>dev.dirijor.ios.share</key><string>PROFILE NAME</string>
+    <key>dev.dirijor.ios.widgets</key><string>PROFILE NAME</string>
+</dict>
+```
 
 ## Build and validate
 
@@ -76,7 +103,10 @@ groups, or submits a build for review.
 or developer-collected data; UserDefaults holds the app's own preferences (CA92.1). Camera frames are
 processed on-device and are not retained or uploaded. Pairing credentials are
 stored in Keychain; session content goes to the user's chosen Diri gateway.
-There are no analytics, advertising, crash-reporting SDKs or third-party
+The share sheet and the widgets have their own `PrivacyInfo.xcprivacy`: no
+tracking, no collected data, no required-reason APIs. What is shared goes to the
+user's own Mac; until then it stays in the App Group on the iPhone, out of
+backups. There are no analytics, advertising, crash-reporting SDKs or third-party
 packages in this target. Re-audit this declaration if dependencies or APIs
 change. Tailscale and Apple TestFlight have separate privacy practices.
 
@@ -126,6 +156,18 @@ Suggested “What to test”:
 - Confirm display sleep is fine but lid closure/manual sleep disconnects.
   Turning phone access off must revoke open connections; restarting Diri
   requires enabling access again and re-pairing with its fresh code.
+- Update over the build testers have now: the Macs must still be paired, and
+  still be after putting the older build back on.
+- Share text, a link from Safari, ten photos at once (48 MP and ProRAW too), a
+  PDF, a file over 12 MB and a file from iCloud Drive. Share with the Mac asleep, then
+  wake it and open diri: it arrives once. Close the share sheet while it sends.
+- Put each widget on the Home Screen and the Lock Screen, in light, dark and
+  tinted. Tap a session. Put the Mac to sleep and look again after an hour.
+  Restart the iPhone and look before unlocking it.
+- Turn voice mode on, lock the iPhone, and pause, go on and end it from the Lock
+  Screen and the Dynamic Island, on iOS 17 and on iOS 18 or later. Take a call
+  meanwhile. Force-quit diri: within three minutes the Lock Screen must say that
+  voice mode ended.
 - Check the smallest supported phone, large accessibility text, VoiceOver,
   and Reduce Motion. Ask a new tester to complete setup without coaching.
 
