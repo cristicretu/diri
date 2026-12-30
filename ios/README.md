@@ -79,6 +79,13 @@ again (`/api/session/<id>/refit`). Network errors preserve
 the prompt draft. Mutations are never automatically retried: after a dropped
 connection, inspect the session before sending or starting again.
 
+Below a session's changes are its branch and what the Mac says it allows now:
+commit, push, open a pull request, or read the one it has. A pull request's page
+shows its checks and review threads, answers them, and merges the commit that was
+read. These requests carry an id, so one is sent again after a dropped connection
+and still happens once (`diri-odin/src/phone_ship.odin`). Only repositories on the
+Mac itself have them, and only github.com pull requests have a page.
+
 ## Sidebar
 
 The list mirrors the Mac's sidebar: project headers that fold, then each

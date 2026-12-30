@@ -384,11 +384,7 @@ struct PlanDetailView: View {
             .overlay(alignment: .bottom) { Tokens.Ink.hairline.frame(height: 1) }
 
             ScrollView {
-                VStack(alignment: .leading, spacing: 10) {
-                    ForEach(Array(blocks.enumerated()), id: \.offset) { _, block in
-                        planBlock(block)
-                    }
-                }
+                MarkdownPage(blocks: blocks)
                 .padding(.horizontal, 20)
                 .padding(.vertical, 16)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -432,9 +428,20 @@ struct PlanDetailView: View {
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("plan-detail-sheet")
     }
+}
+
+/// Markdown on a page of its own: a plan, a pull request, a review comment.
+struct MarkdownPage: View {
+    let blocks: [MarkdownBlock]
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            ForEach(Array(blocks.enumerated()), id: \.offset) { _, block in view(block) }
+        }
+    }
 
     @ViewBuilder
-    private func planBlock(_ block: MarkdownBlock) -> some View {
+    private func view(_ block: MarkdownBlock) -> some View {
         switch block {
         case let .heading(level, text):
             Text(text)

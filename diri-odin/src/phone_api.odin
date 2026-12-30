@@ -16,7 +16,7 @@ import "core:unicode/utf8"
 // The routes. The shapes the shipped app decodes are Diri 1.0's (diri-web/src/api.rs, terminal.rs);
 // everything under "features" in /api/health was added for Odin and older apps never ask for it.
 
-PHONE_FEATURES :: `["messages","approvals","approvalPreview","ask","stop","sendOnce","models","projects","diffFiles","settle","upload","rowDetail","notes","projectIcons","chatModel","chatPermission","preview","todos","plan","toolDetails","subagents","history","folders","triage","usage","cuaStream","queuedControl","files","chatSpeed","skills"]`
+PHONE_FEATURES :: `["messages","approvals","approvalPreview","ask","stop","sendOnce","models","projects","diffFiles","settle","upload","rowDetail","notes","projectIcons","chatModel","chatPermission","preview","todos","plan","toolDetails","subagents","history","folders","triage","usage","cuaStream","queuedControl","files","chatSpeed","skills","gitActions","pullRequest"]`
 
 phone_body_limit :: proc(r: ^Phone_Request) -> int {
 	if r.method == .Post && r.seg_count == 2 && r.segs[0] == "api" && r.segs[1] == "upload" do return PHONE_UPLOAD_MAX
@@ -142,6 +142,8 @@ phone_route :: proc(c: ^Phone_Conn, r: ^Phone_Request, res: ^Phone_Response) {
 		case "spoken":     if get {phone_ok(res, `{"turn":null,"text":null}`); return}
 		case "diff":       if get {diff(res, id, surface); return}
 		case "changes":    if get {phone_changes(r, res, id, surface); return}
+		case "git":        if get {phone_ship_git(res, id, surface); return} // phone_ship.odin
+		case "pr":         if get {phone_ship_pr(r, res, id, surface); return}
 		case "files":      if get {phone_session_files(r, res, id, surface); return}
 		case "file":       if get {phone_file_get(c, r, res, id, surface); return}
 		case "skills":     if get {phone_session_skills(r, res, id, surface); return}
@@ -159,6 +161,18 @@ phone_route :: proc(c: ^Phone_Conn, r: ^Phone_Request, res: ^Phone_Response) {
 		}
 		if s[3] == "changes" && s[4] == "file" && get {
 			phone_change_file(r, res, id, surface)
+			return
+		}
+		if s[3] == "git" && post && (s[4] == "commit" || s[4] == "push" || s[4] == "pr") {
+			phone_ship_do(r, res, id, surface, s[4])
+			return
+		}
+		if s[3] == "pr" && s[4] == "threads" && get {
+			phone_ship_threads(r, res, id, surface)
+			return
+		}
+		if s[3] == "pr" && post && (s[4] == "reply" || s[4] == "resolve" || s[4] == "review" || s[4] == "merge") {
+			phone_ship_pr_do(r, res, id, surface, s[4])
 			return
 		}
 		if s[3] == "file" && s[4] == "info" && get {

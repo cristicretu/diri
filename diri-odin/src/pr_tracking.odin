@@ -633,7 +633,7 @@ prt_viewer_ensure_bg :: proc(gh: string) -> string {
 	return g_prt_viewer_len > 0 ? strings.clone(string(g_prt_viewer[:g_prt_viewer_len]), context.temp_allocator) : ""
 }
 
-// Tests: sets or clears the cached viewer login.
+// Sets or clears the cached viewer login (tests, and phone_ship.odin once gh is signed in).
 prt_test_set_viewer :: proc(login: string, tried := true) {
 	sync.mutex_guard(&g_prt_viewer_mu)
 	g_prt_viewer_tried = tried

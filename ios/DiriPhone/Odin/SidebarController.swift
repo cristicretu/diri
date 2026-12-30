@@ -17,6 +17,7 @@ final class SidebarController: UIViewController, UICollectionViewDelegate {
     }
 
     var onOpen: (Destination) -> Void = { _ in }
+    var onPullRequest: (SessionRecord, PullRequestMark) -> Void = { _, _ in }
 
     private let model: AppModel
     private let follower = Follower()
@@ -384,6 +385,9 @@ final class SidebarController: UIViewController, UICollectionViewDelegate {
                 }
             }
         }
+        if let pull = session.pr, model.liveFeatures.contains("pullRequest") {
+            elements.append(UIAction(title: "Pull request #\(pull.number)", image: OdinIcon.branch.image(14)) { [weak self] _ in self?.onPullRequest(session, pull) })
+        }
         if session.origin == .odin {
             let settled = session.settled == true
             elements.append(UIAction(title: settled ? "Move back to list" : "Settle") { [weak self] _ in self?.settle(session, !settled) })
@@ -717,6 +721,21 @@ final class SidebarRowView: UIView {
             label.isHidden = false
             label.text = "Draft"
             label.textColor = Odin.Ink.muted
+        case let .pull(mark):
+            accessibilityValue = mark.spoken
+            if mark.state == .merged {
+                arrow.isHidden = false
+                arrow.image = PullRequestMark.mergedImage
+                arrow.tintColor = mark.tint
+            } else {
+                summary = true
+                label.isHidden = false
+                label.text = "#\(mark.number)"
+                label.font = Odin.mono(11.5)
+                label.textColor = mark.checks == .failing ? Odin.Ink.failed : Odin.Ink.muted
+                dot.isHidden = false
+                dot.backgroundColor = mark.tint
+            }
         }
     }
 

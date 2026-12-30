@@ -446,6 +446,7 @@ list_chats :: proc(d: ^Daemon, l: ^Phone_List) {
 			if run > 0 do fmt.sbprintf(&sb, `,"turnStartedAt":%d`, run * 1000)
 		}
 		if failed do kv_str(&sb, "error", phone_clip(th.last_error, 600))
+		phone_row_pr(&sb, &th.pr)
 
 		seen := th.updated_at
 		done := !busy && len(th.messages) >= 2
