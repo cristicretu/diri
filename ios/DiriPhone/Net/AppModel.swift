@@ -811,6 +811,15 @@ final class AppModel {
         return try await client.expandSkill(name, cwd: folder)
     }
 
+    func mentions(_ query: String, for id: String) async throws -> DiriClient.MentionList {
+        try await requireClient(id).mentions(query, sessionID: id)
+    }
+
+    func mentions(_ query: String, in folder: String) async throws -> DiriClient.MentionList {
+        guard let client = liveClient else { throw DiriClient.Failure.daemonUnreachable("No paired computer answered.") }
+        return try await client.mentions(query, cwd: folder)
+    }
+
     func send(_ text: String, to id: String) async throws {
         try await requireClient(id).send(text: text, to: id)
     }

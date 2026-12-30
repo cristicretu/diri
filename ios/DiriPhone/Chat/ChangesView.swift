@@ -5,10 +5,13 @@ struct DiffLine: Hashable, Sendable {
     enum Kind: Sendable { case context, added, removed, gap }
     var kind: Kind
     var text: String
-    var number: Int?
+    /// Its numbers in the file before and after the change.
+    var old: Int?
+    var new: Int?
+    var number: Int? { kind == .removed ? old : new }
 
     static func parse(_ patch: String) -> [DiffLine] {
-        let rawLines = patch.components(separatedBy: "\n")
+        let rawLines = patch.replacingOccurrences(of: "\r\n", with: "\n").components(separatedBy: "\n")
         let hasHunk = rawLines.contains { $0.hasPrefix("@@") }
         var lines: [DiffLine] = []
         var old = 0, new = 0, inHunk = !hasHunk
@@ -24,12 +27,13 @@ struct DiffLine: Hashable, Sendable {
             if !hasHunk && (raw.hasPrefix("diff --git ") || raw.hasPrefix("index ") || raw.hasPrefix("--- ") || raw.hasPrefix("+++ ")) {
                 continue
             }
-            guard inHunk, let mark = raw.first else { continue }
-            let text = String(raw.dropFirst())
+            // By scalars: an accent that starts a line would hide the mark before it.
+            guard inHunk, let mark = raw.unicodeScalars.first else { continue }
+            let text = String(raw.unicodeScalars.dropFirst())
             switch mark {
-            case "+": lines.append(DiffLine(kind: .added, text: text, number: hasHunk ? new : nil)); new += 1
-            case "-": lines.append(DiffLine(kind: .removed, text: text, number: hasHunk ? old : nil)); old += 1
-            case " ": lines.append(DiffLine(kind: .context, text: text, number: hasHunk ? new : nil)); old += 1; new += 1
+            case "+": lines.append(DiffLine(kind: .added, text: text, new: hasHunk ? new : nil)); new += 1
+            case "-": lines.append(DiffLine(kind: .removed, text: text, old: hasHunk ? old : nil)); old += 1
+            case " ": lines.append(DiffLine(kind: .context, text: text, old: hasHunk ? old : nil, new: hasHunk ? new : nil)); old += 1; new += 1
             default: break
             }
         }

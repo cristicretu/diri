@@ -637,18 +637,28 @@ final class ChatController: UIViewController, UIScrollViewDelegate {
                            reading: voice.reading)
     }
 
-    // MARK: - Commands and skills
+    // MARK: - Commands, skills and mentions
 
-    /// A chat on another machine has none here, as on the Mac.
+    /// A chat on another machine has no commands or skills here, as on the
+    /// Mac, but its agents can be tagged.
     private func completions(_ session: SessionRecord?, _ features: Set<String>) -> CompletionSource? {
-        guard features.contains("skills"), let session, session.host?.isEmpty != false else { return nil }
+        guard features.contains("skills"), let session else { return nil }
+        var mentions: (@MainActor (String) async throws -> DiriClient.MentionList)?
+        if features.contains("mentions") {
+            mentions = { [model, sessionID] in try await model.mentions($0, for: sessionID) }
+        }
+        if let host = session.host, !host.isEmpty {
+            guard mentions != nil else { return nil }
+            return CompletionSource(key: host, load: { DiriClient.SkillList(commands: [], skills: []) },
+                                    expand: { DiriClient.ExpandedSkill(name: $0, body: "") }, mentions: mentions)
+        }
         // A model chosen here can be of another agent, before the Mac's list says so.
         let picked = picked
-        return CompletionSource(key: [picked ?? session.model?.id ?? "", session.effectiveKind.id, session.cwd].joined(separator: "\n")) { [model, sessionID] in
+        return CompletionSource(key: [picked ?? session.model?.id ?? "", session.effectiveKind.id, session.cwd].joined(separator: "\n"), load: { [model, sessionID] in
             try await model.skills(for: sessionID, modelID: picked)
-        } expand: { [model, sessionID] in
+        }, expand: { [model, sessionID] in
             try await model.expandSkill($0, for: sessionID)
-        }
+        }, mentions: mentions)
     }
 
     private func placePicker() {
