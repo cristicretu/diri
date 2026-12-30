@@ -120,7 +120,73 @@ final class ComposerPasteTests: XCTestCase {
         XCTAssertEqual(composer.text, "")
     }
 
+    func testWordsCopiedAsAnotherItemPasteToo() async throws {
+        composer.canAttach = true
+        let picture = [UTType.png.identifier: Self.png], words = [UTType.utf8PlainText.identifier: "a caption"]
+        for items in [[picture, words], [words, picture]] as [[[String: Any]]] {
+            composer.text = ""
+            _ = composer.takeAttachments()
+            UIPasteboard.general.items = items
+            field.paste(nil)
+            try await attached(1)
+            try await until { self.composer.text == "a caption" }
+        }
+    }
+
+    /// Words sent right after ⌘V must not leave the picture behind.
+    func testNothingIsSentWhileAPictureIsStillBeingRead() async throws {
+        composer.canAttach = true
+        composer.text = "what is wrong here?"
+        var sent = 0
+        composer.onSend = { _ in sent += 1 }
+        let slow = SlowPicture()
+        field.onPictures([slow.provider])
+        XCTAssertEqual(removes, 1, "its place shows at once")
+        field.onReturn(.queue)
+        XCTAssertEqual(sent, 0)
+        try await until { slow.isAsked }
+        slow.finish(Self.png)
+        try await attached(1)
+        field.onReturn(.queue)
+        XCTAssertEqual(sent, 1)
+    }
+
+    func testAPictureThatCannotBeReadGivesUpItsPlace() async throws {
+        composer.canAttach = true
+        composer.text = "words"
+        var sent = 0
+        composer.onSend = { _ in sent += 1 }
+        let slow = SlowPicture()
+        field.onPictures([slow.provider])
+        try await until { slow.isAsked }
+        slow.finish(nil)
+        try await until { self.removes == 0 }
+        field.onReturn(.queue)
+        XCTAssertEqual(sent, 1)
+        XCTAssertTrue(uploads.isEmpty)
+    }
+
+    func testAPictureRemovedWhileBeingReadStaysRemoved() async throws {
+        composer.canAttach = true
+        let slow = SlowPicture()
+        field.onPictures([slow.provider])
+        try await until { slow.isAsked }
+        Self.all(OdinButton.self, in: composer).first { $0.accessibilityLabel == "Remove picture" }?.onTap?()
+        XCTAssertEqual(removes, 0)
+        slow.finish(Self.png)
+        try await Task.sleep(for: .milliseconds(300))
+        XCTAssertEqual(removes, 0)
+        XCTAssertTrue(uploads.isEmpty)
+    }
+
     // MARK: -
+
+    /// One for each picture in the composer, read or not.
+    private var removes: Int { Self.all(OdinButton.self, in: composer).filter { $0.accessibilityLabel == "Remove picture" }.count }
+
+    private static func all<T: UIView>(_ type: T.Type, in view: UIView) -> [T] {
+        view.subviews.flatMap { ($0 as? T).map { [$0] } ?? [] + all(type, in: $0) }
+    }
 
     private func attached(_ count: Int) async throws {
         try await until { self.composer.attachments.count == count }
@@ -143,4 +209,25 @@ final class ComposerPasteTests: XCTestCase {
     }
 
     private static var png: Data { picture().pngData()! }
+}
+
+/// A copied picture that arrives only when the test says, as one from the Mac
+/// over Universal Clipboard does.
+private final class SlowPicture: @unchecked Sendable {
+    let provider = NSItemProvider()
+    private let lock = NSLock()
+    private var answer: ((Data?, Error?) -> Void)?
+
+    init() {
+        provider.registerDataRepresentation(forTypeIdentifier: UTType.png.identifier, visibility: .all) { [weak self] done in
+            self?.lock.withLock { self?.answer = done }
+            return nil
+        }
+    }
+
+    var isAsked: Bool { lock.withLock { answer != nil } }
+
+    func finish(_ data: Data?) {
+        lock.withLock { answer }?(data, data == nil ? CocoaError(.fileReadCorruptFile) : nil)
+    }
 }
