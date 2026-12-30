@@ -6,6 +6,8 @@ import UIKit
 @MainActor
 final class ChatController: UIViewController, UIScrollViewDelegate {
     var onTerminalOnly: () -> Void = {}
+    /// A waiting comment on the changes was tapped.
+    var onComment: (DiffComment) -> Void = { _ in }
 
     private let sessionID: String
     private let model: AppModel
@@ -47,6 +49,8 @@ final class ChatController: UIViewController, UIScrollViewDelegate {
     private var lastAttention: AttentionLevel?
     private var refused: Set<String> = []
     private var stopping = false
+    /// The failed reply whose agent was signed in to since, here.
+    private var signedInFor: String?
     /// The Mac's models to switch to, `nil` until asked for; `picked` waits for the list to show it.
     private var models: [DiriClient.Model]?
     private var picked: String?
@@ -103,7 +107,12 @@ final class ChatController: UIViewController, UIScrollViewDelegate {
 
         composer.text = store.draft
         composer.quotes = store.quotes
+        composer.carry(store.carried) { [weak self] in await self?.picture($0) }
+        store.carried = []
         composer.onQuotes = { [weak self] in self?.store.quotes = $0 }
+        composer.comments = store.comments
+        composer.onComments = { [weak self] in self?.store.comments = $0 }
+        composer.onComment = { [weak self] in self?.onComment($0) }
         composer.onEdit = { [weak self] text in
             guard let self else { return }
             // The card's text is never the chat's draft.
@@ -121,6 +130,7 @@ final class ChatController: UIViewController, UIScrollViewDelegate {
         view.addSubview(composer.picker.view)
         composer.picker.onLayout = { [weak self] in self?.placePicker() }
         composer.upload = { [model, sessionID] in try await model.upload($0, for: sessionID) }
+        composer.uploadShared = { [model, sessionID] in try await model.upload($0, for: sessionID) }
         composer.onVoice = { [weak self] in
             guard let self else { return }
             Haptics.play(.light)
@@ -179,7 +189,7 @@ final class ChatController: UIViewController, UIScrollViewDelegate {
         let session = session
         // Read here so the follower hears about every one of them.
         let entries = store.entries, outbox = store.outbox, phase = store.phase, features = store.features
-        let todos = store.todos, plan = store.plan, quotes = store.quotes
+        let todos = store.todos, plan = store.plan, quotes = store.quotes, comments = store.comments
         if phase == .terminalOnly { onTerminalOnly(); return }
 
         switch phase {
@@ -298,6 +308,7 @@ final class ChatController: UIViewController, UIScrollViewDelegate {
         composer.canStop = features.contains("stop")
         composer.canSteer = features.contains("messages")
         composer.canAttach = features.contains("upload")
+        if composer.canAttach { composer.addShared(ShareInbox.shared.files(.chat(sessionID))) }
         composer.canPickModel = features.contains("chatModel")
         composer.canVoice = features.contains("messages")
         composer.picker.source = completions(session, features)
@@ -308,6 +319,7 @@ final class ChatController: UIViewController, UIScrollViewDelegate {
         let text = asking?.progress.holds == true ? asking?.progress.box : nil
         if composer.text != text ?? store.draft { composer.text = text ?? store.draft }
         composer.quotes = quotes
+        composer.comments = comments
         asking?.quotes = quotes
         view.setNeedsLayout()
         if grewAbove {
@@ -369,6 +381,7 @@ final class ChatController: UIViewController, UIScrollViewDelegate {
                 })
             }
         }
+        if wanted == nil { wanted = signInCard() }
         if wanted == nil, let plan, !plan.isEmpty {
             wanted = ("plan:\(planLive ? "live" : "ready"):\(plan.count):\(plan.prefix(64))", { [weak self] in
                 PlanCard(
@@ -399,6 +412,35 @@ final class ChatController: UIViewController, UIScrollViewDelegate {
         Odin.animate(0.28, { self.card?.view.alpha = 1; old?.alpha = 0; self.view.layoutIfNeeded() }, done: { old?.removeFromSuperview() })
     }
 
+    /// The last turn failed because its agent is signed out.
+    private func signInCard() -> (key: String, make: () -> CardView)? {
+        guard store.features.contains("accounts"), store.outbox.isEmpty, let last = store.entries.last?.message else { return nil }
+        guard let need = last.signIn else {
+            signedInFor = nil // running again: a second refusal asks to sign in again
+            return nil
+        }
+        let done = signedInFor == last.id
+        return ("sign-in:\(last.id):\(done)", { [weak self] in
+            SignInCard(need.name, signedIn: done, onSignIn: { self?.signIn(need, for: last.id) }, onRetry: {
+                self?.attempt { try await $0.accountsClient(for: $1).retry(sessionID: $1) }
+            })
+        })
+    }
+
+    private func signIn(_ need: SignInNeed, for message: String) {
+        let flow = AgentSignIn(.again(agent: need.agent), name: need.name, model: model, near: sessionID)
+        let sheet = SheetHost(rootView: AgentSignInView(flow: flow).environment(model))
+        sheet.modalPresentationStyle = .pageSheet
+        sheet.isModalInPresentation = true // Cancel ends the login on the Mac
+        sheet.onClosed = { [weak self] in
+            flow.settle()
+            guard let self, flow.worked else { return }
+            signedInFor = message
+            sync()
+        }
+        present(sheet, animated: true)
+    }
+
     private func presentStepDetail(_ step: ChatMessage.Step) {
         guard step.isInspectable else { return }
         Haptics.play(.light)
@@ -422,19 +464,14 @@ final class ChatController: UIViewController, UIScrollViewDelegate {
             openFile(path: fileRef.path, line: fileRef.line, in: messageID)
             return
         }
-        if let local = FileLinkParser.parseLocalhostURL(url), let client = model.client(for: sessionID) {
-            Haptics.play(.light)
-            let server = PreviewServer(port: local.port, title: "localhost:\(local.port)", everywhere: false)
-            present(PreviewController(client: client, sessionID: sessionID, servers: [server], open: server, initialPath: local.path), animated: true)
-            return
-        }
-        UIApplication.shared.open(url)
+        if FileLinkParser.parseLocalhostURL(url) != nil { Haptics.play(.light) }
+        LinkOpener.open(url, sessionID: sessionID, model: model, from: view)
     }
 
     private func openFile(path: String, line: Int? = nil, in messageID: String? = nil) {
         Haptics.play(.light)
         let preview = FilePreviewController(client: model.client(for: sessionID), sessionID: sessionID, source: .sessionFile(path: path, line: line, messageID: messageID))
-        present(preview, animated: true)
+        front.present(preview, animated: true)
     }
 
     private func openMedia(url: String, isVideo: Bool) {
@@ -444,7 +481,7 @@ final class ChatController: UIViewController, UIScrollViewDelegate {
         } else {
             .sessionFile(path: url)
         }
-        present(FilePreviewController(client: model.client(for: sessionID), sessionID: sessionID, source: source), animated: true)
+        front.present(FilePreviewController(client: model.client(for: sessionID), sessionID: sessionID, source: source), animated: true)
     }
 
     private func openAttachment(_ attachment: ChatMessage.Attachment) {
@@ -597,13 +634,19 @@ final class ChatController: UIViewController, UIScrollViewDelegate {
     // MARK: - Sending
 
     private func send(mode: SendMode) {
-        // Quotes go with whatever is sent, a note or an answer too.
-        let words = Quotes.compose(store.quotes, composer.text)
+        if sentToSide(composer.text) { return }
+        // Quotes and comments go with whatever is sent, a note or an answer too.
+        let comments = store.comments
+        let words = DiffComments.compose(Quotes.compose(store.quotes, composer.text), comments)
         if let approval = session?.approval, !words.isEmpty {
             Haptics.play(.stop)
             let note = Quotes.note(store.quotes, composer.text)
+            // The Mac cuts a long note at its end: comments that don't fit wait for the next message.
+            var fit = DiffComments.fitting(comments, beside: note, in: Quotes.longestNote)
+            if note.isEmpty, fit.isEmpty { fit = Array(comments.prefix(1)) }
+            let said = DiffComments.compose(Quotes.compose(store.quotes, composer.text), fit)
             composer.text = ""
-            attempt(with: words) { try await $0.decide(.deny, approval: approval.id, note: note, sessionID: $1) }
+            attempt(with: said, comments: fit) { try await $0.decide(.deny, approval: approval.id, note: DiffComments.compose(note, fit), sessionID: $1) }
             return
         }
         if let asking, session?.ask != nil, !words.isEmpty {
@@ -611,6 +654,7 @@ final class ChatController: UIViewController, UIScrollViewDelegate {
             guard asking.isUserInteractionEnabled else { return }
             if !asking.progress.holds { store.draft = "" }
             store.quotes = []
+            store.comments = []
             asking.quotes = []
             asking.send(words)
             return
@@ -619,7 +663,7 @@ final class ChatController: UIViewController, UIScrollViewDelegate {
             Haptics.play(.yes)
             composer.text = ""
             let answers = ask.questions.map { (question: $0.question, labels: [String](), text: Optional(words)) }
-            attempt(with: words) { try await $0.answer(ask, answers, sessionID: $1) }
+            attempt(with: words, comments: comments) { try await $0.answer(ask, answers, sessionID: $1) }
             return
         }
         store.draft = composer.text
@@ -637,18 +681,33 @@ final class ChatController: UIViewController, UIScrollViewDelegate {
                            reading: voice.reading)
     }
 
-    // MARK: - Commands and skills
+    // MARK: - Commands, skills and mentions
 
-    /// A chat on another machine has none here, as on the Mac.
+    /// A chat on another machine has no commands or skills here, as on the
+    /// Mac, but its agents can be tagged.
     private func completions(_ session: SessionRecord?, _ features: Set<String>) -> CompletionSource? {
-        guard features.contains("skills"), let session, session.host?.isEmpty != false else { return nil }
+        guard features.contains("skills"), let session else { return nil }
+        var mentions: (@MainActor (String) async throws -> DiriClient.MentionList)?
+        if features.contains("mentions") {
+            mentions = { [model, sessionID] in try await model.mentions($0, for: sessionID) }
+        }
+        if let host = session.host, !host.isEmpty {
+            guard mentions != nil else { return nil }
+            return CompletionSource(key: host, load: { DiriClient.SkillList(commands: [], skills: []) },
+                                    expand: { DiriClient.ExpandedSkill(name: $0, body: "") }, mentions: mentions)
+        }
         // A model chosen here can be of another agent, before the Mac's list says so.
         let picked = picked
-        return CompletionSource(key: [picked ?? session.model?.id ?? "", session.effectiveKind.id, session.cwd].joined(separator: "\n")) { [model, sessionID] in
-            try await model.skills(for: sessionID, modelID: picked)
-        } expand: { [model, sessionID] in
+        let side = features.contains("sideChat") && session.sideChat == true
+        return CompletionSource(key: [picked ?? session.model?.id ?? "", session.effectiveKind.id, session.cwd, side ? SideChat.command : ""].joined(separator: "\n"), load: { [model, sessionID] in
+            var list = try await model.skills(for: sessionID, modelID: picked)
+            if side, !list.commands.contains(where: { $0.name == SideChat.command }) {
+                list.commands.insert(.init(name: SideChat.command, description: "Ask a question without adding to this session"), at: 0)
+            }
+            return list
+        }, expand: { [model, sessionID] in
             try await model.expandSkill($0, for: sessionID)
-        }
+        }, mentions: mentions)
     }
 
     private func placePicker() {
@@ -667,44 +726,10 @@ final class ChatController: UIViewController, UIScrollViewDelegate {
     }
 
     private func modelMenu() -> UIMenu {
-        let current = picked ?? session?.model?.id
-        let activeModel = (models ?? []).first { $0.id == current }
-        let currentEffort = pickedEffort ?? session?.model?.effort ?? activeModel?.effort ?? activeModel?.defaultEffort
-        let currentSpeed = pickedSpeed ?? session?.model?.speed ?? "default"
-        var children: [UIMenuElement] = []
-        if let activeModel, let efforts = activeModel.efforts, efforts.count > 1 {
-            children.append(UIMenu(title: "Reasoning effort", options: .displayInline, children: efforts.map { level in
-                let isSelected = (currentEffort ?? activeModel.defaultEffort ?? "medium") == level
-                return UIAction(title: DiriClient.Model.effortLabel(level), state: isSelected ? .on : .off) { [weak self] _ in
-                    self?.pick(activeModel, effort: level, speed: nil)
-                }
-            }))
-        }
-        if store.features.contains("chatSpeed"), let activeModel, let tiers = activeModel.tiers, !tiers.isEmpty {
-            var speedActions: [UIAction] = [
-                UIAction(title: "Standard", state: (currentSpeed == "default" || currentSpeed == "unset") ? .on : .off) { [weak self] _ in
-                    self?.pick(activeModel, effort: nil, speed: "default")
-                },
-            ]
-            speedActions.append(contentsOf: tiers.map { tier in
-                UIAction(title: tier.name, state: currentSpeed == tier.id ? .on : .off) { [weak self] _ in
-                    self?.pick(activeModel, effort: nil, speed: tier.id)
-                }
-            })
-            children.append(UIMenu(title: "Speed", options: .displayInline, children: speedActions))
-        }
-        var order: [String] = []
-        for item in models ?? [] where !order.contains(item.provider) { order.append(item.provider) }
-        children.append(contentsOf: order.map { provider in
-            UIMenu(options: .displayInline, children: (models ?? []).filter { $0.provider == provider }.map { item in
-                let logo = OdinLogo(kind: provider)
-                let image = logo.map { $0.image(15).withTintColor($0.tint, renderingMode: .alwaysOriginal) }
-                return UIAction(title: item.label, image: image, state: item.id == current ? .on : .off) { [weak self] _ in
-                    self?.pick(item, effort: nil, speed: nil)
-                }
-            })
-        })
-        return UIMenu(children: children)
+        ModelMenu.make(
+            models ?? [], current: picked ?? session?.model?.id, effort: pickedEffort ?? session?.model?.effort,
+            speed: pickedSpeed ?? session?.model?.speed, speeds: store.features.contains("chatSpeed")
+        ) { [weak self] in self?.pick($0, effort: $1, speed: $2) }
     }
 
     private func pick(_ item: DiriClient.Model, effort: String?, speed: String?) {
@@ -740,6 +765,7 @@ final class ChatController: UIViewController, UIScrollViewDelegate {
         asking?.letGo()
         composer.text = store.draft
         composer.quotes = store.quotes
+        composer.comments = store.comments
     }
 
     // MARK: - Quoting
@@ -754,28 +780,138 @@ final class ChatController: UIViewController, UIScrollViewDelegate {
         composer.focus()
     }
 
+    /// Puts words from another page under what is already being written.
+    func write(_ words: String) {
+        asking?.letGo()
+        store.draft = store.draft.isEmpty ? words : store.draft + "\n\n" + words
+        composer.text = store.draft
+        composer.focus()
+    }
+
+    /// Goes on with the message.
+    func write() { composer.focus() }
+
     /// For the whole of a reply.
-    private func replyMenu(_ text: String) -> UIMenu? {
+    private func replyMenu(_ message: ChatMessage) -> UIMenu? {
+        let text = message.text
         guard !text.allSatisfy(\.isWhitespace) else { return nil }
         return UIMenu(children: [
             UIAction(title: "Quote", image: OdinIcon.quote.image(14)) { [weak self] _ in self?.quote(text) },
-            UIAction(title: "Copy", image: OdinIcon.copy.image(14)) { _ in
-                UIPasteboard.general.string = text
-                Haptics.play(.light)
-            },
-        ])
+        ] + sideAction(text) + [
+            copyAction(text),
+        ] + branchActions(message))
+    }
+
+    private func copyAction(_ text: String) -> UIAction {
+        UIAction(title: "Copy", image: OdinIcon.copy.image(14)) { _ in
+            UIPasteboard.general.string = text
+            Haptics.play(.light)
+        }
     }
 
     /// For one paragraph or block of a reply, held.
-    private func passageMenu(_ source: String, copy: String, of reply: String) -> UIMenu {
-        UIMenu(children: [
+    private func passageMenu(_ source: String, copy: String, of message: ChatMessage) -> UIMenu {
+        let reply = message.text
+        return UIMenu(children: [
             UIAction(title: "Quote", image: OdinIcon.quote.image(14)) { [weak self] _ in self?.quote(source) },
             UIAction(title: "Quote reply", image: OdinIcon.chat.image(14)) { [weak self] _ in self?.quote(reply) },
-            UIAction(title: "Copy", image: OdinIcon.copy.image(14)) { _ in
-                UIPasteboard.general.string = copy
-                Haptics.play(.light)
-            },
-        ])
+        ] + sideAction(reply) + [
+            copyAction(copy),
+        ] + branchActions(message))
+    }
+
+    // MARK: - Beside the chat, and from an earlier message
+
+    private var asksOnSide: Bool { store.features.contains("sideChat") && session?.sideChat == true }
+
+    private func sideAction(_ reply: String) -> [UIAction] {
+        guard asksOnSide else { return [] }
+        return [UIAction(title: "Ask in side chat", image: OdinIcon.chat.image(14)) { [weak self] _ in
+            self?.store.side.quoting(reply)
+            self?.openSide()
+        }]
+    }
+
+    private func openSide() {
+        guard presentedViewController == nil else { return }
+        Haptics.play(.light)
+        view.endEditing(true)
+        let side = SideChatController(sessionID: sessionID, model: model, store: store.side)
+        side.onOpenLink = { [weak self] in self?.openLink($0) }
+        side.onOpenMedia = { [weak self] in self?.openMedia(url: $0, isVideo: $1) }
+        present(side, animated: true)
+    }
+
+    /// Where a file opens: over the side chat, when that is what is open.
+    private var front: UIViewController { presentedViewController as? SideChatController ?? self }
+
+    /// "/btw" and a question: asked on the side at once, and not a message.
+    private func sentToSide(_ words: String) -> Bool {
+        guard asksOnSide, composer.attachments.isEmpty, let question = SideChat.question(in: words) else { return false }
+        if !store.quotes.isEmpty { store.side.quoting(store.quotes.map(\.text).joined(separator: "\n\n")) }
+        if !question.isEmpty { store.side.ask(question) }
+        composer.text = ""
+        if asking?.progress.holds == true { asking?.edit("") } else { store.draft = "" }
+        store.quotes = []
+        openSide()
+        return true
+    }
+
+    /// Not while the agent works, as on the Mac. One on another machine can't be forked: the copy would run on the Mac.
+    private var canBranch: Bool {
+        store.features.contains("branch") && session?.surface == .chat && session?.attention != .working && session?.attention != .needsInput
+    }
+
+    private func branchActions(_ message: ChatMessage) -> [UIMenuElement] {
+        guard canBranch else { return [] }
+        let turns = store.entries, at = turns.firstIndex { $0.id == message.id } ?? 0
+        let asked = message.isUser ? at : turns[..<at].lastIndex { $0.message.isUser }
+        // Sending it again starts from there.
+        let later = asked.map { turns[($0 + 1)...].contains { $0.message.isUser } } == true ? "Removes the messages after it" : nil
+        var actions: [UIAction] = []
+        if message.isUser {
+            actions.append(UIAction(title: "Edit", subtitle: later, image: OdinIcon.edit.image(14)) { [weak self] _ in self?.edit(message) })
+        }
+        if asked != nil {
+            actions.append(UIAction(title: "Retry", subtitle: later, image: OdinIcon.refresh.image(14)) { [weak self] _ in
+                Haptics.play(.send)
+                self?.attempt { try await $0.retry(message.id, in: $1) }
+            })
+        }
+        if session?.host?.isEmpty != false {
+            actions.append(UIAction(title: "Fork from here", image: OdinIcon.branch.image(14)) { [weak self] _ in self?.fork(from: message) })
+        }
+        return [UIMenu(options: .displayInline, children: actions)]
+    }
+
+    private func sentMenu(_ message: ChatMessage) -> UIMenu {
+        UIMenu(children: (message.text.isEmpty ? [] : [copyAction(message.text)]) + branchActions(message))
+    }
+
+    /// The fork opens with the message in its field, when it starts before one.
+    private func fork(from message: ChatMessage) {
+        Haptics.play(.light)
+        attempt { model, id in
+            let made = try await model.fork(id, at: message.id)
+            if message.isUser {
+                let store = ChatRegistry.shared.store(for: made.id, model: model), (quotes, _, typed) = Quotes.split(message.text)
+                (store.quotes, store.draft, store.carried) = (quotes, typed, message.attachments ?? [])
+            }
+            model.selectedSessionID = made.id
+        }
+    }
+
+    private func edit(_ message: ChatMessage) {
+        guard presentedViewController == nil else { return }
+        Haptics.play(.light)
+        let sheet = EditMessageController(message, canAttach: store.features.contains("upload")) { [weak self] in
+            await self?.picture($0)
+        } upload: { [model, sessionID] in
+            try await model.upload($0, for: sessionID)
+        } save: { [model, sessionID] in
+            try await model.edit(message.id, text: $0, attachments: $1, in: sessionID)
+        }
+        present(sheet, animated: true)
     }
 
     private func unqueue(_ message: ChatMessage) {
@@ -791,7 +927,9 @@ final class ChatController: UIViewController, UIScrollViewDelegate {
     private func editQueued(_ message: ChatMessage) {
         Haptics.play(.light)
         // One line to type in, so the quotes stay out of it, and as they were.
-        let (_, lead, typed) = Quotes.split(message.text)
+        // Comments on the changes, which end it, too.
+        let (words, comments) = DiffComments.split(message.text)
+        let (_, lead, typed) = Quotes.split(words)
         let alert = UIAlertController(title: "Edit queued message", message: nil, preferredStyle: .alert)
         alert.addTextField { field in
             field.text = typed
@@ -801,7 +939,7 @@ final class ChatController: UIViewController, UIScrollViewDelegate {
         alert.addAction(UIAlertAction(title: "Cancel", style: .cancel))
         alert.addAction(UIAlertAction(title: "Save", style: .default) { [weak self, weak alert] _ in
             let words = alert?.textFields?.first?.text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            let updated = [lead, words].filter { !$0.isEmpty }.joined(separator: "\n\n")
+            let updated = [lead, words, comments].filter { !$0.isEmpty }.joined(separator: "\n\n")
             guard !updated.isEmpty, updated != message.text else { return }
             self?.attempt { try await $0.editQueued(message.id, text: updated, sessionID: $1) }
         })
@@ -827,8 +965,8 @@ final class ChatController: UIViewController, UIScrollViewDelegate {
     }
 
     /// `words` typed for it come back into the field if they don't arrive.
-    private func attempt(with words: String = "", _ work: @escaping @MainActor (AppModel, String) async throws -> Void) {
-        let held = words.isEmpty ? nil : store.hold(words)
+    private func attempt(with words: String = "", comments: [DiffComment] = [], _ work: @escaping @MainActor (AppModel, String) async throws -> Void) {
+        let held = words.isEmpty ? nil : store.hold(words, comments: comments)
         Task {
             var arrived = false
             defer { if let held { store.release(held, arrived: arrived) } }
@@ -1014,8 +1152,8 @@ final class ChatController: UIViewController, UIScrollViewDelegate {
                 let id = row.id
                 let messageID = entry.message.id
                 turn.onQuote = { [weak self] in self?.quote($0) }
-                turn.contextMenu = { [weak self] in self?.replyMenu(entry.message.text) }
-                turn.passageMenu = { [weak self] in self?.passageMenu($0, copy: $1, of: entry.message.text) }
+                turn.contextMenu = { [weak self] in self?.replyMenu(entry.message) }
+                turn.passageMenu = { [weak self] in self?.passageMenu($0, copy: $1, of: entry.message) }
                 turn.mediaContext = (sessionID, model.client(for: sessionID))
                 turn.onOpenLink = { [weak self] url in self?.openLink(url, in: messageID) }
                 turn.onOpenMedia = { [weak self] url, isVideo in self?.openMedia(url: url, isVideo: isVideo) }
@@ -1047,6 +1185,8 @@ final class ChatController: UIViewController, UIScrollViewDelegate {
                 }
                 turn.contextMenu = if let message, message.isQueued, store.features.contains("queuedControl") {
                     { [weak self] in self?.queuedMenu(for: message) }
+                } else if let message, !message.isQueued, store.features.contains("branch") {
+                    { [weak self] in self?.sentMenu(message) }
                 } else { nil }
                 turn.set(
                     content,

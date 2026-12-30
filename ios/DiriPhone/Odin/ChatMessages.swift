@@ -588,6 +588,16 @@ final class AgentTurn: TurnView {
         setNeedsLayout()
     }
 
+    /// For an answer that isn't the session's agent's: whose it is, and that it is still coming.
+    func sign(_ provider: String, thinking: Bool) {
+        let logo = OdinLogo(kind: provider)
+        mark.image = logo?.image(15)
+        mark.tintColor = logo?.tint
+        agent = AgentKind(id: provider).displayName.capitalized
+        activity = thinking ? "Thinking" : nil
+        describe()
+    }
+
     override func didMoveToWindow() {
         super.didMoveToWindow()
         if window == nil {

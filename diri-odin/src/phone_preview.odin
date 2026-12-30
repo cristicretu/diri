@@ -35,6 +35,7 @@ PREVIEW_TRUST_MS    :: 60_000 // a port found this long ago is still let through
 PREVIEW_IDLE_MS     :: 30 * 60_000
 PREVIEW_ROOTS_MAX   :: 16
 PREVIEW_TREE_MAX    :: 1024
+PREVIEW_SETTLE_MS   :: 1000 // from a new port in a terminal until its program has printed what it is for
 
 Preview_Server :: struct {
 	port:       int,
@@ -49,6 +50,7 @@ Session_Look :: struct {
 	id:      string,
 	found:   bool,
 	remote:  bool,
+	term:    bool,
 	roots:   [PREVIEW_ROOTS_MAX]i32,
 	n_roots: int,
 	folder:  [1024]u8,
@@ -62,10 +64,20 @@ Allowed :: struct {
 	at:   i64,
 }
 
+// A port seen in a session, server or not.
+@(private = "file")
+Seen :: struct {
+	id:          string, // heap
+	port, pid:   int,
+	first, last: i64,
+	server:      bool,
+}
+
 @(private = "file")
 g_allowed: struct {
 	mu:   sync.Mutex,
 	list: [dynamic]Allowed,
+	seen: [dynamic]Seen,
 }
 
 @(private = "file")
@@ -87,6 +99,7 @@ look_session :: proc(id: string, surface: Phone_Surface) -> (l: Session_Look) {
 				return
 			}
 			l.folder_n = copy(l.folder[:], th.cwd)
+			for &m in th.messages[max(0, len(th.messages) - 4):] do phone_login_note(m.text) // a sign-in the agent left waiting
 			for &j in d.jobs do if j.thread_id == l.id && j.pid > 0 && !j.exited && l.n_roots < PREVIEW_ROOTS_MAX {
 				l.roots[l.n_roots] = j.pid
 				l.n_roots += 1
@@ -96,7 +109,7 @@ look_session :: proc(id: string, surface: Phone_Surface) -> (l: Session_Look) {
 		_ = phone_on_term(&l, proc(_: ^Daemon, l: ^Session_Look) {
 			t := phone_dterm_find(l.id)
 			if t == nil || t.closed do return
-			l.found = true
+			l.found, l.term = true, true
 			cwd := len(t.cwd) > 0 ? t.cwd : t.launch_cwd
 			l.folder_n = copy(l.folder[:], cwd)
 			if t.ts != nil && t.running && !t.exited && t.ts.pid > 0 {
@@ -120,6 +133,7 @@ Preview_Listen :: struct {
 	pid:        int,
 	port:       int,
 	everywhere: bool,
+	mine:       bool, // its process is one the session started, not only one that works in its folder
 }
 
 // Parses `lsof -nP -iTCP -sTCP:LISTEN -Fpn`: one entry per port, with the first process seen on it.
@@ -260,9 +274,9 @@ preview_unescape :: proc(s: string) -> string {
 	return strings.to_string(out)
 }
 
-// The servers of a session, by port. Runs on the connection's thread.
+// The ports a session's processes listen on, page or not. Runs on the connection's thread.
 @(private = "file")
-scan :: proc(l: ^Session_Look, out: []Preview_Server) -> int {
+session_ports :: proc(l: ^Session_Look, out: []Preview_Listen) -> int {
 	if !l.found || l.remote do return 0
 	lsof, _, _ := phone_run({"/usr/sbin/lsof", "-nP", "-iTCP", "-sTCP:LISTEN", "-Fpn"}, "/", 1 << 20, 4000, &g_phone.stopping)
 	listen: [64]Preview_Listen
@@ -275,8 +289,7 @@ scan :: proc(l: ^Session_Look, out: []Preview_Server) -> int {
 	me := int(diri_getpid())
 	gateway := int(sync.atomic_load(&g_phone.port))
 	n := 0
-	for i in 0 ..< ln {
-		e := listen[i]
+	for e in listen[:ln] {
 		if e.pid == me || e.port == gateway || n >= len(out) do continue
 		mine := false
 		for p in tree[:tn] do if int(p) == e.pid do mine = true
@@ -286,13 +299,85 @@ scan :: proc(l: ^Session_Look, out: []Preview_Server) -> int {
 			near = browser_path_inside(term_pid_cwd(i32(e.pid), cwd_buf[:]), folder)
 		}
 		if !mine && !near do continue
+		out[n] = e
+		out[n].mine = mine
+		n += 1
+	}
+	return n
+}
+
+// Notes the ports of a look. Returns how long the newest has left to say what it is for.
+@(private = "file")
+see :: proc(id: string, ports: []Preview_Listen, now: i64) -> i64 {
+	sync.mutex_guard(&g_allowed.mu)
+	for i := len(g_allowed.seen) - 1; i >= 0; i -= 1 do if now - g_allowed.seen[i].last > PREVIEW_IDLE_MS {
+		delete(g_allowed.seen[i].id)
+		unordered_remove(&g_allowed.seen, i)
+	}
+	wait: i64
+	next: for e in ports {
+		for &s in g_allowed.seen do if s.id == id && s.port == e.port && s.pid == e.pid {
+			s.last = now
+			wait = max(wait, s.first + PREVIEW_SETTLE_MS - now)
+			continue next
+		}
+		wait = PREVIEW_SETTLE_MS
+		if len(g_allowed.seen) < 256 do append(&g_allowed.seen, Seen{id = strings.clone(id), port = e.port, pid = e.pid, first = now, last = now})
+	}
+	return wait
+}
+
+@(private = "file")
+was_server :: proc(id: string, e: Preview_Listen, found := false) -> bool {
+	sync.mutex_guard(&g_allowed.mu)
+	for &s in g_allowed.seen do if s.id == id && s.port == e.port && s.pid == e.pid {
+		s.server ||= found
+		return s.server
+	}
+	return false
+}
+
+// A terminal's screen, a link that is broken over rows whole again.
+@(private = "file")
+screen_run_on :: proc(id: string) -> string {
+	g: Phone_Grid
+	defer phone_grid_destroy(&g)
+	q := Phone_Term_Req{id = id, grid = &g}
+	if !phone_term_do(&q) || !q.found do return ""
+	sb := strings.builder_make(context.temp_allocator)
+	for r in 0 ..< g.rows {
+		row := g.cells[r * g.cols:(r + 1) * g.cols]
+		end, start := len(row), 0
+		for end > 0 && row[end - 1].ch == 0 do end -= 1
+		for start < end && row[start].ch == 0 do start += 1
+		for c in row[start:end] do if !c.cont do strings.write_rune(&sb, c.ch == 0 ? ' ' : c.ch)
+		if end < g.cols - 6 do strings.write_byte(&sb, '\n') // else a program or the terminal may have broken it here
+	}
+	return strings.to_string(sb)
+}
+
+// The servers of a session, by port.
+@(private = "file")
+scan :: proc(l: ^Session_Look, out: []Preview_Server) -> int {
+	ports: [64]Preview_Listen
+	pn := session_ports(l, ports[:])
+	if pn == 0 do return 0
+	if l.term {
+		if wait := see(l.id, ports[:pn], dterm_now_ms()); wait > 0 do diri_sleep_ms(i32(wait))
+		phone_login_note(screen_run_on(l.id))
+	}
+	n := 0
+	for e in ports[:pn] {
+		if n >= len(out) do break
+		if phone_login_waits(e.port) && !was_server(l.id, e) do continue
 		s := &out[n]
 		s^ = {port = e.port, everywhere = e.everywhere}
 		http, html, tl := probe(e.port, s.title[:])
 		// Its own process: anything that answers HTTP. Only nearby: a page, not a language
 		// server or a debugger that happens to run in the folder.
-		if !http || (!mine && !html) do continue
+		if !http || (!e.mine && !html) do continue
 		s.title_len = tl
+		_ = was_server(l.id, e, true)
 		n += 1
 	}
 	for i in 1 ..< n do for k := i; k > 0 && out[k].port < out[k - 1].port; k -= 1 do swap_big(&out[k], &out[k - 1])
@@ -338,11 +423,25 @@ allowed :: proc(id: string, surface: Phone_Surface, port: int) -> bool {
 	return false
 }
 
+// Whether a process the session started waits on `port`, or one an agent left running in its folder
+// that a sign-in link named. It gets no request to find out: a tool
+// waiting for a sign-in may take only one.
+@(private = "file")
+login_allowed :: proc(id: string, surface: Phone_Surface, port: int) -> bool {
+	l := look_session(id, surface)
+	ports: [64]Preview_Listen
+	n := session_ports(&l, ports[:])
+	for e in ports[:n] do if e.port == port do return e.mine || phone_login_waits(port)
+	return false
+}
+
 preview_forget_all :: proc() {
 	sync.mutex_guard(&g_allowed.mu)
 	for a in g_allowed.list do delete(a.id)
 	delete(g_allowed.list)
-	g_allowed.list = nil
+	for s in g_allowed.seen do delete(s.id)
+	delete(g_allowed.seen)
+	g_allowed.list, g_allowed.seen = nil, nil
 }
 
 // ── Routes ───────────────────────────────────────────────────────────────────
@@ -371,7 +470,7 @@ phone_preview_list :: proc(res: ^Phone_Response, id: string, surface: Phone_Surf
 	phone_ok(res, strings.to_string(sb))
 }
 
-phone_preview_tunnel :: proc(c: ^Phone_Conn, r: ^Phone_Request, res: ^Phone_Response, id: string, surface: Phone_Surface, port_s: string) {
+phone_preview_tunnel :: proc(c: ^Phone_Conn, r: ^Phone_Request, res: ^Phone_Response, id: string, surface: Phone_Surface, port_s: string, login := false) {
 	port, ok := phone_parse_uint(port_s, 65535)
 	if !ok || port == 0 {
 		phone_error(res, 400, "that isn't a port")
@@ -381,7 +480,7 @@ phone_preview_tunnel :: proc(c: ^Phone_Conn, r: ^Phone_Request, res: ^Phone_Resp
 		phone_error(res, 400, "this route needs Upgrade: diri-preview")
 		return
 	}
-	if surface == .Note || !allowed(id, surface, port) {
+	if surface == .Note || !(login ? login_allowed(id, surface, port) : allowed(id, surface, port)) {
 		phone_error(res, 403, fmt.tprintf("nothing this session started listens on port %d", port))
 		return
 	}

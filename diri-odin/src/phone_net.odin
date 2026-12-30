@@ -71,6 +71,7 @@ Phone_Sub :: struct {
 	dirty:   bool,
 	turns:   [dynamic]Phone_Turn, // Events: finished turns not sent yet (under subs_mu)
 	missed:  bool,
+	pages:   bool, // Term: this phone opens the pages a program asks for (under subs_mu; phone_login.odin)
 }
 
 Phone_Turn :: struct {
@@ -211,6 +212,7 @@ phone_boot :: proc(d: ^Daemon) {
 	if _, loop := phone_loopback_port(); loop { // a scratch daemon's tests never reach a real host either
 		if v, ok := os.lookup_env("DIRI_PHONE_SSH", context.temp_allocator); ok && len(g_remote_cfg.ssh_path) == 0 do g_remote_cfg.ssh_path = strings.clone(v)
 	}
+	phone_new_boot(d.state_path[:max(strings.last_index_byte(d.state_path, '/'), 0)]) // phone_new_project.odin
 	phone_config_load(d.state_path)
 	if g_phone_cfg.enabled do _ = phone_start(d)
 	else do phone_awake_end()
@@ -265,12 +267,16 @@ phone_stop :: proc() {
 	}
 	phone_remote_stop_all()
 	preview_forget_all()
+	phone_login_forget_all()
 	phone_chats_reset()
 	phone_fronts_reset()
 	phone_logs_reset()
+	phone_signins_reset()
+	phone_sides_reset()
 	phone_watch_close()
 	phone_files_reset()
 	phone_folders_reset()
+	phone_mentions_reset()
 	phone_awake_end()
 	phone_peers_forget()
 	sync.atomic_store(&s.started, false)
@@ -396,6 +402,19 @@ phone_notify :: proc(kind: Phone_Sub_Kind, id := "") {
 	sync.mutex_unlock(&g_phone.subs_mu)
 }
 
+// Whether a phone that opens pages has this terminal on screen.
+phone_takes_pages :: proc(id: string) -> bool {
+	if sync.atomic_load(&g_phone.sub_count[.Term]) == 0 do return false
+	sync.mutex_guard(&g_phone.subs_mu)
+	for sub in g_phone.subs do if sub.kind == .Term && sub.pages && sub.id == id do return true
+	return false
+}
+
+phone_sub_takes_pages :: proc(sub: ^Phone_Sub) {
+	sync.mutex_guard(&g_phone.subs_mu)
+	sub.pages = true
+}
+
 phone_list_changed :: proc() {
 	if !phone_running() do return
 	sync.atomic_add(&g_phone.list_ver, 1)
@@ -475,7 +494,9 @@ phone_handoff_write :: proc(sb: ^strings.Builder) {
 		if i > 0 do strings.write_byte(sb, ',')
 		phone_json_str(sb, k)
 	}
-	strings.write_string(sb, "]}")
+	strings.write_byte(sb, ']')
+	phone_side_handoff_write(sb) // phone_side.odin
+	strings.write_byte(sb, '}')
 }
 
 phone_handoff_adopt :: proc(root: json.Object) {
@@ -484,6 +505,7 @@ phone_handoff_adopt :: proc(root: json.Object) {
 	g_phone.seq = u64(max(json_obj_i64(o, "seq", 0), 0)) + 1
 	arr, _ := o["ledger"].(json.Array)
 	for e in arr do if k, ok := e.(json.String); ok && len(k) < 512 do phone_ledger_add(string(k))
+	phone_side_handoff_adopt(o)
 }
 
 // ── Supervisor ───────────────────────────────────────────────────────────────

@@ -5,6 +5,8 @@ import SwiftUI
 struct SessionScreen: View {
     let sessionID: String
     var onCommand: (TerminalView.Command) -> Void = { _ in }
+    /// A waiting comment on the changes was tapped.
+    var onComment: (DiffComment) -> Void = { _ in }
 
     @Environment(AppModel.self) private var model
     @Environment(\.scenePhase) private var scenePhase
@@ -17,6 +19,8 @@ struct SessionScreen: View {
     @FocusState private var composerFocused: Bool
 
     private var session: SessionRecord? { model.session(sessionID) }
+    /// Holds the comments on the changes, for a terminal too.
+    private var store: ChatStore { ChatRegistry.shared.store(for: sessionID, model: model) }
 
     var body: some View {
         if session?.isNote == true {
@@ -44,6 +48,7 @@ struct SessionScreen: View {
                         terminal.send(Array(String(index + 1).utf8))
                     }
                 }
+                if let page = terminal.signIn { signInButton(page, terminal) }
                 if !typing {
                     composer(terminal)
                         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { composerHeight = $0 }
@@ -63,7 +68,11 @@ struct SessionScreen: View {
                             trailing: 0
                         ),
                         onCommand: onCommand,
-                        onFocus: { focused in typing = focused }
+                        onFocus: { focused in typing = focused },
+                        onLink: { url, view in
+                            terminal.noteOpened(url)
+                            LinkOpener.open(url, sessionID: sessionID, model: model, from: view)
+                        }
                     )
                     .accessibilityIdentifier("terminal-host")
 
@@ -114,13 +123,42 @@ struct SessionScreen: View {
         )
     }
 
+    /// The link itself is small and often broken over several lines.
+    private func signInButton(_ page: SignInPage, _ terminal: TerminalSession) -> some View {
+        Button {
+            Haptics.play(.light)
+            terminal.noteOpened(page.url)
+            LinkOpener.open(page.url, sessionID: sessionID, model: model, from: TerminalRegistry.shared.existingView(sessionID))
+        } label: {
+            Text("Sign in to \(page.site)")
+                .font(Font(Odin.font(14, .medium)))
+                .foregroundStyle(Color(uiColor: Odin.Ink.onPrimary))
+                .lineLimit(1)
+                .truncationMode(.middle)
+                .padding(.horizontal, 16)
+                .frame(height: 40)
+                .background(Color(uiColor: Odin.Ink.primary), in: Capsule())
+                .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .padding(.bottom, typing ? 8 : 0)
+        .accessibilityIdentifier("terminal-sign-in")
+    }
+
     // MARK: - Composer
 
     /// Odin's field, with the keyboard for typing straight into the program.
     private func composer(_ terminal: TerminalSession) -> some View {
-        let empty = draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let comments = store.comments
+        let empty = draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && comments.isEmpty
         let speaking = dictating.state != .off
         return VStack(alignment: .trailing, spacing: 4) {
+            if !comments.isEmpty {
+                WaitingComments(comments: comments, onOpen: onComment) { comment in
+                    Haptics.play(.light)
+                    store.drop([comment])
+                }
+            }
             HStack(alignment: .bottom, spacing: 2) {
                 round(.terminal, "Type in the terminal") { TerminalRegistry.shared.existingView(sessionID)?.becomeFirstResponder() }
                     .accessibilityIdentifier("terminal-keyboard")
@@ -166,15 +204,18 @@ struct SessionScreen: View {
     }
 
     private func submit() {
-        let text = draft
+        let typed = draft, comments = store.comments
+        // Of several lines, so it is pasted whole or not at all.
+        let text = comments.isEmpty ? typed : DiffComments.compose(typed.trimmingCharacters(in: .whitespacesAndNewlines), comments)
         guard !busy, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
         dictating.stop()
         busy = true
         Haptics.play(.send)
         Task {
             do {
-                try await model.send(text, to: sessionID)
-                if draft == text { draft = "" }
+                try await model.send(text, to: sessionID, paste: !comments.isEmpty)
+                if draft == typed { draft = "" }
+                store.drop(comments)
             } catch {
                 Haptics.play(.refused)
                 self.error = (error as? DiriClient.Failure)?.sentence

@@ -83,6 +83,7 @@ extension TermRun: Decodable {
 
 struct TermLine: Hashable, Sendable {
     var runs: [TermRun]
+    /// The line carries on in the next row.
     var wrapped: Bool
 
     init(runs: [TermRun], wrapped: Bool = false) {
@@ -98,6 +99,11 @@ struct TermLine: Hashable, Sendable {
         for run in runs where !run.attributes.contains(.invisible) { result += run.text }
         while result.last == " " { result.removeLast() }
         return result
+    }
+
+    /// The text with the blanks a wrapped line has at the row's edge.
+    var wholeText: String {
+        wrapped ? runs.reduce(into: "") { if !$1.attributes.contains(.invisible) { $0 += $1.text } } : text
     }
 
     /// True when any cell carries a colour other than the default.

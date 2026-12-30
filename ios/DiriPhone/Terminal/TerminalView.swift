@@ -17,6 +17,7 @@ final class TerminalView: UIScrollView, UIKeyInput, UITextInputTraits {
     }
 
     var onCommand: ((Command) -> Void)?
+    var onLink: ((URL) -> Void)?
     enum Command { case switcher, history, folders, previous, next, dismissKeyboard }
 
     /// Sticky ctrl from the accessory row: applies to the next key only.
@@ -56,8 +57,11 @@ final class TerminalView: UIScrollView, UIKeyInput, UITextInputTraits {
         cursorLayer.actions = ["position": NSNull(), "bounds": NSNull(), "hidden": NSNull(), "frame": NSNull()]
         canvas.layer.addSublayer(cursorLayer)
 
-        addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(tapped)))
+        addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(tapped(_:))))
         addGestureRecognizer(UIPinchGestureRecognizer(target: self, action: #selector(pinched(_:))))
+        let hold = UILongPressGestureRecognizer(target: self, action: #selector(held(_:)))
+        addGestureRecognizer(hold)
+        addInteraction(editMenu)
         wheelPan.addTarget(self, action: #selector(wheelPanned(_:)))
         wheelPan.maximumNumberOfTouches = 1
         wheelPan.isEnabled = session.programOwnsWheel
@@ -527,9 +531,49 @@ final class TerminalView: UIScrollView, UIKeyInput, UITextInputTraits {
     var returnKeyType: UIReturnKeyType { get { .default } set {} }
     var inlinePredictionType: UITextInlinePredictionType { get { .no } set {} }
 
-    @objc private func tapped() {
+    @objc private func tapped(_ gesture: UITapGestureRecognizer) {
+        if let url = link(at: gesture.location(in: canvas)) {
+            Haptics.play(.light)
+            onLink?(url)
+            return
+        }
         if isFirstResponder { return }
         becomeFirstResponder()
+    }
+
+    // MARK: - Links and text
+
+    private lazy var editMenu = UIEditMenuInteraction(delegate: self)
+    private var heldLink: URL?
+
+    /// The link under a finger, or just above or below it: a row is lower than a fingertip.
+    private func link(at point: CGPoint) -> URL? {
+        for away in [0, -6, 6, -12, 12] as [CGFloat] {
+            if let url = link(exactlyAt: CGPoint(x: point.x, y: point.y + away)) { return url }
+        }
+        return nil
+    }
+
+    private func link(exactlyAt point: CGPoint) -> URL? {
+        let line = Int(floor(point.y / lineHeight)), column = Int(floor((point.x - padding) / font.cellWidth))
+        guard line >= 0, line < totalLines, column >= 0 else { return nil }
+        return TerminalLinks.link(line: line, column: column, total: totalLines, cols: session.buffer.cols) { session.line(at: $0) }
+    }
+
+    @objc private func held(_ gesture: UILongPressGestureRecognizer) {
+        guard gesture.state == .began else { return }
+        heldLink = link(at: gesture.location(in: canvas))
+        editMenu.presentEditMenu(with: UIEditMenuConfiguration(identifier: nil, sourcePoint: gesture.location(in: self)))
+    }
+
+    private static let selectable = 3000
+
+    private func selectText() {
+        let total = totalLines
+        let text = TerminalLinks.text(of: max(0, total - Self.selectable) ..< total) { session.line(at: $0) }
+        var top = window?.rootViewController
+        while let next = top?.presentedViewController { top = next }
+        top?.present(TerminalTextController.page(text), animated: true)
     }
 
     override func paste(_ sender: Any?) {
@@ -632,6 +676,18 @@ final class TerminalView: UIScrollView, UIKeyInput, UITextInputTraits {
             return "top \(top) of \(totalLines); coloured \(coloured); cols \(session.buffer.cols)"
         }
         set {}
+    }
+}
+
+extension TerminalView: UIEditMenuInteractionDelegate {
+    func editMenuInteraction(_ interaction: UIEditMenuInteraction, menuFor configuration: UIEditMenuConfiguration, suggestedActions: [UIMenuElement]) -> UIMenu? {
+        var parts: [UIMenuElement] = []
+        if let url = heldLink {
+            parts.append(UIAction(title: "Copy Link") { _ in UIPasteboard.general.string = url.absoluteString })
+        }
+        parts += suggestedActions
+        parts.append(UIAction(title: "Select Text") { [weak self] _ in self?.selectText() })
+        return UIMenu(children: parts)
     }
 }
 

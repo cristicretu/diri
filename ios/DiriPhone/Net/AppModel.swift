@@ -125,7 +125,9 @@ final class AppModel {
             isSeeded = true
             persists = false
         } else {
-            gateways = GatewayStore.load(from: store)
+            let paired = GatewayStore.load(from: store)
+            gateways = paired
+            Outside.loaded(paired, from: store)
         }
         // A seeded launch never touches the person's own notes.
         let folder = transport != nil
@@ -157,10 +159,14 @@ final class AppModel {
     // MARK: - Gateways
 
     private func setGateways(_ list: [Gateway]) {
+        let unpaired = !Set(gateways.map(\.id)).isSubset(of: list.map(\.id))
         gateways = list
         notes.forget(gatewaysExcept: Set(list.map(\.id)))
         ChatRegistry.shared.forget(gatewaysExcept: Set(list.map(\.id)))
-        if persists { GatewayStore.save(list, to: store) }
+        if persists {
+            GatewayStore.save(list, to: store)
+            Outside.changed(list, unpaired: unpaired)
+        }
         restart()
     }
 
@@ -341,7 +347,10 @@ final class AppModel {
         }
         if renamed != gateways {
             gateways = renamed
-            if persists { GatewayStore.save(renamed, to: store) }
+            if persists {
+                GatewayStore.save(renamed, to: store)
+                Outside.changed(renamed, unpaired: false)
+            }
         }
 
         let previousLive = liveGatewayID
@@ -553,7 +562,7 @@ final class AppModel {
         agents = result
     }
 
-    private var liveClient: DiriClient? { liveGatewayID.flatMap { clients[$0] } }
+    var liveClient: DiriClient? { liveGatewayID.flatMap { clients[$0] } }
 
     /// Features already reported by the live Mac, observable by views.
     var liveFeatures: Set<String> { liveGatewayID.flatMap { features[$0] } ?? [] }
@@ -565,6 +574,41 @@ final class AppModel {
     }
 
     func gateway(of sessionID: String) -> String? { sessionOwner[sessionID] }
+
+    // MARK: - From outside the app
+
+    /// Rises each time a link opens a session, also the one already chosen.
+    private(set) var sessionOpenNonce = 0
+    /// Rises each time the usage widget is tapped.
+    private(set) var usageOpenNonce = 0
+
+    /// Selects a session and requests bringing it to the front of the phone's sidebar.
+    func openSession(_ id: String) {
+        selectedSessionID = id
+        sessionOpenNonce += 1
+    }
+
+    func openUsage() { usageOpenNonce += 1 }
+
+    /// The ids of every paired Mac, in the order they are listed.
+    var gatewayIDs: [String] { gateways.map(\.id) }
+
+    /// Macs someone paired, not ones a test launch was given.
+    var isPaired: Bool { persists && hasGateways }
+
+    func client(forGateway id: String) -> DiriClient? { clients[id] }
+
+    func isReachable(_ gateway: String) -> Bool { outcomes[gateway]?.isReachable == true }
+
+    func hasList(of gateway: String) -> Bool { payloads[gateway] != nil }
+
+    /// What can be shared to on the Macs that answered.
+    func shareMacs() -> [ShareCatalog.Mac] {
+        gateways.compactMap { gateway in
+            guard let payload = payloads[gateway.id], let known = features[gateway.id], !known.isEmpty else { return nil }
+            return ShareCatalog.Mac(id: gateway.id, name: gateway.name, sessions: payload.sessions, projects: payload.projects ?? [], features: known)
+        }
+    }
 
     /// That Mac's list is here and the session isn't on it.
     func isClosed(_ sessionID: String, on gateway: String?) -> Bool {
@@ -708,6 +752,21 @@ final class AppModel {
         return try await client.upload(jpeg)
     }
 
+    /// Uploads something the share sheet left, straight from its file.
+    func upload(_ file: ShareInbox.SharedFile, for sessionID: String?) async throws -> String {
+        guard let client = sessionID.flatMap(client(for:)) ?? liveClient else {
+            throw DiriClient.Failure.daemonUnreachable("No paired computer answered.")
+        }
+        guard file.isPicture || liveFeaturesInclude("uploadFiles", for: sessionID) else {
+            throw DiriClient.Failure.http(400, "Update Diri on your Mac to send files that aren’t pictures.")
+        }
+        return try await client.upload(file: file.url, name: file.isPicture ? nil : file.name)
+    }
+
+    private func liveFeaturesInclude(_ feature: String, for sessionID: String?) -> Bool {
+        (sessionID.flatMap { sessionOwner[$0] } ?? liveGatewayID).flatMap { features[$0] }?.contains(feature) == true
+    }
+
     func answer(ask: String, answers: [(question: String, labels: [String], text: String?)], sessionID: String) async throws {
         defer { Task { await refreshOwner(of: sessionID) } }
         try await requireClient(sessionID).answer(ask: ask, answers: answers, sessionID: sessionID)
@@ -811,8 +870,17 @@ final class AppModel {
         return try await client.expandSkill(name, cwd: folder)
     }
 
-    func send(_ text: String, to id: String) async throws {
-        try await requireClient(id).send(text: text, to: id)
+    func mentions(_ query: String, for id: String) async throws -> DiriClient.MentionList {
+        try await requireClient(id).mentions(query, sessionID: id)
+    }
+
+    func mentions(_ query: String, in folder: String) async throws -> DiriClient.MentionList {
+        guard let client = liveClient else { throw DiriClient.Failure.daemonUnreachable("No paired computer answered.") }
+        return try await client.mentions(query, cwd: folder)
+    }
+
+    func send(_ text: String, to id: String, paste: Bool = false) async throws {
+        try await requireClient(id).send(text: text, to: id, paste: paste)
     }
 
     func send(_ key: TerminalKey, to id: String) async throws {
@@ -850,6 +918,26 @@ final class AppModel {
             host: host, worktree: worktree, branch: branch, base: base, start: start)
         sessionOwner[record.id] = live
         await refresh(gateway: live)
+        return record
+    }
+
+    /// A Mac's accounts and sign-ins (`AccountsAPI.swift`): the one that owns
+    /// `sessionID`, or the live one.
+    func accountsClient(for sessionID: String? = nil) throws -> DiriClient {
+        guard let client = sessionID.flatMap(client(for:)) ?? liveClient else {
+            throw DiriClient.Failure.daemonUnreachable("No paired computer answered.")
+        }
+        return client
+    }
+
+    /// Opens the terminal an agent's own login runs in.
+    func startSignIn(_ login: AgentLogin, for sessionID: String?) async throws -> SessionRecord {
+        let owner = sessionID.flatMap { sessionOwner[$0] } ?? liveGatewayID
+        let record = try await accountsClient(for: sessionID).startSignIn(login)
+        if let owner {
+            sessionOwner[record.id] = owner
+            await refresh(gateway: owner)
+        }
         return record
     }
 

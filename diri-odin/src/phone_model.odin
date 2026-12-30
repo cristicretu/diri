@@ -434,6 +434,7 @@ list_chats :: proc(d: ^Daemon, l: ^Phone_List) {
 		strings.write_byte(&sb, '}')
 		kv_str(&sb, "permMode", perm_mode_wire(perm_mode_resolved(perm_mode_for_thread(&d.state, &th))))
 		fmt.sbprintf(&sb, `,"steerOk":%v`, th.steer_ok)
+		if side_chat_available(&th) do strings.write_string(&sb, `,"sideChat":true`)
 		if th.queue_held do strings.write_string(&sb, `,"queueHeld":true`)
 		if view.snoozed_until > now do fmt.sbprintf(&sb, `,"snoozedUntil":%d`, view.snoozed_until * 1000)
 		if !chat_needs(&sb, &th) do strings.write_string(&sb, busy ? `,"status":{"working":{}}` : `,"status":{"idle":{}}`)
@@ -446,6 +447,7 @@ list_chats :: proc(d: ^Daemon, l: ^Phone_List) {
 			if run > 0 do fmt.sbprintf(&sb, `,"turnStartedAt":%d`, run * 1000)
 		}
 		if failed do kv_str(&sb, "error", phone_clip(th.last_error, 600))
+		phone_row_pr(&sb, &th.pr)
 
 		seen := th.updated_at
 		done := !busy && len(th.messages) >= 2

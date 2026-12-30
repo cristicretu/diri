@@ -716,6 +716,42 @@ final class PlanCard: CardView {
     }
 }
 
+/// The agent is signed out, so its last turn failed: sign in, then try again.
+final class SignInCard: CardView {
+    private let title = UILabel(Odin.font(12, .medium), Odin.Ink.secondary, lines: 0)
+    private let retry: OdinButton, signIn: OdinButton?
+
+    init(_ agent: String, signedIn: Bool, onSignIn: @escaping () -> Void, onRetry: @escaping () -> Void) {
+        retry = CardView.pill("Retry", signedIn ? .primary : .plain)
+        signIn = signedIn ? nil : CardView.pill("Sign in to \(agent)", .primary)
+        super.init(frame: .zero)
+        accessibilityIdentifier = "sign-in-card"
+        title.text = signedIn ? "Signed in to \(agent)" : "\(agent) is signed out on your Mac"
+        retry.accessibilityIdentifier = "sign-in-retry"
+        signIn?.accessibilityIdentifier = "sign-in"
+        retry.onTap = { [weak self] in self?.answered(.send); onRetry() }
+        signIn?.onTap = { Haptics.play(.light); onSignIn() }
+        for view in [title, retry, signIn].compactMap({ $0 as UIView? }) { box.addSubview(view) }
+    }
+
+    override fileprivate func arrange(_ width: CGFloat, apply: Bool) -> CGFloat {
+        let side = Odin.pt(14), tall = Odin.pt(33), gap = Odin.pt(6), edge = Odin.pt(10)
+        var y = Odin.pt(12)
+        let words = ceil(title.sizeThatFits(CGSize(width: width - side * 2, height: .greatestFiniteMagnitude)).height)
+        if apply { title.frame = CGRect(x: side, y: y, width: width - side * 2, height: words) }
+        y += words + Odin.pt(10)
+        if apply {
+            var right = width - edge
+            for button in [signIn, retry].compactMap(\.self) {
+                let wide = min(Self.width(button), right - edge)
+                button.frame = CGRect(x: right - wide, y: y, width: wide, height: tall)
+                right = button.frame.minX - gap
+            }
+        }
+        return y + tall + edge
+    }
+}
+
 /// Live task checklist docked quietly above the composer.
 @MainActor
 final class TodoBar: UIView, Sized {

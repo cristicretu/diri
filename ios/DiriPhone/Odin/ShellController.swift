@@ -39,6 +39,10 @@ final class ShellController: UIViewController, UIGestureRecognizerDelegate {
     /// Diri 1.0 agents the person asked to see as their terminal.
     private var asTerminal: Set<String> = []
     private let previews = PreviewFinder()
+    /// The links last followed, so one chosen from outside brings the chat in
+    /// front of a phone's sidebar, and not again on the next change.
+    private var syncedOpenNonce = 0
+    private var syncedUsageNonce = 0
 
     private enum Shown: Equatable { case new(Int), session(String, terminal: Bool) }
 
@@ -71,6 +75,7 @@ final class ShellController: UIViewController, UIGestureRecognizerDelegate {
         view.addSubview(sidebar.view)
         sidebar.didMove(toParent: self)
         sidebar.onOpen = { [weak self] in self?.open($0) }
+        sidebar.onPullRequest = { [weak self] in self?.showPullRequest($1, of: $0.id) }
         header.more.opens { [weak self] in
             guard let self, let session = model.selectedSessionID.flatMap(model.session) else { return UIMenu() }
             return menu(session)
@@ -334,6 +339,7 @@ final class ShellController: UIViewController, UIGestureRecognizerDelegate {
         case .folders: showSearch(mode: .folders); return
         case .history: showHistory(); return
         case .usage: showUsage(); return
+        case .schedules: showSchedules(); return
         case .liveView: showLiveStreams(); return
         case .connect: showConnect(); return
         }
@@ -342,6 +348,23 @@ final class ShellController: UIViewController, UIGestureRecognizerDelegate {
 
     private func sync() {
         let id = model.selectedSessionID
+        let nonce = model.sessionOpenNonce
+        if nonce != syncedOpenNonce {
+            if presentedViewController != nil { dismiss(animated: view.window != nil) }
+            if !wide, progress > 0 {
+                if view.window == nil { progress = 0; feltOpen = false } else { setOpen(false) }
+            }
+        }
+        syncedOpenNonce = nonce
+        if model.usageOpenNonce != syncedUsageNonce {
+            syncedUsageNonce = model.usageOpenNonce
+            // Not in the middle of drawing, and over nothing else.
+            Task { [weak self] in
+                guard let self else { return }
+                if presentedViewController != nil { await withCheckedContinuation { done in self.dismiss(animated: false) { done.resume() } } }
+                showUsage()
+            }
+        }
         let session = id.flatMap(model.session)
         let next: Shown = if let id {
             .session(id, terminal: asTerminal.contains(id) || session.map { $0.surface != .chat } ?? false)
@@ -377,6 +400,7 @@ final class ShellController: UIViewController, UIGestureRecognizerDelegate {
             } else {
                 let chat = ChatController(sessionID: id, model: model)
                 // A 1.0 session with no readable conversation is its terminal.
+                chat.onComment = { [weak self] in self?.showChanges(at: $0) }
                 chat.onTerminalOnly = { [weak self] in self?.replaceWithTerminal(id) }
                 controller = chat
             }
@@ -390,7 +414,8 @@ final class ShellController: UIViewController, UIGestureRecognizerDelegate {
     }
 
     private func terminalScreen(_ id: String) -> UIViewController {
-        let host = UIHostingController(rootView: SessionScreen(sessionID: id, onCommand: { [weak self] in self?.command($0) })
+        let host = UIHostingController(rootView: SessionScreen(sessionID: id, onCommand: { [weak self] in self?.command($0) },
+                                                                onComment: { [weak self] in self?.showChanges(at: $0) })
             .environment(model))
         host.view.backgroundColor = Odin.Ink.surface1
         return host
@@ -418,6 +443,12 @@ final class ShellController: UIViewController, UIGestureRecognizerDelegate {
                     (self?.content as? ChatController)?.openFind()
                 },
             ]
+            if model.liveFeatures.contains("branch"), session.isOdinChat, session.host?.isEmpty != false, ![.working, .needsInput].contains(session.attention) {
+                chatActions.append(UIAction(title: "Fork", image: OdinIcon.branch.image(14)) { [weak self, model] _ in
+                    Haptics.play(.light)
+                    Task { do { model.selectedSessionID = try await model.fork(session.id).id } catch { self?.say(error) } }
+                })
+            }
             if model.liveFeatures.contains("chatPermission"), session.isOdinChat {
                 let current = session.permMode ?? "auto"
                 let modes: [(id: String, title: String)] = [
@@ -470,6 +501,15 @@ final class ShellController: UIViewController, UIGestureRecognizerDelegate {
         present(usage, animated: true)
     }
 
+    private func showSchedules() {
+        let page = SheetHost(rootView: SchedulesView { [weak self] id in
+            self?.dismiss(animated: true)
+            self?.open(.session(id))
+        }.environment(model))
+        page.onClosed = { [weak self] in self?.takeKeys() }
+        present(page, animated: true)
+    }
+
     private func showLiveStreams() {
         let sheet = SheetHost(rootView: LiveStreamsSheet { [weak self] endpoints in
             self?.dismiss(animated: true) {
@@ -496,11 +536,38 @@ final class ShellController: UIViewController, UIGestureRecognizerDelegate {
         present(viewer, animated: true)
     }
 
-    private func showChanges() {
+    /// The changes, at a comment to go on with when one was tapped.
+    private func showChanges(at comment: DiffComment? = nil) {
         guard let id = model.selectedSessionID else { return }
-        let changes = SheetHost(rootView: ChangesView(sessionID: id).environment(model))
+        let changes = SheetHost(rootView: ChangesView(sessionID: id, comment: comment?.id, onWrite: { [weak self] in
+            self?.dismiss(animated: true) { (self?.content as? ChatController)?.write() }
+        }).environment(model).environment(\.askAgent) { [weak self] in self?.askAgent($0, in: id) })
         changes.onClosed = { [weak self] in self?.takeKeys() }
         present(changes, animated: true)
+    }
+
+    private func showPullRequest(_ pull: PullRequestMark, of id: String) {
+        guard PullRequestView.shows(pull.url) else {
+            if let url = URL(string: pull.url), url.scheme == "https" { UIApplication.shared.open(url) }
+            return
+        }
+        let page = SheetHost(rootView: PullRequestView(sessionID: id, url: pull.url).environment(model).environment(\.askAgent) { [weak self] in self?.askAgent($0, in: id) })
+        page.onClosed = { [weak self] in self?.takeKeys() }
+        present(page, animated: true)
+    }
+
+    /// "Fix with agent", as on the Mac: the words go into the session's message box, not to the agent yet.
+    private func askAgent(_ words: String, in id: String) {
+        dismiss(animated: true) { [weak self] in
+            guard let self else { return }
+            open(.session(id))
+            sync()
+            if let chat = content as? ChatController {
+                chat.write(words)
+            } else if let client = model.client(for: id) {
+                Task { do { try await client.send(text: words, to: id, submit: false) } catch { self.say(error) } }
+            }
+        }
     }
 
     private func showPreview(_ server: PreviewServer) {
@@ -520,7 +587,7 @@ final class ShellController: UIViewController, UIGestureRecognizerDelegate {
         let search = SearchController(model: model, mode: mode)
         search.onOpen = { [weak self] destination in
             let needsModal: Bool = switch destination {
-            case .search, .folders, .history, .usage, .liveView, .connect: true
+            case .search, .folders, .history, .usage, .schedules, .liveView, .connect: true
             case .session, .new, .newFolder: false
             }
             if needsModal {

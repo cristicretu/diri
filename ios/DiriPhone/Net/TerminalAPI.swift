@@ -7,6 +7,14 @@ extension DiriClient {
         case snapshot(GridSnapshot)
         case diff(GridDiff)
         case exit
+        /// A program asked for a web page, and the command was typed here.
+        case open(TerminalPage)
+    }
+
+    struct TerminalPage: Decodable, Sendable {
+        /// Grows with every page, so one sent twice is opened once.
+        var id: Int64
+        var url: URL
     }
 
     func grid(sessionID: String) async throws -> GridSnapshot {
@@ -27,6 +35,14 @@ extension DiriClient {
         let body: [String: Any] = ["data": Data(bytes).base64EncodedString(), "id": batchID]
         let reply = try await send(try request(path, method: "POST", body: body))
         return (try? JSONSerialization.jsonObject(with: reply) as? [String: Any])?["once"] as? Bool ?? false
+    }
+
+    /// However the agent that asked is answered.
+    func answer(_ ask: AgentAsk, _ answers: [(question: String, labels: [String], text: String?)], sessionID: String) async throws {
+        guard ask.isTerminalMenu else { return try await answer(ask: ask.id, answers: answers, sessionID: sessionID) }
+        guard let label = answers.first?.labels.first,
+              let index = ask.questions.first?.options.firstIndex(where: { $0.label == label }) else { return }
+        try await input(Array(String(index + 1).utf8), to: sessionID, batchID: UUID().uuidString)
     }
 
     /// Wheel notches over a full-screen program; the Engine encodes them for
@@ -62,7 +78,7 @@ extension DiriClient {
         let task = Task<StreamOutcome, Never> {
             defer { output.finish() }
             do {
-                var request = try request("/api/session/\(escape(sessionID))/stream")
+                var request = try request("/api/session/\(escape(sessionID))/stream?pages=1")
                 request.timeoutInterval = 60
                 request.setValue("text/event-stream", forHTTPHeaderField: "Accept")
                 let (bytes, response) = try await session.bytes(for: request)
@@ -87,6 +103,8 @@ extension DiriClient {
                             if let value = try? decoder.decode(GridDiff.self, from: data) { output.yield(.diff(value)) }
                         case "exit":
                             output.yield(.exit)
+                        case "open":
+                            if let value = try? decoder.decode(TerminalPage.self, from: data) { output.yield(.open(value)) }
                         default:
                             break
                         }

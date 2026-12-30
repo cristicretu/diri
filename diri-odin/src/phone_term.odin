@@ -21,6 +21,7 @@ Phone_Cell :: struct {
 	fg, bg: u32,  // PHONE_RGB | 0xRRGGBB, or 0 for the default colour
 	a:      u8,
 	cont:   bool, // right half of a wide character
+	wrap:   bool, // on a row's last cell: the line carries on in the next row
 }
 PHONE_RGB :: u32(0xFF000000)
 
@@ -147,8 +148,9 @@ phone_term_changed :: proc(t: ^Dterm) {
 }
 
 // The Mac's user typed here: it has been seen, and a size the phone chose goes back.
-phone_term_mac_input :: proc(t: ^Dterm) {
+phone_term_mac_input :: proc(t: ^Dterm, bytes: []u8) {
 	t.ph.seen = true
+	if len(bytes) > 0 && bytes[0] != 0x1b do phone_login_typed_here(t.id) // not a mouse or focus report
 	if t.ph.mac_cols == 0 do return
 	c, r := t.ph.mac_cols, t.ph.mac_rows
 	t.ph.mac_cols, t.ph.mac_rows = 0, 0
@@ -290,7 +292,8 @@ term_row :: proc(t: ^Dterm) -> Phone_Term_Row {
 
 @(private = "file")
 cell_copy :: #force_inline proc(ts: ^Term_Session, c: Term_Cell) -> (o: Phone_Cell) {
-	if c.wide_cont do return {cont = true}
+	if c.wide_cont do return {cont = true, wrap = c.soft_wrap}
+	o.wrap = c.soft_wrap
 	o.ch = c.ch == ' ' ? 0 : term_cell_base_rune(ts, c.ch) // the phone grid has no room for marks
 	if c.style == 0 do return
 	s := term_cell_attrs(ts, c)
@@ -485,11 +488,12 @@ write_color :: proc(sb: ^strings.Builder, c: u32) {
 }
 
 // {"runs":[{t,fg,bg,a}],"wrapped":false}; a wide character counts once, blank tails are dropped.
+// "wrapped": the line carries on in the next row; blanks at its end are then part of it.
 phone_line_json :: proc(sb: ^strings.Builder, cells: []Phone_Cell) {
 	end := len(cells)
 	for end > 0 {
 		c := cells[end - 1]
-		if c.ch != 0 || c.cont || c.bg != 0 || c.a & (PHONE_INVERSE | PHONE_UNDERLINE | PHONE_STRIKE) != 0 do break
+		if c.wrap || c.ch != 0 || c.cont || c.bg != 0 || c.a & (PHONE_INVERSE | PHONE_UNDERLINE | PHONE_STRIKE) != 0 do break
 		end -= 1
 	}
 	strings.write_string(sb, `{"runs":[`)
@@ -518,7 +522,7 @@ phone_line_json :: proc(sb: ^strings.Builder, cells: []Phone_Cell) {
 		fmt.sbprintf(sb, `,"a":%d}}`, c.a)
 		i = j
 	}
-	strings.write_string(sb, `],"wrapped":false}`)
+	strings.write_string(sb, end > 0 && cells[end - 1].wrap ? `],"wrapped":true}` : `],"wrapped":false}`)
 }
 
 @(private = "file")
@@ -647,6 +651,11 @@ phone_stream :: proc(c: ^Phone_Conn, r: ^Phone_Request, res: ^Phone_Response, sr
 		return
 	}
 	defer phone_sub_close(&sub)
+	pages := false
+	if v, has := phone_query(r, "pages"); has && v == "1" && src.kind == .Term {
+		pages = true
+		phone_sub_takes_pages(&sub)
+	}
 	grids: [2]Phone_Grid
 	defer for &g in grids do phone_grid_destroy(&g)
 	cur := 0
@@ -660,10 +669,12 @@ phone_stream :: proc(c: ^Phone_Conn, r: ^Phone_Request, res: ^Phone_Response, sr
 	blank: Phone_Grid
 	prev := &blank
 	last: i64
+	opened: i64 // the last page sent (phone_login.odin)
 	for {
 		g := &grids[cur]
 		strings.builder_reset(&sb)
 		phone_frames(&sb, prev, g)
+		if pages do phone_login_frames(&sb, src.id, &opened)
 		if g.exited do phone_sse_frame(&sb, "exit", fmt.tprintf(`{{"code":%d}`, g.exit_code))
 		if strings.builder_len(sb) > 0 && !phone_send_all(c.fd, strings.to_string(sb)) do return
 		if g.exited do return

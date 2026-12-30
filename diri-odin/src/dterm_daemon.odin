@@ -653,7 +653,7 @@ dt_handle_frames :: proc(t: ^Dterm) {
 				append(&t.tin, ..payload)
 				dt_flush_input(t)
 				fam_on_input(t, payload)
-				phone_term_mac_input(t) // phone_term.odin
+				phone_term_mac_input(t, payload) // phone_term.odin
 				if t.fg_due_ms == 0 do t.fg_due_ms = dterm_now_ms() + DTERM_FG_DEBOUNCE_MS
 			}
 		case .Resize:

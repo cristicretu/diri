@@ -1,16 +1,26 @@
 import Foundation
 
-/// The "/command" or ":skill" being typed at the cursor. The same rules as
-/// the Mac's composer (`slash_menu.odin`, `skill_expand.odin`): it starts the
-/// message or follows a space, so a path, a link or a time is never one.
+/// The "/command", ":skill" or "@mention" being typed at the cursor. The same
+/// rules as the Mac's composer (`slash_menu.odin`, `skill_expand.odin`,
+/// `agent_mentions.odin`): a command or a skill starts the message or follows a
+/// space, so a path, a link or a time is never one. A mention may follow a
+/// bracket or a comma too, but no letter, so an address is never one.
 struct CompletionTrigger: Equatable, Sendable {
     enum Kind: Sendable {
         /// Runs in the agent: choosing it finishes its name.
         case command
         /// Becomes its own instructions, in place.
         case skill
+        /// A file, a folder or an agent: choosing it finishes its name.
+        case mention
 
-        var mark: String { self == .command ? "/" : ":" }
+        var mark: String {
+            switch self {
+            case .command: "/"
+            case .skill: ":"
+            case .mention: "@"
+            }
+        }
     }
 
     var kind: Kind
@@ -22,7 +32,7 @@ struct CompletionTrigger: Equatable, Sendable {
 
     static func at(_ cursor: Int, in text: String) -> CompletionTrigger? {
         // A plugin's commands are named "plugin:command", so "/" comes first.
-        at(cursor, in: text as NSString, .command) ?? at(cursor, in: text as NSString, .skill)
+        at(cursor, in: text as NSString, .command) ?? at(cursor, in: text as NSString, .skill) ?? at(cursor, in: text as NSString, .mention)
     }
 
     private static func at(_ cursor: Int, in text: NSString, _ kind: Kind) -> CompletionTrigger? {
@@ -32,7 +42,7 @@ struct CompletionTrigger: Equatable, Sendable {
         guard start > 0, text.character(at: start - 1) == kind.mark.utf16.first else { return nil }
         let query = text.substring(with: NSRange(location: start, length: cursor - start))
         start -= 1
-        guard start == 0 || isSpace(text.character(at: start - 1)) else { return nil }
+        guard start == 0 || canPrecede(text.character(at: start - 1), kind) else { return nil }
         var end = cursor
         while end < text.length, isName(text.character(at: end), kind) { end += 1 }
         return .init(kind: kind, query: query, range: NSRange(location: start, length: end - start))
@@ -42,8 +52,13 @@ struct CompletionTrigger: Equatable, Sendable {
         switch unit {
         case 0x30 ... 0x39, 0x41 ... 0x5A, 0x61 ... 0x7A, 0x2D, 0x2E, 0x5F: true // 0-9 A-Z a-z - . _
         case 0x3A: kind == .command // :
+        case 0x2F: kind == .mention // /
         default: false
         }
+    }
+
+    private static func canPrecede(_ unit: unichar, _ kind: Kind) -> Bool {
+        isSpace(unit) || kind == .mention && "([{\"':,;!?>/".utf16.contains(unit)
     }
 
     private static func isSpace(_ unit: unichar) -> Bool {
@@ -79,16 +94,23 @@ struct CompletionItem: Equatable, Sendable {
     var name: String
     var hint: String?
     var detail: String
+    /// Shown instead of the name: a path is long.
+    var label: String?
+    var icon: Icon?
 
-    var title: String { kind.mark + name }
+    enum Icon: Equatable, Sendable { case file, folder, agent(String) }
+
+    var title: String { label ?? kind.mark + name }
 
     /// What fits `trigger`, best first.
     static func matching(_ trigger: CompletionTrigger, in list: DiriClient.SkillList) -> [CompletionItem] {
         let all: [CompletionItem] = switch trigger.kind {
         case .command:
-            list.commands.map { .init(kind: .command, name: $0.name, hint: $0.argumentHint.flatMap { $0.isEmpty ? nil : $0 }, detail: $0.description) }
+            // A question on the side is the whole message.
+            list.commands.filter { $0.name != SideChat.command || trigger.range.location == 0 }.map { .init(kind: .command, name: $0.name, hint: $0.argumentHint.flatMap { $0.isEmpty ? nil : $0 }, detail: $0.description) }
         case .skill:
             list.skills.map { .init(kind: .skill, name: $0.name, hint: nil, detail: $0.description) }
+        case .mention: [] // the Mac looks for those (`MentionFinder`)
         }
         guard !trigger.query.isEmpty else { return all }
         return all.enumerated()

@@ -83,9 +83,11 @@ proc_start :: proc(desc: os.Process_Desc, own_group := false) -> (process: os.Pr
 // with nobody touching the window (`sample` of the installed app: 2,886 of 3,227 ms of a
 // background worker in os.pipe_has_data). This is the same call with the same results; it
 // blocks in poll() until a pipe has data or closes, and reads 64 KiB at a time.
+// `timeout_ms` > 0: the command and all it started are ended after that long, and `err` is .Timeout.
 proc_exec :: proc(
 	desc: os.Process_Desc,
 	allocator: runtime.Allocator,
+	timeout_ms := 0,
 ) -> (
 	state: os.Process_State,
 	stdout: []byte,
@@ -105,8 +107,9 @@ proc_exec :: proc(
 		d := desc
 		d.stdout = stdout_w
 		d.stderr = stderr_w
-		process = proc_start(d) or_return
+		process = proc_start(d, own_group = timeout_ms > 0) or_return
 	}
+	started := time.tick_now()
 
 	out_b := make([dynamic]byte, allocator)
 	err_b := make([dynamic]byte, allocator)
@@ -114,7 +117,16 @@ proc_exec :: proc(
 	fds := [2]posix.pollfd{{fd = posix.FD(os.fd(stdout_r)), events = {.IN}}, {fd = posix.FD(os.fd(stderr_r)), events = {.IN}}}
 	open := 2
 	for open > 0 {
-		if posix.poll(raw_data(fds[:]), 2, -1) < 0 {
+		wait := i32(-1)
+		if timeout_ms > 0 {
+			left := timeout_ms - int(time.duration_milliseconds(time.tick_since(started)))
+			if left <= 0 {
+				err = .Timeout
+				break
+			}
+			wait = i32(left)
+		}
+		if posix.poll(raw_data(fds[:]), 2, wait) < 0 {
 			if posix.errno() == .EINTR do continue
 			err = os.Platform_Error(posix.errno())
 			break
@@ -132,6 +144,13 @@ proc_exec :: proc(
 	}
 	stdout = out_b[:]
 	stderr = err_b[:]
+	if err == .Timeout && process.pid > 1 { // asked first: git puts its lock files away
+		diri_proc_kill_group(i32(process.pid))
+		state, _ = os.process_wait(process, timeout = 3 * time.Second)
+		diri_proc_kill_group_hard(i32(process.pid))
+		if !state.exited do state, _ = os.process_wait(process)
+		return
+	}
 	if err != nil {
 		state, _ = os.process_wait(process, timeout = 0)
 		if !state.exited {
@@ -167,6 +186,20 @@ test_proc_exec_captures_output_without_spinning :: proc(t: ^testing.T) {
 	testing.expect_value(t, st2.exit_code, 0)
 	testing.expect_value(t, len(out2), 300000)
 	testing.expect_value(t, len(err2b), 0)
+}
+
+@(test)
+test_proc_exec_ends_a_command_that_takes_too_long :: proc(t: ^testing.T) {
+	when ODIN_OS != .Windows {
+		t0 := time.tick_now()
+		// The child it left behind keeps the pipes open; it has to go too.
+		_, out, _, err := proc_exec(os.Process_Desc{command = {"/bin/sh", "-c", "echo on; sleep 60 & wait"}}, context.temp_allocator, timeout_ms = 300)
+		testing.expect_value(t, err, os.Error(os.General_Error.Timeout))
+		testing.expect_value(t, string(out), "on\n")
+		testing.expect(t, time.duration_seconds(time.tick_since(t0)) < 10, "it was ended")
+		st, _, _, ok := proc_exec(os.Process_Desc{command = {"/bin/sh", "-c", "exit 0"}}, context.temp_allocator, timeout_ms = 10_000)
+		testing.expect(t, ok == nil && st.exit_code == 0, "one that is quick is left alone")
+	}
 }
 
 // This thread's CPU time: other tests running in parallel don't count.

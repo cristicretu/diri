@@ -29,11 +29,18 @@ purpose, for the app's reliability tests:
                    "ask" asks three questions, "ask": null withdraws it
     GET /fixture/answers      what the app sent to /answer, oldest first
     /fixture/code             a chat whose code blocks have long lines
+    /fixture/signed-out       a chat that stopped because Claude is signed out
     /fixture/lacks {"features": ["skills"]}   an older Mac, without these
+    /fixture/patch {"path": "README.md", "patch": "@@ …"}
+                   a changed file changes again; no "patch" puts it back
+    /fixture/agent-terminal   an agent in a terminal, "s_term", with changes
+    GET /fixture/sent         what the app sent to /send, oldest first
     /fixture/tables {"stream": false}  a chat whose tables hold lists and
                    line breaks as inline HTML; streamed if asked
     /fixture/stream {"sid": "s_long", "text": "…"}
                    a reply arrives a few words at a time
+    GET /fixture/uploads      the names files were uploaded under
+    /fixture/schedules, /fixture/lose, /fixture/clone     see fixture_tasks.py
     GET /fixture/log          how many requests each path answered with 200
 
 `--also-port N` serves a second Mac ("Laptop") on port N, with sessions of its
@@ -50,6 +57,8 @@ import time
 import zlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, unquote, urlsplit
+
+import fixture_tasks
 
 TOKEN = "fixture"
 MINUTE = 60_000
@@ -363,7 +372,7 @@ def build_state(settled=0, laptop=False):
             "plan": "# Round tax per line\n\nCompute tax on each line item in integer cents before summing the invoice total, so exported PDFs and Stripe charges always agree.\n\n1. Move rounding into `calcLineTax(cents, rateBps)` in `src/billing/tax.ts`.\n2. Update `sumInvoice` to total line subtotals and line taxes separately.\n3. Add a property test across 1,000 mixed-rate baskets.\n4. Update `InvoiceRow` formatting to show per-line tax.",
         },
     }
-    return {"projects": projects, "sessions": sessions, "messages": messages, "meta": meta, "seq": 1, "sent": set(),
+    return {"projects": projects, "sessions": sessions, "messages": messages, "meta": meta, "seq": 1, "sent": set(), "spawned": {},
             "notes": {"s_note": {"markdown": NOTE, "version": "v1"}}, "takesNotes": True}
 
 
@@ -390,7 +399,7 @@ def laptop_state():
     sessions = [session("l_bench", "p_lab", "Benchmark the parser on the laptop", 3),
                 session("l_store", "p_store", "Try checkout on Safari", 12)]
     messages = {s["id"]: [] for s in sessions}
-    return {"projects": projects, "sessions": sessions, "messages": messages, "meta": {}, "seq": 1, "sent": set(),
+    return {"projects": projects, "sessions": sessions, "messages": messages, "meta": {}, "seq": 1, "sent": set(), "spawned": {},
             "notes": {}, "takesNotes": True}
 
 
@@ -517,9 +526,17 @@ NO_FILES = "Diri on your Mac is missing its files for build-box. Install Diri ag
 
 FEATURES = ["messages", "approvals", "ask", "stop", "sendOnce", "models", "projects", "diffFiles", "settle", "upload", "rowDetail",
             "notes", "projectIcons", "chatModel", "preview", "todos", "plan", "toolDetails", "history", "folders",
-            "approvalPreview", "triage", "chatPermission", "subagents", "usage", "queuedControl", "files", "chatSpeed", "skills"]
+            "approvalPreview", "triage", "chatPermission", "subagents", "usage", "queuedControl", "files", "chatSpeed", "skills", "uploadFiles", "schedules", "newProject", "login", "accounts",
+            "mentions", "diffComments", "sideChat", "branch"]
 NEW_KEYS = {"surface", "model", "preview", "activity", "turnStartedAt", "changes", "settled", "error",
-            "approval", "approvalCount", "ask", "permMode", "snoozedUntil", "steerOk", "queueHeld"}
+            "approval", "approvalCount", "ask", "permMode", "snoozedUntil", "steerOk", "queueHeld", "sideChat"}
+
+SIDE_ANSWER = """Only dropped connections are tried again:
+
+- a **timeout** or a closed socket waits 1 s, 2 s, then 4 s
+- a `500` comes back to the caller as it is
+
+`fetchWithRetry` never repeats a `POST` without an idempotency key."""
 
 # What each agent runs on "/", and the skills ":" puts into the message.
 COMMANDS = {
@@ -538,6 +555,13 @@ COMMANDS = {
     ],
     "gemini": [{"name": "stats", "description": "Show token use for this chat", "builtin": True}],
 }
+# What "@" finds: agents by name, then what the project holds.
+AGENTS = [("@Opus", "Opus 5.5", "claude"), ("@Sonnet", "Sonnet 5.5", "claude"), ("@GPT", "GPT-5.6", "codex"), ("@Gemini", "Gemini 3.5 Pro", "gemini")]
+PROJECT_FILES = [*PATCH, "package.json", "src/billing/tax.ts", "src/billing/invoice.ts", "src/checkout/AddressForm.tsx", "src/jobs.ts", "src/mail.ts",
+                 "src/receipts/render.tsx", "prisma/schema.prisma",
+                 "packages/storefront-components/src/navigation/mega-menu/MegaMenuColumnWithFeaturedCollection.stories.tsx"]
+PROJECT_FOLDERS = sorted({p[:i + 1] for p in PROJECT_FILES for i, c in enumerate(p) if c == "/"})
+
 SKILLS = {
     "accessibility": ("Check a screen with VoiceOver, larger text and more contrast", "Open the screen with VoiceOver on and read every control aloud."),
     "deploy": ("Ship the storefront to staging, then to production once the smoke tests pass",
@@ -619,6 +643,7 @@ class Fixture:
         self.down_until = 0
         self.rules = {}  # path -> list of ("fail", status) / ("slow", seconds), used up in order
         self.served = {}  # path -> requests answered with 200
+        self.uploads = []  # the name each came under, "" for a picture
         self.streams = 0  # bumped to end every open event stream
         self.state = build_state(Fixture.settled, laptop)
 
@@ -632,7 +657,10 @@ class Fixture:
 
     def public(self, session):
         s = copy.deepcopy(session)
-        s.pop("refuses", None)
+        for key in ("refuses", "login", "ran", "done"):
+            s.pop(key, None)
+        if s.get("surface") == "chat" and s["kind"] == {"claudeCode": {}}:
+            s["sideChat"] = True
         if self.today:
             for key in NEW_KEYS:
                 s.pop(key, None)
@@ -646,6 +674,78 @@ class Fixture:
         s["updatedAt"] = s["lastSeenAt"] = now()
         self.row(sid)
         return self.state["notes"][sid]["version"]
+
+    def side(self, sid):
+        """A chat's side chat, as `phone_side.odin` answers it."""
+        s = self.session(sid)
+        chat = self.state.setdefault("side", {}).setdefault(sid, {"seq": 0, "items": []})
+        return {"seq": chat["seq"], "items": copy.deepcopy(chat["items"]),
+                "model": copy.deepcopy(chat.get("model") or {"provider": "claude", **s.get("model", {})})}
+
+    def side_ask(self, sid, body):
+        chat = self.side(sid) and self.state["side"][sid]
+        items = chat["items"]
+        if any(x["id"] == body["id"] for x in items):
+            return self.side(sid)
+        if items and items[-1]["state"] == "waiting":
+            return {"error": "Still answering the last question"}, 409
+        if items and items[-1]["id"] == body.get("again"):
+            items.pop()
+        item = {"id": body["id"], "question": body["question"], "agent": "claude", "state": "waiting"}
+        if body.get("quote"):
+            item["quote"] = body["quote"]
+        items.append(item)
+        self.state["seq"] += 1
+        chat["seq"] = self.state["seq"]
+        failed = "fail" in item["question"] and not body.get("again")
+
+        def run():
+            time.sleep(2.5)
+            with self.lock:
+                item.update({"state": "failed", "error": "Claude couldn't answer."} if failed else {"state": "done", "answer": SIDE_ANSWER})
+                self.state["seq"] += 1
+                chat["seq"] = self.state["seq"]
+                self.publish("side", self.side(sid), sid)
+
+        threading.Thread(target=run, daemon=True).start()
+        self.publish("side", self.side(sid), sid)
+        return self.side(sid)
+
+    def branch(self, s, what, body):
+        """Forks, retries and edits, as `phone_branch.odin` does them."""
+        sid, log = s["id"], self.state["messages"][s["id"]]
+        done = self.state.setdefault("branched", {})
+        if body["id"] in done:
+            return done[body["id"]]
+        if "working" in s["status"]:
+            return {"error": "The agent is still working in this chat"}, 409
+        at = next((i for i, m in enumerate(log) if m["id"] == body.get("message")), None if body.get("message") else len(log) - 1)
+        if at is None:
+            return {"error": "That message isn't in the chat any more"}, 409
+        if what == "fork":
+            keep = at if body.get("message") and log[at]["role"] == "user" else at + 1
+            new = {**copy.deepcopy(s), "id": f"s_fork{len(done)}", "title": s["title"].removesuffix(" (fork)") + " (fork)", "updatedAt": now()}
+            self.state["sessions"].insert(self.state["sessions"].index(s), new)
+            self.state["messages"][new["id"]] = copy.deepcopy(log[:keep])
+            self.row(new["id"])
+            done[body["id"]] = self.public(new)
+            return done[body["id"]]
+        while at > 0 and log[at]["role"] != "user":
+            at -= 1
+        old = log[at]
+        message = {**old, "id": f"m_{time.time_ns()}", "startedAt": now()}
+        if what == "edit":
+            message["text"] = body["text"]
+            message["attachments"] = [{"name": f"{i + 1}.png", "url": x if x.startswith("/") else f"/api/session/{sid}/attachment/{message['id']}/{i}"}
+                                      for i, x in enumerate(body.get("attachments") or [])]
+        for gone in log[at:]:
+            self.state["seq"] += 1
+            self.publish("removed", {"id": gone["id"], "seq": self.state["seq"]}, sid)
+        log[at:] = [message]
+        self.changed(sid, message)
+        self.agent_turn(sid, "Starting again from there.")
+        done[body["id"]] = {"ok": True}
+        return {"ok": True}
 
     def publish(self, event, data, sid=None):
         for q, wanted in list(self.listeners):
@@ -733,6 +833,20 @@ class Fixture:
         ]
         self.row("s_code")
 
+    def add_signed_out(self):
+        if self.session("s_signin"):
+            return
+        t = now()
+        self.state["sessions"].insert(0, {
+            "id": "s_signin", "kind": {"claudeCode": {}}, "cwd": "/Users/sam/code/storefront", "projectID": "p_store",
+            "title": "Round prices to the cent", "status": {"idle": {}}, "createdAt": t - 5 * MINUTE, "updatedAt": t, "lastSeenAt": t,
+            "pinned": False, "surface": "chat", "model": {"id": "claude-opus-5-5", "label": "Opus 5.5"}})
+        self.state["messages"]["s_signin"] = [
+            {"id": "m_1", "role": "user", "text": "Round every price in the cart to the cent.", "startedAt": t - 2 * MINUTE, "state": "done"},
+            {"id": "m_2", "role": "agent", "model": "Opus 5.5", "text": "", "startedAt": t - 2 * MINUTE, "state": "failed", "steps": [],
+             "error": "Not logged in · Please run /login", "signIn": {"agent": "claude", "name": "Claude"}}]
+        self.row("s_signin")
+
     def add_tables(self):
         if self.session("s_tables"):
             return
@@ -790,6 +904,9 @@ def terminal_lines(session):
     def line(*runs):
         return {"runs": [dict(t=t, **({"fg": fg} if fg is not None else {}), **({"a": a} if a else {})) for t, fg, a in runs]}
 
+    if "login" in session:
+        return [line(("~ ", 4, 0)), line(("$ ", 8, 0), ("claude auth login && exit", None, 0)),
+                line(("Opening browser to sign in…", None, 0)), line()]
     if "shell" in session["kind"]:
         return [line(("~/code/storefront ", 4, 0), ("main", 2, 0)), line(("$ ", 8, 0), ("pnpm dev", None, 0)), line(),
                 line(("  VITE ", 2, 1), ("v8.1.0  ready in 412 ms", None, 0)), line(),
@@ -921,7 +1038,7 @@ class Handler(BaseHTTPRequestHandler):
         if parts[0] == "fixture":
             if parts[1] == "reset":
                 with f.lock:
-                    f.rules, f.served = {}, {}
+                    f.rules, f.served, f.uploads = {}, {}, []
                     f.state = build_state(Fixture.settled, f.laptop)
                     PREVIEW_LOADS["orders"] = 0
                 f.publish("updated", {})
@@ -984,6 +1101,9 @@ class Handler(BaseHTTPRequestHandler):
             elif parts[1] == "code":  # a chat of code blocks with long lines
                 with f.lock:
                     f.add_code()
+            elif parts[1] == "signed-out":
+                with f.lock:
+                    f.add_signed_out()
             elif parts[1] == "tables":  # lists and line breaks in table cells
                 with f.lock:
                     f.add_tables()
@@ -992,8 +1112,31 @@ class Handler(BaseHTTPRequestHandler):
             elif parts[1] == "stream":  # a long reply arrives a few words at a time
                 f.agent_turn(body.get("sid", "s_long"), body.get("text") or " ".join(LONG_REPLY for _ in range(int(body.get("repeat", 3)))),
                              pause=float(body.get("pause", 0.05)), chunk=int(body.get("chunk", 3)), wait=0)
+            elif fixture_tasks.fixture(f, parts[1], body):
+                pass
+            elif parts[1] == "patch":  # the file changes on the Mac, or has no changes left
+                with f.lock:
+                    changed = f.state.setdefault("patches", {})
+                    if body.get("patch") is None:
+                        changed.pop(body["path"], None)
+                    else:
+                        changed[body["path"]] = body["patch"]
+            elif parts[1] == "agent-terminal":
+                with f.lock:
+                    if not f.session("s_term"):
+                        t = now()
+                        f.state["sessions"].insert(0, {
+                            "id": "s_term", "kind": {"claudeCode": {}}, "cwd": "/Users/sam/code/storefront", "projectID": "p_store",
+                            "title": "Receipts in a terminal", "status": {"idle": {}}, "createdAt": t - 30 * MINUTE, "updatedAt": t,
+                            "lastSeenAt": t, "pinned": False, "surface": "terminal", "changes": {"files": 4, "added": 37, "removed": 10}})
+                        f.state["messages"]["s_term"] = []
+                f.publish("sidebar", {})
+            elif parts[1] == "sent":
+                return self.reply(f.state.get("sends", []))
             elif parts[1] == "log":
                 return self.reply(f.served)
+            elif parts[1] == "uploads":  # the names files came under, "" for a picture
+                return self.reply(f.uploads)
             return self.reply({"ok": True})
         if time.time() < f.down_until:
             self.close_connection = True
@@ -1026,6 +1169,8 @@ class Handler(BaseHTTPRequestHandler):
         f = self.fixture
         new = not f.today
         missing = ({"error": "no such endpoint"}, 404)
+        if new and (tasks := fixture_tasks.route(self, method, parts, body)):
+            return tasks
         match (method, parts):
             case ("GET", ["api", "health"]):
                 return {"ok": True, "host": "Laptop" if f.laptop else "Studio", "daemon": "connected",
@@ -1049,6 +1194,8 @@ class Handler(BaseHTTPRequestHandler):
             case ("GET", ["api", "directories"]):
                 return {"path": query.get("path", "~"), "parent": "/Users/sam", "truncated": False,
                         "entries": [{"name": p["name"], "path": p["root"]} for p in f.state["projects"]]}
+            case (_, ["api", "accounts", *rest]) if new:
+                return self.accounts(method, rest, body)
             case ("GET", ["api", "voice"]):
                 return {"readAloud": False}
             case ("POST", ["api", "voice"]):
@@ -1084,10 +1231,13 @@ class Handler(BaseHTTPRequestHandler):
                 return self.skills(query.get("model") or query.get("agent") or "", query.get("cwd", ""), bool(query.get("host")))
             case ("POST", ["api", "skills", "expand"]) if new:
                 return self.expand_skill(body)
+            case ("GET", ["api", "mentions"]) if new:
+                return self.mentions(query.get("q", ""))
             case ("GET", ["api", "usage"]) if new:
                 return self.usage_summary()
             case ("POST", ["api", "upload"]) if new:
-                return {"id": f"up_{now()}", "url": "/api/upload/1"}
+                f.uploads.append(query.get("name", ""))
+                return {"id": f"up_{len(f.uploads)}", "url": f"/api/upload/up_{len(f.uploads)}"}
             case ("POST", ["api", "spawn"]):
                 return self.spawn(body)
             case (_, ["api", "session", sid, *rest]):
@@ -1244,11 +1394,93 @@ class Handler(BaseHTTPRequestHandler):
         return {"agent": agent, "cwd": cwd, "remote": remote, "commands": [] if remote else commands,
                 "skills": [] if remote else [{"name": n, "description": d} for n, (d, _) in SKILLS.items()]}
 
+    def mentions(self, typed):
+        q = typed.lower()
+        agents = [{"kind": "agent", "name": n, "detail": d, "provider": p} for n, d, p in AGENTS if q in n.lower()]
+        paths = [(p.lower().rstrip("/").rfind("/") + 1 != p.lower().find(q), len(p), p) for p in PROJECT_FOLDERS + PROJECT_FILES if q in p.lower()]
+        found = [{"kind": "folder" if p.endswith("/") else "file", "path": p} for _, _, p in sorted(paths)]
+        return {"items": (agents[:4] + found)[:16], "indexing": False}
+
     def expand_skill(self, body):
         name = (body.get("name") or "").removeprefix(":")
         if name not in SKILLS:
             return {"error": "no such skill"}, 404
         return {"name": name, "description": SKILLS[name][0], "body": SKILLS[name][1], "truncated": False}
+
+    def accounts(self, method, rest, body):
+        """The agents' accounts, and logins that work after a moment."""
+        f = self.fixture
+        state = f.state.setdefault("accounts", {"rotate": False, "accounts": [
+            {"id": "claude", "agent": "claude", "name": "sam@example.com", "active": True, "signedIn": True, "removable": False,
+             "limitedUntil": now() + 150 * MINUTE},
+            {"id": "a_work", "agent": "claude", "name": "sam@studio.example", "active": False, "signedIn": True, "removable": True,
+             "hosts": ["build-box"]},
+            {"id": "a_old", "agent": "claude", "name": "Claude 3", "active": False, "signedIn": False, "removable": True},
+            {"id": "codex", "agent": "codex", "name": "sam@example.com", "active": True, "signedIn": True, "removable": False}]})
+        agents = [{"id": i, "name": n, "installed": i != "grok"} for i, n in
+                  (("claude", "Claude Code"), ("codex", "Codex"), ("gemini", "Gemini"), ("grok", "Grok Build"))]
+        shown = lambda: {**copy.deepcopy(state), "agents": agents}
+        find = lambda i: next((a for a in state["accounts"] if a["id"] == i), None)
+
+        def use(account):
+            for other in state["accounts"]:
+                if other["agent"] == account["agent"]:
+                    other["active"] = other is account
+
+        match (method, rest):
+            case ("GET", []):
+                return shown()
+            case ("POST", ["use" | "remove" as what]):
+                account = find(body.get("id"))
+                if not account:
+                    return {"error": "That account isn't on your Mac any more."}, 404
+                if what == "use" and not account["signedIn"]:
+                    return {"error": "That account isn't signed in."}, 409
+                if what == "use":
+                    use(account)
+                elif not account["removable"]:
+                    return {"error": "This is the agent's own login. It can't be removed here."}, 409
+                else:
+                    state["accounts"].remove(account)
+                    left = next((a for a in state["accounts"] if a["agent"] == account["agent"] and a["signedIn"]), None)
+                    if account["active"] and left:
+                        use(left)
+                return shown()
+            case ("POST", ["rotate"]):
+                state["rotate"] = bool(body.get("on"))
+                return shown()
+            case ("POST", ["signin"]):
+                t = now()
+                s = {"id": f"s_login{t}", "kind": {"shell": {}}, "cwd": "/Users/sam", "projectID": "none", "title": "Sign in",
+                     "status": {"idle": {}}, "createdAt": t, "updatedAt": t, "lastSeenAt": t, "pinned": False, "login": body}
+                f.state["sessions"].insert(0, s)
+                f.state["messages"][s["id"]] = []
+                f.row(s["id"])
+                return f.public(s)
+            case ("POST", ["signin", "run"]):
+                s = f.session(body.get("session"))
+                if not s or "login" not in s:
+                    return {"error": "This sign-in is over. Start it again."}, 409
+                if not s.get("ran"):
+                    s["ran"] = True
+
+                    def worked():
+                        s["done"] = True
+                        f.publish("exit", {}, "terminal:" + s["id"])
+
+                    threading.Timer(4, worked).start()
+                return {"ok": True}
+            case ("POST", ["signin", "end"]):
+                s = f.session(body.get("session"))
+                if s and s.pop("done", None):
+                    login = s["login"]
+                    if login.get("add"):
+                        state["accounts"].append({"id": f"a_{now()}", "agent": login["agent"], "name": "new@example.com",
+                                                  "active": False, "signedIn": True, "removable": True})
+                    elif find(login.get("id")):
+                        find(login["id"]).update(signedIn=True, name="old@example.com")
+                return shown()
+        return {"error": "no such endpoint"}, 404
 
     def usage_summary(self):
         day = int(time.time()) // 86400 * 86400
@@ -1297,6 +1529,8 @@ class Handler(BaseHTTPRequestHandler):
                 f.write_note(sid, body.get("markdown") or "")
             return f.public(f.session(sid))
         prompt = body.get("prompt") or ""
+        if body.get("id") and (started := f.session(f.state["spawned"].get(body["id"]))):
+            return f.public(started)
         sid = f"s_new{len(f.state['sessions'])}"
         project = next((p for p in f.state["projects"] if p["root"] == body.get("cwd")), f.state["projects"][0])
         kind = {"claude-code": "claudeCode"}.get(body.get("kind"), body.get("kind") or "claudeCode")
@@ -1307,6 +1541,8 @@ class Handler(BaseHTTPRequestHandler):
              "model": {"id": body.get("model") or "claude-opus-5-5", "label": "Opus 5.5"}}
         f.state["sessions"].insert(0, s)
         f.state["messages"][sid] = []
+        if body.get("id"):
+            f.state["spawned"][body["id"]] = sid
         if prompt:
             f.state["messages"][sid].append({"id": "m_1", "role": "user", "text": prompt, "startedAt": t, "state": "done"})
             f.agent_turn(sid, "I read through the project first. I'll start with the smallest change that could work and show you the diff.")
@@ -1326,6 +1562,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.skills(query.get("model") or s.get("model", {}).get("id", ""), s["cwd"])
             case ("POST", ["skills", "expand"]) if new:
                 return self.expand_skill(body)
+            case ("GET", ["mentions"]) if new:
+                return self.mentions(query.get("q", ""))
             case ("GET", ["preview"]) if new:
                 return {"servers": PREVIEW_SERVERS.get(sid, [])}
             case ("GET", ["preview", port]) if new:
@@ -1369,6 +1607,12 @@ class Handler(BaseHTTPRequestHandler):
                 s["lastSeenAt"] = now()
                 f.row(sid)
                 return {"ok": True}
+            case ("POST", ["try-again"]) if new:
+                if not log or log[-1]["state"] != "failed":
+                    return {"error": "There is nothing to try again."}, 409
+                log.pop()
+                f.agent_turn(sid, "Every price in the cart is rounded to the cent now, and the total adds up from the rounded prices.")
+                return {"ok": True}
             case ("POST", ["kill"]):
                 f.state["sessions"].remove(s)
                 f.row(sid)
@@ -1377,6 +1621,7 @@ class Handler(BaseHTTPRequestHandler):
                 if body.get("id") and body["id"] in f.state["sent"]:
                     return {"ok": True, "once": True}
                 f.state["sent"].add(body.get("id"))
+                f.state.setdefault("sends", []).append({"session": sid, **body})
                 mode = body.get("mode") or "queue"
                 working = "working" in s.get("status", {})
                 if working and mode == "queue":
@@ -1420,7 +1665,24 @@ class Handler(BaseHTTPRequestHandler):
                     return {"error": "no such picture"}, 404
                 return lambda: self.picture(shot_png(int(n)))
             case ("GET", ["messages", "stream"]):
-                return lambda: self.sse([], sid=sid)
+                return lambda: self.sse([("side", f.side(sid))] if f.public(s).get("sideChat") else [], sid=sid)
+            case ("GET", ["side"]):
+                return f.side(sid)
+            case ("POST", ["side", "ask"]):
+                f.state.setdefault("asked", []).append(body)
+                return f.side_ask(sid, body)
+            case ("POST", ["side", "model"]):
+                known = {"claude-opus-5-5": ("Opus 5.5", "claude"), "claude-sonnet-5-5": ("Sonnet 5.5", "claude"), "gpt-5.6": ("GPT-5.6", "codex")}
+                if body.get("model") not in known:
+                    return {"error": "that model isn't available on your Mac"}, 400
+                label, provider = known[body["model"]]
+                f.side(sid)
+                f.state["seq"] += 1
+                f.state["side"][sid].update(seq=f.state["seq"], model={"id": body["model"], "label": label, "provider": provider, **(
+                    {"effort": body["effort"]} if body.get("effort") not in (None, "default") else {})})
+                return f.side(sid)
+            case ("POST", ["fork" | "retry" | "edit" as what]):
+                return f.branch(s, what, body)
             case ("POST", ["plan"]):
                 act = body.get("action")
                 if act not in ("approve", "dismiss"):
@@ -1563,12 +1825,13 @@ class Handler(BaseHTTPRequestHandler):
                 f.row(sid)
                 return {"ok": True}
             case ("GET", ["changes"]):
+                now_changed = {p: t for p, t in {**PATCH, **f.state.get("patches", {})}.items() if t}
                 files = [{"path": p, "status": "added" if "-0,0" in t else "modified", "binary": False,
                           "added": sum(l.startswith("+") for l in t.split("\n")),
-                          "removed": sum(l.startswith("-") for l in t.split("\n"))} for p, t in PATCH.items()]
+                          "removed": sum(l.startswith("-") for l in t.split("\n"))} for p, t in now_changed.items()]
                 return {"base": "HEAD", "files": files if s.get("changes") else []}
             case ("GET", ["changes", "file"]):
-                return {"patch": PATCH.get(query.get("path"), ""), "truncated": False}
+                return {"patch": {**PATCH, **f.state.get("patches", {})}.get(query.get("path"), ""), "truncated": False}
         return {"error": "no such endpoint"}, 404
 
     def snapshot(self, s):

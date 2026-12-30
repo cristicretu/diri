@@ -302,7 +302,7 @@ final class ReliabilityTests: XCTestCase {
     }
 }
 
-private final class MemoryStore: SecretStore, @unchecked Sendable {
+final class MemoryStore: SecretStore, @unchecked Sendable {
     var items: [String: Data] = [:]
     func read(_ account: String) -> Data? { items[account] }
     func write(_ account: String, _ data: Data?) -> Bool {
@@ -323,6 +323,7 @@ final class FakeMac: URLProtocol, @unchecked Sendable {
     nonisolated(unsafe) private static var rules: [String: [Int]] = [:]
     nonisolated(unsafe) private static var counts: [String: Int] = [:]
     nonisolated(unsafe) private static var streams: [FakeMac] = []
+    nonisolated(unsafe) private static var _answers: [String: @Sendable (URLRequest, Data) -> (Int, String)] = [:]
 
     static let endpoint = DiriClient.Endpoint(baseURL: URL(string: "http://fake-mac:7380")!, token: "t")
 
@@ -360,12 +361,15 @@ final class FakeMac: URLProtocol, @unchecked Sendable {
 
     static func accepted(_ path: String) -> Int { lock.withLock { _accepted[path] ?? 0 } }
 
+    /// What `path` answers from now on.
+    static func answer(_ path: String, with body: String) { on(path) { _, _ in (200, body) } }
+
     static func heal(_ path: String) { lock.withLock { rules[path] = nil } }
 
     static func reset() {
         messages = nil
         features = ["messages"]
-        lock.withLock { (_bodies, _accepted) = ([:], [:]) }
+        lock.withLock { (_bodies, _accepted, _answers) = ([:], [:], [:]) }
         let open = lock.withLock {
             _sessions = [row("s_a", "A"), row("s_b", "B")]
             rules = [:]
@@ -374,6 +378,11 @@ final class FakeMac: URLProtocol, @unchecked Sendable {
             return streams
         }
         for stream in open { stream.client?.urlProtocolDidFinishLoading(stream) }
+    }
+
+    /// What it answers at `path`, which it would not know otherwise.
+    static func on(_ path: String, _ answer: (@Sendable (URLRequest, Data) -> (Int, String))?) {
+        lock.withLock { _answers[path] = answer }
     }
 
     /// The next `times` requests to `path` answer `status`; 0 is a dropped link, -1 no answer at all.
@@ -410,17 +419,23 @@ final class FakeMac: URLProtocol, @unchecked Sendable {
             let rule = Self.rules[path]?.isEmpty == false ? Self.rules[path]!.removeFirst() : nil
             return (rule, Self._sessions)
         }
+        var body = Data()
         if let stream = request.httpBodyStream {
             stream.open()
             var data = Data(), buffer = [UInt8](repeating: 0, count: 4096)
             while case let count = stream.read(&buffer, maxLength: buffer.count), count > 0 { data.append(buffer, count: count) }
             stream.close()
             Self.lock.withLock { Self._bodies[path, default: []].append(data) }
+            body = data
         }
         if rule == -1 { return }
         if let rule {
             if rule == 0 { return client!.urlProtocol(self, didFailWithError: URLError(.networkConnectionLost)) }
             return answer(rule, Data(#"{"error":"busy"}"#.utf8))
+        }
+        if let given = Self.lock.withLock({ Self._answers[path] }) {
+            let (status, text) = given(request, body)
+            return answer(status, Data(text.utf8))
         }
         switch path {
         case _ where path.hasSuffix("/send") || path.hasSuffix("/input"):

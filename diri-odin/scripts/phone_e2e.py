@@ -6,12 +6,16 @@ Tailscale address, Diri 1.0's port or its files. `--serve` sets up the same scen
 driving the real iOS app in a simulator.
 
 usage: phone_e2e.py BIN_A BIN_B [--only NAME] [--root DIR] [--serve] [--port N]
+       phone_e2e.py BIN_A BIN_B --serve-login HOST   HOST: an address of this computer other than localhost
 """
 
 import base64
+import html
 import http.client
+import http.server
 import json
 import os
+import re
 import secrets
 import shutil
 import signal
@@ -28,11 +32,45 @@ import daemon_handoff_e2e as H
 import dterm_e2e as T
 
 FAKE = r'''#!/usr/bin/env python3
-import json, os, sys, time
+import json, os, queue, sys, threading, time
 args = sys.argv[1:]
+store = os.environ.get("CLAUDE_CONFIG_DIR") or os.environ.get("CLAUDE_SECURESTORAGE_CONFIG_DIR") or os.path.expanduser("~")
+if args[:2] == ["auth", "login"]:  # as the real one: a page through $BROWSER, the answer on localhost
+    import http.server, subprocess, urllib.parse
+    class H(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            q = dict(urllib.parse.parse_qsl(urllib.parse.urlsplit(self.path).query))
+            self.send_response(200); self.end_headers(); self.wfile.write(b"Signed in")
+            json.dump({"oauthAccount": {"emailAddress": q["code"] + "@example.test"}}, open(store + "/.claude.json", "w"))
+            open(store + "/.credentials.json", "w").write('{"token":"tok-' + q["code"] + '"}')
+        def log_message(self, *a): pass
+    s = http.server.HTTPServer(("127.0.0.1", int(os.environ.get("PORT", "0"))), H)
+    url = os.environ.get("SIGNIN_AT", "https://claude.example/oauth/authorize") + "?redirect_uri=" + urllib.parse.quote("http://localhost:%d/callback" % int(os.environ.get("SAY_PORT", s.server_port)), safe="") + "&state=st4te"
+    if "SAY_PORT" in os.environ: print("test: https://auth.example/?redirect_uri=http://localhost:%d" % s.server_port)  # see serve_login
+    print("Opening browser to sign in", flush=True)
+    subprocess.run([os.environ["BROWSER"], "--no-fallback", url], check=True)
+    s.handle_request()
+    print("Login successful."); sys.exit(0)
 if "--input-format" not in args:
     print("Fake title"); sys.exit(0)
-def out(o): sys.stdout.write(json.dumps(o, separators=(",", ":")) + "\n"); sys.stdout.flush()
+lock = threading.Lock()
+def out(o):
+    with lock: sys.stdout.write(json.dumps(o, separators=(",", ":")) + "\n"); sys.stdout.flush()
+def side(m):  # /btw: answered beside the turn, also by a process that only resumed the session for it
+    q, h = m["request"]["question"], m["request"]["history"]
+    open(os.path.join(os.path.expanduser("~"), "side.log"), "a").write(json.dumps([q, len(h), "--resume" in args]) + "\n")
+    if "slowly" in q: time.sleep(1.5)
+    bad = "fail once" in q and open(os.path.join(os.path.expanduser("~"), "side.log")).read().count("fail once") == 1
+    text = "" if bad else "Only dropped connections are retried. A 500 comes back to the caller as it is." if "retry" in q.lower() else "On the side: " + q.strip().split("\n")[-1]
+    out({"type": "control_response", "response": {"subtype": "success", "request_id": m["request_id"], "response": {"response": text, "synthetic": False}}})
+lines = queue.Queue()
+def read():
+    for l in sys.stdin:
+        m = json.loads(l)
+        if m.get("type") == "control_request" and m["request"].get("subtype") == "side_question": threading.Thread(target=side, args=(m,), daemon=True).start()
+        else: lines.put(l)
+    lines.put("")
+threading.Thread(target=read, daemon=True).start()
 def delta(t): out({"type": "stream_event", "event": {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": t}}})
 def tool(name, inp, i):
     out({"type": "stream_event", "event": {"type": "content_block_start", "index": 1, "content_block": {"type": "tool_use", "id": "t%d" % i, "name": name, "input": {}}}})
@@ -40,16 +78,20 @@ def tool(name, inp, i):
 def ask(name, inp):
     out({"type": "control_request", "request_id": "r-%d" % time.time_ns(), "request": {"subtype": "can_use_tool", "tool_name": name, "input": inp, "tool_use_id": "tu-%d" % time.time_ns()}})
     while True:
-        l = sys.stdin.readline()
+        l = lines.get()
         if not l: sys.exit(1)
         m = json.loads(l)
         if m.get("type") == "control_response": return m["response"]["response"]
-first = sys.stdin.readline()
+first = lines.get()
+if not first: sys.exit(0)
 content = json.loads(first)["message"]["content"]
 text = content if isinstance(content, str) else "".join(c.get("text", "") for c in content)
 out({"type": "system", "subtype": "init", "session_id": "s-%d" % os.getpid()})
 out({"type": "stream_event", "event": {"type": "message_start"}})
 if "voice check" in text: time.sleep(8)
+if "NEEDLOGIN" in text and not os.path.exists(store + "/.claude.json"):
+    out({"type": "result", "subtype": "success", "is_error": True, "result": "Not logged in \u00b7 Please run /login", "session_id": "s"}); sys.exit(1)
+if "WHO" in text: delta("store " + os.path.basename(os.environ.get("CLAUDE_SECURESTORAGE_CONFIG_DIR", "own")) + ". ")
 if "SLOW" in text:
     for i in range(400): delta("word%d " % i); time.sleep(0.02)
 elif "APPROVE" in text:
@@ -379,6 +421,17 @@ def t_places(env):
     m = p("GET", "/api/session/%s/messages" % c)["messages"][0]
     assert p.raw("GET", m["attachments"][0]["url"])[1] == png
     p("POST", "/api/spawn", {"kind": "claude-code", "cwd": env.repo, "prompt": "x", "attachments": ["/etc/passwd"]}, want=400)
+    # A shared file keeps its name, and only its name.
+    st, b, _ = p.raw("POST", "/api/upload?name=..%2F..%2Fnotes%20a%2Bb.csv", b"a,b\n1,2\n", {"Content-Type": "application/octet-stream"})
+    up = json.loads(b)
+    assert st == 200 and len(up["id"]) == 32, (st, b)
+    assert p.raw("POST", "/api/upload?name=x.txt", b"")[0] == 400 == p.raw("POST", "/api/upload?name=..", b"x")[0]
+    a = p("POST", "/api/session/%s/send" % c, {"text": "", "id": "share-0001", "attachments": [up["id"]]})
+    assert a == p("POST", "/api/session/%s/send" % c, {"text": "", "id": "share-0001", "attachments": [up["id"]]}), a
+    with_file = until(lambda: [m for m in p("GET", "/api/session/%s/messages" % c)["messages"] if m["id"] == "share-0001" and m.get("state") != "queued"], what="the shared file sent")
+    assert len(with_file) == 1 and with_file[0]["attachments"][0]["name"] == "notes a+b.csv", with_file
+    assert p.raw("GET", with_file[0]["attachments"][0]["url"])[1] == b"a,b\n1,2\n"
+    p("POST", "/api/session/%s/send" % c, {"text": "x", "id": "share-0002", "attachments": ["0" * 32]}, want=400)
     assert p("POST", "/api/voice", {"readAloud": True}) == {"readAloud": True} == p("GET", "/api/voice")
 
 
@@ -509,6 +562,108 @@ def t_model(env):
     p("POST", "/api/session/%s/model" % sid, {"model": now}, want=400)  # no longer the chat's, and not listed here
     t = env.spawn(kind="shell")
     p("POST", "/api/session/%s/model" % t["id"], {"model": want["id"]}, want=400)
+
+
+def done(p, sid, n=0):
+    m = p("GET", "/api/session/%s/messages" % sid)["messages"]
+    return m if len(m) >= n and m and m[-1]["role"] == "agent" and m[-1]["state"] == "done" else None
+
+
+def t_side(env):
+    """Side chats: asked while the agent works, kept while the phone is away, asked once, carried over."""
+    env.up()
+    p = env.phone
+    assert "sideChat" in p("GET", "/api/health")["features"]
+    log = lambda: [json.loads(l) for l in open(os.path.join(env.home, "side.log"))] if os.path.exists(os.path.join(env.home, "side.log")) else []
+    shell = env.spawn(kind="shell")["id"]
+    p("GET", "/api/session/%s/side" % shell, want=404)
+    sid = env.spawn(kind="claude-code", prompt="SLOW")["id"]
+    until(lambda: (p.row(sid) or {}).get("sideChat"), what="the row saying it can be asked")
+    assert "sideChat" not in p.row(shell)
+    url = "/api/session/%s/side" % sid
+    assert p("GET", url)["items"] == []
+    follow = lambda: p.stream("/api/session/%s/messages/stream?after=%d" % (sid, p("GET", "/api/session/%s/messages" % sid)["seq"]))
+    es = follow()
+    until(lambda: es.of("side") and es.of("side")[0]["items"] == [], what="that there is none yet")
+    until(lambda: any("word3 " in m["text"] for m in es.of("message")), what="the turn's words")
+    a = p("POST", url + "/ask", {"id": "q-1", "question": "slowly, why?", "quote": "word1 word2"})
+    assert [i["state"] for i in a["items"]] == ["waiting"] and a["items"][0]["quote"] == "word1 word2", a
+    p("POST", url + "/ask", {"id": "q-1", "question": "slowly, why?", "quote": "word1 word2"})  # sent again: the same question
+    p("POST", url + "/ask", {"id": "q-2", "question": "and?"}, want=409)  # one at a time, as on the Mac
+    es.close()  # the phone goes away while it is answered
+    r = until(lambda: (lambda s: s if s["items"][0]["state"] == "done" else None)(p("GET", url)), what="the answer")
+    assert r["items"][0]["answer"].startswith("On the side:"), r
+    m = p("GET", "/api/session/%s/messages" % sid)["messages"]
+    assert len(m) == 2 and m[-1]["state"] != "done" and "On the side" not in m[-1]["text"], "the turn goes on without it"
+    es = follow()
+    until(lambda: es.of("side") and es.of("side")[-1]["items"][0]["state"] == "done", what="the side chat on connecting")
+    p("POST", url + "/ask", {"id": "q-2", "question": "and?"})
+    until(lambda: [i["state"] for i in es.of("side")[-1]["items"]] == ["done", "done"], what="the next answer, pushed")
+    p("POST", url + "/ask", {"id": "q-3", "question": "fail once"})
+    until(lambda: es.of("side")[-1]["items"][-1]["state"] == "failed", what="a failed one")
+    assert es.of("side")[-1]["items"][-1]["error"], es.of("side")[-1]
+    p("POST", url + "/ask", {"id": "q-4", "question": "fail once", "again": "q-3"})
+    r = until(lambda: (lambda s: s if s["items"][-1]["state"] == "done" else None)(es.of("side")[-1]), what="asked again")
+    assert [i["id"] for i in r["items"]] == ["q-1", "q-2", "q-4"], r
+    assert [(l[1], l[2]) for l in log()] == [(0, False), (1, False), (2, False), (2, False)], log()  # each once, by the turn's own process
+    p("POST", url + "/ask", {"id": "x", "question": "and?"}, want=400)
+    p("POST", url + "/ask", {"id": "q-9", "question": "  "}, want=400)
+    p("POST", url + "/model", {"model": "--nope"}, want=400)
+    p("POST", url + "/model", {"effort": "bogus"}, want=400)
+    p("POST", url + "/model", {"model": "acp:opencode"}, want=400)  # listed, but it can't be asked
+    code, txt = env.cli(env.bins[1], "--daemon-upgrade")
+    assert code == 0, txt
+    until(env.alive_http, 10, "the gateway after the upgrade")
+    n = p("GET", url)
+    assert n["items"] == r["items"] and n["seq"] > r["seq"], n
+    until(lambda: done(p, sid), 20, "the turn ending")
+    p("POST", url + "/ask", {"id": "q-5", "question": "later?"})  # nothing runs now: a process of its own
+    until(lambda: p("GET", url)["items"][-1]["state"] == "done", what="asked between turns")
+    assert log()[-1] == ["later?", 3, True], log()
+    assert len(p("GET", "/api/session/%s/messages" % sid)["messages"]) == 2
+    es.close()
+
+
+def t_branch(env):
+    """Fork, retry and edit, each once however often it is sent."""
+    env.up()
+    p = env.phone
+    assert "branch" in p("GET", "/api/health")["features"]
+    up = json.loads(p.raw("POST", "/api/upload", b"\x89PNG\r\n\x1a\n" + b"0" * 64, {"Content-Type": "image/png"})[1])
+    sid = env.spawn(kind="claude-code", prompt="first thing", title="Retry in the client")["id"]
+    until(lambda: done(p, sid), what="the first reply")
+    p("POST", "/api/session/%s/send" % sid, {"text": "second thing", "id": "msg-0002", "attachments": [up["id"]]})
+    m = until(lambda: done(p, sid, 4), what="the second reply")
+    post = lambda what, body, want=200, s=sid: p("POST", "/api/session/%s/%s" % (s, what), body, want)
+    whole = post("fork", {"id": "f-1"})
+    assert whole["id"] != sid and whole["title"] == "Retry in the client (fork)" and post("fork", {"id": "f-1"})["id"] == whole["id"], whole
+    assert whole.get("parentId") == p.row(sid).get("parentId")
+    texts = lambda s: [x["text"] for x in p("GET", "/api/session/%s/messages" % s)["messages"]]
+    assert texts(whole["id"]) == [x["text"] for x in m]
+    assert texts(post("fork", {"id": "f-2", "message": m[1]["id"]})["id"]) == ["first thing", "You said: first thing"]
+    assert len(texts(post("fork", {"id": "f-3", "message": m[2]["id"]})["id"])) == 2  # a prompt: up to it
+    p("POST", "/api/session/%s/send" % whole["id"], {"text": "in the fork", "id": "msg-f"})
+    until(lambda: "You said: in the fork" in texts(whole["id"]), what="the fork answering")
+    assert texts(sid) == [x["text"] for x in m], "the chat it came from stays as it was"
+    assert len(p.rows()) == 4, [r["title"] for r in p.rows()]
+    att = m[2]["attachments"][0]["url"]
+    post("edit", {"id": "e-1", "message": m[2]["id"], "text": "second, better", "attachments": [att]})
+    post("edit", {"id": "e-1", "message": m[2]["id"], "text": "second, better", "attachments": [att]})
+    n = until(lambda: done(p, sid, 4), what="the answer to the edit")
+    assert [x["text"] for x in n][2:] == ["second, better", n[3]["text"]] and len(n[2]["attachments"]) == 1, n
+    post("edit", {"id": "e-2", "message": m[2]["id"], "text": "x"}, 409)  # it isn't in the chat any more
+    post("edit", {"id": "e-3", "message": n[3]["id"], "text": "x"}, 409)  # not theirs to write
+    post("edit", {"id": "e-4", "message": n[2]["id"], "text": " "}, 400)
+    post("edit", {"id": "e-5", "message": n[2]["id"], "text": "x", "attachments": ["/etc/passwd"]}, 409)
+    post("retry", {"id": "r-0"}, 400)
+    post("retry", {"id": "r-1", "message": n[3]["id"]})
+    r = until(lambda: (lambda x: x if x and x[2]["id"] != n[2]["id"] else None)(done(p, sid, 4)), what="the retry")
+    assert [x["text"] for x in r] == [x["text"] for x in n] and len(r[2]["attachments"]) == 1, r
+    p("POST", "/api/session/%s/send" % sid, {"text": "SLOW", "id": "msg-0003"})
+    until(lambda: len(texts(sid)) == 6, what="working")
+    for what in ("fork", "retry", "edit"):
+        post(what, {"id": "w-1", "message": r[1]["id"], "text": "x"}, 409)
+    p("POST", "/api/session/%s/stop" % sid, {})
 
 
 def t_handoff(env):
@@ -962,12 +1117,12 @@ def free_port():
     return port
 
 
-def tunnel(env, sid, port, request, token=None):
+def tunnel(env, sid, port, request, token=None, route="preview"):
     """One preview tunnel: the upgrade, then `request` as raw bytes; returns the reply head and all
     the bytes after it (the server closes: http.server speaks HTTP/1.0)."""
     s = socket.create_connection(("127.0.0.1", env.port), timeout=10)
-    s.sendall(("GET /api/session/%s/preview/%d HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Diri-Token: %s\r\nUpgrade: diri-preview\r\nConnection: Upgrade\r\n\r\n"
-               % (sid, port, token or env.token)).encode())
+    s.sendall(("GET /api/session/%s/%s/%d HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Diri-Token: %s\r\nUpgrade: diri-preview\r\nConnection: Upgrade\r\n\r\n"
+               % (sid, route, port, token or env.token)).encode())
     buf = b""
     while b"\r\n\r\n" not in buf:
         b = s.recv(4096)
@@ -1053,13 +1208,432 @@ def t_preview(env):
     assert st in (403, 502), (st, body)
 
 
-TESTS = [t_auth, t_missing, t_terminal, t_chat, t_asks, t_places, t_note, t_newnote, t_icons, t_folders, t_staleicon, t_model, t_handoff, t_hostile, t_slow, t_settings, t_mac, t_d1, t_host, t_nohelper, t_idle, t_preview]
+def git_scene(env, branch="feat/retry"):
+    """A worktree of the repo on its own branch, GitHub as a bare repository, and gh as scripts/fake_gh.py."""
+    here = os.path.dirname(os.path.abspath(__file__))
+    bare, state = os.path.join(env.work, "origin.git"), os.path.join(env.work, "gh.json")
+    gh = os.path.join(env.home, ".local", "bin", "gh")
+    open(gh, "w").write("#!/bin/sh\nexec /usr/bin/python3 '%s/fake_gh.py' '%s' \"$@\"\n" % (here, state))
+    os.chmod(gh, 0o755)
+    json.dump({"signed_in": True, "viewer": "dock", "origin": bare, "prs": [],
+               "repo": {"mergeCommitAllowed": True, "squashMergeAllowed": True, "rebaseMergeAllowed": False, "viewerDefaultMergeMethod": "SQUASH", "viewerPermission": "WRITE"}}, open(state, "w"))
+    tree = os.path.join(env.work, "retry")
+    def g(*a, cwd=env.repo):
+        return subprocess.run(["git", "-C", cwd, *a], check=True, capture_output=True, text=True, env=env.env).stdout.strip()
+    g("init", "-q", "--bare", "-b", "main", bare)
+    url = "https://github.com/acme/harbor.git"
+    for k, v in (("user.name", "Diri Test"), ("user.email", "test@example.com"), ("commit.gpgsign", "false"), ("url.%s.pushInsteadOf" % bare, url)):
+        g("config", k, v)
+    g("remote", "add", "origin", url)
+    g("push", "-q", "-u", "origin", "main")
+    g("worktree", "add", "-q", "-b", branch, tree, "origin/main")
+    open(os.path.join(tree, "src", "client.ts"), "w").write("export const tries = 3\nexport const waits = [1, 2, 4]\n")
+    open(os.path.join(tree, "src", "client.test.ts"), "w").write("test('a dropped connection is tried again', () => {})\n")
+    return tree, bare, state, g
+
+
+def t_ship(env):
+    tree, bare, state, g = git_scene(env)
+    env.up()
+    p = env.phone
+    assert {"gitActions", "pullRequest"} <= set(p("GET", "/api/health")["features"])
+    sid = env.spawn(kind="claude-code", prompt="hello", cwd=tree)["id"]
+    at = "/api/session/%s/" % sid
+    s = p("GET", at + "git")
+    assert s["actions"] == ["commit"] and s["branch"] == "feat/retry" and s["dirty"] == 2 and s["remote"] is True, s
+    req = {"id": "ship-0001", "branch": s["branch"], "head": s["head"], "staged": False, "message": "Retry a dropped connection", "push": True}
+    # Two taps on the wire at once, and one after: one commit, pushed once, main left alone.
+    got = []
+    ts = [threading.Thread(target=lambda: got.append(p.raw("POST", at + "git/commit", req, timeout=60)[0])) for _ in range(2)]
+    for t in ts: t.start()
+    for t in ts: t.join()
+    assert got == [200, 200], got
+    assert p("POST", at + "git/commit", req) == {"ok": True, "once": True}
+    assert g("rev-list", "--count", "feat/retry", cwd=bare) == "2" and g("rev-list", "--count", "main", cwd=bare) == "1"
+    s = p("GET", at + "git")
+    assert s["actions"] == ["openPR"] and s["fill"]["title"] == "Retry a dropped connection", s
+    pr = p("POST", at + "git/pr", {"id": "ship-0002", "branch": s["branch"], "head": s["head"], "title": "Retry a dropped connection", "body": "Three tries."})
+    # The sidebar's row carries it at once.
+    row = until(lambda: (lambda r: r if r and r.get("pr") else None)(p.row(sid)), what="the row's pull request")
+    assert row["pr"]["number"] == 42 and row["pr"]["state"] == "open" and row["pr"]["url"] == pr["url"], row["pr"]
+    page = p("GET", at + "pr")["pullRequest"]
+    assert page["title"] == "Retry a dropped connection" and page["methods"][0] == "squash" and page["headOid"] == s["head"], page
+    m = {"id": "ship-0003", "url": pr["url"], "method": "squash", "head": "0" * 40, "base": "main"}
+    st, d, _ = p.raw("POST", at + "pr/merge", m)
+    assert st == 409 and json.loads(d)["stale"], (st, d)
+    p("POST", at + "pr/merge", dict(m, head=page["headOid"]))
+    p("POST", at + "pr/merge", dict(m, head=page["headOid"]))
+    assert len([a for a in json.load(open(state))["log"] if a[:2] == ["pr", "merge"]]) == 1
+    until(lambda: (p.row(sid).get("pr") or {}).get("state") == "merged", 40, "the row to say merged")
+    # A session outside a repository, and one on a host, have none of this.
+    out = env.spawn(kind="shell", cwd=env.home)["id"]
+    p("GET", "/api/session/%s/git" % out, want=404)
+
+
+def ship_scene(env, state, g):
+    """A pull request to read on the phone: a failed check, a review that wants changes, two threads."""
+    tree = os.path.join(env.work, "timeout")
+    g("worktree", "add", "-q", "-b", "fix/timeout", tree, "origin/main")
+    open(os.path.join(tree, "src", "client.ts"), "w").write("export const tries = 1\nexport const timeout = 5000\n")
+    g("add", ".", cwd=tree); g("commit", "-qm", "Give up after five seconds", cwd=tree); g("push", "-q", "-u", "origin", "fix/timeout", cwd=tree)
+    S = json.load(open(state))
+    ago = lambda h: time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - h * 3600))
+    who = lambda n: {"login": n}
+    run = lambda name, end, h=2: {"name": name, "workflowName": "CI", "status": "COMPLETED" if end else "IN_PROGRESS", "conclusion": end, "startedAt": ago(h), "detailsUrl": "https://github.com/acme/harbor/actions/runs/1"}
+    say = lambda i, n, text, h: {"id": i, "body": text, "createdAt": ago(h), "author": who(n), "viewerDidAuthor": n == S["viewer"], "replyTo": None}
+    review = {"author": who("ana"), "state": "CHANGES_REQUESTED", "body": "The timeout is right, the default isn't. See the comment on `client.ts`.", "submittedAt": ago(3)}
+    S["prs"].append({
+        "number": 41, "url": "https://github.com/acme/harbor/pull/41", "title": "Give up after five seconds", "state": "OPEN", "isDraft": False, "author": who("mira"),
+        "body": "A request to a dead host used to hang the page.\n\n- `timeout` is **5 s** for every call\n- a caller can still pass its own\n\nFixes #38.",
+        "headRefName": "fix/timeout", "baseRefName": "main", "mergeable": "MERGEABLE", "mergeStateStatus": "UNSTABLE", "reviewDecision": "CHANGES_REQUESTED",
+        "statusCheckRollup": [run("test", "SUCCESS"), run("lint", "FAILURE"), run("build (macos)", ""), run("build (linux)", "SUCCESS")],
+        "latestReviews": [review], "reviews": [review], "additions": 1, "deletions": 0, "changedFiles": 1,
+        "threads": [
+            {"id": "PRRT_1", "path": "src/client.ts", "line": 2, "hunk": "@@ -1 +1,2 @@\n export const tries = 1\n+export const timeout = 5000",
+             "comments": [say("c1", "ana", "Uploads take longer than this. Can `upload()` keep its own limit?", 3), say("c2", "dock", "It can. I'll add one.", 2)]},
+            {"id": "PRRT_2", "path": "src/client.ts", "line": 1, "isResolved": True, "hunk": "@@ -1 +1,2 @@\n export const tries = 1", "comments": [say("c3", "ana", "Is one try enough?", 5)]}]})
+    json.dump(S, open(state, "w"))
+    return tree
+
+
+def far_repo(env):
+    """A repository behind a pretend ssh: ok.test serves it, no.test refuses the key, slow.test never ends."""
+    subprocess.run(["git", "clone", "-q", "--bare", env.repo, os.path.join(env.root, "far.git")], check=True, env=env.env)
+    core = subprocess.run(["git", "--exec-path"], check=True, capture_output=True, text=True).stdout.strip()
+    q = os.path.join(env.home, ".local", "bin", "ssh")
+    open(q, "w").write("""#!/bin/sh
+echo "$@" >> '%s/ssh.log'
+case "$*" in
+  *ok.test*) exec '%s/git-upload-pack' '%s/far.git';;
+  *slow.test*) echo "Receiving objects:  12%% (1/9)" >&2; sleep 600;;
+  *) echo "git@no.test: Permission denied (publickey)." >&2; exit 255;;
+esac
+""" % (env.root, core, env.root))
+    os.chmod(q, 0o755)
+
+
+# The fake `claude` answers for it. Without a model a schedule takes the Mac's default, which can be a real agent installed here.
+FAKE_MODEL = "claude:default"
+
+
+def t_schedules(env):
+    env.up()
+    p = env.phone
+    assert {"schedules", "newProject"} <= set(p("GET", "/api/health")["features"])
+    assert p("GET", "/api/schedules")["schedules"] == []
+    p("POST", "/api/folders/open", {"path": env.repo})
+    new = {"id": "ph-1", "prompt": "Check the build", "model": FAKE_MODEL, "project": env.repo, "when": {"repeat": "daily", "minute": 540}}
+    for _ in range(2):
+        l = p("POST", "/api/schedules", new)["schedules"]
+        assert len(l) == 1, l
+    assert l[0]["name"] == "Check the build" and l[0]["rule"] == "Every day at 9:00" and l[0]["next"] and l[0]["project"] == "harbor", l
+    p("POST", "/api/schedules", dict(new, id="ph-2", when={"repeat": "once", "day": "2020-01-01", "minute": 1}), want=400)
+    # One tap, sent twice, and once more after an upgrade of the daemon: one run, one session.
+    a = p("POST", "/api/schedules/ph-1/run", {"run": "tap-1"})["session"]
+    assert p("POST", "/api/schedules/ph-1/run", {"run": "tap-1"})["session"] == a
+    done = lambda: (lambda r: r if r and r["state"] == "done" else None)((p("GET", "/api/schedules")["schedules"][0]["runs"] or [None])[0])
+    r = until(done, what="the run")
+    assert r["session"] == a and "You said: Check the build" in p("GET", "/api/session/%s/screen" % a)["text"], r
+    code, txt = env.cli(env.bins[1], "--daemon-upgrade")
+    assert code == 0, txt
+    until(env.alive_http, 10, "the gateway after the upgrade")
+    assert p("POST", "/api/schedules/ph-1/run", {"run": "tap-1"})["session"] == a
+    s = p("GET", "/api/schedules")["schedules"][0]
+    assert len(s["runs"]) == 1 and s["runs"][0]["id"] == "tap-1", s["runs"]
+    s = p("POST", "/api/schedules/ph-1/set", {"paused": True})["schedules"][0]
+    assert s["paused"] and "next" not in s, s
+    p("POST", "/api/schedules/ph-1/delete", {})
+    assert p("POST", "/api/schedules/ph-1/delete", {})["schedules"] == []
+    assert p.row(a), "the run's session stays"
+
+
+def t_newproject(env):
+    far_repo(env)
+    env.up()
+    p = env.phone
+    job = lambda i: next(j for j in p("GET", "/api/projects/new")["jobs"] if j["id"] == i)
+    end = lambda i: until(lambda: (lambda j: j if j["state"] != "running" else None)(job(i)), what=i)
+    ask = lambda i, want=200, **kw: p("POST", "/api/projects/new", dict({"id": i, "kind": "clone", "parent": env.work}, **kw), want=want)
+    ask("n-1", kind="empty", name="fresh")
+    assert end("n-1")["state"] == "done" and os.path.isdir(os.path.join(env.work, "fresh", ".git")), job("n-1")
+    ask("n-2", url="git@ok.test:me/site.git"); ask("n-2", url="git@ok.test:me/site.git")
+    j = end("n-2")
+    assert j["state"] == "done" and j["path"] == os.path.join(env.work, "site") and os.path.isfile(os.path.join(j["path"], "src", "client.ts")), j
+    assert {q["root"] for q in p("GET", "/api/projects")["projects"]} >= {j["path"], os.path.join(env.work, "fresh")}
+    s = env.spawn(kind="claude-code", cwd=j["path"], prompt="hello")
+    assert s["cwd"] == j["path"], s
+    assert "BatchMode=yes" in open(os.path.join(env.root, "ssh.log")).read()
+    ask("n-3", 409, url="git@ok.test:me/site.git")
+    for bad in ("ext::sh -c id", "file:///etc", "--upload-pack=id", "ssh://-oProxyCommand=id/x", "https://me:hunter2@ok.test/a/b"):
+        e = ask("n-4", 400, url=bad)["error"]
+        assert "hunter2" not in e, e
+    ask("n-5", url="git@no.test:me/no.git")
+    j = end("n-5")
+    assert j["state"] == "failed" and j["error"] == "no.test didn't accept your Mac's SSH key." and not os.path.exists(j["path"]), j
+    ask("n-6", url="git@slow.test:me/slow.git")
+    until(lambda: job("n-6").get("percent") == 12, what="progress")
+    p("POST", "/api/projects/new/n-6/cancel", {})
+    j = end("n-6")
+    assert j["state"] == "cancelled" and not os.path.exists(j["path"]), j
+    # Cut off by an upgrade of the daemon: said, and cleared up.
+    ask("n-7", url="git@slow.test:me/slow.git")
+    until(lambda: job("n-7").get("percent") == 12, what="progress")
+    code, txt = env.cli(env.bins[1], "--daemon-upgrade")
+    assert code == 0, txt
+    until(env.alive_http, 10, "the gateway after the upgrade")
+    until(lambda: not os.path.exists(os.path.join(env.work, "slow")), what="the half clone going")
+    until(lambda: not subprocess.run(["pgrep", "-f", os.path.join(env.work, "slow")], capture_output=True).stdout, what="git ending")
+    log = open(os.path.join(env.root, "daemon.log"), errors="replace").read()
+    assert "hunter2" not in log
+
+
+# A tool that signs in through the browser: it opens the page with $BROWSER, then takes exactly one
+# request on localhost, the way `gcloud auth login` does.
+SIGNIN = r'''#!/usr/bin/env python3
+import http.server, os, subprocess, sys, urllib.parse
+class H(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        q = dict(urllib.parse.parse_qsl(urllib.parse.urlsplit(self.path).query))
+        self.send_response(200); self.send_header("Content-Type", "text/html"); self.end_headers()
+        self.wfile.write(b"<title>Signed in</title>You can close this page.")
+        ok = q.get("state") == "st4te"
+        print("signed in with", q["code"]) if ok else print("failed", self.path)
+    def log_message(self, *a): pass
+s = http.server.HTTPServer(("127.0.0.1", int(os.environ.get("PORT", "0"))), H)
+url = os.environ.get("SIGNIN_AT", "https://auth.example/authorize") + "?client_id=x&redirect_uri=" + urllib.parse.quote("http://localhost:%d/callback" % int(os.environ.get("SAY_PORT", s.server_port)), safe="") + "&state=st4te"
+print("If the browser didn't open, visit:"); print(url, flush=True)
+subprocess.run([os.environ["BROWSER"], "--no-fallback", url], check=True)  # never this computer's own browser
+if "SAY_PORT" in os.environ: print("test: https://auth.example/?redirect_uri=http://localhost:%d" % s.server_port)  # so that Diri knows this port too
+print("waiting", flush=True)
+s.handle_request()
+'''
+
+
+def t_login(env):
+    env.up()
+    p = env.phone
+    tool = os.path.join(env.home, ".local", "bin", "signin")
+    open(tool, "w").write(SIGNIN)
+    os.chmod(tool, 0o755)
+    assert "login" in p("GET", "/api/health")["features"]
+    sid = env.spawn(kind="shell")["id"]
+    screen = lambda: p("GET", "/api/session/%s/screen" % sid)["text"]
+    until(lambda: "$" in screen(), what="the prompt")
+    n = [0]
+
+    def type_(text):
+        n[0] += 1
+        p("POST", "/api/session/%s/input" % sid, {"data": b64(text), "id": "k%d" % n[0]})
+
+    st = p.stream("/api/session/%s/stream?pages=1" % sid)
+    until(lambda: st.of("snapshot"), what="snapshot")
+    type_("signin\r")
+    page = until(lambda: st.of("open"), what="the page on the phone")[0]
+    assert page["url"].startswith("https://auth.example/authorize?") and page["id"] > 0, page
+    port = int(urllib.parse.urlsplit(dict(urllib.parse.parse_qsl(urllib.parse.urlsplit(page["url"]).query))["redirect_uri"]).port)
+    until(lambda: "waiting" in screen(), what="the tool waiting")
+    t0 = time.time()
+    code, _, body = tunnel(env, sid, port, b"GET /callback?code=c0de&state=st4te HTTP/1.1\r\nHost: localhost\r\n\r\n", route="login")
+    took = time.time() - t0
+    assert code == 200 and b"Signed in" in body, (code, body)
+    until(lambda: "signed in with c0de" in screen(), what="the tool signed in")
+    assert len(st.of("open")) == 1
+    # A port no process of the session waits on, the gateway's own, a bad token.
+    for bad, tok, want in ((free_port(), None, 403), (env.port, None, 403), (port, "0" * 64, 401)):
+        code, _, _ = tunnel(env, sid, bad, b"GET / HTTP/1.1\r\n\r\n", token=tok, route="login")
+        assert code == want, (bad, code, want)
+    st.close()
+    # The app looks for dev servers as soon as the title changes. The tool takes one request, so that
+    # look must not be it: here all Diri has to go on is the link on the screen, as with gcloud.
+    type_("clear; BROWSER=true signin\r")
+    until(lambda: "client_id" in screen(), what="the link")
+    for _ in range(2): assert p("GET", "/api/session/%s/preview" % sid)["servers"] == [], "a sign-in offered as a page"
+    link = re.sub(r"\s", "", screen())
+    port = int(re.search(r"localhost%3A(\d+)%2F", link).group(1))
+    code, _, body = tunnel(env, sid, port, b"GET /callback?code=c1de&state=st4te HTTP/1.1\r\nHost: localhost\r\n\r\n", route="login")
+    assert code == 200 and b"Signed in" in body, (code, body)
+    until(lambda: "signed in with c1de" in screen(), what="the tool signed in after a look at the servers")
+    return "answer back in %d ms" % (took * 1000)
+
+
+def sign_in(env, start, code):
+    """What the app does: shows the terminal, has the login typed, carries the page's answer back."""
+    p = env.phone
+    sid = p("POST", "/api/accounts/signin", start)["id"]
+    st = p.stream("/api/session/%s/stream?pages=1" % sid)
+    until(lambda: st.of("snapshot"), what="the sign-in's terminal")
+    p("POST", "/api/accounts/signin/run", {"session": sid})
+    p("POST", "/api/accounts/signin/run", {"session": sid})  # a resend types nothing more
+    page = until(lambda: st.of("open"), what="the sign-in page")[0]
+    if code:
+        port = int(re.search(r"localhost%3A(\d+)%2F", page["url"]).group(1))
+        st_, _, body = tunnel(env, sid, port, ("GET /callback?code=%s&state=st4te HTTP/1.1\r\nHost: localhost\r\n\r\n" % code).encode(), route="login")
+        assert st_ == 200 and b"Signed in" in body, (st_, body)
+        until(lambda: st.of("exit"), what="the sign-in's terminal closing")
+    assert len(st.of("open")) == 1
+    st.close()
+    after = p("POST", "/api/accounts/signin/end", {"session": sid})
+    p("POST", "/api/session/%s/kill" % sid, {})
+    until(lambda: p.row(sid) is None, what="the terminal gone")
+    return after
+
+
+def t_accounts(env):
+    env.up()
+    p = env.phone
+    assert "accounts" in p("GET", "/api/health")["features"]
+    a = p("GET", "/api/accounts")
+    assert a["accounts"] == [] and a["rotate"] is False, a
+    has = {x["id"]: x["installed"] for x in a["agents"]}  # Homebrew's folder is searched too: only `claude` is ours
+    assert list(has) == ["claude", "codex", "gemini", "grok"] and has["claude"], a["agents"]
+    last = lambda sid: p("GET", "/api/session/%s/messages" % sid)["messages"][-1]
+
+    # Signed out: the chat says who to sign in to. Then it goes on.
+    chat = env.spawn(kind="claude-code", prompt="NEEDLOGIN then hello")["id"]
+    m = until(lambda: (lambda m: m if m["state"] == "failed" else None)(last(chat)), what="the turn failing")
+    assert m["signIn"] == {"agent": "claude", "name": "Claude"}, m
+    sign_in(env, {"agent": "claude"}, "me")
+    p("POST", "/api/session/%s/try-again" % chat, {})
+    m = until(lambda: (lambda m: m if m["state"] == "done" and m["role"] == "agent" else None)(last(chat)), what="the turn sent again")
+    assert m["text"] == "You said: NEEDLOGIN then hello" and "signIn" not in m, m
+    assert len([m for m in p("GET", "/api/session/%s/messages" % chat)["messages"] if m["role"] == "user"]) == 1
+    p("POST", "/api/session/%s/try-again" % chat, {}, want=409)
+
+    # Another account. One given up on leaves nothing behind.
+    a = sign_in(env, {"agent": "claude", "add": True}, None)
+    assert [(x["name"], x["active"], x["signedIn"], x["removable"]) for x in a["accounts"]] == [("me@example.test", True, True, False)], a
+    a = sign_in(env, {"agent": "claude", "add": True, "cols": 60}, "work")
+    own, work = a["accounts"]
+    assert (work["name"], work["active"], work["signedIn"], work["removable"]) == ("work@example.test", False, True, True), a
+
+    # Switching lets a running turn finish on its account; the next one is on the new one.
+    slow = env.spawn(kind="claude-code", prompt="WHO SLOW")["id"]
+    until(lambda: "word3" in last(slow)["text"], what="a turn running")
+    a = p("POST", "/api/accounts/use", {"id": work["id"]})
+    assert [x["id"] for x in a["accounts"] if x["active"]] == [work["id"]], a
+    m = until(lambda: (lambda m: m if m["state"] == "done" else None)(last(slow)), 30, "the running turn")
+    assert m["text"].startswith("store own. ") and "word399" in m["text"], m["text"][:80]
+    p("POST", "/api/session/%s/send" % slow, {"text": "WHO now"})
+    until(lambda: last(slow)["text"].startswith("store " + work["id"]), what="the next turn on the other account")
+
+    assert p("POST", "/api/accounts/rotate", {"on": True})["rotate"] is True
+    p("POST", "/api/accounts/rotate", {}, want=400)
+    for bad in ("nope", "", "../../x"): p("POST", "/api/accounts/use", {"id": bad}, want=404)
+    for agent, there in has.items():
+        if not there: p("POST", "/api/accounts/signin", {"agent": agent}, want=409)
+    p("POST", "/api/accounts/signin", {"agent": "--help"}, want=400)
+    p("POST", "/api/accounts/signin", {}, want=400)
+    p("POST", "/api/accounts/signin/run", {"session": slow}, want=409)
+    p("POST", "/api/accounts/remove", {"id": own["id"]}, want=409)
+    a = p("POST", "/api/accounts/remove", {"id": work["id"]})
+    assert [(x["id"], x["active"]) for x in a["accounts"]] == [(own["id"], True)], a
+    p("POST", "/api/accounts/remove", {"id": work["id"]}, want=404)
+    # What the login files hold stays in them.
+    seen = json.dumps([p("GET", "/api/accounts"), p.rows(), p("GET", "/api/session/%s/messages" % chat)])
+    assert "tok-" not in seen and "st4te" not in seen
+    for root, _, names in os.walk(os.path.join(env.home, ".diri-odin")):
+        for n in names:
+            if n != ".credentials.json" and os.path.isfile(os.path.join(root, n)):
+                data = open(os.path.join(root, n), "rb").read()
+                assert b"tok-" not in data and b"st4te" not in data, os.path.join(root, n)
+
+
+def t_mentions(env):
+    """"@": files, folders and agents, only from the session's own folder, and what tagging one sends."""
+    w = lambda rel, text="x\n": (os.makedirs(os.path.dirname(os.path.join(env.repo, rel)), exist_ok=True), open(os.path.join(env.repo, rel), "w").write(text))
+    w(".gitignore", "dist/\n")
+    w("dist/client.js")
+    w("src/net/retry.ts")
+    open(os.path.join(env.work, "client-private.ts"), "w").write("x")
+    os.symlink(env.work, os.path.join(env.repo, "up"))
+    entry = lambda i, l: {"id": i, "label": l, "short": l, "listed": True, "supports": []}
+    lists = {"claude": {"status": "ok", "models": [entry("claude-opus-5-5", "Opus 5.5"), entry("claude-sonnet-4-6", "Sonnet 4.6"), entry("claude-haiku-4-5", "Haiku 4.5")]},
+             "codex": {"status": "unavailable", "models": [entry("gpt-6.2-sol", "GPT-6.2 Sol")]}}
+    json.dump({"version": 2, "fetched_at": int(time.time()), "providers": lists}, open(os.path.join(env.home, ".diri-odin", "model-cache.json"), "w"))
+    env.up()
+    p = env.phone
+    assert "mentions" in p("GET", "/api/health")["features"]
+
+    def ask(path, q):
+        url = "%s%sq=%s" % (path, "&" if "?" in path else "?", urllib.parse.quote(q))
+        return until(lambda: (lambda r: None if r["indexing"] else r)(p("GET", url)), what="the list")["items"]
+    paths = lambda items: [i["path"] for i in items if i["kind"] != "agent"]
+    new = "/api/mentions?cwd=" + urllib.parse.quote(env.repo)
+    assert ask(new, "client") == [{"kind": "file", "path": "src/client.ts"}], ask(new, "client")
+    assert paths(ask(new, "")) == ["src/", ".gitignore", "up"], ask(new, "")
+    p("GET", "/api/mentions?cwd=relative&q=a", want=400)
+
+    sid = env.spawn(kind="claude-code", prompt="hello there")["id"]
+    chat = "/api/session/%s/mentions" % sid
+    assert paths(ask(chat, "retry")) == ["src/net/retry.ts"]
+    first = ask(chat, "")
+    assert [i["name"] for i in first if i["kind"] == "agent"][0] == "@Claude" and "src/" in paths(first), first
+    assert len([i for i in first if i["kind"] == "agent"]) == 4, first
+    assert ask(chat, "sonnet")[0] == {"kind": "agent", "name": "@Sonnet", "detail": "Sonnet 4.6", "provider": "claude"}, ask(chat, "sonnet")
+    assert not [i for i in ask(chat, "sol") if i["kind"] == "agent"], ask(chat, "sol")  # Codex isn't on this Mac
+    shell = env.spawn(kind="shell")["id"]
+    assert [i["kind"] for i in ask("/api/session/%s/mentions" % shell, "client")] == ["file"]
+    p("GET", "/api/session/nope/mentions?q=a", want=404)
+
+    # A file is only its path. An agent gets the message in the chat, under the phone's own id.
+    done = lambda sid: until(lambda: (lambda m: m if m and all(x["state"] == "done" for x in m) else None)(p("GET", "/api/session/%s/messages" % sid)["messages"]), what="replies")
+    done(sid)
+    p("POST", "/api/session/%s/send" % sid, {"text": "read @src/client.ts", "typed": "read @src/client.ts", "id": "msg-0001"})
+    ms = done(sid)
+    assert ms[-1]["text"] == "You said: read @src/client.ts" and len(ms) == 4, ms
+    tag = {"text": "> @haiku\n\n@sonnet what is this", "typed": "@sonnet what is this", "id": "msg-0002"}
+    p("POST", "/api/session/%s/send" % sid, tag)
+    p("POST", "/api/session/%s/send" % sid, tag)
+    ms = until(lambda: (lambda m: m if len(m) == 6 and m[-1]["state"] == "done" and m[-1]["text"] else None)(p("GET", "/api/session/%s/messages" % sid)["messages"]), what="the tagged reply")
+    assert ms[4]["id"] == "msg-0002" and ms[4]["text"] == tag["text"] and "what is this" in ms[5]["text"], ms
+    assert "Sonnet" in ms[5]["model"], ms[5]
+    # Without the phone's word for it (an older app), a message is only a message.
+    p("POST", "/api/session/%s/send" % sid, {"text": "@sonnet again", "id": "msg-0003"})
+    ms = until(lambda: (lambda m: m if len(m) == 8 and m[-1]["state"] == "done" else None)(p("GET", "/api/session/%s/messages" % sid)["messages"]), what="the plain reply")
+    assert ms[-1]["model"] == ms[1]["model"], ms
+
+
+def t_comments(env):
+    """Comments on diff lines go to a chat as any message, and into a terminal only as one paste."""
+    env.up()
+    p = env.phone
+    assert "diffComments" in p("GET", "/api/health")["features"]
+    block = "Review comments on the diff (Uncommitted, vs HEAD):\n\nsrc/client.ts:1\n> +export const tries = 3\nWhy three?\n"
+    sid = env.spawn(kind="claude-code", prompt="hello there")["id"]
+    until(lambda: p("GET", "/api/session/%s/messages" % sid)["messages"][-1]["state"] == "done", what="the first reply")
+    p("POST", "/api/session/%s/send" % sid, {"text": block, "id": "msg-0001"})
+    ms = until(lambda: (lambda m: m if len(m) == 4 and m[-1]["state"] == "done" else None)(p("GET", "/api/session/%s/messages" % sid)["messages"]), what="the reply")
+    assert ms[2]["text"].strip() == block.strip() and ms[3]["text"] == "You said: Why three?", ms
+    sh = env.spawn(kind="shell")["id"]
+    text = lambda: p("GET", "/api/session/%s/screen" % sh)["text"]
+    until(lambda: "$" in text(), what="the prompt")
+    assert "pastes" not in text()
+    p("POST", "/api/session/%s/send" % sh, {"text": block, "paste": True, "id": "msg-0002"}, want=409)
+    time.sleep(0.2)
+    assert "tries" not in text(), text()  # not a word of it reached the shell
+    p("POST", "/api/session/%s/send" % sh, {"text": "printf '\\033[?2004h'; stty raw -echo; cat -v"})
+    until(lambda: "stty" in text(), what="the reader")
+    time.sleep(0.3)
+    p("POST", "/api/session/%s/send" % sh, {"text": block, "paste": True, "id": "msg-0003"})
+    until(lambda: "^[[200~Review comments" in text() and "Why three?" in text(), what="the paste")
+
+
+TESTS = [t_auth, t_missing, t_terminal, t_chat, t_asks, t_places, t_note, t_newnote, t_icons, t_folders, t_staleicon, t_model, t_handoff, t_hostile, t_slow, t_settings, t_mac, t_d1, t_host, t_nohelper, t_idle, t_preview, t_ship, t_schedules, t_newproject, t_accounts, t_login, t_mentions, t_comments, t_side, t_branch]
 
 
 def serve(env):
+    tree, _, state, g = git_scene(env)
+    fix = ship_scene(env, state, g)
     env.note()
+    far_repo(env)
     env.up()
     p = env.phone
+    p("POST", "/api/folders/open", {"path": env.repo})
+    day = {"repeat": "weekdays", "minute": 540}
+    p("POST", "/api/schedules", {"id": "s-ci", "name": "Morning CI check", "prompt": "Look at the failing checks on main and fix the flaky ones.", "model": FAKE_MODEL, "project": env.repo, "when": day})
+    p("POST", "/api/schedules/s-ci/run", {"run": "r-1"})
+    p("POST", "/api/schedules", {"id": "s-deps", "prompt": "Audit the dependencies for known advisories.", "model": FAKE_MODEL, "project": env.repo, "when": {"repeat": "chosen", "days": 2, "minute": 600}})
+    p("POST", "/api/schedules/s-deps/set", {"paused": True})
     ids = {}
     ids["shell"] = env.spawn(kind="shell", title="Dev server")["id"]
     until(lambda: "$" in p("GET", "/api/session/%s/screen" % ids["shell"])["text"], what="the prompt")
@@ -1068,9 +1642,65 @@ def serve(env):
     ids["approval"] = env.spawn(kind="claude-code", prompt="APPROVE the cleanup", permMode="ask", title="Clean the build")["id"]
     ids["ask"] = env.spawn(kind="claude-code", prompt="ASK about the button", title="Button color")["id"]
     ids["slow"] = env.spawn(kind="claude-code", prompt="hello", title="Long answer")["id"]
+    ids["changes"] = env.spawn(kind="claude-code", prompt="DEMO Retry a dropped connection", title="Retry a dropped connection", cwd=tree)["id"]
+    ids["pr"] = env.spawn(kind="claude-code", prompt="DEMO Give up after five seconds", title="Give up after five seconds", cwd=fix)["id"]
+    p("GET", "/api/session/%s/git" % ids["pr"])
     ids["note"] = "note-1"
     json.dump({"url": "http://127.0.0.1:%d/?token=%s" % (env.port, env.token), "cwd": env.repo, "pid": env.proc.pid, "ids": ids}, open(os.path.join(env.root, "scene.json"), "w"))
     print("serving; scene in", os.path.join(env.root, "scene.json"), flush=True)
+    signal.sigwait([signal.SIGTERM, signal.SIGINT])
+
+
+def serve_login(env, auth_host):
+    """For DiriPhoneUITests' TerminalSignInTests and AccountsTests. A simulator shares this computer's localhost, so a
+    sign-in there could work without the phone's relay. Here the tool says it waits on SAY_PORT and
+    really waits on another port; only the relay's tunnel is led from the one to the other."""
+    say, real, auth_port, front = free_port(), free_port(), free_port(), free_port()
+
+    class Site(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            q = dict(urllib.parse.parse_qsl(urllib.parse.urlsplit(self.path).query))
+            back = q.get("redirect_uri", "") + "?code=c0de&state=" + q.get("state", "")
+            page = '<!doctype html><meta name=viewport content="width=device-width"><title>Example ID</title><body style="font:17px -apple-system;padding:24px"><h2>Allow signin?</h2><a href="%s">Allow</a>' % html.escape(back)
+            self.send_response(200); self.send_header("Content-Type", "text/html"); self.end_headers()
+            self.wfile.write(page.encode())
+
+        def log_message(self, *a): pass
+
+    site = http.server.ThreadingHTTPServer((auth_host, auth_port), Site)
+    threading.Thread(target=site.serve_forever, daemon=True).start()
+
+    def copy(a, b):
+        try:
+            while True:
+                d = a.recv(65536)
+                if not d: break
+                b.sendall(d)
+            b.shutdown(socket.SHUT_WR)
+        except OSError:
+            pass
+
+    def carry(c):
+        d = c.recv(65536).replace(b"/login/%d " % say, b"/login/%d " % real, 1)
+        u = socket.create_connection(("127.0.0.1", env.port))
+        u.sendall(d)
+        threading.Thread(target=copy, args=(c, u), daemon=True).start()
+        copy(u, c)
+
+    def gate():
+        l = socket.create_server(("127.0.0.1", front), backlog=64)
+        while True:
+            threading.Thread(target=carry, args=(l.accept()[0],), daemon=True).start()
+
+    threading.Thread(target=gate, daemon=True).start()
+    env.env.update(PORT=str(real), SAY_PORT=str(say), SIGNIN_AT="http://%s:%d/authorize" % (auth_host, auth_port))
+    env.up()
+    tool = os.path.join(env.home, ".local", "bin", "signin")
+    open(tool, "w").write(SIGNIN)
+    os.chmod(tool, 0o755)
+    sid = env.spawn(kind="shell", title="Sign in")["id"]
+    chat = env.spawn(kind="claude-code", prompt="NEEDLOGIN then hello", title="Signed out")["id"]
+    print(json.dumps({"url": "http://127.0.0.1:%d/?token=%s" % (front, env.token), "session": sid, "chat": chat}), flush=True)
     signal.sigwait([signal.SIGTERM, signal.SIGINT])
 
 
@@ -1082,6 +1712,11 @@ def main():
     if "--serve" in a:
         env = Scene(root, "serve", bins, int(opt("--port", "0")))
         try: serve(env)
+        finally: env.stop()
+        return 0
+    if "--serve-login" in a:
+        env = Scene(root, "login", bins)
+        try: serve_login(env, opt("--serve-login"))
         finally: env.stop()
         return 0
     bad = 0

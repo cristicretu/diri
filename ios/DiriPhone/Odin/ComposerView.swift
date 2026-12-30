@@ -10,6 +10,8 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
         let id = UUID()
         /// Nil until the Mac has it. Nothing is sent before then.
         var upload: String?
+        /// The file the share sheet left it in, kept until it is sent.
+        var shared: URL?
     }
 
     var onEdit: (String) -> Void = { _ in }
@@ -22,6 +24,7 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
     var onVoiceTap: () -> Void = {}
     var canVoice = false { didSet { refresh() } }
     var upload: (Data) async throws -> String = { _ in "" }
+    var uploadShared: (ShareInbox.SharedFile) async throws -> String = { _ in "" }
     weak var presenter: UIViewController?
 
     var working = false { didSet { refresh() } }
@@ -31,6 +34,8 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
     /// A chat's model can be changed only on a Mac that offers it.
     var canPickModel = false { didSet { setModel(lastSession) } }
     var busy = false { didSet { refresh() } }
+    /// A quote alone is nothing to send.
+    var needsWords = false { didSet { refresh() } }
     var placeholder = "" { didSet { hint.text = placeholder; field.accessibilityLabel = placeholder } }
     var text: String {
         get { field.text }
@@ -57,6 +62,16 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
             showQuotes()
         }
     }
+    var onComments: ([DiffComment]) -> Void = { _ in }
+    /// One was tapped, to read or change it.
+    var onComment: (DiffComment) -> Void = { _ in }
+    /// Comments on the changes that go with the message, under its quotes.
+    var comments: [DiffComment] = [] {
+        didSet {
+            guard comments != oldValue else { return }
+            showQuotes()
+        }
+    }
 
     let modelButton = MenuButton(), permissionButton = MenuButton()
     private let kind: Kind
@@ -69,6 +84,8 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
     private lazy var pill = DictationPill(dictating)
     private var pictures: [Picture] = []
     private var thumbs: [UUID: ThumbView] = [:]
+    /// Offered once: one that failed waits for the page to open again.
+    private var sharedSeen: Set<URL> = []
     private let quoteScroll = UIScrollView()
     private var quoteBlocks: [UUID: QuoteBlock] = [:]
     /// Read from their Markdown once: the box is measured on every key.
@@ -176,7 +193,7 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
         var view = touch.view
         while let current = view, current !== self {
-            if current is UIControl { return false }
+            if current is UIControl || (current as? QuoteBlock)?.look.place != nil { return false }
             view = current.superview
         }
         return true
@@ -264,10 +281,12 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
         setNeedsLayout()
     }
 
-    private var empty: Bool { field.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && pictures.isEmpty && quotes.isEmpty }
+    private var empty: Bool { field.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && pictures.isEmpty && quotes.isEmpty && comments.isEmpty }
     private var uploading: Bool { pictures.contains { $0.upload == nil } }
 
-    private var ready: Bool { !empty && !uploading && !busy && !picker.isExpanding }
+    private var ready: Bool {
+        !empty && !uploading && !busy && !picker.isExpanding && !(needsWords && field.text.allSatisfy(\.isWhitespace))
+    }
 
     private func submit(_ mode: SendMode) {
         guard ready else { return }
@@ -448,7 +467,7 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
         let numbered = Quotes.areNumbered(quotes.count, attachments: !pictures.isEmpty)
         return quotes.enumerated().map { index, quote in
             (quote.id, QuoteBlock.Look(text: quotePreviews[quote.id] ?? "", number: numbered ? index + 1 : nil, removable: true))
-        }
+        } + comments.map { ($0.id, QuoteBlock.Look(text: $0.text, place: $0.place, removable: true)) }
     }
 
     private func quoteStack(_ width: CGFloat) -> [CGFloat] {
@@ -457,13 +476,13 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
 
     /// What the quotes take above the text. More than about three scroll.
     private func quotesHeight(_ width: CGFloat) -> CGFloat {
-        guard !quotes.isEmpty else { return 0 }
+        guard !quotes.isEmpty || !comments.isEmpty else { return 0 }
         let gap = Odin.pt(Self.quoteGap), stack = quoteStack(width)
         return min(stack.reduce(0, +) + gap * CGFloat(stack.count - 1), Odin.pt(124)) + Odin.pt(10)
     }
 
     private func showQuotes() {
-        let here = Set(quotes.map(\.id))
+        let here = Set(quotes.map(\.id) + comments.map(\.id))
         for (id, block) in quoteBlocks where !here.contains(id) {
             block.removeFromSuperview()
             quoteBlocks[id] = nil
@@ -475,6 +494,14 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
             block.onRemove = { [weak self] in self?.removeQuote(quote.id) }
             quoteBlocks[quote.id] = block
             quotePreviews[quote.id] = Quotes.preview(quote.text)
+            quoteScroll.addSubview(block)
+            fresh.append(block)
+        }
+        for id in comments.map(\.id) where quoteBlocks[id] == nil {
+            let block = QuoteBlock()
+            block.onRemove = { [weak self] in self?.removeComment(id) }
+            block.onTap = { [weak self] in self.map { me in me.comments.first { $0.id == id }.map(me.onComment) } }
+            quoteBlocks[id] = block
             quoteScroll.addSubview(block)
             fresh.append(block)
         }
@@ -500,7 +527,7 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
             block.frame = CGRect(x: 0, y: y, width: width, height: QuoteBlock.size(look, width: width).height)
             y = block.frame.maxY + gap
         }
-        quoteScroll.isHidden = quotes.isEmpty
+        quoteScroll.isHidden = quotes.isEmpty && comments.isEmpty
         quoteScroll.frame = CGRect(x: Odin.pt(18), y: Odin.pt(15) + shelf, width: width, height: max(0, quotesHeight(bounds.width) - Odin.pt(10)))
         quoteScroll.contentSize = CGSize(width: width, height: max(0, y - gap))
         quoteScroll.isScrollEnabled = quoteScroll.contentSize.height > quoteScroll.bounds.height + 0.5
@@ -510,6 +537,12 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
         Haptics.play(.light)
         quotes.removeAll { $0.id == id }
         onQuotes(quotes)
+    }
+
+    private func removeComment(_ id: UUID) {
+        Haptics.play(.light)
+        comments.removeAll { $0.id == id }
+        onComments(comments)
     }
 
     // MARK: - Pictures
@@ -548,9 +581,28 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
         onResize()
     }
 
+    /// Files that are on the Mac already, from a message written again. Their
+    /// address there stands for an upload.
+    func carry(_ files: [ChatMessage.Attachment], load: @escaping (String) async -> UIImage?) {
+        for file in files {
+            guard let url = file.url else { continue }
+            let id = hold(), thumb = thumbs[id]
+            pictures[pictures.count - 1].upload = url
+            thumb?.name(file.name)
+            thumb?.ready()
+            if file.isImage { Task { if let image = await load(url) { thumb?.show(image) } } }
+        }
+        refresh()
+        onResize()
+    }
+
     private func hold() -> UUID {
         let picture = Picture(), thumb = ThumbView()
-        thumb.onRemove = { [weak self] in Haptics.play(.light); self?.remove(picture.id) }
+        thumb.onRemove = { [weak self] in
+            Haptics.play(.light)
+            self?.letGo(picture.id)
+            self?.remove(picture.id)
+        }
         pictures.append(picture)
         thumbs[picture.id] = thumb
         box.addSubview(thumb)
@@ -578,6 +630,43 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
         }
     }
 
+    /// Files left here by the share sheet.
+    func addShared(_ files: [ShareInbox.SharedFile]) {
+        let fresh = files.filter { sharedSeen.insert($0.url).inserted }
+        guard !fresh.isEmpty else { return }
+        for file in fresh {
+            let id = hold()
+            if let index = pictures.firstIndex(where: { $0.id == id }) { pictures[index].shared = file.url }
+            Task { await fill(id, with: file) }
+        }
+        refresh()
+        onResize()
+    }
+
+    private func fill(_ id: UUID, with file: ShareInbox.SharedFile) async {
+        if file.isPicture, let picture = await UIImage(contentsOfFile: file.url.path)?.byPreparingThumbnail(ofSize: CGSize(width: 400, height: 400)) {
+            thumbs[id]?.show(picture)
+        } else {
+            thumbs[id]?.name(file.name)
+        }
+        do {
+            let upload = try await uploadShared(file)
+            guard let index = pictures.firstIndex(where: { $0.id == id }) else { return }
+            pictures[index].upload = upload
+            thumbs[id]?.ready()
+            refresh()
+        } catch {
+            guard thumbs[id] != nil else { return }
+            remove(id)
+            presenter?.say(error)
+        }
+    }
+
+    /// The person took it out, so the share sheet's copy goes too.
+    private func letGo(_ id: UUID) {
+        if let file = pictures.first(where: { $0.id == id })?.shared { ShareInbox.shared.done(file) }
+    }
+
     private func remove(_ id: UUID) {
         pictures.removeAll { $0.id == id }
         thumbs.removeValue(forKey: id)?.removeFromSuperview()
@@ -590,6 +679,7 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
     /// The uploaded ids, leaving the field empty.
     func takeAttachments() -> [String] {
         let ids = attachments
+        pictures.forEach { letGo($0.id) }
         pictures = []
         thumbs.values.forEach { $0.removeFromSuperview() }
         thumbs = [:]
@@ -607,6 +697,7 @@ private struct Unreadable: LocalizedError {
 private final class ThumbView: UIView {
     var onRemove: () -> Void = {}
     private let image = UIImageView(), remove = OdinButton(.close, 11, label: "Remove picture"), spinner = LoaderView()
+    private let words = UILabel(Odin.font(11), Odin.Ink.secondary, lines: 3)
 
     init() {
         super.init(frame: .zero)
@@ -620,17 +711,22 @@ private final class ThumbView: UIView {
         remove.tintColor = Odin.Ink.text
         remove.reach = 12
         remove.onTap = { [weak self] in self?.onRemove() }
-        for view in [image, spinner, remove] as [UIView] { addSubview(view) }
+        words.textAlignment = .center
+        words.lineBreakMode = .byTruncatingMiddle
+        for view in [image, words, spinner, remove] as [UIView] { addSubview(view) }
     }
 
     @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
 
-    func show(_ picture: UIImage) { image.image = picture; image.backgroundColor = nil }
+    func show(_ picture: UIImage) { image.image = picture; image.backgroundColor = nil; words.isHidden = true }
+    /// For a file that has no picture, or none yet.
+    func name(_ name: String) { words.text = name; remove.accessibilityLabel = "Remove \(name)" }
     func ready() { spinner.isHidden = true; image.alpha = 1 }
 
     override func layoutSubviews() {
         super.layoutSubviews()
         image.frame = bounds
+        words.frame = bounds.insetBy(dx: Odin.pt(5), dy: Odin.pt(5))
         spinner.bounds.size = spinner.intrinsicContentSize
         spinner.center = CGPoint(x: bounds.midX, y: bounds.midY)
         let side = Odin.pt(18)

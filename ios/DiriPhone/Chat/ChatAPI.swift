@@ -124,6 +124,8 @@ struct ChatMessage: Codable, Hashable, Identifiable, Sendable {
     var workedSeconds: Double?
     var state: String?
     var error: String?
+    /// The turn failed because its agent is signed out, on the Mac itself.
+    var signIn: SignInNeed?
     var attachments: [Attachment]?
     var steer: Bool?
     var seq: UInt64?
@@ -221,6 +223,7 @@ extension DiriClient {
         case removed(String)
         case session(SessionRecord)
         case meta(todos: [ChatTodo], plan: String?, planLive: Bool)
+        case side(SideChat)
         case reset
     }
 
@@ -253,6 +256,8 @@ extension DiriClient {
                                 if let value = try? decoder.decode(Meta.self, from: data) {
                                     continuation.yield(.meta(todos: value.todos ?? [], plan: value.plan, planLive: value.planLive == true))
                                 }
+                            case "side":
+                                if let value = try? decoder.decode(SideChat.self, from: data) { continuation.yield(.side(value)) }
                             case "reset":
                                 continuation.yield(.reset)
                             default: break
@@ -269,14 +274,17 @@ extension DiriClient {
 
     /// With `sendOnce` the Mac delivers each id once, so a lost reply can be
     /// retried safely. `mode` steers into the running turn or queues behind it.
+    /// `typed` is the part of it a person wrote, where "@" tags an agent.
     func sendMessage(
         _ text: String,
         to sessionID: String,
         id: String,
         mode: SendMode = .queue,
-        attachments: [String] = []
+        attachments: [String] = [],
+        typed: String? = nil
     ) async throws {
         var body: [String: Any] = ["text": text, "submit": true, "id": id]
+        if let typed { body["typed"] = typed }
         if mode != .queue { body["mode"] = mode.rawValue }
         if !attachments.isEmpty { body["attachments"] = attachments }
         _ = try await send(try request("/api/session/\(escape(sessionID))/send", method: "POST", body: body))
@@ -397,6 +405,25 @@ extension DiriClient {
         return try decode(Payload.self, from: try await send(upload)).id
     }
 
+    /// Sends a file from disk without reading it into memory. With a name it
+    /// can be any file, on a Mac that lists `uploadFiles`; without, a picture.
+    func upload(file: URL, name: String?) async throws -> String {
+        struct Payload: Decodable { var id: String }
+        // Not `queryPath`, which leaves "+": the Mac reads it as a space.
+        var upload = try request(name.map { "/api/upload?name=\(escape($0))" } ?? "/api/upload", method: "POST")
+        upload.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
+        upload.timeoutInterval = 120
+        // A missing file must not look like a missing Mac.
+        guard FileManager.default.isReadableFile(atPath: file.path) else { throw CocoaError(.fileReadNoSuchFile) }
+        let (data, response): (Data, URLResponse)
+        do {
+            (data, response) = try await session.upload(for: upload, fromFile: file)
+        } catch {
+            throw Failure.daemonUnreachable(error.localizedDescription)
+        }
+        return try decode(Payload.self, from: try Self.answer(data, response)).id
+    }
+
     func picture(_ path: String) async throws -> Data {
         try await send(try request(path))
     }
@@ -419,14 +446,6 @@ extension DiriClient {
         }
         _ = try await send(try request("/api/session/\(escape(sessionID))/answer", method: "POST",
                                        body: ["id": ask, "answers": list]))
-    }
-
-    /// However the agent that asked is answered.
-    func answer(_ ask: AgentAsk, _ answers: [(question: String, labels: [String], text: String?)], sessionID: String) async throws {
-        guard ask.isTerminalMenu else { return try await answer(ask: ask.id, answers: answers, sessionID: sessionID) }
-        guard let label = answers.first?.labels.first,
-              let index = ask.questions.first?.options.firstIndex(where: { $0.label == label }) else { return }
-        try await input(Array(String(index + 1).utf8), to: sessionID, batchID: UUID().uuidString)
     }
 
     func stop(sessionID: String) async throws {
@@ -546,6 +565,13 @@ extension DiriClient {
         var defaultEffort: String?
         var effort: String?
         var tiers: [Tier]?
+
+        /// The `kind` that starts a chat with it. In a chat the model decides
+        /// what runs, but the Mac refuses a kind it has no name for, and
+        /// "acp" (OpenCode and the like) is none.
+        var chatKind: String {
+            ["claude": "claude-code", "openai": "codex", "acp": "claude-code"][provider] ?? provider
+        }
 
         static func effortLabel(_ raw: String) -> String {
             switch raw {

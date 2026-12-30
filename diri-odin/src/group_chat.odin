@@ -570,7 +570,9 @@ daemon_tag_agent_op :: proc(d: ^Daemon, client_fd: i32, obj: json.Object) {
 		for s in specs do if s.id == parent_model { main_too = true; break }
 	}
 	posted_prompt := false
+	msg_id := json_obj_str(obj, "msg_id", "") // the phone's own id for the prompt
 	if main_too {
+		if len(msg_id) > 0 do journal_daemon_take_send(d, obj)
 		mspec := chat_spec(&d.state.threads[pidx])
 		if has_req_effort do mspec.effort = effort_clamp(mspec, req_effort)
 		posted_prompt = .Queue != daemon_submit(d, pidx, mspec, prompt, req_cwd, atts, send_wants_steer(), defer_sync = true)
@@ -665,6 +667,7 @@ daemon_tag_agent_op :: proc(d: ^Daemon, client_fd: i32, obj: json.Object) {
 				from_user = from_user,
 				model_id  = strings.clone(from_user ? spec.id : sender_mid),
 				text      = strings.clone(prompt),
+				jid       = journal_jid_ok(msg_id) && !main_too ? strings.clone(msg_id) : "",
 				mention   = Message_Mention_Info{
 					sender_model_id  = strings.clone(sender_mid),
 					target_model_id  = strings.clone(spec.id),

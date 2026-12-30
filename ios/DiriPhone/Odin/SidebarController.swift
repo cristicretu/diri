@@ -12,11 +12,13 @@ final class SidebarController: UIViewController, UICollectionViewDelegate {
         case folders
         case history
         case usage
+        case schedules
         case liveView
         case connect
     }
 
     var onOpen: (Destination) -> Void = { _ in }
+    var onPullRequest: (SessionRecord, PullRequestMark) -> Void = { _, _ in }
 
     private let model: AppModel
     private let follower = Follower()
@@ -194,6 +196,7 @@ final class SidebarController: UIViewController, UICollectionViewDelegate {
             row.lead(OdinIcon.plus.image(15), Odin.Ink.muted)
             row.title.text = "New"
             row.filter(active: state.scope != nil) { [weak self] in self?.scopeMenu() ?? UIMenu() }
+            row.schedules(model.liveFeatures.contains("schedules") ? { [weak self] in self?.onOpen(.schedules) } : nil)
         case let .folder(folder):
             row.top = cell.fixedHeight - Odin.pt(34)
             row.tile(folder.name, model.look(of: folder.id))
@@ -384,6 +387,9 @@ final class SidebarController: UIViewController, UICollectionViewDelegate {
                 }
             }
         }
+        if let pull = session.pr, model.liveFeatures.contains("pullRequest") {
+            elements.append(UIAction(title: "Pull request #\(pull.number)", image: OdinIcon.branch.image(14)) { [weak self] _ in self?.onPullRequest(session, pull) })
+        }
         if session.origin == .odin {
             let settled = session.settled == true
             elements.append(UIAction(title: settled ? "Move back to list" : "Settle") { [weak self] _ in self?.settle(session, !settled) })
@@ -490,7 +496,7 @@ final class SidebarController: UIViewController, UICollectionViewDelegate {
             return menu
         }
         if model.liveFeatures.contains("usage") {
-            parts.append(UIAction(title: "Usage", image: OdinIcon.clock.image(14)) { [weak self] _ in self?.onOpen(.usage) })
+            parts.append(UIAction(title: UsageView.title(model), image: OdinIcon.clock.image(14)) { [weak self] _ in self?.onOpen(.usage) })
         }
         parts.append(UIAction(title: "Live screen…", image: UIImage(systemName: "macwindow")) { [weak self] _ in self?.onOpen(.liveView) })
         parts.append(UIAction(title: "Connect a Mac…", image: OdinIcon.plus.image(14)) { [weak self] _ in self?.onOpen(.connect) })
@@ -556,8 +562,9 @@ final class SidebarRowView: UIView {
     private let dot = UIView()
     private let loader = LoaderView()
     private let arrow = UIImageView()
-    /// Only the New row has one.
+    /// Only the New row has these.
     private var filterButton: OdinButton?
+    private var schedulesButton: OdinButton?
     /// Only the Search row has one, when the Mac supports session history.
     private var historyButton: OdinButton?
     private let elbow = CAShapeLayer()
@@ -596,6 +603,7 @@ final class SidebarRowView: UIView {
         if !keepsFilter {
             filterButton?.removeFromSuperview()
             filterButton = nil
+            schedules(nil)
         }
         if !keepsHistory {
             historyButton?.removeFromSuperview()
@@ -670,6 +678,24 @@ final class SidebarRowView: UIView {
         historyButton = nil
     }
 
+    /// The Mac's place for it: beside the filter. Nil takes it away.
+    func schedules(_ onTap: (() -> Void)?) {
+        guard let onTap else {
+            schedulesButton?.removeFromSuperview()
+            schedulesButton = nil
+            return
+        }
+        let button = schedulesButton ?? OdinButton(.alarm, 14, label: "Scheduled")
+        if schedulesButton == nil {
+            addSubview(button)
+            schedulesButton = button
+        }
+        button.onTap = onTap
+        button.accessibilityIdentifier = "sidebar-schedules"
+        button.tintColor = Odin.Ink.muted
+        setNeedsLayout()
+    }
+
     func filter(active: Bool, menu: @escaping () -> UIMenu) {
         let button = filterButton ?? OdinButton(.filter, 14, label: "Filter by project")
         if filterButton == nil {
@@ -717,6 +743,21 @@ final class SidebarRowView: UIView {
             label.isHidden = false
             label.text = "Draft"
             label.textColor = Odin.Ink.muted
+        case let .pull(mark):
+            accessibilityValue = mark.spoken
+            if mark.state == .merged {
+                arrow.isHidden = false
+                arrow.image = PullRequestMark.mergedImage
+                arrow.tintColor = mark.tint
+            } else {
+                summary = true
+                label.isHidden = false
+                label.text = "#\(mark.number)"
+                label.font = Odin.mono(11.5)
+                label.textColor = mark.checks == .failing ? Odin.Ink.failed : Odin.Ink.muted
+                dot.isHidden = false
+                dot.backgroundColor = mark.tint
+            }
         }
     }
 
@@ -754,6 +795,7 @@ final class SidebarRowView: UIView {
         let reach = Odin.pt(35)
         filterButton?.frame = CGRect(x: right - reach + Odin.pt(3), y: middle - reach / 2, width: reach, height: reach)
         historyButton?.frame = CGRect(x: right - reach + Odin.pt(3), y: middle - reach / 2, width: reach, height: reach)
+        schedulesButton?.frame = CGRect(x: right - reach * 2 + Odin.pt(3), y: middle - reach / 2, width: reach, height: reach)
 
         var limit = right - Odin.pt(14)
         label.sizeToFit()
@@ -764,7 +806,7 @@ final class SidebarRowView: UIView {
         } else if !loader.isHidden || !dot.isHidden {
             limit = right - Odin.pt(30)
         } else if !arrow.isHidden || filterButton != nil || historyButton != nil {
-            limit = right - Odin.pt(32)
+            limit = right - Odin.pt(32) - (schedulesButton == nil ? 0 : reach)
         }
         let start = shelf ? side + Odin.pt(12) : left + Odin.pt(32)
         let dotSide = Odin.pt(summary ? 6 : 6.5)

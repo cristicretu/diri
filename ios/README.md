@@ -36,6 +36,19 @@ xcodebuild -project DiriPhone.xcodeproj -scheme DiriPhone \
   -destination 'platform=iOS Simulator,name=iPhone 17 Pro' test
 ```
 
+`Shared/` is compiled into the app and both extensions, `DiriShare` and
+`DiriWidgets`. An unsigned simulator build runs the app and its tests, but has no
+App Group and no shared keychain group, so there the widgets say "Connect your
+Mac in diri" and the share sheet takes nothing. To try them in a simulator, sign
+to run locally, which needs no account, and pair by pasting the link in the app
+(`-endpoint` hands nothing to the extensions):
+
+```sh
+xcodebuild -project DiriPhone.xcodeproj -scheme DiriPhone \
+  -destination 'platform=iOS Simulator,name=iPhone 17 Pro' \
+  CODE_SIGNING_ALLOWED=YES CODE_SIGN_IDENTITY=- build
+```
+
 ## Set up phone access (no terminal required)
 
 1. Install a signed Diri iPhone build. Distribution is described below.
@@ -78,6 +91,13 @@ item reads **Resize back to Mac**: the Mac sizes the terminal to its own pane
 again (`/api/session/<id>/refit`). Network errors preserve
 the prompt draft. Mutations are never automatically retried: after a dropped
 connection, inspect the session before sending or starting again.
+
+Below a session's changes are its branch and what the Mac says it allows now:
+commit, push, open a pull request, or read the one it has. A pull request's page
+shows its checks and review threads, answers them, and merges the commit that was
+read. These requests carry an id, so one is sent again after a dropped connection
+and still happens once (`diri-odin/src/phone_ship.odin`). Only repositories on the
+Mac itself have them, and only github.com pull requests have a page.
 
 ## Sidebar
 
@@ -136,6 +156,39 @@ tab; ⌘V pastes (bracketed when the program asked for it), ⌘K switches
 session, ⌘[ / ⌘] go to the previous / next one, ⌘N starts one. The message
 field below the terminal still sends whole prompts through `/send`.
 
+Tapping a link opens it: a localhost address in the preview, a sign-in page over
+the app, anything else in Safari. Holding shows Copy Link, Paste and Select
+Text, which puts the last 3,000 lines on a page to select from. The Mac marks
+the rows that carry on in the next one, so a long link is one link.
+
+### Signing in to a command-line tool
+
+A login typed here finishes here (`Net/SignIn.swift`, `phone_login.odin`). A
+tool that opens its page through `$BROWSER` (Claude Code) has it opened on this
+iPhone when the terminal is on screen and was last typed into from here. For
+one that only prints its link, **Sign in to <site>** appears above the keys.
+
+The page uses Safari's cookies and passwords. If the tool waits on
+`localhost:<port>` for the answer, the app listens on that port here while the
+page is open and carries the answer to the Mac through the paired gateway. It
+lets in only the address the link named. Tools that open the Mac's browser
+themselves (npm, Wrangler) still do that too. A session on an SSH host can show
+the page but not take the answer back.
+
+### Signing agents in
+
+**Usage and accounts** in the sidebar's settings lists the agents' accounts on
+the Mac (`Odin/AccountsSection.swift`, `phone_accounts.odin`): which one is in
+use, switch, sign in again, add, remove. A turn that is running finishes on the
+account it started with. An older Mac shows usage only.
+
+Signing in runs the agent's own login in a terminal on the Mac, shown in a sheet
+(`Odin/AgentSignIn.swift`), so its page opens here as above. The terminal closes
+once the login worked. When a chat stops because its agent is signed out, a card
+above the message box offers to sign in and then to try the message again. The
+app gets account names, never a login: codes and tokens stay on the Mac or pass
+through memory.
+
 Sessions are grouped by computer. On a narrow screen the list is a drawer
 (left-edge swipe or the sidebar button); at 700 pt and wider it is a sidebar.
 
@@ -155,7 +208,7 @@ every reachable gateway are listed together, tagged with the gateway's name.
 Writes always go to the gateway that owns the session. **Prefer this
 computer** moves a gateway to the top.
 
-## Commands and skills
+## Commands, skills and mentions
 
 In a chat or a new one, "/" lists the commands and skills the agent can run and
 ":" lists the skills in the project and home folders, over the message field.
@@ -165,6 +218,32 @@ follow the Mac's composer (`Chat/Completion.swift`, from `slash_menu.odin` and
 `skill_expand.odin`). With a hardware keyboard, the arrows, Return, Tab and Esc
 work the list. It needs a Mac that lists `skills` in `/api/health`; a chat on an
 SSH host has none.
+
+"@" lists the project's files and folders and, in a chat, the agents that can be
+tagged. The Mac does the looking (`phone_mentions.odin`), by its own composer's
+rules, and leaves out what git ignores. Choosing one finishes its name. A new
+chat lists no agents, and a chat on an SSH host lists nothing else. It needs a
+Mac that lists `mentions`.
+
+## Scheduled
+
+The alarm in the sidebar opens the Mac's scheduled tasks: when each runs next,
+how its last run went, and its recent runs, whose sessions open from there. They
+can be made, edited, paused, run now and deleted. The Mac writes the words for
+its times (`diri-odin/src/phone_schedules.odin`), on its own clock; the phone
+says which time zone that is when its own differs. The editor leaves out
+arguments, the pre-run check and templates, which are set on the Mac. Only what
+changed is sent, so they stay as they were, and so does a rule the editor can't
+show. It needs a Mac that lists `schedules` in `/api/health`.
+
+## New project
+
+**New project…** in the folder menu of a new session makes an empty folder with
+git set up, or clones an https, ssh or GitHub owner/name address with the Mac's
+own git sign-in (`diri-odin/src/phone_new_project.odin`). The Mac does the work,
+so it goes on when the page or the app closes. Projects are made on the paired
+Mac, not on its SSH hosts. It needs a Mac that lists `newProject` in
+`/api/health`.
 
 ## Quoting
 
@@ -176,6 +255,43 @@ message being written, up to eight, and are kept with the draft. They are sent
 as the Mac sends them (`Chat/Quotes.swift`, `composer_quotes.odin`): Markdown
 blockquotes, led by `[1]`, `[2]` when there is more than one or there are
 pictures.
+
+## Comments on the changes
+
+In a session's changes, tap a line to comment on it, and tap another to reach
+from one to the other. ↑ and ↓ move the end touched last by a line, for a tap
+that landed beside it. A comment is kept from its first letter. It waits in the
+message box, as quotes do, and goes to the agent with the next message in the
+Mac's form (`Chat/DiffComments.swift`, `diff_comments.odin`). Tap a waiting
+comment to change it; ✕ removes it.
+
+When the file changes, a comment goes along with its lines. One whose lines are
+gone is listed above the changes and still sent, with the lines it was written
+on. An agent in a terminal gets its comments pasted, so it needs a program that
+takes pasted text. All of it needs a Mac that lists `diffComments`; shells and
+SSH hosts have none.
+
+## Side chats
+
+A question about a chat that is not added to it, also while the agent works.
+Hold a reply and choose **Ask in side chat** to ask with that reply quoted, or
+send `/btw` and a question; `/btw` alone opens the side chat. It has its own
+model and level, and later questions know the earlier ones. The Mac keeps it
+(`diri-odin/src/phone_side.odin`), so an answer that comes while the phone is
+away is there when it returns, and a question whose reply got lost is sent
+again under the same id and asked once. Side chats asked on the Mac are the
+Mac's own, and both end when Diri quits. Only chats the Mac can ask offer this:
+Claude, on the Mac itself.
+
+## Forking, retry and edit
+
+While the agent isn't working, holding a message offers **Fork from here**: a
+new chat with everything up to it. Forked from your own message, that message
+waits in the new chat's field instead. **Fork** in the menu at the top of a chat
+copies all of it. The fork is next to the chat it came from in the sidebar, as on the
+Mac. **Retry** sends your message again and **Edit** replaces it; what came
+after it goes, and stays recoverable on the Mac with ⌘⇧T. Files the agent
+changed stay as they are: only the Mac can put those back.
 
 ## Dictation
 
@@ -218,6 +334,53 @@ It needs a Mac with chats (`messages` in `/api/health`); elsewhere the button
 is hidden. It keeps running with the screen locked (the audio background
 mode), so the microphone indicator stays on while it is on.
 
+While it is on, a Live Activity on the Lock Screen and in the Dynamic Island
+says whether it is listening, sending, waiting for the agent, reading aloud or
+paused, with buttons to pause or go on and to end it. It never shows what was
+said or answered. The buttons are events the state machine already has
+(`VoiceDriver.control`): a pause is a call's interruption, going on is its end.
+Paused from there, it stays paused until someone says to go on. Before iOS 18
+only an app in front may open the microphone, so there the button to go on
+opens diri. The app renews the activity every minute while it runs; without
+that for 150 seconds it reads "Voice mode ended". Nothing is pushed.
+
+## Share sheet
+
+diri is in other apps' share sheets for text, links, pictures and files. Choose
+an open chat or a new one in a project, add a line, and send it or save it as a
+draft. A new chat starts with the model, effort and permission last chosen on
+the New page; the sheet names the model and the permission.
+
+A share is written down before it is sent (`Shared/ShareItem.swift`, one folder
+each in the App Group) and removed once the Mac has it. If the Mac doesn't
+answer it stays, and the app sends it when it is next open
+(`Outside/ShareInbox.swift`). The share sheet and the app may both try: they use
+one message id, which the Mac delivers once (`sendOnce`), and a Mac without
+that is not offered. If the Mac refuses it, or its chat was closed meanwhile,
+it becomes a draft. A draft for a chat waits in that chat's message field.
+
+Pictures are made at most 2000 pixels on the long side, one at a time and
+without opening the full size, as an extension has about 120 MB. Other files go
+up as they are, up to 12 MB each and ten at once, to a Mac that lists
+`uploadFiles` in `/api/health`.
+
+## Widgets
+
+**Sessions** (Home Screen in three sizes, Lock Screen in three) shows what needs
+you, failed, finished or is working, from every paired Mac; a tap opens the
+session. **Usage** (small, medium and two on the Lock Screen) shows today's
+spend, and the last days in medium; a tap opens the Usage page.
+
+They ask the paired Macs themselves, over the same API as the app. iOS allows
+some 40 to 70 refreshes a day, so Sessions asks for one every 20 minutes while
+something is going on and every 40 otherwise, and Usage every hour and just
+after midnight. The app also asks for one each time it leaves the screen. Each
+answer is shown with its age from 30 minutes on (usage: 90). A Mac that stopped
+answering keeps its last sessions for an hour, with their age, and then the
+widget only says that it can't be reached. See `Shared/WidgetData.swift`.
+
+`diri://session/<id>` opens a session, `diri://usage` the Usage page.
+
 ## Notes
 
 A note is written on the phone first (`Notes/NoteStore.swift`, one file each in
@@ -235,6 +398,17 @@ changing one. Files from before versions are brought forward when they are
 first read. A payload this build cannot read is kept as it was, in
 `notes/unreadable/` or the `gateways.unreadable` keychain item, and the reason,
 never the contents, goes to the log (`dev.dirijor.ios`, `storage`).
+
+The app reads the paired Macs only from its own keychain item, which is where
+every build has kept them. The widgets and the share sheet read a copy
+(`Shared/SharedPairing.swift`) in the keychain group
+`<team>.dev.dirijor.ios.shared`, written each time the app loads or changes the
+list. So nobody pairs again after updating, and an older build put back on
+finds its pairings. The tokens are in no file and no preference.
+
+The App Group `group.dev.dirijor.ios` holds what was shared and not sent yet,
+and `catalog.json`: the titles of the chats and folders last seen, so a share
+can be addressed while no Mac answers.
 
 ## Pairing link
 
@@ -298,8 +472,8 @@ The glyphs, colours and ordering are unchanged.
 
 - **Push notifications when a session needs input.** The highest-value missing
   piece: today you have to open the app to discover that something is waiting.
-- **Mouse reporting and text selection in the terminal.** Taps focus the
-  keyboard; they are not sent to programs that asked for the mouse.
+- **Mouse reporting in the terminal.** Taps open links and focus the keyboard;
+  they are not sent to programs that asked for the mouse.
 - **Archived bucket, rename, drag-to-reorder.** The projection already computes
   the archived list and honours a manual order; no UI reaches them.
 

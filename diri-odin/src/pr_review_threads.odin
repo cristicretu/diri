@@ -18,10 +18,12 @@ import "core:fmt"
 import "core:os"
 import "core:strconv"
 import "core:strings"
+import "core:sync"
 import "core:time"
 
 PR_REVIEW_OUTPUT_LIMIT      :: 2 * 1024 * 1024
 PR_REVIEW_TOTAL_BUDGET      :: 8 * PR_REVIEW_OUTPUT_LIMIT
+PR_REVIEW_CALL_MS           :: 60_000
 PR_REVIEW_CACHE_CAP         :: 8
 PR_REVIEW_MAX_CURSOR_LEN    :: 256
 PR_REVIEW_MAX_SNIPPET_LINES :: 6
@@ -74,6 +76,7 @@ Pr_Review_Thread :: struct {
 	start_diff_side:     Pr_Diff_Side,
 	is_resolved:         bool,
 	is_outdated:         bool,
+	hunk:                string, // the diff up to its line, as the reviewer saw it
 	comments:            [dynamic]Pr_Review_Comment,
 }
 
@@ -194,6 +197,7 @@ pr_review_comment_free :: proc(c: ^Pr_Review_Comment, allocator := context.alloc
 pr_review_thread_free :: proc(th: ^Pr_Review_Thread, allocator := context.allocator) {
 	delete(th.id, allocator)
 	delete(th.path, allocator)
+	delete(th.hunk, allocator)
 	for &c in th.comments do pr_review_comment_free(&c, allocator)
 	delete(th.comments)
 	th^ = {}
@@ -248,7 +252,6 @@ pr_review_store_reset :: proc(s: ^Pr_Review_Store) {
 
 // ── Pure URL, cursor, and GraphQL payload builders ──────────────────────────
 
-@(private = "file")
 pr_rev_safe_slug :: proc(s: string) -> bool {
 	if len(s) == 0 || len(s) > 128 || s == "." || s == ".." do return false
 	for i in 0 ..< len(s) {
@@ -300,7 +303,7 @@ pr_review_valid_cursor :: proc(cursor: string) -> bool {
 PR_REVIEW_COMMENT_FIELDS :: "id url body createdAt author { login } viewerDidAuthor replyTo { id }"
 PR_REVIEW_PAGE_INFO      :: "pageInfo { hasNextPage endCursor }"
 
-PR_REVIEW_THREADS_QUERY :: "query($owner:String!,$name:String!,$number:Int!,$after:String) { repository(owner:$owner,name:$name) { pullRequest(number:$number) { reviewThreads(first:100,after:$after) { " + PR_REVIEW_PAGE_INFO + " nodes { id isResolved isOutdated path line startLine originalLine originalStartLine diffSide startDiffSide comments(first:100) { " + PR_REVIEW_PAGE_INFO + " nodes { " + PR_REVIEW_COMMENT_FIELDS + " } } } } } } }"
+PR_REVIEW_THREADS_QUERY :: "query($owner:String!,$name:String!,$number:Int!,$after:String) { repository(owner:$owner,name:$name) { pullRequest(number:$number) { reviewThreads(first:100,after:$after) { " + PR_REVIEW_PAGE_INFO + " nodes { id isResolved isOutdated path line startLine originalLine originalStartLine diffSide startDiffSide hunk: comments(first:1) { nodes { diffHunk } } comments(first:100) { " + PR_REVIEW_PAGE_INFO + " nodes { " + PR_REVIEW_COMMENT_FIELDS + " } } } } } } }"
 
 PR_REVIEW_REPLIES_QUERY :: "query($id:ID!,$after:String) { node(id:$id) { ... on PullRequestReviewThread { comments(first:100,after:$after) { " + PR_REVIEW_PAGE_INFO + " nodes { " + PR_REVIEW_COMMENT_FIELDS + " } } } } }"
 
@@ -433,6 +436,15 @@ pr_rev_parse_comment :: proc(obj: json.Object, allocator: runtime.Allocator) -> 
 	return c, true
 }
 
+@(private = "file")
+pr_rev_hunk :: proc(thread: json.Object) -> string {
+	conn, _ := thread["hunk"].(json.Object)
+	nodes, _ := conn["nodes"].(json.Array)
+	if len(nodes) == 0 do return ""
+	first, _ := nodes[0].(json.Object)
+	return json_obj_str(first, "diffHunk", "")
+}
+
 Pr_Review_Page_Item :: struct {
 	thread:             Pr_Review_Thread,
 	comments_has_next:  bool,
@@ -495,6 +507,7 @@ pr_review_parse_threads_page :: proc(
 			start_diff_side     = pr_rev_parse_diff_side(json_obj_str(no, "startDiffSide", "RIGHT")),
 			is_resolved         = json_obj_bool(no, "isResolved", false),
 			is_outdated         = json_obj_bool(no, "isOutdated", false),
+			hunk                = strings.clone(pr_rev_hunk(no), allocator),
 			comments            = make([dynamic]Pr_Review_Comment, 0, 4, allocator),
 		}
 		item := Pr_Review_Page_Item{thread = th}
@@ -717,7 +730,6 @@ pr_review_fetch_threads_with :: proc(
 
 // ── Real `gh api graphql` subprocess transport (background only) ────────────
 
-@(private = "file")
 pr_rev_classify_gh_err :: proc(stderr_txt: string) -> (err: Pr_Review_Err, msg: string) {
 	low := strings.to_lower(stderr_txt, context.temp_allocator)
 	switch {
@@ -734,13 +746,11 @@ pr_rev_classify_gh_err :: proc(stderr_txt: string) -> (err: Pr_Review_Err, msg: 
 	return .Graphql_Error, len(first) > 0 ? first : "GitHub request failed"
 }
 
-@(private = "file")
 Pr_Rev_Gh_Ctx :: struct {
 	cwd: string,
 	gh:  string,
 }
 
-@(private = "file")
 pr_rev_gh_call :: proc(
 	payload: string,
 	max_bytes: int,
@@ -758,9 +768,8 @@ pr_rev_gh_call :: proc(
 	tmp_dir := os.get_env("TMPDIR", context.temp_allocator)
 	if len(tmp_dir) == 0 do tmp_dir = "/tmp"
 	@(static) seq: int
-	seq += 1
-	tmp := fmt.tprintf("%s/diri-pr-gql-%d-%d.json", strings.trim_right(tmp_dir, "/"), os.get_pid(), seq)
-	if os.write_entire_file(tmp, transmute([]u8)payload) != nil {
+	tmp := fmt.tprintf("%s/diri-pr-gql-%d-%d.json", strings.trim_right(tmp_dir, "/"), os.get_pid(), sync.atomic_add(&seq, 1)) // phones ask from several threads
+	if os.write_entire_file(tmp, transmute([]u8)payload, os.Permissions{.Read_User, .Write_User}) != nil {
 		return "", false, .Network, "Could not prepare GraphQL request"
 	}
 	defer os.remove(tmp)
@@ -769,7 +778,7 @@ pr_rev_gh_call :: proc(
 	defer os.close(f)
 
 	argv := [5]string{ctx.gh, "api", "graphql", "--input", "-"}
-	st, out_b, err_b, perr := proc_exec(os.Process_Desc{working_dir = ctx.cwd, command = argv[:], stdin = f}, allocator)
+	st, out_b, err_b, perr := proc_exec(os.Process_Desc{working_dir = ctx.cwd, command = argv[:], stdin = f}, allocator, timeout_ms = PR_REVIEW_CALL_MS)
 	if perr != nil {
 		return "", false, .Network, "Could not start gh"
 	}

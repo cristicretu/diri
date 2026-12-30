@@ -10,11 +10,11 @@ command -v xcodegen >/dev/null || fail "Install XcodeGen first (see README.md)."
 sdk_version="$(xcrun --sdk iphoneos --show-sdk-version)"
 [[ "${sdk_version%%.*}" -ge 26 ]] || fail "Select Xcode 26 or later. App Store Connect requires iOS SDK 26+."
 
-plutil -lint DiriPhone/PrivacyInfo.xcprivacy ExportOptions.plist
+plutil -lint {DiriPhone,DiriShare,DiriWidgets}/PrivacyInfo.xcprivacy ExportOptions.plist
 icon="../diri-odin/assets/diri.icon/icon.json"
 [[ -f "$icon" ]] || fail "Missing app icon: ../diri-odin/assets/diri.icon"
 xcodegen generate
-plutil -lint DiriPhone/Info.plist
+plutil -lint {DiriPhone,DiriShare,DiriWidgets}/Info.plist {DiriPhone,DiriShare,DiriWidgets}/*.entitlements
 
 if [[ "$mode" == check ]]; then
     echo "Release inputs OK (iOS SDK $sdk_version). Signing, export compliance and real-device checks are still required; see TESTFLIGHT.md."

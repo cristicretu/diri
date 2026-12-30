@@ -99,6 +99,7 @@ final class NewController: UIViewController {
         composer.onSend = { [weak self] _ in self?.start() }
         composer.presenter = self
         composer.upload = { [model] in try await model.upload($0, for: nil) }
+        composer.uploadShared = { [model] in try await model.upload($0, for: nil) }
         for part in [project, worktreeButton, heading, composer, terminal, note, composer.picker.view] as [UIView] { view.addSubview(part) }
         composer.picker.onLayout = { [weak self] in self?.placePicker() }
         let away = UITapGestureRecognizer(target: self, action: #selector(endTyping))
@@ -126,7 +127,23 @@ final class NewController: UIViewController {
 
     private var loadedFrom: String?
 
+    /// What was shared here and left as a draft, or came back.
+    private func takeShared() {
+        let inbox = ShareInbox.shared
+        for words in inbox.words() {
+            if !words.text.isEmpty {
+                let text = composer.text.isEmpty ? words.text : composer.text + "\n" + words.text
+                UserDefaults.standard.set(text, forKey: Keys.draft)
+                composer.text = text
+            }
+            if let path = words.folder, words.gateway == model.liveGatewayID, selectedHost == nil { folder = path }
+            inbox.took(words)
+            if let problem = words.problem { say(VoiceProblem(errorDescription: problem)) }
+        }
+    }
+
     private func sync() {
+        takeShared()
         let folders = model.recentDirectories
         if folder == nil {
             let last = UserDefaults.standard.string(forKey: Keys.folder)
@@ -186,6 +203,7 @@ final class NewController: UIViewController {
         composer.permissionButton.set(permission.title)
         composer.permissionButton.accessibilityIdentifier = "new-permission"
         composer.canAttach = features.contains("upload")
+        if composer.canAttach { composer.addShared(ShareInbox.shared.files(.new)) }
         composer.picker.source = completions
         if let host = selectedHost {
             let folderTail = folder.map { $0 == "~" ? "~" : ($0 as NSString).lastPathComponent } ?? "~"
@@ -215,11 +233,14 @@ final class NewController: UIViewController {
     /// on another machine has none here, as on the Mac.
     private var completions: CompletionSource? {
         guard features.contains("skills"), selectedHost == nil, let chosen else { return nil }
-        let folder = folder
-        return CompletionSource(key: [chosen.id, chosen.provider, folder ?? ""].joined(separator: "\n")) { [model] in
+        let folder = folder, canMention = features.contains("mentions")
+        return CompletionSource(key: [chosen.id, chosen.provider, folder ?? "", canMention ? "@" : ""].joined(separator: "\n")) { [model] in
             try await model.skills(in: folder, modelID: chosen.id, agent: chosen.provider)
         } expand: { [model] in
             try await model.expandSkill($0, in: folder)
+        } mentions: { [model] in
+            guard let folder, canMention else { return .init(items: []) }
+            return try await model.mentions($0, in: folder)
         }
     }
 
@@ -344,6 +365,9 @@ final class NewController: UIViewController {
             folderActions.append(UIAction(title: "Search folders…", image: OdinIcon.search.image(15)) { [weak self] _ in self?.searchFolders() })
         }
         folderActions.append(UIAction(title: "Open folder…", image: OdinIcon.folder.image(15)) { [weak self] _ in self?.browse() })
+        if selectedHost == nil, features.contains("newProject") {
+            folderActions.append(UIAction(title: "New project…", image: OdinIcon.plus.image(15)) { [weak self] _ in self?.makeProject() })
+        }
         items.append(UIMenu(options: .displayInline, children: folderActions))
         if !hosts.isEmpty {
             let localTitle = model.host.isEmpty ? "This Mac" : model.host
@@ -409,11 +433,20 @@ final class NewController: UIViewController {
         present(SheetHost(rootView: picker.environment(model)), animated: true)
     }
 
+    private func makeProject() {
+        let page = NewProjectView { [weak self] path in
+            // A folder without a commit can't have a worktree.
+            self?.useWorktree = false
+            self?.use(path)
+        }
+        present(SheetHost(rootView: page.environment(model)), animated: true)
+    }
+
     // MARK: - Starting
 
     private func start() {
         guard let chosen else { return }
-        let kind = ["claude": "claude-code", "openai": "codex"][chosen.provider] ?? chosen.provider
+        let kind = chosen.chatKind
         var options = DiriClient.StartOptions()
         if features.contains("models") {
             options.surface = "chat"

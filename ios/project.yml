@@ -24,6 +24,8 @@ targets:
     platform: iOS
     sources:
       - path: DiriPhone
+      # What the app, its share sheet and its widgets have in common.
+      - path: Shared
       # The app icon, shared with the Mac app. Xcode finds it by the name below.
       - path: ../diri-odin/assets/diri.icon
         type: file
@@ -50,6 +52,10 @@ targets:
         # Voice mode keeps listening and reading aloud with the screen locked.
         UIBackgroundModes:
           - audio
+        # Voice mode on the Lock Screen and in the Dynamic Island.
+        NSSupportsLiveActivities: true
+        # The team prefix is filled in when the build is signed.
+        DiriKeychainGroup: "$(AppIdentifierPrefix)dev.dirijor.ios.shared"
         # Without it iOS holds the app's own animations to 60 Hz on ProMotion
         # iPhones; scrolling is 120 Hz either way.
         CADisableMinimumFrameDurationOnPhone: true
@@ -79,6 +85,19 @@ targets:
         # looking" one silently re-enables ATS and every request fails.
         NSAppTransportSecurity:
           NSAllowsArbitraryLoads: true
+    entitlements:
+      path: DiriPhone/DiriPhone.entitlements
+      properties:
+        com.apple.security.application-groups:
+          - group.dev.dirijor.ios
+        # The app's own group stays first: it is where its item is and where
+        # every older build looks for it.
+        keychain-access-groups:
+          - "$(AppIdentifierPrefix)dev.dirijor.ios"
+          - "$(AppIdentifierPrefix)dev.dirijor.ios.shared"
+    dependencies:
+      - target: DiriShare
+      - target: DiriWidgets
     settings:
       base:
         # The App Store Connect record ("Dirijor", team A56RVNJ69X) owns this ID.
@@ -87,6 +106,109 @@ targets:
         TARGETED_DEVICE_FAMILY: "1,2"
         ASSETCATALOG_COMPILER_APPICON_NAME: diri
         ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+
+  # diri in other apps' share sheets.
+  DiriShare:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: DiriShare
+      - path: Shared
+      # Reading a Mac's answers is the app's own code.
+      - path: DiriPhone/Net/DiriClient.swift
+      - path: DiriPhone/Net/NoRedirects.swift
+      - path: DiriPhone/Net/Gateways.swift
+      - path: DiriPhone/Chat/ChatAPI.swift
+      - path: DiriPhone/Chat/SideChatAPI.swift
+      - path: DiriPhone/Net/AccountsAPI.swift
+      - path: DiriPhone/Net/ShipAPI.swift
+      - path: DiriPhone/Model
+      - path: DiriPhone/LiveStream/LiveStreamProtocol.swift
+      - path: DiriPhone/Design/BrandMark.swift
+      - path: DiriPhone/Design/SVGPath.swift
+      - path: DiriPhone/Design/Tokens.swift
+      - path: DiriPhone/Odin/SidebarOutline.swift
+      - path: DiriPhone/Odin/OdinIcons.swift
+    info:
+      path: DiriShare/Info.plist
+      properties:
+        CFBundleDisplayName: diri
+        CFBundleShortVersionString: "$(MARKETING_VERSION)"
+        CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
+        DiriKeychainGroup: "$(AppIdentifierPrefix)dev.dirijor.ios.shared"
+        # As in the app: the Mac is a tailnet address, over plain HTTP.
+        NSAppTransportSecurity:
+          NSAllowsArbitraryLoads: true
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.share-services
+          NSExtensionPrincipalClass: "$(PRODUCT_MODULE_NAME).ShareController"
+          NSExtensionAttributes:
+            NSExtensionActivationRule:
+              NSExtensionActivationSupportsText: true
+              NSExtensionActivationSupportsWebURLWithMaxCount: 1
+              NSExtensionActivationSupportsImageWithMaxCount: 10
+              NSExtensionActivationSupportsFileWithMaxCount: 10
+    entitlements:
+      path: DiriShare/DiriShare.entitlements
+      properties:
+        com.apple.security.application-groups:
+          - group.dev.dirijor.ios
+        keychain-access-groups:
+          - "$(AppIdentifierPrefix)dev.dirijor.ios.shared"
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.dirijor.ios.share
+        DEVELOPMENT_TEAM: A56RVNJ69X
+        TARGETED_DEVICE_FAMILY: "1,2"
+        APPLICATION_EXTENSION_API_ONLY: YES
+        SKIP_INSTALL: YES
+
+  # The Home Screen and Lock Screen widgets, and voice mode's Live Activity.
+  DiriWidgets:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: DiriWidgets
+      - path: Shared
+      # Reading a Mac's answers is the app's own code.
+      - path: DiriPhone/Net/DiriClient.swift
+      - path: DiriPhone/Net/NoRedirects.swift
+      - path: DiriPhone/Net/Gateways.swift
+      - path: DiriPhone/Chat/ChatAPI.swift
+      - path: DiriPhone/Chat/SideChatAPI.swift
+      - path: DiriPhone/Net/AccountsAPI.swift
+      - path: DiriPhone/Net/ShipAPI.swift
+      - path: DiriPhone/Model
+      - path: DiriPhone/LiveStream/LiveStreamProtocol.swift
+      - path: DiriPhone/Design/BrandMark.swift
+      - path: DiriPhone/Design/SVGPath.swift
+      - path: DiriPhone/Design/Tokens.swift
+      - path: DiriPhone/Odin/SidebarOutline.swift
+      - path: DiriPhone/Odin/OdinIcons.swift
+    info:
+      path: DiriWidgets/Info.plist
+      properties:
+        CFBundleDisplayName: diri
+        CFBundleShortVersionString: "$(MARKETING_VERSION)"
+        CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
+        DiriKeychainGroup: "$(AppIdentifierPrefix)dev.dirijor.ios.shared"
+        # As in the app: the Mac is a tailnet address, over plain HTTP.
+        NSAppTransportSecurity:
+          NSAllowsArbitraryLoads: true
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.widgetkit-extension
+    entitlements:
+      path: DiriWidgets/DiriWidgets.entitlements
+      properties:
+        keychain-access-groups:
+          - "$(AppIdentifierPrefix)dev.dirijor.ios.shared"
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.dirijor.ios.widgets
+        DEVELOPMENT_TEAM: A56RVNJ69X
+        TARGETED_DEVICE_FAMILY: "1,2"
+        APPLICATION_EXTENSION_API_ONLY: YES
+        SKIP_INSTALL: YES
 
   DiriPhoneTests:
     type: bundle.unit-test

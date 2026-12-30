@@ -56,6 +56,10 @@ final class VoiceDriver {
     private var path: NWPathMonitor?
     private var seen = Facts()
     private var starting = false
+    private let lockScreen = VoiceOnLockScreen()
+    /// Paused with the Lock Screen's button. It stays paused when a call ends
+    /// or the app opens, until someone says to go on.
+    private(set) var pausedByHand = false
 
     init(sessionID: String, model: AppModel, store: ChatStore) {
         self.sessionID = sessionID
@@ -106,6 +110,34 @@ final class VoiceDriver {
 
     func tap() { post(.tap) }
 
+    // MARK: - From the Lock Screen
+
+    /// The buttons there are events voice mode already has: a pause is what a
+    /// call does to it, and going on is what follows one.
+    func control(_ command: VoiceControl.Command) {
+        switch command {
+        case .pause:
+            guard isOn, mode.phase != .paused else { return }
+            post(.interrupted)
+            pausedByHand = mode.phase == .paused
+        case .resume:
+            guard mode.phase == .paused else { return }
+            pausedByHand = false
+            post(.interruptionEnded)
+        case .end: post(.turnOff)
+        }
+    }
+
+    private func controls(_ on: Bool) {
+        guard on else { VoiceControl.handle = nil; return }
+        VoiceControl.handle = { [weak self, sessionID] command, id in
+            guard let self, id == sessionID, self.isOn else { return await VoiceControl.clear() }
+            self.control(command)
+            // Pausing puts the app to sleep; the Lock Screen has to hear of it first.
+            await self.lockScreen.settled()
+        }
+    }
+
     // MARK: - Events
 
     func post(_ event: VoiceMode.Event) {
@@ -118,7 +150,10 @@ final class VoiceDriver {
         }
         running = false
         if mode.phase == .off { unwatch() }
+        if mode.phase != .paused { pausedByHand = false }
         nowPlaying()
+        let session = model.session(sessionID), agent = agentName(session)
+        lockScreen.show(.init(mode, line: line(agent: agent), agent: agent, title: session?.displayTitle ?? "Voice mode"), sessionID: sessionID)
         onChange()
     }
 
@@ -319,6 +354,7 @@ final class VoiceDriver {
 
     private func watch() {
         guard watchers.isEmpty else { return }
+        controls(true)
         let center = NotificationCenter.default
         func on(_ name: Notification.Name, _ body: @escaping @MainActor @Sendable (UInt?) -> Void) {
             watchers.append(center.addObserver(forName: name, object: nil, queue: .main) { note in
@@ -327,7 +363,9 @@ final class VoiceDriver {
             })
         }
         on(AVAudioSession.interruptionNotification) { [weak self] raw in
-            self?.post(raw == AVAudioSession.InterruptionType.ended.rawValue ? .interruptionEnded : .interrupted)
+            guard let self else { return }
+            guard raw == AVAudioSession.InterruptionType.ended.rawValue else { return self.post(.interrupted) }
+            if !self.pausedByHand { self.post(.interruptionEnded) }
         }
         on(AVAudioSession.routeChangeNotification) { [weak self] raw in
             // Headphones taken out: stop rather than carry on out loud.
@@ -341,7 +379,10 @@ final class VoiceDriver {
         }
         on(AVAudioSession.mediaServicesWereResetNotification) { [weak self] _ in self?.post(.interrupted) }
         on(UIApplication.didEnterBackgroundNotification) { [weak self] _ in self?.post(.background) }
-        on(UIApplication.willEnterForegroundNotification) { [weak self] _ in self?.post(.foreground) }
+        on(UIApplication.willEnterForegroundNotification) { [weak self] _ in
+            guard let self, !self.pausedByHand else { return }
+            self.post(.foreground)
+        }
 
         let monitor = NWPathMonitor()
         monitor.pathUpdateHandler = { [weak self] path in
@@ -363,6 +404,7 @@ final class VoiceDriver {
     }
 
     private func unwatch() {
+        if !watchers.isEmpty { controls(false) }
         watchers.forEach(NotificationCenter.default.removeObserver)
         watchers = []
         path?.cancel()
