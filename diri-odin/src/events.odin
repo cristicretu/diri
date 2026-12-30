@@ -40,6 +40,8 @@ Event_Source_Kind :: enum {
 	Command,
 	WhatsApp,
 	iMessage,
+	Telegram,
+	Obsidian,
 }
 
 Event_Trust :: enum {
@@ -244,6 +246,8 @@ event_source_kind_str :: proc(k: Event_Source_Kind) -> string {
 	case .Command:  return "command"
 	case .WhatsApp: return "whatsapp"
 	case .iMessage: return "imessage"
+	case .Telegram: return "telegram"
+	case .Obsidian: return "obsidian"
 	}
 	return "webhook"
 }
@@ -261,6 +265,8 @@ event_source_kind_label :: proc(k: Event_Source_Kind) -> string {
 	case .Command:  return "Command"
 	case .WhatsApp: return "WhatsApp"
 	case .iMessage: return "iMessage"
+	case .Telegram: return "Telegram"
+	case .Obsidian: return "Obsidian"
 	}
 	return "Webhook"
 }
@@ -279,6 +285,8 @@ event_source_kind_from_str :: proc(s: string) -> (Event_Source_Kind, bool) {
 	case "command":  return .Command, true
 	case "whatsapp": return .WhatsApp, true
 	case "imessage": return .iMessage, true
+	case "telegram": return .Telegram, true
+	case "obsidian": return .Obsidian, true
 	}
 	return .Webhook, false
 }
@@ -1146,6 +1154,46 @@ events_build_state_payload_json :: proc(eng: ^Event_Engine, sb: ^strings.Builder
 					lerr = "Add iMessage in Settings > MCP servers"
 				}
 			}
+		} else if s.kind == .Telegram {
+			if active_ref {
+				if tg_id, ok := telegram_find_paired_server_id(); ok {
+					if up := mcpx_up_find(tg_id); up != nil {
+						ust, uerr, _ := mcpx_up_status(up)
+						switch ust {
+						case .Ready:      st = "live"
+						case .Connecting: st = "connecting"
+						case .Failed:     st = "error"; lerr = uerr
+						case .Sign_In:    st = "error"; lerr = "Sign in to Telegram in Settings > MCP servers"
+						case .Idle:       st = "connecting"
+						}
+					} else {
+						st = "connecting"
+					}
+				} else {
+					st = "error"
+					lerr = "Sign in to Telegram in Settings > MCP servers"
+				}
+			}
+		} else if s.kind == .Obsidian {
+			if active_ref {
+				if obs_id, ok := obsidian_find_configured_server_id(); ok {
+					if up := mcpx_up_find(obs_id); up != nil {
+						ust, uerr, _ := mcpx_up_status(up)
+						switch ust {
+						case .Ready:      st = "live"
+						case .Connecting: st = "connecting"
+						case .Failed:     st = "error"; lerr = uerr
+						case .Sign_In:    st = "error"; lerr = "Choose an Obsidian vault folder in Settings > MCP servers"
+						case .Idle:       st = "connecting"
+						}
+					} else {
+						st = "connecting"
+					}
+				} else {
+					st = "error"
+					lerr = "Choose an Obsidian vault folder in Settings > MCP servers"
+				}
+			}
 		} else if event_source_is_webhook_kind(s.kind) {
 			if eng.webhook_running && active_ref {
 				st = "live"
@@ -1470,6 +1518,46 @@ events_normalize_payload :: proc(
 		ev.thread_key = len(im_server) > 0 ? fmt.aprintf("imessage:%s:%s", im_server, chat_id, allocator = allocator) : fmt.aprintf("imessage:%s", chat_id, allocator = allocator)
 		ev.reply_target = strings.clone(chat_id, allocator)
 		ev.reply_ref = strings.clone(msg_id, allocator)
+
+	case .Telegram:
+		etype := has_json ? json_path_str(root, "event_type", "message.dm") : "message.dm"
+		chat_id := has_json ? json_path_str(root, "chat_id", "") : ""
+		chat_name := has_json ? json_path_str(root, "chat_name", chat_id) : ""
+		sender := has_json ? json_path_str(root, "sender_name", json_path_str(root, "sender_id", "")) : ""
+		text := has_json ? json_path_str(root, "text", "") : ""
+		msg_id := has_json ? json_path_str(root, "message_id", "") : ""
+		tg_server := events_header_lookup(headers_flat, "x-diri-telegram-server")
+		if len(tg_server) == 0 && has_json {
+			tg_server = json_path_str(root, "server_id", "")
+		}
+
+		ev.event_type = strings.clone(etype, allocator)
+		ev.channel = strings.clone(chat_id, allocator)
+		ev.sender = strings.clone(sender, allocator)
+		ev.text = strings.clone(text, allocator)
+		ev.title = strings.clone(len(chat_name) > 0 ? chat_name : "Telegram", allocator)
+		ev.identifier = strings.clone(msg_id, allocator)
+		ev.thread_key = len(tg_server) > 0 ? fmt.aprintf("telegram:%s:%s", tg_server, chat_id, allocator = allocator) : fmt.aprintf("telegram:%s", chat_id, allocator = allocator)
+		ev.reply_target = strings.clone(chat_id, allocator)
+		ev.reply_ref = strings.clone(msg_id, allocator)
+
+	case .Obsidian:
+		etype := has_json ? json_path_str(root, "event_type", "note.modified") : "note.modified"
+		note_path := has_json ? json_path_str(root, "path", "") : ""
+		title := has_json ? json_path_str(root, "title", note_path) : ""
+		vault := has_json ? json_path_str(root, "vault", "") : ""
+		snippet := has_json ? json_path_str(root, "snippet", "") : ""
+		obs_server := events_header_lookup(headers_flat, "x-diri-obsidian-server")
+		if len(obs_server) == 0 && has_json {
+			obs_server = json_path_str(root, "server_id", "")
+		}
+
+		ev.event_type = strings.clone(etype, allocator)
+		ev.channel = strings.clone(vault, allocator)
+		ev.title = strings.clone(len(title) > 0 ? title : (len(note_path) > 0 ? note_path : "Obsidian"), allocator)
+		ev.text = strings.clone(snippet, allocator)
+		ev.identifier = strings.clone(note_path, allocator)
+		ev.thread_key = len(obs_server) > 0 ? fmt.aprintf("obsidian:%s:%s", obs_server, note_path, allocator = allocator) : fmt.aprintf("obsidian:%s", note_path, allocator = allocator)
 
 	case .Slack:
 		// Socket Mode delivers {"event": {...}, ...} or inner event directly
@@ -1815,11 +1903,14 @@ events_format_thread_title :: proc(ev: ^Normalized_Event, allocator := context.a
 		sub = len(ev.title) > 0 ? ev.title : ev.event_type
 	case .Webhook, .Folder, .Git, .Command:
 		sub = len(ev.title) > 0 ? ev.title : ev.event_type
-	case .WhatsApp, .iMessage:
+	case .WhatsApp, .iMessage, .Telegram:
 		who := len(ev.title) > 0 ? ev.title : ev.sender
 		snip := strings.trim_space(ev.text)
 		if len(snip) > 40 do snip = snip[:40]
 		sub = len(snip) > 0 && len(who) > 0 ? fmt.tprintf("%s · %s", who, snip) : (len(who) > 0 ? who : ev.event_type)
+	case .Obsidian:
+		note := len(ev.title) > 0 ? ev.title : ev.identifier
+		sub = len(note) > 0 ? fmt.tprintf("%s (%s)", note, ev.event_type) : ev.event_type
 	}
 	if len(sub) == 0 do sub = ev.event_type
 	if len(sub) > 56 {
@@ -2523,6 +2614,8 @@ events_sync_lazy_transports :: proc(eng: ^Event_Engine, tick := false) {
 	need_slack := false
 	need_whatsapp := false
 	need_imessage := false
+	need_telegram := false
+	need_obsidian := false
 	slack_src_idx := -1
 
 	for &s, i in eng.config.sources {
@@ -2535,6 +2628,10 @@ events_sync_lazy_transports :: proc(eng: ^Event_Engine, tick := false) {
 			need_whatsapp = true
 		} else if s.kind == .iMessage {
 			need_imessage = true
+		} else if s.kind == .Telegram {
+			need_telegram = true
+		} else if s.kind == .Obsidian {
+			need_obsidian = true
 		} else if s.kind == .Slack {
 			app_t := events_expand_env(s.app_token, context.temp_allocator)
 			if len(app_t) > 0 {
@@ -2616,6 +2713,41 @@ events_sync_lazy_transports :: proc(eng: ^Event_Engine, tick := false) {
 			if mcpx_up_imessage_emit_events(up) do mcpx_up_reset(up)
 		}
 	}
+
+	telegram_set_events_listening(need_telegram)
+	for tg_id in telegram_list_paired_server_ids() {
+		up := mcpx_up_for(tg_id)
+		ust, _, _ := mcpx_up_status(up)
+		running, emit_events := mcpx_up_stdio_emit_events(up)
+		if need_telegram {
+			if ust == .Idle {
+				mcpx_check_async(tg_id)
+			} else if running && emit_events != need_telegram {
+				mcpx_up_reset(up)
+				mcpx_check_async(tg_id)
+			}
+		} else if running && emit_events {
+			mcpx_up_reset(up)
+		}
+	}
+
+	obsidian_set_events_listening(need_obsidian)
+	for obs_id in obsidian_list_configured_server_ids() {
+		up := need_obsidian ? mcpx_up_for(obs_id) : mcpx_up_find(obs_id)
+		if up == nil do continue
+		ust, _, _ := mcpx_up_status(up)
+		emit, busy := mcpx_up_emit_events(up)
+		if need_obsidian {
+			if ust == .Ready && !emit && !busy {
+				mcpx_up_reset(up)
+				mcpx_check_async(obs_id)
+			} else if ust == .Idle {
+				mcpx_check_async(obs_id)
+			}
+		} else if ust == .Ready && emit && !busy {
+			mcpx_up_reset(up)
+		}
+	}
 }
 
 // Routes an incoming live message notification from `diri-imessage` into enabled iMessage sources,
@@ -2647,6 +2779,72 @@ events_ingest_imessage_json :: proc(d: ^Daemon, server_id, raw_json: string) {
 	if len(src_name) == 0 do return
 	headers_flat := len(server_id) > 0 ? fmt.tprintf("x-diri-imessage-server:%s\n", server_id) : ""
 	ev := events_normalize_payload(.iMessage, src_name, headers_flat, raw_json, events_now_ms(eng), context.allocator)
+	_ = events_ingest_normalized(d, &ev)
+	normalized_event_destroy(&ev)
+}
+
+// Routes an incoming live message notification from `diri-telegram` into enabled Telegram sources,
+// preserving the originating MCP server ID so replies go out through the same account.
+events_ingest_telegram_json :: proc(d: ^Daemon, server_id, raw_json: string) {
+	eng := &d.events
+	slug, srv_name, _ := telegram_server_meta(server_id)
+	src_name := ""
+	if len(server_id) > 0 {
+		for &s in eng.config.sources {
+			if !s.enabled || s.kind != .Telegram || !events_source_has_enabled_route(&eng.config, s.name) do continue
+			match_target := len(s.api_url) > 0 ? s.api_url : s.name
+			if match_target == server_id ||
+			   (len(slug) > 0 && strings.equal_fold(match_target, slug)) ||
+			   (len(srv_name) > 0 && strings.equal_fold(match_target, srv_name)) {
+				src_name = strings.clone(s.name, context.temp_allocator)
+				break
+			}
+		}
+	}
+	if len(src_name) == 0 {
+		for &s in eng.config.sources {
+			if s.enabled && s.kind == .Telegram && len(s.api_url) == 0 && events_source_has_enabled_route(&eng.config, s.name) {
+				src_name = strings.clone(s.name, context.temp_allocator)
+				break
+			}
+		}
+	}
+	if len(src_name) == 0 do return
+	headers_flat := len(server_id) > 0 ? fmt.tprintf("x-diri-telegram-server:%s\n", server_id) : ""
+	ev := events_normalize_payload(.Telegram, src_name, headers_flat, raw_json, events_now_ms(eng), context.allocator)
+	_ = events_ingest_normalized(d, &ev)
+	normalized_event_destroy(&ev)
+}
+
+// Routes an incoming live vault change notification from `diri-obsidian` into enabled Obsidian
+// sources, preserving the originating MCP server ID in `thread_key`.
+events_ingest_obsidian_json :: proc(d: ^Daemon, server_id, raw_json: string) {
+	eng := &d.events
+	slug, srv_name, _ := obsidian_server_meta(server_id)
+	src_name := ""
+	if len(server_id) > 0 {
+		for &s in eng.config.sources {
+			if !s.enabled || s.kind != .Obsidian || !events_source_has_enabled_route(&eng.config, s.name) do continue
+			match_target := len(s.api_url) > 0 ? s.api_url : s.name
+			if match_target == server_id ||
+			   (len(slug) > 0 && strings.equal_fold(match_target, slug)) ||
+			   (len(srv_name) > 0 && strings.equal_fold(match_target, srv_name)) {
+				src_name = strings.clone(s.name, context.temp_allocator)
+				break
+			}
+		}
+	}
+	if len(src_name) == 0 {
+		for &s in eng.config.sources {
+			if s.enabled && s.kind == .Obsidian && len(s.api_url) == 0 && events_source_has_enabled_route(&eng.config, s.name) {
+				src_name = strings.clone(s.name, context.temp_allocator)
+				break
+			}
+		}
+	}
+	if len(src_name) == 0 do return
+	headers_flat := len(server_id) > 0 ? fmt.tprintf("x-diri-obsidian-server:%s\n", server_id) : ""
+	ev := events_normalize_payload(.Obsidian, src_name, headers_flat, raw_json, events_now_ms(eng), context.allocator)
 	_ = events_ingest_normalized(d, &ev)
 	normalized_event_destroy(&ev)
 }
@@ -2858,6 +3056,22 @@ events_build_outbound :: proc(
 		json_write_str(&body_sb, text)
 		strings.write_string(&body_sb, "}}")
 
+	case .Telegram_Reply:
+		hint := src != nil ? src.api_url : source_name
+		tg_id, ok_tg, tg_err := telegram_resolve_server_id(hint)
+		if !ok_tg do return "", "", tg_err, ""
+		url = "telegram"
+		extra = tg_id
+		strings.write_string(&body_sb, `{"name":"send_message","arguments":{"recipient":`)
+		json_write_str(&body_sb, channel_or_url)
+		strings.write_string(&body_sb, `,"text":`)
+		json_write_str(&body_sb, text)
+		if len(thread_ts_or_ref) > 0 {
+			strings.write_string(&body_sb, `,"reply_to_message_id":`)
+			json_write_str(&body_sb, thread_ts_or_ref)
+		}
+		strings.write_string(&body_sb, "}}")
+
 	case .Github_Comment:
 		url = channel_or_url
 		if !strings.has_prefix(url, "http") && strings.contains(thread_ts_or_ref, "#") {
@@ -2920,6 +3134,8 @@ events_execute_outbound_reply :: proc(
 			msg = len(extra) > 0 ? extra : "WhatsApp is not signed in. Open Settings > MCP servers to pair."
 		} else if action_kind == .Imessage_Reply {
 			msg = len(extra) > 0 ? extra : "Add iMessage in Settings > MCP servers first."
+		} else if action_kind == .Telegram_Reply {
+			msg = len(extra) > 0 ? extra : "Telegram is not signed in. Open Settings > MCP servers to pair."
 		}
 		return false, -1, strings.clone(msg, allocator)
 	}
@@ -2938,6 +3154,14 @@ events_execute_outbound_reply :: proc(
 		im_ok, im_msg := imessage_mcp_reply_ok(resp, allocator)
 		if !im_ok do return false, 502, im_msg
 		return true, 200, im_msg
+	}
+	if action_kind == .Telegram_Reply {
+		resp, merr, detail := mcpx_up_request(mcpx_up_for(extra), "tools/call", body)
+		defer delete(resp, runtime.heap_allocator())
+		if merr != .None do return false, -1, strings.clone(len(detail) > 0 ? detail : "Telegram reply failed.", allocator)
+		tg_ok, tg_msg := telegram_mcp_reply_ok(resp, allocator)
+		if !tg_ok do return false, 502, tg_msg
+		return true, 200, tg_msg
 	}
 	if d.events.mock_http_post != nil {
 		st, r := d.events.mock_http_post(url, auth, extra, body)
@@ -2991,6 +3215,18 @@ events_request_reply :: proc(
 				}
 			}
 		}
+		// Preserve the originating Telegram MCP server identity recorded in thread_key ("telegram:<server_id>:<chat_id>").
+		if action_kind == .Telegram_Reply && strings.has_prefix(th.event_thread_key, "telegram:") {
+			rest := th.event_thread_key[len("telegram:"):]
+			if colon := strings.index_byte(rest, ':'); colon > 0 {
+				orig_srv := rest[:colon]
+				if len(source_name) == 0 {
+					eff_source = orig_srv
+				} else if sidx := events_find_source_by_name(&eng.config, source_name); sidx >= 0 && eng.config.sources[sidx].kind == .Telegram && len(eng.config.sources[sidx].api_url) == 0 {
+					eff_source = orig_srv
+				}
+			}
+		}
 		if len(th.event_route_id) > 0 {
 			if ridx := events_find_route_by_id(&eng.config, th.event_route_id); ridx >= 0 {
 				policy = eng.config.routes[ridx].approval_policy
@@ -3001,11 +3237,38 @@ events_request_reply :: proc(
 	eff_label := target_label
 	if action_kind == .Imessage_Reply {
 		eff_label = fmt.tprintf("Reply via iMessage to %s", channel_or_url)
+	} else if action_kind == .Telegram_Reply {
+		// Always build the approval card label from the real destination (and resolved account),
+		// never letting an agent-supplied target_label hide the actual chat_id.
+		tg_acct_label := ""
+		tg_hint := eff_source
+		if sidx := events_find_source_by_name(&eng.config, eff_source); sidx >= 0 {
+			tg_hint = eng.config.sources[sidx].api_url
+		}
+		if tg_id, ok_tg, _ := telegram_resolve_server_id(tg_hint); ok_tg {
+			if _, srv_name, ok_m := telegram_server_meta(tg_id); ok_m && len(srv_name) > 0 {
+				tg_acct_label = srv_name
+			} else {
+				tg_acct_label = tg_id
+			}
+		} else if len(tg_hint) > 0 {
+			if _, srv_name, ok_m := telegram_server_meta(tg_hint); ok_m && len(srv_name) > 0 {
+				tg_acct_label = srv_name
+			} else {
+				tg_acct_label = tg_hint
+			}
+		}
+		if len(tg_acct_label) > 0 {
+			eff_label = fmt.tprintf("Reply on Telegram to %s (%s)", channel_or_url, tg_acct_label)
+		} else {
+			eff_label = fmt.tprintf("Reply on Telegram to %s", channel_or_url)
+		}
 	} else if len(eff_label) == 0 {
 		switch action_kind {
 		case .Slack_Reply:    eff_label = fmt.tprintf("Reply to Slack %s", channel_or_url)
 		case .Whatsapp_Reply: eff_label = fmt.tprintf("Reply on WhatsApp to %s", channel_or_url)
 		case .Imessage_Reply: eff_label = fmt.tprintf("Reply via iMessage to %s", channel_or_url)
+		case .Telegram_Reply: eff_label = fmt.tprintf("Reply on Telegram to %s", channel_or_url)
 		case .Github_Comment: eff_label = fmt.tprintf("Comment on GitHub %s", len(thread_ts_or_ref) > 0 ? thread_ts_or_ref : channel_or_url)
 		case .Linear_Comment: eff_label = fmt.tprintf("Comment on Linear %s", thread_ts_or_ref)
 		case .Webhook_Post:   eff_label = fmt.tprintf("POST to %s", len(eff_source) > 0 ? eff_source : channel_or_url)
@@ -3187,6 +3450,10 @@ events_emit_synthetic_test :: proc(d: ^Daemon, provider_str: string, source_over
 		raw = `{"event_type":"message.dm","chat_jid":"15551234567@s.whatsapp.net","chat_name":"Alex Rivera","sender_jid":"15551234567@s.whatsapp.net","sender_name":"Alex Rivera","message_id":"WA-TEST-1","text":"Hey! Are we still meeting at 7?"}`
 	case .iMessage:
 		raw = `{"event_type":"message.dm","chat_id":"iMessage;-;+15551234567","chat_name":"Alex Rivera","sender_id":"+15551234567","sender_name":"Alex Rivera","message_id":"IM-TEST-1","text":"Hey! Are we still meeting at 7?"}`
+	case .Telegram:
+		raw = `{"event_type":"message.dm","chat_id":"123456789","chat_name":"Alex Rivera","sender_id":"123456789","sender_name":"Alex Rivera","message_id":"42","text":"Hey! Are we still meeting at 7?"}`
+	case .Obsidian:
+		raw = `{"event_type":"note.modified","path":"Projects/Roadmap.md","title":"Roadmap","vault":"Notes","tags":["planning"],"snippet":"Updated Q4 milestones and action items."}`
 	}
 
 	ev := events_normalize_payload(kind, src_name, hdrs, raw, events_now_ms(&d.events), context.allocator)

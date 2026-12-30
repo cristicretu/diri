@@ -203,5 +203,15 @@ modernc.org/sqlite (https://gitlab.com/cznic/sqlite)
 Licensed under the BSD 3-Clause License. The full text is in
 docs/third-party/modernc-sqlite-BSD-3-Clause.txt.
 
-Used by `diri-odin/whatsapp/` and `diri-odin/imessage/` for local-only SQLite
-access without requiring CGo.
+Used by `diri-odin/whatsapp/`, `diri-odin/imessage/`, and `diri-odin/telegram/`
+for local-only SQLite access, FTS5 message caching, and session storage without
+requiring CGo.
+
+gotd/td (https://github.com/gotd/td)
+------------------------------------
+Licensed under the MIT License. Copyright (c) 2020 Aleksandr Razumov. The full
+text is in docs/third-party/gotd-td-MIT.txt.
+
+Diri Odin's local Telegram MTProto MCP helper (`diri-odin/telegram/`, bundled
+as `diri-telegram`) imports `github.com/gotd/td` unmodified to speak Telegram's
+MTProto client protocol directly from the user's machine.

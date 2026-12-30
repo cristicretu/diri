@@ -502,7 +502,7 @@ final class AgentTurn: TurnView {
     var passageMenu: ((_ source: String, _ copy: String) -> UIMenu?)?
     var mediaContext: (sessionID: String, client: DiriClient?) = ("", nil)
 
-    private let mark = UIImageView(), head = UILabel(), chevron = UIImageView(), headButton = OdinButton()
+    private let mark = UIImageView(), head = UILabel(), time = UILabel(), chevron = UIImageView(), headButton = OdinButton()
     /// What the open menu is about.
     private(set) var held = CGRect.zero
     private let steps = StepsView()
@@ -514,12 +514,19 @@ final class AgentTurn: TurnView {
     private var message: ChatMessage?
     private var clock: Timer?
     private var activity: String?
+    /// It asked something and stands still until it is answered.
+    private var waits = false
     private var agent = ""
+    private var model: String?
     private var started: Double?
 
     override init(frame: CGRect) {
         super.init(frame: frame)
         head.lineBreakMode = .byTruncatingTail
+        head.font = Odin.font(13)
+        head.textColor = Odin.Ink.secondary
+        time.font = .monospacedDigitSystemFont(ofSize: 13 * Odin.scale, weight: .regular)
+        time.textColor = Odin.Ink.muted
         chevron.contentMode = .center
         chevron.tintColor = Odin.Ink.muted
         chevron.image = OdinIcon.chevronRight.image(11)
@@ -529,7 +536,7 @@ final class AgentTurn: TurnView {
         headButton.onTap = { [weak self] in self?.toggle() }
         steps.clipsToBounds = true
         steps.onSelect = { [weak self] step in self?.onSelectStep(step) }
-        for view in [mark, head, chevron, steps, headButton] as [UIView] { addSubview(view) }
+        for view in [mark, head, time, chevron, steps, headButton] as [UIView] { addSubview(view) }
         // Holding is for this; a double tap selects words.
         addInteraction(UIContextMenuInteraction(delegate: self))
     }
@@ -593,12 +600,14 @@ final class AgentTurn: TurnView {
         message = entry.message
         let running = live && entry.message.isStreaming
         activity = running ? session?.activity : nil
+        waits = running && session?.attention == .needsInput
         started = entry.message.startedAt
         if let session {
             let image = session.mark(15)
             agent = session.effectiveKind.displayName.capitalized
+            model = entry.message.model.map { ModelTitle($0, id: "", provider: session.effectiveKind.id).text }
             mark.image = image.image
-            mark.tintColor = image.tint
+            mark.tintColor = waits ? Odin.Ink.asks : image.tint
         }
         self.open = open
         steps.set(entry.message.steps ?? [], live: running, shown: open || folding)
@@ -678,24 +687,19 @@ final class AgentTurn: TurnView {
     private func describe() {
         guard let message else { return }
         let count = message.steps?.count ?? 0
-        let words: String, meta: String?
+        let words: String, passed: String?
         if activity != nil || (message.isStreaming && clockRuns) {
-            words = activity ?? (message.text.isEmpty ? "Working" : "Writing")
-            meta = started.map { SidebarOutline.worked(Date().timeIntervalSince1970 - $0 / 1000) }
+            words = waits ? "Waiting for you" : activity ?? (message.text.isEmpty ? "Working" : "Writing")
+            passed = started.map { SidebarOutline.worked(Date().timeIntervalSince1970 - $0 / 1000) }
         } else {
-            words = message.workedSeconds.map { "Worked for \(SidebarOutline.worked($0))" } ?? (count > 0 ? "Worked" : message.model ?? agent)
-            meta = count == 0 ? nil : count == 1 ? "1 step" : "\(count) steps"
+            words = message.workedSeconds.map { "Worked for \(SidebarOutline.worked($0))" } ?? (count > 0 ? "Worked" : model ?? agent)
+            passed = nil
         }
-        let line = NSMutableAttributedString(string: words, attributes: [.font: Odin.font(13), .foregroundColor: Odin.Ink.secondary])
-        if let meta {
-            line.append(NSAttributedString(string: "  ·  " + meta, attributes: [
-                .font: UIFont.monospacedDigitSystemFont(ofSize: 13 * Odin.scale, weight: .regular), .foregroundColor: Odin.Ink.muted.withAlphaComponent(0.85),
-            ]))
-        }
-        if head.attributedText != line { head.attributedText = line }
+        if head.text != words { head.text = words }
+        if time.text != passed { time.text = passed }
         chevron.isHidden = count == 0
         headButton.accessibilityTraits = count > 0 ? .button : .staticText
-        headButton.accessibilityLabel = line.string
+        headButton.accessibilityLabel = [words, passed, count == 0 ? nil : count == 1 ? "1 step" : "\(count) steps"].compactMap(\.self).joined(separator: ", ")
         headButton.accessibilityValue = count > 0 ? (open ? "Open" : "Closed") : nil
         setNeedsLayout()
     }
@@ -771,7 +775,10 @@ final class AgentTurn: TurnView {
         let width = bounds.width, bar = Odin.pt(AgentTurn.bar), indent = Odin.pt(22)
         mark.bounds.size = mark.image?.size ?? .zero
         mark.center = CGPoint(x: mark.bounds.width / 2, y: bar / 2)
-        let room = width - indent - (chevron.isHidden ? 0 : Odin.pt(18))
+        // The time stands at the line's end, so it does not push the words as it counts.
+        let clock = time.text == nil ? 0 : ceil(time.intrinsicContentSize.width)
+        time.frame = CGRect(x: width - clock, y: 0, width: clock, height: bar)
+        let room = width - indent - (chevron.isHidden ? 0 : Odin.pt(18)) - (clock > 0 ? clock + Odin.pt(10) : 0)
         let size = head.sizeThatFits(CGSize(width: room, height: bar))
         head.frame = CGRect(x: indent, y: 0, width: min(size.width, room), height: bar)
         chevron.bounds.size = chevron.image?.size ?? .zero

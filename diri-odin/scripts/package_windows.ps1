@@ -59,6 +59,20 @@ if ($Step -ne "assemble") {
             go build -trimpath -ldflags="-s -w" -o "$payload\whatsapp\diri-whatsapp.exe" .
             if ($LASTEXITCODE) { throw "diri-whatsapp build failed ($LASTEXITCODE)" }
         } finally { Pop-Location }
+        New-Item -ItemType Directory -Force "$payload\telegram" | Out-Null
+        Push-Location telegram
+        try {
+            $env:CGO_ENABLED = "0"
+            go build -trimpath -ldflags="-s -w" -o "$payload\telegram\diri-telegram.exe" .
+            if ($LASTEXITCODE) { throw "diri-telegram build failed ($LASTEXITCODE)" }
+        } finally { Pop-Location }
+        New-Item -ItemType Directory -Force "$payload\obsidian" | Out-Null
+        Push-Location obsidian
+        try {
+            $env:CGO_ENABLED = "0"
+            go build -trimpath -ldflags="-s -w" -o "$payload\obsidian\diri-obsidian.exe" .
+            if ($LASTEXITCODE) { throw "diri-obsidian build failed ($LASTEXITCODE)" }
+        } finally { Pop-Location }
     }
     Copy-Item ..\LICENSE, ..\NOTICE "$payload\licenses\"
     Copy-Item ..\docs\third-party\*.txt "$payload\licenses\"

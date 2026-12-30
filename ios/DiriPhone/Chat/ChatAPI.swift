@@ -573,8 +573,32 @@ extension DiriClient {
             ["claude": "claude-code", "openai": "codex", "acp": "claude-code"][provider] ?? provider
         }
 
+        var title: ModelTitle { ModelTitle(label, id: id, provider: provider) }
+
+        /// The levels it can run at, or none when there is nothing to choose.
+        /// The Mac writes its own default as an empty string.
+        var levels: [String] {
+            guard let efforts, efforts.count > 1 else { return [] }
+            return efforts.map { $0.isEmpty ? "default" : $0 }
+        }
+
+        /// The level a chat runs it at, when the chat says `effort`: one that
+        /// says none, or "default", runs at the model's own.
+        func level(_ effort: String?) -> String? {
+            let said = effort.flatMap { $0.isEmpty || $0 == "default" ? nil : $0 } ?? defaultEffort ?? "default"
+            return levels.contains(said) ? said : nil
+        }
+
+        /// What stands beside its name: the level, and a speed other than the standard one.
+        static func said(_ effort: String?, _ speed: String?, of model: Model?) -> [String] {
+            let level = model.map { $0.level(effort) } ?? effort.flatMap { $0.isEmpty || $0 == "default" ? nil : $0 }
+            let fast = speed.flatMap { ["", "default", "unset"].contains($0) ? nil : $0 }
+            return [level.map(effortLabel), fast.map { id in model?.tiers?.first { $0.id == id }?.name ?? id.capitalized }].compactMap(\.self)
+        }
+
         static func effortLabel(_ raw: String) -> String {
             switch raw {
+            case "none": "Off"
             case "minimal": "Minimal"
             case "low": "Low"
             case "medium": "Medium"
@@ -583,7 +607,7 @@ extension DiriClient {
             case "max": "Max"
             case "ultra": "Ultra"
             case "persistent": "Persistent"
-            case "default": "Default"
+            case "default", "": "Default"
             default: raw.capitalized
             }
         }

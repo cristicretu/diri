@@ -429,7 +429,7 @@ final class VoiceDriver {
     // MARK: - On screen
 
     private func agentName(_ session: SessionRecord?) -> String {
-        session?.model?.label ?? session?.effectiveKind.displayName ?? "the agent"
+        session?.modelTitle?.text ?? session?.effectiveKind.displayName ?? "the agent"
     }
 
     /// One plain line for what voice mode is doing.

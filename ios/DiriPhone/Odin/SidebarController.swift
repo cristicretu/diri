@@ -264,13 +264,13 @@ final class SidebarController: UIViewController, UICollectionViewDelegate {
                 row.tileView.alpha = 0.45
             } else {
                 if let mark = face.mark, let tint = face.tint { row.lead(mark, tint) }
-                if entry.snoozed { row.icon.alpha = 0.55 }
+                // Bright while its agent works or has something to say.
+                if !face.chosen, !entry.news, entry.trailing != .working { row.icon.alpha = 0.5 }
             }
             row.title.text = face.title
             row.title.textColor = face.chosen || entry.news ? Odin.Ink.text : (entry.settled || entry.snoozed) ? Odin.Ink.muted : Odin.Ink.secondary
-            row.trailing(entry.trailing)
+            row.trailing(entry.trailing, dated: entry.settled || entry.snoozed)
             row.selected = face.chosen
-            row.faded = entry.trailing == .working && !face.chosen
             row.accessibilityIdentifier = "session-row-" + entry.id
         case let .more(_, hidden):
             row.title.text = hidden > 0 ? "Show \(hidden) more" : "Show less"
@@ -605,7 +605,7 @@ final class SidebarRowView: UIView {
     private let label = UILabel()
     private let dot = UIView()
     private let loader = LoaderView()
-    private let arrow = UIImageView()
+    private let arrow = UIImageView(), signal = UIImageView()
     /// Only the New row has these.
     private var filterButton: OdinButton?
     private var schedulesButton: OdinButton?
@@ -619,7 +619,6 @@ final class SidebarRowView: UIView {
     var selected = false { didSet { paint() } }
     var pressed = false { didSet { paint() } }
     var hovered = false { didSet { if hovered != oldValue { paint() } } }
-    var faded = false
     private var summary = false
 
     override init(frame: CGRect) {
@@ -627,7 +626,7 @@ final class SidebarRowView: UIView {
         elbow.fillColor = nil
         elbow.lineWidth = 1
         layer.addSublayer(elbow)
-        for view in [capsule, icon, tileView, title, label, dot, loader, arrow] as [UIView] { addSubview(view) }
+        for view in [capsule, icon, tileView, title, label, dot, loader, signal, arrow] as [UIView] { addSubview(view) }
         icon.contentMode = .center
         arrow.contentMode = .center
         title.lineBreakMode = .byTruncatingTail
@@ -642,8 +641,7 @@ final class SidebarRowView: UIView {
         shelf = false
         summary = false
         selected = false
-        faded = false
-        for view in [icon, tileView, label, dot, loader, arrow] as [UIView] { view.isHidden = true; view.alpha = 1 }
+        for view in [icon, tileView, label, dot, loader, signal, arrow] as [UIView] { view.isHidden = true; view.alpha = 1 }
         if !keepsFilter {
             filterButton?.removeFromSuperview()
             filterButton = nil
@@ -759,13 +757,48 @@ final class SidebarRowView: UIView {
         accessibilityIdentifier = nil
     }
 
-    func trailing(_ value: SidebarOutline.Row.Trailing) {
+    private func mark(_ image: UIImage, _ tint: UIColor) {
+        signal.isHidden = false
+        signal.image = image
+        signal.tintColor = tint
+    }
+
+    /// The marks of `row_marks.odin`: they differ in shape, not only in colour.
+    private static var bubble: UIImage {
+        drawn("row-bubble") { cg in
+            cg.addPath(CGPath(roundedRect: CGRect(x: -7, y: -6, width: 14, height: 10), cornerWidth: 3.4, cornerHeight: 3.4, transform: nil))
+            cg.fillPath()
+            cg.addLines(between: [CGPoint(x: -4, y: 3), CGPoint(x: -0.4, y: 3), CGPoint(x: -4, y: 6.6)])
+            cg.fillPath()
+        }
+    }
+
+    private static var alert: UIImage {
+        drawn("row-alert") { cg in
+            cg.fillEllipse(in: CGRect(x: -6.5, y: -6.5, width: 13, height: 13))
+            cg.setBlendMode(.clear)
+            cg.addPath(CGPath(roundedRect: CGRect(x: -0.8, y: -3.6, width: 1.6, height: 4.6), cornerWidth: 0.8, cornerHeight: 0.8, transform: nil))
+            cg.addEllipse(in: CGRect(x: -0.9, y: 2, width: 1.8, height: 1.8))
+            cg.fillPath()
+        }
+    }
+
+    private static func drawn(_ key: String, _ draw: @escaping (CGContext) -> Void) -> UIImage {
+        let side = Odin.pt(16)
+        return IconCache.image("\(key)-\(side)") {
+            UIGraphicsImageRenderer(size: CGSize(width: side, height: side)).image { context in
+                context.cgContext.translateBy(x: side / 2, y: side / 2)
+                context.cgContext.scaleBy(x: side / 16, y: side / 16)
+                draw(context.cgContext)
+            }.withRenderingMode(.alwaysTemplate)
+        }
+    }
+
+    /// `dated` shows an age: when a snoozed chat comes back, or how long ago one was closed.
+    func trailing(_ value: SidebarOutline.Row.Trailing, dated: Bool = false) {
         switch value {
         case .needsYou:
-            label.isHidden = false
-            label.text = "Needs you"
-            label.font = Odin.font(12)
-            label.textColor = Odin.Ink.waiting
+            mark(Self.bubble, Odin.Ink.asks)
             accessibilityValue = "Needs you"
         case .working:
             loader.isHidden = false
@@ -775,11 +808,11 @@ final class SidebarRowView: UIView {
             dot.backgroundColor = Odin.Ink.running
             accessibilityValue = "Finished"
         case .failed:
-            dot.isHidden = false
-            dot.backgroundColor = Odin.Ink.failed
+            mark(Self.alert, Odin.Ink.failed)
             accessibilityValue = "Failed"
         case let .age(text):
-            label.isHidden = false
+            // An open chat's age is only spoken: the Mac's rows leave it out.
+            label.isHidden = !dated
             label.text = text
             label.textColor = Odin.Ink.muted.withAlphaComponent(0.8)
             accessibilityValue = text
@@ -829,8 +862,6 @@ final class SidebarRowView: UIView {
         capsule.layer.cornerCurve = .continuous
         let middle = top + height / 2
         let left = side + CGFloat(depth) * Odin.pt(14)
-        let alpha: CGFloat = faded ? 0.72 : 1
-        for view in [icon, title, label, loader] as [UIView] where faded { view.alpha = alpha }
 
         icon.bounds.size = icon.image?.size ?? .zero
         icon.center = CGPoint(x: left + Odin.pt(16), y: middle)
@@ -842,6 +873,8 @@ final class SidebarRowView: UIView {
         arrow.center = CGPoint(x: right - Odin.pt(15), y: middle)
         loader.bounds.size = loader.intrinsicContentSize
         loader.center = CGPoint(x: right - Odin.pt(18), y: middle)
+        signal.bounds.size = signal.image?.size ?? .zero
+        signal.center = loader.center
         let reach = Odin.pt(35)
         filterButton?.frame = CGRect(x: right - reach + Odin.pt(3), y: middle - reach / 2, width: reach, height: reach)
         historyButton?.frame = CGRect(x: right - reach + Odin.pt(3), y: middle - reach / 2, width: reach, height: reach)
@@ -853,13 +886,13 @@ final class SidebarRowView: UIView {
             let end = arrow.isHidden ? right - Odin.pt(13) : arrow.frame.minX - Odin.pt(9)
             label.frame.origin = CGPoint(x: end - label.bounds.width, y: middle - label.bounds.height / 2)
             limit = label.frame.minX - Odin.pt(8)
-        } else if !loader.isHidden || !dot.isHidden {
-            limit = right - Odin.pt(30)
+        } else if !loader.isHidden || !dot.isHidden || !signal.isHidden {
+            limit = right - Odin.pt(34)
         } else if !arrow.isHidden || filterButton != nil || historyButton != nil {
             limit = right - Odin.pt(32) - (schedulesButton == nil ? 0 : reach)
         }
         let start = shelf ? side + Odin.pt(12) : left + Odin.pt(32)
-        let dotSide = Odin.pt(summary ? 6 : 6.5)
+        let dotSide = Odin.pt(summary ? 6 : 7)
         dot.bounds.size = CGSize(width: dotSide, height: dotSide)
         dot.layer.cornerRadius = dotSide / 2
         dot.center = CGPoint(x: summary ? label.frame.minX - Odin.pt(9) : right - Odin.pt(18), y: middle)

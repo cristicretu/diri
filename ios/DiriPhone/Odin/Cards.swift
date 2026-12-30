@@ -1,8 +1,13 @@
 import UIKit
 
-/// What the agent is waiting for, docked on top of the composer.
+/// What the agent is waiting for, docked on top of the composer: the Mac's card
+/// (`ff_ask_card.odin`), without the numbers its keyboard picks by.
 @MainActor
 class CardView: UIView, Sized {
+    fileprivate static let radius: CGFloat = 22, side: CGFloat = 20, inset: CGFloat = 8
+    /// The composer's white in light, a step over the chat in dark.
+    fileprivate static let fill = Odin.Ink.field
+
     var onResize: () -> Void = {}
     /// What the screen has above the composer, for the card and the chat behind it.
     var room = CGFloat.greatestFiniteMagnitude { didSet { if room != oldValue { setNeedsLayout() } } }
@@ -10,8 +15,12 @@ class CardView: UIView, Sized {
 
     override init(frame: CGRect) {
         super.init(frame: frame)
-        box.backgroundColor = Odin.Ink.surface2
-        box.layer.cornerRadius = Odin.pt(12)
+        layer.shadowColor = UIColor.black.cgColor
+        layer.shadowOpacity = 0.08
+        layer.shadowRadius = 14
+        layer.shadowOffset = CGSize(width: 0, height: 4)
+        box.backgroundColor = Self.fill
+        box.layer.cornerRadius = Odin.pt(Self.radius)
         addSubview(box)
     }
 
@@ -30,6 +39,7 @@ class CardView: UIView, Sized {
     override func layoutSubviews() {
         super.layoutSubviews()
         box.frame = bounds
+        layer.shadowPath = UIBezierPath(roundedRect: bounds, cornerRadius: Odin.pt(Self.radius)).cgPath
         _ = arrange(bounds.width, apply: true)
     }
 
@@ -55,67 +65,85 @@ class CardView: UIView, Sized {
 }
 
 final class ApprovalCard: CardView {
-    private let title = UILabel(Odin.font(12, .medium), Odin.Ink.secondary), count = UILabel(Odin.font(12), Odin.Ink.muted)
-    private let command = UITextView(), reason = UILabel(Odin.font(12.5), Odin.Ink.muted, lines: 0)
+    private let title = UILabel(Odin.font(15.5, .medium), Odin.Ink.text, lines: 0), count = UILabel(Odin.font(12), Odin.Ink.muted)
+    /// What it runs, in a box with a prompt; anything else it is about, as plain words.
+    private let command = UITextView(), commandBox = BorderedView()
+    private let reason = UILabel(Odin.font(12.5), Odin.Ink.muted, lines: 0)
     private let previewPath = UILabel(Odin.mono(11.5), Odin.Ink.muted)
     private let previewBox = BorderedView()
     private let previewText = UITextView()
-    private let deny = CardView.pill("Deny", .plain), allow = CardView.pill("Allow once", .primary)
-    private var always: OdinButton?
+    private let choices: [OptionRow]
+    private let runs: Bool
     private let rawPreview: String?
 
     init(_ approval: ApprovalRequest, waiting: Int, onDecide: @escaping (ApprovalDecision) -> Void) {
-        self.rawPreview = approval.preview
+        let detail = approval.detail ?? ""
+        let runs = approval.title == "Run a command" && !detail.isEmpty
+        self.runs = runs
+        // A command's preview is the command again.
+        let preview = approval.preview.flatMap { $0.isEmpty || (runs && $0.hasPrefix(detail)) ? nil : $0 }
+        rawPreview = preview
+        // Odin sends the whole label, "Always allow pnpm test …".
+        let rule = approval.ruleLabel.map { $0.lowercased().hasPrefix("always") ? $0 : "Always allow \($0)" }
+        let offered: [(String, String, ApprovalDecision)] = [("allow", "Allow once", .allow)] + (rule.map { [("always", $0, .always)] } ?? []) + [("deny", "Deny", .deny)]
+        choices = offered.map { id, words, _ in
+            let row = OptionRow(words)
+            row.accessibilityIdentifier = id
+            return row
+        }
         super.init(frame: .zero)
         accessibilityIdentifier = "approval-card"
         title.text = approval.title
         count.text = waiting > 1 ? "1 of \(waiting)" : nil
-        command.text = approval.detail
-        command.isHidden = approval.detail?.isEmpty != false
-        command.font = Odin.mono(12.5)
-        command.textColor = Odin.Ink.text
+        command.isHidden = detail.isEmpty
+        commandBox.isHidden = !runs
         command.backgroundColor = .clear
         command.isEditable = false
         command.textContainerInset = .zero
         command.textContainer.lineFragmentPadding = 0
+        command.accessibilityLabel = detail
+        if runs {
+            let words = NSMutableAttributedString(string: "$ ", attributes: [.font: Odin.mono(12), .foregroundColor: Odin.Ink.muted])
+            words.append(NSAttributedString(string: detail, attributes: [.font: Odin.mono(12), .foregroundColor: Odin.Ink.text]))
+            command.attributedText = words
+        } else {
+            command.text = detail
+            command.font = Odin.font(13)
+            command.textColor = Odin.Ink.secondary
+        }
 
         let path = approval.previewPath?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let showPath = path.map { !$0.isEmpty && $0 != approval.detail } ?? false
+        let showPath = path.map { !$0.isEmpty && !detail.hasPrefix($0) } ?? false
         previewPath.text = showPath ? path : nil
         previewPath.isHidden = !showPath
         previewPath.lineBreakMode = .byTruncatingMiddle
 
-        let hasPreview = approval.preview?.isEmpty == false
-        previewBox.isHidden = !hasPreview
-        previewBox.backgroundColor = Odin.Ink.surface1
-        previewBox.layer.cornerRadius = Odin.pt(8)
+        for well in [commandBox, previewBox] {
+            well.backgroundColor = Self.well
+            well.layer.cornerRadius = Odin.pt(10)
+        }
+        previewBox.isHidden = preview == nil
         previewText.backgroundColor = .clear
         previewText.isEditable = false
-        previewText.textContainerInset = UIEdgeInsets(top: Odin.pt(8), left: Odin.pt(10), bottom: Odin.pt(8), right: Odin.pt(10))
+        previewText.textContainerInset = UIEdgeInsets(top: Odin.pt(7), left: Odin.pt(10), bottom: Odin.pt(7), right: Odin.pt(10))
         previewText.textContainer.lineFragmentPadding = 0
         previewText.accessibilityIdentifier = "approval-preview"
-        if let preview = approval.preview, !preview.isEmpty {
-            previewText.attributedText = Self.styledPreview(preview)
-        }
+        if let preview { previewText.attributedText = Self.styledPreview(preview) }
         previewBox.addSubview(previewText)
 
         reason.text = approval.reason
         reason.isHidden = approval.reason?.isEmpty != false
-        if let rule = approval.ruleLabel {
-            // Odin sends the whole label, "Always allow pnpm test …".
-            always = CardView.pill(rule.lowercased().hasPrefix("always") ? rule : "Always allow \(rule)", .outlined)
-            always?.accessibilityIdentifier = "always"
+        for (row, choice) in zip(choices, offered) {
+            row.onTap = { [weak self, weak row] in
+                row?.chosen = true
+                self?.answered(choice.2 == .deny ? .stop : .yes)
+                onDecide(choice.2)
+            }
         }
-        deny.accessibilityIdentifier = "deny"
-        allow.accessibilityIdentifier = "allow"
-        let choices: [(OdinButton?, ApprovalDecision)] = [(deny, .deny), (always, .always), (allow, .allow)]
-        for (button, decision) in choices {
-            button?.onTap = { [weak self] in self?.answered(decision == .deny ? .stop : .yes); onDecide(decision) }
-        }
-        for view in [title, count, command, previewPath, previewBox, reason, deny, always, allow].compactMap({ $0 as UIView? }) {
-            box.addSubview(view)
-        }
+        for view in [title, count, commandBox, command, previewPath, previewBox, reason] + choices as [UIView] { box.addSubview(view) }
     }
+
+    private static let well = UIColor { ($0.userInterfaceStyle == .dark ? Odin.Ink.surface1 : Odin.Ink.surface2).resolvedColor(with: $0) }
 
     override func traitCollectionDidChange(_ previous: UITraitCollection?) {
         super.traitCollectionDidChange(previous)
@@ -156,71 +184,85 @@ final class ApprovalCard: CardView {
         return out
     }
 
+    /// The choices are always all there. Where the card would outgrow the room
+    /// over the composer, what it shows of the change gives way first, then
+    /// what the command shows of itself, which scrolls, then the reason.
     override fileprivate func arrange(_ width: CGFloat, apply: Bool) -> CGFloat {
-        let side = Odin.pt(14), inner = width - side * 2
-        var y = Odin.pt(12)
-        let line = ceil(title.font.lineHeight)
-        if apply {
-            count.sizeToFit()
-            count.frame = CGRect(x: width - side - count.bounds.width, y: y, width: count.bounds.width, height: line)
-            title.frame = CGRect(x: side, y: y, width: count.frame.minX - side * 1.5, height: line)
+        let side = Odin.pt(Self.side), inner = width - side * 2, inset = Odin.pt(Self.inset)
+        let any = CGFloat.greatestFiniteMagnitude
+        count.sizeToFit()
+        let titleWidth = inner - (count.text == nil ? 0 : ceil(count.bounds.width) + Odin.pt(10))
+        let asked = ceil(title.sizeThatFits(CGSize(width: titleWidth, height: any)).height)
+        let padX = runs ? Odin.pt(10) : 0, padY = runs ? Odin.pt(7) : 0
+        let said = command.isHidden ? 0 : ceil(command.sizeThatFits(CGSize(width: inner - padX * 2, height: any)).height)
+        var saidShown = min(said, Odin.pt(110))
+        var hasPath = previewPath.text != nil
+        let hasPreview = rawPreview != nil
+        let pathLine = ceil(previewPath.font.lineHeight)
+        let change = hasPreview ? ceil(previewText.sizeThatFits(CGSize(width: inner, height: any)).height) : 0
+        var changeShown = hasPreview ? min(max(change, Odin.pt(32)), Odin.pt(144)) : 0
+        var why = reason.text?.isEmpty == false ? ceil(reason.sizeThatFits(CGSize(width: inner, height: any)).height) : 0
+        let rows = choices.map { $0.height(width - inset * 2) }
+
+        func total(preview: Bool) -> CGFloat {
+            var sum = Odin.pt(14) + asked + Odin.pt(8) + rows.reduce(0, +) + Odin.pt(10)
+            if said > 0 { sum += Odin.pt(8) + saidShown + padY * 2 }
+            if hasPath { sum += Odin.pt(8) + pathLine }
+            if preview { sum += Odin.pt(8) + changeShown }
+            if why > 0 { sum += Odin.pt(6) + why }
+            return sum
         }
-        y += line
-        if !command.isHidden {
-            y += Odin.pt(6)
-            let natural = ceil(command.sizeThatFits(CGSize(width: inner, height: .greatestFiniteMagnitude)).height)
-            let height = min(natural, Odin.pt(110))
-            if apply {
-                command.frame = CGRect(x: side, y: y, width: inner, height: height)
-                command.isScrollEnabled = natural > height
-            }
-            y += height
+        var showsPreview = hasPreview
+        if hasPreview { changeShown = max(min(changeShown, Odin.pt(48)), changeShown - max(0, total(preview: true) - room)) }
+        if hasPreview, total(preview: true) > room {
+            showsPreview = false
+            hasPath = false
         }
-        if !previewPath.isHidden {
-            y += Odin.pt(6)
-            let pathLine = ceil(previewPath.font.lineHeight)
-            if apply { previewPath.frame = CGRect(x: side, y: y, width: inner, height: pathLine) }
+        let line = command.font.map { ceil($0.lineHeight) } ?? 0
+        saidShown = max(min(saidShown, line * 2), saidShown - max(0, total(preview: showsPreview) - room))
+        // With the keyboard up on a small phone: one line of the reason, then none.
+        if total(preview: showsPreview) > room { why = min(why, ceil(reason.font.lineHeight)) }
+        if total(preview: showsPreview) > room { why = 0 }
+        let height = total(preview: showsPreview)
+        guard apply else { return height }
+
+        var y = Odin.pt(14)
+        count.frame = CGRect(x: width - side - count.bounds.width, y: y, width: count.bounds.width, height: ceil(title.font.lineHeight))
+        title.frame = CGRect(x: side, y: y, width: titleWidth, height: asked)
+        y += asked
+        if said > 0 {
+            y += Odin.pt(8)
+            commandBox.frame = CGRect(x: side, y: y, width: inner, height: saidShown + padY * 2)
+            command.frame = commandBox.frame.insetBy(dx: padX, dy: padY)
+            command.isScrollEnabled = said > saidShown
+            y += commandBox.frame.height
+        }
+        previewPath.isHidden = !hasPath
+        if hasPath {
+            y += Odin.pt(8)
+            previewPath.frame = CGRect(x: side, y: y, width: inner, height: pathLine)
             y += pathLine
         }
-        if !previewBox.isHidden {
-            y += Odin.pt(previewPath.isHidden ? 8 : 4)
-            let natural = ceil(previewText.sizeThatFits(CGSize(width: inner, height: .greatestFiniteMagnitude)).height)
-            let height = min(max(natural, Odin.pt(32)), Odin.pt(144))
-            if apply {
-                previewBox.frame = CGRect(x: side, y: y, width: inner, height: height)
-                previewText.frame = previewBox.bounds
-                previewText.isScrollEnabled = natural > height
-            }
-            y += height
+        previewBox.isHidden = !showsPreview
+        if showsPreview {
+            y += Odin.pt(8)
+            previewBox.frame = CGRect(x: side, y: y, width: inner, height: changeShown)
+            previewText.frame = previewBox.bounds
+            previewText.isScrollEnabled = change > changeShown
+            y += changeShown
         }
-        if !reason.isHidden {
+        reason.isHidden = why == 0
+        if why > 0 {
             y += Odin.pt(6)
-            let height = ceil(reason.sizeThatFits(CGSize(width: inner, height: .greatestFiniteMagnitude)).height)
-            if apply { reason.frame = CGRect(x: side, y: y, width: inner, height: height) }
-            y += height
+            reason.frame = CGRect(x: side, y: y, width: inner, height: why)
+            y += why
         }
-        y += Odin.pt(12)
-        // The desktop's 28 pt buttons, a little taller for a thumb.
-        let tall = Odin.pt(33), gap = Odin.pt(6), edge = Odin.pt(10)
-        let allowWidth = Self.width(allow), denyWidth = Self.width(deny)
-        let room = width - edge * 2 - allowWidth - denyWidth - gap * 2
-        // A long rule gets its own line instead of being cut off.
-        let stacked = always.map { Self.width($0) > room } ?? false
-        if let always, stacked {
-            if apply { always.frame = CGRect(x: edge, y: y, width: width - edge * 2, height: tall) }
-            y += tall + gap
+        y += Odin.pt(8)
+        for (row, tall) in zip(choices, rows) {
+            row.frame = CGRect(x: inset, y: y, width: width - inset * 2, height: tall)
+            y += tall
         }
-        if apply {
-            allow.frame = CGRect(x: width - edge - allowWidth, y: y, width: allowWidth, height: tall)
-            var right = allow.frame.minX - gap
-            if let always, !stacked {
-                let size = Self.width(always)
-                always.frame = CGRect(x: right - size, y: y, width: size, height: tall)
-                right = always.frame.minX - gap
-            }
-            deny.frame = CGRect(x: right - denyWidth, y: y, width: denyWidth, height: tall)
-        }
-        return y + tall + edge
+        return height
     }
 }
 
@@ -301,7 +343,7 @@ final class QuestionCard: CardView {
 
     private let ask: AgentAsk
     private let onAnswer: ([Answer]) -> Void
-    private let header = UILabel(Odin.font(11.5, .medium), Odin.Ink.muted), question = UILabel(Odin.font(13.5), Odin.Ink.text, lines: 0)
+    private let header = UILabel(Odin.font(12), Odin.Ink.muted), question = UILabel(Odin.font(15.5, .medium), Odin.Ink.text, lines: 0)
     private let close = OdinButton(.close, 13, label: "Dismiss")
     private let back = CardView.pill("Back", .plain), onward = CardView.pill("Next", .primary)
     private let list = OptionList()
@@ -347,7 +389,7 @@ final class QuestionCard: CardView {
         list.contentOffset = .zero
         options.forEach { $0.removeFromSuperview() }
         options = current.options.map { option in
-            let row = OptionRow(option, many: many)
+            let row = OptionRow(option.label, option.description, many: many)
             row.chosen = progress.picked[step]?.contains(option.label) == true
             row.onTap = { [weak self] in self?.pick(option.label) }
             list.addSubview(row)
@@ -456,28 +498,28 @@ final class QuestionCard: CardView {
     }
 
     override fileprivate func arrange(_ width: CGFloat, apply: Bool) -> CGFloat {
-        let side = Odin.pt(14), reach = Odin.pt(26)
-        var y = Odin.pt(12)
+        let side = Odin.pt(Self.side), inset = Odin.pt(Self.inset), reach = Odin.pt(26)
+        var y = Odin.pt(14)
         let line = header.text?.isEmpty == false ? ceil(header.font.lineHeight) : 0
         if apply {
-            close.frame = CGRect(x: width - reach - Odin.pt(8), y: Odin.pt(6), width: reach, height: reach)
+            close.frame = CGRect(x: width - reach - Odin.pt(10), y: Odin.pt(9), width: reach, height: reach)
             header.frame = CGRect(x: side, y: y, width: close.frame.minX - side, height: line)
         }
         if line > 0 { y += line + Odin.pt(5) }
-        let room = width - side * 2 - (line > 0 || close.isHidden ? 0 : Odin.pt(22))
-        let asked = ceil(question.sizeThatFits(CGSize(width: room, height: .greatestFiniteMagnitude)).height) + Odin.pt(6)
-        let heights = options.map { $0.height(width - Odin.pt(12)) }
-        let tall = Odin.pt(33), edge = Odin.pt(10)
-        let foot = many || step > 0 ? Odin.pt(6) + tall + edge : Odin.pt(6)
+        let room = width - side * 2 - (line > 0 || close.isHidden ? 0 : Odin.pt(18))
+        let asked = ceil(question.sizeThatFits(CGSize(width: room, height: .greatestFiniteMagnitude)).height) + Odin.pt(8)
+        let heights = options.map { $0.height(width - inset * 2) }
+        let tall = Odin.pt(33), edge = Odin.pt(12)
+        let foot = many || step > 0 ? Odin.pt(8) + tall + edge : Odin.pt(10)
         let (height, scrolls) = Self.fit(head: y, question: asked, options: heights.reduce(0, +), foot: foot, room: self.room)
         guard apply else { return height }
 
         let holder: UIView = scrolls ? list : box
         if question.superview !== holder { holder.addSubview(question) }
-        question.frame = CGRect(x: side, y: scrolls ? 0 : y, width: room, height: asked - Odin.pt(6))
+        question.frame = CGRect(x: side, y: scrolls ? 0 : y, width: room, height: asked - Odin.pt(8))
         // Nothing scrolls under the close button.
         let top = scrolls ? max(y, close.isHidden ? 0 : close.frame.maxY) : y + asked
-        list.place(options, heights, from: scrolls ? asked : 0, inset: Odin.pt(6), in: CGRect(x: 0, y: top, width: width, height: max(0, height - foot - top)))
+        list.place(options, heights, from: scrolls ? asked : 0, inset: inset, in: CGRect(x: 0, y: top, width: width, height: max(0, height - foot - top)))
 
         y = height - edge - tall
         let size = Self.width(onward)
@@ -558,42 +600,50 @@ private final class OptionList: UIScrollView {
     }
 }
 
+/// One choice: its words, and what it means under them. The row is the button.
+/// Where several can be picked, a round check stands at the end.
 private final class OptionRow: OdinButton, Sized {
-    private let mark = UIView(), dot = UIImageView(), name = UILabel(Odin.font(13), Odin.Ink.text, lines: 0)
-    private let detail = UILabel(Odin.font(11.5), Odin.Ink.muted, lines: 0)
+    private let name = UILabel(Odin.font(13.5), Odin.Ink.secondary, lines: 0), detail = UILabel(Odin.font(12), Odin.Ink.muted, lines: 0)
+    private let mark = UIImageView()
     private let many: Bool
-    var chosen = false { didSet { paintMark() } }
+    var chosen = false { didSet { show() } }
 
-    init(_ option: AgentAsk.Option, many: Bool) {
+    init(_ words: String, _ meaning: String? = nil, many: Bool = false) {
         self.many = many
         super.init(frame: .zero)
-        radius = Odin.pt(9)
-        name.text = option.label
-        detail.text = option.description
-        detail.isHidden = option.description?.isEmpty != false
-        mark.layer.borderWidth = 1.5
-        mark.layer.cornerRadius = many ? Odin.pt(4) : Odin.pt(7.5)
-        for view in [mark, dot, name, detail] as [UIView] { view.isUserInteractionEnabled = false; addSubview(view) }
-        dot.tintColor = Odin.Ink.onPrimary
-        dot.contentMode = .center
-        dot.image = many ? OdinIcon.check.image(11) : nil
-        accessibilityLabel = [option.label, option.description].compactMap { $0 }.joined(separator: ", ")
-        paintMark()
+        radius = Odin.pt(18)
+        name.text = words
+        detail.text = meaning
+        detail.isHidden = meaning?.isEmpty != false
+        mark.isHidden = !many
+        mark.layer.cornerRadius = Odin.pt(10)
+        mark.tintColor = Odin.Ink.onPrimary
+        mark.contentMode = .center
+        for view in [mark, name, detail] as [UIView] { view.isUserInteractionEnabled = false; addSubview(view) }
+        accessibilityLabel = [words, meaning].compactMap { $0 }.joined(separator: ", ")
+        show()
     }
 
     @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
 
-    private func paintMark() {
+    private func show() {
+        fill = chosen ? Odin.Ink.active : .clear
+        mark.image = chosen ? OdinIcon.check.image(11) : nil
         mark.backgroundColor = chosen ? Odin.Ink.primary : .clear
-        mark.layer.borderColor = (chosen ? Odin.Ink.primary : Odin.Ink.borderStrong).resolvedColor(with: traitCollection).cgColor
-        dot.isHidden = !chosen
-        dot.backgroundColor = many ? .clear : Odin.Ink.onPrimary
+        mark.layer.borderWidth = chosen ? 0 : 1.25
+        mark.layer.borderColor = Odin.Ink.borderStrong.resolvedColor(with: traitCollection).cgColor
         accessibilityTraits = chosen ? [.button, .selected] : .button
+        paint()
+    }
+
+    override func paint() {
+        super.paint()
+        name.textColor = chosen || isHighlighted || pointerOver ? Odin.Ink.text : Odin.Ink.secondary
     }
 
     override func traitCollectionDidChange(_ previous: UITraitCollection?) {
         super.traitCollectionDidChange(previous)
-        paintMark()
+        show()
     }
 
     /// VoiceOver reads the options in order, seen or not.
@@ -602,35 +652,31 @@ private final class OptionRow: OdinButton, Sized {
         (superview as? OptionList)?.reveal(self, animated: true)
     }
 
-    private var lead: CGFloat { Odin.pt(8 + 15 + 10) }
+    /// The words start under the title's first letter.
+    private var lead: CGFloat { Odin.pt(12) }
+
+    private func measure(_ width: CGFloat) -> (width: CGFloat, name: CGFloat, detail: CGFloat) {
+        let room = width - lead * 2 - (many ? Odin.pt(20 + 10) : 0), size = CGSize(width: room, height: CGFloat.greatestFiniteMagnitude)
+        return (room, ceil(name.sizeThatFits(size).height), detail.isHidden ? 0 : ceil(detail.sizeThatFits(size).height) + Odin.pt(1))
+    }
 
     func height(_ width: CGFloat) -> CGFloat {
-        let room = CGSize(width: width - lead - Odin.pt(8), height: CGFloat.greatestFiniteMagnitude)
-        let text = ceil(name.sizeThatFits(room).height) + (detail.isHidden ? 0 : ceil(detail.sizeThatFits(room).height) + Odin.pt(2))
-        return max(Odin.pt(36), text + Odin.pt(14))
+        let text = measure(width)
+        return max(Odin.pt(40), text.name + text.detail + Odin.pt(18))
     }
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        let room = CGSize(width: bounds.width - lead - Odin.pt(8), height: CGFloat.greatestFiniteMagnitude)
-        let nameHeight = ceil(name.sizeThatFits(room).height), detailHeight = detail.isHidden ? 0 : ceil(detail.sizeThatFits(room).height)
-        let total = nameHeight + (detail.isHidden ? 0 : detailHeight + Odin.pt(2))
-        let top = (bounds.height - total) / 2, side = Odin.pt(15)
-        name.frame = CGRect(x: lead, y: top, width: room.width, height: nameHeight)
-        detail.frame = CGRect(x: lead, y: name.frame.maxY + Odin.pt(2), width: room.width, height: detailHeight)
-        mark.frame = CGRect(x: Odin.pt(8), y: top + (ceil(name.font.lineHeight) - side) / 2, width: side, height: side)
-        if many {
-            dot.frame = mark.frame
-        } else {
-            dot.frame = mark.frame.insetBy(dx: Odin.pt(5), dy: Odin.pt(5))
-            dot.layer.cornerRadius = dot.bounds.width / 2
-        }
+        let text = measure(bounds.width), side = Odin.pt(20)
+        name.frame = CGRect(x: lead, y: (bounds.height - text.name - text.detail) / 2, width: text.width, height: text.name)
+        detail.frame = CGRect(x: lead, y: name.frame.maxY + Odin.pt(1), width: text.width, height: max(0, text.detail - Odin.pt(1)))
+        mark.frame = CGRect(x: bounds.width - lead - side, y: (bounds.height - side) / 2, width: side, height: side)
     }
 }
 
 /// Proposed plan from ExitPlanMode, docked above the composer with full-view expansion.
 final class PlanCard: CardView {
-    private let title = UILabel(Odin.font(12, .medium), Odin.Ink.secondary)
+    private let title = UILabel(Odin.font(12), Odin.Ink.muted)
     private let expand = OdinButton()
     private let body = UITextView()
     private let bodyFade = CAGradientLayer()
@@ -645,7 +691,7 @@ final class PlanCard: CardView {
         accessibilityIdentifier = "plan-card"
         title.text = live ? "Writing plan" : "Plan"
         expand.setTitle("Expand", for: .normal)
-        expand.titleLabel?.font = Odin.font(12, .medium)
+        expand.titleLabel?.font = Odin.font(12)
         expand.setTitleColor(Odin.Ink.muted, for: .normal)
         expand.pressedFill = .clear
         expand.reach = 8
@@ -677,13 +723,13 @@ final class PlanCard: CardView {
     }
 
     private func paintFade() {
-        let color = Odin.Ink.surface2.resolvedColor(with: traitCollection)
+        let color = Self.fill.resolvedColor(with: traitCollection)
         bodyFade.colors = [color.withAlphaComponent(0).cgColor, color.cgColor]
     }
 
     override fileprivate func arrange(_ width: CGFloat, apply: Bool) -> CGFloat {
-        let side = Odin.pt(14), inner = width - side * 2
-        var y = Odin.pt(12)
+        let side = Odin.pt(Self.side), inner = width - side * 2
+        var y = Odin.pt(14)
         let line = ceil(title.font.lineHeight)
         if apply {
             let expandWidth = ceil(expand.titleLabel?.intrinsicContentSize.width ?? 0) + Odin.pt(8)
@@ -706,7 +752,7 @@ final class PlanCard: CardView {
         }
         if isLive { return y + bodyHeight + Odin.pt(12) }
         y += bodyHeight + Odin.pt(12)
-        let tall = Odin.pt(33), gap = Odin.pt(6), edge = Odin.pt(10)
+        let tall = Odin.pt(33), gap = Odin.pt(6), edge = Odin.pt(12)
         let approveWidth = Self.width(approveButton), dismissWidth = Self.width(dismissButton)
         if apply {
             approveButton.frame = CGRect(x: width - edge - approveWidth, y: y, width: approveWidth, height: tall)
@@ -718,7 +764,7 @@ final class PlanCard: CardView {
 
 /// The agent is signed out, so its last turn failed: sign in, then try again.
 final class SignInCard: CardView {
-    private let title = UILabel(Odin.font(12, .medium), Odin.Ink.secondary, lines: 0)
+    private let title = UILabel(Odin.font(15.5, .medium), Odin.Ink.text, lines: 0)
     private let retry: OdinButton, signIn: OdinButton?
 
     init(_ agent: String, signedIn: Bool, onSignIn: @escaping () -> Void, onRetry: @escaping () -> Void) {
@@ -735,8 +781,8 @@ final class SignInCard: CardView {
     }
 
     override fileprivate func arrange(_ width: CGFloat, apply: Bool) -> CGFloat {
-        let side = Odin.pt(14), tall = Odin.pt(33), gap = Odin.pt(6), edge = Odin.pt(10)
-        var y = Odin.pt(12)
+        let side = Odin.pt(Self.side), tall = Odin.pt(33), gap = Odin.pt(6), edge = Odin.pt(12)
+        var y = Odin.pt(14)
         let words = ceil(title.sizeThatFits(CGSize(width: width - side * 2, height: .greatestFiniteMagnitude)).height)
         if apply { title.frame = CGRect(x: side, y: y, width: width - side * 2, height: words) }
         y += words + Odin.pt(10)

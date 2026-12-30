@@ -14,7 +14,7 @@ final class ChatController: UIViewController, UIScrollViewDelegate {
     private let store: ChatStore
     private let follower = Follower(), words = Follower()
     private let scroll = UIScrollView(), column = UIView()
-    private let dock = UIView(), fade = FadeView(), jump = OdinButton(.arrowDown, 16, label: "Latest")
+    private let dock = UIView(), fade = FadeView(), topFade = FadeView(), jump = OdinButton(.arrowDown, 16, label: "Latest")
     private let findBar = ChatFindBar()
     private let findHighlight = UIView()
     private(set) var isFinding = false
@@ -56,6 +56,8 @@ final class ChatController: UIViewController, UIScrollViewDelegate {
     private var picked: String?
     private var pickedEffort: String?
     private var pickedSpeed: String?
+    /// A permission chosen here, until the Mac's list has it.
+    private var pickedPermission: PermissionMode?
     private var quietUntil = Date.distantPast
     private lazy var voice = VoiceDriver(sessionID: sessionID, model: model, store: store)
 
@@ -75,7 +77,9 @@ final class ChatController: UIViewController, UIScrollViewDelegate {
         super.viewDidLoad()
         view.backgroundColor = Odin.Ink.surface1
         scroll.delegate = self
-        composer.modelButton.opens { [weak self] in self?.modelMenu() ?? UIMenu() }
+        composer.modelButton.opens { [weak self] in self.map { $0.composer.modelMenu($0.modelMenu(), permissions: $0.permissionMenu()) } ?? UIMenu() }
+        composer.permissionButton.opens { [weak self] in self?.permissionMenu() ?? UIMenu() }
+        composer.permissionButton.accessibilityIdentifier = "chat-permission"
         scroll.alwaysBounceVertical = true
         scroll.keyboardDismissMode = .interactive
         scroll.contentInsetAdjustmentBehavior = .never
@@ -98,7 +102,8 @@ final class ChatController: UIViewController, UIScrollViewDelegate {
         findBar.onChange = { [weak self] query in self?.updateFind(query: query, jump: true) }
         findBar.onStep = { [weak self] delta in self?.stepFind(delta) }
         findBar.onClose = { [weak self] in self?.closeFind() }
-        for part in [scroll, status, fade, jump, dock, findBar] as [UIView] { view.addSubview(part) }
+        topFade.transform = CGAffineTransform(scaleX: 1, y: -1)
+        for part in [scroll, status, fade, topFade, jump, dock, findBar] as [UIView] { view.addSubview(part) }
         dock.backgroundColor = Odin.Ink.surface1
         todoBar.isHidden = true
         todoBar.onResize = { [weak self] in self?.animateDock() }
@@ -333,7 +338,9 @@ final class ChatController: UIViewController, UIScrollViewDelegate {
                 pickedSpeed = nil
             }
         }
+        composer.models = models ?? []
         composer.setModel(session)
+        showPermission(session, features)
         tell(\.working, working)
         tell(\.canStop, features.contains("stop"))
         tell(\.canSteer, features.contains("messages"))
@@ -345,7 +352,7 @@ final class ChatController: UIViewController, UIScrollViewDelegate {
         voice.observe(session, entries, outbox)
         if features.contains("chatModel"), models == nil { loadModels() }
         composer.placeholder = session?.approval != nil ? "Reply to deny with a note"
-            : session?.ask?.isTerminalMenu == false ? "Type your own answer..." : "Message..."
+            : session?.ask?.isTerminalMenu == false ? "Type your own answer..." : working ? "Follow up..." : "Message..."
         showWords()
         composer.quotes = quotes
         composer.comments = comments
@@ -717,7 +724,7 @@ final class ChatController: UIViewController, UIScrollViewDelegate {
     }
 
     private func showVoice() {
-        composer.showVoice(on: voice.isOn, line: voice.line(agent: session?.model?.label ?? session?.effectiveKind.displayName ?? "the agent"),
+        composer.showVoice(on: voice.isOn, line: voice.line(agent: session?.modelTitle?.text ?? session?.effectiveKind.displayName ?? "the agent"),
                            reading: voice.reading)
     }
 
@@ -762,6 +769,35 @@ final class ChatController: UIViewController, UIScrollViewDelegate {
             let list = (try? await model.models())?.models.filter { $0.available != false }
             guard let self else { return }
             if let list { models = list } else { models = nil }
+            composer.models = list ?? []
+        }
+    }
+
+    /// The chat's permission, beside its model. A chat in a terminal has the
+    /// agent's own, which only the agent changes.
+    private func showPermission(_ session: SessionRecord?, _ features: Set<String>) {
+        let now = session?.permMode.flatMap(PermissionMode.init)
+        if pickedPermission == now { pickedPermission = nil }
+        let shown = pickedPermission ?? now
+        composer.permissionButton.isHidden = shown == nil || !features.contains("chatPermission") || session?.isOdinChat != true
+        if let shown { composer.permissionButton.set(shown) }
+        composer.setNeedsLayout()
+    }
+
+    private func permissionMenu() -> UIMenu {
+        PermissionMode.menu(composer.permissionButton.mode) { [weak self, model, sessionID] choice in
+            guard let self else { return }
+            Haptics.play(.pick)
+            pickedPermission = choice
+            showPermission(session, store.features)
+            Task { [weak self] in
+                do { try await model.setPermission(choice.rawValue, for: sessionID) } catch {
+                    guard let self, pickedPermission == choice else { return }
+                    pickedPermission = nil
+                    showPermission(session, store.features)
+                    say(error)
+                }
+            }
         }
     }
 
@@ -1050,11 +1086,11 @@ final class ChatController: UIViewController, UIScrollViewDelegate {
         }
         let height = composer.height(column)
         if let card = card?.view {
-            let inset = Odin.pt(6)
-            card.room = view.bounds.height - top - inset - height - bottom
-            let tall = card.height(column - inset * 2)
-            card.frame = CGRect(x: left + inset, y: top, width: column - inset * 2, height: tall)
-            top += tall + Odin.pt(6)
+            let gap = Odin.pt(8)
+            card.room = view.bounds.height - top - gap - height - bottom
+            let tall = card.height(column)
+            card.frame = CGRect(x: left, y: top, width: column, height: tall)
+            top += tall + gap
         }
         composer.frame = CGRect(x: left, y: top, width: column, height: height)
         let dockHeight = top + height + bottom
@@ -1067,6 +1103,8 @@ final class ChatController: UIViewController, UIScrollViewDelegate {
 
         let findHeight: CGFloat = isFinding ? Odin.pt(40) : 0
         findBar.frame = CGRect(x: 0, y: 0, width: view.bounds.width, height: findHeight)
+        // The chat fades out under the bar, as on the Mac, so the bar needs no line.
+        topFade.frame = CGRect(x: 0, y: findHeight, width: view.bounds.width, height: Odin.pt(16))
 
         let wasAtEnd = atEnd
         scroll.frame = view.bounds

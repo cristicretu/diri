@@ -97,7 +97,7 @@ final class QuoteTests: XCTestCase {
         XCTAssertEqual(removes.count, 2)
         field.typeText("Is this still true?")
         save("3-composer")
-        app.buttons["composer-queue"].firstMatch.tap()
+        app.buttons["composer-send"].firstMatch.tap()
         sleep(2)
         XCTAssertEqual(removes.count, 0, "sent: the quotes leave the composer")
         XCTAssertEqual(try sent("s_search"), "> [1]\n> One gap: edits made offline are searchable only after the next launch.\n\n> [2]\n> writing\n\nIs this still true?")

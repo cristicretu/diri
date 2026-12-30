@@ -86,6 +86,7 @@ mcpx_shutdown :: proc() {
 	mcpx_elicit_shutdown()
 	mcpx_exposure_store_destroy(&s.exposure)
 	whatsapp_pair_cancel()
+	telegram_pair_cancel()
 	for up in s.ups do mcpx_up_reset(up)
 	sync.mutex_lock(&s.mu)
 	mcpx_config_destroy(&s.cfg)
@@ -160,6 +161,8 @@ mcpx_daemon_tick :: proc(d: ^Daemon) {
 	mcpx_elicit_daemon_tick(d)
 	whatsapp_daemon_tick(d)
 	imessage_daemon_tick(d)
+	telegram_daemon_tick(d)
+	obsidian_daemon_tick(d)
 }
 
 // ── The gateway's key and the tokens agents get ──────────────────────────────
@@ -322,6 +325,7 @@ mcpx_state_event :: proc(allocator := context.temp_allocator) -> string {
 		json:         string, // the server's fields, without the closing brace
 		id:           string,
 		signed:       bool,
+		has_creds:    bool,
 		enabled:      bool,
 		cached_tools: int,
 	}
@@ -338,23 +342,51 @@ mcpx_state_event :: proc(allocator := context.temp_allocator) -> string {
 		mcpx_write_server_json(&one, &srv)
 		j := strings.to_string(one)
 		sec := mcpx_secret_for(&s.secrets, srv.id)
-		is_signed := srv.auth == .Qr ? whatsapp_is_paired(s.dir, srv.id) : (sec != nil && len(sec.token.access) > 0)
+		is_signed := false
+		has_creds := true
+		if srv.auth == .Qr {
+			if telegram_is_preset_server(&srv) {
+				is_signed = telegram_is_paired(s.dir, srv.id)
+				has_creds = telegram_has_credentials_locked(s, srv.id)
+			} else {
+				is_signed = whatsapp_is_paired(s.dir, srv.id)
+			}
+		} else {
+			is_signed = sec != nil && len(sec.token.access) > 0
+		}
 		append(&rows, Row{
 			json         = j[:len(j) - 1],
 			id           = strings.clone(srv.id, context.temp_allocator),
 			signed       = is_signed,
+			has_creds    = has_creds,
 			enabled      = srv.enabled,
 			cached_tools = srv.cached_tools,
 		})
 	}
 	strings.write_string(&tail, "]")
 	if qa, qsrv, qst, qcode := whatsapp_pair_snapshot(); qa {
-		strings.write_string(&tail, `,"qr":{"server":`)
+		strings.write_string(&tail, `,"qr":{"preset":"whatsapp","server":`)
 		json_write_str(&tail, qsrv)
 		strings.write_string(&tail, `,"status":`)
 		json_write_str(&tail, qst)
 		strings.write_string(&tail, `,"code":`)
 		json_write_str(&tail, qcode)
+		strings.write_byte(&tail, '}')
+	} else if tqa, tqsrv, tqst, tqcode, tqhint, tqerr := telegram_pair_snapshot(); tqa {
+		strings.write_string(&tail, `,"qr":{"preset":"telegram","server":`)
+		json_write_str(&tail, tqsrv)
+		strings.write_string(&tail, `,"status":`)
+		json_write_str(&tail, tqst)
+		strings.write_string(&tail, `,"code":`)
+		json_write_str(&tail, tqcode)
+		if len(tqhint) > 0 {
+			strings.write_string(&tail, `,"hint":`)
+			json_write_str(&tail, tqhint)
+		}
+		if len(tqerr) > 0 {
+			strings.write_string(&tail, `,"error":`)
+			json_write_str(&tail, tqerr)
+		}
 		strings.write_byte(&tail, '}')
 	}
 	if len(s.notice) > 0 {
@@ -399,7 +431,7 @@ mcpx_state_event :: proc(allocator := context.temp_allocator) -> string {
 		if i > 0 do strings.write_byte(&out, ',')
 		rs := row_states[i]
 		strings.write_string(&out, r.json)
-		fmt.sbprintf(&out, `,"signed_in":%v,"status":"%s","tools":%d,"error":`, r.signed, mcpx_status_name(rs.st), rs.tools)
+		fmt.sbprintf(&out, `,"signed_in":%v,"has_creds":%v,"status":"%s","tools":%d,"error":`, r.signed, r.has_creds, mcpx_status_name(rs.st), rs.tools)
 		json_write_str(&out, rs.err)
 		strings.write_byte(&out, '}')
 	}
@@ -525,7 +557,7 @@ mcpx_daemon_handle_op :: proc(d: ^Daemon, client_fd: i32, op: string, obj: json.
 				n.callback_port = p.callback_port
 			}
 			apply_fields(&s.cfg, &n, so)
-			if len(n.url) == 0 && len(n.command) == 0 && n.preset != WHATSAPP_PRESET_KEY && n.preset != IMESSAGE_PRESET_KEY {
+			if len(n.url) == 0 && len(n.command) == 0 && n.preset != WHATSAPP_PRESET_KEY && n.preset != IMESSAGE_PRESET_KEY && n.preset != TELEGRAM_PRESET_KEY && n.preset != OBSIDIAN_PRESET_KEY {
 				mcpx_server_destroy(&n)
 				sync.mutex_unlock(&s.mu)
 				return true
@@ -544,7 +576,9 @@ mcpx_daemon_handle_op :: proc(d: ^Daemon, client_fd: i32, op: string, obj: json.
 			old_name := strings.clone(srv.name, context.temp_allocator)
 			old_url := strings.clone(srv.url, context.temp_allocator)
 			old_cmd := strings.clone(srv.command, context.temp_allocator)
+			old_args := strings.join(srv.args[:], "\x00", context.temp_allocator)
 			apply_fields(&s.cfg, srv, so)
+			new_args := strings.join(srv.args[:], "\x00", context.temp_allocator)
 			if srv.plugin_off && srv.enabled { // wanted without the plugin that brought it: it is the person's own now
 				replace_str(&srv.plugin, "")
 				srv.plugin_off, srv.plugin_was_on = false, false
@@ -553,7 +587,7 @@ mcpx_daemon_handle_op :: proc(d: ^Daemon, client_fd: i32, op: string, obj: json.
 				delete(srv.slug)
 				srv.slug = mcpx_make_slug(&s.cfg, srv.name, srv.id)
 			}
-			if srv.url != old_url || srv.command != old_cmd || !srv.enabled do reset_id = strings.clone(srv.id, context.temp_allocator)
+			if srv.url != old_url || srv.command != old_cmd || new_args != old_args || !srv.enabled do reset_id = strings.clone(srv.id, context.temp_allocator)
 		}
 		if apply_secrets(s, srv, so) {
 			save_secrets()
@@ -565,7 +599,10 @@ mcpx_daemon_handle_op :: proc(d: ^Daemon, client_fd: i32, op: string, obj: json.
 	case "mcpx_delete":
 		id := json_obj_str(obj, "id")
 		was_wa := false
+		was_tg := false
 		base_dir := ""
+		tg_api_id := ""
+		tg_api_hash := ""
 		sync.mutex_lock(&s.mu)
 		base_dir = strings.clone(s.dir, context.temp_allocator)
 		for &srv, i in s.cfg.servers do if srv.id == id {
@@ -577,9 +614,13 @@ mcpx_daemon_handle_op :: proc(d: ^Daemon, client_fd: i32, op: string, obj: json.
 				break
 			}
 			was_wa = whatsapp_is_preset_server(&srv)
+			was_tg = telegram_is_preset_server(&srv)
 			mcpx_server_destroy(&srv)
 			ordered_remove(&s.cfg.servers, i)
 			break
+		}
+		if was_tg {
+			tg_api_id, tg_api_hash, _ = telegram_server_credentials_locked(s, id, context.temp_allocator)
 		}
 		mcpx_secret_remove(&s.secrets, id)
 		mcpx_refresh_state_clear_locked(s, id)
@@ -588,6 +629,7 @@ mcpx_daemon_handle_op :: proc(d: ^Daemon, client_fd: i32, op: string, obj: json.
 		sync.mutex_unlock(&s.mu)
 		reset_id = strings.clone(id, context.temp_allocator)
 		if was_wa do whatsapp_logout_async(base_dir, id, true)
+		if was_tg do telegram_logout_async(base_dir, id, true, tg_api_id, tg_api_hash)
 
 	case "mcpx_settings":
 		sync.mutex_lock(&s.mu)
@@ -606,37 +648,60 @@ mcpx_daemon_handle_op :: proc(d: ^Daemon, client_fd: i32, op: string, obj: json.
 		// servers whose auth was "none" to "oauth" when the user explicitly signs in.
 		_ = mcpx_gateway_start()
 		is_qr := false
+		is_tg := false
 		sync.mutex_lock(&s.mu)
 		if srv := mcpx_find(&s.cfg, id); srv != nil {
 			if srv.auth == .Qr {
 				is_qr = true
+				is_tg = telegram_is_preset_server(srv)
 			} else if len(srv.url) > 0 && srv.auth == .None {
 				srv.auth = .OAuth
 				save_cfg()
 			}
 		}
 		sync.mutex_unlock(&s.mu)
-		if is_qr do whatsapp_pair_begin_async(id)
-		else do mcpx_oauth_begin_async(id)
+		if is_qr {
+			if is_tg do telegram_pair_begin_async(id)
+			else do whatsapp_pair_begin_async(id)
+		} else {
+			mcpx_oauth_begin_async(id)
+		}
 		return true
 
 	case "mcpx_signin_cancel":
 		whatsapp_pair_cancel()
+		telegram_pair_cancel()
+		return true
+
+	case "mcpx_signin_password":
+		id := json_obj_str(obj, "id")
+		pwd := json_obj_str(obj, "password")
+		_ = telegram_pair_submit_password(id, pwd)
 		return true
 
 	case "mcpx_signout":
 		id := json_obj_str(obj, "id")
 		was_wa := false
+		was_tg := false
 		base_dir := ""
+		tg_api_id := ""
+		tg_api_hash := ""
 		sync.mutex_lock(&s.mu)
 		base_dir = strings.clone(s.dir, context.temp_allocator)
-		if srv := mcpx_find(&s.cfg, id); srv != nil && whatsapp_is_preset_server(srv) do was_wa = true
+		if srv := mcpx_find(&s.cfg, id); srv != nil {
+			was_wa = whatsapp_is_preset_server(srv)
+			was_tg = telegram_is_preset_server(srv)
+		}
+		if was_tg {
+			tg_api_id, tg_api_hash, _ = telegram_server_credentials_locked(s, id, context.temp_allocator)
+		}
 		if sec := mcpx_secret_for(&s.secrets, id); sec != nil do mcpx_token_destroy(&sec.token)
 		mcpx_refresh_state_clear_locked(s, id)
 		save_secrets()
 		sync.mutex_unlock(&s.mu)
 		reset_id = strings.clone(id, context.temp_allocator)
 		if was_wa do whatsapp_logout_async(base_dir, id, false)
+		if was_tg do telegram_logout_async(base_dir, id, false, tg_api_id, tg_api_hash)
 
 	case "mcpx_check": // connect now and count its tools (a thread: the network may be slow)
 		mcpx_check_async(json_obj_str(obj, "id"))

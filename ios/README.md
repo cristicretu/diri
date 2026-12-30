@@ -104,11 +104,25 @@ Mac itself have them, and only github.com pull requests have a page.
 The list mirrors the Mac's sidebar: project headers that fold, then each
 project's sessions in the order the Mac draws them (`/api/sessions` carries
 the Mac's computed order as `sidebar`, and an SSE `sidebar` event announces a
-reorder there). Each row leads with the Mac's activity mark (working dots,
-needs-input warning, done check, sleeping moon) and ends with the agent's mark.
+reorder there). Each row leads with the agent's logo, faint while it has
+nothing to say, and ends with the Mac's mark (`row_marks.odin`): nine dots while
+it works, a speech bubble when it asks, a red "!" when it failed, a green dot
+when it finished unseen. The rows hold no status words; VoiceOver says them.
 While the Mac sorts by hand (Custom order), hold a row or project header and
 choose **Reorder…** to drag projects, or sessions among their siblings; each
 drop is written to the Mac's order as a drag there would be.
+
+## Message box
+
+Laid out as the Mac's composer (`composer_split.odin`, `model_line.odin`): the
+words and one button in the box, the model and the permission under it. The
+button stops the agent while the box is empty and sends once something is typed;
+while the agent works, that waits its turn, and holding the button offers
+**Steer now**. Where the row is short of room, the permission's word shortens,
+then the model's level goes, then the permission moves into the model's menu.
+
+`Shared/ModelTitle.swift` names models as the Mac's picker does ("Neon 4", not
+"Gemini Neon"). Its cases are those of `model_line_tests.odin`; change both.
 
 ## Notes
 
@@ -447,9 +461,8 @@ changes.
 
 **Deliberate departures.** The desktop row is 28pt, which is a mouse target;
 the phone row is 52pt with a 15pt title, read at arm's length. Rows are grouped
-by computer rather than project (the branch is the second line), and a quiet
-status word ("needs you", "done", "working") stands in for the desktop's chips.
-The glyphs, colours and ordering are unchanged.
+by computer rather than project (the branch is the second line). The glyphs,
+colours and ordering are unchanged.
 
 ## What it does
 

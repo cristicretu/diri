@@ -114,6 +114,20 @@ events_trigger_words :: proc(sources: []Event_Source, source_name, glob_in: stri
 		case "message.group":  return "a message arrives in an iMessage group"
 		case "message.*", "*": return "an iMessage arrives"
 		}
+	case .Telegram:
+		switch glob {
+		case "message.dm":      return "someone messages you directly on Telegram"
+		case "message.group":   return "a message arrives in a Telegram group"
+		case "message.channel": return "a post arrives in a Telegram channel"
+		case "message.*", "*":  return "a Telegram message arrives"
+		}
+	case .Obsidian:
+		switch glob {
+		case "note.created":   return "an Obsidian note is created"
+		case "note.modified":  return "an Obsidian note changes"
+		case "note.deleted":   return "an Obsidian note is deleted"
+		case "note.*", "*":    return "an Obsidian note changes"
+		}
 	}
 	if glob == "*" do return fmt.tprintf("anything arrives from %s", prov)
 	return fmt.tprintf("%s sends “%s”", prov, glob)
@@ -197,6 +211,8 @@ events_sessions_words :: proc(r: ^Event_Route, sources: []Event_Source) -> strin
 		case .Slack:    return "One session per Slack thread; replies in a thread join it"
 		case .WhatsApp: return "One session per WhatsApp chat"
 		case .iMessage: return "One session per iMessage chat"
+		case .Telegram: return "One session per Telegram chat"
+		case .Obsidian: return "One session per Obsidian note"
 		case .GitHub: return "One session per pull request or issue"
 		case .Linear: return "One session per issue"
 		case .Sentry: return "One session per Sentry issue"

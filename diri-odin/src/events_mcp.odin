@@ -20,13 +20,13 @@ import "core:strings"
 // - Tainted sessions (started by an untrusted external event) cannot connect, update, delete, or
 //   test event sources.
 
-EVENTS_MCP_TOOLS_JSON :: `{"name":"diri_list_event_sources","description":"List connected event sources (Slack, GitHub, Linear, Sentry, Vercel, webhook, folder, git, command), their status, and webhook endpoint URLs.","inputSchema":{"type":"object","properties":{}}},` +
+EVENTS_MCP_TOOLS_JSON :: `{"name":"diri_list_event_sources","description":"List connected event sources, status, and webhook URLs.","inputSchema":{"type":"object","properties":{}}},` +
 	`{"name":"diri_list_routes","description":"List event routes: which events start which agent, in which project, with which prompt.","inputSchema":{"type":"object","properties":{}}},` +
-	`{"name":"diri_create_route","description":"Start an agent when something happens in a connected source, e.g. a Slack @mention or a new GitHub pull request. Each event opens a new session, or continues the one for the same Slack thread or PR. The route outlives this session. If diri_list_event_sources doesn't list the source, connect it with diri_connect_source first. Replies the agent posts wait for the user's OK. Confirm with the returned summary.","inputSchema":{"type":"object","properties":{"source":{"type":"string","description":"Name or kind from diri_list_event_sources."},"event":{"type":"string","description":"* allowed: app_mention, message.im (Slack); pull_request.opened, issue_comment.*, push (GitHub); issue.*, comment.* (Linear); deployment.error (Vercel); git.commit, git.branch; command.failed; *."},"filter":{"type":"array","description":"Every condition must match.","items":{"type":"object","properties":{"field":{"type":"string","description":"text, sender, channel, title, url, repo, action or a payload path like user.id."},"op":{"type":"string","enum":["eq","neq","contains","prefix","exists"]},"value":{"type":"string"}},"required":["field","op"]}},"project":{"type":"string","description":"Project name or folder (default: this session's)."},"agent":{"type":"string","description":"Model ID or name (default: this session's)."},"prompt":{"type":"string","description":"Sent with each event. {{text}}, {{sender}}, {{channel}}, {{title}}, {{url}} insert its fields. Default: the event itself."},"sessions":{"type":"string","enum":["per_conversation","one_session"],"description":"per_conversation (default): one per Slack thread, PR or issue."},"name":{"type":"string","description":"Shown in Settings."},"on":{"type":"boolean","description":"false creates it turned off."}},"required":["source","event"]}},` +
+	`{"name":"diri_create_route","description":"Start an agent on a connected source event. Continues one session per Slack thread, note, or PR. Outlives this session. Connect missing sources with diri_connect_source first. Replies wait for user OK.","inputSchema":{"type":"object","properties":{"source":{"type":"string","description":"Name or kind from diri_list_event_sources."},"event":{"type":"string","description":"* allowed: app_mention, message.im; note.* (Obsidian); pull_request.opened, issue_comment.*, push; issue.*; deployment.error; git.commit; command.failed; *."},"filter":{"type":"array","description":"Every condition must match.","items":{"type":"object","properties":{"field":{"type":"string","description":"text, sender, channel, title, url, repo, action or payload path."},"op":{"type":"string","enum":["eq","neq","contains","prefix","exists"]},"value":{"type":"string"}},"required":["field","op"]}},"project":{"type":"string","description":"Project name or folder (default: this session's)."},"agent":{"type":"string","description":"Model ID or name (default: this session's)."},"prompt":{"type":"string","description":"Sent with each event. {{text}}, {{sender}}, {{channel}}, {{title}}, {{url}} expand."},"sessions":{"type":"string","enum":["per_conversation","one_session"],"description":"per_conversation (default): one per thread, note, PR or issue."},"name":{"type":"string","description":"Shown in Settings."},"on":{"type":"boolean","description":"false creates it turned off."}},"required":["source","event"]}},` +
 	`{"name":"diri_update_route","description":"Change a route: only the fields you pass. on turns it on or off; filter:[] removes the filter.","inputSchema":{"type":"object","properties":{"route_id":{"type":"string","description":"From diri_list_routes."},"source":{"type":"string"},"event":{"type":"string"},"filter":{"type":"array","items":{"type":"object"}},"project":{"type":"string"},"agent":{"type":"string"},"prompt":{"type":"string"},"sessions":{"type":"string","enum":["per_conversation","one_session"]},"name":{"type":"string"},"on":{"type":"boolean"}},"required":["route_id"]}},` +
 	`{"name":"diri_delete_route","description":"Delete a route. Sessions it started stay.","inputSchema":{"type":"object","properties":{"route_id":{"type":"string","description":"From diri_list_routes."}},"required":["route_id"]}},` +
 	`{"name":"diri_list_route_runs","description":"Recent events a route took, newest first: what arrived, what happened and the session it started.","inputSchema":{"type":"object","properties":{"route_id":{"type":"string","description":"Default: all routes."},"limit":{"type":"integer","description":"Default 10, max 50."}}}},` +
-	`{"name":"diri_connect_source","description":"Connect or update an event source (slack, github, linear, sentry, vercel, webhook, folder, git, command). Pass kind to add, or source to update credentials/settings. For github/webhook, omit secret to auto-generate one (returned once). Guide: diri://events-setup.","inputSchema":{"type":"object","properties":{"kind":{"type":"string","enum":["slack","github","linear","sentry","vercel","webhook","folder","git","command"]},"source":{"type":"string","description":"Existing source to update."},"name":{"type":"string"},"secret":{"type":"string","description":"Signing secret or ${ENV_VAR}."},"rotate_secret":{"type":"boolean"},"app_token":{"type":"string","description":"Slack xapp-..."},"bot_token":{"type":"string","description":"Slack xoxb-..."},"api_token":{"type":"string","description":"Reply token."},"api_url":{"type":"string"},"open":{"type":"boolean"},"path":{"type":"string"},"pattern":{"type":"string"},"command":{"type":"string"},"interval_secs":{"type":"integer"},"on":{"type":"boolean"}}}},` +
+	`{"name":"diri_connect_source","description":"Connect or update an event source. Pass kind to add, or source to update. Omit secret on github/webhook to auto-generate one. Guide: diri://events-setup.","inputSchema":{"type":"object","properties":{"kind":{"type":"string","enum":["slack","obsidian","github","linear","sentry","vercel","webhook","folder","git","command"]},"source":{"type":"string","description":"Existing source to update."},"name":{"type":"string"},"secret":{"type":"string","description":"Signing secret or ${ENV_VAR}."},"rotate_secret":{"type":"boolean"},"app_token":{"type":"string","description":"Slack xapp-..."},"bot_token":{"type":"string","description":"Slack xoxb-..."},"api_token":{"type":"string","description":"Reply token."},"api_url":{"type":"string"},"open":{"type":"boolean"},"path":{"type":"string"},"pattern":{"type":"string"},"command":{"type":"string"},"interval_secs":{"type":"integer"},"on":{"type":"boolean"}}}},` +
 	`{"name":"diri_test_event_source","description":"Send a synthetic test event from a source to verify its routes.","inputSchema":{"type":"object","properties":{"source":{"type":"string"}},"required":["source"]}},` +
 	`{"name":"diri_delete_event_source","description":"Delete an event source; its routes stay.","inputSchema":{"type":"object","properties":{"source":{"type":"string"}},"required":["source"]}}`
 
@@ -842,6 +842,22 @@ evr_write_source_reply :: proc(d: ^Daemon, s: ^Event_Source, generated_secret :=
 		} else {
 			next = "Source is active via the local iMessage MCP server."
 		}
+	case .Telegram:
+		if _, paired := telegram_find_paired_server_id(); !paired {
+			next = "Pair Telegram under Settings > MCP servers (enter API credentials and scan QR in Telegram > Settings > Devices), then create a route with diri_create_route."
+		} else if !has_route {
+			next = "Create a route with diri_create_route (e.g. event=message.dm, message.group, or message.channel)."
+		} else {
+			next = "Source is active via the paired Telegram MCP server."
+		}
+	case .Obsidian:
+		if _, ok := obsidian_find_configured_server_id(); !ok {
+			next = "Choose an Obsidian vault folder in Settings > MCP servers, then create a route with diri_create_route."
+		} else if !has_route {
+			next = "Create a route with diri_create_route (e.g. event=note.created or note.modified)."
+		} else {
+			next = "Source is active via the connected Obsidian MCP server."
+		}
 	}
 	strings.write_string(&sb, `,"next":`)
 	json_write_str(&sb, next)
@@ -917,7 +933,7 @@ evr_op_connect :: proc(d: ^Daemon, o: json.Object) -> string {
 		}
 		interval_secs = clamp(json_obj_int(o, "interval_secs", 60), 5, 86400)
 
-	case .Slack, .WhatsApp, .iMessage, .GitHub, .Linear, .Sentry, .Vercel, .Webhook:
+	case .Slack, .WhatsApp, .iMessage, .Telegram, .Obsidian, .GitHub, .Linear, .Sentry, .Vercel, .Webhook:
 		// All fields already validated above.
 	}
 

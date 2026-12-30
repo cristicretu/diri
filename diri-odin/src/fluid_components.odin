@@ -288,6 +288,7 @@ draw_ff_text_input :: proc(
 	frameless: bool = false,
 	top_aligned: bool = false,
 	size: f32 = 0, // 0 = 14.5 frameless, 13 framed
+	masked: bool = false,
 ) {
 	if !frameless {
 		if !skin_draw_input_well(dl, r, radius, th, focused) {
@@ -297,8 +298,32 @@ draw_ff_text_input :: proc(
 		}
 	}
 
-	txt := field_str(field)
-	marked := field_marked(field)
+	raw_txt := field_str(field)
+	raw_marked := field_marked(field)
+	txt := raw_txt
+	marked := raw_marked
+	c := field_cursor(field)
+	sel_lo, sel_hi, has_sel := field_sel_range(field)
+	if masked && (len(raw_txt) > 0 || len(raw_marked) > 0) {
+		// Replace each UTF-8 rune with '•' visually and remap byte offsets accordingly.
+		mask_runes :: proc(s: string, split_a, split_b, split_c: int) -> (out: string, ma, mb, mc: int) {
+			sb := strings.builder_make(context.temp_allocator)
+			for _, bi in s {
+				if bi == split_a do ma = strings.builder_len(sb)
+				if bi == split_b do mb = strings.builder_len(sb)
+				if bi == split_c do mc = strings.builder_len(sb)
+				strings.write_string(&sb, "•")
+			}
+			if split_a >= len(s) do ma = strings.builder_len(sb)
+			if split_b >= len(s) do mb = strings.builder_len(sb)
+			if split_c >= len(s) do mc = strings.builder_len(sb)
+			return strings.to_string(sb), ma, mb, mc
+		}
+		txt, c, sel_lo, sel_hi = mask_runes(raw_txt, c, sel_lo, sel_hi)
+		if len(raw_marked) > 0 {
+			marked, _, _, _ = mask_runes(raw_marked, 0, 0, 0)
+		}
+	}
 	tx := r.x + (frameless ? 0.0 : 12.0)
 	caret_col := skin_caret_color(th)
 	inner := Rect{r.x + (frameless ? 0.0 : 6.0), r.y, max(0, r.w - (frameless ? 0.0 : 12.0)), max(0, r.h)}
@@ -319,13 +344,11 @@ draw_ff_text_input :: proc(
 			out_ime_rect^ = {tx, caret_y, 2, caret_h}
 		}
 	} else {
-		c := field_cursor(field)
 		pre_w := measure_text(txt[:c], pt, .Regular)
 		mw := len(marked) > 0 ? measure_text(marked, pt, .Regular) : 0.0
 		avail := max(30.0, inner.w - 14.0)
 		scroll_x := (pre_w + mw) > avail ? (pre_w + mw - avail) : 0.0
 		dx := tx - scroll_x
-		sel_lo, sel_hi, has_sel := field_sel_range(field)
 		show_sel := has_sel && focused && len(marked) == 0
 		if show_sel {
 			// Hugs exact line height cleanly (never a giant tall box!)

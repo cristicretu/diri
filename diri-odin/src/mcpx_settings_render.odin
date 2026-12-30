@@ -175,11 +175,43 @@ mcpx_settings_render_main :: proc(out_in: string) -> int {
 	mr_shot("mcp-rename")
 	mr_frame({Event{kind = .Key_Down, key = .Escape}}, 1.0 / 60)
 
+	// Obsidian inline vault-folder form.
+	mcpx_settings_open_form("obsidian")
+	field_clear(&g_mcpx_fields[1])
+	field_append_text(&g_mcpx_fields[1], "/Users/alex/Notes/Work")
+	mr_move(10, 10)
+	mr_settle(10)
+	mr_shot("mcp-obsidian-form")
+	mr_frame({Event{kind = .Key_Down, key = .Escape}}, 1.0 / 60)
+	mr_settle(3)
+
 	// WhatsApp QR pairing inline view.
-	mr_event(`{"ev":"mcpx","only_diri":false,"compact":false,"port":49321,"servers":[{"id":"m1","name":"Slack — Team A","slug":"slack-team-a","preset":"slack","url":"https://mcp.slack.com/mcp","enabled":true,"auth":"oauth","signed_in":true,"status":"ready","tools":23,"error":""},{"id":"m6","name":"WhatsApp","slug":"whatsapp","preset":"whatsapp","url":"","enabled":true,"auth":"qr","signed_in":false,"status":"idle","tools":0,"error":""}],"qr":{"server":"m6","status":"qr","code":"2@mock-whatsapp-pairing-token-for-diri-screenshot-rendering-only"},"activity":[]}`)
+	mr_event(`{"ev":"mcpx","only_diri":false,"compact":false,"port":49321,"servers":[{"id":"m1","name":"Slack — Team A","slug":"slack-team-a","preset":"slack","url":"https://mcp.slack.com/mcp","enabled":true,"auth":"oauth","signed_in":true,"status":"ready","tools":23,"error":""},{"id":"m6","name":"WhatsApp","slug":"whatsapp","preset":"whatsapp","url":"","enabled":true,"auth":"qr","signed_in":false,"status":"idle","tools":0,"error":""}],"qr":{"preset":"whatsapp","server":"m6","status":"qr","code":"2@mock-whatsapp-pairing-token-for-diri-screenshot-rendering-only"},"activity":[]}`)
 	mr_move(10, 10)
 	mr_settle()
 	mr_shot("mcp-whatsapp-qr")
+
+	// Telegram API credentials inline step.
+	mr_event(`{"ev":"mcpx","only_diri":false,"compact":false,"port":49321,"servers":[{"id":"m1","name":"Slack — Team A","slug":"slack-team-a","preset":"slack","url":"https://mcp.slack.com/mcp","enabled":true,"auth":"oauth","signed_in":true,"status":"ready","tools":23,"error":""},{"id":"m7","name":"Telegram","slug":"telegram","preset":"telegram","url":"","enabled":true,"auth":"qr","signed_in":false,"has_creds":false,"status":"idle","tools":0,"error":""}],"activity":[]}`)
+	mcpx_settings_open_tg_creds("m7")
+	field_append_text(&g_mcpx_fields[4], "28491042")
+	mr_move(10, 10)
+	mr_settle()
+	mr_shot("mcp-telegram-creds")
+	mr_frame({Event{kind = .Key_Down, key = .Escape}}, 1.0 / 60)
+
+	// Telegram QR pairing inline view.
+	mr_event(`{"ev":"mcpx","only_diri":false,"compact":false,"port":49321,"servers":[{"id":"m1","name":"Slack — Team A","slug":"slack-team-a","preset":"slack","url":"https://mcp.slack.com/mcp","enabled":true,"auth":"oauth","signed_in":true,"status":"ready","tools":23,"error":""},{"id":"m7","name":"Telegram","slug":"telegram","preset":"telegram","url":"","enabled":true,"auth":"qr","signed_in":false,"has_creds":true,"status":"idle","tools":0,"error":""}],"qr":{"preset":"telegram","server":"m7","status":"qr","code":"tg://login?token=mock-telegram-pairing-token-for-diri-screenshot-only"},"activity":[]}`)
+	mr_move(10, 10)
+	mr_settle()
+	mr_shot("mcp-telegram-qr")
+
+	// Telegram 2FA Cloud Password inline prompt (masked).
+	mr_event(`{"ev":"mcpx","only_diri":false,"compact":false,"port":49321,"servers":[{"id":"m1","name":"Slack — Team A","slug":"slack-team-a","preset":"slack","url":"https://mcp.slack.com/mcp","enabled":true,"auth":"oauth","signed_in":true,"status":"ready","tools":23,"error":""},{"id":"m7","name":"Telegram","slug":"telegram","preset":"telegram","url":"","enabled":true,"auth":"qr","signed_in":false,"has_creds":true,"status":"idle","tools":0,"error":""}],"qr":{"preset":"telegram","server":"m7","status":"password_needed","code":"","hint":"favorite city"},"activity":[]}`)
+	field_append_text(&g_mcpx_fields[6], "hunter2")
+	mr_move(10, 10)
+	mr_settle()
+	mr_shot("mcp-telegram-2fa")
 	mr_event(list)
 
 	g_app.dark_mode = false
@@ -233,9 +265,22 @@ mcpx_settings_render_main :: proc(out_in: string) -> int {
 	ask(`{"ev":"mcpx_ask","asks":[{"id":"a5","kind":"imessage_send","name":"Alex Rivera (iMessage;-;+15550001111)","to":"file","target":"/Users/me/Documents/roadmap.pdf — Q4 milestones","local":false,"from":"Send the roadmap"}]}`)
 	mr_settle()
 	mr_shot("mcp-ask-imessage-file")
+	ask(`{"ev":"mcpx_ask","asks":[{"id":"a6","kind":"telegram_send","name":"Alex Rivera (123456789)","to":"message","target":"Shipped the build — ready for review whenever you have a minute.","local":false,"from":"Reply on Telegram"}]}`)
+	mr_settle()
+	mr_shot("mcp-ask-telegram")
 	g_app.skin = .Cobalt_01
 	mr_settle()
 	mr_shot("mcp-ask-imessage-cobalt")
+	g_app.skin = .Default
+	ask(`{"ev":"mcpx_ask","asks":[{"id":"a6","kind":"obsidian_write","name":"Work — Projects/Roadmap.md","to":"append","target":"## Decisions\n- Q4 launch targets macOS, Linux, and Windows","local":false,"from":"Update project roadmap"}]}`)
+	mr_settle()
+	mr_shot("mcp-ask-obsidian-write")
+	ask(`{"ev":"mcpx_ask","asks":[{"id":"a7","kind":"obsidian_write","name":"Work — Archive/Old Draft.md","to":"delete","target":"Moves this note to the vault's .trash folder.","local":false,"from":"Clean up stale drafts"}]}`)
+	mr_settle()
+	mr_shot("mcp-ask-obsidian-delete")
+	g_app.skin = .Cobalt_01
+	mr_settle()
+	mr_shot("mcp-ask-obsidian-cobalt")
 	g_app.skin = .Default
 	g_app.dark_mode = false
 	mr_settle()

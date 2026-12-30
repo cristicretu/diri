@@ -199,6 +199,20 @@ if command -v go >/dev/null 2>&1; then
     fi
 fi
 
+# Local Telegram MTProto MCP helper (telegram/build.sh): rebuilt when its Go sources change.
+if command -v go >/dev/null 2>&1; then
+    if [[ ! -f build/telegram/diri-telegram ]] || ! has_archs build/telegram/diri-telegram || [[ -n "$(find telegram -maxdepth 1 \( -name '*.go' -o -name 'go.mod' -o -name 'go.sum' -o -name 'build.sh' \) -newer build/telegram/diri-telegram 2>/dev/null)" ]]; then
+        also telegram/build.sh
+    fi
+fi
+
+# Local Obsidian vault MCP helper (obsidian/build.sh): pure Go stdlib, rebuilt when its Go sources change.
+if command -v go >/dev/null 2>&1; then
+    if [[ ! -f build/obsidian/diri-obsidian ]] || ! has_archs build/obsidian/diri-obsidian || [[ -n "$(find obsidian -maxdepth 1 \( -name '*.go' -o -name 'go.mod' -o -name 'build.sh' \) -newer build/obsidian/diri-obsidian 2>/dev/null)" ]]; then
+        also obsidian/build.sh
+    fi
+fi
+
 # One executable per kind of Mac, its symbols taken out, then joined.
 slices=()
 slice_for() { # arch
@@ -247,6 +261,14 @@ if [[ "${build_app}" -eq 1 ]]; then
     rm -rf "${app_dir}/Contents/Resources/imessage"
     if [[ -d "build/imessage" ]]; then
         cp -R build/imessage "${app_dir}/Contents/Resources/imessage"
+    fi
+    rm -rf "${app_dir}/Contents/Resources/telegram"
+    if [[ -d "build/telegram" ]]; then
+        cp -R build/telegram "${app_dir}/Contents/Resources/telegram"
+    fi
+    rm -rf "${app_dir}/Contents/Resources/obsidian"
+    if [[ -d "build/obsidian" ]]; then
+        cp -R build/obsidian "${app_dir}/Contents/Resources/obsidian"
     fi
     # The way back, in the build that takes Diri 1.0's place (docs/cutover.md, "Going back").
     rm -f "${app_dir}/Contents/Resources/go-back-to-diri-1.sh"

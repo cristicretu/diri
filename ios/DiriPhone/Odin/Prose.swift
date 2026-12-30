@@ -242,10 +242,10 @@ enum Prose {
         guard !["", "text", "txt", "plain", "output", "log"].contains(language), source.utf16.count < 20_000 else { return result }
         let whole = NSRange(location: 0, length: result.length)
         let hash = ["sh", "bash", "zsh", "fish", "shell", "python", "py", "ruby", "rb", "yaml", "yml", "toml"].contains(language)
-        let colors = [Odin.Ink.muted, Odin.Ink.string, Odin.Ink.keyword, Odin.Ink.number]
+        let colors = [Odin.Ink.muted, Odin.Ink.string, Odin.Ink.keyword, Odin.Ink.number, Odin.Ink.function, Odin.Ink.type]
         guard let expression = hash ? hashExpression : slashExpression else { return result }
         for match in expression.matches(in: source, range: whole) {
-            for group in 1 ... 4 where match.range(at: group).location != NSNotFound {
+            for group in 1 ... 6 where match.range(at: group).location != NSNotFound {
                 result.addAttribute(.foregroundColor, value: colors[group - 1], range: match.range(at: group))
             }
         }
@@ -257,7 +257,7 @@ enum Prose {
     private static let slashExpression = expression(comment: "//[^\\n]*|/\\*[\\s\\S]*?\\*/")
 
     private static func expression(comment: String) -> NSRegularExpression? {
-        try? NSRegularExpression(pattern: "(\(comment))|(\"(?:\\\\.|[^\"\\\\\\n])*\"|'(?:\\\\.|[^'\\\\\\n])*'|`(?:\\\\.|[^`\\\\])*`)|\\b(\(keywords))\\b|\\b(0x[0-9A-Fa-f_]+|\\d[\\d_]*(?:\\.\\d+)?)\\b")
+        try? NSRegularExpression(pattern: "(\(comment))|(\"(?:\\\\.|[^\"\\\\\\n])*\"|'(?:\\\\.|[^'\\\\\\n])*'|`(?:\\\\.|[^`\\\\])*`)|\\b(\(keywords))\\b|\\b(0x[0-9A-Fa-f_]+|\\d[\\d_]*(?:\\.\\d+)?)\\b|\\b([A-Za-z_]\\w*)(?=\\()|\\b([A-Z]\\w+)\\b")
     }
 
     private static let keywords = """

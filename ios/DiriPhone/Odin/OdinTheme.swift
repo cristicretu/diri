@@ -49,11 +49,14 @@ enum Odin {
         static let running = ink(0x22C55E, 0x4ADE80)
         /// Text needs more contrast on white than the desktop's amber dot has.
         static let waiting = ink(0xB45309, 0xFBBF24)
+        /// The Mac's amber, for a mark that holds no words.
+        static let asks = ink(0xF59E0B, 0xFBBF24)
         static let failed = ink(0xDC2626, 0xF87171)
         static let keyword = ink(0x8738BD, 0xC791F5)
         static let string = ink(0x1C8040, 0x8FD69E)
         static let number = ink(0xB85C14, 0xEDB873)
         static let type = ink(0x1A6BB8, 0x85C7F7)
+        static let function = ink(0x8C5C05, 0xF2D48C)
         static let link = ink(0x1F70DB, 0x75B8FC)
         static let claude = UIColor(red: 0.85, green: 0.47, blue: 0.34, alpha: 1)
         static let gemini = UIColor(red: 0.31, green: 0.56, blue: 0.98, alpha: 1)
@@ -137,6 +140,9 @@ extension OdinLogo {
 }
 
 extension SessionRecord {
+    /// Its model, as the Mac's picker writes it.
+    var modelTitle: ModelTitle? { model.map { ModelTitle($0.label, id: $0.id, provider: effectiveKind.id) } }
+
     /// The mark in front of a row or a reply.
     @MainActor func mark(_ size: CGFloat) -> (image: UIImage, tint: UIColor) {
         if let logo = OdinLogo(kind: effectiveKind.id) { return (logo.image(size), logo.tint) }
