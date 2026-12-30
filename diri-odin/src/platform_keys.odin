@@ -12,8 +12,8 @@ import "core:unicode/utf8"
 //                    Ctrl+Alt+N, Ctrl+Alt+K and Ctrl+Alt+P send the plain Ctrl key to the program
 //                    instead. The app's other shortcuts take Shift too (Ctrl+Shift+D), as every
 //                    terminal there has it, so the ones already written with ⇧ take Alt as well
-//                    (Ctrl+Alt+Shift+T). Ctrl+Alt with an arrow, PgUp, PgDn, a digit, - or =
-//                    is ⌘⌥; Ctrl+Alt with another letter is the program's.
+//                    (Ctrl+Alt+Shift+T). Ctrl+Alt with an arrow, a digit, - or = is ⌘⌥, and
+//                    with PgUp or PgDn once there are spaces; with another letter it is the program's.
 //   in text          Ctrl+arrows and Ctrl+Backspace move and delete by word: what ⌥ does on macOS.
 // A text field in the page (renaming a session, the find bar) has the keyboard even over a
 // terminal. AltGr types characters, and on Windows so does Left Ctrl+Left Alt wherever the layout
@@ -61,7 +61,7 @@ platform_keys_map :: proc(events: []Event, in_terminal: bool) {
 						ev.mods = CMD(ev.mods) &~ MOD_SHIFT // the session before and after
 					}
 				case .Page_Up, .Page_Down:
-					if alt do ev.mods = CMD(ev.mods) // the space before and after (spaces.odin)
+					if alt && spaces_on() do ev.mods = CMD(ev.mods) // the space before and after (spaces.odin)
 				case .Home, .End, .Backspace, .Delete, .Enter, .Escape, .Space:
 				case:
 					if alt {
@@ -254,8 +254,7 @@ test_platform_keys_map :: proc(t: ^testing.T) {
 	testing.expect_value(t, one(.Down, MOD_CTRL | MOD_ALT, true), K{.Down, MOD_CMD | MOD_ALT})
 	testing.expect_value(t, one(.Minus, MOD_CTRL | MOD_ALT, true), K{.Minus, MOD_CMD | MOD_ALT})
 	testing.expect_value(t, one(.Num_0, MOD_CTRL | MOD_ALT, true), K{.Num_0, MOD_CMD | MOD_ALT})
-	// So are PgUp and PgDn; with Ctrl alone they are the program's.
-	testing.expect_value(t, one(.Page_Down, MOD_CTRL | MOD_ALT, true), K{.Page_Down, MOD_CMD | MOD_ALT})
+	// PgUp and PgDn are the program's (with spaces: test_spaces_frames).
 	testing.expect_value(t, one(.Page_Down, MOD_CTRL | MOD_ALT, false), K{.Page_Down, MOD_CMD | MOD_ALT})
 	testing.expect_value(t, one(.Page_Down, MOD_CTRL, true), K{.Page_Down, MOD_CTRL})
 	// The release of a held Ctrl+T is ⌘T's, for the launch ring.

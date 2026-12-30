@@ -481,6 +481,16 @@ test_spaces_frames :: proc(t: ^testing.T) {
 	// The keys, for real.
 	sp_mods := u32(ODIN_OS == .Darwin ? MOD_CTRL : MOD_CMD | MOD_ALT)
 	mac := ODIN_OS == .Darwin
+	for spaced in ([2]bool{true, false}) { // off the Mac, in a terminal: the program's until there are spaces
+		n := g_spaces.n
+		if !spaced do g_spaces.n = 0
+		for mods in ([2]u32{MOD_CTRL | MOD_ALT, MOD_CTRL}) {
+			ev := [1]Event{{kind = .Key_Down, key = .Page_Up, mods = mods}}
+			platform_keys_map(ev[:], true)
+			testing.expect_value(t, ev[0].mods, spaced && mods != MOD_CTRL ? MOD_CMD | MOD_ALT : mods)
+		}
+		g_spaces.n = n
+	}
 	sc_key(mac ? .Left : .Page_Up, mac ? MOD_CTRL | MOD_CMD : MOD_CTRL | MOD_ALT)
 	sc_settle(60)
 	testing.expect_value(t, sc_rows(), "abcdij")
