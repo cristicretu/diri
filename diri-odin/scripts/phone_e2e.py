@@ -28,11 +28,28 @@ import daemon_handoff_e2e as H
 import dterm_e2e as T
 
 FAKE = r'''#!/usr/bin/env python3
-import json, os, sys, time
+import json, os, queue, sys, threading, time
 args = sys.argv[1:]
 if "--input-format" not in args:
     print("Fake title"); sys.exit(0)
-def out(o): sys.stdout.write(json.dumps(o, separators=(",", ":")) + "\n"); sys.stdout.flush()
+lock = threading.Lock()
+def out(o):
+    with lock: sys.stdout.write(json.dumps(o, separators=(",", ":")) + "\n"); sys.stdout.flush()
+def side(m):  # /btw: answered beside the turn, also by a process that only resumed the session for it
+    q, h = m["request"]["question"], m["request"]["history"]
+    open(os.path.join(os.path.expanduser("~"), "side.log"), "a").write(json.dumps([q, len(h), "--resume" in args]) + "\n")
+    if "slowly" in q: time.sleep(1.5)
+    bad = "fail once" in q and open(os.path.join(os.path.expanduser("~"), "side.log")).read().count("fail once") == 1
+    text = "" if bad else "Only dropped connections are retried. A 500 comes back to the caller as it is." if "retry" in q.lower() else "On the side: " + q.strip().split("\n")[-1]
+    out({"type": "control_response", "response": {"subtype": "success", "request_id": m["request_id"], "response": {"response": text, "synthetic": False}}})
+lines = queue.Queue()
+def read():
+    for l in sys.stdin:
+        m = json.loads(l)
+        if m.get("type") == "control_request" and m["request"].get("subtype") == "side_question": threading.Thread(target=side, args=(m,), daemon=True).start()
+        else: lines.put(l)
+    lines.put("")
+threading.Thread(target=read, daemon=True).start()
 def delta(t): out({"type": "stream_event", "event": {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": t}}})
 def tool(name, inp, i):
     out({"type": "stream_event", "event": {"type": "content_block_start", "index": 1, "content_block": {"type": "tool_use", "id": "t%d" % i, "name": name, "input": {}}}})
@@ -40,11 +57,12 @@ def tool(name, inp, i):
 def ask(name, inp):
     out({"type": "control_request", "request_id": "r-%d" % time.time_ns(), "request": {"subtype": "can_use_tool", "tool_name": name, "input": inp, "tool_use_id": "tu-%d" % time.time_ns()}})
     while True:
-        l = sys.stdin.readline()
+        l = lines.get()
         if not l: sys.exit(1)
         m = json.loads(l)
         if m.get("type") == "control_response": return m["response"]["response"]
-first = sys.stdin.readline()
+first = lines.get()
+if not first: sys.exit(0)
 content = json.loads(first)["message"]["content"]
 text = content if isinstance(content, str) else "".join(c.get("text", "") for c in content)
 out({"type": "system", "subtype": "init", "session_id": "s-%d" % os.getpid()})
@@ -509,6 +527,107 @@ def t_model(env):
     p("POST", "/api/session/%s/model" % sid, {"model": now}, want=400)  # no longer the chat's, and not listed here
     t = env.spawn(kind="shell")
     p("POST", "/api/session/%s/model" % t["id"], {"model": want["id"]}, want=400)
+
+
+def done(p, sid, n=0):
+    m = p("GET", "/api/session/%s/messages" % sid)["messages"]
+    return m if len(m) >= n and m and m[-1]["role"] == "agent" and m[-1]["state"] == "done" else None
+
+
+def t_side(env):
+    """Side chats: asked while the agent works, kept while the phone is away, asked once, carried over."""
+    env.up()
+    p = env.phone
+    assert "sideChat" in p("GET", "/api/health")["features"]
+    log = lambda: [json.loads(l) for l in open(os.path.join(env.home, "side.log"))] if os.path.exists(os.path.join(env.home, "side.log")) else []
+    shell = env.spawn(kind="shell")["id"]
+    p("GET", "/api/session/%s/side" % shell, want=404)
+    sid = env.spawn(kind="claude-code", prompt="SLOW")["id"]
+    until(lambda: (p.row(sid) or {}).get("sideChat"), what="the row saying it can be asked")
+    assert "sideChat" not in p.row(shell)
+    url = "/api/session/%s/side" % sid
+    assert p("GET", url)["items"] == []
+    es = p.stream("/api/session/%s/messages/stream?after=0" % sid)
+    until(lambda: any("word3 " in m["text"] for m in es.of("message")), what="the turn's words")
+    a = p("POST", url + "/ask", {"id": "q-1", "question": "slowly, why?", "quote": "word1 word2"})
+    assert [i["state"] for i in a["items"]] == ["waiting"] and a["items"][0]["quote"] == "word1 word2", a
+    p("POST", url + "/ask", {"id": "q-1", "question": "slowly, why?", "quote": "word1 word2"})  # sent again: the same question
+    p("POST", url + "/ask", {"id": "q-2", "question": "and?"}, want=409)  # one at a time, as on the Mac
+    es.close()  # the phone goes away while it is answered
+    r = until(lambda: (lambda s: s if s["items"][0]["state"] == "done" else None)(p("GET", url)), what="the answer")
+    assert r["items"][0]["answer"].startswith("On the side:"), r
+    m = p("GET", "/api/session/%s/messages" % sid)["messages"]
+    assert len(m) == 2 and m[-1]["state"] != "done" and "On the side" not in m[-1]["text"], "the turn goes on without it"
+    es = p.stream("/api/session/%s/messages/stream?after=0" % sid)
+    until(lambda: es.of("side") and es.of("side")[-1]["items"][0]["state"] == "done", what="the side chat on connecting")
+    p("POST", url + "/ask", {"id": "q-2", "question": "and?"})
+    until(lambda: [i["state"] for i in es.of("side")[-1]["items"]] == ["done", "done"], what="the next answer, pushed")
+    p("POST", url + "/ask", {"id": "q-3", "question": "fail once"})
+    until(lambda: es.of("side")[-1]["items"][-1]["state"] == "failed", what="a failed one")
+    assert es.of("side")[-1]["items"][-1]["error"], es.of("side")[-1]
+    p("POST", url + "/ask", {"id": "q-4", "question": "fail once", "again": "q-3"})
+    r = until(lambda: (lambda s: s if s["items"][-1]["state"] == "done" else None)(es.of("side")[-1]), what="asked again")
+    assert [i["id"] for i in r["items"]] == ["q-1", "q-2", "q-4"], r
+    assert [(l[1], l[2]) for l in log()] == [(0, False), (1, False), (2, False), (2, False)], log()  # each once, by the turn's own process
+    p("POST", url + "/ask", {"id": "x", "question": "and?"}, want=400)
+    p("POST", url + "/ask", {"id": "q-9", "question": "  "}, want=400)
+    p("POST", url + "/model", {"model": "--nope"}, want=400)
+    p("POST", url + "/model", {"effort": "bogus"}, want=400)
+    assert p("POST", url + "/model", {"effort": "low"})["model"]["effort"] == "low"
+    assert p.row(sid)["model"].get("effort") != "low", "the session's own level stays"
+    code, txt = env.cli(env.bins[1], "--daemon-upgrade")
+    assert code == 0, txt
+    until(env.alive_http, 10, "the gateway after the upgrade")
+    n = p("GET", url)
+    assert n["items"] == r["items"] and n["model"]["effort"] == "low" and n["seq"] > r["seq"], n
+    until(lambda: done(p, sid), 20, "the turn ending")
+    p("POST", url + "/ask", {"id": "q-5", "question": "later?"})  # nothing runs now: a process of its own
+    until(lambda: p("GET", url)["items"][-1]["state"] == "done", what="asked between turns")
+    assert log()[-1] == ["later?", 3, True], log()
+    assert len(p("GET", "/api/session/%s/messages" % sid)["messages"]) == 2
+    es.close()
+
+
+def t_branch(env):
+    """Fork, retry and edit, each once however often it is sent."""
+    env.up()
+    p = env.phone
+    assert "branch" in p("GET", "/api/health")["features"]
+    up = json.loads(p.raw("POST", "/api/upload", b"\x89PNG\r\n\x1a\n" + b"0" * 64, {"Content-Type": "image/png"})[1])
+    sid = env.spawn(kind="claude-code", prompt="first thing", title="Retry in the client")["id"]
+    until(lambda: done(p, sid), what="the first reply")
+    p("POST", "/api/session/%s/send" % sid, {"text": "second thing", "id": "msg-0002", "attachments": [up["id"]]})
+    m = until(lambda: done(p, sid, 4), what="the second reply")
+    post = lambda what, body, want=200, s=sid: p("POST", "/api/session/%s/%s" % (s, what), body, want)
+    whole = post("fork", {"id": "f-1"})
+    assert whole["id"] != sid and whole["title"] == "Retry in the client (fork)" and post("fork", {"id": "f-1"})["id"] == whole["id"], whole
+    assert whole.get("parentId") == p.row(sid).get("parentId")
+    texts = lambda s: [x["text"] for x in p("GET", "/api/session/%s/messages" % s)["messages"]]
+    assert texts(whole["id"]) == [x["text"] for x in m]
+    assert texts(post("fork", {"id": "f-2", "message": m[1]["id"]})["id"]) == ["first thing", "You said: first thing"]
+    assert len(texts(post("fork", {"id": "f-3", "message": m[2]["id"]})["id"])) == 2  # a prompt: up to it
+    p("POST", "/api/session/%s/send" % whole["id"], {"text": "in the fork", "id": "msg-f"})
+    until(lambda: "You said: in the fork" in texts(whole["id"]), what="the fork answering")
+    assert texts(sid) == [x["text"] for x in m], "the chat it came from stays as it was"
+    assert len(p.rows()) == 4, [r["title"] for r in p.rows()]
+    att = m[2]["attachments"][0]["url"]
+    post("edit", {"id": "e-1", "message": m[2]["id"], "text": "second, better", "attachments": [att]})
+    post("edit", {"id": "e-1", "message": m[2]["id"], "text": "second, better", "attachments": [att]})
+    n = until(lambda: done(p, sid, 4), what="the answer to the edit")
+    assert [x["text"] for x in n][2:] == ["second, better", "You said: second, better"] and len(n[2]["attachments"]) == 1, n
+    post("edit", {"id": "e-2", "message": m[2]["id"], "text": "x"}, 409)  # it isn't in the chat any more
+    post("edit", {"id": "e-3", "message": n[3]["id"], "text": "x"}, 409)  # not theirs to write
+    post("edit", {"id": "e-4", "message": n[2]["id"], "text": " "}, 400)
+    post("edit", {"id": "e-5", "message": n[2]["id"], "text": "x", "attachments": ["/etc/passwd"]}, 409)
+    post("retry", {"id": "r-0"}, 400)
+    post("retry", {"id": "r-1", "message": n[3]["id"]})
+    r = until(lambda: (lambda x: x if x and x[2]["id"] != n[2]["id"] else None)(done(p, sid, 4)), what="the retry")
+    assert [x["text"] for x in r] == [x["text"] for x in n] and len(r[2]["attachments"]) == 1, r
+    p("POST", "/api/session/%s/send" % sid, {"text": "SLOW", "id": "msg-0003"})
+    until(lambda: len(texts(sid)) == 6, what="working")
+    for what in ("fork", "retry", "edit"):
+        post(what, {"id": "w-1", "message": r[1]["id"], "text": "x"}, 409)
+    p("POST", "/api/session/%s/stop" % sid, {})
 
 
 def t_handoff(env):
@@ -1053,7 +1172,7 @@ def t_preview(env):
     assert st in (403, 502), (st, body)
 
 
-TESTS = [t_auth, t_missing, t_terminal, t_chat, t_asks, t_places, t_note, t_newnote, t_icons, t_folders, t_staleicon, t_model, t_handoff, t_hostile, t_slow, t_settings, t_mac, t_d1, t_host, t_nohelper, t_idle, t_preview]
+TESTS = [t_auth, t_missing, t_terminal, t_chat, t_asks, t_places, t_note, t_newnote, t_icons, t_folders, t_staleicon, t_model, t_side, t_branch, t_handoff, t_hostile, t_slow, t_settings, t_mac, t_d1, t_host, t_nohelper, t_idle, t_preview]
 
 
 def serve(env):

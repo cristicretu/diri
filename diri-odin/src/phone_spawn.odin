@@ -135,6 +135,11 @@ Text :: struct {
 	sb: strings.Builder, // heap
 }
 
+phone_provider_id :: proc(p: Agent_Provider) -> string {
+	names := [Agent_Provider]string{.Claude = "claude", .Codex = "codex", .Gemini = "gemini", .Grok = "grok", .Acp = "acp"}
+	return names[p]
+}
+
 phone_models :: proc(r: ^Phone_Request, res: ^Phone_Response) {
 	q: Text
 	q.sb = strings.builder_make()
@@ -150,8 +155,7 @@ phone_models :: proc(r: ^Phone_Request, res: ^Phone_Response) {
 			phone_json_str(&q.sb, m.id)
 			strings.write_string(&q.sb, `,"label":`)
 			phone_json_str(&q.sb, m.label)
-			names := [Agent_Provider]string{.Claude = "claude", .Codex = "codex", .Gemini = "gemini", .Grok = "grok", .Acp = "acp"}
-			fmt.sbprintf(&q.sb, `,"provider":"%s","available":%v,"efforts":[`, names[m.provider], model_provider_status(m.provider) != .Unavailable)
+			fmt.sbprintf(&q.sb, `,"provider":"%s","available":%v,"efforts":[`, phone_provider_id(m.provider), model_provider_status(m.provider) != .Unavailable)
 			lv: [16]Effort_Level
 			n := effort_options(m, &lv)
 			for e, j in lv[:n] {
@@ -387,7 +391,7 @@ phone_spawn :: proc(r: ^Phone_Request, res: ^Phone_Response) {
 	}
 	ledger := len(q.once) > 0 ? fmt.tprintf("spawn/%s", q.once) : ""
 	if !phone_once_begin(ledger) {
-		if id := spawned_before(q.once); len(id) > 0 do spawned(res, id)
+		if id := spawned_before(q.once); len(id) > 0 do phone_spawned(res, id)
 		else do phone_error(res, 409, "that session was already started")
 		return
 	}
@@ -442,7 +446,7 @@ phone_spawn :: proc(r: ^Phone_Request, res: ^Phone_Response) {
 		g_spawned_n += 1
 		sync.mutex_unlock(&g_spawned_mu)
 	}
-	spawned(res, strings.clone(q.id, context.temp_allocator))
+	phone_spawned(res, strings.clone(q.id, context.temp_allocator))
 	if !q.chat && len(q.prompt) > 0 && res.status == 200 do type_prompt(q.id, q.prompt, q.kind)
 }
 
@@ -465,11 +469,10 @@ spawned_before :: proc(once: string) -> string {
 }
 
 phone_spawned_row :: proc(res: ^Phone_Response, id: string) {
-	spawned(res, id)
+	phone_spawned(res, id)
 }
 
-@(private = "file")
-spawned :: proc(res: ^Phone_Response, id: string) {
+phone_spawned :: proc(res: ^Phone_Response, id: string) {
 	arena: mem.Dynamic_Arena
 	al := phone_arena_begin(&arena)
 	defer mem.dynamic_arena_destroy(&arena)

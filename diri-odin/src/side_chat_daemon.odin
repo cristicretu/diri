@@ -408,6 +408,7 @@ side_finish :: proc(d: ^Daemon, i: int, text, error: string) {
 	json_write_str(&sb, len(error) > 0 ? error : text)
 	strings.write_byte(&sb, '}')
 	for &c in d.clients do if c.is_app do _ = daemon_send_line(c.fd, strings.to_string(sb))
+	phone_side_take(a.thread_id, a.id, text, error) // phone_side.odin
 	side_free(d, a)
 	ordered_remove(&d.side_asks, i)
 }

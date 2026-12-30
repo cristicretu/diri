@@ -16,7 +16,7 @@ import "core:unicode/utf8"
 // The routes. The shapes the shipped app decodes are Diri 1.0's (diri-web/src/api.rs, terminal.rs);
 // everything under "features" in /api/health was added for Odin and older apps never ask for it.
 
-PHONE_FEATURES :: `["messages","approvals","approvalPreview","ask","stop","sendOnce","models","projects","diffFiles","settle","upload","rowDetail","notes","projectIcons","chatModel","chatPermission","preview","todos","plan","toolDetails","subagents","history","folders","triage","usage","cuaStream","queuedControl","files","chatSpeed","skills"]`
+PHONE_FEATURES :: `["messages","approvals","approvalPreview","ask","stop","sendOnce","models","projects","diffFiles","settle","upload","rowDetail","notes","projectIcons","chatModel","chatPermission","preview","todos","plan","toolDetails","subagents","history","folders","triage","usage","cuaStream","queuedControl","files","chatSpeed","skills","sideChat","branch"]`
 
 phone_body_limit :: proc(r: ^Phone_Request) -> int {
 	if r.method == .Post && r.seg_count == 2 && r.segs[0] == "api" && r.segs[1] == "upload" do return PHONE_UPLOAD_MAX
@@ -146,6 +146,12 @@ phone_route :: proc(c: ^Phone_Conn, r: ^Phone_Request, res: ^Phone_Response) {
 		case "file":       if get {phone_file_get(c, r, res, id, surface); return}
 		case "skills":     if get {phone_session_skills(r, res, id, surface); return}
 		case "messages":   if get && surface == .Chat {phone_messages(r, res, id); return}
+		case "side":       if get && surface == .Chat {phone_side_get(res, id); return} // phone_side.odin
+		case "fork", "retry", "edit":
+			if post && surface == .Chat {
+				phone_branch(r, res, id, s[3]) // phone_branch.odin
+				return
+			}
 		case "approval", "answer", "stop", "unqueue", "plan", "steer", "edit-queued":
 			if post && surface == .Chat {
 				chat_op(r, res, id, s[3])
@@ -167,6 +173,10 @@ phone_route :: proc(c: ^Phone_Conn, r: ^Phone_Request, res: ^Phone_Response) {
 		}
 		if s[3] == "skills" && s[4] == "expand" && post {
 			phone_session_skill_expand(r, res, id, surface)
+			return
+		}
+		if s[3] == "side" && post && surface == .Chat && (s[4] == "ask" || s[4] == "model") {
+			phone_side_post(r, res, id, s[4])
 			return
 		}
 		if s[3] == "messages" && s[4] == "stream" && get && surface == .Chat {
@@ -1499,13 +1509,15 @@ phone_send_image :: proc(res: ^Phone_Response, path: string) {
 	res.body = slice.to_dynamic(data, context.temp_allocator)
 }
 
-// "attachments": ["<upload id>"] as files on this Mac. Only uploads: a path is never taken as one.
+// "attachments": ["<upload id>"] as files on this Mac, or the "url" of one that is in a conversation
+// already, for a message written again. A path is never taken as one.
 phone_attachment_paths :: proc(o: json.Object) -> ([]string, bool) {
 	arr, _ := o["attachments"].(json.Array)
 	out := make([dynamic]string, 0, len(arr), context.temp_allocator)
 	for e in arr {
 		s, _ := e.(json.String)
 		p, ok := upload_path(string(s))
+		if !ok do p, ok = phone_attachment_again(string(s))
 		if !ok || len(out) >= COMPOSER_MAX_ATTACHMENTS do return nil, false
 		append(&out, p)
 	}
@@ -1519,8 +1531,17 @@ Attach :: struct {
 	path:    string, // heap
 }
 
-// An attachment in a conversation, named by its message: images, videos, HTML, PDFs, files.
-phone_attachment :: proc(c: ^Phone_Conn, r: ^Phone_Request, res: ^Phone_Response, id, mid, n: string) {
+// "/api/session/<id>/attachment/<message>/<n>", as `write_atts` gives it.
+@(private = "file")
+phone_attachment_again :: proc(url: string) -> (string, bool) {
+	s := strings.split(url, "/", context.temp_allocator)
+	if len(s) != 7 || s[0] != "" || s[1] != "api" || s[2] != "session" || s[4] != "attachment" do return "", false
+	p := attachment_file(s[3], s[5], s[6])
+	return p, len(p) > 0 && os.is_file(p)
+}
+
+@(private = "file")
+attachment_file :: proc(id, mid, n: string) -> string {
 	k, ok := phone_parse_uint(n, 1000)
 	q := Attach{id = id, mid = mid, n = k}
 	if !ok do q.n = max(int)
@@ -1530,6 +1551,12 @@ phone_attachment :: proc(c: ^Phone_Conn, r: ^Phone_Request, res: ^Phone_Response
 		for &m, i in d.state.threads[ti].messages do if phone_msg_id(&m, i) == q.mid && q.n < len(m.attachments) do q.path = strings.clone(m.attachments[q.n])
 	})
 	defer delete(q.path)
-	if len(q.path) == 0 do phone_error(res, 404, "no such attachment")
-	else do phone_send_file(c, r, res, q.path)
+	return strings.clone(q.path, context.temp_allocator)
+}
+
+// An attachment in a conversation, named by its message: images, videos, HTML, PDFs, files.
+phone_attachment :: proc(c: ^Phone_Conn, r: ^Phone_Request, res: ^Phone_Response, id, mid, n: string) {
+	path := attachment_file(id, mid, n)
+	if len(path) == 0 do phone_error(res, 404, "no such attachment")
+	else do phone_send_file(c, r, res, path)
 }
