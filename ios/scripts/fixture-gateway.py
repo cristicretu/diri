@@ -31,6 +31,10 @@ purpose, for the app's reliability tests:
     /fixture/code             a chat whose code blocks have long lines
     /fixture/signed-out       a chat that stopped because Claude is signed out
     /fixture/lacks {"features": ["skills"]}   an older Mac, without these
+    /fixture/patch {"path": "README.md", "patch": "@@ …"}
+                   a changed file changes again; no "patch" puts it back
+    /fixture/agent-terminal   an agent in a terminal, "s_term", with changes
+    GET /fixture/sent         what the app sent to /send, oldest first
     /fixture/tables {"stream": false}  a chat whose tables hold lists and
                    line breaks as inline HTML; streamed if asked
     /fixture/stream {"sid": "s_long", "text": "…"}
@@ -522,7 +526,8 @@ NO_FILES = "Diri on your Mac is missing its files for build-box. Install Diri ag
 
 FEATURES = ["messages", "approvals", "ask", "stop", "sendOnce", "models", "projects", "diffFiles", "settle", "upload", "rowDetail",
             "notes", "projectIcons", "chatModel", "preview", "todos", "plan", "toolDetails", "history", "folders",
-            "approvalPreview", "triage", "chatPermission", "subagents", "usage", "queuedControl", "files", "chatSpeed", "skills", "uploadFiles", "schedules", "newProject", "login", "accounts"]
+            "approvalPreview", "triage", "chatPermission", "subagents", "usage", "queuedControl", "files", "chatSpeed", "skills", "uploadFiles", "schedules", "newProject", "login", "accounts",
+            "mentions", "diffComments"]
 NEW_KEYS = {"surface", "model", "preview", "activity", "turnStartedAt", "changes", "settled", "error",
             "approval", "approvalCount", "ask", "permMode", "snoozedUntil", "steerOk", "queueHeld"}
 
@@ -543,6 +548,13 @@ COMMANDS = {
     ],
     "gemini": [{"name": "stats", "description": "Show token use for this chat", "builtin": True}],
 }
+# What "@" finds: agents by name, then what the project holds.
+AGENTS = [("@Opus", "Opus 5.5", "claude"), ("@Sonnet", "Sonnet 5.5", "claude"), ("@GPT", "GPT-5.6", "codex"), ("@Gemini", "Gemini 3.5 Pro", "gemini")]
+PROJECT_FILES = [*PATCH, "package.json", "src/billing/tax.ts", "src/billing/invoice.ts", "src/checkout/AddressForm.tsx", "src/jobs.ts", "src/mail.ts",
+                 "src/receipts/render.tsx", "prisma/schema.prisma",
+                 "packages/storefront-components/src/navigation/mega-menu/MegaMenuColumnWithFeaturedCollection.stories.tsx"]
+PROJECT_FOLDERS = sorted({p[:i + 1] for p in PROJECT_FILES for i, c in enumerate(p) if c == "/"})
+
 SKILLS = {
     "accessibility": ("Check a screen with VoiceOver, larger text and more contrast", "Open the screen with VoiceOver on and read every control aloud."),
     "deploy": ("Ship the storefront to staging, then to production once the smoke tests pass",
@@ -1021,6 +1033,25 @@ class Handler(BaseHTTPRequestHandler):
                              pause=float(body.get("pause", 0.05)), chunk=int(body.get("chunk", 3)), wait=0)
             elif fixture_tasks.fixture(f, parts[1], body):
                 pass
+            elif parts[1] == "patch":  # the file changes on the Mac, or has no changes left
+                with f.lock:
+                    changed = f.state.setdefault("patches", {})
+                    if body.get("patch") is None:
+                        changed.pop(body["path"], None)
+                    else:
+                        changed[body["path"]] = body["patch"]
+            elif parts[1] == "agent-terminal":
+                with f.lock:
+                    if not f.session("s_term"):
+                        t = now()
+                        f.state["sessions"].insert(0, {
+                            "id": "s_term", "kind": {"claudeCode": {}}, "cwd": "/Users/sam/code/storefront", "projectID": "p_store",
+                            "title": "Receipts in a terminal", "status": {"idle": {}}, "createdAt": t - 30 * MINUTE, "updatedAt": t,
+                            "lastSeenAt": t, "pinned": False, "surface": "terminal", "changes": {"files": 4, "added": 37, "removed": 10}})
+                        f.state["messages"]["s_term"] = []
+                f.publish("sidebar", {})
+            elif parts[1] == "sent":
+                return self.reply(f.state.get("sends", []))
             elif parts[1] == "log":
                 return self.reply(f.served)
             elif parts[1] == "uploads":  # the names files came under, "" for a picture
@@ -1119,6 +1150,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.skills(query.get("model") or query.get("agent") or "", query.get("cwd", ""), bool(query.get("host")))
             case ("POST", ["api", "skills", "expand"]) if new:
                 return self.expand_skill(body)
+            case ("GET", ["api", "mentions"]) if new:
+                return self.mentions(query.get("q", ""))
             case ("GET", ["api", "usage"]) if new:
                 return self.usage_summary()
             case ("POST", ["api", "upload"]) if new:
@@ -1279,6 +1312,13 @@ class Handler(BaseHTTPRequestHandler):
         commands = [{"builtin": False, "skill": False, "userInvocationOnly": False, **c} for c in COMMANDS[agent]]
         return {"agent": agent, "cwd": cwd, "remote": remote, "commands": [] if remote else commands,
                 "skills": [] if remote else [{"name": n, "description": d} for n, (d, _) in SKILLS.items()]}
+
+    def mentions(self, typed):
+        q = typed.lower()
+        agents = [{"kind": "agent", "name": n, "detail": d, "provider": p} for n, d, p in AGENTS if q in n.lower()]
+        paths = [(p.lower().rstrip("/").rfind("/") + 1 != p.lower().find(q), len(p), p) for p in PROJECT_FOLDERS + PROJECT_FILES if q in p.lower()]
+        found = [{"kind": "folder" if p.endswith("/") else "file", "path": p} for _, _, p in sorted(paths)]
+        return {"items": (agents[:4] + found)[:16], "indexing": False}
 
     def expand_skill(self, body):
         name = (body.get("name") or "").removeprefix(":")
@@ -1441,6 +1481,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.skills(query.get("model") or s.get("model", {}).get("id", ""), s["cwd"])
             case ("POST", ["skills", "expand"]) if new:
                 return self.expand_skill(body)
+            case ("GET", ["mentions"]) if new:
+                return self.mentions(query.get("q", ""))
             case ("GET", ["preview"]) if new:
                 return {"servers": PREVIEW_SERVERS.get(sid, [])}
             case ("GET", ["preview", port]) if new:
@@ -1498,6 +1540,7 @@ class Handler(BaseHTTPRequestHandler):
                 if body.get("id") and body["id"] in f.state["sent"]:
                     return {"ok": True, "once": True}
                 f.state["sent"].add(body.get("id"))
+                f.state.setdefault("sends", []).append({"session": sid, **body})
                 mode = body.get("mode") or "queue"
                 working = "working" in s.get("status", {})
                 if working and mode == "queue":
@@ -1684,12 +1727,13 @@ class Handler(BaseHTTPRequestHandler):
                 f.row(sid)
                 return {"ok": True}
             case ("GET", ["changes"]):
+                now_changed = {p: t for p, t in {**PATCH, **f.state.get("patches", {})}.items() if t}
                 files = [{"path": p, "status": "added" if "-0,0" in t else "modified", "binary": False,
                           "added": sum(l.startswith("+") for l in t.split("\n")),
-                          "removed": sum(l.startswith("-") for l in t.split("\n"))} for p, t in PATCH.items()]
+                          "removed": sum(l.startswith("-") for l in t.split("\n"))} for p, t in now_changed.items()]
                 return {"base": "HEAD", "files": files if s.get("changes") else []}
             case ("GET", ["changes", "file"]):
-                return {"patch": PATCH.get(query.get("path"), ""), "truncated": False}
+                return {"patch": {**PATCH, **f.state.get("patches", {})}.get(query.get("path"), ""), "truncated": False}
         return {"error": "no such endpoint"}, 404
 
     def snapshot(self, s):

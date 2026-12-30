@@ -6,10 +6,12 @@ struct CompletionSource {
     var key: String
     var load: @MainActor () async throws -> DiriClient.SkillList
     var expand: @MainActor (String) async throws -> DiriClient.ExpandedSkill
+    /// What "@" finds. `nil` on a Mac that can't look.
+    var mentions: (@MainActor (String) async throws -> DiriClient.MentionList)?
 }
 
-/// Offers the agent's commands on "/" and the skills on ":" while they are
-/// typed, in a list over the message field.
+/// Offers the agent's commands on "/", the skills on ":" and the project's
+/// files on "@" while they are typed, in a list over the message field.
 @MainActor
 final class CompletionPicker {
     enum Key { case up, down, choose, dismiss }
@@ -29,11 +31,14 @@ final class CompletionPicker {
             loading?.cancel()
             loading = nil
             list = nil
+            finder.ask = source?.mentions
             stopExpanding()
             if trigger != nil { refresh() }
             show()
         }
     }
+
+    let finder = MentionFinder()
 
     private(set) var isOpen = false
     /// Whether a whole row fits over the field: on its side, a phone's keyboard
@@ -52,6 +57,7 @@ final class CompletionPicker {
 
     init() {
         view.onChoose = { [weak self] in self?.choose($0) }
+        finder.onFound = { [weak self] in self?.show() }
     }
 
     /// Asks for the list before it is needed.
@@ -62,11 +68,12 @@ final class CompletionPicker {
         let found = source == nil ? nil : cursor.flatMap { CompletionTrigger.at($0, in: text) }
         guard found != trigger || text != self.text else { return }
         let opens = trigger == nil && found != nil
+        if found?.kind != .mention || found?.range.location != trigger?.range.location { finder.forget() }
         self.text = text
         trigger = found
         if found?.range.location != dismissed { dismissed = nil }
         stopExpanding()
-        if found != nil, opens || list == nil { refresh() }
+        if found != nil, dismissed == nil, opens || list == nil || found?.kind == .mention { refresh() }
         show()
     }
 
@@ -102,6 +109,7 @@ final class CompletionPicker {
     /// The Mac reads its folders again every few seconds; so does this, while
     /// what it had stays on screen.
     private func refresh() {
+        if let trigger, trigger.kind == .mention { return finder.want(trigger.query) }
         guard let source, loading == nil, list == nil || Date.now.timeIntervalSince(loadedAt) > 3 else { return }
         loading = Task { [weak self] in
             // Without an answer there is nothing to offer; the next letter asks again.
@@ -118,7 +126,9 @@ final class CompletionPicker {
 
     private func show() {
         var items: [CompletionItem] = []
-        if hasRoom, let trigger, let list, dismissed == nil { items = CompletionItem.matching(trigger, in: list) }
+        if hasRoom, let trigger, dismissed == nil {
+            items = trigger.kind == .mention ? finder.items(trigger.query) : list.map { CompletionItem.matching(trigger, in: $0) } ?? []
+        }
         let wasOpen = isOpen
         isOpen = !items.isEmpty
         // On the way out it keeps its rows while it fades.
@@ -133,7 +143,7 @@ final class CompletionPicker {
         guard let trigger, !isExpanding else { return }
         Haptics.play(.light)
         switch item.kind {
-        case .command:
+        case .command, .mention:
             apply(trigger.completing(item.name, in: text))
         case .skill:
             guard let source else { return }
@@ -311,7 +321,7 @@ final class CompletionList: UIView, UITableViewDataSource, UITableViewDelegate {
 }
 
 private final class CompletionCell: UITableViewCell {
-    private let fill = UIView(), name = UILabel(), detail = UILabel(), spinner = LoaderView()
+    private let fill = UIView(), icon = UIImageView(), name = UILabel(), detail = UILabel(), spinner = LoaderView()
     private var inset: CGFloat = 0
 
     override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
@@ -321,7 +331,8 @@ private final class CompletionCell: UITableViewCell {
         fill.backgroundColor = Odin.Ink.active
         fill.layer.cornerCurve = .continuous
         detail.textColor = Odin.Ink.muted
-        for view in [fill, name, detail, spinner] as [UIView] { contentView.addSubview(view) }
+        icon.contentMode = .center
+        for view in [fill, icon, name, detail, spinner] as [UIView] { contentView.addSubview(view) }
         isAccessibilityElement = true
     }
 
@@ -334,9 +345,19 @@ private final class CompletionCell: UITableViewCell {
             words.append(NSAttributedString(string: "  " + hint, attributes: [.font: Odin.font(Odin.caption), .foregroundColor: Odin.Ink.muted]))
         }
         name.attributedText = words
-        name.lineBreakMode = .byTruncatingTail
+        name.lineBreakMode = item.kind == .mention ? .byTruncatingMiddle : .byTruncatingTail
         detail.font = Odin.font(12)
         detail.text = item.detail
+        // The end of a long path says where the file is.
+        detail.lineBreakMode = item.icon == .file || item.icon == .folder ? .byTruncatingHead : .byTruncatingTail
+        switch item.icon {
+        case .file?: (icon.image, icon.tintColor) = (OdinIcon.file.image(14), Odin.Ink.secondary)
+        case .folder?: (icon.image, icon.tintColor) = (OdinIcon.folder.image(14), Odin.Ink.secondary)
+        case let .agent(provider)?:
+            let logo = OdinLogo(kind: provider) ?? OdinLogo(kind: item.name.lowercased())
+            (icon.image, icon.tintColor) = (logo?.image(14) ?? OdinIcon.chat.image(14), logo?.tint ?? Odin.Ink.secondary)
+        case nil: icon.image = nil
+        }
         accessibilityIdentifier = "completion-\(item.name)"
         accessibilityLabel = [item.title, item.hint, item.detail].compactMap { $0?.isEmpty == false ? $0 : nil }.joined(separator: ", ")
         setNeedsLayout()
@@ -354,10 +375,12 @@ private final class CompletionCell: UITableViewCell {
         super.layoutSubviews()
         fill.frame = contentView.bounds.insetBy(dx: inset, dy: 0)
         fill.layer.cornerRadius = Odin.pt(14) - inset
-        let left = inset + Odin.pt(9)
+        let edge = inset + Odin.pt(9)
+        icon.frame = CGRect(x: edge, y: 0, width: Odin.pt(16), height: bounds.height)
+        let left = icon.image == nil ? edge : icon.frame.maxX + Odin.pt(9)
         spinner.bounds.size = spinner.intrinsicContentSize
-        spinner.center = CGPoint(x: bounds.width - left - spinner.bounds.width / 2, y: bounds.midY)
-        let width = bounds.width - left * 2 - (spinner.isHidden ? 0 : spinner.bounds.width + Odin.pt(8))
+        spinner.center = CGPoint(x: bounds.width - edge - spinner.bounds.width / 2, y: bounds.midY)
+        let width = bounds.width - left - edge - (spinner.isHidden ? 0 : spinner.bounds.width + Odin.pt(8))
         let first = ceil(name.intrinsicContentSize.height), second = detail.text?.isEmpty == false ? ceil(detail.font.lineHeight) : 0
         let gap = second > 0 ? Odin.pt(1) : 0
         let y = (bounds.height - first - gap - second) / 2

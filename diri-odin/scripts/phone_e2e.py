@@ -1418,7 +1418,87 @@ def t_accounts(env):
                 assert b"tok-" not in data and b"st4te" not in data, os.path.join(root, n)
 
 
-TESTS = [t_auth, t_missing, t_terminal, t_chat, t_asks, t_places, t_note, t_newnote, t_icons, t_folders, t_staleicon, t_model, t_handoff, t_hostile, t_slow, t_settings, t_mac, t_d1, t_host, t_nohelper, t_idle, t_preview, t_ship, t_schedules, t_newproject, t_accounts, t_login]
+def t_mentions(env):
+    """"@": files, folders and agents, only from the session's own folder, and what tagging one sends."""
+    w = lambda rel, text="x\n": (os.makedirs(os.path.dirname(os.path.join(env.repo, rel)), exist_ok=True), open(os.path.join(env.repo, rel), "w").write(text))
+    w(".gitignore", "dist/\n")
+    w("dist/client.js")
+    w("src/net/retry.ts")
+    open(os.path.join(env.work, "client-private.ts"), "w").write("x")
+    os.symlink(env.work, os.path.join(env.repo, "up"))
+    entry = lambda i, l: {"id": i, "label": l, "short": l, "listed": True, "supports": []}
+    lists = {"claude": {"status": "ok", "models": [entry("claude-opus-5-5", "Opus 5.5"), entry("claude-sonnet-4-6", "Sonnet 4.6"), entry("claude-haiku-4-5", "Haiku 4.5")]},
+             "codex": {"status": "unavailable", "models": [entry("gpt-6.2-sol", "GPT-6.2 Sol")]}}
+    json.dump({"version": 2, "fetched_at": int(time.time()), "providers": lists}, open(os.path.join(env.home, ".diri-odin", "model-cache.json"), "w"))
+    env.up()
+    p = env.phone
+    assert "mentions" in p("GET", "/api/health")["features"]
+
+    def ask(path, q):
+        url = "%s%sq=%s" % (path, "&" if "?" in path else "?", urllib.parse.quote(q))
+        return until(lambda: (lambda r: None if r["indexing"] else r)(p("GET", url)), what="the list")["items"]
+    paths = lambda items: [i["path"] for i in items if i["kind"] != "agent"]
+    new = "/api/mentions?cwd=" + urllib.parse.quote(env.repo)
+    assert ask(new, "client") == [{"kind": "file", "path": "src/client.ts"}], ask(new, "client")
+    assert paths(ask(new, "")) == ["src/", ".gitignore", "up"], ask(new, "")
+    p("GET", "/api/mentions?cwd=relative&q=a", want=400)
+
+    sid = env.spawn(kind="claude-code", prompt="hello there")["id"]
+    chat = "/api/session/%s/mentions" % sid
+    assert paths(ask(chat, "retry")) == ["src/net/retry.ts"]
+    first = ask(chat, "")
+    assert [i["name"] for i in first if i["kind"] == "agent"][0] == "@Claude" and "src/" in paths(first), first
+    assert len([i for i in first if i["kind"] == "agent"]) == 4, first
+    assert ask(chat, "sonnet")[0] == {"kind": "agent", "name": "@Sonnet", "detail": "Sonnet 4.6", "provider": "claude"}, ask(chat, "sonnet")
+    assert not [i for i in ask(chat, "sol") if i["kind"] == "agent"], ask(chat, "sol")  # Codex isn't on this Mac
+    shell = env.spawn(kind="shell")["id"]
+    assert [i["kind"] for i in ask("/api/session/%s/mentions" % shell, "client")] == ["file"]
+    p("GET", "/api/session/nope/mentions?q=a", want=404)
+
+    # A file is only its path. An agent gets the message in the chat, under the phone's own id.
+    done = lambda sid: until(lambda: (lambda m: m if m and all(x["state"] == "done" for x in m) else None)(p("GET", "/api/session/%s/messages" % sid)["messages"]), what="replies")
+    done(sid)
+    p("POST", "/api/session/%s/send" % sid, {"text": "read @src/client.ts", "typed": "read @src/client.ts", "id": "msg-0001"})
+    ms = done(sid)
+    assert ms[-1]["text"] == "You said: read @src/client.ts" and len(ms) == 4, ms
+    tag = {"text": "> @haiku\n\n@sonnet what is this", "typed": "@sonnet what is this", "id": "msg-0002"}
+    p("POST", "/api/session/%s/send" % sid, tag)
+    p("POST", "/api/session/%s/send" % sid, tag)
+    ms = until(lambda: (lambda m: m if len(m) == 6 and m[-1]["state"] == "done" and m[-1]["text"] else None)(p("GET", "/api/session/%s/messages" % sid)["messages"]), what="the tagged reply")
+    assert ms[4]["id"] == "msg-0002" and ms[4]["text"] == tag["text"] and "what is this" in ms[5]["text"], ms
+    assert "Sonnet" in ms[5]["model"], ms[5]
+    # Without the phone's word for it (an older app), a message is only a message.
+    p("POST", "/api/session/%s/send" % sid, {"text": "@sonnet again", "id": "msg-0003"})
+    ms = until(lambda: (lambda m: m if len(m) == 8 and m[-1]["state"] == "done" else None)(p("GET", "/api/session/%s/messages" % sid)["messages"]), what="the plain reply")
+    assert ms[-1]["model"] == ms[1]["model"], ms
+
+
+def t_comments(env):
+    """Comments on diff lines go to a chat as any message, and into a terminal only as one paste."""
+    env.up()
+    p = env.phone
+    assert "diffComments" in p("GET", "/api/health")["features"]
+    block = "Review comments on the diff (Uncommitted, vs HEAD):\n\nsrc/client.ts:1\n> +export const tries = 3\nWhy three?\n"
+    sid = env.spawn(kind="claude-code", prompt="hello there")["id"]
+    until(lambda: p("GET", "/api/session/%s/messages" % sid)["messages"][-1]["state"] == "done", what="the first reply")
+    p("POST", "/api/session/%s/send" % sid, {"text": block, "id": "msg-0001"})
+    ms = until(lambda: (lambda m: m if len(m) == 4 and m[-1]["state"] == "done" else None)(p("GET", "/api/session/%s/messages" % sid)["messages"]), what="the reply")
+    assert ms[2]["text"].strip() == block.strip() and ms[3]["text"] == "You said: Why three?", ms
+    sh = env.spawn(kind="shell")["id"]
+    text = lambda: p("GET", "/api/session/%s/screen" % sh)["text"]
+    until(lambda: "$" in text(), what="the prompt")
+    assert "pastes" not in text()
+    p("POST", "/api/session/%s/send" % sh, {"text": block, "paste": True, "id": "msg-0002"}, want=409)
+    time.sleep(0.2)
+    assert "tries" not in text(), text()  # not a word of it reached the shell
+    p("POST", "/api/session/%s/send" % sh, {"text": "printf '\\033[?2004h'; stty raw -echo; cat -v"})
+    until(lambda: "stty" in text(), what="the reader")
+    time.sleep(0.3)
+    p("POST", "/api/session/%s/send" % sh, {"text": block, "paste": True, "id": "msg-0003"})
+    until(lambda: "^[[200~Review comments" in text() and "Why three?" in text(), what="the paste")
+
+
+TESTS = [t_auth, t_missing, t_terminal, t_chat, t_asks, t_places, t_note, t_newnote, t_icons, t_folders, t_staleicon, t_model, t_handoff, t_hostile, t_slow, t_settings, t_mac, t_d1, t_host, t_nohelper, t_idle, t_preview, t_ship, t_schedules, t_newproject, t_accounts, t_login, t_mentions, t_comments]
 
 
 def serve(env):

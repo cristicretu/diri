@@ -376,9 +376,12 @@ actor DiriClient {
         return components.string ?? path
     }
 
-    func send(text: String, to sessionID: String, submit: Bool = true) async throws {
+    /// `paste` asks a terminal to take it in one piece, or say that it can't.
+    func send(text: String, to sessionID: String, submit: Bool = true, paste: Bool = false) async throws {
         let path = "/api/session/\(escape(sessionID))/send"
-        _ = try await send(try request(path, method: "POST", body: ["text": text, "submit": submit]))
+        var body: [String: Any] = ["text": text, "submit": submit]
+        if paste { body["paste"] = true }
+        _ = try await send(try request(path, method: "POST", body: body))
     }
 
     func send(key: TerminalKey, to sessionID: String) async throws {

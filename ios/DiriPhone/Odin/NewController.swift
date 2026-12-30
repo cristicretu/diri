@@ -233,11 +233,14 @@ final class NewController: UIViewController {
     /// on another machine has none here, as on the Mac.
     private var completions: CompletionSource? {
         guard features.contains("skills"), selectedHost == nil, let chosen else { return nil }
-        let folder = folder
-        return CompletionSource(key: [chosen.id, chosen.provider, folder ?? ""].joined(separator: "\n")) { [model] in
+        let folder = folder, canMention = features.contains("mentions")
+        return CompletionSource(key: [chosen.id, chosen.provider, folder ?? "", canMention ? "@" : ""].joined(separator: "\n")) { [model] in
             try await model.skills(in: folder, modelID: chosen.id, agent: chosen.provider)
         } expand: { [model] in
             try await model.expandSkill($0, in: folder)
+        } mentions: { [model] in
+            guard let folder, canMention else { return .init(items: []) }
+            return try await model.mentions($0, in: folder)
         }
     }
 

@@ -271,14 +271,17 @@ extension DiriClient {
 
     /// With `sendOnce` the Mac delivers each id once, so a lost reply can be
     /// retried safely. `mode` steers into the running turn or queues behind it.
+    /// `typed` is the part of it a person wrote, where "@" tags an agent.
     func sendMessage(
         _ text: String,
         to sessionID: String,
         id: String,
         mode: SendMode = .queue,
-        attachments: [String] = []
+        attachments: [String] = [],
+        typed: String? = nil
     ) async throws {
         var body: [String: Any] = ["text": text, "submit": true, "id": id]
+        if let typed { body["typed"] = typed }
         if mode != .queue { body["mode"] = mode.rawValue }
         if !attachments.isEmpty { body["attachments"] = attachments }
         _ = try await send(try request("/api/session/\(escape(sessionID))/send", method: "POST", body: body))
