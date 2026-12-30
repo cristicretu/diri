@@ -43,7 +43,7 @@ type PairedMeta struct {
 }
 
 type IncomingEvent struct {
-	EventType   string `json:"event_type"` // message.dm | message.group | message.channel
+	EventType   string `json:"event_type"` // message.dm | message.group | message.channel | message.mention | message.self
 	ChatID      string `json:"chat_id"`
 	ChatName    string `json:"chat_name"`
 	SenderID    string `json:"sender_id"`
@@ -54,6 +54,9 @@ type IncomingEvent struct {
 	Filename    string `json:"filename,omitempty"`
 	TimestampMs int64  `json:"timestamp_ms"`
 	IsGroup     bool   `json:"is_group"`
+	IsFromMe    bool   `json:"is_from_me,omitempty"`
+	IsSelfChat  bool   `json:"is_self_chat,omitempty"`
+	MentionedMe bool   `json:"mentioned_me,omitempty"`
 }
 
 func pairedMetaPath(dataDir string) string { return filepath.Join(dataDir, "paired.json") }
@@ -333,6 +336,7 @@ type TGClient struct {
 	dataDir  string
 	msgStore *MessageStore
 	limiter  *SendLimiter
+	echo     *EchoTracker
 	onEvent  func(IncomingEvent)
 
 	mu        sync.RWMutex
@@ -364,6 +368,7 @@ func NewTGClient(ctx context.Context, dataDir string, onEvent func(IncomingEvent
 		dataDir:  dataDir,
 		msgStore: st,
 		limiter:  NewSendLimiter(),
+		echo:     NewEchoTracker(),
 		onEvent:  onEvent,
 		selfID:   meta.UserID,
 		paired:   isPaired,
@@ -808,18 +813,55 @@ func (c *TGClient) storeTGMessage(e tg.Entities, mc tg.MessageClass, live bool) 
 		ReplyToID:  replyToID,
 	}
 	_ = c.msgStore.UpsertMessage(m)
-	if live && !msg.Out {
-		_ = c.msgStore.IncrementUnread(chatID, 1, int64(msg.Date))
+	if live {
+		if !msg.Out {
+			_ = c.msgStore.IncrementUnread(chatID, 1, int64(msg.Date))
+		}
 		if c.onEvent != nil {
-			evType := "message.dm"
-			if isChannel {
-				evType = "message.channel"
-			} else if isGroup {
-				evType = "message.group"
-			}
 			txt := content
 			if txt == "" {
 				txt = caption
+			}
+			selfIDStr := ""
+			if c.selfID != 0 {
+				selfIDStr = strconv.FormatInt(c.selfID, 10)
+			}
+			isSelfChat := !isGroup && !isChannel && selfIDStr != "" && chatID == selfIDStr
+			isSoloGroup := false
+			if isGroup {
+				switch p := msg.PeerID.(type) {
+				case *tg.PeerChat:
+					if ch, ok := e.Chats[p.ChatID]; ok && ch != nil && ch.ParticipantsCount == 1 {
+						isSoloGroup = true
+					}
+				case *tg.PeerChannel:
+					if ch, ok := e.Channels[p.ChannelID]; ok && ch != nil {
+						if cnt, ok := ch.GetParticipantsCount(); ok && cnt == 1 {
+							isSoloGroup = true
+						}
+					}
+				}
+			}
+			if msg.Out {
+				if c.echo.ConsumeIfEcho(chatID, m.ID, txt) {
+					return
+				}
+				trimmed := strings.TrimSpace(txt)
+				if !isSelfChat && !isSoloGroup && !strings.HasPrefix(trimmed, "@") && !strings.HasPrefix(trimmed, "/") {
+					return
+				}
+			}
+			evType := "message.dm"
+			if msg.Out {
+				evType = "message.self"
+			} else if isChannel {
+				evType = "message.channel"
+			} else if isGroup {
+				if msg.Mentioned {
+					evType = "message.mention"
+				} else {
+					evType = "message.group"
+				}
 			}
 			c.onEvent(IncomingEvent{
 				EventType:   evType,
@@ -833,6 +875,9 @@ func (c *TGClient) storeTGMessage(e tg.Entities, mc tg.MessageClass, live bool) 
 				Filename:    filename,
 				TimestampMs: int64(msg.Date) * 1000,
 				IsGroup:     isGroup,
+				IsFromMe:    msg.Out,
+				IsSelfChat:  isSelfChat,
+				MentionedMe: msg.Mentioned,
 			})
 		}
 	}
@@ -1005,6 +1050,7 @@ func (c *TGClient) SendMessage(ctx context.Context, recipient, text, replyToID s
 	if rid, rerr := strconv.Atoi(strings.TrimSpace(replyToID)); rerr == nil && rid > 0 {
 		req.SetReplyTo(&tg.InputReplyToMessage{ReplyToMsgID: rid})
 	}
+	c.echo.RememberPending(chatID, text)
 	res, err := api.MessagesSendMessage(ctx, req)
 	if err != nil {
 		if isAuthRevokedError(err) {
@@ -1013,6 +1059,9 @@ func (c *TGClient) SendMessage(ctx context.Context, recipient, text, replyToID s
 		return nil, err
 	}
 	msgID := extractSentMessageID(res)
+	if msgID > 0 {
+		c.echo.RememberID(chatID, strconv.Itoa(msgID))
+	}
 	now := time.Now().Unix()
 	if msgID > 0 {
 		_ = c.msgStore.UpsertMessage(Message{
@@ -1129,6 +1178,7 @@ func (c *TGClient) SendFile(ctx context.Context, recipient, filePath, caption, f
 	if rid, rerr := strconv.Atoi(strings.TrimSpace(replyToID)); rerr == nil && rid > 0 {
 		req.SetReplyTo(&tg.InputReplyToMessage{ReplyToMsgID: rid})
 	}
+	c.echo.RememberPending(chatID, caption)
 	res, err := api.MessagesSendMedia(ctx, req)
 	if err != nil {
 		if isAuthRevokedError(err) {
@@ -1137,6 +1187,9 @@ func (c *TGClient) SendFile(ctx context.Context, recipient, filePath, caption, f
 		return nil, err
 	}
 	msgID := extractSentMessageID(res)
+	if msgID > 0 {
+		c.echo.RememberID(chatID, strconv.Itoa(msgID))
+	}
 	now := time.Now().Unix()
 	if msgID > 0 {
 		_ = c.msgStore.UpsertMessage(Message{

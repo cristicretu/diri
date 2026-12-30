@@ -22,11 +22,11 @@ import "core:strings"
 
 EVENTS_MCP_TOOLS_JSON :: `{"name":"diri_list_event_sources","description":"List connected event sources, status, and webhook URLs.","inputSchema":{"type":"object","properties":{}}},` +
 	`{"name":"diri_list_routes","description":"List event routes: which events start which agent, in which project, with which prompt.","inputSchema":{"type":"object","properties":{}}},` +
-	`{"name":"diri_create_route","description":"Start an agent on a connected source event. Continues one session per Slack thread, note, or PR. Outlives this session. Connect missing sources with diri_connect_source first. Replies wait for user OK.","inputSchema":{"type":"object","properties":{"source":{"type":"string","description":"Name or kind from diri_list_event_sources."},"event":{"type":"string","description":"* allowed: app_mention, message.im; note.* (Obsidian); pull_request.opened, issue_comment.*, push; issue.*; deployment.error; git.commit; command.failed; *."},"filter":{"type":"array","description":"Every condition must match.","items":{"type":"object","properties":{"field":{"type":"string","description":"text, sender, channel, title, url, repo, action or payload path."},"op":{"type":"string","enum":["eq","neq","contains","prefix","exists"]},"value":{"type":"string"}},"required":["field","op"]}},"project":{"type":"string","description":"Project name or folder (default: this session's)."},"agent":{"type":"string","description":"Model ID or name (default: this session's)."},"prompt":{"type":"string","description":"Sent with each event. {{text}}, {{sender}}, {{channel}}, {{title}}, {{url}} expand."},"sessions":{"type":"string","enum":["per_conversation","one_session"],"description":"per_conversation (default): one per thread, note, PR or issue."},"name":{"type":"string","description":"Shown in Settings."},"on":{"type":"boolean","description":"false creates it turned off."}},"required":["source","event"]}},` +
-	`{"name":"diri_update_route","description":"Change a route: only the fields you pass. on turns it on or off; filter:[] removes the filter.","inputSchema":{"type":"object","properties":{"route_id":{"type":"string","description":"From diri_list_routes."},"source":{"type":"string"},"event":{"type":"string"},"filter":{"type":"array","items":{"type":"object"}},"project":{"type":"string"},"agent":{"type":"string"},"prompt":{"type":"string"},"sessions":{"type":"string","enum":["per_conversation","one_session"]},"name":{"type":"string"},"on":{"type":"boolean"}},"required":["route_id"]}},` +
-	`{"name":"diri_delete_route","description":"Delete a route. Sessions it started stay.","inputSchema":{"type":"object","properties":{"route_id":{"type":"string","description":"From diri_list_routes."}},"required":["route_id"]}},` +
-	`{"name":"diri_list_route_runs","description":"Recent events a route took, newest first: what arrived, what happened and the session it started.","inputSchema":{"type":"object","properties":{"route_id":{"type":"string","description":"Default: all routes."},"limit":{"type":"integer","description":"Default 10, max 50."}}}},` +
-	`{"name":"diri_connect_source","description":"Connect or update an event source. Pass kind to add, or source to update. Omit secret on github/webhook to auto-generate one. Guide: diri://events-setup.","inputSchema":{"type":"object","properties":{"kind":{"type":"string","enum":["slack","obsidian","github","linear","sentry","vercel","webhook","folder","git","command"]},"source":{"type":"string","description":"Existing source to update."},"name":{"type":"string"},"secret":{"type":"string","description":"Signing secret or ${ENV_VAR}."},"rotate_secret":{"type":"boolean"},"app_token":{"type":"string","description":"Slack xapp-..."},"bot_token":{"type":"string","description":"Slack xoxb-..."},"api_token":{"type":"string","description":"Reply token."},"api_url":{"type":"string"},"open":{"type":"boolean"},"path":{"type":"string"},"pattern":{"type":"string"},"command":{"type":"string"},"interval_secs":{"type":"integer"},"on":{"type":"boolean"}}}},` +
+	`{"name":"diri_create_route","description":"Start an agent on a source event. Continues one session per chat, note, or PR. Supports messaging coding-chat guards (wake_word, allowed_chats/senders, self_chat_only, auto_reply).","inputSchema":{"type":"object","properties":{"source":{"type":"string","description":"Source name or kind."},"event":{"type":"string","description":"* allowed: app_mention, message.dm/group/mention/self, note.*, pull_request.opened, push, issue.*, git.commit, command.failed, *."},"filter":{"type":"array","items":{"type":"object","properties":{"field":{"type":"string","description":"text, sender, sender_id, channel, title, url, repo, action or payload path."},"op":{"type":"string","enum":["eq","neq","contains","prefix","exists"]},"value":{"type":"string"}},"required":["field","op"]}},"project":{"type":"string","description":"Project or folder."},"agent":{"type":"string","description":"Model ID or name."},"prompt":{"type":"string","description":"Template ({{text}}, {{sender}}, {{channel}}, {{title}}, {{url}})."},"sessions":{"type":"string","enum":["per_conversation","one_session"]},"name":{"type":"string"},"on":{"type":"boolean"},"wake_word":{"type":"string","description":"Leading wake prefix (e.g. @diri, @giga, @mention)."},"allowed_chats":{"type":"array","items":{"type":"string"},"description":"Canonical chat ID/JID allowlist."},"allowed_senders":{"type":"array","items":{"type":"string"},"description":"Canonical sender JID/phone/ID allowlist."},"self_chat_only":{"type":"boolean","description":"Only owner self-chat."},"owner_self_trust":{"type":"boolean","description":"Owner trust for is_from_me."},"auto_reply":{"type":"boolean","description":"Auto-reply strictly to origin chat."},"reply_prefix":{"type":"string","description":"Multi-agent reply tag (e.g. Giga)."},"max_bot_hops":{"type":"integer"},"max_per_min":{"type":"integer"},"debounce_ms":{"type":"integer"}},"required":["source","event"]}},` +
+	`{"name":"diri_update_route","description":"Change a route: only passed fields. on toggles; filter:[] clears filter.","inputSchema":{"type":"object","properties":{"route_id":{"type":"string"},"source":{"type":"string"},"event":{"type":"string"},"filter":{"type":"array","items":{"type":"object"}},"project":{"type":"string"},"agent":{"type":"string"},"prompt":{"type":"string"},"sessions":{"type":"string","enum":["per_conversation","one_session"]},"name":{"type":"string"},"on":{"type":"boolean"},"wake_word":{"type":"string"},"allowed_chats":{"type":"array","items":{"type":"string"}},"allowed_senders":{"type":"array","items":{"type":"string"}},"self_chat_only":{"type":"boolean"},"owner_self_trust":{"type":"boolean"},"auto_reply":{"type":"boolean"},"reply_prefix":{"type":"string"},"max_bot_hops":{"type":"integer"},"max_per_min":{"type":"integer"},"debounce_ms":{"type":"integer"}},"required":["route_id"]}},` +
+	`{"name":"diri_delete_route","description":"Delete a route. Sessions it started stay.","inputSchema":{"type":"object","properties":{"route_id":{"type":"string"}},"required":["route_id"]}},` +
+	`{"name":"diri_list_route_runs","description":"Recent events a route took, newest first.","inputSchema":{"type":"object","properties":{"route_id":{"type":"string"},"limit":{"type":"integer","description":"Default 10, max 50."}}}},` +
+	`{"name":"diri_connect_source","description":"Connect or update an event source. Pass kind to add, or source to update. Guide: diri://events-setup.","inputSchema":{"type":"object","properties":{"kind":{"type":"string","enum":["slack","whatsapp","imessage","telegram","obsidian","github","linear","sentry","vercel","webhook","folder","git","command"]},"source":{"type":"string"},"name":{"type":"string"},"secret":{"type":"string"},"rotate_secret":{"type":"boolean"},"app_token":{"type":"string"},"bot_token":{"type":"string"},"api_token":{"type":"string"},"api_url":{"type":"string"},"open":{"type":"boolean"},"path":{"type":"string"},"pattern":{"type":"string"},"command":{"type":"string"},"interval_secs":{"type":"integer"},"on":{"type":"boolean"}}}},` +
 	`{"name":"diri_test_event_source","description":"Send a synthetic test event from a source to verify its routes.","inputSchema":{"type":"object","properties":{"source":{"type":"string"}},"required":["source"]}},` +
 	`{"name":"diri_delete_event_source","description":"Delete an event source; its routes stay.","inputSchema":{"type":"object","properties":{"source":{"type":"string"}},"required":["source"]}}`
 
@@ -269,13 +269,23 @@ events_time_words :: proc(t, now: i64) -> string {
 // What happened to an event, for agents ("started", …) and people ("Started an agent", …).
 events_outcome_words :: proc(outcome: string) -> (code, words: string) {
 	switch outcome {
-	case "dispatched":    return "started", "Started an agent"
-	case "debounced":     return "merged", "Waiting to merge with the next event"
-	case "throttled":     return "slowed", "Skipped: too soon after the last one"
-	case "filtered_when": return "filtered", "Skipped by the filter"
-	case "bad_signature": return "rejected", "Rejected: the signature didn't match"
-	case "rate_limited":  return "rate_limited", "Rejected: too many events"
-	case "failed":        return "failed", "Failed"
+	case "dispatched":                  return "started", "Started an agent"
+	case "debounced":                   return "merged", "Waiting to merge with the next event"
+	case "throttled":                   return "slowed", "Skipped: too soon after the last one"
+	case "filtered_when":               return "filtered", "Skipped by the filter"
+	case "bad_signature":               return "rejected", "Rejected: the signature didn't match"
+	case "rate_limited":                return "rate_limited", "Rejected: too many events"
+	case "duplicate":                   return "duplicate", "Skipped: duplicate message"
+	case "stale":                       return "stale", "Skipped: message too old"
+	case "blocked_not_self_chat":       return "blocked", "Skipped: not your self-chat"
+	case "ignored_outgoing_other_chat": return "ignored", "Skipped: outgoing message in another chat"
+	case "blocked_chat":                return "blocked", "Skipped: chat not in allowlist"
+	case "blocked_sender":              return "blocked", "Skipped: sender not in allowlist"
+	case "no_wake_word":                return "filtered", "Skipped: missing wake word"
+	case "paused":                      return "paused", "Skipped: paused via chat command"
+	case "max_bot_hops":                return "paused", "Paused: agent-to-agent turn limit reached"
+	case "command":                     return "command", "Handled chat control command"
+	case "failed":                      return "failed", "Failed"
 	}
 	return "no_route", "No route took it"
 }
@@ -329,7 +339,38 @@ evr_write_route :: proc(sb: ^strings.Builder, d: ^Daemon, r: ^Event_Route) {
 	strings.write_string(sb, `,"sessions":`)
 	json_write_str(sb, r.routing_mode == .Shared_Thread ? "one_session" : "per_conversation")
 	strings.write_string(sb, `,"replies":`)
-	json_write_str(sb, r.approval_policy == .Auto_Send ? "posted_without_asking" : "wait_for_ok")
+	json_write_str(sb, r.auto_reply_origin ? "auto_reply_origin" : (r.approval_policy == .Auto_Send ? "posted_without_asking" : "wait_for_ok"))
+	if len(r.wake_word) > 0 {
+		strings.write_string(sb, `,"wake_word":`)
+		json_write_str(sb, r.wake_word)
+	}
+	if len(r.allowed_chats) > 0 {
+		strings.write_string(sb, `,"allowed_chats":[`)
+		for c, ci in r.allowed_chats {
+			if ci > 0 do strings.write_byte(sb, ',')
+			json_write_str(sb, c)
+		}
+		strings.write_byte(sb, ']')
+	}
+	if len(r.allowed_senders) > 0 {
+		strings.write_string(sb, `,"allowed_senders":[`)
+		for s, si in r.allowed_senders {
+			if si > 0 do strings.write_byte(sb, ',')
+			json_write_str(sb, s)
+		}
+		strings.write_byte(sb, ']')
+	}
+	if r.self_chat_only do strings.write_string(sb, `,"self_chat_only":true`)
+	if r.owner_self_trust do strings.write_string(sb, `,"owner_self_trust":true`)
+	if r.auto_reply_origin do strings.write_string(sb, `,"auto_reply":true`)
+	if len(r.reply_prefix) > 0 {
+		strings.write_string(sb, `,"reply_prefix":`)
+		json_write_str(sb, r.reply_prefix)
+	}
+	if r.max_bot_hops > 0 do fmt.sbprintf(sb, `,"max_bot_hops":%d`, r.max_bot_hops)
+	if r.max_per_min > 0 do fmt.sbprintf(sb, `,"max_per_min":%d`, r.max_per_min)
+	if r.debounce_ms > 0 do fmt.sbprintf(sb, `,"debounce_ms":%d`, r.debounce_ms)
+	if r.paused_by_chat do strings.write_string(sb, `,"paused":true`)
 	strings.write_byte(sb, '}')
 }
 
@@ -386,7 +427,7 @@ evr_op_sources :: proc(d: ^Daemon) -> string {
 		}
 		strings.write_byte(&sb, '}')
 	}
-	strings.write_string(&sb, `],"connect_with_tool":["slack","github","linear","sentry","vercel","webhook","folder","git","command"],"setup_guide":"diri://events-setup"}`)
+	strings.write_string(&sb, `],"connect_with_tool":["slack","whatsapp","imessage","telegram","obsidian","github","linear","sentry","vercel","webhook","folder","git","command"],"setup_guide":"diri://events-setup"}`)
 	return strings.to_string(sb)
 }
 
@@ -523,6 +564,7 @@ evr_str_arg :: proc(o: json.Object, key: string) -> (string, bool) {
 
 @(private = "file")
 evr_op_upsert :: proc(d: ^Daemon, o: json.Object) -> string {
+	if err := evr_check_not_tainted(d, o); len(err) > 0 do return err
 	if evr_has_secret_key(o) do return evr_err("tokens_not_accepted", "Routes don't take tokens or secrets; pass credentials to diri_connect_source instead.")
 	cfg := &d.events.config
 	rid := strings.trim_space(json_obj_str(o, "route_id", ""))
@@ -534,10 +576,12 @@ evr_op_upsert :: proc(d: ^Daemon, o: json.Object) -> string {
 	}
 	for k, v in o {
 		switch k {
-		case "source", "event", "project", "agent", "prompt", "sessions", "name", "route_id", "caller_session_id":
+		case "source", "event", "project", "agent", "prompt", "sessions", "name", "route_id", "caller_session_id", "wake_word", "reply_prefix":
 			if _, is_s := v.(json.String); !is_s do return evr_err("invalid_argument", fmt.tprintf("%s must be a string.", k), k)
-		case "on":
-			if _, is_b := v.(json.Boolean); !is_b do return evr_err("invalid_argument", "on must be true or false.", "on")
+		case "on", "self_chat_only", "owner_self_trust", "auto_reply":
+			if _, is_b := v.(json.Boolean); !is_b do return evr_err("invalid_argument", fmt.tprintf("%s must be true or false.", k), k)
+		case "allowed_chats", "allowed_senders":
+			if _, is_a := v.(json.Array); !is_a do return evr_err("invalid_argument", fmt.tprintf("%s must be an array of strings.", k), k)
 		}
 	}
 
@@ -611,6 +655,47 @@ evr_op_upsert :: proc(d: ^Daemon, o: json.Object) -> string {
 		}
 	}
 	if "on" in o do r.enabled = json_obj_bool(o, "on", true)
+	if s, has := evr_str_arg(o, "wake_word"); has {
+		w := strings.trim_space(s)
+		if len(w) > 64 do return evr_err("invalid_argument", "wake_word is at most 64 characters.", "wake_word")
+		set(&r.wake_word, w)
+	}
+	if s, has := evr_str_arg(o, "reply_prefix"); has {
+		p := strings.trim_space(s)
+		if len(p) > 48 do return evr_err("invalid_argument", "reply_prefix is at most 48 characters.", "reply_prefix")
+		set(&r.reply_prefix, p)
+	}
+	if "self_chat_only" in o do r.self_chat_only = json_obj_bool(o, "self_chat_only", false)
+	if "owner_self_trust" in o do r.owner_self_trust = json_obj_bool(o, "owner_self_trust", false)
+	if "auto_reply" in o do r.auto_reply_origin = json_obj_bool(o, "auto_reply", false)
+	if "max_bot_hops" in o do r.max_bot_hops = clamp(json_obj_int(o, "max_bot_hops", 0), 0, 20)
+	if "max_per_min" in o do r.max_per_min = clamp(json_obj_int(o, "max_per_min", 0), 0, 60)
+	if "debounce_ms" in o do r.debounce_ms = clamp(json_obj_int(o, "debounce_ms", 0), 0, 30000)
+	if ac, has := o["allowed_chats"].(json.Array); has {
+		for c in r.allowed_chats do delete(c)
+		clear(&r.allowed_chats)
+		for item in ac {
+			s, is_s := item.(json.String)
+			if !is_s do return evr_err("invalid_argument", "allowed_chats items must be strings.", "allowed_chats")
+			if t := strings.trim_space(s); len(t) > 0 do append(&r.allowed_chats, strings.clone(t))
+		}
+	}
+	if as, has := o["allowed_senders"].(json.Array); has {
+		for s in r.allowed_senders do delete(s)
+		clear(&r.allowed_senders)
+		for item in as {
+			s, is_s := item.(json.String)
+			if !is_s do return evr_err("invalid_argument", "allowed_senders items must be strings.", "allowed_senders")
+			if t := strings.trim_space(s); len(t) > 0 do append(&r.allowed_senders, strings.clone(t))
+		}
+	}
+	// Default a short coalescing debounce on newly created guarded messaging routes so
+	// multi-message human typing bursts merge into one agent turn automatically.
+	if creating && !("debounce_ms" in o) && event_route_has_chat_guards(&r) {
+		if src, _, _ := events_route_source(cfg.sources[:], r.source_name); src != nil && event_provider_is_messaging(src.kind) {
+			r.debounce_ms = 1500
+		}
+	}
 	if s, has := evr_str_arg(o, "name"); has && len(strings.trim_space(s)) > 0 {
 		n := strings.trim_space(s)
 		if len(n) > 80 do return evr_err("invalid_argument", "name is at most 80 characters.", "name")
@@ -668,11 +753,18 @@ event_route_clone :: proc(r: ^Event_Route) -> Event_Route {
 	c.prompt_tpl = strings.clone(r.prompt_tpl)
 	c.when_conds = make([dynamic]Event_When_Cond, 0, len(r.when_conds))
 	for &w in r.when_conds do append(&c.when_conds, Event_When_Cond{path = strings.clone(w.path), op = w.op, value = strings.clone(w.value)})
+	c.wake_word = strings.clone(r.wake_word)
+	c.reply_prefix = strings.clone(r.reply_prefix)
+	c.allowed_chats = make([dynamic]string, 0, len(r.allowed_chats))
+	for ch in r.allowed_chats do append(&c.allowed_chats, strings.clone(ch))
+	c.allowed_senders = make([dynamic]string, 0, len(r.allowed_senders))
+	for sd in r.allowed_senders do append(&c.allowed_senders, strings.clone(sd))
 	return c
 }
 
 @(private = "file")
 evr_op_delete :: proc(d: ^Daemon, o: json.Object) -> string {
+	if err := evr_check_not_tainted(d, o); len(err) > 0 do return err
 	rid := strings.trim_space(json_obj_str(o, "route_id", ""))
 	if len(rid) == 0 do return evr_err("missing_argument", "Pass route_id from diri_list_routes.", "route_id")
 	idx := events_find_route_by_id(&d.events.config, rid)
@@ -1254,10 +1346,10 @@ events_mcp_dispatch :: proc(srv: ^Mcp_Server, tool: string, args: json.Object, a
 		if len(strings.trim_space(json_obj_str(args, "route_id", ""))) == 0 {
 			return strings.clone(`{"code":"missing_argument","message":"Pass route_id from diri_list_routes.","field":"route_id"}`, allocator), true, true
 		}
-		r, e := evr_tool(srv, "evr_upsert", args, allocator)
+		r, e := evr_tool(srv, "evr_upsert", args, allocator, true)
 		return r, e, true
 	case "diri_delete_route", "delete_route":
-		r, e := evr_tool(srv, "evr_delete", args, allocator)
+		r, e := evr_tool(srv, "evr_delete", args, allocator, true)
 		return r, e, true
 	case "diri_list_route_runs", "list_route_runs":
 		r, e := evr_tool(srv, "evr_runs", args, allocator)

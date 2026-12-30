@@ -2865,6 +2865,7 @@ daemon_finish_job :: proc(d: ^Daemon, job: ^Daemon_Job) -> (drain_tid: string) {
 		journal_daemon_turn_end(d, th, job) // thread_journal.odin
 		turn_resume_on_finish(d, th.id, !job.stopped_by_user && job.exit_code == 0) // turn_resume.odin
 		pr_watch_on_turn_finish(d, th, job.msg_idx) // pr_watch_daemon.odin
+		events_on_turn_finish(d, th, job.msg_idx, job.stopped_by_user) // events_chat_guard.odin
 		daemon_save_soon(d) // daemon_fleet.odin
 		daemon_broadcast_done(d, th, job.msg_idx)
 		daemon_state_soon(d)

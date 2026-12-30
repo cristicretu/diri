@@ -207,6 +207,10 @@ evr_draw_open :: proc(dl: ^Draw_List, snap: ^Events_Client_Snapshot, r: ^Event_R
 		evr_kv(dl, "Replies", events_replies_words(r), x, y, w, th, val)
 		y += 22
 	}
+	if g := events_chat_guards_words(r); len(g) > 0 {
+		evr_kv(dl, "Guards", g, x, y, w, th, val)
+		y += 22
+	}
 
 	// The prompt, a few lines.
 	draw_text_ellipsized(dl, "Prompt", x, Rect{x, y, EVR_KEY_W, 22}, EVR_KEY_W - 8, 12.5, th.text_muted, .Regular)

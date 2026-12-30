@@ -91,7 +91,7 @@ func (s *MCPServer) pollEventsLoop(ctx context.Context) {
 				}
 				continue
 			}
-			evs, next, perr := s.store.PollIncomingSince(cursor)
+			evs, next, perr := s.store.PollEventsSince(cursor, true, s.sender.echo)
 			if perr != nil {
 				continue
 			}
