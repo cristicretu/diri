@@ -238,7 +238,7 @@ final class ScreenshotTests: XCTestCase {
     }
 
     func testCaptureSteerAndMediaPreview() throws {
-        // 1. Working session with queued message + desktop-matched Queue / Steer controls.
+        // 1. Working session with a queued message.
         var app = launch("s_search")
         settle(1.2)
         let continuePrompt = app.buttons["Continue"].firstMatch
@@ -255,7 +255,7 @@ final class ScreenshotTests: XCTestCase {
         settle(0.8)
         save("steer-queued-next")
 
-        // Type a follow-up in the composer -> clean Queue / Steer / Stop controls.
+        // Type a follow-up in the composer -> Stop becomes Send.
         let composerField = app.any("composer-field")
         XCTAssertTrue(composerField.waitForExistence(timeout: 3))
         composerField.tap()

@@ -230,7 +230,7 @@ def build_state(settled=0, laptop=False):
                 needsInput={"kind": "permission", "summary": "Claude needs your permission to use Bash",
                             "promptExcerpt": "pnpm db:migrate --env staging", "options": ["Yes", "Yes, always", "No"],
                             "riskHint": "neutral", "occurredAt": t - 2 * MINUTE},
-                surface="chat", model={"id": "claude-opus-5-5", "label": "Opus 5.5"}, permMode="ask",
+                surface="chat", model={"id": "claude-opus-5-5", "label": "Claude Opus 5.5"}, permMode="ask",
                 approval={"id": "ap_1", "title": "Run a command", "detail": "pnpm db:migrate --env staging",
                           "reason": "Adds the addresses table so I can test the form against real rows.",
                           "ruleLabel": "Always allow pnpm db:migrate …",
@@ -250,35 +250,35 @@ def build_state(settled=0, laptop=False):
                          {"label": "Only bright ones", "description": "Measure each photo when it is uploaded"},
                          {"label": "None", "description": "Leave photos as they are"}]}]}),
         session("s_receipts", "p_store", "Customers get two receipts", age=4, seen=False, gitBranch="one-receipt",
-                surface="chat", model={"id": "claude-opus-5-5", "label": "Opus 5.5"}, permMode="auto",
+                surface="chat", model={"id": "claude-opus-5-5", "label": "Claude Opus 5.5"}, permMode="auto",
                 preview="The duplicate receipts came from the retry, not the webhook.",
                 changes={"files": 4, "added": 37, "removed": 10}),
         session("s_search", "p_tide", "Make search work offline", status={"working": {}}, age=0,
-                gitBranch="offline-search", surface="chat", model={"id": "claude-opus-5-5", "label": "Opus 5.5"},
+                gitBranch="offline-search", surface="chat", model={"id": "claude-opus-5-5", "label": "Claude Opus 5.5"},
                 activity="Running cargo test -p index", turnStartedAt=t - 6 * MINUTE, steerOk=True,
                 changes={"files": 11, "added": 482, "removed": 77}),
         session("s_media", "p_store", "Checkout demo video & report", age=3, seen=False, gitBranch="checkout-demo",
-                surface="chat", model={"id": "claude-opus-5-5", "label": "Opus 5.5"}, permMode="auto",
+                surface="chat", model={"id": "claude-opus-5-5", "label": "Claude Opus 5.5"}, permMode="auto",
                 preview="I recorded the animation and exported the breakdown.",
                 changes={"files": 4, "added": 37, "removed": 10}),
         session("s_tide_ci", "p_tide", "Linux build fails on arm64", kind="codex", status={"working": {}}, age=1,
                 gitBranch="arm64-ci", surface="chat", model={"id": "gpt-5.6", "label": "GPT-5.6"},
                 activity="Reading .github/workflows/release.yml", turnStartedAt=t - 1 * MINUTE),
         session("s_rss", "p_site", "RSS feed drops images", kind="gemini", age=95, surface="chat",
-                model={"id": "gemini-3.5-pro", "label": "Gemini 3.5 Pro"},
+                model={"id": "gemini-4-neon-high", "label": "Gemini Neon", "effort": "high"},
                 preview="Images now use absolute URLs, so readers load them.", changes={"files": 2, "added": 19, "removed": 6}),
         session("s_shell", "p_store", "pnpm dev", kind="shell", age=180, surface="terminal", parentID="s_receipts"),
         session("s_logs", "p_tide", "tail -f server.log", kind="shell", age=200, surface="terminal"),
         # Unopened 1.0 sessions the Mac will not open: one that still runs elsewhere, one on a host it has no files for.
         session("d1_busy", "p_tide", "Trim the changelog", age=320, surface="chat",
-                model={"id": "claude-opus-5-5", "label": "Opus 5.5"}, refuses=(409, BUSY)),
+                model={"id": "claude-opus-5-5", "label": "Claude Opus 5.5"}, refuses=(409, BUSY)),
         session("r:d1_shell", "p_tide", "Nightly backup", kind="shell", age=330, surface="terminal", refuses=(502, NO_FILES)),
         session("s_note", "p_site", "Reading view", kind={"agent": {"id": "note"}}, age=2900, surface="note", noteId="n_1"),
         session("s_tax", "p_store", "Round tax per line, not per order", age=300, gitBranch="tax-rounding", surface="chat",
-                model={"id": "claude-opus-5-5", "label": "Opus 5.5"},
+                model={"id": "claude-opus-5-5", "label": "Claude Opus 5.5"},
                 preview="Totals now match the invoices to the cent."),
         session("s_old", "p_tide", "Rename the config file", age=1500, surface="chat", settled=True,
-                model={"id": "claude-sonnet-5-5", "label": "Sonnet 5.5"}, preview="Renamed, with a note in the changelog."),
+                model={"id": "claude-sonnet-5-5", "label": "Claude Sonnet 5.5"}, preview="Renamed, with a note in the changelog."),
     ]
     sessions += [session(f"d1_{i:04}", projects[i % 3]["id"], f"Old session {i + 1}", age=3000 + 60 * i, surface="chat",
                          settled=True) for i in range(settled)]
@@ -395,7 +395,7 @@ def laptop_state():
         root = next(p["root"] for p in projects if p["id"] == project)
         return {"id": sid, "kind": {"claudeCode": {}}, "cwd": root, "projectID": project, "title": title,
                 "status": {"idle": {}}, "createdAt": t - 500 * MINUTE, "updatedAt": t - age * MINUTE,
-                "lastSeenAt": t, "pinned": False, "surface": "chat", "model": {"id": "claude-opus-5-5", "label": "Opus 5.5"}}
+                "lastSeenAt": t, "pinned": False, "surface": "chat", "model": {"id": "claude-opus-5-5", "label": "Claude Opus 5.5"}}
     sessions = [session("l_bench", "p_lab", "Benchmark the parser on the laptop", 3),
                 session("l_store", "p_store", "Try checkout on Safari", 12)]
     messages = {s["id"]: [] for s in sessions}
@@ -556,7 +556,7 @@ COMMANDS = {
     "gemini": [{"name": "stats", "description": "Show token use for this chat", "builtin": True}],
 }
 # What "@" finds: agents by name, then what the project holds.
-AGENTS = [("@Opus", "Opus 5.5", "claude"), ("@Sonnet", "Sonnet 5.5", "claude"), ("@GPT", "GPT-5.6", "codex"), ("@Gemini", "Gemini 3.5 Pro", "gemini")]
+AGENTS = [("@Opus", "Opus 5.5", "claude"), ("@Sonnet", "Sonnet 5.5", "claude"), ("@GPT", "GPT-5.6", "codex"), ("@Gemini", "Gemini Neon", "gemini")]
 PROJECT_FILES = [*PATCH, "package.json", "src/billing/tax.ts", "src/billing/invoice.ts", "src/checkout/AddressForm.tsx", "src/jobs.ts", "src/mail.ts",
                  "src/receipts/render.tsx", "prisma/schema.prisma",
                  "packages/storefront-components/src/navigation/mega-menu/MegaMenuColumnWithFeaturedCollection.stories.tsx"]
@@ -776,7 +776,7 @@ class Fixture:
             self.state["sessions"].insert(0, {
                 "id": sid, "kind": {"claudeCode": {}}, "cwd": "/Users/sam/code/storefront", "projectID": "p_store", "title": title,
                 "status": {"idle": {}}, "createdAt": t - 900 * MINUTE, "updatedAt": t, "lastSeenAt": t, "pinned": False,
-                "surface": "chat", "model": {"id": "claude-opus-5-5", "label": "Opus 5.5"}, "paged": paged})
+                "surface": "chat", "model": {"id": "claude-opus-5-5", "label": "Claude Opus 5.5"}, "paged": paged})
             self.state["messages"][sid] = long_chat()
             self.row(sid)
 
@@ -788,7 +788,7 @@ class Fixture:
         self.state["sessions"].insert(0, {
             "id": sid, "kind": {"claudeCode": {}}, "cwd": "/Users/sam/code/storefront", "projectID": "p_store",
             "title": "Tidy the settings page", "status": {"idle": {}}, "createdAt": t - 90 * MINUTE, "updatedAt": t,
-            "lastSeenAt": t, "pinned": False, "surface": "chat", "model": {"id": "claude-opus-5-5", "label": "Opus 5.5"}})
+            "lastSeenAt": t, "pinned": False, "surface": "chat", "model": {"id": "claude-opus-5-5", "label": "Claude Opus 5.5"}})
         log = self.state["messages"][sid] = []
 
         def says(text, *names, state="done"):
@@ -821,7 +821,7 @@ class Fixture:
         self.state["sessions"].insert(0, {
             "id": "s_code", "kind": {"claudeCode": {}}, "cwd": "/Users/sam/code/storefront", "projectID": "p_store",
             "title": "Write to customers about receipts", "status": {"idle": {}}, "createdAt": t - 30 * MINUTE, "updatedAt": t,
-            "lastSeenAt": t, "pinned": False, "surface": "chat", "model": {"id": "claude-opus-5-5", "label": "Opus 5.5"}})
+            "lastSeenAt": t, "pinned": False, "surface": "chat", "model": {"id": "claude-opus-5-5", "label": "Claude Opus 5.5"}})
         self.state["messages"]["s_code"] = [
             {"id": "m_1", "role": "user", "text": "Draft an email to customers about the double receipts.",
              "startedAt": t - 6 * MINUTE, "state": "done"},
@@ -840,7 +840,7 @@ class Fixture:
         self.state["sessions"].insert(0, {
             "id": "s_signin", "kind": {"claudeCode": {}}, "cwd": "/Users/sam/code/storefront", "projectID": "p_store",
             "title": "Round prices to the cent", "status": {"idle": {}}, "createdAt": t - 5 * MINUTE, "updatedAt": t, "lastSeenAt": t,
-            "pinned": False, "surface": "chat", "model": {"id": "claude-opus-5-5", "label": "Opus 5.5"}})
+            "pinned": False, "surface": "chat", "model": {"id": "claude-opus-5-5", "label": "Claude Opus 5.5"}})
         self.state["messages"]["s_signin"] = [
             {"id": "m_1", "role": "user", "text": "Round every price in the cart to the cent.", "startedAt": t - 2 * MINUTE, "state": "done"},
             {"id": "m_2", "role": "agent", "model": "Opus 5.5", "text": "", "startedAt": t - 2 * MINUTE, "state": "failed", "steps": [],
@@ -854,7 +854,7 @@ class Fixture:
         self.state["sessions"].insert(0, {
             "id": "s_tables", "kind": {"claudeCode": {}}, "cwd": "/Users/sam/code/storefront", "projectID": "p_store",
             "title": "Webhook rules", "status": {"idle": {}}, "createdAt": t - 30 * MINUTE, "updatedAt": t, "lastSeenAt": t,
-            "pinned": False, "surface": "chat", "model": {"id": "claude-opus-5-5", "label": "Opus 5.5"}})
+            "pinned": False, "surface": "chat", "model": {"id": "claude-opus-5-5", "label": "Claude Opus 5.5"}})
         self.state["messages"]["s_tables"] = [
             {"id": "m_1", "role": "user", "text": "Where do the webhook rules live?", "startedAt": t - 30 * MINUTE, "state": "done"},
             {"id": "m_2", "role": "agent", "model": "Opus 5.5", "text": TABLES_REPLY, "startedAt": t - 29 * MINUTE,
@@ -1204,15 +1204,16 @@ class Handler(BaseHTTPRequestHandler):
                 return {"ok": True}
             case ("GET", ["api", "models"]) if new:
                 return {"default": "claude-opus-5-5", "models": [
-                    {"id": "claude-opus-5-5", "label": "Opus 5.5", "provider": "claude", "available": True,
+                    {"id": "claude-opus-5-5", "label": "Claude Opus 5.5", "provider": "claude", "available": True,
                      "efforts": ["low", "medium", "high", "max"], "defaultEffort": "medium"},
-                    {"id": "claude-sonnet-5-5", "label": "Sonnet 5.5", "provider": "claude", "available": True,
+                    {"id": "claude-sonnet-5-5", "label": "Claude Sonnet 5.5", "provider": "claude", "available": True,
                      "efforts": ["low", "medium", "high"], "defaultEffort": "medium"},
                     {"id": "gpt-5.6", "label": "GPT-5.6", "provider": "codex", "available": True,
                      "efforts": ["low", "medium", "high", "xhigh"], "defaultEffort": "medium",
                      "tiers": [{"id": "priority", "name": "Fast"}, {"id": "ultrafast", "name": "Ultrafast"}]},
-                    {"id": "gemini-3.5-pro", "label": "Gemini 3.5 Pro", "provider": "gemini", "available": True,
-                     "efforts": ["low", "medium", "high"], "defaultEffort": "medium"}]}
+                    # As the Gemini CLI names it: the version is only in the ID.
+                    {"id": "gemini-4-neon-high", "label": "Gemini Neon", "provider": "gemini", "available": True,
+                     "efforts": ["", "low", "medium", "high"], "defaultEffort": "high"}]}
             case ("GET", ["api", "project", "icon"]) if new:
                 if query.get("id") != "p_store":
                     return {"error": "the project has no icon"}, 404
@@ -1339,7 +1340,7 @@ class Handler(BaseHTTPRequestHandler):
             "lastSeenAt": t,
             "pinned": False,
             "surface": "chat",
-            "model": {"id": "claude-opus-5-5", "label": "Opus 5.5"},
+            "model": {"id": "claude-opus-5-5", "label": "Claude Opus 5.5"},
         }
         f.state["sessions"].insert(0, s)
         f.state["messages"][sid] = []
@@ -1538,7 +1539,7 @@ class Handler(BaseHTTPRequestHandler):
         s = {"id": sid, "kind": {kind: {}}, "cwd": project["root"], "projectID": project["id"],
              "title": (body.get("title") or prompt.split("\n")[0])[:60] or "New session", "status": {"idle": {}},
              "createdAt": t, "updatedAt": t, "lastSeenAt": t, "pinned": False, "surface": body.get("surface") or "chat",
-             "model": {"id": body.get("model") or "claude-opus-5-5", "label": "Opus 5.5"}}
+             "model": {"id": body.get("model") or "claude-opus-5-5", "label": "Claude Opus 5.5"}}
         f.state["sessions"].insert(0, s)
         f.state["messages"][sid] = []
         if body.get("id"):
@@ -1672,7 +1673,7 @@ class Handler(BaseHTTPRequestHandler):
                 f.state.setdefault("asked", []).append(body)
                 return f.side_ask(sid, body)
             case ("POST", ["side", "model"]):
-                known = {"claude-opus-5-5": ("Opus 5.5", "claude"), "claude-sonnet-5-5": ("Sonnet 5.5", "claude"), "gpt-5.6": ("GPT-5.6", "codex")}
+                known = {"claude-opus-5-5": ("Claude Opus 5.5", "claude"), "claude-sonnet-5-5": ("Claude Sonnet 5.5", "claude"), "gpt-5.6": ("GPT-5.6", "codex")}
                 if body.get("model") not in known:
                     return {"error": "that model isn't available on your Mac"}, 400
                 label, provider = known[body["model"]]
@@ -1776,8 +1777,8 @@ class Handler(BaseHTTPRequestHandler):
                     self.wfile.write(data)
                 return send_raw
             case ("POST", ["model"]):
-                labels = {"claude-opus-5-5": "Opus 5.5", "claude-sonnet-5-5": "Sonnet 5.5", "gpt-5.6": "GPT-5.6",
-                          "gemini-3.5-pro": "Gemini 3.5 Pro"}
+                labels = {"claude-opus-5-5": "Claude Opus 5.5", "claude-sonnet-5-5": "Claude Sonnet 5.5", "gpt-5.6": "GPT-5.6",
+                          "gemini-4-neon-high": "Gemini Neon"}
                 if s.get("surface", "chat") != "chat":
                     return {"error": "only a chat has a model to change"}, 400
                 if body.get("model") not in labels:

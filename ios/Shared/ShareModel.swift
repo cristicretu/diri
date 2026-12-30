@@ -84,7 +84,7 @@ final class ShareModel {
                     guard let health = try? await probe.health(), let list = try? await client.sessions() else { return (gateway, nil, nil) }
                     let mac = ShareCatalog.Mac(id: gateway.id, name: health.host.isEmpty ? gateway.name : health.host, sessions: list.sessions,
                                                projects: list.projects ?? [], features: Set(health.features ?? []))
-                    let model = mac.takesShares ? (try? await client.models()).flatMap { ShareDelivery.pick(wanted, from: $0)?.label } : nil
+                    let model = mac.takesShares ? (try? await client.models()).flatMap { ShareDelivery.pick(wanted, from: $0)?.title.text } : nil
                     return (gateway, mac, model)
                 }
             }

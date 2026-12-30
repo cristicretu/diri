@@ -127,19 +127,19 @@ struct ScheduleEditor: View {
     private var modelMenu: some View {
         let chosen = models.first { $0.id == draft.model }
         return Menu {
-            if let efforts = chosen?.efforts, efforts.count > 1 {
+            if let levels = chosen?.levels, !levels.isEmpty {
                 Picker("Reasoning effort", selection: Binding { draft.effort ?? "default" } set: { draft.effort = $0 }) {
-                    ForEach(efforts.contains("default") ? efforts : ["default"] + efforts, id: \.self) { Text(DiriClient.Model.effortLabel($0)).tag($0) }
+                    ForEach(levels.contains("default") ? levels : ["default"] + levels, id: \.self) { Text(DiriClient.Model.effortLabel($0)).tag($0) }
                 }
                 .pickerStyle(.inline)
             }
             Picker("Agent", selection: Binding { draft.model } set: { choose($0) }) {
-                ForEach(models) { Text($0.label).tag($0.id) }
+                ForEach(models) { Text($0.title.text).tag($0.id) }
             }
             .pickerStyle(.inline)
         } label: {
             let effort = draft.effort.flatMap { $0 == "default" ? nil : DiriClient.Model.effortLabel($0) }
-            MenuLabel(chosen.map { [$0.label, effort].compactMap { $0 }.joined(separator: " · ") } ?? schedule?.agent ?? "Default")
+            MenuLabel(chosen.map { [$0.title.text, effort].compactMap { $0 }.joined(separator: " ") } ?? schedule?.agent ?? "Default")
         }
         .disabled(models.isEmpty)
         .accessibilityIdentifier("schedule-agent")
@@ -148,7 +148,7 @@ struct ScheduleEditor: View {
     /// An effort the new model doesn't have goes back to its default.
     private func choose(_ id: String) {
         draft.model = id
-        let efforts = models.first { $0.id == id }?.efforts ?? []
+        let efforts = models.first { $0.id == id }?.levels ?? []
         if let effort = draft.effort, effort != "default", !efforts.contains(effort) { draft.effort = "default" }
     }
 
