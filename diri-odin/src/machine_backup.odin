@@ -275,7 +275,7 @@ backup_is_path_field :: proc(key: string, mode: Backup_Rewrite_Mode) -> bool {
 backup_is_path_array_field :: proc(key: string, mode: Backup_Rewrite_Mode) -> bool {
 	if mode == .Remote_Sessions || mode == .Transcript do return false
 	switch key {
-	case "attachments", "atts", "collapsed", "args":
+	case "attachments", "atts", "collapsed", "args", "projects":
 		return true
 	}
 	return false
