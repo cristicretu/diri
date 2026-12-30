@@ -8,6 +8,7 @@ enum SidebarOutline {
             case needsYou, working, unread, failed
             case age(String)
             case draft
+            case pull(PullRequestMark)
         }
 
         var id: String
@@ -207,7 +208,8 @@ enum SidebarOutline {
         case .failed: .failed
         case .unread: .unread
         case .working: .working
-        case nil: .age(age(session.updatedAt, now: now))
+        // As on the Mac: its pull request, once the chat has nothing more pressing to say.
+        case nil: session.pr.flatMap { $0.state == .closed ? nil : .pull($0) } ?? .age(age(session.updatedAt, now: now))
         }
         return Row(id: session.id, trailing: trailing, news: signal != nil && signal != .working)
     }

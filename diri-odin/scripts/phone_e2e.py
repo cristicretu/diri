@@ -1053,10 +1053,100 @@ def t_preview(env):
     assert st in (403, 502), (st, body)
 
 
-TESTS = [t_auth, t_missing, t_terminal, t_chat, t_asks, t_places, t_note, t_newnote, t_icons, t_folders, t_staleicon, t_model, t_handoff, t_hostile, t_slow, t_settings, t_mac, t_d1, t_host, t_nohelper, t_idle, t_preview]
+def git_scene(env, branch="feat/retry"):
+    """A worktree of the repo on its own branch, GitHub as a bare repository, and gh as scripts/fake_gh.py."""
+    here = os.path.dirname(os.path.abspath(__file__))
+    bare, state = os.path.join(env.work, "origin.git"), os.path.join(env.work, "gh.json")
+    gh = os.path.join(env.home, ".local", "bin", "gh")
+    open(gh, "w").write("#!/bin/sh\nexec /usr/bin/python3 '%s/fake_gh.py' '%s' \"$@\"\n" % (here, state))
+    os.chmod(gh, 0o755)
+    json.dump({"signed_in": True, "viewer": "dock", "origin": bare, "prs": [],
+               "repo": {"mergeCommitAllowed": True, "squashMergeAllowed": True, "rebaseMergeAllowed": False, "viewerDefaultMergeMethod": "SQUASH", "viewerPermission": "WRITE"}}, open(state, "w"))
+    tree = os.path.join(env.work, "retry")
+    def g(*a, cwd=env.repo):
+        return subprocess.run(["git", "-C", cwd, *a], check=True, capture_output=True, text=True, env=env.env).stdout.strip()
+    g("init", "-q", "--bare", "-b", "main", bare)
+    url = "https://github.com/acme/harbor.git"
+    for k, v in (("user.name", "Diri Test"), ("user.email", "test@example.com"), ("commit.gpgsign", "false"), ("url.%s.pushInsteadOf" % bare, url)):
+        g("config", k, v)
+    g("remote", "add", "origin", url)
+    g("push", "-q", "-u", "origin", "main")
+    g("worktree", "add", "-q", "-b", branch, tree, "origin/main")
+    open(os.path.join(tree, "src", "client.ts"), "w").write("export const tries = 3\nexport const waits = [1, 2, 4]\n")
+    open(os.path.join(tree, "src", "client.test.ts"), "w").write("test('a dropped connection is tried again', () => {})\n")
+    return tree, bare, state, g
+
+
+def t_ship(env):
+    tree, bare, state, g = git_scene(env)
+    env.up()
+    p = env.phone
+    assert {"gitActions", "pullRequest"} <= set(p("GET", "/api/health")["features"])
+    sid = env.spawn(kind="claude-code", prompt="hello", cwd=tree)["id"]
+    at = "/api/session/%s/" % sid
+    s = p("GET", at + "git")
+    assert s["actions"] == ["commit"] and s["branch"] == "feat/retry" and s["dirty"] == 2, s
+    req = {"id": "ship-0001", "branch": s["branch"], "head": s["head"], "staged": False, "message": "Retry a dropped connection", "push": True}
+    # Two taps on the wire at once, and one after: one commit, pushed once, main left alone.
+    got = []
+    ts = [threading.Thread(target=lambda: got.append(p.raw("POST", at + "git/commit", req, timeout=60)[0])) for _ in range(2)]
+    for t in ts: t.start()
+    for t in ts: t.join()
+    assert got == [200, 200], got
+    assert p("POST", at + "git/commit", req) == {"ok": True, "once": True}
+    assert g("rev-list", "--count", "feat/retry", cwd=bare) == "2" and g("rev-list", "--count", "main", cwd=bare) == "1"
+    s = p("GET", at + "git")
+    assert s["actions"] == ["openPR"] and s["fill"]["title"] == "Retry a dropped connection", s
+    pr = p("POST", at + "git/pr", {"id": "ship-0002", "branch": s["branch"], "head": s["head"], "title": "Retry a dropped connection", "body": "Three tries."})
+    # The sidebar's row carries it at once.
+    row = until(lambda: (lambda r: r if r and r.get("pr") else None)(p.row(sid)), what="the row's pull request")
+    assert row["pr"]["number"] == 42 and row["pr"]["state"] == "open" and row["pr"]["url"] == pr["url"], row["pr"]
+    page = p("GET", at + "pr")["pullRequest"]
+    assert page["title"] == "Retry a dropped connection" and page["methods"][0] == "squash" and page["headOid"] == s["head"], page
+    m = {"id": "ship-0003", "url": pr["url"], "method": "squash", "head": "0" * 40, "base": "main"}
+    st, d, _ = p.raw("POST", at + "pr/merge", m)
+    assert st == 409 and json.loads(d)["stale"], (st, d)
+    p("POST", at + "pr/merge", dict(m, head=page["headOid"]))
+    p("POST", at + "pr/merge", dict(m, head=page["headOid"]))
+    assert len([a for a in json.load(open(state))["log"] if a[:2] == ["pr", "merge"]]) == 1
+    until(lambda: (p.row(sid).get("pr") or {}).get("state") == "merged", 40, "the row to say merged")
+    # A session outside a repository, and one on a host, have none of this.
+    out = env.spawn(kind="shell", cwd=env.home)["id"]
+    p("GET", "/api/session/%s/git" % out, want=404)
+
+
+TESTS = [t_auth, t_missing, t_terminal, t_chat, t_asks, t_places, t_note, t_newnote, t_icons, t_folders, t_staleicon, t_model, t_handoff, t_hostile, t_slow, t_settings, t_mac, t_d1, t_host, t_nohelper, t_idle, t_preview, t_ship]
+
+
+def ship_scene(env, state, g):
+    """A pull request to read on the phone: a failed check, a review that wants changes, two threads."""
+    tree = os.path.join(env.work, "timeout")
+    g("worktree", "add", "-q", "-b", "fix/timeout", tree, "origin/main")
+    open(os.path.join(tree, "src", "client.ts"), "w").write("export const tries = 1\nexport const timeout = 5000\n")
+    g("add", ".", cwd=tree); g("commit", "-qm", "Give up after five seconds", cwd=tree); g("push", "-q", "-u", "origin", "fix/timeout", cwd=tree)
+    S = json.load(open(state))
+    ago = lambda h: time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - h * 3600))
+    who = lambda n: {"login": n}
+    run = lambda name, end, h=2: {"name": name, "workflowName": "CI", "status": "COMPLETED" if end else "IN_PROGRESS", "conclusion": end, "startedAt": ago(h), "detailsUrl": "https://github.com/acme/harbor/actions/runs/1"}
+    say = lambda i, n, text, h: {"id": i, "body": text, "createdAt": ago(h), "author": who(n), "viewerDidAuthor": n == S["viewer"], "replyTo": None}
+    review = {"author": who("ana"), "state": "CHANGES_REQUESTED", "body": "The timeout is right, the default isn't. See the comment on `client.ts`.", "submittedAt": ago(3)}
+    S["prs"].append({
+        "number": 41, "url": "https://github.com/acme/harbor/pull/41", "title": "Give up after five seconds", "state": "OPEN", "isDraft": False, "author": who("mira"),
+        "body": "A request to a dead host used to hang the page.\n\n- `timeout` is **5 s** for every call\n- a caller can still pass its own\n\nFixes #38.",
+        "headRefName": "fix/timeout", "baseRefName": "main", "mergeable": "MERGEABLE", "mergeStateStatus": "UNSTABLE", "reviewDecision": "CHANGES_REQUESTED",
+        "statusCheckRollup": [run("test", "SUCCESS"), run("lint", "FAILURE"), run("build (macos)", ""), run("build (linux)", "SUCCESS")],
+        "latestReviews": [review], "reviews": [review], "additions": 1, "deletions": 0, "changedFiles": 1,
+        "threads": [
+            {"id": "PRRT_1", "path": "src/client.ts", "line": 2, "hunk": "@@ -1 +1,2 @@\n export const tries = 1\n+export const timeout = 5000",
+             "comments": [say("c1", "ana", "Uploads take longer than this. Can `upload()` keep its own limit?", 3), say("c2", "dock", "It can. I'll add one.", 2)]},
+            {"id": "PRRT_2", "path": "src/client.ts", "line": 1, "isResolved": True, "hunk": "@@ -1 +1,2 @@\n export const tries = 1", "comments": [say("c3", "ana", "Is one try enough?", 5)]}]})
+    json.dump(S, open(state, "w"))
+    return tree
 
 
 def serve(env):
+    tree, _, state, g = git_scene(env)
+    fix = ship_scene(env, state, g)
     env.note()
     env.up()
     p = env.phone
@@ -1068,6 +1158,9 @@ def serve(env):
     ids["approval"] = env.spawn(kind="claude-code", prompt="APPROVE the cleanup", permMode="ask", title="Clean the build")["id"]
     ids["ask"] = env.spawn(kind="claude-code", prompt="ASK about the button", title="Button color")["id"]
     ids["slow"] = env.spawn(kind="claude-code", prompt="hello", title="Long answer")["id"]
+    ids["changes"] = env.spawn(kind="claude-code", prompt="DEMO Retry a dropped connection", title="Retry a dropped connection", cwd=tree)["id"]
+    ids["pr"] = env.spawn(kind="claude-code", prompt="DEMO Give up after five seconds", title="Give up after five seconds", cwd=fix)["id"]
+    p("GET", "/api/session/%s/git" % ids["pr"])
     ids["note"] = "note-1"
     json.dump({"url": "http://127.0.0.1:%d/?token=%s" % (env.port, env.token), "cwd": env.repo, "pid": env.proc.pid, "ids": ids}, open(os.path.join(env.root, "scene.json"), "w"))
     print("serving; scene in", os.path.join(env.root, "scene.json"), flush=True)

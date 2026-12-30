@@ -754,6 +754,14 @@ final class ChatController: UIViewController, UIScrollViewDelegate {
         composer.focus()
     }
 
+    /// Puts words from another page under what is already being written.
+    func write(_ words: String) {
+        asking?.letGo()
+        store.draft = store.draft.isEmpty ? words : store.draft + "\n\n" + words
+        composer.text = store.draft
+        composer.focus()
+    }
+
     /// For the whole of a reply.
     private func replyMenu(_ text: String) -> UIMenu? {
         guard !text.allSatisfy(\.isWhitespace) else { return nil }

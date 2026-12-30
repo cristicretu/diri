@@ -244,7 +244,7 @@ phone_ship_git :: proc(res: ^Phone_Response, id: string, surface: Phone_Surface)
 	phone_row_str(&sb, "head", g.head)
 	phone_row_str(&sb, "defaultBranch", g.default_branch)
 	phone_row_str(&sb, "forge", FORGE_KIND_WIRE[s.forge_kind])
-	fmt.sbprintf(&sb, `,"detached":%v,"isDefault":%v,"dirty":%d,"staged":%d,"ahead":%d,"actions":[`, s.detached, g.is_default, s.dirty_count, s.staged_count, s.ahead_upstream)
+	fmt.sbprintf(&sb, `,"detached":%v,"isDefault":%v,"remote":%v,"dirty":%d,"staged":%d,"ahead":%d,"actions":[`, s.detached, g.is_default, s.has_remote, s.dirty_count, s.staged_count, s.ahead_upstream)
 	n := 0
 	for a in ([?]struct {on: bool, name: string}{{g.act.show_commit, "commit"}, {g.act.show_push, "push"}, {g.act.show_open_pr, "openPR"}, {g.act.show_pr_link, "pullRequest"}}) do if a.on {
 		fmt.sbprintf(&sb, `%s"%s"`, n > 0 ? "," : "", a.name)

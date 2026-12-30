@@ -71,6 +71,7 @@ final class ShellController: UIViewController, UIGestureRecognizerDelegate {
         view.addSubview(sidebar.view)
         sidebar.didMove(toParent: self)
         sidebar.onOpen = { [weak self] in self?.open($0) }
+        sidebar.onPullRequest = { [weak self] in self?.showPullRequest($1, of: $0.id) }
         header.more.opens { [weak self] in
             guard let self, let session = model.selectedSessionID.flatMap(model.session) else { return UIMenu() }
             return menu(session)
@@ -498,9 +499,33 @@ final class ShellController: UIViewController, UIGestureRecognizerDelegate {
 
     private func showChanges() {
         guard let id = model.selectedSessionID else { return }
-        let changes = SheetHost(rootView: ChangesView(sessionID: id).environment(model))
+        let changes = SheetHost(rootView: ChangesView(sessionID: id).environment(model).environment(\.askAgent) { [weak self] in self?.askAgent($0, in: id) })
         changes.onClosed = { [weak self] in self?.takeKeys() }
         present(changes, animated: true)
+    }
+
+    private func showPullRequest(_ pull: PullRequestMark, of id: String) {
+        guard PullRequestView.shows(pull.url) else {
+            if let url = URL(string: pull.url), url.scheme == "https" { UIApplication.shared.open(url) }
+            return
+        }
+        let page = SheetHost(rootView: PullRequestView(sessionID: id, url: pull.url).environment(model).environment(\.askAgent) { [weak self] in self?.askAgent($0, in: id) })
+        page.onClosed = { [weak self] in self?.takeKeys() }
+        present(page, animated: true)
+    }
+
+    /// "Fix with agent", as on the Mac: the words go into the session's message box, not to the agent yet.
+    private func askAgent(_ words: String, in id: String) {
+        dismiss(animated: true) { [weak self] in
+            guard let self else { return }
+            open(.session(id))
+            sync()
+            if let chat = content as? ChatController {
+                chat.write(words)
+            } else if let client = model.client(for: id) {
+                Task { do { try await client.send(text: words, to: id, submit: false) } catch { self.say(error) } }
+            }
+        }
     }
 
     private func showPreview(_ server: PreviewServer) {

@@ -123,6 +123,7 @@ struct ChangesView: View {
                 filesBody
             }
         }
+        .safeAreaInset(edge: .bottom, spacing: 0) { ShipBar(sessionID: sessionID) { patches = [:]; Task { await load() } } }
         .background(Color(uiColor: Odin.Ink.surface1).ignoresSafeArea())
         .task { await load() }
         .onChange(of: tab) { _, next in
