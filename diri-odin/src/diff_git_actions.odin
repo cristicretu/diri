@@ -361,7 +361,24 @@ diff_git_first_error_line :: proc(stderr_txt, stdout_txt: string) -> string {
 @(private = "file") g_dga_st_cwd:   string
 @(private = "file") g_dga_st_out:   Diff_Git_Status
 
-diff_git_probe_bg :: proc(cwd: string, a: runtime.Allocator) -> Diff_Git_Status {
+// The pull request (merge request) of the branch checked out in `cwd`, as gh or glab finds it.
+diff_git_branch_pr :: proc(cwd: string, forge: Forge_Kind, run := Dga_Run{}) -> (url: string, number: int, state: Pr_State) {
+	mr := forge == .GitLab
+	if forge == .Bitbucket do return
+	bin := workspace_find_bin(mr ? "glab" : "gh")
+	if len(bin) == 0 do return
+	argv := mr ? []string{bin, "mr", "view", "--output", "json"} : []string{bin, "pr", "view", "--json", "number,url,state"}
+	ok, js, _ := dga_exec(cwd, argv, run)
+	if !ok do return
+	val, jerr := json.parse(transmute([]u8)js, allocator = context.temp_allocator)
+	obj, is_o := val.(json.Object)
+	if jerr != .None || !is_o do return
+	raw := json_obj_str(obj, "state", "")
+	if strings.equal_fold(raw, "opened") do raw = "open" // GitLab's word
+	return json_obj_str(obj, mr ? "web_url" : "url", ""), json_obj_int(obj, mr ? "iid" : "number", 0), pr_state_parse(raw)
+}
+
+diff_git_probe_bg :: proc(cwd: string, a: runtime.Allocator, find_pr := true) -> Diff_Git_Status {
 	s := Diff_Git_Status{cwd = strings.clone(cwd, a), loaded = true}
 	if len(cwd) == 0 || !os.is_dir(cwd) do return s
 	git := workspace_find_bin("git")
@@ -410,32 +427,11 @@ diff_git_probe_bg :: proc(cwd: string, a: runtime.Allocator) -> Diff_Git_Status 
 	glab := workspace_find_bin("glab")
 	s.has_glab = len(glab) > 0
 
-	if !s.detached && len(br) > 0 && !s.is_default && len(up) > 0 {
-		if s.forge_kind == .GitLab && s.has_glab {
-			if js, jok := ws_run(cwd, {glab, "mr", "view", "--output", "json"}); jok && len(js) > 2 {
-				if val, jerr := json.parse(transmute([]u8)js, allocator = context.temp_allocator); jerr == .None {
-					if obj, is_o := val.(json.Object); is_o {
-						st_raw := strings.to_lower(json_obj_str(obj, "state", ""), context.temp_allocator)
-						if st_raw == "opened" || st_raw == "open" {
-							s.has_open_pr = true
-							s.pr_number = json_obj_int(obj, "iid", 0)
-							s.pr_url = strings.clone(json_obj_str(obj, "web_url", ""), a)
-						}
-					}
-				}
-			}
-		} else if (s.forge_kind == .GitHub || s.forge_kind == .Unknown) && s.has_gh {
-			if js, jok := ws_run(cwd, {gh, "pr", "view", "--json", "number,url,state"}); jok && len(js) > 2 {
-				if val, jerr := json.parse(transmute([]u8)js, allocator = context.temp_allocator); jerr == .None {
-					if obj, is_o := val.(json.Object); is_o {
-						if pr_state_parse(json_obj_str(obj, "state", "")) == .Open {
-							s.has_open_pr = true
-							s.pr_number = json_obj_int(obj, "number", 0)
-							s.pr_url = strings.clone(json_obj_str(obj, "url", ""), a)
-						}
-					}
-				}
-			}
+	if find_pr && !s.detached && len(br) > 0 && !s.is_default && len(up) > 0 {
+		if url, number, state := diff_git_branch_pr(cwd, s.forge_kind); state == .Open {
+			s.has_open_pr = true
+			s.pr_number = number
+			s.pr_url = strings.clone(url, a)
 		}
 	}
 	return s
@@ -546,6 +542,7 @@ dga_exec :: proc(cwd: string, argv: []string, run := Dga_Run{}) -> (ok: bool, st
 	st, out_b, err_b, err := proc_exec(os.Process_Desc{working_dir = cwd, command = argv, env = run.env}, context.temp_allocator, run.timeout_ms)
 	stdout_txt = string(out_b)
 	stderr_txt = string(err_b)
+	if err == os.General_Error.Timeout do stderr_txt = fmt.tprintf("fatal: stopped after %d seconds\n%s", run.timeout_ms / 1000, stderr_txt)
 	ok = err == nil && st.exited && st.exit_code == 0
 	return
 }
