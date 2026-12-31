@@ -726,6 +726,7 @@ daemon_client_send_prompt :: proc(c: ^Daemon_Client, thread_id: string, group_id
 		json_write_str(&sb, queue_before)
 	}
 	remote_chat_target_write(&sb, remote)
+	if p := send_instant_find(c, thread_id); p != nil && p.from_note do strings.write_string(&sb, ",\"new_local_only\":true")
 	perm_ui_write_send(&sb, c, thread_id) // approvals_ui.odin: mode picked on the home composer
 	code_mode_write_send(&sb, c, thread_id) // code_mode.odin
 	claude_modes_write_send(&sb, c, thread_id) // claude_modes.odin

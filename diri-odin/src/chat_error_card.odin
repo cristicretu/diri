@@ -294,7 +294,7 @@ chat_error_layout :: proc(app: ^App_State, live: ^Store_Thread, w, body_pt: f32)
 		acts[n] = {act = .Agents, label = words[.Agents]}
 		n += 1
 	}
-	if cec_unsent(app, live.id) != nil || chat_error_retry_index(live) >= 0 {
+	if p := cec_unsent(app, live.id); (p != nil && !p.from_note) || (p == nil && chat_error_retry_index(live) >= 0) {
 		acts[n] = {act = .Retry, label = words[.Retry]}
 		n += 1
 	}

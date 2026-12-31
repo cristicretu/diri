@@ -271,10 +271,10 @@ journal_gui_fd :: proc(c: ^Daemon_Client) -> i32 {
 }
 
 // Called by daemon_client_send_prompt and send_instant before the prompt leaves the app.
-journal_gui_record_send :: proc(c: ^Daemon_Client, jid, thread_id: string, group_idx: int, model_id, prompt, cwd: string, attachments: []string, remote: Remote_Chat_Target) {
-	when ODIN_TEST do if len(g_journal_test_gui_dir) == 0 do return
+journal_gui_record_send :: proc(c: ^Daemon_Client, jid, thread_id: string, group_idx: int, model_id, prompt, cwd: string, attachments: []string, remote: Remote_Chat_Target) -> bool {
+	when ODIN_TEST do if len(g_journal_test_gui_dir) == 0 do return false
 	_ = journal_gui_fd(c)
-	if len(g_journal_gui.dir) == 0 || len(jid) == 0 do return
+	if len(g_journal_gui.dir) == 0 || len(jid) == 0 do return false
 	gpath := ""
 	if c != nil && group_idx >= 0 && group_idx < len(c.state.groups) do gpath = c.state.groups[group_idx].path
 	parent := ""
@@ -293,7 +293,9 @@ journal_gui_record_send :: proc(c: ^Daemon_Client, jid, thread_id: string, group
 		} else {
 			diri_os_dispatch_async_bg(journal_gui_fsync_work, nil, nil)
 		}
+		return true
 	}
+	return false
 }
 
 @(private = "file")
@@ -303,8 +305,9 @@ journal_gui_fsync_work :: proc "c" (_: rawptr) {
 }
 
 // History / search: bring a closed or lost conversation back from the journal, then select it.
-journal_gui_reopen :: proc(app: ^App_State, tid: string) {
+journal_gui_reopen :: proc(app: ^App_State, tid: string, from_note := false) {
 	if len(tid) == 0 do return
+	g_search.pending_open_note = from_note
 	g_search.pending_open_len = set_buf(g_search.pending_open_tid[:], tid)
 	g_search.pending_open_slen = 0
 	g_search.pending_open_until = app.elapsed_sec + 10.0

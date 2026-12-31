@@ -1750,7 +1750,7 @@ mcp_tool_notes_read :: proc(srv: ^Mcp_Server, args: json.Object, allocator: mem.
 	sb: strings.Builder
 	strings.builder_init(&sb, allocator)
 	strings.write_string(&sb, "{\"note\":")
-	note_doc_to_json(&sb, &doc)
+	note_doc_to_json(&sb, &doc, local = false)
 	strings.write_string(&sb, ",\"markdown\":")
 	json_write_str(&sb, md)
 	strings.write_byte(&sb, '}')

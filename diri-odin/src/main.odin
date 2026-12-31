@@ -2574,6 +2574,7 @@ send_btn_act :: proc(app: ^App_State, live: ^Store_Thread, comp: Composer_Send, 
 }
 
 submit_prompt :: proc(app: ^App_State, prompt_in_raw: string, open_in_split: bool = false, mode: Maybe(Followup_Mode) = nil) {
+	if p := send_instant_find(&app.client, app_active_thread_id(app)); p != nil && p.from_note && p.phase != .Resolved do return
 	prompt_in_raw := prompt_in_raw
 	// No daemon yet: a new session waits for it (si_dispatch), anything else stays in the box.
 	offline := app.client.expected && !daemon_client_connected(&app.client)
@@ -5075,6 +5076,7 @@ app_frame :: proc "c" (
 	chat_off_drawn := scroll_shown(chat_active_scroll(&g_app))
 	for ei in 0 ..< event_count {
 		ev := events[ei]
+		if note_chat_event(&g_app, ev) do continue
 		if g_app.active_agent != hits_agent { // an event before this one opened another session
 			drawn_hits_forget(&g_app)
 			hits_agent = g_app.active_agent
@@ -7489,7 +7491,7 @@ app_frame :: proc "c" (
 	mx, my := layer_mouse(&g_app, .Sheet, raw_mx, raw_my)
 	if sling_pulling() do mx, my = LAYER_AWAY, LAYER_AWAY // nothing under the pull hovers
 	overlay_covered := layer_blocked(&g_app, .Overlays)
-	blocked := layer_blocked(&g_app, .Sheet)
+	blocked := g_note_chat.open || layer_blocked(&g_app, .Sheet)
 	sb_layer: Layer = g_app.sidebar_open ? .Sheet : .Sidebar_Peek
 	sb_mx, sb_my := layer_mouse(&g_app, sb_layer, raw_mx, raw_my)
 	sb_blocked := layer_blocked(&g_app, sb_layer)
@@ -8684,6 +8686,7 @@ app_frame :: proc "c" (
 	if wk, on := whats_new_cursor(&g_app, raw_mx, raw_my); on do cursor = wk // whats_new.odin
 	if ck, on := canvas_cursor(mx, my); on && !blocked do cursor = ck // canvas.odin
 	g_cursor_now = cursor
+	if g_note_chat.open do cursor = rect_contains(g_note_chat.controls[.Message], mx, my) ? .IBeam : .Arrow
 	diri_os_set_cursor(i32(cursor))
 
 	mx, my = raw_mx, raw_my
@@ -9243,6 +9246,7 @@ app_frame :: proc "c" (
 		}
 	}
 	anim |= ivid_frame_end(dt) // inline_video.odin: after the large view, which may have just given the player back
+	anim |= note_chat_draw(&dl, &g_app, &th, width, height, dt, out_ime_rect)
 	anim |= tip_frame_end(g_app.elapsed_sec, dt, g_app.mouse_down)
 	draw_tip(&dl, width, height, &th)
 
@@ -9282,6 +9286,7 @@ app_frame :: proc "c" (
 	// Keep native WKWebView subviews strictly synchronized & hidden whenever covered by overlays/peek/drag!
 	diri_os_browser_hide_all_except(vis_browser_slots[0], vis_browser_slots[1], vis_browser_slots[2], vis_browser_slots[3])
 
+	if g_note_chat.open do diri_os_browser_hide_all()
 	if g_ss.on { // screensaver.odin: fading in over the app
 		diri_os_browser_hide_all()
 		_ = ss_draw(&dl, width, height, dt)

@@ -1225,3 +1225,51 @@ test_journal_late_app_record_brings_nothing_back :: proc(t: ^testing.T) {
 	testing.expect(t, jr.by_id["t-l"].closed, "still closed")
 	testing.expect(t, !("m-2" in jr.by_jid), "still taken out")
 }
+
+// Deliver a note's first message to the fake CLI, lose the daemon mid-reply,
+// then recover the conversation by the ID still on the original block.
+@(test)
+test_note_chat_journal_restart :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	dir := jt_dir("note")
+	defer os.remove_all(dir)
+	jdir := fmt.tprintf("%s/journal", dir)
+	jt_setup_agent(dir)
+	defer g_ask_agent_bin_override[.Claude] = ""
+	d: Daemon
+	jt_daemon(&d, dir, false)
+	journal_daemon_boot(&d, jdir)
+	append(&d.state.groups, Store_Group{name = strings.clone("store"), path = strings.clone(dir)})
+	doc: Note_Doc
+	defer note_doc_destroy(&doc)
+	note_doc_init(&doc, "launch", "Store", dir)
+	note_doc_from_markdown(&doc, CHAT_NOTE_MD)
+	tid := send_instant_new_id(context.temp_allocator)
+	doc.blocks[3].chat = note_chat_link(tid)
+	testing.expect(t, note_doc_save(&doc, dir))
+	wire := strings.builder_make(context.temp_allocator)
+	fmt.sbprintf(&wire, "{{\"op\":\"send\",\"thread_id\":\"%s\",\"msg_id\":\"m-1-aa\",\"group_idx\":0,\"new_local_only\":true,\"perm_mode\":\"ask\",\"model_id\":\"claude-opus-5-5\",\"cwd\":", tid)
+	json_write_str(&wire, dir)
+	strings.write_string(&wire, ",\"prompt\":")
+	json_write_str(&wire, note_chat_prompt(&doc, 3))
+	strings.write_byte(&wire, '}')
+	daemon_handle_client_line(&d, -1, strings.to_string(wire))
+	daemon_handle_client_line(&d, -1, strings.to_string(wire))
+	testing.expect_value(t, len(d.jobs), 1)
+	if th := jt_thread(&d, tid); th != nil {
+		testing.expect(t, len(th.queued) == 0 && th.perm_mode == .Ask && th.cwd == dir)
+	}
+	testing.expect(t, jt_pump_until_journaled(&d, jdir, "First half"))
+	turn_resume_daemon_destroy(&d.turn_resume)
+	jt_crash(&d)
+	n: Daemon
+	jt_daemon(&n, dir)
+	journal_daemon_boot(&n, jdir)
+	defer jt_crash(&n)
+	if !testing.expect(t, note_doc_load("launch", &doc, dir)) do return
+	link := doc.blocks[3].chat
+	th := jt_thread(&n, string(link.id[:link.n]))
+	if !testing.expect(t, th != nil && len(th.messages) == 2) do return
+	testing.expect(t, th.id == tid && !doc.blocks[3].checked && !th.running && len(n.jobs) == 0)
+	testing.expect(t, strings.contains(th.messages[0].text, "768px") && !strings.contains(th.messages[0].text, "375px"))
+}

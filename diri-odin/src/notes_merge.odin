@@ -17,6 +17,7 @@ import "core:strings"
 // Call after ed.doc was read from or written to its file.
 note_base_set :: proc(ed: ^Note_Editor_State) {
 	note_doc_destroy(&ed.base)
+	ed.base.id = strings.clone(ed.doc.id)
 	ed.base.title = strings.clone(ed.doc.title)
 	ed.base.icon = strings.clone(ed.doc.icon)
 	ed.base.project_path = strings.clone(ed.doc.project_path)
@@ -47,6 +48,14 @@ note_take_disk :: proc(ed: ^Note_Editor_State) -> bool {
 
 	renamed := make(map[string]string, context.temp_allocator)
 	note_doc_merge(&ed.doc, &ed.base, &theirs, &renamed)
+	for &old in ed.base.blocks {
+		if old.chat.n == 0 do continue
+		if i := note_find_block(&ed.doc, old.id); i < 0 || ed.doc.blocks[i].chat != old.chat {
+			note_chat_notice(.Lost)
+			break
+		}
+	}
+	ed.doc.disk_hash = theirs.disk_hash
 	note_doc_destroy(&ed.base) // from here on, only what they didn't write counts as ours
 	ed.base = theirs
 	ed.disk_stamp = stamp
@@ -58,6 +67,12 @@ note_take_disk :: proc(ed: ^Note_Editor_State) -> bool {
 		if to, ok := renamed[a.blk.id]; ok {
 			delete(a.blk.id)
 			a.blk.id = strings.clone(to)
+		}
+		// Undo can restore text and position, but must never undo a later handoff.
+		if i := note_find_block(&ed.doc, a.blk.id); i >= 0 && a.blk.kind == .Todo_Item {
+			a.blk.chat = ed.doc.blocks[i].chat
+		} else {
+			a.blk.chat = {}
 		}
 		if to, ok := renamed[a.prev_id]; ok {
 			delete(a.prev_id)
@@ -155,6 +170,11 @@ note_doc_merge :: proc(mine, base, theirs: ^Note_Doc, renamed: ^map[string]strin
 	for &it, k in out {
 		copied := it.mine < 0 && it.theirs < 0
 		taken := it.theirs < 0 && note_find_block(base, it.blk.id) < 0 && note_find_block(theirs, it.blk.id) >= 0
+		// A conflict copy, a renumbered insertion or a block kept only because
+		// its text changed during deletion has no unambiguous owner.
+		if copied || taken || ((it.mine < 0 || it.theirs < 0) && note_find_block(base, it.blk.id) >= 0) {
+			it.blk.chat = {}
+		}
 		if copied || taken {
 			if taken do old[k] = strings.clone(it.blk.id, context.temp_allocator)
 			delete(it.blk.id)
@@ -169,6 +189,7 @@ note_doc_merge :: proc(mine, base, theirs: ^Note_Doc, renamed: ^map[string]strin
 	if len(mine.blocks) == 0 do _ = note_insert_block(mine, 0, .Paragraph, "")
 }
 
+// Deletion wins over a link-only change.
 @(private = "file")
 note_block_same :: proc(a, b: ^Note_Block) -> bool {
 	return(
@@ -182,7 +203,10 @@ note_block_same :: proc(a, b: ^Note_Block) -> bool {
 note_block_merge :: proc(m, b, t: ^Note_Block) -> (out: Note_Block, clash: bool) {
 	differ :: proc(m, b, t: string) -> bool {return m != b && t != b && m != t}
 	out = note_block_clone(m)
-	if differ(m.text, b.text, t.text) || differ(m.detail, b.detail, t.detail) do return out, true
+	if differ(m.text, b.text, t.text) || differ(m.detail, b.detail, t.detail) {
+		out.chat = {}
+		return out, true
+	}
 	str :: proc(m: ^string, b, t: string) {
 		if m^ != b || t == b do return
 		delete(m^)
@@ -193,6 +217,10 @@ note_block_merge :: proc(m, b, t: ^Note_Block) -> (out: Note_Block, clash: bool)
 	str(&out.lang, b.lang, t.lang)
 	str(&out.icon, b.icon, t.icon)
 	if m.kind == b.kind do out.kind = t.kind
+	if m.chat == b.chat do out.chat = t.chat
+	if out.kind != .Todo_Item || (m.chat != b.chat && t.chat != b.chat && m.chat != t.chat) {
+		out.chat = {}
+	}
 	if m.checked == b.checked do out.checked = t.checked
 	if m.collapsed == b.collapsed do out.collapsed = t.collapsed
 	if m.indent == b.indent do out.indent = t.indent

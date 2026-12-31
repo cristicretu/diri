@@ -80,6 +80,7 @@ Search_State :: struct {
 	// Opening results
 	pending_open_tid:  [96]u8,
 	pending_open_len:  int,
+	pending_open_note: bool,
 	pending_open_sid:  [96]u8,
 	pending_open_slen: int,
 	pending_open_until: f64,
@@ -143,6 +144,7 @@ search_start :: proc() {
 
 // Called once per frame from app_frame. O(1) unless the thread roster changed.
 search_frame_tick :: proc(app: ^App_State) {
+	search_pending_tick(app) // journal reopens do not depend on the search index
 	when ODIN_TEST do return // unit tests drive the index directly, never the user's ~/.diri-odin
 	if !g_search.started {
 		search_start()
@@ -174,17 +176,21 @@ search_frame_tick :: proc(app: ^App_State) {
 		search_dispatch_query()
 	}
 
+	if g_search.jump_active && app.elapsed_sec > g_search.jump_until {
+		g_search.jump_active = false
+	}
+}
+
+search_pending_tick :: proc(app: ^App_State) {
 	// Brought-back session: select it as soon as the daemon's state carries it.
 	if g_search.pending_open_len > 0 {
 		if app.elapsed_sec > g_search.pending_open_until && !g_search.resume_in_flight { // a long one takes a while to read
+			if g_search.pending_open_note do note_chat_notice(.Unavailable)
 			g_search.pending_open_len = 0
-		} else if idx := search_find_pending_agent(app); idx >= 0 {
+		} else if idx := search_find_pending_agent(app); idx >= 0 && (!g_search.pending_open_note || row_kind(&app.agents[idx]) == .Chat) {
 			g_search.pending_open_len = 0
 			select_agent(app, idx)
 		}
-	}
-	if g_search.jump_active && app.elapsed_sec > g_search.jump_until {
-		g_search.jump_active = false
 	}
 }
 
@@ -764,6 +770,7 @@ search_resume_hit :: proc(app: ^App_State, h: ^Search_Hit) {
 	if g_search.resume_in_flight do return
 	sid := hit_key(h)
 	if d1_open_conversation(app, sid) do return // diri1_rows.odin: Diri 1.0's sessions are terminals
+	g_search.pending_open_note = false
 	g_search.pending_open_len = set_buf(g_search.pending_open_tid[:], search_resume_tid(h))
 	g_search.pending_open_slen = set_buf(g_search.pending_open_sid[:], sid)
 	g_search.pending_open_until = app.elapsed_sec + 10.0

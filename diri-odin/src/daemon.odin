@@ -893,6 +893,7 @@ daemon_launch_thread_turn :: proc(
 	turn_by: string = "", // the session that starts it (term_family.odin)
 	prompt_at := -1, // daemon_append_turn
 	defer_sync := false, // batch caller saves/broadcasts once after fan-out (group_chat.odin)
+	literal_prompt := false, // a reviewed note excerpt, not composer markup
 ) {
 	if tidx < 0 || tidx >= len(d.state.threads) do return
 	th := &d.state.threads[tidx]
@@ -907,8 +908,10 @@ daemon_launch_thread_turn :: proc(
 	// Uses `cli_prompt_override` (e.g. cache-efficient parent context delta) when set,
 	// while keeping `Store_Message.text` clean with the user's raw prompt!
 	cli_in := len(cli_prompt_override) > 0 ? cli_prompt_override : prompt
-	cli_in = mention_files_for_provider(cli_in, spec.provider) // @file in the form this agent reads (mention_tokens.odin)
-	if len(th.host) == 0 && plugin_skills_in_text(spec) do cli_in = plugin_skills_expand(cli_in) // plugin_agents.odin
+	if !literal_prompt {
+		cli_in = mention_files_for_provider(cli_in, spec.provider) // mention_tokens.odin
+		if len(th.host) == 0 && plugin_skills_in_text(spec) do cli_in = plugin_skills_expand(cli_in)
+	}
 	// Snapshot previous provider's native context telemetry before switching away so round-trip
 	// switches (e.g. Claude -> Gemini -> Claude) subtract accurate prior native occupancy.
 	if prev_p, has_prev := th.last_provider.?; has_prev && prev_p != spec.provider {
@@ -1260,6 +1263,13 @@ daemon_handle_send :: proc(d: ^Daemon, obj: json.Object, client_fd: i32 = -1) {
 	if e, ok_e := effort_parse(json_obj_str(obj, "effort", "")); ok_e do spec.effort = effort_clamp(spec, e)
 	req_extra, has_req_extra, _ := agent_extra_args_from_json(obj, "extra_args", context.temp_allocator)
 	req_cwd := json_obj_str(obj, "cwd", "")
+	new_local_only := json_obj_bool(obj, "new_local_only", false)
+	if new_local_only {
+		// Never queue a second turn or substitute a different project after a roster change.
+		if !thread_id_is_client_proposed(req_tid) || store_find_thread(&d.state, req_tid) >= 0 ||
+		   group_idx < 0 || group_idx >= len(d.state.groups) || d.state.groups[group_idx].path != req_cwd ||
+		   !path_abs(req_cwd) || !os.is_dir(req_cwd) || len(json_obj_str(obj, "host", "")) > 0 {return}
+	}
 	req_mode := send_mode_parse(strings.to_lower(strings.trim_space(json_obj_str(obj, "mode", "auto")), context.temp_allocator))
 	by := json_obj_str(obj, "sender_session_id", "") // an agent's diri_send_message
 	steer := send_wants_steer(req_mode)
@@ -1337,7 +1347,7 @@ daemon_handle_send :: proc(d: ^Daemon, obj: json.Object, client_fd: i32 = -1) {
 		codex_server_approve_plan(d, &d.state.threads[tidx], spec, plan)
 	}
 	busy := agent_send_busy(d, &d.state.threads[tidx])
-	choice := daemon_submit(d, tidx, spec, prompt, req_cwd, atts, steer, is_new_thread, by, before = json_obj_str(obj, "queue_before", ""), no_queue = from_tool && req_mode == .Steer)
+	choice := daemon_submit(d, tidx, spec, prompt, req_cwd, atts, steer, is_new_thread, by, before = json_obj_str(obj, "queue_before", ""), no_queue = from_tool && req_mode == .Steer, literal_prompt = new_local_only)
 	if !from_tool do return
 	if choice == .Queue && req_mode == .Steer do agent_send_refused(client_fd, AGENT_STEER_LATE)
 	else do agent_send_result(client_fd, choice, busy)

@@ -193,6 +193,7 @@ note_group_duplicate :: proc(doc: ^Note_Doc, lo, hi: int) -> (e: Note_Undo_Entry
 		cp := note_block_clone(&doc.blocks[lo + k])
 		delete(cp.id)
 		cp.id = note_next_block_id(doc)
+		cp.chat = {}
 		inject_at(&doc.blocks, hi + 1 + k, cp)
 		append(&e.after, note_block_at(doc, hi + 1 + k))
 	}
@@ -377,6 +378,7 @@ note_group_replace :: proc(doc: ^Note_Doc, lo, hi: int, src: []Note_Block) -> (e
 		cp := note_block_clone(&b)
 		delete(cp.id)
 		cp.id = note_next_block_id(doc)
+		cp.chat = {}
 		inject_at(&doc.blocks, ins_at + k, cp)
 		append(&e.after, note_block_at(doc, ins_at + k))
 	}

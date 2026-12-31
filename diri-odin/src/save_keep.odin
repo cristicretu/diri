@@ -13,6 +13,7 @@ package diri
 
 import "base:runtime"
 import "core:fmt"
+import "core:hash"
 import "core:os"
 import "core:strings"
 import "core:sync"
@@ -39,6 +40,7 @@ Kept :: struct {
 	note:   bool, // an agent or the phone may write the file too: theirs is merged in, not replaced
 	base:   [dynamic]u8, // a note's: what was on the disk when it was last read
 	stamp:  u64,
+	note_hash: u64,
 	lost:   bool, // past KEPT_RECORDS_MAX
 }
 
@@ -127,16 +129,33 @@ save_or_keep :: proc(path, body: string) -> bool {
 
 // A note, saved by someone who tries again themselves: nothing is kept, and an older version that
 // waits is dropped once this one is on the disk.
-save_note :: proc(path, body: string) -> bool {
+save_note :: proc(path, body: string, expected: Maybe(u64) = nil) -> bool {
 	sync.mutex_guard(&g_mu)
+	// Serialize the compare and replace across GUI, MCP and phone writers. The JSON
+	// inode itself changes on each save, so lock a stable sibling instead.
+	fd := note_lock(path)
+	if fd < 0 do return false
+	defer diri_lock_file_release(fd)
+	if h, check := expected.?; check {
+		if h == 0 {
+			if os.exists(path) do return false
+		} else {
+			data, err := os.read_entire_file_from_path(path, context.temp_allocator)
+			if err != nil || hash.fnv64a(data) != h do return false
+		}
+	}
 	if diri_atomic_write_file(strings.clone_to_cstring(path, context.temp_allocator), raw_data(body), i32(len(body))) != 0 do return false
 	if i := kept_find(path); i >= 0 do kept_drop(i)
 	return true
 }
 
+note_lock :: proc(path: string) -> i32 {
+	return diri_lock_file_try(strings.clone_to_cstring(fmt.tprintf("%s.lock", path), context.temp_allocator))
+}
+
 // A note nobody will try to save again. `base` is what was on the disk when it was last read.
-save_note_or_keep :: proc(path, body, base: string, stamp: u64) -> bool {
-	if save_note(path, body) do return true
+save_note_or_keep :: proc(path, body, base: string, stamp: u64, expected: Maybe(u64) = nil) -> bool {
+	if save_note(path, body, expected) do return true
 	sync.mutex_guard(&g_mu)
 	context.allocator = runtime.heap_allocator()
 	k := kept_put(path, body, false, fits(diri_file_room(strings.clone_to_cstring(path, context.temp_allocator)), len(body)) ? -1 : -2)
@@ -144,6 +163,7 @@ save_note_or_keep :: proc(path, body, base: string, stamp: u64) -> bool {
 	clear(&k.base)
 	append(&k.base, base)
 	k.stamp = stamp
+	k.note_hash = expected.? or_else 0
 	return false
 }
 
@@ -155,16 +175,18 @@ save_note_drop :: proc(path: string) {
 
 // Someone else wrote the note since: both stay (notes_merge.odin).
 @(private = "file")
-kept_note_merge :: proc(k: ^Kept) {
-	if !k.note do return
+kept_note_merge :: proc(k: ^Kept) -> bool {
+	if !k.note do return true
 	context.allocator = runtime.heap_allocator()
 	stamp := note_path_stamp(k.path)
-	if stamp == 0 || stamp == k.stamp do return
+	if stamp == 0 do return k.note_hash == 0 && k.stamp == 0
 	data, err := os.read_entire_file_from_path(k.path, context.temp_allocator)
-	if err != nil do return
+	if err != nil do return false
+	h := hash.fnv64a(data)
+	if h == k.note_hash do return true
 	mine, base, theirs: Note_Doc
 	defer for doc in ([3]^Note_Doc{&mine, &base, &theirs}) do note_doc_destroy(doc)
-	if !note_doc_parse_json(data, &theirs) || !note_doc_parse_json(k.body[:], &mine) do return
+	if !note_doc_parse_json(data, &theirs) || !note_doc_parse_json(k.body[:], &mine) do return false
 	_ = note_doc_parse_json(k.base[:], &base)
 	renamed := make(map[string]string, context.temp_allocator)
 	note_doc_merge(&mine, &base, &theirs, &renamed)
@@ -176,6 +198,8 @@ kept_note_merge :: proc(k: ^Kept) {
 	clear(&k.base)
 	append(&k.base, ..data)
 	k.stamp = stamp
+	k.note_hash = h
+	return true
 }
 
 // One record at the end of dir/name. `fd` is journal_open's, or is opened here. Records keep their order.
@@ -199,11 +223,12 @@ append_or_keep :: proc(fd: ^i32, dir, name, line: string, mode: Journal_Sync = .
 }
 
 // The newest version of a file that isn't on the disk yet.
-save_kept_body :: proc(path: string, allocator := context.allocator) -> (body: []u8, ok: bool) {
+save_kept_body :: proc(path: string, allocator := context.allocator, note_hash: ^u64 = nil) -> (body: []u8, ok: bool) {
 	sync.mutex_guard(&g_mu)
 	i := kept_find(path)
 	if i < 0 || g_kept[i].record do return nil, false
-	kept_note_merge(&g_kept[i])
+	_ = kept_note_merge(&g_kept[i])
+	if note_hash != nil do note_hash^ = g_kept[i].note_hash
 	return transmute([]u8)strings.clone(string(g_kept[i].body[:]), allocator), true
 }
 
@@ -236,7 +261,12 @@ save_kept_retry :: proc(now := false) -> bool {
 			i += 1
 			continue
 		}
-		kept_note_merge(k)
+		fd := k.note ? note_lock(k.path) : i32(-1)
+		defer if fd >= 0 do diri_lock_file_release(fd)
+		if k.note && (fd < 0 || !kept_note_merge(k)) {
+			i += 1
+			continue
+		}
 		rc: i32 = -2
 		if fits(room, len(k.body)) {
 			if k.record {

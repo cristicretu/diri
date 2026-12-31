@@ -149,6 +149,9 @@ Note_Slash_Menu_State :: struct {
 }
 
 Note_Block_Geom :: struct {
+	action: Rect,
+	action_id: u64,
+	action_offset: f32,
 	block, check, handle, copy_code, add_row, add_col, detail: Rect,
 	h:   f32, // last laid-out height (valid while `key` matches)
 	key: u64, // content + width fingerprint the height was measured for
@@ -286,8 +289,7 @@ note_mark_dirty :: proc(ed: ^Note_Editor_State, elapsed_sec: f64) {
 	}
 }
 
-@(private = "file")
-note_save_now :: proc(ed: ^Note_Editor_State) -> bool {
+note_save_now :: proc(ed: ^Note_Editor_State, merge := true) -> bool {
 	if ed == nil || !ed.loaded do return false
 	note_commit_active_field(ed)
 	if ed.doc.last_editor != "user" {
@@ -295,13 +297,14 @@ note_save_now :: proc(ed: ^Note_Editor_State) -> bool {
 		delete(ed.doc.last_editor)
 		ed.doc.last_editor = cloned
 	}
-	if note_take_disk(ed) do ed.agent_sync_flash_sec = 2.8 // keep what was written since (notes_merge.odin)
+	if merge && note_take_disk(ed) do ed.agent_sync_flash_sec = 2.8 // keep what was written since (notes_merge.odin)
 	if note_doc_save(&ed.doc) {
 		note_base_set(ed)
 		ed.dirty = false
 		ed.saved_flash_sec = 1.8
 		return true
 	}
+	ed.disk_stamp = 0 // re-read before retrying a contested write
 	return false
 }
 
@@ -500,6 +503,7 @@ note_slash_apply_selected :: proc(ed: ^Note_Editor_State, elapsed_sec: f64) -> b
 	} else {
 		b := &ed.doc.blocks[target_idx]
 		b.kind = item.kind
+		if b.kind != .Todo_Item do b.chat = {}
 		if item.kind == .Code_Block && len(b.lang) == 0 {
 			delete(b.lang)
 			b.lang = strings.clone("text")
@@ -848,6 +852,13 @@ note_editor_handle_event :: proc(
 		note_bsel_clear(ed)
 
 		for i in 0 ..< cnt {
+			g := &ed.geom[i]
+			if g.action.w > 0 && rect_contains(g.action, ev.x, ev.y) {
+				if g.action_id == text_hash(ed.doc.blocks[i].id) && g.action_offset == scroll_shown(&ed.scroll) && (ev.mods & MOD_SHIFT) == 0 {
+					note_chat_open(&g_app, ed, i, (ev.mods & MOD_ALT) != 0)
+				}
+				return true, false
+			}
 			// Todo checkbox OR Toggle chevron
 			if ed.geom[i].check.w > 0 && rect_contains(ed.geom[i].check, ev.x, ev.y) {
 				b := &ed.doc.blocks[i]
@@ -1016,6 +1027,7 @@ note_editor_handle_event :: proc(
 							ed.slash.open = false
 							b := &ed.doc.blocks[ed.active_block_idx]
 							b.kind = k
+							if b.kind != .Todo_Item do b.chat = {}
 							b.checked = chk
 							if len(lang) > 0 {
 								delete(b.lang)
@@ -1047,6 +1059,12 @@ note_editor_handle_event :: proc(
 		has_shift := (ev.mods & MOD_SHIFT) != 0
 		has_alt := (ev.mods & MOD_ALT) != 0
 		ch := note_key_char_lower(ev)
+
+		if has_cmd && !has_shift && ev.key == .Enter && !ed.editing_title && ed.active_block_idx >= 0 &&
+		   ed.active_block_idx < len(ed.doc.blocks) && ed.doc.blocks[ed.active_block_idx].kind == .Todo_Item {
+			note_chat_open(&g_app, ed, ed.active_block_idx, has_alt)
+			return true, false
+		}
 
 		// ⌘S: Immediate atomic save
 		if has_cmd && !has_alt && ch == 's' {
@@ -1251,6 +1269,7 @@ note_editor_handle_event :: proc(
 					b.indent -= 1
 				} else {
 					b.kind = .Paragraph
+					b.chat = {}
 					b.checked = false
 				}
 				note_mark_dirty(ed, elapsed_sec)
@@ -1305,6 +1324,7 @@ note_editor_handle_event :: proc(
 						note_focus_block(ed, max(0, del_idx - 1), false, -1)
 					} else {
 						b.kind = .Paragraph
+						b.chat = {}
 						b.checked = false
 					}
 					note_mark_dirty(ed, elapsed_sec)
@@ -1408,6 +1428,7 @@ note_editor_handle_event :: proc(
 			if cur_b.kind == .Paragraph {
 				if k, rest, chk, lang, matched := note_try_markdown_shortcut(field_str(&ed.active_field)); matched {
 					cur_b.kind = k
+					if cur_b.kind != .Todo_Item do cur_b.chat = {}
 					cur_b.checked = chk
 					if len(lang) > 0 {
 						delete(cur_b.lang)
@@ -1700,6 +1721,7 @@ draw_or_measure_note_block :: proc(
 		bx := col_x + indent_px
 		tx := bx + ts.check_sz + ts.check_gap
 		tw := max(40.0, col_x + col_w - tx)
+		tw -= note_chat_action_w(b, tw) + 6
 		chk_r := Rect{bx, y + math.round((lh - ts.check_sz) * 0.5), ts.check_sz, ts.check_sz}
 		if dl != nil {
 			if idx < len(ed.geom) do ed.geom[idx].check = chk_r
@@ -1928,7 +1950,7 @@ note_block_layout_key :: proc(b: ^Note_Block, width_bits: u64) -> u64 {
 	if b.kind == .Toggle && !b.collapsed {
 		for i in 0 ..< len(b.detail) do h = (h ~ u64(b.detail[i])) * 0x100000001b3
 	}
-	h = (h ~ (u64(b.kind) | u64(b.indent) << 8 | u64(b.collapsed) << 16)) * 0x100000001b3
+	h = (h ~ (u64(b.kind) | u64(b.indent) << 8 | u64(b.collapsed) << 16 | u64(b.chat.n > 0) << 17)) * 0x100000001b3
 	if b.kind == .Table {
 		for w in b.col_widths do h = (h ~ u64(w)) * 0x100000001b3
 	}
@@ -2151,6 +2173,7 @@ draw_note_editor :: proc(
 	if len(ed.geom) < len(ed.doc.blocks) do resize(&ed.geom, len(ed.doc.blocks))
 	for i in 0 ..< len(ed.doc.blocks) {
 		ed.geom[i].check = {}
+		ed.geom[i].action = {}
 		ed.geom[i].handle = {}
 		ed.geom[i].copy_code = {}
 		ed.geom[i].add_row = {}
@@ -2263,6 +2286,10 @@ draw_note_editor :: proc(
 			new_hovered = i
 		}
 
+		if br.y + br.h >= body_vp.y && br.y <= body_vp.y + body_vp.h {
+			note_chat_action(dl, ed, i, ts, th, mx, my, blocked, new_hovered == i || is_live)
+		}
+
 		// One drag grip in the margin, only under the pointer (or while dragging). Inserting a block
 		// is `/` or Enter, so there is no separate `+` button.
 		show_handles := (new_hovered == i && !ed.blk.marquee) || (ed.drag_active && ed.drag_src_idx == i)
@@ -2284,6 +2311,8 @@ draw_note_editor :: proc(
 		if !blocked && !ed.slash.open && rect_contains(body_vp, mx, my) {
 			if tc, on := note_table_cursor(ed, i, mx, my); on && b.kind == .Table {
 				cursor = tc
+			} else if g.action.w > 0 && rect_contains(g.action, mx, my) {
+				cursor = .Pointer
 			} else if ed.geom[i].check.w > 0 && rect_contains(ed.geom[i].check, mx, my) {
 				cursor = .Pointer
 			} else if ed.geom[i].copy_code.w > 0 && rect_contains(ed.geom[i].copy_code, mx, my) {

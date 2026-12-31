@@ -1,0 +1,68 @@
+package diri
+
+Note_Chat_Str :: enum u8 {
+	Start,
+	Send,
+	Instruction,
+	Permission,
+	Choose,
+	History,
+	Changed,
+	Too_Long,
+	Bad_Message,
+	Bad_Agent,
+	Unavailable,
+	Unconfirmed,
+	Not_Sent,
+	Unlink,
+	Warning,
+	Open,
+	Working,
+	Idle,
+	Failed,
+	Waiting,
+	Pending,
+	Unknown,
+	Unread,
+	Queued,
+	Offline,
+	Background,
+	Opening,
+	Lost,
+}
+
+@(rodata)
+NOTE_CHAT_STRINGS := [Note_Chat_Str][Locale]string{
+	.Start = {.EN = "Ask agent", .ES = "Pedir al agente", .ZH = "交给智能体", .JA = "エージェントに依頼", .KO = "에이전트에게 요청"},
+	.Send = {.EN = "Start chat", .ES = "Iniciar chat", .ZH = "开始聊天", .JA = "チャットを開始", .KO = "채팅 시작"},
+	.Instruction = {.EN = "Work on this item only. Report back here and leave the note unchanged.", .ES = "Ocúpate solo de esta tarea. Responde aquí sin modificar la nota.", .ZH = "只处理这一项。在聊天中汇报结果，不要修改笔记。", .JA = "この項目だけを処理し、ノートを変更せずここに報告してください。", .KO = "이 항목만 처리하고 노트를 변경하지 말고 여기에 결과를 알려 주세요."},
+	.Permission = {.EN = "Permissions", .ES = "Permisos", .ZH = "权限", .JA = "権限", .KO = "권한"},
+	.Choose = {.EN = "Choose a local project", .ES = "Elige un proyecto local", .ZH = "选择本地项目", .JA = "ローカルプロジェクトを選択", .KO = "로컬 프로젝트 선택"},
+	.History = {.EN = "The message will be saved in chat history.", .ES = "El mensaje se guardará en el historial del chat.", .ZH = "消息将保存在聊天记录中。", .JA = "メッセージはチャット履歴に保存されます。", .KO = "메시지가 채팅 기록에 저장됩니다."},
+	.Changed = {.EN = "Couldn’t save this item. Check the note and try again.", .ES = "No se guardó la tarea. Revisa la nota e inténtalo de nuevo.", .ZH = "无法保存此项。请核对笔记后重试。", .JA = "保存できません。ノートを確認して再試行してください。", .KO = "저장할 수 없습니다. 노트를 확인하고 다시 시도하세요."},
+	.Too_Long = {.EN = "Shorten this item and its notes to 24 KB.", .ES = "Reduce la tarea y su contexto a 24 KB.", .ZH = "请将待办和说明缩短至 24 KB 以内。", .JA = "項目と説明を 24 KB 以内にしてください。", .KO = "항목과 설명을 24 KB 이내로 줄이세요."},
+	.Bad_Message = {.EN = "Enter a message up to 24 KB.", .ES = "Escribe un mensaje de hasta 24 KB.", .ZH = "请输入不超过 24 KB 的消息。", .JA = "24 KB 以内のメッセージを入力してください。", .KO = "24 KB 이내의 메시지를 입력하세요."},
+	.Bad_Agent = {.EN = "Choose an available agent and model.", .ES = "Elige un agente y modelo disponibles.", .ZH = "请选择可用的智能体和模型。", .JA = "利用可能なエージェントとモデルを選択してください。", .KO = "사용 가능한 에이전트와 모델을 선택하세요."},
+	.Unavailable = {.EN = "Chat unavailable. Try again later.", .ES = "Chat no disponible. Inténtalo más tarde.", .ZH = "聊天暂不可用，请稍后重试。", .JA = "後でもう一度お試しください。", .KO = "잠시 후 다시 시도하세요."},
+	.Unconfirmed = {.EN = "Delivery unconfirmed. Check chat history before sending again.", .ES = "Envío sin confirmar. Revisa el historial antes de reenviar.", .ZH = "尚未确认送达，再次发送前请核对聊天记录。", .JA = "送信未確認。再送前に履歴を確認してください。", .KO = "전송 미확인. 다시 보내기 전에 기록을 확인하세요."},
+	.Not_Sent = {.EN = "Couldn’t save the message. Nothing was sent.", .ES = "No se guardó ni envió el mensaje.", .ZH = "未能保存消息，未发送。", .JA = "保存できず送信されませんでした。", .KO = "저장에 실패하여 전송되지 않았습니다."},
+	.Unlink = {.EN = "Unlink chat", .ES = "Desvincular", .ZH = "解除关联", .JA = "リンクを解除", .KO = "연결 해제"},
+	.Warning = {.EN = "The chat may still be running. Unlinking leaves it in history.", .ES = "El chat puede seguir activo. Se conservará en el historial.", .ZH = "聊天可能仍在运行，解除关联后仍保留聊天记录。", .JA = "実行中の可能性があります。チャット履歴は残ります。", .KO = "채팅이 계속 실행 중일 수 있습니다. 기록은 유지됩니다."},
+	.Open = {.EN = "Open chat", .ES = "Abrir chat", .ZH = "打开聊天", .JA = "チャットを開く", .KO = "채팅 열기"},
+	.Working = {.EN = "Working", .ES = "En curso", .ZH = "执行中", .JA = "実行中", .KO = "작업 중"},
+	.Idle = {.EN = "Idle", .ES = "Inactivo", .ZH = "空闲", .JA = "待機中", .KO = "대기"},
+	.Failed = {.EN = "Failed", .ES = "Error", .ZH = "失败", .JA = "失敗", .KO = "실패"},
+	.Waiting = {.EN = "Needs input", .ES = "Espera respuesta", .ZH = "等待输入", .JA = "入力待ち", .KO = "입력 필요"},
+	.Pending = {.EN = "Sending", .ES = "Enviando", .ZH = "发送中", .JA = "送信中", .KO = "전송 중"},
+	.Unknown = {.EN = "Unconfirmed", .ES = "Sin confirmar", .ZH = "未确认", .JA = "未確認", .KO = "미확인"},
+	.Unread = {.EN = "Unread", .ES = "Sin leer", .ZH = "未读", .JA = "未読", .KO = "읽지 않음"},
+	.Queued = {.EN = "Queued", .ES = "En cola", .ZH = "已排队", .JA = "順番待ち", .KO = "대기열"},
+	.Opening = {.EN = "Opening…", .ES = "Abriendo…", .ZH = "正在打开…", .JA = "開いています…", .KO = "여는 중…"},
+	.Lost = {.EN = "A to-do lost its chat link. Check chat history.", .ES = "Una tarea perdió su enlace. Revisa el historial.", .ZH = "待办的聊天关联已断开，请查看聊天记录。", .JA = "リンクが解除されました。履歴を確認してください。", .KO = "할 일의 연결이 해제되었습니다. 기록을 확인하세요."},
+	.Background = {.EN = "Background", .ES = "En segundo plano", .ZH = "后台运行", .JA = "バックグラウンド", .KO = "백그라운드"},
+	.Offline = {.EN = "Offline", .ES = "Sin conexión", .ZH = "离线", .JA = "オフライン", .KO = "오프라인"},
+}
+
+note_chat_words :: proc(s: Note_Chat_Str) -> string {
+	return NOTE_CHAT_STRINGS[s][g_app.locale]
+}

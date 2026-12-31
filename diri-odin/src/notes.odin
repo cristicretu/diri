@@ -2,6 +2,7 @@ package diri
 
 import "core:encoding/json"
 import "core:fmt"
+import "core:hash"
 import "core:os"
 import "core:slice"
 import "core:strconv"
@@ -38,7 +39,19 @@ Note_Block_Kind :: enum {
 	Math_Equation,
 }
 
+// An inline value so moving a block and taking undo snapshots keep the same reference.
+Note_Chat_Link :: struct {
+	id: [48]u8,
+	n:  int,
+}
+
+note_chat_link :: proc(tid: string) -> (link: Note_Chat_Link) {
+	if thread_id_is_client_proposed(tid) do link.n = copy(link.id[:], tid)
+	return
+}
+
 Note_Block :: struct {
+	chat:      Note_Chat_Link,
 	id:        string, // Stable block ID ("b-1", "b-2", ...) for Agent MCP updates
 	kind:      Note_Block_Kind,
 	text:      string, // Main content; pipe-delimited rows for .Table; LaTeX for .Math_Equation; code for .Code_Block
@@ -52,6 +65,7 @@ Note_Block :: struct {
 }
 
 Note_Doc :: struct {
+	disk_hash:      u64, // bytes this edit started from, zero for a new file
 	id:             string,
 	title:          string,
 	icon:           string, // Page emoji ("📝")
@@ -216,7 +230,7 @@ note_file_path :: proc(id: string, dir := "", allocator := context.temp_allocato
 
 // ── JSON Serialization & Deserialization ─────────────────────────────────────
 
-note_doc_to_json :: proc(sb: ^strings.Builder, doc: ^Note_Doc) {
+note_doc_to_json :: proc(sb: ^strings.Builder, doc: ^Note_Doc, local := true) {
 	if sb == nil || doc == nil do return
 	strings.write_string(sb, "{\"id\":")
 	json_write_str(sb, doc.id)
@@ -257,6 +271,11 @@ note_doc_to_json :: proc(sb: ^strings.Builder, doc: ^Note_Doc) {
 		if len(b.icon) > 0 {
 			strings.write_string(sb, ",\"icon\":")
 			json_write_str(sb, b.icon)
+		}
+		if local && b.kind == .Todo_Item && b.chat.n > 0 {
+			strings.write_string(sb, ",\"handoff\":{\"v\":1,\"thread_id\":")
+			json_write_str(sb, string(b.chat.id[:b.chat.n]))
+			strings.write_byte(sb, '}')
 		}
 		if b.checked {
 			strings.write_string(sb, ",\"checked\":true")
@@ -357,6 +376,13 @@ note_doc_parse_json :: proc(data: []u8, out: ^Note_Doc) -> bool {
 					collapsed = json_obj_bool(bobj, "collapsed", false),
 					indent    = clamp(json_obj_int(bobj, "indent", 0), 0, 4),
 				}
+				if link, ok := bobj["handoff"].(json.Object); ok && kind == .Todo_Item && len(bid) > 0 {
+					v, is_int := link["v"].(json.Integer)
+					f, is_float := link["v"].(json.Float)
+					if (is_int && v == 1) || (is_float && f == 1) {
+						blk.chat = note_chat_link(json_obj_str(link, "thread_id", ""))
+					}
+				}
 				if cwv, has_cw := bobj["col_widths"]; has_cw {
 					if cwa, is_cwa := cwv.(json.Array); is_cwa {
 						for wv, wi in cwa {
@@ -374,6 +400,15 @@ note_doc_parse_json :: proc(data: []u8, out: ^Note_Doc) -> bool {
 		}
 	}
 	out.next_block_seq = max(out.next_block_seq, max_seq + 1)
+	// Neither duplicate block IDs nor duplicate owners establish a unique link.
+	ids, tids := make(map[string]int, context.temp_allocator), make(map[string]int, context.temp_allocator)
+	for &b in out.blocks {
+		ids[b.id] += 1
+		if b.chat.n > 0 do tids[string(b.chat.id[:b.chat.n])] += 1
+	}
+	for &b in out.blocks {
+		if b.chat.n > 0 && (ids[b.id] != 1 || tids[string(b.chat.id[:b.chat.n])] != 1) do b.chat = {}
+	}
 	return true
 }
 
@@ -384,6 +419,7 @@ note_doc_save :: proc(doc: ^Note_Doc, dir := "") -> bool {
 	path, ok := note_file_path(doc.id, target_dir, context.temp_allocator)
 	if !ok do return false
 
+	old_version, old_updated := doc.version, doc.updated_at
 	doc.version += 1
 	doc.updated_at = diri_now_unix()
 	if doc.created_at == 0 do doc.created_at = doc.updated_at
@@ -394,7 +430,12 @@ note_doc_save :: proc(doc: ^Note_Doc, dir := "") -> bool {
 	note_doc_to_json(&sb, doc)
 
 	bytes := transmute([]u8)strings.to_string(sb)
-	return save_note(path, string(bytes)) // save_keep.odin
+	if !save_note(path, string(bytes), doc.disk_hash) {
+		doc.version, doc.updated_at = old_version, old_updated
+		return false
+	}
+	doc.disk_hash = hash.fnv64a(bytes)
+	return true
 }
 
 // For a note nobody will try to save again (its editor is closing): save_keep.odin does.
@@ -409,21 +450,28 @@ note_doc_keep :: proc(doc, read: ^Note_Doc, stamp: u64) {
 	strings.builder_init(&base)
 	defer strings.builder_destroy(&base)
 	note_doc_to_json(&base, read)
-	_ = save_note_or_keep(path, strings.to_string(sb), strings.to_string(base), stamp)
+	_ = save_note_or_keep(path, strings.to_string(sb), strings.to_string(base), stamp, doc.disk_hash)
 }
 
 note_doc_load :: proc(id: string, out: ^Note_Doc, dir := "", disk := false) -> bool {
 	if out == nil do return false
 	path, ok := note_file_path(id, dir, context.temp_allocator)
 	if !ok do return false
-	if !disk do if kept, has := save_kept_body(path); has {
-		defer delete(kept)
-		return note_doc_parse_json(kept, out)
+	if !disk {
+		kept_hash: u64
+		if kept, has := save_kept_body(path, note_hash = &kept_hash); has {
+			defer delete(kept)
+			if !note_doc_parse_json(kept, out) do return false
+			out.disk_hash = kept_hash
+			return true
+		}
 	}
 	data, err := os.read_entire_file_from_path(path, context.allocator)
 	if err != nil do return false
 	defer delete(data)
-	return note_doc_parse_json(data, out)
+	if !note_doc_parse_json(data, out) || out.id != id do return false
+	out.disk_hash = hash.fnv64a(data)
+	return true
 }
 
 // Fast version check for external Agent MCP live reload (zero persistent heap alloc).
@@ -457,6 +505,9 @@ note_path_stamp :: proc(path: string) -> u64 {
 note_doc_delete_file :: proc(id: string, dir := "") -> bool {
 	path, ok := note_file_path(id, dir, context.temp_allocator)
 	if !ok do return false
+	fd := note_lock(path)
+	if fd < 0 do return false
+	defer diri_lock_file_release(fd)
 	save_note_drop(path)
 	if !os.exists(path) do return false
 	cpath := strings.clone_to_cstring(path, context.temp_allocator)
@@ -591,6 +642,7 @@ note_update_block :: proc(
 
 	if has_kind {
 		b.kind = kind
+		if kind != .Todo_Item do b.chat = {}
 		if kind == .Code_Block && len(b.lang) == 0 && !has_lang {
 			note_replace_str(&b.lang, "text")
 		}
@@ -821,7 +873,8 @@ note_doc_from_markdown :: proc(doc: ^Note_Doc, md: string) {
 		note_block_destroy(&b)
 	}
 	clear(&doc.blocks)
-	doc.next_block_seq = 1
+	// A full replacement has no block identity in common with the old Markdown.
+	doc.next_block_seq = max(1, doc.next_block_seq)
 
 	if len(md) == 0 do return
 	lines := strings.split_lines(md, context.temp_allocator)

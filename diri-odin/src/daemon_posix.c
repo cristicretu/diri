@@ -524,10 +524,12 @@ static int32_t proc_spawn_impl(
         close(err_pipe[0]); close(err_pipe[1]);
         close_inherited_fds();
 
-        if (cwd && cwd[0]) {
-            if (chdir(cwd) != 0) {
-                // Keep inherited cwd if target directory vanished
-            }
+        // The project can vanish between confirming a chat and exec. Never
+        // run its prompt in the daemon's inherited directory.
+        if (cwd && cwd[0] && chdir(cwd) != 0) {
+            static const char msg[] = "Cannot open the selected working directory.\n";
+            (void)write(STDERR_FILENO, msg, sizeof(msg) - 1);
+            _exit(126);
         }
 
         // Ensure standard Homebrew/user CLI paths are searchable in PATH even if GUI launched from Finder!
