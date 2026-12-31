@@ -3,7 +3,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-#define DIRI_SUR_COMMON_FLOATS 216
+#define DIRI_SUR_COMMON_FLOATS 220
 
 /* Matches Sur_Draw in surprise.odin: one draw of one program. */
 typedef struct {

@@ -154,7 +154,7 @@ home_send_start :: proc(tid: string) {
 	}
 	g_hs.on = true
 	g_hs.pointer = g_haptic_pointer
-	g_hs.felt, g_hs.snowed = false, false
+	g_hs.felt, g_hs.snowed, g_hs.world = false, false, false
 	when ODIN_TEST { g_hs.reduce = false } else { g_hs.reduce = diri_os_reduce_motion() }
 	g_hs.t = 0
 	g_hs.sling = g_sling.next
@@ -238,6 +238,9 @@ home_send_playing :: proc() -> bool {
 	return g_hs.on
 }
 
+// The home's prompt was sent, and its conversation is being drawn for the first time.
+home_send_fresh :: proc() -> bool { return g_hs.on && !g_hs.follow && g_hs.t == 0 }
+
 // The chat loop asks before drawing a user bubble: the first message of the session being
 // carried over (or the follow-up just sent) is drawn by the move instead, until it lands.
 // `text`: as stored. `shown`: as the bubble draws it (images in place), when it differs.
@@ -318,8 +321,8 @@ hs_draw :: proc(m: ^Hs_Move, dl: ^Draw_List, th: ^Theme, dt: f32) -> bool {
 	}
 	t := m.t
 	if t == 0 do m.thrown = !m.reduce && !m.sling.on && m.from_pt == 0 && !m.queued && xm_throws()
-	if t == 0 && !m.world && m.from_pt == 0 { // every send counts towards the next surprise; only some can be one
-		plain := m.follow && !m.reduce && !m.sling.on && !m.queued && !m.thrown && len(m.atts) == 0 && m.fold.shown_h >= m.fold.full_h && user_bubble_plain(m.raw)
+	if t == 0 && !m.world && !m.follow { // every one from the home counts towards the next surprise; only some can be one
+		plain := !m.reduce && !m.sling.on && !m.queued && !m.thrown && len(m.atts) == 0 && m.fold.shown_h >= m.fold.full_h && user_bubble_plain(m.raw)
 		m.world = sur_begin(string(m.tid_buf[:m.tid_len]), plain, hs_lines(m), m.br, m.view)
 	}
 	dur := hs_dur(m)
@@ -336,7 +339,8 @@ hs_draw :: proc(m: ^Hs_Move, dl: ^Draw_List, th: ^Theme, dt: f32) -> bool {
 	vt := m.reduce ? dur : HS_VEIL_TO
 	reveal := hs_smooth(clamp((t - vf) / (vt - vf), 0, 1))
 	if !m.follow && reveal < 0.999 && g_hs.rec_quads == dl.quads && g_hs.rec_hi <= dl.count {
-		for &q in dl.quads[g_hs.rec_lo:g_hs.rec_hi] {
+		for &q, i in dl.quads[g_hs.rec_lo:g_hs.rec_hi] {
+			if m.world && sur_has(g_hs.rec_lo + i32(i)) do continue // the composer is there already: it comes down from the home
 			q.a *= reveal
 			if q.kind != XM_KIND && q.kind != VOICE_RIM_KIND do q.border_a *= reveal // the snow's depth, there (christmas.odin), or the voice's levels
 		}
@@ -347,6 +351,7 @@ hs_draw :: proc(m: ^Hs_Move, dl: ^Draw_List, th: ^Theme, dt: f32) -> bool {
 	if ga > 0.002 {
 		for q in m.ghost {
 			if dl.count >= dl.cap do break
+			if m.world && rect_contains(g_sur.home_r, q.x + q.w * 0.5, q.y + q.h * 0.5) && q.h <= g_sur.home_r.h + 4 do continue
 			g := q
 			g.a *= ga
 			if g.kind != XM_KIND && g.kind != VOICE_RIM_KIND do g.border_a *= ga

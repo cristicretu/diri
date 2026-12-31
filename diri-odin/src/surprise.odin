@@ -6,10 +6,11 @@ import "core:math"
 // Now and then a message is sent another way: the sheet floods and a jet carries it up, a cloud swells
 // under it, it goes as a balloon on a hose. Ten of them (Sur_Kind). Most sends stay as they are.
 //
-//   · one comes after 6 to 18 plain sends, never the same one again before all ten have been;
-//   · only for a message of up to three lines on its way from the composer into the chat of the one open pane;
-//   · it arrives round the composer, takes the words along, sets them down where the message belongs,
-//     and leaves. The composer takes keys all the while. About three seconds.
+//   · only for the message that begins a chat, sent from the home (⌘T), of up to three lines;
+//   · one comes after 2 to 6 plain ones, never the same one again before all ten have been;
+//   · the composer comes down from the home to its place with the words in it, and what comes rises to meet
+//     it; that takes the words along, sets them down where the message belongs, and leaves. The composer
+//     takes keys all the while. About three seconds.
 //
 // How it is drawn: the composer and the message are drawn as always, into pictures of their own
 // (surprise_bridge.m); surprise.metal bends, wets and lights those, and what is round them. The programs
@@ -24,16 +25,18 @@ import "core:math"
 Sur_Kind :: enum u8 { Flood, Zero, Snow, Cloud, Balloon, Meadow, Falls, Seeds, Leaves, Lantern }
 
 SUR_SETTING := [Locale][2]string{
-	.EN = {"Send surprises", "Now and then a message goes another way"},
-	.ES = {"Sorpresas al enviar", "De vez en cuando, un mensaje sale de otra forma"},
-	.ZH = {"发送小惊喜", "偶尔会有一条消息以别的方式发出"},
-	.JA = {"送信のサプライズ", "ときどき、メッセージが違う方法で飛んでいきます"},
-	.KO = {"보내기 깜짝 효과", "가끔 메시지가 다른 방식으로 날아갑니다"},
+	.EN = {"Send surprises", "Now and then a new chat's first message goes another way"},
+	.ES = {"Sorpresas al enviar", "De vez en cuando, el primer mensaje de un chat sale de otra forma"},
+	.ZH = {"发送小惊喜", "新对话的第一条消息偶尔会以别的方式发出"},
+	.JA = {"送信のサプライズ", "ときどき、新しいチャットの最初のメッセージが違う方法で飛んでいきます"},
+	.KO = {"보내기 깜짝 효과", "가끔 새 채팅의 첫 메시지가 다른 방식으로 날아갑니다"},
 }
 
-SUR_GAP_MIN :: 6 // plain sends between two
-SUR_GAP_MAX :: 18
+SUR_GAP_MIN :: 2 // plain ones between two
+SUR_GAP_MAX :: 6
 SUR_LINES_MAX :: 3 // a longer message goes as always
+SUR_FALL :: f32(0.24) // the composer is on its way down for so long before anything comes …
+SUR_LAND :: f32(0.52) // … and in its place by then, from the start
 
 // Seconds. The message leaves its place at `lead`; the rest count from there: it is where it belongs at
 // `hit` and has settled by `done`; what came begins to leave at `out` and is gone at `end`.
@@ -90,8 +93,9 @@ Sur_Common :: struct {
 	wl:                                                  [132]f32,
 	paper, bare:                                         f32,
 	_:                                                   [2]f32,
+	drop:                                                [4]f32,
 }
-#assert(size_of(Sur_Common) == 216 * 4)
+#assert(size_of(Sur_Common) == 220 * 4)
 
 // Matches DiriSurDraw in surprise_bridge.h.
 Sur_Draw :: struct {
@@ -153,7 +157,10 @@ Surprise :: struct {
 	// This frame's, as it is drawn.
 	got:     bool, // the composer was
 	frame:   Sur_Frame,
-	from:    [2]f32, // the middle of the words, where they were written
+	start:   [2]f32, // the middle of the words, where they were written
+	from:    [2]f32, // … and once the composer is in its place
+	home:    Rect,   // the composer's box on the home, last frame
+	home_r:  Rect,   // … and all of the composer
 	note:    Rect,   // the bubble, where it belongs
 	glyphs:  bool,   // Seeds: the words are cut up
 	draws:   [dynamic]Sur_Draw,
@@ -196,9 +203,11 @@ sur_pick :: proc(seen: u16, last: Sur_Kind, r: f32) -> (k: Sur_Kind, left: u16) 
 }
 
 sur_roll :: proc() {
+	first := !g_sur.rolled // since the app started: it may be the very first one, for who begins few chats at a time
 	g_sur.rolled = true
 	if !g_sur.fixed do g_sur.next, g_sur.seen = sur_pick(g_sur.seen, g_sur.kind, sur_rand())
-	g_sur.wait = g_sur.always ? 0 : SUR_GAP_MIN + int(sur_rand() * f32(SUR_GAP_MAX - SUR_GAP_MIN + 1))
+	lo := first ? 0 : SUR_GAP_MIN
+	g_sur.wait = g_sur.always ? 0 : lo + int(sur_rand() * f32(SUR_GAP_MAX - lo + 1))
 }
 
 sur_env :: proc(v: string) { // app_init: DIRI_SURPRISE
@@ -217,9 +226,10 @@ sur_wanted :: proc() -> bool {
 	return SUR_HERE && !g_sur.off && !g_marks_still && !xm_throws()
 }
 
-// While a message is being typed: the next send's programs. `len`: how much is in the box.
-@(private = "file")
-sur_prime :: proc(typed: int) {
+// On the home: where its composer is (`r`: all of it), and while a message is being typed, the programs of
+// the next one. `typed`: how much is in the box.
+sur_home :: proc(r, box: Rect, typed: int) {
+	g_sur.home_r, g_sur.home = r, box
 	if g_sur.on || !sur_wanted() do return
 	if !g_sur.rolled do sur_roll()
 	if g_sur.wait > 0 || g_sur.primed || typed == 0 do return
@@ -242,9 +252,9 @@ sur_begin :: proc(tid: string, plain: bool, lines: f32, br, view: Rect) -> bool 
 		return false
 	}
 	if !sur_fits(plain, lines, br, view) do return false
-	if !g_sur.got || g_sur.frame.common.box.z < 380 || glass_enabled() || !g_sur.primed || !diri_os_surprise_ready() do return false
+	if !g_sur.got || g_sur.frame.common.box.z < 380 || g_sur.home.w <= 0 || glass_enabled() || !g_sur.primed || !diri_os_surprise_ready() do return false
 	g_sur.on, g_sur.kind = true, g_sur.next
-	g_sur.t, g_sur.clock = 0, 20 + sur_rand() * 60
+	g_sur.t, g_sur.clock = -SUR_FALL, 20 + sur_rand() * 60
 	g_sur.lift = 0
 	g_sur.tid_len = min(len(tid), len(g_sur.tid_buf))
 	copy(g_sur.tid_buf[:g_sur.tid_len], tid)
@@ -278,8 +288,11 @@ sur_set_off :: proc(off: bool) {
 	if off do sur_end()
 }
 
-sur_dur_of :: proc(k: Sur_Kind) -> f32 { return SUR_TIMES[k].lead + SUR_TIMES[k].end }
+// From Enter on.
+sur_dur_of :: proc(k: Sur_Kind) -> f32 { return SUR_FALL + SUR_TIMES[k].lead + SUR_TIMES[k].end }
 sur_dur :: proc() -> f32 { return sur_dur_of(g_sur.kind) }
+// How much of its way down the composer still has: 1 .. 0.
+sur_far :: proc() -> f32 { return math.pow(1 - clamp((g_sur.t + SUR_FALL) / SUR_LAND, 0, 1), 3) }
 sur_age :: proc() -> f32 { return g_sur.t - SUR_TIMES[g_sur.kind].lead }
 
 // ── The frame ────────────────────────────────────────────────────────────────
@@ -294,13 +307,12 @@ sur_mark_back :: proc(dl: ^Draw_List) { g_sur.frame.back = dl.count }
 
 // While the words are still leaving, the box doesn't ask for the next ones.
 sur_placeholder :: proc(ph: string) -> string {
-	return g_sur.on && sur_age() < 0.30 ? "" : ph
+	return g_sur.on && sur_age() < 0.30 || home_send_fresh() ? "" : ph
 }
 
 // The composer's quads lie between these two. `r`: all of it; `box`: the box.
 sur_box_lo :: proc(dl: ^Draw_List) { g_sur.frame.box0 = dl.count }
 sur_box_hi :: proc(dl: ^Draw_List, r, box: Rect, typed: int) {
-	sur_prime(typed)
 	g_sur.typed = typed
 	f := &g_sur.frame
 	f.box1 = dl.count
@@ -311,6 +323,8 @@ sur_box_hi :: proc(dl: ^Draw_List, r, box: Rect, typed: int) {
 	f.common.box_rect = f.box_rect
 	f.common.box = {box.x, box.y, box.w, box.h}
 }
+
+sur_has :: proc(i: i32) -> bool { return i >= g_sur.frame.box0 && i < g_sur.frame.box1 }
 
 // The message's, drawn where it belongs. `lo`: its bubble's first quad, `words`: its words' first.
 sur_note :: proc(dl: ^Draw_List, lo, words: i32, br: Rect, from: [2]f32, tx, ty, lh: f32, radius: f32) {
@@ -323,7 +337,9 @@ sur_note :: proc(dl: ^Draw_List, lo, words: i32, br: Rect, from: [2]f32, tx, ty,
 	f.common.mail = {br.x, br.y, br.w, br.h}
 	f.common.mail_r = radius
 	g_sur.note = br
-	g_sur.from = from
+	b, h := f.common.box, g_sur.home
+	g_sur.start = from
+	g_sur.from = {from.x - h.x + b.x, b.y + b.w * 0.5 - (br.h - (ty - br.y) * 2 - lh) * 0.5} // more than a line stands out of its top
 	if g_sur.kind == .Seeds && !g_sur.glyphs {
 		g_sur.glyphs = true
 		sur_cut_words(dl.quads[words:dl.count], br, tx, ty, lh)
@@ -333,7 +349,7 @@ sur_note :: proc(dl: ^Draw_List, lo, words: i32, br: Rect, from: [2]f32, tx, ty,
 // How much of the bubble is there round the words, as they leave.
 sur_bubble_a :: proc(lines: f32) -> f32 {
 	if g_sur.kind == .Seeds do return 1
-	from := lines > 1.5 ? g_sur.t : sur_age() // more than a line stands out of the box, which is small again
+	from := lines > 1.5 ? g_sur.t + SUR_FALL : sur_age() // more than a line stands out of the box, which is small again
 	return max(sur_smooth(from / 0.22), g_sur.lift)
 }
 
@@ -342,7 +358,7 @@ sur_draw :: proc(dl: ^Draw_List, th: ^Theme, tid: string, width, height: f32, sh
 	if !g_sur.on do return false
 	f := &g_sur.frame
 	f.draw_n = 0
-	if !g_sur.got || f.note1 <= f.note0 || tid != string(g_sur.tid_buf[:g_sur.tid_len]) || g_sur.t >= sur_dur() || !sur_wanted() {
+	if !g_sur.got || f.note1 <= f.note0 || tid != string(g_sur.tid_buf[:g_sur.tid_len]) || g_sur.t + SUR_FALL >= sur_dur() || !sur_wanted() {
 		sur_end() // over, or the chat isn't the one on screen any more
 		return true
 	}
@@ -370,13 +386,31 @@ sur_draw :: proc(dl: ^Draw_List, th: ^Theme, tid: string, width, height: f32, sh
 	clear(&g_sur.draws)
 	clear(&g_sur.inst)
 	if g_sur.typed > 0 && age < 0.3 || g_sur.lift > 0 do g_sur.lift = min(g_sur.lift + h / 0.12, 1)
-	sur_world_frame(h)
+	sur_step(h)
 	c.time = g_sur.clock
 	f.draws, f.draw_n = raw_data(g_sur.draws), i32(len(g_sur.draws))
 	f.inst, f.inst_n = raw_data(g_sur.inst), i32(len(g_sur.inst))
 	g_sur.t += h
 	g_sur.clock += h
 	return true
+}
+
+// What there is to draw now: the composer on its way down, then what comes to meet it.
+sur_step :: proc(dt: f32) {
+	c := &g_sur.frame.common
+	home := g_sur.home
+	tall := min(home.h, c.box.w * 1.15) // it is empty, one line: more of them stand out of its top
+	c.drop = {home.x + home.w * 0.5 - c.box.x - c.box.z * 0.5, home.y + home.h - tall * 0.5 - c.box.y - c.box.w * 0.5, home.w / max(c.box.z, 1) - 1, tall / max(c.box.w, 1) - 1} * sur_far()
+	if g_sur.t < 0 do sur_falls_in()
+	else do sur_world_frame(dt)
+}
+
+// The composer coming down, with the words in it.
+@(private = "file")
+sur_falls_in :: proc() {
+	sur_card(.Card, false)
+	at := g_sur.from + (g_sur.start - g_sur.from) * sur_far()
+	sur_card(.Card, true, {at.x - g_sur.note.x - g_sur.note.w * 0.5, at.y - g_sur.note.y - g_sur.note.h * 0.5, 0})
 }
 
 // On every way out of the frame: the GPU's side gets what was built, or nothing to draw.

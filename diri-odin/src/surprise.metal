@@ -29,6 +29,7 @@ struct U {
     float paper;      // 0 light words on dark boxes, 1 dark words on light ones, whatever the sheet is
     float bare;       // the row under the box is only words, not buttons of its own
     float2 pad;
+    float4 drop;      // the composer on its way down from the home: how far off it still is, how much wider and higher
 };
 struct D { float4 k[8]; };
 
@@ -124,7 +125,8 @@ VS(card_vs) {
     V o = {};
     o.p = r.xy + float2(vid & 1, vid >> 1) * r.zw;
     float2 c = B.xy + B.zw * 0.5;
-    float3 w = float3(c, 0) + d.k[0].xyz + R * float3((o.p - c) * d.k[0].w, 0);
+    float4 fall = note ? float4(0) : u.drop;
+    float3 w = float3(c + fall.xy, 0) + d.k[0].xyz + R * float3((o.p - c) * d.k[0].w * (1.0 + fall.zw), 0);
     o.v = float4(w, 0);
     o.n = R * float3(0, 0, 1);
     o.pos = proj(u, w);
@@ -284,7 +286,7 @@ static float2 zwaves(constant U &u, float2 q) {
     return g / (1.0 + length(g) * 0.9);
 }
 FS(zero_blob) {
-    float2 p = in.p;
+    float2 p = in.p - u.drop.xy;
     float neck = d.k[1].z, dd = zfield(u, d, p);
     if (dd > 2.0) return float4(0);
     float own = neck > 0.0 ? smoothstep(-14.0, 14.0, zbody(u, d, p) - zdrop(u, d, p)) : 0.0, R = mix(clamp(u.box.x - u.sheet.x + 7.0, 20.0, 50.0), 46.0, own);
@@ -338,7 +340,7 @@ FS(zero_drop) {
 // ── Snow ─────────────────────────────────────────────────────────────────────
 
 FS(snow_bank) { // what lies on the box; wl: how deep, left to right
-    float2 p = in.p;
+    float2 p = in.p - u.drop.xy;
     float x = p.x - u.box.x;
     if (x < 0.0 || x > u.box.z || abs(p.y - u.box.y) > 24.0) return float4(0);
     float i = clamp(x / u.box.z, 0.0, 1.0) * 128.0;
@@ -471,7 +473,7 @@ static float2 foil(constant U &u, constant D &d, float2 l) { // distance to the 
     return float2(dd, h);
 }
 FS(foil_skin) {
-    float2 q = in.p - d.k[0].xy;
+    float2 q = in.p - d.k[0].xy - (d.k[1].z > 0.5 ? float2(0) : u.drop.xy);
     float cs = cos(d.k[0].z), sn = sin(d.k[0].z), real = d.k[1].y, old = d.k[1].z;
     float2 l = float2(cs * q.x + sn * q.y, -sn * q.x + cs * q.y);
     float4 R0 = old > 0.5 ? u.mail : u.box;
@@ -876,7 +878,7 @@ FS(lamp_box) { // k2: the flame: x, how much, how wide
     return inside(u, in, c);
 }
 FS(lamp_halo) {
-    float e = max(plate(in.p, u.box, u.box_r), 0.0), dx = (in.p.x - d.k[2].x) / (d.k[2].z * 1.5);
+    float e = max(plate(in.p - u.drop.xy, u.box, u.box_r), 0.0), dx = (in.p.x - u.drop.x - d.k[2].x) / (d.k[2].z * 1.5);
     float a = d.k[2].y * (exp(-e / 16.0) * 0.16 + exp(-e / 70.0) * 0.11) * (0.30 + 0.70 * exp(-dx * dx));
     return fin(u, in, float4(float3(1.0, mix(0.44, 0.60, u.day), mix(0.13, 0.22, u.day)) * a, u.day * a));
 }

@@ -37,13 +37,16 @@ test_surprises_take_turns :: proc(t: ^testing.T) {
 test_surprises_are_rare :: proc(t: ^testing.T) {
 	sur_test_reset()
 	defer sur_test_reset()
-	lo, hi := max(int), 0
-	for _ in 0 ..< 500 {
-		sur_roll()
-		lo, hi = min(lo, g_sur.wait), max(hi, g_sur.wait)
+	for first in ([]bool{true, false}) { // since the app started, the very first chat may have one
+		lo, hi := max(int), 0
+		for _ in 0 ..< 500 {
+			g_sur.rolled = !first
+			sur_roll()
+			lo, hi = min(lo, g_sur.wait), max(hi, g_sur.wait)
+		}
+		testing.expect_value(t, lo, first ? 0 : SUR_GAP_MIN)
+		testing.expect_value(t, hi, SUR_GAP_MAX)
 	}
-	testing.expect_value(t, lo, SUR_GAP_MIN)
-	testing.expect_value(t, hi, SUR_GAP_MAX)
 	when SUR_HERE {
 		still := g_marks_still
 		defer g_marks_still = still
@@ -83,26 +86,34 @@ test_surprises_begin_and_end_in_place :: proc(t: ^testing.T) {
 	defer sur_test_reset()
 	for k in Sur_Kind do for fps in ([]f32{120, 60, 24}) do for wide in ([]bool{true, false}) {
 		sur_world_clear()
-		g_sur.on, g_sur.kind, g_sur.t, g_sur.clock = true, k, 0, 30
+		g_sur.on, g_sur.kind, g_sur.t, g_sur.clock = true, k, -SUR_FALL, 30
 		c := &g_sur.frame.common
 		c.sheet = wide ? {244, 8, 1028, 784} : {252, 8, 500, 544}
 		c.box = wide ? {440, 690, 640, 50} : {284, 450, 436, 50}
 		c.top = 60
 		g_sur.note = wide ? {860, 160, 220, 40} : {520, 380, 200, 40}
 		c.mail = {g_sur.note.x, g_sur.note.y, g_sur.note.w, g_sur.note.h}
+		g_sur.home = {c.box.x + 30, c.box.y - 300, c.box.z - 60, 52} // where it was written
 		g_sur.from = {c.box.x + 120, c.box.y + 25}
+		g_sur.start = {g_sur.home.x + 120, g_sur.home.y + 26}
 		quads: [12]Quad
 		for &q, i in quads do q = {kind = 1, x = g_sur.note.x + 14 + f32(i) * 12, y = g_sur.note.y + 12, w = 9, h = 14}
 		if k == .Seeds do sur_cut_words(quads[:], g_sur.note, g_sur.note.x + 14, g_sur.note.y + 10, 20)
-		for frame := 0; g_sur.t < sur_dur(); frame += 1 {
+		for frame := 0; g_sur.t + SUR_FALL < sur_dur(); frame += 1 {
 			clear(&g_sur.draws)
 			clear(&g_sur.inst)
-			sur_world_frame(1 / fps)
+			sur_step(1 / fps)
+			if frame == 0 {
+				d := c.drop
+				testing.expect(t, abs(c.box.x + c.box.z * 0.5 + d.x - g_sur.home.x - g_sur.home.w * 0.5) < 0.01 && abs(c.box.y + c.box.w * 0.5 + d.y - g_sur.home.y - g_sur.home.h * 0.5) < 0.01, "it begins where the home had it")
+				testing.expect(t, abs(c.box.z * (1 + d.z) - g_sur.home.w) < 0.01 && abs(c.box.w * (1 + d.w) - g_sur.home.h) < 0.01, "and as large")
+			}
+			if g_sur.t + SUR_FALL >= SUR_LAND do testing.expect(t, c.drop == {}, "down by then")
 			testing.expect(t, len(g_sur.draws) > 0)
 			for x in g_sur.inst do if math.is_nan(x) || math.is_inf(x) {
 				testing.fail_now(t, "not a number")
 			}
-			last := g_sur.t + 1 / fps >= sur_dur()
+			last := g_sur.t + SUR_FALL + 1 / fps >= sur_dur()
 			boxes, notes := 0, 0
 			for d in g_sur.draws {
 				testing.expect(t, d.first % 4 == 0 && int(d.first) <= len(g_sur.inst) && d.count > 0)

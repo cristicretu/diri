@@ -118,6 +118,7 @@ now :: proc() -> (n: Now) {
 	n.m = g_sur.note
 	n.from = g_sur.from
 	n.from.y += (min(n.from.y, n.b.y - n.m.h * 0.5 - 4) - n.from.y) * sur_smooth(g_sur.lift)
+	n.from += (g_sur.start - g_sur.from) * sur_far()
 	n.to = {n.m.x + n.m.w * 0.5, n.m.y + n.m.h * 0.5}
 	n.tm = SUR_TIMES[g_sur.kind]
 	n.age = g_sur.t - n.tm.lead
@@ -948,7 +949,7 @@ piece_at :: proc(n: Now, c: Sur_Piece, i, lines: int) -> (x, y, r, u, a: f32) {
 	u = clamp(a / c.long, 0, 1)
 	e := u < 1 ? sur_lerp(sur_both(u), sur_smooth(u), 0.6) : 1
 	k := math.sin(math.PI * e)
-	x = sur_lerp(c.x0, n.m.x + c.x + c.w * 0.5, e) + k * (c.side + math.sin(a * 5 + f32(i) * 0.5) * 3)
+	x = sur_lerp(c.x0 + n.from.x - g_sur.from.x, n.m.x + c.x + c.w * 0.5, e) + k * (c.side + math.sin(a * 5 + f32(i) * 0.5) * 3)
 	y = sur_lerp(c.y0 + n.from.y - g_sur.from.y, n.m.y + c.y + c.h * 0.5, e) - k * c.up + math.sin(a * 4 + f32(i) * 0.6) * 7 / f32(lines) * k
 	r = math.sin(a * 4.6 + c.ph) * 0.34 / f32(lines) * k
 	return

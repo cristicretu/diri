@@ -8,11 +8,11 @@ import "core:strings"
 import "core:sys/posix"
 import "core:time"
 
-// `diri-odin --render-surprise OUT NAME… [light] [1x] [video] [reduce] [small] [long] [words] [draft] [skinN] [time] [settings]`:
+// `diri-odin --render-surprise OUT NAME… [light] [1x] [video] [reduce] [small] [words] [draft] [skinN] [time] [settings]`:
 // the sends of surprise.odin, headless, through the real app_frame. HOME is OUT/home. NAME: flood, zero, …, or all.
 //   (nothing)  NAME-MMM.png: MMM hundredths of a second after Enter, twelve of them, and NAME-after.png
 //   video      every frame instead, 60 per second: NAME-f-0000.png …
-//   long       a conversation longer than the window; words: a message of several lines
+//   words      a message of several lines
 //   draft      the next message is typed meanwhile
 //   time       GPU and CPU ms a frame, no PNGs
 //   settings   the switch
@@ -118,19 +118,8 @@ surprise_render_main :: proc(args: []string) -> int {
 @(private = "file")
 ur_one :: proc(k: Sur_Kind, name: string, args: []string) -> int {
 	has :: proc(args: []string, s: string) -> bool { return slice.contains(args, s) }
-	select_agent(&g_app, find_agent_idx_by_id(&g_app, fmt.tprintf("t-wave-%d", int(k) % 6 + 1)))
-	live := app_active_store_thread(&g_app)
-	if live == nil do return 1
-	for m in live.messages[2:] do delete(m.text)
-	resize(&live.messages, 2)
-	if has(args, "long") do for i in 0 ..< 7 {
-		append(&live.messages, Store_Message{from_user = true, text = strings.clone(UR_SHORT[i])})
-		append(&live.messages, Store_Message{text = strings.clone("Done. The change is small: the same rule now covers both places, and there is a test for each. I also removed an old copy of it that nothing used any more.")})
-	}
-	send_instant_forget(&g_app.client, live.id) // as if the daemon had the last one
-	live.running = false
-	sync_app_from_daemon(&g_app)
-	ur_daemon()
+	g_app.active_agent = -1
+	g_app.new_chat_group = int(k) % 3
 	sur_end()
 	g_sur.always, g_sur.fixed, g_sur.next, g_sur.wait, g_sur.rolled = true, true, k, 0, true
 	g_sur.seed = 77 + u32(k)
@@ -143,7 +132,7 @@ ur_one :: proc(k: Sur_Kind, name: string, args: []string) -> int {
 	made := time.duration_milliseconds(time.tick_since(t0))
 	for _ in 0 ..< 20 do ur_frame()
 	ur_frame({Event{kind = .Key_Down, key = .Enter}})
-	live = app_active_store_thread(&g_app)
+	live := app_active_store_thread(&g_app)
 	if live == nil do return 1
 	live.running = false
 	have := false
