@@ -6203,6 +6203,7 @@ app_frame :: proc "c" (
 			dlg_ring := [?]Widget_Id{ID_SETTINGS_CLOSE}
 			pp_sync(&g_app)
 			tfp_sync(&g_app)
+			if pph_key(&g_app, ev) do continue // project_picker_host.odin: into a folder, the menu stays
 			outcome, oid, idx := behavior_key_down(&g_app.beh, ev.key, ev.mods, dlg_ring[:])
 			if outcome == .Roving_Moved && oid == ID_PROJECT_TARGET_MENU do pp_follow(int(idx))
 			if outcome == .Roving_Moved && oid == ID_TERM_FONT_MENU do tfp_follow(int(idx))
@@ -8111,10 +8112,7 @@ app_frame :: proc "c" (
 			if is_home {
 				// Subtle project context pill centered cleanly above headline (always clickable to switch, pick folder, or No project!)
 				{
-					grp_lbl := tr(g_app.locale, .No_Project)
-					if g_app.new_chat_group >= 0 && g_app.new_chat_group < g_app.group_count {
-						grp_lbl = group_label(&g_app.groups[g_app.new_chat_group], g_app.locale)
-					}
+					grp_lbl := new_session_project_label(&g_app) // remote_folders.odin
 					pr := lg.project_pill_r
 					p_open := behavior_is_open(&g_app.beh, ID_PROJECT_TARGET_MENU)
 					p_hov := !blocked && rect_contains(pr, mx, my)

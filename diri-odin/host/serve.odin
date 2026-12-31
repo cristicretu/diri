@@ -599,6 +599,10 @@ serve_main :: proc() -> int {
 						serve_stats(&s, rp.get_u8(&r) != 0)
 					case .Sync_Auth:
 						serve_sync_auth(&s, payload)
+					case .Folder_List:
+						if path := rp.get_str(&r); r.ok do serve_folder_list(&s, path) // folders.odin
+					case .Repo_List:
+						serve_repo_list(&s) // folders.odin
 					case .Repo_Find:
 						req := rp.get_u32(&r)
 						key := rp.get_str(&r)

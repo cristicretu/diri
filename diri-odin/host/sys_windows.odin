@@ -173,3 +173,15 @@ wait_readable :: proc(fd: posix.FD, ms: int) -> bool {
 	pfd := posix.pollfd{fd = fd, events = {.IN}}
 	return posix.poll(&pfd, 1, c.int(ms)) > 0
 }
+
+// Names of the folders in `dir`, links to folders among them, in no order.
+folder_names :: proc(dir: string, out: ^[dynamic]string, limit: int) {
+	fis, err := os.read_directory_by_path(dir, -1, context.temp_allocator)
+	if err != nil do return
+	for fi in fis {
+		if len(out) >= limit do break
+		if len(fi.name) == 0 do continue
+		if fi.type != .Directory && (fi.type != .Symlink || !os.is_dir(strings.concatenate({dir, "/", fi.name}, context.temp_allocator))) do continue
+		append(out, fi.name)
+	}
+}

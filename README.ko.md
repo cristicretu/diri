@@ -223,6 +223,6 @@ Free code signing provided by [SignPath.io](https://signpath.io), certificate by
 - **Approvers:** [@cristicretu](https://github.com/cristicretu)
 - **Privacy policy:** See [PRIVACY.md](PRIVACY.md).
 
-버그 수정, 문서 개선, 새로운 에이전트 지원 PR을 환영합니다.
+버그 수정, 문서 개선, 새로운 에이전트 지원 PR을 환영합니다. [Diri를 후원](https://github.com/sponsors/cristicretu)하실 수도 있습니다.
 
 Copyright 2026 Cristian Crețu and the Diri contributors. Licensed under [AGPL-3.0](LICENSE), with [notices](NOTICE).

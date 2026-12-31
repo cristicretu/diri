@@ -33,6 +33,7 @@ Remote_Host_Entry :: struct {
 	mac:       string, // "aa:bb:cc:dd:ee:ff"
 	wake_addr: string, // where else to send the packet: a name or address outside this network ("" = nowhere)
 	wake_port: int,    // at wake_addr (0 = WAKE_PORT)
+	folders:   [dynamic]string, // picked there lately, newest first (remote_folders.odin)
 }
 
 Remote_Record :: struct {
@@ -75,6 +76,7 @@ Remote_Registry :: struct {
 	closed:        [dynamic]string, // sids closed here: never re-adopted from a host list
 	machine:       int,             // new sessions: 0 = this Mac, i+1 = hosts[i]
 	cloud:         bool,            // new sessions: Claude's cloud, while machine = 0 (remote_cloud.odin)
+	folder:        Remote_Folder_Pick, // new sessions: where on that host (remote_folders.odin)
 	scope_machine: int,             // sidebar filter: 0 = all, 1 = this Mac, i+2 = hosts[i]
 	origins:       map[string]Remote_Origin, // by project folder
 	checkout_pill: Rect, // last ⌘T checkout pill (headless probes click it)
@@ -457,18 +459,19 @@ remote_argv_for :: proc(agent: Tui_Agent_Kind) -> []string {
 }
 
 // Starts `agent` (a shell when .Shell) on host `hi` in project `group_idx`; returns the new row.
-// `command`: instead of the agent by its name alone.
+// `command`: instead of the agent by its name alone. `folder`: where on the host, when one was picked.
 // Works while the host is offline: the spawn is queued and runs when the link comes up.
-remote_spawn :: proc(app: ^App_State, hi: int, agent: Tui_Agent_Kind, group_idx: int, parent_id := "", select := true, command: []string = nil, title := "") -> int {
+remote_spawn :: proc(app: ^App_State, hi: int, agent: Tui_Agent_Kind, group_idx: int, parent_id := "", select := true, command: []string = nil, title := "", folder: ^Remote_Folder_Pick = nil) -> int {
 	if hi < 0 || hi >= len(g_remote.hosts) || app.agent_count >= MAX_AGENTS do return -1
 	project := ""
 	if group_idx >= 0 && group_idx < app.group_count {
 		project = strings.trim_right(string(app.groups[group_idx].path_buf[:app.groups[group_idx].path_len]), "/")
 	}
-	origin := remote_project_origin(project)
+	origin := folder != nil ? folder.origin : remote_project_origin(project)
+	cwd := folder != nil ? folder.path : "" // "" = the host looks for its clone
 	sid := remote_new_sid()
 	r := Remote_Record{
-		sid = sid, host = strings.clone(g_remote.hosts[hi].name), agent = agent, project = strings.clone(project),
+		sid = sid, host = strings.clone(g_remote.hosts[hi].name), agent = agent, project = strings.clone(project), cwd = strings.clone(cwd),
 		title = strings.clone(len(title) > 0 ? title : tui_agent_display_name(agent)), parent = strings.clone(parent_id), ts = diri_now_unix(),
 	}
 	append(&g_remote.records, r)
@@ -478,7 +481,7 @@ remote_spawn :: proc(app: ^App_State, hi: int, agent: Tui_Agent_Kind, group_idx:
 	append(&env, "TERM=xterm-256color", "COLORTERM=truecolor", "TERM_PROGRAM=Diri")
 	remote_auth_prepare_tui(g_remote.conns[hi], g_remote.hosts[hi].name, agent, &env)
 	rp.write_spawn(&frame, rp.Spawn_Req{
-		sid = sid, agent = fmt.tprint(agent), title = r.title, argv = argv,
+		sid = sid, agent = fmt.tprint(agent), title = r.title, argv = argv, cwd = cwd,
 		env = env[:],
 		cols = 96, rows = 30, flags = len(argv) > 0 ? rp.FLAG_RETURN_SHELL : 0, origin = origin,
 	})

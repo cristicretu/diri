@@ -323,10 +323,9 @@ compute_launchpad_geom :: proc(
 	lg: Launchpad_Geom
 
 	// Project context pill + Starting Checkout pill centered cleanly above headline!
-	grp_lbl := tr(app.locale, .No_Project)
+	grp_lbl := new_session_project_label(app) // remote_folders.odin
 	grp_path := ""
 	if app.new_chat_group >= 0 && app.new_chat_group < app.group_count {
-		grp_lbl = group_label(&app.groups[app.new_chat_group], app.locale)
 		if app.groups[app.new_chat_group].path_len > 0 {
 			grp_path = string(app.groups[app.new_chat_group].path_buf[:app.groups[app.new_chat_group].path_len])
 		}

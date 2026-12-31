@@ -310,3 +310,26 @@ home_dir :: proc() -> string {
 	h := getenv("HOME")
 	return len(h) > 0 ? h : "/tmp"
 }
+
+// Names of the folders in `dir`, links to folders among them, in no order.
+folder_names :: proc(dir: string, out: ^[dynamic]string, limit: int) {
+	dp := posix.opendir(strings.clone_to_cstring(dir, context.temp_allocator))
+	if dp == nil do return
+	defer posix.closedir(dp)
+	for len(out) < limit {
+		ent := posix.readdir(dp)
+		if ent == nil do break
+		name := string(cstring(&ent.d_name[0]))
+		if len(name) == 0 || name == "." || name == ".." do continue
+		#partial switch ent.d_type {
+		case .DIR:
+		case .LNK, .UNKNOWN:
+			st: posix.stat_t
+			cp := strings.clone_to_cstring(strings.concatenate({dir, "/", name}, context.temp_allocator), context.temp_allocator)
+			if posix.stat(cp, &st) != .OK || !posix.S_ISDIR(st.st_mode) do continue
+		case:
+			continue
+		}
+		append(out, strings.clone(name, context.temp_allocator))
+	}
+}

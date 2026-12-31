@@ -61,7 +61,10 @@
 <p>Settings, then <strong>Hosts</strong>, shows each machine with its processor, memory, disk, sessions and agents.</p>
 <p>Agents there use your sign-ins from this Mac: Diri copies the one a session needs when you start it. To keep them off a machine, open <strong>Accounts</strong> next to it and choose its own login.</p>
 <h2 id="start-a-session-there"><a class="anchor" href="#start-a-session-there" aria-hidden="true" tabindex="-1">#</a>Start a session there</h2>
-<p>On the new session page, open the menu that says <strong>This Mac</strong>, next to the project, and pick the machine. Diri looks for a copy of the same repository in your home folder there and uses it. If you see <strong>Not on devbox</strong>, clone the project on that machine first. Otherwise the session starts in the home folder.</p>
+<p>On the new session page, open the menu that says <strong>This Mac</strong>, next to the project, and pick the machine. If your project's repository is in your home folder there too, the session starts in that copy.</p>
+<p>To start somewhere else, open the project menu. It now lists the repositories in that machine's home folder, with the folders you used last at the top.</p>
+<ul><li>Type a name to search the list.</li><li>Type or paste a path, such as <code>/srv/api</code> or <code>~/src</code>, for any other folder. Press <kbd>Return</kbd> to use it.</li><li>Choose <strong>Choose folder…</strong> to look through the folders there.</li></ul>
+<p>The project doesn't have to be on your Mac. If it is, the session is listed under that project. If not, it is listed with the sessions that have no project. <strong>No project</strong> starts in the home folder.</p>
 <p>Chats there work with Claude, Codex and Gemini models. Every other agent can run there in its own terminal. For a plain terminal, find the machine in <kbd>⌘</kbd><kbd>K</kbd> and choose <strong>New shell</strong>.</p>
 <p>Remote sessions have a small server icon in the sidebar. The sidebar's filter menu can show one machine at a time.</p>
 <p>A few things stay on your Mac: files attached to a chat, computer use, and Diri's own tools for agents. In a remote chat, Codex and Gemini can't stop to ask you, so <strong>Ask first</strong> lets them read but not make changes.</p>

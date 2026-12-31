@@ -50,8 +50,6 @@ You stay at the level of the plan while the agents do the work.
 
 Runs on x86_64 PCs.
 
-Installs with no warning. [Vote](https://github.com/cristicretu/diri/issues/1556)
-
 A native app, alongside macOS and Linux.
 
 <br clear="all">
@@ -69,9 +67,9 @@ Dozens of agents in parallel.
 
 Every session on one canvas.
 
-Agents steer agents. [Follow](https://github.com/cristicretu/diri/pull/1514)
+Agents steer agents.
 
-Hundreds in parallel. [Vote](https://github.com/cristicretu/diri/issues/1557)
+Hundreds in parallel.
 
 With status, review, and coordination that still fit in one head.
 
@@ -107,7 +105,7 @@ For work that spans repos, with nothing to set up first.
 
 Fork a chat at any message.
 
-Ask without forking. [Vote](https://github.com/cristicretu/diri/issues/1560)
+Ask without forking.
 
 Ask about the work without adding to the chat it came from.
 
