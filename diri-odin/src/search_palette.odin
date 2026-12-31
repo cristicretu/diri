@@ -189,7 +189,8 @@ search_pending_tick :: proc(app: ^App_State) {
 			g_search.pending_open_len = 0
 		} else if idx := search_find_pending_agent(app); idx >= 0 && (!g_search.pending_open_note || row_kind(&app.agents[idx]) == .Chat) {
 			g_search.pending_open_len = 0
-			select_agent(app, idx)
+			if g_search.pending_open_note do note_chat_beside(app, idx)
+			else do select_agent(app, idx)
 		}
 	}
 }

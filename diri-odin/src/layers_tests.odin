@@ -316,7 +316,7 @@ test_layers_paint_and_input_walk_one_order :: proc(t: ^testing.T) {
 	ask := `{"ev":"mcpx_ask","asks":[{"id":"a1","kind":"add","name":"Docs","to":"","target":"https://docs.example.com/mcp","local":false,"from":"Triage"}]}`
 	v, _ := json.parse(transmute([]u8)ask, allocator = context.temp_allocator)
 	g_zoom.open = true
-	g_note_chat.open = true
+	g_note_pick.what = .Project
 	defer note_chat_close()
 	mcpx_ask_client_apply(v.(json.Object))
 	theme_editor_open(&g_app, -1)

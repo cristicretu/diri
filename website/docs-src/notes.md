@@ -63,17 +63,19 @@ Hover the table to add a row or column, drag rows and columns into a new order, 
 
 ## Start a chat from a to-do
 
-Hover over an unchecked to-do and choose **Ask agent**, or place the cursor in it and press <kbd>⌘</kbd><kbd>Return</kbd> (<kbd>Ctrl</kbd><kbd>Enter</kbd> on Linux and Windows).
+Hover over an unchecked to-do and click **Ask agent**, or place the cursor in it and press <kbd>⌘</kbd><kbd>Return</kbd> (<kbd>Ctrl</kbd><kbd>Enter</kbd> on Linux and Windows).
 
-1. Edit the first message. It starts with the to-do, note title, nearest heading and indented list items below it. Other to-dos and their children stay out. Press <kbd>Esc</kbd> to cancel.
-2. Check the local project folder, agent, model and permissions. If the note has no available project, choose one of your local projects. The chat starts in the folder shown.
-3. Choose **Start chat**. The message goes into chat history. You stay in the note.
+The lines that go to the agent stay bright and the rest of the note dims. At first that is the to-do, the note title, the nearest heading and the indented list items below the to-do. Click a dimmed line to send it too, or drag over several. Click a bright one to leave it out.
 
-Click the chat beside the to-do to open it again, even after closing the chat or restarting Diri. The status describes the chat. You decide when to tick the box. If delivery is unconfirmed, check history before starting another chat. To remove the link, hold <kbd>Option</kbd> (<kbd>Alt</kbd> on Linux and Windows) while clicking it and confirm **Unlink chat**. This leaves the chat running if it was active.
+A message box opens under the to-do. Add anything the note doesn't say, or leave it empty. Click a word under the box to change the model, the project or the permissions. The chat starts in that project's folder. Press <kbd>Return</kbd> to send, <kbd>Shift</kbd><kbd>Return</kbd> for a new line and <kbd>Esc</kbd> to cancel.
+
+You stay in the note. A line under the to-do shows what the agent is doing, then how its answer starts, or what it asks you. Click it to open the chat beside the note, even after closing the chat or restarting Diri. You decide when to tick the box. Ticking it hides the line, and **Open chat** is there when you hover.
+
+If delivery is unconfirmed, check history before starting another chat. To remove the link, hold <kbd>Option</kbd> (<kbd>Alt</kbd> on Linux and Windows) and click the line. The chat goes on, and <kbd>⌘</kbd><kbd>Z</kbd> brings the link back.
 
 Moving or editing a to-do keeps its link. Copies start without one. When an agent rewrites the note or you save it from the phone, to-dos that are still there keep their links. A to-do loses its link if its text is replaced, or if it has the same text as another one and their number changed. Older Diri versions can also drop links when saving. The chats stay in history.
 
-The preview controls what you send in this message. The agent can still use the tools and files allowed by its permissions.
+Dimmed lines aren't part of the message. The agent can still use the tools and files allowed by its permissions.
 
 ## Work on a note with agents
 

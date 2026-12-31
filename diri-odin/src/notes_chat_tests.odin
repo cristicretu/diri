@@ -23,9 +23,18 @@ test_note_chat_identity :: proc(t: ^testing.T) {
 	note_doc_from_markdown(&doc, CHAT_NOTE_MD)
 	i := note_chat_target(&doc, "b-4", {})
 	if !testing.expect(t, i == 3) do return
-	msg := note_chat_prompt(&doc, i)
-	testing.expect(t, strings.contains(msg, "Storefront / Checkout") && strings.contains(msg, "768px"))
-	for excluded in ([]string{"375px", "Another job", "Private", "Review copy", "Budget"}) do testing.expect(t, !strings.contains(msg, excluded))
+	// What is lit is what is sent, word for word.
+	f := Note_Chat_Form{lit = make(map[u64]bool, context.temp_allocator)}
+	f.prompt.grow = true
+	defer delete(f.prompt.ext, runtime.heap_allocator())
+	note_chat_light(&f, &doc, i)
+	testing.expect_value(t, note_chat_prompt(&doc, i, &f), "Check the mobile layout\n\nStorefront / Checkout\n\n> Only at 768px. Include steps to reproduce.")
+	for j in ([]int{2, 5, 7}) do f.lit[text_hash(doc.blocks[j].id)] = true
+	note_set_field_text(&f.prompt, " Safari only ")
+	testing.expect_value(t, note_chat_prompt(&doc, i, &f), "Check the mobile layout\n\nStorefront / Checkout\n\n> Only at 375px\n> Only at 768px. Include steps to reproduce.\n> - [ ] Another job\n> - [x] Review copy\n\nSafari only")
+	f.title_off = true
+	f.lit = make(map[u64]bool, context.temp_allocator)
+	testing.expect_value(t, note_chat_prompt(&doc, i, &f), "Check the mobile layout\n\nSafari only")
 	testing.expect(t, note_doc_save(&doc, dir))
 	testing.expect(t, note_doc_load("launch", &old, dir))
 	link := note_chat_link("t-100-c12345")
@@ -97,30 +106,73 @@ test_note_chat_merge :: proc(t: ^testing.T) {
 	testing.expect(t, len(mine.blocks) == 1 && mine.blocks[0].kind == .Paragraph)
 }
 
-// Real note and sheet frames, a private project and a socketpair in place of
-// the daemon. DIRI_NOTE_CHAT_PNG also captures the rendered interaction.
-@(test)
-test_note_chat_frames :: proc(t: ^testing.T) {
-	sync.mutex_lock(&g_dterm_test_mu)
-	defer sync.mutex_unlock(&g_dterm_test_mu)
-	defer free_all(context.temp_allocator)
-	context.allocator = runtime.default_allocator()
-	saved, data := test_home_save(), g_test_data_dir
-	defer {test_home_restore(saved); g_test_data_dir = data}
-	home := os.make_directory_temp("", "note-chat-*", context.allocator) or_else ""
-	if !testing.expect(t, len(home) > 0) do return
-	defer {os.remove_all(home); delete(home)}
-	g_test_data_dir = fmt.aprintf("%s/.diri-odin", home)
-	defer delete(g_test_data_dir)
+// The app off screen, with a private project and a socketpair in place of the daemon. DIRI_NOTE_CHAT_PNG
+// also writes what it drew.
+@(private = "file")
+Nc_Env :: struct {
+	home, png: string,
+	saved:     string,
+	data:      string,
+	prev:      ^Model_Bank,
+	peer:      int,
+	ed:        ^Note_Editor_State,
+	ready:     bool,
+}
+
+@(private = "file")
+nc_begin :: proc(t: ^testing.T, e: ^Nc_Env, title, md: string) -> bool {
+	e.peer = -1
+	e.saved, e.data = test_home_save(), g_test_data_dir
+	e.home = os.make_directory_temp("", "note-chat-*", context.allocator) or_else ""
+	if !testing.expect(t, len(e.home) > 0) do return false
+	g_test_data_dir = fmt.aprintf("%s/.diri-odin", e.home)
 	_ = os.make_directory_all(g_test_data_dir)
-	os.set_env("HOME", home)
-	png := os.get_env("DIRI_NOTE_CHAT_PNG", context.allocator)
-	g_sc.png = png
-	defer {g_sc.png = ""; delete(png)}
+	os.set_env("HOME", e.home)
+	e.png = os.get_env("DIRI_NOTE_CHAT_PNG", context.allocator)
+	g_sc.png = e.png
 	diri_os_wake_owner_only(true)
-	defer {
-		note_chat_close()
-		diri_os_wake_owner_only(false)
+	acp_test_pin_none()
+	e.prev = models_bank_published()
+	e.ready = true
+	if !diri_os_headless_init(2, 1) do return false
+	g_sc.quads = diri_os_headless_quad_buf(&g_sc.qcap)
+	if !sc_reset(t, e.home) do return false
+	c := &g_app.client
+	e.peer = int(ac_connect(c))
+	if !testing.expect(t, e.peer >= 0) do return false
+	per: [Agent_Provider][dynamic]Model_Entry
+	per[.Claude] = make([dynamic]Model_Entry, 0, 2, context.temp_allocator)
+	append(&per[.Claude], Model_Entry{id = "claude-opus-5-5", label = "Claude Opus 5.5", provider = .Claude, listed = true})
+	append(&per[.Claude], Model_Entry{id = "claude-sonnet-5", label = "Claude Sonnet 5", provider = .Claude, listed = true})
+	models_bank_publish(model_bank_build(&per, {.Claude = .Ok, .Codex = .Unavailable, .Gemini = .Unavailable, .Grok = .Unavailable, .Acp = .Unavailable}, 1, runtime.heap_allocator()))
+	model_select_id(&g_app, "claude-opus-5-5")
+	g_journal_test_gui_dir = fmt.aprintf("%s/journal", e.home)
+	for &g in c.state.groups do _ = os.make_directory_all(g.path)
+	c.state.groups[1].perm_mode = .Ask
+	ni := create_note_session(&g_app, 0, "launch", title)
+	e.ed = app_note_for_agent(&g_app, ni)
+	if !testing.expect(t, e.ed != nil) do return false
+	e.ed.active_block_idx = -1
+	note_doc_from_markdown(&e.ed.doc, md)
+	note_mark_dirty(e.ed, 0)
+	sc_settle()
+	return true
+}
+
+@(private = "file")
+nc_end :: proc(e: ^Nc_Env) {
+	note_chat_close()
+	g_note_fold = {}
+	if e.ready {
+		if e.peer >= 0 do ac_disconnect(&g_app.client, i32(e.peer))
+		models_bank_publish(e.prev)
+		if len(g_journal_test_gui_dir) > 0 {
+			journal_close(&g_journal_gui.fd)
+			delete(g_journal_gui.dir)
+			g_journal_gui.dir = ""
+			delete(g_journal_test_gui_dir)
+			g_journal_test_gui_dir = ""
+		}
 		for used, i in g_app.note_used do if used do app_note_slot_release(&g_app, i)
 		store_state_destroy(&g_app.client.state)
 		g_app.client.state = {}
@@ -128,114 +180,128 @@ test_note_chat_frames :: proc(t: ^testing.T) {
 		for k in g_app.ui_view.entries do delete(k, runtime.heap_allocator())
 		delete(g_app.ui_view.entries)
 		g_app.ui_view = {}
+		acp_test_unlock_dirs()
+		diri_os_wake_owner_only(false)
+		delete(g_test_data_dir)
 	}
-	if !diri_os_headless_init(2, 1) do return
-	g_sc.quads = diri_os_headless_quad_buf(&g_sc.qcap)
-	acp_test_pin_none()
-	defer acp_test_unlock_dirs()
-	if !sc_reset(t, home) do return
-	c := &g_app.client
-	peer := ac_connect(c)
-	if !testing.expect(t, peer >= 0) do return
-	defer ac_disconnect(c, peer)
-	prev := models_bank_published()
-	defer models_bank_publish(prev)
-	per: [Agent_Provider][dynamic]Model_Entry
-	per[.Claude] = make([dynamic]Model_Entry, 0, 1, context.temp_allocator)
-	append(&per[.Claude], Model_Entry{id = "claude-opus-5-5", label = "Claude Opus 5.5", provider = .Claude, listed = true})
-	models_bank_publish(model_bank_build(&per, {.Claude = .Ok, .Codex = .Unavailable, .Gemini = .Unavailable, .Grok = .Unavailable, .Acp = .Unavailable}, 1, runtime.heap_allocator()))
-	model_select_id(&g_app, "claude-opus-5-5")
-	g_journal_test_gui_dir = fmt.aprintf("%s/journal", home)
-	defer {
-		journal_close(&g_journal_gui.fd)
-		delete(g_journal_gui.dir)
-		g_journal_gui.dir = ""
-		delete(g_journal_test_gui_dir)
-		g_journal_test_gui_dir = ""
-	}
-	for &g in c.state.groups do _ = os.make_directory_all(g.path)
-	c.state.groups[1].perm_mode = .Ask
+	g_sc.png = ""
+	delete(e.png)
+	test_home_restore(e.saved)
+	g_test_data_dir = e.data
+	os.remove_all(e.home)
+	delete(e.home)
+}
+
+@(private = "file")
+nc_move :: proc(x, y: f32) {
+	sc_frame(Event{kind = .Mouse_Move, x = x, y = y})
+}
+
+@(private = "file")
+nc_click :: proc(r: Rect, mods: u32 = 0) {
+	x, y := r.x + r.w * 0.5, r.y + r.h * 0.5
+	nc_move(x, y)
+	sc_frame(Event{kind = .Mouse_Down, x = x, y = y, key = Key_Code(1), mods = mods})
+	sc_frame(Event{kind = .Mouse_Up, x = x, y = y})
+	sc_settle()
+}
+
+@(private = "file")
+nc_moves :: proc(ed: ^Note_Editor_State) -> bool {
+	quads := make([]Quad, 8192, context.temp_allocator)
+	dl := Draw_List{quads = raw_data(quads), cap = i32(len(quads))}
+	th := theme_build(.Neutral, true, false)
+	anim, _ := draw_note_editor(&dl, ed, g_note_pick.sheet, &th, size_metrics(.Default), -1, -1, false, true, 1.0 / 60, nil)
+	return anim
+}
+
+// The words of block `i`, to click on.
+@(private = "file")
+nc_line :: proc(ed: ^Note_Editor_State, i: int) -> Rect {
+	r := ed.geom[i].block
+	return Rect{r.x + 30, r.y, 60, min(r.h, 20)}
+}
+
+// From the to-do to the chat and back, over the wire.
+@(test)
+test_note_chat_frames :: proc(t: ^testing.T) {
+	sync.mutex_lock(&g_dterm_test_mu)
+	defer sync.mutex_unlock(&g_dterm_test_mu)
+	defer free_all(context.temp_allocator)
+	context.allocator = runtime.default_allocator()
+	e: Nc_Env
+	defer nc_end(&e)
+	if !nc_begin(t, &e, "Storefront launch", CHAT_NOTE_MD) do return
+	ed, c, peer := e.ed, &g_app.client, i32(e.peer)
 	was_mode := g_app.checkout.mode
 	g_app.checkout.mode = .New_Worktree
 	testing.expect(t, !note_chat_local_default(&g_app, c.state.groups[0].path))
 	g_app.checkout.mode = was_mode
-	ni := create_note_session(&g_app, 0, "launch", "Storefront launch")
-	ed := app_note_for_agent(&g_app, ni)
-	if !testing.expect(t, ed != nil) do return
-	ed.active_block_idx = -1
-	note_doc_from_markdown(&ed.doc, CHAT_NOTE_MD)
-	note_focus_block(ed, 3)
-	note_mark_dirty(ed, 0)
-	sc_settle()
-	click :: proc(r: Rect) {
-		x, y := r.x + r.w * 0.5, r.y + r.h * 0.5
-		sc_frame(Event{kind = .Mouse_Move, x = x, y = y})
-		sc_frame(Event{kind = .Mouse_Down, x = x, y = y, key = Key_Code(1)})
-		sc_frame(Event{kind = .Mouse_Up, x = x, y = y})
-		sc_settle(3)
-	}
 	f := &g_note_chat
+
+	// "Ask agent" comes with the pointer and moves nothing.
+	was_y := ed.geom[4].block.y
+	r := nc_line(ed, 3)
+	nc_move(r.x, r.y + 5)
+	sc_settle()
 	sc_shot("01-note")
-	if !testing.expect(t, len(ed.geom) > 3 && ed.geom[3].action.w > 0, "selected to-do action") do return
-	click(ed.geom[3].action)
-	if !testing.expect(t, f.open, "mouse opens preview") do return
-	for kind in ([?]Event_Kind{.Resize, .Notify_Open, .Drag_Update, .Drag_Leave, .Drop_Files, .Key_Up}) {
-		testing.expect(t, !layers_event(&g_app, Event{kind = kind}, 1100, 760))
-	}
-	g_app.drag_hover_active = true
-	sc_frame(Event{kind = .Drag_Leave})
-	testing.expect(t, !g_app.drag_hover_active && f.open && layers_hide_pages(&g_app))
-	side_x, _ := layer_mouse(&g_app, .Sidebar_Peek, 40, 100)
-	testing.expect(t, side_x == LAYER_AWAY && layer_blocked(&g_app, .Sheet) && layer_blocked(&g_app, .Sidebar_Peek))
-	sc_frame(Event{kind = .Mouse_Down, x = f.text.x+6, y = f.text.y+8, key = Key_Code(2)})
-	testing.expect(t, field_selected_text(&f.prompt) == "Check")
-	sc_frame(Event{kind = .Mouse_Down, x = f.text.x+6, y = f.text.y+8, key = Key_Code(3)})
-	testing.expect(t, strings.trim_space(field_selected_text(&f.prompt)) == "Check the mobile layout")
-	sc_frame(Event{kind = .Mouse_Up})
+	if !testing.expect(t, ed.geom[3].action.w > 0 && ed.geom[4].block.y == was_y, "the hovered to-do's action") do return
+	testing.expect(t, ed.geom[1].action.w == 0 && ed.geom[7].action.w == 0, "only there, and not on a ticked one")
+	line := ed.geom[3].block
+	nc_click(ed.geom[3].action)
+	if !testing.expect(t, f.open, "a click asks") do return
+	testing.expect(t, ed.geom[3].block == line, "the clicked line stays under the pointer")
+	testing.expect(t, f.controls[.Message].y >= ed.geom[4].block.y + ed.geom[4].block.h, "the box is under its details")
+	testing.expect(t, ed.geom[5].block.y > f.controls[.Permission].y + f.controls[.Permission].h, "and the note goes on below")
+	lit := [10]bool{0 = true, 3 = true, 4 = true}
+	for want, i in lit do testing.expect_value(t, ed.geom[i].lamp, want ? 1 : -1)
+	sc_shot("02-ask")
 	sc_key(.Escape)
-	testing.expect(t, !f.open && ed.doc.blocks[3].chat.n == 0)
+	testing.expect(t, !f.open && ed.doc.blocks[3].chat.n == 0 && ed.active_block_idx == 3)
+	sc_settle()
+	testing.expect(t, ed.geom[5].block.y == ed.geom[4].block.y + ed.geom[4].block.h + (ed.geom[5].block.y - ed.geom[4].block.y - ed.geom[4].block.h) && ed.geom[3].lamp == 0)
 	sc_key(.Enter, MOD_CMD)
-	if !testing.expect(t, f.open, "keyboard opens preview") do return
-	// A lock held by another writer and an invalid target both leave the
-	// form intact and the active note clean.
+	if !testing.expect(t, f.open, "so does ⌘↩") do return
+	sc_settle()
+
+	// What can't be sent is said, and what was written stays.
+	sc_text("Task")
 	path, _ := note_file_path("launch", "")
 	fd := note_lock(path)
 	if !testing.expect(t, fd >= 0) do return
-	note_chat_confirm(&g_app)
+	testing.expect(t, !note_chat_send(&g_app, ed))
 	diri_lock_file_release(fd)
 	testing.expect(t, f.open && !ed.dirty && ed.doc.blocks[3].chat.n == 0)
 	note_replace_str(&f.cwd, "ssh://example.invalid/project")
-	note_chat_confirm(&g_app)
-	testing.expect(t, f.open && ed.doc.blocks[3].chat.n == 0)
+	testing.expect(t, !note_chat_send(&g_app, ed) && f.open && note_pick_is_open(), "no project: they are offered")
+	sc_settle()
+	sc_shot("03-projects")
+	sc_key(.Escape)
+	testing.expect(t, f.open && !note_pick_is_open(), "Esc closes the names first")
 	note_replace_str(&f.cwd, c.state.groups[0].path)
-	original := strings.clone(field_str(&f.prompt))
-	defer delete(original)
-	note_set_field_text(&f.prompt, "   ")
-	note_chat_confirm(&g_app)
-	testing.expect(t, f.open && ed.doc.blocks[3].chat.n == 0)
-	note_set_field_text(&f.prompt, original, false)
-	note_replace_str(&f.model, "model-not-installed")
-	note_chat_confirm(&g_app)
-	testing.expect(t, f.open && ed.doc.blocks[3].chat.n == 0)
-	note_replace_str(&f.model, "claude-opus-5-5")
-	sc_text("Task — ")
-	click(f.controls[.Project])
-	sc_key(.Down)
-	sc_key(.Enter)
-	testing.expect(t, f.cwd == c.state.groups[1].path && f.perm == .Ask)
-	click(f.controls[.Agent])
-	testing.expect(t, note_chat_cursor(f.popup.x+15, f.popup.y+58) == .Pointer)
-	sc_shot("02-model")
-	sc_key(.Enter)
-	if !testing.expect(t, f.menu == .Message) do return
-	sc_shot("03-preview")
-	was_dark := g_app.dark_mode
-	g_app.dark_mode = false
+	note_replace_str(&f.own.model_id, "model-not-installed")
+	testing.expect(t, !note_chat_send(&g_app, ed) && f.open && ed.doc.blocks[3].chat.n == 0)
+	note_replace_str(&f.own.model_id, "claude-opus-5-5")
+	testing.expect(t, field_str(&f.prompt) == "Task")
 	sc_settle()
-	sc_shot("03-preview-light")
-	g_app.dark_mode = was_dark
+
+	nc_click(f.controls[.Project])
+	testing.expect(t, note_pick_is_open() && layer_blocked(&g_app, .Sheet) && layer_blocked(&g_app, .Sidebar_Peek))
+	sc_key(g_note_pick.down ? .Down : .Up)
+	sc_key(.Enter)
 	sc_settle()
+	testing.expect(t, f.cwd == c.state.groups[1].path && f.perm == .Ask, "a project brings its permissions")
+
+	// The model picker is the composer's, and leaves the composer's own choice alone.
+	nc_click(f.controls[.Agent])
+	testing.expect(t, behavior_is_open(&g_app.beh, ID_MODE_MENU) && g_mln.note)
+	sc_shot("04-model")
+	if g, ok := model_line_row("claude-sonnet-5"); testing.expect(t, ok) do nc_click(Rect{g.hit.x + 20, g.hit.y, 40, g.hit.h})
+	testing.expect(t, note_chat_model() == "claude-sonnet-5" && model_selected_id() == "claude-opus-5-5")
+	testing.expect(t, !behavior_is_open(&g_app.beh, ID_MODE_MENU))
+	note_chat_model_take("claude-opus-5-5")
 	testing.expect(t, !strings.contains(ac_drain(peer), "\"op\":\"send\""))
+
 	was := g_perm_ui.draft
 	defer g_perm_ui.draft = was
 	g_perm_ui.draft = .Full
@@ -244,30 +310,29 @@ test_note_chat_frames :: proc(t: ^testing.T) {
 	g_code_mode_draft, g_codex_persistent_draft = true, true
 	note_set_field_text(&g_app.composer_field, "unrelated draft")
 	defer field_clear(&g_app.composer_field)
-	r := f.controls[.Confirm]
+	r = f.controls[.Send]
 	sc_frame(Event{kind = .Mouse_Down, x = r.x+5, y = r.y+5, key = Key_Code(2)})
-	testing.expect(t, f.open && ed.doc.blocks[3].chat.n == 0)
-	click(r)
-	sc_settle()
-	sc_shot("04-linked")
+	testing.expect(t, f.open && ed.doc.blocks[3].chat.n == 0, "a double-click elsewhere that ends here doesn't send")
+	nc_click(r)
+	sc_shot("05-sent")
 	has_mark :: proc(ed: ^Note_Editor_State) -> bool {
 		key := ca_mark_key_for(fmt.tprintf("note:%s:%s", ed.doc.id, ed.doc.blocks[3].id))
 		for &m in g_ca_marks[:g_ca_mark_count] do if m.key == key do return true
 		return false
 	}
 	testing.expect(t, !has_mark(ed), "a provisional row is not a running turn")
-	if !testing.expect(t, !f.open && ed.doc.blocks[3].chat.n > 0, f.error) do return
+	if !testing.expect(t, !f.open && ed.doc.blocks[3].chat.n > 0) do return
 	testing.expect(t, g_perm_ui.draft == .Full && !ed.doc.blocks[3].checked && app_note_for_agent(&g_app, g_app.active_agent) == ed)
 	link := ed.doc.blocks[3].chat
-	tid := string(link.id[:link.n])
+	tid := strings.clone(string(link.id[:link.n]))
+	defer delete(tid)
 	sent := ac_drain(peer)
 	testing.expect(t, strings.count(sent, "\"op\":\"send\"") == 1)
-	for part in ([]string{tid, "Task ", "768px", "website", "claude-opus-5-5", "\"perm_mode\":\"ask\""}) do testing.expect(t, strings.contains(sent, part), part)
+	for part in ([]string{tid, "Task", "768px", "website", "claude-opus-5-5", "\"perm_mode\":\"ask\""}) do testing.expect(t, strings.contains(sent, part), part)
 	testing.expect(t, field_str(&g_app.composer_field) == "unrelated draft" && g_code_mode_draft && g_codex_persistent_draft)
 	field_clear(&g_app.composer_field)
 	testing.expect(t, !strings.contains(sent, "unrelated draft") && !strings.contains(sent, "code_mode") && !strings.contains(sent, "codex_persistent"))
 	testing.expect(t, !strings.contains(sent, "375px") && !strings.contains(sent, "Budget"))
-	note_chat_confirm(&g_app)
 	p := send_instant_find(c, tid)
 	if !testing.expect(t, p != nil && p.phase == .Sent) do return
 	wire := strings.builder_make(context.allocator)
@@ -284,29 +349,30 @@ test_note_chat_frames :: proc(t: ^testing.T) {
 	testing.expect(t, p.phase == .Failed)
 	send_instant_retry(c, p)
 	testing.expect(t, !strings.contains(ac_drain(peer), "\"op\":\"send\""))
-	// Only a real roster echo of our exact ID can turn "Sending" into "Working".
+	// Only a real roster echo of our exact ID can turn "Starting" into work.
 	testing.expect(t, daemon_client_apply_line(c, strings.to_string(wire)))
 	sc_settle()
 	testing.expect(t, send_instant_find(c, tid) == nil)
 	ai := find_agent_idx_by_id(&g_app, tid)
 	if !testing.expect(t, ai >= 0) do return
 	chk, action := ed.geom[3].check, ed.geom[3].action
+	testing.expect(t, action.y > ed.geom[4].block.y, "its line stands under the details")
 	was_still := g_marks_still
 	defer g_marks_still = was_still
 	g_marks_still = false
 	sc_frame()
 	testing.expect(t, has_mark(ed) && !strings.contains(note_chat_row(&g_app, tid).label, tid[len(tid)-5:]))
-	sc_shot("05-working")
+	sc_shot("06-working")
 	g_marks_still = true
 	sc_frame()
 	testing.expect(t, !has_mark(ed), "Reduce Motion does not register a loader")
-	sc_shot("05-working-still")
 	g_marks_still = false
-	click(chk)
-	testing.expect(t, ed.doc.blocks[3].checked && !has_mark(ed))
-	sc_shot("05-working-checked")
-	click(chk)
-	testing.expect(t, !ed.doc.blocks[3].checked && has_mark(ed))
+	next := ed.geom[5].block.y
+	nc_click(chk)
+	testing.expect(t, ed.doc.blocks[3].checked && !has_mark(ed) && ed.geom[5].block.y < next, "ticked: the line folds away")
+	sc_shot("07-ticked")
+	nc_click(chk)
+	testing.expect(t, !ed.doc.blocks[3].checked && has_mark(ed) && ed.geom[5].block.y == next)
 	testing.expect(t, note_save_now(ed))
 	live := app_store_thread_for_agent(&g_app, ai)
 	if !testing.expect(t, live != nil) do return
@@ -315,19 +381,37 @@ test_note_chat_frames :: proc(t: ^testing.T) {
 	sc_frame()
 	testing.expect(t, !has_mark(ed))
 	g_app.agents[ai].turn = .Idle
-	sc_frame(Event{kind = .Mouse_Move, x = 50, y = 50})
+	append(&live.messages, Store_Message{text = strings.clone("**The product grid overflowed.** I fixed it.\n\nMore below.")})
+	nc_move(50, 50)
+	sc_settle()
 	testing.expect(t, !has_mark(ed) && !ed.doc.blocks[3].checked && chk == ed.geom[3].check && action == ed.geom[3].action)
-	sc_shot("05-idle")
+	testing.expect_value(t, note_chat_row(&g_app, tid).label, "The product grid overflowed. I fixed it.")
+	sc_shot("08-answered")
+	live.pending_ask.id, live.running = strings.clone("q-1"), true
+	append(&live.pending_ask.questions, Agent_Question{question = strings.clone("Should the grid scroll, or wrap?")})
+	g_app.agents[ai].turn, g_app.agents[ai].needs_attention = .Working, true
+	sc_settle()
+	testing.expect(t, note_chat_row(&g_app, tid).label == "Asks: Should the grid scroll, or wrap?" && note_chat_row(&g_app, tid).fresh)
+	sc_shot("08-asks")
+	pending_ask_destroy(&live.pending_ask)
+	live.running = false
+	g_app.agents[ai].turn, g_app.agents[ai].needs_attention = .Idle, false
+	sc_settle()
 	note_editor_open(ed, "launch")
 	sc_settle()
 	testing.expect(t, ed.doc.blocks[3].chat == link)
 	note_mark_dirty(ed, g_app.elapsed_sec)
 	busy := note_lock(note_file_path("launch", "") or_else "")
 	if !testing.expect(t, busy >= 0) do return
-	click(ed.geom[3].action)
+	nc_click(ed.geom[3].action)
 	diri_lock_file_release(busy)
 	testing.expect(t, app_active_thread_id(&g_app) == tid)
-	sc_shot("06-chat")
+	ni := find_note_agent_by_id(&g_app, "launch")
+	si, pi := find_split_for_agent(&g_app, ni)
+	sj, pj := find_split_for_agent(&g_app, ai)
+	testing.expect(t, si >= 0 && si == sj && pj == pi + 1, "the chat opens to the right of the note")
+	sc_shot("09-beside")
+	split_remove_pane(&g_app, si, pj)
 	// Drop the closed thread from the next roster. Clicking must request a
 	// reopen, keeping the note selected until the exact row returns.
 	select_agent(&g_app, find_note_agent_by_id(&g_app, "launch"))
@@ -338,27 +422,35 @@ test_note_chat_frames :: proc(t: ^testing.T) {
 	c.roster_version += 1
 	sc_settle()
 	_ = ac_drain(peer)
-	click(ed.geom[3].action)
+	nc_click(ed.geom[3].action)
 	reopen := ac_drain(peer)
 	testing.expect(t, strings.contains(reopen, "journal_reopen") && strings.contains(reopen, tid) && !strings.contains(reopen, "\"op\":\"send\""))
 	testing.expect(t, daemon_client_apply_line(c, strings.to_string(wire)))
 	sc_settle()
 	testing.expect(t, app_active_thread_id(&g_app) == tid)
+	si, _ = find_split_for_agent(&g_app, find_note_agent_by_id(&g_app, "launch"))
+	testing.expect(t, si >= 0, "beside the note again")
 	g_search.pending_open_len, g_search.pending_open_note = 0, false
 	select_agent(&g_app, find_note_agent_by_id(&g_app, "launch"))
-	note_chat_open(&g_app, ed, 3, true)
-	testing.expect(t, f.open && f.unlink == link)
-	note_chat_confirm(&g_app)
+	sc_settle()
+
+	// ⌥-click forgets the chat, ⌘Z remembers it. The chat itself goes on.
+	nc_click(ed.geom[3].action, MOD_ALT)
 	testing.expect(t, !f.open && ed.doc.blocks[3].chat.n == 0 && store_find_thread(&c.state, tid) >= 0)
-	note_chat_open(&g_app, ed, 3, false)
+	testing.expect(t, note_editor_undo(ed, false, g_app.elapsed_sec) && ed.doc.blocks[3].chat == link)
+	note_chat_unlink(ed, 3, g_app.elapsed_sec)
+	note_bsel_clear(ed)
+
+	// Someone else links the to-do first: nothing is sent.
+	note_chat_open(&g_app, ed, 3)
 	if !testing.expect(t, f.open) do return
 	other: Note_Doc
 	defer note_doc_destroy(&other)
 	testing.expect(t, note_doc_load("launch", &other))
 	other.blocks[3].chat = note_chat_link("t-99-c6666")
 	testing.expect(t, note_doc_save(&other))
-	note_chat_confirm(&g_app)
-	testing.expect(t, f.open && len(f.error) > 0 && !strings.contains(ac_drain(peer), "\"op\":\"send\""))
+	ed.disk_stamp = 0
+	testing.expect(t, !note_chat_send(&g_app, ed) && !strings.contains(ac_drain(peer), "\"op\":\"send\""))
 	note_chat_close()
 	_ = note_take_disk(ed)
 	testing.expect(t, ed.doc.blocks[3].chat == other.blocks[3].chat)
@@ -389,6 +481,173 @@ test_note_chat_frames :: proc(t: ^testing.T) {
 	testing.expect(t, !strings.contains(ac_drain(peer), "delete_thread"))
 	log, _ := os.read_entire_file_from_path(fmt.tprintf("%s/%s", g_journal_test_gui_dir, JOURNAL_THREADS_FILE), context.temp_allocator)
 	testing.expect(t, strings.contains(string(log), fmt.tprintf(`{{"r":"x","th":"%s"`, refused)))
+}
+
+@(private = "file")
+NC_LONG_MD :: "Everything we still owe the launch, in the order it has to happen.\n## Checkout\n- [ ] Check the mobile layout of the whole checkout, from the cart to the receipt, on every phone we support and in both orientations\n  - Only at 375px, where the product grid overflows and the total slides under the button\n  - Compare with https://example.com/a-very-long-address-without-any-break-in-it-at-all-that-has-to-wrap-somewhere\n- [ ] Ship\n```\nconst grid = 1\n```\n| a | b |\n| - | - |\n| 1 | 2 |\n## Budget\nKeep this private.\n- [x] Review copy\nOne\n\nTwo\n\nThree\n\nFour\n\nFive\n- [ ] The last one"
+
+// Choosing lines, the keys, and the note staying where it is.
+@(test)
+test_note_ask_lines :: proc(t: ^testing.T) {
+	sync.mutex_lock(&g_dterm_test_mu)
+	defer sync.mutex_unlock(&g_dterm_test_mu)
+	defer free_all(context.temp_allocator)
+	context.allocator = runtime.default_allocator()
+	e: Nc_Env
+	defer nc_end(&e)
+	if !nc_begin(t, &e, "Storefront launch and everything that has to be true before we can call it done", NC_LONG_MD) do return
+	ed := e.ed
+	f := &g_note_chat
+	find :: proc(ed: ^Note_Editor_State, text: string) -> int {
+		for &b, i in ed.doc.blocks do if strings.has_prefix(b.text, text) do return i
+		return -1
+	}
+	todo, ship, budget, private := find(ed, "Check the"), find(ed, "Ship"), find(ed, "Budget"), find(ed, "Keep this")
+	if !testing.expect(t, todo > 0 && ship > todo && private == budget + 1) do return
+	msg :: proc(ed: ^Note_Editor_State, i: int) -> string {return note_chat_prompt(&ed.doc, i, &g_note_chat)}
+
+	note_chat_open(&g_app, ed, todo)
+	sc_frame()
+	sc_frame()
+	sc_shot("20-opening")
+	sc_settle()
+	sc_shot("21-long")
+	testing.expect(t, !nc_moves(ed), "at rest nothing asks for another frame")
+	note_ask_cancel(ed)
+	sc_settle(60)
+	testing.expect(t, !nc_moves(ed))
+	note_chat_open(&g_app, ed, todo)
+	sc_settle()
+	nc_click(nc_line(ed, private))
+	testing.expect(t, strings.has_suffix(msg(ed, todo), "\n> Keep this private.") && ed.geom[private].lamp == 1 && f.open, "a click on a line sends it too")
+	nc_click(nc_line(ed, private))
+	testing.expect(t, !strings.contains(msg(ed, todo), "private"), "and another leaves it out")
+	nc_click(nc_line(ed, todo + 1))
+	testing.expect(t, !strings.contains(msg(ed, todo), "375px") && strings.contains(msg(ed, todo), "Compare with"))
+	nc_click(nc_line(ed, todo))
+	testing.expect(t, note_chat_is_lit(f, &ed.doc.blocks[todo]) && f.open, "the to-do itself always goes")
+	nc_click(ed.title_r)
+	nc_move(20, 740)
+	sc_settle()
+	testing.expect(t, f.title_off && ed.title_lamp == -1)
+	nc_click(ed.title_r)
+	testing.expect(t, strings.contains(msg(ed, todo), "call it done / Checkout"))
+
+	// A drag takes every line it passes.
+	a, b := nc_line(ed, ship), nc_line(ed, private)
+	sc_frame(Event{kind = .Mouse_Down, x = a.x, y = a.y + 5, key = Key_Code(1)})
+	nc_move(b.x, b.y + 5)
+	sc_frame(Event{kind = .Mouse_Up, x = b.x, y = b.y + 5})
+	nc_move(20, 740)
+	sc_settle()
+	for i in ship ..= private do testing.expect(t, note_chat_is_lit(f, &ed.doc.blocks[i]))
+	testing.expect(t, strings.contains(msg(ed, todo), "const grid = 1") && strings.contains(msg(ed, todo), "| 1 | 2 |"))
+	sc_shot("22-painted")
+
+	// The keys are the message's, and never the note's.
+	text := strings.clone(note_doc_to_markdown(&ed.doc))
+	defer delete(text)
+	sc_text("one")
+	sc_key(.Enter, MOD_SHIFT)
+	sc_text("two")
+	testing.expect_value(t, field_str(&f.prompt), "one\ntwo")
+	sc_key(.Z, MOD_CMD)
+	testing.expect(t, field_str(&f.prompt) != "one\ntwo" && f.open)
+	for _ in 0 ..< 6 do sc_key(.Z, MOD_CMD)
+	testing.expect(t, note_doc_to_markdown(&ed.doc, context.temp_allocator) == text && f.open, "⌘Z stays in the message")
+	for want in ([5]Note_Chat_Control{.Agent, .Project, .Permission, .Send, .Message}) {
+		sc_key(.Tab)
+		testing.expect_value(t, f.focus, want)
+	}
+	sc_key(.Tab, MOD_SHIFT)
+	sc_key(.Tab, MOD_SHIFT)
+	testing.expect(t, f.focus == .Permission)
+	sc_key(.Enter)
+	testing.expect(t, note_pick_is_open())
+	sc_settle()
+	sc_shot("23-permissions")
+	before := f.perm
+	sc_key(g_note_pick.down ? .Down : .Up)
+	sc_key(.Enter)
+	sc_settle()
+	testing.expect(t, f.perm != before && f.perm_picked)
+	for i in 0 ..< 12 do sc_text(i % 2 == 0 ? "a long message that goes on and on, " : "with\u00a0unbreakableunbreakableunbreakable words ")
+	for _ in 0 ..< 4 do sc_key(.Enter, MOD_SHIFT)
+	sc_settle()
+	testing.expect(t, f.text.h > f.clip.h, "a long message scrolls in its box")
+	sc_shot("24-long-message")
+
+	// Beside the text: only an empty message is let go.
+	away := Rect{ed.content_x + ed.content_w + 20, ed.geom[todo].block.y, 4, 4}
+	nc_click(away)
+	testing.expect(t, f.open)
+	note_set_field_text(&f.prompt, "")
+	nc_click(away)
+	testing.expect(t, !f.open)
+
+	// The last line of the note: the box is brought into view, the to-do stays in it.
+	last := find(ed, "The last one")
+	note_chat_open(&g_app, ed, last)
+	sc_settle(80)
+	vp_bottom := g_note_pick.sheet.y + g_note_pick.sheet.h
+	testing.expectf(t, f.controls[.Permission].h > 0 && f.controls[.Permission].y + f.controls[.Permission].h <= vp_bottom && ed.geom[last].block.y > g_note_pick.sheet.y, "box at %v, sheet to %v", f.controls[.Permission], vp_bottom)
+	sc_shot("25-last")
+	ed.scroll.offset = 0
+	sc_settle()
+	testing.expect(t, f.controls == {}, "scrolled away: nothing of it to press")
+	sc_text("a")
+	sc_settle(60)
+	testing.expect(t, f.controls[.Permission].h > 0, "typing brings it back")
+	note_set_field_text(&f.prompt, "")
+	was_dark := g_app.dark_mode
+	g_app.dark_mode = !was_dark
+	sc_settle()
+	sc_shot("26-last-light")
+	g_app.dark_mode = was_dark
+	note_ask_cancel(ed)
+	sc_settle()
+
+	// In a narrow pane, with the longest names there are.
+	note_replace_str(&g_app.client.state.groups[1].name, "a-project-with-a-name-nobody-would-choose")
+	select_agent(&g_app, find_note_agent_by_id(&g_app, "launch"))
+	testing.expect(t, split_put(&g_app, find_agent_idx_by_id(&g_app, "s-a"), g_app.active_agent, .Right))
+	select_agent(&g_app, find_note_agent_by_id(&g_app, "launch"))
+	sc_settle()
+	r := nc_line(ed, todo)
+	nc_move(r.x, r.y + 5)
+	sc_settle()
+	sc_shot("27-over-long-line")
+	note_chat_open(&g_app, ed, todo)
+	note_chat_project_take(&g_app, g_app.client.state.groups[1].path)
+	sc_settle(60)
+	box := f.controls[.Message]
+	testing.expect(t, f.controls[.Permission].x + f.controls[.Permission].w <= box.x + box.w && f.controls[.Project].w > 40)
+	sc_shot("28-narrow")
+	nc_click(f.controls[.Project])
+	sc_settle()
+	sc_shot("29-narrow-projects")
+	sc_key(.Escape)
+	note_ask_cancel(ed)
+	sc_settle()
+
+	// Every skin.
+	was_skin := g_app.skin
+	note_chat_open(&g_app, ed, todo)
+	for id in SKIN_BUILTIN_ORDER {
+		g_app.skin = id
+		sc_settle()
+		testing.expect(t, f.controls[.Send].w > 0)
+		sc_shot(fmt.tprintf("30-skin-%v", id))
+	}
+	g_app.skin = was_skin
+	sc_settle()
+
+	// Nothing left standing when the note goes.
+	nc_click(f.controls[.Agent])
+	testing.expect(t, g_mln.note)
+	g_app.active_agent = -1
+	sc_settle()
+	testing.expect(t, !g_mln.note && !note_pick_is_open())
 }
 
 @(test)

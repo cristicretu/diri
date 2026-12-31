@@ -4947,6 +4947,8 @@ app_frame :: proc "c" (
 		lg = compute_launchpad_geom(&g_app, col_x, col_w, home_top_y, comp_r.y + comp_r.h)
 	}
 
+	note_chat_frame(&g_app, sheet) // notes_chat_ui.odin
+
 	// Overlays: only build overlay item lists when their overlay is open (zero wasted per-frame work!)
 	mode_popup_r: Rect
 	if behavior_is_open(&g_app.beh, ID_MODE_MENU) || model_line_showing() {
@@ -8686,7 +8688,7 @@ app_frame :: proc "c" (
 	}
 	if wk, on := whats_new_cursor(&g_app, raw_mx, raw_my); on do cursor = wk // whats_new.odin
 	if ck, on := canvas_cursor(mx, my); on && !blocked do cursor = ck // canvas.odin
-	if g_note_chat.open && layer_at(&g_app, raw_mx, raw_my) == .Note_Chat do cursor = note_chat_cursor(raw_mx, raw_my)
+	if note_pick_is_open() && layer_at(&g_app, raw_mx, raw_my) == .Note_Chat do cursor = note_chat_cursor(raw_mx, raw_my)
 	g_cursor_now = cursor
 	diri_os_set_cursor(i32(cursor))
 
@@ -9243,7 +9245,7 @@ app_frame :: proc "c" (
 		case .Theme_Editor: anim |= theme_editor_draw(&dl, &g_app, &th, width, height, dt, out_ime_rect)
 		case .Zoom:         anim |= zoom_frame(&dl, &th, width, height, dt, l_mx, l_my)
 		case .Mcp_Palette:  anim |= mcpx_palette_draw(&dl, &g_app, &th, width, height, l_mx, l_my, dt, out_ime_rect)
-		case .Note_Chat:    anim |= note_chat_draw(&dl, &g_app, &th, width, height, l_mx, l_my, dt, out_ime_rect)
+		case .Note_Chat:    anim |= note_chat_draw(&dl, &g_app, &th, width, height, l_mx, l_my, dt)
 		case .Mcp_Ask:      _ = mcpx_ask_draw(&dl, &g_app, &th, width, height, l_mx, l_my)
 		}
 	}

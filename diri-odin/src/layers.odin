@@ -28,7 +28,7 @@ Layer :: enum {
 	Theme_Editor,
 	Zoom, // an image filling the window
 	Mcp_Palette, // /mcp
-	Note_Chat, // reviewing one to-do before starting a chat
+	Note_Chat, // the projects or permissions to ask an agent with, rising in a note (notes_chat_ui.odin)
 	Mcp_Ask, // an agent's server change, waiting for Allow or Deny
 }
 
@@ -77,7 +77,7 @@ layer_is_open :: proc(app: ^App_State, l: Layer) -> bool {
 	case .Theme_Editor: return theme_editor_is_open()
 	case .Zoom:         return zoom_is_open()
 	case .Mcp_Palette:  return mcpx_palette_is_open()
-	case .Note_Chat:    return g_note_chat.open
+	case .Note_Chat:    return note_pick_is_open()
 	case .Mcp_Ask:      return mcpx_ask_open()
 	}
 	return false

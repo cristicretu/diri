@@ -1252,7 +1252,9 @@ test_note_chat_journal_restart :: proc(t: ^testing.T) {
 	fmt.sbprintf(&wire, "{{\"op\":\"send\",\"thread_id\":\"%s\",\"msg_id\":\"m-1-aa\",\"group_idx\":0,\"new_local_only\":true,\"perm_mode\":\"ask\",\"model_id\":\"claude-opus-5-5\",\"cwd\":", tid)
 	json_write_str(&wire, dir)
 	strings.write_string(&wire, ",\"prompt\":")
-	json_write_str(&wire, note_chat_prompt(&doc, 3))
+	form := Note_Chat_Form{lit = make(map[u64]bool, context.temp_allocator)}
+	note_chat_light(&form, &doc, 3)
+	json_write_str(&wire, note_chat_prompt(&doc, 3, &form))
 	strings.write_byte(&wire, '}')
 	daemon_handle_client_line(&d, -1, strings.to_string(wire))
 	daemon_handle_client_line(&d, -1, strings.to_string(wire))

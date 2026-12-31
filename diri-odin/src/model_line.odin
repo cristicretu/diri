@@ -58,6 +58,7 @@ Mln_Held :: enum u8 {None, Tab, Row}
 
 Model_Line :: struct {
 	side:     bool,   // it is the side chat's (side_chat.odin), not the composer's
+	note:     bool,   // with `side`: it is the note's, asking about a to-do (notes_chat.odin)
 	open:     Spring,
 	shown:    bool,   // drawn last frame; the close fades this one out
 	tab:      string,
@@ -117,12 +118,14 @@ mln_field :: proc() -> ^Text_Field {
 	return &p.field
 }
 
-// The chat it chooses for: the open one (nil = a new one), or the side chat's own settings.
+// The chat it chooses for: the open one (nil = a new one), or the side chat's or the note's own settings.
 mln_thread :: proc() -> ^Store_Thread {
+	if g_mln.note do return &g_note_chat.own
 	return g_mln.side ? side_settings() : app_active_store_thread(&g_app)
 }
 
 mln_selected_id :: proc() -> string {
+	if g_mln.note do return note_chat_model()
 	return g_mln.side ? side_model_id() : model_selected_id()
 }
 
@@ -133,13 +136,15 @@ mln_current :: proc() -> Model_Spec {
 
 @(private = "file")
 mln_level_pick :: proc(spec: Model_Spec, e: Effort_Level) {
-	if g_mln.side do side_effort_pick(spec, e)
+	if g_mln.note do chat_effort_put(&g_note_chat.own.efforts, spec.id, e)
+	else if g_mln.side do side_effort_pick(spec, e)
 	else do effort_pick(&g_app, spec, e)
 }
 
 // A model it was asked for.
 model_line_take :: proc(app: ^App_State, id: string) {
-	if g_mln.side do side_model_pick(id)
+	if g_mln.note do note_chat_model_take(id)
+	else if g_mln.side do side_model_pick(id)
 	else do select_model_id(app, id)
 }
 
@@ -268,6 +273,7 @@ mln_modes_w :: proc(spec: Model_Spec, offered: Mln_Modes) -> (w: f32) {
 }
 
 mln_modes_for :: proc(spec: Model_Spec) -> (offered, on: Mln_Modes, off: Fast_Off) {
+	if g_mln.note do return // those are the chat's to turn on, once it is there
 	if g_mln.side { // it only answers: nothing to split between agents or to keep going
 		if len(spec.tiers) > 0 {
 			offered = {.Speed}
@@ -556,7 +562,7 @@ mln_tabs :: proc(cat: []Model_Spec) -> []Mln_Tab {
 			}
 			append(&out, Mln_Tab{key, agent_provider_label(prov), model_logo_for_provider(prov)})
 		}
-		if !g_mln.side do for m in cat do if m.provider == .Acp && (m.id == own) == (pass == 0) && (pass == 0 || agent_defaults_acp_enabled(m.id)) && len(out) < MLN_TABS do append(&out, Mln_Tab{m.id, m.label, m.logo_id})
+		if !g_mln.side || g_mln.note do for m in cat do if m.provider == .Acp && (m.id == own) == (pass == 0) && (pass == 0 || agent_defaults_acp_enabled(m.id)) && len(out) < MLN_TABS do append(&out, Mln_Tab{m.id, m.label, m.logo_id})
 	}
 	return out[:]
 }
@@ -640,7 +646,7 @@ mln_rows_for :: proc(cat: []Model_Spec, tab: string) -> []Picker_Row {
 
 mln_rows :: proc(cat: []Model_Spec) -> []Picker_Row {
 	p := &g_mln
-	if q := mln_query(); len(q) > 0 do return picker_rows_for(cat, q, "", acp = !p.side)
+	if q := mln_query(); len(q) > 0 do return picker_rows_for(cat, q, "", acp = !p.side || p.note)
 	return mln_rows_for(cat, p.tab)
 }
 
@@ -971,6 +977,10 @@ model_line_bounds :: proc(trigger, sheet: Rect) -> Rect {
 // Where it stands: under the composer's box, or under the side chat's, with that pane as its room.
 // `drawn` and `veil` are what model_line_draw blurs.
 model_line_place :: proc(composer, sheet: Rect, width, height: f32) -> (trigger, room, drawn, veil: Rect) {
+	if g_mln.note {
+		trigger, room, drawn = note_pick_place(&g_app, width, height)
+		return
+	}
 	if !g_mln.side do return composer, sheet, sheet_drawn_rect(sheet, width, height), {}
 	pane := g_side.pane_r
 	if !g_side.docked do return g_side.model_r, pane, pane, {}
@@ -1015,12 +1025,12 @@ model_line_highlighted :: proc() -> string {
 
 // ── Input ───────────────────────────────────────────────────────────────────
 
-model_line_open :: proc(x, y: f32, pressed := false, side := false) {
+model_line_open :: proc(x, y: f32, pressed := false, side := false, note := false) {
 	models_check_acp()     // off the main thread: the names show at once, a new agent joins them
 	models_refresh_maybe() // retries missing CLIs on background thread (rate-limited by MODEL_RETRY_SECS)
 	p := &g_mln
 	was, trigger, sheet, serial := p.open, p.trigger, p.sheet, p.serial + 1
-	p^ = {side = side, at = 0, look = -1, serial = serial, open = was, trigger = trigger, sheet = sheet, swap = spring_init(1)}
+	p^ = {side = side, note = note, at = 0, look = -1, serial = serial, open = was, trigger = trigger, sheet = sheet, swap = spring_init(1)}
 	p.field.ext = p.query[:]
 	p.open.target = 1
 	p.tab = mln_tab_of(model_catalog_slice(), mln_selected_id())

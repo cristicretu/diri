@@ -1,35 +1,38 @@
 package diri
 
+import "base:runtime"
 import "core:fmt"
 import "core:math/rand"
 import "core:os"
 import "core:strings"
 
-// Only the link lives in the note. Everything needed to approve a new chat
-// belongs to this sheet, independently of the home composer and its drafts.
+// A to-do handed to an agent. The note is the preview: the lines that go along are lit where they stand
+// and the rest is dimmed, with a message box under the to-do (notes_chat_ui.odin). Only the link to the
+// chat lives in the note; what is being asked is here, apart from the home composer and its drafts.
 NOTE_CHAT_MAX :: 24 * 1024
 
-Note_Chat_Control :: enum u8 {Message, Project, Agent, Permission, Cancel, Confirm}
+Note_Chat_Control :: enum u8 {Message, Agent, Project, Permission, Send} // in Tab order
 Note_Chat_Form :: struct {
-	open: bool,
-	note, block: string,
-	snapshot: u64,
-	unlink: Note_Chat_Link,
-	prompt: Text_Field,
-	cwd, model: string,
-	effort: Effort_Level,
-	perm: Perm_Mode,
-	perm_picked: bool,
-	error: string,
-	focus, menu: Note_Chat_Control, // Message = no menu
-	controls: [Note_Chat_Control]Rect,
-	popup, text: Rect,
-	list: Ff_List,
-	paths: [dynamic]string,
-	scroll, max_scroll: f32,
-	drag: bool,
-	anchor: int,
-	reveal: bool,
+	open:         bool,
+	note, block:  string,
+	snapshot:     u64, // the note on disk the link is written into
+	link:         Note_Chat_Link, // what the to-do has now: none
+	lit:          map[u64]bool, // blocks that go along, by hashed id
+	title_off:    bool, // the note's title doesn't
+	prompt:       Text_Field, // what the person adds
+	own:          Store_Thread, // only model_id and efforts
+	cwd:          string, // "" = none chosen
+	perm:         Perm_Mode,
+	perm_picked:  bool,
+	focus:        Note_Chat_Control,
+	controls:     [Note_Chat_Control]Rect, // as last drawn
+	text, clip:   Rect,
+	drag:         bool, // along the text
+	painting:     bool, // over the lines, all to `paint_on`
+	paint_on:     bool,
+	paint_at:     int,
+	reveal:       bool, // bring the box into view
+	shown_h:      f32,
 }
 
 g_note_chat: Note_Chat_Form
@@ -37,32 +40,24 @@ g_note_chat_seq: i64
 
 note_chat_close :: proc() {
 	f := &g_note_chat
+	note_pick_drop()
 	delete(f.note)
 	delete(f.block)
 	delete(f.cwd)
-	delete(f.model)
-	for path in f.paths do delete(path)
-	delete(f.paths)
+	delete(f.own.model_id)
+	delete(f.own.efforts)
+	delete(f.lit)
+	if f.prompt.grow do delete(f.prompt.ext, runtime.heap_allocator())
 	f^ = {}
 }
 
-// Stop at the next sibling, heading or unrelated prose. A nested task owns
-// its own subtree, including any more deeply indented explanatory bullets.
-note_chat_prompt :: proc(doc: ^Note_Doc, i: int) -> string {
+// The to-do's own details: the list items under it. Stops at the next sibling, heading or prose. A
+// nested to-do is another job, with everything under it.
+note_chat_own :: proc(doc: ^Note_Doc, i: int) -> []int {
+	out := make([dynamic]int, 0, 8, context.temp_allocator)
 	b := &doc.blocks[i]
-	sb := strings.builder_make(context.temp_allocator)
-	strings.write_string(&sb, strings.trim_space(b.text))
-	strings.write_string(&sb, "\n\n")
-	strings.write_string(&sb, doc.title)
-	for j := i - 1; j >= 0; j -= 1 {
-		h := &doc.blocks[j]
-		if h.kind == .Heading_1 || h.kind == .Heading_2 || h.kind == .Heading_3 {
-			if len(h.text) > 0 do fmt.sbprintf(&sb, " / %s", h.text)
-			break
-		}
-	}
 	skip := 5
-	for &a in doc.blocks[i+1:] {
+	for &a, k in doc.blocks[i+1:] {
 		if a.indent <= b.indent || !note_is_list_kind(a.kind) do break
 		if a.indent > skip do continue
 		skip = 5
@@ -70,9 +65,73 @@ note_chat_prompt :: proc(doc: ^Note_Doc, i: int) -> string {
 			skip = a.indent
 			continue
 		}
-		fmt.sbprintf(&sb, "\n> %s", a.text)
+		append(&out, i + 1 + k)
 	}
-	fmt.sbprintf(&sb, "\n\n%s", note_chat_words(.Instruction))
+	return out[:]
+}
+
+// The block the box and the answer stand under: the to-do, or the last of its details right below it.
+note_chat_after :: proc(doc: ^Note_Doc, i: int) -> int {
+	at := i
+	for j := i + 1; j < len(doc.blocks); j += 1 {
+		a := &doc.blocks[j]
+		if a.indent <= doc.blocks[i].indent || !note_is_list_kind(a.kind) || a.kind == .Todo_Item do break
+		at = j
+	}
+	return at
+}
+
+note_chat_heading :: proc(doc: ^Note_Doc, i: int) -> int {
+	for j := i - 1; j >= 0; j -= 1 do if note_is_heading(doc.blocks[j].kind) do return j
+	return -1
+}
+
+note_is_heading :: proc(k: Note_Block_Kind) -> bool {
+	return k == .Heading_1 || k == .Heading_2 || k == .Heading_3
+}
+
+// What goes along unless the person says otherwise.
+note_chat_light :: proc(f: ^Note_Chat_Form, doc: ^Note_Doc, i: int) {
+	clear(&f.lit)
+	f.lit[text_hash(doc.blocks[i].id)] = true
+	for j in note_chat_own(doc, i) do f.lit[text_hash(doc.blocks[j].id)] = true
+	if h := note_chat_heading(doc, i); h >= 0 do f.lit[text_hash(doc.blocks[h].id)] = true
+}
+
+note_chat_is_lit :: proc(f: ^Note_Chat_Form, b: ^Note_Block) -> bool {
+	return f.lit[text_hash(b.id)]
+}
+
+// The first message: the to-do, where it stands, the other lit lines in the note's order, then what the
+// person added. Nothing else, so what is lit is what is sent.
+note_chat_prompt :: proc(doc: ^Note_Doc, i: int, f: ^Note_Chat_Form) -> string {
+	sb := strings.builder_make(context.temp_allocator)
+	strings.write_string(&sb, strings.trim_space(doc.blocks[i].text))
+	title := f.title_off || note_title_is_default(doc.title) ? "" : strings.trim_space(doc.title)
+	head := note_chat_heading(doc, i)
+	if head >= 0 && (!note_chat_is_lit(f, &doc.blocks[head]) || len(strings.trim_space(doc.blocks[head].text)) == 0) do head = -1
+	if len(title) > 0 || head >= 0 {
+		strings.write_string(&sb, "\n\n")
+		strings.write_string(&sb, title)
+		if head >= 0 {
+			if len(title) > 0 do strings.write_string(&sb, " / ")
+			strings.write_string(&sb, strings.trim_space(doc.blocks[head].text))
+		}
+	}
+	first := true
+	for &b, j in doc.blocks {
+		if j == i || j == head || !note_chat_is_lit(f, &b) do continue
+		text := b.text
+		#partial switch b.kind { // the others read as they are
+		case .Todo_Item, .Toggle, .Code_Block, .Table, .Math_Equation: text = note_blocks_markdown(doc, j, j)
+		}
+		text = strings.trim_space(text)
+		if len(text) == 0 do continue
+		if first do strings.write_byte(&sb, '\n')
+		first = false
+		for line in strings.split_lines_iterator(&text) do fmt.sbprintf(&sb, "\n> %s", line)
+	}
+	if words := strings.trim_space(field_str(&f.prompt)); len(words) > 0 do fmt.sbprintf(&sb, "\n\n%s", words)
 	return strings.to_string(sb)
 }
 
@@ -119,87 +178,139 @@ note_chat_model_available :: proc(id: string) -> bool {
 	return false
 }
 
+note_chat_model :: proc() -> string {
+	return g_note_chat.own.model_id
+}
+
 note_chat_default_perm :: proc(app: ^App_State) {
 	f := &g_note_chat
 	th := Store_Thread{group_idx = note_chat_group(app, f.cwd)}
-	f.perm = perm_mode_effective(model_spec_by_id(f.model).provider, perm_mode_for_thread(&app.client.state, &th))
+	f.perm = perm_mode_effective(model_spec_by_id(f.own.model_id).provider, perm_mode_for_thread(&app.client.state, &th))
+}
+
+// From the model picker (model_line.odin).
+note_chat_model_take :: proc(id: string) {
+	f := &g_note_chat
+	if !f.open || len(id) == 0 || id == f.own.model_id do return
+	note_replace_str(&f.own.model_id, id)
+	if f.perm_picked do f.perm = perm_mode_effective(model_spec_by_id(id).provider, f.perm)
+	else do note_chat_default_perm(&g_app)
+}
+
+note_chat_project_take :: proc(app: ^App_State, path: string) {
+	f := &g_note_chat
+	note_replace_str(&f.cwd, path)
+	if !f.perm_picked do note_chat_default_perm(app)
 }
 
 note_chat_notice :: proc(msg: Note_Chat_Str) {
 	g_keys.notice, g_keys.notice_t = note_chat_words(msg), 4
 }
 
-note_chat_open :: proc(app: ^App_State, ed: ^Note_Editor_State, i: int, unlink: bool) {
-	f := &g_note_chat
-	if f.open || ed.drag_active || ed.blk.sel_active || ed.slash.open || i < 0 || i >= len(ed.doc.blocks) do return
+// Asks about to-do `i`, or opens the chat it has.
+note_chat_open :: proc(app: ^App_State, ed: ^Note_Editor_State, i: int) {
+	if ed.drag_active || ed.blk.sel_active || ed.slash.open || i < 0 || i >= len(ed.doc.blocks) do return
 	note_commit_active_field(ed)
 	b := &ed.doc.blocks[i]
 	if note_chat_target(&ed.doc, b.id, b.chat) != i do return
-	id, link := strings.clone(b.id, context.temp_allocator), b.chat
-	if link.n > 0 && !unlink {
-		tid := string(link.id[:link.n])
-		if ai := find_agent_idx_by_id(app, tid); ai >= 0 {
-			if row_kind(&app.agents[ai]) == .Chat do select_agent(app, ai)
-		} else if daemon_client_connected(&app.client) && g_search.pending_open_len == 0 {
-			journal_gui_reopen(app, tid, from_note = true)
-		} else {
-			note_chat_notice(.Unavailable)
-		}
+	if b.chat.n > 0 {
+		note_chat_show(app, b.chat)
 		return
 	}
-	// A merge can renumber a fresh block or replace the entire document.
+	// The to-do has to be on disk, as it reads here, for the link to go to it later.
+	id := strings.clone(b.id, context.temp_allocator)
 	before := ed.doc.disk_hash
-	if note_take_disk(ed) && ed.doc.disk_hash != before {
+	if (note_take_disk(ed) && ed.doc.disk_hash != before) || (ed.dirty && !note_save_now(ed, merge = false)) {
 		note_chat_notice(.Changed)
 		return
 	}
-	if ed.dirty && !note_save_now(ed, merge = false) {
-		note_chat_notice(.Changed)
-		return
-	}
-	disk: Note_Doc
-	defer note_doc_destroy(&disk)
-	if !note_doc_load(ed.doc.id, &disk, disk = true) || disk.disk_hash != ed.doc.disk_hash ||
-	   note_chat_target(&disk, id, link) != i || note_chat_target(&ed.doc, id, link) != i ||
-	   note_chat_prompt(&disk, i) != note_chat_prompt(&ed.doc, i) {
-		ed.disk_stamp = 0 // re-read even if a same-size edit kept its timestamp
-		note_chat_notice(.Changed)
-		return
-	}
+	if note_chat_target(&ed.doc, id, {}) != i do return
+	if g_note_chat.open do note_ask_cancel(ed)
+	f := &g_note_chat
+	note_fold_from(ed, i, 0)
 	g_note_chat_seq += 1
-	f.open = true
-	f.note, f.block = strings.clone(disk.id), strings.clone(id)
-	f.snapshot, f.unlink = disk.disk_hash, link
-	if link.n > 0 {
-		f.focus = .Cancel
-		return
-	}
-	prompt := note_chat_prompt(&disk, i)
-	if len(prompt) > NOTE_CHAT_MAX {
-		note_chat_close()
-		note_chat_notice(.Too_Long)
-		return
-	}
-	note_set_field_text(&f.prompt, prompt, false)
-	f.model = strings.clone(model_current(app).id)
-	f.effort = model_spec_by_id(f.model).default_effort
-	if note_chat_local_default(app, disk.project_path) do f.cwd = strings.clone(disk.project_path)
+	f.open, f.reveal = true, true
+	f.note, f.block = strings.clone(ed.doc.id), strings.clone(id)
+	f.lit = make(map[u64]bool)
+	note_chat_light(f, &ed.doc, i)
+	f.prompt.grow = true
+	note_set_field_text(&f.prompt, "")
+	f.own.model_id = strings.clone(model_current(app).id)
+	if note_chat_local_default(app, ed.doc.project_path) do f.cwd = strings.clone(ed.doc.project_path)
 	note_chat_default_perm(app)
+	note_bsel_clear(ed)
+	ed.active_block_idx, ed.editing_detail, ed.editing_title = -1, false, false
+}
+
+// Its chat, beside the note. One that was closed is brought back first (search_pending_tick shows it).
+note_chat_show :: proc(app: ^App_State, link: Note_Chat_Link) {
+	link := link
+	tid := string(link.id[:link.n])
+	if ai := find_agent_idx_by_id(app, tid); ai >= 0 {
+		if row_kind(&app.agents[ai]) == .Chat do note_chat_beside(app, ai)
+	} else if daemon_client_connected(&app.client) && g_search.pending_open_len == 0 {
+		journal_gui_reopen(app, tid, from_note = true)
+	} else do note_chat_notice(.Unavailable)
+}
+
+NOTE_BESIDE_MIN :: f32(720) // a note narrower than this has no room for a chat too
+
+// Shows chat `ai` to the right of the note in front. The chat of another to-do in the same note gives it its
+// place. Without room, or when it already stands in a split of its own, it is just shown.
+note_chat_beside :: proc(app: ^App_State, ai: int) {
+	ni := app.active_agent
+	ed := app_note_for_agent(app, ni)
+	at, _ := find_split_for_agent(app, ai)
+	if ed == nil || at >= 0 {
+		select_agent(app, ai)
+		return
+	}
+	other, n := -1, 0
+	si, _ := find_split_for_agent(app, ni)
+	if si >= 0 {
+		sp := &app.splits[si]
+		for pi in 0 ..< sp.pane_count {
+			p := sp.panes[pi]
+			if p < 0 || p >= app.agent_count || row_kind(&app.agents[p]) != .Chat do continue
+			link := note_chat_link(agent_id(&app.agents[p]))
+			for &b in ed.doc.blocks do if link.n > 0 && b.chat == link {
+				other, n = pi, n + 1
+				break
+			}
+		}
+	}
+	if n == 1 do split_remove_pane(app, si, other)
+	else if ed.view_w < NOTE_BESIDE_MIN {
+		select_agent(app, ai)
+		return
+	}
+	if !split_put(app, ai, ni, .Right) do select_agent(app, ai)
+}
+
+// The to-do forgets its chat, which goes on. ⌘Z brings the link back.
+note_chat_unlink :: proc(ed: ^Note_Editor_State, i: int, elapsed_sec: f64) {
+	if i < 0 || i >= len(ed.doc.blocks) || ed.doc.blocks[i].chat.n == 0 do return
+	note_commit_active_field(ed)
+	note_fold_from(ed, i, note_under_h(ed, i, note_typeset(ed.last_compact)))
+	was := note_block_clone(&ed.doc.blocks[i])
+	ed.doc.blocks[i].chat = {}
+	note_undo_push(&ed.blk, note_block_edit_entry(&ed.doc, i, was))
+	note_mark_dirty(ed, elapsed_sec)
 }
 
 // Save a separate candidate first. No failed write can leave a provisional
 // link in the editor for its next autosave to publish.
 note_chat_bind :: proc(ed: ^Note_Editor_State, f: ^Note_Chat_Form, tid: string) -> bool {
 	if ed == nil || !ed.loaded || ed.dirty || ed.doc.id != f.note || ed.doc.disk_hash != f.snapshot do return false
-	i := note_chat_target(&ed.doc, f.block, f.unlink)
+	i := note_chat_target(&ed.doc, f.block, {})
 	if i < 0 do return false
 	disk: Note_Doc
 	defer note_doc_destroy(&disk)
 	if !note_doc_load(f.note, &disk, disk = true) || disk.disk_hash != f.snapshot do return false
-	if note_chat_target(&disk, f.block, f.unlink) != i do return false
+	if note_chat_target(&disk, f.block, {}) != i do return false
 	link := note_chat_link(tid)
-	if (link.n == 0) == (f.unlink.n == 0) do return false
-	if link.n > 0 do for &b in disk.blocks do if b.chat == link do return false
+	if link.n == 0 do return false
+	for &b in disk.blocks do if b.chat == link do return false
 	disk.blocks[i].chat = link
 	note_replace_str(&disk.last_editor, "user")
 	if !note_doc_save(&disk) do return false
@@ -215,36 +326,54 @@ note_chat_bind :: proc(ed: ^Note_Editor_State, f: ^Note_Chat_Form, tid: string) 
 	return true
 }
 
-note_chat_confirm :: proc(app: ^App_State) {
+// Starts the chat. Anything that keeps it from starting is said, and what was written stays.
+note_chat_send :: proc(app: ^App_State, ed: ^Note_Editor_State) -> bool {
 	f := &g_note_chat
-	if !f.open || f.menu != .Message || f.prompt.marked_len != 0 do return
-	ed: ^Note_Editor_State
-	for e in app.notes do if e != nil && e.loaded && e.doc.id == f.note do ed = e
-	tid := ""
+	if !note_ask_on(ed) || f.prompt.marked_len != 0 do return false
 	group := note_chat_group(app, f.cwd)
-	prompt := strings.trim_space(field_str(&f.prompt))
-	if f.unlink.n == 0 {
-		switch {
-		case len(prompt) == 0 || len(prompt) > NOTE_CHAT_MAX: f.error = note_chat_words(.Bad_Message)
-		case group < 0 || !os.is_dir(f.cwd): f.error = note_chat_words(.Choose)
-		case !note_chat_model_available(f.model): f.error = note_chat_words(.Bad_Agent)
-		case !daemon_client_connected(&app.client) || app.agent_count >= MAX_AGENTS: f.error = note_chat_words(.Unavailable)
-		case: f.error = ""
-		}
-		if len(f.error) > 0 do return
-		// Different GUI processes can have the same second and local sequence.
-		tid = fmt.tprintf("%s%016x", send_instant_new_id(context.temp_allocator), rand.uint64())
-		if store_find_thread(&app.client.state, tid) >= 0 || send_instant_find(&app.client, tid) != nil do return
+	if group < 0 || !os.is_dir(f.cwd) {
+		note_pick_open(app, .Project)
+		return false
 	}
+	// What is on screen is what goes: if someone just wrote to the note, the person sees that first.
+	before := ed.doc.disk_hash
+	if (note_take_disk(ed) && ed.doc.disk_hash != before) || (ed.dirty && !note_save_now(ed, merge = false)) {
+		note_chat_notice(.Changed)
+		return false
+	}
+	i := note_chat_target(&ed.doc, f.block, {})
+	if i < 0 {
+		note_chat_notice(.Changed)
+		return false
+	}
+	prompt := note_chat_prompt(&ed.doc, i, f)
+	if len(prompt) > NOTE_CHAT_MAX {
+		note_chat_notice(.Too_Long)
+		return false
+	}
+	if !note_chat_model_available(f.own.model_id) {
+		note_chat_notice(.Bad_Agent)
+		return false
+	}
+	if !daemon_client_connected(&app.client) || app.agent_count >= MAX_AGENTS {
+		note_chat_notice(.Unavailable)
+		return false
+	}
+	// Different GUI processes can have the same second and local sequence.
+	tid := fmt.tprintf("%s%016x", send_instant_new_id(context.temp_allocator), rand.uint64())
+	if store_find_thread(&app.client.state, tid) >= 0 || send_instant_find(&app.client, tid) != nil do return false
+	f.snapshot = ed.doc.disk_hash
+	h := note_under_h(ed, i, note_typeset(ed.last_compact))
 	if !note_chat_bind(ed, f, tid) {
-		if ed != nil do ed.disk_stamp = 0
-		f.error = note_chat_words(.Changed)
-		return
+		ed.disk_stamp = 0
+		note_chat_notice(.Changed)
+		return false
 	}
-	if len(tid) > 0 {
-		// Let the usual roster sync add the row. The focused note and its
-		// scroll anchor stay put, including inside a split.
-		_ = send_instant_begin(&app.client, group, f.model, prompt, f.cwd, nil, f.effort, false, tid_override = tid, note_perm = f.perm)
-	}
+	// Let the usual roster sync add the row. The note stays in front, where it was.
+	effort := chat_effort(&f.own, model_spec_by_id(f.own.model_id))
+	_ = send_instant_begin(&app.client, group, f.own.model_id, prompt, f.cwd, nil, effort, false, tid_override = tid, note_perm = f.perm)
 	note_chat_close()
+	note_fold_from(ed, i, h)
+	note_focus_block(ed, i)
+	return true
 }
