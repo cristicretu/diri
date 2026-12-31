@@ -223,8 +223,9 @@ check_main_green() {
 
 # --- 5. Linux and Windows ----------------------------------------------------------------------
 
-workflow_run() { # newest odin-release.yml run on the tag: "<id> <status> <conclusion>"
-    gh run list --repo "${REPO}" --workflow odin-release.yml --branch "${TAG}" --limit 1 \
+workflow_run() { # newest odin-release.yml run on the tag's commit: "<id> <status> <conclusion>". A tag pushed
+    # again after a held build was dropped still has the old commit's runs.
+    gh run list --repo "${REPO}" --workflow odin-release.yml --branch "${TAG}" --commit "$(remote_tag_sha "${TAG}")" --limit 1 \
         --json databaseId,status,conclusion -q '.[0] | "\(.databaseId) \(.status) \(.conclusion)"' 2>/dev/null || true
 }
 
