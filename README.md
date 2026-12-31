@@ -227,10 +227,9 @@ Cloud browsers for AI agents.
   <img align="right" src="docs/images/readme/solo.svg" alt="">
 </picture>
 
-Diri is a solo project. I'm Cristian, and I build and maintain it, with help
-from contributors. It's free, and sponsors help me keep working on it. If you
-use Diri, or your company does, you can
-[sponsor it](https://github.com/sponsors/cristicretu).
+Diri is a solo project. I build and maintain it, with help from contributors.
+It's free, and sponsors help me keep working on it. If you use Diri, or your
+company does, you can [sponsor it](https://github.com/sponsors/cristicretu).
 
 <br clear="all">
 
