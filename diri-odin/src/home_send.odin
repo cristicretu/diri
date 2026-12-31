@@ -80,6 +80,7 @@ Hs_Move :: struct {
 	now_y:       f32,
 	snowed:      bool, // it landed in the snow (christmas.odin)
 	thrown:      bool, // it goes as a snowball instead
+	world:       bool, // or as one of the surprises (surprise.odin)
 	hit:         int, // which one it was
 	queued:      bool, // it lands among the messages waiting for the agent
 	view:        Rect, // the chat's viewport
@@ -274,6 +275,7 @@ hs_take :: proc(m: ^Hs_Move, thread_id: string, mi: int, text: string, br: Rect,
 
 @(private = "file")
 hs_dur :: proc(m: ^Hs_Move) -> f32 {
+	if m.world do return g_sur.on ? sur_dur() : 0 // over: its bubble draws itself
 	return m.reduce ? HS_REDUCED_DUR : m.sling.on ? sling_dur(&m.sling) : m.thrown ? XM_THROW_DUR : HS_DUR
 }
 
@@ -313,6 +315,10 @@ hs_draw :: proc(m: ^Hs_Move, dl: ^Draw_List, th: ^Theme, dt: f32) -> bool {
 	}
 	t := m.t
 	if t == 0 do m.thrown = !m.reduce && !m.sling.on && m.from_pt == 0 && !m.queued && xm_throws()
+	if t == 0 && !m.world && m.from_pt == 0 { // every send counts towards the next surprise; only some can be one
+		plain := m.follow && !m.reduce && !m.sling.on && !m.queued && !m.thrown && len(m.atts) == 0 && m.fold.shown_h >= m.fold.full_h && user_bubble_plain(m.raw)
+		m.world = sur_begin(string(m.tid_buf[:m.tid_len]), m.text, plain, m.br, m.view)
+	}
 	dur := hs_dur(m)
 	if t >= dur {
 		hs_rest(m) // not yet felt: the bubble draws itself in this frame
@@ -360,6 +366,9 @@ hs_draw :: proc(m: ^Hs_Move, dl: ^Draw_List, th: ^Theme, dt: f32) -> bool {
 		veil = hs_smooth(m.sling.words)
 		if home >= 0.999 || linalg.length([2]f32{x - m.tx, y - m.ty}) < 0.25 && abs(1 - s) * max(m.br.w, m.br.h) < 0.25 do hs_rest(m)
 		sling_draw_hits(dl, &m.sling, t, th)
+	} else if m.world { // drawn where it belongs: surprise.odin moves its picture
+		x, y, s = m.tx, m.ty, 1
+		if sur_age() >= SUR_TIMES[g_sur.kind].hit do hs_rest(m)
 	} else if m.thrown { // christmas.odin
 		from, to, r := hs_throw(m)
 		if t < XM_HIT {
@@ -398,9 +407,10 @@ hs_draw :: proc(m: ^Hs_Move, dl: ^Draw_List, th: ^Theme, dt: f32) -> bool {
 	k := m.reduce ? 1 : clamp(t / (HS_DUR * 0.55), 0, 1)
 	waited := m.from_pt > 0
 	if m.thrown do k = t < XM_HIT ? 0 : 1 // the ball, then the bubble
-	box_a := m.reduce ? alpha : waited ? 1 : hs_smooth(k)
+	if m.world do k = 1
+	box_a := m.world ? sur_bubble_a() : m.reduce ? alpha : waited ? 1 : hs_smooth(k)
 	wait_fill := theme_skin(th).id != .Default ? SKIN_WAIT_FILL : 0 // a waiting one's own (skin.odin)
-	fill_a := m.reduce ? alpha : waited && m.from_filled ? 1 : waited ? wait_fill + (1 - wait_fill) * hs_smooth(k) : hs_smooth(k)
+	fill_a := m.world ? box_a : m.reduce ? alpha : waited && m.from_filled ? 1 : waited ? wait_fill + (1 - wait_fill) * hs_smooth(k) : hs_smooth(k)
 	b := m.br
 	box := Rect{x + (b.x - m.tx) * s * sq.x, y + (b.y - m.ty) * s * sq.y, b.w * s * sq.x, b.h * s * sq.y}
 	if slung {
@@ -411,7 +421,7 @@ hs_draw :: proc(m: ^Hs_Move, dl: ^Draw_List, th: ^Theme, dt: f32) -> bool {
 		x, y = mid.x + (x - mid.x) * open.x, mid.y + (y - mid.y) * open.y
 		sq *= open
 	}
-	if !m.reduce && !slung && !m.thrown && !m.snowed {
+	if !m.reduce && !slung && !m.thrown && !m.world && !m.snowed {
 		lx, ly, _ := hs_pose(m, max(0, t - min(dt, 0.05)))
 		m.snowed = math.hypot(x - m.tx, y - m.ty) < 8
 		xm_carry(box, {x - lx, y - ly}, m.snowed)
@@ -444,6 +454,7 @@ hs_draw :: proc(m: ^Hs_Move, dl: ^Draw_List, th: ^Theme, dt: f32) -> bool {
 		xm_splat(dl, box, skin_rad, t - XM_HIT, m.hit, th)
 	}
 	dl.clip = clip
+	lo := dl.count
 	if box_a > 0.002 {
 		if slung do r0 = min(box.h * 0.5, r0)
 		rad := r0 + ((m.wait_look ? wait_r : skin_rad) - r0) * (slung ? home : hs_smooth(k))
@@ -503,6 +514,12 @@ hs_draw :: proc(m: ^Hs_Move, dl: ^Draw_List, th: ^Theme, dt: f32) -> bool {
 				q.shadow_blur = split
 			}
 		}
+	}
+	if m.world {
+		_, _, s0 := hs_pose(m, 0)
+		inner := [2]f32{b.w - (m.tx - b.x) * 2, b.h - (m.ty - b.y) * 2}
+		from := [2]f32{m.src_x + inner.x * 0.5 * s0, m.src_mid + (inner.y - m.lh) * 0.5 * s0}
+		sur_note(dl, lo, n0, b, from, m.tx, m.ty, m.lh, skin_rad)
 	}
 	return true
 }

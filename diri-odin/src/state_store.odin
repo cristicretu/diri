@@ -180,6 +180,8 @@ Store_Prefs :: struct {
 	preferred_editor:      string,         // explicit preferred editor id (workspace_panel.odin); "" = Automatic
 	christmas_off:         bool,           // Settings › Appearance › Snow and lights turned off (christmas.odin)
 	new_year_off:          bool,           // Settings › Appearance › Confetti and guests turned off (new_year.odin)
+	surprises_off:         bool,           // Settings › Appearance › Send surprises turned off (surprise.odin)
+	surprises_seen:        int,            // which of them have been, a bit each (surprise.odin)
 	screensaver_off:       bool,           // Settings › Appearance › Screensaver turned off (screensaver.odin)
 	pages_stay_closed:     bool,           // Settings › Browser › Open pages agents write, turned off (browser_written.odin)
 	cookies_until_quit:    bool,           // Settings › Browser › Keep cookies after quitting, turned off (browser_cookies.odin)
@@ -800,7 +802,7 @@ json_write_prefs :: proc(sb: ^strings.Builder, p: ^Store_Prefs) {
 	}
 	if p.theme_auto do strings.write_string(sb, ",\"theme_auto\":true")
 	// Always written: a client's save_prefs leaves a missing key as it was, so "off" must be said.
-	fmt.sbprintf(sb, `,"start_in_terminal":%t,"confirm_close":%t,"christmas_off":%t,"new_year_off":%t`, p.start_in_terminal, p.confirm_close, p.christmas_off, p.new_year_off)
+	fmt.sbprintf(sb, `,"start_in_terminal":%t,"confirm_close":%t,"christmas_off":%t,"new_year_off":%t,"surprises_off":%t,"surprises_seen":%d`, p.start_in_terminal, p.confirm_close, p.christmas_off, p.new_year_off, p.surprises_off, p.surprises_seen)
 	fmt.sbprintf(sb, `,"screensaver_off":%t,"pages_stay_closed":%t,"cookies_until_quit":%t`, p.screensaver_off, p.pages_stay_closed, p.cookies_until_quit)
 	strings.write_string(sb, ",\"prompt_suggestions\":")
 	strings.write_string(sb, p.prompt_suggestions ? "true" : "false")
@@ -1285,6 +1287,8 @@ store_prefs_from_json :: proc(obj: json.Object, p: ^Store_Prefs) {
 	p.cookies_until_quit = json_obj_bool(obj, "cookies_until_quit", p.cookies_until_quit)
 	p.christmas_off = json_obj_bool(obj, "christmas_off", p.christmas_off)
 	p.new_year_off = json_obj_bool(obj, "new_year_off", p.new_year_off)
+	p.surprises_off = json_obj_bool(obj, "surprises_off", p.surprises_off)
+	p.surprises_seen = json_obj_int(obj, "surprises_seen", p.surprises_seen)
 	p.screensaver_off = json_obj_bool(obj, "screensaver_off", p.screensaver_off)
 	p.prompt_suggestions = json_obj_bool(obj, "prompt_suggestions", p.prompt_suggestions)
 	p.codex_suggestions_off = json_obj_bool(obj, "codex_suggestions_off", p.codex_suggestions_off)
@@ -2033,6 +2037,11 @@ sjp_parse_prefs :: proc(p: ^Store_Json_Parser, pr: ^Store_Prefs) -> bool {
 		case "confirm_close":        pr.confirm_close, vok = sjp_val_bool(p, pr.confirm_close)
 		case "christmas_off":        pr.christmas_off, vok = sjp_val_bool(p, pr.christmas_off)
 		case "new_year_off":         pr.new_year_off, vok = sjp_val_bool(p, pr.new_year_off)
+		case "surprises_off":        pr.surprises_off, vok = sjp_val_bool(p, pr.surprises_off)
+		case "surprises_seen":
+			v: f32
+			v, vok = sjp_val_f32(p, f32(pr.surprises_seen))
+			pr.surprises_seen = int(v)
 		case "screensaver_off":      pr.screensaver_off, vok = sjp_val_bool(p, pr.screensaver_off)
 		case "pages_stay_closed":    pr.pages_stay_closed, vok = sjp_val_bool(p, pr.pages_stay_closed)
 		case "cookies_until_quit":   pr.cookies_until_quit, vok = sjp_val_bool(p, pr.cookies_until_quit)
@@ -3704,6 +3713,8 @@ test_state_store_streaming_parity_and_edges :: proc(t: ^testing.T) {
 	s.prefs.screensaver_off = true
 	s.prefs.christmas_off = true
 	s.prefs.new_year_off = true
+	s.prefs.surprises_off = true
+	s.prefs.surprises_seen = 0x2a5
 	s.prefs.prompt_suggestions = false
 	s.prefs.codex_suggestions_off = true
 	s.prefs.auto_resume_turns = false

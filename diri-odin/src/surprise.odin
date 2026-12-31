@@ -1,0 +1,401 @@
+package diri
+
+import "core:math"
+
+// ═════════════════════════════════════════════════════════════════════════════
+// Now and then a message is sent another way: the sheet floods and a jet carries it up, a cloud swells
+// under it, it goes as a balloon on a hose. Ten of them (Sur_Kind). Most sends stay as they are.
+//
+//   · one comes after 6 to 18 plain sends, never the same one again before all ten have been;
+//   · only for a short message on its way from the composer into the chat of the one open pane;
+//   · it arrives round the composer, takes the words along, sets them down where the message belongs,
+//     and leaves. The composer takes keys all the while. About three seconds.
+//
+// How it is drawn: the composer and the message are drawn as always, into pictures of their own
+// (surprise_bridge.m); surprise.metal bends, wets and lights those, and what is round them. The programs
+// of the next one are made while its message is being typed; one that isn't ready waits for the next
+// send. Nothing is held, and no frame drawn, outside of one.
+//
+// Not there: with Reduce Motion, in a split, on a Canvas tile, in the snow week (the snowball is the
+// send then: christmas.odin), and on Linux and Windows, which have no such pass yet.
+// surprise_worlds.odin: the ten. DIRI_SURPRISE=cloud (or any, or all of them in turn: all) makes every send one.
+// ═════════════════════════════════════════════════════════════════════════════
+
+Sur_Kind :: enum u8 { Flood, Zero, Snow, Cloud, Balloon, Meadow, Falls, Seeds, Leaves, Lantern }
+
+SUR_SETTING := [Locale][2]string{
+	.EN = {"Send surprises", "Now and then a message goes another way"},
+	.ES = {"Sorpresas al enviar", "De vez en cuando, un mensaje sale de otra forma"},
+	.ZH = {"发送小惊喜", "偶尔会有一条消息以别的方式发出"},
+	.JA = {"送信のサプライズ", "ときどき、メッセージが違う方法で飛んでいきます"},
+	.KO = {"보내기 깜짝 효과", "가끔 메시지가 다른 방식으로 날아갑니다"},
+}
+
+SUR_GAP_MIN :: 6 // plain sends between two
+SUR_GAP_MAX :: 18
+SUR_WORDS_MAX :: 400 // bytes: a longer message goes as always
+
+// Seconds. The message leaves its place at `lead`; the rest count from there: it is where it belongs at
+// `hit` and has settled by `done`; what came begins to leave at `out` and is gone at `end`.
+Sur_Times :: struct { lead, hit, done, out, end: f32 }
+SUR_TIMES := [Sur_Kind]Sur_Times{
+	.Flood   = {0.50, 0.66, 1.40, 2.20, 2.90},
+	.Zero    = {0.40, 1.08, 1.80, 2.20, 2.80},
+	.Snow    = {0.45, 0.60, 1.90, 1.90, 2.60},
+	.Cloud   = {0.55, 1.10, 2.10, 2.10, 2.90},
+	.Balloon = {0.45, 1.15, 2.50, 2.60, 3.20},
+	.Meadow  = {0.50, 1.50, 1.75, 1.85, 2.55},
+	.Falls   = {0.45, 1.18, 1.75, 2.00, 2.70},
+	.Seeds   = {0.50, 1.55, 2.00, 2.10, 2.80},
+	.Leaves  = {0.50, 1.42, 1.85, 2.55, 3.20},
+	.Lantern = {0.40, 1.50, 2.50, 2.85, 3.45},
+}
+
+// Matches PROGS in surprise_bridge.m.
+Sur_Prog :: enum i32 {
+	Card, Spots, Low,
+	Flood_Tank, Flood_Card, Flood_Bub, Flood_Jet,
+	Zero_Blob, Zero_Drop,
+	Snow_Bank, Snow_Ball, Snow_Clump,
+	Cloud_Sky,
+	Foil_Skin, Cord,
+	Grass, Sheet,
+	Falls_Water, Falls_Card, Spray,
+	Stem, Seed, Core, Plate, Word,
+	Leaf, Leaf_Note, Leaf_Press,
+	Lamp, Lamp_Box, Lamp_Halo, Lamp_Note,
+}
+
+@(rodata)
+SUR_PROGS := [Sur_Kind][]Sur_Prog{
+	.Flood   = {.Card, .Spots, .Flood_Tank, .Flood_Card, .Flood_Bub, .Flood_Jet},
+	.Zero    = {.Card, .Spots, .Zero_Blob, .Zero_Drop},
+	.Snow    = {.Card, .Spots, .Snow_Bank, .Snow_Ball, .Snow_Clump},
+	.Cloud   = {.Card, .Low, .Cloud_Sky},
+	.Balloon = {.Card, .Foil_Skin, .Cord},
+	.Meadow  = {.Card, .Spots, .Grass, .Sheet},
+	.Falls   = {.Card, .Falls_Water, .Falls_Card, .Spray},
+	.Seeds   = {.Card, .Stem, .Seed, .Core, .Plate, .Word},
+	.Leaves  = {.Card, .Spots, .Leaf, .Leaf_Note, .Leaf_Press},
+	.Lantern = {.Card, .Spots, .Lamp, .Lamp_Box, .Lamp_Halo, .Lamp_Note},
+}
+
+// Matches U in surprise.metal.
+Sur_Common :: struct {
+	box_rect, box, mail, mail_rect, sheet, ground, fill: [4]f32,
+	res, eye:                                            [2]f32,
+	dpr, time, day, veil:                                f32,
+	sheet_r, box_r, mail_r, top:                         f32,
+	hit:                                                 [10][4]f32,
+	wl:                                                  [132]f32,
+	_:                                                   [4]f32,
+}
+#assert(size_of(Sur_Common) == 216 * 4)
+
+// Matches DiriSurDraw in surprise_bridge.h.
+Sur_Draw :: struct {
+	prog:                            Sur_Prog,
+	layer, verts, strip:             i32,
+	first, count, low, _pad:         i32,
+	k:                               [8][4]f32,
+}
+#assert(size_of(Sur_Draw) == 160)
+
+// Matches DiriSurFrame.
+Sur_Frame :: struct {
+	back, box0, box1, note0, words0, note1: i32,
+	box_rect, note_rect:                    [4]f32,
+	common:                                 Sur_Common,
+	draws:                                  [^]Sur_Draw,
+	inst:                                   [^]f32,
+	draw_n, inst_n:                         i32,
+}
+
+when ODIN_OS == .Darwin {
+	foreign import surprise_lib { PLATFORM_LIB }
+	@(default_calling_convention = "c")
+	foreign surprise_lib {
+		diri_os_surprise_prepare :: proc(progs: [^]Sur_Prog, n: i32) ---
+		diri_os_surprise_ready   :: proc() -> bool ---
+		diri_os_surprise_frame   :: proc(f: ^Sur_Frame) ---
+		diri_os_surprise_bytes   :: proc() -> i32 ---
+	}
+} else {
+	diri_os_surprise_prepare :: proc(progs: [^]Sur_Prog, n: i32) {}
+	diri_os_surprise_ready :: proc() -> bool { return false }
+	diri_os_surprise_frame :: proc(f: ^Sur_Frame) {}
+	diri_os_surprise_bytes :: proc() -> i32 { return 0 }
+}
+
+SUR_HERE :: ODIN_OS == .Darwin
+
+Surprise :: struct {
+	off:     bool, // Settings › Appearance
+	seen:    u16,  // which have been, since all ten last had (kept: state_store.odin)
+	wait:    int,  // plain sends until the next; 0: the next send
+	rolled:  bool,
+	next:    Sur_Kind,
+	primed:  bool, // its programs are being made, or are there
+	always:  bool, // DIRI_SURPRISE
+	fixed:   bool, // … and always this one
+	seed:    u32,
+
+	on:      bool,
+	kind:    Sur_Kind,
+	t:       f32,
+	clock:   f32, // what the water and the wind go by
+	tid_buf: [96]u8,
+	tid_len: int,
+	sent:    bool, // the message has left
+
+	// This frame's, as it is drawn.
+	got:     bool, // the composer was
+	frame:   Sur_Frame,
+	from:    [2]f32, // the middle of the words, where they were written
+	note:    Rect,   // the bubble, where it belongs
+	glyphs:  bool,   // Seeds: the words are cut up
+	draws:   [dynamic]Sur_Draw,
+	inst:    [dynamic]f32,
+
+	using w: Sur_World,
+}
+
+g_sur: Surprise
+
+// ── When ─────────────────────────────────────────────────────────────────────
+
+sur_rand :: proc() -> f32 { // 0 ..< 1
+	if g_sur.seed == 0 do g_sur.seed = u32(now_unix_ms()) | 1
+	x := g_sur.seed
+	x ~= x << 13
+	x ~= x >> 17
+	x ~= x << 5
+	g_sur.seed = x
+	return f32(x >> 8) / f32(1 << 24)
+}
+
+// Which one next, of those that haven't been; all ten: they begin again, but not with the last one.
+sur_pick :: proc(seen: u16, last: Sur_Kind, r: f32) -> (k: Sur_Kind, left: u16) {
+	all := u16(1) << len(Sur_Kind) - 1
+	left = seen & all
+	free := all &~ left
+	if free == 0 {
+		left = 0
+		free = all &~ (u16(1) << u8(last))
+	}
+	n := 0
+	for i in 0 ..< len(Sur_Kind) do if free & (u16(1) << u8(i)) != 0 do n += 1
+	at := min(int(r * f32(n)), n - 1)
+	for i in 0 ..< len(Sur_Kind) do if free & (u16(1) << u8(i)) != 0 {
+		if at == 0 do return Sur_Kind(i), left
+		at -= 1
+	}
+	return
+}
+
+sur_roll :: proc() {
+	g_sur.rolled = true
+	if !g_sur.fixed do g_sur.next, g_sur.seen = sur_pick(g_sur.seen, g_sur.kind, sur_rand())
+	g_sur.wait = g_sur.always ? 0 : SUR_GAP_MIN + int(sur_rand() * f32(SUR_GAP_MAX - SUR_GAP_MIN + 1))
+}
+
+sur_env :: proc(v: string) { // app_init: DIRI_SURPRISE
+	if len(v) == 0 do return
+	g_sur.always = true
+	for name, k in SUR_NAMES do if v == name do g_sur.next, g_sur.fixed = k, true
+}
+@(rodata)
+SUR_NAMES := [Sur_Kind]string{
+	.Flood = "flood", .Zero = "zero", .Snow = "snow", .Cloud = "cloud", .Balloon = "balloon",
+	.Meadow = "meadow", .Falls = "falls", .Seeds = "seeds", .Leaves = "leaves", .Lantern = "lantern",
+}
+
+@(private = "file")
+sur_wanted :: proc() -> bool {
+	return SUR_HERE && !g_sur.off && !g_marks_still && !xm_throws()
+}
+
+// While a message is being typed: the next send's programs. `len`: how much is in the box.
+@(private = "file")
+sur_prime :: proc(typed: int) {
+	if g_sur.on || !sur_wanted() do return
+	if !g_sur.rolled do sur_roll()
+	if g_sur.wait > 0 || g_sur.primed || typed == 0 do return
+	g_sur.primed = true
+	list := SUR_PROGS[g_sur.next]
+	diri_os_surprise_prepare(raw_data(list), i32(len(list)))
+}
+
+// A message is on its way from the composer to `br` (home_send.odin). True: this one goes another way.
+sur_begin :: proc(tid, text: string, plain: bool, br, view: Rect) -> bool {
+	if g_sur.on || !sur_wanted() do return false
+	if !g_sur.rolled do sur_roll()
+	if g_sur.wait > 0 {
+		g_sur.wait -= 1
+		return false
+	}
+	if !plain || len(text) > SUR_WORDS_MAX || br.h > view.h * 0.5 || br.y < view.y - 1 || br.y + br.h > view.y + view.h + 60 do return false
+	if !g_sur.got || g_sur.frame.common.box.z < 380 || glass_enabled() || !g_sur.primed || !diri_os_surprise_ready() do return false
+	g_sur.on, g_sur.sent, g_sur.kind = true, false, g_sur.next
+	g_sur.t, g_sur.clock = 0, 20 + sur_rand() * 60
+	g_sur.tid_len = min(len(tid), len(g_sur.tid_buf))
+	copy(g_sur.tid_buf[:g_sur.tid_len], tid)
+	g_sur.seen |= u16(1) << u8(g_sur.kind)
+	if !g_sur.always do persist_prefs_to_daemon(&g_app)
+	sur_world_clear()
+	return true
+}
+
+sur_end :: proc() {
+	if g_sur.on {
+		g_sur.on = false
+		sur_roll()
+	}
+	sur_drop()
+}
+
+// Its programs and pictures go, and with them the particles.
+@(private = "file")
+sur_drop :: proc() {
+	if g_sur.primed do diri_os_surprise_frame(nil)
+	g_sur.primed = false
+	delete(g_sur.draws)
+	delete(g_sur.inst)
+	g_sur.draws, g_sur.inst = nil, nil
+	sur_world_clear()
+}
+
+sur_set_off :: proc(off: bool) {
+	g_sur.off = off
+	if off do sur_end()
+}
+
+sur_dur_of :: proc(k: Sur_Kind) -> f32 { return SUR_TIMES[k].lead + SUR_TIMES[k].end }
+sur_dur :: proc() -> f32 { return sur_dur_of(g_sur.kind) }
+sur_age :: proc() -> f32 { return g_sur.t - SUR_TIMES[g_sur.kind].lead }
+
+// ── The frame ────────────────────────────────────────────────────────────────
+
+sur_frame_begin :: proc() {
+	g_sur.got = false
+	g_sur.frame.note0, g_sur.frame.note1 = 0, 0
+}
+
+// Between the conversation and what stands over it: the ground goes in here.
+sur_mark_back :: proc(dl: ^Draw_List) { g_sur.frame.back = dl.count }
+
+// While the words are still leaving, the box doesn't ask for the next ones.
+sur_placeholder :: proc(ph: string) -> string {
+	return g_sur.on && sur_age() < 0.30 ? "" : ph
+}
+
+// The composer's quads lie between these two. `r`: all of it; `box`: the box.
+sur_box_lo :: proc(dl: ^Draw_List) { g_sur.frame.box0 = dl.count }
+sur_box_hi :: proc(dl: ^Draw_List, r, box: Rect, typed: int) {
+	sur_prime(typed)
+	f := &g_sur.frame
+	f.box1 = dl.count
+	g_sur.got = f.box1 > f.box0
+	px := max(diri_os_pixel_scale(), 1)
+	x, y := math.floor((r.x - 26) * px) / px, math.floor((min(r.y, box.y) - 26) * px) / px
+	f.box_rect = {x, y, math.ceil((r.x + r.w + 26 - x) * px) / px, math.ceil((max(r.y + r.h, box.y + box.h) + 26 - y) * px) / px}
+	f.common.box_rect = f.box_rect
+	f.common.box = {box.x, box.y, box.w, box.h}
+}
+
+// The message's, drawn where it belongs. `lo`: its bubble's first quad, `words`: its words' first.
+sur_note :: proc(dl: ^Draw_List, lo, words: i32, br: Rect, from: [2]f32, tx, ty, lh: f32, radius: f32) {
+	f := &g_sur.frame
+	f.note0, f.words0, f.note1 = lo, words, dl.count
+	px := max(diri_os_pixel_scale(), 1)
+	x, y := math.floor((br.x - 8) * px) / px, math.floor((br.y - 8) * px) / px
+	f.note_rect = {x, y, math.ceil((br.x + br.w + 8 - x) * px) / px, math.ceil((br.y + br.h + 8 - y) * px) / px}
+	f.common.mail_rect = f.note_rect
+	f.common.mail = {br.x, br.y, br.w, br.h}
+	f.common.mail_r = radius
+	g_sur.note = br
+	g_sur.from = from
+	if g_sur.kind == .Seeds && !g_sur.glyphs {
+		g_sur.glyphs = true
+		sur_cut_words(dl.quads[words:dl.count], br, tx, ty, lh)
+	}
+}
+
+// How much of the bubble is there round the words, as they leave.
+sur_bubble_a :: proc() -> f32 { return g_sur.kind == .Seeds ? 1 : sur_smooth(sur_age() / 0.22) }
+
+// After everything it may touch. `typed`: what the box says now matters only while it is empty.
+sur_draw :: proc(dl: ^Draw_List, th: ^Theme, tid: string, width, height: f32, sheet, view: Rect, dt: f32) -> bool {
+	if !g_sur.on do return false
+	f := &g_sur.frame
+	f.draw_n = 0
+	if !g_sur.got || f.note1 <= f.note0 || tid != string(g_sur.tid_buf[:g_sur.tid_len]) || g_sur.t >= sur_dur() || !sur_wanted() {
+		sur_end() // over, or the chat isn't the one on screen any more
+		return true
+	}
+	h := min(dt, 0.05)
+	c := &f.common
+	c.res = {width, height}
+	c.eye = {c.box.x + c.box.z * 0.5, c.box.y + c.box.w * 0.5}
+	c.dpr = max(diri_os_pixel_scale(), 1)
+	c.sheet = {sheet.x, sheet.y, sheet.w, sheet.h}
+	c.sheet_r = skin_sheet_radius(th)
+	c.box_r = skin_input_radius(th, COMPOSER_RADIUS)
+	c.top = view.y
+	g := composer_blur_bg_rgb(th)
+	c.ground = {g[0], g[1], g[2], 1}
+	fill := composer_box_fill(th, true)
+	c.fill = {fill[0], fill[1], fill[2], 1}
+	lum := g[0] * 0.3 + g[1] * 0.59 + g[2] * 0.11
+	c.day = lum > 0.5 ? 1 : 0
+	tm := SUR_TIMES[g_sur.kind]
+	age := sur_age()
+	c.veil = sur_smooth(g_sur.t / (tm.lead * 0.8)) * (1 - sur_smooth(sur_part(age, tm.out, tm.end - 0.03)))
+
+	clear(&g_sur.draws)
+	clear(&g_sur.inst)
+	sur_world_frame(h)
+	c.time = g_sur.clock
+	f.draws, f.draw_n = raw_data(g_sur.draws), i32(len(g_sur.draws))
+	f.inst, f.inst_n = raw_data(g_sur.inst), i32(len(g_sur.inst))
+	g_sur.t += h
+	g_sur.clock += h
+	return true
+}
+
+// On every way out of the frame: the GPU's side gets what was built, or nothing to draw.
+sur_frame_end :: proc() {
+	if !g_sur.on do return
+	if !g_sur.got || g_sur.frame.note1 <= g_sur.frame.note0 || g_sur.frame.draw_n == 0 {
+		sur_end()
+		return
+	}
+	diri_os_surprise_frame(&g_sur.frame)
+}
+
+// ── Building draws ───────────────────────────────────────────────────────────
+
+sur_smooth :: proc(x: f32) -> f32 {
+	v := clamp(x, 0, 1)
+	return v * v * (3 - 2 * v)
+}
+sur_part :: proc(t, a, b: f32) -> f32 { return clamp((t - a) / (b - a), 0, 1) }
+sur_lerp :: proc(a, b, t: f32) -> f32 { return a + (b - a) * t }
+sur_both :: proc(t: f32) -> f32 { return t < 0.5 ? 4 * t * t * t : 1 - math.pow(2 - 2 * t, 3) / 2 }
+sur_damp :: proc(a, b, tau, dt: f32) -> f32 { return b + (a - b) * math.exp(-dt / tau) }
+sur_between :: proc(a, b: f32) -> f32 { return a + (b - a) * sur_rand() }
+
+// One draw. `count`: instances already put into g_sur.inst, from `first` on.
+sur_put :: proc(p: Sur_Prog, layer: i32, k: [8][4]f32 = {}, verts: i32 = 4, strip := true, first := 0, count := 1, low: i32 = 0) {
+	append(&g_sur.draws, Sur_Draw{prog = p, layer = layer, verts = verts, strip = strip ? 1 : 0, first = i32(first), count = i32(count), low = low, k = k})
+}
+
+// The composer (note: the message) moved by `at`, turned, scaled; k2 for programs that take more.
+sur_card :: proc(p: Sur_Prog, note: bool, at: [3]f32 = {}, turn: [3]f32 = {}, scale: f32 = 1, k2: [4]f32 = {1, -1e6, 0, 0}) {
+	sur_put(p, 1, {0 = {at.x, at.y, at.z, scale}, 1 = {turn.x, turn.y, turn.z, note ? 1 : 0}, 2 = k2})
+}
+
+sur_spot :: proc(x, y, z, r: f32, c: [4]f32) { append(&g_sur.inst, x, y, z, r, c[0], c[1], c[2], c[3]) }
+sur_spots_end :: proc(first: int, body: f32, p := Sur_Prog.Spots, layer: i32 = 1) {
+	if n := (len(g_sur.inst) - first) / 8; n > 0 do sur_put(p, layer, {0 = {body, 0, 0, 0}}, first = first, count = n)
+}
