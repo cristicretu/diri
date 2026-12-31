@@ -222,6 +222,7 @@ split_compute_pane_layout :: proc(sp: ^Split_Tab, vis: ^Split_Visual_State, shee
 		pr := Rect{f.sp[0].value + g * 0.5 * s, f.sp[1].value + g * 0.5 * s, max(0, f.sp[2].value - g), max(0, f.sp[3].value - g)}
 		if !f.moving && g == 0 do pr = {math.round(pr.x), math.round(pr.y), math.round(pr.w), math.round(pr.h)}
 		split_pane_place(vis, pi, pr, f.body_w, hdr_h, split_pane_comp_h(sp, vis, pi, comp_h))
+		if pi != sp.focused do vis.pane_vp_rects[pi].h = max(0, vis.pane_vp_rects[pi].h - vis.pane_rest_pad[pi])
 	}
 	for &f, i in vis.frames do if f.key != 0 && !used[i] && !(h.on && f.key == h.key) do split_frame_drop(&f)
 
@@ -659,7 +660,7 @@ split_title_right :: proc(vis: ^Split_Visual_State, sp: ^Split_Tab, pr, sheet, c
 	return toolbar_pane_right(pr, sheet, corner) - (split_is_big(sp, vis) ? 40 : 0)
 }
 
-// The right end of pane `pi`'s title: ✕ while the pointer is on the title, and the map while it is big.
+// The right end of pane `pi`'s title: ✕, and the map while it is big.
 split_draw_title_end :: proc(dl: ^Draw_List, app: ^App_State, si, pi: int, sheet: Rect, hdr_h: f32, th: ^Theme, mx, my: f32, blocked: bool) {
 	vis, sp := &app.split_vis, &app.splits[si]
 	pr := vis.pane_rects[pi]
@@ -670,7 +671,6 @@ split_draw_title_end :: proc(dl: ^Draw_List, app: ^App_State, si, pi: int, sheet
 			tip_hov(true, m, ai >= 0 && ai < app.agent_count ? agent_title(&app.agents[ai], app.locale) : tr(app.locale, .Split_New_Session), "", hit)
 		}
 	}
-	if !rect_contains(Rect{pr.x, pr.y, pr.w, hdr_h}, mx, my) do return
 	r := toolbar_pane_close(pr, sheet, vis.corner_r)
 	hov := rect_contains(r, mx, my)
 	br := rect_inset(r, 2.0)

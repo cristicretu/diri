@@ -60,6 +60,8 @@ chat_draw_stream :: proc(
 	g_media = media_chat(live, v.vp, v.zoom) // media_paths.odin
 	turn_pages_pick(live.id) // turn_pages.odin: each chat has its own
 	blocked := blocked || !focused
+	g_words_rest = !focused // words_md.odin
+	defer g_words_rest = false
 	chat_y0 := scroll_shown(v.scroll)
 	find_room_val := chat_find_room(live, v.scroll, v.sel) // chat_find.odin
 	base_y := v.vp.y + chat_stream_top(v.split) + find_room_val - chat_y0
@@ -219,7 +221,7 @@ chat_draw_stream :: proc(
 			if bh > 0 && !carried {
 				user_bubble_draw_content(dl, br, m.text, u_disp, m.attachments[:], ZOOM_KEY_CHAT | v.zoom << 40 | u64(mi) << 8, tx, br.y + 9, u_wrap, v.sm.body_pt, lh, u_fold, th, v.wi, v.sel, focused ? mi : -1, blocked ? -1e6 : mx, blocked ? -1e6 : my)
 			}
-			if focused && bh > 0 && m.mention.direct do fam_bubble_name(dl, app, m, br, v.col_x, th, mx, my, blocked) // family.odin
+			if bh > 0 && m.mention.direct do fam_bubble_name(dl, app, m, br, v.col_x, th, mx, my, blocked, focused) // family.odin
 			if hand != nil && !carried do phone_hand_note(app, hand, live.id, hand_q0, br, USER_BUBBLE_R, v.draw_vp)
 			cy += bh + USER_TURN_GAP
 			if focused do msg_actions_user_row(dl, app, live, mi, br, th, mx, my, blocked)

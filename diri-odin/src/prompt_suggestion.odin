@@ -31,9 +31,15 @@ prompt_suggestion_receive :: proc(c: ^Daemon_Client, obj: json.Object) -> bool {
 	return true
 }
 
-prompt_suggestion_visible :: proc(app: ^App_State, th: ^Store_Thread) -> bool {
+// The chat has one, and nothing in the chat itself is in its way. `provider`: its composer's.
+prompt_suggestion_stands :: proc(th: ^Store_Thread, provider: Agent_Provider) -> bool {
 	if th == nil || len(th.suggestion) == 0 || th.running || len(th.queued) > 0 || len(th.last_error) > 0 do return false
-	if p, answered := th.last_provider.?; answered && p != model_current(app).provider do return false
+	p, answered := th.last_provider.?
+	return !answered || p == provider
+}
+
+prompt_suggestion_visible :: proc(app: ^App_State, th: ^Store_Thread) -> bool {
+	if !prompt_suggestion_stands(th, model_current(app).provider) do return false
 	if app.composer_field.len != 0 || app.composer_field.marked_len != 0 || len(app.composer_attachments) != 0 do return false
 	if g_cq.n > 0 || app.mention_popup.open || g_msg_act.edit_mi >= 0 || app.beh.overlay_count != 0 do return false
 	_, answering := ask_ui_placeholder(app)
@@ -65,6 +71,13 @@ prompt_suggestion_clear_for :: proc(st: ^Store_State, provider: Agent_Provider) 
 		delete(th.suggestion)
 		th.suggestion = ""
 	}
+}
+
+// In a composer that is drawn already, whose words are in `r`.
+prompt_suggestion_draw_over :: proc(dl: ^Draw_List, r: Rect, text: string, th: ^Theme) {
+	tok := glass_overlay_begin(dl, 0)
+	prompt_suggestion_draw(dl, r, text, th)
+	glass_overlay_end(dl, tok)
 }
 
 prompt_suggestion_draw :: proc(dl: ^Draw_List, r: Rect, text: string, th: ^Theme) {

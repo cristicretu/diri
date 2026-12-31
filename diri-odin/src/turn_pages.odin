@@ -345,7 +345,7 @@ turn_pages_line_seen :: proc(tid: string) -> bool {
 // Whose reply it is, "" when no chat has pages.
 turn_pages_owner :: proc() -> string {return g.bound ? string(g.tid[:g.tid_len]) : ""}
 
-// The chat with the focus: the pointer and the approval card are its own.
+// The chat with the focus: the pointer is its own.
 @(private = "file")
 tp_focused :: proc(app: ^App_State, tid: string) -> bool {
 	live := app_active_store_thread(app)
@@ -398,7 +398,7 @@ tp_phase_of :: proc(app: ^App_State, live: ^Store_Thread) -> Tp_Phase {
 	}
 	if !last.from_user && group_live_idx(live) != n - 1 do return .Off
 	if !last.from_user && !turn_pages_folds(last) do return .Off
-	if tp_focused(app, live.id) do if _, a := approval_ui_pending(app); a != nil do return .Waiting
+	if approval_ui_next(live) != nil do return .Waiting // approvals_ui.odin
 	if pending_ask_active(&live.pending_ask) do return .Waiting
 	if i, _ := events_find_active_approval_for_thread(app.client.state.pending_approvals[:], live.id); i >= 0 do return .Waiting
 	if until, _ := turn_retry_at(live.id); until > 0 do return .Lost

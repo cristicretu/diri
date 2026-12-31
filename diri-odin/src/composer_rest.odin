@@ -172,13 +172,18 @@ rest_fill :: proc(p: ^Rest_Parts, d: ^Thread_Draft) -> (text: string, cursor: in
 // Between the two layouts of a frame, once the widths are known.
 composer_rest_heights :: proc(app: ^App_State, sp: ^Split_Tab, vis: ^Split_Visual_State) {
 	for pi in 0 ..< MAX_SPLIT_PANES {
-		vis.pane_rest_h[pi] = 0
+		vis.pane_rest_h[pi], vis.pane_rest_pad[pi] = 0, 0
 		if pi >= sp.pane_count || pi == sp.focused || !vis.pane_on[pi] || vis.pane_folded[pi] do continue
 		ai := sp.panes[pi]
 		if ai < 0 || ai >= app.agent_count || row_kind(&app.agents[ai]) != .Chat do continue
 		f, atts := rest_begin(app, pi, td_key_agent(app, ai))
 		vis.pane_rest_h[pi] = composer_desired_height(f, vis.pane_comp_rects[pi].w, false, len(atts), atts)
 		rest_end(pi)
+		live := app_store_thread_for_agent(app, ai)
+		pr, comp := vis.pane_rects[pi], vis.pane_comp_rects[pi]
+		room := pr.y + pr.h - vis.pane_rest_h[pi] - 16 - 10 - vis.pane_vp_rects[pi].y // split_pane_place
+		pad, _ := split_rest_cards(nil, app, pi, ai, live, comp, room, nil, 0) // split_rest.odin
+		vis.pane_rest_pad[pi] = pad + gemini_banner(live, comp, 0, app.locale).pad
 	}
 }
 
@@ -203,11 +208,22 @@ composer_rest_draw :: proc(dl: ^Draw_List, app: ^App_State, pi, ai: int, live: ^
 	defer rest_end(pi)
 	spec := model_spec_by_id(live != nil ? live.model_id : "")
 	busy := live != nil && (live.running || thread_enter_waits(live, spec, false))
-	rest_box_draw(dl, app, f, atts, live, spec, rest_chip(app, ai, spec), tr(app.locale, busy ? .Followup_Placeholder : .Reply_Placeholder), busy, r, solid_over_blur, th)
+	hint := tr(app.locale, busy ? .Followup_Placeholder : .Reply_Placeholder)
+	waits := false
+	if live != nil { // what ask_ui_placeholder says once the pane has the focus
+		_, q := ask_rest(live)
+		ap := approval_ui_next(live)
+		if ap != nil do hint = APPR_PLACEHOLDER
+		else if q != nil && q.provider != "acp" do hint = tr(app.locale, .Ask_Own_Answer)
+		waits = ap != nil || q != nil
+	}
+	suggests := !waits && !busy && prompt_suggestion_stands(live, spec.provider) && rest_empty(f, atts) && g_cq.n == 0
+	input_r := rest_box_draw(dl, app, f, atts, live, spec, rest_chip(app, ai, spec), suggests ? "" : hint, busy, r, solid_over_blur, th)
+	if suggests do prompt_suggestion_draw_over(dl, input_r, live.suggestion, th)
 }
 
 // The box and the row under it. Between rest_begin and rest_end. `live`: nil for a new session (split_panes.odin).
-rest_box_draw :: proc(dl: ^Draw_List, app: ^App_State, f: ^Text_Field, atts: []string, live: ^Store_Thread, spec: Model_Spec, chip: Model_Chip, hint: string, busy: bool, r: Rect, solid_over_blur: bool, th: ^Theme) {
+rest_box_draw :: proc(dl: ^Draw_List, app: ^App_State, f: ^Text_Field, atts: []string, live: ^Store_Thread, spec: Model_Spec, chip: Model_Chip, hint: string, busy: bool, r: Rect, solid_over_blur: bool, th: ^Theme) -> (input_r: Rect) {
 	edit_field, edit_r := g_edit.hit_field, g_edit.hit_r
 	footer, meter, armed := g_composer_footer, g_ctx_meter, g_sched_ui.armed
 	perm_r, perm_flying, perm_open := g_perm_ui.ctrl_r, g_perm_ui.flying, g_perm_ui.menu_open
@@ -223,7 +239,8 @@ rest_box_draw :: proc(dl: ^Draw_List, app: ^App_State, f: ^Text_Field, atts: []s
 
 	empty := rest_empty(f, atts)
 	hit: Composer_Voice_Hit
-	_, attach_r, mode_r, _ := draw_ff_input_message(
+	attach_r, mode_r: Rect
+	input_r, attach_r, mode_r, _ = draw_ff_input_message(
 		dl, r, f, hint, model_trigger_label(spec, live), spec.logo_id,
 		busy || (empty && group_any_typing(app, live)), false, false, 1, th, app.size_tier, -1e6, -1e6, true, nil,
 		atts, nil, &app.voice, &hit, solid_over_blur, chip,
@@ -249,4 +266,5 @@ rest_box_draw :: proc(dl: ^Draw_List, app: ^App_State, f: ^Text_Field, atts: []s
 	bare_th := blades_panel_theme(&row_th)
 	draw_context_meter(dl, out.meter, live, &bare_th, -1e6, -1e6, true)
 	perm_ui_draw_control(dl, app, out.perm, out.perm_mode == .Icon, live, spec.provider, &row_th, -1e6, -1e6, true)
+	return
 }
