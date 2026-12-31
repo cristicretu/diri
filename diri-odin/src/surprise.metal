@@ -26,6 +26,9 @@ struct U {
     float top;        // the header's lower edge
     float4 hit[10];   // where something touched: x, y, age, strength
     float wl[132];    // heights across the sheet (Flood) or the box (Snow)
+    float paper;      // 0 light words on dark boxes, 1 dark words on light ones, whatever the sheet is
+    float bare;       // the row under the box is only words, not buttons of its own
+    float2 pad;
 };
 struct D { float4 k[8]; };
 
@@ -128,7 +131,11 @@ VS(card_vs) {
     return o;
 }
 static float4 paint(constant U &u, constant D &d, texture2d<float> b, texture2d<float> n, float2 p) { return d.k[1].w > 0.5 ? at_note(u, n, p) : at_box(u, b, p); }
-FS(card_fs) { return inside(u, in, paint(u, d, box_t, note_t, in.p) * d.k[2].x * step(d.k[2].y, in.p.y)); } // k2: how much, from where down
+FS(card_fs) { // k2: how much, from where down, how white what stands under the box is (its dark ink is lost on leaves)
+    float4 c = paint(u, d, box_t, note_t, in.p);
+    c.rgb = mix(c.rgb, float3(c.a), d.k[2].z * u.day * u.bare * step(u.box.y + u.box.w + 1.0, in.p.y) * smoothstep(0.15, 0.45, c.a));
+    return inside(u, in, c * d.k[2].x * step(d.k[2].y, in.p.y));
+}
 
 // Soft round spots. a: place, radius; b: colour. k0.x: 0 light, 1 mist
 VS(spots_vs) {
@@ -241,6 +248,7 @@ static float3 wetlight(constant U &u, float3 N, float3 r, float3 e, float z, flo
     float ca = pow(1.0 - abs(vn(p * 0.022 + N.xy * 2.0 + u.time * 0.25) * 2.0 - 1.0), 5.0);
     float3 night = float3(0.010, 0.030, 0.042) * (0.6 + z) + float3(0.05, 0.26, 0.34) * pow(max(N.y, 0.0), 1.6) * sl * 0.95 + float3(0.02, 0.09, 0.13) * pow(1.0 - N.z, 1.5) + float3(0.10, 0.34, 0.40) * ca * 0.20 * smoothstep(-0.3, 0.7, N.y);
     float3 day = float3(0.80, 0.93, 0.96) - float3(0.42, 0.24, 0.18) * pow(1.0 - N.z, 1.3) + float3(0.16, 0.10, 0.08) * ca * smoothstep(-0.3, 0.7, N.y);
+    night += max(u.ground.rgb - 0.12, 0.0) * 0.62 * (0.55 + 0.45 * z); // a coloured sheet shows through
     float3 depth = pick(u, night, day * 0.96);
     return depth * (1.0 - a * mix(0.82, 1.0, u.day)) + e * (fr * 1.25 + 0.05) * mix(1.0, 0.5, u.day) + float3(1.0) * pow(max(dot(r, normalize(float3(-0.45, -0.75, 0.55))), 0.0), 240.0) * 1.6
         + float3(0.55, 0.80, 0.9) * pow(max(dot(r, normalize(float3(0.6, 0.65, 0.35))), 0.0), 40.0) * 0.32 + float3(0.45, 0.75, 0.85) * smoothstep(0.0, -2.6, dd) * smoothstep(-6.0, -2.6, dd) * 0.22;
@@ -288,7 +296,7 @@ FS(zero_blob) {
     N = normalize(N + float3(wv * 0.42 * min(-dd / 20.0, 1.0), 0));
     float in_ = smoothstep(0.8, -0.8, dd);
     // Light from inside bends on its way out: what is seen lies further in, and a little apart for each colour
-    float2 off = (g * pow(sl, 2.4) * -R * 0.85 + wv * 7.0) * u.veil, D2 = N.xy * N.xy * sign(N.xy) * 1.2 * u.veil, q = zlocal(u, d, p) + u.eye + off;
+    float2 off = (g * pow(sl, 2.4) * -R * mix(0.85, 0.35, u.day) + wv * 7.0) * u.veil, D2 = N.xy * N.xy * sign(N.xy) * 1.2 * u.veil, q = zlocal(u, d, p) + u.eye + off;
     float4 n0 = at_box(u, box_t, q), n1 = at_box(u, box_t, q + D2), n2 = at_box(u, box_t, q - D2);
     float3 col = float3(n1.r, n0.g, n2.b);
     float row = 1.0 - smoothstep(1.0, 4.0, q.y - u.box.y - u.box.w) * d.k[2].w; // so far down it bends too much to be read
@@ -432,7 +440,7 @@ FS(cloud_sky) {
             float3 e = q - float3(u.hit[k].xy, -26.0);
             c += float3(1.0, 0.80, 0.56) * u.hit[k].w * exp(-u.hit[k].z * 3.4) * smoothstep(0.0, 0.035, u.hit[k].z) * exp(-length(e * float3(0.8, 1.0, 0.8)) / 46.0) * mix(0.78, 0.3, u.day) * (1.2 - dn * 0.6);
         }
-        c *= 1.0 - mix(0.55, 0.25, u.day) * exp(-max(plate(q.xy, float4(u.box.x, u.box.y, u.box.z, u.box.w + 34.0), 18.0), 0.0) / 22.0) * smoothstep(-330.0, -20.0, z) * step(z, 0.0); // the box's shadow
+        c *= 1.0 - mix(0.55, 0.12, u.day) * exp(-max(plate(q.xy, float4(u.box.x, u.box.y, u.box.z, u.box.w + 34.0), 18.0), 0.0) / 22.0) * smoothstep(-330.0, -20.0, z) * step(z, 0.0); // the box's shadow
         float a = 1.0 - exp(-dn * ds * (front ? 0.017 : 0.050));
         col += T * a * min(c, 1.0);
         T *= 1.0 - a;
@@ -486,12 +494,12 @@ FS(foil_skin) {
     float hz = r.y * 0.5 + 0.5;
     float3 room = mix(float3(0.30, 0.33, 0.40), float3(0.035, 0.037, 0.045), smoothstep(0.0, 0.42, hz));
     room = mix(room, float3(0.17, 0.155, 0.15), smoothstep(0.56, 1.0, hz));
-    room = mix(room, 0.52 + room * 1.25, u.day);
+    room = mix(room, 0.52 + room * 1.25, u.paper);
     float3 metal = room * 1.15 + e * float3(1.0, 1.0, 1.03) * fr * 1.15 + float3(0.62, 0.67, 0.78) * pow(max(dot(r, normalize(float3(0.3, 0.8, 0.35))), 0.0), 5.0) * 0.30 + pow(max(dot(r, normalize(float3(-0.5, -0.62, 0.6))), 0.0), 160.0) * 1.3;
     metal *= smoothstep(0.5, -3.5, f.x) * 0.7 + 0.3;
     float near = old > 0.5 ? note_t.sample(smp, (at - u.mail_rect.xy) / u.mail_rect.zw, level(0.0)).a * smoothstep(0.02, 0.10, word_t.sample(smp, (at - u.mail_rect.xy) / u.mail_rect.zw, level(3.2)).a)
                           : smoothstep(0.03, 0.12, distance(box_t.sample(smp, (at - u.box_rect.xy) / u.box_rect.zw, level(3.2)).rgb, u.fill.rgb));
-    metal = mix(metal, mix(metal * 0.20, 0.80 + metal * 0.14, u.day), near * in_); // the print is matt, so words stay readable
+    metal = mix(metal, mix(metal * 0.20, 0.80 + metal * 0.14, u.paper), near * in_); // the print is matt, so words stay readable
     float3 c = min(metal, 1.0) * (1.0 - ink.a) + ink.rgb;
     float a = smoothstep(0.7, -0.7, f.x);
     return inside(u, in, mix(plain, float4(c * a, a), real));
@@ -528,6 +536,8 @@ VS(grass_vs) {
     float H = (46.0 + 58.0 * r.y * r.y) * size * (0.7 + 0.75 * vn(float2(x * 0.011, v * 5.0)));
     float in_ = smoothstep(16.0, -6.0, abs(x - u.box.x - u.box.z * 0.5) - u.box.z * 0.5), room = (base - end - 3.0) * (0.55 + 0.6 * r.z), held = room < 5.0 ? 0.0 : min(room, H);
     H = mix(H, base > end - 14.0 ? held : min(H, 30.0), in_); // the box presses its own bed, and its words stay clear
+    if (base > end - 14.0) // those beside it lean over its foot, not over its send button
+        H = mix(H, min(H, base - end + u.box.w * 0.30), smoothstep(70.0, 24.0, abs(x - u.box.x - u.box.z * 0.5) - u.box.z * 0.5) * (1.0 - in_));
     H *= smoothstep(0.0, 1.0, d.k[0].w * 1.5 - r.z * 0.5);
     base += (1.0 - d.k[0].w) * 26.0;
     int seg = k / 6, c = k % 6;
@@ -574,7 +584,7 @@ FS(sheet_fs) {
     float3 N = normalize(in.n) * sign(in.n.z + 0.0001);
     float4 c = at_note(u, note_t, in.p);
     float l = max(dot(N, normalize(float3(-0.4, -0.7, 0.6))), 0.0);
-    c.rgb = mix(c.rgb, min(c.rgb * mix(0.80 + 0.62 * l, 0.76 + 0.36 * l, u.day) + float3(0.30, 0.36, 0.36) * pow(l, 10.0) * 0.5 * c.a * (1.0 - u.day), c.a), d.k[1].w);
+    c.rgb = mix(c.rgb, min(c.rgb * mix(0.80 + 0.62 * l, 0.96 + 0.06 * l, u.day) + float3(0.30, 0.36, 0.36) * pow(l, 10.0) * 0.5 * c.a * (1.0 - u.day), c.a), d.k[1].w);
     return inside(u, in, c);
 }
 
@@ -812,7 +822,7 @@ FS(leaf_fs) {
     float f = N.z < 0.0 ? -1.0 : 1.0;
     N *= f;
     float l = max(dot(N, L), 0.0), thru = max(dot(-N, L), 0.0);
-    float3 tint = in.v.rgb, c = tint * (0.16 + 1.05 * l) + tint * tint * float3(1.6, 1.0, 0.6) * thru * 1.1;
+    float3 tint = in.v.rgb, c = tint * (mix(0.16, 0.62, u.day) + mix(1.05, 0.85, u.day) * l) + tint * tint * float3(1.6, 1.0, 0.6) * thru * 1.1;
     c *= 0.55 + 0.75 * t.r;
     c += float3(1.0, 0.72, 0.46) * pow(max(dot(reflect(-L, N), float3(0, 0, 1)), 0.0), 18.0) * 0.13;
     c = mix(c, c * 1.45 + 0.02, t.g * 0.55);
@@ -859,7 +869,7 @@ FS(lamp_box) { // k2: the flame: x, how much, how wide
     float e = plate(p, u.box, u.box_r), in_ = smoothstep(1.0, -1.0, e), dx = (p.x - fire.x) / fire.z, up = (u.box.w - l.y) / u.box.w;
     float g = fire.y * (exp(-dx * dx) * 0.80 + 0.16) * exp(-up * 1.05), f = 0.80 + 0.40 * fibre(l), ink = ink_of(u, c);
     float3 paper = warm(min(g * g * 1.1, 1.0)) * g * 0.72 * f;
-    if (u.day > 0.5) c.rgb = mix(c.rgb, c.rgb * mix(float3(1.0), float3(1.0, 0.78, 0.48), saturate(g * 1.1 * f)), in_ * (1.0 - ink));
+    if (u.paper > 0.5) c.rgb = mix(c.rgb, c.rgb * mix(float3(1.0), float3(1.0, 0.78, 0.48), saturate(g * 1.1 * f)), in_ * (1.0 - ink));
     else c.rgb += paper * in_ * (1.0 - ink) * u.veil;
     c.rgb += float3(1.0, 0.52, 0.18) * smoothstep(1.3, 0.2, abs(e + 0.6)) * (0.10 + 0.55 * g) * u.veil * c.a * step(0.001, fire.y);
     c.rgb = min(c.rgb, max(c.a, 0.0));
@@ -886,7 +896,7 @@ FS(lamp_note) { // k0: place, turn, how much of the bubble is there; k2: flame, 
     float3 col = u.fill.rgb;
     float k = fire * (0.20 + 0.86 * t) * (0.72 + 0.28 * exp(-v * v * 2.0));
     float3 lit = warm(t * t * 0.95) * 1.02;
-    lit = mix(lit, lit * 0.55 + float3(0.45, 0.40, 0.30), u.day);
+    lit = mix(lit, lit * 0.55 + float3(0.45, 0.40, 0.30), u.paper);
     col = mix(col, lit, saturate(k)) * (1.0 + 0.28 * (fibre(l * 0.8) - 0.5) * g);
     col *= 1.0 - 0.10 * g * (0.5 + 0.5 * cos(asin(clamp(v, -1.0, 1.0)) * 13.0));
     col += float3(1.0, 0.88, 0.60) * fire * g * exp(-pow((l.y - foot + 3.0) / 5.0, 2.0)) * (0.35 + 0.65 * exp(-v * v * 9.0)) * 0.9;

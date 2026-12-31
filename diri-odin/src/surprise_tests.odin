@@ -1,0 +1,158 @@
+package diri
+
+import "core:math"
+import "core:testing"
+
+@(private = "file")
+sur_test_reset :: proc() {
+	sur_world_clear()
+	delete(g_sur.draws)
+	delete(g_sur.inst)
+	g_sur = {seed = 12345}
+}
+
+@(test)
+test_surprises_take_turns :: proc(t: ^testing.T) {
+	sur_test_reset()
+	defer sur_test_reset()
+	last: Sur_Kind
+	seen: u16
+	for round in 0 ..< 40 {
+		been: bit_set[Sur_Kind]
+		for i in 0 ..< len(Sur_Kind) {
+			k: Sur_Kind
+			k, seen = sur_pick(seen, last, sur_rand())
+			testing.expect(t, k not_in been, "none comes twice before all ten have been")
+			if i == 0 && round > 0 do testing.expect(t, k != last, "nor the last one first in the next round")
+			been += {k}
+			seen |= u16(1) << u8(k)
+			last = k
+		}
+	}
+	k, left := sur_pick(0xffff, .Flood, 0.999) // a damaged file: bits that stand for none
+	testing.expect(t, k != .Flood && left == 0)
+}
+
+@(test)
+test_surprises_are_rare :: proc(t: ^testing.T) {
+	sur_test_reset()
+	defer sur_test_reset()
+	lo, hi := max(int), 0
+	for _ in 0 ..< 500 {
+		sur_roll()
+		lo, hi = min(lo, g_sur.wait), max(hi, g_sur.wait)
+	}
+	testing.expect_value(t, lo, SUR_GAP_MIN)
+	testing.expect_value(t, hi, SUR_GAP_MAX)
+	when SUR_HERE {
+		still := g_marks_still
+		defer g_marks_still = still
+		g_marks_still = false
+		held := g_xm
+		defer g_xm = held
+		g_xm = {held = true} // not the snow week
+		g_sur.wait = 2
+		for want in ([]int{1, 0, 0}) {
+			testing.expect(t, !sur_begin("t", true, 1, {0, 0, 100, 40}, {0, 0, 800, 600}), "nothing without its programs")
+			testing.expect_value(t, g_sur.wait, want)
+		}
+		g_sur.wait = 2
+		g_marks_still = true
+		_ = sur_begin("t", true, 1, {0, 0, 100, 40}, {0, 0, 800, 600})
+		testing.expect_value(t, g_sur.wait, 2) // Reduce Motion: no send counts
+	}
+}
+
+@(test)
+test_surprises_only_for_short_plain_messages :: proc(t: ^testing.T) {
+	view := Rect{0, 50, 800, 500}
+	br := Rect{500, 200, 200, 40}
+	testing.expect(t, sur_fits(true, 1, br, view))
+	testing.expect(t, sur_fits(true, 3, br, view))
+	testing.expect(t, !sur_fits(true, 4, br, view), "four lines")
+	testing.expect(t, !sur_fits(false, 1, br, view), "a picture, a quote, a waiting message")
+	testing.expect(t, !sur_fits(true, 1, {500, 10, 200, 40}, view), "above the chat")
+	testing.expect(t, !sur_fits(true, 1, {500, 700, 200, 40}, view), "below it")
+}
+
+// Every one of them begins and ends with the composer and the message exactly where they stand, so the
+// frame before and the frame after are the same picture; and all it hands the GPU is a number.
+@(test)
+test_surprises_begin_and_end_in_place :: proc(t: ^testing.T) {
+	sur_test_reset()
+	defer sur_test_reset()
+	for k in Sur_Kind do for fps in ([]f32{120, 60, 24}) do for wide in ([]bool{true, false}) {
+		sur_world_clear()
+		g_sur.on, g_sur.kind, g_sur.t, g_sur.clock = true, k, 0, 30
+		c := &g_sur.frame.common
+		c.sheet = wide ? {244, 8, 1028, 784} : {252, 8, 500, 544}
+		c.box = wide ? {440, 690, 640, 50} : {284, 450, 436, 50}
+		c.top = 60
+		g_sur.note = wide ? {860, 160, 220, 40} : {520, 380, 200, 40}
+		c.mail = {g_sur.note.x, g_sur.note.y, g_sur.note.w, g_sur.note.h}
+		g_sur.from = {c.box.x + 120, c.box.y + 25}
+		quads: [12]Quad
+		for &q, i in quads do q = {kind = 1, x = g_sur.note.x + 14 + f32(i) * 12, y = g_sur.note.y + 12, w = 9, h = 14}
+		if k == .Seeds do sur_cut_words(quads[:], g_sur.note, g_sur.note.x + 14, g_sur.note.y + 10, 20)
+		for frame := 0; g_sur.t < sur_dur(); frame += 1 {
+			clear(&g_sur.draws)
+			clear(&g_sur.inst)
+			sur_world_frame(1 / fps)
+			testing.expect(t, len(g_sur.draws) > 0)
+			for x in g_sur.inst do if math.is_nan(x) || math.is_inf(x) {
+				testing.fail_now(t, "not a number")
+			}
+			last := g_sur.t + 1 / fps >= sur_dur()
+			boxes, notes := 0, 0
+			for d in g_sur.draws {
+				testing.expect(t, d.first % 4 == 0 && int(d.first) <= len(g_sur.inst) && d.count > 0)
+				for row in d.k do for x in row do if math.is_nan(x) || math.is_inf(x) do testing.fail_now(t, "not a number")
+				if d.prog == .Low do continue
+				used := false
+				for p in SUR_PROGS[k] do used |= p == d.prog
+				testing.expectf(t, used, "%v draws %v, which isn't made for it", k, d.prog)
+				#partial switch d.prog {
+				case .Foil_Skin: // the balloon's own: where it is on the page, and how full
+					if d.k[1][2] < 0.5 do continue
+					notes += 1
+					if last {
+						off := math.hypot(d.k[0][0] - g_sur.note.x - g_sur.note.w * 0.5, d.k[0][1] - g_sur.note.y - g_sur.note.h * 0.5)
+						testing.expectf(t, off < 0.6 && abs(d.k[0][2]) < 0.002 && abs(d.k[1][0]) < 0.01, "%v, %v fps: %v off, %v turned, %v full", k, fps, off, d.k[0][2], d.k[1][0])
+					}
+				case .Card, .Flood_Card, .Falls_Card, .Lamp_Box, .Leaf_Note:
+					note := d.k[1][3] > 0.5
+					if note do notes += 1
+					else do boxes += 1
+					if last || !note && frame == 0 {
+						off := math.hypot(d.k[0][0], d.k[0][1])
+						testing.expectf(t, off < 0.6 && abs(d.k[0][3] - 1) < 0.01 && abs(d.k[1][2]) < 0.002, "%v, %v fps, frame %v, note %v: %v off, %v turned", k, fps, frame, note, off, d.k[1][2])
+					}
+				}
+			}
+			if last do testing.expectf(t, boxes > 0 && notes == 1, "%v ends with the composer and the message drawn", k)
+			g_sur.t += 1 / fps
+			g_sur.clock += 1 / fps
+		}
+	}
+	sur_end()
+	testing.expect(t, !g_sur.on && g_sur.draws == nil && g_sur.inst == nil && g_sur.leaves == nil && g_sur.fluff == nil && g_sur.bits == nil, "nothing is held afterwards")
+}
+
+// The words cut up for the seeds: every letter in one piece, none in two.
+@(test)
+test_surprise_words_cut_whole :: proc(t: ^testing.T) {
+	sur_test_reset()
+	defer sur_test_reset()
+	quads: [150]Quad
+	for &q, i in quads do q = {kind = 1, x = 100 + f32(i % 50) * 8, y = 200 + f32(i / 50) * 20 + 4, w = 7, h = 12}
+	sur_cut_words(quads[:], {90, 190, 420, 80}, 100, 200, 20)
+	testing.expect(t, len(g_sur.pieces) <= 48 && len(g_sur.pieces) > 30)
+	for q in quads {
+		n := 0
+		for p in g_sur.pieces {
+			x, y := q.x + q.w * 0.5 - 90, q.y + q.h * 0.5 - 190
+			if x >= p.x && x < p.x + p.w && y >= p.y && y < p.y + p.h do n += 1
+		}
+		testing.expect_value(t, n, 1)
+	}
+}

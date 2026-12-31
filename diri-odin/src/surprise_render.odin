@@ -63,7 +63,7 @@ ur_daemon :: proc() { // one that takes the prompt and never answers
 @(private = "file")
 UR_SHORT := [?]string{"And make the header follow along", "Now do the same for the sign-up page", "Looks right, ship it", "Can you add a test for that?", "Try it on a phone too", "Shorter, please", "What happens when it is offline?", "Keep the old one as a fallback", "Do the footer next", "One more pass over the colours"}
 @(private = "file")
-UR_WORDS :: "The sign-up page has the same problem: after a wrong password it sends people to the start page and forgets where they came from. Keep the address they asked for, send them there once they are in, and add a test with a wrong password first."
+UR_WORDS :: "The sign-up page has the same problem: after a wrong password it sends people to the start page. Keep the address they asked for and add a test."
 
 surprise_render_main :: proc(args: []string) -> int {
 	ur.out = strings.trim_right(args[0], "/")
@@ -179,5 +179,5 @@ ur_one :: proc(k: Sur_Kind, name: string, args: []string) -> int {
 	}
 	left := diri_os_surprise_bytes()
 	fmt.printf("%s: %s, afterwards on %v, held %d bytes\n", name, began ? "played" : "DID NOT PLAY", g_sur.on, left)
-	return began && !g_sur.on && left == 0 || !began && g_marks_still ? 0 : 1
+	return began && !g_sur.on && (left == 0 || g_sur.primed) || !began && g_marks_still ? 0 : 1
 }

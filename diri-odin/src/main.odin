@@ -8300,6 +8300,7 @@ app_frame :: proc "c" (
 				tray_r := Rect{chat_sheet.x, tray_y, chat_sheet.w, max(0, sheet.y + sheet.h - tray_y)}
 				_ = skin_draw_chrome_backdrop(&dl, tray_r, &th)
 				if !skin_is_blades(&th) do draw_rect(&dl, Rect{tray_r.x, tray_r.y, tray_r.w, 1.0}, theme_skin(&th).divider)
+				if active_si < 0 && !canvas_on do sur_mark_back(&dl) // surprise.odin: over the tray, or it would hide it
 			}
 
 			// Inline Provenance Taint Pending Approval Card docked cleanly above composer!

@@ -7,7 +7,7 @@ import "core:math"
 // under it, it goes as a balloon on a hose. Ten of them (Sur_Kind). Most sends stay as they are.
 //
 //   · one comes after 6 to 18 plain sends, never the same one again before all ten have been;
-//   · only for a short message on its way from the composer into the chat of the one open pane;
+//   · only for a message of up to three lines on its way from the composer into the chat of the one open pane;
 //   · it arrives round the composer, takes the words along, sets them down where the message belongs,
 //     and leaves. The composer takes keys all the while. About three seconds.
 //
@@ -33,7 +33,7 @@ SUR_SETTING := [Locale][2]string{
 
 SUR_GAP_MIN :: 6 // plain sends between two
 SUR_GAP_MAX :: 18
-SUR_WORDS_MAX :: 400 // bytes: a longer message goes as always
+SUR_LINES_MAX :: 3 // a longer message goes as always
 
 // Seconds. The message leaves its place at `lead`; the rest count from there: it is where it belongs at
 // `hit` and has settled by `done`; what came begins to leave at `out` and is gone at `end`.
@@ -88,7 +88,8 @@ Sur_Common :: struct {
 	sheet_r, box_r, mail_r, top:                         f32,
 	hit:                                                 [10][4]f32,
 	wl:                                                  [132]f32,
-	_:                                                   [4]f32,
+	paper, bare:                                         f32,
+	_:                                                   [2]f32,
 }
 #assert(size_of(Sur_Common) == 216 * 4)
 
@@ -146,7 +147,8 @@ Surprise :: struct {
 	clock:   f32, // what the water and the wind go by
 	tid_buf: [96]u8,
 	tid_len: int,
-	sent:    bool, // the message has left
+	lift:    f32, // the words made room for the next ones, typed already
+	typed:   int,
 
 	// This frame's, as it is drawn.
 	got:     bool, // the composer was
@@ -226,18 +228,24 @@ sur_prime :: proc(typed: int) {
 	diri_os_surprise_prepare(raw_data(list), i32(len(list)))
 }
 
+// Whether it can go another way at all: short, only words, and landing in sight.
+sur_fits :: proc(plain: bool, lines: f32, br, view: Rect) -> bool {
+	return plain && lines <= SUR_LINES_MAX + 0.5 && br.h <= view.h * 0.5 && br.y >= view.y - 1 && br.y + br.h <= view.y + view.h + 60
+}
+
 // A message is on its way from the composer to `br` (home_send.odin). True: this one goes another way.
-sur_begin :: proc(tid, text: string, plain: bool, br, view: Rect) -> bool {
+sur_begin :: proc(tid: string, plain: bool, lines: f32, br, view: Rect) -> bool {
 	if g_sur.on || !sur_wanted() do return false
 	if !g_sur.rolled do sur_roll()
 	if g_sur.wait > 0 {
 		g_sur.wait -= 1
 		return false
 	}
-	if !plain || len(text) > SUR_WORDS_MAX || br.h > view.h * 0.5 || br.y < view.y - 1 || br.y + br.h > view.y + view.h + 60 do return false
+	if !sur_fits(plain, lines, br, view) do return false
 	if !g_sur.got || g_sur.frame.common.box.z < 380 || glass_enabled() || !g_sur.primed || !diri_os_surprise_ready() do return false
-	g_sur.on, g_sur.sent, g_sur.kind = true, false, g_sur.next
+	g_sur.on, g_sur.kind = true, g_sur.next
 	g_sur.t, g_sur.clock = 0, 20 + sur_rand() * 60
+	g_sur.lift = 0
 	g_sur.tid_len = min(len(tid), len(g_sur.tid_buf))
 	copy(g_sur.tid_buf[:g_sur.tid_len], tid)
 	g_sur.seen |= u16(1) << u8(g_sur.kind)
@@ -293,6 +301,7 @@ sur_placeholder :: proc(ph: string) -> string {
 sur_box_lo :: proc(dl: ^Draw_List) { g_sur.frame.box0 = dl.count }
 sur_box_hi :: proc(dl: ^Draw_List, r, box: Rect, typed: int) {
 	sur_prime(typed)
+	g_sur.typed = typed
 	f := &g_sur.frame
 	f.box1 = dl.count
 	g_sur.got = f.box1 > f.box0
@@ -322,7 +331,11 @@ sur_note :: proc(dl: ^Draw_List, lo, words: i32, br: Rect, from: [2]f32, tx, ty,
 }
 
 // How much of the bubble is there round the words, as they leave.
-sur_bubble_a :: proc() -> f32 { return g_sur.kind == .Seeds ? 1 : sur_smooth(sur_age() / 0.22) }
+sur_bubble_a :: proc(lines: f32) -> f32 {
+	if g_sur.kind == .Seeds do return 1
+	from := lines > 1.5 ? g_sur.t : sur_age() // more than a line stands out of the box, which is small again
+	return max(sur_smooth(from / 0.22), g_sur.lift)
+}
 
 // After everything it may touch. `typed`: what the box says now matters only while it is empty.
 sur_draw :: proc(dl: ^Draw_List, th: ^Theme, tid: string, width, height: f32, sheet, view: Rect, dt: f32) -> bool {
@@ -344,16 +357,19 @@ sur_draw :: proc(dl: ^Draw_List, th: ^Theme, tid: string, width, height: f32, sh
 	c.top = view.y
 	g := composer_blur_bg_rgb(th)
 	c.ground = {g[0], g[1], g[2], 1}
-	fill := composer_box_fill(th, true)
+	fill := skin_input_fill(th, composer_box_fill(th, true))
 	c.fill = {fill[0], fill[1], fill[2], 1}
 	lum := g[0] * 0.3 + g[1] * 0.59 + g[2] * 0.11
 	c.day = lum > 0.5 ? 1 : 0
+	c.paper = fill[0] * 0.3 + fill[1] * 0.59 + fill[2] * 0.11 > 0.5 ? 1 : 0
+	c.bare = theme_skin(th).chrome_material == .Flat ? 1 : 0
 	tm := SUR_TIMES[g_sur.kind]
 	age := sur_age()
 	c.veil = sur_smooth(g_sur.t / (tm.lead * 0.8)) * (1 - sur_smooth(sur_part(age, tm.out, tm.end - 0.03)))
 
 	clear(&g_sur.draws)
 	clear(&g_sur.inst)
+	if g_sur.typed > 0 && age < 0.3 || g_sur.lift > 0 do g_sur.lift = min(g_sur.lift + h / 0.12, 1)
 	sur_world_frame(h)
 	c.time = g_sur.clock
 	f.draws, f.draw_n = raw_data(g_sur.draws), i32(len(g_sur.draws))

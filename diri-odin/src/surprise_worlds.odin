@@ -117,6 +117,7 @@ now :: proc() -> (n: Now) {
 	n.sheet = {c.sheet.x, c.sheet.y, c.sheet.z, c.sheet.w}
 	n.m = g_sur.note
 	n.from = g_sur.from
+	n.from.y += (min(n.from.y, n.b.y - n.m.h * 0.5 - 4) - n.from.y) * sur_smooth(g_sur.lift)
 	n.to = {n.m.x + n.m.w * 0.5, n.m.y + n.m.h * 0.5}
 	n.tm = SUR_TIMES[g_sur.kind]
 	n.age = g_sur.t - n.tm.lead
@@ -693,6 +694,12 @@ sur_balloon :: proc(dt: f32) {
 	hold := n.grow
 	p := [2]f32{b.x + b.w * 0.5 + math.sin(t * 0.7) * 3 * hold, b.y + b.h * 0.5 + (w.y + math.sin(t * 1.1) * 2) * hold}
 	ang := w.turn * hold
+	if a < 0.3 { // the words lie on it until they leave
+		was := n.from
+		ride(&n, p.x - b.x - b.w * 0.5, p.y - b.y - b.h * 0.5, ang)
+		at += (n.from - was) * (1 - sur_smooth(u))
+		turn += n.turn
+	}
 	floor := n.sheet.y + n.sheet.h + 30
 	foot := p.y + b.h * 0.5 + w.inf * 12
 	hang(w.rope[:], {p.x - math.sin(ang) * 20, foot}, {b.x + b.w * 0.5 + 30, floor}, false, max(floor - foot, 10) * (1.012 + 0.10 * (1 - min(w.inf, 1))), dt, 500, &w.roped)
@@ -722,7 +729,7 @@ sur_balloon :: proc(dt: f32) {
 		top := [2]f32{at.x, at.y + n.m.h * 0.5 + full * 7}
 		end := [2]f32{p.x + (clamp(n.from.x, b.x + 20, b.x + b.w - 20) - b.x - b.w * 0.5) * 0.55, p.y - b.h * 0.5 - w.inf * 12 + 2}
 		loose := sur_part(a, 2.2, 2.5)
-		hang(w.hose[:], end, top, loose > 0, max(linalg.length(top - end) * 1.10 + 14, 30) * (1 - 0.95 * loose), dt, 420, &w.hosed)
+		hang(w.hose[:], end, top, loose > 0, max(linalg.length(top - end) * 1.08 + 5, 16) * (1 - 0.95 * loose), dt, 420, &w.hosed)
 		segs(w.hose[:], proc(u, a: f32) -> f32 { // swallows of air on their way down
 			g: f32
 			for k in 0 ..< 4 {
@@ -780,7 +787,7 @@ sur_meadow :: proc(dt: f32) {
 	k[0] = {a >= 0 ? front : -9e3, gust, 40, n.grow}
 	k[1] = {0, SUR_GRASS, 0, 0}
 	sur_put(.Grass, 1, k, verts = i32(cut * 24), strip = false)
-	lay :: proc(w: ^Sur_World, n: Now, from: f32) { sur_card(.Card, false, {0, w.y * n.grow, 0}, {0, 0, w.turn * n.grow}, k2 = {1, from, 0, 0}) }
+	lay :: proc(w: ^Sur_World, n: Now, from: f32) { sur_card(.Card, false, {0, w.y * n.grow, 0}, {0, 0, w.turn * n.grow}, k2 = {1, from, n.grow, 0}) }
 	lay(w, n, -1e6)
 	k[1].x = f32(cut)
 	sur_put(.Grass, 1, k, verts = i32((SUR_GRASS - cut) * 24), strip = false)
@@ -942,7 +949,7 @@ piece_at :: proc(n: Now, c: Sur_Piece, i, lines: int) -> (x, y, r, u, a: f32) {
 	e := u < 1 ? sur_lerp(sur_both(u), sur_smooth(u), 0.6) : 1
 	k := math.sin(math.PI * e)
 	x = sur_lerp(c.x0, n.m.x + c.x + c.w * 0.5, e) + k * (c.side + math.sin(a * 5 + f32(i) * 0.5) * 3)
-	y = sur_lerp(c.y0, n.m.y + c.y + c.h * 0.5, e) - k * c.up + math.sin(a * 4 + f32(i) * 0.6) * 7 / f32(lines) * k
+	y = sur_lerp(c.y0 + n.from.y - g_sur.from.y, n.m.y + c.y + c.h * 0.5, e) - k * c.up + math.sin(a * 4 + f32(i) * 0.6) * 7 / f32(lines) * k
 	r = math.sin(a * 4.6 + c.ph) * 0.34 / f32(lines) * k
 	return
 }
@@ -1118,7 +1125,7 @@ sur_leaves :: proc(dt: f32) {
 			l.size = sur_lerp(14, 27, math.pow(d, 0.8)) * rnd(0.75, 1.25)
 			mid := math.exp(-math.pow(k / (n.sheet.w * 0.46), 2))
 			under := sur_smooth((b.w * 0.5 + 12 - k) / 30) * sur_smooth((b.y + b.h + 62 - l.h.y) / 34)
-			l.lum = sur_lerp(0.25 + 0.75 * mid, 1, g_sur.frame.common.day) * (1 - 0.40 * sur_smooth((d - 0.45) / 0.55)) * (1 - 0.66 * under * (1 - g_sur.frame.common.day)) * sur_lerp(0.72, 1, sur_smooth(d / 0.12))
+			l.lum = sur_lerp(0.25 + 0.75 * mid, 1, g_sur.frame.common.day) * (1 - 0.40 * sur_smooth((d - 0.45) / 0.55)) * (1 - under * sur_lerp(0.66, 0.40, g_sur.frame.common.day)) * sur_lerp(0.72, 1, sur_smooth(d / 0.12))
 			l.c = FALL[min(int(sur_rand() * 7), 6)] * rnd(0.55, 1.12)
 			l.kind = KINDS[min(int(sur_rand() * 6), 5)]
 			l.curl, l.ph, l.depth = rnd(-0.75, 0.75), rnd(0, TAU32), d
@@ -1236,7 +1243,7 @@ sur_leaves :: proc(dt: f32) {
 		}
 		leaves(first)
 	}
-	sur_card(.Card, false, {}, {0, 0, w.turn * 0.25 * n.grow})
+	sur_card(.Card, false, {}, {0, 0, w.turn * 0.25 * n.grow}, k2 = {1, -1e6, n.grow, 0})
 	k := sur_smooth(sur_part(a, 0.12, 0.5)) * (1 - sur_smooth(sur_part(a, n.tm.hit - 0.35, n.tm.hit + 0.25)))
 	sur_card(k > 0 ? .Leaf_Note : .Card, true, off(n, at, 30 * k), {0.22 * k * math.sin(a * 5.1), 0.62 * k * math.sin(a * 4.3), 0.13 * k * math.sin(a * 5.7 + 0.8)})
 	first := len(g_sur.inst)
@@ -1332,6 +1339,7 @@ sur_lantern :: proc(dt: f32) {
 		x := l.x + math.sin(t * 0.6 + l.ph) * 10 * (0.3 + l.z)
 		hush := 1 - 0.82 * sur_smooth((b.w * 0.5 + 20 - abs(x - b.x - b.w * 0.5)) / 40) * sur_smooth((34 - abs(l.y - b.y - b.h - 14)) / 24)
 		beat := 0.93 + 0.07 * math.sin(t * 7 + l.ph * 5) * math.sin(t * 3.1 + l.ph)
+		if l.y < b.y - 150 do hush = 1 - 0.75 * sur_smooth((b.w * 0.5 + 24 - abs(x - b.x - b.w * 0.5)) / 60) * sur_smooth((b.y - 150 - l.y) / 60) // nor over the chat's words
 		append(&g_sur.inst, x, l.y, l.s * (0.5 + 0.5 * show), l.l * hush * beat * show, l.b, 0.09 * math.sin(t * 0.7 + l.ph), l.f, 0)
 	}
 	if c := (len(g_sur.inst) - first) / 8; c > 0 do sur_put(.Lamp, 0, first = first, count = c)

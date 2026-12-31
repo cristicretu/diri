@@ -279,6 +279,9 @@ hs_dur :: proc(m: ^Hs_Move) -> f32 {
 	return m.reduce ? HS_REDUCED_DUR : m.sling.on ? sling_dur(&m.sling) : m.thrown ? XM_THROW_DUR : HS_DUR
 }
 
+@(private = "file")
+hs_lines :: proc(m: ^Hs_Move) -> f32 { return (m.br.h - (m.ty - m.br.y) * 2) / max(m.lh, 1) }
+
 // The move's shape at time t: where the bubble's text origin is, and its scale.
 @(private = "file")
 hs_pose :: proc(m: ^Hs_Move, t: f32) -> (x, y, s: f32) {
@@ -317,7 +320,7 @@ hs_draw :: proc(m: ^Hs_Move, dl: ^Draw_List, th: ^Theme, dt: f32) -> bool {
 	if t == 0 do m.thrown = !m.reduce && !m.sling.on && m.from_pt == 0 && !m.queued && xm_throws()
 	if t == 0 && !m.world && m.from_pt == 0 { // every send counts towards the next surprise; only some can be one
 		plain := m.follow && !m.reduce && !m.sling.on && !m.queued && !m.thrown && len(m.atts) == 0 && m.fold.shown_h >= m.fold.full_h && user_bubble_plain(m.raw)
-		m.world = sur_begin(string(m.tid_buf[:m.tid_len]), m.text, plain, m.br, m.view)
+		m.world = sur_begin(string(m.tid_buf[:m.tid_len]), plain, hs_lines(m), m.br, m.view)
 	}
 	dur := hs_dur(m)
 	if t >= dur {
@@ -408,7 +411,7 @@ hs_draw :: proc(m: ^Hs_Move, dl: ^Draw_List, th: ^Theme, dt: f32) -> bool {
 	waited := m.from_pt > 0
 	if m.thrown do k = t < XM_HIT ? 0 : 1 // the ball, then the bubble
 	if m.world do k = 1
-	box_a := m.world ? sur_bubble_a() : m.reduce ? alpha : waited ? 1 : hs_smooth(k)
+	box_a := m.world ? sur_bubble_a(hs_lines(m)) : m.reduce ? alpha : waited ? 1 : hs_smooth(k)
 	wait_fill := theme_skin(th).id != .Default ? SKIN_WAIT_FILL : 0 // a waiting one's own (skin.odin)
 	fill_a := m.world ? box_a : m.reduce ? alpha : waited && m.from_filled ? 1 : waited ? wait_fill + (1 - wait_fill) * hs_smooth(k) : hs_smooth(k)
 	b := m.br
