@@ -207,6 +207,23 @@ OpenCode, Pi and Amp. Anything else runs in a terminal.
 <br clear="all">
 
 <picture>
+  <source media="(prefers-reduced-motion: reduce) and (max-width: 1279px)" srcset="docs/images/readme/sponsors-s.svg#still">
+  <source media="(prefers-reduced-motion: reduce)" srcset="docs/images/readme/sponsors.svg#still">
+  <source media="(max-width: 1279px)" srcset="docs/images/readme/sponsors-s.svg">
+  <img align="right" src="docs/images/readme/sponsors.svg" alt="">
+</picture>
+
+## Sponsors
+
+<a href="https://browser302.com/?ref=diri" rel="sponsored"><img align="absmiddle" width="40" height="40" src="docs/images/readme/sponsors/browser302.svg" alt=""></a>&nbsp; <a href="https://browser302.com/?ref=diri" rel="sponsored"><b>Browser302</b></a>
+
+Cloud browsers for AI agents.
+
+[Sponsor Diri](https://github.com/sponsors/cristicretu) to be listed here.
+
+<br clear="all">
+
+<picture>
   <source media="(prefers-reduced-motion: reduce) and (max-width: 1279px)" srcset="docs/images/readme/end-s.svg#still">
   <source media="(prefers-reduced-motion: reduce)" srcset="docs/images/readme/end.svg#still">
   <source media="(max-width: 1279px)" srcset="docs/images/readme/end-s.svg">

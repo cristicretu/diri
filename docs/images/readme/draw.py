@@ -41,9 +41,13 @@ STYLE = (f'<style>.b{{stroke-dasharray:22 {EVERY - 22};animation:b {EVERY / SPEE
          f'@keyframes b{{to{{stroke-dashoffset:-{EVERY}}}}}@media(prefers-reduced-motion:reduce){{.b{{display:none}}}}#still:target~g .b{{display:none}}</style>')
 gone = [0] * 7  # how far each strand has come down the page, so a bead that leaves one picture enters the next
 
-def svg(name, w, h, strands, size, before='', after='', pane=None, skip=0):
-    """strands: seven lists of points. A bright bead runs along each one now and then."""
+def svg(name, w, h, strands, size, before='', after='', pane=None, skip=0, branches=()):
+    """strands: seven lists of points. A bright bead runs along each one now and then.
+    branches: (strand, points) that leave a strand. They start where it starts, so its bead goes both ways."""
     t = size['w']; defs = run = beads = ''
+    for i, (n, pts) in enumerate(branches):
+        defs += f'<path id="b{i}" d="{d(pts)}"/>'; run += f'<use href="#b{i}" stroke="{EMBER[n]}"/>'
+        beads += f'<use class="b" href="#b{i}" stroke="{EMBER[n]}" style="animation-delay:{-((n * 419 - gone[n]) % EVERY) / SPEED:.2f}s"/>'
     for n, pts in enumerate(strands):
         defs += f'<path id="s{n}" d="{d(pts)}"/>'; run += f'<use href="#s{n}" stroke="{EMBER[n]}"/>'
         beads += f'<use class="b" href="#s{n}" stroke="{EMBER[n]}" style="animation-delay:{-((n * 419 - gone[n]) % EVERY) / SPEED:.2f}s"/>'
@@ -119,6 +123,13 @@ def run(name, w, h, S, xs, skip=0):
         m = (prev[1] + y) / 2; segs.append(((prev[0], m), (x, m), (x, y))); prev = (x, y)
     segs.append((xs[-1][0], h + 4)); svg(name, w, h, bundle(centre(pts[0], *segs), S), S, skip=skip)
 
+def sponsors(names):
+    """The ribbon goes on down, and one strand leaves it for each sponsor's line. names: how many there are, up to seven."""
+    S = BIG; w, h = 570, 190 + 56 * names; x = w - S['right']; ys = [SPONSOR + i * 56 for i in range(names)]
+    down = [[(x + o * S['pitch'], -4), (x + o * S['pitch'], h + 4)] for o in O]
+    svg('sponsors', w, h, down, S, branches=[(n, turn(x + O[n] * S['pitch'], -4, 4, y, 44)) for n, y in enumerate(ys)])
+    return ys
+
 def bars():
     """What each thing takes, as lengths. From diri-odin/docs/bench.md, "On screen"."""
     B = [('Diri opens', 80), ('A chat opens', 32), ('A key is on screen', 25), ('A frame while scrolling', 8.3)]
@@ -140,15 +151,17 @@ def phone(shot):
 
 # Where the seven lines of text are, from the top of the picture beside them.
 INSTALL = TAKE_PART = [90 + i * 40 for i in range(7)]
+SPONSOR = 98  # and the first sponsor's, which is taller: a 40 px mark and a name
 
 if __name__ == '__main__':
     B, S = BIG, SMALL; r = 238 - B['right']; s = 56 - S['right']
     hero(); run('start', 310, 252, B, [(B['left'], 0)]); fan('install', 310, 392, INSTALL, B, B['left'], 307); gather('install-out', 238, 392, INSTALL, B, 4, r)
     run('page', 238, 332, B, [(r, 0)], 524); part('team', 238, 216, B, r, 14, 224, 524); run('speed', 238, 192, B, [(r, 0)], 320); run('away', 238, 216, B, [(r, 0)], 460)
-    run('more', 130, 780, B, [(130 - B['right'], 0)]); fan('end', 690, 392, TAKE_PART, B, 690 - B['right'], 4)
+    run('more', 130, 780, B, [(130 - B['right'], 0)]); ys = sponsors(1); fan('end', 690, 392, TAKE_PART, B, 690 - B['right'], 4)
     gone[:] = [0] * 7
     run('start-s', 62, 336, S, [(S['left'], 0)]); fan('install-s', 62, 392, INSTALL, S, S['left'], 59)
     run('page-s', 56, 500, S, [(s, 0)], 440); part('team-s', 56, 256, S, s, 6, 50, 440); run('speed-s', 56, 256, S, [(s, 0)], 400); run('away-s', 56, 256, S, [(s, 0)], 470)
+    svg('sponsors-s', 100, 128, [], S, branches=[(n, [(104 - i * 10, y) for i in range(10)] + [(4, y)]) for n, y in enumerate(ys)])
     svg('end-s', 150, 392, [[(154 - i * 10, y) for i in range(15)] + [(4, y)] for y in TAKE_PART], S)
     run('page-m', 56, 380, S, [(s, 0)])
     bars(); open(f'{HERE}/none.svg', 'w').write('<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"/>\n')
