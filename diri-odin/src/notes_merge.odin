@@ -45,6 +45,7 @@ note_take_disk :: proc(ed: ^Note_Editor_State) -> bool {
 	u := &ed.blk
 	active, anchor, head := id_at(&ed.doc, ed.active_block_idx), id_at(&ed.doc, u.sel_anchor), id_at(&ed.doc, u.sel_head)
 	was_title := strings.clone(ed.doc.title, context.temp_allocator)
+	was_asked := note_ask_words(ed)
 
 	renamed := make(map[string]string, context.temp_allocator)
 	note_doc_merge(&ed.doc, &ed.base, &theirs, &renamed)
@@ -59,6 +60,7 @@ note_take_disk :: proc(ed: ^Note_Editor_State) -> bool {
 	note_doc_destroy(&ed.base) // from here on, only what they didn't write counts as ours
 	ed.base = theirs
 	ed.disk_stamp = stamp
+	if note_ask_words(ed) != was_asked do ed.theirs_sec = max(g_app.elapsed_sec, 0.001)
 
 	now_id :: proc(renamed: map[string]string, id: string) -> string {
 		return renamed[id] or_else id

@@ -478,13 +478,14 @@ note_doc_keep :: proc(doc, read: ^Note_Doc, stamp: u64) {
 	_ = save_note_or_keep(path, strings.to_string(sb), strings.to_string(base), stamp, doc.disk_hash)
 }
 
-note_doc_load :: proc(id: string, out: ^Note_Doc, dir := "", disk := false) -> bool {
+// `base` says whether these words still wait for the disk, and what they were changed from.
+note_doc_load :: proc(id: string, out: ^Note_Doc, dir := "", disk := false, base: ^Kept_Base = nil) -> bool {
 	if out == nil do return false
 	path, ok := note_file_path(id, dir, context.temp_allocator)
 	if !ok do return false
 	if !disk {
 		kept_hash: u64
-		if kept, has := save_kept_body(path, note_hash = &kept_hash); has {
+		if kept, has := save_kept_body(path, note_hash = &kept_hash, base = base); has {
 			defer delete(kept)
 			if !note_doc_parse_json(kept, out) do return false
 			out.disk_hash = kept_hash

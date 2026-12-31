@@ -65,7 +65,7 @@ Hover the table to add a row or column, drag rows and columns into a new order, 
 
 Hover over an unchecked to-do and click **Ask agent**, or place the cursor in it and press <kbd>⌘</kbd><kbd>Return</kbd> (<kbd>Ctrl</kbd><kbd>Enter</kbd> on Linux and Windows).
 
-The lines that go to the agent stay bright and the rest of the note dims. At first that is the to-do, the note title, the nearest heading and the indented list items below the to-do. Click a dimmed line to send it too, or drag over several. Click a bright one to leave it out.
+The lines that go to the agent stay bright and the rest of the note dims. At first that is the to-do, the note title, the nearest heading and the indented list items below the to-do. Click a dimmed line to send it too, or drag over several. Click a bright one to leave it out. A closed toggle sends only its title; open it first to send what is inside.
 
 A message box opens under the to-do. Add anything the note doesn't say, or leave it empty. Click a word under the box to change the model, the project or the permissions. The chat starts in that project's folder. Press <kbd>Return</kbd> to send, <kbd>Shift</kbd><kbd>Return</kbd> for a new line and <kbd>Esc</kbd> to cancel.
 

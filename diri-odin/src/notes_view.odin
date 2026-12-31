@@ -220,6 +220,7 @@ Note_Editor_State :: struct {
 	hits_offset:          f32,
 	title_lamp:           f32,
 	last_compact:         bool,
+	theirs_sec:           f64, // when someone else's edit last changed what the box would send (note_chat_send)
 	disk_stamp:           u64, // note_doc_stamp of the file as last read or written here
 	base:                 Note_Doc, // the note as last read or written here (notes_merge.odin)
 	blk:                  Note_Block_Ui, // block selection, marquee, group drag, undo (notes_blocks.odin)
@@ -347,7 +348,8 @@ note_editor_open :: proc(ed: ^Note_Editor_State, note_id: string, title_fallback
 	}
 
 	fresh := false
-	if !note_doc_load(note_id, &ed.doc) {
+	kept: Kept_Base
+	if !note_doc_load(note_id, &ed.doc, base = &kept) {
 		note_doc_init(&ed.doc, note_id, note_title_is_default(title_fallback) ? NOTE_UNTITLED : title_fallback, project_path)
 		_ = note_insert_block(&ed.doc, 0, .Paragraph, "")
 		_ = note_doc_save(&ed.doc)
@@ -362,6 +364,12 @@ note_editor_open :: proc(ed: ^Note_Editor_State, note_id: string, title_fallback
 	}
 
 	note_base_set(ed)
+	if kept.kept { // not on the disk yet: still an edit, to be saved before anything is built on it
+		note_doc_destroy(&ed.base)
+		_ = note_doc_parse_json(transmute([]u8)kept.body, &ed.base)
+		ed.disk_stamp = kept.stamp
+		ed.dirty = true
+	}
 	note_set_field_text(&ed.title_field, note_title_field_text(ed.doc.title), true)
 	ed.loaded = true
 	ed.editing_title = false

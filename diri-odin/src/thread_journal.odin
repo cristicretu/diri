@@ -31,6 +31,9 @@ package diri
 // a turn that never got its `e` record and has no running agent is marked interrupted with a plain
 // "send a message to continue" (the provider session id is journaled, so the CLI resumes).
 //
+// A turn's `u` record also has the chat's own permissions, so a turn picked up again from here
+// (turn_resume.odin) never runs with wider ones than the person chose.
+//
 // Messages cut from a chat (edit, retry, revert) write `w`, and replay leaves them out.
 //
 // Nothing is removed from the journal. Closing a session writes `x` and keeps it searchable in
@@ -169,6 +172,7 @@ Journal_User_Rec :: struct {
 	ts:                 i64,
 	from:               string, // not the person's: a reply from this session, posted in the chat (group_chat.odin)
 	from_note:          bool, // Store_Message.from_note
+	perm:               Perm_Mode, // the chat's own; a turn's record says it also when there is none
 }
 
 @(private = "file")
@@ -197,6 +201,7 @@ journal_user_line :: proc(r: Journal_User_Rec, allocator := context.temp_allocat
 	jw_kv(&sb, "rcwd", r.rcwd)
 	jw_kv(&sb, "org", r.origin)
 	jw_kv(&sb, "from", r.from)
+	jw_kv(&sb, "pm", perm_mode_wire(r.perm), r.turn)
 	if len(r.attachments) > 0 {
 		strings.write_string(&sb, ",\"atts\":[")
 		for a, i in r.attachments {
@@ -273,7 +278,7 @@ journal_gui_fd :: proc(c: ^Daemon_Client) -> i32 {
 }
 
 // Called by daemon_client_send_prompt and send_instant before the prompt leaves the app.
-journal_gui_record_send :: proc(c: ^Daemon_Client, jid, thread_id: string, group_idx: int, model_id, prompt, cwd: string, attachments: []string, remote: Remote_Chat_Target, from_note := false) -> bool {
+journal_gui_record_send :: proc(c: ^Daemon_Client, jid, thread_id: string, group_idx: int, model_id, prompt, cwd: string, attachments: []string, remote: Remote_Chat_Target, from_note := false, perm := Perm_Mode.Unset) -> bool {
 	when ODIN_TEST do if len(g_journal_test_gui_dir) == 0 do return false
 	_ = journal_gui_fd(c)
 	if len(g_journal_gui.dir) == 0 || len(jid) == 0 do return false
@@ -286,7 +291,7 @@ journal_gui_record_send :: proc(c: ^Daemon_Client, jid, thread_id: string, group
 	line := journal_user_line({
 		tid = thread_id, jid = jid, text = prompt, model = model_id, attachments = attachments,
 		att_refs = att_refs_for(prompt, len(attachments)), group_path = gpath, group_idx = group_idx, cwd = cwd, parent = parent,
-		host = remote.host, rcwd = remote.remote_cwd, origin = remote.origin, ts = diri_now_unix(), from_note = from_note,
+		host = remote.host, rcwd = remote.remote_cwd, origin = remote.origin, ts = diri_now_unix(), from_note = from_note, perm = perm,
 	})
 	// write(2) now (survives any crash of either process); fsync off the main thread.
 	if append_or_keep(&g_journal_gui.fd, g_journal_gui.dir, JOURNAL_THREADS_FILE, line, .None, &g_journal_gui.stats) {
@@ -465,7 +470,7 @@ journal_daemon_turn_begin :: proc(d: ^Daemon, th: ^Store_Thread, user_idx, asst_
 		tid = th.id, jid = jid, text = um.text, model = th.model_id, attachments = um.attachments[:],
 		att_refs = um.att_refs, group_path = gpath, group_idx = th.group_idx, cwd = th.cwd, parent = th.parent_id,
 		host = th.host, rcwd = th.remote_cwd, origin = th.origin, turn = true, ts = diri_now_unix(),
-		from = um.from_user ? "" : um.mention.child_thread_id, from_note = um.from_note,
+		from = um.from_user ? "" : um.mention.child_thread_id, from_note = um.from_note, perm = th.perm_mode,
 	})
 	if jd_threads(&d.journal, line, .Fsync) && asst_idx >= 0 && asst_idx < len(th.messages) {
 		am := &th.messages[asst_idx]
@@ -880,6 +885,8 @@ Jr_Thread :: struct {
 	parent:             string,
 	host, rcwd, origin: string,
 	group_idx:          int,
+	perm:               Perm_Mode, // as of the last turn, or of the app's record before any
+	perm_turn:          bool,      // from a turn's record; older ones don't say
 	created, updated:   i64,
 	sids:               [4]string,
 	sids_newer:         [4]bool, // recorded after the snapshot was saved
@@ -993,6 +1000,9 @@ jr_apply_record :: proc(jr: ^Journal_Replay, obj: json.Object, newer := false) {
 		if v := json_obj_str(obj, "rcwd", ""); len(v) > 0 do t.rcwd = strings.clone(v, jr.alloc)
 		if v := json_obj_str(obj, "org", ""); len(v) > 0 do t.origin = strings.clone(v, jr.alloc)
 		t.group_idx = json_obj_int(obj, "gi", t.group_idx)
+		if v, has := obj["pm"]; has && (turn || !t.perm_turn) {
+			t.perm, t.perm_turn = perm_mode_parse(json_val_str(v)), turn
+		}
 		m, have := jr.by_jid[jid]
 		if !have {
 			from := jr_str(jr, obj, "from")
@@ -1260,6 +1270,7 @@ journal_build_thread :: proc(jt: ^Jr_Thread, st: ^Store_State) -> Store_Thread {
 		host       = strings.clone(jt.host),
 		remote_cwd = strings.clone(jt.rcwd),
 		origin     = strings.clone(jt.origin),
+		perm_mode  = jt.perm,
 	}
 	if len(jt.model) > 0 do th.last_provider = model_spec_by_id(jt.model).provider
 	for m in jt.msgs do append(&th.messages, jr_store_msg(m))
@@ -1399,6 +1410,8 @@ journal_apply :: proc(jr: ^Journal_Replay, st: ^Store_State, running: map[string
 				append(&th.messages, jr_store_msg(m))
 				res.msgs_added += 1
 				res.changed = true
+				// The snapshot is older than this turn, so it is older than the permissions it ran with.
+				if m.from_user && jt.perm_turn && fmt.tprintf("%s.a", m.jid) in jr.by_jid do th.perm_mode = jt.perm
 			}
 			sids := [4]^string{&th.claude_sid, &th.codex_sid, &th.gemini_sid, &th.grok_sid}
 			for sp, i in sids {

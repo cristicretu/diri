@@ -1377,3 +1377,94 @@ test_note_chat_resumes_as_a_note :: proc(t: ^testing.T) {
 		testing.expect(t, len(n.jobs) == 0 && !n.state.threads[ti].running && len(n.state.threads[ti].last_error) > 0, "not in another folder")
 	}
 }
+
+@(test)
+test_journal_keeps_the_permissions :: proc(t: ^testing.T) {
+	when ODIN_OS == .Windows do return
+	defer free_all(context.temp_allocator)
+	for from_state in ([2]bool{true, false}) {
+		dir := jt_dir(from_state ? "perm-state" : "perm-journal")
+		defer os.remove_all(dir)
+		jdir := fmt.tprintf("%s/journal", dir)
+		jt_setup_agent(dir)
+		defer g_ask_agent_bin_override[.Claude] = ""
+		proj := fmt.tprintf("%s/proj", dir)
+		_ = os.make_directory(proj)
+		d: Daemon
+		jt_daemon(&d, dir, false)
+		journal_daemon_boot(&d, jdir)
+		append(&d.state.groups, Store_Group{name = strings.clone("proj"), path = strings.clone(proj)})
+		d.state.prefs.auto_resume_turns = true
+		daemon_save_state(&d) // last snapshot before the new chat
+		snapshot := jt_read(d.state_path)
+		tid := send_instant_new_id(context.temp_allocator)
+		daemon_handle_client_line(&d, -1, fmt.tprintf(`{{"op":"send","thread_id":"%s","msg_id":"m-7-aa","group_idx":0,"new_local_only":true,"perm_mode":"ask","model_id":"claude-opus-5-5","cwd":"%s","prompt":"Fix @main.odin"}}`, tid, proj))
+		th := jt_thread(&d, tid)
+		if !testing.expect(t, th != nil && len(d.jobs) == 1 && th.messages[0].from_note) do return
+		testing.expect_value(t, th.perm_mode, Perm_Mode.Ask)
+		if from_state do daemon_save_state(&d)
+		jt_crash(&d)
+		turn_resume_daemon_destroy(&d.turn_resume)
+		if !from_state do testing.expect(t, os.write_entire_file(d.state_path, snapshot) == nil)
+
+		n: Daemon
+		jt_daemon(&n, dir)
+		journal_daemon_boot(&n, jdir)
+		defer jt_crash(&n)
+		defer turn_resume_daemon_destroy(&n.turn_resume)
+		th = jt_thread(&n, tid)
+		if !testing.expectf(t, th != nil && th.messages[0].from_note, "state=%v", from_state) do return
+		ti := store_find_thread(&n.state, tid)
+		queued, _, _ := turn_resume_daemon_boot(&n)
+		if !testing.expect_value(t, queued, 1) do return
+		testing.expect_value(t, turn_resume_daemon_tick(&n), 1)
+		testing.expect_value(t, len(n.jobs), 1)
+		testing.expectf(t, perm_mode_resolved(perm_mode_for_thread(&n.state, &n.state.threads[ti])) == .Ask, "state=%v, resumed with %v", from_state, perm_mode_resolved(perm_mode_for_thread(&n.state, &n.state.threads[ti])))
+	}
+}
+
+// A chat the snapshot has, but not its last turn: that turn's permissions count. What the snapshot
+// says stands when it has every turn, and with records from before they were written down.
+@(test)
+test_journal_permissions_of_an_older_snapshot :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	M :: "claude-opus-5-5"
+	turn :: proc(jid: string, ts: i64, perm: Perm_Mode) -> string {
+		return journal_user_line({tid = "t-p", jid = jid, text = jid, model = M, group_idx = -1, turn = true, ts = ts, perm = perm})
+	}
+	old, _ := strings.replace_all(turn("m-2", 20, .Unset), `,"pm":""`, "", context.temp_allocator)
+	app := journal_user_line({tid = "t-p", jid = "m-1", text = "m-1", model = M, group_idx = -1, ts = 30, perm = .Full})
+	Case :: struct {
+		lines: []string,
+		has:   []string, // messages in the snapshot
+		saved: Perm_Mode,
+		want:  Perm_Mode,
+	}
+	cases := []Case{
+		{{turn("m-1", 10, .Full), turn("m-2", 20, .Ask)}, {"m-1", "m-1.a"}, .Full, .Ask},
+		{{turn("m-1", 10, .Ask), turn("m-2", 20, .Unset)}, {"m-1", "m-1.a"}, .Ask, .Unset},
+		{{turn("m-1", 10, .Full), turn("m-2", 20, .Full)}, {"m-1", "m-1.a", "m-2", "m-2.a"}, .Ask, .Ask}, // changed since
+		{{turn("m-1", 10, .Ask), old}, {"m-1", "m-1.a", "m-2", "m-2.a"}, .Plan, .Plan},
+		{{turn("m-1", 10, .Ask), app}, {}, .Unset, .Ask}, // the app's record, late
+	}
+	for c, n in cases {
+		dir := jt_dir(fmt.tprintf("perm-%d", n))
+		defer os.remove_all(dir)
+		_ = os.make_directory(dir)
+		fd := journal_open(dir, JOURNAL_THREADS_FILE)
+		for l in c.lines do _ = journal_append(fd, l)
+		journal_close(&fd)
+		jr: Journal_Replay
+		journal_load(&jr, dir, false)
+		defer journal_replay_destroy(&jr)
+		st: Store_State
+		defer store_state_destroy(&st)
+		if len(c.has) > 0 {
+			th := Store_Thread{id = strings.clone("t-p"), title = strings.clone("p"), model_id = strings.clone(M), group_idx = -1, perm_mode = c.saved}
+			for j in c.has do append(&th.messages, Store_Message{jid = strings.clone(j), text = strings.clone(j), from_user = !strings.has_suffix(j, ".a")})
+			append(&st.threads, th)
+		}
+		_ = journal_apply(&jr, &st, nil)
+		if testing.expect_value(t, len(st.threads), 1) do testing.expectf(t, st.threads[0].perm_mode == c.want, "case %d: %v", n, st.threads[0].perm_mode)
+	}
+}

@@ -1227,3 +1227,148 @@ test_note_agents :: proc(t: ^testing.T) {
 	click(cases[:], ed.geom[MARA].badge, mods = MOD_ALT)
 	testing.expect(t, ed.doc.blocks[MARA].chat.n == 0)
 }
+
+@(test)
+test_note_chat_keeps_waiting_edits :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	defer save_kept_forget()
+	ed: Note_Editor_State
+	defer note_editor_destroy(&ed)
+	id := fmt.tprintf("note-kept-%d", os.get_pid())
+	defer _ = note_doc_delete_file(id)
+	note_editor_open(&ed, id, "Test")
+	ed.active_block_idx = -1
+	note_doc_from_markdown(&ed.doc, "- [ ] Old task\nOld line")
+	if !testing.expect(t, note_save_now(&ed)) do return
+	note_replace_str(&ed.doc.blocks[0].text, "Changed task")
+	note_replace_str(&ed.doc.blocks[1].text, "Changed line")
+	ed.dirty = true
+	path, _ := note_file_path(id)
+	held := note_lock(path)
+	if !testing.expect(t, held >= 0) do return
+	note_editor_destroy(&ed)
+	diri_lock_file_release(held)
+	note_editor_open(&ed, id)
+	if !testing.expect(t, ed.doc.blocks[1].text == "Changed line" && save_kept_any()) do return
+	f := Note_Chat_Form{note = id, block = ed.doc.blocks[0].id, snapshot = ed.doc.disk_hash}
+	testing.expect(t, ed.dirty, "still an edit")
+	testing.expect(t, !note_chat_bind(&ed, &f, "t-1-caaaa"), "saved first")
+	// An agent adds a line before they reach the disk.
+	theirs: Note_Doc
+	defer note_doc_destroy(&theirs)
+	if !testing.expect(t, note_doc_load(id, &theirs, disk = true)) do return
+	testing.expect_value(t, theirs.blocks[1].text, "Old line")
+	_ = note_insert_block(&theirs, 2, .Paragraph, "From the agent")
+	diri_sleep_ms(20)
+	sb := strings.builder_make(context.temp_allocator)
+	note_doc_to_json(&sb, &theirs)
+	testing.expect(t, os.write_entire_file(path, strings.to_string(sb)) == nil)
+	testing.expect(t, note_save_now(&ed) && !save_kept_any())
+	f.snapshot = ed.doc.disk_hash
+	testing.expect(t, note_chat_bind(&ed, &f, "t-1-caaaa"))
+	note_editor_destroy(&ed)
+	note_editor_open(&ed, id)
+	testing.expect_value(t, ed.doc.blocks[0].text, "Changed task")
+	testing.expect_value(t, ed.doc.blocks[1].text, "Changed line")
+	testing.expect(t, len(ed.doc.blocks) == 3 && ed.doc.blocks[2].text == "From the agent" && ed.doc.blocks[0].chat.n > 0)
+}
+
+@(test)
+test_note_chat_sends_only_what_shows :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	context.allocator = runtime.default_allocator()
+	e: Nc_Env
+	defer nc_end(&e)
+	if !nc_begin(t, &e, "Test", "- [ ] Review layout\nOther") do return
+	ed := e.ed
+	ed.doc.blocks[1].kind = .Toggle
+	ed.doc.blocks[1].collapsed = true
+	note_replace_str(&ed.doc.blocks[1].detail, "Hidden detail")
+	note_mark_dirty(ed, 0)
+	note_chat_open(&g_app, ed, 0)
+	note_chat_project_take(&g_app, g_app.client.state.groups[1].path)
+	sc_settle()
+	nc_click(nc_line(ed, 1))
+	testing.expect(t, ed.doc.blocks[1].collapsed && note_chat_is_lit(&g_note_chat, &ed.doc.blocks[1]))
+	testing.expect(t, !strings.contains(note_chat_prompt(&ed.doc, 0, &g_note_chat), "Hidden detail"), "collapsed body in preview payload")
+	disk: Note_Doc
+	defer note_doc_destroy(&disk)
+	if !testing.expect(t, note_doc_load("launch", &disk)) do return
+	note_replace_str(&disk.blocks[0].text, "Unseen edit")
+	diri_sleep_ms(20)
+	if !testing.expect(t, note_doc_save(&disk)) do return
+	ed.last_disk_check_sec = -2
+
+	_ = ac_drain(i32(e.peer))
+	sc_key(.Enter)
+	wire := ac_drain(i32(e.peer))
+	testing.expect(t, len(wire) == 0 || !strings.contains(wire, "Unseen edit"), "sent unseen edit")
+	testing.expect(t, note_ask_on(ed) && ed.doc.blocks[0].text == "Unseen edit" && ed.doc.blocks[0].chat.n == 0, "the box stays, over the new words")
+
+	sc_key(.Enter)
+	testing.expect(t, note_ask_on(ed), "too soon to have been read")
+	ed.theirs_sec -= NOTE_CHAT_SEEN_S // they have been on screen for a moment
+	_ = ac_drain(i32(e.peer))
+	sc_key(.Enter)
+	wire = ac_drain(i32(e.peer))
+	testing.expect(t, !note_ask_on(ed) && ed.doc.blocks[0].chat.n > 0)
+	testing.expect(t, strings.contains(wire, "Unseen edit") && strings.contains(wire, "> Other"))
+	testing.expect(t, !strings.contains(wire, "Hidden detail"), "sent collapsed body")
+}
+
+@(test)
+test_note_ask_words_fit_a_narrow_pane :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	context.allocator = runtime.default_allocator()
+	e: Nc_Env
+	defer nc_end(&e)
+	if !nc_begin(t, &e, "Test", "- [ ] Look into this issue\n- [ ] Another") do return
+	ed := e.ed
+	ni := find_note_agent_by_id(&g_app, "launch")
+	select_agent(&g_app, ni)
+	testing.expect(t, split_put(&g_app, find_agent_idx_by_id(&g_app, "s-a"), ni, .Right))
+	select_agent(&g_app, ni)
+	si, _ := find_split_for_agent(&g_app, ni)
+	note_chat_open(&g_app, ed, 0)
+	fits :: proc(t: ^testing.T, ed: ^Note_Editor_State, name: string, loc := #caller_location) {
+		name := strings.clone(name) // a frame clears temp
+		defer delete(name)
+		sc_settle()
+		sc_shot(name)
+		c := &g_note_chat.controls
+		box := c[.Message]
+		low := f32(0)
+		for k in ([3]Note_Chat_Control{.Agent, .Project, .Permission}) {
+			testing.expectf(t, c[k].w > 30 && c[k].x >= box.x && c[k].x + c[k].w <= box.x + box.w + 0.5 && c[k].y >= box.y + box.h, "%s: %v %v in %v", name, k, c[k], box, loc = loc)
+			low = max(low, c[k].y + c[k].h)
+		}
+		testing.expectf(t, c[.Agent].w >= COMPOSER_CHIP_LABEL_X + 60, "%s: the model can be read", name, loc = loc)
+		testing.expectf(t, c[.Project].x + c[.Project].w <= c[.Permission].x, "%s: side by side", name, loc = loc)
+		testing.expectf(t, low <= ed.geom[1].block.y, "%s: over the next to-do", name, loc = loc)
+	}
+	home := g_app.client.state.groups[1].path
+	for w in ([4]f32{210, 260, 300, 420}) {
+		g_app.splits[si].nodes[0].ratio = w / 1075
+		for _ in 0 ..< 3 {
+			sc_settle()
+			g_app.splits[si].nodes[0].ratio *= w / ed.view_w
+		}
+		note_chat_project_take(&g_app, "")
+		fits(t, ed, fmt.tprintf("ask-%v", w))
+		split := g_note_chat.controls[.Project].y > g_note_chat.controls[.Agent].y
+		testing.expectf(t, w > 210 || split, "%v: the model has its own row", w)
+		testing.expectf(t, w < 420 || !split, "%v: one row is enough", w)
+		note_chat_project_take(&g_app, home)
+		fits(t, ed, fmt.tprintf("ask-%v-project", w))
+		if w > 210 do continue
+		g_app.dark_mode = false
+		fits(t, ed, "ask-210-light")
+		g_app.dark_mode = true
+		was := g_app.skin
+		for id in SKIN_BUILTIN_ORDER {
+			g_app.skin = id
+			fits(t, ed, fmt.tprintf("ask-210-skin-%v", id))
+		}
+		g_app.skin = was
+	}
+}

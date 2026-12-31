@@ -101,7 +101,7 @@ note_under_step :: proc(ed: ^Note_Editor_State, u: ^Note_Under, i: int) -> int {
 note_under_rest_h :: proc(ed: ^Note_Editor_State, i: int, ts: Note_Typeset) -> f32 {
 	b := &ed.doc.blocks[i]
 	if note_ask_on(ed) && b.id == g_note_chat.block {
-		return NOTE_ASK_GAP + note_ask_text_h(ed, i, ts) + NOTE_ASK_PAD * 2 + COMPOSER_META_TOTAL + NOTE_ASK_BELOW
+		return NOTE_ASK_GAP + note_ask_text_h(ed, i, ts) + NOTE_ASK_PAD * 2 + COMPOSER_META_GAP + COMPOSER_META_H * (note_ask_foot(ed, i, ts).split ? 2 : 1) + NOTE_ASK_BELOW
 	}
 	return note_card(nil, ed, i, 0, ts, nil, LAYER_AWAY, LAYER_AWAY, true)
 }
@@ -141,6 +141,48 @@ note_ask_text_w :: proc(ed: ^Note_Editor_State, i: int, ts: Note_Typeset) -> f32
 @(private = "file")
 note_ask_text_h :: proc(ed: ^Note_Editor_State, i: int, ts: Note_Typeset) -> f32 {
 	return min(ff_area_height(field_str(&g_note_chat.prompt), note_ask_text_w(ed, i, ts)), FF_AREA_LINE * NOTE_ASK_LINES)
+}
+
+// The words under the box. Short of room, the project's name gives way first, then the permissions
+// say theirs in one word, then the model's name is cut. When that isn't enough, the model has a row
+// of its own.
+@(private = "file")
+Note_Ask_Foot :: struct {
+	chip:                   Model_Chip,
+	proj, perm:             string,
+	x:                      f32,
+	chip_w, proj_w, perm_w: f32,
+	split:                  bool,
+}
+
+@(private = "file")
+note_ask_foot :: proc(ed: ^Note_Editor_State, i: int, ts: Note_Typeset) -> (o: Note_Ask_Foot) {
+	EDGES :: COMPOSER_CHIP_LABEL_X + COMPOSER_CHIP_CHEV_W
+	f := &g_note_chat
+	box_x := note_text_x(ed, i, ts)
+	o.x = box_x + 14 - (COMPOSER_CHIP_LOGO_X - MLN_LOGO * 0.5) // its logo under the text's left edge
+	line := ed.content_x + ed.content_w - o.x
+	o.chip = note_chat_chip()
+	full := EDGES + model_chip_w(o.chip)
+	o.proj = note_project_name(&g_app, f.cwd)
+	words :: proc(o: ^Note_Ask_Foot, room: f32) { // project and permissions
+		o.perm = perm_mode_label(g_note_chat.perm)
+		o.proj_w, o.perm_w = perm_ui_control_w(o.proj), perm_ui_control_w(o.perm)
+		if len(g_note_chat.cwd) > 0 do o.proj_w = min(o.proj_w, 200, max(64, room - o.perm_w))
+		if o.proj_w + o.perm_w <= room do return
+		o.perm = perm_short_label(g_note_chat.perm)
+		o.perm_w = perm_ui_control_w(o.perm)
+	}
+	words(&o, line - 8 * 2 - full)
+	room := line - 8 * 2 - o.proj_w - o.perm_w
+	if room < EDGES + min(70, full - EDGES) {
+		o.split = true
+		room = line
+		words(&o, line - 8)
+		o.proj_w = min(o.proj_w, line - 8 - o.perm_w)
+	}
+	o.chip_w = EDGES + model_chip_fit_w(o.chip, min(full, room) - EDGES)
+	return
 }
 
 // Draws it at `y`, below the last of the to-do's lines.
@@ -231,33 +273,21 @@ note_ask_draw :: proc(dl: ^Draw_List, ed: ^Note_Editor_State, i: int, y: f32, vp
 	}
 	if f.focus == .Send do draw_rect(dl, rect_inset(send, -2.5), {}, 15.5, th.focus_ring, 1.5)
 
-	// The words under it. Short of room, the project's name gives way first, then the permissions say
-	// theirs in one word, then the model's name is cut.
-	fy := box.y + box.h + COMPOSER_META_GAP
-	cx := box.x + 14 - (COMPOSER_CHIP_LOGO_X - MLN_LOGO * 0.5) // its logo under the text's left edge
-	room := box.x + box.w - cx - 8 * 2 // and two gaps
-	chip := note_chat_chip()
-	chip_w := COMPOSER_CHIP_LABEL_X + model_chip_w(chip) + COMPOSER_CHIP_CHEV_W
-	proj := note_project_name(&g_app, f.cwd)
-	perm := perm_mode_label(f.perm)
-	proj_w, perm_w := perm_ui_control_w(proj), perm_ui_control_w(perm)
-	if len(f.cwd) > 0 do proj_w = min(proj_w, 200, max(64, room - chip_w - perm_w))
-	if chip_w + proj_w + perm_w > room {
-		perm = perm_short_label(f.perm)
-		perm_w = perm_ui_control_w(perm)
-	}
-	chip_w = COMPOSER_CHIP_LABEL_X + COMPOSER_CHIP_CHEV_W + model_chip_fit_w(chip, min(chip_w, room - proj_w - perm_w) - COMPOSER_CHIP_LABEL_X - COMPOSER_CHIP_CHEV_W)
-	r := Rect{cx, fy, chip_w, COMPOSER_META_H}
+	foot := note_ask_foot(ed, i, ts)
+	r := Rect{foot.x, box.y + box.h + COMPOSER_META_GAP, foot.chip_w, COMPOSER_META_H}
 	f.controls[.Agent] = r
 	choosing := g_mln.note && behavior_is_open(&g_app.beh, ID_MODE_MENU)
-	foot := skin_footer_theme(th, r)
-	draw_model_chip(dl, r, chip, choosing || f.focus == .Agent || rect_contains(r, mx, my), &foot)
-	r = Rect{r.x + r.w + 8, fy, proj_w, r.h}
+	ink := skin_footer_theme(th, r)
+	draw_model_chip(dl, r, foot.chip, choosing || f.focus == .Agent || rect_contains(r, mx, my), &ink)
+	if foot.split { // its words under the logo, or its button under the button
+		left := theme_skin(th).button_style == .Flat ? box.x + 14 - PERM_LABEL_X : r.x
+		r = Rect{left, r.y + r.h, foot.proj_w, r.h}
+	} else do r = Rect{r.x + r.w + 8, r.y, foot.proj_w, r.h}
 	f.controls[.Project] = r
-	note_ask_word(dl, r, proj, .Project, len(f.cwd) == 0, &foot, mx, my)
-	r = Rect{r.x + r.w + 8, fy, min(perm_w, box.x + box.w - r.x - r.w - 8), r.h}
+	note_ask_word(dl, r, foot.proj, .Project, len(f.cwd) == 0, &ink, mx, my)
+	r = Rect{r.x + r.w + 8, r.y, min(foot.perm_w, box.x + box.w - r.x - r.w - 8), r.h}
 	f.controls[.Permission] = r
-	note_ask_word(dl, r, perm, .Permission, false, &foot, mx, my)
+	note_ask_word(dl, r, foot.perm, .Permission, false, &ink, mx, my)
 
 	return
 }

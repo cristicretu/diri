@@ -127,7 +127,8 @@ note_chat_prompt :: proc(doc: ^Note_Doc, i: int, f: ^Note_Chat_Form) -> string {
 		if j == i || j == head || !note_chat_is_lit(f, &b) do continue
 		text := b.text
 		#partial switch b.kind { // the others read as they are
-		case .Todo_Item, .Toggle, .Code_Block, .Table, .Math_Equation: text = note_blocks_markdown(doc, j, j)
+		case .Toggle: if !b.collapsed do text = note_blocks_markdown(doc, j, j) // closed, only its title shows
+		case .Todo_Item, .Code_Block, .Table, .Math_Equation: text = note_blocks_markdown(doc, j, j)
 		}
 		text = strings.trim_space(text)
 		if len(text) == 0 do continue
@@ -140,6 +141,15 @@ note_chat_prompt :: proc(doc: ^Note_Doc, i: int, f: ^Note_Chat_Form) -> string {
 	if f.caption.n > 0 do f.caption.message = u32(text_hash(msg))
 	return msg
 }
+
+// What the open box would send as the note reads now, "" = none is open here.
+note_ask_words :: proc(ed: ^Note_Editor_State) -> string {
+	if !note_ask_on(ed) do return ""
+	i := note_chat_target(&ed.doc, g_note_chat.block, {})
+	return i >= 0 ? note_chat_prompt(&ed.doc, i, &g_note_chat) : ""
+}
+
+NOTE_CHAT_SEEN_S :: 0.5 // someone else's edit has to have stood on screen this long
 
 note_chat_target :: proc(doc: ^Note_Doc, id: string, link: Note_Chat_Link) -> int {
 	i := note_find_block(doc, id)
@@ -344,7 +354,9 @@ note_chat_send :: proc(app: ^App_State, ed: ^Note_Editor_State) -> bool {
 	}
 	// What is on screen is what goes: if someone just wrote to the note, the person sees that first.
 	before := ed.doc.disk_hash
-	if (note_take_disk(ed) && ed.doc.disk_hash != before) || (ed.dirty && !note_save_now(ed, merge = false)) {
+	taken := note_take_disk(ed) && ed.doc.disk_hash != before
+	unseen := ed.theirs_sec > 0 && app.elapsed_sec - ed.theirs_sec < NOTE_CHAT_SEEN_S
+	if taken || unseen || (ed.dirty && !note_save_now(ed, merge = false)) {
 		note_chat_notice(.Changed)
 		return false
 	}

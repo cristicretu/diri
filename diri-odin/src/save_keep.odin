@@ -236,14 +236,22 @@ append_or_keep :: proc(fd: ^i32, dir, name, line: string, mode: Journal_Sync = .
 	return false
 }
 
+// What a kept note was changed from: its next save tells by this which side wrote what.
+Kept_Base :: struct {
+	kept:  bool,
+	body:  string, // temp allocator
+	stamp: u64,
+}
+
 // The newest version of a file that isn't on the disk yet.
-save_kept_body :: proc(path: string, allocator := context.allocator, note_hash: ^u64 = nil) -> (body: []u8, ok: bool) {
+save_kept_body :: proc(path: string, allocator := context.allocator, note_hash: ^u64 = nil, base: ^Kept_Base = nil) -> (body: []u8, ok: bool) {
 	sync.mutex_guard(&g_mu)
 	i := kept_find(path)
 	if i < 0 || g_kept[i].record do return nil, false
 	// Read-only snapshot. A save must still match its hash under note_lock.
 	_ = kept_note_merge(&g_kept[i])
 	if note_hash != nil do note_hash^ = g_kept[i].note_hash
+	if base != nil do base^ = {true, strings.clone(string(g_kept[i].base[:]), context.temp_allocator), g_kept[i].stamp}
 	return transmute([]u8)strings.clone(string(g_kept[i].body[:]), allocator), true
 }
 
