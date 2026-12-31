@@ -266,6 +266,17 @@ spaces_of_agent :: proc(app: ^App_State, idx: int) -> int {
 	return spaces_of_group(sp_agent_group(app, idx))
 }
 
+// Whether session `idx` is one of the open space's.
+spaces_here :: proc(app: ^App_State, idx: int) -> bool {
+	return !spaces_on() || spaces_of_agent(app, idx) == g_spaces.cur
+}
+
+// Whether the open space has no project but `grp`.
+spaces_ends_without :: proc(app: ^App_State, grp: int) -> bool {
+	for g in 0 ..< app.group_count do if g != grp && spaces_of_group(g) == g_spaces.cur do return false
+	return true
+}
+
 @(private = "file")
 sp_agent_group :: proc(app: ^App_State, idx: int) -> int {
 	i := idx
@@ -789,6 +800,8 @@ sp_frame :: proc(app: ^App_State, page_w, dt: f32, visible: bool) -> bool {
 					spaces_save()
 				}
 			}
+			// The last one here can close or end on its own: the new-session view that is left is this space's.
+			if k == s.cur && spaces_of_group(app.new_chat_group) != k do app.new_chat_group = sp_agent_group(app, app.active_agent)
 		} else if app.new_chat_group >= 0 {
 			k = spaces_of_group(app.new_chat_group)
 		}

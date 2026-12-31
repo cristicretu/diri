@@ -317,6 +317,28 @@ test_spaces_frames :: proc(t: ^testing.T) {
 	testing.expect_value(t, sc_rows(), "abcdij")
 	testing.expect_value(t, sc_open(), "i")
 
+	// Closing never leaves the space, whatever was open last, and nor does closing the last one there.
+	for id in ([?]string{"s-g", "s-a", "s-e"}) {
+		select_agent(&g_app, find_agent_idx_by_id(&g_app, id))
+		sc_settle(60)
+	}
+	testing.expect_value(t, sc_rows(), "efghkl")
+	sc_shot("8-close-0")
+	for want, k in ([?]string{"g", "f", "h", "k", "l", ""}) {
+		sbc_close_one(&g_app, g_app.active_agent)
+		sc_settle(60)
+		testing.expect_value(t, g_spaces.cur, 1)
+		testing.expect_value(t, sc_open(), want)
+		sc_shot(fmt.tprintf("8-close-%d", k + 1))
+	}
+	testing.expect_value(t, spaces_of_group(g_app.new_chat_group), 1)
+	for _ in 0 ..< 6 do testing.expect(t, undo_close_session(&g_app))
+	sc_settle(60)
+	testing.expect_value(t, sc_rows(), "efghkl")
+	sc_click("s-f")
+	select_agent(&g_app, find_agent_idx_by_id(&g_app, "s-i"))
+	sc_settle(60)
+
 	// Kept across a relaunch.
 	file := strings.clone(spaces_json())
 	defer delete(file)

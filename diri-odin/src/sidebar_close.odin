@@ -11,7 +11,8 @@ import "core:strings"
 //
 // Where it lands: another pane of the same split, else the session viewed last, else the nearest one in
 // the sidebar (above, or below when it was the top one). Closed chats are put away, so they are never
-// opened by a close; the new-session view shows only when nothing else is left.
+// opened by a close; the new-session view shows only when nothing else is left. It never leaves the open
+// space (spaces.odin): only the sessions listed there count.
 //
 // A chat that is closed goes to Closed, under the list (sidebar_g.odin): nothing in it ends, a click opens
 // it again, and work it was doing carries on. Closing it there puts it in History, as every close did
@@ -70,18 +71,19 @@ sbc_in :: proc(ids: []Sbsel_Id, id: string) -> bool {
 }
 
 // The session to show once `ids` are closed; empty when the open one is not among them, or when no
-// other is left. Asked before the close, while the sidebar order still holds.
-sbc_next :: proc(app: ^App_State, ids: []Sbsel_Id) -> (next: Sbsel_Id) {
+// other is left. Asked before the close, while the sidebar order still holds. `leave`: the open space is
+// going away, so any will do.
+sbc_next :: proc(app: ^App_State, ids: []Sbsel_Id, leave := false) -> (next: Sbsel_Id) {
 	open := app.active_agent
 	if open < 0 || open >= app.agent_count do open = -1
 	if open >= 0 && !sbc_in(ids, agent_id(&app.agents[open])) do return
 	if open < 0 && len(ids) > 0 do return // a new session is on screen: a row closing elsewhere leaves it there
 
-	can :: proc(app: ^App_State, ids: []Sbsel_Id, i: int) -> bool {
+	can :: proc(app: ^App_State, ids: []Sbsel_Id, i: int, leave: bool) -> bool {
 		if i < 0 || i >= app.agent_count || i == app.active_agent do return false
 		id := agent_id(&app.agents[i])
 		if len(id) == 0 || sbc_in(ids, id) || row_dup_hidden(&app.agents[i]) do return false
-		return !sbg_closed_now(app, i)
+		return (leave || spaces_here(app, i)) && !sbg_closed_now(app, i)
 	}
 
 	// The rest of its split stays on screen.
@@ -105,7 +107,7 @@ sbc_next :: proc(app: ^App_State, ids: []Sbsel_Id) -> (next: Sbsel_Id) {
 	}
 	st := &app.sbc
 	for h in 0 ..< st.hist_n {
-		if can(app, ids, find_agent_idx_by_id(app, sbsel_id_str(&st.hist[h]))) do return st.hist[h]
+		if can(app, ids, find_agent_idx_by_id(app, sbsel_id_str(&st.hist[h])), leave) do return st.hist[h]
 	}
 
 	// Never looked at another one: the nearest row, preferring rows that show (not in a closed folder).
@@ -121,14 +123,14 @@ sbc_next :: proc(app: ^App_State, ids: []Sbsel_Id) -> (next: Sbsel_Id) {
 	for shown in ([2]bool{true, false}) {
 		for k := at; k >= 0 && k < c.count; k -= 1 {
 			i := int(c.items[k].idx)
-			if can(app, ids, i) && (!shown || sbc_shown(app, i)) {
+			if can(app, ids, i, leave) && (!shown || sbc_shown(app, i)) {
 				sbsel_id_set(&next, agent_id(&app.agents[i]))
 				return
 			}
 		}
 		for k in max(at, 0) ..< c.count {
 			i := int(c.items[k].idx)
-			if can(app, ids, i) && (!shown || sbc_shown(app, i)) {
+			if can(app, ids, i, leave) && (!shown || sbc_shown(app, i)) {
 				sbsel_id_set(&next, agent_id(&app.agents[i]))
 				return
 			}
@@ -194,7 +196,7 @@ sbc_next_without_group :: proc(app: ^App_State, g: int, keep_drafts := false) ->
 		n += 1
 	}
 	if keep_drafts do sbc_keep_drafts(app, ids[:n])
-	return sbc_next(app, ids[:n])
+	return sbc_next(app, ids[:n], leave = !keep_drafts && spaces_ends_without(app, g))
 }
 
 // ── Requests ────────────────────────────────────────────────────────────────
