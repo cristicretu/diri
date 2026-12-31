@@ -40,6 +40,7 @@ SPACES_MARK     :: f32(16)
 SPACES_TIME     :: f32(0.30)
 SPACES_PROJECT  :: f32(0.18) // a release goes where this many more seconds would have taken it
 SPACES_RUBBER   :: f32(0.22)
+SPACES_NEAR     :: f32(12) // points: a page this close has arrived
 
 Space :: struct {
 	id:      [8]u8, // stays the same when it is renamed or moved
@@ -100,6 +101,12 @@ Spaces_State :: struct {
 	acc_y:  f32,
 	raw:    f32, // points
 	past:   bool, // over the middle
+	led:    bool, // the fingers are on a chat, which says how far the page has come (sidebar_swipe.odin)
+	near:   bool, // and that it is about the space: the one beside this shows
+	row_q:  [3]i32, // that chat's quads as drawn: its gap's from, its own from, to
+	row_home: [dynamic]Quad, // it at rest, at `row_r`
+	row_r:    Rect,
+	snap_row: [3]i32, // the same in the kept page, where it is at rest
 	travel: f32,
 	vel:    Pointer_Velocity,
 	writing, write_again: bool,
@@ -149,15 +156,17 @@ Spaces_Str :: enum u8 {
 	Merge,
 	Left,
 	Right,
+	Unread, // what a swipe on a chat does; room for a word
+	Read,
 }
 
 @(rodata)
 SPACES_STRINGS := [Locale][Spaces_Str]string{
-	.EN = {.First = "Personal", .Move_New = "Move to new space", .Move_To = "Move to %s", .Move_It = "Move %s to %s", .New = "New space: %s", .New_Word = "New space", .Go = "Go to %s", .Edit = "Edit space", .Name = "Name", .App_Theme = "Same as the app", .Merge = "Merge into %s", .Left = "Move left", .Right = "Move right"},
-	.ES = {.First = "Personal", .Move_New = "Mover a un espacio nuevo", .Move_To = "Mover a %s", .Move_It = "Mover %s a %s", .New = "Espacio nuevo: %s", .New_Word = "Espacio nuevo", .Go = "Ir a %s", .Edit = "Editar espacio", .Name = "Nombre", .App_Theme = "Igual que la app", .Merge = "Unir a %s", .Left = "Mover a la izquierda", .Right = "Mover a la derecha"},
-	.ZH = {.First = "个人", .Move_New = "移到新空间", .Move_To = "移到 %s", .Move_It = "将 %s 移到 %s", .New = "新空间：%s", .New_Word = "新空间", .Go = "前往 %s", .Edit = "编辑空间", .Name = "名称", .App_Theme = "与应用相同", .Merge = "合并到 %s", .Left = "左移", .Right = "右移"},
-	.JA = {.First = "個人", .Move_New = "新しいスペースに移動", .Move_To = "%s に移動", .Move_It = "%s を %s に移動", .New = "新しいスペース：%s", .New_Word = "新しいスペース", .Go = "%s を開く", .Edit = "スペースを編集", .Name = "名前", .App_Theme = "アプリと同じ", .Merge = "%s に統合", .Left = "左へ移動", .Right = "右へ移動"},
-	.KO = {.First = "개인", .Move_New = "새 공간으로 이동", .Move_To = "%s(으)로 이동", .Move_It = "%s을(를) %s(으)로 이동", .New = "새 공간: %s", .New_Word = "새 공간", .Go = "%s 열기", .Edit = "공간 편집", .Name = "이름", .App_Theme = "앱과 동일", .Merge = "%s에 합치기", .Left = "왼쪽으로 이동", .Right = "오른쪽으로 이동"},
+	.EN = {.First = "Personal", .Move_New = "Move to new space", .Move_To = "Move to %s", .Move_It = "Move %s to %s", .New = "New space: %s", .New_Word = "New space", .Go = "Go to %s", .Edit = "Edit space", .Name = "Name", .App_Theme = "Same as the app", .Merge = "Merge into %s", .Left = "Move left", .Right = "Move right", .Unread = "Unread", .Read = "Read"},
+	.ES = {.First = "Personal", .Move_New = "Mover a un espacio nuevo", .Move_To = "Mover a %s", .Move_It = "Mover %s a %s", .New = "Espacio nuevo: %s", .New_Word = "Espacio nuevo", .Go = "Ir a %s", .Edit = "Editar espacio", .Name = "Nombre", .App_Theme = "Igual que la app", .Merge = "Unir a %s", .Left = "Mover a la izquierda", .Right = "Mover a la derecha", .Unread = "No leído", .Read = "Leído"},
+	.ZH = {.First = "个人", .Move_New = "移到新空间", .Move_To = "移到 %s", .Move_It = "将 %s 移到 %s", .New = "新空间：%s", .New_Word = "新空间", .Go = "前往 %s", .Edit = "编辑空间", .Name = "名称", .App_Theme = "与应用相同", .Merge = "合并到 %s", .Left = "左移", .Right = "右移", .Unread = "未读", .Read = "已读"},
+	.JA = {.First = "個人", .Move_New = "新しいスペースに移動", .Move_To = "%s に移動", .Move_It = "%s を %s に移動", .New = "新しいスペース：%s", .New_Word = "新しいスペース", .Go = "%s を開く", .Edit = "スペースを編集", .Name = "名前", .App_Theme = "アプリと同じ", .Merge = "%s に統合", .Left = "左へ移動", .Right = "右へ移動", .Unread = "未読", .Read = "既読"},
+	.KO = {.First = "개인", .Move_New = "새 공간으로 이동", .Move_To = "%s(으)로 이동", .Move_It = "%s을(를) %s(으)로 이동", .New = "새 공간: %s", .New_Word = "새 공간", .Go = "%s 열기", .Edit = "공간 편집", .Name = "이름", .App_Theme = "앱과 동일", .Merge = "%s에 합치기", .Left = "왼쪽으로 이동", .Right = "오른쪽으로 이동", .Unread = "안 읽음", .Read = "읽음"},
 }
 
 spaces_on :: #force_inline proc() -> bool {return g_spaces.n >= 2}
@@ -838,10 +847,14 @@ sp_frame :: proc(app: ^App_State, page_w, dt: f32, visible: bool) -> bool {
 	if s.hand == .Swiping {
 		x := clamp(s.raw / s.page_w, -1, 1)
 		to := s.base + (x < 0 ? 1 : -1)
-		if x == 0 {
+		if s.led && !s.near {
+			sp_show(app, s.base)
+			s.dir = 0
+		} else if x == 0 {
 		} else if to < 0 || to >= s.n {
 			sp_show(app, s.base)
-			s.dir, x = 0, x * SPACES_RUBBER
+			s.dir = 0
+			if !s.led do x *= SPACES_RUBBER
 		} else if s.have {
 			sp_show(app, to)
 			s.dir = x < 0 ? 1 : -1
@@ -867,17 +880,107 @@ sp_frame :: proc(app: ^App_State, page_w, dt: f32, visible: bool) -> bool {
 
 // ── The fingers ─────────────────────────────────────────────────────────────
 // Sideways anywhere in the sidebar but on a session's row, which has a swipe of its own (sidebar_swipe.odin).
-// A page still on its way can be caught anywhere.
+// A page still on its way can be caught anywhere. On a row the swipe is about the chat first: that one leads
+// the page (spaces_led) and says where it goes (spaces_let_go).
+
+// Whether there is a space `by` places from the one the fingers are in.
+spaces_beside :: proc(by: int) -> bool {
+	s := &g_spaces
+	at := (s.dir != 0 ? s.base : s.shown) + by
+	return spaces_on() && at >= 0 && at < s.n
+}
+
+// A swipe on a chat with nothing to do that way: it is the page's from the start, as beside one.
+spaces_take :: proc(raw, travel: f32, vel: Pointer_Velocity) {
+	s := &g_spaces
+	s.hand, s.ate, s.past, s.raw, s.travel, s.vel = .Swiping, true, false, raw, travel, vel
+	s.base, s.want, s.have = s.shown, true, false
+}
+
+// The fingers on a chat have brought the page `x` points. `near`: far enough for the one beside it to show.
+// `drawing`: this frame's list is laid out already, so which one it is waits for the next (sp_frame).
+spaces_led :: proc(app: ^App_State, x: f32, near: bool, drawing := false) {
+	s := &g_spaces
+	if s.hand != .Swiping {
+		if x == 0 do return
+		s.hand, s.led, s.base = .Swiping, true, s.shown
+	}
+	if near && !s.near do s.want, s.have = true, false
+	if !near && s.dir != 0 && !drawing { // back with the chat: at once, since letting go now acts on it
+		sp_show(app, s.base)
+		s.dir = 0
+	}
+	s.raw, s.near = x, near
+}
+
+// They left: to the space `by` places from here, or back with 0. `vel` in points a second.
+spaces_let_go :: proc(app: ^App_State, by: int, vel: f32) {
+	s := &g_spaces
+	led := s.hand == .Swiping
+	s.hand, s.near = .None, false
+	v := vel / max(s.page_w, 1)
+	s.off.target = 0
+	switch {
+	case by == 0:
+		s.off.vel = 0
+		if led do sp_land(app, s.base)
+	case !spaces_beside(by): // the last one: it gives a little
+		if s.off.value == 0 do s.off.value = f32(-by) * 0.001
+		s.off.vel = v * SPACES_RUBBER * SPACES_RUBBER
+	case s.dir == by:
+		s.off.vel, s.off.target = v, -f32(by)
+		sp_land(app, s.shown)
+	case: // before the one beside this was drawn
+		s.off.target, s.off.vel = s.off.value, v
+		spaces_go(app, s.shown + by)
+	}
+}
+
+// The space the page comes to rest in is the open one.
+@(private = "file")
+sp_land :: proc(app: ^App_State, to: int) {
+	s := &g_spaces
+	if to != s.cur {
+		if themes_same_skin(spaces_theme_of(s.cur), spaces_theme_of(to)) {
+			s.cur = to
+			sp_enter(app, true, true, false)
+		} else {
+			spaces_go(app, to) // the whole window fades to it, from where the fingers left it
+			s.off.target, s.off.vel = s.off.value, 0
+		}
+	}
+	spaces_pane_forget()
+}
+
+// A page that is all but there has arrived: its chats take a swipe of their own again.
+@(private = "file")
+sp_arrived :: proc() {
+	s := &g_spaces
+	if s.dir == 0 || s.go > 0 || s.off.target != -f32(s.dir) || abs(s.off.target - s.off.value) * s.page_w > SPACES_NEAR do return
+	s.off.value, s.off.target = s.off.value + f32(s.dir), 0
+	s.base, s.dir = s.shown, 0
+}
+
+spaces_keep_row :: proc(quads: []Quad, r: Rect) {
+	s := &g_spaces
+	if s.row_home.allocator.procedure == nil do s.row_home.allocator = runtime.heap_allocator()
+	clear(&s.row_home)
+	append(&s.row_home, ..quads)
+	s.row_r = r
+}
+
 spaces_swipe_event :: proc(app: ^App_State, sg: ^Sidebar_Geom, ev: Event, list_ok: bool) -> bool {
 	s := &g_spaces
-	if !spaces_on() do return false
+	if !spaces_on() || s.led && Scroll_Phase(ev.phase) != .Began do return false
 	switch Scroll_Phase(ev.phase) {
 	case .None, .Notch:
 		return false
 	case .Momentum:
 		return s.ate
 	case .Began:
-		s.hand, s.ate, s.acc_x, s.acc_y, s.travel = .None, false, 0, 0, 0
+		if s.led && s.hand == .Swiping do s.off.target = 0 // the last one never ended
+		s.hand, s.ate, s.led, s.near, s.acc_x, s.acc_y, s.travel = .None, false, false, false, 0, 0, 0
+		sp_arrived()
 		vel_reset(&s.vel)
 		if !list_ok || !rect_contains(sg.bounds, ev.x, ev.y) || sb_drag_active(&app.sb_drag) || sbu_moving(app) || s.go > 0 do return false
 		if s.dir == 0 do for ri in 0 ..< sg.row_count do if sg.rows[ri].kind == .Agent && rect_contains(sg.rows[ri].r, ev.x, ev.y) && sbg_list_hit(sg, ev.x, ev.y) do return false
@@ -924,16 +1027,7 @@ spaces_swipe_event :: proc(app: ^App_State, sg: ^Sidebar_Geom, ev: Event, list_o
 			to = s.shown
 		}
 		if s.dir == 0 do s.off.vel = 0
-		if to != s.cur {
-			if themes_same_skin(spaces_theme_of(s.cur), spaces_theme_of(to)) {
-				s.cur = to
-				sp_enter(app, true, true, false)
-			} else {
-				spaces_go(app, to) // the whole window fades to it, from where the fingers left it
-				s.off.target, s.off.vel = s.off.value, 0
-			}
-		}
-		spaces_pane_forget()
+		sp_land(app, to)
 		return true
 	}
 	return false
@@ -985,6 +1079,8 @@ sp_reink :: proc(q: ^Quad, was_th, now_th: ^Theme) {
 // Search and New are the same in every space, so they stay, unless one of the pages is scrolled.
 spaces_draw_page :: proc(dl: ^Draw_List, sg: ^Sidebar_Geom, app: ^App_State, q0: i32, th: ^Theme) {
 	s := &g_spaces
+	defer s.row_q = {}
+	defer clear(&s.row_home)
 	if !spaces_on() || (!s.want && s.dir == 0 && s.off.value == 0) do return
 	page := sg.bounds
 	top := app.sidebar_scroll.offset + app.sidebar_scroll.over < 0.5
@@ -995,7 +1091,13 @@ spaces_draw_page :: proc(dl: ^Draw_List, sg: ^Sidebar_Geom, app: ^App_State, q0:
 	next: [dynamic]Quad
 	if s.want {
 		next = make([dynamic]Quad, 0, int(q1 - q0), runtime.heap_allocator())
-		append(&next, ..dl.quads[q0:q1])
+		if row := s.row_q; row[2] > row[0] && len(s.row_home) > 0 {
+			append(&next, ..dl.quads[q0:row[1]])
+			append(&next, ..s.row_home[:])
+			append(&next, ..dl.quads[row[2]:q1])
+		} else {
+			append(&next, ..dl.quads[q0:q1])
+		}
 	}
 	if s.dir != 0 || s.off.value != 0 {
 		dx := (s.off.value + f32(s.dir)) * page.w
@@ -1005,19 +1107,35 @@ spaces_draw_page :: proc(dl: ^Draw_List, sg: ^Sidebar_Geom, app: ^App_State, q0:
 			if !sp_slide(q, dx, page) do q.a, q.border_a = 0, 0
 		}
 		same := !sp_ink_start(&s.snap_th, th)
-		if s.dir != 0 do for q in s.snap {
+		row := app.sb_swipe.shown_idx >= 0 ? app.sb_swipe.off.value : 0 // the chat it began with goes home on its page
+		if s.dir != 0 do for q, qi in s.snap {
 			if dl.count >= dl.cap do break
 			c := q
+			if i := i32(qi); i >= s.snap_row[0] && i < s.snap_row[2] {
+				if i < s.snap_row[1] do continue // the word as it was: it is drawn as it is, below
+				c.x += row
+				r := s.row_r
+				x0, x1 := max(c.clip_x + row, r.x), min(c.clip_x + c.clip_w + row, r.x + r.w)
+				if x1 <= x0 do continue
+				c.clip_x, c.clip_w = x0, x1 - x0
+			}
 			if !same do sp_reink(&c, &s.snap_th, th)
 			if c.y + c.h * 0.5 < line || !sp_slide(&c, s.off.value * page.w, page) do continue
 			dl.quads[dl.count] = c
 			dl.count += 1
+		}
+		if s.dir != 0 && s.snap_row[2] > 0 {
+			q := dl.count
+			sb_swipe_draw_gap(dl, app, s.row_r, row, th, size_metrics(app.size_tier))
+			for i in q ..< dl.count do if !sp_slide(&dl.quads[i], s.off.value * page.w, page) do dl.quads[i].a, dl.quads[i].border_a = 0, 0
 		}
 	}
 	if s.want {
 		delete(s.snap)
 		s.snap, s.snap_top, s.want, s.have = next, top, false, true
 		s.snap_th = th^
+		s.snap_row = {}
+		if s.row_q[2] > s.row_q[0] && len(s.row_home) > 0 do s.snap_row = {s.row_q[0] - q0, s.row_q[1] - q0, s.row_q[1] - q0 + i32(len(s.row_home))}
 		diri_os_request_render()
 	}
 }
@@ -1394,6 +1512,7 @@ spaces_reset :: proc() {
 	for key in s.of do delete(key, runtime.heap_allocator())
 	delete(s.of)
 	delete(s.snap)
+	delete(s.row_home)
 	for line in s.asked do delete(line, runtime.heap_allocator())
 	delete(s.asked)
 	s^ = {}

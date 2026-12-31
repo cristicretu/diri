@@ -50,6 +50,25 @@ test_sb_swipe_visual_and_commit :: proc(t: ^testing.T) {
 	testing.expect_value(t, sb_swipe_release(60, 5000, 80, 0, .Close, .None), Sb_Swipe_Act.None) // nothing that way
 }
 
+// With spaces the word that is lit wins, unless the fingers never stopped at it.
+@(test)
+test_sb_swipe_ends :: proc(t: ^testing.T) {
+	Case :: struct {raw, vel, lit: f32, over: bool, end: Sb_Swipe_End, quick: bool}
+	for c in ([]Case{
+		{-80, 0, 0.3, false, .Chat, false}, {-80, -300, 0.05, false, .Chat, false}, {-80, -500, 0.02, false, .Chat, false}, // a pull let go on the move
+		{-80, -700, 0.05, false, .Space, false}, // passing through
+		{-80, -700, 0.2, false, .Chat, false}, {-80, -1200, 0.2, false, .Space, false}, // it had been read; thrown all the same
+		{-80, 700, 0.2, false, .Home, false}, // thrown back
+		{-58, -200, 0, false, .Chat, false}, {-58, -400, 0, false, .Home, false}, {-50, -200, 0, false, .Home, false}, // almost there, slowly
+		{-40, -900, 0, false, .Space, false}, {-20, -300, 0, false, .Home, false}, {-10, -560, 0, false, .Home, false}, // short ones
+		{-120, 0, 0, true, .Space, false}, {-120, 200, 0, true, .Space, false}, {-120, 800, 0, true, .Home, false},
+		{-60, 400, 0, false, .Home, true}, {-60, -400, 0, false, .Space, true}, {-80, -260, 0, false, .Space, true}, {-30, -300, 0, false, .Home, true}, // with the whole list
+	}) {
+		testing.expectf(t, sb_swipe_ends(c.raw, c.vel, c.lit, 72, c.over, c.quick) == c.end, "%v", c)
+		testing.expectf(t, sb_swipe_ends(-c.raw, -c.vel, c.lit, 72, c.over, c.quick) == c.end, "%v, the other way", c)
+	}
+}
+
 // `step_s`: time between the events. 40 ms is a slow drag; 8 ms a quick one, as a trackpad reports it.
 @(private = "file")
 sw_gesture :: proc(id: string, dx, dy: f32, steps := 10, shot := "", end := Scroll_Phase.Ended, step_s := 0.04) {
@@ -128,6 +147,21 @@ test_sidebar_swipe_frames :: proc(t: ^testing.T) {
 	testing.expect_value(t, sb_swipe_offset(&g_app, d), g_app.sb_swipe.stop_r)
 	testing.expect(t, g_app.sb_swipe.stop_r < 120 && g_app.sb_swipe.stop_r >= SB_SWIPE_MIN, "the row stops short of the title")
 	sc_frame(Event{kind = .Scroll, x = x0, y = y0, key = Key_Code(1), phase = i32(Scroll_Phase.Cancelled)})
+	sc_settle(40)
+
+	// Another chat takes its place in the list while the fingers are down: letting go is still about the one they took.
+	sc_frame(Event{kind = .Scroll, x = x0, y = y0, key = Key_Code(1), phase = i32(Scroll_Phase.Began)})
+	for _ in 0 ..< 10 do sc_frame(Event{kind = .Scroll, x = x0, y = y0, dx = 30, key = Key_Code(1), phase = i32(Scroll_Phase.Changed)})
+	other := d == 0 ? 1 : 0
+	was_other := g_app.agents[other].unread
+	g_app.agents[d], g_app.agents[other] = g_app.agents[other], g_app.agents[d]
+	ev := Event{kind = .Scroll, x = x0, y = y0, key = Key_Code(1), phase = i32(Scroll_Phase.Ended)}
+	sg := sc_geom()
+	_ = sb_swipe_event(&g_app, &sg, ev, true)
+	testing.expect_value(t, g_app.sb_swipe.idx, other)
+	testing.expect(t, g_app.agents[other].unread != .No && g_app.agents[d].unread == was_other, "the chat that was taken")
+	g_app.agents[d], g_app.agents[other] = g_app.agents[other], g_app.agents[d]
+	g_app.agents[d].unread = .No
 	sc_settle(40)
 
 	// 4. One tap reaching the stop and a softer one leaving it, once per crossing, never per frame.
