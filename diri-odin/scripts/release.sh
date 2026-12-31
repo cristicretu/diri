@@ -223,8 +223,9 @@ check_main_green() {
 
 # --- 5. Linux and Windows ----------------------------------------------------------------------
 
-workflow_run() { # newest odin-release.yml run on the tag: "<id> <status> <conclusion>"
-    gh run list --repo "${REPO}" --workflow odin-release.yml --branch "${TAG}" --limit 1 \
+workflow_run() { # newest odin-release.yml run on the tag's commit: "<id> <status> <conclusion>". A tag pushed
+    # again after a held build was dropped still has the old commit's runs.
+    gh run list --repo "${REPO}" --workflow odin-release.yml --branch "${TAG}" --commit "$(remote_tag_sha "${TAG}")" --limit 1 \
         --json databaseId,status,conclusion -q '.[0] | "\(.databaseId) \(.status) \(.conclusion)"' 2>/dev/null || true
 }
 
@@ -360,9 +361,9 @@ fi
 
 # --- 2. The checkout ---------------------------------------------------------------------------
 
-if git -C "${REPO_DIR}" worktree list --porcelain | grep -qxF "worktree ${SRC}"; then
-    git -C "${REPO_DIR}" worktree remove --force "${SRC}"
-fi
+# One left by a run that stopped. Asking `worktree list | grep -q` first missed it: grep leaves at the match,
+# git dies of the closed pipe, and pipefail makes that a "no".
+git -C "${REPO_DIR}" worktree remove --force "${SRC}" 2>/dev/null || true
 rm -rf "${SRC}"
 git -C "${REPO_DIR}" worktree add -q --detach "${SRC}" "${SHA}"
 cleanup() { git -C "${REPO_DIR}" worktree remove --force "${SRC}" 2>/dev/null || true; }
