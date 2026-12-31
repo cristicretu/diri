@@ -1644,6 +1644,7 @@ draw_or_measure_note_block :: proc(
 	blocked: bool,
 	focused: bool,
 	out_ime_rect: ^[4]f32,
+	working := false,
 ) -> f32 {
 	b := &ed.doc.blocks[idx]
 	ts := note_typeset_from_sm(sm)
@@ -1721,7 +1722,7 @@ draw_or_measure_note_block :: proc(
 		bx := col_x + indent_px
 		tx := bx + ts.check_sz + ts.check_gap
 		tw := max(40.0, col_x + col_w - tx)
-		tw -= note_chat_action_w(b, tw) + 6
+		if w := note_chat_action_w(b, tw); w > 0 do tw -= w + 6
 		chk_r := Rect{bx, y + math.round((lh - ts.check_sz) * 0.5), ts.check_sz, ts.check_sz}
 		if dl != nil {
 			if idx < len(ed.geom) do ed.geom[idx].check = chk_r
@@ -1729,11 +1730,19 @@ draw_or_measure_note_block :: proc(
 			hov_bdr := Color{fg[0], fg[1], fg[2], 0.40}
 			// Fluid Functionalism CheckboxItem: outline steps aside for the tick alone when checked,
 			// never a filled box; on hover, the outline darkens (and returns around a checked tick).
-			if b.checked {
+			if b.checked || working {
 				if chk_hov {
 					draw_rect(dl, chk_r, Color{0, 0, 0, 0}, ts.check_radius, hov_bdr, 1.5)
 				}
-				draw_ui_icon(dl, .Check, chk_r.x + chk_r.w * 0.5, chk_r.y + chk_r.h * 0.5, ts.check_sz - 2.0, fg)
+				cx, cy := chk_r.x + chk_r.w * 0.5, chk_r.y + chk_r.h * 0.5
+				if b.checked {
+					draw_ui_icon(dl, .Check, cx, cy, ts.check_sz - 2.0, fg)
+				} else {
+					previous := g_ca_mark_key
+					g_ca_mark_key = ca_mark_key_for(fmt.tprintf("note:%s:%s", ed.doc.id, b.id))
+					draw_working_mark(dl, cx, cy, g_app.elapsed_sec, fg)
+					g_ca_mark_key = previous
+				}
 			} else {
 				bdr := chk_hov ? hov_bdr : bdr_col
 				draw_rect(dl, chk_r, Color{0, 0, 0, 0}, ts.check_radius, bdr, 1.5)
@@ -1950,7 +1959,7 @@ note_block_layout_key :: proc(b: ^Note_Block, width_bits: u64) -> u64 {
 	if b.kind == .Toggle && !b.collapsed {
 		for i in 0 ..< len(b.detail) do h = (h ~ u64(b.detail[i])) * 0x100000001b3
 	}
-	h = (h ~ (u64(b.kind) | u64(b.indent) << 8 | u64(b.collapsed) << 16 | u64(b.chat.n > 0) << 17)) * 0x100000001b3
+	h = (h ~ (u64(b.kind) | u64(b.indent) << 8 | u64(b.collapsed) << 16 | u64(b.chat.n > 0) << 17 | u64(b.checked) << 18)) * 0x100000001b3
 	if b.kind == .Table {
 		for w in b.col_widths do h = (h ~ u64(w)) * 0x100000001b3
 	}
@@ -2261,6 +2270,7 @@ draw_note_editor :: proc(
 		g := &ed.geom[i]
 		is_live := focused && !ed.editing_title && ed.active_block_idx == i
 		blk_h: f32
+		chat: Note_Chat_Row
 		if !is_live && g.key != 0 && (y > vis_bot || y + g.h < vis_top) && g.key == note_block_layout_key(b, width_bits) {
 			blk_h = g.h
 		} else if !is_live && (y > vis_bot) {
@@ -2268,7 +2278,8 @@ draw_note_editor :: proc(
 			blk_h = draw_or_measure_note_block(nil, ed, i, num_lbl, col_x, y, col_w, th, sm, mx, my, true, focused, nil)
 			g.h, g.key = blk_h, note_block_layout_key(b, width_bits)
 		} else {
-			blk_h = draw_or_measure_note_block(dl, ed, i, num_lbl, col_x, y, col_w, th, sm, mx, my, blocked || ed.slash.open, focused, out_ime_rect)
+			if b.kind == .Todo_Item && b.chat.n > 0 do chat = note_chat_row(&g_app, string(b.chat.id[:b.chat.n]))
+			blk_h = draw_or_measure_note_block(dl, ed, i, num_lbl, col_x, y, col_w, th, sm, mx, my, blocked || ed.slash.open, focused, out_ime_rect, chat.working)
 			if is_live {
 				g.key = 0
 			} else {
@@ -2287,7 +2298,7 @@ draw_note_editor :: proc(
 		}
 
 		if br.y + br.h >= body_vp.y && br.y <= body_vp.y + body_vp.h {
-			note_chat_action(dl, ed, i, ts, th, mx, my, blocked, new_hovered == i || is_live)
+			note_chat_action(dl, ed, i, ts, th, mx, my, blocked, new_hovered == i || is_live, chat)
 		}
 
 		// One drag grip in the margin, only under the pointer (or while dragging). Inserting a block

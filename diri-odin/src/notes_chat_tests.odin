@@ -236,6 +236,12 @@ test_note_chat_frames :: proc(t: ^testing.T) {
 	click(r)
 	sc_settle()
 	sc_shot("04-linked")
+	has_mark :: proc(ed: ^Note_Editor_State) -> bool {
+		key := ca_mark_key_for(fmt.tprintf("note:%s:%s", ed.doc.id, ed.doc.blocks[3].id))
+		for &m in g_ca_marks[:g_ca_mark_count] do if m.key == key do return true
+		return false
+	}
+	testing.expect(t, !has_mark(ed), "a provisional row is not a running turn")
 	if !testing.expect(t, !f.open && ed.doc.blocks[3].chat.n > 0, f.error) do return
 	testing.expect(t, g_perm_ui.draft == .Full && !ed.doc.blocks[3].checked && app_note_for_agent(&g_app, g_app.active_agent) == ed)
 	link := ed.doc.blocks[3].chat
@@ -268,7 +274,36 @@ test_note_chat_frames :: proc(t: ^testing.T) {
 	testing.expect(t, daemon_client_apply_line(c, strings.to_string(wire)))
 	sc_settle()
 	testing.expect(t, send_instant_find(c, tid) == nil)
+	ai := find_agent_idx_by_id(&g_app, tid)
+	if !testing.expect(t, ai >= 0) do return
+	chk, action := ed.geom[3].check, ed.geom[3].action
+	was_still := g_marks_still
+	defer g_marks_still = was_still
+	g_marks_still = false
+	sc_frame()
+	testing.expect(t, has_mark(ed) && !strings.contains(note_chat_row(&g_app, tid).label, tid[len(tid)-5:]))
 	sc_shot("05-working")
+	g_marks_still = true
+	sc_frame()
+	testing.expect(t, !has_mark(ed), "Reduce Motion does not register a loader")
+	sc_shot("05-working-still")
+	g_marks_still = false
+	click(chk)
+	testing.expect(t, ed.doc.blocks[3].checked && !has_mark(ed))
+	sc_shot("05-working-checked")
+	click(chk)
+	testing.expect(t, !ed.doc.blocks[3].checked && has_mark(ed))
+	testing.expect(t, note_save_now(ed))
+	live := app_store_thread_for_agent(&g_app, ai)
+	if !testing.expect(t, live != nil) do return
+	live.running = false
+	g_app.agents[ai].turn = .Connecting
+	sc_frame()
+	testing.expect(t, !has_mark(ed))
+	g_app.agents[ai].turn = .Idle
+	sc_frame(Event{kind = .Mouse_Move, x = 50, y = 50})
+	testing.expect(t, !has_mark(ed) && !ed.doc.blocks[3].checked && chk == ed.geom[3].check && action == ed.geom[3].action)
+	sc_shot("05-idle")
 	note_editor_open(ed, "launch")
 	sc_settle()
 	testing.expect(t, ed.doc.blocks[3].chat == link)

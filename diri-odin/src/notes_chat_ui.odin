@@ -3,14 +3,23 @@ package diri
 import "core:fmt"
 import "core:strings"
 
-note_chat_label :: proc(app: ^App_State, tid: string) -> (label: string, logo: Logo_Kind) {
+Note_Chat_Row :: struct {
+	label: string,
+	logo: Logo_Kind,
+	working: bool,
+}
+
+// The sidebar also calls background commands "Working". Only a confirmed,
+// running turn gets a progress mark in the note.
+note_chat_row :: proc(app: ^App_State, tid: string) -> (row: Note_Chat_Row) {
+	row.logo = .None
 	title := ""
 	status := Note_Chat_Str.Open
 	p := send_instant_find(&app.client, tid)
 	if p != nil && p.phase != .Resolved {
 		status = p.phase == .Failed ? .Unknown : .Pending
 		if p.journal_failed do status = .Failed
-		logo = model_spec_by_id(p.model_id).logo_id
+		row.logo = model_spec_by_id(p.model_id).logo_id
 		title = clean_provisional_title(p.prompt, context.temp_allocator)
 	} else if !daemon_client_connected(&app.client) {
 		status = .Offline
@@ -27,19 +36,24 @@ note_chat_label :: proc(app: ^App_State, tid: string) -> (label: string, logo: L
 		case .Idle: status = .Idle
 		}
 		if live := app_store_thread_for_agent(app, ai); live != nil {
-			if len(live.last_error) > 0 && !live.running do status = .Failed
-			logo = model_spec_by_id(live.model_id).logo_id
+			if status == .Working && !live.running do status = .Background
+			if status == .Idle && len(live.last_error) > 0 do status = .Failed
+			row.logo = model_spec_by_id(live.model_id).logo_id
+			row.working = status == .Working && live.running
 		}
 	}
 	if g_search.pending_open_note && string(g_search.pending_open_tid[:g_search.pending_open_len]) == tid do status = .Opening
-	return fmt.tprintf("%s · %s  %s", note_chat_words(status), tid[max(0, len(tid)-5):], title), logo
+	row.label = note_chat_words(status)
+	if len(title) > 0 do row.label = fmt.tprintf("%s · %s", row.label, title)
+	return
 }
 
 note_chat_action_w :: proc(b: ^Note_Block, room: f32) -> f32 {
+	if b.checked && b.chat.n == 0 do return 0
 	return min(b.chat.n > 0 ? f32(218) : 102, max(0, room - 48), room * 0.48)
 }
 
-note_chat_action :: proc(dl: ^Draw_List, ed: ^Note_Editor_State, i: int, ts: Note_Typeset, th: ^Theme, mx, my: f32, blocked, show: bool) {
+note_chat_action :: proc(dl: ^Draw_List, ed: ^Note_Editor_State, i: int, ts: Note_Typeset, th: ^Theme, mx, my: f32, blocked, show: bool, row: Note_Chat_Row) {
 	b, g := &ed.doc.blocks[i], &ed.geom[i]
 	if b.kind != .Todo_Item do return
 	linked := b.chat.n > 0
@@ -52,13 +66,12 @@ note_chat_action :: proc(dl: ^Draw_List, ed: ^Note_Editor_State, i: int, ts: Not
 		g.action, g.action_id, g.action_offset = r, text_hash(b.id), scroll_shown(&ed.scroll)
 	}
 	label := note_chat_words(.Start)
-	logo: Logo_Kind
-	if linked do label, logo = note_chat_label(&g_app, string(b.chat.id[:b.chat.n]))
+	if linked do label = row.label
 	hot := !blocked && rect_contains(r, mx, my)
 	ink := hot ? th.text : th.text_secondary
 	pad := f32(3)
-	if logo != .None && w > 100 {
-		draw_agent_logo(dl, logo, r.x + 8, r.y + r.h * 0.5, 12, ink)
+	if linked && row.logo != .None && w > 100 {
+		draw_agent_logo(dl, row.logo, r.x + 8, r.y + r.h * 0.5, 12, ink)
 		pad = 19
 	}
 	draw_text_ellipsized(dl, label, r.x + pad, r, w - pad, ts.caption_pt, ink, .Medium)
