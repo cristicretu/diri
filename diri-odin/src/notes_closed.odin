@@ -141,6 +141,9 @@ note_doc_is_blank :: proc(doc: ^Note_Doc) -> bool {
 note_move_to_trash :: proc(id: string, dir := "") -> bool {
 	src, ok := note_file_path(id, dir, context.temp_allocator)
 	if !ok do return false
+	fd := note_lock(src)
+	if fd == NOTE_LOCK_HELD do return false
+	defer diri_lock_file_release(fd)
 	tdir := strings.concatenate({note_resolve_dir(dir), "/.trash"}, context.temp_allocator)
 	note_ensure_dir(tdir)
 	save_note_drop(src)

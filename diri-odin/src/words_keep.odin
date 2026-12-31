@@ -191,6 +191,8 @@ keep_lay :: proc(k: ^Words_Keep, wi: ^Words_Interact, app: ^App_State, live: ^St
 	none: Words_Selection
 	sel := app.words_sel // with it, a table's cells that are scrolled out count too
 	if m.from_user { // as in chat_draw_stream
+		note_bubble_begin(app, live, mi)
+		defer g_note_run = {}
 		att_h, bh, lh, used_w := chat_user_block_h(m, l.col_w, l.sm.body_pt)
 		if bh <= 0 do return
 		max_bw := user_bubble_max_w(l.col_w)

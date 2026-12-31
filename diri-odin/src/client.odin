@@ -315,6 +315,9 @@ daemon_client_apply_line :: proc(c: ^Daemon_Client, line: string) -> bool {
 		c.dirty_version += 1
 		return true
 
+	case "note_refused":
+		return send_instant_note_refused(c, json_obj_str(obj, "thread_id", ""), json_obj_str(obj, "msg_id", ""))
+
 	case "state":
 		if sv, ok := obj["state"]; ok {
 			if sobj, is_so := sv.(json.Object); is_so {
@@ -726,6 +729,7 @@ daemon_client_send_prompt :: proc(c: ^Daemon_Client, thread_id: string, group_id
 		json_write_str(&sb, queue_before)
 	}
 	remote_chat_target_write(&sb, remote)
+	if p := send_instant_find(c, thread_id); p != nil && p.from_note do strings.write_string(&sb, ",\"new_local_only\":true")
 	perm_ui_write_send(&sb, c, thread_id) // approvals_ui.odin: mode picked on the home composer
 	code_mode_write_send(&sb, c, thread_id) // code_mode.odin
 	claude_modes_write_send(&sb, c, thread_id) // claude_modes.odin

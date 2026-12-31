@@ -322,7 +322,6 @@ PERM_LABEL_X     :: f32(5.0)
 
 perm_ui_control_w :: proc(lbl: string) -> f32 {return PERM_LABEL_X + measure_text(lbl, MLN_PT, .Regular) + 5.0}
 
-@(private = "file")
 perm_short_label :: proc(m: Perm_Mode) -> string {
 	#partial switch m {
 	case .Ask:       return "Ask"

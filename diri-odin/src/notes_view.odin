@@ -149,6 +149,18 @@ Note_Slash_Menu_State :: struct {
 }
 
 Note_Block_Geom :: struct {
+	action: Rect,
+	action_id: u64,
+	action_offset: f32,
+	lamp: f32, // while its note asks an agent: -1 stays out, 1 goes along (notes_chat_ui.odin)
+	agent: [48]u8, // the chat drawn at it, zero = none (notes_agent.odin)
+	said: u64, // what its agent last said, hashed
+	said_t: f32, // 0..1: how far that has come in
+	line: f32, // 0..1: how much of the line to its agent is there
+	line_on: bool,
+	under: f32, // how tall what is open under it was
+	end: f32, // where its words end, on their last row
+	name, badge: Rect, // its agent's, in the margin's layout
 	block, check, handle, copy_code, add_row, add_col, detail: Rect,
 	h:   f32, // last laid-out height (valid while `key` matches)
 	key: u64, // content + width fingerprint the height was measured for
@@ -159,6 +171,7 @@ Note_Editor_State :: struct {
 	loaded:               bool,
 	doc:                  Note_Doc,
 	scroll:               Scroll_Area,
+	reveal_chat:          Note_Chat_Link,
 	anchor:               Scroll_Anchor, // notes_anchor.odin; id: the block's, hashed
 	editing_title:        bool,
 	title_field:          Text_Field,
@@ -196,7 +209,18 @@ Note_Editor_State :: struct {
 	export_flash:         f32,
 	content_x:            f32,
 	content_w:            f32,
+	view_w:               f32, // the pane's
+	side:                 bool, // its agents stand beside the text (notes_agent.odin)
+	slide:                Spring, // how far the text has moved over for them
+	slide_w:              f32,
+	badge_press:          int, // 1 + the to-do whose agent is pressed: a click, unless it is dragged
+	answer_open:          [48]u8, // the chat whose answer is open in the note
+	hits:                 [48]Note_Card_Hit,
+	hit_n:                int,
+	hits_offset:          f32,
+	title_lamp:           f32,
 	last_compact:         bool,
+	theirs_sec:           f64, // when someone else's edit last changed what the box would send (note_chat_send)
 	disk_stamp:           u64, // note_doc_stamp of the file as last read or written here
 	base:                 Note_Doc, // the note as last read or written here (notes_merge.odin)
 	blk:                  Note_Block_Ui, // block selection, marquee, group drag, undo (notes_blocks.odin)
@@ -286,8 +310,7 @@ note_mark_dirty :: proc(ed: ^Note_Editor_State, elapsed_sec: f64) {
 	}
 }
 
-@(private = "file")
-note_save_now :: proc(ed: ^Note_Editor_State) -> bool {
+note_save_now :: proc(ed: ^Note_Editor_State, merge := true) -> bool {
 	if ed == nil || !ed.loaded do return false
 	note_commit_active_field(ed)
 	if ed.doc.last_editor != "user" {
@@ -295,13 +318,14 @@ note_save_now :: proc(ed: ^Note_Editor_State) -> bool {
 		delete(ed.doc.last_editor)
 		ed.doc.last_editor = cloned
 	}
-	if note_take_disk(ed) do ed.agent_sync_flash_sec = 2.8 // keep what was written since (notes_merge.odin)
+	if merge && note_take_disk(ed) do ed.agent_sync_flash_sec = 2.8 // keep what was written since (notes_merge.odin)
 	if note_doc_save(&ed.doc) {
 		note_base_set(ed)
 		ed.dirty = false
 		ed.saved_flash_sec = 1.8
 		return true
 	}
+	ed.disk_stamp = 0 // re-read before retrying a contested write
 	return false
 }
 
@@ -324,7 +348,8 @@ note_editor_open :: proc(ed: ^Note_Editor_State, note_id: string, title_fallback
 	}
 
 	fresh := false
-	if !note_doc_load(note_id, &ed.doc) {
+	kept: Kept_Base
+	if !note_doc_load(note_id, &ed.doc, base = &kept) {
 		note_doc_init(&ed.doc, note_id, note_title_is_default(title_fallback) ? NOTE_UNTITLED : title_fallback, project_path)
 		_ = note_insert_block(&ed.doc, 0, .Paragraph, "")
 		_ = note_doc_save(&ed.doc)
@@ -339,6 +364,12 @@ note_editor_open :: proc(ed: ^Note_Editor_State, note_id: string, title_fallback
 	}
 
 	note_base_set(ed)
+	if kept.kept { // not on the disk yet: still an edit, to be saved before anything is built on it
+		note_doc_destroy(&ed.base)
+		_ = note_doc_parse_json(transmute([]u8)kept.body, &ed.base)
+		ed.disk_stamp = kept.stamp
+		ed.dirty = true
+	}
 	note_set_field_text(&ed.title_field, note_title_field_text(ed.doc.title), true)
 	ed.loaded = true
 	ed.editing_title = false
@@ -500,6 +531,7 @@ note_slash_apply_selected :: proc(ed: ^Note_Editor_State, elapsed_sec: f64) -> b
 	} else {
 		b := &ed.doc.blocks[target_idx]
 		b.kind = item.kind
+		if b.kind != .Todo_Item do b.chat = {}
 		if item.kind == .Code_Block && len(b.lang) == 0 {
 			delete(b.lang)
 			b.lang = strings.clone("text")
@@ -686,6 +718,7 @@ note_editor_handle_event :: proc(
 	if ed == nil || !ed.loaded do return false, false
 
 	body_vp := vp
+	if note_ask_on(ed) && note_ask_event(&g_app, ed, ev, vp) do return true, false // notes_chat_ui.odin
 
 	// 1. Scrollbar drag & wheel (slash menu wheel takes priority when open & hovered!)
 	#partial switch ev.kind {
@@ -739,6 +772,15 @@ note_editor_handle_event :: proc(
 	case .Mouse_Up:
 		scroll_area_pointer_up(&ed.scroll)
 		if note_table_mouse_up(ed, elapsed_sec) do return true, false
+		if at := ed.badge_press - 1; at >= 0 {
+			ed.badge_press = 0
+			if ed.drag_active && at < len(ed.doc.blocks) && ed.drag_drop_idx == ed.drag_src_idx && abs(ev.y - ed.drag_start_y) <= 4 {
+				ed.drag_active, ed.drag_src_idx, ed.drag_drop_idx = false, -1, -1
+				ed.blk.drag_lo, ed.blk.drag_hi = -1, -1
+				note_agent_press(&g_app, ed, at)
+				return true, false
+			}
+		}
 		if ed.drag_active {
 			lo, hi := ed.blk.drag_lo, ed.blk.drag_hi
 			dst := ed.drag_drop_idx
@@ -828,9 +870,18 @@ note_editor_handle_event :: proc(
 			}
 		}
 
+		if note_card_press(&g_app, ed, ev.x, ev.y, int(ev.key)) do return true, false // notes_agent.odin
+		ed.badge_press = 0
 		for i in 0 ..< cnt {
 			// Left-margin grip -> drag to reorder (every selected block when this one is selected)
 			if ed.geom[i].handle.w > 0 && rect_contains(ed.geom[i].handle, ev.x, ev.y) {
+				if ed.geom[i].badge.w > 0 {
+					if (ev.mods & MOD_ALT) != 0 {
+						note_chat_unlink(ed, i, elapsed_sec)
+						return true, false
+					}
+					ed.badge_press = i + 1
+				}
 				note_commit_active_field(ed)
 				if lo, hi, ok := note_bsel_range(ed); ok && i >= lo && i <= hi {
 					ed.blk.drag_lo, ed.blk.drag_hi = lo, hi
@@ -848,10 +899,20 @@ note_editor_handle_event :: proc(
 		note_bsel_clear(ed)
 
 		for i in 0 ..< cnt {
+			g := &ed.geom[i]
+			if g.action.w > 0 && rect_contains(g.action, ev.x, ev.y) {
+				if g.action_id == text_hash(ed.doc.blocks[i].id) && g.action_offset == scroll_shown(&ed.scroll) && (ev.mods & MOD_SHIFT) == 0 {
+					if (ev.mods & MOD_ALT) != 0 do note_chat_unlink(ed, i, elapsed_sec)
+					else if g.agent != {} do note_agent_press(&g_app, ed, i)
+					else do note_chat_open(&g_app, ed, i)
+				}
+				return true, false
+			}
 			// Todo checkbox OR Toggle chevron
 			if ed.geom[i].check.w > 0 && rect_contains(ed.geom[i].check, ev.x, ev.y) {
 				b := &ed.doc.blocks[i]
 				if b.kind == .Todo_Item {
+					if b.chat.n > 0 do note_fold_from(ed, i, note_under_h(ed, i, note_typeset(ed.last_compact)))
 					b.checked = !b.checked
 					note_mark_dirty(ed, elapsed_sec)
 					return true, false
@@ -1016,6 +1077,7 @@ note_editor_handle_event :: proc(
 							ed.slash.open = false
 							b := &ed.doc.blocks[ed.active_block_idx]
 							b.kind = k
+							if b.kind != .Todo_Item do b.chat = {}
 							b.checked = chk
 							if len(lang) > 0 {
 								delete(b.lang)
@@ -1047,6 +1109,16 @@ note_editor_handle_event :: proc(
 		has_shift := (ev.mods & MOD_SHIFT) != 0
 		has_alt := (ev.mods & MOD_ALT) != 0
 		ch := note_key_char_lower(ev)
+
+		// An empty or ticked to-do has nothing to ask: ⌘⏎ leaves the list, as in any other block.
+		if has_cmd && !has_shift && ev.key == .Enter && !ed.editing_title && !ed.slash.open {
+			note_commit_active_field(ed)
+			if note_chat_ready(&ed.doc, ed.active_block_idx) {
+				if has_alt do note_chat_unlink(ed, ed.active_block_idx, elapsed_sec)
+				else do note_chat_open(&g_app, ed, ed.active_block_idx)
+				return true, false
+			}
+		}
 
 		// ⌘S: Immediate atomic save
 		if has_cmd && !has_alt && ch == 's' {
@@ -1251,6 +1323,7 @@ note_editor_handle_event :: proc(
 					b.indent -= 1
 				} else {
 					b.kind = .Paragraph
+					b.chat = {}
 					b.checked = false
 				}
 				note_mark_dirty(ed, elapsed_sec)
@@ -1269,6 +1342,18 @@ note_editor_handle_event :: proc(
 			if b.kind == .Bulleted_List || b.kind == .Numbered_List || b.kind == .Todo_Item {
 				next_kind = b.kind
 				next_indent = b.indent
+			}
+
+			// At the start of an item the room is made above it: the words keep their block, and with it
+			// their tick and their chat.
+			if len(left) == 0 && len(right) > 0 && next_kind == b.kind && note_is_list_kind(b.kind) {
+				note_commit_active_field(ed)
+				at := ed.active_block_idx
+				_ = note_insert_block(&ed.doc, at, next_kind, indent = next_indent)
+				ed.active_block_idx = at + 1
+				note_focus_block(ed, at + 1, false, 0)
+				note_mark_dirty(ed, elapsed_sec)
+				return true, false
 			}
 
 			note_set_field_text(&ed.active_field, left, true)
@@ -1305,6 +1390,7 @@ note_editor_handle_event :: proc(
 						note_focus_block(ed, max(0, del_idx - 1), false, -1)
 					} else {
 						b.kind = .Paragraph
+						b.chat = {}
 						b.checked = false
 					}
 					note_mark_dirty(ed, elapsed_sec)
@@ -1408,6 +1494,7 @@ note_editor_handle_event :: proc(
 			if cur_b.kind == .Paragraph {
 				if k, rest, chk, lang, matched := note_try_markdown_shortcut(field_str(&ed.active_field)); matched {
 					cur_b.kind = k
+					if cur_b.kind != .Todo_Item do cur_b.chat = {}
 					cur_b.checked = chk
 					if len(lang) > 0 {
 						delete(cur_b.lang)
@@ -1539,6 +1626,7 @@ draw_note_rich_text :: proc(
 	th: ^Theme,
 	strike: bool = false,
 	caption_pt: f32 = 12.0,
+	out_end: ^f32 = nil,
 ) -> f32 {
 	if len(text) == 0 do return line_h
 	wdoc: Words_Doc
@@ -1548,8 +1636,18 @@ draw_note_rich_text :: proc(
 	if len(wdoc.spans) == 0 do return line_h
 	return words_layout_or_draw_spans(
 		dl, wdoc.spans[:], x, y, max_w, size_pt, line_h, style, col, th,
-		typeset = true, caption_pt = caption_pt,
+		typeset = true, caption_pt = caption_pt, out_end_x = out_end,
 	)
+}
+
+// Where the last row of what is being written ends.
+@(private = "file")
+note_field_end :: proc(f: ^Text_Field, x, max_w, size_pt: f32) -> f32 {
+	txt := field_str(f)
+	lines := make([]Wrapped_Line, 64, context.temp_allocator)
+	n := note_wrap_lines_with_trailing(txt, max_w, size_pt, .Regular, lines)
+	if n == 0 || n == len(lines) do return x + max_w
+	return x + measure_text(txt[lines[n - 1].start:lines[n - 1].end], size_pt, .Regular)
 }
 
 // Ordered list marker matching Fluid Functionalism .typeset ol nesting:
@@ -1638,7 +1736,7 @@ draw_or_measure_note_block :: proc(
 	indent_px := f32(indent_lvl) * ts.sub_indent
 	dim_drag := ed.drag_active && idx >= ed.blk.drag_lo && idx <= ed.blk.drag_hi
 	heading_col := dim_drag ? muted : fg
-	body_col := muted
+	body_col := idx < len(ed.geom) ? mln_mix(muted, fg, max(0, ed.geom[idx].lamp)) : muted
 
 	switch b.kind {
 	case .Paragraph, .Heading_1, .Heading_2, .Heading_3:
@@ -1717,10 +1815,16 @@ draw_or_measure_note_block :: proc(
 				draw_rect(dl, chk_r, Color{0, 0, 0, 0}, ts.check_radius, bdr, 1.5)
 			}
 		}
+		h, end := f32(0), tx + tw
 		if is_active_main {
-			return draw_note_editable_field(dl, &ed.active_field, tx, y, tw, pt, lh, .Regular, body_col, "To-do", th, true, out_ime_rect)
+			h = draw_note_editable_field(dl, &ed.active_field, tx, y, tw, pt, lh, .Regular, body_col, "To-do", th, true, out_ime_rect)
+			if b.chat.n > 0 do end = note_field_end(&ed.active_field, tx, tw, pt)
+		} else do h = draw_note_rich_text(dl, b.text, tx, y, tw, pt, lh, .Regular, body_col, th, strike = b.checked, caption_pt = ts.caption_pt, out_end = &end)
+		if idx < len(ed.geom) {
+			ed.geom[idx].end = end
+			h = note_agent_name_place(ed, idx, tx, y, tw, h, end, ts) // notes_agent.odin
 		}
-		return draw_note_rich_text(dl, b.text, tx, y, tw, pt, lh, .Regular, body_col, th, strike = b.checked, caption_pt = ts.caption_pt)
+		return h
 
 	case .Toggle:
 		chev_sz := ts.check_sz
@@ -1932,6 +2036,7 @@ note_block_layout_key :: proc(b: ^Note_Block, width_bits: u64) -> u64 {
 	if b.kind == .Table {
 		for w in b.col_widths do h = (h ~ u64(w)) * 0x100000001b3
 	}
+	h = (h ~ note_agent_layout_bits(b)) * 0x100000001b3
 	h = (h ~ width_bits) * 0x100000001b3
 	return h | 1 // never 0 (0 means "no cached height")
 }
@@ -2137,20 +2242,21 @@ draw_note_editor :: proc(
 	if body_vp.h <= 1 do return anim, cursor
 
 	gutter_w: f32 = 48.0
-	col_w := min(672.0, max(220.0, body_vp.w - gutter_w * 2.0 - 24.0))
-	col_x := math.floor(body_vp.x + (body_vp.w - col_w) * 0.5)
-	if col_x < body_vp.x + gutter_w + 6.0 {
-		col_x = body_vp.x + gutter_w + 6.0
-		col_w = max(180.0, body_vp.x + body_vp.w - col_x - 18.0)
-	}
+	col_x, col_w, sliding := note_column(ed, body_vp, dt) // notes_agent.odin
+	anim |= sliding
 	ed.content_x = col_x
 	ed.content_w = col_w
+	ed.view_w = vp.w
+	asking := note_ask_on(ed)
+	is_blocked, blocked := blocked, blocked || asking // the note's own controls rest while it asks
 
 	// Reset cached hit rects for this frame (heights stay cached).
 	ed.block_rect_count = 0
 	if len(ed.geom) < len(ed.doc.blocks) do resize(&ed.geom, len(ed.doc.blocks))
 	for i in 0 ..< len(ed.doc.blocks) {
 		ed.geom[i].check = {}
+		ed.geom[i].action = {}
+		ed.geom[i].badge = {}
 		ed.geom[i].handle = {}
 		ed.geom[i].copy_code = {}
 		ed.geom[i].add_row = {}
@@ -2160,6 +2266,8 @@ draw_note_editor :: proc(
 		ed.geom[i].tbl.row_handle = {}
 		ed.geom[i].tbl.col_handle = {}
 	}
+
+	note_agents_step(ed, ts)
 
 	// Selection drag near the top or bottom edge scrolls the note under it.
 	if ed.blk.marquee {
@@ -2178,7 +2286,7 @@ draw_note_editor :: proc(
 	body_clip_old := clip_push(dl, body_vp)
 
 	compact_bit: u64 = ed.last_compact ? 1 : 0
-	width_bits := u64(transmute(u32)col_w) | (u64(transmute(u32)ts.body_pt) << 32) ~ (compact_bit << 63) ~ (u64(text_fonts_gen()) * 0x9E3779B97F4A7C15)
+	width_bits := u64(transmute(u32)col_w) | (u64(transmute(u32)ts.body_pt) << 32) ~ (compact_bit << 63) ~ (ed.side ? 1 << 62 : 0) ~ (u64(text_fonts_gen()) * 0x9E3779B97F4A7C15)
 	anim |= scroll_area_step(&ed.scroll, body_vp.h, dt)
 	if !ed.editing_title {
 		untitled := note_title_is_default(ed.doc.title)
@@ -2192,6 +2300,7 @@ draw_note_editor :: proc(
 	title_x := col_x
 	title_w := max(80.0, col_w)
 	title_h: f32
+	title_from := dl.count
 	if ed.editing_title && focused {
 		title_h = draw_note_editable_field(dl, &ed.title_field, title_x, y, title_w, ts.display_pt, ts.display_lh, .Bold, th.text, NOTE_UNTITLED, th, true, out_ime_rect)
 	} else {
@@ -2201,6 +2310,10 @@ draw_note_editor :: proc(
 	}
 
 	ed.title_r = Rect{col_x, y, col_w, max(ts.display_lh, title_h)}
+	over_note := !is_blocked && rect_contains(body_vp, mx, my)
+	named := !note_title_is_default(ed.doc.title)
+	anim |= note_lamp_step(&ed.title_lamp, asking, named && !g_note_chat.title_off, named && over_note && rect_contains(ed.title_r, mx, my), dt)
+	mln_fade(dl, title_from, note_lamp_alpha(ed.title_lamp), 0)
 	if !blocked && rect_contains(body_vp, mx, my) && rect_contains(ed.title_r, mx, my) && !ed.slash.open {
 		cursor = .IBeam
 	}
@@ -2220,6 +2333,7 @@ draw_note_editor :: proc(
 	prev_kind: Note_Block_Kind
 	prev_indent := 0
 	anchored := false
+	under := NOTE_UNDER_NONE
 	for i in 0 ..< max_draw_blocks {
 		b := &ed.doc.blocks[i]
 		y += note_block_gap_before(prev_kind, i > 0, b.kind, ts, prev_indent, b.indent)
@@ -2238,6 +2352,8 @@ draw_note_editor :: proc(
 		g := &ed.geom[i]
 		is_live := focused && !ed.editing_title && ed.active_block_idx == i
 		blk_h: f32
+		blk_from := dl.count
+		anim |= note_lamp_step(&g.lamp, asking, asking && note_chat_is_lit(&g_note_chat, b), over_note && ed.hovered_block_idx == i, dt)
 		if !is_live && g.key != 0 && (y > vis_bot || y + g.h < vis_top) && g.key == note_block_layout_key(b, width_bits) {
 			blk_h = g.h
 		} else if !is_live && (y > vis_bot) {
@@ -2251,6 +2367,7 @@ draw_note_editor :: proc(
 			} else {
 				g.h, g.key = blk_h, note_block_layout_key(b, width_bits)
 			}
+			mln_fade(dl, blk_from, note_lamp_alpha(g.lamp), 0)
 		}
 		br := Rect{col_x, y, col_w, b.kind == .Divider ? 1.0 : max(ts.body_lh, blk_h)}
 		ed.geom[i].block = br
@@ -2259,13 +2376,19 @@ draw_note_editor :: proc(
 		// Hover row band includes left-margin handle gutter so moving mouse onto grip never flickers.
 		band_pad: f32 = b.kind == .Divider ? 8.0 : 2.0
 		hover_band := Rect{col_x - gutter_w, y - band_pad, col_w + gutter_w + (b.kind == .Table ? 24.0 : 0.0), br.h + band_pad * 2.0}
-		if !blocked && !ed.slash.open && rect_contains(body_vp, mx, my) && rect_contains(hover_band, mx, my) {
+		if !is_blocked && !ed.slash.open && rect_contains(body_vp, mx, my) && rect_contains(hover_band, mx, my) {
 			new_hovered = i
+		}
+
+		if br.y + br.h >= body_vp.y && br.y <= body_vp.y + body_vp.h {
+			note_chat_action(dl, ed, i, ts, th, mx, my, blocked, new_hovered == i || is_live)
+			anim |= note_agent_draw(dl, ed, i, body_vp, ts, th, mx, my, dt, is_blocked)
 		}
 
 		// One drag grip in the margin, only under the pointer (or while dragging). Inserting a block
 		// is `/` or Enter, so there is no separate `+` button.
-		show_handles := (new_hovered == i && !ed.blk.marquee) || (ed.drag_active && ed.drag_src_idx == i)
+		show_handles := (new_hovered == i && !ed.blk.marquee && !asking) || (ed.drag_active && ed.drag_src_idx == i)
+		if ed.geom[i].badge.w > 0 do show_handles = false // its agent is the grip
 		if show_handles && br.y + br.h >= body_vp.y && br.y <= body_vp.y + body_vp.h {
 			_, lh0, _ := note_block_typography(b.kind, sm)
 			hy := b.kind == .Divider ? (br.y - 9.5) : (br.y + min(lh0, br.h) * 0.5 - 10.0)
@@ -2284,6 +2407,8 @@ draw_note_editor :: proc(
 		if !blocked && !ed.slash.open && rect_contains(body_vp, mx, my) {
 			if tc, on := note_table_cursor(ed, i, mx, my); on && b.kind == .Table {
 				cursor = tc
+			} else if g.action.w > 0 && (rect_contains(g.action, mx, my) || rect_contains(g.badge, mx, my)) {
+				cursor = .Pointer
 			} else if ed.geom[i].check.w > 0 && rect_contains(ed.geom[i].check, mx, my) {
 				cursor = .Pointer
 			} else if ed.geom[i].copy_code.w > 0 && rect_contains(ed.geom[i].copy_code, mx, my) {
@@ -2298,6 +2423,16 @@ draw_note_editor :: proc(
 		}
 
 		y += br.h
+		if at := note_under_step(ed, &under, i); at >= 0 {
+			under_h, moving := note_under_draw(dl, ed, at, y, body_vp, ts, th, mx, my, dt, is_blocked, focused, out_ime_rect)
+			anim |= moving
+			if over_note && !blocked && note_card_over(ed, mx, my) do cursor = .Pointer
+			y += under_h
+		}
+	}
+	if asking {
+		if ed.hovered_block_idx != new_hovered do anim = true // it brightens from the next frame on
+		if !is_blocked do cursor = note_ask_cursor(ed, body_vp, mx, my)
 	}
 	ed.hovered_block_idx = new_hovered
 
@@ -2337,6 +2472,19 @@ draw_note_editor :: proc(
 
 	// Update scroll content height
 	ed.scroll.content_h = max(0.0, (y - start_y) + 48.0)
+	if link := ed.reveal_chat; link.n > 0 {
+		ed.reveal_chat = {}
+		if i := ed.active_block_idx; i >= 0 && i < len(ed.doc.blocks) && ed.doc.blocks[i].chat == link {
+			y := ed.geom[i].block.y - body_vp.y
+			if y < 0 || y + ts.body_lh > body_vp.h {
+				ed.anchor = {}
+				to := clamp(ed.scroll.offset + y - body_vp.h * 0.3, 0, max(0, ed.scroll.content_h - body_vp.h))
+				if g_marks_still do ed.scroll.offset = to
+				else do ed.scroll.coast = to - ed.scroll.offset
+				anim = true
+			}
+		}
+	}
 	if to := scroll_anchor_clamp(&ed.anchor, ed.scroll.offset, ed.scroll.content_h - body_vp.h); to != ed.scroll.offset {
 		ed.scroll.offset = to
 		anim = true

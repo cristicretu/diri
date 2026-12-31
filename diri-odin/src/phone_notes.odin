@@ -85,6 +85,14 @@ phone_note_split :: proc(md: string) -> (title, body: string) {
 	return strings.trim_space(s[1:i]), strings.trim_left(s[i:], "\n")
 }
 
+@(private = "file")
+phone_note_conflict :: proc(res: ^Phone_Response, doc: ^Note_Doc) {
+	sb := strings.builder_make(context.temp_allocator)
+	write_note(&sb, doc, phone_note_markdown(doc), `,"error":"the note changed on your Mac"`)
+	phone_ok(res, strings.to_string(sb))
+	res.status = 409
+}
+
 phone_note_write :: proc(r: ^Phone_Request, res: ^Phone_Response, id: string) {
 	o, ok := phone_body_json(r)
 	md, has_md := o["markdown"].(json.String)
@@ -103,22 +111,26 @@ phone_note_write :: proc(r: ^Phone_Request, res: ^Phone_Response, id: string) {
 	if !load(res, id, &doc) do return
 	now := phone_note_markdown(&doc)
 	if phone_note_version(now) != string(version) {
-		sb := strings.builder_make(context.temp_allocator)
-		write_note(&sb, &doc, now, `,"error":"the note changed on your Mac"`)
-		phone_ok(res, strings.to_string(sb))
-		res.status = 409
+		phone_note_conflict(res, &doc)
 		return
 	}
 	title, body := phone_note_split(text_lf(string(md)))
-	old := doc.blocks
-	doc.blocks = {}
-	note_doc_from_markdown(&doc, body)
+	old := make([dynamic]Note_Block, 0, len(doc.blocks), context.temp_allocator)
+	for &b in doc.blocks do append(&old, note_block_clone(&b))
+	note_doc_replace_markdown(&doc, body)
 	keep_looks(old[:], doc.blocks[:])
 	for &b in old do note_block_destroy(&b)
-	delete(old)
 	set_str(&doc.title, len(title) > 0 ? title : NOTE_UNTITLED)
 	set_str(&doc.last_editor, "user")
-	if !note_doc_save(&doc, phone_notes_dir()) {
+	switch note_doc_write(&doc, phone_notes_dir(), wait = true) {
+	case .Saved:
+	case .Changed:
+		if load(res, id, &doc) do phone_note_conflict(res, &doc)
+		return
+	case .Busy:
+		phone_error(res, 503, "note is busy, try again")
+		return
+	case .Failed:
 		phone_error(res, 500, "couldn't save the note")
 		return
 	}
@@ -180,12 +192,19 @@ phone_note_new :: proc(o: json.Object, res: ^Phone_Response) {
 		if len(title) == 0 do title = phone_clip(strings.trim_space(json_obj_str(o, "title", "")), 200)
 		note_doc_init(&doc, id, len(title) > 0 ? title : NOTE_UNTITLED, strings.trim_right(q.project, "/"))
 		note_doc_from_markdown(&doc, body)
-		if !note_doc_save(&doc, dir) {
+		switch note_doc_write(&doc, dir, wait = true) {
+		case .Saved:
+			phone_note_tell(id, "new_note")
+			phone_list_changed()
+		case .Changed: // The same create request reached another writer first.
+			if !load(res, id, &doc) do return
+		case .Busy:
+			phone_error(res, 503, "note is busy, try again")
+			return
+		case .Failed:
 			phone_error(res, 500, "couldn't save the note")
 			return
 		}
-		phone_note_tell(id, "new_note")
-		phone_list_changed()
 	}
 	row := Phone_Note_Row{id = doc.id, title = phone_note_title(doc.title), project = doc.project_path, created = doc.created_at, updated = doc.updated_at}
 	phone_ok(res, phone_note_row(row, 0, context.temp_allocator))

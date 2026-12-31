@@ -1225,3 +1225,246 @@ test_journal_late_app_record_brings_nothing_back :: proc(t: ^testing.T) {
 	testing.expect(t, jr.by_id["t-l"].closed, "still closed")
 	testing.expect(t, !("m-2" in jr.by_jid), "still taken out")
 }
+
+// Deliver a note's first message to the fake CLI, lose the daemon mid-reply,
+// then recover the conversation by the ID still on the original block.
+@(test)
+test_note_chat_journal_restart :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	dir := jt_dir("note")
+	defer os.remove_all(dir)
+	jdir := fmt.tprintf("%s/journal", dir)
+	jt_setup_agent(dir)
+	defer g_ask_agent_bin_override[.Claude] = ""
+	d: Daemon
+	jt_daemon(&d, dir, false)
+	journal_daemon_boot(&d, jdir)
+	append(&d.state.groups, Store_Group{name = strings.clone("other"), path = strings.clone("/different")})
+	append(&d.state.groups, Store_Group{name = strings.clone("store"), path = strings.clone(dir)})
+	doc: Note_Doc
+	defer note_doc_destroy(&doc)
+	note_doc_init(&doc, "launch", "Store", dir)
+	note_doc_from_markdown(&doc, CHAT_NOTE_MD)
+	tid := send_instant_new_id(context.temp_allocator)
+	doc.blocks[3].chat = note_chat_link(tid)
+	testing.expect(t, note_doc_save(&doc, dir))
+	wire := strings.builder_make(context.temp_allocator)
+	fmt.sbprintf(&wire, "{{\"op\":\"send\",\"thread_id\":\"%s\",\"msg_id\":\"m-1-aa\",\"group_idx\":0,\"new_local_only\":true,\"perm_mode\":\"ask\",\"model_id\":\"claude-opus-5-5\",\"cwd\":", tid)
+	json_write_str(&wire, dir)
+	strings.write_string(&wire, ",\"prompt\":")
+	form := Note_Chat_Form{lit = make(map[u64]bool, context.temp_allocator)}
+	note_chat_light(&form, &doc, 3)
+	json_write_str(&wire, note_chat_prompt(&doc, 3, &form))
+	strings.write_byte(&wire, '}')
+	daemon_handle_client_line(&d, -1, strings.to_string(wire))
+	daemon_handle_client_line(&d, -1, strings.to_string(wire))
+	testing.expect_value(t, len(d.jobs), 1)
+	if th := jt_thread(&d, tid); th != nil {
+		testing.expect(t, len(th.queued) == 0 && th.perm_mode == .Ask && th.cwd == dir && th.group_idx == 1)
+	}
+	testing.expect(t, jt_pump_until_journaled(&d, jdir, "First half"))
+	turn_resume_daemon_destroy(&d.turn_resume)
+	jt_crash(&d)
+	n: Daemon
+	jt_daemon(&n, dir)
+	journal_daemon_boot(&n, jdir)
+	defer jt_crash(&n)
+	if !testing.expect(t, note_doc_load("launch", &doc, dir)) do return
+	link := doc.blocks[3].chat
+	th := jt_thread(&n, string(link.id[:link.n]))
+	if !testing.expect(t, th != nil && len(th.messages) == 2) do return
+	testing.expect(t, th.id == tid && !doc.blocks[3].checked && !th.running && len(n.jobs) == 0)
+	testing.expect(t, strings.contains(th.messages[0].text, "768px") && !strings.contains(th.messages[0].text, "375px"))
+}
+
+// The GUI journals before the daemon sees a send. If the project disappeared,
+// both reopen and startup must recover the message as interrupted, never run it.
+@(test)
+test_note_chat_refused_replay :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	dir := jt_dir("note-refused")
+	defer os.remove_all(dir)
+	jdir := fmt.tprintf("%s/journal", dir)
+	d: Daemon
+	jt_daemon(&d, dir, false)
+	journal_daemon_boot(&d, jdir)
+	defer jt_crash(&d)
+	c: Daemon_Client
+	daemon_client_init(&c, "", "", "")
+	defer daemon_client_destroy(&c)
+	peer := ac_connect(&c)
+	if !testing.expect(t, peer >= 0) do return
+	defer ac_disconnect(&c, peer)
+	g_journal_test_gui_dir = jdir
+	defer {
+		journal_close(&g_journal_gui.fd)
+		delete(g_journal_gui.dir)
+		g_journal_gui.dir = ""
+		g_journal_test_gui_dir = ""
+	}
+	append(&c.state.groups, Store_Group{name = strings.clone("gone"), path = strings.clone(dir)})
+	for closed in ([2]bool{false, true}) do for reopen in ([2]bool{true, false}) {
+		if closed && reopen do continue
+		tid := strings.clone(send_instant_begin(&c, 0, "claude-opus-5-5", "Layout", dir, nil, .Default, false, note_perm = .Ask), context.temp_allocator)
+		line := strings.trim_space(ac_drain(peer))
+		if !testing.expect(t, strings.contains(line, "new_local_only")) do return
+		daemon_handle_client_line(&d, peer, line)
+		testing.expect(t, len(d.jobs) == 0 && jt_thread(&d, tid) == nil)
+		testing.expect(t, !send_instant_note_refused(&c, tid, "wrong-id"))
+		_ = daemon_client_poll(&c)
+		p := send_instant_find(&c, tid)
+		testing.expect(t, p != nil && p.phase == .Failed && p.not_sent)
+		if closed do journal_gui_record_closed(&c, tid) // close_session_at
+		send_instant_forget(&c, tid)
+		if closed {
+			n: Daemon
+			jt_daemon(&n, dir)
+			journal_daemon_boot(&n, jdir)
+			defer jt_crash(&n)
+			testing.expect(t, jt_thread(&n, tid) == nil, "closed stays closed")
+			journal_daemon_reopen(&n, tid)
+			testing.expect(t, jt_thread(&n, tid) != nil, "and history still has it")
+		} else if reopen {
+			journal_daemon_reopen(&d, tid)
+			th := jt_thread(&d, tid)
+			testing.expect(t, th != nil && !th.running && th.last_error == JOURNAL_INTERRUPTED)
+		} else {
+			n: Daemon
+			jt_daemon(&n, dir)
+			journal_daemon_boot(&n, jdir)
+			defer jt_crash(&n)
+			th := jt_thread(&n, tid)
+			testing.expect(t, th != nil && !th.running && th.last_error == JOURNAL_INTERRUPTED && len(n.jobs) == 0)
+		}
+	}
+}
+
+// The daemon went away before the agent had a session: the first message goes out again as it was
+// reviewed, and not at all when its folder is gone. Also when only the journal has the chat.
+@(test)
+test_note_chat_resumes_as_a_note :: proc(t: ^testing.T) {
+	when ODIN_OS == .Windows do return
+	defer free_all(context.temp_allocator)
+	for from_state in ([2]bool{true, false}) {
+		dir := jt_dir(from_state ? "note-again" : "note-again-j")
+		defer os.remove_all(dir)
+		jdir := fmt.tprintf("%s/journal", dir)
+		jt_setup_agent(dir)
+		defer g_ask_agent_bin_override[.Claude] = ""
+		proj := fmt.tprintf("%s/proj", dir)
+		_ = os.make_directory(proj)
+		d: Daemon
+		jt_daemon(&d, dir, false)
+		journal_daemon_boot(&d, jdir)
+		append(&d.state.groups, Store_Group{name = strings.clone("proj"), path = strings.clone(proj)})
+		tid := send_instant_new_id(context.temp_allocator)
+		daemon_handle_client_line(&d, -1, fmt.tprintf(`{{"op":"send","thread_id":"%s","msg_id":"m-7-aa","group_idx":0,"new_local_only":true,"perm_mode":"ask","model_id":"claude-opus-5-5","cwd":"%s","prompt":"Fix @main.odin"}}`, tid, proj))
+		th := jt_thread(&d, tid)
+		if !testing.expect(t, th != nil && len(d.jobs) == 1 && th.messages[0].from_note) do return
+		daemon_save_state(&d)
+		jt_crash(&d)
+		if !from_state do _ = os.remove(fmt.tprintf("%s/state.json", dir))
+		_ = os.remove_all(proj)
+
+		n: Daemon
+		jt_daemon(&n, dir)
+		journal_daemon_boot(&n, jdir)
+		defer jt_crash(&n)
+		th = jt_thread(&n, tid)
+		if !testing.expectf(t, th != nil && th.messages[0].from_note, "state=%v", from_state) do return
+		ti := store_find_thread(&n.state, tid)
+		_ = turn_resume_dispatch(&n, ti, .Unexpected, true)
+		testing.expect(t, len(n.jobs) == 0 && !n.state.threads[ti].running && len(n.state.threads[ti].last_error) > 0, "not in another folder")
+	}
+}
+
+@(test)
+test_journal_keeps_the_permissions :: proc(t: ^testing.T) {
+	when ODIN_OS == .Windows do return
+	defer free_all(context.temp_allocator)
+	for from_state in ([2]bool{true, false}) {
+		dir := jt_dir(from_state ? "perm-state" : "perm-journal")
+		defer os.remove_all(dir)
+		jdir := fmt.tprintf("%s/journal", dir)
+		jt_setup_agent(dir)
+		defer g_ask_agent_bin_override[.Claude] = ""
+		proj := fmt.tprintf("%s/proj", dir)
+		_ = os.make_directory(proj)
+		d: Daemon
+		jt_daemon(&d, dir, false)
+		journal_daemon_boot(&d, jdir)
+		append(&d.state.groups, Store_Group{name = strings.clone("proj"), path = strings.clone(proj)})
+		d.state.prefs.auto_resume_turns = true
+		daemon_save_state(&d) // last snapshot before the new chat
+		snapshot := jt_read(d.state_path)
+		tid := send_instant_new_id(context.temp_allocator)
+		daemon_handle_client_line(&d, -1, fmt.tprintf(`{{"op":"send","thread_id":"%s","msg_id":"m-7-aa","group_idx":0,"new_local_only":true,"perm_mode":"ask","model_id":"claude-opus-5-5","cwd":"%s","prompt":"Fix @main.odin"}}`, tid, proj))
+		th := jt_thread(&d, tid)
+		if !testing.expect(t, th != nil && len(d.jobs) == 1 && th.messages[0].from_note) do return
+		testing.expect_value(t, th.perm_mode, Perm_Mode.Ask)
+		if from_state do daemon_save_state(&d)
+		jt_crash(&d)
+		turn_resume_daemon_destroy(&d.turn_resume)
+		if !from_state do testing.expect(t, os.write_entire_file(d.state_path, snapshot) == nil)
+
+		n: Daemon
+		jt_daemon(&n, dir)
+		journal_daemon_boot(&n, jdir)
+		defer jt_crash(&n)
+		defer turn_resume_daemon_destroy(&n.turn_resume)
+		th = jt_thread(&n, tid)
+		if !testing.expectf(t, th != nil && th.messages[0].from_note, "state=%v", from_state) do return
+		ti := store_find_thread(&n.state, tid)
+		queued, _, _ := turn_resume_daemon_boot(&n)
+		if !testing.expect_value(t, queued, 1) do return
+		testing.expect_value(t, turn_resume_daemon_tick(&n), 1)
+		testing.expect_value(t, len(n.jobs), 1)
+		testing.expectf(t, perm_mode_resolved(perm_mode_for_thread(&n.state, &n.state.threads[ti])) == .Ask, "state=%v, resumed with %v", from_state, perm_mode_resolved(perm_mode_for_thread(&n.state, &n.state.threads[ti])))
+	}
+}
+
+// A chat the snapshot has, but not its last turn: that turn's permissions count. What the snapshot
+// says stands when it has every turn, and with records from before they were written down.
+@(test)
+test_journal_permissions_of_an_older_snapshot :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	M :: "claude-opus-5-5"
+	turn :: proc(jid: string, ts: i64, perm: Perm_Mode) -> string {
+		return journal_user_line({tid = "t-p", jid = jid, text = jid, model = M, group_idx = -1, turn = true, ts = ts, perm = perm})
+	}
+	old, _ := strings.replace_all(turn("m-2", 20, .Unset), `,"pm":""`, "", context.temp_allocator)
+	app := journal_user_line({tid = "t-p", jid = "m-1", text = "m-1", model = M, group_idx = -1, ts = 30, perm = .Full})
+	Case :: struct {
+		lines: []string,
+		has:   []string, // messages in the snapshot
+		saved: Perm_Mode,
+		want:  Perm_Mode,
+	}
+	cases := []Case{
+		{{turn("m-1", 10, .Full), turn("m-2", 20, .Ask)}, {"m-1", "m-1.a"}, .Full, .Ask},
+		{{turn("m-1", 10, .Ask), turn("m-2", 20, .Unset)}, {"m-1", "m-1.a"}, .Ask, .Unset},
+		{{turn("m-1", 10, .Full), turn("m-2", 20, .Full)}, {"m-1", "m-1.a", "m-2", "m-2.a"}, .Ask, .Ask}, // changed since
+		{{turn("m-1", 10, .Ask), old}, {"m-1", "m-1.a", "m-2", "m-2.a"}, .Plan, .Plan},
+		{{turn("m-1", 10, .Ask), app}, {}, .Unset, .Ask}, // the app's record, late
+	}
+	for c, n in cases {
+		dir := jt_dir(fmt.tprintf("perm-%d", n))
+		defer os.remove_all(dir)
+		_ = os.make_directory(dir)
+		fd := journal_open(dir, JOURNAL_THREADS_FILE)
+		for l in c.lines do _ = journal_append(fd, l)
+		journal_close(&fd)
+		jr: Journal_Replay
+		journal_load(&jr, dir, false)
+		defer journal_replay_destroy(&jr)
+		st: Store_State
+		defer store_state_destroy(&st)
+		if len(c.has) > 0 {
+			th := Store_Thread{id = strings.clone("t-p"), title = strings.clone("p"), model_id = strings.clone(M), group_idx = -1, perm_mode = c.saved}
+			for j in c.has do append(&th.messages, Store_Message{jid = strings.clone(j), text = strings.clone(j), from_user = !strings.has_suffix(j, ".a")})
+			append(&st.threads, th)
+		}
+		_ = journal_apply(&jr, &st, nil)
+		if testing.expect_value(t, len(st.threads), 1) do testing.expectf(t, st.threads[0].perm_mode == c.want, "case %d: %v", n, st.threads[0].perm_mode)
+	}
+}

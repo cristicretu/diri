@@ -281,6 +281,11 @@ open_clicked_link :: proc(url: string, mods: u32) {
 
 when NATIVE_PLATFORM {
 	foreign import platform_lib { PLATFORM_LIB }
+	when ODIN_OS != .Windows {
+		foreign platform_lib {
+			diri_proc_spawn_in_project :: proc "c" (argv: [^]cstring, cwd: cstring, pid, in_fd, out_fd, err_fd: ^i32) -> i32 ---
+		}
+	}
 	when ODIN_OS == .Darwin {
 		@(require) foreign import coreaudio_framework "system:CoreAudio.framework"
 		foreign platform_lib {

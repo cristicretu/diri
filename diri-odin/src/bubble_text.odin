@@ -133,7 +133,7 @@ user_text_measure :: proc(text: string, max_w, size_pt, line_h: f32) -> (used_w,
 	if len(text) == 0 || max_w <= 0 do return 0, 0
 	th: Theme // measuring draws nothing; the layout only reads theme tokens
 	if !wrap_on_main_thread() do return user_text_layout(nil, text, 0, 0, max_w, size_pt, line_h, Color{}, &th)
-	hh, fonts := text_hash(text), text_fonts_gen()
+	hh, fonts := text_hash(text) ~ g_note_run.salt, text_fonts_gen()
 	for &e in g_bubble_measure {
 		if e.hash == hh && e.n == len(text) && e.max_w == max_w && e.pt == size_pt && e.lh == line_h && e.cmds == g_cmd_names_rev && e.fonts == fonts do return e.w, e.h
 	}

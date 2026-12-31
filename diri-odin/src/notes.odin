@@ -2,6 +2,7 @@ package diri
 
 import "core:encoding/json"
 import "core:fmt"
+import "core:hash"
 import "core:os"
 import "core:slice"
 import "core:strconv"
@@ -38,7 +39,43 @@ Note_Block_Kind :: enum {
 	Math_Equation,
 }
 
+// An inline value so moving a block and taking undo snapshots keep the same reference.
+Note_Chat_Link :: struct {
+	id: [48]u8,
+	n:  int,
+	caption: Note_Caption,
+}
+
+// The title's byte range in the message that was sent. No title or message
+// text in the link. A missing range (old link, dimmed title) gets an icon.
+Note_Caption :: struct {
+	at, n: u16,
+	message: u32,
+}
+
+note_chat_link :: proc(tid: string) -> (link: Note_Chat_Link) {
+	if thread_id_is_client_proposed(tid) do link.n = copy(link.id[:], tid)
+	return
+}
+
+note_chat_parse_link :: proc(obj: json.Object) -> Note_Chat_Link {
+	if link, ok := obj["handoff"].(json.Object); ok {
+		v, is_int := link["v"].(json.Integer)
+		f, is_float := link["v"].(json.Float)
+		if (is_int && v == 1) || (is_float && f == 1) {
+			out := note_chat_link(json_obj_str(link, "thread_id"))
+			at, n := json_obj_int(link, "title_at"), json_obj_int(link, "title_len")
+			if out.n > 0 && at > 0 && at < NOTE_CHAT_MAX && n > 0 && n <= NOTE_CHAT_MAX-at {
+				out.caption = {u16(at), u16(n), u32(json_obj_int(link, "message_hash"))}
+			}
+			return out
+		}
+	}
+	return {}
+}
+
 Note_Block :: struct {
+	chat:      Note_Chat_Link,
 	id:        string, // Stable block ID ("b-1", "b-2", ...) for Agent MCP updates
 	kind:      Note_Block_Kind,
 	text:      string, // Main content; pipe-delimited rows for .Table; LaTeX for .Math_Equation; code for .Code_Block
@@ -52,6 +89,7 @@ Note_Block :: struct {
 }
 
 Note_Doc :: struct {
+	disk_hash:      u64, // bytes this edit started from, zero for a new file
 	id:             string,
 	title:          string,
 	icon:           string, // Page emoji ("📝")
@@ -216,7 +254,7 @@ note_file_path :: proc(id: string, dir := "", allocator := context.temp_allocato
 
 // ── JSON Serialization & Deserialization ─────────────────────────────────────
 
-note_doc_to_json :: proc(sb: ^strings.Builder, doc: ^Note_Doc) {
+note_doc_to_json :: proc(sb: ^strings.Builder, doc: ^Note_Doc, local := true) {
 	if sb == nil || doc == nil do return
 	strings.write_string(sb, "{\"id\":")
 	json_write_str(sb, doc.id)
@@ -257,6 +295,12 @@ note_doc_to_json :: proc(sb: ^strings.Builder, doc: ^Note_Doc) {
 		if len(b.icon) > 0 {
 			strings.write_string(sb, ",\"icon\":")
 			json_write_str(sb, b.icon)
+		}
+		if local && b.kind == .Todo_Item && b.chat.n > 0 {
+			strings.write_string(sb, ",\"handoff\":{\"v\":1,\"thread_id\":")
+			json_write_str(sb, string(b.chat.id[:b.chat.n]))
+			if c := b.chat.caption; c.n > 0 do fmt.sbprintf(sb, `,"title_at":%d,"title_len":%d,"message_hash":%d`, c.at, c.n, c.message)
+			strings.write_byte(sb, '}')
 		}
 		if b.checked {
 			strings.write_string(sb, ",\"checked\":true")
@@ -357,6 +401,7 @@ note_doc_parse_json :: proc(data: []u8, out: ^Note_Doc) -> bool {
 					collapsed = json_obj_bool(bobj, "collapsed", false),
 					indent    = clamp(json_obj_int(bobj, "indent", 0), 0, 4),
 				}
+				if kind == .Todo_Item && len(bid) > 0 do blk.chat = note_chat_parse_link(bobj)
 				if cwv, has_cw := bobj["col_widths"]; has_cw {
 					if cwa, is_cwa := cwv.(json.Array); is_cwa {
 						for wv, wi in cwa {
@@ -374,16 +419,32 @@ note_doc_parse_json :: proc(data: []u8, out: ^Note_Doc) -> bool {
 		}
 	}
 	out.next_block_seq = max(out.next_block_seq, max_seq + 1)
+	// Neither duplicate block IDs nor duplicate owners establish a unique link.
+	ids, tids := make(map[string]int, context.temp_allocator), make(map[string]int, context.temp_allocator)
+	for &b in out.blocks {
+		ids[b.id] += 1
+		if b.chat.n > 0 do tids[string(b.chat.id[:b.chat.n])] += 1
+	}
+	for &b in out.blocks {
+		if b.chat.n > 0 && (ids[b.id] != 1 || tids[string(b.chat.id[:b.chat.n])] != 1) do b.chat = {}
+	}
 	return true
 }
 
+Note_Write :: enum {Saved, Busy, Changed, Failed}
+
 note_doc_save :: proc(doc: ^Note_Doc, dir := "") -> bool {
-	if doc == nil || !note_is_safe_id(doc.id) do return false
+	return note_doc_write(doc, dir, wait = false) == .Saved
+}
+
+note_doc_write :: proc(doc: ^Note_Doc, dir: string, wait: bool) -> Note_Write {
+	if doc == nil || !note_is_safe_id(doc.id) do return .Failed
 	target_dir := note_resolve_dir(dir)
 	note_ensure_dir(target_dir)
 	path, ok := note_file_path(doc.id, target_dir, context.temp_allocator)
-	if !ok do return false
+	if !ok do return .Failed
 
+	old_version, old_updated := doc.version, doc.updated_at
 	doc.version += 1
 	doc.updated_at = diri_now_unix()
 	if doc.created_at == 0 do doc.created_at = doc.updated_at
@@ -394,7 +455,12 @@ note_doc_save :: proc(doc: ^Note_Doc, dir := "") -> bool {
 	note_doc_to_json(&sb, doc)
 
 	bytes := transmute([]u8)strings.to_string(sb)
-	return save_note(path, string(bytes)) // save_keep.odin
+	if result := save_note(path, string(bytes), doc.disk_hash, wait); result != .Saved {
+		doc.version, doc.updated_at = old_version, old_updated
+		return result
+	}
+	doc.disk_hash = hash.fnv64a(bytes)
+	return .Saved
 }
 
 // For a note nobody will try to save again (its editor is closing): save_keep.odin does.
@@ -409,21 +475,29 @@ note_doc_keep :: proc(doc, read: ^Note_Doc, stamp: u64) {
 	strings.builder_init(&base)
 	defer strings.builder_destroy(&base)
 	note_doc_to_json(&base, read)
-	_ = save_note_or_keep(path, strings.to_string(sb), strings.to_string(base), stamp)
+	_ = save_note_or_keep(path, strings.to_string(sb), strings.to_string(base), stamp, doc.disk_hash)
 }
 
-note_doc_load :: proc(id: string, out: ^Note_Doc, dir := "", disk := false) -> bool {
+// `base` says whether these words still wait for the disk, and what they were changed from.
+note_doc_load :: proc(id: string, out: ^Note_Doc, dir := "", disk := false, base: ^Kept_Base = nil) -> bool {
 	if out == nil do return false
 	path, ok := note_file_path(id, dir, context.temp_allocator)
 	if !ok do return false
-	if !disk do if kept, has := save_kept_body(path); has {
-		defer delete(kept)
-		return note_doc_parse_json(kept, out)
+	if !disk {
+		kept_hash: u64
+		if kept, has := save_kept_body(path, note_hash = &kept_hash, base = base); has {
+			defer delete(kept)
+			if !note_doc_parse_json(kept, out) do return false
+			out.disk_hash = kept_hash
+			return true
+		}
 	}
 	data, err := os.read_entire_file_from_path(path, context.allocator)
 	if err != nil do return false
 	defer delete(data)
-	return note_doc_parse_json(data, out)
+	if !note_doc_parse_json(data, out) || out.id != id do return false
+	out.disk_hash = hash.fnv64a(data)
+	return true
 }
 
 // Fast version check for external Agent MCP live reload (zero persistent heap alloc).
@@ -457,6 +531,9 @@ note_path_stamp :: proc(path: string) -> u64 {
 note_doc_delete_file :: proc(id: string, dir := "") -> bool {
 	path, ok := note_file_path(id, dir, context.temp_allocator)
 	if !ok do return false
+	fd := note_lock(path)
+	if fd == NOTE_LOCK_HELD do return false
+	defer diri_lock_file_release(fd)
 	save_note_drop(path)
 	if !os.exists(path) do return false
 	cpath := strings.clone_to_cstring(path, context.temp_allocator)
@@ -464,7 +541,7 @@ note_doc_delete_file :: proc(id: string, dir := "") -> bool {
 	return !os.exists(path)
 }
 
-notes_list_summaries :: proc(dir := "", allocator := context.temp_allocator) -> [dynamic]Note_Summary {
+notes_list_summaries :: proc(dir := "", allocator := context.temp_allocator, sources: ^Note_Sources = nil) -> [dynamic]Note_Summary {
 	out := make([dynamic]Note_Summary, 0, 8, allocator)
 	target_dir := note_resolve_dir(dir)
 	entries, err := os.read_all_directory_by_path(target_dir, context.temp_allocator)
@@ -485,6 +562,13 @@ notes_list_summaries :: proc(dir := "", allocator := context.temp_allocator) -> 
 		if bv, has_b := root["blocks"]; has_b {
 			if barr, is_a := bv.(json.Array); is_a {
 				bcount = len(barr)
+				if sources != nil && len(id_s) <= 64 && e.name == fmt.tprintf("%s.json", id_s) {
+					for val in barr {
+						obj, ok := val.(json.Object)
+						if !ok || json_obj_str(obj, "kind") != "todo_item" do continue
+						note_source_add(sources, note_chat_parse_link(obj), id_s, json_obj_str(obj, "id"))
+					}
+				}
 			}
 		}
 		icon_s := json_obj_str(root, "icon", "📝")
@@ -591,6 +675,7 @@ note_update_block :: proc(
 
 	if has_kind {
 		b.kind = kind
+		if kind != .Todo_Item do b.chat = {}
 		if kind == .Code_Block && len(b.lang) == 0 && !has_lang {
 			note_replace_str(&b.lang, "text")
 		}
@@ -815,13 +900,121 @@ note_md_parse_callout_prefix :: proc(body: string) -> (icon: string, text: strin
 	return "", body, false
 }
 
+// A whole new text for a note that may be open on the Mac. What is still the same block keeps its
+// id, so the merge there (notes_merge.odin) can tell what changed, and keeps its chat.
+note_doc_replace_markdown :: proc(doc: ^Note_Doc, md: string) {
+	if doc == nil do return
+	old := doc.blocks
+	doc.blocks = {}
+	note_doc_from_markdown(doc, md)
+	note_keep_blocks(old[:], doc.blocks[:])
+	for &b in old do note_block_destroy(&b)
+	delete(old)
+}
+
+@(private = "file")
+NOTE_KEEP_CELLS :: 1 << 20 // past this many pairs only the unchanged ends and unique lines are matched
+
+@(private = "file")
+note_keep_blocks :: proc(old, new: []Note_Block) {
+	same :: proc(a, b: ^Note_Block) -> bool {return a.kind == b.kind && a.text == b.text}
+	from := make([]int, len(new), context.temp_allocator) // where in `old` each came from
+	used := make([]bool, len(old), context.temp_allocator)
+	slice.fill(from, -1)
+	pair :: proc(from: []int, used: []bool, o, n: int) {from[n], used[o] = o, true}
+
+	lo, ho, hn := 0, len(old), len(new)
+	for lo < ho && lo < hn && same(&old[lo], &new[lo]) {
+		pair(from, used, lo, lo)
+		lo += 1
+	}
+	for ho > lo && hn > lo && same(&old[ho - 1], &new[hn - 1]) {
+		ho -= 1
+		hn -= 1
+		pair(from, used, ho, hn)
+	}
+	// Longest run of unchanged blocks between the ends.
+	if h, w := ho - lo, hn - lo; h > 0 && w > 0 && h * w <= NOTE_KEEP_CELLS {
+		best := make([]i32, (h + 1) * (w + 1), context.temp_allocator)
+		for i := h - 1; i >= 0; i -= 1 do for j := w - 1; j >= 0; j -= 1 {
+			best[i * (w + 1) + j] = same(&old[lo + i], &new[lo + j]) ? best[(i + 1) * (w + 1) + j + 1] + 1 : max(best[(i + 1) * (w + 1) + j], best[i * (w + 1) + j + 1])
+		}
+		for i, j := 0, 0; i < h && j < w; {
+			if same(&old[lo + i], &new[lo + j]) {
+				pair(from, used, lo + i, lo + j)
+				i += 1
+				j += 1
+			} else if best[(i + 1) * (w + 1) + j] >= best[i * (w + 1) + j + 1] {
+				i += 1
+			} else {
+				j += 1
+			}
+		}
+	}
+	// Moved: the same words elsewhere, once on each side.
+	key :: proc(b: ^Note_Block) -> string {return fmt.tprintf("%d %s", int(b.kind), b.text)}
+	at, olds, news := make(map[string]int, context.temp_allocator), make(map[string]int, context.temp_allocator), make(map[string]int, context.temp_allocator)
+	for &b, i in old do if !used[i] {
+		k := key(&b)
+		at[k] = i
+		olds[k] += 1
+	}
+	for &b, j in new do if from[j] < 0 do news[key(&b)] += 1
+	for &b, j in new do if from[j] < 0 && len(b.text) > 0 {
+		k := key(&b)
+		if olds[k] == 1 && news[k] == 1 do pair(from, used, at[k], j)
+	}
+	// Edited: between the same two neighbours, one for one.
+	for j := 0; j < len(new); {
+		if from[j] >= 0 {
+			j += 1
+			continue
+		}
+		end := j
+		for end < len(new) && from[end] < 0 do end += 1
+		o := j > 0 ? from[j - 1] + 1 : 0
+		stop := end < len(new) ? from[end] : len(old)
+		if stop - o == end - j {
+			whole := true
+			for k in 0 ..< end - j do if used[o + k] || old[o + k].kind != new[j + k].kind do whole = false
+			if whole do for k in 0 ..< end - j do pair(from, used, o + k, j + k)
+		}
+		j = end
+	}
+
+	count :: proc(blocks: []Note_Block, b: ^Note_Block) -> (n: int) {
+		for &x in blocks do if same(&x, b) do n += 1
+		return
+	}
+	for &b, j in new do if from[j] >= 0 {
+		a := &old[from[j]]
+		note_replace_str(&b.id, a.id)
+		if a.chat.n == 0 || b.kind != .Todo_Item do continue
+		// A chat goes only where there is no doubt: not to one of several twins when their number
+		// changed, and not to other words that took the line.
+		if same(a, &b) ? count(old, a) == count(new, a) : note_text_edited(a.text, b.text) do b.chat = a.chat
+	}
+}
+
+// Whether `b` is `a` with something changed in it, rather than another text: what they start and end
+// with alike is at least half of the longer one.
+@(private = "file")
+note_text_edited :: proc(a, b: string) -> bool {
+	n := min(len(a), len(b))
+	head, tail := 0, 0
+	for head < n && a[head] == b[head] do head += 1
+	for tail < n - head && a[len(a) - 1 - tail] == b[len(b) - 1 - tail] do tail += 1
+	return (head + tail) * 2 >= max(len(a), len(b))
+}
+
 note_doc_from_markdown :: proc(doc: ^Note_Doc, md: string) {
 	if doc == nil do return
 	for &b in doc.blocks {
 		note_block_destroy(&b)
 	}
 	clear(&doc.blocks)
-	doc.next_block_seq = 1
+	// Never an id the note had before: note_doc_replace_markdown gives those back where they belong.
+	doc.next_block_seq = max(1, doc.next_block_seq)
 
 	if len(md) == 0 do return
 	lines := strings.split_lines(md, context.temp_allocator)

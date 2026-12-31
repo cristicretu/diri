@@ -93,6 +93,7 @@ Claude_Pending_Launch :: struct {
 	argv:                  [dynamic]string,
 	cwd:                   string,
 	stdin_prompt:          bool,
+	require_cwd:           bool,
 	// Turn fields
 	msg_idx:               int,
 	model_id:              string,
@@ -921,6 +922,7 @@ claude_refresh_gate_enqueue_turn :: proc(
 	auto_compact, started_at: i64,
 	stdin_prompt: bool,
 	argv: []cstring,
+	require_cwd := false,
 ) {
 	atts := make([dynamic]string, 0, len(attachments))
 	for att in attachments do append(&atts, strings.clone(att))
@@ -934,6 +936,7 @@ claude_refresh_gate_enqueue_turn :: proc(
 		argv             = claude_pending_clone_argv(argv),
 		cwd              = strings.clone(cwd),
 		stdin_prompt     = stdin_prompt,
+		require_cwd      = require_cwd,
 		msg_idx          = msg_idx,
 		model_id         = strings.clone(launch_spec.id),
 		extra_key        = strings.clone(extra_key),
@@ -1181,7 +1184,7 @@ claude_refresh_spawn_pending :: proc(d: ^Daemon, p: ^Claude_Pending_Launch, lock
 		}
 		th := &d.state.threads[tidx]
 		pid, in_fd, out_fd, err_fd: i32 = -1, -1, -1, -1
-		spawn_rc := p.stdin_prompt ? diri_proc_spawn_argv_stdin(raw_data(cargv), ccwd, &pid, &in_fd, &out_fd, &err_fd) : diri_proc_spawn_argv(raw_data(cargv), ccwd, &pid, &out_fd, &err_fd)
+		spawn_rc := daemon_spawn_turn_child(raw_data(cargv), ccwd, &pid, p.stdin_prompt ? &in_fd : nil, &out_fd, &err_fd, p.require_cwd)
 		if spawn_rc != 0 {
 			claude_refresh_lock_release(lock)
 			th.running = false

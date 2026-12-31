@@ -40,6 +40,8 @@ Provisional_Phase :: enum u8 {
 }
 
 Provisional_Send :: struct {
+	from_note:    bool, // linked before the first send; only its exact ID can confirm it
+	not_sent: bool,
 	id:           string,
 	real_id:      string, // set only when an older daemon minted its own id
 	group:        int,
@@ -124,6 +126,7 @@ si_destroy :: proc(p: ^Provisional_Send) {
 
 @(private = "file")
 si_error :: proc(p: ^Provisional_Send) -> string {
+	if p.from_note do return note_chat_words(p.not_sent ? .Not_Sent : .Unconfirmed)
 	if !p.wt_failed do return tr(g_app.locale, .Send_Not_Started)
 	if len(p.wt_why) == 0 do return tr(g_app.locale, .Send_No_Worktree)
 	return fmt.tprintf("%s\n%s", tr(g_app.locale, .Send_No_Worktree), p.wt_why)
@@ -183,7 +186,7 @@ send_instant_overlay :: proc(c: ^Daemon_Client) {
 			p.phase = .Resolved
 			continue
 		}
-		if p.phase == .Sent {
+		if p.phase == .Sent && !p.from_note {
 			if ti := si_match_minted(c, &p); ti >= 0 {
 				p.real_id = strings.clone(c.state.threads[ti].id)
 				p.phase = .Resolved
@@ -205,6 +208,15 @@ si_set_failed :: proc(c: ^Daemon_Client, p: ^Provisional_Send) {
 	}
 	c.dirty_version += 1
 	c.roster_version += 1
+}
+
+// Explicit refusal, unlike a timeout, confirms this request never ran.
+send_instant_note_refused :: proc(c: ^Daemon_Client, tid, jid: string) -> bool {
+	p := send_instant_find(c, tid)
+	if p == nil || !p.from_note || p.jid != jid || p.phase == .Resolved || p.not_sent do return false
+	p.not_sent = true
+	si_set_failed(c, p)
+	return true
 }
 
 @(private = "file")
@@ -235,7 +247,7 @@ si_dispatch :: proc(c: ^Daemon_Client, p: ^Provisional_Send) {
 
 // Registers the send and puts its thread in the store. `defer_send` waits for send_instant_ready
 // (new worktree); otherwise the prompt goes out now.
-send_instant_begin :: proc(c: ^Daemon_Client, group: int, model_id, prompt, cwd: string, attachments: []string, effort: Effort_Level, defer_send: bool, remote: Remote_Chat_Target = {}, tid_override: string = "") -> string {
+send_instant_begin :: proc(c: ^Daemon_Client, group: int, model_id, prompt, cwd: string, attachments: []string, effort: Effort_Level, defer_send: bool, remote: Remote_Chat_Target = {}, tid_override: string = "", note_perm: Perm_Mode = .Unset) -> string {
 	p := Provisional_Send{
 		remote       = {strings.clone(remote.host), strings.clone(remote.remote_cwd), strings.clone(remote.origin)},
 		id           = thread_id_is_client_proposed(tid_override) ? strings.clone(tid_override) : send_instant_new_id(),
@@ -246,18 +258,27 @@ send_instant_begin :: proc(c: ^Daemon_Client, group: int, model_id, prompt, cwd:
 		effort       = effort,
 		phase        = .Creating,
 		created_unix = diri_now_unix(),
-		perm         = g_perm_ui.draft, // approvals_ui.odin
-		code_mode    = g_code_mode_draft, // code_mode.odin
-		claude_modes = g_claude_modes_draft,
-		codex_persistent = g_codex_persistent_draft, // codex_modes.odin
-		speed        = model_spec_by_id(model_id).provider == .Codex ? strings.clone(chat_speed(nil)) : "",
 	}
-	g_claude_modes_draft = {} // for that chat only
+	if note_perm != .Unset {
+		p.from_note = true
+		p.perm = note_perm
+		if model_spec_by_id(model_id).provider == .Codex do p.speed = strings.clone(SPEED_UNSET)
+	} else {
+		p.perm = g_perm_ui.draft
+		p.code_mode = g_code_mode_draft
+		p.claude_modes = g_claude_modes_draft
+		p.codex_persistent = g_codex_persistent_draft
+		if model_spec_by_id(model_id).provider == .Codex do p.speed = strings.clone(chat_speed(nil))
+		g_claude_modes_draft = {} // for that chat only
+	}
 	chat_effort_put(&p.efforts, model_spec_by_id(model_id).id, effort)
 	for a in attachments do append(&p.attachments, strings.clone(a))
 	// On disk at Enter, before the session shows or the daemon hears of it (thread_journal.odin).
 	p.jid = journal_new_jid()
-	journal_gui_record_send(c, p.jid, p.id, group, model_id, prompt, cwd, attachments, remote)
+	if !journal_gui_record_send(c, p.jid, p.id, group, model_id, prompt, cwd, attachments, remote, p.from_note, p.perm) && p.from_note {
+		p.not_sent = true
+		p.phase = .Failed
+	}
 	append(&c.provisional, p)
 	pp := &c.provisional[len(c.provisional) - 1]
 	inject_at(&c.state.threads, 0, si_make_thread(pp))
@@ -266,7 +287,8 @@ send_instant_begin :: proc(c: ^Daemon_Client, group: int, model_id, prompt, cwd:
 	c.roster_version += 1
 	usage_turn_start(pp.id) // analytics_usage.odin
 	analytics_record_chat(model_id) // here, not at the send: that one already has an id (analytics.odin)
-	if !defer_send do si_dispatch(c, pp)
+	if pp.not_sent do usage_turn_not_sent(pp.id)
+	else if !defer_send do si_dispatch(c, pp)
 	return pp.id
 }
 
@@ -304,6 +326,7 @@ send_instant_ready :: proc(c: ^Daemon_Client, id, cwd: string) {
 send_instant_hold_followup :: proc(c: ^Daemon_Client, tid, prompt: string) -> bool {
 	p := send_instant_find(c, tid)
 	if p == nil || (p.phase != .Creating && p.phase != .Failed) do return false
+	if p.from_note do return true // never replay an unconfirmed first turn
 	append(&p.followups, strings.clone(prompt))
 	fjid := journal_new_jid()
 	journal_gui_record_send(c, fjid, tid, p.group, p.model_id, prompt, p.cwd, nil, p.remote)
@@ -398,6 +421,7 @@ send_instant_start :: proc(app: ^App_State, group: int, model_id, prompt, cwd: s
 
 // Sends a session that didn't start again, with whatever was typed on it since.
 send_instant_retry :: proc(c: ^Daemon_Client, p: ^Provisional_Send) {
+	if p.from_note do return
 	if ti := store_find_thread(&c.state, p.id); ti >= 0 {
 		store_thread_destroy(&c.state.threads[ti])
 		ordered_remove(&c.state.threads, ti)

@@ -767,7 +767,7 @@ build_mention_context_prompt :: proc(
 // the agent is still on an earlier one (live_turns.odin). Returns the reply's index.
 // `prompt_at` >= 0: the turn answers a message already in the chat (a reply from a session this
 // agent asked, group_chat.odin), so no message of the person's is added.
-daemon_append_turn :: proc(d: ^Daemon, th: ^Store_Thread, spec: Model_Spec, prompt, req_cwd: string, attachments: []string, mention: Message_Mention_Info, open: bool, prompt_at := -1) -> int {
+daemon_append_turn :: proc(d: ^Daemon, th: ^Store_Thread, spec: Model_Spec, prompt, req_cwd: string, attachments: []string, mention: Message_Mention_Info, open: bool, prompt_at := -1, from_note := false) -> int {
 	delete(th.model_id)
 	th.model_id = strings.clone(spec.id)
 	chat_effort_pin(th, spec) // chat_effort.odin
@@ -799,6 +799,7 @@ daemon_append_turn :: proc(d: ^Daemon, th: ^Store_Thread, spec: Model_Spec, prom
 			model_id  = strings.clone(spec.id),
 			text      = strings.clone(prompt),
 			mention   = mention,
+			from_note = from_note,
 		}
 		for att in attachments {
 			if len(att) > 0 do append(&user_msg.attachments, strings.clone(att))
@@ -880,6 +881,15 @@ daemon_turn_tool_args :: proc(d: ^Daemon, th: ^Store_Thread, spec: Model_Spec) -
 	return
 }
 
+// Windows already checks the requested directory in CreateProcessW.
+daemon_spawn_turn_child :: proc(argv: [^]cstring, cwd: cstring, pid, in_fd, out_fd, err_fd: ^i32, require_cwd: bool) -> i32 {
+	when ODIN_OS != .Windows {
+		if require_cwd do return diri_proc_spawn_in_project(argv, cwd, pid, in_fd, out_fd, err_fd)
+	}
+	if in_fd != nil do return diri_proc_spawn_argv_stdin(argv, cwd, pid, in_fd, out_fd, err_fd)
+	return diri_proc_spawn_argv(argv, cwd, pid, out_fd, err_fd)
+}
+
 daemon_launch_thread_turn :: proc(
 	d: ^Daemon,
 	tidx: int,
@@ -893,6 +903,7 @@ daemon_launch_thread_turn :: proc(
 	turn_by: string = "", // the session that starts it (term_family.odin)
 	prompt_at := -1, // daemon_append_turn
 	defer_sync := false, // batch caller saves/broadcasts once after fan-out (group_chat.odin)
+	from_note := false, // a reviewed note excerpt, not composer markup
 ) {
 	if tidx < 0 || tidx >= len(d.state.threads) do return
 	th := &d.state.threads[tidx]
@@ -907,8 +918,10 @@ daemon_launch_thread_turn :: proc(
 	// Uses `cli_prompt_override` (e.g. cache-efficient parent context delta) when set,
 	// while keeping `Store_Message.text` clean with the user's raw prompt!
 	cli_in := len(cli_prompt_override) > 0 ? cli_prompt_override : prompt
-	cli_in = mention_files_for_provider(cli_in, spec.provider) // @file in the form this agent reads (mention_tokens.odin)
-	if len(th.host) == 0 && plugin_skills_in_text(spec) do cli_in = plugin_skills_expand(cli_in) // plugin_agents.odin
+	if !from_note {
+		cli_in = mention_files_for_provider(cli_in, spec.provider) // mention_tokens.odin
+		if len(th.host) == 0 && plugin_skills_in_text(spec) do cli_in = plugin_skills_expand(cli_in)
+	}
 	// Snapshot previous provider's native context telemetry before switching away so round-trip
 	// switches (e.g. Claude -> Gemini -> Claude) subtract accurate prior native occupancy.
 	if prev_p, has_prev := th.last_provider.?; has_prev && prev_p != spec.provider {
@@ -930,7 +943,7 @@ daemon_launch_thread_turn :: proc(
 
 	th.running = true
 	now := diri_now_unix()
-	msg_idx := daemon_append_turn(d, th, spec, prompt, req_cwd, attachments, user_mention, true, prompt_at)
+	msg_idx := daemon_append_turn(d, th, spec, prompt, req_cwd, attachments, user_mention, true, prompt_at, from_note)
 	if bg_swapped {
 		compaction_end(d, th, msg_idx, bg_pre_tokens, bg_post_tokens, false)
 	}
@@ -946,7 +959,7 @@ daemon_launch_thread_turn :: proc(
 	sid, fork := thread_resume_sid(th, launch_spec.provider)
 	if launch_spec.provider == .Claude do claude_session_begin(th) // claude_cli.odin
 	perm := perm_mode_resolved(perm_mode_for_thread(&d.state, th))
-	if len(th.host) == 0 && prewarm_provider_supported(launch_spec.provider) {
+	if !from_note && len(th.host) == 0 && prewarm_provider_supported(launch_spec.provider) {
 		pw_eligible := false
 		pw_extra := extra_key
 		pw_suggest := false
@@ -1096,7 +1109,7 @@ daemon_launch_thread_turn :: proc(
 			claude_refresh_gate_enqueue_turn(
 				d, acc_key, cfg_dir, is_def, th.id, msg_idx, launch_spec,
 				extra_key, acct, turn_key, effective_prompt, cwd, attachments,
-				auto_compact, now, stdin_prompt, argv[:],
+				auto_compact, now, stdin_prompt, argv[:], require_cwd = from_note,
 			)
 			return
 		}
@@ -1108,7 +1121,7 @@ daemon_launch_thread_turn :: proc(
 	out_fd: i32 = -1
 	err_fd: i32 = -1
 	in_fd: i32 = -1
-	spawn_rc := stdin_prompt ? diri_proc_spawn_argv_stdin(raw_data(argv), ccwd, &pid, &in_fd, &out_fd, &err_fd) : diri_proc_spawn_argv(raw_data(argv), ccwd, &pid, &out_fd, &err_fd)
+	spawn_rc := daemon_spawn_turn_child(raw_data(argv), ccwd, &pid, stdin_prompt ? &in_fd : nil, &out_fd, &err_fd, from_note)
 	if spawn_rc != 0 {
 		claude_refresh_lock_release(&rlock)
 		th.running = false
@@ -1260,6 +1273,27 @@ daemon_handle_send :: proc(d: ^Daemon, obj: json.Object, client_fd: i32 = -1) {
 	if e, ok_e := effort_parse(json_obj_str(obj, "effort", "")); ok_e do spec.effort = effort_clamp(spec, e)
 	req_extra, has_req_extra, _ := agent_extra_args_from_json(obj, "extra_args", context.temp_allocator)
 	req_cwd := json_obj_str(obj, "cwd", "")
+	new_local_only := json_obj_bool(obj, "new_local_only", false)
+	if new_local_only {
+		// The roster may have moved. Resolve only the exact path that was
+		// approved, never a new occupant of the old group slot.
+		if group_idx < 0 || group_idx >= len(d.state.groups) || d.state.groups[group_idx].path != req_cwd {
+			group_idx = -1
+			for &g, gi in d.state.groups do if g.path == req_cwd {
+				group_idx = gi
+				break
+			}
+		}
+		jid := json_obj_str(obj, "msg_id", "")
+		if !thread_id_is_client_proposed(req_tid) || !journal_jid_ok(jid) do return
+		ti := store_find_thread(&d.state, req_tid)
+		// A duplicate delivery must never queue the prompt or erase the thread.
+		if ti >= 0 && journal_find_msg(&d.state.threads[ti], jid) >= 0 do return
+		if ti >= 0 || group_idx < 0 || !path_abs(req_cwd) || !os.is_dir(req_cwd) || len(json_obj_str(obj, "host", "")) > 0 {
+			daemon_send_line(client_fd, fmt.tprintf("{{\"ev\":\"note_refused\",\"thread_id\":\"%s\",\"msg_id\":\"%s\"}}", req_tid, jid))
+			return
+		}
+	}
 	req_mode := send_mode_parse(strings.to_lower(strings.trim_space(json_obj_str(obj, "mode", "auto")), context.temp_allocator))
 	by := json_obj_str(obj, "sender_session_id", "") // an agent's diri_send_message
 	steer := send_wants_steer(req_mode)
@@ -1337,7 +1371,7 @@ daemon_handle_send :: proc(d: ^Daemon, obj: json.Object, client_fd: i32 = -1) {
 		codex_server_approve_plan(d, &d.state.threads[tidx], spec, plan)
 	}
 	busy := agent_send_busy(d, &d.state.threads[tidx])
-	choice := daemon_submit(d, tidx, spec, prompt, req_cwd, atts, steer, is_new_thread, by, before = json_obj_str(obj, "queue_before", ""), no_queue = from_tool && req_mode == .Steer)
+	choice := daemon_submit(d, tidx, spec, prompt, req_cwd, atts, steer, is_new_thread, by, before = json_obj_str(obj, "queue_before", ""), no_queue = from_tool && req_mode == .Steer, from_note = new_local_only)
 	if !from_tool do return
 	if choice == .Queue && req_mode == .Steer do agent_send_refused(client_fd, AGENT_STEER_LATE)
 	else do agent_send_result(client_fd, choice, busy)

@@ -193,6 +193,7 @@ note_group_duplicate :: proc(doc: ^Note_Doc, lo, hi: int) -> (e: Note_Undo_Entry
 		cp := note_block_clone(&doc.blocks[lo + k])
 		delete(cp.id)
 		cp.id = note_next_block_id(doc)
+		cp.chat = {}
 		inject_at(&doc.blocks, hi + 1 + k, cp)
 		append(&e.after, note_block_at(doc, hi + 1 + k))
 	}
@@ -363,7 +364,8 @@ note_bsel_move_to :: proc(ed: ^Note_Editor_State, lo, hi, new_lo: int, keep_sele
 }
 
 // Replaces blocks lo..=hi (or inserts at lo when hi < lo) with clones of `src`, returning one undo step.
-note_group_replace :: proc(doc: ^Note_Doc, lo, hi: int, src: []Note_Block) -> (e: Note_Undo_Entry, first_idx, last_idx: int) {
+// src[keep] is one of the replaced blocks, changed: it stays itself, with its id and its chat.
+note_group_replace :: proc(doc: ^Note_Doc, lo, hi: int, src: []Note_Block, keep := -1) -> (e: Note_Undo_Entry, first_idx, last_idx: int) {
 	if doc == nil || len(src) == 0 do return {}, -1, -1
 	ins_at := clamp(lo, 0, len(doc.blocks))
 	if hi >= lo && lo >= 0 && hi < len(doc.blocks) {
@@ -375,8 +377,11 @@ note_group_replace :: proc(doc: ^Note_Doc, lo, hi: int, src: []Note_Block) -> (e
 	}
 	for &b, k in src {
 		cp := note_block_clone(&b)
-		delete(cp.id)
-		cp.id = note_next_block_id(doc)
+		if k != keep {
+			delete(cp.id)
+			cp.id = note_next_block_id(doc)
+			cp.chat = {}
+		}
 		inject_at(&doc.blocks, ins_at + k, cp)
 		append(&e.after, note_block_at(doc, ins_at + k))
 	}
@@ -503,7 +508,9 @@ note_paste_multiline_into_block :: proc(ed: ^Note_Editor_State, clip: string, el
 		delete(repl)
 	}
 
+	keep := -1 // which of them is still this block
 	if len(left) > 0 {
+		keep = 0
 		if tmp.blocks[0].kind == .Paragraph {
 			first := note_block_clone(b)
 			delete(first.text)
@@ -518,6 +525,7 @@ note_paste_multiline_into_block :: proc(ed: ^Note_Editor_State, clip: string, el
 			for k in 0 ..< len(tmp.blocks) do append(&repl, note_block_clone(&tmp.blocks[k]))
 		}
 	} else if b.kind != .Paragraph && len(tmp.blocks) == 1 && tmp.blocks[0].kind == .Paragraph {
+		keep = 0
 		only := note_block_clone(b)
 		delete(only.text)
 		only.text = strings.clone(tmp.blocks[0].text)
@@ -535,6 +543,11 @@ note_paste_multiline_into_block :: proc(ed: ^Note_Editor_State, clip: string, el
 			joined := strings.concatenate({last.text, right})
 			delete(last.text)
 			last.text = joined
+			if keep < 0 && last.kind == b.kind { // pasted above its words
+				keep = len(repl) - 1
+				note_replace_str(&last.id, b.id)
+				last.chat = b.chat
+			}
 		} else {
 			tail := Note_Block{
 				id     = strings.clone(""),
@@ -550,7 +563,7 @@ note_paste_multiline_into_block :: proc(ed: ^Note_Editor_State, clip: string, el
 	}
 
 	ed.active_block_idx = -1
-	e, _, last_idx := note_group_replace(&ed.doc, i, i, repl[:])
+	e, _, last_idx := note_group_replace(&ed.doc, i, i, repl[:], keep)
 	if !note_apply_entry(ed, e, elapsed_sec) do return false
 	note_focus_after_paste(ed, last_idx, caret_pos)
 	return true

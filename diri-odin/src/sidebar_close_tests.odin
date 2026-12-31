@@ -114,21 +114,50 @@ sc_drag :: proc(id: string, dy: f32, shot := "", out := false) {
 
 // Starts over with sessions a..f in one project (a newest) and g, h in a second one; a is open.
 sc_reset :: proc(t: ^testing.T, home: string) -> bool {
+	return sc_load(t, home, sc_state_json(home, g_sc.talk), "s-a")
+}
+
+@(private = "file")
+sc_state_json :: proc(home: string, with_messages := false) -> string {
 	b := strings.builder_make(context.temp_allocator)
-	fmt.sbprintf(&b, `{{"version":1,"prefs":{{"onboarding_completed":true,"dark_mode":true,"ui_zoom":1.0,"sidebar_width":260.0,"alerts_on":false,"sounds_on":false,"default_model":"claude-opus-5-5","last_active_thread_id":"s-a"}},"groups":[{{"name":"parser","path":"%s/parser"}},{{"name":"website","path":"%s/website"}}],"threads":[`, home, home)
+	strings.write_string(&b, `{"version":1,"prefs":{"onboarding_completed":true,"dark_mode":true,"ui_zoom":1.0,"sidebar_width":260.0,"alerts_on":false,"sounds_on":false,"default_model":"claude-opus-5-5","last_active_thread_id":"s-a"},"groups":[{"name":"parser","path":`)
+	json_write_str(&b, fmt.tprintf("%s/parser", home))
+	strings.write_string(&b, `},{"name":"website","path":`)
+	json_write_str(&b, fmt.tprintf("%s/website", home))
+	strings.write_string(&b, `}],"threads":[`)
 	titles := [8]string{"Fix the login race", "Retry on 429", "Cache the font atlas", "Drop old migrations", "Profile cold start", "Trim the bundle", "Pricing page copy", "Broken footer links"}
 	now := diri_now_unix()
 	talk := strings.builder_make(context.temp_allocator)
-	if g_sc.talk do for i in 0 ..< 5 {
+	if with_messages do for i in 0 ..< 5 {
 		fmt.sbprintf(&talk, `%s{{"from_user":true,"text":"Two sign-ins at once leave one of them logged out. Can you find out why?"}},`, i > 0 ? "," : "")
 		strings.write_string(&talk, `{"text":"Both requests refresh the same token. The second one arrives after the first has replaced it, so the server rejects it and the client signs out.\n\n- The refresh runs once per request, with nothing shared between them\n- The server accepts each refresh token a single time\n- The client treats any rejected refresh as a sign-out\n\nI would keep one refresh in flight and let the other requests wait for its answer. That leaves the server as it is and needs no new setting."}`)
 	}
 	for ti, i in titles {
 		if i > 0 do strings.write_byte(&b, ',')
-		fmt.sbprintf(&b, `{{"id":"s-%c","group_idx":%d,"title":"%s","cwd":"%s","model_id":"claude-opus-5-5","last_provider":"claude","running":false,"updated_at":%d,"messages":[%s]}}`, rune('a' + i), i < 6 ? 0 : 1, ti, home, now - i64(i) * 3600, i == 0 ? strings.to_string(talk) : "")
+		fmt.sbprintf(&b, `{{"id":"s-%c","group_idx":%d,"title":"%s","cwd":`, rune('a' + i), i < 6 ? 0 : 1, ti)
+		json_write_str(&b, home)
+		fmt.sbprintf(&b, `,"model_id":"claude-opus-5-5","last_provider":"claude","running":false,"updated_at":%d,"messages":[%s]}}`, now - i64(i) * 3600, i == 0 ? strings.to_string(talk) : "")
 	}
 	strings.write_string(&b, "]}")
-	return sc_load(t, home, strings.to_string(b), "s-a")
+	return strings.to_string(b)
+}
+
+@(test)
+test_sidebar_state_windows_home :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	dir := os.make_directory_temp("", "sidebar-*", context.temp_allocator) or_else ""
+	if !testing.expect(t, len(dir) > 0) do return
+	defer os.remove_all(dir)
+	path := fmt.tprintf("%s/state.json", dir)
+	home :: `C:\Users\Test User\AppData\Local\Temp\note-chat-123`
+	if !testing.expect(t, os.write_entire_file(path, transmute([]u8)sc_state_json(home)) == nil) do return
+	state: Store_State
+	defer store_state_destroy(&state)
+	if !testing.expect(t, store_state_load(path, &state)) do return
+	if !testing.expect(t, len(state.groups) == 2 && len(state.threads) == 8) do return
+	testing.expect_value(t, state.groups[0].path, path_clean(home + "/parser"))
+	testing.expect_value(t, state.groups[1].path, path_clean(home + "/website"))
+	for &th in state.threads do testing.expect_value(t, th.cwd, home)
 }
 
 // Starts over from a state.json, with `open` on screen.

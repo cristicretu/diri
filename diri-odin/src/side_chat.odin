@@ -198,7 +198,7 @@ side_speed_cycle :: proc(spec: Model_Spec) {
 // The picker is this pane's and the pane has gone.
 @(private = "file")
 side_picker_drop :: proc(app: ^App_State) {
-	if !g_mln.side do return
+	if !g_mln.side || g_mln.note do return
 	if top, has := behavior_top_overlay(&app.beh); has && top.id == ID_MODE_MENU do behavior_dismiss_top(&app.beh)
 	g_mln.side, g_mln.shown, g_mln.open, g_mln.fly = false, false, {}, {}
 }

@@ -447,6 +447,7 @@ edit_surface_field :: proc(app: ^App_State, surface: Edit_Surface) -> (f: ^Text_
 		return pf, run, false
 	case .Note:
 		if ed := app_note_for_agent(app, app.active_agent); ed != nil {
+			if note_ask_on(ed) do return &g_note_chat.prompt, g_note_chat_seq, true
 			if ed.editing_title do return &ed.title_field, -2, false
 			if ed.active_block_idx >= 0 && ed.active_block_idx < len(ed.doc.blocks) {
 				id := ed.doc.blocks[ed.active_block_idx].id
@@ -681,6 +682,14 @@ edit_dispatch :: proc(app: ^App_State, cmd: Edit_Cmd, env: Edit_Env) -> (res: Ed
 	case .Note:
 		ed := app_note_for_agent(app, app.active_agent)
 		if ed == nil do return
+		if note_ask_on(ed) { // the message under the to-do has the keys, ⌘Z too, even with nothing left to undo
+			f := &g_note_chat.prompt
+			h := field_history_for(f, g_note_chat_seq)
+			field_history_sync(h, now)
+			if ok, _ := edit_field_apply(f, cmd, true, h, now); ok do g_note_chat.focus = .Message
+			res.handled = true
+			return
+		}
 		#partial switch cmd {
 		case .Copy:         note_forward_key(app, ed, .C, env.note_vp)
 		case .Cut:          note_forward_key(app, ed, .X, env.note_vp)

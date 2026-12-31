@@ -425,6 +425,7 @@ daemon_submit :: proc(
 	is_tag_prompt := false,
 	defer_sync := false,
 	event_reply: ^Event_Turn_Reply = nil,
+	from_note := false,
 ) -> Send_Choice {
 	if len(by) == 0 && prompt_at < 0 do d.state.threads[tidx].relay_held = false // the person (or a schedule) speaks again
 	th := &d.state.threads[tidx]
@@ -483,7 +484,7 @@ daemon_submit :: proc(
 		if prompt_at < 0 do group_task_from(th, by)
 		if main_sync_to >= 0 do group_apply_main_sync(th, main_sync_to, main_pend[:])
 		group_relay_taken(&d.state, th.id)
-		daemon_launch_thread_turn(d, tidx, spec, prompt, cwd, atts, is_new, user_mention = prompt_at < 0 ? fam_from_mention(th, by, no_queue) : {}, cli_prompt_override = relayed, turn_by = turn_by, prompt_at = prompt_at, defer_sync = defer_sync)
+		daemon_launch_thread_turn(d, tidx, spec, prompt, cwd, atts, is_new, user_mention = prompt_at < 0 ? fam_from_mention(th, by, no_queue) : {}, cli_prompt_override = relayed, turn_by = turn_by, prompt_at = prompt_at, defer_sync = defer_sync, from_note = from_note)
 	}
 	return choice
 }

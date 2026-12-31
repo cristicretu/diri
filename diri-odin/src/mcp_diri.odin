@@ -1750,11 +1750,24 @@ mcp_tool_notes_read :: proc(srv: ^Mcp_Server, args: json.Object, allocator: mem.
 	sb: strings.Builder
 	strings.builder_init(&sb, allocator)
 	strings.write_string(&sb, "{\"note\":")
-	note_doc_to_json(&sb, &doc)
+	note_doc_to_json(&sb, &doc, local = false)
 	strings.write_string(&sb, ",\"markdown\":")
 	json_write_str(&sb, md)
 	strings.write_byte(&sb, '}')
 	return strings.to_string(sb), false
+}
+
+// A stale block update, deletion or replacement must not be blindly
+// replayed against new content, even when the block number still exists.
+@(private = "file")
+mcp_notes_save :: proc(doc: ^Note_Doc, dir: string) -> string {
+	switch note_doc_write(doc, dir, wait = true) {
+	case .Saved: return ""
+	case .Busy: return "Note is busy. Try again."
+	case .Changed: return "Note changed. Read it again before editing."
+	case .Failed: return "Failed to save note"
+	}
+	return ""
 }
 
 @(private = "file")
@@ -1798,9 +1811,7 @@ mcp_tool_notes_create :: proc(srv: ^Mcp_Server, args: json.Object, allocator: me
 		}
 	}
 
-	if !note_doc_save(&doc, dir) {
-		return strings.clone("Failed to save note to disk", allocator), true
-	}
+	if err := mcp_notes_save(&doc, dir); len(err) > 0 do return strings.clone(err, allocator), true
 	if len(dir) == 0 && open_split != "none" {
 		mcp_notes_notify_open_tab(srv, doc.id, doc.title, open_split == "tab" ? "none" : open_split, srv.caller_session_id)
 	}
@@ -1856,9 +1867,7 @@ mcp_tool_notes_append :: proc(srv: ^Mcp_Server, args: json.Object, allocator: me
 
 	delete(doc.last_editor)
 	doc.last_editor = strings.clone(mcp_notes_resolve_editor_label(srv))
-	if !note_doc_save(&doc, dir) {
-		return strings.clone("Failed to save note", allocator), true
-	}
+	if err := mcp_notes_save(&doc, dir); len(err) > 0 do return strings.clone(err, allocator), true
 
 	sb: strings.Builder
 	strings.builder_init(&sb, allocator)
@@ -1920,9 +1929,7 @@ mcp_tool_notes_update_block :: proc(srv: ^Mcp_Server, args: json.Object, allocat
 
 	delete(doc.last_editor)
 	doc.last_editor = strings.clone(mcp_notes_resolve_editor_label(srv))
-	if !note_doc_save(&doc, dir) {
-		return strings.clone("Failed to save note", allocator), true
-	}
+	if err := mcp_notes_save(&doc, dir); len(err) > 0 do return strings.clone(err, allocator), true
 
 	sb: strings.Builder
 	strings.builder_init(&sb, allocator)
@@ -1953,9 +1960,7 @@ mcp_tool_notes_delete_block :: proc(srv: ^Mcp_Server, args: json.Object, allocat
 
 	delete(doc.last_editor)
 	doc.last_editor = strings.clone(mcp_notes_resolve_editor_label(srv))
-	if !note_doc_save(&doc, dir) {
-		return strings.clone("Failed to save note", allocator), true
-	}
+	if err := mcp_notes_save(&doc, dir); len(err) > 0 do return strings.clone(err, allocator), true
 
 	sb: strings.Builder
 	strings.builder_init(&sb, allocator)
@@ -1985,12 +1990,10 @@ mcp_tool_notes_replace :: proc(srv: ^Mcp_Server, args: json.Object, allocator: m
 			doc.title = strings.clone(strings.trim_space(ts))
 		}
 	}
-	note_doc_from_markdown(&doc, md)
+	note_doc_replace_markdown(&doc, md)
 	delete(doc.last_editor)
 	doc.last_editor = strings.clone(mcp_notes_resolve_editor_label(srv))
-	if !note_doc_save(&doc, dir) {
-		return strings.clone("Failed to save note", allocator), true
-	}
+	if err := mcp_notes_save(&doc, dir); len(err) > 0 do return strings.clone(err, allocator), true
 
 	sb: strings.Builder
 	strings.builder_init(&sb, allocator)

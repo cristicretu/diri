@@ -32,6 +32,7 @@ note_anchor_frame :: proc(ed: ^Note_Editor_State, y, col_x, col_w: f32, width_bi
 	y := y
 	prev := Note_Block_Kind.Paragraph
 	prev_indent := 0
+	under := NOTE_UNDER_NONE
 	for i in 0 ..= at {
 		b := &ed.doc.blocks[i]
 		y += note_block_gap_before(prev, i > 0, b.kind, ts, prev_indent, b.indent)
@@ -45,6 +46,7 @@ note_anchor_frame :: proc(ed: ^Note_Editor_State, y, col_x, col_w: f32, width_bi
 			if !live do g.h, g.key = h, key
 		}
 		y += b.kind == .Divider ? 1.0 : max(ts.body_lh, h)
+		if u := note_under_step(ed, &under, i); u >= 0 do y += note_under_h(ed, u, ts)
 	}
 	// How far there is to scroll is only known once the note is drawn: what moved, moved the end too.
 	sa.offset = scroll_anchor_place(a, y, max(0, sa.content_h - vp.h) + max(0, y + a.sub - a.screen_y - sa.offset))
