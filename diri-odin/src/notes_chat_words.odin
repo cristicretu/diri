@@ -28,7 +28,7 @@ NOTE_CHAT_STRINGS := [Note_Chat_Str][Locale]string{
 	.Start = {.EN = "Ask agent", .ES = "Pedir al agente", .ZH = "交给智能体", .JA = "エージェントに依頼", .KO = "에이전트에게 요청"},
 	.Add = {.EN = "Anything to add?", .ES = "¿Algo que añadir?", .ZH = "还有要补充的吗？", .JA = "補足はありますか？", .KO = "덧붙일 말이 있나요?"},
 	.No_Project = {.EN = "Add a project to Diri first.", .ES = "Primero añade un proyecto a Diri.", .ZH = "请先在 Diri 中添加项目。", .JA = "先に Diri にプロジェクトを追加してください。", .KO = "먼저 Diri에 프로젝트를 추가하세요."},
-	.Asks = {.EN = "Asks: %s", .ES = "Pregunta: %s", .ZH = "提问：%s", .JA = "質問：%s", .KO = "질문: %s"},
+	.Asks = {.EN = "asks you", .ES = "te pregunta", .ZH = "向你提问", .JA = "質問があります", .KO = "질문이 있어요"},
 	.Choose = {.EN = "Choose a project", .ES = "Elige un proyecto", .ZH = "选择项目", .JA = "プロジェクトを選択", .KO = "프로젝트 선택"},
 	.Changed = {.EN = "The note changed or couldn’t be saved. Check it and try again.", .ES = "La nota cambió o no se pudo guardar. Revísala e inténtalo de nuevo.", .ZH = "笔记已更改或无法保存。请核对后重试。", .JA = "ノートが変更されたか、保存できませんでした。確認して再試行してください。", .KO = "노트가 변경되었거나 저장할 수 없습니다. 확인하고 다시 시도하세요."},
 	.Too_Long = {.EN = "That is too long to send. Leave some lines out.", .ES = "Es demasiado largo. Quita algunas líneas.", .ZH = "内容过长，请去掉几行。", .JA = "長すぎて送信できません。行を減らしてください。", .KO = "너무 길어 보낼 수 없습니다. 몇 줄을 빼세요."},

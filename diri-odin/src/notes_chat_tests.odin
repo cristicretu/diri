@@ -316,12 +316,6 @@ test_note_chat_frames :: proc(t: ^testing.T) {
 	testing.expect(t, f.open && ed.doc.blocks[3].chat.n == 0, "a double-click elsewhere that ends here doesn't send")
 	nc_click(r)
 	sc_shot("05-sent")
-	has_mark :: proc(ed: ^Note_Editor_State) -> bool {
-		key := ca_mark_key_for(fmt.tprintf("note:%s:%s", ed.doc.id, ed.doc.blocks[3].id))
-		for &m in g_ca_marks[:g_ca_mark_count] do if m.key == key do return true
-		return false
-	}
-	testing.expect(t, !has_mark(ed), "a provisional row is not a running turn")
 	if !testing.expect(t, !f.open && ed.doc.blocks[3].chat.n > 0) do return
 	testing.expect(t, g_perm_ui.draft == .Full && !ed.doc.blocks[3].checked && app_note_for_agent(&g_app, g_app.active_agent) == ed)
 	link := ed.doc.blocks[3].chat
@@ -357,42 +351,39 @@ test_note_chat_frames :: proc(t: ^testing.T) {
 	ai := find_agent_idx_by_id(&g_app, tid)
 	if !testing.expect(t, ai >= 0) do return
 	chk, action := ed.geom[3].check, ed.geom[3].action
-	testing.expect(t, action.y > ed.geom[4].block.y, "its line stands under the details")
+	testing.expect(t, action.w > 0 && action.y < ed.geom[4].block.y, "its agent is level with the to-do")
 	was_still := g_marks_still
 	defer g_marks_still = was_still
 	g_marks_still = false
 	sc_frame()
-	testing.expect(t, has_mark(ed) && !strings.contains(note_chat_row(&g_app, tid).label, tid[len(tid)-5:]))
+	testing.expect(t, note_chat_row(&g_app, tid).state == .Working && ed.geom[3].line == 1 && !strings.contains(note_chat_row(&g_app, tid).label, tid[len(tid)-5:]))
+	testing.expect_value(t, note_chat_row(&g_app, tid).name, "Opus 5.5")
 	sc_shot("06-working")
-	g_marks_still = true
-	sc_frame()
-	testing.expect(t, !has_mark(ed), "Reduce Motion does not register a loader")
-	g_marks_still = false
 	next := ed.geom[5].block.y
 	nc_click(chk)
-	testing.expect(t, ed.doc.blocks[3].checked && !has_mark(ed) && ed.geom[5].block.y < next, "ticked: the line folds away")
+	testing.expect(t, ed.doc.blocks[3].checked && ed.geom[3].agent == {} && ed.geom[3].action.y == ed.geom[3].block.y, "ticked: the agent has gone")
 	sc_shot("07-ticked")
 	nc_click(chk)
-	testing.expect(t, !ed.doc.blocks[3].checked && has_mark(ed) && ed.geom[5].block.y == next)
+	testing.expect(t, !ed.doc.blocks[3].checked && ed.geom[3].agent != {} && ed.geom[5].block.y == next)
 	testing.expect(t, note_save_now(ed))
 	live := app_store_thread_for_agent(&g_app, ai)
 	if !testing.expect(t, live != nil) do return
 	live.running = false
 	g_app.agents[ai].turn = .Connecting
 	sc_frame()
-	testing.expect(t, !has_mark(ed))
+	testing.expect(t, note_chat_row(&g_app, tid).label == "Starting")
 	g_app.agents[ai].turn = .Idle
 	append(&live.messages, Store_Message{text = strings.clone("**The product grid overflowed.** I fixed it.\n\nMore below.")})
 	nc_move(50, 50)
 	sc_settle()
-	testing.expect(t, !has_mark(ed) && !ed.doc.blocks[3].checked && chk == ed.geom[3].check && action == ed.geom[3].action)
+	testing.expect(t, ed.geom[3].line == 0 && !ed.doc.blocks[3].checked && chk == ed.geom[3].check)
 	testing.expect_value(t, note_chat_row(&g_app, tid).label, "The product grid overflowed. I fixed it.")
 	sc_shot("08-answered")
 	live.pending_ask.id, live.running = strings.clone("q-1"), true
 	append(&live.pending_ask.questions, Agent_Question{question = strings.clone("Should the grid scroll, or wrap?")})
 	g_app.agents[ai].turn, g_app.agents[ai].needs_attention = .Working, true
 	sc_settle()
-	testing.expect(t, note_chat_row(&g_app, tid).label == "Asks: Should the grid scroll, or wrap?" && note_chat_row(&g_app, tid).fresh)
+	testing.expect(t, note_chat_row(&g_app, tid).label == "asks you" && note_chat_row(&g_app, tid).state == .Asks && ed.hit_n == 1)
 	sc_shot("08-asks")
 	pending_ask_destroy(&live.pending_ask)
 	live.running = false
@@ -405,6 +396,10 @@ test_note_chat_frames :: proc(t: ^testing.T) {
 	busy := note_lock(note_file_path("launch", "") or_else "")
 	if !testing.expect(t, busy >= 0) do return
 	nc_click(ed.geom[3].action)
+	testing.expect(t, ed.answer_open == link.id && app_note_for_agent(&g_app, g_app.active_agent) == ed, "a click reads its answer in the note")
+	sc_shot("08-read")
+	if !testing.expect(t, ed.hit_n == 1) do return
+	nc_click(ed.hits[0].r)
 	diri_lock_file_release(busy)
 	testing.expect(t, app_active_thread_id(&g_app) == tid)
 	ni := find_note_agent_by_id(&g_app, "launch")
@@ -991,6 +986,7 @@ test_note_backlink_frames :: proc(t: ^testing.T) {
 		sc_settle()
 		ai := find_agent_idx_by_id(&g_app, tid)
 		if !testing.expect(t, ai >= 0) do return
+		ni = find_note_agent_by_id(&g_app, "launch") // the newest is listed first, and the chat may be a second newer
 		select_agent(&g_app, ai)
 		nc_move(30, 50)
 		sc_settle()
@@ -1036,4 +1032,198 @@ test_note_backlink_frames :: proc(t: ^testing.T) {
 		sc_shot("13-reordered")
 		testing.expect(t, note_doc_delete_file("launch") && !note_source_open(&g_app, link) && note_doc_stamp("launch") == 0)
 	}
+}
+
+@(private = "file")
+NC_AGENTS_MD :: "## Checkout\n- [ ] Fix the order total on tablets\n  - Only at 768px. Include steps to reproduce.\n- [ ] Send the receipt from our own address\n- [ ] Shorten long product names\n- [ ] Check https://staging.storefront.example/checkout?coupon=NEWYEAR2027&items=14&ref=a-very-long-reference-nobody-can-break when the coupon is applied last, on every phone\n## Support\nMost refund questions are about the total changing after the coupon is applied.\n- [ ] Find why refunds take two tries\n- [ ] お支払い合計を一行に収める\n- [ ] Write to Mara"
+
+// Agents in every state, beside the text and in the margin, down to the narrowest pane.
+@(test)
+test_note_agents :: proc(t: ^testing.T) {
+	sync.mutex_lock(&g_dterm_test_mu)
+	defer sync.mutex_unlock(&g_dterm_test_mu)
+	defer free_all(context.temp_allocator)
+	context.allocator = runtime.default_allocator()
+	e: Nc_Env
+	defer nc_end(&e)
+	if !nc_begin(t, &e, "Storefront launch", NC_AGENTS_MD) do return
+	ed, c, peer := e.ed, &g_app.client, i32(e.peer)
+	was_dt := g_frame_test_dt
+	was_still, was_open, was_sp := g_marks_still, g_app.sidebar_open, g_app.sidebar_open_sp
+	defer g_marks_still, g_app.sidebar_open, g_app.sidebar_open_sp = was_still, was_open, was_sp
+	g_marks_still = false
+	TOTAL, RECEIPT, NAMES, LONG, REFUND, JA, MARA :: 1, 3, 4, 5, 8, 9, 10
+	Case :: struct {id: string, block: int}
+	cases := [6]Case{{"t-1-caaaa", TOTAL}, {"t-1-cbbbb", RECEIPT}, {"t-1-ccccc", NAMES}, {"t-1-cdddd", LONG}, {"t-1-ceeee", REFUND}, {"t-1-cffff", JA}}
+	for k, n in cases {
+		note_replace_str(&c.state.threads[n + 1].id, k.id)
+		ed.doc.blocks[k.block].chat = note_chat_link(k.id)
+	}
+	c.roster_version += 1
+	sync_app_from_daemon(&g_app)
+	for k, n in cases {
+		ai := find_agent_idx_by_id(&g_app, k.id)
+		live := app_store_thread_for_agent(&g_app, ai)
+		if !testing.expect(t, live != nil) do return
+		a := &g_app.agents[ai]
+		switch n {
+		case 0: a.turn, live.running = .Working, true
+		case 1:
+			a.turn, a.needs_attention, live.running = .Working, true, true
+			live.pending_ask.id, live.pending_ask.provider = strings.clone("q-7"), strings.clone("claude")
+			q := Agent_Question{question = strings.clone("Which address should receipts come from?")}
+			append(&q.options, Agent_Question_Option{label = strings.clone("receipts@storefront.example"), description = strings.clone("Already set up for sending")})
+			append(&q.options, Agent_Question_Option{label = strings.clone("hello@storefront.example")})
+			append(&live.pending_ask.questions, q)
+		case 2:
+			live.updated_at = diri_now_unix()
+			append(&live.messages, Store_Message{from_user = true, text = strings.clone("Shorten long product names")})
+			append(&live.messages, Store_Message{text = strings.clone("Names longer than two lines now end in “…”.\n\n## What changed\n- `ProductRow.tsx` clamps the name\n- The full name is in the title\n\n```\ncode\n```")})
+		case 3: a.turn, live.running = .Working, true
+		case 4: live.last_error = strings.clone("boom")
+		case 5: append(&live.messages, Store_Message{text = strings.clone("合計は一行に収まりました。")})
+		}
+	}
+	keep :: proc(cases: []Case) { // the roster sync settles these from the store
+		for k, n in cases {
+			a := &g_app.agents[find_agent_idx_by_id(&g_app, k.id)]
+			if n == 0 || n == 3 do a.turn = .Working
+			if n == 1 do a.turn, a.needs_attention = .Working, true
+		}
+	}
+	rest :: proc(cases: []Case, n := 40) {
+		for _ in 0 ..< n {
+			keep(cases)
+			sc_frame()
+		}
+	}
+	want := [6]Note_Agent_State{.Working, .Asks, .Done, .Working, .Failed, .Read}
+	states :: proc(t: ^testing.T, cases: []Case, want: []Note_Agent_State, loc := #caller_location) {
+		for k, n in cases do testing.expect_value(t, note_chat_row(&g_app, k.id).state, want[n], loc = loc)
+	}
+
+	// Beside the text.
+	g_app.sidebar_open, g_app.sidebar_open_sp = false, spring_init(0)
+	nc_move(500, 740)
+	rest(cases[:])
+	states(t, cases[:], want[:])
+	if !testing.expectf(t, ed.side, "a pane %v wide has room", ed.view_w) do return
+	testing.expect(t, ed.content_w == NOTE_COL_W && ed.content_x >= 54, "the text moves over and wraps as it did")
+	for k, n in cases {
+		g := &ed.geom[k.block]
+		testing.expect(t, g.action.x >= ed.content_x + ed.content_w && g.action.y == g.block.y && g.badge.w == 0)
+		testing.expect_value(t, g.line, want[n] == .Working || want[n] == .Asks ? 1 : 0)
+	}
+	testing.expect(t, ed.hit_n == 3, "two answers and the way to the chat")
+	testing.expect(t, !nc_moves(ed), "at rest nothing asks for another frame")
+	sc_shot("40-side")
+	ed.geom[cases[0].block].line = 0
+	rest(cases[:], 4)
+	half := ed.geom[cases[0].block].line
+	testing.expect(t, half > 0 && half < 1 && nc_moves(ed), "the line grows")
+	rest(cases[:], 1)
+	sc_shot("46-growing")
+	tip := ed.geom[NAMES].action
+	nc_move(tip.x + 30, tip.y + tip.h * 0.5)
+	g_frame_test_dt = 1.0 / 60
+	rest(cases[:], 90)
+	g_frame_test_dt = was_dt
+	testing.expect(t, g_tip.vis.value > 0.9, "its tooltip shows")
+	sc_shot("47-hover")
+	nc_move(500, 740)
+	g_app.dark_mode = false
+	rest(cases[:])
+	sc_shot("41-side-light")
+	g_app.dark_mode = true
+
+	// In the margin, down to the narrowest a split goes.
+	other := find_agent_idx_by_id(&g_app, "s-a")
+	ni := find_note_agent_by_id(&g_app, "launch")
+	select_agent(&g_app, ni)
+	testing.expect(t, split_put(&g_app, other, ni, .Right))
+	select_agent(&g_app, ni)
+	si, _ := find_split_for_agent(&g_app, ni)
+	for w in ([4]f32{620, 420, 300, 210}) {
+		g_app.splits[si].nodes[0].ratio = w / 1075
+		for _ in 0 ..< 2 {
+			rest(cases[:])
+			g_app.splits[si].nodes[0].ratio *= w / ed.view_w
+		}
+		rest(cases[:])
+		states(t, cases[:], want[:])
+		pane := g_app.split_vis.pane_rects[0]
+		testing.expectf(t, !ed.side && abs(ed.view_w - w) < 3, "%v wide", ed.view_w)
+		testing.expectf(t, ed.content_x - NOTE_BADGE_LEFT >= pane.x && ed.content_x + ed.content_w <= pane.x + pane.w - 8, "%v: the text is inside its pane", w)
+		for k in cases {
+			g := &ed.geom[k.block]
+			testing.expectf(t, g.name.w > 0 && g.name.x + g.name.w <= pane.x + pane.w && g.name.y + g.name.h <= g.block.y + g.block.h + 1, "%v: a name stays whole and in its to-do", w)
+			if g.block.y + g.block.h < pane.y + pane.h do testing.expect(t, g.badge.w == NOTE_BADGE && g.badge == g.handle && g.badge.x + g.badge.w < g.check.x)
+			testing.expect(t, w > 300 || g.name.w == measure_text(note_chat_row(&g_app, k.id).name, note_typeset(ed.last_compact).caption_pt, .Semibold) || k.block == REFUND)
+		}
+		for h in ed.hits[:ed.hit_n] do testing.expect(t, h.r.x + h.r.w <= pane.x + pane.w)
+		testing.expect(t, !nc_moves(ed))
+		sc_shot(fmt.tprintf("42-margin-%v", w))
+	}
+	g_app.dark_mode = false
+	rest(cases[:])
+	sc_shot("43-margin-light")
+	g_app.dark_mode = true
+	was_skin := g_app.skin
+	for id in SKIN_BUILTIN_ORDER {
+		g_app.skin = id
+		rest(cases[:])
+		edge := g_app.split_vis.pane_rects[0]
+		testing.expectf(t, ed.content_x + ed.content_w <= edge.x + edge.w - skin_scrollbar_gutter() - 4, "%v: the text stays clear of the scrollbar", id)
+		sc_shot(fmt.tprintf("44-skin-%v", id))
+	}
+	g_app.skin, g_app.dark_mode = was_skin, true
+	g_app.splits[si].nodes[0].ratio = 0.3
+	rest(cases[:])
+
+	click :: proc(cases: []Case, r: Rect, to_y: f32 = 0, mods: u32 = 0) {
+		x, y := r.x + r.w * 0.5, r.y + r.h * 0.5
+		nc_move(x, y)
+		keep(cases)
+		sc_frame(Event{kind = .Mouse_Down, x = x, y = y, key = Key_Code(1), mods = mods})
+		if to_y > 0 do nc_move(x, to_y)
+		sc_frame(Event{kind = .Mouse_Up, x = x, y = to_y > 0 ? to_y : y})
+		rest(cases)
+	}
+
+	// Answered in the note, once.
+	_ = ac_drain(peer)
+	below := ed.geom[NAMES].block.y
+	opt := ed.hits[1]
+	testing.expect_value(t, opt.option, 1)
+	x, y := opt.r.x + 20, opt.r.y + 6
+	nc_move(x, y)
+	keep(cases[:])
+	for n in 1 ..= 2 { // a double-click's second press doesn't land on what moves up
+		sc_frame(Event{kind = .Mouse_Down, x = x, y = y, key = Key_Code(n)})
+		sc_frame(Event{kind = .Mouse_Up, x = x, y = y})
+	}
+	testing.expect(t, ed.active_block_idx < 0)
+	sent := ac_drain(peer)
+	testing.expect(t, strings.count(sent, "ask_answer") == 1)
+	testing.expect(t, strings.contains(sent, `"op":"ask_answer","thread_id":"t-1-cbbbb","id":"q-7","answers":["hello@storefront.example"]`), sent)
+	rest(cases[:])
+	testing.expect(t, note_chat_row(&g_app, cases[1].id).state == .Working && ed.hit_n == 0 && ed.geom[NAMES].block.y < below, "the question closes")
+	testing.expect(t, !strings.contains(ac_drain(peer), "ask_answer") && g_app.active_agent == ni)
+
+	// A finished one opens its answer here, and has been read.
+	click(cases[:], ed.geom[NAMES].badge)
+	testing.expect(t, ed.answer_open == ed.doc.blocks[NAMES].chat.id && note_chat_row(&g_app, cases[2].id).state == .Read && g_app.active_agent == ni)
+	nc_move(500, 740)
+	rest(cases[:])
+	sc_shot("45-answer")
+	click(cases[:], ed.geom[NAMES].name)
+	testing.expect(t, ed.answer_open == {} && ed.hit_n == 0)
+
+	// The badge is the grip too.
+	last := ed.geom[MARA].block
+	click(cases[:], ed.geom[NAMES].badge, last.y + last.h + 6)
+	testing.expect(t, ed.doc.blocks[MARA].text == "Shorten long product names" && ed.doc.blocks[MARA].chat == note_chat_link(cases[2].id) && ed.answer_open == {}, "dragged, not opened")
+	testing.expect(t, ed.geom[MARA].line == 0 && ed.geom[NAMES].line == 1, "its line doesn't start over")
+	click(cases[:], ed.geom[MARA].badge, mods = MOD_ALT)
+	testing.expect(t, ed.doc.blocks[MARA].chat.n == 0)
 }

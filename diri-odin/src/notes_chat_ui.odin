@@ -12,8 +12,7 @@ import "core:strings"
 // over several, sends it too; a click on a lit one leaves it out. The model, project and permissions
 // are words under the box, and their other names rise from the word, as in the composer.
 //
-// After Return the box's place holds one line: what the agent is doing, then how its answer starts, or
-// what it asks. That line opens the chat beside the note. Ticking the to-do folds it away.
+// After Return the agent stands at the to-do (notes_agent.odin).
 
 NOTE_DIM        :: f32(0.30) // a line that stays out
 NOTE_DIM_HOVER  :: f32(0.62)
@@ -93,7 +92,7 @@ NOTE_UNDER_NONE :: Note_Under{-1, -1}
 
 note_under_step :: proc(ed: ^Note_Editor_State, u: ^Note_Under, i: int) -> int {
 	b := &ed.doc.blocks[i]
-	if b.kind == .Todo_Item && ((b.chat.n > 0 && !b.checked) || g_note_fold.key == note_fold_key(ed, b) || (note_ask_on(ed) && b.id == g_note_chat.block)) {
+	if b.kind == .Todo_Item && ((b.chat.n > 0 && !b.checked && i < len(ed.geom) && ed.geom[i].under > 0) || g_note_fold.key == note_fold_key(ed, b) || (note_ask_on(ed) && b.id == g_note_chat.block)) {
 		u^ = {i, note_chat_after(&ed.doc, i)}
 	}
 	return u.at == i ? u.todo : -1
@@ -104,7 +103,7 @@ note_under_rest_h :: proc(ed: ^Note_Editor_State, i: int, ts: Note_Typeset) -> f
 	if note_ask_on(ed) && b.id == g_note_chat.block {
 		return NOTE_ASK_GAP + note_ask_text_h(ed, i, ts) + NOTE_ASK_PAD * 2 + COMPOSER_META_TOTAL + NOTE_ASK_BELOW
 	}
-	return b.chat.n > 0 && !b.checked ? ts.space_item + ts.body_lh : 0
+	return note_card(nil, ed, i, 0, ts, nil, LAYER_AWAY, LAYER_AWAY, true)
 }
 
 note_under_h :: proc(ed: ^Note_Editor_State, i: int, ts: Note_Typeset) -> f32 {
@@ -112,7 +111,7 @@ note_under_h :: proc(ed: ^Note_Editor_State, i: int, ts: Note_Typeset) -> f32 {
 	return note_under_rest_h(ed, i, ts)
 }
 
-// The one that is opening or closing: from box to line, or to nothing.
+// The one that is opening or closing.
 Note_Fold :: struct {
 	key: u64, // 0 = none
 	h:   Spring,
@@ -130,7 +129,6 @@ note_fold_from :: proc(ed: ^Note_Editor_State, i: int, h: f32) {
 	g_note_fold = {note_fold_key(ed, &ed.doc.blocks[i]), {value = h}}
 }
 
-@(private = "file")
 note_text_x :: proc(ed: ^Note_Editor_State, i: int, ts: Note_Typeset) -> f32 {
 	return ed.content_x + f32(clamp(ed.doc.blocks[i].indent, 0, 4)) * ts.sub_indent + ts.check_sz + ts.check_gap
 }
@@ -166,7 +164,7 @@ note_under_draw :: proc(dl: ^Draw_List, ed: ^Note_Editor_State, i: int, y: f32, 
 	if asked {
 		anim |= note_ask_draw(dl, ed, i, y, vp, ts, th, mx, my, blocked, focused, out_ime)
 	} else {
-		anim |= note_said_draw(dl, ed, i, y, ts, th, mx, my, dt, blocked)
+		_ = note_card(dl, ed, i, y, ts, th, mx, my, blocked || note_ask_on(ed) || ed.drag_active)
 	}
 	dl.clip = old
 	mln_fade(dl, start, k, 0)
@@ -289,34 +287,38 @@ note_project_name :: proc(app: ^App_State, path: string) -> string {
 // ── What the agent does and says ────────────────────────────────────────────
 
 Note_Chat_Row :: struct {
-	label:   string,
-	logo:    Logo_Kind,
-	working: bool, // a turn is running: the box to tick shows the working mark
-	fresh:   bool, // something to read or answer
+	name:  string, // the agent's, as the picker writes it; with none, the way to its chat
+	label: string, // the step it is on, what it needs, or how its answer starts
+	logo:  Logo_Kind,
+	state: Note_Agent_State,
 }
 
-// The step it is on, else how its answer starts. Only a confirmed, running turn counts as working.
+// Who is on it and how it stands. Only what was confirmed counts as an answer.
 note_chat_row :: proc(app: ^App_State, tid: string) -> (row: Note_Chat_Row) {
 	row.logo = .None
-	row.label = note_chat_words(.Open)
+	row.name = note_chat_words(.Open)
 	if g_search.pending_open_note && string(g_search.pending_open_tid[:g_search.pending_open_len]) == tid {
-		row.label = note_chat_words(.Opening)
+		row.name = note_chat_words(.Opening)
 		return
 	}
+	who :: proc(row: ^Note_Chat_Row, model: string) {
+		spec := model_spec_by_id(model)
+		row.logo, row.name = spec.logo_id, mln_name_text(mln_name(spec))
+	}
 	if p := send_instant_find(&app.client, tid); p != nil && p.phase != .Resolved {
-		row.logo = model_spec_by_id(p.model_id).logo_id
-		row.fresh = p.phase == .Failed
+		who(&row, p.model_id)
+		row.state = p.phase == .Failed ? .Failed : .Working
 		row.label = note_chat_words(p.not_sent ? .Not_Sent : p.phase == .Failed ? .Unconfirmed : .Pending)
 		return
 	}
 	if !daemon_client_connected(&app.client) {
-		row.label = note_chat_words(.Offline)
+		row.name = note_chat_words(.Offline)
 		return
 	}
 	ai := find_agent_idx_by_id(app, tid)
 	live := app_store_thread_for_agent(app, ai)
 	if live == nil do return
-	row.logo = model_spec_by_id(live.model_id).logo_id
+	who(&row, live.model_id)
 	step :: proc(app: ^App_State, ai: int) -> string {
 		ebuf: [32]u8
 		label, _ := agent_activity_display(app, ai, ebuf[:])
@@ -325,26 +327,27 @@ note_chat_row :: proc(app: ^App_State, tid: string) -> (row: Note_Chat_Row) {
 	}
 	switch resolve_thread_status(app, ai) {
 	case .Pending_Approval, .Awaiting_Input, .Plan_Ready:
-		row.fresh = true
-		if pending_ask_active(&live.pending_ask) do row.label = fmt.tprintf(note_chat_words(.Asks), note_first_line(live.pending_ask.questions[0].question))
-		else if store_thread_has_pending_approval(&app.client.state, live.id) || thread_has_tool_approval(live) do row.label = tr(app.locale, .Activity_Awaiting_Approval)
+		row.state = .Asks
+		if pending_ask_active(&live.pending_ask) {
+			if note_answered(app, live) do row.state = .Working // on its way
+			else do row.label = note_chat_words(.Asks)
+		} else if store_thread_has_pending_approval(&app.client.state, live.id) || thread_has_tool_approval(live) do row.label = tr(app.locale, .Activity_Awaiting_Approval)
 		else do row.label = tr(app.locale, .Activity_Needs_Input)
 		return
 	case .Working:
-		row.label = step(app, ai)
-		row.working = live.running
+		row.label, row.state = step(app, ai), .Working
 		return
 	case .Connecting:
-		row.label = note_chat_words(.Pending)
+		row.label, row.state = note_chat_words(.Pending), .Working
 		return
 	case .Failed:
-		row.label, row.fresh = note_chat_words(.Failed), true
+		row.label, row.state = note_chat_words(.Failed), .Failed
 		return
-	case .Completed: row.fresh = true
-	case .Idle, .Left_On:
+	case .Completed: row.state = .Done
+	case .Idle, .Left_On: row.state = .Read
 	}
 	if len(live.last_error) > 0 {
-		row.label = note_chat_words(.Failed)
+		row.label, row.state = note_chat_words(.Failed), .Failed
 		return
 	}
 	#reverse for &m in live.messages {
@@ -363,46 +366,10 @@ note_first_line :: proc(text: string) -> string {
 	return subagent_summary_line(text, buf)
 }
 
-@(private = "file")
-note_said_draw :: proc(dl: ^Draw_List, ed: ^Note_Editor_State, i: int, y: f32, ts: Note_Typeset, th: ^Theme, mx, my, dt: f32, blocked: bool) -> (anim: bool) {
-	b, g := &ed.doc.blocks[i], &ed.geom[i]
-	x := note_text_x(ed, i, ts)
-	r := Rect{x, y + ts.space_item, ed.content_x + ed.content_w - x, ts.body_lh}
-	row := note_chat_row(&g_app, string(b.chat.id[:b.chat.n]))
-	asking := note_ask_on(ed)
-	if !blocked && !asking && !ed.drag_active && !ed.slash.open do g.action, g.action_id, g.action_offset = r, text_hash(b.id), scroll_shown(&ed.scroll)
-	hot := !blocked && !asking && rect_contains(r, mx, my)
-	ink := hot || row.fresh ? th.text : row.working ? th.text_muted : th.text_secondary
-
-	// Another step takes the line's place.
-	if h := text_hash(row.label) | 1; h != g.said {
-		g.said_t = g.said == 0 || g_marks_still ? 1 : 0
-		g.said = h
-	}
-	if g.said_t < 1 {
-		g.said_t = min(1, g.said_t + dt / 0.14)
-		anim = g.said_t < 1
-	}
-	start := dl.count
-	pad := f32(0)
-	if row.logo != .None {
-		draw_agent_logo(dl, row.logo, r.x + ts.check_sz * 0.5, r.y + r.h * 0.5, 12, hot ? th.text : th.text_muted)
-		pad = ts.check_sz + ts.check_gap
-	}
-	k := 1 - (1 - g.said_t) * (1 - g.said_t)
-	words := dl.count
-	draw_text_ellipsized(dl, row.label, r.x + pad, r, r.w - pad, ts.body_pt, ink, .Regular)
-	mln_fade(dl, words, k, (1 - k) * 5)
-	if hot do note_chat_tip(r, true, 1580 + i)
-	if asking do mln_fade(dl, start, note_lamp_alpha(min(g.lamp, 0)), 0)
-	return
-}
-
-@(private = "file")
-note_chat_tip :: proc(r: Rect, linked: bool, key: int) {
+note_chat_tip :: proc(r: Rect, title: string, linked: bool, key: int) {
 	keys := ODIN_OS == .Darwin ? "⌘↩" : "Ctrl+Enter"
 	if linked do keys = fmt.tprintf("%s · %s %s", keys, ODIN_OS == .Darwin ? "⌥" : "Alt", note_chat_words(.Unlink))
-	tip_hov(true, r, note_chat_words(linked ? .Open : .Start), keys, key)
+	tip_hov(true, r, title, keys, key)
 }
 
 // "Ask agent" at the end of a to-do's first line, or "Open chat" on a ticked one, while the pointer or
@@ -426,7 +393,7 @@ note_chat_action :: proc(dl: ^Draw_List, ed: ^Note_Editor_State, i: int, ts: Not
 		draw_rect(dl, r, {bg[0], bg[1], bg[2], 1})
 	}
 	draw_text_centered_y(dl, label, r.x + 6, r, ts.caption_pt, hot ? th.text : th.text_muted, .Medium)
-	if hot do note_chat_tip(r, linked, 1580 + i)
+	if hot do note_chat_tip(r, label, linked, 1580 + i)
 }
 
 // ── Input while asking ──────────────────────────────────────────────────────

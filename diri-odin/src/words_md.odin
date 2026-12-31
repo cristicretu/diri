@@ -2712,6 +2712,7 @@ words_layout_or_draw_spans :: proc(
 	rtl: bool = false,
 	align_right: bool = false,
 	align_w: f32 = 0,
+	out_end_x: ^f32 = nil, // where the last line ends; left alone when it isn't known
 ) -> f32 {
 	if len(spans) == 0 || max_w <= 10 do return 0
 	if rtl || align_right || words_spans_has_rtl_candidate(spans) {
@@ -3106,6 +3107,7 @@ words_layout_or_draw_spans :: proc(
 	}
 
 	flush_sel_slot(dl, sel_slot, line_has_sel, line_sel_x0, line_sel_x1, cy, line_h, sel_col)
+	if out_end_x != nil do out_end_x^ = cx
 
 	return f32(line_count) * line_h
 }
