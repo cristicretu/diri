@@ -138,8 +138,6 @@ note_chat_activate :: proc(app: ^App_State, control: Note_Chat_Control) {
 
 note_chat_event :: proc(app: ^App_State, ev: Event) -> bool {
 	f := &g_note_chat
-	if !f.open do return false
-	if ev.kind == .Mouse_Move || ev.kind == .Mouse_Down || ev.kind == .Scroll do app.mouse_x, app.mouse_y = ev.x, ev.y
 	if ev.kind == .Mouse_Up {
 		app.mouse_down, f.drag = false, false
 		model_picker_release()
@@ -186,11 +184,16 @@ note_chat_event :: proc(app: ^App_State, ev: Event) -> bool {
 		return true
 	}
 	if ev.kind == .Mouse_Down {
-		if int(ev.key) > 1 do return true // second press of a double click on the note
 		for r, c in f.controls do if r.w > 0 && rect_contains(r, ev.x, ev.y) {
+			if c != .Message && int(ev.key) > 1 do return true
 			note_chat_activate(app, c)
 			if c == .Message {
 				f.anchor = ff_area_index(&f.prompt, f.text, ev.x, ev.y)
+				if n := int(ev.key); n >= 2 {
+					lo, hi := text_unit_range(field_str(&f.prompt), f.anchor, n)
+					pointer_select(&f.prompt, lo, hi)
+					return true
+				}
 				field_move_cursor(&f.prompt, f.anchor, false)
 				f.drag = true
 			}
@@ -222,7 +225,18 @@ note_chat_event :: proc(app: ^App_State, ev: Event) -> bool {
 	return true
 }
 
-note_chat_draw :: proc(dl: ^Draw_List, app: ^App_State, th: ^Theme, vw, vh, dt: f32, ime: ^[4]f32) -> (anim: bool) {
+note_chat_cursor :: proc(x, y: f32) -> Cursor_Kind {
+	f := &g_note_chat
+	if f.menu != .Message {
+		if !rect_contains(f.popup, x, y) do return .Arrow
+		if f.menu == .Agent && y < f.popup.y + PICKER_PAD + PICKER_SEARCH_H do return .IBeam
+		return .Pointer
+	}
+	for r, c in f.controls do if r.w > 0 && rect_contains(r, x, y) do return c == .Message ? .IBeam : .Pointer
+	return .Arrow
+}
+
+note_chat_draw :: proc(dl: ^Draw_List, app: ^App_State, th: ^Theme, vw, vh, mx, my, dt: f32, ime: ^[4]f32) -> (anim: bool) {
 	f := &g_note_chat
 	if !f.open do return
 	unlink := f.unlink.n > 0
@@ -232,7 +246,6 @@ note_chat_draw :: proc(dl: ^Draw_List, app: ^App_State, th: ^Theme, vw, vh, dt: 
 	draw_surface(dl, box, 5, 16, th, 3)
 	body := rect_inset(box, 22)
 	x, y := body.x, body.y
-	mx, my := app.mouse_x, app.mouse_y
 	ui := &f.controls
 	title := note_chat_words(unlink ? .Unlink : .Start)
 	draw_text_centered_y(dl, title, x, Rect{x, y, body.w, 24}, 16, th.text, .Semibold)
@@ -243,7 +256,7 @@ note_chat_draw :: proc(dl: ^Draw_List, app: ^App_State, th: ^Theme, vw, vh, dt: 
 	} else {
 		pr := Rect{x, y, body.w, max(42, foot-y-175)}
 		ui[.Message] = pr
-		active := f.focus == .Message
+		active := f.focus == .Message && !layer_blocked(app, .Note_Chat)
 		ff_field_box(dl, pr, active, rect_contains(pr, mx, my), th, 12)
 		inner := rect_inset(pr, 12)
 		old := clip_push(dl, inner)

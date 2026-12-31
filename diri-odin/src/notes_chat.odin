@@ -131,6 +131,17 @@ note_chat_open :: proc(app: ^App_State, ed: ^Note_Editor_State, i: int, unlink: 
 	b := &ed.doc.blocks[i]
 	if note_chat_target(&ed.doc, b.id, b.chat) != i do return
 	id, link := strings.clone(b.id, context.temp_allocator), b.chat
+	if link.n > 0 && !unlink {
+		tid := string(link.id[:link.n])
+		if ai := find_agent_idx_by_id(app, tid); ai >= 0 {
+			if row_kind(&app.agents[ai]) == .Chat do select_agent(app, ai)
+		} else if daemon_client_connected(&app.client) && g_search.pending_open_len == 0 {
+			journal_gui_reopen(app, tid, from_note = true)
+		} else {
+			note_chat_notice(.Unavailable)
+		}
+		return
+	}
 	// A merge can renumber a fresh block or replace the entire document.
 	before := ed.doc.disk_hash
 	if note_take_disk(ed) && ed.doc.disk_hash != before {
@@ -146,18 +157,8 @@ note_chat_open :: proc(app: ^App_State, ed: ^Note_Editor_State, i: int, unlink: 
 	if !note_doc_load(ed.doc.id, &disk, disk = true) || disk.disk_hash != ed.doc.disk_hash ||
 	   note_chat_target(&disk, id, link) != i || note_chat_target(&ed.doc, id, link) != i ||
 	   note_chat_prompt(&disk, i) != note_chat_prompt(&ed.doc, i) {
+		ed.disk_stamp = 0 // re-read even if a same-size edit kept its timestamp
 		note_chat_notice(.Changed)
-		return
-	}
-	if link.n > 0 && !unlink {
-		tid := string(link.id[:link.n])
-		if ai := find_agent_idx_by_id(app, tid); ai >= 0 {
-			if row_kind(&app.agents[ai]) == .Chat do select_agent(app, ai)
-		} else if daemon_client_connected(&app.client) && g_search.pending_open_len == 0 {
-			journal_gui_reopen(app, tid, from_note = true)
-		} else {
-			note_chat_notice(.Unavailable)
-		}
 		return
 	}
 	g_note_chat_seq += 1
@@ -231,6 +232,7 @@ note_chat_confirm :: proc(app: ^App_State) {
 		if store_find_thread(&app.client.state, tid) >= 0 || send_instant_find(&app.client, tid) != nil do return
 	}
 	if !note_chat_bind(ed, f, tid) {
+		if ed != nil do ed.disk_stamp = 0
 		f.error = note_chat_words(.Changed)
 		return
 	}

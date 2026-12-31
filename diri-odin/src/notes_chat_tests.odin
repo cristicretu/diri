@@ -179,6 +179,19 @@ test_note_chat_frames :: proc(t: ^testing.T) {
 	if !testing.expect(t, len(ed.geom) > 3 && ed.geom[3].action.w > 0, "selected to-do action") do return
 	click(ed.geom[3].action)
 	if !testing.expect(t, f.open, "mouse opens preview") do return
+	for kind in ([?]Event_Kind{.Resize, .Notify_Open, .Drag_Update, .Drag_Leave, .Drop_Files, .Key_Up}) {
+		testing.expect(t, !layers_event(&g_app, Event{kind = kind}, 1100, 760))
+	}
+	g_app.drag_hover_active = true
+	sc_frame(Event{kind = .Drag_Leave})
+	testing.expect(t, !g_app.drag_hover_active && f.open && layers_hide_pages(&g_app))
+	side_x, _ := layer_mouse(&g_app, .Sidebar_Peek, 40, 100)
+	testing.expect(t, side_x == LAYER_AWAY && layer_blocked(&g_app, .Sheet) && layer_blocked(&g_app, .Sidebar_Peek))
+	sc_frame(Event{kind = .Mouse_Down, x = f.text.x+6, y = f.text.y+8, key = Key_Code(2)})
+	testing.expect(t, field_selected_text(&f.prompt) == "Check")
+	sc_frame(Event{kind = .Mouse_Down, x = f.text.x+6, y = f.text.y+8, key = Key_Code(3)})
+	testing.expect(t, strings.trim_space(field_selected_text(&f.prompt)) == "Check the mobile layout")
+	sc_frame(Event{kind = .Mouse_Up})
 	sc_key(.Escape)
 	testing.expect(t, !f.open && ed.doc.blocks[3].chat.n == 0)
 	sc_key(.Enter, MOD_CMD)
@@ -211,6 +224,7 @@ test_note_chat_frames :: proc(t: ^testing.T) {
 	sc_key(.Enter)
 	testing.expect(t, f.cwd == c.state.groups[1].path && f.perm == .Ask)
 	click(f.controls[.Agent])
+	testing.expect(t, note_chat_cursor(f.popup.x+15, f.popup.y+58) == .Pointer)
 	sc_shot("02-model")
 	sc_key(.Enter)
 	if !testing.expect(t, f.menu == .Message) do return
@@ -307,7 +321,11 @@ test_note_chat_frames :: proc(t: ^testing.T) {
 	note_editor_open(ed, "launch")
 	sc_settle()
 	testing.expect(t, ed.doc.blocks[3].chat == link)
+	note_mark_dirty(ed, g_app.elapsed_sec)
+	busy := note_lock(note_file_path("launch", "") or_else "")
+	if !testing.expect(t, busy >= 0) do return
 	click(ed.geom[3].action)
+	diri_lock_file_release(busy)
 	testing.expect(t, app_active_thread_id(&g_app) == tid)
 	sc_shot("06-chat")
 	// Drop the closed thread from the next roster. Clicking must request a

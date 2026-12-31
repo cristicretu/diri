@@ -28,6 +28,7 @@ Layer :: enum {
 	Theme_Editor,
 	Zoom, // an image filling the window
 	Mcp_Palette, // /mcp
+	Note_Chat, // reviewing one to-do before starting a chat
 	Mcp_Ask, // an agent's server change, waiting for Allow or Deny
 }
 
@@ -50,7 +51,7 @@ layer_grab :: proc(l: Layer) -> Layer_Grab {
 	switch l {
 	case .Side_Chat, .Clip_Peek, .Mention, .Stash, .Context, .Secret_Popover, .Sidebar_Peek:
 		return .Rect
-	case .Sheet, .Family, .Perm_Menu, .Overlays, .History, .Mru_Switcher, .Ring, .Whats_New, .Theme_Editor, .Zoom, .Mcp_Palette, .Mcp_Ask:
+	case .Sheet, .Family, .Perm_Menu, .Overlays, .History, .Mru_Switcher, .Ring, .Whats_New, .Theme_Editor, .Zoom, .Mcp_Palette, .Note_Chat, .Mcp_Ask:
 		return .Window
 	}
 	return .Window
@@ -76,6 +77,7 @@ layer_is_open :: proc(app: ^App_State, l: Layer) -> bool {
 	case .Theme_Editor: return theme_editor_is_open()
 	case .Zoom:         return zoom_is_open()
 	case .Mcp_Palette:  return mcpx_palette_is_open()
+	case .Note_Chat:    return g_note_chat.open
 	case .Mcp_Ask:      return mcpx_ask_open()
 	}
 	return false
@@ -224,6 +226,7 @@ layers_event :: proc(app: ^App_State, ev: Event, width, height: f32) -> bool {
 		case .Theme_Editor: used = theme_editor_event(app, ev, width, height)
 		case .Zoom:         used = zoom_event(app, ev)
 		case .Mcp_Palette:  used = mcpx_palette_event(app, ev, width, height)
+		case .Note_Chat:    used = layer_keeps(ev.kind) && note_chat_event(app, ev)
 		case .Mcp_Ask:      used = mcpx_ask_event(app, ev)
 		}
 		if !used {
