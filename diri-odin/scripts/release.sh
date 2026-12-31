@@ -361,9 +361,9 @@ fi
 
 # --- 2. The checkout ---------------------------------------------------------------------------
 
-if git -C "${REPO_DIR}" worktree list --porcelain | grep -qxF "worktree ${SRC}"; then
-    git -C "${REPO_DIR}" worktree remove --force "${SRC}"
-fi
+# One left by a run that stopped. Asking `worktree list | grep -q` first missed it: grep leaves at the match,
+# git dies of the closed pipe, and pipefail makes that a "no".
+git -C "${REPO_DIR}" worktree remove --force "${SRC}" 2>/dev/null || true
 rm -rf "${SRC}"
 git -C "${REPO_DIR}" worktree add -q --detach "${SRC}" "${SHA}"
 cleanup() { git -C "${REPO_DIR}" worktree remove --force "${SRC}" 2>/dev/null || true; }
