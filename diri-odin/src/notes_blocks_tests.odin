@@ -9,7 +9,6 @@ import "core:testing"
 import "core:time"
 
 // An editor over an in-memory note (never saved: tests free it without note_editor_destroy).
-@(private = "file")
 nt_editor :: proc(ed: ^Note_Editor_State, kinds: []Note_Block_Kind, texts: []string) {
 	ed^ = Note_Editor_State{
 		active_block_idx  = -1,
@@ -23,7 +22,6 @@ nt_editor :: proc(ed: ^Note_Editor_State, kinds: []Note_Block_Kind, texts: []str
 	ed.loaded = true
 }
 
-@(private = "file")
 nt_free :: proc(ed: ^Note_Editor_State) {
 	note_editor_free_ui(ed)
 	note_doc_destroy(&ed.doc)
@@ -36,7 +34,6 @@ nt_texts :: proc(ed: ^Note_Editor_State) -> string {
 	return strings.join(parts[:], ",", context.temp_allocator)
 }
 
-@(private = "file")
 nt_key :: proc(key: Key_Code, mods: u32 = 0) -> Event {
 	return Event{kind = .Key_Down, key = key, mods = mods}
 }

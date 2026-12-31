@@ -79,7 +79,7 @@ mix_str :: #force_inline proc(h: u64, s: string) -> u64 {
 }
 
 // Chain value after message `m`. Covers everything store_message_write_json writes but att_refs
-// (State_Chain).
+// (State_Chain) and from_note, which never changes and which apps don't read.
 store_message_chain :: proc(h: u64, m: ^Store_Message) -> u64 {
 	n := [4]u64{h, (m.from_user ? 1 : 0) | u64(len(m.steps)) << 1, u64(m.started_at), u64(m.worked_secs)}
 	x := xxhash.XXH3_64_with_seed((transmute([^]u8)&n)[:size_of(n)], 0)

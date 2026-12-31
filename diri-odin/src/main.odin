@@ -2828,7 +2828,8 @@ close_session_at :: proc(app: ^App_State, idx: int, record_undo: bool = true) {
 			tid = app.client.state.threads[idx].id
 		}
 		p := send_instant_find(&app.client, tid)
-		if len(tid) > 0 && (p == nil || !p.not_sent) do daemon_client_delete_thread(&app.client, tid)
+		if p != nil && p.not_sent do journal_gui_record_closed(&app.client, tid)
+		else if len(tid) > 0 do daemon_client_delete_thread(&app.client, tid)
 		send_instant_forget(&app.client, tid)
 	}
 	agent_row_remove(app, idx)

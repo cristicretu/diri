@@ -88,6 +88,11 @@ note_chat_target :: proc(doc: ^Note_Doc, id: string, link: Note_Chat_Link) -> in
 	return i
 }
 
+// Whether this to-do has a chat, or something to start one with.
+note_chat_ready :: proc(doc: ^Note_Doc, i: int) -> bool {
+	return i >= 0 && i < len(doc.blocks) && note_chat_target(doc, doc.blocks[i].id, doc.blocks[i].chat) == i
+}
+
 note_chat_group :: proc(app: ^App_State, path: string) -> int {
 	if !path_abs(path) do return -1
 	for &g, i in app.client.state.groups do if g.path == path do return i

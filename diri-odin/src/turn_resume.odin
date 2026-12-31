@@ -879,12 +879,13 @@ turn_resume_dispatch :: proc(d: ^Daemon, tidx: int, reason: Interrupt_Reason, ma
 	}
 
 	last_user := turn_resume_last_user_idx(th)
+	from_note := last_user >= 0 && th.messages[last_user].from_note // as it was first sent
 	tr.dispatching = true
 	defer tr.dispatching = false
 
 	if has_sid {
 		prompt := tr.after_stop ? TURN_RESUME_PROMPT_STOPPED : turn_resume_prompt_for(reason)
-		_ = daemon_submit(d, tidx, spec, prompt, cwd, nil, prompt_at = last_user)
+		_ = daemon_submit(d, tidx, spec, prompt, cwd, nil, prompt_at = last_user, from_note = from_note)
 		return true
 	}
 
@@ -898,7 +899,7 @@ turn_resume_dispatch :: proc(d: ^Daemon, tidx: int, reason: Interrupt_Reason, ma
 			delete(d.journal.pending_jid)
 			d.journal.pending_jid = strings.clone(um.jid)
 		}
-		_ = daemon_submit(d, tidx, spec, orig_text, cwd, orig_atts[:], prompt_at = last_user)
+		_ = daemon_submit(d, tidx, spec, orig_text, cwd, orig_atts[:], prompt_at = last_user, from_note = from_note)
 		return true
 	}
 

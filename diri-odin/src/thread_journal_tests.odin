@@ -1301,7 +1301,8 @@ test_note_chat_refused_replay :: proc(t: ^testing.T) {
 		g_journal_test_gui_dir = ""
 	}
 	append(&c.state.groups, Store_Group{name = strings.clone("gone"), path = strings.clone(dir)})
-	for reopen in ([2]bool{true, false}) {
+	for closed in ([2]bool{false, true}) do for reopen in ([2]bool{true, false}) {
+		if closed && reopen do continue
 		tid := strings.clone(send_instant_begin(&c, 0, "claude-opus-5-5", "Layout", dir, nil, .Default, false, note_perm = .Ask), context.temp_allocator)
 		line := strings.trim_space(ac_drain(peer))
 		if !testing.expect(t, strings.contains(line, "new_local_only")) do return
@@ -1311,8 +1312,17 @@ test_note_chat_refused_replay :: proc(t: ^testing.T) {
 		_ = daemon_client_poll(&c)
 		p := send_instant_find(&c, tid)
 		testing.expect(t, p != nil && p.phase == .Failed && p.not_sent)
+		if closed do journal_gui_record_closed(&c, tid) // close_session_at
 		send_instant_forget(&c, tid)
-		if reopen {
+		if closed {
+			n: Daemon
+			jt_daemon(&n, dir)
+			journal_daemon_boot(&n, jdir)
+			defer jt_crash(&n)
+			testing.expect(t, jt_thread(&n, tid) == nil, "closed stays closed")
+			journal_daemon_reopen(&n, tid)
+			testing.expect(t, jt_thread(&n, tid) != nil, "and history still has it")
+		} else if reopen {
 			journal_daemon_reopen(&d, tid)
 			th := jt_thread(&d, tid)
 			testing.expect(t, th != nil && !th.running && th.last_error == JOURNAL_INTERRUPTED)
@@ -1324,5 +1334,44 @@ test_note_chat_refused_replay :: proc(t: ^testing.T) {
 			th := jt_thread(&n, tid)
 			testing.expect(t, th != nil && !th.running && th.last_error == JOURNAL_INTERRUPTED && len(n.jobs) == 0)
 		}
+	}
+}
+
+// The daemon went away before the agent had a session: the first message goes out again as it was
+// reviewed, and not at all when its folder is gone. Also when only the journal has the chat.
+@(test)
+test_note_chat_resumes_as_a_note :: proc(t: ^testing.T) {
+	when ODIN_OS == .Windows do return
+	defer free_all(context.temp_allocator)
+	for from_state in ([2]bool{true, false}) {
+		dir := jt_dir(from_state ? "note-again" : "note-again-j")
+		defer os.remove_all(dir)
+		jdir := fmt.tprintf("%s/journal", dir)
+		jt_setup_agent(dir)
+		defer g_ask_agent_bin_override[.Claude] = ""
+		proj := fmt.tprintf("%s/proj", dir)
+		_ = os.make_directory(proj)
+		d: Daemon
+		jt_daemon(&d, dir, false)
+		journal_daemon_boot(&d, jdir)
+		append(&d.state.groups, Store_Group{name = strings.clone("proj"), path = strings.clone(proj)})
+		tid := send_instant_new_id(context.temp_allocator)
+		daemon_handle_client_line(&d, -1, fmt.tprintf(`{{"op":"send","thread_id":"%s","msg_id":"m-7-aa","group_idx":0,"new_local_only":true,"perm_mode":"ask","model_id":"claude-opus-5-5","cwd":"%s","prompt":"Fix @main.odin"}}`, tid, proj))
+		th := jt_thread(&d, tid)
+		if !testing.expect(t, th != nil && len(d.jobs) == 1 && th.messages[0].from_note) do return
+		daemon_save_state(&d)
+		jt_crash(&d)
+		if !from_state do _ = os.remove(fmt.tprintf("%s/state.json", dir))
+		_ = os.remove_all(proj)
+
+		n: Daemon
+		jt_daemon(&n, dir)
+		journal_daemon_boot(&n, jdir)
+		defer jt_crash(&n)
+		th = jt_thread(&n, tid)
+		if !testing.expectf(t, th != nil && th.messages[0].from_note, "state=%v", from_state) do return
+		ti := store_find_thread(&n.state, tid)
+		_ = turn_resume_dispatch(&n, ti, .Unexpected, true)
+		testing.expect(t, len(n.jobs) == 0 && !n.state.threads[ti].running && len(n.state.threads[ti].last_error) > 0, "not in another folder")
 	}
 }

@@ -376,6 +376,19 @@ test_note_chat_frames :: proc(t: ^testing.T) {
 	}
 	testing.expect(t, !strings.contains(ac_drain(peer), "\"op\":\"send\""))
 	send_instant_forget(c, failed)
+
+	// The daemon refused one, and the person closed it: the journal says so, or it would come back.
+	refused := strings.clone(send_instant_begin(c, 0, "claude-opus-5-5", "refused", c.state.groups[0].path, nil, .Default, false, note_perm = .Ask), context.temp_allocator)
+	pr := send_instant_find(c, refused)
+	if !testing.expect(t, pr != nil && send_instant_note_refused(c, refused, pr.jid)) do return
+	sync_app_from_daemon(&g_app)
+	ri := find_agent_idx_by_id(&g_app, refused)
+	if !testing.expect(t, ri >= 0) do return
+	_ = ac_drain(peer)
+	close_session_at(&g_app, ri)
+	testing.expect(t, !strings.contains(ac_drain(peer), "delete_thread"))
+	log, _ := os.read_entire_file_from_path(fmt.tprintf("%s/%s", g_journal_test_gui_dir, JOURNAL_THREADS_FILE), context.temp_allocator)
+	testing.expect(t, strings.contains(string(log), fmt.tprintf(`{{"r":"x","th":"%s"`, refused)))
 }
 
 @(test)
@@ -435,5 +448,209 @@ test_note_chat_spawn_cwd :: proc(t: ^testing.T) {
 			for fd in ([3]i32{input, output, err}) do if fd >= 0 do diri_fd_close(fd)
 			if !strict do testing.expect_value(t, code, 0)
 		}
+	}
+}
+
+// A note's file taken away, or in a folder without file locks: what is typed is still saved.
+@(test)
+test_note_saves_without_file_or_lock :: proc(t: ^testing.T) {
+	defer save_kept_forget()
+	defer free_all(context.temp_allocator)
+	dir := os.make_directory_temp("", "note-save-*", context.allocator) or_else ""
+	if !testing.expect(t, len(dir) > 0) do return
+	defer {os.remove_all(dir); delete(dir)}
+	doc, back: Note_Doc
+	defer note_doc_destroy(&doc)
+	defer note_doc_destroy(&back)
+	note_doc_init(&doc, "launch", "Launch", "")
+	_ = note_insert_block(&doc, 0, .Todo_Item, "Layout")
+	testing.expect(t, note_doc_save(&doc, dir))
+	path, _ := note_file_path("launch", dir)
+	_ = os.remove(path)
+	note_replace_str(&doc.blocks[0].text, "Layout, edited")
+	testing.expect(t, note_doc_write(&doc, dir, false) == .Saved, "written again")
+	testing.expect(t, note_doc_load("launch", &back, dir) && back.blocks[0].text == "Layout, edited")
+
+	// The same for one that waits after its editor closed.
+	body, _ := os.read_entire_file_from_path(path, context.temp_allocator)
+	held := note_lock(path)
+	testing.expect(t, held >= 0 && !save_note_or_keep(path, string(body), string(body), note_path_stamp(path), doc.disk_hash))
+	_ = os.remove(path)
+	testing.expect(t, !save_kept_retry(now = true) && save_kept_any(), "not while someone writes")
+	diri_lock_file_release(held)
+	testing.expect(t, save_kept_retry(now = true) && os.exists(path))
+
+	// No locks here: a folder where the lock file goes.
+	lock := fmt.tprintf("%s.lock", path)
+	_ = os.remove(lock)
+	_ = os.make_directory(lock)
+	fd := note_lock(path)
+	testing.expect(t, fd < 0 && fd != NOTE_LOCK_HELD)
+	note_replace_str(&doc.blocks[0].text, "Once more")
+	testing.expect(t, note_doc_write(&doc, dir, false) == .Saved)
+	testing.expect(t, note_doc_write(&back, dir, false) == .Changed, "an old copy still can't replace it")
+	testing.expect(t, note_doc_delete_file("launch", dir))
+}
+
+// The phone or an agent sends the whole text again: what didn't change is still the same block.
+@(test)
+test_note_replaced_text_keeps_its_blocks :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	build :: proc(doc: ^Note_Doc) {
+		note_doc_destroy(doc)
+		note_doc_from_markdown(doc, CHAT_NOTE_MD)
+		doc.blocks[3].chat = note_chat_link("t-1-caaaa")
+	}
+	id :: proc(doc: ^Note_Doc, text: string, nth := 0) -> string {
+		n := nth
+		for &b in doc.blocks do if b.text == text {
+			if n == 0 do return b.id
+			n -= 1
+		}
+		return ""
+	}
+	owner :: proc(doc: ^Note_Doc) -> (text: string) {
+		for &b, i in doc.blocks do if b.chat.n > 0 do text = fmt.tprintf("%s%d %s", text, i, b.text)
+		return
+	}
+	swap :: proc(from, to: string) -> string {
+		out, _ := strings.replace(CHAT_NOTE_MD, from, to, 1, context.temp_allocator)
+		return out
+	}
+	doc: Note_Doc
+	defer note_doc_destroy(&doc)
+
+	build(&doc)
+	note_doc_replace_markdown(&doc, CHAT_NOTE_MD)
+	for &b, i in doc.blocks do testing.expect_value(t, b.id, fmt.tprintf("b-%d", i + 1))
+	testing.expect_value(t, owner(&doc), "3 Check the mobile layout")
+
+	// One line edited, one added, one gone.
+	build(&doc)
+	note_doc_replace_markdown(&doc, swap("## Checkout", "## Checkout page\n- [ ] New first"))
+	testing.expect(t, id(&doc, "Budget") == "b-9" && id(&doc, "Only at 375px") == "b-3")
+	testing.expect(t, len(id(&doc, "New first")) > 0 && note_find_block(&doc, "b-2") == note_find_block(&doc, "b-3") - 1)
+	testing.expect_value(t, owner(&doc), "4 Check the mobile layout")
+	build(&doc)
+	note_doc_replace_markdown(&doc, swap("- [x] Review copy\n", ""))
+	testing.expect(t, id(&doc, "Budget") == "b-9" && note_find_block(&doc, "b-8") < 0)
+
+	// The linked line itself: edited keeps its chat, other words on the line don't take it.
+	build(&doc)
+	note_doc_replace_markdown(&doc, swap("layout\n  - Only at 768px", "layout on iPad\n  - Only at 768px"))
+	testing.expect_value(t, owner(&doc), "3 Check the mobile layout on iPad")
+	build(&doc)
+	note_doc_replace_markdown(&doc, swap("- [ ] Check the mobile layout\n  - Only at 768px", "- [ ] Write the changelog\n  - Only at 768px"))
+	testing.expect(t, owner(&doc) == "" && id(&doc, "Write the changelog") == "b-4")
+	// One of two twins is gone: no telling which.
+	build(&doc)
+	note_doc_replace_markdown(&doc, swap("- [ ] Check the mobile layout\n  - Only at 375px\n", ""))
+	testing.expect_value(t, owner(&doc), "")
+	// Moved.
+	build(&doc)
+	note_doc_replace_markdown(&doc, strings.concatenate({"Keep this private.\n", swap("\nKeep this private.", "")}, context.temp_allocator))
+	testing.expect(t, doc.blocks[0].id == "b-10")
+	seen := make(map[string]bool, context.temp_allocator)
+	for &b in doc.blocks {
+		testing.expect(t, !seen[b.id])
+		seen[b.id] = true
+	}
+
+	// And in the note open on the Mac, with a line being written: nothing twice, the caret stays.
+	base, theirs, mine: Note_Doc
+	defer for d in ([3]^Note_Doc{&base, &theirs, &mine}) do note_doc_destroy(d)
+	for d in ([3]^Note_Doc{&base, &theirs, &mine}) do build(d)
+	note_replace_str(&mine.blocks[9].text, "Keep this very private.")
+	note_doc_replace_markdown(&theirs, swap("## Checkout", "## Checkout page"))
+	renamed := make(map[string]string, context.temp_allocator)
+	note_doc_merge(&mine, &base, &theirs, &renamed)
+	testing.expect_value(t, len(mine.blocks), 10)
+	testing.expect(t, mine.blocks[0].text == "Checkout page" && mine.blocks[9].text == "Keep this very private." && mine.blocks[9].id == "b-10")
+	testing.expect_value(t, owner(&mine), "3 Check the mobile layout")
+}
+
+@(test)
+test_note_chat_link_stays_with_its_words :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	vp := Rect{0, 0, 900, 700}
+	link := note_chat_link("t-1-caaaa")
+	open :: proc(ed: ^Note_Editor_State, link: Note_Chat_Link, cursor: int) {
+		nt_free(ed)
+		nt_editor(ed, []Note_Block_Kind{.Todo_Item, .Todo_Item}, []string{"Fix the header", "Next"})
+		ed.doc.blocks[0].chat = link
+		note_focus_block(ed, 0, false, cursor)
+	}
+	ed: Note_Editor_State
+	defer nt_free(&ed)
+
+	// Return before the words makes room above them.
+	open(&ed, link, 0)
+	was := strings.clone(ed.doc.blocks[0].id, context.temp_allocator)
+	_, _ = note_editor_handle_event(&ed, nt_key(.Enter), vp, 1)
+	testing.expect(t, len(ed.doc.blocks) == 3 && ed.doc.blocks[0].text == "" && ed.doc.blocks[0].kind == .Todo_Item && ed.doc.blocks[0].chat.n == 0)
+	testing.expect(t, ed.doc.blocks[1].text == "Fix the header" && ed.doc.blocks[1].id == was && ed.doc.blocks[1].chat == link)
+	testing.expect(t, ed.active_block_idx == 1 && ed.active_field.cursor == 0 && field_str(&ed.active_field) == "Fix the header")
+	// In the middle, the first half keeps it as before.
+	open(&ed, link, 3)
+	_, _ = note_editor_handle_event(&ed, nt_key(.Enter), vp, 1)
+	testing.expect(t, ed.doc.blocks[0].text == "Fix" && ed.doc.blocks[0].chat == link && ed.doc.blocks[1].chat.n == 0 && ed.active_block_idx == 1)
+
+	// Several lines pasted at the end, in the middle and before the words.
+	for at in ([3]int{14, 3, 0}) {
+		open(&ed, link, at)
+		testing.expect(t, note_paste_multiline_into_block(&ed, "- [ ] one\n- [ ] two", 1))
+		n, i := 0, -1
+		for &b, k in ed.doc.blocks do if b.chat.n > 0 {
+			n += 1
+			i = k
+		}
+		if !testing.expectf(t, n == 1 && ed.doc.blocks[i].id == was, "cursor %d: %d linked", at, n) do continue
+		testing.expect(t, strings.contains(ed.doc.blocks[i].text, at == 0 ? "Fix the header" : "Fix"))
+		testing.expect(t, note_editor_undo(&ed, false, 2) && len(ed.doc.blocks) == 2 && ed.doc.blocks[0].chat == link && ed.doc.blocks[0].id == was)
+		testing.expect(t, note_editor_undo(&ed, true, 3) && ed.doc.blocks[i].chat == link)
+	}
+
+	// ⌘⏎ with nothing to ask leaves the list.
+	for checked in ([2]bool{false, true}) {
+		open(&ed, {}, 0)
+		if checked do ed.doc.blocks[0].checked = true
+		else do note_set_field_text(&ed.active_field, "", true)
+		_, _ = note_editor_handle_event(&ed, nt_key(.Enter, MOD_CMD), vp, 1)
+		testing.expect(t, !g_note_chat.open && len(ed.doc.blocks) == 3 && ed.doc.blocks[1].kind == .Paragraph && ed.active_block_idx == 1)
+	}
+}
+
+// Deleted here, then someone else writes to the note: ⌘Z still brings the to-do back with its chat.
+@(test)
+test_note_chat_undo_after_other_writer :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	ed: Note_Editor_State
+	defer nt_free(&ed)
+	link := note_chat_link("t-1-caaaa")
+	for taken in ([2]bool{false, true}) {
+		nt_free(&ed)
+		nt_editor(&ed, []Note_Block_Kind{.Todo_Item, .Todo_Item, .Paragraph}, []string{"Fix the header", "Next", "x"})
+		note_replace_str(&ed.doc.id, taken ? "undo-link-b" : "undo-link-a")
+		defer _ = note_doc_delete_file(taken ? "undo-link-b" : "undo-link-a")
+		_ = note_doc_delete_file(ed.doc.id)
+		ed.doc.disk_hash = 0
+		ed.doc.blocks[0].chat = link
+		if !testing.expect(t, note_doc_save(&ed.doc)) do return
+		note_base_set(&ed)
+		note_bsel_set(&ed, 0, 0)
+		testing.expect(t, note_bsel_delete(&ed, 1) && len(ed.doc.blocks) == 2)
+		other: Note_Doc
+		defer note_doc_destroy(&other)
+		if !testing.expect(t, note_doc_load(ed.doc.id, &other)) do return
+		note_replace_str(&other.blocks[2].text, "x, from an agent")
+		if taken {
+			other.blocks[0].chat = {}
+			other.blocks[1].chat = link
+		}
+		testing.expect(t, note_doc_save(&other))
+		ed.disk_stamp = 1 // whatever the clock says, the file is newer
+		testing.expect(t, note_take_disk(&ed) && len(ed.doc.blocks) == 2 && ed.doc.blocks[1].text == "x, from an agent")
+		testing.expect(t, note_editor_undo(&ed, false, 2) && ed.doc.blocks[0].text == "Fix the header")
+		testing.expect(t, ed.doc.blocks[0].chat == (taken ? Note_Chat_Link{} : link))
 	}
 }

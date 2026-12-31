@@ -168,6 +168,7 @@ Journal_User_Rec :: struct {
 	turn:               bool, // written by the daemon as it starts the turn (assistant jid = jid + ".a")
 	ts:                 i64,
 	from:               string, // not the person's: a reply from this session, posted in the chat (group_chat.odin)
+	from_note:          bool, // Store_Message.from_note
 }
 
 @(private = "file")
@@ -187,6 +188,7 @@ journal_user_line :: proc(r: Journal_User_Rec, allocator := context.temp_allocat
 	jw_kv(&sb, "j", r.jid, true)
 	fmt.sbprintf(&sb, ",\"ts\":%d,\"gi\":%d", r.ts, r.group_idx)
 	if r.turn do strings.write_string(&sb, ",\"turn\":true")
+	if r.from_note do strings.write_string(&sb, ",\"note\":true")
 	jw_kv(&sb, "m", r.model)
 	jw_kv(&sb, "g", r.group_path)
 	jw_kv(&sb, "cwd", r.cwd)
@@ -271,7 +273,7 @@ journal_gui_fd :: proc(c: ^Daemon_Client) -> i32 {
 }
 
 // Called by daemon_client_send_prompt and send_instant before the prompt leaves the app.
-journal_gui_record_send :: proc(c: ^Daemon_Client, jid, thread_id: string, group_idx: int, model_id, prompt, cwd: string, attachments: []string, remote: Remote_Chat_Target) -> bool {
+journal_gui_record_send :: proc(c: ^Daemon_Client, jid, thread_id: string, group_idx: int, model_id, prompt, cwd: string, attachments: []string, remote: Remote_Chat_Target, from_note := false) -> bool {
 	when ODIN_TEST do if len(g_journal_test_gui_dir) == 0 do return false
 	_ = journal_gui_fd(c)
 	if len(g_journal_gui.dir) == 0 || len(jid) == 0 do return false
@@ -284,7 +286,7 @@ journal_gui_record_send :: proc(c: ^Daemon_Client, jid, thread_id: string, group
 	line := journal_user_line({
 		tid = thread_id, jid = jid, text = prompt, model = model_id, attachments = attachments,
 		att_refs = att_refs_for(prompt, len(attachments)), group_path = gpath, group_idx = group_idx, cwd = cwd, parent = parent,
-		host = remote.host, rcwd = remote.remote_cwd, origin = remote.origin, ts = diri_now_unix(),
+		host = remote.host, rcwd = remote.remote_cwd, origin = remote.origin, ts = diri_now_unix(), from_note = from_note,
 	})
 	// write(2) now (survives any crash of either process); fsync off the main thread.
 	if append_or_keep(&g_journal_gui.fd, g_journal_gui.dir, JOURNAL_THREADS_FILE, line, .None, &g_journal_gui.stats) {
@@ -296,6 +298,15 @@ journal_gui_record_send :: proc(c: ^Daemon_Client, jid, thread_id: string, group
 		return true
 	}
 	return false
+}
+
+// A chat the daemon never had, closed: its message is in the journal, and would bring it back at the
+// daemon's next start. History keeps it.
+journal_gui_record_closed :: proc(c: ^Daemon_Client, tid: string) {
+	when ODIN_TEST do if len(g_journal_test_gui_dir) == 0 do return
+	_ = journal_gui_fd(c)
+	if len(g_journal_gui.dir) == 0 || len(tid) == 0 do return
+	_ = append_or_keep(&g_journal_gui.fd, g_journal_gui.dir, JOURNAL_THREADS_FILE, journal_simple_line("x", tid), .None, &g_journal_gui.stats)
 }
 
 @(private = "file")
@@ -454,7 +465,7 @@ journal_daemon_turn_begin :: proc(d: ^Daemon, th: ^Store_Thread, user_idx, asst_
 		tid = th.id, jid = jid, text = um.text, model = th.model_id, attachments = um.attachments[:],
 		att_refs = um.att_refs, group_path = gpath, group_idx = th.group_idx, cwd = th.cwd, parent = th.parent_id,
 		host = th.host, rcwd = th.remote_cwd, origin = th.origin, turn = true, ts = diri_now_unix(),
-		from = um.from_user ? "" : um.mention.child_thread_id,
+		from = um.from_user ? "" : um.mention.child_thread_id, from_note = um.from_note,
 	})
 	if jd_threads(&d.journal, line, .Fsync) && asst_idx >= 0 && asst_idx < len(th.messages) {
 		am := &th.messages[asst_idx]
@@ -850,6 +861,7 @@ Jr_Msg :: struct {
 	metas:       [dynamic]Step_Meta, // the steps' kinds, may be shorter
 	atts:        []string,
 	att_refs:    int,
+	from_note:   bool,
 	model:       string,
 	ts:          i64,
 	queued_recs: int, // `u` records without a turn: the app's at Enter, the daemon's when it queued it
@@ -1005,6 +1017,7 @@ jr_apply_record :: proc(jr: ^Journal_Replay, obj: json.Object, newer := false) {
 			m.atts = make([]string, len(av), jr.alloc)
 			for a, i in av do m.atts[i] = strings.clone(json_val_str(a), jr.alloc)
 		}
+		if json_obj_bool(obj, "note", false) do m.from_note = true
 		if !turn {
 			m.queued_recs += 1
 			m.queued_ts = max(m.queued_ts, ts)
@@ -1216,6 +1229,7 @@ jr_store_msg :: proc(m: ^Jr_Msg) -> Store_Message {
 	for x in m.metas do append(&sm.step_meta, x)
 	for a in m.atts do append(&sm.attachments, strings.clone(a))
 	sm.att_refs = m.att_refs
+	sm.from_note = m.from_note
 	if len(m.from) > 0 {
 		sm.mention = Message_Mention_Info{is_cross_agent = true, child_thread_id = strings.clone(m.from)}
 	}

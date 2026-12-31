@@ -512,7 +512,7 @@ note_doc_delete_file :: proc(id: string, dir := "") -> bool {
 	path, ok := note_file_path(id, dir, context.temp_allocator)
 	if !ok do return false
 	fd := note_lock(path)
-	if fd < 0 do return false
+	if fd == NOTE_LOCK_HELD do return false
 	defer diri_lock_file_release(fd)
 	save_note_drop(path)
 	if !os.exists(path) do return false
@@ -873,13 +873,120 @@ note_md_parse_callout_prefix :: proc(body: string) -> (icon: string, text: strin
 	return "", body, false
 }
 
+// A whole new text for a note that may be open on the Mac. What is still the same block keeps its
+// id, so the merge there (notes_merge.odin) can tell what changed, and keeps its chat.
+note_doc_replace_markdown :: proc(doc: ^Note_Doc, md: string) {
+	if doc == nil do return
+	old := doc.blocks
+	doc.blocks = {}
+	note_doc_from_markdown(doc, md)
+	note_keep_blocks(old[:], doc.blocks[:])
+	for &b in old do note_block_destroy(&b)
+	delete(old)
+}
+
+@(private = "file")
+NOTE_KEEP_CELLS :: 1 << 20 // past this many pairs only the unchanged ends and unique lines are matched
+
+@(private = "file")
+note_keep_blocks :: proc(old, new: []Note_Block) {
+	same :: proc(a, b: ^Note_Block) -> bool {return a.kind == b.kind && a.text == b.text}
+	from := make([]int, len(new), context.temp_allocator) // where in `old` each came from
+	used := make([]bool, len(old), context.temp_allocator)
+	slice.fill(from, -1)
+	pair :: proc(from: []int, used: []bool, o, n: int) {from[n], used[o] = o, true}
+
+	lo, ho, hn := 0, len(old), len(new)
+	for lo < ho && lo < hn && same(&old[lo], &new[lo]) {
+		pair(from, used, lo, lo)
+		lo += 1
+	}
+	for ho > lo && hn > lo && same(&old[ho - 1], &new[hn - 1]) {
+		ho -= 1
+		hn -= 1
+		pair(from, used, ho, hn)
+	}
+	// Longest run of unchanged blocks between the ends.
+	if h, w := ho - lo, hn - lo; h > 0 && w > 0 && h * w <= NOTE_KEEP_CELLS {
+		best := make([]i32, (h + 1) * (w + 1), context.temp_allocator)
+		for i := h - 1; i >= 0; i -= 1 do for j := w - 1; j >= 0; j -= 1 {
+			best[i * (w + 1) + j] = same(&old[lo + i], &new[lo + j]) ? best[(i + 1) * (w + 1) + j + 1] + 1 : max(best[(i + 1) * (w + 1) + j], best[i * (w + 1) + j + 1])
+		}
+		for i, j := 0, 0; i < h && j < w; {
+			if same(&old[lo + i], &new[lo + j]) {
+				pair(from, used, lo + i, lo + j)
+				i += 1
+				j += 1
+			} else if best[(i + 1) * (w + 1) + j] >= best[i * (w + 1) + j + 1] {
+				i += 1
+			} else {
+				j += 1
+			}
+		}
+	}
+	// Moved: the same words elsewhere, once on each side.
+	key :: proc(b: ^Note_Block) -> string {return fmt.tprintf("%d %s", int(b.kind), b.text)}
+	at, olds, news := make(map[string]int, context.temp_allocator), make(map[string]int, context.temp_allocator), make(map[string]int, context.temp_allocator)
+	for &b, i in old do if !used[i] {
+		k := key(&b)
+		at[k] = i
+		olds[k] += 1
+	}
+	for &b, j in new do if from[j] < 0 do news[key(&b)] += 1
+	for &b, j in new do if from[j] < 0 && len(b.text) > 0 {
+		k := key(&b)
+		if olds[k] == 1 && news[k] == 1 do pair(from, used, at[k], j)
+	}
+	// Edited: between the same two neighbours, one for one.
+	for j := 0; j < len(new); {
+		if from[j] >= 0 {
+			j += 1
+			continue
+		}
+		end := j
+		for end < len(new) && from[end] < 0 do end += 1
+		o := j > 0 ? from[j - 1] + 1 : 0
+		stop := end < len(new) ? from[end] : len(old)
+		if stop - o == end - j {
+			whole := true
+			for k in 0 ..< end - j do if used[o + k] || old[o + k].kind != new[j + k].kind do whole = false
+			if whole do for k in 0 ..< end - j do pair(from, used, o + k, j + k)
+		}
+		j = end
+	}
+
+	count :: proc(blocks: []Note_Block, b: ^Note_Block) -> (n: int) {
+		for &x in blocks do if same(&x, b) do n += 1
+		return
+	}
+	for &b, j in new do if from[j] >= 0 {
+		a := &old[from[j]]
+		note_replace_str(&b.id, a.id)
+		if a.chat.n == 0 || b.kind != .Todo_Item do continue
+		// A chat goes only where there is no doubt: not to one of several twins when their number
+		// changed, and not to other words that took the line.
+		if same(a, &b) ? count(old, a) == count(new, a) : note_text_edited(a.text, b.text) do b.chat = a.chat
+	}
+}
+
+// Whether `b` is `a` with something changed in it, rather than another text: what they start and end
+// with alike is at least half of the longer one.
+@(private = "file")
+note_text_edited :: proc(a, b: string) -> bool {
+	n := min(len(a), len(b))
+	head, tail := 0, 0
+	for head < n && a[head] == b[head] do head += 1
+	for tail < n - head && a[len(a) - 1 - tail] == b[len(b) - 1 - tail] do tail += 1
+	return (head + tail) * 2 >= max(len(a), len(b))
+}
+
 note_doc_from_markdown :: proc(doc: ^Note_Doc, md: string) {
 	if doc == nil do return
 	for &b in doc.blocks {
 		note_block_destroy(&b)
 	}
 	clear(&doc.blocks)
-	// A full replacement has no block identity in common with the old Markdown.
+	// Never an id the note had before: note_doc_replace_markdown gives those back where they belong.
 	doc.next_block_seq = max(1, doc.next_block_seq)
 
 	if len(md) == 0 do return

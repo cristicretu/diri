@@ -71,7 +71,7 @@ Hover over an unchecked to-do and choose **Ask agent**, or place the cursor in i
 
 Click the chat beside the to-do to open it again, even after closing the chat or restarting Diri. The status describes the chat. You decide when to tick the box. If delivery is unconfirmed, check history before starting another chat. To remove the link, hold <kbd>Option</kbd> (<kbd>Alt</kbd> on Linux and Windows) while clicking it and confirm **Unlink chat**. This leaves the chat running if it was active.
 
-Moving or editing a to-do keeps its link. Copies start without one. Replacing the whole note, including saving it from the phone, can remove links. Older Diri versions can also drop links when saving. The chats stay in history.
+Moving or editing a to-do keeps its link. Copies start without one. When an agent rewrites the note or you save it from the phone, to-dos that are still there keep their links. A to-do loses its link if its text is replaced, or if it has the same text as another one and their number changed. Older Diri versions can also drop links when saving. The chats stay in history.
 
 The preview controls what you send in this message. The agent can still use the tools and files allowed by its permissions.
 

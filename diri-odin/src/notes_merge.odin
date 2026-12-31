@@ -69,10 +69,12 @@ note_take_disk :: proc(ed: ^Note_Editor_State) -> bool {
 			a.blk.id = strings.clone(to)
 		}
 		// Undo can restore text and position, but must never undo a later handoff.
-		if i := note_find_block(&ed.doc, a.blk.id); i >= 0 && a.blk.kind == .Todo_Item {
-			a.blk.chat = ed.doc.blocks[i].chat
-		} else {
+		if a.blk.kind != .Todo_Item {
 			a.blk.chat = {}
+		} else if i := note_find_block(&ed.doc, a.blk.id); i >= 0 {
+			a.blk.chat = ed.doc.blocks[i].chat
+		} else if a.blk.chat.n > 0 { // deleted: it comes back with its chat, unless that is another's now
+			for &b in ed.doc.blocks do if b.chat == a.blk.chat do a.blk.chat = {}
 		}
 		if to, ok := renamed[a.prev_id]; ok {
 			delete(a.prev_id)

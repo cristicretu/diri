@@ -275,7 +275,7 @@ send_instant_begin :: proc(c: ^Daemon_Client, group: int, model_id, prompt, cwd:
 	for a in attachments do append(&p.attachments, strings.clone(a))
 	// On disk at Enter, before the session shows or the daemon hears of it (thread_journal.odin).
 	p.jid = journal_new_jid()
-	if !journal_gui_record_send(c, p.jid, p.id, group, model_id, prompt, cwd, attachments, remote) && p.from_note {
+	if !journal_gui_record_send(c, p.jid, p.id, group, model_id, prompt, cwd, attachments, remote, p.from_note) && p.from_note {
 		p.not_sent = true
 		p.phase = .Failed
 	}

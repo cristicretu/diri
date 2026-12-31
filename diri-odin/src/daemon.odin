@@ -767,7 +767,7 @@ build_mention_context_prompt :: proc(
 // the agent is still on an earlier one (live_turns.odin). Returns the reply's index.
 // `prompt_at` >= 0: the turn answers a message already in the chat (a reply from a session this
 // agent asked, group_chat.odin), so no message of the person's is added.
-daemon_append_turn :: proc(d: ^Daemon, th: ^Store_Thread, spec: Model_Spec, prompt, req_cwd: string, attachments: []string, mention: Message_Mention_Info, open: bool, prompt_at := -1) -> int {
+daemon_append_turn :: proc(d: ^Daemon, th: ^Store_Thread, spec: Model_Spec, prompt, req_cwd: string, attachments: []string, mention: Message_Mention_Info, open: bool, prompt_at := -1, from_note := false) -> int {
 	delete(th.model_id)
 	th.model_id = strings.clone(spec.id)
 	chat_effort_pin(th, spec) // chat_effort.odin
@@ -799,6 +799,7 @@ daemon_append_turn :: proc(d: ^Daemon, th: ^Store_Thread, spec: Model_Spec, prom
 			model_id  = strings.clone(spec.id),
 			text      = strings.clone(prompt),
 			mention   = mention,
+			from_note = from_note,
 		}
 		for att in attachments {
 			if len(att) > 0 do append(&user_msg.attachments, strings.clone(att))
@@ -942,7 +943,7 @@ daemon_launch_thread_turn :: proc(
 
 	th.running = true
 	now := diri_now_unix()
-	msg_idx := daemon_append_turn(d, th, spec, prompt, req_cwd, attachments, user_mention, true, prompt_at)
+	msg_idx := daemon_append_turn(d, th, spec, prompt, req_cwd, attachments, user_mention, true, prompt_at, from_note)
 	if bg_swapped {
 		compaction_end(d, th, msg_idx, bg_pre_tokens, bg_post_tokens, false)
 	}

@@ -214,6 +214,7 @@ Store_Message :: struct {
 	quotes_open:        u32, // numbers of its quotes shown whole (composer_quotes.odin)
 	fold:               Fold_Motion, // and on its way there or back
 	asked:              [dynamic]Message_Ask_Answer, // answered agent questions (ask_user.odin)
+	from_note:          bool, // a to-do's text, sent as it was reviewed: no mentions or skills in it, and only in its folder (notes_chat.odin). For the daemon alone
 	jid:                string, // journal id (thread_journal.odin); "" for messages older than the journal
 	codex_turn_id:      string, // native Codex turn id on completed Codex replies (codex_server.odin, thread_branch.odin)
 	// Runtime-only amortized append state for streaming deltas (turns O(N^2) concat into O(N)).
@@ -875,6 +876,7 @@ store_message_write_json :: proc(sb: ^strings.Builder, m: ^Store_Message) {
 		strings.write_byte(sb, ']')
 	}
 	if m.att_refs > 0 do fmt.sbprintf(sb, ",\"att_refs\":%d", m.att_refs)
+	if m.from_note do strings.write_string(sb, ",\"from_note\":true")
 	if m.started_at > 0 {
 		fmt.sbprintf(sb, ",\"started_at\":%d", m.started_at)
 	}
@@ -1369,6 +1371,7 @@ store_message_from_json :: proc(mobj: json.Object) -> Store_Message {
 		started_at  = json_obj_i64(mobj, "started_at", 0),
 		worked_secs = json_obj_int(mobj, "worked_secs", 0),
 		att_refs      = json_obj_int(mobj, "att_refs", 0),
+		from_note     = json_obj_bool(mobj, "from_note", false),
 		jid           = strings.clone(json_obj_str(mobj, "jid", "")),
 		codex_turn_id = strings.clone(json_obj_str(mobj, "codex_turn_id", "")),
 	}
@@ -2298,6 +2301,7 @@ sjp_parse_message :: proc(p: ^Store_Json_Parser, msg: ^Store_Message) -> bool {
 		case "started_at":  msg.started_at, vok = sjp_val_i64(p, 0)
 		case "worked_secs": msg.worked_secs, vok = sjp_val_int(p, 0)
 		case "att_refs":    msg.att_refs, vok = sjp_val_int(p, 0)
+		case "from_note":   msg.from_note, vok = sjp_val_bool(p, false)
 		case "steps":
 			sjp_ws(p)
 			if p.pos >= len(p.data) do return false

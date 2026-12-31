@@ -1990,7 +1990,7 @@ mcp_tool_notes_replace :: proc(srv: ^Mcp_Server, args: json.Object, allocator: m
 			doc.title = strings.clone(strings.trim_space(ts))
 		}
 	}
-	note_doc_from_markdown(&doc, md)
+	note_doc_replace_markdown(&doc, md)
 	delete(doc.last_editor)
 	doc.last_editor = strings.clone(mcp_notes_resolve_editor_label(srv))
 	if err := mcp_notes_save(&doc, dir); len(err) > 0 do return strings.clone(err, allocator), true

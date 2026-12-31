@@ -133,8 +133,7 @@ save_note :: proc(path, body: string, expected: Maybe(u64) = nil, wait := false)
 	// Lock a stable sibling: removing it after unlock can split the lock
 	// between processes that opened the old and new inode.
 	fd := note_lock(path, wait)
-	if fd == -1 do return .Busy
-	if fd < 0 do return .Failed
+	if fd == NOTE_LOCK_HELD do return .Busy
 	defer diri_lock_file_release(fd)
 	sync.mutex_guard(&g_mu)
 	if h, check := expected.?; check {
@@ -142,8 +141,9 @@ save_note :: proc(path, body: string, expected: Maybe(u64) = nil, wait := false)
 			if os.exists(path) do return .Changed
 		} else {
 			data, err := os.read_entire_file_from_path(path, context.temp_allocator)
-			if err != nil do return .Failed
-			if hash.fnv64a(data) != h do return .Changed
+			// Someone took the file away while the note was open: these words are all that is left of it.
+			if err != nil && os.exists(path) do return .Failed
+			if err == nil && hash.fnv64a(data) != h do return .Changed
 		}
 	}
 	if diri_atomic_write_file(strings.clone_to_cstring(path, context.temp_allocator), raw_data(body), i32(len(body))) != 0 do return .Failed
@@ -151,12 +151,16 @@ save_note :: proc(path, body: string, expected: Maybe(u64) = nil, wait := false)
 	return .Saved
 }
 
+NOTE_LOCK_HELD :: i32(-1)
+
+// NOTE_LOCK_HELD = someone else is writing. Any other negative: this folder can't lock files (some
+// network homes), and the hash check in save_note has to do on its own.
 note_lock :: proc(path: string, wait := false) -> i32 {
 	name := strings.clone_to_cstring(fmt.tprintf("%s.lock", path), context.temp_allocator)
 	fd := diri_lock_file_try(name)
 	// Only background writers may wait, never the UI or a caller holding g_mu.
 	if wait do for ms in ([4]i32{2, 4, 8, 16}) {
-		if fd != -1 do break
+		if fd != NOTE_LOCK_HELD do break
 		diri_sleep_ms(ms)
 		fd = diri_lock_file_try(name)
 	}
@@ -189,7 +193,7 @@ kept_note_merge :: proc(k: ^Kept) -> bool {
 	if !k.note do return true
 	context.allocator = runtime.heap_allocator()
 	stamp := note_path_stamp(k.path)
-	if stamp == 0 do return k.note_hash == 0 && k.stamp == 0
+	if stamp == 0 do return !os.exists(k.path) // gone since: written again, as save_note does
 	data, err := os.read_entire_file_from_path(k.path, context.temp_allocator)
 	if err != nil do return false
 	h := hash.fnv64a(data)
@@ -272,9 +276,9 @@ save_kept_retry :: proc(now := false) -> bool {
 			i += 1
 			continue
 		}
-		fd := k.note ? note_lock(k.path) : i32(-1)
+		fd := k.note ? note_lock(k.path) : NOTE_LOCK_HELD
 		defer if fd >= 0 do diri_lock_file_release(fd)
-		if k.note && (fd < 0 || !kept_note_merge(k)) {
+		if k.note && (fd == NOTE_LOCK_HELD || !kept_note_merge(k)) {
 			i += 1
 			continue
 		}

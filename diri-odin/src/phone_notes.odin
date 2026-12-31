@@ -115,12 +115,11 @@ phone_note_write :: proc(r: ^Phone_Request, res: ^Phone_Response, id: string) {
 		return
 	}
 	title, body := phone_note_split(text_lf(string(md)))
-	old := doc.blocks
-	doc.blocks = {}
-	note_doc_from_markdown(&doc, body)
+	old := make([dynamic]Note_Block, 0, len(doc.blocks), context.temp_allocator)
+	for &b in doc.blocks do append(&old, note_block_clone(&b))
+	note_doc_replace_markdown(&doc, body)
 	keep_looks(old[:], doc.blocks[:])
 	for &b in old do note_block_destroy(&b)
-	delete(old)
 	set_str(&doc.title, len(title) > 0 ? title : NOTE_UNTITLED)
 	set_str(&doc.last_editor, "user")
 	switch note_doc_write(&doc, phone_notes_dir(), wait = true) {

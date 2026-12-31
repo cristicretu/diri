@@ -1060,10 +1060,13 @@ note_editor_handle_event :: proc(
 		has_alt := (ev.mods & MOD_ALT) != 0
 		ch := note_key_char_lower(ev)
 
-		if has_cmd && !has_shift && ev.key == .Enter && !ed.editing_title && ed.active_block_idx >= 0 &&
-		   ed.active_block_idx < len(ed.doc.blocks) && ed.doc.blocks[ed.active_block_idx].kind == .Todo_Item {
-			note_chat_open(&g_app, ed, ed.active_block_idx, has_alt)
-			return true, false
+		// An empty or ticked to-do has nothing to ask: ⌘⏎ leaves the list, as in any other block.
+		if has_cmd && !has_shift && ev.key == .Enter && !ed.editing_title && !ed.slash.open {
+			note_commit_active_field(ed)
+			if note_chat_ready(&ed.doc, ed.active_block_idx) {
+				note_chat_open(&g_app, ed, ed.active_block_idx, has_alt)
+				return true, false
+			}
 		}
 
 		// ⌘S: Immediate atomic save
@@ -1288,6 +1291,18 @@ note_editor_handle_event :: proc(
 			if b.kind == .Bulleted_List || b.kind == .Numbered_List || b.kind == .Todo_Item {
 				next_kind = b.kind
 				next_indent = b.indent
+			}
+
+			// At the start of an item the room is made above it: the words keep their block, and with it
+			// their tick and their chat.
+			if len(left) == 0 && len(right) > 0 && next_kind == b.kind && note_is_list_kind(b.kind) {
+				note_commit_active_field(ed)
+				at := ed.active_block_idx
+				_ = note_insert_block(&ed.doc, at, next_kind, indent = next_indent)
+				ed.active_block_idx = at + 1
+				note_focus_block(ed, at + 1, false, 0)
+				note_mark_dirty(ed, elapsed_sec)
+				return true, false
 			}
 
 			note_set_field_text(&ed.active_field, left, true)
