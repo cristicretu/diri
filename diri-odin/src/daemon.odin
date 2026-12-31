@@ -1265,10 +1265,24 @@ daemon_handle_send :: proc(d: ^Daemon, obj: json.Object, client_fd: i32 = -1) {
 	req_cwd := json_obj_str(obj, "cwd", "")
 	new_local_only := json_obj_bool(obj, "new_local_only", false)
 	if new_local_only {
-		// Never queue a second turn or substitute a different project after a roster change.
-		if !thread_id_is_client_proposed(req_tid) || store_find_thread(&d.state, req_tid) >= 0 ||
-		   group_idx < 0 || group_idx >= len(d.state.groups) || d.state.groups[group_idx].path != req_cwd ||
-		   !path_abs(req_cwd) || !os.is_dir(req_cwd) || len(json_obj_str(obj, "host", "")) > 0 {return}
+		// The roster may have moved. Resolve only the exact path that was
+		// approved, never a new occupant of the old group slot.
+		if group_idx < 0 || group_idx >= len(d.state.groups) || d.state.groups[group_idx].path != req_cwd {
+			group_idx = -1
+			for &g, gi in d.state.groups do if g.path == req_cwd {
+				group_idx = gi
+				break
+			}
+		}
+		jid := json_obj_str(obj, "msg_id", "")
+		if !thread_id_is_client_proposed(req_tid) || !journal_jid_ok(jid) do return
+		ti := store_find_thread(&d.state, req_tid)
+		// A duplicate delivery must never queue the prompt or erase the thread.
+		if ti >= 0 && journal_find_msg(&d.state.threads[ti], jid) >= 0 do return
+		if ti >= 0 || group_idx < 0 || !path_abs(req_cwd) || !os.is_dir(req_cwd) || len(json_obj_str(obj, "host", "")) > 0 {
+			daemon_send_line(client_fd, fmt.tprintf("{{\"ev\":\"note_refused\",\"thread_id\":\"%s\",\"msg_id\":\"%s\"}}", req_tid, jid))
+			return
+		}
 	}
 	req_mode := send_mode_parse(strings.to_lower(strings.trim_space(json_obj_str(obj, "mode", "auto")), context.temp_allocator))
 	by := json_obj_str(obj, "sender_session_id", "") // an agent's diri_send_message

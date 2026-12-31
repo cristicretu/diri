@@ -18,7 +18,7 @@ note_chat_row :: proc(app: ^App_State, tid: string) -> (row: Note_Chat_Row) {
 	p := send_instant_find(&app.client, tid)
 	if p != nil && p.phase != .Resolved {
 		status = p.phase == .Failed ? .Unknown : .Pending
-		if p.journal_failed do status = .Failed
+		if p.not_sent do status = .Failed
 		row.logo = model_spec_by_id(p.model_id).logo_id
 		title = clean_provisional_title(p.prompt, context.temp_allocator)
 	} else if !daemon_client_connected(&app.client) {

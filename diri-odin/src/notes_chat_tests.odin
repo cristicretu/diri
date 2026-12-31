@@ -369,7 +369,7 @@ test_note_chat_frames :: proc(t: ^testing.T) {
 	failed := send_instant_begin(c, 0, "claude-opus-5-5", "unsaved", c.state.groups[0].path, nil, .Default, false, note_perm = .Ask)
 	g_journal_test_gui_dir = jdir
 	if pending := send_instant_find(c, failed); pending != nil {
-		testing.expect(t, pending.phase == .Failed && pending.journal_failed)
+		testing.expect(t, pending.phase == .Failed && pending.not_sent)
 		send_instant_retry(c, pending)
 	} else {
 		testing.expect(t, false, "the failed chat stays visible")

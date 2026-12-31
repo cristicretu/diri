@@ -315,6 +315,9 @@ daemon_client_apply_line :: proc(c: ^Daemon_Client, line: string) -> bool {
 		c.dirty_version += 1
 		return true
 
+	case "note_refused":
+		return send_instant_note_refused(c, json_obj_str(obj, "thread_id", ""), json_obj_str(obj, "msg_id", ""))
+
 	case "state":
 		if sv, ok := obj["state"]; ok {
 			if sobj, is_so := sv.(json.Object); is_so {

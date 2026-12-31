@@ -552,7 +552,6 @@ journal_daemon_sids :: proc(d: ^Daemon, th: ^Store_Thread, tt: ^Journal_Turn) {
 	}
 }
 
-@(private = "file")
 journal_find_msg :: proc(th: ^Store_Thread, jid: string) -> int {
 	if len(jid) == 0 do return -1
 	#reverse for &m, i in th.messages do if m.jid == jid do return i

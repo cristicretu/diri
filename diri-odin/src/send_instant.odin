@@ -41,7 +41,7 @@ Provisional_Phase :: enum u8 {
 
 Provisional_Send :: struct {
 	from_note:    bool, // linked before the first send; only its exact ID can confirm it
-	journal_failed: bool,
+	not_sent: bool,
 	id:           string,
 	real_id:      string, // set only when an older daemon minted its own id
 	group:        int,
@@ -126,7 +126,7 @@ si_destroy :: proc(p: ^Provisional_Send) {
 
 @(private = "file")
 si_error :: proc(p: ^Provisional_Send) -> string {
-	if p.from_note do return note_chat_words(p.journal_failed ? .Not_Sent : .Unconfirmed)
+	if p.from_note do return note_chat_words(p.not_sent ? .Not_Sent : .Unconfirmed)
 	if !p.wt_failed do return tr(g_app.locale, .Send_Not_Started)
 	if len(p.wt_why) == 0 do return tr(g_app.locale, .Send_No_Worktree)
 	return fmt.tprintf("%s\n%s", tr(g_app.locale, .Send_No_Worktree), p.wt_why)
@@ -210,6 +210,15 @@ si_set_failed :: proc(c: ^Daemon_Client, p: ^Provisional_Send) {
 	c.roster_version += 1
 }
 
+// Explicit refusal, unlike a timeout, confirms this request never ran.
+send_instant_note_refused :: proc(c: ^Daemon_Client, tid, jid: string) -> bool {
+	p := send_instant_find(c, tid)
+	if p == nil || !p.from_note || p.jid != jid || p.phase == .Resolved || p.not_sent do return false
+	p.not_sent = true
+	si_set_failed(c, p)
+	return true
+}
+
 @(private = "file")
 si_dispatch :: proc(c: ^Daemon_Client, p: ^Provisional_Send) {
 	if p.wt_failed { // goes out from send_instant_ready
@@ -267,7 +276,7 @@ send_instant_begin :: proc(c: ^Daemon_Client, group: int, model_id, prompt, cwd:
 	// On disk at Enter, before the session shows or the daemon hears of it (thread_journal.odin).
 	p.jid = journal_new_jid()
 	if !journal_gui_record_send(c, p.jid, p.id, group, model_id, prompt, cwd, attachments, remote) && p.from_note {
-		p.journal_failed = true
+		p.not_sent = true
 		p.phase = .Failed
 	}
 	append(&c.provisional, p)
@@ -278,7 +287,7 @@ send_instant_begin :: proc(c: ^Daemon_Client, group: int, model_id, prompt, cwd:
 	c.roster_version += 1
 	usage_turn_start(pp.id) // analytics_usage.odin
 	analytics_record_chat(model_id) // here, not at the send: that one already has an id (analytics.odin)
-	if pp.journal_failed do usage_turn_not_sent(pp.id)
+	if pp.not_sent do usage_turn_not_sent(pp.id)
 	else if !defer_send do si_dispatch(c, pp)
 	return pp.id
 }

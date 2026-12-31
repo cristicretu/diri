@@ -45,7 +45,7 @@ NOTE_CHAT_STRINGS := [Note_Chat_Str][Locale]string{
 	.Bad_Agent = {.EN = "Choose an available agent and model.", .ES = "Elige un agente y modelo disponibles.", .ZH = "请选择可用的智能体和模型。", .JA = "利用可能なエージェントとモデルを選択してください。", .KO = "사용 가능한 에이전트와 모델을 선택하세요."},
 	.Unavailable = {.EN = "Chat unavailable. Try again later.", .ES = "Chat no disponible. Inténtalo más tarde.", .ZH = "聊天暂不可用，请稍后重试。", .JA = "後でもう一度お試しください。", .KO = "잠시 후 다시 시도하세요."},
 	.Unconfirmed = {.EN = "Delivery unconfirmed. Check chat history before sending again.", .ES = "Envío sin confirmar. Revisa el historial antes de reenviar.", .ZH = "尚未确认送达，再次发送前请核对聊天记录。", .JA = "送信未確認。再送前に履歴を確認してください。", .KO = "전송 미확인. 다시 보내기 전에 기록을 확인하세요."},
-	.Not_Sent = {.EN = "Couldn’t save the message. Nothing was sent.", .ES = "No se guardó ni envió el mensaje.", .ZH = "未能保存消息，未发送。", .JA = "保存できず送信されませんでした。", .KO = "저장에 실패하여 전송되지 않았습니다."},
+	.Not_Sent = {.EN = "Chat couldn’t start. Nothing was sent to the agent.", .ES = "No se inició el chat ni se envió nada al agente.", .ZH = "聊天未启动，没有向智能体发送消息。", .JA = "チャットを開始できず、エージェントに送信されませんでした。", .KO = "채팅을 시작하지 못해 에이전트에게 전송되지 않았습니다."},
 	.Unlink = {.EN = "Unlink chat", .ES = "Desvincular", .ZH = "解除关联", .JA = "リンクを解除", .KO = "연결 해제"},
 	.Warning = {.EN = "The chat may still be running. Unlinking leaves it in history.", .ES = "El chat puede seguir activo. Se conservará en el historial.", .ZH = "聊天可能仍在运行，解除关联后仍保留聊天记录。", .JA = "実行中の可能性があります。チャット履歴は残ります。", .KO = "채팅이 계속 실행 중일 수 있습니다. 기록은 유지됩니다."},
 	.Open = {.EN = "Open chat", .ES = "Abrir chat", .ZH = "打开聊天", .JA = "チャットを開く", .KO = "채팅 열기"},

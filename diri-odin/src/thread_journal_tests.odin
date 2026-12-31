@@ -1239,6 +1239,7 @@ test_note_chat_journal_restart :: proc(t: ^testing.T) {
 	d: Daemon
 	jt_daemon(&d, dir, false)
 	journal_daemon_boot(&d, jdir)
+	append(&d.state.groups, Store_Group{name = strings.clone("other"), path = strings.clone("/different")})
 	append(&d.state.groups, Store_Group{name = strings.clone("store"), path = strings.clone(dir)})
 	doc: Note_Doc
 	defer note_doc_destroy(&doc)
@@ -1257,7 +1258,7 @@ test_note_chat_journal_restart :: proc(t: ^testing.T) {
 	daemon_handle_client_line(&d, -1, strings.to_string(wire))
 	testing.expect_value(t, len(d.jobs), 1)
 	if th := jt_thread(&d, tid); th != nil {
-		testing.expect(t, len(th.queued) == 0 && th.perm_mode == .Ask && th.cwd == dir)
+		testing.expect(t, len(th.queued) == 0 && th.perm_mode == .Ask && th.cwd == dir && th.group_idx == 1)
 	}
 	testing.expect(t, jt_pump_until_journaled(&d, jdir, "First half"))
 	turn_resume_daemon_destroy(&d.turn_resume)
@@ -1272,4 +1273,56 @@ test_note_chat_journal_restart :: proc(t: ^testing.T) {
 	if !testing.expect(t, th != nil && len(th.messages) == 2) do return
 	testing.expect(t, th.id == tid && !doc.blocks[3].checked && !th.running && len(n.jobs) == 0)
 	testing.expect(t, strings.contains(th.messages[0].text, "768px") && !strings.contains(th.messages[0].text, "375px"))
+}
+
+// The GUI journals before the daemon sees a send. If the project disappeared,
+// both reopen and startup must recover the message as interrupted, never run it.
+@(test)
+test_note_chat_refused_replay :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	dir := jt_dir("note-refused")
+	defer os.remove_all(dir)
+	jdir := fmt.tprintf("%s/journal", dir)
+	d: Daemon
+	jt_daemon(&d, dir, false)
+	journal_daemon_boot(&d, jdir)
+	defer jt_crash(&d)
+	c: Daemon_Client
+	daemon_client_init(&c, "", "", "")
+	defer daemon_client_destroy(&c)
+	peer := ac_connect(&c)
+	if !testing.expect(t, peer >= 0) do return
+	defer ac_disconnect(&c, peer)
+	g_journal_test_gui_dir = jdir
+	defer {
+		journal_close(&g_journal_gui.fd)
+		delete(g_journal_gui.dir)
+		g_journal_gui.dir = ""
+		g_journal_test_gui_dir = ""
+	}
+	append(&c.state.groups, Store_Group{name = strings.clone("gone"), path = strings.clone(dir)})
+	for reopen in ([2]bool{true, false}) {
+		tid := strings.clone(send_instant_begin(&c, 0, "claude-opus-5-5", "Layout", dir, nil, .Default, false, note_perm = .Ask), context.temp_allocator)
+		line := strings.trim_space(ac_drain(peer))
+		if !testing.expect(t, strings.contains(line, "new_local_only")) do return
+		daemon_handle_client_line(&d, peer, line)
+		testing.expect(t, len(d.jobs) == 0 && jt_thread(&d, tid) == nil)
+		testing.expect(t, !send_instant_note_refused(&c, tid, "wrong-id"))
+		_ = daemon_client_poll(&c)
+		p := send_instant_find(&c, tid)
+		testing.expect(t, p != nil && p.phase == .Failed && p.not_sent)
+		send_instant_forget(&c, tid)
+		if reopen {
+			journal_daemon_reopen(&d, tid)
+			th := jt_thread(&d, tid)
+			testing.expect(t, th != nil && !th.running && th.last_error == JOURNAL_INTERRUPTED)
+		} else {
+			n: Daemon
+			jt_daemon(&n, dir)
+			journal_daemon_boot(&n, jdir)
+			defer jt_crash(&n)
+			th := jt_thread(&n, tid)
+			testing.expect(t, th != nil && !th.running && th.last_error == JOURNAL_INTERRUPTED && len(n.jobs) == 0)
+		}
+	}
 }
