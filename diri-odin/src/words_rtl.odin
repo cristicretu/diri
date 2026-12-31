@@ -975,7 +975,7 @@ words_layout_or_draw_spans_bidi :: proc(
 		in_heading := typeset && size_pt > ts_cap + 2.0
 		fpt := is_code ? (typeset ? (in_heading ? math.round(size_pt * 0.875) : ts_cap) : max(11.0, size_pt - 1.0)) : size_pt
 		link_url := sp.url
-		if !is_link && is_code && wi != nil {
+		if !is_link && is_code && (wi != nil || g_words_rest) {
 			if u := file_ref_url(sp.text, true); len(u) > 0 {
 				is_link = true
 				link_url = u

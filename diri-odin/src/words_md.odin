@@ -94,6 +94,7 @@ Words_Block :: struct {
 // ── Frame-Persistent Zero-Heap Interaction & Text Selection Buffers ──────────
 
 WORDS_MAX_LINKS :: 128
+g_words_rest: bool // drawing a split's chat without the focus: file names look like links there too, and are not clicked
 WORDS_MAX_COPY  :: 32
 WORDS_MAX_RUNS  :: 2048
 WORDS_MAX_SEGS  :: 256
@@ -2790,7 +2791,7 @@ words_layout_or_draw_spans :: proc(
 		link_url := sp.url
 		// `src/app.ts:42` in inline code opens the file (file_links.odin). Only where clicks are
 		// recorded (the chat), so other text never looks like a link it is not.
-		if !is_link && is_code && wi != nil {
+		if !is_link && is_code && (wi != nil || g_words_rest) {
 			if u := file_ref_url(sp.text, true); len(u) > 0 {
 				is_link = true
 				link_url = u
@@ -3056,7 +3057,7 @@ words_layout_or_draw_spans :: proc(
 						tok_link, tok_url, tok_col = true, tok[a:b], theme_tok(th, .Link)
 					}
 				}
-				if !tok_link && !is_ws && wi != nil && !is_code && !is_cmd && len(tok) > 3 {
+				if !tok_link && !is_ws && (wi != nil || g_words_rest) && !is_code && !is_cmd && len(tok) > 3 {
 					if u := file_ref_url(tok, false); len(u) > 0 {
 						tok_link, tok_url = true, u
 						tok_col = typeset ? th.text : theme_tok(th, .Link)

@@ -4880,6 +4880,7 @@ app_frame :: proc "c" (
 	active_is_diff := !is_home && row_kind(&g_app.agents[g_app.active_agent]) == .Diff
 	active_is_plugin := !is_home && row_kind(&g_app.agents[g_app.active_agent]) == .Plugin
 	ws_prefetch_tick(is_home)
+	split_rest_ws_tick(&g_app) // split_rest.odin
 	diff_prefetch_tick(&g_app, is_home)
 	prt_tick(&g_app, is_home)
 	if pr_approve_tick(&g_pr_approve, g_app.elapsed_sec) do diri_os_request_render()
@@ -7348,6 +7349,11 @@ app_frame :: proc "c" (
 	cur_model = model_current(&g_app)
 	active_live = (!is_home && !active_no_composer) ? app_active_store_thread(&g_app) : nil
 	comp = thread_composer(&g_app, active_live, cur_model)
+	if g_app.active_agent != pre_ev_agent && (active_live != nil || active_is_term) { // the branch is this session's from its first frame
+		_, _ = ws_inspect_show(prt_thread_location(&g_app))
+		prt_apply_active(&g_app)
+		split_rest_ws_tick(&g_app) // split_rest.odin: and the pane it came from keeps its own
+	}
 	ws_btn_r, corner_r = toolbar_layout(&g_app, chat_sheet, width, sb_toggle_r, hdr_cy, -1)
 	g_app.split_vis.corner_r = {}
 	if active_si < 0 do g_app.split_vis.sheet = sheet // where a session brought in would make its split
@@ -7371,7 +7377,7 @@ app_frame :: proc "c" (
 		f_col_x, f_col_w := split_body_x(&g_app.split_vis, sp.focused) + f_inset, g_app.split_vis.pane_body_w[sp.focused] - f_inset
 		f_is_chat := sp.panes[sp.focused] >= 0 && sp.panes[sp.focused] < g_app.agent_count && row_kind(&g_app.agents[sp.panes[sp.focused]]) == .Chat
 		anim |= cgo_frame(&g_app, (is_home || active_no_composer || !f_is_chat) ? nil : active_live, true, f_col_x, f_col_w, dt) // composer_go.odin: the focused pane's lines
-		notice_pad := gemini_banner(active_live, comp_r, 0, g_app.locale).pad + msg_edit_pad(active_live)
+		notice_pad := gemini_banner(active_live, comp_r, 0, g_app.locale).pad + msg_edit_pad(active_live) + composer_cards_pad(&g_app, active_live, comp_r.w)
 		g_app.split_vis.pane_vp_rects[sp.focused].h = max(0, g_app.split_vis.pane_vp_rects[sp.focused].h - notice_pad)
 		chat_vp = g_app.split_vis.pane_vp_rects[sp.focused]
 		pr := g_app.split_vis.pane_rects[sp.focused]
@@ -7701,6 +7707,7 @@ app_frame :: proc "c" (
 			vis := &g_app.split_vis
 			split_draw_ground(&dl, vis, sheet_drawn_rect(sheet, width, height), &th) // split_motion.odin
 			chat_stream_frame_begin(&g_app) // chat_stream.odin: the hit lists every pane's chat fills
+			composer_cards_gone(&g_app) // the focused chat's are drawn below
 			for k in 0 ..< sp.pane_count {
 				pi := split_draw_order(vis, sp, k)
 				ai := sp.panes[pi]
@@ -7722,6 +7729,7 @@ app_frame :: proc "c" (
 				p_vp := g_app.split_vis.pane_vp_rects[pi]
 				p_comp := g_app.split_vis.pane_comp_rects[pi]
 				is_foc := (pi == sp.focused)
+				sheet_hdr_cy := hdr_cy
 				hdr_cy := pr.y + (hdr_cy - sheet.y) // this pane's header row (top panes share the traffic-light baseline)
 
 				p_is_chat := row_kind(pa) != .Browser && row_kind(pa) != .Phone && row_kind(pa) != .Note && row_kind(pa) != .Diff && row_kind(pa) != .Plugin && row_kind(pa) != .Terminal
@@ -7739,7 +7747,7 @@ app_frame :: proc "c" (
 						ws_open := behavior_is_open(&g_app.beh, ID_WORKSPACE_POPOVER)
 						toolbar_draw_branch(&dl, &g_app, ws_btn_r, !blocked && rect_contains(ws_btn_r, mx, my), ws_open, ws_art_count, &th)
 						bc_right = ws_btn_r.x - 10.0
-					}
+					} else if !is_foc do bc_right = split_rest_branch(&dl, &g_app, sp, pi, sheet, sheet_hdr_cy, bc_right, &th) // split_rest.odin
 					if pr.y <= sheet.y + 0.5 && pr.x + pr.w >= sheet.x + sheet.w - 0.5 do bc_right = update_note_toolbar_room(&g_app, bc_x, bc_right, hdr_cy, row_kind(pa) == .Diff ? 400 : 160) // update_ready.odin
 					if row_kind(pa) == .Diff do bc_right = diff_view_draw_header(&dl, &th, bc_right, pr.y, hdr_h, mx, my, blocked) - 8.0
 					anim |= toolbar_pane_header(&dl, &g_app, pi, ai, bc_x, bc_right, pr.y, hdr_h, is_foc, false, &th, mx, my, blocked, dt)
@@ -7922,7 +7930,7 @@ app_frame :: proc "c" (
 					ws_open := behavior_is_open(&g_app.beh, ID_WORKSPACE_POPOVER)
 					toolbar_draw_branch(&dl, &g_app, ws_btn_r, !blocked && rect_contains(ws_btn_r, mx, my), ws_open, ws_art_count, &th)
 					bc_right = ws_btn_r.x - 10.0
-				}
+				} else if !is_foc do bc_right = split_rest_branch(&dl, &g_app, sp, pi, sheet, sheet_hdr_cy, bc_right, &th) // split_rest.odin
 				if pr.y <= sheet.y + 0.5 && pr.x + pr.w >= sheet.x + sheet.w - 0.5 do bc_right = update_note_toolbar_room(&g_app, bc_x, bc_right, hdr_cy, 160) // update_ready.odin
 				anim |= toolbar_pane_header(&dl, &g_app, pi, ai, bc_x, bc_right, pr.y, hdr_h, is_foc, false, &th, mx, my, blocked, dt)
 
@@ -7937,9 +7945,14 @@ app_frame :: proc "c" (
 					if p_live != nil { // what stands over the box, like the single chat's
 						p_edit := msg_edit_pad(p_live)
 						if p_edit > 0 do msg_edit_draw_notice(&dl, p_comp, p_comp.y, &th, mx, my, blocked) // message_actions.odin
-						gemini_banner_draw(&dl, gemini_banner(p_live, p_comp, p_edit, g_app.locale), &th, mx, my, blocked)
+						anim |= composer_cards_draw(&dl, &g_app, p_live, {p_comp.x, p_comp.y - p_edit, p_comp.w, p_comp.h}, &th, mx, my, blocked, out_ime_rect, dt) // ask_ui.odin
+						gemini_banner_draw(&dl, gemini_banner(p_live, p_comp, p_edit + composer_cards_pad(&g_app, p_live, p_comp.w), g_app.locale), &th, mx, my, blocked)
 					}
 					p_ph := comp.busy ? tr(g_app.locale, .Followup_Placeholder) : tr(g_app.locale, .Reply_Placeholder)
+					p_suggests := !blocked && !comp.stop && prompt_suggestion_visible(&g_app, p_live) // prompt_suggestion.odin
+					if p_suggests do p_ph = ""
+					if aph, ok := ask_ui_placeholder(&g_app); ok do p_ph = aph // ask_ui.odin
+					p_input_r: Rect
 					pc_att_r, pc_mode_r, pc_send_r: Rect
 					p_cgo_r, p_cgo_clip, p_cgo_anim := cgo_box_frame(&g_app, p_comp, dt) // composer_go.odin
 					anim |= p_cgo_anim
@@ -7958,7 +7971,7 @@ app_frame :: proc "c" (
 						p_cgo_old := clip_push(&dl, p_cgo_clip)
 						p_cgo_bg := composer_blur_bg_rgb(&th)
 						draw_rect(&dl, p_cgo_r, Color{p_cgo_bg[0], p_cgo_bg[1], p_cgo_bg[2], 1}, COMPOSER_RADIUS) // solid: it passes over words
-						_, _, _, pc_send_r = draw_ff_input_message(
+						p_input_r, _, _, pc_send_r = draw_ff_input_message(
 							&dl, cgo_whole(p_cgo_r), &g_app.composer_field, cgo_placeholder(&g_app, p_ph), model_trigger_label(cur_model, app_active_store_thread(&g_app)), cur_model.logo_id, comp.stop && !cgo_away(&g_app),
 							!blocked && g_app.beh.focused_id == ID_COMPOSER_INPUT,
 							behavior_is_open(&g_app.beh, ID_MODE_MENU) && !g_mln.side,
@@ -7970,7 +7983,7 @@ app_frame :: proc "c" (
 						)
 						dl.clip = p_cgo_old
 					} else {
-						_, pc_att_r, pc_mode_r, pc_send_r = draw_ff_input_message(
+						p_input_r, pc_att_r, pc_mode_r, pc_send_r = draw_ff_input_message(
 							&dl, p_comp, &g_app.composer_field, p_ph, model_trigger_label(cur_model, app_active_store_thread(&g_app)), cur_model.logo_id, comp.stop && !cgo_has_notes(),
 							!blocked && !mcpx_elicit_holds_focus(&g_app) && g_app.beh.focused_id == ID_COMPOSER_INPUT,
 							behavior_is_open(&g_app.beh, ID_MODE_MENU) && !g_mln.side,
@@ -7981,9 +7994,13 @@ app_frame :: proc "c" (
 							p_blur, model_chip(cur_model, true),
 						)
 					}
+					if p_suggests do prompt_suggestion_draw_over(&dl, p_input_r, p_live.suggestion, &th)
 					tips_composer(&g_app, pc_att_r, pc_mode_r, pc_send_r, comp, blocked)
 					composer_footer_draw(&dl, &g_app, pc_mode_r, p_comp, p_live, false, cur_model.provider, &th, mx, my, blocked) // permissions, schedule, context
 				} else {
+					p_cards, p_cards_anim := split_rest_cards(&dl, &g_app, pi, ai, p_live, p_comp, p_vp.h + vis.pane_rest_pad[pi], &th, dt) // split_rest.odin
+					anim |= p_cards_anim
+					gemini_banner_draw(&dl, gemini_banner(p_live, p_comp, p_cards, g_app.locale), &th, -1e6, -1e6, true)
 					composer_rest_draw(&dl, &g_app, pi, ai, p_live, p_comp, p_blur, &th) // composer_rest.odin
 				}
 			}
@@ -8246,15 +8263,8 @@ app_frame :: proc "c" (
 
 			// Inline Provenance Taint Pending Approval Card docked cleanly above composer!
 			if !is_home && active_live != nil {
-				if draw_composer_approval_card(&dl, comp_r, 0, g_app.client.state.pending_approvals[:], active_live.id, &g_app.events_view, &th, mx, my, blocked, out_ime_rect, dt, g_app.size_tier == .Compact, ask_keys_owner(&g_app) != .Outbound) do anim = true
-				ask_ap_h := composer_approval_card_height(g_app.client.state.pending_approvals[:], active_live.id, g_app.events_view.editing_appr_n > 0, comp_r.w, g_app.size_tier == .Compact)
-				ask_below := (ask_ap_h > 0 ? ask_ap_h + 8.0 : 0.0)
-				tp_q0 := dl.count
-				if draw_ask_card(&dl, &g_app, comp_r, ask_below, &th, mx, my, blocked, dt) do anim = true // ask_ui.odin
-				anim |= phone_hand_card_draw(&dl, active_live.id, g_perm_ui.card_hit.card_r.w > 0 || g_ask_ui.hit.card_r.w > 0, &th, dt) // phone_hand.odin
-				turn_pages_pick(active_live.id) // a split drew every chat's
-				turn_pages_draw_flight(&dl, tp_q0, &th) // turn_pages.odin
-				stack := ask_below + ask_dock_pad(&g_app, comp_r.w)
+				anim |= composer_cards_draw(&dl, &g_app, active_live, comp_r, &th, mx, my, blocked, out_ime_rect, dt) // ask_ui.odin
+				stack := composer_cards_pad(&g_app, active_live, comp_r.w)
 				if active_live.gemini_retrying || len(active_live.last_error) > 0 || active_live.elsewhere {
 					notice_below := stack + (active_si < 0 ? fam_line_pad(&g_app, active_live) : 0)
 					gemini_banner_draw(&dl, gemini_banner(active_live, comp_r, notice_below, g_app.locale), &th, mx, my, blocked)
@@ -8265,10 +8275,7 @@ app_frame :: proc "c" (
 					if todo_dock_draw(&dl, active_live, comp_r, stack + sub_p, &th, g_app.size_tier, mx, my, blocked) do anim = true // agent_events_ui.odin
 				}
 			} else {
-				g_app.events_view.approval_hit = {approval_idx = -1}
-				g_ask_ui.hit = {}
-				g_perm_ui.card_hit = {}
-				ae_ui_reset_hits()
+				composer_cards_gone(&g_app)
 			}
 
 			// Polished InputMessage Composer (`maJBA`) with attachments, Voice Mic/TTS, Model Switcher, Queue/Steer & Stop button
@@ -8323,11 +8330,7 @@ app_frame :: proc "c" (
 					!is_home && composer_blur_enabled(canvas_live_is_small()), model_chip(cur_model, true),
 				)
 			}
-			if show_suggestion {
-				sug_tok := glass_overlay_begin(&dl, 0)
-				prompt_suggestion_draw(&dl, input_r, active_live.suggestion, &th)
-				glass_overlay_end(&dl, sug_tok)
-			}
+			if show_suggestion do prompt_suggestion_draw_over(&dl, input_r, active_live.suggestion, &th)
 			tips_composer(&g_app, c_att_r, drawn_mode_r, c_send_r, comp, blocked)
 			composer_footer_draw(&dl, &g_app, drawn_mode_r, comp_r, active_live, is_home, cur_model.provider, &th, mx, my, blocked) // composer_footer.odin
 			home_send_mark_hi(&dl, is_home && active_si < 0)
@@ -9769,7 +9772,7 @@ bg_ws_inspect_done :: proc "c" (_: rawptr) {
 			pr_artifacts_request_on_open(&g_app.ws_inspect)
 		}
 		if changed do diri_os_request_render()
-	}
+	} else if split_rest_ws_shows(key) do diri_os_request_render() // split_rest.odin
 }
 
 // The focused conversation's id; "" for a terminal, whose folder is all there is to show.
@@ -9778,9 +9781,14 @@ ws_inspect_thread_id :: proc() -> string {
 	return st != nil ? st.id : ""
 }
 
+// What one scan is of: a folder, the PR its thread is known to have, and the thread.
+ws_inspect_key :: proc(cwd, thread_pr: string) -> string {
+	return fmt.tprintf("%s\x00%s\x00%s", strings.trim_right(strings.trim_space(cwd), "/"), thread_pr, ws_inspect_thread_id())
+}
+
 // Puts this thread's values on screen: its last scan, or blanks until one lands. Returns its key.
 ws_inspect_show :: proc(cwd, thread_pr: string) -> (key: string, switched: bool) {
-	key = fmt.tprintf("%s\x00%s\x00%s", strings.trim_right(strings.trim_space(cwd), "/"), thread_pr, ws_inspect_thread_id())
+	key = ws_inspect_key(cwd, thread_pr)
 	if key == string(g_ws_inspect_key[:g_ws_inspect_key_len]) do return key, false
 	ws_set(g_ws_inspect_key[:], &g_ws_inspect_key_len, key)
 	if c := ws_cache_find(key); c != nil {
@@ -9802,13 +9810,19 @@ trigger_bg_ws_inspect :: proc(cwd: string, thread_pr: string = "", force: bool =
 	if g_bg_ws_in_flight do return
 	scanned := g_app.ws_inspect.scanned_at_sec // 0: never
 	if !force && scanned > 0 && (g_app.elapsed_sec - scanned) < (switched ? 30.0 : 15.0) do return
-	clean := strings.trim_right(strings.trim_space(cwd), "/")
-	ws_set(g_bg_ws_key[:], &g_bg_ws_key_len, key)
-	ws_set(g_bg_ws_cwd_buf[:], &g_bg_ws_cwd_len, clean)
-	ws_set(g_bg_ws_pr_buf[:], &g_bg_ws_pr_len, thread_pr)
-	ws_set(g_bg_ws_tid_buf[:], &g_bg_ws_tid_len, ws_inspect_thread_id())
-	g_bg_ws_in_flight = true
 	g_app.ws_inspect.loading = true
+	ws_inspect_start(key)
+}
+
+// Scans in the background what `key` (ws_inspect_key) names. One at a time: not while g_bg_ws_in_flight.
+ws_inspect_start :: proc(key: string) {
+	cwd, _, rest := strings.partition(key, "\x00")
+	pr, _, tid := strings.partition(rest, "\x00")
+	ws_set(g_bg_ws_key[:], &g_bg_ws_key_len, key)
+	ws_set(g_bg_ws_cwd_buf[:], &g_bg_ws_cwd_len, cwd)
+	ws_set(g_bg_ws_pr_buf[:], &g_bg_ws_pr_len, pr)
+	ws_set(g_bg_ws_tid_buf[:], &g_bg_ws_tid_len, tid)
+	g_bg_ws_in_flight = true
 	diri_os_dispatch_async_bg(bg_ws_inspect_work, bg_ws_inspect_done, nil)
 }
 

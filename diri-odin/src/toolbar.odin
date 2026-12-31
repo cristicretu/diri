@@ -8,8 +8,8 @@ import "core:fmt"
 //
 // The mark is the session's kind, or the working mark while the agent runs. The trail is the
 // breadcrumb (breadcrumb.odin). The activity shows whole or not at all. The branch is a control
-// people can read; it opens the workspace popover (ws_popover.odin). In a split it sits on the
-// focused pane's header, before the pane's ✕.
+// people can read; it opens the workspace popover (ws_popover.odin). In a split every pane has its
+// own, before its ✕ (split_rest.odin for the panes without the focus).
 // There is no rule under the row: the conversation fades out beneath it once scrolled.
 
 TOOLBAR_MARK_W :: f32(16) // the crumb pads its own text: the mark sits closer to its title than to anything before it
@@ -68,6 +68,8 @@ Toolbar_Git :: struct {
 
 toolbar_git :: proc(app: ^App_State) -> Toolbar_Git {
 	if privacy_mode_active() do return {}
+	if app.active_agent < 0 || app.active_agent >= app.agent_count do return {}
+	if k := row_kind(&app.agents[app.active_agent]); k != .Chat && k != .Terminal do return {} // a page or a note has no branch (ws_pop_plan)
 	wi := &app.ws_inspect
 	g: Toolbar_Git
 	if wi.is_git_repo && wi.branch_len > 0 {
@@ -324,20 +326,20 @@ split_focus_toward :: proc(app: ^App_State, si, dx, dy: int) -> bool {
 // Where the workspace control and the corner of the toolbar row are this frame. In a split the control follows
 // the focused pane's header; call after split_compute_pane_layout.
 toolbar_layout :: proc(app: ^App_State, sheet: Rect, width: f32, toggle: Rect, cy: f32, active_si: int) -> (ws_btn, corner: Rect) {
-	right := toolbar_right(sheet, width, toggle)
-	max_w := sheet.w * 0.4
 	if active_si >= 0 {
 		corner = toolbar_corner_rect(sheet, width, toggle, cy)
 		sp := &app.splits[active_si]
-		if sp.focused < 0 || sp.focused >= sp.pane_count || sp.panes[sp.focused] < 0 do return
-		pr := app.split_vis.pane_rects[sp.focused]
-		cy := pr.y + (cy - sheet.y)
-		if app.split_vis.pane_folded[sp.focused] do return
-		right = split_title_right(&app.split_vis, sp, pr, sheet, corner) // split_motion.odin
-		max_w = max(0, right - pr.x) * 0.45
-		ws_btn = toolbar_branch_rect(app, right, cy, max_w)
+		ws_btn = toolbar_pane_branch(app, sp, sp.focused, sheet, corner, cy)
 		return
 	}
-	ws_btn = toolbar_branch_rect(app, right, cy, max_w)
+	ws_btn = toolbar_branch_rect(app, toolbar_right(sheet, width, toggle), cy, sheet.w * 0.4)
 	return
+}
+
+// The workspace control in the title of pane `pi`, whose session is the active one. `cy` is the top row's.
+toolbar_pane_branch :: proc(app: ^App_State, sp: ^Split_Tab, pi: int, sheet, corner: Rect, cy: f32) -> Rect {
+	if pi < 0 || pi >= sp.pane_count || sp.panes[pi] < 0 || app.split_vis.pane_folded[pi] do return {}
+	pr := app.split_vis.pane_rects[pi]
+	right := split_title_right(&app.split_vis, sp, pr, sheet, corner) // split_motion.odin
+	return toolbar_branch_rect(app, right, pr.y + (cy - sheet.y), max(0, right - pr.x) * 0.45)
 }

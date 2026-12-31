@@ -68,6 +68,7 @@ Split_Visual_State :: struct {
 	pane_rects:      [MAX_SPLIT_PANES]Rect,
 	pane_vp_rects:   [MAX_SPLIT_PANES]Rect,
 	pane_comp_rects: [MAX_SPLIT_PANES]Rect,
+	pane_rest_pad:   [MAX_SPLIT_PANES]f32,  // what the cards and the notice over that composer take (split_rest.odin)
 	pane_rest_h:     [MAX_SPLIT_PANES]f32,  // composer height of a chat pane without the focus, 0 = as the focused one (composer_rest.odin)
 	pane_body_w:     [MAX_SPLIT_PANES]f32,  // the width what is in the pane is laid out for (split_motion.odin)
 	pane_on:         [MAX_SPLIT_PANES]bool, // has a place on screen

@@ -187,7 +187,6 @@ events_approval_bind :: proc(ev_ui: ^Events_View_State, pa: ^Pending_Approval) {
 	ev_ui.approval_bound_n = copy(ev_ui.approval_bound_id[:], pa.id)
 }
 
-@(private = "file")
 events_approval_build_spec :: proc(pa: ^Pending_Approval, cnt: int, compact: bool, opts_buf: ^[3]FF_Ask_Option) -> FF_Ask_Spec {
 	opts_buf[0] = FF_Ask_Option{title = (pa.status == .Failed) ? "Try again" : "Approve and send"}
 	opts_buf[1] = FF_Ask_Option{title = "Edit reply"}

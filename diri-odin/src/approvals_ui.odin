@@ -57,13 +57,16 @@ PERM_ROWS_MAX :: 5 // and an older chat's own (Auto-accept edits)
 // The active chat's oldest waiting request, if the card should show.
 approval_ui_pending :: proc(app: ^App_State) -> (^Store_Thread, ^Tool_Approval) {
 	live := app_active_store_thread(app)
-	if live == nil || len(live.tool_approvals) == 0 do return nil, nil
+	a := approval_ui_next(live)
+	return a != nil ? live : nil, a
+}
+
+// The approval chat `live` waits on: its oldest, less the one just answered.
+approval_ui_next :: proc(live: ^Store_Thread) -> ^Tool_Approval {
+	if live == nil || len(live.tool_approvals) == 0 do return nil
 	a := &live.tool_approvals[0]
-	if g_perm_ui.sent_len > 0 && a.id == string(g_perm_ui.sent_buf[:g_perm_ui.sent_len]) {
-		if len(live.tool_approvals) < 2 do return nil, nil
-		return live, &live.tool_approvals[1]
-	}
-	return live, a
+	if g_perm_ui.sent_len == 0 || a.id != string(g_perm_ui.sent_buf[:g_perm_ui.sent_len]) do return a
+	return len(live.tool_approvals) < 2 ? nil : &live.tool_approvals[1]
 }
 
 @(private = "file")
@@ -290,8 +293,10 @@ approval_ui_intercept_submit :: proc(app: ^App_State, text: string) -> bool {
 approval_ui_placeholder :: proc(app: ^App_State) -> (string, bool) {
 	_, a := approval_ui_pending(app)
 	if a == nil do return "", false
-	return "Reply to deny with a note", true
+	return APPR_PLACEHOLDER, true
 }
+
+APPR_PLACEHOLDER :: "Reply to deny with a note"
 
 // ── Mode control ─────────────────────────────────────────────────────────────
 

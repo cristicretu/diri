@@ -632,7 +632,7 @@ fam_block_name :: proc(app: ^App_State, m: ^Store_Message, label: string) -> str
 
 // Beside a bubble, on its first line: "To Settings", or in an agent's own chat the name of the one that
 // sent it here.
-fam_bubble_name :: proc(dl: ^Draw_List, app: ^App_State, m: ^Store_Message, br: Rect, col_x: f32, th: ^Theme, mx, my: f32, blocked: bool) {
+fam_bubble_name :: proc(dl: ^Draw_List, app: ^App_State, m: ^Store_Message, br: Rect, col_x: f32, th: ^Theme, mx, my: f32, blocked: bool, opens := true) {
 	p_th := blades_panel_theme(th) // skin_blades.odin
 	th := &p_th
 	up := fam_is_from_parent(m)
@@ -655,5 +655,5 @@ fam_bubble_name :: proc(dl: ^Draw_List, app: ^App_State, m: ^Store_Message, br: 
 	hov := !blocked && rect_contains(hit, mx, my)
 	draw_text_ellipsized(dl, name, x + lw, hit, nw + 2, 13, hov ? th.text : th.text_secondary, .Regular)
 	if tw > 0 do draw_text_centered_y(dl, tail, x + lw + nw, box, 13, th.text_muted, .Regular)
-	fam_door_add(Fam_Seg{text = name, agent = ai, mi = -1, ri = -1}, hit, 13)
+	if opens do fam_door_add(Fam_Seg{text = name, agent = ai, mi = -1, ri = -1}, hit, 13)
 }

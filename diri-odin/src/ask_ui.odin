@@ -499,6 +499,18 @@ ask_ui_pending :: proc(app: ^App_State) -> (^Store_Thread, ^Pending_Ask) {
 	return live, &live.pending_ask
 }
 
+// The question of a chat without the focus, with the picks made in it. They are borrowed: to read, this frame.
+ask_rest :: proc(live: ^Store_Thread) -> (u: Ask_UI, p: ^Pending_Ask) {
+	if !pending_ask_active(&live.pending_ask) do return
+	kb: [160]u8
+	k := fmt.bprintf(kb[:], "%s|%s", live.id, live.pending_ask.id)
+	if g := &g_ask_ui; k == string(g.key_buf[:g.key_len]) {
+		if g.sent do return
+		u.q_index, u.selected, u.custom, u.atts = g.q_index, g.selected, g.custom, g.atts
+	} else do for &s in g_ask_saved do if s.key == k do u.q_index, u.selected, u.custom, u.atts = s.q_index, s.selected, s.custom, s.atts
+	return u, &live.pending_ask
+}
+
 ask_ui_answer_for :: proc(u: ^Ask_UI, q: ^Agent_Question, qi: int, allocator := context.temp_allocator) -> string {
 	if qi < len(u.custom) && len(strings.trim_space(u.custom[qi])) > 0 do return strings.trim_space(u.custom[qi])
 	sb: strings.Builder
@@ -995,6 +1007,38 @@ draw_ask_card :: proc(dl: ^Draw_List, app: ^App_State, comp_r: Rect, below_in: f
 	u.hit, card_anim = draw_ff_ask_card(dl, r, &spec, &u.anim, th, mx, my, blocked, dt, 0)
 	phone_hand_card_rec(dl, .Question, live.id, p.id, q0, u.q_index, &spec) // phone_hand.odin
 	return animating || card_anim || u.advance_at > 0
+}
+
+// ── Every card over the composer ─────────────────────────────────────────────
+
+// The room they take: a reply to send out (events_view.odin), what draw_ask_card docks above it, and their gaps.
+composer_cards_pad :: proc(app: ^App_State, live: ^Store_Thread, comp_w: f32) -> f32 {
+	if live == nil do return 0
+	ap := composer_approval_card_height(app.client.state.pending_approvals[:], live.id, app.events_view.editing_appr_n > 0, comp_w, app.size_tier == .Compact)
+	return (ap > 0 ? ap + 8.0 : 0) + ask_dock_pad(app, comp_w)
+}
+
+// The cards of the chat with the focus, on its own or in a split. Those of a split's other chats: split_rest_cards.
+composer_cards_draw :: proc(dl: ^Draw_List, app: ^App_State, live: ^Store_Thread, comp_r: Rect, th: ^Theme, mx, my: f32, blocked: bool, out_ime_rect: ^[4]f32, dt: f32) -> (anim: bool) {
+	compact := app.size_tier == .Compact
+	pending := app.client.state.pending_approvals[:]
+	anim |= draw_composer_approval_card(dl, comp_r, 0, pending, live.id, &app.events_view, th, mx, my, blocked, out_ime_rect, dt, compact, ask_keys_owner(app) != .Outbound)
+	below := composer_approval_card_height(pending, live.id, app.events_view.editing_appr_n > 0, comp_r.w, compact)
+	if below > 0 do below += 8.0
+	q0 := dl.count
+	anim |= draw_ask_card(dl, app, comp_r, below, th, mx, my, blocked, dt)
+	anim |= phone_hand_card_draw(dl, live.id, g_perm_ui.card_hit.card_r.w > 0 || g_ask_ui.hit.card_r.w > 0, th, dt) // phone_hand.odin
+	turn_pages_pick(live.id) // a split drew every chat's
+	turn_pages_draw_flight(dl, q0, th) // turn_pages.odin
+	return
+}
+
+// No chat has the focus: nothing of a card drawn before is there to click.
+composer_cards_gone :: proc(app: ^App_State) {
+	app.events_view.approval_hit = {approval_idx = -1}
+	g_ask_ui.hit = {}
+	g_perm_ui.card_hit = {}
+	ae_ui_reset_hits()
 }
 
 // ── History: what the person answered ────────────────────────────────────────
