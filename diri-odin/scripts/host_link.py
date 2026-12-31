@@ -1,7 +1,7 @@
 """The remote-host helper's protocol (rproto/rproto.odin) from the app's side, for the checks next to it."""
 import queue, struct, subprocess, threading, time
 
-HELLO, HELLO_OK, PING, PONG, LIST, SESSIONS, SPAWN, SPAWNED, ATTACH, ATTACHED, DATA, RESIZE, DETACH, KILL, EXITED, ERROR, REPO_FIND, REPO_FOUND, FG, STATS_REQ, STATS, SYNC_AUTH, AUTH_SYNCED = range(1, 24)
+HELLO, HELLO_OK, PING, PONG, LIST, SESSIONS, SPAWN, SPAWNED, ATTACH, ATTACHED, DATA, RESIZE, DETACH, KILL, EXITED, ERROR, REPO_FIND, REPO_FOUND, FG, STATS_REQ, STATS, SYNC_AUTH, AUTH_SYNCED, FOLDER_LIST, FOLDER_LISTED, REPO_LIST, REPO_LISTED = range(1, 28)
 RETURN_SHELL, PIPE_STDIN, PLAIN = 1, 2, 4
 
 
@@ -101,6 +101,15 @@ class Link:
             sid = r.str(); r.str(); r.str(); cwd = r.str(); r.str(); r.get("q")
             out[sid] = dict(cwd=cwd, alive=r.get("B") == 1, code=r.get("i"), build=r.str())
         return out
+
+    def folder(self, path):  # what it is, and the folders in it
+        self.send(FOLDER_LIST, s(path)); r = self.wait(FOLDER_LISTED)
+        assert r.str() == path
+        return (r.str(), r.str(), r.str()), [r.str() for _ in range(r.get("I"))]
+
+    def repos(self):
+        self.send(REPO_LIST); r = self.wait(REPO_LISTED)
+        return [(r.str(), r.str(), r.str()) for _ in range(r.get("I"))]
 
     def drop(self):  # the connection ends, as when ssh does
         self.p.stdin.close()

@@ -83,6 +83,11 @@ Remote_Str :: enum {
 	Waking,
 	Tip_Waking, // %s
 	Wake,
+	// project_picker_host.odin
+	Folder_Search,
+	Folder_Looking, // %s host
+	Folder_Use,     // %s path
+	Folder_None,
 }
 
 @(rodata)
@@ -149,6 +154,10 @@ REMOTE_STRINGS := [Locale][Remote_Str]string{
 		.Waking = "Waking…",
 		.Tip_Waking = "Waking %s",
 		.Wake = "Wake",
+		.Folder_Search = "Search or type a path",
+		.Folder_Looking = "Looking on %s…",
+		.Folder_Use = "Use %s",
+		.Folder_None = "No such folder",
 	},
 	.ES = {
 		.Connect_Host = "Conectar un host…",
@@ -212,6 +221,10 @@ REMOTE_STRINGS := [Locale][Remote_Str]string{
 		.Waking = "Encendiendo…",
 		.Tip_Waking = "Encendiendo %s",
 		.Wake = "Encender",
+		.Folder_Search = "Busca o escribe una ruta",
+		.Folder_Looking = "Buscando en %s…",
+		.Folder_Use = "Usar %s",
+		.Folder_None = "Esa carpeta no existe",
 	},
 	.ZH = {
 		.Connect_Host = "连接主机…",
@@ -275,6 +288,10 @@ REMOTE_STRINGS := [Locale][Remote_Str]string{
 		.Waking = "正在唤醒",
 		.Tip_Waking = "正在唤醒 %s",
 		.Wake = "唤醒",
+		.Folder_Search = "搜索或输入路径",
+		.Folder_Looking = "正在 %s 上查找…",
+		.Folder_Use = "使用 %s",
+		.Folder_None = "没有此文件夹",
 	},
 	.JA = {
 		.Connect_Host = "ホストに接続…",
@@ -338,6 +355,10 @@ REMOTE_STRINGS := [Locale][Remote_Str]string{
 		.Waking = "起動中…",
 		.Tip_Waking = "%s を起動中",
 		.Wake = "起動",
+		.Folder_Search = "検索またはパスを入力",
+		.Folder_Looking = "%s を検索中…",
+		.Folder_Use = "%s を使う",
+		.Folder_None = "フォルダが見つかりません",
 	},
 	.KO = {
 		.Connect_Host = "호스트 연결…",
@@ -401,6 +422,10 @@ REMOTE_STRINGS := [Locale][Remote_Str]string{
 		.Waking = "깨우는 중…",
 		.Tip_Waking = "%s 깨우는 중",
 		.Wake = "깨우기",
+		.Folder_Search = "검색 또는 경로 입력",
+		.Folder_Looking = "%s에서 찾는 중…",
+		.Folder_Use = "%s 사용",
+		.Folder_None = "없는 폴더입니다",
 	},
 }
 
@@ -900,5 +925,7 @@ remote_launch :: proc(app: ^App_State, item: Launcher_Item, group_idx: int) -> i
 		return -1
 	}
 	g := group_idx == -2 ? remote_current_group(app) : group_idx
-	return remote_spawn(app, m - 1, agent, g)
+	// Only for what starts on the new-session page: a row's own + names its project.
+	here := app.active_agent < 0 && g == app.new_chat_group
+	return remote_spawn(app, m - 1, agent, g, folder = here ? remote_folder_now(app) : nil)
 }

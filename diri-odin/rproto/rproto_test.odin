@@ -163,3 +163,36 @@ test_sync_auth_roundtrip :: proc(t: ^testing.T) {
 	req, okf, emsg, parsed := read_auth_synced(p4)
 	testing.expect(t, parsed && okf && req == 9 && len(emsg) == 0)
 }
+
+@(test)
+test_folder_listings_roundtrip_and_stop_in_time :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	buf := make([dynamic]u8, context.temp_allocator)
+	at := Folder{"/srv/api", "github.com/a/api", "main"}
+	write_folder_listed(&buf, "~/api", at, {"docs", "ünï"})
+	typ, payload, _, st := next_frame(buf[:])
+	testing.expect_value(t, st, Parse.Ok)
+	testing.expect_value(t, typ, Msg.Folder_Listed)
+	asked, got, names, ok := read_folder_listed(payload)
+	testing.expect(t, ok && asked == "~/api" && got == at && len(names) == 2 && names[1] == "ünï")
+	_, _, _, ok = read_folder_listed(payload[:len(payload) - 1])
+	testing.expect(t, !ok, "a cut frame is refused")
+
+	clear(&buf)
+	write_repo_listed(&buf, {at, {path = "/b"}})
+	typ, payload, _, _ = next_frame(buf[:])
+	repos, rok := read_repo_listed(payload)
+	testing.expect(t, typ == .Repo_Listed && rok && len(repos) == 2 && repos[0] == at && repos[1].path == "/b")
+
+	// The longest names there are: fewer of them, never a frame the other side drops.
+	long := make([]u8, 255, context.temp_allocator)
+	for &b in long do b = 'x'
+	many := make([]string, FOLDER_NAMES_MAX + 50, context.temp_allocator)
+	for &m in many do m = string(long)
+	clear(&buf)
+	write_folder_listed(&buf, "/", {path = "/"}, many)
+	_, payload, _, st = next_frame(buf[:])
+	testing.expect_value(t, st, Parse.Ok)
+	_, _, names, ok = read_folder_listed(payload)
+	testing.expect(t, ok && len(names) > 1000 && len(names) < FOLDER_NAMES_MAX)
+}

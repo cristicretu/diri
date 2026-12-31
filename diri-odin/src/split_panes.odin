@@ -280,7 +280,7 @@ split_draw_draft_body :: proc(dl: ^Draw_List, app: ^App_State, pr: Rect, g: int,
 	// never thrashes between panes; a draft in another project shows its own project pill only.
 	col_x, col_w, home_top_y, _, comp_r, lg := split_draft_pane_layout(app, pr, hdr_h, field, atts)
 	same_project := g == app.new_chat_group
-	grp_lbl := (g >= 0 && g < app.group_count) ? group_label(&app.groups[g], app.locale) : tr(app.locale, .No_Project)
+	grp_lbl := same_project ? new_session_project_label(app) : (g >= 0 && g < app.group_count) ? group_label(&app.groups[g], app.locale) : tr(app.locale, .No_Project)
 	ppr := lg.project_pill_r
 	if !same_project {
 		w := min(col_w * 0.50, measure_text(grp_lbl, 11.5, .Regular) + 46.0)

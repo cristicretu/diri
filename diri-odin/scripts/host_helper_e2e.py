@@ -207,6 +207,30 @@ try:
                 assert acl[0] == "True" and set(acl[1:]) == {me, "S-1-5-18", "S-1-5-32-544"}, "%d entries" % len(acl)
             else: assert os.stat(path).st_mode & 0o777 == 0o600
 
+        @check("folders to start in: the repositories, and what a path holds")
+        def _():
+            at = link.home.replace("\\", "/")
+            def repo(name, url=None):
+                d = os.path.join(home, *name.split("/")); os.makedirs(os.path.join(d, ".git"))
+                with open(os.path.join(d, ".git", "HEAD"), "w") as f: f.write("ref: refs/heads/main\n")
+                with open(os.path.join(d, ".git", "config"), "w") as f: f.write('[remote "origin"]\n\turl = %s\n' % url if url else "")
+            repo("src/api", "git@github.com:acme/api.git"); repo("src/api/vendored"); repo("site"); repo("node_modules/dep"); repo("a/b/c/toodeep")
+            open(os.path.join(home, "src", "a file"), "w").close(); os.makedirs(os.path.join(home, "src", ".hidden"))
+            got = link.repos()
+            assert got == [(at + "/site", "", "main"), (at + "/src/api", "github.com/acme/api", "main")], got
+            for asked in ("~/src", "~/src/", at + "/src") + ((at.replace("/", "\\") + "\\src",) if WIN else ()):
+                me, names = link.folder(asked)
+                assert me == (at + "/src", "", "") and sorted(names) == [".hidden", "api"], (asked, me, names)
+            assert link.folder("~/src/api")[0] == (at + "/src/api", "github.com/acme/api", "main")
+            for missing in ("~/nope", "~/src/a file", "src", "", "~root"):
+                assert link.folder(missing) == (("", "", ""), []), missing
+            if not WIN:
+                os.symlink(os.path.join(home, "src"), os.path.join(home, "site", "link"))
+                assert "link" in link.folder("~/site")[1]
+                assert link.folder("/")[0][0] == "/" and len(link.folder("/")[1]) > 3
+            assert link.spawn("there1", py("import os; print('AT' + os.getcwd() + 'END', flush=True)"), cwd=at + "/src/api") == ""
+            link.sees("there1", "api" + "END")
+
     @check("ending a session ends its programs")
     def _():
         mark = os.path.join(home, "beat")

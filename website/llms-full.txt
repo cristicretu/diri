@@ -1120,7 +1120,15 @@ Agents there use your sign-ins from this Mac: Diri copies the one a session need
 
 ## Start a session there
 
-On the new session page, open the menu that says **This Mac**, next to the project, and pick the machine. Diri looks for a copy of the same repository in your home folder there and uses it. If you see **Not on devbox**, clone the project on that machine first. Otherwise the session starts in the home folder.
+On the new session page, open the menu that says **This Mac**, next to the project, and pick the machine. If your project's repository is in your home folder there too, the session starts in that copy.
+
+To start somewhere else, open the project menu. It now lists the repositories in that machine's home folder, with the folders you used last at the top.
+
+- Type a name to search the list.
+- Type or paste a path, such as `/srv/api` or `~/src`, for any other folder. Press <kbd>Return</kbd> to use it.
+- Choose **Choose folder…** to look through the folders there.
+
+The project doesn't have to be on your Mac. If it is, the session is listed under that project. If not, it is listed with the sessions that have no project. **No project** starts in the home folder.
 
 Chats there work with Claude, Codex and Gemini models. Every other agent can run there in its own terminal. For a plain terminal, find the machine in <kbd>⌘</kbd><kbd>K</kbd> and choose **New shell**.
 

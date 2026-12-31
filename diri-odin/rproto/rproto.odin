@@ -18,7 +18,7 @@ import "core:strings"
 
 MAGIC :: u32(0x49524944) // "DIRI"
 MAJOR :: u16(1)
-MINOR :: u16(5) // 1: Fg frames, branch in Repo_Found; 2: Stats; 3: FLAG_PIPE_STDIN; 4: Sync_Auth; 5: FLAG_PLAIN, Stats_Req's byte
+MINOR :: u16(6) // 1: Fg frames, branch in Repo_Found; 2: Stats; 3: FLAG_PIPE_STDIN; 4: Sync_Auth; 5: FLAG_PLAIN, Stats_Req's byte; 6: Folder_List, Repo_List
 MAX_FRAME :: 1 << 20
 HEADER :: 5
 
@@ -47,6 +47,10 @@ Msg :: enum u8 {
 	Stats       = 21, // Host_Stats
 	Sync_Auth   = 22, // Sync_Auth_Req (minor >= 4; provisions an agent credential file on the host)
 	Auth_Synced = 23, // req u32, ok u8, err str (minor >= 4)
+	Folder_List   = 24, // path str: absolute, or "~" and "~/..." (minor >= 6)
+	Folder_Listed = 25, // asked str, Folder, count u32, name str... (minor >= 6)
+	Repo_List     = 26, // (empty) (minor >= 6)
+	Repo_Listed   = 27, // count u32, Folder... (minor >= 6)
 }
 
 Err :: enum u16 {
@@ -585,6 +589,92 @@ read_stats :: proc(payload: []u8) -> (h: Host_Stats, ok: bool) {
 	h.agents = get_str(&r) // borrows payload
 	h.agents_ready = get_u8(&r) != 0
 	return h, r.ok
+}
+
+// A folder on the host, for picking where a session runs (minor 6).
+Folder :: struct {
+	path:   string, // absolute, "/" between names on Windows too; "" = there is no such folder
+	origin: string, // origin_key of the repository it is in ("" = none)
+	branch: string, // "" = not the top of a repository, or no branch checked out
+}
+
+// A listing stops here: far more than anyone scrolls through, and well inside MAX_FRAME.
+FOLDER_NAMES_MAX  :: 4000
+FOLDER_REPOS_MAX  :: 500
+FOLDER_BYTES_MAX  :: MAX_FRAME / 2
+
+put_folder :: proc(w: Writer, f: Folder) {
+	put_str(w, f.path)
+	put_str(w, f.origin)
+	put_str(w, f.branch)
+}
+
+// Strings point into the payload.
+get_folder :: proc(r: ^Reader) -> (f: Folder) {
+	f.path = get_str(r)
+	f.origin = get_str(r)
+	f.branch = get_str(r)
+	return
+}
+
+write_folder_list :: proc(buf: ^[dynamic]u8, path: string) {
+	w, st := begin(buf, .Folder_List)
+	put_str(w, path)
+	end(w, st)
+}
+
+write_repo_list :: proc(buf: ^[dynamic]u8) {
+	w, st := begin(buf, .Repo_List)
+	end(w, st)
+}
+
+write_folder_listed :: proc(buf: ^[dynamic]u8, asked: string, f: Folder, names: []string) {
+	w, st := begin(buf, .Folder_Listed)
+	put_str(w, asked)
+	put_folder(w, f)
+	n, bytes := 0, 0
+	for name in names {
+		if n >= FOLDER_NAMES_MAX || bytes + len(name) + 4 > FOLDER_BYTES_MAX do break
+		bytes += len(name) + 4
+		n += 1
+	}
+	put_u32(w, u32(n))
+	for name in names[:n] do put_str(w, name)
+	end(w, st)
+}
+
+read_folder_listed :: proc(p: []u8, allocator := context.temp_allocator) -> (asked: string, f: Folder, names: []string, ok: bool) {
+	r := reader(p)
+	asked = get_str(&r)
+	f = get_folder(&r)
+	n := int(get_u32(&r))
+	if !r.ok || n > FOLDER_NAMES_MAX do return
+	names = make([]string, n, allocator)
+	for &name in names do name = get_str(&r)
+	return asked, f, names, r.ok
+}
+
+write_repo_listed :: proc(buf: ^[dynamic]u8, repos: []Folder) {
+	w, st := begin(buf, .Repo_Listed)
+	n, bytes := 0, 0
+	for f in repos {
+		size := len(f.path) + len(f.origin) + len(f.branch) + 12
+		if n >= FOLDER_REPOS_MAX || bytes + size > FOLDER_BYTES_MAX do break
+		bytes += size
+		n += 1
+	}
+	put_u32(w, u32(n))
+	for f in repos[:n] do put_folder(w, f)
+	end(w, st)
+}
+
+read_repo_listed :: proc(p: []u8, allocator := context.temp_allocator) -> (repos: []Folder, ok: bool) {
+	r := reader(p)
+	n := int(get_u32(&r))
+	if !r.ok || n > FOLDER_REPOS_MAX do return
+	repos = make([]Folder, n, allocator)
+	for &f in repos do f = get_folder(&r)
+	return repos, r.ok
 }
 
 // Provision an agent's credential payload on the host over the authenticated SSH channel (minor 4).
