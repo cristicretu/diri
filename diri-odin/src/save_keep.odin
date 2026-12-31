@@ -129,33 +129,43 @@ save_or_keep :: proc(path, body: string) -> bool {
 
 // A note, saved by someone who tries again themselves: nothing is kept, and an older version that
 // waits is dropped once this one is on the disk.
-save_note :: proc(path, body: string, expected: Maybe(u64) = nil) -> bool {
-	sync.mutex_guard(&g_mu)
-	// Serialize the compare and replace across GUI, MCP and phone writers. The JSON
-	// inode itself changes on each save, so lock a stable sibling instead.
-	fd := note_lock(path)
-	if fd < 0 do return false
+save_note :: proc(path, body: string, expected: Maybe(u64) = nil, wait := false) -> Note_Write {
+	// Lock a stable sibling: removing it after unlock can split the lock
+	// between processes that opened the old and new inode.
+	fd := note_lock(path, wait)
+	if fd == -1 do return .Busy
+	if fd < 0 do return .Failed
 	defer diri_lock_file_release(fd)
+	sync.mutex_guard(&g_mu)
 	if h, check := expected.?; check {
 		if h == 0 {
-			if os.exists(path) do return false
+			if os.exists(path) do return .Changed
 		} else {
 			data, err := os.read_entire_file_from_path(path, context.temp_allocator)
-			if err != nil || hash.fnv64a(data) != h do return false
+			if err != nil do return .Failed
+			if hash.fnv64a(data) != h do return .Changed
 		}
 	}
-	if diri_atomic_write_file(strings.clone_to_cstring(path, context.temp_allocator), raw_data(body), i32(len(body))) != 0 do return false
+	if diri_atomic_write_file(strings.clone_to_cstring(path, context.temp_allocator), raw_data(body), i32(len(body))) != 0 do return .Failed
 	if i := kept_find(path); i >= 0 do kept_drop(i)
-	return true
+	return .Saved
 }
 
-note_lock :: proc(path: string) -> i32 {
-	return diri_lock_file_try(strings.clone_to_cstring(fmt.tprintf("%s.lock", path), context.temp_allocator))
+note_lock :: proc(path: string, wait := false) -> i32 {
+	name := strings.clone_to_cstring(fmt.tprintf("%s.lock", path), context.temp_allocator)
+	fd := diri_lock_file_try(name)
+	// Only background writers may wait, never the UI or a caller holding g_mu.
+	if wait do for ms in ([4]i32{2, 4, 8, 16}) {
+		if fd != -1 do break
+		diri_sleep_ms(ms)
+		fd = diri_lock_file_try(name)
+	}
+	return fd
 }
 
 // A note nobody will try to save again. `base` is what was on the disk when it was last read.
 save_note_or_keep :: proc(path, body, base: string, stamp: u64, expected: Maybe(u64) = nil) -> bool {
-	if save_note(path, body, expected) do return true
+	if save_note(path, body, expected) == .Saved do return true
 	sync.mutex_guard(&g_mu)
 	context.allocator = runtime.heap_allocator()
 	k := kept_put(path, body, false, fits(diri_file_room(strings.clone_to_cstring(path, context.temp_allocator)), len(body)) ? -1 : -2)
@@ -227,6 +237,7 @@ save_kept_body :: proc(path: string, allocator := context.allocator, note_hash: 
 	sync.mutex_guard(&g_mu)
 	i := kept_find(path)
 	if i < 0 || g_kept[i].record do return nil, false
+	// Read-only snapshot. A save must still match its hash under note_lock.
 	_ = kept_note_merge(&g_kept[i])
 	if note_hash != nil do note_hash^ = g_kept[i].note_hash
 	return transmute([]u8)strings.clone(string(g_kept[i].body[:]), allocator), true
@@ -381,17 +392,17 @@ test_a_kept_note_never_replaces_a_newer_one :: proc(t: ^testing.T) {
 		_ = os.rename(away, dir)
 	}
 	one, two, three := body(1, "one", "old"), body(2, "one mine", "old"), body(3, "one mine, more", "old")
-	testing.expect(t, save_note(path, one))
+	testing.expect(t, save_note(path, one) == .Saved)
 
 	// Reopened and saved before the kept one had its turn.
 	keep(path, two, one, note_path_stamp(path))
 	testing.expect(t, save_kept_any())
-	testing.expect(t, save_note(path, three) && !save_kept_any(), "the older one goes")
+	testing.expect(t, save_note(path, three) == .Saved && !save_kept_any(), "the older one goes")
 	testing.expect(t, save_kept_retry())
 	testing.expect_value(t, read(path), three)
 
 	// An agent wrote to it in the meantime.
-	testing.expect(t, save_note(path, one))
+	testing.expect(t, save_note(path, one) == .Saved)
 	stamp := note_path_stamp(path)
 	keep(path, two, one, stamp)
 	testing.expect(t, diri_atomic_write_file(strings.clone_to_cstring(path, context.temp_allocator), raw_data(body(7, "one", "old", "from the agent")), i32(len(body(7, "one", "old", "from the agent")))) == 0)

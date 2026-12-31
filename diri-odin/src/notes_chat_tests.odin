@@ -377,3 +377,41 @@ test_note_chat_frames :: proc(t: ^testing.T) {
 	testing.expect(t, !strings.contains(ac_drain(peer), "\"op\":\"send\""))
 	send_instant_forget(c, failed)
 }
+
+@(test)
+test_note_chat_competing_writers :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	home := os.make_directory_temp("", "note-lock-*", context.allocator) or_else ""
+	if !testing.expect(t, len(home) > 0) do return
+	defer {os.remove_all(home); delete(home)}
+	was := g_phone_data_dir
+	g_phone_data_dir = home
+	defer g_phone_data_dir = was
+	dir := phone_notes_dir()
+	doc, old: Note_Doc
+	defer note_doc_destroy(&doc)
+	defer note_doc_destroy(&old)
+	note_doc_init(&doc, "launch", "Launch", "")
+	_ = note_insert_block(&doc, 0, .Todo_Item, "Layout")
+	if !testing.expect(t, note_doc_save(&doc, dir) && note_doc_load(doc.id, &old, dir)) do return
+	version := phone_note_version(phone_note_markdown(&doc))
+	body := fmt.tprintf("{{\"version\":\"%s\",\"markdown\":\"new text\"}}", version)
+	req := Phone_Request{body = transmute([]u8)body}
+	res: Phone_Response
+	path, _ := note_file_path(doc.id, dir)
+	fd := note_lock(path)
+	if !testing.expect(t, fd >= 0) do return
+	testing.expect(t, note_doc_write(&doc, dir, false) == .Busy)
+	testing.expect(t, !note_doc_delete_file(doc.id, dir) && !note_move_to_trash(doc.id, dir))
+	phone_note_write(&req, &res, doc.id)
+	testing.expect_value(t, res.status, 503)
+	diri_lock_file_release(fd)
+
+	doc.blocks[0].chat = note_chat_link("t-1-c2345")
+	note_replace_str(&doc.blocks[0].text, "Desktop edit")
+	testing.expect(t, note_doc_save(&doc, dir))
+	testing.expect(t, note_doc_write(&old, dir, true) == .Changed)
+	phone_note_write(&req, &res, doc.id)
+	testing.expect(t, res.status == 409 && strings.contains(string(res.body[:]), "Desktop edit"))
+	testing.expect(t, note_doc_load(doc.id, &old, dir) && old.blocks[0].chat == doc.blocks[0].chat)
+}

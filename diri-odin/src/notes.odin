@@ -412,12 +412,18 @@ note_doc_parse_json :: proc(data: []u8, out: ^Note_Doc) -> bool {
 	return true
 }
 
+Note_Write :: enum {Saved, Busy, Changed, Failed}
+
 note_doc_save :: proc(doc: ^Note_Doc, dir := "") -> bool {
-	if doc == nil || !note_is_safe_id(doc.id) do return false
+	return note_doc_write(doc, dir, wait = false) == .Saved
+}
+
+note_doc_write :: proc(doc: ^Note_Doc, dir: string, wait: bool) -> Note_Write {
+	if doc == nil || !note_is_safe_id(doc.id) do return .Failed
 	target_dir := note_resolve_dir(dir)
 	note_ensure_dir(target_dir)
 	path, ok := note_file_path(doc.id, target_dir, context.temp_allocator)
-	if !ok do return false
+	if !ok do return .Failed
 
 	old_version, old_updated := doc.version, doc.updated_at
 	doc.version += 1
@@ -430,12 +436,12 @@ note_doc_save :: proc(doc: ^Note_Doc, dir := "") -> bool {
 	note_doc_to_json(&sb, doc)
 
 	bytes := transmute([]u8)strings.to_string(sb)
-	if !save_note(path, string(bytes), doc.disk_hash) {
+	if result := save_note(path, string(bytes), doc.disk_hash, wait); result != .Saved {
 		doc.version, doc.updated_at = old_version, old_updated
-		return false
+		return result
 	}
 	doc.disk_hash = hash.fnv64a(bytes)
-	return true
+	return .Saved
 }
 
 // For a note nobody will try to save again (its editor is closing): save_keep.odin does.
