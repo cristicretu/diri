@@ -629,7 +629,7 @@ Spaces keep some projects apart from the rest, such as a client's from your own.
 
 To make one, right-click a project and choose **Move to new space**, or press <kbd>⌘</kbd><kbd>K</kbd> and type **New space**. You can also drag a project to the bottom of the sidebar. The rest of your projects stay together in the first space. You can have up to six.
 
-Switch by clicking a space at the bottom of the sidebar, swiping sideways on the sidebar with two fingers, or pressing <kbd>⌃</kbd><kbd>⌘</kbd><kbd>←</kbd> or <kbd>→</kbd> (<kbd>Ctrl</kbd><kbd>Alt</kbd><kbd>PgUp</kbd> or <kbd>PgDn</kbd> on Linux and Windows). Each space opens with the session you left it with. A dot on a space means a session there has finished or needs you.
+Switch by clicking a space at the bottom of the sidebar, swiping sideways on the sidebar with two fingers, or pressing <kbd>⌃</kbd><kbd>⌘</kbd><kbd>←</kbd> or <kbd>→</kbd> (<kbd>Ctrl</kbd><kbd>Alt</kbd><kbd>PgUp</kbd> or <kbd>PgDn</kbd> on Linux and Windows). Over a session, a short, slow swipe closes it or marks it unread, and a quick or longer one switches space. Each space opens with the session you left it with. A dot on a space means a session there has finished or needs you.
 
 Click the open space to change its name, color, theme and icon. Right-click a space to move it or merge it into the one beside it. Merging moves its projects and closes nothing.
 

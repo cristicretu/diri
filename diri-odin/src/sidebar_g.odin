@@ -1941,8 +1941,19 @@ sbg_draw_agent_row_slot :: proc(dl: ^Draw_List, sg: ^Sidebar_Geom, ri: int, app:
 	row_hov := !blocked && !is_floating && rect_contains(rr, mx, my)
 	act := sg.sbg.act_r[ri]
 	act.y += dy
-	if sw := sb_swipe_offset(app, idx); sw != 0 { // sidebar_swipe.odin: the row follows the fingers
+	if sw := sb_swipe_offset(app, idx); sw != 0 || g_spaces.want && sb_swipe_holds(app, idx) { // sidebar_swipe.odin: the row follows the fingers
+		if g_spaces.want { // spaces.odin: it goes home on the page, which is kept with it there
+			q := dl.count
+			old := clip_push(dl, rr)
+			_ = sbg_draw_row(dl, rr, idx, m, {}, sel, false, 0, app, th, sm, -1, -1)
+			dl.clip = old
+			spaces_keep_row(dl.quads[q:dl.count], rr)
+			dl.count = q
+		}
+		g_spaces.row_q[0] = dl.count
 		sb_swipe_draw_gap(dl, app, rr, sw, th, sm)
+		g_spaces.row_q[1] = dl.count
+		defer g_spaces.row_q[2] = dl.count
 		old := clip_push(dl, rr)
 		defer dl.clip = old
 		rr.x += sw // the hover buttons stay hidden: the row being swiped reads as itself

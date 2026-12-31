@@ -146,6 +146,21 @@ spt_swipe :: proc(x, y, dx, dy: f32, n: int, film := "", lift := true) {
 	if lift do sc_frame(Event{kind = .Scroll, x = x, y = y, phase = i32(Scroll_Phase.Ended), timestamp_s = g_spt_ts + 0.001})
 }
 
+// The fingers come to rest, then leave.
+@(private = "file")
+spt_lift :: proc(x, y: f32) {
+	g_spt_ts += 0.2
+	sc_frame(Event{kind = .Scroll, x = x, y = y, phase = i32(Scroll_Phase.Ended), timestamp_s = g_spt_ts})
+}
+
+@(private = "file")
+spt_more :: proc(x, y, dx: f32, n: int) {
+	for _ in 0 ..< n {
+		g_spt_ts += 1.0 / 60
+		sc_frame(Event{kind = .Scroll, x = x, y = y, dx = dx, phase = i32(Scroll_Phase.Changed), timestamp_s = g_spt_ts})
+	}
+}
+
 @(test)
 test_spaces_owner_of_a_remote :: proc(t: ^testing.T) {
 	cfg :: proc(url: string) -> string {return fmt.tprintf("[core]\n\turl = no\n[remote \"up\"]\n\turl = git@github.com:other/x.git\n[remote \"origin\"]\n\turl = %s\n\tfetch = +refs/*\n", url)}
@@ -185,6 +200,11 @@ test_spaces_frames :: proc(t: ^testing.T) {
 		g_app.sbg, g_app.sidebar_scroll = {}, {}
 		g_app.agent_count, g_app.group_count, g_app.active_agent = 0, 0, -1
 	}
+
+	// A long test: no feature tip may come up under the list while it runs.
+	tips_were := g_ftips.dismissed
+	for id in Feature_Tip_Id do g_ftips.dismissed += {id}
+	defer g_ftips.dismissed = tips_were
 
 	if !testing.expect(t, diri_os_headless_init(2.0, 1.0), "Metal headless") do return
 	g_sc.quads = diri_os_headless_quad_buf(&g_sc.qcap)
@@ -290,11 +310,254 @@ test_spaces_frames :: proc(t: ^testing.T) {
 
 	// A row keeps its own swipe.
 	rx, ry := sc_at("s-e")
-	spt_swipe(rx, ry, 5, 0, 5, lift = false)
+	spt_swipe(rx, ry, -5, 0, 5, lift = false)
 	testing.expect(t, !spaces_moving())
 	testing.expect_value(t, g_app.sb_swipe.mode, Sb_Swipe_Mode.Swiping)
 	sc_frame(Event{kind = .Scroll, x = rx, y = ry, phase = i32(Scroll_Phase.Cancelled), timestamp_s = g_spt_ts + 0.1})
 	sc_settle(60)
+
+	// On a chat: part way is about the chat, further is the space, and so is a flick. Acme is the last one.
+	row :: proc(id: string) -> int {return find_agent_idx_by_id(&g_app, id)}
+	unread :: proc(id: string) -> bool {return g_app.agents[row(id)].unread != .No}
+	sw := &g_app.sb_swipe
+	g_app.agents[row("s-g")].status_completed_at = diri_now_unix()
+	g_app.agents[row("s-g")].unread = .No
+	rx, ry = sc_at("s-g")
+	spt_swipe(rx, ry, 4, 0, 20, lift = false) // 80 points, held there
+	sc_shot("9-chat-stop")
+	stop := sw.stop_r
+	testing.expect(t, stop >= SB_SWIPE_MIN && stop < 80, "a word's room")
+	testing.expect_value(t, sw.stop_l, stop)
+	testing.expect(t, sw.armed && !spaces_moving())
+	spt_lift(rx, ry)
+	sc_settle(60)
+	testing.expect(t, unread("s-g"), "let go at the stop: the chat's")
+	testing.expect_value(t, sc_rows(), "efghkl")
+
+	spt_swipe(rx, ry, 5, 0, 16) // 80 points at 300 a second, let go on the move: still the chat's
+	sc_settle(60)
+	testing.expect(t, !unread("s-g"))
+	testing.expect_value(t, sc_rows(), "efghkl")
+	spt_swipe(rx, ry, 2, 0, 18) // half way there, slowly: nothing
+	sc_settle(60)
+	testing.expect(t, !unread("s-g"))
+	testing.expect_value(t, sw.shown_idx, -1)
+
+	// Further: the list comes in under the row, which waits for it. Neither ever outruns the fingers by much,
+	// and all of it goes back the way it came.
+	testing.expect_value(t, sw.off.value, f32(0))
+	testing.expect_value(t, g_spaces.off.value, f32(0))
+	spt_swipe(rx, ry, 1, 0, 1, lift = false)
+	seen: [88]f32
+	before := f32(0)
+	for k in 0 ..< 88 {
+		spt_more(rx, ry, 3, 1)
+		at := g_spaces.off.value * g_spaces.page_w + sw.off.value
+		testing.expectf(t, at >= before - 0.01 && at - before < 3 * SB_SWIPE_GAIN + 0.01 + (k < 4 ? 9 : 0), "step %d: %v to %v", k, before, at)
+		seen[k], before = at, at
+		if k % 4 == 0 do sc_shot(fmt.tprintf("9-out-%02d", k / 4))
+		if k == 45 do testing.expect(t, sw.over && g_spaces.dir != 0 && !sw.armed, "the space's now")
+	}
+	testing.expect_value(t, sw.off.value, f32(0)) // it is in its place on the page
+	for k := 86; k >= 5; k -= 1 {
+		spt_more(rx, ry, -3, 1)
+		at := g_spaces.off.value * g_spaces.page_w + sw.off.value
+		testing.expectf(t, abs(at - seen[k]) < 3 * SB_SWIPE_GAIN + 0.1, "back at %d: %v, was %v", k, at, seen[k])
+		if k == 26 { // 82 points: the chat's again, with its word
+			testing.expect(t, !sw.over && sw.armed && g_spaces.dir == 0, "back to the chat")
+			testing.expect_value(t, sc_rows(), "efghkl")
+			sc_shot("9-back")
+		}
+	}
+	spt_lift(rx, ry)
+	sc_settle(60)
+	testing.expect(t, !unread("s-g") && !spaces_moving(), "all the way back: nothing")
+
+	spt_swipe(rx, ry, 5, 0, 25, lift = false) // 125, and pulled back to the word: let go in the same moment
+	testing.expect(t, sw.over)
+	spt_more(rx, ry, -20, 2)
+	spt_lift(rx, ry)
+	sc_settle(60)
+	testing.expect(t, unread("s-g"))
+	testing.expect_value(t, sc_rows(), "efghkl")
+
+	spt_swipe(rx, ry, 5, 0, 25, lift = false) // and let go there: the space
+	spt_lift(rx, ry)
+	for k in 0 ..< 14 {
+		sc_frame()
+		sc_shot(fmt.tprintf("9-land-%02d", k))
+	}
+	sc_settle(60)
+	testing.expect_value(t, sc_rows(), "abcdij")
+	testing.expect(t, unread("s-g"), "and the chat was left alone")
+
+	rx, ry = sc_at("s-c")
+	spt_swipe(rx, ry, -16, 0, 4) // a flick, well short of the word
+	for k in 0 ..< 14 {
+		sc_frame()
+		sc_shot(fmt.tprintf("9-flick-%02d", k))
+	}
+	// Its last points take a while: a chat of the space it is already in answers.
+	for _ in 0 ..< 60 do if abs(g_spaces.off.target - g_spaces.off.value) * g_spaces.page_w > 10 do sc_frame()
+	testing.expect(t, spaces_moving())
+	spt_swipe(rx, ry, -4, 0, 5, lift = false)
+	testing.expect_value(t, sw.mode, Sb_Swipe_Mode.Swiping)
+	spt_lift(rx, ry)
+	sc_settle(60)
+	testing.expect_value(t, sc_rows(), "efghkl")
+	testing.expect(t, !sbg_closed_now(&g_app, row("s-c")), "a flick never closes a chat")
+
+	// The last space. Going on past it, by a flick or a long pull, gives a little and closes nothing.
+	for f in ([][3]f32{{-16, 4, 0}, {-30, 4, 0}, {-60, 3, 0}, {-20, 14, 1}, {-6, 30, 1}}) {
+		rx, ry = sc_at("s-g")
+		spt_swipe(rx, ry, f[0], 0, int(f[1]), lift = f[2] == 0)
+		if f[2] == 1 {
+			testing.expect(t, sw.over && g_spaces.off.value < 0 && g_spaces.off.value > -0.2)
+			sc_shot("9-last")
+			spt_lift(rx, ry)
+		}
+		sc_frame()
+		testing.expect(t, spaces_moving(), "it gives")
+		sc_settle(60)
+		testing.expect(t, !sbg_closed_now(&g_app, row("s-g")), "and the chat is still there")
+		testing.expect_value(t, sc_rows(), "efghkl")
+		testing.expect(t, !spaces_moving())
+	}
+	spt_swipe(rx, ry, -4, 0, 20, lift = false) // while its own swipe still closes one, and it can be taken back
+	testing.expect(t, sw.armed && sw.left == .Close)
+	spt_more(rx, ry, 4, 20)
+	spt_lift(rx, ry)
+	sc_settle(60)
+	testing.expect(t, !sbg_closed_now(&g_app, row("s-g")))
+
+	// Fast: the whole list goes along from the first points, and the chat's word never shows on the way.
+	Fast :: struct {name, id, lands: string, dx: []f32}
+	for f in ([]Fast{
+		{"flick", "s-g", "abcdij", {1, 4, 12, 22, 28, 26}},
+		{"short", "s-g", "abcdij", {2, 6, 12, 16, 16, 12}},
+		{"swipe", "s-g", "abcdij", {1, 3, 7, 11, 14, 16, 17, 17, 16, 14, 11, 8, 5, 3, 1}},
+		{"medium", "s-g", "abcdij", {1, 2, 4, 6, 8, 9, 10, 10, 11, 11, 11, 10, 10, 9, 8, 7, 5, 4, 2, 1}},
+		{"back", "s-c", "efghkl", {-1, -4, -12, -22, -28, -26}},
+		{"last", "s-g", "efghkl", {-1, -4, -12, -22, -28, -26}},
+		{"last-long", "s-g", "efghkl", {-1, -3, -7, -11, -14, -16, -17, -17, -16, -14, -11, -8, -5, -3, -1}},
+	}) {
+		spaces_go(&g_app, f.id == "s-c" ? 0 : 1)
+		sc_settle(60)
+		g_app.agents[row(f.id)].status_completed_at, g_app.agents[row(f.id)].unread = diri_now_unix(), .No
+		rx, ry = sc_at(f.id)
+		word, gap: f32
+		look :: proc(word, gap: ^f32) {
+			o := abs(g_app.sb_swipe.off.value)
+			gap^ = max(gap^, o)
+			if o > SB_SWIPE_PAD do word^ = max(word^, g_app.sb_swipe.word.value)
+		}
+		g_spt_ts = max(g_spt_ts, g_frame_now) + 1
+		for dx, k in f.dx {
+			g_spt_ts += 1.0 / 60
+			sc_frame(Event{kind = .Scroll, x = rx, y = ry, dx = dx, phase = i32(k == 0 ? Scroll_Phase.Began : Scroll_Phase.Changed), timestamp_s = g_spt_ts})
+			look(&word, &gap)
+			sc_shot(fmt.tprintf("a-%s-%02d", f.name, k))
+		}
+		sc_frame(Event{kind = .Scroll, x = rx, y = ry, phase = i32(Scroll_Phase.Ended), timestamp_s = g_spt_ts + 0.004})
+		for k in 0 ..< 16 {
+			look(&word, &gap)
+			sc_shot(fmt.tprintf("a-%s-%02d", f.name, len(f.dx) + k))
+			sc_frame()
+		}
+		sc_settle(60)
+		testing.expectf(t, word < 0.12 && gap < 34, "%s: word %v, gap %v", f.name, word, gap)
+		testing.expect_value(t, sc_rows(), f.lands)
+		testing.expect(t, !sbg_closed_now(&g_app, row(f.id)) && g_app.agents[row(f.id)].unread == .No, f.name)
+		testing.expect(t, !spaces_moving() && sw.off.value == 0)
+	}
+
+	// A fast start that comes to rest at the chat is the chat's: the list goes home, the word comes up and runs.
+	// The row gets to its word without a jump, in the last space and beside another.
+	for id, n in ([]string{"s-c", "s-g"}) {
+		spaces_go(&g_app, n)
+		sc_settle(60)
+		rx, ry = sc_at(id)
+		stands :: proc() -> f32 {return g_app.sb_swipe.off.value + g_spaces.off.value * g_spaces.page_w}
+		spt_swipe(rx, ry, -12, 0, 7, lift = false)
+		testing.expect(t, sw.quick && sw.word.value < 0.1)
+		sc_shot(fmt.tprintf("b-%d-fast", n))
+		from, most := stands(), f32(0)
+		lit, lost := 0, false // frames the word really is on the screen, at the row's right end; it stays once it is
+		for k in 0 ..< 24 {
+			sc_frame()
+			most = max(most, abs(stands() - from))
+			from = stands()
+			letters := 0
+			for q in g_sc.quads[:g_sc.qc] do if q.kind == 1 && q.a > 0.9 && abs(q.y + q.h * 0.5 - ry) < 9 && q.x > rx + 110 && q.x < rx + 170 do letters += 1
+			if letters >= 5 do lit += 1
+			else if lit > 0 do lost = true
+			sc_shot(fmt.tprintf("b-%d-rest-%02d", n, k))
+		}
+		testing.expectf(t, lit > 8 && !lost && g_spaces.dir == 0, "%s: its word is there for %d frames, lost %v", id, lit, lost)
+		testing.expectf(t, most < 22, "%s jumps %v", id, most)
+		testing.expect(t, sw.armed && !sw.quick && sw.word.value > 0.95 && abs(g_spaces.off.value) < 0.01)
+		if n == 0 { // not this one
+			spt_more(rx, ry, 4, 21)
+			spt_lift(rx, ry)
+			sc_settle(60)
+			testing.expect(t, !sbg_closed_now(&g_app, row(id)))
+			testing.expect_value(t, sc_rows(), "abcdij")
+		}
+	}
+	spt_lift(rx, ry)
+	sc_settle(60)
+	testing.expect(t, sbg_closed_now(&g_app, row("s-g")), "stopped at the word, it closes")
+	sbg_reopen(&g_app, row("s-g"))
+	select_agent(&g_app, row("s-f"))
+	sc_settle(60)
+
+	// A fast swipe taken back goes home with the fingers, and nothing comes of it.
+	rx, ry = sc_at("s-g")
+	spt_swipe(rx, ry, 14, 0, 12, lift = false)
+	testing.expect(t, sw.quick && sw.over && g_spaces.dir != 0)
+	spt_more(rx, ry, -6, 24)
+	testing.expect(t, sw.word.value < 0.05)
+	spt_lift(rx, ry)
+	sc_settle(60)
+	testing.expect_value(t, sc_rows(), "efghkl")
+	testing.expect(t, !sbg_closed_now(&g_app, row("s-g")) && g_app.agents[row("s-g")].unread == .No)
+
+	// A chat with nothing to mark: that way it is the page's from the start, and takes as much as beside a chat.
+	g_app.agents[row("s-h")].status_completed_at, g_app.agents[row("s-h")].unread = 0, .No
+	rx, ry = sc_at("s-h")
+	spt_swipe(rx, ry, 4, 0, 20, lift = false)
+	testing.expect(t, g_spaces.hand == .Swiping && !g_spaces.led)
+	spt_lift(rx, ry)
+	sc_settle(60)
+	testing.expect_value(t, sc_rows(), "efghkl")
+	spt_swipe(rx, ry, 5, 0, 30, lift = false)
+	spt_lift(rx, ry)
+	sc_settle(60)
+	testing.expect_value(t, sc_rows(), "abcdij")
+
+	spt_swipe(rx, ry, 60, 0, 3) // the first space, thrown at: nothing beyond it
+	sc_settle(60)
+	testing.expect_value(t, sc_rows(), "abcdij")
+	rx, ry = sc_at("s-c")
+	spt_swipe(rx, ry, -5, 0, 25, lift = false) // the gesture is taken away half way
+	sc_frame(Event{kind = .Scroll, x = rx, y = ry, phase = i32(Scroll_Phase.Cancelled), timestamp_s = g_spt_ts + 0.1})
+	sc_settle(60)
+	testing.expect_value(t, sc_rows(), "abcdij")
+	spt_swipe(rx, ry, -5, 0, 25, lift = false) // or never ends
+	spt_swipe(rx, ry, 0, 4, 3)
+	sc_settle(60)
+	testing.expect_value(t, sc_rows(), "abcdij")
+	testing.expect(t, !spaces_moving())
+	spt_swipe(rx, ry, -4, 0, 20, lift = false)
+	sc_shot("9-close-stop")
+	spt_lift(rx, ry)
+	sc_settle(60)
+	testing.expect(t, sbg_closed_now(&g_app, row("s-c")), "part way closes")
+	testing.expect_value(t, g_spaces.cur, 0)
+	sbg_reopen(&g_app, row("s-c"))
+	select_agent(&g_app, row("s-f"))
+	sc_settle(60)
+	testing.expect_value(t, sc_rows(), "efghkl")
 
 	// Opening a session from elsewhere goes to its space; the icons go too, and are caught mid-way.
 	select_agent(&g_app, find_agent_idx_by_id(&g_app, "s-i"))
@@ -651,6 +914,23 @@ test_spaces_frames :: proc(t: ^testing.T) {
 	sc_frame(Event{kind = .Scroll, x = x, y = y, phase = i32(Scroll_Phase.Cancelled), timestamp_s = g_spt_ts + 1})
 	sc_settle(60)
 	testing.expect_value(t, theme_current(&g_app).surfaces, dark.surfaces)
+
+	// The same from a chat: a flick lands in the light one, a long pull comes back to the dark one.
+	x, y = sc_at(fmt.tprintf("s-%s", sc_rows()[:1]))
+	spt_swipe(x, y, -30, 0, 6)
+	sc_settle(60)
+	testing.expect_value(t, g_spaces.shown, 1)
+	testing.expect(t, !g_app.dark_mode && !theme_current(&g_app).mixed && g_app.sb_swipe.mode == .Idle)
+	x, y = sc_at(fmt.tprintf("s-%s", sc_rows()[:1]))
+	spt_swipe(x, y, 14, 0, 14, lift = false)
+	held = theme_current(&g_app)
+	testing.expect(t, held.mixed, "the window comes along with the list")
+	sc_shot("g3-chat-held")
+	spt_lift(x, y)
+	sc_settle(60)
+	testing.expect_value(t, g_spaces.shown, 0)
+	testing.expect_value(t, theme_current(&g_app).surfaces, dark.surfaces)
+	testing.expect(t, g_app.dark_mode && g_app.sb_swipe.mode == .Idle)
 
 	// Light and dark are the app's in a space with a built-in theme, and the theme's own in this one.
 	toggle_dark_mode(&g_app)

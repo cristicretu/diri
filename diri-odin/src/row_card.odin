@@ -775,7 +775,7 @@ row_card_frame :: proc(dl: ^Draw_List, app: ^App_State, sg: ^Sidebar_Geom, th: ^
 	sb_visible := (app.sidebar_open && app.sidebar_open_sp.value > 0.85) || (!app.sidebar_open && app.peek_sp.value > 0.7)
 	cand: u64
 	cand_ri := -1
-	if !blocked && sb_visible && !sb_drag_floating(&app.sb_drag) && !sbu_moving(app) && !app.sbg.up.press && sbg_list_hit(sg, mx, my) {
+	if !blocked && sb_visible && !sb_drag_floating(&app.sb_drag) && !sbu_moving(app) && !spaces_moving() && app.sb_swipe.mode != .Swiping && !app.sbg.up.press && sbg_list_hit(sg, mx, my) {
 		for ri in 0 ..< sg.row_count {
 			row := sg.rows[ri]
 			if row.kind != .Agent && row.kind != .Split && row.kind != .Draft do continue
