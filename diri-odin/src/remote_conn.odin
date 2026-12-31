@@ -77,6 +77,7 @@ Remote_Cmd_Kind :: enum u8 {
 	Repo_Find, // sid = origin key (remote_fg.odin)
 	Stats,     // Settings › Hosts facts (remote_stats.odin)
 	Sync_Auth, // pre-encoded Sync_Auth frame (remote_auth.odin)
+	Folders,   // sid = the folder to list, "" = the repositories (remote_folders.odin)
 }
 
 Remote_Cmd :: struct {
@@ -122,6 +123,7 @@ Remote_Conn :: struct {
 	stop:        bool,
 	host_os:     string,
 	host_arch:   string,
+	host_home:   string, // under mu
 	// Thread-only below.
 	sess:        [dynamic]^Remote_Sess,
 	kills:       [dynamic]string,
@@ -149,6 +151,7 @@ Remote_Conn :: struct {
 	repos:     [dynamic]Remote_Repo,
 	repo_reqs: [dynamic]string,
 	repo_sent: [dynamic]string,
+	folders:   Remote_Folders, // remote_folders.odin
 	// remote_chat.odin: how chat sessions ended (under mu)
 	exits:     [dynamic]Remote_Exit,
 	// remote_stats.odin: host facts (under mu), last frame time (atomic), helper minor
@@ -288,6 +291,7 @@ remote_conn_stop :: proc(cn: ^Remote_Conn) {
 	delete(cn.name)
 	delete(cn.host_os)
 	delete(cn.host_arch)
+	delete(cn.host_home)
 	delete(cn.wake_target.addr)
 	delete(cn.win_exec)
 	free(cn)
@@ -804,15 +808,17 @@ remote_link_open :: proc(cn: ^Remote_Conn) -> (ok: bool, err: string) {
 						_ = rp.get_str(&r)
 						hos := rp.get_str(&r)
 						harch := rp.get_str(&r)
+						hhome := rp.get_str(&r)
 						if major != rp.MAJOR {
 							cn.fatal = true
 							_ = reap_ssh(cn)
 							return false, "host helper speaks an incompatible protocol"
 						}
 						sync.mutex_lock(&cn.mu)
-						delete(cn.host_os); delete(cn.host_arch)
+						delete(cn.host_os); delete(cn.host_arch); delete(cn.host_home)
 						cn.host_os = strings.clone(hos)
 						cn.host_arch = strings.clone(harch)
+						cn.host_home = strings.clone(hhome)
 						sync.mutex_unlock(&cn.mu)
 						return true, ""
 					}
@@ -992,6 +998,10 @@ take_cmds :: proc(cn: ^Remote_Conn, online: bool) {
 			remote_repo_request(cn, cmd.sid)
 			delete(cmd.sid)
 			if online do remote_repo_flush(cn)
+		case .Folders:
+			remote_folders_request(cn, cmd.sid)
+			delete(cmd.sid)
+			if online do remote_folders_flush(cn)
 		}
 	}
 }
@@ -1120,6 +1130,10 @@ on_frame :: proc(cn: ^Remote_Conn, t: rp.Msg, payload: []u8) {
 		remote_on_fg(cn, payload)
 	case .Repo_Found:
 		remote_on_repo_found(cn, payload)
+	case .Folder_Listed:
+		remote_on_folder_listed(cn, payload)
+	case .Repo_Listed:
+		remote_on_repo_listed(cn, payload)
 	case .Stats:
 		remote_on_stats(cn, payload)
 	case .Pong:
@@ -1194,6 +1208,7 @@ remote_link_run :: proc(cn: ^Remote_Conn) -> Remote_Link_End {
 	for k in cn.repo_sent do append(&cn.repo_reqs, k)
 	clear(&cn.repo_sent)
 	remote_repo_flush(cn)
+	remote_folders_relink(cn)
 	for s in cn.sess do send_attach(cn, s)
 	nonce: u64 = 0
 	buf: [64 * 1024]u8
@@ -1462,6 +1477,7 @@ remote_conn_thread :: proc(cn: ^Remote_Conn) {
 	delete(cn.out)
 	rp.queue_destroy(&cn.inq)
 	remote_fgs_destroy(cn)
+	remote_folders_destroy(cn)
 }
 
 // ── Connection policy ────────────────────────────────────────────────────────
@@ -1497,7 +1513,7 @@ remote_conn_hold :: proc(cn: ^Remote_Conn, ms: int) {
 remote_conn_wanted :: proc(cn: ^Remote_Conn) -> bool {
 	if !cn.lazy || remote_conn_waking(cn) do return true
 	for s in cn.sess do if !s.exited do return true
-	if len(cn.spawns) > 0 || len(cn.kills) > 0 || len(cn.repo_reqs) > 0 || len(cn.repo_sent) > 0 do return true
+	if len(cn.spawns) > 0 || len(cn.kills) > 0 || len(cn.repo_reqs) > 0 || len(cn.repo_sent) > 0 || remote_folders_waiting(cn) do return true
 	return sync.atomic_load(&cn.hold_until) > time.tick_now()._nsec
 }
 

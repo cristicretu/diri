@@ -258,13 +258,16 @@ ckm_row_on :: proc(app: ^App_State, r: Ckm_Row) -> bool {
 
 @(private = "file")
 ckm_project_origin :: proc(app: ^App_State) -> string {
+	if f := remote_folder_now(app); f != nil do return f.origin
 	return remote_project_origin(string(app.checkout.loaded_path_buf[:app.checkout.loaded_path_len]))
 }
 
-// The selected host's clone of this project. Asks the host once (cached per link).
+// The folder picked on the selected host, else its clone of this project. Asks the host once (cached
+// per link).
 ckm_remote_clone :: proc(app: ^App_State) -> (state: Remote_Repo_State, path, branch: string) {
 	hi := ckm_host()
 	if hi < 0 do return .Missing, "", ""
+	if f := remote_folder_now(app); f != nil do return .Found, f.path, f.branch
 	return remote_repo_lookup(g_remote.conns[hi], ckm_project_origin(app))
 }
 
@@ -272,7 +275,9 @@ ckm_remote_clone :: proc(app: ^App_State) -> (state: Remote_Repo_State, path, br
 ckm_pick_machine :: proc(app: ^App_State, m: int) {
 	g_remote.machine, g_remote.cloud = m, false
 	checkout_leave_sandbox(&app.checkout)
-	if m > 0 do _, _, _ = ckm_remote_clone(app) // start the lookup now
+	if m <= 0 do return
+	_, _, _ = ckm_remote_clone(app) // start the lookups now
+	remote_folders_look(g_remote.conns[m - 1])
 }
 
 ckm_execute :: proc(app: ^App_State, L: ^Ckm_Layout, i: int) {

@@ -40,7 +40,7 @@ fi
 exec /bin/sh -c "$*"
 `
 
-@(private = "file")
+// Used by project_picker_host_tests.odin too.
 Fixture :: struct {
 	root:     string, // temp dir: fake ssh, artifacts, HOME
 	home:     string,
@@ -56,7 +56,6 @@ fixture_counter: int
 // Fixture tests share g_remote_cfg and the process env: one at a time (remote_storm_tests.odin too).
 g_fixture_mu: sync.Mutex
 
-@(private = "file")
 fixture_make :: proc(t: ^testing.T, corrupt_manifest := false) -> (f: Fixture, ok: bool) {
 	context.allocator = runtime.heap_allocator()
 	sync.mutex_lock(&g_fixture_mu)
@@ -115,7 +114,6 @@ fixture_make :: proc(t: ^testing.T, corrupt_manifest := false) -> (f: Fixture, o
 }
 
 // Kills every holder under the fixture HOME (via the holder protocol), then removes the tree.
-@(private = "file")
 fixture_destroy :: proc(f: ^Fixture) {
 	context.allocator = runtime.heap_allocator()
 	sdir := strings.concatenate({f.home, "/.diri-odin-host/s"}, context.temp_allocator)

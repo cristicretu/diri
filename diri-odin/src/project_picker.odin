@@ -12,6 +12,8 @@ import "core:strings"
 // never touched.
 //
 // Rows are the overlay's roving items; the last one, after the rows, is "Choose folder...".
+//
+// While the new chat runs on a host, the rows are that host's folders (project_picker_host.odin).
 
 ID_PROJECT_FILTER :: Widget_Id(188)
 
@@ -30,6 +32,7 @@ Pp_Row :: struct {
 
 Project_Picker :: struct {
 	field:         Text_Field,
+	host:          int, // i+1 = the folders of hosts[i], 0 = this Mac's
 	trigger:       Rect,
 	vw, vh:        f32,
 	entries:       [MAX_PROJECT_TARGETS]Project_Target_Entry, // text borrowed from the app, refreshed by every sync
@@ -72,9 +75,17 @@ pp_open :: proc(app: ^App_State, trigger: Rect, vw, vh: f32) {
 	clear(&g_pp.cands)
 	clear(&g_pp.matched)
 	g_pp.trigger, g_pp.vw, g_pp.vh = trigger, vw, vh
+	_, for_schedule := sched_ed_project_group()
+	g_pp.host = for_schedule ? 0 : ckm_host() + 1
+	if g_pp.host > 0 do pph_opened()
 	pp_build(app)
 	cur := 0
-	for i in 0 ..< g_pp.row_count do if pp_row_is_current(app, g_pp.rows[i]) do cur = i
+	if g_pp.host > 0 {
+		cur = pph_default(app)
+		g_pph.placed = cur
+	} else {
+		for i in 0 ..< g_pp.row_count do if pp_row_is_current(app, g_pp.rows[i]) do cur = i
+	}
 	if behavior_open_overlay(&app.beh, Overlay_Layer{
 		id = ID_PROJECT_TARGET_MENU, kind = .Dropdown,
 		bounds = pp_popup_rect(), trigger_bounds = trigger,
@@ -101,6 +112,10 @@ pp_frame :: proc(app: ^App_State, trigger: Rect, vw, vh: f32) {
 // changed; runs before anything reads a row, so keys typed within one frame act on what they filter.
 pp_sync :: proc(app: ^App_State) {
 	if !pp_is_open(app) do return
+	if g_pp.host > 0 {
+		pph_sync(app)
+		return
+	}
 	top, _ := behavior_top_overlay(&app.beh)
 	sel := int(top.roving_index)
 	// The highlighted row, by what it is: rows can move when a project or the index arrives.
@@ -148,6 +163,7 @@ pp_hash :: proc(h: ^u64, s: string) {
 @(private = "file")
 pp_build :: proc(app: ^App_State) -> bool {
 	p := &g_pp
+	if p.host > 0 do return pph_build(app)
 	p.entry_count = build_project_target_entries(app, &p.entries) - 1
 	q := pp_query()
 	h: u64 = 14695981039346656037
@@ -265,7 +281,6 @@ pp_push :: proc(r: Pp_Row) {
 }
 
 // Every token in the label; `hl` gets what matched.
-@(private = "file")
 pp_label_match :: proc(toks: []string, label: string, hl: ^Folder_Hl) -> bool {
 	all := true
 	for tok in toks {
@@ -303,7 +318,7 @@ pp_row_is_current :: proc(app: ^App_State, r: Pp_Row) -> bool {
 
 @(private = "file")
 pp_content_h :: proc() -> f32 {
-	return f32(max(1, g_pp.row_count)) * PP_ROW_H // an empty list says so on one line
+	return f32(max(1, g_pp.host > 0 ? pph_lines() : g_pp.row_count)) * PP_ROW_H // an empty list says so on one line
 }
 
 // The menu keeps its top edge while typing shortens the list. A window with no room below the pill
@@ -338,6 +353,11 @@ pp_field_rect :: proc() -> Rect {
 pp_row_rect :: proc(i: int) -> Rect {
 	p := pp_popup_rect()
 	if i >= g_pp.row_count do return Rect{p.x + PP_PAD, p.y + p.h - PP_PAD - 32, p.w - PP_PAD * 2, 32}
+	return pp_line_rect(i)
+}
+
+@(private = "file")
+pp_line_rect :: proc(i: int) -> Rect {
 	l := pp_list_rect()
 	return Rect{l.x + PP_PAD, l.y + f32(i) * PP_ROW_H - g_pp.scroll + 1, l.w - PP_PAD * 2, PP_ROW_H - 2}
 }
@@ -373,7 +393,7 @@ pp_field_event :: proc(app: ^App_State, ev: Event) -> bool {
 	top, ok := behavior_top_overlay(&app.beh)
 	if !ok || top.id != ID_PROJECT_TARGET_MENU do return false
 	_ = field_handle_event(&g_pp.field, ev)
-	if g_pp.key != 0 && string(g_pp.q_buf[:g_pp.q_len]) == pp_query() &&
+	if g_pp.host <= 0 && g_pp.key != 0 && string(g_pp.q_buf[:g_pp.q_len]) == pp_query() &&
 	   g_pp.synced_gen == g_folders.gen && g_pp.synced_groups == app.group_count {
 		return true
 	}
@@ -398,20 +418,24 @@ pp_click :: proc(app: ^App_State, x, y: f32) {
 		return
 	}
 	i := pp_row_at(x, y)
-	if i < 0 do return
+	if i < 0 || g_pp.host > 0 && pph_press(app, i) do return
 	behavior_dismiss_top(&app.beh)
 	pp_confirm(app, i)
 }
 
 pp_confirm :: proc(app: ^App_State, i: int) {
 	if i < 0 || i > g_pp.row_count do return
+	if g_pp.host > 0 {
+		pph_confirm(app, i)
+		return
+	}
 	if i == g_pp.row_count {
-		pick_target(app, Project_Target_Entry{kind = .Choose_Folder, group_idx = -1})
+		pp_pick_target(app, Project_Target_Entry{kind = .Choose_Folder, group_idx = -1})
 		return
 	}
 	r := g_pp.rows[i]
 	if r.entry >= 0 {
-		pick_target(app, g_pp.entries[r.entry])
+		pp_pick_target(app, g_pp.entries[r.entry])
 		return
 	}
 	path := folder_result_path(&g_pp.results[r.result])
@@ -419,15 +443,16 @@ pp_confirm :: proc(app: ^App_State, i: int) {
 		g_folders.index.built_unix = 0 // moved or deleted since it was indexed: look again next time
 		return
 	}
-	pick_target(app, Project_Target_Entry{kind = .Discovered_Repo, group_idx = -1, path = path})
+	pp_pick_target(app, Project_Target_Entry{kind = .Discovered_Repo, group_idx = -1, path = path})
 	folder_recents_push(&g_folders, path)
 	_ = folder_recents_save(&g_folders)
 }
 
 // The new chat's project, or the one of the schedule being edited.
-@(private = "file")
-pick_target :: proc(app: ^App_State, entry: Project_Target_Entry) {
-	if !sched_ed_project_pick(app, entry) do execute_project_target_entry(app, entry)
+pp_pick_target :: proc(app: ^App_State, entry: Project_Target_Entry) {
+	if sched_ed_project_pick(app, entry) do return
+	remote_folder_drop()
+	execute_project_target_entry(app, entry)
 }
 
 // ── Drawing ──────────────────────────────────────────────────────────────────
@@ -458,7 +483,7 @@ pp_draw :: proc(dl: ^Draw_List, app: ^App_State, th: ^Theme, roving: int, sc: f3
 		_ = skin_draw_input_well(dl, well_r, 2.0, th, app.beh.focused_id == ID_PROJECT_FILTER)
 	}
 	draw_ui_icon(dl, .Search_Md, pr.x + 20, fr.y + fr.h * 0.5, 13.0, th.text_muted)
-	draw_ff_text_input(dl, fr, &g_pp.field, tr(app.locale, .Folder_Placeholder), app.beh.focused_id == ID_PROJECT_FILTER, th, out_ime_rect, 0, true)
+	draw_ff_text_input(dl, fr, &g_pp.field, g_pp.host > 0 ? rtr(app.locale, .Folder_Search) : tr(app.locale, .Folder_Placeholder), app.beh.focused_id == ID_PROJECT_FILTER, th, out_ime_rect, 0, true)
 	if !skin_draw_groove(dl, pr.x + 2, pr.y + PP_HEAD_H - 1, max(0, pr.w - 4), th) {
 		draw_rect(dl, Rect{pr.x, pr.y + PP_HEAD_H - 1, pr.w, 1}, th.border)
 	}
@@ -466,13 +491,17 @@ pp_draw :: proc(dl: ^Draw_List, app: ^App_State, th: ^Theme, roving: int, sc: f3
 	lr := pp_list_rect()
 	if g_pp.row_count == 0 {
 		er := Rect{lr.x + 20, lr.y, lr.w - 40, PP_ROW_H}
-		draw_text_ellipsized(dl, tr(app.locale, folder_indexing() ? .Folder_Indexing : .No_Matches), er.x, er, er.w, 12.5, th.text_muted, .Regular)
+		draw_text_ellipsized(dl, g_pp.host > 0 ? g_pph.note : tr(app.locale, folder_indexing() ? .Folder_Indexing : .No_Matches), er.x, er, er.w, 12.5, th.text_muted, .Regular)
 	} else {
 		list_old := clip_push(dl, lr)
 		fade := scroll_fade_push(dl, lr, g_pp.scroll, pp_content_h())
 		i0 := clamp(int(g_pp.scroll / PP_ROW_H), 0, g_pp.row_count)
 		i1 := min(g_pp.row_count, i0 + int(math.ceil(lr.h / PP_ROW_H)) + 1)
 		for i in i0 ..< i1 do pp_draw_row(dl, app, i, i == roving, th)
+		if g_pp.host > 0 && len(g_pph.note) > 0 {
+			nr := pp_line_rect(g_pp.row_count)
+			draw_text_ellipsized(dl, g_pph.note, nr.x + 14, nr, nr.w - 28, 12.5, th.text_muted, .Regular)
+		}
 		dl.fade = fade
 		dl.clip = list_old
 	}
@@ -481,46 +510,60 @@ pp_draw :: proc(dl: ^Draw_List, app: ^App_State, th: ^Theme, roving: int, sc: f3
 	if !skin_draw_groove(dl, pr.x + 2, pr.y + pr.h - PP_FOOT_H, max(0, pr.w - 4), th) {
 		draw_rect(dl, Rect{pr.x, pr.y + pr.h - PP_FOOT_H, pr.w, 1}, th.border)
 	}
-	on := roving == g_pp.row_count
+	foot, foot_ok := tr(app.locale, .Choose_Folder), true
+	if g_pp.host > 0 do foot, foot_ok = pph_foot(app)
+	on := roving == g_pp.row_count && foot_ok
 	if on {
 		if !skin_draw_menu_row(dl, cr, th, true, 8.0) do draw_rect(dl, cr, th.hover_fill, 8.0)
 	}
 	c_ic := on ? skin_selection_fg(th, true, th.text) : th.text_muted
-	c_tx := on ? skin_selection_fg(th, true, th.text) : th.text_secondary
-	draw_plus_icon(dl, cr.x + 15.0, cr.y + cr.h * 0.5, c_ic, 3.8)
-	draw_text_ellipsized(dl, tr(app.locale, .Choose_Folder), cr.x + 28.0, cr, max(16.0, cr.w - 40.0), 12.5, c_tx, .Regular)
+	c_tx := on ? skin_selection_fg(th, true, th.text) : foot_ok ? th.text_secondary : th.text_muted
+	if g_pp.host > 0 && len(g_pph.typed) > 0 do draw_check_icon(dl, cr.x + 15.0, cr.y + cr.h * 0.5, c_ic)
+	else do draw_plus_icon(dl, cr.x + 15.0, cr.y + cr.h * 0.5, c_ic, 3.8)
+	draw_text_ellipsized(dl, foot, cr.x + 28.0, cr, max(16.0, cr.w - 40.0), 12.5, c_tx, .Regular)
 }
 
 @(private = "file")
 pp_draw_row :: proc(dl: ^Draw_List, app: ^App_State, i: int, on: bool, th: ^Theme) {
-	row := g_pp.rows[i]
 	ir := pp_row_rect(i)
 	mid := ir.y + ir.h * 0.5
-	cur := pp_row_is_current(app, row)
+	label, shown, root: string
+	hl: Folder_Hl
+	cur, chat, up, deeper: bool
+	buf: [600]u8
+	if g_pp.host > 0 {
+		row := &g_pph.rows[i]
+		label, shown, root, hl = row.label, row.shown, row.root, row.hl
+		cur, chat, up, deeper = pph_is_current(app, row^), row.kind == .Home, row.kind == .Up, row.kind == .Open
+	} else {
+		row := g_pp.rows[i]
+		label, root, hl = pp_row_label(row), pp_row_path(row), row.hl
+		shown = folder_display_path(root, g_folders.home, buf[:])
+		cur, chat = pp_row_is_current(app, row), pp_row_kind(row) == .No_Project
+	}
 	if on {
 		if !skin_draw_menu_row(dl, ir, th, true, 8.0) do draw_rect(dl, ir, th.hover_fill, 8.0)
 	}
 	ic := on ? skin_selection_fg(th, true, th.text) : (cur ? th.text : th.text_muted)
-	path := pp_row_path(row)
-	if pp_row_kind(row) == .No_Project {
+	if chat {
 		draw_chat_icon(dl, ir.x + 15.0, mid, ic, 12.5)
-	} else if !draw_project_icon(dl, path, ir.x + 15.0, mid, 14, th, 1, false) {
+	} else if up {
+		draw_ui_icon(dl, .Arrow_Up, ir.x + 15.0, mid, 12.5, ic)
+	} else if len(root) == 0 || !draw_project_icon(dl, root, ir.x + 15.0, mid, 14, th, 1, false) {
 		draw_files_icon(dl, ir.x + 15.0, mid, ic, 12.5)
 	}
-	label := pp_row_label(row)
 	tx := ir.x + 28.0
-	avail := max(0, ir.x + ir.w - (cur ? f32(28) : f32(10)) - tx)
-	buf: [600]u8
-	shown := folder_display_path(path, g_folders.home, buf[:])
+	avail := max(0, ir.x + ir.w - (cur || deeper ? f32(28) : f32(10)) - tx)
 	name_w := min(measure_text(label, 12.5, .Regular) + 1, len(shown) > 0 ? avail * 0.62 : avail)
 	col := on ? skin_selection_fg(th, true, th.text) : (cur ? th.text : th.text_secondary)
 	hi_col := on ? skin_selection_fg(th, true, th.text) : th.text
 	sub_col := on ? skin_selection_sub_fg(th, true, th.text_muted) : th.text_muted
-	if row.hl.n > 0 {
-		draw_highlighted_line(dl, label, row.hl.r[:row.hl.n], tx, ir, name_w, 12.5, col, hi_col)
+	if hl.n > 0 {
+		draw_highlighted_line(dl, label, hl.r[:hl.n], tx, ir, name_w, 12.5, col, hi_col)
 	} else {
 		draw_text_ellipsized(dl, label, tx, ir, name_w, 12.5, col, .Regular)
 	}
 	if pw := avail - name_w - 10; len(shown) > 0 && pw > 24 do draw_text_ellipsized(dl, shown, tx + name_w + 10, ir, pw, 11.0, sub_col, .Regular)
+	if deeper do draw_ui_icon(dl, .Chevron_Right, ir.x + ir.w - 14.0, mid, 12.0, sub_col)
 	if cur do draw_check_icon(dl, ir.x + ir.w - 14.0, mid, on ? skin_selection_fg(th, true, th.text_secondary) : th.text_secondary)
 }
