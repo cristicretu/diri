@@ -470,6 +470,35 @@ int32_t diri_spawn_detached_daemon(const char *exe_override, const char *log_pat
     _exit(127);
 }
 
+// Only a launch with an explicitly reviewed project needs this handshake.
+// Report chdir before publishing the pid or any pipes to the turn machinery.
+static pid_t fork_in_project(const char *cwd) {
+    int ready[2];
+    if (!cwd || !cwd[0] || pipe(ready) != 0) return -1;
+    pid_t pid = fork_for_exec();
+    if (pid == 0) {
+        close(ready[0]);
+        char ok = chdir(cwd) == 0;
+        ssize_t n;
+        do { n = write(ready[1], &ok, 1); } while (n < 0 && errno == EINTR);
+        close(ready[1]);
+        if (n != 1 || !ok) _exit(126);
+        return 0;
+    }
+    close(ready[1]);
+    char ok = 0;
+    if (pid > 0) {
+        ssize_t n;
+        do { n = read(ready[0], &ok, 1); } while (n < 0 && errno == EINTR);
+        if (n != 1 || !ok) {
+            while (waitpid(pid, NULL, 0) < 0 && errno == EINTR) {}
+            pid = -1;
+        }
+    }
+    close(ready[0]);
+    return pid;
+}
+
 // Direct argv exec (NEVER shell concatenation!). Runs child in its own process group.
 // Captures non-blocking stdout and stderr pipes separately so stderr never corrupts JSONL stdout.
 static int32_t proc_spawn_impl(
@@ -478,7 +507,8 @@ static int32_t proc_spawn_impl(
     int32_t *out_pid,
     int32_t *out_stdin_fd,
     int32_t *out_stdout_fd,
-    int32_t *out_stderr_fd
+    int32_t *out_stderr_fd,
+    bool require_cwd
 ) {
     if (!argv || !argv[0]) return -1;
     int in_pipe[2] = {-1, -1};
@@ -496,7 +526,7 @@ static int32_t proc_spawn_impl(
         return -1;
     }
 
-    pid_t pid = fork_for_exec();
+    pid_t pid = require_cwd ? fork_in_project(cwd) : fork_for_exec();
     if (pid < 0) {
         if (in_pipe[0] >= 0) { close(in_pipe[0]); close(in_pipe[1]); }
         close(out_pipe[0]); close(out_pipe[1]);
@@ -524,13 +554,7 @@ static int32_t proc_spawn_impl(
         close(err_pipe[0]); close(err_pipe[1]);
         close_inherited_fds();
 
-        // The project can vanish between confirming a chat and exec. Never
-        // run its prompt in the daemon's inherited directory.
-        if (cwd && cwd[0] && chdir(cwd) != 0) {
-            static const char msg[] = "Cannot open the selected working directory.\n";
-            (void)write(STDERR_FILENO, msg, sizeof(msg) - 1);
-            _exit(126);
-        }
+        if (!require_cwd && cwd && cwd[0]) (void)chdir(cwd); // historical fallback for other callers
 
         // Ensure standard Homebrew/user CLI paths are searchable in PATH even if GUI launched from Finder!
         const char *cur_path = getenv("PATH");
@@ -608,7 +632,7 @@ int32_t diri_proc_spawn_argv(
     int32_t *out_stdout_fd,
     int32_t *out_stderr_fd
 ) {
-    return proc_spawn_impl(argv, cwd, out_pid, NULL, out_stdout_fd, out_stderr_fd);
+    return proc_spawn_impl(argv, cwd, out_pid, NULL, out_stdout_fd, out_stderr_fd, false);
 }
 
 // Same as diri_proc_spawn_argv, plus a non-blocking write end of the child's stdin.
@@ -620,7 +644,12 @@ int32_t diri_proc_spawn_argv_stdin(
     int32_t *out_stdout_fd,
     int32_t *out_stderr_fd
 ) {
-    return proc_spawn_impl(argv, cwd, out_pid, out_stdin_fd, out_stdout_fd, out_stderr_fd);
+    return proc_spawn_impl(argv, cwd, out_pid, out_stdin_fd, out_stdout_fd, out_stderr_fd, false);
+}
+
+int32_t diri_proc_spawn_in_project(const char *const *argv, const char *cwd,
+                                   int32_t *pid, int32_t *in_fd, int32_t *out_fd, int32_t *err_fd) {
+    return proc_spawn_impl(argv, cwd, pid, in_fd, out_fd, err_fd, true);
 }
 
 // Whether any child has exited and waits to be reaped (none is reaped here). macOS looks through all

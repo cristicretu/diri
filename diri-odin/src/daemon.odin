@@ -880,6 +880,15 @@ daemon_turn_tool_args :: proc(d: ^Daemon, th: ^Store_Thread, spec: Model_Spec) -
 	return
 }
 
+// Windows already checks the requested directory in CreateProcessW.
+daemon_spawn_turn_child :: proc(argv: [^]cstring, cwd: cstring, pid, in_fd, out_fd, err_fd: ^i32, require_cwd: bool) -> i32 {
+	when ODIN_OS != .Windows {
+		if require_cwd do return diri_proc_spawn_in_project(argv, cwd, pid, in_fd, out_fd, err_fd)
+	}
+	if in_fd != nil do return diri_proc_spawn_argv_stdin(argv, cwd, pid, in_fd, out_fd, err_fd)
+	return diri_proc_spawn_argv(argv, cwd, pid, out_fd, err_fd)
+}
+
 daemon_launch_thread_turn :: proc(
 	d: ^Daemon,
 	tidx: int,
@@ -893,7 +902,7 @@ daemon_launch_thread_turn :: proc(
 	turn_by: string = "", // the session that starts it (term_family.odin)
 	prompt_at := -1, // daemon_append_turn
 	defer_sync := false, // batch caller saves/broadcasts once after fan-out (group_chat.odin)
-	literal_prompt := false, // a reviewed note excerpt, not composer markup
+	from_note := false, // a reviewed note excerpt, not composer markup
 ) {
 	if tidx < 0 || tidx >= len(d.state.threads) do return
 	th := &d.state.threads[tidx]
@@ -908,7 +917,7 @@ daemon_launch_thread_turn :: proc(
 	// Uses `cli_prompt_override` (e.g. cache-efficient parent context delta) when set,
 	// while keeping `Store_Message.text` clean with the user's raw prompt!
 	cli_in := len(cli_prompt_override) > 0 ? cli_prompt_override : prompt
-	if !literal_prompt {
+	if !from_note {
 		cli_in = mention_files_for_provider(cli_in, spec.provider) // mention_tokens.odin
 		if len(th.host) == 0 && plugin_skills_in_text(spec) do cli_in = plugin_skills_expand(cli_in)
 	}
@@ -949,7 +958,7 @@ daemon_launch_thread_turn :: proc(
 	sid, fork := thread_resume_sid(th, launch_spec.provider)
 	if launch_spec.provider == .Claude do claude_session_begin(th) // claude_cli.odin
 	perm := perm_mode_resolved(perm_mode_for_thread(&d.state, th))
-	if len(th.host) == 0 && prewarm_provider_supported(launch_spec.provider) {
+	if !from_note && len(th.host) == 0 && prewarm_provider_supported(launch_spec.provider) {
 		pw_eligible := false
 		pw_extra := extra_key
 		pw_suggest := false
@@ -1099,7 +1108,7 @@ daemon_launch_thread_turn :: proc(
 			claude_refresh_gate_enqueue_turn(
 				d, acc_key, cfg_dir, is_def, th.id, msg_idx, launch_spec,
 				extra_key, acct, turn_key, effective_prompt, cwd, attachments,
-				auto_compact, now, stdin_prompt, argv[:],
+				auto_compact, now, stdin_prompt, argv[:], require_cwd = from_note,
 			)
 			return
 		}
@@ -1111,7 +1120,7 @@ daemon_launch_thread_turn :: proc(
 	out_fd: i32 = -1
 	err_fd: i32 = -1
 	in_fd: i32 = -1
-	spawn_rc := stdin_prompt ? diri_proc_spawn_argv_stdin(raw_data(argv), ccwd, &pid, &in_fd, &out_fd, &err_fd) : diri_proc_spawn_argv(raw_data(argv), ccwd, &pid, &out_fd, &err_fd)
+	spawn_rc := daemon_spawn_turn_child(raw_data(argv), ccwd, &pid, stdin_prompt ? &in_fd : nil, &out_fd, &err_fd, from_note)
 	if spawn_rc != 0 {
 		claude_refresh_lock_release(&rlock)
 		th.running = false
@@ -1361,7 +1370,7 @@ daemon_handle_send :: proc(d: ^Daemon, obj: json.Object, client_fd: i32 = -1) {
 		codex_server_approve_plan(d, &d.state.threads[tidx], spec, plan)
 	}
 	busy := agent_send_busy(d, &d.state.threads[tidx])
-	choice := daemon_submit(d, tidx, spec, prompt, req_cwd, atts, steer, is_new_thread, by, before = json_obj_str(obj, "queue_before", ""), no_queue = from_tool && req_mode == .Steer, literal_prompt = new_local_only)
+	choice := daemon_submit(d, tidx, spec, prompt, req_cwd, atts, steer, is_new_thread, by, before = json_obj_str(obj, "queue_before", ""), no_queue = from_tool && req_mode == .Steer, from_note = new_local_only)
 	if !from_tool do return
 	if choice == .Queue && req_mode == .Steer do agent_send_refused(client_fd, AGENT_STEER_LATE)
 	else do agent_send_result(client_fd, choice, busy)

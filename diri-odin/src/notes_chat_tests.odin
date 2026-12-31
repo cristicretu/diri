@@ -415,3 +415,25 @@ test_note_chat_competing_writers :: proc(t: ^testing.T) {
 	testing.expect(t, res.status == 409 && strings.contains(string(res.body[:]), "Desktop edit"))
 	testing.expect(t, note_doc_load(doc.id, &old, dir) && old.blocks[0].chat == doc.blocks[0].chat)
 }
+
+@(test)
+test_note_chat_spawn_cwd :: proc(t: ^testing.T) {
+	when ODIN_OS == .Windows do return
+	dir := os.make_directory_temp("", "note-spawn-*", context.allocator) or_else ""
+	if !testing.expect(t, len(dir) > 0) do return
+	defer {os.remove_all(dir); delete(dir)}
+	missing := strings.clone_to_cstring(fmt.tprintf("%s/missing", dir), context.temp_allocator)
+	argv := [2]cstring{"/usr/bin/true", nil}
+	for strict in ([2]bool{true, false}) {
+		pid, input, output, err: i32 = -1, -1, -1, -1
+		rc := daemon_spawn_turn_child(raw_data(argv[:]), missing, &pid, &input, &output, &err, strict)
+		if strict do testing.expect(t, rc != 0 && pid < 0 && input < 0 && output < 0 && err < 0, "missing project fails before publishing a job")
+		else do testing.expect(t, rc == 0, "ordinary callers retain their old fallback")
+		if pid > 0 {
+			code: i32
+			for diri_proc_wait_nonblock(pid, &code) == 0 do diri_sleep_ms(1)
+			for fd in ([3]i32{input, output, err}) do if fd >= 0 do diri_fd_close(fd)
+			if !strict do testing.expect_value(t, code, 0)
+		}
+	}
+}
