@@ -501,11 +501,13 @@ mln_chip_parts :: proc(c: Model_Chip, room, level_w: f32) -> (word_w, code_w, mo
 	return
 }
 
+MODEL_CHIP_OUT :: f32(4) // how far a skin's button stands out of its rect, left and right
+
 draw_model_chip :: proc(dl: ^Draw_List, r: Rect, c: Model_Chip, hot: bool, th: ^Theme) {
 	opts, n, k := mln_chip_level(c)
 	cy := r.y + r.h * 0.5
 	if c.live && c.side == g_mln.side && g_mln.fly.on do return // on its way (model_line_draw)
-	if skin_draw_button(dl, Rect{r.x - 4, r.y + 1, r.w + 8, r.h - 2}, (r.h - 2) * 0.5, th, .Secondary, hot, false, -1.0) {
+	if skin_draw_button(dl, Rect{r.x - MODEL_CHIP_OUT, r.y + 1, r.w + MODEL_CHIP_OUT * 2, r.h - 2}, (r.h - 2) * 0.5, th, .Secondary, hot, false, -1.0) {
 		// Clear White Aqua Gel pill behind model switcher!
 	}
 	mln_draw_mark(dl, r.x + COMPOSER_CHIP_LOGO_X, cy, c.spec.logo_id, true, th)

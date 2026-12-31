@@ -280,7 +280,7 @@ note_ask_draw :: proc(dl: ^Draw_List, ed: ^Note_Editor_State, i: int, y: f32, vp
 	ink := skin_footer_theme(th, r)
 	draw_model_chip(dl, r, foot.chip, choosing || f.focus == .Agent || rect_contains(r, mx, my), &ink)
 	if foot.split { // its words under the logo, or its button under the button
-		left := theme_skin(th).button_style == .Flat ? box.x + 14 - PERM_LABEL_X : r.x
+		left := theme_skin(th).button_style == .Flat ? box.x + 14 - PERM_LABEL_X : r.x - MODEL_CHIP_OUT
 		r = Rect{left, r.y + r.h, foot.proj_w, r.h}
 	} else do r = Rect{r.x + r.w + 8, r.y, foot.proj_w, r.h}
 	f.controls[.Project] = r
