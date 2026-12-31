@@ -117,7 +117,7 @@ fi
 DMG="${OUT}/${BASE}.dmg"
 # The drag-to-Applications window: background and icon places live in packaging/dmg. dmgbuild
 # writes the window layout without opening Finder; pinned so a release can't pick up a new one.
-uvx --quiet --from dmgbuild==2.0.0 dmgbuild -s packaging/dmg/settings.py \
+uvx --quiet --from dmgbuild==2.0.0 python packaging/dmg/build.py -s packaging/dmg/settings.py \
     -D app="${APP}" -D here=packaging/dmg "${VOLUME}" "${DMG}" >/dev/null
 codesign --force --timestamp --sign "${ID}" "${DMG}"
 if [[ -z "${SKIP_NOTARIZE:-}" ]]; then
