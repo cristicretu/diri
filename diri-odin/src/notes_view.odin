@@ -165,6 +165,7 @@ Note_Editor_State :: struct {
 	loaded:               bool,
 	doc:                  Note_Doc,
 	scroll:               Scroll_Area,
+	reveal_chat:          Note_Chat_Link,
 	anchor:               Scroll_Anchor, // notes_anchor.odin; id: the block's, hashed
 	editing_title:        bool,
 	title_field:          Text_Field,
@@ -2424,6 +2425,19 @@ draw_note_editor :: proc(
 
 	// Update scroll content height
 	ed.scroll.content_h = max(0.0, (y - start_y) + 48.0)
+	if link := ed.reveal_chat; link.n > 0 {
+		ed.reveal_chat = {}
+		if i := ed.active_block_idx; i >= 0 && i < len(ed.doc.blocks) && ed.doc.blocks[i].chat == link {
+			y := ed.geom[i].block.y - body_vp.y
+			if y < 0 || y + ts.body_lh > body_vp.h {
+				ed.anchor = {}
+				to := clamp(ed.scroll.offset + y - body_vp.h * 0.3, 0, max(0, ed.scroll.content_h - body_vp.h))
+				if g_marks_still do ed.scroll.offset = to
+				else do ed.scroll.coast = to - ed.scroll.offset
+				anim = true
+			}
+		}
+	}
 	if to := scroll_anchor_clamp(&ed.anchor, ed.scroll.offset, ed.scroll.content_h - body_vp.h); to != ed.scroll.offset {
 		ed.scroll.offset = to
 		anim = true

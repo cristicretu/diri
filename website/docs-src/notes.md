@@ -69,7 +69,9 @@ The lines that go to the agent stay bright and the rest of the note dims. At fir
 
 A message box opens under the to-do. Add anything the note doesn't say, or leave it empty. Click a word under the box to change the model, the project or the permissions. The chat starts in that project's folder. Press <kbd>Return</kbd> to send, <kbd>Shift</kbd><kbd>Return</kbd> for a new line and <kbd>Esc</kbd> to cancel.
 
-You stay in the note. A line under the to-do shows what the agent is doing, then how its answer starts, or what it asks you. Click it to open the chat beside the note, even after closing the chat or restarting Diri. You decide when to tick the box. Ticking it hides the line, and **Open chat** is there when you hover.
+You stay in the note. A line under the to-do shows what the agent is doing, then how its answer starts, or what it asks you. Click it to open the chat beside the note, even after closing the chat or restarting Diri. Click the note title in the first message to go back to the to-do. If the title was left out or the message changed, click the note icon beside the message instead.
+
+You decide when to tick the box. Ticking it hides the line, and **Open chat** is there when you hover.
 
 If delivery is unconfirmed, check history before starting another chat. To remove the link, hold <kbd>Option</kbd> (<kbd>Alt</kbd> on Linux and Windows) and click the line. The chat goes on, and <kbd>⌘</kbd><kbd>Z</kbd> brings the link back.
 

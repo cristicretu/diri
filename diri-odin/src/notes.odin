@@ -43,11 +43,35 @@ Note_Block_Kind :: enum {
 Note_Chat_Link :: struct {
 	id: [48]u8,
 	n:  int,
+	caption: Note_Caption,
+}
+
+// The title's byte range in the message that was sent. No title or message
+// text in the link. A missing range (old link, dimmed title) gets an icon.
+Note_Caption :: struct {
+	at, n: u16,
+	message: u32,
 }
 
 note_chat_link :: proc(tid: string) -> (link: Note_Chat_Link) {
 	if thread_id_is_client_proposed(tid) do link.n = copy(link.id[:], tid)
 	return
+}
+
+note_chat_parse_link :: proc(obj: json.Object) -> Note_Chat_Link {
+	if link, ok := obj["handoff"].(json.Object); ok {
+		v, is_int := link["v"].(json.Integer)
+		f, is_float := link["v"].(json.Float)
+		if (is_int && v == 1) || (is_float && f == 1) {
+			out := note_chat_link(json_obj_str(link, "thread_id"))
+			at, n := json_obj_int(link, "title_at"), json_obj_int(link, "title_len")
+			if out.n > 0 && at > 0 && at < NOTE_CHAT_MAX && n > 0 && n <= NOTE_CHAT_MAX-at {
+				out.caption = {u16(at), u16(n), u32(json_obj_int(link, "message_hash"))}
+			}
+			return out
+		}
+	}
+	return {}
 }
 
 Note_Block :: struct {
@@ -275,6 +299,7 @@ note_doc_to_json :: proc(sb: ^strings.Builder, doc: ^Note_Doc, local := true) {
 		if local && b.kind == .Todo_Item && b.chat.n > 0 {
 			strings.write_string(sb, ",\"handoff\":{\"v\":1,\"thread_id\":")
 			json_write_str(sb, string(b.chat.id[:b.chat.n]))
+			if c := b.chat.caption; c.n > 0 do fmt.sbprintf(sb, `,"title_at":%d,"title_len":%d,"message_hash":%d`, c.at, c.n, c.message)
 			strings.write_byte(sb, '}')
 		}
 		if b.checked {
@@ -376,13 +401,7 @@ note_doc_parse_json :: proc(data: []u8, out: ^Note_Doc) -> bool {
 					collapsed = json_obj_bool(bobj, "collapsed", false),
 					indent    = clamp(json_obj_int(bobj, "indent", 0), 0, 4),
 				}
-				if link, ok := bobj["handoff"].(json.Object); ok && kind == .Todo_Item && len(bid) > 0 {
-					v, is_int := link["v"].(json.Integer)
-					f, is_float := link["v"].(json.Float)
-					if (is_int && v == 1) || (is_float && f == 1) {
-						blk.chat = note_chat_link(json_obj_str(link, "thread_id", ""))
-					}
-				}
+				if kind == .Todo_Item && len(bid) > 0 do blk.chat = note_chat_parse_link(bobj)
 				if cwv, has_cw := bobj["col_widths"]; has_cw {
 					if cwa, is_cwa := cwv.(json.Array); is_cwa {
 						for wv, wi in cwa {
@@ -521,7 +540,7 @@ note_doc_delete_file :: proc(id: string, dir := "") -> bool {
 	return !os.exists(path)
 }
 
-notes_list_summaries :: proc(dir := "", allocator := context.temp_allocator) -> [dynamic]Note_Summary {
+notes_list_summaries :: proc(dir := "", allocator := context.temp_allocator, sources: ^Note_Sources = nil) -> [dynamic]Note_Summary {
 	out := make([dynamic]Note_Summary, 0, 8, allocator)
 	target_dir := note_resolve_dir(dir)
 	entries, err := os.read_all_directory_by_path(target_dir, context.temp_allocator)
@@ -542,6 +561,13 @@ notes_list_summaries :: proc(dir := "", allocator := context.temp_allocator) -> 
 		if bv, has_b := root["blocks"]; has_b {
 			if barr, is_a := bv.(json.Array); is_a {
 				bcount = len(barr)
+				if sources != nil && len(id_s) <= 64 && e.name == fmt.tprintf("%s.json", id_s) {
+					for val in barr {
+						obj, ok := val.(json.Object)
+						if !ok || json_obj_str(obj, "kind") != "todo_item" do continue
+						note_source_add(sources, note_chat_parse_link(obj), id_s, json_obj_str(obj, "id"))
+					}
+				}
 			}
 		}
 		icon_s := json_obj_str(root, "icon", "📝")

@@ -162,6 +162,7 @@ nc_begin :: proc(t: ^testing.T, e: ^Nc_Env, title, md: string) -> bool {
 @(private = "file")
 nc_end :: proc(e: ^Nc_Env) {
 	note_chat_close()
+	note_sources_free(&g_app.note_sources)
 	g_note_fold = {}
 	if e.ready {
 		if e.peer >= 0 do ac_disconnect(&g_app.client, i32(e.peer))
@@ -411,6 +412,24 @@ test_note_chat_frames :: proc(t: ^testing.T) {
 	sj, pj := find_split_for_agent(&g_app, ai)
 	testing.expect(t, si >= 0 && si == sj && pj == pi + 1, "the chat opens to the right of the note")
 	sc_shot("09-beside")
+	// Rebuild the index just as on launch. Dragging over the title selects;
+	// clicking it returns to the original of the two identical to-dos.
+	note_sources_free(&g_app.note_sources)
+	_ = notes_list_summaries("", context.temp_allocator, &g_app.note_sources)
+	sc_settle()
+	hits := &g_app.note_hits[pj+1]
+	if !testing.expect(t, hits.link == link && hits.r.w > 40) do return
+	hit := hits.r
+	sc_frame(Event{kind = .Mouse_Down, x = hit.x+2, y = hit.y+4, key = Key_Code(1)})
+	nc_move(hit.x+hit.w-1, hit.y+4)
+	sc_frame(Event{kind = .Mouse_Up, x = hit.x+hit.w-1, y = hit.y+4})
+	testing.expect(t, app_active_thread_id(&g_app) == tid && g_app.words_sel.active)
+	testing.expect_value(t, chat_selected_words(&g_app), "Storefront launch")
+	sc_settle()
+	nc_click(hits.r)
+	testing.expect(t, g_app.active_agent == ni && ed.active_block_idx == 3 && split_active_index(&g_app) == si)
+	sc_shot("10-return")
+	select_agent(&g_app, ai)
 	split_remove_pane(&g_app, si, pj)
 	// Drop the closed thread from the next roster. Clicking must request a
 	// reopen, keeping the note selected until the exact row returns.
@@ -437,7 +456,9 @@ test_note_chat_frames :: proc(t: ^testing.T) {
 	// ⌥-click forgets the chat, ⌘Z remembers it. The chat itself goes on.
 	nc_click(ed.geom[3].action, MOD_ALT)
 	testing.expect(t, !f.open && ed.doc.blocks[3].chat.n == 0 && store_find_thread(&c.state, tid) >= 0)
+	testing.expect(t, note_source_link(&g_app, tid).n == 0 && !note_source_open(&g_app, link))
 	testing.expect(t, note_editor_undo(ed, false, g_app.elapsed_sec) && ed.doc.blocks[3].chat == link)
+	testing.expect(t, note_source_link(&g_app, tid) == link)
 	note_chat_unlink(ed, 3, g_app.elapsed_sec)
 	note_bsel_clear(ed)
 
@@ -911,5 +932,108 @@ test_note_chat_undo_after_other_writer :: proc(t: ^testing.T) {
 		testing.expect(t, note_take_disk(&ed) && len(ed.doc.blocks) == 2 && ed.doc.blocks[1].text == "x, from an agent")
 		testing.expect(t, note_editor_undo(&ed, false, 2) && ed.doc.blocks[0].text == "Fix the header")
 		testing.expect(t, ed.doc.blocks[0].chat == (taken ? Note_Chat_Link{} : link))
+	}
+}
+
+@(test)
+test_note_backlink :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	doc: Note_Doc
+	defer note_doc_destroy(&doc)
+	note_doc_init(&doc, "launch", "Test", "")
+	note_doc_from_markdown(&doc, "## Test\n- [ ] Hello\n- [ ] Hello")
+	f := Note_Chat_Form{lit = make(map[u64]bool, context.temp_allocator)}
+	note_chat_light(&f, &doc, 2)
+	note_set_field_text(&f.prompt, "Test")
+	msg := note_chat_prompt(&doc, 2, &f)
+	testing.expect_value(t, msg, "Hello\n\nTest / Test\n\nTest")
+	title := note_caption(msg, f.caption)
+	testing.expect_value(t, title, "Test")
+	testing.expect_value(t, note_caption("Hello\n\nTest / Test", f.caption), "")
+	testing.expect_value(t, note_caption(msg, {}), "")
+	f.title_off = true
+	no_title := note_chat_prompt(&doc, 2, &f)
+	testing.expect_value(t, no_title, "Hello\n\nTest\n\nTest")
+	testing.expect_value(t, note_caption(no_title, f.caption), "")
+	index: Note_Sources
+	defer note_sources_free(&index)
+	link := note_chat_link("t-1-c456")
+	note_source_add(&index, link, "one", "b-2")
+	note_source_add(&index, link, "two", "b-2")
+	testing.expect(t, len(index[link.id].note) == 0)
+}
+
+@(test)
+test_note_backlink_frames :: proc(t: ^testing.T) {
+	sync.mutex_lock(&g_dterm_test_mu)
+	defer sync.mutex_unlock(&g_dterm_test_mu)
+	defer free_all(context.temp_allocator)
+	context.allocator = runtime.default_allocator()
+	was_dt := g_frame_test_dt
+	g_frame_test_dt = 1.0 / 60
+	defer g_frame_test_dt = was_dt
+	for title, i in ([3]string{"Test", "Storefront launch and everything that has to be true before we can call it done", "Test"}) {
+		e: Nc_Env
+		defer nc_end(&e)
+		off := i == 2
+		if !nc_begin(t, &e, title, off ? "## Test\n- [ ] Give me a hi\n- [ ] Give me a hi" : "- [ ] Give me a hi\n- [ ] Give me a hi") do return
+		ed, ni := e.ed, g_app.active_agent
+		idx := len(ed.doc.blocks) - 1
+		g_app.client.state.groups[0].perm_mode = .Ask
+		note_chat_open(&g_app, ed, idx)
+		sc_settle()
+		if off do nc_click(ed.title_r)
+		if !testing.expect(t, g_note_chat.title_off == off && note_chat_send(&g_app, ed)) do return
+		link := ed.doc.blocks[idx].chat
+		tid := strings.clone(string(link.id[:link.n]))
+		defer delete(tid)
+		defer send_instant_forget(&g_app.client, tid)
+		sc_settle()
+		ai := find_agent_idx_by_id(&g_app, tid)
+		if !testing.expect(t, ai >= 0) do return
+		select_agent(&g_app, ai)
+		nc_move(30, 50)
+		sc_settle()
+		hit := &g_app.note_hits[0]
+		if !testing.expect(t, hit.link == link && (off ? hit.r.w == 24 : hit.r.w > 40)) do return
+		if i == 0 {
+			sc_shot("main")
+			nc_move(hit.r.x + 10, hit.r.y + 6)
+			sc_settle(45)
+			sc_shot("hover")
+		}
+		if off do sc_shot("icon")
+		nc_click(hit.r)
+		testing.expect(t, g_app.active_agent == ni && ed.active_block_idx == idx)
+		note_chat_beside(&g_app, ai)
+		sc_settle()
+		si, pi := find_split_for_agent(&g_app, ai)
+		if !testing.expect(t, si >= 0 && pi > 0) do return
+		hit = &g_app.note_hits[pi+1]
+		r := hit.r
+		select_agent(&g_app, ni)
+		note_focus_block(ed, 0)
+		nc_move(30, 50)
+		sc_settle()
+		if !testing.expect(t, g_app.active_agent == ni && hit.r == r && hit.link == link && (off ? r.w == 24 : r.w > 40)) do return
+		sc_shot(off ? "split-icon" : i == 0 ? "split" : "long")
+		nc_move(r.x + 10, r.y + 6)
+		sc_settle(45)
+		testing.expect(t, g_app.active_agent == ni && hit.hover.value > 0.9)
+		if i == 0 do sc_shot("split-hover")
+		nc_click(r)
+		testing.expect(t, g_app.active_agent == ni && ed.active_block_idx == idx && split_active_index(&g_app) == si)
+		if !off do continue
+		// The heading is named like the omitted title. Only the icon is live.
+		other: Note_Doc
+		defer note_doc_destroy(&other)
+		if !testing.expect(t, note_doc_load("launch", &other)) do return
+		note_replace_str(&other.title, "Renamed")
+		for _ in 0 ..< 35 do _ = note_insert_block(&other, len(other.blocks), .Paragraph, "Earlier entry")
+		testing.expect(t, note_move_block(&other, 2, len(other.blocks)-1) && note_doc_save(&other))
+		nc_click(hit.r)
+		if !testing.expect(t, app_note_for_agent(&g_app, g_app.active_agent) == ed && ed.active_block_idx > 30 && ed.doc.blocks[ed.active_block_idx].chat == link && ed.scroll.offset > 0) do return
+		sc_shot("13-reordered")
+		testing.expect(t, note_doc_delete_file("launch") && !note_source_open(&g_app, link) && note_doc_stamp("launch") == 0)
 	}
 }

@@ -59,6 +59,7 @@ chat_draw_stream :: proc(
 	defer g_media = media
 	g_media = media_chat(live, v.vp, v.zoom) // media_paths.odin
 	turn_pages_pick(live.id) // turn_pages.odin: each chat has its own
+	note_mx := blocked ? f32(-1e6) : mx
 	blocked := blocked || !focused
 	g_words_rest = !focused // words_md.odin
 	defer g_words_rest = false
@@ -196,6 +197,8 @@ chat_draw_stream :: proc(
 			if focused do chat_find_note_runs(mi, v.wi, f_run0, f_seg0)
 		}
 		if m.from_user {
+			note_bubble_begin(app, live, mi, &app.note_hits[v.zoom])
+			defer g_note_run = {}
 			hand, hand_q0 := phone_hand_for(app, live.id, m.jid), dl.count // phone_hand.odin
 			max_bw := user_bubble_max_w(v.col_w)
 			// Attachments: thumbnails + file chips in a row above the bubble (msg_header.odin)
@@ -220,6 +223,9 @@ chat_draw_stream :: proc(
 			}
 			if bh > 0 && !carried {
 				user_bubble_draw_content(dl, br, m.text, u_disp, m.attachments[:], ZOOM_KEY_CHAT | v.zoom << 40 | u64(mi) << 8, tx, br.y + 9, u_wrap, v.sm.body_pt, lh, u_fold, th, v.wi, v.sel, focused ? mi : -1, blocked ? -1e6 : mx, blocked ? -1e6 : my)
+				if hit := g_note_run.hit; hit != nil {
+					anim |= note_source_draw(dl, hit, br, v.vp, th, note_mx, my, app.elapsed_sec)
+				}
 			}
 			if bh > 0 && m.mention.direct do fam_bubble_name(dl, app, m, br, v.col_x, th, mx, my, blocked, focused) // family.odin
 			if hand != nil && !carried do phone_hand_note(app, hand, live.id, hand_q0, br, USER_BUBBLE_R, v.draw_vp)

@@ -480,6 +480,9 @@ App_State :: struct {
 	next_note_seq:          int,
 	note_cursor:            Cursor_Kind,
 	notes_hydrated:         bool,
+	note_sources:           Note_Sources,
+	note_hits:              [MAX_SPLIT_PANES + 1]Note_Hit,
+	note_press:             Note_Chat_Link,
 
 	// Composer attachments (drag-drop, ⌘V clipboard images/files, '+' picker)
 	composer_attachments:   [dynamic]string,
@@ -1719,6 +1722,7 @@ app_note_for_agent :: proc(app: ^App_State, idx: int) -> ^Note_Editor_State {
 
 destroy_all_notes :: proc(app: ^App_State) {
 	if app == nil do return
+	note_sources_free(&app.note_sources)
 	for i in 0 ..< MAX_NOTE_SESSIONS {
 		if app.note_used[i] || app.notes[i] != nil {
 			app_note_slot_release(app, i)
@@ -1824,7 +1828,7 @@ create_note_session :: proc(app: ^App_State, group_idx: int = -2, note_id: strin
 hydrate_saved_notes_once :: proc(app: ^App_State) {
 	if app == nil || app.notes_hydrated do return
 	app.notes_hydrated = true
-	sums := notes_list_summaries("", context.temp_allocator)
+	sums := notes_list_summaries("", context.temp_allocator, &app.note_sources)
 	for s in sums {
 		if app.agent_count >= MAX_AGENTS do break
 		if find_note_agent_by_id(app, s.id) >= 0 do continue
@@ -4489,6 +4493,8 @@ measure_chat_message :: proc(live: ^Store_Thread, mi: int, col_w: f32, sm: Size_
 	defer g_media = media
 	g_media = media_chat(live) // media_paths.odin
 	if m.from_user {
+		note_bubble_begin(&g_app, live, mi)
+		defer g_note_run = {}
 		u_att_h, u_bub_h, _, _ := chat_user_block_h(m, col_w, sm.body_pt) // msg_header.odin
 		return u_att_h + u_bub_h + USER_TURN_GAP + setup_cards_height_after_msg(live, mi, rw), 0
 	}
@@ -5350,6 +5356,15 @@ app_frame :: proc "c" (
 			}
 			update_note_mouse_up(&g_app, ev.x, ev.y) // update_ready.odin
 			if feature_tips_mouse_up(&g_app, width, height, ev.x, ev.y) do continue // feature_tips.odin
+			pressed := g_app.note_press
+			g_app.note_press = {}
+			if pressed.n > 0 && g_app.words_sel.dragging && !words_sel_pulled(&g_app.words_sel) &&
+			   abs(ev.x - g_app.words_sel.px) <= 4 && abs(ev.y + scroll_shown(chat_active_scroll(&g_app)) - g_app.words_sel.py) <= 4 &&
+			   app_active_thread_id(&g_app) == string(pressed.id[:pressed.n]) && note_hit_at(&g_app, cev.x, cev.y) == pressed {
+				g_app.words_sel = {}
+				if !note_source_open(&g_app, pressed) do note_chat_notice(.Lost)
+				continue
+			}
 			g_app.words_sel.dragging = false
 			if active_is_term {
 				if ts := app_term_for_agent(&g_app, g_app.active_agent); ts != nil {
@@ -6430,6 +6445,7 @@ app_frame :: proc "c" (
 			}
 
 		case .Mouse_Down:
+			g_app.note_press = {}
 			g_app.mouse_x = ev.x
 			g_app.mouse_y = ev.y
 			g_app.mouse_down = true
@@ -6439,6 +6455,7 @@ app_frame :: proc "c" (
 			if dismissed do continue
 			if g_app.beh.overlay_count == 0 && !active_no_composer && mention_popup_mouse_down(&g_app, cgo_box_r(comp_r), ev.x, ev.y) do continue // agent_mentions.odin
 			on_sheet := layer_at(&g_app, ev.x, ev.y) == .Sheet // layers.odin: else a menu's, or the peeking sidebar's
+			if on_sheet && int(ev.key) == 1 && ev.mods == 0 do g_app.note_press = note_hit_at(&g_app, cev.x, cev.y)
 			if on_sheet && !active_no_composer && perm_ui_mouse_down(&g_app, ev.x, ev.y, is_home) do continue // approvals_ui.odin
 			if on_sheet && !is_home && !active_no_composer && ctx_pop_mouse_down(&g_app, ev.x, ev.y) do continue // context_popover.odin
 			if on_sheet && !active_no_composer && prompt_stash_mouse_down(&g_app, ev.x, ev.y) do continue // prompt_stash.odin
@@ -7208,6 +7225,7 @@ app_frame :: proc "c" (
 			}
 		}
 	}
+	for &h in g_app.note_hits do h.r = {}
 	row_refs_tick(&g_app) // row_refs.odin
 	sling_check(&g_app, {width, height}) // slingshot.odin
 	g_haptic_pointer = false // haptics.odin: what happens outside the events isn't the pointer's
@@ -8528,7 +8546,7 @@ app_frame :: proc "c" (
 	// Read after the sheet is drawn: the pointer's shape is for what this frame shows under it, also when
 	// that came there by scrolling. Menus and dialogs drawn after this may set their own.
 	// Cursor feedback (links/copy -> Pointer, selectable chat text & terminal -> IBeam!)
-	chat_link_hov := false
+	chat_link_hov := !blocked && note_hit_at(&g_app, mx, my).n > 0
 	chat_text_hov := false
 	if !blocked && !is_home && !active_is_term && rect_contains(chat_vp, mx, my) {
 		for ci in 0 ..< g_app.words_wi.copy_count {

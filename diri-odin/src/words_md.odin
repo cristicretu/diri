@@ -3006,14 +3006,25 @@ words_layout_or_draw_spans :: proc(
 			} else {
 				for end < len(rem) && rem[end] != ' ' && rem[end] != '\t' && rem[end] != '\n' && rem[end] != '\r' do end += 1
 			}
+			// The source is one selectable run, even in a narrow split. The
+			// section after it wraps like the rest of the message.
+			title := g_note_run.title
+			in_note := len(title) > 0 && raw_data(rem) == raw_data(title) && len(rem) >= len(title)
+			if in_note do end = len(title)
 			tok := rem[:end]
 			rem = rem[end:]
 
 			if is_ws && cx == x && !after_break do continue
 			if !is_ws do after_break = false
 
-			is_cmd := !is_ws && words_is_cmd(tok, sp.flags) // command_pill.odin
+			is_cmd := !in_note && !is_ws && words_is_cmd(tok, sp.flags) // command_pill.odin
+			pill := is_cmd || in_note
 			tw := is_cmd ? min(max_w, cmd_pill_w(tok, fpt)) : measure_text(tok, fpt, fstyle)
+			lead: f32
+			if in_note {
+				lead = measure_text(note_chat_words(.From), fpt, .Regular) + 7 + NOTE_ICON_INSET
+				tw = min(max_w, lead + tw + NOTE_PILL_END)
+			}
 			if !is_ws && cx > x && (cx - x) + tw > max_w {
 				flush_sel_slot(dl, sel_slot, line_has_sel, line_sel_x0, line_sel_x1, cy, line_h, sel_col)
 				line_has_sel = false
@@ -3028,6 +3039,7 @@ words_layout_or_draw_spans :: proc(
 				tr_r := Rect{cx, cy, min(tw + 2.0, avail), line_h}
 				if is_ws do tr_r.x = min(cx, x + max_w) // after a word longer than the row: still in the chat, so a copy has it
 				tok_pt, tok_style := fpt, fstyle
+				if in_note do tr_r = note_pill_draw(dl, Rect{cx, cy, tw, line_h}, lead, fpt, th)
 				if is_cmd {
 					cmd_pill_draw(dl, Rect{cx, cy, tw, line_h}, tok, fpt, base_col[3], th)
 					tr_r = Rect{cx + CMD_PILL_PAD_X, cy, max(0, tw - CMD_PILL_PAD_X * 2.0), line_h}
@@ -3051,13 +3063,13 @@ words_layout_or_draw_spans :: proc(
 				tok_link, tok_url, tok_col := is_link, link_url, col
 				// A web address in a sent message, without the punctuation around it (web_links.odin).
 				la, lb, is_web := 0, len(tok), false
-				if g_words_cmds && !is_link && !is_ws && !is_cmd {
+				if g_words_cmds && !is_link && !is_ws && !pill {
 					if a, b, ok := web_link_in_word(tok); ok {
 						la, lb, is_web = a, b, true
 						tok_link, tok_url, tok_col = true, tok[a:b], theme_tok(th, .Link)
 					}
 				}
-				if !tok_link && !is_ws && (wi != nil || g_words_rest) && !is_code && !is_cmd && len(tok) > 3 {
+				if !tok_link && !is_ws && (wi != nil || g_words_rest) && !is_code && !pill && len(tok) > 3 {
 					if u := file_ref_url(tok, false); len(u) > 0 {
 						tok_link, tok_url = true, u
 						tok_col = typeset ? th.text : theme_tok(th, .Link)
@@ -3071,7 +3083,7 @@ words_layout_or_draw_spans :: proc(
 					words_draw_tok_fit(dl, tok[:la], x0, cx, tr_r.y, avail + 2.0, tr_r.h, fpt, col, fstyle)
 					words_draw_tok_fit(dl, tok[la:lb], link_w, link_x, tr_r.y, avail + 2.0 - x0, tr_r.h, fpt, tok_col, fstyle)
 					words_draw_tok_fit(dl, tok[lb:], tw - x1, cx + x1, tr_r.y, avail + 2.0 - x1, tr_r.h, fpt, col, fstyle)
-				} else if !is_ws && !is_cmd {
+				} else if !is_ws && !pill {
 					words_draw_tok_fit(dl, tok, tw, cx, tr_r.y, avail + 2.0, tr_r.h, fpt, tok_col, fstyle)
 				}
 				if tok_link {

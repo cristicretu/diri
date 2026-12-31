@@ -16,7 +16,7 @@ Note_Chat_Form :: struct {
 	open:         bool,
 	note, block:  string,
 	snapshot:     u64, // the note on disk the link is written into
-	link:         Note_Chat_Link, // what the to-do has now: none
+	caption:      Note_Caption, // where the lit title went in the message
 	lit:          map[u64]bool, // blocks that go along, by hashed id
 	title_off:    bool, // the note's title doesn't
 	prompt:       Text_Field, // what the person adds
@@ -107,11 +107,15 @@ note_chat_is_lit :: proc(f: ^Note_Chat_Form, b: ^Note_Block) -> bool {
 note_chat_prompt :: proc(doc: ^Note_Doc, i: int, f: ^Note_Chat_Form) -> string {
 	sb := strings.builder_make(context.temp_allocator)
 	strings.write_string(&sb, strings.trim_space(doc.blocks[i].text))
+	f.caption = {}
 	title := f.title_off || note_title_is_default(doc.title) ? "" : strings.trim_space(doc.title)
 	head := note_chat_heading(doc, i)
 	if head >= 0 && (!note_chat_is_lit(f, &doc.blocks[head]) || len(strings.trim_space(doc.blocks[head].text)) == 0) do head = -1
 	if len(title) > 0 || head >= 0 {
 		strings.write_string(&sb, "\n\n")
+		if len(title) > 0 && strings.builder_len(sb) + len(title) <= NOTE_CHAT_MAX {
+			f.caption.at, f.caption.n = u16(strings.builder_len(sb)), u16(len(title))
+		}
 		strings.write_string(&sb, title)
 		if head >= 0 {
 			if len(title) > 0 do strings.write_string(&sb, " / ")
@@ -132,7 +136,9 @@ note_chat_prompt :: proc(doc: ^Note_Doc, i: int, f: ^Note_Chat_Form) -> string {
 		for line in strings.split_lines_iterator(&text) do fmt.sbprintf(&sb, "\n> %s", line)
 	}
 	if words := strings.trim_space(field_str(&f.prompt)); len(words) > 0 do fmt.sbprintf(&sb, "\n\n%s", words)
-	return strings.to_string(sb)
+	msg := strings.to_string(sb)
+	if f.caption.n > 0 do f.caption.message = u32(text_hash(msg))
+	return msg
 }
 
 note_chat_target :: proc(doc: ^Note_Doc, id: string, link: Note_Chat_Link) -> int {
@@ -142,7 +148,7 @@ note_chat_target :: proc(doc: ^Note_Doc, id: string, link: Note_Chat_Link) -> in
 	if b.kind != .Todo_Item || b.chat != link do return -1
 	if link.n == 0 && (b.checked || len(strings.trim_space(b.text)) == 0) do return -1
 	for &other, j in doc.blocks {
-		if j != i && (other.id == id || (link.n > 0 && other.chat == link)) do return -1
+		if j != i && (other.id == id || (link.n > 0 && other.chat.id == link.id)) do return -1
 	}
 	return i
 }
@@ -273,7 +279,7 @@ note_chat_beside :: proc(app: ^App_State, ai: int) {
 			p := sp.panes[pi]
 			if p < 0 || p >= app.agent_count || row_kind(&app.agents[p]) != .Chat do continue
 			link := note_chat_link(agent_id(&app.agents[p]))
-			for &b in ed.doc.blocks do if link.n > 0 && b.chat == link {
+			for &b in ed.doc.blocks do if link.n > 0 && b.chat.id == link.id {
 				other, n = pi, n + 1
 				break
 			}
@@ -310,7 +316,8 @@ note_chat_bind :: proc(ed: ^Note_Editor_State, f: ^Note_Chat_Form, tid: string) 
 	if note_chat_target(&disk, f.block, {}) != i do return false
 	link := note_chat_link(tid)
 	if link.n == 0 do return false
-	for &b in disk.blocks do if b.chat == link do return false
+	for &b in disk.blocks do if b.chat.id == link.id do return false
+	link.caption = f.caption
 	disk.blocks[i].chat = link
 	note_replace_str(&disk.last_editor, "user")
 	if !note_doc_save(&disk) do return false
@@ -369,6 +376,7 @@ note_chat_send :: proc(app: ^App_State, ed: ^Note_Editor_State) -> bool {
 		note_chat_notice(.Changed)
 		return false
 	}
+	note_source_add(&app.note_sources, ed.doc.blocks[i].chat, f.note, f.block)
 	// Let the usual roster sync add the row. The note stays in front, where it was.
 	effort := chat_effort(&f.own, model_spec_by_id(f.own.model_id))
 	_ = send_instant_begin(&app.client, group, f.own.model_id, prompt, f.cwd, nil, effort, false, tid_override = tid, note_perm = f.perm)
