@@ -125,7 +125,7 @@ def run(name, w, h, S, xs, skip=0):
 
 def sponsors(names):
     """The ribbon goes on down, and one strand leaves it for each sponsor's line. names: how many there are, up to seven."""
-    S = BIG; w, h = 570, 190 + 56 * names; x = w - S['right']; ys = [SPONSOR + i * 56 for i in range(names)]
+    S = BIG; w, h = 570, 160 + 56 * names; x = w - S['right']; ys = [SPONSOR + i * 56 for i in range(names)]
     down = [[(x + o * S['pitch'], -4), (x + o * S['pitch'], h + 4)] for o in O]
     svg('sponsors', w, h, down, S, branches=[(n, turn(x + O[n] * S['pitch'], -4, 4, y, 44)) for n, y in enumerate(ys)])
     return ys
@@ -157,7 +157,7 @@ if __name__ == '__main__':
     B, S = BIG, SMALL; r = 238 - B['right']; s = 56 - S['right']
     hero(); run('start', 310, 252, B, [(B['left'], 0)]); fan('install', 310, 392, INSTALL, B, B['left'], 307); gather('install-out', 238, 392, INSTALL, B, 4, r)
     run('page', 238, 332, B, [(r, 0)], 524); part('team', 238, 216, B, r, 14, 224, 524); run('speed', 238, 192, B, [(r, 0)], 320); run('away', 238, 216, B, [(r, 0)], 460)
-    run('more', 130, 780, B, [(130 - B['right'], 0)]); ys = sponsors(1); fan('end', 690, 392, TAKE_PART, B, 690 - B['right'], 4)
+    run('more', 130, 780, B, [(130 - B['right'], 0)]); ys = sponsors(1); run('solo', 238, 128, B, [(r, 0)]); fan('end', 690, 392, TAKE_PART, B, 690 - B['right'], 4)
     gone[:] = [0] * 7
     run('start-s', 62, 336, S, [(S['left'], 0)]); fan('install-s', 62, 392, INSTALL, S, S['left'], 59)
     run('page-s', 56, 500, S, [(s, 0)], 440); part('team-s', 56, 256, S, s, 6, 50, 440); run('speed-s', 56, 256, S, [(s, 0)], 400); run('away-s', 56, 256, S, [(s, 0)], 470)

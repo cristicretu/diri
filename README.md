@@ -219,7 +219,18 @@ OpenCode, Pi and Amp. Anything else runs in a terminal.
 
 Cloud browsers for AI agents.
 
-[Sponsor Diri](https://github.com/sponsors/cristicretu) to be listed here.
+<br clear="all">
+
+<picture>
+  <source media="(max-width: 1279px)" srcset="docs/images/readme/none.svg">
+  <source media="(prefers-reduced-motion: reduce)" srcset="docs/images/readme/solo.svg#still">
+  <img align="right" src="docs/images/readme/solo.svg" alt="">
+</picture>
+
+Diri is a solo project. I'm Cristian, and I build and maintain it, with help
+from contributors. It's free, and sponsors help me keep working on it. If you
+use Diri, or your company does, you can
+[sponsor it](https://github.com/sponsors/cristicretu).
 
 <br clear="all">
 
@@ -256,6 +267,6 @@ Free code signing provided by [SignPath.io](https://signpath.io), certificate by
 - **Approvers:** [@cristicretu](https://github.com/cristicretu)
 - **Privacy policy:** See [PRIVACY.md](PRIVACY.md).
 
-Bug fixes, clearer docs and support for new agents are welcome. You can also [sponsor Diri](https://github.com/sponsors/cristicretu).
+Bug fixes, clearer docs and support for new agents are welcome.
 
 Copyright 2026 Cristian Crețu and the Diri contributors. Licensed under [AGPL-3.0](LICENSE), with [notices](NOTICE).
