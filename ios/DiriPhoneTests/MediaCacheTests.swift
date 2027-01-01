@@ -100,6 +100,12 @@ final class MediaCacheTests: XCTestCase {
         view.onOpen = { url, _ in opened = url }
         _ = view.perform(NSSelectorFromString("tapped"))
         XCTAssertTrue(opened.hasSuffix(".wav"))
+        // A play button only where a tap plays it.
+        for name in ["a.ogg", "a.oga", "a.opus"] {
+            view.configure(alt: "", url: name, isVideo: false, sessionID: "s", client: nil)
+            XCTAssertEqual(view.height(320), MediaBlockView.audioHeight)
+            XCTAssertEqual(box.accessibilityLabel, "\(FilePreviewKind.classify(path: name) == .audio ? "Play audio" : "Open file") \(name)")
+        }
         // The same block, used for a picture next.
         view.configure(alt: "", url: "out/shot.png", isVideo: false, sessionID: "s", client: nil)
         XCTAssertNotNil(Self.box(view))

@@ -72,6 +72,9 @@ static uint64_t wave_key(const char *path) {
     return h | 1;
 }
 
+// Which file this is: a name written again is another one. 0: there is none.
+uint64_t diri_os_afile_id(const char *path) { return path && path[0] ? wave_key(path) : 0; }
+
 // `key`: the file as it was when this was asked for. One that is being written has changed by now and was
 // asked for again: that one is read, and this one is over.
 static void wave_job(const char *path, uint64_t key) {

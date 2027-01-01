@@ -41,6 +41,10 @@ Aud_Spot :: struct { // where a file was left
 Audio_Player :: struct {
 	open:      bool,
 	path:      string, // heap
+	id:        u64, // the file that was opened; its name can be written again meanwhile
+	changed:   bool, // it was, as of this frame: what is open goes on until it is paused, and then the new one is next
+	wave:      [AUD_WAVE_N]u8, // of the one that is open, once read
+	wave_n:    bool,
 	playing:   bool,
 	scrubbing: bool,
 	resume:    bool, // plays once the timeline is let go
@@ -96,14 +100,27 @@ audio_name :: proc(path: string) -> string {
 aud_is_on :: proc(path: string) -> bool {return g_aud.open && g_aud.path == path}
 
 @(private = "file")
-aud_play :: proc(on: bool) {
+aud_id :: proc(path: string) -> u64 {return diri_os_afile_id(strings.clone_to_cstring(path, context.temp_allocator))}
+
+// The name of the open file is another file's by now. One that is only gone can still be heard.
+@(private = "file")
+aud_replaced :: proc() -> bool {
+	id := g_aud.open ? aud_id(g_aud.path) : 0
+	return id != 0 && id != g_aud.id
+}
+
+// False: it can't play, and nothing is open.
+@(private = "file")
+aud_play :: proc(on: bool) -> bool {
 	if on {
+		if aud_replaced() && !aud_open(g_aud.path) do return false
 		ivid_pause() // inline_video.odin: one thing at a time
 		if g_zoom.vid_opened do zoom_video_pause()
 		if g_aud.dur_ms > 0 && g_aud.at_ms >= g_aud.dur_ms - 30 do aud_seek(0) // at its end: again
 	}
 	g_aud.playing = on
 	diri_os_afile_play(on)
+	return true
 }
 
 @(private = "file")
@@ -115,20 +132,22 @@ aud_seek :: proc(ms: f64) {
 // Makes `path` the open one, where it was left. False: it can't play here.
 @(private = "file")
 aud_open :: proc(path: string) -> bool {
-	if aud_is_on(path) do return true
+	if aud_is_on(path) && !aud_replaced() do return true
+	bar := aud_is_on(path) && g_aud.bar // the new one under that name stays where the old one was
 	own := strings.clone(path) // `path` may be the open one's, or lie in a list that is about to change
 	audio_stop()
 	cp := strings.clone_to_cstring(own, context.temp_allocator)
-	if !audio_plays(own) || !diri_os_afile_open(cp) {
+	id := diri_os_afile_id(cp)
+	dur: f64
+	if !audio_plays(own) || diri_os_afile_wave(cp, nil, &dur) < 0 || !diri_os_afile_open(cp) {
 		delete(own)
 		return false
 	}
 	delete(g_aud.path)
-	g_aud.path, g_aud.open = own, true
-	g_aud.at_ms, g_aud.dur_ms = 0, 0
-	_ = diri_os_afile_wave(cp, nil, &g_aud.dur_ms)
-	key := text_hash(own)
-	for s in g_aud.spots do if s.key == key && s.ms > 0 do aud_seek(s.ms)
+	g_aud.path, g_aud.id, g_aud.open = own, id, true
+	g_aud.at_ms, g_aud.dur_ms = 0, dur
+	g_aud.changed, g_aud.wave_n, g_aud.bar = false, false, bar
+	for s in g_aud.spots do if s.key == id && s.ms > 0 do aud_seek(s.ms)
 	return true
 }
 
@@ -136,7 +155,7 @@ aud_open :: proc(path: string) -> bool {
 audio_stop :: proc() {
 	if !g_aud.open do return
 	diri_os_afile_close()
-	key := text_hash(g_aud.path)
+	key := g_aud.id
 	spot := &g_aud.spots[g_aud.spot_at]
 	for &s in g_aud.spots do if s.key == key do spot = &s
 	if spot.key != key do g_aud.spot_at = (g_aud.spot_at + 1) % len(g_aud.spots)
@@ -146,24 +165,23 @@ audio_stop :: proc() {
 
 // Something else is about to be heard.
 audio_pause :: proc() {
-	if g_aud.open && g_aud.playing do aud_play(false)
+	if g_aud.open && g_aud.playing do _ = aud_play(false)
 }
 
 // A click on the file, wherever it is: plays it or pauses it. One that can't play here opens in its app.
 audio_toggle :: proc(path: string) {
-	if aud_is_on(path) do aud_play(!g_aud.playing)
-	else if aud_open(path) do aud_play(true)
-	else do _ = file_open_external(path)
+	ok := aud_is_on(path) ? aud_play(!g_aud.playing) : aud_open(path) && aud_play(true)
+	if !ok do _ = file_open_external(path)
 	diri_os_request_render()
 }
 
 @(private = "file")
 aud_scrub :: proc(path: string, wave: Rect, x: f32) -> bool {
-	was := aud_is_on(path)
+	was := aud_is_on(path) && !aud_replaced()
 	if !aud_open(path) || g_aud.dur_ms <= 0 do return false
 	g_aud.resume = !was || g_aud.playing
 	g_aud.scrubbing, g_aud.wave_r = true, wave
-	aud_play(false)
+	_ = aud_play(false)
 	aud_seek(aud_ms_at(wave, x))
 	return true
 }
@@ -231,7 +249,11 @@ aud_look :: proc(path: string) -> (l: Aud_Look, state: i32) {
 	if l.on = aud_is_on(path); l.on {
 		l.at_ms = g_aud.at_ms
 		l.playing = g_aud.playing || g_aud.scrubbing && g_aud.resume
-		if g_aud.dur_ms > 0 do l.dur_ms = g_aud.dur_ms
+		if g_aud.changed && !l.playing do return // what a press plays next
+		if state == 1 && !g_aud.changed do g_aud.wave, g_aud.wave_n = l.wave, true
+		l.wave, l.known = g_aud.wave, g_aud.wave_n
+		if g_aud.dur_ms > 0 || g_aud.changed do l.dur_ms = g_aud.dur_ms
+		state = max(state, 0)
 	}
 	return
 }
@@ -364,16 +386,25 @@ audio_frame_end :: proc(dl: ^Draw_List, app: ^App_State, front, sheet: Rect, th:
 		return
 	}
 	at, dur: f64
-	playing, ended: bool
-	diri_os_afile_poll(&at, &dur, &playing, &ended)
+	playing, ended, failed: bool
+	diri_os_afile_poll(&at, &dur, &playing, &ended, &failed)
 	if dur > 0 do g_aud.dur_ms = dur
 	if !g_aud.scrubbing {
 		g_aud.at_ms = ended ? g_aud.dur_ms : playing || g_aud.playing ? at : g_aud.at_ms
 		g_aud.playing = playing
+		if g_aud.changed && !playing do g_aud.at_ms = 0
+	}
+	if failed { // no sound came of it: its app may do better
+		_ = file_open_external(g_aud.path)
+		if !g_aud.drawn {
+			audio_stop()
+			g_aud.bar_r = {}
+			return true
+		}
 	}
 	room := aud_bar_room(app, front, sheet)
 	if !g_aud.drawn {
-		if room.w <= 0 && g_aud.playing do aud_play(false)
+		if room.w <= 0 && g_aud.playing do _ = aud_play(false)
 		if ended || !g_aud.playing && !g_aud.scrubbing && !g_aud.bar { // over, or left while it was paused
 			audio_stop()
 			g_aud.bar_r = {}
@@ -442,7 +473,8 @@ audio_bar_press :: proc(x, y: f32) {
 	case rect_contains(aud_wave_hit(g_aud.bar_wave), x, y):
 		_ = aud_scrub(g_aud.path, g_aud.bar_wave, x)
 	case rect_contains(g_aud.bar_play, x, y):
-		aud_play(!g_aud.playing)
+		path := strings.clone(g_aud.path, context.temp_allocator)
+		if !aud_play(!g_aud.playing) do _ = file_open_external(path)
 	}
 }
 
@@ -452,6 +484,7 @@ audio_bar_press :: proc(x, y: f32) {
 audio_frame_begin :: proc() {
 	g_aud.hit_n = 0
 	g_aud.drawn = false
+	g_aud.changed = aud_replaced()
 }
 
 @(private = "file")
@@ -477,7 +510,7 @@ audio_event :: proc(app: ^App_State, ev: Event, drawn_y: f32) -> bool {
 			return false // the pointer has moved for the rest of the window too
 		case .Mouse_Up:
 			g_aud.scrubbing = false
-			if g_aud.resume do aud_play(true)
+			if g_aud.resume do _ = aud_play(true)
 			return true
 		}
 		return false

@@ -2684,6 +2684,8 @@ tt_heard :: proc(paths: ..string) {
 }
 @(private = "file")
 tt_ms: f64
+@(private = "file")
+tt_outside: int // files that went to another app
 
 // An audio file plays on the page of the step that read or made it, at the end of that step's row, in a
 // reply and as an attachment; where none of those is in view, a bar has its controls.
@@ -2709,7 +2711,11 @@ test_audio_frames :: proc(t: ^testing.T) {
 	defer if has_png do delete(png)
 	os.set_env("HOME", home)
 	diri_os_wake_owner_only(true)
+	prev_hook := file_open_external_hook
+	file_open_external_hook = proc(path: string) {tt_outside += 1}
+	tt_outside = 0
 	defer {
+		file_open_external_hook = prev_hook
 		audio_stop()
 		g_aud.bar_r = {}
 		diri_os_wake_owner_only(false)
@@ -2774,8 +2780,11 @@ test_audio_frames :: proc(t: ^testing.T) {
 	testing.expect(t, g_aud.open && g_aud.path == vocals, "a press plays it")
 	testing.expect(t, abs(g_aud.dur_ms - 20500) < 60, fmt.tprintf("it knows its length: %v", g_aud.dur_ms))
 	testing.expect(t, turn_pages_test_front() == front && !audio_bar_showing(), "where it is")
-	// A machine without an output can't play; what follows needs no sound.
+	// A machine without an output can't play, and says so a moment later. What follows needs no sound then.
+	time.sleep(400 * time.Millisecond)
+	sc_settle(3)
 	heard := g_aud.playing
+	testing.expect_value(t, tt_outside, heard ? 0 : 1)
 	press(vocals, 0.5)
 	testing.expectf(t, g_aud.at_ms > 7000 && g_aud.at_ms < 13000, "a press on the sound goes there: %v", g_aud.at_ms)
 	sc_settle(4)
@@ -2848,13 +2857,89 @@ test_audio_frames :: proc(t: ^testing.T) {
 	sc_settle(4)
 	sc_shot("a8-composer-playing")
 	audio_stop()
+
+	// The file is written again. What plays is heard to its end or until it is paused, and looks like
+	// itself; then the new one is there, from its start.
+	tt_outside = 0
+	_ = press(reply, 0.02)
+	_ = press(reply, 0.5)
+	sc_settle(4)
+	was := g_aud.wave
+	tt_wav(reply, 3, 5)
+	tt_heard(reply)
+	if g_aud.playing {
+		testing.expectf(t, abs(g_aud.dur_ms - 31000) < 60 && g_aud.at_ms > 10000, "the old one goes on: %v of %v", g_aud.at_ms, g_aud.dur_ms)
+		testing.expect(t, g_aud.wave == was, "with its own waveform")
+		audio_pause()
+	}
+	sc_settle(3)
+	testing.expect(t, g_aud.open && g_aud.at_ms == 0, "paused, the new one is next")
+	sc_shot("a9-replaced")
+	testing.expect(t, press(reply, 0.02))
+	testing.expectf(t, abs(g_aud.dur_ms - 3000) < 60 && g_aud.at_ms < 1500, "and it is what plays: %v of %v", g_aud.at_ms, g_aud.dur_ms)
+	testing.expect(t, g_aud.wave != was)
+	audio_stop()
+
+	// Not audio, whatever its name says: it goes to its app, and nothing stays open here.
+	bad := strings.clone(out(home, "broken.wav"))
+	defer delete(bad)
+	_ = os.write_entire_file(bad, "this is no sound")
+	tt_heard(bad)
+	tt_outside = 0
+	audio_toggle(bad)
+	sc_settle(3)
+	testing.expect(t, !g_aud.open && tt_outside == 1, "a broken one opens outside")
 	composer_clear_attachments(&g_app)
 
 	// The file is gone: the step keeps its copy; a name clicked plays in the bar.
 	_ = os.remove(out(home, "vocals.wav"))
 	testing.expect(t, file_open_shown(&g_app, vocals, file_open_as(vocals), {}))
-	sc_settle(10)
-	testing.expect(t, g_aud.open && g_aud.path == vocals)
+	sc_settle(3)
+	if heard do testing.expect(t, g_aud.open && g_aud.path == vocals)
+	audio_stop()
+
+	// A command that made six and a picture: opened, its words and all six are there beside the picture.
+	tt_begin("Split the song into its parts")
+	tt_reply(5)
+	sp := tt_step("Split the song", .Command, .Running, {tool_name = "Bash", command = "python3 split.py song.wav --plot parts.png"})
+	time.sleep(20 * time.Millisecond)
+	said := strings.builder_make(context.allocator)
+	defer strings.builder_destroy(&said)
+	for n in ([]string{"bass", "drums", "guitar", "keys", "strings", "voice"}) {
+		tt_wav(out(home, fmt.tprintf("%s.wav", n)), 4, f32(len(n)))
+		fmt.sbprintf(&said, "wrote out/%s.wav\n", n)
+	}
+	icon, _ := os.read_entire_file(#directory + "/../assets/icon.png", context.temp_allocator)
+	_ = os.write_entire_file(out(home, "parts.png"), icon)
+	strings.write_string(&said, "wrote out/parts.png")
+	tt_end(sp, .Done, strings.to_string(said), 900)
+	tt_keep(sp, home)
+	testing.expect_value(t, len(tt_media(sp)), 7)
+	tt_say("Six parts.")
+	tt_finish(9)
+	tt_loaded(sp)
+	head = g_app.steps_hits[g_app.steps_hit_count - 1].toggle_r
+	tt_click(head.x + 20, head.y + 10)
+	tt_move(900, 620)
+	sc_settle(60)
+	_, row = turn_open_test_rows(sp)
+	tt_click(row.x + 60, row.y + row.h * 0.5)
+	tt_move(900, 620)
+	sc_settle(90)
+	for _ in 0 ..< 30 {
+		sc_frame(Event{kind = .Scroll, x = 700, y = 300, dy = -60})
+	}
+	sc_settle(60)
+	sc_shot("a10-six-and-a-picture")
+	_, row = turn_open_test_rows(sp)
+	whole := 0
+	top := f32(1e9)
+	for &h in g_aud.hits[:g_aud.hit_n] do if h.r.y > row.y + row.h && h.r.y < row.y + 620 && abs(h.r.h - AUD_ROW_NAMED_H) < 0.5 {
+		whole += 1
+		top = min(top, h.r.y)
+	}
+	testing.expectf(t, whole == 6, "each player is there whole: %d", whole)
+	testing.expectf(t, top > row.y + row.h + 8 * TP_LINE_H, "under all that the command said: %v", top - row.y - row.h)
 }
 
 // A file that is still being written is another one at every look. Its waveform comes once it is done, and

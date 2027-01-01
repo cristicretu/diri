@@ -485,7 +485,8 @@ when NATIVE_PLATFORM {
 		diri_os_afile_close       :: proc() ---
 		diri_os_afile_play        :: proc(on: bool) ---
 		diri_os_afile_seek_ms     :: proc(ms: f64) ---
-		diri_os_afile_poll        :: proc(at_ms, dur_ms: ^f64, playing, ended: ^bool) ---
+		diri_os_afile_poll        :: proc(at_ms, dur_ms: ^f64, playing, ended, failed: ^bool) --- // failed: nothing was heard, and it stands where it began
+		diri_os_afile_id          :: proc(path: cstring) -> u64 --- // another one once the file was written again; 0: no file
 		diri_os_afile_wave        :: proc(path: cstring, out: [^]u8, ms: ^f64) -> i32 --- // 1 there, 0 being read, -1 none (plat/audio_wave.h)
 		diri_os_reveal_in_finder  :: proc(path: cstring) ---
 

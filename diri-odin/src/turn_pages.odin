@@ -2338,11 +2338,19 @@ to_swap_body :: proc(o: ^To_Page) {
 to_inside_h :: proc(app: ^App_State, live: ^Store_Thread, p: ^Tp_Page, w: f32) -> f32 {
 	tp_body(live, p, true)
 	shows := tp_shows_media(p)
-	ch := tp_body_h(p, w)
-	audio := tp_audio_h(p, w, true, ch > 0)
-	if ch <= 0 && audio <= 0 && !shows do return 0
-	h := min(ch, max(90, min(360, app.last_chat_vp_h - 160))) + audio + 14
-	return shows ? max(h, TO_MEDIA_H) : h
+	h := shows ? TO_MEDIA_H : 0
+	// Its pictures take some of the width, more of it the higher it is, and narrower words and players make
+	// it higher again. Their share has a limit, so this settles.
+	for _ in 0 ..< 6 {
+		room := shows ? max(1, w - tp_strip(p, w + 2 * TP_OUT, h, TO_MEDIA_H).used) : w
+		ch := tp_body_h(p, room)
+		audio := tp_audio_h(p, room, true, ch > 0)
+		if ch <= 0 && audio <= 0 && !shows do return 0
+		was := h
+		h = max(h, min(ch, max(90, min(360, app.last_chat_vp_h - 160))) + audio + 14)
+		if h <= was || !shows do break
+	}
+	return h
 }
 
 @(private = "file")

@@ -96,13 +96,14 @@ static void wave_later(const char *path, uint64_t key) {
 
 static AVAudioPlayer *g_aud = nil;
 static bool g_aud_want = false; // it should be playing; when it isn't, it came to its end
+static bool g_aud_failed = false; // there is nothing to play it on
 static id g_aud_gone_obs = nil;
 
 void diri_os_afile_close(void) {
     @autoreleasepool {
         [g_aud stop];
         g_aud = nil;
-        g_aud_want = false;
+        g_aud_want = g_aud_failed = false;
         if (g_aud_gone_obs) [NSNotificationCenter.defaultCenter removeObserver:g_aud_gone_obs];
         g_aud_gone_obs = nil;
     }
@@ -132,9 +133,13 @@ bool diri_os_afile_open(const char *path) {
 }
 
 void diri_os_afile_play(bool on) {
+    g_aud_failed = false;
     g_aud_want = on && g_aud != nil;
-    if (on) [g_aud play];
-    else [g_aud pause];
+    if (!on) [g_aud pause];
+    else if (g_aud && ![g_aud play]) {
+        g_aud_want = false;
+        g_aud_failed = true;
+    }
 }
 
 void diri_os_afile_seek_ms(double ms) {
@@ -143,8 +148,10 @@ void diri_os_afile_seek_ms(double ms) {
     g_aud.currentTime = fmax(0, fmin(ms / 1000, g_aud.duration - 0.02));
 }
 
-// `ended`: it has played to its end since it was started.
-void diri_os_afile_poll(double *at_ms, double *dur_ms, bool *playing, bool *ended) {
+// `ended`: it has played to its end since it was started. `failed`: it couldn't start. Each is said once.
+void diri_os_afile_poll(double *at_ms, double *dur_ms, bool *playing, bool *ended, bool *failed) {
+    *failed = g_aud_failed;
+    g_aud_failed = false;
     bool on = g_aud.isPlaying;
     *ended = g_aud_want && !on;
     if (*ended) g_aud_want = false;

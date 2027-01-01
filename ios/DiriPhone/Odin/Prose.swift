@@ -964,6 +964,7 @@ final class MediaBlockView: UIView, Sized {
     private var mediaURL = ""
     private var isVideo = false
     private var isAudio = false
+    private var playIconShift: CGFloat = 1.5 // a triangle looks centred a little to the right
     private var loadTask: Task<Void, Never>?
     private var load: (@MainActor () async -> Void)?
 
@@ -1014,7 +1015,7 @@ final class MediaBlockView: UIView, Sized {
 
     static func isAudio(_ url: String) -> Bool {
         if FilePreviewKind.classify(path: url) == .audio { return true }
-        return ["oga", "opus"].contains((url as NSString).pathExtension.lowercased())
+        return FilePreviewKind.oggExtensions.contains((url as NSString).pathExtension.lowercased())
     }
 
     static func height(for width: CGFloat, url: String, hasCaption: Bool) -> CGFloat {
@@ -1037,12 +1038,16 @@ final class MediaBlockView: UIView, Sized {
         playBadge.isHidden = !isVideo && !isAudio
         playBadge.backgroundColor = isAudio ? Odin.Ink.surface3 : UIColor.black.withAlphaComponent(0.58)
         playIcon.tintColor = isAudio ? Odin.Ink.primary : .white
+        // One this system can't play opens as a file, and doesn't promise more.
+        let plays = !isAudio || FilePreviewKind.classify(path: url) == .audio
+        playIcon.image = UIImage(systemName: plays ? "play.fill" : "doc", withConfiguration: UIImage.SymbolConfiguration(pointSize: 18, weight: .semibold))
+        playIconShift = plays ? 1.5 : 0
         fallbackLabel.textAlignment = isAudio ? .natural : .center
         fallbackLabel.textColor = isAudio ? Odin.Ink.primary : Odin.Ink.muted
         frameBox.isAccessibilityElement = true
         frameBox.accessibilityTraits = .button
         let name = (url as NSString).lastPathComponent
-        frameBox.accessibilityLabel = isAudio ? "Play audio \(alt.isEmpty ? name : alt)" : isVideo ? (alt.isEmpty ? "Play video \((url as NSString).lastPathComponent)" : "Play video \(alt)")
+        frameBox.accessibilityLabel = isAudio ? "\(plays ? "Play audio" : "Open file") \(alt.isEmpty ? name : alt)" : isVideo ? (alt.isEmpty ? "Play video \((url as NSString).lastPathComponent)" : "Play video \(alt)")
             : (alt.isEmpty ? "View image \((url as NSString).lastPathComponent)" : alt)
         frameBox.accessibilityIdentifier = isAudio ? "inline-audio" : isVideo ? "inline-video" : "inline-image"
 
@@ -1108,7 +1113,7 @@ final class MediaBlockView: UIView, Sized {
         let badgeSide = Odin.pt(isAudio ? 36 : 44)
         playBadge.frame = CGRect(x: isAudio ? Odin.pt(10) : (bounds.width - badgeSide) / 2, y: (boxH - badgeSide) / 2, width: badgeSide, height: badgeSide)
         playBadge.layer.cornerRadius = badgeSide / 2
-        playIcon.frame = playBadge.bounds.offsetBy(dx: 1.5, dy: 0)
+        playIcon.frame = playBadge.bounds.offsetBy(dx: playIconShift, dy: 0)
         if isAudio {
             let left = playBadge.frame.maxX + Odin.pt(12)
             fallbackLabel.frame = CGRect(x: left, y: 0, width: max(0, bounds.width - left - Odin.pt(14)), height: boxH)

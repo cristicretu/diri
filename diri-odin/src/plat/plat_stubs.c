@@ -202,7 +202,8 @@ bool diri_os_afile_open(const char *path) { (void)path; return false; }
 void diri_os_afile_close(void) {}
 void diri_os_afile_play(bool on) { (void)on; }
 void diri_os_afile_seek_ms(double ms) { (void)ms; }
-void diri_os_afile_poll(double *at_ms, double *dur_ms, bool *playing, bool *ended) { *at_ms = *dur_ms = 0; *playing = *ended = false; }
+void diri_os_afile_poll(double *at_ms, double *dur_ms, bool *playing, bool *ended, bool *failed) { *at_ms = *dur_ms = 0; *playing = *ended = *failed = false; }
+uint64_t diri_os_afile_id(const char *path) { (void)path; return 0; }
 int32_t diri_os_afile_wave(const char *path, uint8_t *out, double *ms) { (void)path; (void)out; *ms = 0; return -1; }
 #endif
 
