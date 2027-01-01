@@ -17,7 +17,7 @@ when ODIN_OS == .Windows do foreign import lib { PLATFORM_LIB }
 //   words      a message of several lines
 //   draft      the next message is typed meanwhile
 //   time       GPU (Mac only) and CPU ms a frame, no PNGs
-//   settings   the switch
+//   settings   the switch, in every language
 
 @(private = "file")
 ur: struct {
@@ -114,8 +114,12 @@ surprise_render_main :: proc(args: []string) -> int {
 	if has(args, "settings") {
 		g_app.settings_tab = .Appearance
 		_ = behavior_open_overlay(&g_app.beh, Overlay_Layer{id = ID_SETTINGS_DIALOG, kind = .Modal})
-		for _ in 0 ..< 60 do ur_frame()
-		ur_png("settings")
+		for loc in Locale {
+			g_app.locale = loc
+			g_app.settings_scroll.offset = 1000 // to the end, where the switch is
+			for _ in 0 ..< 60 do ur_frame()
+			ur_png(fmt.tprintf("settings-%v", loc))
+		}
 		return 0
 	}
 	bad := 0

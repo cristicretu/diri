@@ -24,12 +24,12 @@ import "core:math"
 
 Sur_Kind :: enum u8 { Flood, Zero, Snow, Cloud, Balloon, Meadow, Falls, Seeds, Leaves, Lantern }
 
-SUR_SETTING := [Locale][2]string{
-	.EN = {"Send surprises", "Now and then a new chat's first message goes another way"},
-	.ES = {"Sorpresas al enviar", "De vez en cuando, el primer mensaje de un chat sale de otra forma"},
-	.ZH = {"发送小惊喜", "新对话的第一条消息偶尔会以别的方式发出"},
-	.JA = {"送信のサプライズ", "ときどき、新しいチャットの最初のメッセージが違う方法で飛んでいきます"},
-	.KO = {"보내기 깜짝 효과", "가끔 새 채팅의 첫 메시지가 다른 방식으로 날아갑니다"},
+SUR_SETTING := [Locale][2]string{ // the switch, and the line under it
+	.EN = {"Surprise animations", "Sometimes one plays when you start a new chat"},
+	.ES = {"Animaciones sorpresa", "A veces aparece una al empezar un chat nuevo"},
+	.ZH = {"惊喜动画", "开始新对话时偶尔出现"},
+	.JA = {"サプライズアニメーション", "新しいチャットを始めると、ときどき表示されます"},
+	.KO = {"깜짝 애니메이션", "새 채팅을 시작할 때 가끔 나타납니다"},
 }
 
 SUR_GAP_MIN :: 2 // plain ones between two

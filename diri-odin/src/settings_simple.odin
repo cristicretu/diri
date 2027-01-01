@@ -35,6 +35,7 @@ settings_row_subtitle :: proc(app: ^App_State, k: Settings_Select_Kind) -> strin
 		loc := app != nil ? app.locale : .EN
 		return TURN_RESUME_SETTING_SUB[loc]
 	}
+	if k == .Surprises do return SUR_SETTING[app != nil ? app.locale : .EN][1]
 	return ""
 }
 
@@ -112,7 +113,7 @@ settings_row_label :: proc(app: ^App_State, k: Settings_Select_Kind) -> (title: 
 	case .Auto_Resume_Turns: return TURN_RESUME_SETTING_TITLE[loc], ""
 	case .Christmas:    return XM_SETTING[loc][0], XM_SETTING[loc][1]
 	case .New_Year:     return NY_SETTING[loc][0], NY_SETTING[loc][1]
-	case .Surprises:    return SUR_SETTING[loc][0], SUR_SETTING[loc][1]
+	case .Surprises:    return SUR_SETTING[loc][0], ""
 	case .Screensaver:  return SS_SETTING[loc][0], SS_SETTING[loc][1]
 	case .Terminal_Font: return tfp_tr(loc, .Title), ""
 	case .Code_Font:    return tfp_tr(loc, .Code_Title), ""

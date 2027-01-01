@@ -224,6 +224,30 @@ home_send_test_run :: proc(t: ^testing.T) {
 			for n := 0; home_send_playing() && n < 60; n += 1 do frame(&r)
 			testing.expect_value(t, g_sur.wait, i == 0 ? 5 : 4)
 		}
+
+		// The switch in Settings: off, and a new chat's first message has nothing to do with them; and on again.
+		tab, at := g_app.settings_tab, g_app.settings_scroll.offset
+		defer g_app.settings_tab, g_app.settings_scroll.offset = tab, at
+		for off in ([]bool{true, false}) {
+			g_app.settings_tab = .Appearance
+			_ = behavior_open_overlay(&g_app.beh, Overlay_Layer{id = ID_SETTINGS_DIALOG, kind = .Modal})
+			g_app.settings_scroll.offset = 1000 // to the end
+			for _ in 0 ..< 3 do frame(&r)
+			sg := compute_settings_geom(&g_app, 1280, 800)
+			for k, row in sg.row_kinds[:sg.row_count] do if k == .Surprises {
+				c := sg.row_sel_r[row]
+				x, y := c.x + c.w * 0.5, c.y + c.h * 0.5
+				frame(&r, {Event{kind = .Mouse_Move, x = x, y = y}})
+				frame(&r, {Event{kind = .Mouse_Down, x = x, y = y}})
+				frame(&r, {Event{kind = .Mouse_Up, x = x, y = y}})
+			}
+			testing.expect_value(t, g_sur.off, off)
+			behavior_dismiss_top(&g_app.beh)
+			frame(&r)
+			g_sur.rolled, g_sur.wait = true, 3
+			testing.expect(t, !sur_begin("t", true, 1, {0, 60, 100, 40}, {0, 50, 800, 600}))
+			testing.expect_value(t, g_sur.wait, off ? 3 : 2)
+		}
 	}
 
 	// At Christmas it is thrown as a snowball (christmas.odin): the ball alone in the air, then the

@@ -180,7 +180,7 @@ Store_Prefs :: struct {
 	preferred_editor:      string,         // explicit preferred editor id (workspace_panel.odin); "" = Automatic
 	christmas_off:         bool,           // Settings › Appearance › Snow and lights turned off (christmas.odin)
 	new_year_off:          bool,           // Settings › Appearance › Confetti and guests turned off (new_year.odin)
-	surprises_off:         bool,           // Settings › Appearance › Send surprises turned off (surprise.odin)
+	surprises_off:         bool,           // Settings › Appearance › Surprise animations turned off (surprise.odin)
 	surprises_seen:        int,            // which of them have been, a bit each (surprise.odin)
 	screensaver_off:       bool,           // Settings › Appearance › Screensaver turned off (screensaver.odin)
 	pages_stay_closed:     bool,           // Settings › Browser › Open pages agents write, turned off (browser_written.odin)
