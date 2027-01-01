@@ -396,7 +396,7 @@ mcpx_rpc :: proc(session, slug, body: string, exposure := "") -> (status: int, r
 		strings.write_string(&sb, `},"serverInfo":{"name":`)
 		json_write_str(&sb, compact ? "diri-tools" : slug)
 		strings.write_string(&sb, `,"version":"` + MCP_SERVER_VERSION + `"},"instructions":`)
-		json_write_str(&sb, compact ? compact_instructions() : fmt.tprintf("%s, shared by Diri.", name))
+		json_write_str(&sb, compact ? compact_instructions() : server_instructions(id, name))
 		strings.write_byte(&sb, '}')
 		return 200, rpc_result(idv, strings.to_string(sb))
 	case "ping":
@@ -483,10 +483,34 @@ compact_names :: proc() -> []string {
 }
 
 @(private = "file")
+server_instructions :: proc(id, name: string) -> string {
+	return fmt.tprintf("%s, shared by Diri.%s", name, agent_notes(id))
+}
+
+// What the presets of the servers that are on tell agents, each after a space. `id`: only that server's.
+@(private = "file")
+agent_notes :: proc(id := "") -> string {
+	sync.mutex_guard(&g_mcpx.mu)
+	sb := strings.builder_make(context.temp_allocator)
+	for p in MCPX_PRESETS {
+		if len(p.agent_note) == 0 do continue
+		for &s in g_mcpx.cfg.servers {
+			if !s.enabled || (len(id) > 0 && s.id != id) do continue
+			q, has := mcpx_preset_by_url(s.url) // also when it was added by its address
+			if !has || q.key != p.key do continue
+			strings.write_byte(&sb, ' ')
+			strings.write_string(&sb, p.agent_note)
+			break // two accounts, one note
+		}
+	}
+	return strings.to_string(sb)
+}
+
+@(private = "file")
 compact_instructions :: proc() -> string {
 	names := compact_names()
 	if len(names) == 0 do return "No MCP servers are on in Diri."
-	return fmt.tprintf("Tools from these MCP servers: %s. Call find_tools to see what a server offers and what arguments a tool takes, then call_tool to run one.", strings.join(names, ", ", context.temp_allocator))
+	return fmt.tprintf("Tools from these MCP servers: %s. Call find_tools to see what a server offers and what arguments a tool takes, then call_tool to run one.%s", strings.join(names, ", ", context.temp_allocator), agent_notes())
 }
 
 COMPACT_TOOLS :: `[{"name":"find_tools","description":"Search the tools of the MCP servers Diri shares. Returns matching tools with their servers and, for a short list, their input schemas.","inputSchema":{"type":"object","properties":{"query":{"type":"string","description":"Words to look for in tool names and descriptions. Empty lists every tool."},"server":{"type":"string","description":"Only this server."}}}},{"name":"call_tool","description":"Run a tool found with find_tools.","inputSchema":{"type":"object","properties":{"server":{"type":"string"},"name":{"type":"string"},"arguments":{"type":"object"}},"required":["server","name"]}}]`

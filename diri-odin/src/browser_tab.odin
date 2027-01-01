@@ -25,9 +25,12 @@ BROWSER_ICON_FORWARD  :: i32(29) // ArrowRight
 BROWSER_ICON_RELOAD   :: i32(30) // RefreshCw01
 BROWSER_ICON_EXTERNAL :: i32(31) // LinkExternal01
 
-// Exact C ABI mirror of `DiriBrowserState` in `src/browser_bridge.m` (936 bytes).
+// The longest address a tab takes. Sign-in and one-use links run past 512, and a cut one fails.
+BROWSER_URL_MAX :: 2048
+
+// Exact C ABI mirror of `DiriBrowserState` in `src/browser_bridge.m` (2472 bytes).
 Browser_Native_State :: struct {
-	url:            [512]u8,
+	url:            [BROWSER_URL_MAX]u8,
 	title:          [160]u8,
 	can_go_back:    bool,
 	can_go_forward: bool,
@@ -35,12 +38,13 @@ Browser_Native_State :: struct {
 	progress:       f32,
 	error_text:     [256]u8,
 }
+#assert(size_of(Browser_Native_State) == 2472)
 
 Browser_Tab_State :: struct {
 	native_slot:    i32, // -1 until spawned via diri_os_browser_create; 0..MAX_BROWSER_SESSIONS-1 when live
 	url_field:      Text_Field,
 	editing_url:    bool,
-	url_buf:        [512]u8,
+	url_buf:        [BROWSER_URL_MAX]u8,
 	url_len:        int,
 	title_buf:      [160]u8,
 	title_len:      int,
@@ -76,7 +80,7 @@ browser_tab_init :: proc(bt: ^Browser_Tab_State, initial_url: string = "") {
 		progress_sp = spring_init(0.0),
 		sug_sel     = -1,
 	}
-	nbuf: [512]u8
+	nbuf: [BROWSER_URL_MAX]u8
 	norm := normalize_browser_url(initial_url, nbuf[:])
 	if len(norm) == 0 {
 		// A new tab opens on nothing: the address bar takes the keyboard and the page lists
@@ -502,7 +506,7 @@ browser_toolbar_handle_event :: proc(bt: ^Browser_Tab_State, ev: Event) -> (acti
 			return .Open_Suggestion, true
 		}
 		if ev.key == .Enter {
-			nbuf: [512]u8
+			nbuf: [BROWSER_URL_MAX]u8
 			norm := normalize_browser_url(field_str(&bt.url_field), nbuf[:])
 			if len(norm) == 0 {
 				browser_tab_cancel_url_edit(bt)
@@ -527,7 +531,7 @@ browser_toolbar_handle_event :: proc(bt: ^Browser_Tab_State, ev: Event) -> (acti
 		}
 		when ODIN_OS == .Darwin {
 			if (ev.mods & MOD_CMD) != 0 && ev.key == .V {
-				pbuf: [512]u8
+				pbuf: [BROWSER_URL_MAX]u8
 				pn := int(diri_os_clipboard_get(raw_data(pbuf[:]), i32(len(pbuf))))
 				if pn > 0 {
 					field_append_text(&bt.url_field, string(pbuf[:pn]), allow_newlines = false)
@@ -752,7 +756,6 @@ draw_browser_toolbar :: proc(
 
 @(test)
 test_browser_native_state_abi_size :: proc(t: ^testing.T) {
-	testing.expect_value(t, size_of(Browser_Native_State), 936)
 }
 
 @(test)
@@ -773,6 +776,12 @@ test_normalize_browser_url :: proc(t: ^testing.T) {
 	testing.expect_value(t, normalize_browser_url("http://localhost:4321", buf[:]), "http://localhost:4321")
 	testing.expect_value(t, normalize_browser_url("file:///tmp/index.html", buf[:]), "file:///tmp/index.html")
 	testing.expect_value(t, normalize_browser_url("   ", buf[:]), "")
+
+	// A one-use link with a long signature opens whole.
+	long := strings.concatenate({"https://example.com/pane?token=", strings.repeat("a", 1500, context.temp_allocator)}, context.temp_allocator)
+	bt := new(Browser_Tab_State, context.temp_allocator)
+	browser_tab_init(bt, long)
+	testing.expect_value(t, browser_tab_url(bt), long)
 
 	// Host label & compact display helpers
 	hbuf: [128]u8

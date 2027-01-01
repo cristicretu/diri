@@ -1952,7 +1952,7 @@ browser_apply_toolbar_action :: proc(app: ^App_State, bt: ^Browser_Tab_State, ac
 		browser_tab_begin_url_edit(bt)
 	case .Navigate_Url:
 		annot_stop(bt)
-		nbuf: [512]u8
+		nbuf: [BROWSER_URL_MAX]u8
 		norm := normalize_browser_url(field_str(&bt.url_field), nbuf[:])
 		if len(norm) > 0 {
 			n := min(len(norm), len(bt.url_buf))

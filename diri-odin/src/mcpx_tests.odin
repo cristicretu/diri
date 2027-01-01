@@ -796,9 +796,9 @@ test_mcpx_ask_words :: proc(t: ^testing.T) {
 	for w, i in want do testing.expect_value(t, json_obj_str(servers[i].(json.Object), "status"), w)
 	testing.expect(t, !strings.contains(out, "sekrit"), out)
 	when ODIN_OS == .Darwin {
-		testing.expect(t, strings.contains(out, `"presets":["slack","whatsapp","imessage","telegram","obsidian","linear","notion","github","sentry","vercel","posthog"]`), out)
+		testing.expect(t, strings.contains(out, `"presets":["slack","whatsapp","imessage","telegram","obsidian","linear","notion","github","sentry","vercel","posthog","peach"]`), out)
 	} else {
-		testing.expect(t, strings.contains(out, `"presets":["slack","obsidian","linear","notion","github","sentry","vercel","posthog"]`), out)
+		testing.expect(t, strings.contains(out, `"presets":["slack","obsidian","linear","notion","github","sentry","vercel","posthog","peach"]`), out)
 	}
 	// The tool catalog is valid JSON with the MCP tools.
 	cat := mcp_build_tools_list_json(context.temp_allocator)
@@ -1592,4 +1592,43 @@ printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":"2025-06-18","capab
 	st, err, _ := mcpx_up_status(up)
 	testing.expect_value(t, st, Mcpx_Status.Failed)
 	testing.expect_value(t, err, "The server closed the connection.")
+}
+
+// Peach's live phone opens beside the chat only if the agent is told to open it, in every way a server
+// reaches an agent: on its own, behind find_tools, and added by its address. Nobody else hears of it.
+@(test)
+test_mcpx_peach_note :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	p, ok := mcpx_preset("peach")
+	testing.expect(t, ok && p.auth == .OAuth)
+	q, by_url := mcpx_preset_by_url("https://peachsim.com/connect/")
+	testing.expect(t, by_url && q.key == "peach")
+	testing.expect_value(t, len(p.agent_note) > 0, HAS_BROWSER)
+	testing.expect(t, len(g_mcpx_page.add_item_r) > len(MCPX_PRESETS), "the Add menu has a place for Other")
+
+	sync.mutex_lock(&g_mcpx.mu)
+	old := g_mcpx.cfg
+	g_mcpx.cfg = {}
+	append(&g_mcpx.cfg.servers,
+		Mcpx_Server{id = "m1", name = "Linear", slug = "linear", preset = "linear", url = "https://mcp.linear.app/mcp", enabled = true},
+		Mcpx_Server{id = "m2", name = "Peach", slug = "peach", preset = "peach", url = p.url, enabled = true},
+		Mcpx_Server{id = "m3", name = "Phones", slug = "phones", url = "https://peachsim.com/connect/", enabled = true})
+	sync.mutex_unlock(&g_mcpx.mu)
+	defer {
+		sync.mutex_lock(&g_mcpx.mu)
+		delete(g_mcpx.cfg.servers)
+		g_mcpx.cfg = old
+		sync.mutex_unlock(&g_mcpx.mu)
+	}
+	notes :: proc(slug: string) -> int {
+		_, r := mcpx_rpc("t", slug, `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}`)
+		return strings.count(r, "open it right away with diri_open_browser")
+	}
+	n := HAS_BROWSER ? 1 : 0
+	testing.expect_value(t, notes("linear"), 0)
+	testing.expect_value(t, notes("peach"), n)
+	testing.expect_value(t, notes("phones"), n)
+	testing.expect_value(t, notes(""), n) // find_tools: two accounts, one note
+	for &s in g_mcpx.cfg.servers[1:] do s.enabled = false
+	testing.expect_value(t, notes(""), 0)
 }

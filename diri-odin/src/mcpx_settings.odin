@@ -73,7 +73,7 @@ Mcpx_Page :: struct {
 	// "Add server" menu
 	add_open:    bool,
 	add_menu_r:  Rect,
-	add_item_r:  [12]Rect, // presets, then Other…
+	add_item_r:  [len(MCPX_PRESETS) + 1]Rect, // presets, then Other…
 	add_items:   int,
 	qr_cancel_r:    Rect,
 	qr_pwd_r:       Rect,
