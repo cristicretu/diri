@@ -445,7 +445,7 @@ make_diff :: proc(app: ^App_State, o: json.Object) -> string {
 	scope := json_obj_int(o, "scope", int(Diff_Scope.Uncommitted))
 	if scope < 0 || scope > int(max(Diff_Scope)) do scope = int(Diff_Scope.Uncommitted)
 	gidx := si >= 0 ? app.agents[si].group : layout_group_by_path(app, cwd) // no chat: opened on a project
-	diff_view_retarget(cwd, src, Diff_Scope(scope))
+	changes_route(app,cwd,src,Diff_Scope(scope))
 	if diff_agent_alloc(app, gidx) < 0 do return ""
 	if json_obj_str(o, "mode", "") == "files" {
 		diff_view_set_mode(app, .Files)

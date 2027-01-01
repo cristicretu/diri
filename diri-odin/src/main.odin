@@ -137,6 +137,7 @@ Reply_Bar_Hit :: struct {
 }
 
 Agent_Thread :: struct {
+	cloud_session: bool,
 	id_buf:          [64]u8,
 	id_len:          int,
 	parent_id_buf:   [64]u8,
@@ -2758,6 +2759,7 @@ submit_prompt :: proc(app: ^App_State, prompt_in_raw: string, open_in_split: boo
 // Row `idx` leaves app.agents. The one place that does it, so what is on screen, the splits and their
 // scroll positions move together.
 agent_row_remove :: proc(app: ^App_State, idx: int) {
+	if row_kind(&app.agents[idx]) == .Diff do changes_close(&g_dv)
 	shown := split_active_index(app)
 	save_current_scroll_positions(app)
 	if app.active_agent == idx {
@@ -9679,8 +9681,8 @@ active_session_cwd :: proc(app: ^App_State) -> string {
 	return ""
 }
 
-g_bg_ws_cwd_buf:   [256]u8
-g_bg_ws_cwd_len:   int
+g_bg_ws_cwd, g_bg_ws_full_key, g_ws_shown_full_key: string
+g_bg_ws_project: bool
 g_bg_ws_pr_buf:    [256]u8 // the thread's newest PR link, if any
 g_bg_ws_pr_len:    int
 g_bg_ws_tid_buf:   [64]u8  // thread whose changes are counted
@@ -9708,6 +9710,7 @@ ws_cache_find :: proc(key: string) -> ^WS_Cache_Entry {
 }
 
 ws_cache_put :: proc(key: string, st: ^Workspace_Inspect_State) {
+	if len(key) > len(g_bg_ws_key) do return
 	e := ws_cache_find(key)
 	if e == nil {
 		e = &g_ws_cache[g_ws_cache_next]
@@ -9762,9 +9765,14 @@ g_bg_ws_in_flight: bool
 bg_ws_inspect_work :: proc "c" (_: rawptr) {
 	context = runtime.default_context()
 	defer free_all(context.temp_allocator)
-	cwd := (g_bg_ws_cwd_len > 0) ? string(g_bg_ws_cwd_buf[:g_bg_ws_cwd_len]) : ""
+	cwd := g_bg_ws_cwd
 	tmp: Workspace_Inspect_State
 	workspace_inspect_session_bg(cwd, string(g_bg_ws_pr_buf[:g_bg_ws_pr_len]), string(g_bg_ws_tid_buf[:g_bg_ws_tid_len]), &tmp)
+	if g_bg_ws_project && !tmp.is_git_repo {
+		hint := changes_discover(cwd,true)
+		tmp.changes = hint.kind
+		changes_release(hint)
+	}
 	g_bg_ws_result = tmp
 }
 
@@ -9774,12 +9782,14 @@ bg_ws_inspect_done :: proc "c" (_: rawptr) {
 	g_bg_ws_in_flight = false
 	g_bg_ws_result.scanned_at_sec = g_app.elapsed_sec
 	g_bg_ws_result.loading = false
-	key := string(g_bg_ws_key[:g_bg_ws_key_len])
+	key := g_bg_ws_full_key
+	defer changes_own(&g_bg_ws_full_key,"")
+	changes_own(&g_bg_ws_cwd,"")
 	ws_cache_put(key, &g_bg_ws_result)
 	// The user may have moved to another thread while this ran: only show it if it is still theirs.
-	if key == string(g_ws_inspect_key[:g_ws_inspect_key_len]) {
+	if key == ws_shown_key() {
 		prev := g_app.ws_inspect
-		changed := prev.is_git_repo != g_bg_ws_result.is_git_repo ||
+		changed := prev.changes != g_bg_ws_result.changes || prev.is_git_repo != g_bg_ws_result.is_git_repo ||
 			prev.additions != g_bg_ws_result.additions ||
 			prev.deletions != g_bg_ws_result.deletions ||
 			prev.changed_files != g_bg_ws_result.changed_files ||
@@ -9790,6 +9800,7 @@ bg_ws_inspect_done :: proc "c" (_: rawptr) {
 			prev.pr_checks_pend != g_bg_ws_result.pr_checks_pend ||
 			string(prev.branch_buf[:prev.branch_len]) != string(g_bg_ws_result.branch_buf[:g_bg_ws_result.branch_len]) ||
 			behavior_is_open(&g_app.beh, ID_WORKSPACE_POPOVER)
+		if g_bg_ws_result.is_git_repo && !prev.is_git_repo do g_dv.pf_agent_len = 0
 		g_app.ws_inspect = g_bg_ws_result
 		if behavior_is_open(&g_app.beh, ID_WORKSPACE_POPOVER) && g_app.ws_inspect.has_pr {
 			pr_artifacts_request_on_open(&g_app.ws_inspect)
@@ -9810,10 +9821,16 @@ ws_inspect_key :: proc(cwd, thread_pr: string) -> string {
 }
 
 // Puts this thread's values on screen: its last scan, or blanks until one lands. Returns its key.
+ws_shown_key :: proc() -> string {
+	if g_ws_shown_full_key != "" do return g_ws_shown_full_key
+	return string(g_ws_inspect_key[:g_ws_inspect_key_len])
+}
+
 ws_inspect_show :: proc(cwd, thread_pr: string) -> (key: string, switched: bool) {
 	key = ws_inspect_key(cwd, thread_pr)
-	if key == string(g_ws_inspect_key[:g_ws_inspect_key_len]) do return key, false
-	ws_set(g_ws_inspect_key[:], &g_ws_inspect_key_len, key)
+	if key == ws_shown_key() do return key, false
+	changes_own(&g_ws_shown_full_key,len(key) > len(g_ws_inspect_key) ? key : "")
+	ws_set(g_ws_inspect_key[:], &g_ws_inspect_key_len, g_ws_shown_full_key == "" ? key : "")
 	if c := ws_cache_find(key); c != nil {
 		g_app.ws_inspect = c.state // seen before: show it at once
 		return key, true
@@ -9834,15 +9851,17 @@ trigger_bg_ws_inspect :: proc(cwd: string, thread_pr: string = "", force: bool =
 	scanned := g_app.ws_inspect.scanned_at_sec // 0: never
 	if !force && scanned > 0 && (g_app.elapsed_sec - scanned) < (switched ? 30.0 : 15.0) do return
 	g_app.ws_inspect.loading = true
-	ws_inspect_start(key)
+	ws_inspect_start(key, g_app.active_agent)
 }
 
 // Scans in the background what `key` (ws_inspect_key) names. One at a time: not while g_bg_ws_in_flight.
-ws_inspect_start :: proc(key: string) {
+ws_inspect_start :: proc(key: string, ai: int) {
 	cwd, _, rest := strings.partition(key, "\x00")
 	pr, _, tid := strings.partition(rest, "\x00")
 	ws_set(g_bg_ws_key[:], &g_bg_ws_key_len, key)
-	ws_set(g_bg_ws_cwd_buf[:], &g_bg_ws_cwd_len, cwd)
+	changes_own(&g_bg_ws_full_key,key)
+	changes_own(&g_bg_ws_cwd,cwd)
+	g_bg_ws_project = changes_source(&g_app,ai,cwd)
 	ws_set(g_bg_ws_pr_buf[:], &g_bg_ws_pr_len, pr)
 	ws_set(g_bg_ws_tid_buf[:], &g_bg_ws_tid_len, tid)
 	g_bg_ws_in_flight = true

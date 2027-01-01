@@ -175,6 +175,7 @@ cloud_terminal :: proc(app: ^App_State, argv: []string, title: string, open_in_s
 		idx := create_terminal_session(app, g, .Claude, cwd)
 		if idx < 0 do return false
 		a := &app.agents[idx]
+		a.cloud_session = true
 		if len(title) > 0 do a.title_len = copy(a.title_buf[:], title)
 		if draft != 0 do split_draft_after_launch(app, draft, false)
 		else if len(anchor) > 0 do _ = split_put(app, idx, find_agent_idx_by_id(app, anchor), .Right)

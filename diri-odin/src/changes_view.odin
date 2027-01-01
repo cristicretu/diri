@@ -1,0 +1,313 @@
+package diri
+
+import "base:runtime"
+import "core:strings"
+import "core:fmt"
+import "core:os"
+
+// The source remains a local session in the parent folder. In particular a
+// terminal that cd'd to a child is once again an ordinary single repository.
+changes_source :: proc(app: ^App_State, ai: int, cwd: string) -> bool {
+	if ai < 0 || ai >= app.agent_count || !path_abs(cwd) do return false
+	a := &app.agents[ai]
+	if remote_agent_is(a) || a.cloud_session || agent_id(a) == "" do return false
+	group, actual := a.group, ""
+	if row_kind(a) == .Chat {
+		st := app_store_thread_for_agent(app, ai)
+		if st == nil || st.host != "" do return false
+		group, actual = st.group_idx, st.cwd
+		if wt := prt_find(st.id); wt != nil && wt.wt_len > 0 && !path_same(prt_str(wt.wt_buf[:], wt.wt_len),cwd) do return false
+	} else if row_kind(a) == .Terminal {
+		actual = row_cwd(a)
+		if ts := app_term_for_agent(app,ai); ts != nil {
+			if osc := term_osc_cwd(ts); osc != "" do actual = osc
+		}
+	} else do return false
+	if group < 0 || group >= len(app.client.state.groups) do return false
+	project := strings.trim_right(app.client.state.groups[group].path,"/")
+	return project != "" && path_same(project,cwd) && path_same(strings.trim_right(actual,"/"),cwd)
+}
+
+Changes_View :: struct {
+	cwd, tid, wanted: string,
+	scope: Diff_Scope,
+	snap: ^Changes_Snapshot,
+	generation, seq, layout_rev: u64,
+	selected, focus, messages, done_idx: int,
+	scanning, loading, retry, narrow_list, tree_focus, stale, suspended, missing: bool,
+	started: i64,
+	problem: Changes_Error,
+	version: Changes_Selection,
+}
+
+Changes_Job :: struct {
+	cwd, tid: string,
+	generation, seq: u64,
+	preview: bool,
+	selected: int,
+	snap: ^Changes_Snapshot,
+	res: ^Diff_Result,
+	problem: Changes_Error,
+	version: Changes_Selection,
+}
+
+g_changes_seq: u64
+g_changes_busy: [2]bool
+g_changes_pending: [2]^Changes_Job
+
+changes_token :: proc() -> u64 {
+	g_changes_seq += 1
+	return g_changes_seq
+}
+
+changes_own :: proc(dst: ^string, value: string) {
+	if dst^ == value do return
+	h := runtime.heap_allocator()
+	owned := strings.clone(value,h)
+	delete(dst^,h)
+	dst^ = owned
+}
+
+changes_clear_preview :: proc(v: ^Diff_View) {
+	m := v.multi
+	m.seq = changes_token()
+	m.problem, m.loading, m.version = .None, false, {}
+	if v.editing do dv_commit_comment(v)
+	r := v.res
+	v.res = nil
+	v.dirty, v.plus_drag, v.confirm_kind, v.stage_hit_count = true, false, .None, 0
+	v.sel, v.nav, v.anchor, v.scroll, v.hscroll, v.copied_t = {}, {}, {}, {}, 0, 0
+	v.body_r, v.plus_r, v.send_r, v.edit_in_r, v.edit_cancel_r, v.edit_ok_r = {}, {}, {}, {}, {}, {}
+	clear(&v.rows)
+	clear(&v.row_y)
+	clear(&v.stops)
+	clear(&v.file_row)
+	clear(&v.gaps)
+	diff_find_close(&g_df)
+	diff_find_invalidate(&g_df)
+	diff_result_free(r)
+}
+
+changes_close :: proc(v: ^Diff_View) {
+	m := v.multi
+	if m == nil do return
+	changes_clear_preview(v)
+	clear(&v.crows)
+	ftree_destroy(&v.ctree)
+	v.ctree_serial, v.list_r = 0, {}
+	changes_release(m.snap)
+	for &j in g_changes_pending {
+		changes_free_job(j)
+		j = nil
+	}
+	h := runtime.heap_allocator()
+	delete(m.tid,h)
+	delete(m.cwd,h)
+	delete(m.wanted,h)
+	free(m,h)
+	v.multi = nil
+	v.cwd_len, v.tid_len = 0, 0
+}
+
+changes_route :: proc(app: ^App_State, cwd, tid: string, scope: Diff_Scope) {
+	v := &g_dv
+	ai := find_agent_idx_by_id(app,tid)
+	// An ordinary checkout already has its own HEAD. Preserve the synchronous
+	// cache handoff on open, without probing child folders or invoking Git.
+	if !changes_source(app, ai, cwd) || os.is_file(fmt.tprintf("%s/.git/HEAD",cwd)) || (app.ws_inspect.is_git_repo && !app.ws_inspect.pr_only &&
+	   string(app.ws_inspect.cwd_buf[:app.ws_inspect.cwd_len]) == cwd) {
+		diff_view_retarget(cwd,tid,scope)
+		return
+	}
+	if v.multi != nil && v.multi.tid == tid && v.multi.cwd == cwd {
+		if !v.multi.scanning do changes_refresh(v)
+		return
+	}
+	changes_close(v)
+	dga_detach_view()
+	v.res = nil
+	v.scope, v.filter, v.jump_path_len = .Uncommitted, .All, 0
+	h := runtime.heap_allocator()
+	m := new(Changes_View,h)
+	v.multi = m
+	m.cwd, m.tid, m.scope = strings.clone(cwd,h), strings.clone(tid,h), scope
+	m.selected, m.focus, m.messages, m.done_idx = -1,-1,-1,-1
+	ws_set(v.tid[:],&v.tid_len,tid)
+	v.cwd_len = 0
+	v.src_running = false
+	v.list = {}
+	kb: [192]u8
+	diff_comments_load(&g_diff_comments, diff_comments_key(tid,cwd,kb[:]))
+	if v.mode == .Files do fv_index_request(cwd)
+	changes_refresh(v)
+}
+
+changes_refresh :: proc(v: ^Diff_View, retry := false) {
+	m := v.multi
+	if m == nil do return
+	changes_clear_preview(v)
+	m.generation, m.scanning, m.stale, m.retry = changes_token(), true, false, retry
+	m.started = dterm_now_ms()
+	changes_enqueue(m,false)
+}
+
+changes_find :: proc(s: ^Changes_Snapshot, rel: string) -> int {
+	if s == nil || rel == "" do return -1
+	for f,i in s.files do if f.project == rel do return i
+	for f,i in s.files do if f.previous == rel do return i
+	return -1
+}
+
+changes_select :: proc(v: ^Diff_View, i: int) {
+	m := v.multi
+	if m == nil || m.snap == nil || m.scanning || i < 0 || i >= len(m.snap.files) do return
+	m.narrow_list = false
+	if m.selected == i && (m.loading || v.res != nil) do return
+	changes_clear_preview(v)
+	f := &m.snap.files[i]
+	m.selected, m.started, m.missing = i, dterm_now_ms(), false
+	changes_own(&m.wanted, f.project)
+	m.layout_rev += 1
+	m.problem = f.problem
+	if m.problem == .None {
+		m.loading = true
+		changes_enqueue(m,true)
+	}
+}
+
+changes_free_job :: proc(j: ^Changes_Job) {
+	if j == nil do return
+	h := runtime.heap_allocator()
+	delete(j.tid,h)
+	delete(j.cwd,h)
+	diff_result_free(j.res)
+	changes_release(j.snap)
+	free(j,h)
+}
+
+// One scan and one preview may run. A newer intent replaces the waiting
+// job in its own lane, without touching either worker's inputs.
+changes_enqueue :: proc(m: ^Changes_View, preview: bool) {
+	h := runtime.heap_allocator()
+	j := new(Changes_Job,h)
+	j.tid, j.cwd = strings.clone(m.tid,h), strings.clone(m.cwd,h)
+	j.generation, j.seq, j.preview = m.generation, m.seq, preview
+	if preview {
+		j.snap, j.selected = m.snap, m.selected
+		j.snap.refs += 1
+	}
+	slot := int(preview)
+	changes_free_job(g_changes_pending[slot])
+	g_changes_pending[slot] = j
+	changes_pump(slot)
+}
+
+changes_pump :: proc(slot: int) {
+	if g_changes_busy[slot] || g_changes_pending[slot] == nil do return
+	j := g_changes_pending[slot]
+	g_changes_pending[slot], g_changes_busy[slot] = nil,true
+	diri_os_dispatch_async_bg(changes_work,changes_done,j)
+}
+
+changes_work :: proc "c" (p: rawptr) {
+	context = runtime.default_context()
+	defer free_all(context.temp_allocator)
+	j := (^Changes_Job)(p)
+	if j.preview do j.res, j.problem = changes_preview(j.snap,j.selected,&j.version)
+	else do j.snap = changes_discover(j.cwd)
+}
+
+changes_current :: proc(m: ^Changes_View, j: ^Changes_Job) -> bool {
+	return m != nil && !m.suspended && m.generation == j.generation && m.cwd == j.cwd && m.tid == j.tid &&
+	       (!j.preview || m.seq == j.seq && m.selected == j.selected && m.snap == j.snap)
+}
+
+changes_done :: proc "c" (p: rawptr) {
+	context = runtime.default_context()
+	defer free_all(context.temp_allocator)
+	j := (^Changes_Job)(p)
+	defer changes_free_job(j)
+	slot := int(j.preview)
+	g_changes_busy[slot] = false
+	defer changes_pump(slot)
+	v, m := &g_dv, g_dv.multi
+	if !changes_current(m,j) || !changes_source(&g_app,find_agent_idx_by_id(&g_app,j.tid),j.cwd) do return
+	defer diri_os_request_render()
+	if j.preview {
+		m.loading, m.problem, m.version = false, j.problem, j.version
+		if j.problem == .Changed && !m.retry {
+			changes_refresh(v,true)
+			return
+		}
+		v.res, j.res, v.dirty = j.res,nil,true
+		if v.res != nil do v.res.serial = changes_token()
+		return
+	}
+	if j.snap.kind == .Single {
+		want := strings.clone(m.wanted,context.temp_allocator)
+		diff_view_retarget(j.cwd,j.tid,m.scope)
+		if want != "" do ws_set(v.jump_path[:],&v.jump_path_len,want)
+		return
+	}
+	clear(&v.crows)
+	ftree_destroy(&v.ctree)
+	v.list_r = {}
+	changes_release(m.snap)
+	m.snap, j.snap = j.snap,nil
+	m.scanning, m.selected, m.focus = false,-1,-1
+	v.crows_dirty = true
+	paths := make([]string,len(m.snap.files),context.temp_allocator)
+	for f,i in m.snap.files do paths[i] = f.project
+	ftree_build(&v.ctree, paths, runtime.heap_allocator())
+	if len(paths) == 0 do return
+	idx := changes_find(m.snap,m.wanted)
+	missing := idx < 0 && m.wanted != ""
+	if idx < 0 {
+		idx = 0
+		if k := strings.index_byte(m.wanted,'/'); k > 0 {
+			for f,i in m.snap.files {
+				if m.snap.roots[f.root].prefix == m.wanted[:k] {
+					idx = i
+					if ftree_path_cmp(f.project,m.wanted) >= 0 do break
+				}
+			}
+		}
+	}
+	changes_select(v,idx)
+	m.missing = missing
+}
+
+changes_note_done :: proc(tid: string, idx: int) {
+	if m := g_dv.multi; m != nil && m.tid == tid && (idx < 0 || m.done_idx != idx || g_dv.src_running) {
+		m.done_idx, m.stale = idx,true
+	}
+	for &e in g_ws_cache {
+		if e.key_len > 0 && strings.has_suffix(string(e.key_buf[:e.key_len]),strings.concatenate({"\x00",tid},context.temp_allocator)) do e.state.scanned_at_sec = 0
+	}
+	if ws_inspect_thread_id() == tid {
+		g_app.ws_inspect.scanned_at_sec = 0
+		g_ws_pf_agent_len = 0
+	}
+}
+
+changes_track :: proc(app: ^App_State) {
+	v, m := &g_dv,g_dv.multi
+	if m == nil do return
+	ai := find_agent_idx_by_id(app,m.tid)
+	if !changes_source(app,ai,m.cwd) || !diff_view_is_open(app) {
+		if !m.suspended {
+			changes_clear_preview(v)
+			m.suspended, m.stale = true,true
+			m.generation = changes_token()
+		}
+		return
+	}
+	m.suspended = false
+	if st := app_store_thread_for_agent(app,ai); st != nil {
+		running := thread_working(st)
+		if !running && (v.src_running || m.messages >= 0 && m.messages != len(st.messages)) do m.stale = true
+		v.src_running, m.messages = running,len(st.messages)
+		if running do return
+	}
+	if m.stale do changes_refresh(v)
+}

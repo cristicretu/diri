@@ -390,7 +390,7 @@ fd_job_done :: proc "c" (_: rawptr) {
 fv_abs_path :: proc(rel: string) -> string {
 	if path_abs(rel) do return rel
 	root := fv_root()
-	if g_dv.cwd_len > 0 && (g_fv.idx == nil || g_fv.idx.cwd != diff_view_cwd()) {
+	if diff_view_cwd() != "" && (g_fv.idx == nil || g_fv.idx.cwd != diff_view_cwd()) {
 		// The index has not landed yet, or is still the last project's: paths are relative to the repository top.
 		root = diff_view_cwd()
 		if t, ok := cp_git(root, {"rev-parse", "--show-toplevel"}); ok && len(t) > 0 do root = t
@@ -622,6 +622,7 @@ fv_save :: proc() -> bool {
 
 // The work tree changed under the view (a save, a run ended): refresh status and the diff.
 fv_after_files_changed :: proc() {
+	if g_dv.multi != nil { fv_index_request(diff_view_cwd()); changes_refresh(&g_dv); return }
 	if g_fv.idx_cwd_len > 0 do fv_index_request(string(g_fv.idx_cwd[:g_fv.idx_cwd_len]))
 	if g_dv.cwd_len == 0 do return
 	diff_request(diff_view_cwd(), diff_view_tid(), .Uncommitted, urgent = true)
@@ -632,7 +633,7 @@ fv_after_files_changed :: proc() {
 
 @(private = "file")
 fv_uncommitted :: proc() -> ^Diff_Result {
-	if g_dv.cwd_len == 0 do return nil
+	if g_dv.multi != nil || g_dv.cwd_len == 0 do return nil
 	return diff_cache_get(diff_view_cwd(), diff_view_tid(), .Uncommitted)
 }
 

@@ -173,10 +173,10 @@ ftree_build :: proc(t: ^Ftree, paths: []string, allocator := context.allocator) 
 
 // The visible rows. `is_open(node)` says whether a folder is expanded. Single-folder chains are
 // one row, keyed (and opened) by their deepest folder.
-ftree_rows :: proc(t: ^Ftree, out: ^[dynamic]Ftree_Row, is_open: proc(t: ^Ftree, node: i32, ud: rawptr) -> bool, ud: rawptr) {
+ftree_rows :: proc(t: ^Ftree, out: ^[dynamic]Ftree_Row, is_open: proc(t: ^Ftree, node: i32, ud: rawptr) -> bool, ud: rawptr, keep_root := false) {
 	clear(out)
 	if len(t.nodes) == 0 do return
-	walk :: proc(t: ^Ftree, first: i32, depth: i32, out: ^[dynamic]Ftree_Row, is_open: proc(t: ^Ftree, node: i32, ud: rawptr) -> bool, ud: rawptr) {
+	walk :: proc(t: ^Ftree, first: i32, depth: i32, out: ^[dynamic]Ftree_Row, is_open: proc(t: ^Ftree, node: i32, ud: rawptr) -> bool, ud: rawptr, keep_root := false) {
 		for c := first; c >= 0; c = t.nodes[c].next {
 			n := &t.nodes[c]
 			if n.entry >= 0 {
@@ -184,7 +184,7 @@ ftree_rows :: proc(t: ^Ftree, out: ^[dynamic]Ftree_Row, is_open: proc(t: ^Ftree,
 				continue
 			}
 			end := c
-			for {
+			for !keep_root || depth > 0 {
 				e := &t.nodes[end]
 				if e.first < 0 || t.nodes[e.first].next >= 0 || t.nodes[e.first].entry >= 0 do break
 				end = e.first
@@ -192,10 +192,10 @@ ftree_rows :: proc(t: ^Ftree, out: ^[dynamic]Ftree_Row, is_open: proc(t: ^Ftree,
 			en := &t.nodes[end]
 			name := en.path[len(n.path) - len(n.name):]
 			append(out, Ftree_Row{node = end, depth = depth, name = name})
-			if is_open(t, end, ud) do walk(t, en.first, depth + 1, out, is_open, ud)
+			if is_open(t, end, ud) do walk(t, en.first, depth + 1, out, is_open, ud, keep_root)
 		}
 	}
-	walk(t, t.nodes[0].first, 0, out, is_open, ud)
+	walk(t, t.nodes[0].first, 0, out, is_open, ud, keep_root)
 }
 
 // The folder nodes on the way to `path` (a file's path), outermost first.

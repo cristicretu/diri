@@ -438,6 +438,7 @@ diff_git_probe_bg :: proc(cwd: string, a: runtime.Allocator, find_pr := true) ->
 }
 
 diff_git_status_request :: proc(cwd: string) {
+	if g_dv.multi != nil do return
 	if len(cwd) == 0 do return
 	changed := dga_shown_cwd() != cwd
 	if changed do dga_err_clear(dga_shown_cwd()) // seen; one that arrived for another repo waits there
@@ -472,7 +473,7 @@ dga_st_done :: proc "c" (_: rawptr) {
 	defer free_all(context.temp_allocator)
 	g_dga_st_busy = false
 	want := string(g_dga.cwd[:g_dga.cwd_len])
-	if g_dga_st_cwd == want {
+	if g_dv.multi == nil && g_dga_st_cwd == want {
 		diff_git_status_free(&g_dga.status)
 		g_dga.status = g_dga_st_out
 		g_dga_st_out = {}
@@ -849,7 +850,10 @@ dga_action_done :: proc "c" (_: rawptr) {
 	delete(j.pr_url, h)
 	j^ = {}
 	g_dga.busy_op, g_dga.busy_cwd_len = .None, 0
-	here := dga_shown_cwd() == cwd // the pane may show another repo by now: leave its form and status alone
+	if m := g_dv.multi; m != nil && m.snap != nil {
+		for r in m.snap.roots do if r.id.top == cwd do m.stale = true
+	}
+	here := g_dv.multi == nil && dga_shown_cwd() == cwd // the pane may show another repo by now: leave its form and status alone
 
 	if !ok {
 		ws_set(g_dga.err_buf[:], &g_dga.err_len, len(err_msg) > 0 ? err_msg : "Action failed")
@@ -920,8 +924,8 @@ dga_action_done :: proc "c" (_: rawptr) {
 	diri_os_request_render()
 }
 
-@(private = "file")
 dga_start :: proc(op: Diff_Git_Op, cwd, tid, arg1: string, set_upstream := false, staged_only := false, keep_staged := false) {
+	if g_dv.multi != nil do return
 	if g_dga.busy_op != .None || len(cwd) == 0 do return
 	h := runtime.heap_allocator()
 	g_dga.busy_op = op
@@ -976,6 +980,7 @@ diff_git_discard_hunk :: proc(cwd, tid: string, patch: ^Diff_Patch, file_idx, hu
 }
 
 diff_git_open_input :: proc(mode: Diff_Git_Input_Mode) {
+	if g_dv.multi != nil do return
 	g_df.focused = false
 	g_dga.mode = mode
 	dga_err_clear(dga_shown_cwd())
@@ -990,6 +995,7 @@ diff_git_cancel_input :: proc() {
 }
 
 diff_git_submit_input :: proc(cwd, tid: string) {
+	if g_dv.multi != nil do return
 	txt := strings.trim_space(field_str(&g_dga.input))
 	switch g_dga.mode {
 	case .Commit:
@@ -1004,6 +1010,7 @@ diff_git_submit_input :: proc(cwd, tid: string) {
 // ── Footer bar layout, draw & events ────────────────────────────────────────
 
 diff_git_bar_height :: proc(tid: string) -> f32 {
+	if g_dv.multi != nil do return 0
 	has_err := len(dga_err_text()) > 0
 	if g_dga.busy_op == .None && g_dga.mode != .None && has_err do return DIFF_GIT_BAR_H + DIFF_GIT_ERR_H
 	if g_dga.busy_op != .None || has_err || g_dga.mode != .None do return DIFF_GIT_BAR_H
@@ -1205,6 +1212,7 @@ dga_draw_err :: proc(dl: ^Draw_List, th: ^Theme, txt: string, r: Rect, mx, my: f
 }
 
 diff_git_mouse_down :: proc(cwd, tid: string, x, y: f32) -> bool {
+	if g_dv.multi != nil do return false
 	if g_dga.bar_r.w <= 0 || !rect_contains(g_dga.bar_r, x, y) do return false
 	if g_dga.err_close_r.w > 0 && rect_contains(g_dga.err_close_r, x, y) {
 		dga_err_clear(dga_shown_cwd())
@@ -1254,6 +1262,7 @@ diff_git_mouse_down :: proc(cwd, tid: string, x, y: f32) -> bool {
 }
 
 diff_git_handle_key :: proc(cwd, tid: string, ev: Event) -> bool {
+	if g_dv.multi != nil do return false
 	if g_dga.mode == .None || g_dga.busy_op != .None do return false
 	if ev.kind == .Key_Down {
 		if (ev.mods & MOD_CMD) != 0 {
@@ -1275,4 +1284,18 @@ diff_git_handle_key :: proc(cwd, tid: string, ev: Event) -> bool {
 	}
 	_ = field_handle_event(&g_dga.input, ev)
 	return true
+}
+
+// Leave in-flight work and its owned parameters intact. Its completion will
+// release them but cannot republish the previous checkout into this view.
+dga_detach_view :: proc() {
+	diff_git_cancel_input()
+	diff_git_status_free(&g_dga.status)
+	g_dga.cwd_len, g_dga_st_again = 0,false
+	g_dga.ime, g_dga.bar_r, g_dga.input_r, g_dga.commit_r, g_dga.push_r = {}, {}, {}, {}, {}
+	g_dga.pr_r, g_dga.pr_link_r, g_dga.review_r, g_dga.submit_r, g_dga.cancel_r, g_dga.err_close_r = {}, {}, {}, {}, {}, {}
+	g_dv.tab_r, g_dv.filter_r, g_dv.confirm_kind, g_dv.stage_hit_count = {}, {}, .None, 0
+	pr_review_close_reply()
+	g_pr_rev.active_entry = nil
+	pr_review_begin_frame()
 }

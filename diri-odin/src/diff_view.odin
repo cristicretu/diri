@@ -123,6 +123,7 @@ DIFF_NUM_PT     :: f32(11)
 DIFF_EXPAND_STEP :: i32(20)
 
 Diff_View :: struct {
+	multi: ^Changes_View,
 	// Target
 	cwd:        [1024]u8,
 	cwd_len:    int,
@@ -215,18 +216,21 @@ Diff_View :: struct {
 
 g_dv: Diff_View
 
-diff_view_cwd :: proc() -> string { return string(g_dv.cwd[:g_dv.cwd_len]) }
+diff_view_cwd :: proc() -> string {
+	if g_dv.multi != nil do return g_dv.multi.cwd
+	return string(g_dv.cwd[:g_dv.cwd_len])
+}
 diff_view_tid :: proc() -> string { return string(g_dv.tid[:g_dv.tid_len]) }
 
 diff_view_has_active_text_field :: proc() -> bool {
 	if g_dv.mode == .Files do return false
-	return g_dv.editing || pr_review_has_reply_focus() || (g_df.open && g_df.focused) || g_dga.mode != .None
+	return g_dv.editing || (g_df.open && g_df.focused) || g_dv.multi == nil && (pr_review_has_reply_focus() || g_dga.mode != .None)
 }
 
 diff_view_active_text_field :: proc() -> (f: ^Text_Field, ctx_key: i64, allow_newlines: bool) {
-	if g_dga.mode != .None do return &g_dga.input, -5, false
+	if g_dv.multi == nil && g_dga.mode != .None do return &g_dga.input, -5, false
 	if g_df.open && g_df.focused do return &g_df.field, -4, false
-	if pr_review_has_reply_focus() do return pr_review_reply_field()
+	if g_dv.multi == nil && pr_review_has_reply_focus() do return pr_review_reply_field()
 	return &g_dv.edit_field, -3, true
 }
 
@@ -263,6 +267,7 @@ diff_view_let_go :: proc() {
 
 // Cache hook: a result for some key was (re)loaded.
 diff_view_on_result :: proc(old, r: ^Diff_Result) {
+	if g_dv.multi != nil do return
 	if g_dv.scope == .Commits do return
 	if g_dv.res != nil && g_dv.res == old {
 		g_dv.res = r
@@ -287,6 +292,8 @@ diff_view_on_result :: proc(old, r: ^Diff_Result) {
 
 // Points the view at (cwd, thread, scope): shows the cached result at once, refreshes behind it.
 diff_view_retarget :: proc(cwd, tid: string, scope: Diff_Scope) {
+	changes_close(&g_dv)
+	if len(cwd) > len(g_dv.cwd) do return
 	same := diff_view_cwd() == cwd && diff_view_tid() == tid && g_dv.scope == scope
 	ws_set(g_dv.cwd[:], &g_dv.cwd_len, cwd)
 	ws_set(g_dv.tid[:], &g_dv.tid_len, tid)
@@ -331,12 +338,13 @@ dv_show_cached :: proc() {
 
 // Reloads the diff on screen (every scope but Commits), and all of Uncommitted behind a filter.
 diff_view_refresh :: proc() {
+	if g_dv.multi != nil { changes_refresh(&g_dv); return }
 	if g_dv.filter != .All do diff_request(diff_view_cwd(), diff_view_tid(), g_dv.scope)
 	diff_request(diff_view_cwd(), diff_view_tid(), g_dv.scope, urgent = true, filter = g_dv.filter)
 }
 
 diff_view_filter_shown :: proc() -> bool {
-	return g_dv.scope == .Uncommitted && g_dga.status.staged_count > 0
+	return g_dv.multi == nil && g_dv.scope == .Uncommitted && g_dga.status.staged_count > 0
 }
 
 diff_view_set_filter :: proc(filter: Diff_Filter) {
@@ -349,6 +357,7 @@ diff_view_set_filter :: proc(filter: Diff_Filter) {
 // Fresh staging state for the view's work tree. With nothing staged the filter goes back to All;
 // otherwise both halves load, so switching to one shows it at once.
 diff_view_on_git_status :: proc() {
+	if g_dv.multi != nil do return
 	if string(g_dga.cwd[:g_dga.cwd_len]) != diff_view_cwd() do return
 	pr_review_on_git_status(diff_view_cwd(), diff_view_tid())
 	if g_dv.scope != .Uncommitted do return
@@ -362,6 +371,7 @@ diff_view_on_git_status :: proc() {
 }
 
 diff_view_set_scope :: proc(scope: Diff_Scope) {
+	if g_dv.multi != nil do return
 	if scope == g_dv.scope do return
 	diff_view_retarget(diff_view_cwd(), diff_view_tid(), scope)
 }
@@ -409,7 +419,7 @@ diff_view_open :: proc(app: ^App_State, cwd: string, prefer_branch: bool) {
 	src_id := strings.clone(agent_id(&app.agents[src]), context.temp_allocator)
 	same_target := diff_view_cwd() == clean && diff_view_tid() == src_id
 	scope := same_target && (g_dv.res != nil || g_dv.let_go) ? g_dv.scope : (prefer_branch ? Diff_Scope.Branch : Diff_Scope.Uncommitted)
-	diff_view_retarget(clean, src_id, scope)
+	changes_route(app,clean,src_id,scope)
 
 	di := diff_agent_idx(app)
 	if di < 0 {
@@ -470,6 +480,7 @@ dv_apply_pending_jump :: proc(v: ^Diff_View) {
 // Prefetch for the focused thread, so opening Changes paints at once. Mirrors ws_prefetch_tick:
 // runs when the focused thread changes or a run ends; waits while a run streams.
 diff_prefetch_tick :: proc(app: ^App_State, is_home: bool) {
+	changes_track(app)
 	diff_cache_trim() // the Changes view may have closed or moved on: drop what's off screen past the budget
 	if is_home || app.active_agent < 0 || app.active_agent >= app.agent_count do return
 	a := &app.agents[app.active_agent]
@@ -495,6 +506,7 @@ diff_prefetch_tick :: proc(app: ^App_State, is_home: bool) {
 	cwd, _ := prt_thread_location(app)
 	cwd = strings.trim_right(strings.trim_space(cwd), "/")
 	if len(cwd) == 0 do return
+	if changes_source(app,app.active_agent,cwd) && !app.ws_inspect.is_git_repo do return
 	// The pane's own target refreshes first when it is this thread.
 	if run_ended && diff_view_cwd() == cwd do diff_request(cwd, id, g_dv.scope, urgent = true, filter = g_dv.filter)
 	diff_request(cwd, id, .Uncommitted)
@@ -504,6 +516,7 @@ diff_prefetch_tick :: proc(app: ^App_State, is_home: bool) {
 
 @(private = "file")
 diff_view_track_source :: proc(app: ^App_State) {
+	if g_dv.multi != nil do return
 	if g_dv.tid_len == 0 do return
 	si := find_agent_idx_by_id(app, diff_view_tid())
 	if si < 0 do return
@@ -540,6 +553,7 @@ diff_first_visible_row :: proc(row_y: []f32, y: f32) -> int {
 }
 
 dv_key :: proc(v: ^Diff_View, path: string, k: i32 = 0) -> Path_Key {
+	if v.multi != nil do return path_key(path_root(v.multi.cwd),path,k)
 	return path_key(path_root(string(v.cwd[:v.cwd_len])), path, k)
 }
 
@@ -607,7 +621,7 @@ dv_after_line :: proc(v: ^Diff_View, fi: i32, path: string, old_no, new_no: i32,
 			dv_push_row(v, Diff_Row{kind = .Comment, file = fi, a = i32(ci), h = dv_comment_h(c.text, comment_w)})
 		}
 	}
-	pr_review_emit_after_line(v, fi, old_no, new_no, v.built_w)
+	if v.multi == nil do pr_review_emit_after_line(v, fi, old_no, new_no, v.built_w)
 	if v.editing && string(v.edit_path[:v.edit_path_len]) == path {
 		no := v.edit_side == DIFF_SIDE_OLD ? old_no : new_no
 		if no > 0 && no == v.edit_hi do dv_push_row(v, Diff_Row{kind = .Editor, file = fi})
@@ -687,7 +701,7 @@ diff_view_build_rows :: proc(v: ^Diff_View, width: f32) {
 			dv_push_row(v, Diff_Row{kind = .Spacer, file = fi32, h = 8})
 			continue
 		}
-		pr_review_emit_file_top(v, fi32, width)
+		if v.multi == nil do pr_review_emit_file_top(v, fi32, width)
 		if f.binary || f.too_large || f.hunk_count == 0 {
 			dv_push_row(v, Diff_Row{kind = .Note, file = fi32})
 		}
@@ -949,7 +963,6 @@ dv_begin_comment :: proc(v: ^Diff_View) {
 	v.dirty = true
 }
 
-@(private = "file")
 dv_commit_comment :: proc(v: ^Diff_View) {
 	txt := strings.trim_space(field_str(&v.edit_field))
 	if len(txt) > 0 {
@@ -1246,7 +1259,7 @@ dv_status_letter :: proc(f: ^Diff_File) -> string {
 // Pane header controls (scope switch), right-aligned ending at `right`. Returns their left edge.
 diff_view_draw_header :: proc(dl: ^Draw_List, th: ^Theme, right, y, h, mx, my: f32, blocked: bool) -> f32 {
 	v := &g_dv
-	if v.mode == .Files {
+	if v.mode == .Files || v.multi != nil {
 		v.tab_r = {}
 		return right
 	}
@@ -1285,6 +1298,7 @@ diff_view_draw_header :: proc(dl: ^Draw_List, th: ^Theme, right, y, h, mx, my: f
 // Width of the side list in a pane of width `w`: 0 when hidden. `fits` is false in a pane too
 // narrow for a list at all, which has no toggle either.
 dv_side_w :: proc(v: ^Diff_View, w: f32) -> (side_w: f32, fits: bool) {
+	if v.mode == .Changes && v.multi != nil && w < 720 do return v.multi.narrow_list ? w : 0, true
 	fits = w >= (v.mode == .Files ? 560 : 720)
 	if !fits || v.list_hidden do return 0, fits
 	// The minimum holds the toggle and both tabs with a three-digit count.
@@ -1293,6 +1307,14 @@ dv_side_w :: proc(v: ^Diff_View, w: f32) -> (side_w: f32, fits: bool) {
 }
 
 diff_view_toggle_list :: proc(v: ^Diff_View) {
+	if v.mode == .Changes && v.multi != nil {
+		v.multi.tree_focus = false
+		if v.pane_r.w < 720 {
+			v.multi.narrow_list = !v.multi.narrow_list
+			v.multi.tree_focus = v.multi.narrow_list
+			return
+		}
+	}
 	v.list_hidden = !v.list_hidden
 	// Keys must not keep going to a list that is no longer there.
 	if v.list_hidden && (g_fv.focus == .Filter || g_fv.focus == .Tree) {
@@ -1355,7 +1377,8 @@ diff_view_set_mode :: proc(app: ^App_State, mode: Diff_Mode) {
 	v := &g_dv
 	if v.mode == mode do return
 	v.mode = mode
-	if mode == .Files && v.cwd_len > 0 {
+	if v.multi != nil do v.multi.layout_rev += 1
+	if mode == .Files && diff_view_cwd() != "" {
 		fv_index_request(diff_view_cwd()) // status may have moved on since it was last shown
 		if g_fv.doc == nil do g_fv.focus = .Tree
 	}
@@ -1391,6 +1414,12 @@ dv_ctree_open :: proc(t: ^Ftree, node: i32, ud: rawptr) -> bool {
 
 // The Changes list as a tree, rebuilt when a new result lands or a folder toggles.
 dv_ctree_refresh :: proc(v: ^Diff_View) {
+	if v.multi != nil {
+		if !v.crows_dirty do return
+		v.crows_dirty = false
+		ftree_rows(&v.ctree,&v.crows,dv_ctree_open,nil,keep_root = true)
+		return
+	}
 	if v.res == nil do return
 	if v.ctree_serial != v.res.serial {
 		v.ctree_serial = v.res.serial
@@ -1423,7 +1452,7 @@ dv_draw_files :: proc(dl: ^Draw_List, th: ^Theme, app: ^App_State, pane: Rect, m
 	fv := &g_fv
 	nchanges := 0
 	if r := diff_cache_get(diff_view_cwd(), diff_view_tid(), .Uncommitted); r != nil do nchanges = len(r.patch.files)
-	if g_fv.idx == nil && !fv_index_loading() && v.cwd_len > 0 do fv_index_request(diff_view_cwd())
+	if g_fv.idx == nil && !fv_index_loading() && diff_view_cwd() != "" do fv_index_request(diff_view_cwd())
 	side_w, fits := dv_side_w(v, pane.w)
 	no_file := fv.doc == nil && fv.want_rel_len == 0
 	if fits && v.list_hidden && !no_file && focused && fv.focus == .Filter {
@@ -1485,7 +1514,7 @@ diff_view_draw :: proc(dl: ^Draw_List, th: ^Theme, app: ^App_State, pane: Rect, 
 			v.res = g_dc.res
 			v.dirty = true
 		}
-	} else if v.res == nil && v.cwd_len > 0 {
+	} else if v.multi == nil && v.res == nil && v.cwd_len > 0 {
 		if r := diff_cache_get(diff_view_cwd(), diff_view_tid(), v.scope, v.filter); r != nil {
 			v.res = r
 			v.dirty = true
@@ -1504,9 +1533,13 @@ diff_view_draw :: proc(dl: ^Draw_List, th: ^Theme, app: ^App_State, pane: Rect, 
 	}
 	v.filter_r = {}
 	fv_clear_geometry()
-	pr_review_tick(diff_view_cwd(), diff_view_tid())
+	if v.multi == nil do pr_review_tick(diff_view_cwd(), diff_view_tid())
 	loading := v.cwd_len > 0 && (v.scope == .Commits ? diff_commits_loading() : diff_is_loading(diff_view_cwd(), diff_view_tid(), v.scope, v.filter))
 	nfiles := v.res != nil && len(v.res.err) == 0 ? len(v.res.patch.files) : 0
+	if m := v.multi; m != nil {
+		loading = m.scanning || m.loading
+		if m.snap != nil do nfiles = len(m.snap.files)
+	}
 	if v.filter != .All { // the tab counts every change, whatever the filter
 		if r := diff_cache_get(diff_view_cwd(), diff_view_tid(), v.scope); r != nil do nfiles = len(r.patch.files)
 	}
@@ -1527,6 +1560,53 @@ diff_view_draw :: proc(dl: ^Draw_List, th: ^Theme, app: ^App_State, pane: Rect, 
 			lr := Rect{pane.x, pane.y + DIFF_TOOLBAR_H + 4, list_w, max(0, pane.h - DIFF_TOOLBAR_H - 10)}
 			anim |= diff_commits_draw_list(dl, th, lr, mx, my, blocked, dt)
 		}
+	}
+
+	cur_file := -1
+	if v.multi != nil do cur_file = v.multi.selected
+	else if v.res != nil do cur_file = diff_nav_file(v)
+	if list_w > 0 && v.scope != .Commits && (v.multi != nil || v.res != nil && len(v.res.patch.files)>0) {
+		lr := Rect{pane.x, pane.y + DIFF_TOOLBAR_H + 4, list_w, pane.h - DIFF_TOOLBAR_H - 10}
+		v.list_r = lr
+		dv_ctree_refresh(v)
+		v.list.content_h = f32(len(v.crows)) * FV_ROW_H + 8
+		scroll_area_clamp(&v.list, lr.h)
+		anim |= scroll_area_step(&v.list, lr.h, dt)
+		hov_list := !blocked && rect_contains(lr, mx, my)
+		lold := clip_push(dl, lr)
+		first := max(0, int(scroll_shown(&v.list) / FV_ROW_H) - 1)
+		last := min(len(v.crows), first + int(lr.h / FV_ROW_H) + 3)
+		for i in first ..< last {
+			row := v.crows[i]
+			n := &v.ctree.nodes[row.node]
+			r := Rect{lr.x, lr.y + f32(i) * FV_ROW_H - scroll_shown(&v.list), list_w, FV_ROW_H}
+			if m := v.multi; m != nil && m.tree_focus && i == m.focus do draw_rect(dl,Rect{r.x+2,r.y+3,2,r.h-6},th.text_secondary)
+			if n.entry < 0 {
+				fv_draw_tree_row(dl, th, r, row.depth, row.name, "", true, !v.ccollapsed[dv_key(v, n.path)], 0, 0, 0, false, false, hov_list && rect_contains(r, mx, my), hov_list)
+				continue
+			}
+			if m := v.multi; m != nil {
+				f := &m.snap.files[n.entry]
+				name := row.name
+				if f.old != "" do name = fmt.tprintf("%s ← %s", name, f.old)
+				fv_draw_tree_row(dl,th,r,row.depth,name,"",false,false,f.status,i32(f.add),i32(f.del),false,int(n.entry)==cur_file,hov_list && rect_contains(r,mx,my),hov_list)
+				tip_hov(hov_list && rect_contains(r,mx,my),r,f.project)
+				continue
+			}
+			f := &v.res.patch.files[n.entry]
+			name := row.name
+			nb: [1024]u8
+			if f.status == .Renamed do name = fmt.bprintf(nb[:], "%s ← %s", row.name, f.old_path)
+			fv_draw_tree_row(dl, th, r, row.depth, name, "", false, false, dv_status_byte(f), i32(f.additions), i32(f.deletions),
+				false, int(n.entry) == cur_file, hov_list && rect_contains(r, mx, my), hov_list)
+		}
+		dl.clip = lold
+		anim |= draw_overlay_scrollbar(dl, lr, &v.list, mx, my, th, dt)
+	}
+	if v.multi != nil && list_w == pane.w {
+		v.body_r, v.refresh_r, v.find_btn_r, v.layout_r, v.send_r, v.plus_r = {}, {}, {}, {}, {}, {}
+		if nfiles == 0 do draw_text_center(dl,changes_message(v.multi),v.list_r,12.5,th.text_muted)
+		return anim
 	}
 
 	// Toolbar
@@ -1559,28 +1639,31 @@ diff_view_draw :: proc(dl: ^Draw_List, th: ^Theme, app: ^App_State, pane: Rect, 
 		tip_hov(fhov, v.find_btn_r, tip_tr(.Tip_Diff_Find), "⌘F")
 	}
 	rx -= 8
-	lbls := [2]string{"Unified", "Split"}
-	lw: [2]f32
-	for i in 0 ..< 2 do lw[i] = measure_text(lbls[i], 12.0, .Regular) + 16
-	seg := Rect{rx - (lw[0] + lw[1] + 6), tb.y + (tb.h - 26) * 0.5, lw[0] + lw[1] + 6, 26}
-	lseg_sk := skin_draw_segmented_bar(dl, seg, th)
-	if !lseg_sk do draw_rect(dl, seg, th.hover_fill, 13, th.border, 1.0)
-	sx := seg.x + 3
-	for i in 0 ..< 2 {
-		r := Rect{sx, seg.y + 3, lw[i], seg.h - 6}
-		v.layout_r[i] = r
-		on := Diff_Layout(i) == v.layout
-		lhov := !blocked && rect_contains(r, mx, my)
-		if lseg_sk {
-			_ = skin_draw_segment(dl, seg, r, i == 0, i == 1, on, lhov, th)
-		} else if on {
-			draw_rect(dl, r, th.dark ? th.surfaces[3] : th.surfaces[1], r.h * 0.5, th.border, 0.5)
+	v.layout_r = {}
+	if v.multi == nil || list_w > 0 || pane.w >= 444 {
+		lbls := [2]string{"Unified", "Split"}
+		lw: [2]f32
+		for i in 0 ..< 2 do lw[i] = measure_text(lbls[i], 12.0, .Regular) + 16
+		seg := Rect{rx - (lw[0] + lw[1] + 6), tb.y + (tb.h - 26) * 0.5, lw[0] + lw[1] + 6, 26}
+		lseg_sk := skin_draw_segmented_bar(dl, seg, th)
+		if !lseg_sk do draw_rect(dl, seg, th.hover_fill, 13, th.border, 1.0)
+		sx := seg.x + 3
+		for i in 0 ..< 2 {
+			r := Rect{sx, seg.y + 3, lw[i], seg.h - 6}
+			v.layout_r[i] = r
+			on := Diff_Layout(i) == v.layout
+			lhov := !blocked && rect_contains(r, mx, my)
+			if lseg_sk {
+				_ = skin_draw_segment(dl, seg, r, i == 0, i == 1, on, lhov, th)
+			} else if on {
+				draw_rect(dl, r, th.dark ? th.surfaces[3] : th.surfaces[1], r.h * 0.5, th.border, 0.5)
+			}
+			draw_text_center(dl, lbls[i], r, 12.0, skin_tab_fg(th, on, lhov, on ? th.text : th.text_secondary), .Regular)
+			tip(r, tip_tr(i == 0 ? .Tip_Diff_Unified : .Tip_Diff_Split), "", 0, blocked)
+			sx += lw[i]
 		}
-		draw_text_center(dl, lbls[i], r, 12.0, skin_tab_fg(th, on, lhov, on ? th.text : th.text_secondary), .Regular)
-		tip(r, tip_tr(i == 0 ? .Tip_Diff_Unified : .Tip_Diff_Split), "", 0, blocked)
-		sx += lw[i]
+		rx = seg.x - 8
 	}
-	rx = seg.x - 8
 	tx := right.x + 14
 	if list_w == 0 do tx = right.x + dv_draw_mode_tabs(dl, th, v, tb, mx, my, blocked, nfiles, list_fits) + 8
 	// All / Staged / Unstaged, only while something is staged: first in the toolbar, or in a row of
@@ -1588,7 +1671,7 @@ diff_view_draw :: proc(dl: ^Draw_List, th: ^Theme, app: ^App_State, pane: Rect, 
 	filter_on := diff_view_filter_shown()
 	filter_row := false
 	if filter_on {
-		if fw := dv_filter_width(); seg.x - 10 - tx >= fw {
+		if fw := dv_filter_width(); rx - 2 - tx >= fw {
 			dv_draw_filter(dl, th, v, tx - 4, tb, mx, my, blocked)
 			tx += fw + 8
 		} else {
@@ -1596,9 +1679,10 @@ diff_view_draw :: proc(dl: ^Draw_List, th: ^Theme, app: ^App_State, pane: Rect, 
 		}
 	}
 	v.send_r = {}
-	if unsent := diff_comments_unsent(&g_diff_comments); unsent > 0 && rx - (filter_on && !filter_row ? tx : right.x) > 330 {
+	if unsent := diff_comments_unsent(&g_diff_comments); unsent > 0 && rx - (v.multi != nil || filter_on && !filter_row ? tx : right.x) > (v.multi != nil ? 76 : 330) {
 		sb: [64]u8
 		lbl := fmt.bprintf(sb[:], "Add %d %s to prompt", unsent, unsent == 1 ? "comment" : "comments")
+		if v.multi != nil && rx-tx < 200 do lbl = "Add to prompt"
 		w := measure_text(lbl, 12.0, .Regular) + 22
 		v.send_r = Rect{rx - w, tb.y + (tb.h - 26) * 0.5, w, 26}
 		hov := !blocked && rect_contains(v.send_r, mx, my)
@@ -1611,13 +1695,15 @@ diff_view_draw :: proc(dl: ^Draw_List, th: ^Theme, app: ^App_State, pane: Rect, 
 	}
 
 	if v.send_r.w > 0 do rx = v.send_r.x - 8
-	if rx - (filter_on && !filter_row ? tx : right.x) > 220 {
+	if v.multi == nil && rx - (filter_on && !filter_row ? tx : right.x) > 220 {
 		rx = pr_review_draw_toolbar_toggle(dl, th, rx, tb.y, tb.h, mx, my, blocked)
 	}
 
 	left_limit := rx - 2
 	lold_tb := clip_push(dl, Rect{tx, tb.y, max(0, left_limit - tx), tb.h})
-	if v.res != nil && len(v.res.err) == 0 && len(v.res.patch.files) > 0 {
+	if v.multi != nil {
+		if list_w > 0 do draw_text_ellipsized(dl,"Uncommitted",tx,tb,max(0,left_limit-tx),12,th.text_secondary,.Regular)
+	} else if v.res != nil && len(v.res.err) == 0 && len(v.res.patch.files) > 0 {
 		nb: [64]u8
 		if list_w > 0 {
 			files := fmt.bprintf(nb[:], "%d %s", len(v.res.patch.files), len(v.res.patch.files) == 1 ? "file" : "files")
@@ -1648,7 +1734,25 @@ diff_view_draw :: proc(dl: ^Draw_List, th: ^Theme, app: ^App_State, pane: Rect, 
 		draw_rect(dl, Rect{fr.x, fr.y + fr.h - 1, fr.w, 1}, th.border)
 		content_y += fr.h
 	}
+	if m := v.multi; m != nil {
+		if issue := changes_notice(m); issue != "" {
+			band := Rect{right.x,content_y,right.w,28}
+			draw_text_ellipsized(dl,issue,band.x+14,band,band.w-28,12,th.text_secondary,.Regular)
+			tip_hov(!blocked && rect_contains(band,mx,my),band,issue)
+			content_y += band.h
+		}
+	}
 	content := Rect{right.x, content_y, right.w, max(0, right.y + right.h - git_h - content_y)}
+	if v.res == nil && v.multi != nil {
+		m := v.multi
+		v.body_r = {}
+		if m.wanted != "" && m.snap != nil && len(m.snap.files) > 0 {
+			band := Rect{content.x,content.y,content.w,32}
+			draw_text_ellipsized(dl,m.wanted,band.x+14,band,band.w-28,12,th.text,.Mono)
+		}
+		draw_text_center(dl,changes_message(m),content,12.5,th.text_muted)
+		return anim
+	}
 	if v.res == nil {
 		msg := v.cwd_len == 0 ? "No work tree" : "Loading…"
 		if v.scope == .Commits && g_dc.log != nil && !diff_commits_loading() {
@@ -1678,36 +1782,6 @@ diff_view_draw :: proc(dl: ^Draw_List, th: ^Theme, app: ^App_State, pane: Rect, 
 	p := &v.res.patch
 	anim |= scroll_area_step(&v.scroll, body.h, dt)
 	first_vis := diff_first_visible_row(v.row_y[:], scroll_shown(&v.scroll))
-	cur_file := diff_nav_file(v)
-	if list_w > 0 && v.scope != .Commits {
-		lr := Rect{pane.x, pane.y + DIFF_TOOLBAR_H + 4, list_w, pane.h - DIFF_TOOLBAR_H - 10}
-		v.list_r = lr
-		dv_ctree_refresh(v)
-		v.list.content_h = f32(len(v.crows)) * FV_ROW_H + 8
-		scroll_area_clamp(&v.list, lr.h)
-		anim |= scroll_area_step(&v.list, lr.h, dt)
-		hov_list := !blocked && rect_contains(lr, mx, my)
-		lold := clip_push(dl, lr)
-		first := max(0, int(scroll_shown(&v.list) / FV_ROW_H) - 1)
-		last := min(len(v.crows), first + int(lr.h / FV_ROW_H) + 3)
-		for i in first ..< last {
-			row := v.crows[i]
-			n := &v.ctree.nodes[row.node]
-			r := Rect{lr.x, lr.y + f32(i) * FV_ROW_H - scroll_shown(&v.list), list_w, FV_ROW_H}
-			if n.entry < 0 {
-				fv_draw_tree_row(dl, th, r, row.depth, row.name, "", true, !v.ccollapsed[dv_key(v, n.path)], 0, 0, 0, false, false, hov_list && rect_contains(r, mx, my), hov_list)
-				continue
-			}
-			f := &p.files[n.entry]
-			name := row.name
-			nb: [1024]u8
-			if f.status == .Renamed do name = fmt.bprintf(nb[:], "%s ← %s", row.name, f.old_path)
-			fv_draw_tree_row(dl, th, r, row.depth, name, "", false, false, dv_status_byte(f), i32(f.additions), i32(f.deletions),
-				false, int(n.entry) == cur_file, hov_list && rect_contains(r, mx, my), hov_list)
-		}
-		dl.clip = lold
-		anim |= draw_overlay_scrollbar(dl, lr, &v.list, mx, my, th, dt)
-	}
 
 	// Body
 	v.scroll.offset = scroll_anchor_clamp(&v.anchor.at, v.scroll.offset, v.scroll.content_h - body.h) // after a resize
@@ -1758,7 +1832,7 @@ diff_view_draw :: proc(dl: ^Draw_List, th: ^Theme, app: ^App_State, pane: Rect, 
 			draw_rect(dl, r, th.hover_fill)
 			h := &p.hunks[row.a]
 			act_left := r.x + r.w - 10
-			if v.scope == .Uncommitted && g_dga.status.loaded && g_dga.status.is_repo && g_dga.busy_op == .None {
+			if v.multi == nil && v.scope == .Uncommitted && g_dga.status.loaded && g_dga.status.is_repo && g_dga.busy_op == .None {
 				act_left = dv_draw_hunk_actions(dl, th, v, row.file, row.a, r, mx, my, blocked)
 			}
 			lx := body.x + gutter + sign_w
@@ -1782,7 +1856,7 @@ diff_view_draw :: proc(dl: ^Draw_List, th: ^Theme, app: ^App_State, pane: Rect, 
 				}
 			}
 			act_left := r.x + r.w - 10
-			if v.scope == .Uncommitted && g_dga.status.loaded && g_dga.status.is_repo && g_dga.busy_op == .None &&
+			if v.multi == nil && v.scope == .Uncommitted && g_dga.status.loaded && g_dga.status.is_repo && g_dga.busy_op == .None &&
 				f.hunk_count > 1 && int(g.k) < f.hunk_count && !f.binary && !f.too_large && f.status == .Modified {
 				hunk_idx := i32(f.first_hunk) + g.k
 				act_left = dv_draw_hunk_actions(dl, th, v, row.file, hunk_idx, r, mx, my, blocked)
@@ -2186,7 +2260,7 @@ dv_jump_to_file :: proc(v: ^Diff_View, fi: int) {
 
 @(private = "file")
 dv_can_stage :: proc(v: ^Diff_View, f: ^Diff_File, w: f32) -> bool {
-	return v.scope == .Uncommitted && g_dga.status.loaded && g_dga.status.is_repo && !f.too_large && g_dga.busy_op == .None && w >= 360
+	return v.multi == nil && v.scope == .Uncommitted && g_dga.status.loaded && g_dga.status.is_repo && !f.too_large && g_dga.busy_op == .None && w >= 360
 }
 
 @(private = "file")
@@ -2323,7 +2397,7 @@ diff_view_event :: proc(app: ^App_State, ev: Event) -> (consumed: bool) {
 				diff_view_refresh()
 			}
 			diff_git_status_request(diff_view_cwd())
-			pr_review_refresh(diff_view_cwd(), diff_view_tid())
+			if v.multi == nil do pr_review_refresh(diff_view_cwd(), diff_view_tid())
 			return true
 		}
 		if v.find_btn_r.w > 0 && rect_contains(v.find_btn_r, ev.x, ev.y) {
@@ -2350,12 +2424,21 @@ diff_view_event :: proc(app: ^App_State, ev: Event) -> (consumed: bool) {
 			dv_send_comments(app, v)
 			return true
 		}
-		if g_pr_rev.toggle_r.w > 0 && rect_contains(g_pr_rev.toggle_r, ev.x, ev.y) {
+		if v.multi == nil && g_pr_rev.toggle_r.w > 0 && rect_contains(g_pr_rev.toggle_r, ev.x, ev.y) {
 			return pr_review_mouse_down(app, v, ev.x, ev.y)
 		}
 		if v.scope == .Commits {
 			if diff_commits_click_list(ev.x, ev.y) do return true
 			if diff_commits_click_narrow_bar(ev.x, ev.y) do return true
+		}
+		if m := v.multi; m != nil {
+			m.tree_focus = v.list_r.w > 0 && rect_contains(v.list_r,ev.x,ev.y)
+			if m.tree_focus {
+				g_df.focused = false
+				i := int((ev.y - v.list_r.y + scroll_shown(&v.list))/FV_ROW_H)
+				changes_activate(app,v,i,int(ev.key) >= 2)
+				return true
+			}
 		}
 		if v.res == nil do return true
 		g_df.focused = false
@@ -2381,6 +2464,7 @@ diff_view_event :: proc(app: ^App_State, ev: Event) -> (consumed: bool) {
 		for hi := v.stage_hit_count - 1; hi >= 0; hi -= 1 {
 			hit := v.stage_hits[hi]
 			if !rect_contains(hit.r, ev.x, ev.y) do continue
+			if v.multi != nil && hit.action != .Copy_Path do return true
 			p := &v.res.patch
 			if hit.file < 0 || int(hit.file) >= len(p.files) do return true
 			path := diff_file_display_path(&p.files[hit.file])
@@ -2420,7 +2504,7 @@ diff_view_event :: proc(app: ^App_State, ev: Event) -> (consumed: bool) {
 			return true
 		}
 		v.confirm_kind = .None
-		if pr_review_mouse_down(app, v, ev.x, ev.y) do return true
+		if v.multi == nil && pr_review_mouse_down(app, v, ev.x, ev.y) do return true
 		if v.editing {
 			if rect_contains(v.edit_ok_r, ev.x, ev.y) {
 				dv_commit_comment(v)
@@ -2564,13 +2648,13 @@ diff_view_event :: proc(app: ^App_State, ev: Event) -> (consumed: bool) {
 		if !focused do return false
 		cmd := (ev.mods & MOD_CMD) != 0
 		shift := (ev.mods & MOD_SHIFT) != 0
-		if g_dga.mode != .None {
+		if v.multi == nil && g_dga.mode != .None {
 			return diff_git_handle_key(diff_view_cwd(), diff_view_tid(), ev)
 		}
 		if g_df.open && g_df.focused {
 			return diff_find_handle_key(&g_df, v, ev)
 		}
-		if pr_review_has_reply_focus() {
+		if v.multi == nil && pr_review_has_reply_focus() {
 			return pr_review_handle_key(v, ev)
 		}
 		if v.editing {
@@ -2597,6 +2681,7 @@ diff_view_event :: proc(app: ^App_State, ev: Event) -> (consumed: bool) {
 			_ = field_handle_event(&v.edit_field, ev)
 			return true
 		}
+		if v.multi != nil && !cmd && changes_key(app,v,ev) do return true
 		if cmd {
 			if ev.kind == .Key_Down && (ev.mods & (MOD_CTRL | MOD_ALT)) == 0 {
 				#partial switch ev.key {
@@ -2647,8 +2732,19 @@ diff_view_event :: proc(app: ^App_State, ev: Event) -> (consumed: bool) {
 
 // Switches to Files and opens `rel` (relative to the repository top, as in the diff) at `line`.
 // What Files doesn't show opens where it does elsewhere (file_open.odin).
-@(private = "file")
 dv_open_in_files :: proc(app: ^App_State, rel: string, line: i32) {
+	if m := g_dv.multi; m != nil {
+		i := changes_find(m.snap,rel)
+		if i < 0 || m.scanning do return
+		f := &m.snap.files[i]
+		r := &m.snap.roots[f.root]
+		id, valid := changes_identity(r.id.top)
+		if !valid || id != r.id || f.status == 'D' do return
+		if _, ok := changes_versions(r,f); !ok do return
+		diff_view_set_mode(app,.Files)
+		fv_open(f.project,line)
+		return
+	}
 	if as := file_open_as(rel, line, listed = true); as != .Files {
 		root := diff_view_cwd()
 		if len(root) > 0 {

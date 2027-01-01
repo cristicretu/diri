@@ -313,6 +313,7 @@ workspace_collect_session_artifacts :: proc(
 // ── Async Workspace Git / PR / Diff Inspector (Background GCD Worker!) ───────
 
 Workspace_Inspect_State :: struct {
+	changes: Changes_Kind,
 	cwd_buf:          [256]u8,
 	cwd_len:          int,
 	device_buf:       [64]u8,
@@ -685,7 +686,7 @@ ws_set :: proc(buf: []u8, n: ^int, v: string) {
 workspace_inspect_cwd_bg :: proc(cwd: string, out: ^Workspace_Inspect_State) {
 	out^ = {}
 	clean := strings.trim_right(strings.trim_space(cwd), "/")
-	ws_set(out.cwd_buf[:], &out.cwd_len, clean)
+	if len(clean) <= len(out.cwd_buf) do ws_set(out.cwd_buf[:], &out.cwd_len, clean)
 
 	// 2. Preferred installed editor.
 	out.editor_label_len, out.editor_app_len, out.editor_id_len = workspace_detect_editor(out.editor_label_buf[:], out.editor_app_buf[:], out.editor_id_buf[:])
