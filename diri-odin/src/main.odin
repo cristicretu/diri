@@ -10145,6 +10145,9 @@ main :: proc() {
 		if os.args[i] == "--render-update-wave" && i + 1 < len(os.args) { // update_wave_render.odin
 			os.exit(update_wave_render_main(os.args[i + 1:]))
 		}
+		if os.args[i] == "--render-update-rollback" && i + 1 < len(os.args) { // update_tx_render.odin
+			os.exit(update_tx_render_main(os.args[i + 1:]))
+		}
 		if os.args[i] == "--bench" {
 			os.exit(bench_main(os.args[1:])) // bench.odin
 		}
@@ -10206,6 +10209,8 @@ main :: proc() {
 		switch arg {
 		case "--daemon":
 			is_daemon = true
+		case "--update-trial": // update_tx.odin
+			g_update_trial_mode = true
 		case "--daemon-stop":
 			is_daemon_stop = true
 		case "--hand-back": // hand_back.odin

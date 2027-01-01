@@ -47,9 +47,10 @@ UPDATE_NOTE_DEV :: #config(UPDATE_NOTE_DEV, false) // update_note_dev.odin, scri
 UN_OPEN_AFTER :: 0.5  // the entry is in the footer this long before it opens
 UN_OPEN_FOR   :: 30.0 // of a window in front, pointer elsewhere
 UN_ASK_AFTER  :: 0.3  // Restart's press and "Restarting…" are seen before the app quits
-UN_FAIL_AFTER :: 10.0
-UN_BACK_FOR   :: 5.0
-UN_BACK_WAIT  :: 3.0  // for the daemon's word on what runs, after the app is back
+UN_FAIL_AFTER    :: 10.0
+UN_BACK_FOR      :: 5.0
+UN_ROLLBACK_FOR  :: 12.0
+UN_BACK_WAIT     :: 3.0  // for the daemon's word on what runs, after the app is back
 UN_BACK_FRESH :: i64(15 * 60)
 
 UN_PT     :: f32(12.0)
@@ -67,6 +68,7 @@ Un_Phase :: enum {
 	Restarting,
 	Failed,
 	Back,
+	Rolled_Back,
 }
 
 Un_Hit :: enum {
@@ -85,11 +87,16 @@ Update_Note :: struct {
 	shown_len:  int,
 	since:      f64,    // when the phase began, or its clock last restarted
 	asked:      bool,   // Restarting: the updater was told to go
-	back_due:   bool,   // this launch follows a Restart that updated the app
-	back_alive: bool,   // sessions were running when the app came back
-	back_wave:  bool,   // and the window was in front when Restart was asked for (update_wave.odin)
-	back_r:     Rect,   // where "Updated" drew this frame ({} when it didn't)
-	ask:        bool,   // not staged: it needs Install in Settings › About first (update_row.odin)
+	back_due:      bool,   // this launch follows a Restart that updated the app
+	back_alive:    bool,   // sessions were running when the app came back
+	back_wave:     bool,   // and the window was in front when Restart was asked for (update_wave.odin)
+	back_r:        Rect,   // where "Updated" or rollback notice drew this frame ({} when it didn't)
+	rollback_due:  bool,   // a transactional update rolled back; surface a single quiet notice
+	rollback_cand: [64]u8, // candidate version that failed to start
+	rollback_cand_len: int,
+	rollback_prev: [64]u8, // restored known-good version
+	rollback_prev_len: int,
+	ask:           bool,   // not staged: it needs Install in Settings › About first (update_row.odin)
 	about:      bool,   // the entry was clicked for that
 
 	// Drawing
@@ -165,6 +172,11 @@ un_step :: proc(n: ^Update_Note, in_: Un_In) -> (wake: f64, install: bool) {
 
 	switch n.phase {
 	case .None:
+		if n.rollback_due {
+			n.rollback_due = false
+			un_enter(n, .Rolled_Back, in_.now)
+			return UN_ROLLBACK_FOR, false
+		}
 		if n.back_due {
 			if !in_.settled && in_.now < UN_BACK_WAIT do return UN_BACK_WAIT - in_.now, false
 			n.back_due = false
@@ -211,6 +223,16 @@ un_step :: proc(n: ^Update_Note, in_: Un_In) -> (wake: f64, install: bool) {
 			return n.ver_len > 0 ? 0.5 : 0, false
 		}
 		return left(n, in_.now, UN_BACK_FOR), false
+	case .Rolled_Back: // quiet notice: pauses while window is behind or hovered, leaves on time or click
+		if !in_.key || in_.hover {
+			n.since = in_.now
+			return 0, false
+		}
+		if due(n, in_.now, UN_ROLLBACK_FOR) {
+			un_enter(n, .None, in_.now)
+			return n.ver_len > 0 ? 0.5 : 0, false
+		}
+		return left(n, in_.now, UN_ROLLBACK_FOR), false
 	}
 	return 0, false
 }
@@ -227,7 +249,7 @@ un_act :: proc(n: ^Update_Note, hit: Un_Hit, now: f64) {
 	case .Open, .Failed:
 		if hit == .Restart do un_enter(n, .Restarting, now)
 		if hit == .Later do un_enter(n, .Small, now)
-	case .Back:
+	case .Back, .Rolled_Back:
 		if hit == .Dismiss do un_enter(n, .None, now)
 	}
 }
@@ -282,9 +304,31 @@ un_load :: proc(n: ^Update_Note, path, build: string, now_unix: i64) {
 	n.bar = spring_init(1)
 }
 
+// Surfaces the single quiet rollback notice ("Update to vX.Y.Z didn't start cleanly — restored vA.B.C.").
+update_note_show_rollback :: proc(n: ^Update_Note, candidate_ver, previous_ver: string) {
+	if n == nil do return
+	n.rollback_cand_len = copy(n.rollback_cand[:], candidate_ver)
+	n.rollback_prev_len = copy(n.rollback_prev[:], previous_ver)
+	n.rollback_due = true
+	n.back_due = false
+	n.face = .Rolled_Back
+	n.prev = .Rolled_Back
+	n.grow = spring_init(1)
+	n.vis = spring_init(1)
+	n.mix = spring_init(1)
+	n.bar = spring_init(1)
+}
+
 update_note_init :: proc() {
 	buf: [64]u8
-	un_load(&g_un, fmt.tprintf("%s/update.json", diri_ensure_data_dir()), un_build_id(buf[:]), diri_now_unix())
+	data_dir := diri_ensure_data_dir()
+	un_load(&g_un, fmt.tprintf("%s/update.json", data_dir), un_build_id(buf[:]), diri_now_unix())
+	if res, tx := update_tx_boot_recover(data_dir, context.allocator); res == .Rolled_Back {
+		defer update_tx_destroy(&tx)
+		if !tx.notice_shown {
+			update_note_show_rollback(&g_un, tx.candidate_version, tx.previous_version)
+		}
+	}
 	update_wave_init() // update_wave.odin
 }
 
@@ -329,13 +373,22 @@ un_text :: proc(loc: Locale, p: Un_Phase, alive: bool) -> (title, body: string, 
 	case .Back: // with the version it runs now
 		vbuf: [64]u8
 		return fmt.tprintf(tr(loc, .Update_Done), updater_display_version(&g_app.updater, vbuf[:])), alive ? tr(loc, .Update_Done_Body) : "", false
+	case .Rolled_Back:
+		n := &g_un
+		cand := string(n.rollback_cand[:n.rollback_cand_len])
+		prev := string(n.rollback_prev[:n.rollback_prev_len])
+		return "", update_tx_format_rollback_notice(loc, cand, prev, context.temp_allocator), false
 	}
 	return
 }
 
 @(private = "file")
 un_note_height :: proc(loc: Locale, p: Un_Phase, alive: bool, w: f32) -> f32 {
-	_, body, buttons := un_text(loc, p, alive)
+	title, body, buttons := un_text(loc, p, alive)
+	if len(title) == 0 && len(body) > 0 {
+		_, bh := measure_text_wrapped(body, w - UN_PAD * 2, UN_PT, UN_LINE)
+		return UN_PAD * 2 + bh
+	}
 	h := UN_PAD * 2 + UN_LINE - 2
 	if len(body) > 0 {
 		_, bh := measure_text_wrapped(body, w - UN_PAD * 2, UN_PT, UN_LINE)
@@ -352,7 +405,7 @@ update_note_frame :: proc(app: ^App_State, sidebar_w, dt: f32) -> (anim: bool) {
 	staged := update_staged_version(vbuf[:])
 	ask := len(staged) == 0 && app.updater.sparkle_available && app.updater.status == .Update_Available
 	if ask do staged = string(app.updater.version_buf[:app.updater.version_len])
-	if len(staged) == 0 && n.phase == .None && !n.back_due && n.vis.value <= 0 do return false
+	if len(staged) == 0 && n.phase == .None && !n.back_due && !n.rollback_due && n.vis.value <= 0 do return false
 
 	now := un_now(app)
 	mx, my := app.mouse_x, app.mouse_y
@@ -392,9 +445,9 @@ update_note_frame :: proc(app: ^App_State, sidebar_w, dt: f32) -> (anim: bool) {
 		n.mix.target = 1
 	}
 	open := n.phase != .None && n.phase != .Small
-	n.grow.target = open || n.back_due ? 1 : 0
-	// After "Updated" the note goes back down into the footer, then away.
-	n.vis.target = n.phase != .None || n.back_due || n.grow.value > 0.12 ? 1 : 0
+	n.grow.target = open || n.back_due || n.rollback_due ? 1 : 0
+	// After "Updated" or a rollback notice the note goes back down into the footer, then away.
+	n.vis.target = n.phase != .None || n.back_due || n.rollback_due || n.grow.value > 0.12 ? 1 : 0
 	n.h.target = un_note_height(app.locale, n.face, n.back_alive && !n.back_due, max(120, sidebar_w))
 	if n.grow.value < 0.02 || n.h.value <= 0 do n.h = spring_init(n.h.target)
 	n.bar.target = open && in_bar && place ? 1 : 0
@@ -426,10 +479,20 @@ un_changed :: proc(app: ^App_State, was: Un_Phase) {
 		when ODIN_OS == .Darwin do diri_os_updater_warm()
 	case .Back:
 		whats_new_prefetch() // so a click on "Updated" finds the notes there
+	case .None:
+		if was == .Rolled_Back && len(n.path) > 0 {
+			if slash := strings.last_index_byte(n.path, '/'); slash > 0 {
+				update_tx_mark_notice_shown(n.path[:slash])
+			}
+		}
 	}
 	if n.phase == .None || n.phase == .Small do return
 	title, body, _ := un_text(app.locale, n.phase, n.back_alive)
-	diri_os_announce(fmt.ctprintf("%s. %s", strings.trim_suffix(title, "…"), body))
+	if len(title) > 0 {
+		diri_os_announce(fmt.ctprintf("%s. %s", strings.trim_suffix(title, "…"), body))
+	} else if len(body) > 0 {
+		diri_os_announce(fmt.ctprintf("%s", body))
+	}
 }
 
 g_un_force_reduce: bool // headless renders
@@ -508,10 +571,10 @@ update_note_draw :: proc(dl: ^Draw_List, sg: ^Sidebar_Geom, th: ^Theme, loc: Loc
 	n.closed_r = sg.update_r
 	n.open_r = un_open_rect(sg)
 	C, P := n.closed_r, n.open_r
-	if n.face == .Back do n.back_r = P
+	if n.face == .Back || n.face == .Rolled_Back do n.back_r = P
 	g, vis := n.grow.value, n.vis.value
 	if n.reduce { // no travel: the entry and the note trade places
-		if g < 0.999 do un_draw_entry(dl, C, th, loc, mx, my, blocked || n.phase != .Small, vis * (1 - un_span(g, 0, 0.5)))
+		if g < 0.999 && n.ver_len > 0 do un_draw_entry(dl, C, th, loc, mx, my, blocked || n.phase != .Small, vis * (1 - un_span(g, 0, 0.5)))
 		if g > 0.001 do un_draw_words(dl, P, P.x + UN_PAD, P.y + UN_PAD - 1 + UN_LINE * 0.5, th, loc, mx, my, blocked, vis * un_span(g, 0.3, 1), 1)
 		return
 	}
@@ -563,14 +626,17 @@ un_draw_words :: proc(dl: ^Draw_List, r: Rect, tx, ty: f32, th: ^Theme, loc: Loc
 		title, body, buttons := un_text(loc, p, n.back_alive && !n.back_due)
 		drift := pass == 0 ? -5 * (1 - k) : 5 * (1 - k) // old words leave upwards, new ones follow
 		if n.reduce do drift = 0
-		tb := Rect{r.x, ty - UN_LINE * 0.5 + drift, r.w, UN_LINE}
-		draw_text_ellipsized(dl, title, tx, tb, max(0, P.w - UN_PAD - 4), UN_PT, un_a(th.text, a * k))
+		if len(title) > 0 {
+			tb := Rect{r.x, ty - UN_LINE * 0.5 + drift, r.w, UN_LINE}
+			draw_text_ellipsized(dl, title, tx, tb, max(0, P.w - UN_PAD - 4), UN_PT, un_a(th.text, a * k))
+		}
 
-		y := r.y + UN_PAD - 1 + UN_LINE + 2
+		y := len(title) > 0 ? r.y + UN_PAD - 1 + UN_LINE + 2 : r.y + UN_PAD
 		if len(body) > 0 {
 			_, bh := measure_text_wrapped(body, P.w - UN_PAD * 2, UN_PT, UN_LINE)
-			ba := un_span(g, 0.6, 1.0) * un_span(r.y + r.h - UN_PAD - (y + bh), -8, 0) // every line has room
-			draw_text_wrapped(dl, body, tx, y + drift + (n.reduce ? 0 : 6 * (1 - ba)), P.w - UN_PAD * 2, UN_PT, UN_LINE, un_a(th.text_secondary, a * k * ba))
+			ba := len(title) > 0 ? un_span(g, 0.6, 1.0) * un_span(r.y + r.h - UN_PAD - (y + bh), -8, 0) : un_span(g, 0.3, 1.0)
+			body_c := len(title) > 0 ? th.text_secondary : th.text
+			draw_text_wrapped(dl, body, tx, y + drift + (n.reduce ? 0 : 6 * (1 - ba)), P.w - UN_PAD * 2, UN_PT, UN_LINE, un_a(body_c, a * k * ba))
 		}
 		if buttons { // on the note's floor, which stands still while its top rises
 			_, bh := measure_text_wrapped(body, P.w - UN_PAD * 2, UN_PT, UN_LINE)
@@ -621,8 +687,8 @@ un_draw_buttons :: proc(dl: ^Draw_List, x, y, max_w, h: f32, th: ^Theme, loc: Lo
 @(private = "file")
 un_bar_width :: proc(loc: Locale, p: Un_Phase, alive: bool) -> f32 {
 	title, body, buttons := un_text(loc, p, alive)
-	w := measure_text(title, UN_PT)
-	if len(body) > 0 do w += 8 + measure_text(body, UN_PT)
+	w := len(title) > 0 ? measure_text(title, UN_PT) : 0
+	if len(body) > 0 do w += (len(title) > 0 ? 8 : 0) + measure_text(body, UN_PT)
 	if buttons do w += 10 + measure_text(tr(loc, .Update_Go), UN_PT) + measure_text(tr(loc, .Update_Later), UN_PT) + 24 * 2 + 4
 	return w
 }
@@ -631,7 +697,7 @@ un_bar_width :: proc(loc: Locale, p: Un_Phase, alive: bool) -> f32 {
 // has to end.
 update_note_toolbar_room :: proc(app: ^App_State, left, right, cy, title_min: f32) -> f32 {
 	n := &g_un
-	if n.vis.value <= 0 && n.phase == .None && !n.back_due do return right
+	if n.vis.value <= 0 && n.phase == .None && !n.back_due && !n.rollback_due do return right
 	if app.sidebar_open || sched_page_active(app) do return right // the schedules page covers this row
 	n.bar_slot = Rect{left + title_min, cy - 13, max(0, right - left - title_min), 26}
 	if n.bar.value <= 0.001 do return right
@@ -648,11 +714,16 @@ update_note_toolbar_draw :: proc(dl: ^Draw_List, app: ^App_State, th: ^Theme, mx
 	s := n.bar_slot
 	r := Rect{s.x + s.w - w, s.y, w, s.h}
 	if !n.reduce do r.x += 14 * (1 - t) // out from the sidebar's side
-	if n.face == .Back do n.back_r = r
+	if n.face == .Back || n.face == .Rolled_Back do n.back_r = r
 	title, body, buttons := un_text(loc, n.face, n.back_alive)
 	a := un_span(t, 0.2, 1)
-	x := r.x + draw_text_ellipsized(dl, title, r.x, r, w, UN_PT, un_a(th.text, a))
-	if len(body) > 0 do x += 8 + draw_text_ellipsized(dl, body, x + 8, r, w, UN_PT, un_a(th.text_secondary, a))
+	x := r.x
+	if len(title) > 0 do x += draw_text_ellipsized(dl, title, r.x, r, w, UN_PT, un_a(th.text, a))
+	if len(body) > 0 {
+		gap := len(title) > 0 ? f32(8) : f32(0)
+		bc := len(title) > 0 ? th.text_secondary : th.text
+		x += gap + draw_text_ellipsized(dl, body, x + gap, r, w, UN_PT, un_a(bc, a))
+	}
 	if buttons {
 		live := !blocked && t > 0.6 && (n.phase == .Open || n.phase == .Failed)
 		_ = un_draw_buttons(dl, x + 10, r.y, 400, r.h, th, loc, mx, my, live, a)
@@ -670,7 +741,7 @@ un_hit :: proc(x, y: f32) -> Un_Hit {
 	case .Open, .Failed:
 		if rect_contains(n.restart_r, x, y) do return .Restart
 		if rect_contains(n.later_r, x, y) do return .Later
-	case .Back:
+	case .Back, .Rolled_Back:
 		if n.bar.value > 0.3 && n.back_r.w > 0 && rect_contains(n.back_r, x, y) do return .Dismiss // the toolbar's line
 		if n.bar.value <= 0.3 && n.grow.value > 0.3 && rect_contains(n.open_r, x, y) do return .Dismiss
 	}
@@ -702,7 +773,7 @@ update_note_mouse_up :: proc(app: ^App_State, x, y: f32) {
 	was := n.phase
 	if un_hit(x, y) == hit {
 		un_act(n, hit, un_now(app))
-		if hit == .Dismiss do whats_new_open(app, updater_current_version(&app.updater)) // whats_new.odin
+		if hit == .Dismiss && was == .Back do whats_new_open(app, updater_current_version(&app.updater)) // whats_new.odin
 	}
 	n.press_sp.target = 0
 	if n.phase != was do un_changed(app, was)

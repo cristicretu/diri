@@ -313,6 +313,9 @@ daemon_handoff_probe :: proc(exe: string) -> (version: int, build: string, ok: b
 // Replaces the daemon with `exe`, keeping every agent. Only returns when nothing changed:
 // `err` says why. `noop` is true when `exe` is this very build and `force` is off.
 daemon_handoff_exec :: proc(d: ^Daemon, exe: string, force := false) -> (err: string, noop: bool) {
+	if msg, refused := update_tx_refuse_mid_update(dl_private_dir(d.state_path, d.sock_path)); refused {
+		return msg, false
+	}
 	ver, build, ok := daemon_handoff_probe(exe)
 	if !ok do return fmt.tprintf("%s can't take over running agents (missing, not executable, or too old)", exe), false
 	if build == d.build_id && !force do return "", true
@@ -597,7 +600,12 @@ daemon_handoff_sweep_files :: proc(d: ^Daemon) {
 
 daemon_status_json :: proc(d: ^Daemon, allocator := context.temp_allocator) -> string {
 	sb := strings.builder_make(allocator)
-	fmt.sbprintf(&sb, `{{"ev":"daemon_status","pid":%d,"handoff":%d,"build":`, diri_getpid(), HANDOFF_VERSION)
+	vbuf: [32]u8
+	vn := diri_os_app_version(raw_data(vbuf[:]), i32(len(vbuf)))
+	ver := vn > 0 ? string(vbuf[:vn]) : DEFAULT_APP_VERSION
+	fmt.sbprintf(&sb, `{{"ev":"daemon_status","pid":%d,"handoff":%d,"version":`, diri_getpid(), HANDOFF_VERSION)
+	json_write_str(&sb, ver)
+	strings.write_string(&sb, `,"build":`)
 	json_write_str(&sb, d.build_id)
 	strings.write_string(&sb, `,"exe":`)
 	json_write_str(&sb, d.exe_path)
