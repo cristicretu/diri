@@ -393,7 +393,7 @@ test_chat_project_sidebar_frames :: proc(t: ^testing.T) {
 	g_app.sb_drag = {}
 
 	// Any folder, from the last row of the same menu.
-	picked := fmt.aprintf("%s/src", d.state.groups[2].path)
+	picked := strings.clone(path_clean(fmt.tprintf("%s/src", d.state.groups[2].path))) // as the daemon keeps it on Windows
 	defer delete(picked)
 	_ = os.make_directory_all(picked)
 	choose :: proc(t: ^testing.T, d: ^Daemon, peer: i32, dir, shot: string) -> (sent: int) {
