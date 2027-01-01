@@ -117,7 +117,7 @@ layout_group_by_path :: proc(app: ^App_State, path: string) -> int {
 	want := strings.trim_right(path, "/")
 	if len(want) == 0 do return -1
 	for gi in 0 ..< app.group_count {
-		if strings.trim_right(group_path(app, gi), "/") == want do return gi
+		if path_same(strings.trim_right(group_path(app, gi), "/"), want) do return gi
 	}
 	return -1
 }
@@ -465,13 +465,13 @@ make_diff :: proc(app: ^App_State, o: json.Object) -> string {
 	if scope < 0 || scope > int(max(Diff_Scope)) do scope = int(Diff_Scope.Uncommitted)
 	gidx := si >= 0 ? app.agents[si].group : layout_group_by_path(app, cwd) // no chat: opened on a project
 	_, saved := o["changes_folds"]
-	if (saved || json_obj_str(o,"changes_file","") != "") && !changes_source(app,si,cwd) do return ""
+	if (saved || json_obj_str(o,"changes_file","") != "") && !changes_target_valid(app, src, cwd, gidx) do return ""
 	if src == "" && gidx < 0 do return ""
 	if si >= 0 {
 		if remote_agent_is(&app.agents[si]) || app.agents[si].cloud_session do return ""
 		if st := app_store_thread_for_agent(app,si); st != nil && (st.host != "" || st.cwd != cwd && !changes_saved_worktree(st.id,cwd)) do return ""
 	}
-	changes_route(app,cwd,src,Diff_Scope(scope))
+	changes_route(app, cwd, src, Diff_Scope(scope), project = gidx)
 	if m := g_dv.multi; m != nil {
 		path := json_obj_str(o,"changes_file","")
 		if changes_relative(path) && strings.contains(path,"/") do changes_own(&m.wanted,path)
@@ -489,6 +489,8 @@ make_diff :: proc(app: ^App_State, o: json.Object) -> string {
 	if json_obj_str(o, "mode", "") == "files" {
 		diff_view_set_mode(app, .Files)
 		if f := json_obj_str(o, "file", ""); changes_relative(f) do fv_open(strings.clone(f, context.temp_allocator))
+	} else if g_dv.multi != nil {
+		diff_view_set_mode(app, .Changes)
 	}
 	return DIFF_AGENT_ID
 }

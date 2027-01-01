@@ -60,15 +60,15 @@ changes_cancel_form :: proc(m: ^Changes_View) {
 	m.commit, m.confirm, m.failed = false, false, false
 }
 
-changes_start :: proc(app: ^App_State, v: ^Diff_View, op: Diff_Git_Op) {
-	if !changes_writable(v) || g_changes_write != nil || g_dga.busy_op != .None do return
+changes_prepare_write :: proc(app: ^App_State, v: ^Diff_View, op: Diff_Git_Op) -> ^Changes_Write {
+	if !changes_writable(v) || g_changes_write != nil || g_dga.busy_op != .None do return nil
 	m := v.multi
-	if !changes_source(app, find_agent_idx_by_id(app, m.tid), m.cwd) do return
+	if !changes_owner_valid(app, m) do return nil
 	f := &m.snap.files[m.selected]
-	if !changes_permits(&m.snap.roots[f.root], f, op) do return
-	if op == .Discard_File && !m.confirm do return
+	if !changes_permits(&m.snap.roots[f.root], f, op) do return nil
+	if op == .Discard_File && !m.confirm do return nil
 	msg := strings.trim_space(field_str(&m.input))
-	if op == .Commit && (!m.commit || msg == "" || strings.contains(msg,"\x00")) do return
+	if op == .Commit && (!m.commit || msg == "" || strings.contains(msg,"\x00")) do return nil
 	h := runtime.heap_allocator()
 	j := new(Changes_Write, h)
 	j.snap, j.selected, j.seq, j.generation = m.snap, m.selected, m.seq, m.generation
@@ -76,6 +76,12 @@ changes_start :: proc(app: ^App_State, v: ^Diff_View, op: Diff_Git_Op) {
 	j.tid, j.message = strings.clone(m.tid, h), strings.clone(msg, h)
 	j.version, j.op = m.version, op
 	m.bar, m.confirm, m.failed = {}, false, false
+	return j
+}
+
+changes_start :: proc(app: ^App_State, v: ^Diff_View, op: Diff_Git_Op) {
+	j := changes_prepare_write(app, v, op)
+	if j == nil do return
 	g_changes_write = j
 	diri_os_dispatch_async_bg(changes_write_work, changes_write_done, j)
 }

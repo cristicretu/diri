@@ -28,6 +28,26 @@ changes_source :: proc(app: ^App_State, ai: int, cwd: string) -> bool {
 	return project != "" && path_same(project, cwd) && path_same(strings.trim_right(actual,"/"), cwd)
 }
 
+// Files launched from a project has no thread. Only an explicit project
+// can stand in for it. Never reinterpret a missing named session as Files.
+changes_target_valid :: proc(app: ^App_State, tid, cwd: string, project: int) -> bool {
+	if tid != "" do return changes_source(app, find_agent_idx_by_id(app, tid), cwd)
+	if project < 0 || project >= app.group_count || !path_abs(cwd) || strings.has_prefix(cwd, "//") || strings.has_prefix(cwd, "\\\\") do return false
+	if !path_same(strings.trim_right(group_path(app, project), "/"), cwd) do return false
+	// A newly picked project can precede its daemon echo. In scratch
+	// locations only a registered project counts, never a transient cwd.
+	if project < len(app.client.state.groups) && path_same(strings.trim_right(app.client.state.groups[project].path, "/"), cwd) do return true
+	return !path_is_scratch(cwd)
+}
+
+// Rows and groups can move while a job runs. Check the current owner, not
+// the focused chat or an index captured when the pane opened.
+changes_owner_valid :: proc(app: ^App_State, m: ^Changes_View) -> bool {
+	if m.tid != "" do return changes_source(app, find_agent_idx_by_id(app, m.tid), m.cwd)
+	di := diff_agent_idx(app)
+	return di >= 0 && changes_target_valid(app, "", m.cwd, app.agents[di].group)
+}
+
 Changes_View :: struct {
 	cwd, tid, wanted: string,
 	scope: Diff_Scope,
@@ -128,12 +148,11 @@ changes_checkout :: proc(cwd: string) -> bool {
 	return e == nil && head.type == .Regular
 }
 
-changes_route :: proc(app: ^App_State, cwd, tid: string, scope: Diff_Scope) {
+changes_route :: proc(app: ^App_State, cwd, tid: string, scope: Diff_Scope, project := -1) {
 	v := &g_dv
-	ai := find_agent_idx_by_id(app, tid)
 	// An ordinary checkout already has its own HEAD. Preserve the synchronous
 	// cache handoff on open, without probing child folders or invoking Git.
-	if !changes_source(app, ai, cwd) || changes_checkout(cwd) {
+	if !changes_target_valid(app, tid, cwd, project) || changes_checkout(cwd) {
 		diff_view_retarget(cwd, tid, scope)
 		return
 	}
@@ -261,7 +280,7 @@ changes_done :: proc "c" (p: rawptr) {
 changes_land :: proc(app: ^App_State, j: ^Changes_Job) {
 	v, m := &g_dv, g_dv.multi
 	if !changes_current(m, j) do return
-	if !changes_source(app, find_agent_idx_by_id(app, j.tid), j.cwd) {
+	if !changes_owner_valid(app, m) {
 		changes_clear_preview(v)
 		m.suspended, m.stale, m.scanning = true, true, false
 		return
@@ -298,6 +317,7 @@ changes_land :: proc(app: ^App_State, j: ^Changes_Job) {
 		delete(fold, runtime.heap_allocator())
 	}
 	clear(&m.pending_folds)
+	m.missing = false
 	if len(paths) == 0 do return
 	idx := changes_find(m.snap, m.wanted)
 	missing := idx < 0 && m.wanted != ""
@@ -334,8 +354,7 @@ changes_note_done :: proc(tid: string, idx: int) {
 changes_track :: proc(app: ^App_State) {
 	v, m := &g_dv, g_dv.multi
 	if m == nil do return
-	ai := find_agent_idx_by_id(app, m.tid)
-	if !changes_source(app, ai, m.cwd) || !diff_view_is_open(app) {
+	if !changes_owner_valid(app, m) || !diff_view_is_open(app) {
 		if !m.suspended {
 			changes_clear_preview(v)
 			m.suspended, m.stale = true, true
@@ -345,7 +364,7 @@ changes_track :: proc(app: ^App_State) {
 		return
 	}
 	m.suspended = false
-	if st := app_store_thread_for_agent(app, ai); st != nil {
+	if st := app_store_thread_for_agent(app, find_agent_idx_by_id(app, m.tid)); st != nil {
 		running := thread_working(st)
 		if !running && (v.src_running || m.messages >= 0 && m.messages != len(st.messages)) do m.stale = true
 		v.src_running, m.messages = running, len(st.messages)

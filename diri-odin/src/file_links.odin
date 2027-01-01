@@ -651,7 +651,7 @@ files_open_project :: proc(app: ^App_State, group_idx: int, beside: string) {
 	}
 	anchor := find_agent_idx_by_id(app, beside)
 	src := anchor >= 0 && anchor != di ? beside : ""
-	changes_route(app,root,src,.Uncommitted)
+	changes_route(app, root, src, .Uncommitted, project = group_idx)
 	diff_view_set_mode(app, .Files)
 	fv_index_request(root)
 	g_fv.focus = .Tree
