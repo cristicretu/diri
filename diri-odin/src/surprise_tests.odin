@@ -5,17 +5,17 @@ import "core:slice"
 import "core:testing"
 
 @(private = "file")
-sur_test_reset :: proc() {
+sur_test_reset :: proc(held := false) {
 	sur_world_clear()
 	delete(g_sur.draws)
 	delete(g_sur.inst)
-	g_sur = {seed = 12345}
+	g_sur = {seed = 12345, held = held}
 }
 
 @(test)
 test_surprises_take_turns :: proc(t: ^testing.T) {
 	sur_test_reset()
-	defer sur_test_reset()
+	defer sur_test_reset(true)
 	last: Sur_Kind
 	seen: u16
 	for round in 0 ..< 40 {
@@ -37,7 +37,7 @@ test_surprises_take_turns :: proc(t: ^testing.T) {
 @(test)
 test_surprises_are_rare :: proc(t: ^testing.T) {
 	sur_test_reset()
-	defer sur_test_reset()
+	defer sur_test_reset(true)
 	for first in ([]bool{true, false}) { // since the app started, the very first chat may have one
 		lo, hi := max(int), 0
 		for _ in 0 ..< 500 {
@@ -84,7 +84,7 @@ test_surprises_only_for_short_plain_messages :: proc(t: ^testing.T) {
 @(test)
 test_surprises_begin_and_end_in_place :: proc(t: ^testing.T) {
 	sur_test_reset()
-	defer sur_test_reset()
+	defer sur_test_reset(true)
 	for k in Sur_Kind do for fps in ([]f32{120, 60, 24}) do for wide in ([]bool{true, false}) {
 		sur_world_clear()
 		g_sur.fly = 0
@@ -158,7 +158,7 @@ test_surprises_begin_and_end_in_place :: proc(t: ^testing.T) {
 @(test)
 test_surprise_words_cut_whole :: proc(t: ^testing.T) {
 	sur_test_reset()
-	defer sur_test_reset()
+	defer sur_test_reset(true)
 	quads: [150]Quad
 	for &q, i in quads do q = {kind = 1, x = 100 + f32(i % 50) * 8, y = 200 + f32(i / 50) * 20 + 4, w = 7, h = 12}
 	sur_cut_words(quads[:], {90, 190, 420, 80}, 100, 200, 20)
@@ -193,7 +193,7 @@ test_surprises_stop_where_they_are_slow :: proc(t: ^testing.T) {
 @(test)
 test_surprises_on_the_home :: proc(t: ^testing.T) {
 	sur_test_reset()
-	defer sur_test_reset()
+	defer sur_test_reset(true)
 	for k in Sur_Kind do for wide in ([]bool{true, false}) {
 		sur_world_clear()
 		g_sur.stay, g_sur.kind, g_sur.clock, g_sur.rise, g_sur.gone = true, k, 30, 0, 0
@@ -239,7 +239,7 @@ test_surprises_on_the_home :: proc(t: ^testing.T) {
 @(test)
 test_surprise_words_cut_again :: proc(t: ^testing.T) {
 	sur_test_reset()
-	defer sur_test_reset()
+	defer sur_test_reset(true)
 	quads: [60]Quad
 	lay :: proc(quads: []Quad, row: int, flip: bool) {
 		for &q, i in quads {

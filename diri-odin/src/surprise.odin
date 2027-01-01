@@ -137,6 +137,7 @@ foreign surprise_lib {
 
 Surprise :: struct {
 	off:     bool, // Settings › Appearance
+	held:    bool, // tests: none comes
 	seen:    u16,  // which have been, since all ten last had (kept: state_store.odin)
 	wait:    int,  // plain sends until the next; 0: the next send
 	rolled:  bool,
@@ -188,7 +189,7 @@ Surprise :: struct {
 	using w: Sur_World,
 }
 
-g_sur: Surprise
+g_sur := Surprise{held = ODIN_TEST} // by chance one may be due: in tests only where it is asked for
 
 // ── When ─────────────────────────────────────────────────────────────────────
 
@@ -242,7 +243,7 @@ SUR_NAMES := [Sur_Kind]string{
 
 @(private = "file")
 sur_wanted :: proc() -> bool {
-	return !g_sur.off && !g_sur.heavy && diri_os_surprise_can() && !g_marks_still && !xm_throws()
+	return !g_sur.held && !g_sur.off && !g_sur.heavy && diri_os_surprise_can() && !g_marks_still && !xm_throws()
 }
 
 // On the home, once its composer is drawn (`r`: all of it, `box`: the box, `typed`: how much is in it):
