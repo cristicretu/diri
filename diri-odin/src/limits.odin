@@ -862,6 +862,9 @@ grok_stream_usage :: proc(line: string) -> (used, window: i64, model: string, ok
 		if res, hr := lim_obj(root, "result"); hr do u, has_u = lim_obj(res, "usage")
 	}
 	if !has_u do return
+	// `grok` adds up every model call of the turn, and "usage" doesn't say how many there were. Only the
+	// count of a single call is how full the context is.
+	if json_obj_str(root, "type", "") == "usage" || json_obj_i64(root, "num_turns", 1) > 1 do return
 	in_t, _ := lim_num2(u, "inputTokens", "input_tokens")
 	cr_t, _ := lim_num2(u, "cacheReadTokens", "cache_read_input_tokens")
 	if cr_t == 0 do cr_t, _ = lim_num2(u, "cachedInputTokens", "cached_input_tokens")

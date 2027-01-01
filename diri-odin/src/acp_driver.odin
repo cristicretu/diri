@@ -1278,6 +1278,40 @@ acp_tool_merge :: proc(t: ^Acp_Tool, o: json.Object) {
 	}
 }
 
+// One `tool_call` / `tool_call_update` line of `grok -p --output-format streaming-json`: ACP's fields,
+// without the JSON-RPC around them (grok_build.odin).
+acp_stream_tool :: proc(o: json.Object, ev: ^Stream_Event, allocator := context.temp_allocator) -> bool {
+	context.allocator = context.temp_allocator
+	id := json_obj_str(o, "toolCallId", "")
+	if len(id) == 0 do return false
+	t: Acp_Tool
+	acp_set(&t.id, id)
+	acp_tool_merge(&t, o)
+	if json_obj_str(o, "type", "") == "tool_call_update" {
+		if st := json_obj_str(o, "status", ""); st != "completed" && st != "failed" do return false
+		res := Stream_Tool_Result{tool_id = strings.clone(id, allocator), output = strings.clone(t.output, allocator), is_error = t.failed}
+		if raw, ok := acp_obj(o, "rawOutput"); ok {
+			if _, has := raw["exit_code"]; has do res.has_exit, res.exit_code = true, i32(json_obj_int(raw, "exit_code", 0))
+		}
+		ev.tool_result_count = 1
+		ev.tool_results[0] = res
+		return true
+	}
+	if t.kind == "search" && t.title == json_obj_str(o, "toolName", "") && len(t.detail) > 0 do acp_set(&t.title, t.detail)
+	if input, ok := acp_obj(o, "rawInput"); ok && t.kind == "edit" {
+		old, whole := json_obj_str(input, "old_string", ""), json_obj_str(input, "content", "")
+		t.new_file = len(whole) > 0 && len(old) == 0
+		acp_set(&t.old_text, old)
+		acp_set(&t.new_text, t.new_file ? whole : json_obj_str(input, "new_string", ""))
+	}
+	meta, det := acp_tool_step(&t)
+	for s in ([?]^string{&det.tool_id, &det.tool_name, &det.command, &det.file_path, &det.old_text, &det.new_text, &det.output}) do s^ = strings.clone(s^, allocator)
+	ev.has_tool_use = true
+	ev.tool_use_count = 1
+	ev.tool_uses[0] = {id = det.tool_id, label = acp_tool_label(&t, allocator), meta = meta, detail = det, has_detail = tool_detail_has_body(det)}
+	return true
+}
+
 // The step label, worded like the native drivers so the step icons and the live activity line
 // (fluid_components.odin classify_step_icon, agent_activity.odin) read it the same way.
 acp_tool_label :: proc(t: ^Acp_Tool, allocator := context.temp_allocator) -> string {

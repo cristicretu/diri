@@ -283,6 +283,7 @@ usage_scan_incremental_with :: proc(inc: ^Usage_Inc_State, s: ^Usage_Today_Summa
 		usage_scan_tree(fmt.tprintf("%s/.gemini/tmp", home), ".json", 0, win_start, .Gemini, &seen, &s.by_provider[.Gemini], s, &budget, &s.files_skipped[.Gemini])
 		budget = 200
 		usage_scan_tree(fmt.tprintf("%s/.local/share/opencode/storage/message", home), ".json", 0, win_start, .OpenCode, &seen, &s.by_provider[.OpenCode], s, &budget, &s.files_skipped[.OpenCode])
+		usage_scan_grok_sessions(home, win_start, &seen, &s.by_provider[.Grok], s, &s.files_skipped[.Grok])
 		usage_scan_grok_billed_cache(home, win_start, &seen, &s.by_provider[.Grok], s)
 	}
 	s.total = {}
