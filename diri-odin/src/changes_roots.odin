@@ -69,7 +69,7 @@ Changes_Git :: struct {
 	said: string, // why the last command failed, in git's words
 }
 
-changes_git :: proc(g: ^Changes_Git, args: []string, limit := 2<<20, probe := false, config := false) -> string {
+changes_git :: proc(g: ^Changes_Git, args: []string, limit := 2<<20, probe := false, config := false, stdin: ^os.File = nil) -> string {
 	if g.err != .None do return ""
 	ms := min(2000, int(g.deadline - dterm_now_ms()))
 	if ms <= 0 {
@@ -95,7 +95,7 @@ changes_git :: proc(g: ^Changes_Git, args: []string, limit := 2<<20, probe := fa
 		append(&env, kv)
 	}
 	append(&env, "GIT_TERMINAL_PROMPT=0", "GIT_NO_LAZY_FETCH=1", "GIT_ALLOW_PROTOCOL=", "LC_ALL=C")
-	st, out, stderr, err := proc_exec({command = cmd[:], working_dir = g.cwd, env = env[:]}, t, ms, {limit, 8192})
+	st, out, stderr, err := proc_exec({command = cmd[:], working_dir = g.cwd, env = env[:], stdin = stdin}, t, ms, {limit, 8192})
 	if err == .Timeout do g.err = .Timeout
 	else if err == .Short_Buffer do g.err = .Output_Limit
 	else if err != nil || !st.exited do g.err = .Broken

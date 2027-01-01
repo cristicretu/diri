@@ -25,13 +25,44 @@ changes_preview :: proc(s: ^Changes_Snapshot, selected: int, version: ^Changes_S
 	f := &s.files[selected]
 	r := &s.roots[f.root]
 	if f.problem != .None do return nil, f.problem
-	if f.binary do return nil, .Binary
+	picture := diff_picture_path(f.rel)
+	if f.binary && !picture do return nil, .Binary
 	g := Changes_Git{cwd = r.id.top, deadline = dterm_now_ms()+4000}
 	if !changes_prepare(&g, r.id) || !changes_unchanged(&g, r) do return nil, .Changed
 	checked := [1]Changes_File{f^}
 	if !changes_check_attrs(&g, checked[:]) || checked[0].problem != .None do return nil, .Untrusted
 	v, valid := changes_versions(r, f)
 	if !valid do return nil, .Untrusted
+	// Parent projects display project-relative names but read from one verified
+	// child. Leave pictures read-only, as for all other binary previews.
+	if picture {
+		if !changes_unchanged(&g, r) do return nil, .Changed
+		h := runtime.heap_allocator()
+		out := new(Diff_Result, h)
+		out.cwd = strings.clone(r.id.top, h)
+		out.scope = .Uncommitted
+		out.label = strings.clone("Uncommitted", h)
+		p := &out.patch
+		p.allocator = h
+		p.files = make([dynamic]Diff_File, h)
+		p.ctx_texts = make([dynamic]string, h)
+		df := Diff_File{binary = true, ctx_first = -1}
+		df.new_path = strings.clone(f.project, h)
+		df.old_path = strings.clone(f.old != "" ? f.previous : f.project, h)
+		append(&p.ctx_texts, df.old_path, df.new_path)
+		switch f.status {
+		case '?', 'A': df.status = .Added
+		case 'D': df.status = .Deleted
+		case 'R': df.status = .Renamed
+		}
+		append(&p.files, df)
+		diff_picture_range(p, r.id.top, r.base, "")
+		p.pictures.prefix = len(r.prefix) + 1
+		p.pictures.version = v.file
+		out.bytes = diff_result_bytes(out)
+		version^ = v
+		return out, .None
+	}
 	body, patch := "", ""
 	if v.file.id != {} {
 		if v.file.size > DIFF_FILE_MAX_BYTES do return nil, .Large

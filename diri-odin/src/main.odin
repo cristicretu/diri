@@ -10269,6 +10269,7 @@ main :: proc() {
 	defer destroy_all_browsers(&g_app)
 	defer destroy_all_phones(&g_app)
 	defer destroy_all_notes(&g_app)
+	defer diff_picture_shutdown()
 	defer changes_close(&g_dv)
 	defer plugin_page_destroy_all()
 	{

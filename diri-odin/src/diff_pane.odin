@@ -73,6 +73,7 @@ Diff_File :: struct {
 	status:     Diff_File_Status,
 	binary:     bool,
 	too_large:  bool, // untracked file over the size cap: listed, not shown
+	index_at:   i32, // full blob ids in patch.text, when Git supplied them
 	additions:  int,
 	deletions:  int,
 	first_hunk: int,
@@ -84,6 +85,7 @@ Diff_File :: struct {
 
 // Every string slices into `text`, which the patch owns.
 Diff_Patch :: struct {
+	pictures:  ^Diff_Picture_Range,
 	text:      string,
 	files:     [dynamic]Diff_File,
 	hunks:     [dynamic]Diff_Hunk,
@@ -101,6 +103,7 @@ diff_patch_destroy :: proc(p: ^Diff_Patch) {
 		p^ = {}
 		return
 	}
+	if p.pictures != nil do free(p.pictures, p.allocator)
 	delete(p.text, p.allocator)
 	delete(p.files)
 	delete(p.hunks)
@@ -220,6 +223,8 @@ diff_parse_patch :: proc(text: string, allocator := context.allocator) -> Diff_P
 		if cur < 0 do continue
 		f := &p.files[cur]
 		switch {
+		case strings.has_prefix(line, "index "):
+			f.index_at = i32(uintptr(raw_data(line)) - uintptr(raw_data(p.text))) + len("index ")
 		case strings.has_prefix(line, "@@ "):
 			// "@@ -a,b +c,d @@ section"
 			end := strings.index(line[3:], " @@")
@@ -344,7 +349,7 @@ diff_git_patch :: proc(cwd, from, to: string) -> (string, bool) {
 	args := make([dynamic]string, 0, 24, context.temp_allocator)
 	base := DIFF_GIT_DIFF_ARGS
 	append(&args, ..base[:])
-	append(&args, "--patch", from)
+	append(&args, "--patch", "--full-index", from)
 	if len(to) > 0 do append(&args, to)
 	return cp_git(cwd, args[:])
 }
@@ -427,6 +432,10 @@ diff_untracked_patch :: proc(top: string, allocator := context.temp_allocator) -
 		if len(path) == 0 || path[len(path) - 1] == '/' do continue
 		if strings.index_byte(path, '\n') >= 0 do continue
 		fmt.sbprintf(&b, "diff --git a/%s b/%s\nnew file mode 100644\n", path, path)
+		if diff_picture_path(path) {
+			fmt.sbprintf(&b, "Binary files /dev/null and b/%s differ\n", path)
+			continue
+		}
 		files += 1
 		if files > DIFF_UNTRACKED_MAX_FILES || total > DIFF_UNTRACKED_MAX_BYTES {
 			strings.write_string(&b, "# diri: too large\n")
@@ -629,14 +638,14 @@ diff_enrich :: proc(p: ^Diff_Patch, contents: []string) {
 diff_load :: proc(cwd, tid: string, scope: Diff_Scope, allocator: runtime.Allocator, filter := Diff_Filter.All) -> (p: Diff_Patch, label: string, err: string) {
 	from, to, lbl, rerr := diff_resolve_range(cwd, tid, scope)
 	label = lbl
-	contents_rev := to
+	old_rev, contents_rev := from, to
 	if scope == .Uncommitted && len(rerr) == 0 {
 		switch filter {
 		case .All:
 		case .Staged:
 			from, to, contents_rev, label = "--cached", from, ":0", "Staged" // ":0:<path>" is the index's copy
 		case .Unstaged:
-			from, label = "--ours", "Unstaged"
+			from, old_rev, label = "--ours", ":0", "Unstaged"
 		}
 	}
 	if len(rerr) > 0 do return {}, label, rerr
@@ -666,6 +675,7 @@ diff_load :: proc(cwd, tid: string, scope: Diff_Scope, allocator: runtime.Alloca
 	p.truncated = truncated
 	contents := diff_load_contents(&p, top, contents_rev)
 	diff_enrich(&p, contents)
+	diff_picture_range(&p, top, old_rev, contents_rev)
 	return p, label, ""
 }
 

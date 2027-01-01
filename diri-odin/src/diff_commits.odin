@@ -169,6 +169,7 @@ diff_load_commit :: proc(cwd, hash, short_hash, subject: string, allocator: runt
 	p.truncated = truncated
 	contents := diff_load_contents(&p, top, hash)
 	diff_enrich(&p, contents)
+	diff_picture_range(&p, top, from, hash)
 	return p, label, ""
 }
 
