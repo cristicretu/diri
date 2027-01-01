@@ -610,7 +610,7 @@ int32_t diri_os_app_build_label(char *out_buf, int32_t cap);
 #ifndef DIRI_BROWSER_STATE_DEFINED
 #define DIRI_BROWSER_STATE_DEFINED
 typedef struct {
-    char url[512];
+    char url[2048];
     char title[160];
     bool can_go_back;
     bool can_go_forward;

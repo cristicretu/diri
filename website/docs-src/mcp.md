@@ -44,6 +44,16 @@ Agents can do these things:
 
 To give your agents the tools of another service, add its MCP server in **Settings › MCP servers**. A [plugin](/docs/plugins/) can bring servers too. They are in the same list, and you can turn each one off.
 
+### iPhone and Android simulators
+
+With [Peach](https://peachsim.com), an agent can make an app, run it on a simulated phone and tap through it to test it. You don't need Xcode or Android Studio.
+
+1. In **Settings › MCP servers**, click **Add server** and choose **Peach**.
+2. Sign in to Peach in the browser tab that opens.
+3. In a new chat, ask for an app, or for one of the builds in your Peach account.
+
+On a Mac the phone opens beside the chat, and you can use it while the agent works. On Linux and Windows the agent gives you a link to it. The simulator and the app's code are on Peach's servers, and its [plans](https://peachsim.com/docs/peach/plans) limit how long you can run one.
+
 ## Sessions that agents start
 
 A session an agent opens sits under the agent’s own session in the sidebar, so you can see what belongs together. Open it to read along or send a message. You can also ask an agent to move a session under another one, or back to the top.

@@ -1314,6 +1314,21 @@ thread_links_header_click :: proc(app: ^App_State, live: ^Store_Thread, x, y: f3
 	return false
 }
 
+// The pills in a chat's top row: its links, and "Reset trust" on an untrusted chat.
+thread_header_pills_click :: proc(app: ^App_State, live: ^Store_Thread, x, y: f32) -> bool {
+	if app == nil || live == nil do return false
+	if thread_links_header_click(app, live, x, y) do return true
+	reset_r := app.events_view.taint_hit.reset_r
+	if reset_r.w <= 0 || !rect_contains(reset_r, x, y) do return false
+	if daemon_client_connected(&app.client) do _ = daemon_client_events_reset_taint(&app.client, live.id)
+	return true
+}
+
+thread_header_pills_reset :: proc(app: ^App_State) {
+	thread_links_header_reset()
+	app.events_view.taint_hit = {}
+}
+
 Forge_Pending_Link :: struct {
 	link:       Thread_Link,
 	ref:        Forge_Link_Ref,

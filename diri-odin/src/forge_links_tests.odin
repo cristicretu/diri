@@ -533,3 +533,38 @@ test_forge_links_visual_png :: proc(t: ^testing.T) {
 		}
 	}
 }
+
+// Both pills sit inside the strip that drags the window, so main.odin asks them before it drags.
+@(test)
+test_thread_header_pills_take_clicks :: proc(t: ^testing.T) {
+	app := new(App_State)
+	defer free(app)
+	defer thread_links_header_reset()
+	th := theme_build(.Neutral, true, false)
+	quads := make([]Quad, 512)
+	defer delete(quads)
+	dl := Draw_List{quads = raw_data(quads), cap = i32(len(quads))}
+
+	live := Store_Thread{id = "t-pills"}
+	defer thread_links_destroy(&live)
+	ref, ok := forge_parse_url("https://github.com/acme/api/issues/1855", context.temp_allocator)
+	testing.expect(t, ok, "issue URL")
+	_ = thread_links_upsert(&live.links, thread_link_from_ref(ref, "Keep work across projects", "Open"))
+
+	_ = thread_links_header_draw(&dl, live.links[:], 600, 0, 44, 320, &th, -1, -1, false)
+	testing.expect_value(t, g_thread_hdr_links.count, 1)
+	x_r := g_thread_hdr_links.hits[0].x_r
+	testing.expect(t, x_r.y + x_r.h <= 44, "the pill is in the window-drag strip")
+
+	testing.expect(t, !thread_header_pills_click(app, &live, 20, 22), "a press beside the pill is not its own")
+	testing.expect_value(t, len(live.links), 1)
+	testing.expect(t, thread_header_pills_click(app, &live, x_r.x + x_r.w * 0.5, x_r.y + x_r.h * 0.5), "the x takes the press")
+	testing.expect_value(t, len(live.links), 0)
+
+	thread_header_pills_reset(app)
+	_ = draw_thread_taint_pill(&dl, 600, 0, 44, "slack", &th, -1, -1, false, &app.events_view.taint_hit)
+	r := app.events_view.taint_hit.reset_r
+	testing.expect(t, thread_header_pills_click(app, &live, r.x + r.w * 0.5, r.y + r.h * 0.5), "Reset trust takes the press")
+	thread_header_pills_reset(app)
+	testing.expect(t, !thread_header_pills_click(app, &live, r.x + r.w * 0.5, r.y + r.h * 0.5), "a page without pills keeps no click spots")
+}

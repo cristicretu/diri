@@ -60,7 +60,13 @@ Mcpx_Preset :: struct {
 	header:        string, // Headers: the one to ask for
 	client_id:     string, // pre-registered public OAuth client (when the server has no DCR)
 	callback_port: int,    // fixed loopback callback port for that client (0 = gateway port)
+	agent_note:    string, // told to agents with the server's name: what to do with its answers in Diri
 }
+
+// Peach runs iPhone and Android simulators. Its paneUrl is the live phone: it works once, within five
+// minutes, and needs no sign-in, so the agent has to open it, and has to do it now. Diri has a browser
+// pane on the Mac only; elsewhere Peach's own answer has the agent give the link to the person.
+PEACH_AGENT_NOTE :: "" when !HAS_BROWSER else "When a Peach tool returns paneUrl, open it right away with diri_open_browser, so the live simulator runs beside the chat. It works once: for another, call resume_simulator."
 
 // Remote servers their makers run. OAuth ones register Diri on first sign-in unless they require a
 // pre-registered client (Slack does not expose RFC 7591 dynamic registration).
@@ -79,6 +85,7 @@ when ODIN_OS == .Darwin {
 		{key = "sentry",   name = "Sentry",   url = "https://mcp.sentry.dev/mcp",        auth = .OAuth},
 		{key = "vercel",   name = "Vercel",   url = "https://mcp.vercel.com",            auth = .OAuth},
 		{key = "posthog",  name = "PostHog",  url = "https://mcp.posthog.com/mcp",       auth = .OAuth},
+		{key = "peach",    name = "Peach",    url = "https://peachsim.com/connect",      auth = .OAuth, agent_note = PEACH_AGENT_NOTE},
 	}
 } else {
 	MCPX_PRESETS := [?]Mcpx_Preset{
@@ -90,6 +97,7 @@ when ODIN_OS == .Darwin {
 		{key = "sentry",   name = "Sentry",   url = "https://mcp.sentry.dev/mcp",        auth = .OAuth},
 		{key = "vercel",   name = "Vercel",   url = "https://mcp.vercel.com",            auth = .OAuth},
 		{key = "posthog",  name = "PostHog",  url = "https://mcp.posthog.com/mcp",       auth = .OAuth},
+		{key = "peach",    name = "Peach",    url = "https://peachsim.com/connect",      auth = .OAuth, agent_note = PEACH_AGENT_NOTE},
 	}
 }
 

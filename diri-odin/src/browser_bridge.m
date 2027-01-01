@@ -19,7 +19,7 @@
 #ifndef DIRI_BROWSER_STATE_DEFINED
 #define DIRI_BROWSER_STATE_DEFINED
 typedef struct {
-    char url[512];
+    char url[2048];
     char title[160];
     bool can_go_back;
     bool can_go_forward;
@@ -29,7 +29,7 @@ typedef struct {
 } DiriBrowserState;
 #endif
 
-_Static_assert(sizeof(DiriBrowserState) == 936, "DiriBrowserState ABI layout mismatch");
+_Static_assert(sizeof(DiriBrowserState) == 2472, "DiriBrowserState ABI layout mismatch");
 
 // Implemented in platform_macos.m
 extern NSView *diri_os_get_metal_view(void);
@@ -159,7 +159,7 @@ typedef struct {
     WKWebView *web_view;
     DiriBrowserDelegate *delegate;
     DiriBrowserState state;
-    char requested_url[512];
+    char requested_url[2048];
     // Overlay snapshot: 0 = live view, 1 = snapshot pending, 2 = snapshot drawn by Metal, -1 = none
     int32_t snap_state;
     uint32_t snap_gen;
