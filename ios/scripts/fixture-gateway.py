@@ -31,6 +31,9 @@ purpose, for the app's reliability tests:
     /fixture/code             a chat whose code blocks have long lines
     /fixture/signed-out       a chat that stopped because Claude is signed out
     /fixture/lacks {"features": ["skills"]}   an older Mac, without these
+    /fixture/side-model {"sid": "s_search", "model": "gpt-6.3-astra"}   only the raw ID is known
+    /fixture/empty-models {"on": true}   the Mac hasn't found its models yet
+    /fixture/models-of {"provider": "claude"}   it has only asked that agent so far; no "provider" lists them all
     /fixture/patch {"path": "README.md", "patch": "@@ …"}
                    a changed file changes again; no "patch" puts it back
     /fixture/agent-terminal   an agent in a terminal, "s_term", with changes
@@ -262,8 +265,9 @@ def build_state(settled=0, laptop=False):
                 surface="chat", model={"id": "claude-opus-5-5", "label": "Claude Opus 5.5"}, permMode="auto",
                 preview="I recorded the animation and exported the breakdown.",
                 changes={"files": 4, "added": 37, "removed": 10}),
+        # A session listed before the Mac learned the model's display name.
         session("s_tide_ci", "p_tide", "Linux build fails on arm64", kind="codex", status={"working": {}}, age=1,
-                gitBranch="arm64-ci", surface="chat", model={"id": "gpt-5.6", "label": "GPT-5.6"},
+                gitBranch="arm64-ci", surface="chat", permMode="full", model={"id": "gpt-6.3-astra", "label": "gpt-6.3-astra"},
                 activity="Reading .github/workflows/release.yml", turnStartedAt=t - 1 * MINUTE),
         session("s_rss", "p_site", "RSS feed drops images", kind="gemini", age=95, surface="chat",
                 model={"id": "gemini-4-neon-high", "label": "Gemini Neon", "effort": "high"},
@@ -1050,6 +1054,14 @@ class Handler(BaseHTTPRequestHandler):
                 f.state["takesNotes"] = bool(body.get("on"))
             elif parts[1] == "lacks":
                 f.state["lacks"] = body.get("features", [])
+            elif parts[1] == "side-model":
+                sid = body["sid"]
+                f.side(sid)
+                f.state["side"][sid]["model"] = {"id": body["model"], "label": body["model"]}
+            elif parts[1] == "empty-models":
+                f.state["emptyModels"] = body["on"]
+            elif parts[1] == "models-of":
+                f.state["modelsOf"] = body.get("provider")
             elif parts[1] == "down":
                 f.down_until = time.time() + float(body.get("seconds", 10))
             elif parts[1] == "fail":
@@ -1207,7 +1219,10 @@ class Handler(BaseHTTPRequestHandler):
             case ("POST", ["api", "sidebar", "move"]):
                 return {"ok": True}
             case ("GET", ["api", "models"]) if new:
-                return {"default": "claude-opus-5-5", "models": [
+                if f.state.get("emptyModels"):
+                    return {"models": []}
+                only = f.state.get("modelsOf")
+                return {"default": "claude-opus-5-5", "models": [m for m in [
                     {"id": "claude-opus-5-5", "label": "Claude Opus 5.5", "provider": "claude", "available": True,
                      "efforts": ["low", "medium", "high", "max"], "defaultEffort": "medium"},
                     {"id": "claude-sonnet-5-5", "label": "Claude Sonnet 5.5", "provider": "claude", "available": True,
@@ -1215,9 +1230,11 @@ class Handler(BaseHTTPRequestHandler):
                     {"id": "gpt-5.6", "label": "GPT-5.6", "provider": "codex", "available": True,
                      "efforts": ["low", "medium", "high", "xhigh"], "defaultEffort": "medium",
                      "tiers": [{"id": "priority", "name": "Fast"}, {"id": "ultrafast", "name": "Ultrafast"}]},
+                    {"id": "gpt-6.3-astra", "label": "GPT-6.3-Astra", "provider": "codex", "available": True,
+                     "efforts": ["low", "medium", "high", "xhigh"]},
                     # As the Gemini CLI names it: the version is only in the ID.
                     {"id": "gemini-4-neon-high", "label": "Gemini Neon", "provider": "gemini", "available": True,
-                     "efforts": ["", "low", "medium", "high"], "defaultEffort": "high"}]}
+                     "efforts": ["", "low", "medium", "high"], "defaultEffort": "high"}] if only in (None, m["provider"])]}
             case ("GET", ["api", "project", "icon"]) if new:
                 if query.get("id") != "p_store":
                     return {"error": "the project has no icon"}, 404
@@ -1782,7 +1799,7 @@ class Handler(BaseHTTPRequestHandler):
                 return send_raw
             case ("POST", ["model"]):
                 labels = {"claude-opus-5-5": "Claude Opus 5.5", "claude-sonnet-5-5": "Claude Sonnet 5.5", "gpt-5.6": "GPT-5.6",
-                          "gemini-4-neon-high": "Gemini Neon"}
+                          "gpt-6.3-astra": "GPT-6.3-Astra", "gemini-4-neon-high": "Gemini Neon"}
                 if s.get("surface", "chat") != "chat":
                     return {"error": "only a chat has a model to change"}, 400
                 if body.get("model") not in labels:

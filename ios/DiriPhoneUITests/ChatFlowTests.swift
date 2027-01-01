@@ -4,10 +4,15 @@ import XCTest
 /// to end. Uses the same variable as `ScreenshotTests`.
 @MainActor
 final class ChatFlowTests: XCTestCase {
-    private func launch(_ arguments: [String] = [], hears: String? = nil, speechSeconds: Double? = nil) throws -> XCUIApplication {
+    private func fixtureLink() throws -> String {
         guard let link = ProcessInfo.processInfo.environment["DIRI_SHOTS_URL"] else {
             throw XCTSkip("Set TEST_RUNNER_DIRI_SHOTS_URL.")
         }
+        return link
+    }
+
+    private func launch(_ arguments: [String] = [], hears: String? = nil, speechSeconds: Double? = nil) throws -> XCUIApplication {
+        let link = try fixtureLink()
         let app = XCUIApplication()
         // Every folder open, whatever an earlier run left behind.
         app.launchArguments = ["-endpoint", link, "-sidebar.closedProjects", "()"] + (arguments.contains("-keepNotes") ? [] : ["-forgetNotes"]) + arguments
@@ -19,7 +24,7 @@ final class ChatFlowTests: XCTestCase {
 
     /// Plays the Mac's part.
     private func mac(_ what: String, _ body: String = "{}") throws {
-        let link = try XCTUnwrap(ProcessInfo.processInfo.environment["DIRI_SHOTS_URL"].flatMap(URLComponents.init(string:)))
+        let link = try XCTUnwrap(URLComponents(string: fixtureLink()))
         var request = URLRequest(url: try XCTUnwrap(URL(string: "http://\(link.host ?? ""):\(link.port ?? 80)/fixture/\(what)")))
         request.httpMethod = "POST"
         request.httpBody = Data(body.utf8)
@@ -482,6 +487,66 @@ final class ChatFlowTests: XCTestCase {
         let reply = app.textViews.matching(NSPredicate(format: "value CONTAINS 'everything passes'")).firstMatch
         XCTAssertTrue(reply.waitForExistence(timeout: 20))
         XCTAssertEqual(mine.count, 1)
+    }
+
+    func testModelMenuWaitsForTheList() throws {
+        try mac("slow", #"{"path":"/api/models","seconds":6}"#)
+        let app = try launch(["-session", "s_receipts"])
+        let button = app.buttons["chat-model"].firstMatch
+        XCTAssertTrue(button.waitForExistence(timeout: 10))
+        button.tap()
+        XCTAssertTrue(app.buttons["Sonnet 5.5"].firstMatch.waitForExistence(timeout: 9))
+    }
+
+    func testModelMenuRecoversFromAnEmptyList() throws {
+        try mac("reset")
+        try mac("empty-models", #"{"on":true}"#)
+        defer { try? mac("empty-models", #"{"on":false}"#) }
+        let app = try launch(["-session", "s_tide_ci", "-chat.unsent", "0"])
+        let button = app.buttons["chat-model"].firstMatch
+        XCTAssertTrue(button.waitForExistence(timeout: 10))
+        let field = app.textViews["composer-field"].firstMatch
+        let draft = "Check the build"
+        type(draft, into: field, app)
+        XCTAssertTrue(app.keyboards.firstMatch.exists)
+        XCTAssertTrue(button.label.contains("gpt-6.3-astra"))
+        XCTAssertTrue(button.isHittable)
+        keep(app)
+        button.tap()
+        let empty = app.buttons["No models available"].firstMatch
+        XCTAssertTrue(empty.waitForExistence(timeout: 5))
+        keep(app)
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.25)).tap()
+        XCTAssertTrue(empty.waitForNonExistence(timeout: 5))
+        try mac("empty-models", #"{"on":false}"#)
+        button.tap()
+        let other = app.buttons["GPT-5.6"].firstMatch
+        XCTAssertTrue(other.waitForExistence(timeout: 5))
+        XCTAssertTrue(wait(for: button, toSay: "Astra 6.3"))
+        other.tap()
+        XCTAssertTrue(button.label.contains("GPT-5.6"))
+        XCTAssertEqual(text(field), draft)
+    }
+
+    /// The Mac's first scan lists one agent's models before the others'.
+    func testModelMenuAsksAgainForTheChatsOwnAgent() throws {
+        try mac("reset")
+        try mac("models-of", #"{"provider":"claude"}"#)
+        defer { try? mac("models-of") }
+        let app = try launch(["-session", "s_tide_ci", "-chat.unsent", "0"])
+        let button = app.buttons["chat-model"].firstMatch
+        XCTAssertTrue(button.waitForExistence(timeout: 10))
+        button.tap()
+        let claude = app.buttons["Sonnet 5.5"].firstMatch
+        XCTAssertTrue(claude.waitForExistence(timeout: 5), "what is there can be chosen")
+        XCTAssertFalse(app.buttons["GPT-5.6"].exists)
+        XCTAssertTrue(button.label.contains("gpt-6.3-astra"))
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.1)).tap()
+        XCTAssertTrue(claude.waitForNonExistence(timeout: 5))
+        try mac("models-of")
+        button.tap()
+        XCTAssertTrue(app.buttons["GPT-5.6"].firstMatch.waitForExistence(timeout: 5))
+        XCTAssertTrue(wait(for: button, toSay: "Astra 6.3"))
     }
 
     func testChangingTheModel() throws {
