@@ -1,6 +1,7 @@
 package diri
 
 import "core:math"
+import "core:time"
 
 // ═════════════════════════════════════════════════════════════════════════════
 // Now and then a message is sent another way: the sheet floods and a jet carries it up, a cloud swells
@@ -18,7 +19,8 @@ import "core:math"
 // send. Nothing is held, and no frame drawn, outside of one.
 //
 // Not there: with Reduce Motion, in a split, on a Canvas tile, in the snow week (the snowball is the
-// send then: christmas.odin), and on a computer without a graphics card, where the processor would draw them.
+// send then: christmas.odin), and on a computer without a graphics card, where the processor would draw them. One whose frames come
+// too slowly stops, and no more come until the app starts again.
 // surprise_worlds.odin: the ten. DIRI_SURPRISE=cloud (or any, or all of them in turn: all) makes every send one.
 // ═════════════════════════════════════════════════════════════════════════════
 
@@ -119,6 +121,7 @@ Sur_Frame :: struct {
 foreign import surprise_lib { PLATFORM_LIB }
 @(default_calling_convention = "c")
 foreign surprise_lib {
+	diri_os_surprise_can     :: proc() -> bool --- // false without a graphics card
 	diri_os_surprise_prepare :: proc(progs: [^]Sur_Prog, n: i32) --- // again and again until ready: Windows makes one each time
 	diri_os_surprise_ready   :: proc() -> bool ---
 	diri_os_surprise_frame   :: proc(f: ^Sur_Frame) ---
@@ -133,6 +136,8 @@ Surprise :: struct {
 	next:    Sur_Kind,
 	primed:  bool, // its programs are being made, or are there
 	always:  bool, // DIRI_SURPRISE
+	heavy:   bool, // this computer can't keep up with them: none until the app starts again
+	pace:    Sur_Pace,
 	fixed:   bool, // … and always this one
 	seed:    u32,
 
@@ -214,7 +219,7 @@ SUR_NAMES := [Sur_Kind]string{
 
 @(private = "file")
 sur_wanted :: proc() -> bool {
-	return !g_sur.off && !g_marks_still && !xm_throws()
+	return !g_sur.off && !g_sur.heavy && diri_os_surprise_can() && !g_marks_still && !xm_throws()
 }
 
 // On the home: where its composer is (`r`: all of it), and while a message is being typed, the programs of
@@ -251,8 +256,25 @@ sur_begin :: proc(tid: string, plain: bool, lines: f32, br, view: Rect) -> bool 
 	copy(g_sur.tid_buf[:g_sur.tid_len], tid)
 	g_sur.seen |= u16(1) << u8(g_sur.kind)
 	if !g_sur.always do persist_prefs_to_daemon(&g_app)
+	g_sur.pace = {}
 	sur_world_clear()
 	return true
+}
+
+// Whether the frames come fast enough. Judged by the time between them; longer ones than SUR_AWAY don't count:
+// the window was covered, or the computer busy for a moment.
+SUR_SLOW :: 0.045
+SUR_AWAY :: 0.19
+SUR_JUDGE :: 12 // frames
+Sur_Pace :: struct { last: time.Tick, n, slow: int }
+sur_too_slow :: proc(p: ^Sur_Pace, secs: f64) -> bool {
+	if secs <= 0 || secs >= SUR_AWAY do return false
+	p.n += 1
+	if secs > SUR_SLOW do p.slow += 1
+	if p.n < SUR_JUDGE do return false
+	late := p.slow * 3 >= p.n * 2
+	p.n, p.slow = 0, 0
+	return late
 }
 
 sur_end :: proc() {
@@ -351,6 +373,14 @@ sur_draw :: proc(dl: ^Draw_List, th: ^Theme, tid: string, width, height: f32, sh
 	f.draw_n = 0
 	if !g_sur.got || f.note1 <= f.note0 || tid != string(g_sur.tid_buf[:g_sur.tid_len]) || g_sur.t + SUR_FALL >= sur_dur() || !sur_wanted() {
 		sur_end() // over, or the chat isn't the one on screen any more
+		return true
+	}
+	now := time.tick_now()
+	gap := g_sur.pace.last == {} ? 0 : time.duration_seconds(time.tick_diff(g_sur.pace.last, now))
+	g_sur.pace.last = now
+	if sur_too_slow(&g_sur.pace, gap) && !g_sur.always {
+		g_sur.heavy = true // the message is in its place at once
+		sur_end()
 		return true
 	}
 	h := min(dt, 0.05)

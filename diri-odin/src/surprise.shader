@@ -877,7 +877,12 @@ VS(word_vs) { // a piece of the words. a: its place in the message, size; b: whe
     o.pos = proj(G float3(b.xy + float2(c * l.x - s * l.y, s * l.x + c * l.y), 2));
     return o;
 }
-FS(word_fs) { return inside(G io, at_word(io.p)); }
+FS(word_fs) { // dark words from a light box over a dark sheet (Blades): white while they are between the two
+    float4 w = at_word(io.p);
+    float2 p = io.pos.xy / u_dpr;
+    float air = u_paper * (1.0 - u_day) * smoothstep(0.0, 8.0, plate(p, u_box, u_box_r)) * smoothstep(0.0, 8.0, plate(p, u_mail, u_mail_r));
+    return inside(G io, float4(mix(w.rgb, F3(w.a), air), w.a));
+}
 
 // ── Leaves ───────────────────────────────────────────────────────────────────
 

@@ -30,6 +30,7 @@ typedef struct {
     int32_t draw_n, inst_n;
 } DiriSurFrame;
 
+bool diri_os_surprise_can(void); /* there is a graphics card to draw them with */
 void diri_os_surprise_prepare(const int32_t *progs, int32_t n);
 bool diri_os_surprise_ready(void);
 void diri_os_surprise_frame(const DiriSurFrame *f); /* for the frame being built; NULL: none, and everything it held goes */

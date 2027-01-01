@@ -77,6 +77,7 @@ void diri_sur_prepare(id<MTLDevice> dev, const int32_t *progs, int32_t n) {
     });
 }
 
+bool diri_os_surprise_can(void) { return true; }
 bool diri_os_surprise_ready(void) { return atomic_load(&g_ready); }
 
 void diri_os_surprise_frame(const DiriSurFrame *f) {

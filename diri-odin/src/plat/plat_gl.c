@@ -460,10 +460,13 @@ static void *sur_make(void *arg) {
     return NULL;
 }
 
-void diri_os_surprise_prepare(const int32_t *progs, int32_t n) { // every frame while one is next
-    static int8_t soft = -1; // in software only when asked for
+bool diri_os_surprise_can(void) { // in software only when asked for
+    static int8_t soft = -1;
     if (soft < 0) { const char *e = getenv("DIRI_SURPRISE"); soft = e && *e; }
-    if (g_sur_make.on || !g_current || (g_software && !soft) || n <= 0 || n > SUR_PROG_N) return;
+    return !g_software || soft;
+}
+void diri_os_surprise_prepare(const int32_t *progs, int32_t n) { // every frame while one is next
+    if (g_sur_make.on || !g_current || !diri_os_surprise_can() || n <= 0 || n > SUR_PROG_N) return;
     for (int32_t i = 0; i < n; i++) if (progs[i] < 0 || progs[i] >= SUR_PROG_N) return;
     memcpy(g_sur_make.list, progs, sizeof(int32_t) * (size_t)n);
     g_sur_make.n = n;

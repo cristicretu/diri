@@ -167,3 +167,18 @@ test_surprise_words_cut_whole :: proc(t: ^testing.T) {
 		testing.expect_value(t, n, 1)
 	}
 }
+
+@(test)
+test_surprises_stop_where_they_are_slow :: proc(t: ^testing.T) {
+	run :: proc(secs: []f64, rounds: int) -> bool {
+		p: Sur_Pace
+		for _ in 0 ..< rounds do for s in secs do if sur_too_slow(&p, s) do return true
+		return false
+	}
+	testing.expect(t, !run({1.0 / 120}, 200))
+	testing.expect(t, !run({1.0 / 30}, 200), "a 30 Hz screen keeps up")
+	testing.expect(t, !run({1.0 / 60, 1.0 / 60, 0.08}, 200), "a hitch now and then")
+	testing.expect(t, !run({0.2}, 200), "a covered window draws five a second")
+	testing.expect(t, run({0.06}, SUR_JUDGE), "16 a second")
+	testing.expect(t, !run({0.06}, SUR_JUDGE - 1))
+}

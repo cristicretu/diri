@@ -4486,8 +4486,10 @@ compute_settings_geom :: proc(app: ^App_State, width, height: f32) -> Settings_G
 			sg.row_kinds[sg.row_count] = k
 			sg.row_count += 1
 		}
-		sg.row_kinds[sg.row_count] = .Surprises // surprise.odin
-		sg.row_count += 1
+		if diri_os_surprise_can() { // surprise.odin
+			sg.row_kinds[sg.row_count] = .Surprises
+			sg.row_count += 1
+		}
 		if xm_in_season() { // christmas.odin: that week only
 			sg.row_kinds[sg.row_count] = .Christmas
 			sg.row_count += 1

@@ -527,12 +527,16 @@ static bool sur_base(void) {
     return ok;
 }
 
+extern "C" bool diri_os_surprise_can(void) { // in software only when asked for
+    static int8_t soft = -1;
+    if (soft < 0) { const char *e = getenv("DIRI_SURPRISE"); soft = e && *e; }
+    return !g_software || soft;
+}
+
 // Called every frame while one is next: a program each time, with a small draw, for the driver finishes a
 // shader only then.
 extern "C" void diri_os_surprise_prepare(const int32_t *progs, int32_t n) {
-    static int8_t soft = -1; // in software only when asked for
-    if (soft < 0) { const char *e = getenv("DIRI_SURPRISE"); soft = e && *e; }
-    if (g_sur_ready || g_sur_failed || g_dev_thread || !g_dev || (g_software && !soft) || n <= 0 || n > SUR_PROG_N) return;
+    if (g_sur_ready || g_sur_failed || g_dev_thread || !g_dev || !diri_os_surprise_can() || n <= 0 || n > SUR_PROG_N) return;
     if (!g_sur_making) {
         g_sur_making = true;
         g_sur_made = 0;

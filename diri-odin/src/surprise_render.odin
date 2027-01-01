@@ -17,6 +17,7 @@ when ODIN_OS == .Windows do foreign import lib { PLATFORM_LIB }
 //   words      a message of several lines
 //   draft      the next message is typed meanwhile
 //   time       GPU (Mac only) and CPU ms a frame, no PNGs
+//   slow       16 frames a second: it stops, and the message is in its place
 //   settings   the switch, in every language
 
 @(private = "file")
@@ -133,7 +134,8 @@ ur_one :: proc(k: Sur_Kind, name: string, args: []string) -> int {
 	start_new_chat_home(&g_app)
 	g_app.new_chat_group = int(k) % 3
 	sur_end()
-	g_sur.always, g_sur.fixed, g_sur.next, g_sur.wait, g_sur.rolled = true, true, k, 0, true
+	g_sur.always, g_sur.fixed, g_sur.next, g_sur.wait, g_sur.rolled = !has(args, "slow"), true, k, 0, true
+	g_sur.heavy = false
 	g_sur.seed = 77 + u32(k)
 	g_app.beh.focused_id = ID_COMPOSER_INPUT
 	for _ in 0 ..< 40 do ur_frame()
@@ -158,6 +160,7 @@ ur_one :: proc(k: Sur_Kind, name: string, args: []string) -> int {
 	draft := "and then the settings page too, thanks"
 	began, bytes, most := false, i32(0), 0
 	for f in 0 ..< frames {
+		if has(args, "slow") do time.sleep(60 * time.Millisecond)
 		s := time.tick_now()
 		if has(args, "draft") && f > 20 && f % 5 == 0 && f / 5 - 5 < 30 do ur_text(rune(draft[f / 5 - 5]))
 		else do ur_frame()
