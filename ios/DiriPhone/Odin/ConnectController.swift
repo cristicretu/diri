@@ -30,6 +30,11 @@ final class ConnectController: UIViewController {
     private let tailscale = ConnectController.words("Get Tailscale", Odin.Ink.link, "pairing-tailscale")
     private let scan = OdinButton(), paste = ConnectController.words("Paste link", Odin.Ink.secondary, "pairing-paste")
     private let typed = ConnectController.words("Enter address", Odin.Ink.secondary, "pairing-address")
+    private let address = LabelledField("Address of your Mac", placeholder: "100.64.0.1:7380", returns: .next, id: "pairing-address-field")
+    private let pairing = LabelledField("Pairing link", placeholder: "http://…", returns: .go, id: "pairing-link-field")
+    private let hint = UILabel(Odin.font(Odin.caption), Odin.Ink.muted, lines: 0)
+    private var typing = false
+    private var keyboard: CGFloat = 0
     private let loader = LoaderView(), connecting = UILabel(Odin.font(Odin.body), Odin.Ink.secondary)
     private let problem = UILabel(Odin.font(Odin.caption), Odin.Ink.failed, lines: 0)
     private let settings = ConnectController.words("Open Settings", Odin.Ink.link, "pairing-settings")
@@ -56,24 +61,28 @@ final class ConnectController: UIViewController {
         super.viewDidLoad()
         view.backgroundColor = Odin.Ink.surface1
         scroll.alwaysBounceVertical = false
-        heading.text = model.hasGateways ? "Connect another Mac" : "Connect your Mac"
         heading.textAlignment = .center
         heading.accessibilityTraits = .header
         tailscale.contentHorizontalAlignment = .leading
         tailscale.pressedFill = .clear
         tailscale.onTap = { UIApplication.shared.open(URL(string: "https://apps.apple.com/app/tailscale/id1470499037")!) }
-        // The Mac's settings name this button.
-        scan.setTitle("Scan pairing code", for: .normal)
         scan.setTitleColor(Odin.Ink.onPrimary, for: .normal)
         scan.titleLabel?.font = Odin.font(Odin.body, .medium)
         scan.fill = Odin.Ink.primary
-        scan.accessibilityIdentifier = "pairing-scan"
-        scan.onTap = { [weak self] in self?.startScanning() }
+        scan.onTap = { [weak self] in
+            guard let self else { return }
+            typing ? connectTyped() : startScanning()
+        }
         paste.onTap = { [weak self] in self?.pasteOrCancel() }
-        typed.onTap = { [weak self] in self?.askForAddress() }
+        typed.onTap = { [weak self] in
+            guard let self else { return }
+            show(typing: !typing)
+        }
+        address.onReturn = { [weak self] in self?.pairing.field.becomeFirstResponder() }
+        pairing.onReturn = { [weak self] in self?.connectTyped() }
+        hint.text = "Use Copy link in Phone access on your Mac."
         settings.onTap = { UIApplication.shared.open(URL(string: UIApplication.openSettingsURLString)!) }
         settings.isHidden = true
-        problem.textAlignment = .center
         problem.accessibilityIdentifier = "pairing-error"
         connecting.text = "Connecting"
         close.reach = 8
@@ -81,7 +90,9 @@ final class ConnectController: UIViewController {
         close.onTap = { [weak self] in self?.dismiss(animated: true) }
         view.addSubview(scroll)
         view.addSubview(close)
-        for part in [heading, tailscale, scan, paste, typed, loader, connecting, problem, settings] as [UIView] + numbers + steps { scroll.addSubview(part) }
+        for part in [heading, tailscale, scan, paste, typed, loader, connecting, problem, settings, address, pairing, hint] as [UIView] + numbers + steps { scroll.addSubview(part) }
+        arrange()
+        NotificationCenter.default.addObserver(self, selector: #selector(keyboardMoved), name: UIResponder.keyboardWillChangeFrameNotification, object: nil)
     }
 
     override func viewWillAppear(_ animated: Bool) {
@@ -118,15 +129,27 @@ final class ConnectController: UIViewController {
         var y: CGFloat = 0
         heading.frame = CGRect(x: x, y: y, width: width, height: height(heading, width))
         y = heading.frame.maxY + Odin.pt(26)
-        for (number, step) in zip(numbers, steps) {
-            number.sizeToFit()
-            number.frame.origin = CGPoint(x: x, y: y)
-            step.frame = CGRect(x: x + indent, y: y, width: width - indent, height: height(step, width - indent))
-            y = step.frame.maxY + Odin.pt(14)
+        if typing {
+            for part in [address, pairing] {
+                part.frame = CGRect(x: x, y: y, width: width, height: LabelledField.height)
+                y = part.frame.maxY + Odin.pt(16)
+            }
+            // A problem takes the hint's place: further down the keyboard covers it.
+            let note = problem.text == nil ? hint : problem
+            hint.isHidden = note != hint
+            note.frame = CGRect(x: x, y: y - Odin.pt(10), width: width, height: height(note, width))
+            y = note.frame.maxY + Odin.pt(24)
+        } else {
+            for (number, step) in zip(numbers, steps) {
+                number.sizeToFit()
+                number.frame.origin = CGPoint(x: x, y: y)
+                step.frame = CGRect(x: x + indent, y: y, width: width - indent, height: height(step, width - indent))
+                y = step.frame.maxY + Odin.pt(14)
+            }
+            tailscale.sizeToFit()
+            tailscale.frame = CGRect(x: x + indent, y: y - Odin.pt(10), width: tailscale.bounds.width, height: Odin.pt(26))
+            y = tailscale.frame.maxY + Odin.pt(26)
         }
-        tailscale.sizeToFit()
-        tailscale.frame = CGRect(x: x + indent, y: y - Odin.pt(10), width: tailscale.bounds.width, height: Odin.pt(26))
-        y = tailscale.frame.maxY + Odin.pt(26)
 
         let busy = task != nil, tall = Odin.pt(38)
         scan.isHidden = busy
@@ -140,27 +163,31 @@ final class ConnectController: UIViewController {
         connecting.frame.origin = CGPoint(x: left + dots.width + gap, y: y + (tall - connecting.bounds.height) / 2)
         y += tall + Odin.pt(6)
         paste.setTitle(busy ? "Cancel" : "Paste link", for: .normal)
+        paste.isHidden = typing && !busy
         paste.frame = CGRect(x: x, y: y, width: width, height: tall)
         typed.isHidden = busy
-        typed.frame = CGRect(x: x, y: paste.frame.maxY, width: width, height: tall)
+        typed.frame = CGRect(x: x, y: typing ? y : paste.frame.maxY, width: width, height: tall)
         y = typed.frame.maxY + Odin.pt(10)
 
         // Centred without the problem, so saying it moves nothing.
-        let room = view.bounds.height - safe.top - safe.bottom
-        let offset = safe.top + max(Odin.pt(56), (room - y) / 2 - Odin.pt(12))
+        let below = max(safe.bottom, keyboard)
+        let room = view.bounds.height - safe.top - below
+        let offset = safe.top + max(Odin.pt(typing ? 16 : 56), (room - y) / 2 - Odin.pt(12))
         if problem.text != nil {
-            problem.frame = CGRect(x: x, y: y, width: width, height: height(problem, width))
-            y = problem.frame.maxY
+            if !typing {
+                problem.frame = CGRect(x: x, y: y, width: width, height: height(problem, width))
+                y = problem.frame.maxY
+            }
             if !settings.isHidden {
                 settings.frame = CGRect(x: x, y: y, width: width, height: tall)
                 y = settings.frame.maxY
             }
         }
-        for part in [heading, tailscale, scan, paste, typed, loader, connecting, problem, settings] as [UIView] + numbers + steps {
+        for part in [heading, tailscale, scan, paste, typed, loader, connecting, problem, settings, address, pairing, hint] as [UIView] + numbers + steps {
             part.frame.origin.y += offset
         }
         scroll.contentInsetAdjustmentBehavior = .never
-        scroll.contentSize = CGSize(width: view.bounds.width, height: y + offset + safe.bottom + Odin.pt(16))
+        scroll.contentSize = CGSize(width: view.bounds.width, height: y + offset + below + Odin.pt(16))
     }
 
     // MARK: - Connecting
@@ -224,29 +251,51 @@ final class ConnectController: UIViewController {
         connect(words)
     }
 
-    /// For a Mac whose code names another address than the one this device
-    /// reaches it at.
-    private func askForAddress() {
+    /// The page for typing an address, in place of the steps. For a Mac whose
+    /// link names another address than the one this device reaches it at.
+    private func show(typing: Bool) {
         say(nil)
-        let alert = UIAlertController(title: "Enter address", message: "On your Mac, choose Copy link under Phone access and paste it as the code.", preferredStyle: .alert)
-        for placeholder in ["100.64.0.1:7380", "Code"] {
-            alert.addTextField { field in
-                field.placeholder = placeholder
-                field.keyboardType = .URL
-                field.autocorrectionType = .no
-                field.autocapitalizationType = .none
-            }
+        self.typing = typing
+        if !typing { view.endEditing(true) }
+        let change = {
+            self.arrange()
+            self.view.layoutIfNeeded()
         }
-        alert.addAction(UIAlertAction(title: "Cancel", style: .cancel))
-        alert.addAction(UIAlertAction(title: "Connect", style: .default) { [weak self] _ in
-            let words = alert.textFields?.map { $0.text ?? "" } ?? []
-            guard words.count == 2, let link = DiriClient.Endpoint.enrolmentLink(address: words[0], code: words[1]) else {
-                self?.say("That address or code isn’t right. An address looks like 100.64.0.1:7380.")
-                return
-            }
-            self?.connect(link)
-        })
-        present(alert, animated: true)
+        if UIAccessibility.isReduceMotionEnabled { change() }
+        else { UIView.transition(with: scroll, duration: 0.2, options: [.transitionCrossDissolve, .allowUserInteraction], animations: change) }
+        if typing { address.field.becomeFirstResponder() }
+        UIAccessibility.post(notification: .screenChanged, argument: heading)
+    }
+
+    /// Which words the page has. Where they are is `viewDidLayoutSubviews`.
+    private func arrange() {
+        heading.text = typing ? "Enter address" : model.hasGateways ? "Connect another Mac" : "Connect your Mac"
+        for part in [tailscale] as [UIView] + numbers + steps { part.isHidden = typing }
+        for part in [address, pairing, hint] { part.isHidden = !typing }
+        scan.setTitle(typing ? "Connect" : "Scan pairing code", for: .normal)
+        scan.accessibilityIdentifier = typing ? "pairing-connect" : "pairing-scan"
+        problem.textAlignment = typing ? .natural : .center
+        typed.setTitle(typing ? "Back" : "Enter address", for: .normal)
+        typed.accessibilityIdentifier = typing ? "pairing-back" : "pairing-address"
+        view.setNeedsLayout()
+    }
+
+    private func connectTyped() {
+        guard let link = DiriClient.Endpoint.enrolmentLink(address: address.text, code: pairing.text) else {
+            return say(DiriClient.Endpoint.base(typed: address.text) == nil
+                ? "An address looks like 100.64.0.1:7380."
+                : "That isn’t a pairing link.")
+        }
+        view.endEditing(true)
+        connect(link)
+    }
+
+    @objc private func keyboardMoved(_ note: Notification) {
+        guard let frame = note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect, view.window != nil else { return }
+        let covered = max(0, view.bounds.maxY - view.convert(frame, from: nil).minY)
+        keyboard = covered > view.safeAreaInsets.bottom ? covered : 0
+        view.setNeedsLayout()
+        Odin.animate { self.view.layoutIfNeeded() }
     }
 
     private func connect(_ link: String) {
@@ -264,6 +313,58 @@ final class ConnectController: UIViewController {
                 self?.say(PairingHelp.message(for: error))
             }
         }
+    }
+}
+
+/// A line to type in, with what goes there above it.
+private final class LabelledField: UIView, UITextFieldDelegate {
+    let field = UITextField()
+    var onReturn: () -> Void = {}
+    var text: String { field.text ?? "" }
+
+    private let label = UILabel(Odin.font(Odin.caption), Odin.Ink.muted)
+    private let box = BorderedView()
+
+    init(_ title: String, placeholder: String, returns: UIReturnKeyType, id: String) {
+        super.init(frame: .zero)
+        label.text = title
+        label.isAccessibilityElement = false
+        box.backgroundColor = Odin.Ink.field
+        box.layer.cornerRadius = Odin.pt(10)
+        field.attributedPlaceholder = NSAttributedString(string: placeholder, attributes: [.foregroundColor: Odin.Ink.muted])
+        field.font = Odin.font(Odin.body)
+        field.textColor = Odin.Ink.text
+        field.tintColor = Odin.Ink.text
+        field.keyboardType = .URL
+        field.returnKeyType = returns
+        field.autocorrectionType = .no
+        field.autocapitalizationType = .none
+        field.clearButtonMode = .whileEditing
+        field.accessibilityLabel = title
+        field.accessibilityIdentifier = id
+        field.delegate = self
+        addSubview(label)
+        addSubview(box)
+        addSubview(field)
+    }
+
+    @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
+
+    static var height: CGFloat { Odin.pt(22) + Odin.pt(40) }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        label.frame = CGRect(x: 0, y: 0, width: bounds.width, height: Odin.pt(18))
+        box.frame = CGRect(x: 0, y: Odin.pt(22), width: bounds.width, height: Odin.pt(40))
+        field.frame = box.frame.insetBy(dx: Odin.pt(12), dy: 0)
+    }
+
+    func textFieldDidBeginEditing(_ textField: UITextField) { box.border = Odin.Ink.borderStrong }
+    func textFieldDidEndEditing(_ textField: UITextField) { box.border = Odin.Ink.border }
+
+    func textFieldShouldReturn(_ textField: UITextField) -> Bool {
+        onReturn()
+        return false
     }
 }
 

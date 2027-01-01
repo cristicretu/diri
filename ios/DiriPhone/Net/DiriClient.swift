@@ -49,7 +49,7 @@ actor DiriClient {
         /// A typed address as a URL. The Mac's rules (`phone_address_parse` in
         /// `phone_net.odin`): a name or IPv4 address, a port from 1 to 65535,
         /// and nothing that on this device means the device itself.
-        private static func base(typed: String) -> String? {
+        static func base(typed: String) -> String? {
             var rest = typed.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
             var scheme = "http"
             if let range = rest.range(of: "://") {

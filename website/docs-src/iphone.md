@@ -37,7 +37,7 @@ Without a port, Diri uses 7380. If the address has HTTPS, start it with `https:/
 
 Diri then can't tell your iPhones apart, so **Pair each iPhone on its own** isn't available and they all use the same code. **Disconnect all iPhones** still works.
 
-If your iPhone reaches the Mac at another address than the one in the code, tap **Enter address** on the iPhone. Type the address, and paste the Mac's link as the code.
+If your iPhone reaches the Mac at another address than the one in the code, tap **Enter address** on the iPhone. Type the address, then paste the link from **Copy link** on the Mac.
 
 ## More than one Mac
 
