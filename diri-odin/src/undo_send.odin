@@ -303,6 +303,10 @@ daemon_undo_send :: proc(d: ^Daemon, tid, jid: string) -> bool {
 	pending := claude_refresh_gate_has_pending_turn(d, tid)
 	ji := daemon_find_job(d, tid)
 	codex_unasked := ji >= 0 && d.jobs[ji].codex != nil && !codex_server_turn_asked(d.jobs[ji].codex)
+	keep_session, told := undo_keeps_session(th, keep, pending, ji >= 0 ? &d.jobs[ji] : nil)
+	// Codex holds its conversation until it has closed its MCP servers, seconds after a polite stop,
+	// and the next message would find it taken. Nothing of this turn is worth saving.
+	if ji >= 0 && d.jobs[ji].codex != nil && d.jobs[ji].pid > 0 && !d.jobs[ji].exited do diri_proc_kill_group_hard(d.jobs[ji].pid)
 	// Stop before any journal flush or other disk work can give the agent time to act.
 	_ = daemon_supersede_active_job(d, tid, mark_steered = false)
 	reflex_sidecar_abort_for_thread(tid)
@@ -319,11 +323,60 @@ daemon_undo_send :: proc(d: ^Daemon, tid, jid: string) -> bool {
 	} else {
 		keep_claude := claude_undo_prepare(th, keep, pending)
 		reverts := th.codex_revert_turns
-		store_thread_rewind(th, keep, keep_claude)
+		store_thread_rewind(th, keep, keep_claude, keep_session)
+		if p, kept := keep_session.?; kept && told {
+			delete(th.undone_sid)
+			th.undone_sid = strings.clone(thread_provider_sid(th, p))
+		}
 		// Codex never got this message. Counted, it would take the kept turn before it along.
 		if codex_unasked do th.codex_revert_turns = min(th.codex_revert_turns, reverts)
 		if len(th.codex_sid) > 0 do codex_fork_parent_rewound(d, th.codex_sid, th.messages[:])
 		branch_clamp_children_sync(&d.state, tid, keep)
 	}
 	return true
+}
+
+// Gemini, Grok and the other ACP agents can open a session again but not go back in it. Starting
+// a new one from Diri's copy of the chat would lose what the agent had read and worked out, so the
+// session goes on, and the next message says that this one was taken back (undone_note).
+// told = the agent got the message. nil = the next message starts from the kept messages.
+undo_keeps_session :: proc(th: ^Store_Thread, keep: int, pending: bool, job: ^Daemon_Job) -> (p: Maybe(Agent_Provider), told: bool) {
+	if keep <= 0 || len(th.host) > 0 do return
+	user, last := &th.messages[keep], &th.messages[keep-1]
+	if last.from_user || last.mention.is_cross_agent || len(user.model_id) == 0 || len(last.model_id) == 0 do return
+	spec := model_spec_by_id(user.model_id)
+	if spec.provider == .Claude || spec.provider == .Codex do return
+	if spec.provider == .Acp && pi_is_model(spec.id) do return // its own protocol (pi_driver.odin)
+	if model_spec_by_id(last.model_id).provider != spec.provider do return
+	if spec.provider == .Acp {
+		now, _ := acp_model_split(user.model_id)
+		before, _ := acp_model_split(last.model_id)
+		if now != before do return
+	}
+	sid := thread_provider_sid(th, spec.provider)
+	if len(sid) == 0 do return
+	told = !pending && (job == nil || acp_was_asked(job))
+	return spec.provider, told
+}
+
+UNDONE_NOTE :: "[I withdrew my last message, the one just before this. Act as if I never sent it: whatever it asked, told or changed does not count, and what I said earlier still does. Don't mention this.]\n\n"
+
+// The saved session still holds a message that was taken back: what to say about it, or "".
+// A command has to start its message, so the note waits for the next one that isn't.
+undone_note :: proc(th: ^Store_Thread, sid, prompt: string) -> string {
+	if len(sid) == 0 || th.undone_sid != sid do return ""
+	word, _, _ := strings.partition(prompt, " ")
+	if strings.has_prefix(word, "/") && strings.count(word, "/") == 1 do return "" // not a path
+	return UNDONE_NOTE
+}
+
+// Once the agent has the note, the message is dealt with.
+undone_said :: proc(d: ^Daemon, job: ^Daemon_Job) {
+	if !acp_was_asked(job) || !strings.has_prefix(job.acp.prompt, UNDONE_NOTE) do return
+	ti := store_find_thread(&d.state, job.thread_id)
+	if ti < 0 do return
+	th := &d.state.threads[ti]
+	if len(th.undone_sid) == 0 || th.undone_sid != job.acp.session_id do return
+	delete(th.undone_sid)
+	th.undone_sid = ""
 }

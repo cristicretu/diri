@@ -202,6 +202,7 @@ fork_native_sid_with_provider :: proc(src: ^Store_Thread, keep: int) -> (string,
 	p, ok := src.last_provider.?
 	if !ok || (p != .Claude && p != .Gemini) do return "", .Claude
 	sid, _ := thread_resume_sid(src, p)
+	if sid == src.undone_sid do return "", .Claude // a message taken back is still in it
 	return sid, p
 }
 
@@ -344,7 +345,8 @@ claude_is_tool_result :: proc(obj: json.Object) -> bool {
 // Drops messages[keep:] and, unless claude_undo_prepare succeeded, the Claude session. For a local Codex thread rewound
 // onto an earlier Codex reply, keeps `codex_sid` (or pending `codex_fork_from_sid`) and records
 // the pending native revert boundary so `codex_server.odin` calls `thread/revert` on next resume.
-store_thread_rewind :: proc(t: ^Store_Thread, keep: int, keep_claude := false) {
+// `keep_session` is the one agent besides them whose session goes on (undo_keeps_session).
+store_thread_rewind :: proc(t: ^Store_Thread, keep: int, keep_claude := false, keep_session: Maybe(Agent_Provider) = nil) {
 	orig_len := len(t.messages)
 	k := clamp(keep, 0, orig_len)
 	keep_codex_sid := len(t.host) == 0 && len(t.codex_sid) > 0 && k > 0 && msg_is_codex_reply(&t.messages[k - 1], t.last_provider)
@@ -357,9 +359,9 @@ store_thread_rewind :: proc(t: ^Store_Thread, keep: int, keep_claude := false) {
 	for i in k ..< orig_len do store_message_destroy(&t.messages[i])
 	resize(&t.messages, k)
 	fork_forget(t)
-	delete(t.gemini_sid); t.gemini_sid = ""
-	delete(t.grok_sid); t.grok_sid = ""
-	delete(t.acp_sid); t.acp_sid = ""
+	if keep_session != .Gemini { delete(t.gemini_sid); t.gemini_sid = "" }
+	if keep_session != .Grok { delete(t.grok_sid); t.grok_sid = "" }
+	if keep_session != .Acp { delete(t.acp_sid); t.acp_sid = "" }
 	switch {
 	case keep_codex_sid:
 		codex_fork_forget(t)
@@ -391,6 +393,7 @@ store_thread_rewind :: proc(t: ^Store_Thread, keep: int, keep_claude := false) {
 		t.last_provider = nil
 	}
 	if keep_claude do t.last_provider = .Claude
+	if p, ok := keep_session.?; ok do t.last_provider = p
 	delete(t.last_error); t.last_error = ""
 	t.auto = {}
 	t.parent_synced_msg_count = min(t.parent_synced_msg_count, k)

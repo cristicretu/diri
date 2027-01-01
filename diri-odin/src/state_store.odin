@@ -419,6 +419,7 @@ Store_Thread :: struct {
 	last_provider:           Maybe(Agent_Provider),
 	claude_sid:              string,
 	claude_resume_at:        string, // after Undo Send, the last block kept, "" = not seen. A hint: claude_undo_point decides
+	undone_sid:              string, // Gemini, Grok or ACP session that still holds a message taken back (undo_send.odin)
 	claude_drop_turn:        string, // journal ids of the messages taken back, newest first; only these may be discarded
 	fork_from_sid:           string, // Claude: the conversation the next turn branches off (thread_branch.odin); not this chat's own
 	codex_sid:               string,
@@ -606,6 +607,7 @@ store_thread_destroy :: proc(t: ^Store_Thread) {
 	delete(t.claude_sid)
 	delete(t.claude_resume_at)
 	delete(t.claude_drop_turn)
+	delete(t.undone_sid)
 	delete(t.codex_sid)
 	delete(t.codex_revert_to_turn_id)
 	delete(t.codex_fork_from_sid)
@@ -971,6 +973,10 @@ store_state_write_json :: proc(sb: ^strings.Builder, s: ^Store_State, include_ru
 			json_write_str(sb, t.claude_resume_at)
 			strings.write_string(sb, `,"claude_drop_turn":`)
 			json_write_str(sb, t.claude_drop_turn)
+		}
+		if len(t.undone_sid) > 0 {
+			strings.write_string(sb, `,"undone_sid":`)
+			json_write_str(sb, t.undone_sid)
 		}
 		strings.write_string(sb, ",\"codex_sid\":")
 		json_write_str(sb, t.codex_sid)
@@ -1481,6 +1487,7 @@ store_state_parse_obj :: proc(root: json.Object, out: ^Store_State) -> bool {
 						claude_sid    = strings.clone(json_obj_str(tobj, "claude_sid", "")),
 						claude_resume_at = strings.clone(json_obj_str(tobj, "claude_resume_at", "")),
 						claude_drop_turn = strings.clone(json_obj_str(tobj, "claude_drop_turn", "")),
+						undone_sid = strings.clone(json_obj_str(tobj, "undone_sid", "")),
 						codex_sid     = strings.clone(json_obj_str(tobj, "codex_sid", "")),
 						gemini_sid    = strings.clone(json_obj_str(tobj, "gemini_sid", "")),
 						grok_sid                = strings.clone(json_obj_str(tobj, "grok_sid", "")),
@@ -2643,6 +2650,7 @@ sjp_parse_thread :: proc(p: ^Store_Json_Parser, th: ^Store_Thread) -> bool {
 		case "claude_sid":              vok = sjp_val_str(p, &th.claude_sid)
 		case "claude_resume_at":        vok = sjp_val_str(p, &th.claude_resume_at)
 		case "claude_drop_turn":        vok = sjp_val_str(p, &th.claude_drop_turn)
+		case "undone_sid":              vok = sjp_val_str(p, &th.undone_sid)
 		case "codex_sid":               vok = sjp_val_str(p, &th.codex_sid)
 		case "gemini_sid":              vok = sjp_val_str(p, &th.gemini_sid)
 		case "grok_sid":                vok = sjp_val_str(p, &th.grok_sid)
@@ -3773,6 +3781,7 @@ test_state_store_streaming_parity_and_edges :: proc(t: ^testing.T) {
 		claude_sid             = strings.clone("csid"),
 		claude_resume_at       = strings.clone("assistant-uuid"),
 		claude_drop_turn       = strings.clone("m-removed"),
+		undone_sid             = strings.clone("g-removed"),
 		codex_sid              = strings.clone("xsid"),
 		gemini_sid             = strings.clone("gsid"),
 		grok_sid                = strings.clone("ksid"),

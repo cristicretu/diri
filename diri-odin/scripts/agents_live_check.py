@@ -10,7 +10,7 @@ Each agent gets a scratch daemon (own socket, state and HOME). The agent's own C
 HOME, because that is where it is signed in, so this uses the account: one short turn each, and the
 chat shows up in that CLI's history. An agent that fails is asked once more before it counts.
 
-Claude is also asked after Undo Send, in three ways. 2.0.24 was held back because Claude refused the
+Each is also asked after Undo Send: it has to go on in the same session and forget that message. 2.0.24 was held back because Claude refused the
 message after every one: the tests' stand-in for it took any message id, the real one only a UUID.
 
 usage: agents_live_check.py <diri-odin executable> [--skip claude|codex|gemini ...] [--also grok]
@@ -134,6 +134,9 @@ class Chat:
             raise Problem(self.chat["last_error"][:300])
         return self.chat["messages"][-1].get("text", "")
 
+    def session(self):
+        return self.chat[f"{self.agent}_sid"]
+
     def undo(self, prompt, after):
         msg_id = self.send(prompt)
         time.sleep(after)
@@ -171,13 +174,13 @@ def ask_after_undo(after, twice=False, stopped=False):
             problem = expect_word(chat.answer("Remember the word periwinkle, and reply with only that word."))
             if problem:
                 return problem
-        session = chat.chat["claude_sid"]
+        session = chat.session()
         chat.undo("Forget that word. The word is tangerine now.", after)
         if twice:
             chat.undo("No, the word is marmalade now.", after)
         said = chat.answer("Which word did I ask you to remember? Reply with only that word.")
-        if chat.chat["claude_sid"] != session:
-            return "the chat went on in a new Claude session, without what was said before"
+        if chat.session() != session:
+            return "the chat went on in a new session, without what was said before"
         return expect_word(said)
     return run
 
@@ -187,6 +190,9 @@ UNDO = {
     "claude, after an undo": ("claude", ask_after_undo(1.5)),
     "claude, after two quick undos": ("claude", ask_after_undo(0.05, twice=True)),
     "claude, after a stop and an undo": ("claude", ask_after_undo(1.5, stopped=True)),
+    "codex, after an undo": ("codex", ask_after_undo(2)),
+    "codex, after a quick undo": ("codex", ask_after_undo(0.05)),  # its old process still holds the chat
+    "gemini, after an undo": ("gemini", ask_after_undo(2)),
 }
 
 
@@ -227,8 +233,7 @@ def main():
     if not os.access(exe, os.X_OK):
         sys.exit(f"error: no executable at {exe}")
     asked = [a for a in AGENTS if a not in options.skip] + options.also
-    if "claude" in asked:
-        asked += UNDO
+    asked += [label for label, (agent, _) in UNDO.items() if agent in asked]
     for agent in options.skip:
         print(f"SKIP  {agent} was not asked")
     results = {a: "never asked" for a in asked}

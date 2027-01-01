@@ -76,7 +76,7 @@ CODEX_SAMPLE_WAIT_MS         :: 10_000
 CODEX_SERVER_MAX_ITEMS       :: 128
 CODEX_REVERT_MAX_PAGES       :: 64   // safety cap on thread/turns/list pagination during revert
 CODEX_WRITER_RETRY_MS        :: 150  // wait for a superseded app-server to drop its thread-store writer lock
-CODEX_WRITER_MAX_RETRIES     :: 12
+CODEX_WRITER_MAX_RETRIES     :: 40 // 6 s: giving up starts a new thread, without the conversation
 CODEX_SERVER_GOAL_WAIT_MS    :: 5000 // a turn ended with the goal active: the next one starts by then
 CODEX_SERVER_THOUGHT_LABEL   :: 72
 CODEX_CUA_SERVER             :: "diri_computer_use" // computer_use_codex_cli_flags

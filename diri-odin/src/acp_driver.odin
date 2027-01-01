@@ -457,6 +457,11 @@ acp_job_begin :: proc(d: ^Daemon, job: ^Daemon_Job, prompt, fresh_prompt, cwd: s
 		} else if th.acp_agent == agent {
 			r.load_sid = strings.clone(th.acp_sid)
 		}
+		if note := undone_note(th, r.load_sid, r.prompt); len(note) > 0 {
+			noted := strings.concatenate({note, r.prompt})
+			delete(r.prompt)
+			r.prompt = noted
+		}
 	}
 	if len(d.sock_path) > 0 {
 		r.mcp_exe = strings.clone(mcp_resolve_exe_path(""))
@@ -610,6 +615,16 @@ acp_step_begins :: proc(d: ^Daemon, job: ^Daemon_Job, says: string, new_tool: bo
 		job.live.fresh |= step // speaking by itself; the same step going on is still the last reply
 		live_on_output(d, job)
 	}
+}
+
+// The message went out to the agent, so taking it back leaves it in the session.
+acp_was_asked :: proc(job: ^Daemon_Job) -> bool {
+	if job.acp == nil do return false
+	#partial switch p in job.acp.phase {
+	case Acp_Prompt:  return true
+	case Acp_Closing: return p.prompt_id != 0
+	}
+	return false
 }
 
 // A session is open: set the model and mode it needs, then send the prompt.
@@ -1046,7 +1061,10 @@ acp_job_line :: proc(d: ^Daemon, job: ^Daemon_Job, line: string) {
 		case json.Integer: id = int(x)
 		case json.Float:   id = int(x)
 		}
-		if id >= 0 do acp_on_response(d, job, id, obj)
+		if id >= 0 {
+			acp_on_response(d, job, id, obj)
+			undone_said(d, job) // undo_send.odin
+		}
 		return
 	}
 	params, _ := acp_obj(obj, "params")

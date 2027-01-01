@@ -683,3 +683,62 @@ test_undo_send_worktree_is_used_again :: proc(t: ^testing.T) {
 		testing.expect_value(t, undo_worktree_take(&c, "/repo", "main"), "") // once
 	}
 }
+
+// Gemini, Grok and the other ACP agents can't go back in a session. It goes on, and when the agent
+// has the message that was taken back, the next one says so once.
+@(test)
+test_undo_send_keeps_the_sessions_of_acp_agents :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	Case :: struct {
+		model:    string,
+		provider: Agent_Provider,
+		before:   string, // the model of the reply that stays
+		asked:    bool,
+		kept:     bool,
+	}
+	for c in ([]Case{
+		{"gemini:default", .Gemini, "gemini:default", true, true},
+		{"gemini:default", .Gemini, "gemini:default", false, true},
+		{"grok:default", .Grok, "grok:default", true, true},
+		{"acp:opencode", .Acp, "acp:opencode/opencode/big-pickle", true, true},
+		{"gemini:default", .Gemini, "claude-opus-5-5", true, false}, // nothing of Gemini's to go on from
+	}) {
+		d: Daemon
+		th := undo_test_turn(&d)
+		defer undo_test_done(&d)
+		delete(th.messages[1].model_id)
+		th.messages[1].model_id = strings.clone(c.before)
+		for i in 2 ..= 3 {
+			delete(th.messages[i].model_id)
+			th.messages[i].model_id = strings.clone(c.model)
+		}
+		th.acp_agent = strings.clone("acp:opencode")
+		thread_set_provider_sid(th, c.provider, "sess-1")
+		job := &d.jobs[0]
+		job.provider, job.acp = c.provider, new(Acp_Run)
+		job.acp.phase = c.asked ? Acp_Phase(Acp_Prompt{id = 4}) : Acp_Phase(Acp_Init{id = 1})
+		testing.expect(t, daemon_undo_send(&d, "t-undo", "m-latest"))
+		testing.expectf(t, thread_provider_sid(th, c.provider) == (c.kept ? "sess-1" : ""), "%v", c)
+		told := c.kept && c.asked
+		testing.expectf(t, th.undone_sid == (told ? "sess-1" : ""), "%v %q", c, th.undone_sid)
+		testing.expectf(t, undone_note(th, "sess-1", "go on") == (told ? UNDONE_NOTE : ""), "%v", c)
+		testing.expect_value(t, undone_note(th, "sess-1", "/compact"), "") // a command starts its message
+		testing.expect_value(t, undone_note(th, "sess-2", "go on"), "")
+		if told do testing.expect_value(t, undone_note(th, "sess-1", "/Users/me/a.png what is this"), UNDONE_NOTE)
+	}
+}
+
+@(test)
+test_undo_send_note_is_given_once :: proc(t: ^testing.T) {
+	d: Daemon
+	store_state_init(&d.state)
+	defer store_state_destroy(&d.state)
+	append(&d.state.threads, Store_Thread{id = strings.clone("t"), undone_sid = strings.clone("sess-1")})
+	r := Acp_Run{session_id = "sess-1", prompt = UNDONE_NOTE + "go on", phase = Acp_Init{}}
+	job := Daemon_Job{thread_id = "t", acp = &r}
+	undone_said(&d, &job)
+	testing.expect_value(t, d.state.threads[0].undone_sid, "sess-1") // not sent yet
+	r.phase = Acp_Prompt{id = 4}
+	undone_said(&d, &job)
+	testing.expect_value(t, d.state.threads[0].undone_sid, "")
+}
