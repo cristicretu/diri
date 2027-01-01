@@ -1950,7 +1950,7 @@ cx_on_notification :: proc(d: ^Daemon, job: ^Daemon_Job, method: string, params:
 		// without a full window is left for the next probe.
 		tmp: Provider_Limits
 		if !limits_apply_codex_snapshot(&tmp, rl, diri_now_unix()) || tmp.count == 0 do return
-		daemon_broadcast_rate_limit_line(d, "codex", fmt.tprintf(`{{"type":"event_msg","payload":{{"type":"token_count","rate_limits":%s}}}}`, cx_marshal(rl)))
+		daemon_broadcast_rate_limit_line(d, "codex", fmt.tprintf(`{{"type":"event_msg","payload":{{"type":"token_count","rate_limits":%s}}}}`, cx_marshal(rl)), limit_job_account(&job.limit))
 	case "error":
 		if json_obj_bool(params, "willRetry", false) do return
 		if eo, ok := cx_obj(params, "error"); ok do cx_note_error(d, job, strings.trim_space(json_obj_str(eo, "message", "")), cx_error_is_limit(eo))

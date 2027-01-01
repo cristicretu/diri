@@ -251,7 +251,7 @@ resolve_gemini_creds :: proc(s: ^Accounts_Store, acc: ^Account, home: string) ->
 			mem.zero_slice(d)
 		}
 	}
-	d, sok := accounts_gemini_slot_token(s, acc)
+	d, _, sok := login_slot_read(s, acc)
 	return slot, d, sok
 }
 

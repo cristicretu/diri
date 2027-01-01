@@ -3,6 +3,7 @@ package diri
 import "core:encoding/json"
 import "core:fmt"
 import "core:os"
+import "core:path/filepath"
 import "core:strings"
 import "core:time"
 
@@ -12,9 +13,10 @@ import "core:time"
 // - Claude Code: each extra account owns a private credential store directory, passed to the CLI
 //   as CLAUDE_SECURESTORAGE_CONFIG_DIR (Claude names its Keychain item after that path). The
 //   default login needs no store. No token is ever copied.
-// - Codex: each account keeps its auth.json in a private slot; the active one is swapped into
-//   ~/.codex/auth.json (Codex reads it once per launch). Switching away first saves the live file
-//   back to its own slot when it still belongs to that account (Codex refreshes tokens in place).
+// - The others: each account keeps its login file in a private slot; the active one is swapped into
+//   the agent's own folder (read once per launch). Switching away first saves the live file back to
+//   its own slot when it still belongs to that account (agents renew their login in place).
+// How a chat runs on an account that isn't the active one: login_home.odin.
 // Odin starts a fresh CLI process per chat turn, so switching the active account moves every open
 // session on its next turn; paused sessions of that agent continue at once.
 //
@@ -53,6 +55,7 @@ Accounts_Store :: struct {
 	rotate:       bool,
 	loaded:       bool,
 	next_seq:     int,
+	swaps:        [Agent_Provider]int, // how often the live login file was swapped since this process started
 	home:         string, // tests: a scratch HOME ("" = $HOME)
 	diri1_done:   [dynamic]string, // Diri 1.0 profiles already brought over (never again, even if removed)
 }
@@ -99,7 +102,6 @@ acc_mkdirs :: proc(path: string) {
 	}
 }
 
-@(private = "file")
 acc_read_regular :: proc(path: string, max_bytes := 1 << 20) -> ([]u8, bool) {
 	fi, err := os.lstat(path, context.temp_allocator)
 	if err != nil do return nil, false
@@ -109,7 +111,6 @@ acc_read_regular :: proc(path: string, max_bytes := 1 << 20) -> ([]u8, bool) {
 	return data, true
 }
 
-@(private = "file")
 acc_write_private :: proc(path: string, data: []u8) -> bool {
 	if fi, err := os.lstat(path, context.temp_allocator); err == nil && fi.type == .Symlink do return false
 	return diri_atomic_write_file(strings.clone_to_cstring(path, context.temp_allocator), raw_data(data), i32(len(data))) == 0
@@ -208,20 +209,6 @@ gemini_token_path :: proc(home: string) -> string {
 	return time.diff(fl.modification_time, fu.modification_time) >= 0 ? unified : legacy
 }
 
-// Reads a Gemini account slot's token file, promoting one written by `env HOME=<slot> agy login`.
-accounts_gemini_slot_token :: proc(s: ^Accounts_Store, a: ^Account) -> ([]u8, bool) {
-	dir := accounts_slot_dir(s, a)
-	direct := fmt.tprintf("%s/antigravity-oauth-token", dir)
-	if data, ok := acc_read_regular(direct); ok do return data, true
-	if data, ok := acc_read_regular(gemini_token_path(dir)); ok {
-		own := accounts_own_slot_dir(s, a)
-		acc_mkdirs(own)
-		_ = acc_write_private(fmt.tprintf("%s/antigravity-oauth-token", own), data)
-		return data, true
-	}
-	return nil, false
-}
-
 // Grok Build auth.json (~/.grok/auth.json or ~/.cursor/sdk/auth.json):
 // extracts stable account identity and email without ever exposing secrets.
 accounts_grok_identity :: proc(data: []u8) -> (ident, email: string) {
@@ -286,39 +273,14 @@ accounts_refresh :: proc(s: ^Accounts_Store) -> (changed: bool) {
 				replace_str(&a.ident, ident)
 				changed = true
 			}
-		case .Codex:
-			if data, ok := acc_read_regular(fmt.tprintf("%s/auth.json", accounts_slot_dir(s, &a))); ok {
-				id, em := accounts_codex_identity(data)
-				has = true
-				email = em
+		case .Codex, .Gemini, .Grok:
+			if data, _, ok := login_slot_read(s, &a); ok {
+				id: string
+				id, email = login_identity(a.provider, data)
+				has = a.provider != .Grok || len(id) > 0 || len(email) > 0 // an emptied one is signed out
 				if len(id) > 0 && id != a.ident {
-					delete(a.ident)
-					a.ident = strings.clone(id)
+					replace_str(&a.ident, id)
 					changed = true
-				}
-			}
-		case .Gemini:
-			if data, ok := accounts_gemini_slot_token(s, &a); ok {
-				em := accounts_gemini_email(data)
-				has = true
-				email = em
-				if len(em) > 0 && em != a.ident {
-					delete(a.ident)
-					a.ident = strings.clone(em)
-					changed = true
-				}
-			}
-		case .Grok:
-			if data, ok := acc_read_regular(fmt.tprintf("%s/auth.json", accounts_slot_dir(s, &a))); ok {
-				id, em := accounts_grok_identity(data)
-				if len(id) > 0 || len(em) > 0 {
-					has = true
-					email = em
-					if len(id) > 0 && id != a.ident {
-						delete(a.ident)
-						a.ident = strings.clone(id)
-						changed = true
-					}
 				}
 			}
 		}
@@ -583,53 +545,19 @@ accounts_signin_text :: proc(p: Agent_Provider, dir: string, shell := SIGNIN_SHE
 // A new account waiting for its sign-in. The first one also records the login in use now, so
 // there are two to choose from. Returns the account and the command its sign-in tab runs.
 accounts_add :: proc(s: ^Accounts_Store, p: Agent_Provider) -> (id: string, cmd: string, ok: bool) {
-	if p == .Acp do return
+	if !login_has_accounts(p) do return
 	home := accounts_home(s)
 	if accounts_count(s, p) == 0 {
-		#partial switch p {
-		case .Claude:
+		if p == .Claude {
 			cur := acc_new(s, .Claude, "Default login", true)
 			replace_str(&s.active[.Claude], cur.id)
-		case .Codex:
-			// Keep the login Codex uses now in a slot of its own.
-			if data, rok := acc_read_regular(fmt.tprintf("%s/.codex/auth.json", home)); rok {
-				cur := acc_new(s, .Codex, "Codex account")
-				dir := accounts_slot_dir(s, cur)
-				acc_mkdirs(dir)
-				if acc_write_private(fmt.tprintf("%s/auth.json", dir), data) {
-					replace_str(&s.active[.Codex], cur.id)
-				}
-			}
-		case .Gemini:
-			// Keep the login agy uses now in a slot of its own.
-			if data, rok := acc_read_regular(gemini_token_path(home)); rok {
-				cur := acc_new(s, .Gemini, "Gemini account")
-				dir := accounts_slot_dir(s, cur)
-				acc_mkdirs(dir)
-				if acc_write_private(fmt.tprintf("%s/antigravity-oauth-token", dir), data) {
-					replace_str(&s.active[.Gemini], cur.id)
-				}
-			}
-		case .Grok:
-			// Keep the login Grok Build uses now in a slot of its own.
-			if data, rok := acc_read_regular(fmt.tprintf("%s/.grok/auth.json", home)); rok {
-				cur := acc_new(s, .Grok, "Grok Build account")
-				dir := accounts_slot_dir(s, cur)
-				acc_mkdirs(dir)
-				if acc_write_private(fmt.tprintf("%s/auth.json", dir), data) {
-					replace_str(&s.active[.Grok], cur.id)
-				}
-			}
+		} else if data, rok := acc_read_regular(login_live_path(home, p)); rok {
+			// Keep the login it uses now in a slot of its own.
+			cur := acc_new(s, p, fmt.tprintf("%s account", LOGIN_RULES[p].name))
+			if login_slot_write(s, cur, data) do replace_str(&s.active[p], cur.id)
 		}
 	}
-	n := accounts_count(s, p) + 1
-	label: string
-	#partial switch p {
-	case .Claude: label = fmt.tprintf("Claude account %d", n)
-	case .Codex:  label = fmt.tprintf("Codex account %d", n)
-	case .Gemini: label = fmt.tprintf("Gemini account %d", n)
-	case .Grok:   label = fmt.tprintf("Grok Build account %d", n)
-	}
+	label := fmt.tprintf("%s account %d", LOGIN_RULES[p].name, accounts_count(s, p) + 1)
 	a := acc_new(s, p, label)
 	dir := accounts_slot_dir(s, a)
 	acc_mkdirs(dir)
@@ -682,72 +610,24 @@ accounts_remove :: proc(s: ^Accounts_Store, id: string) -> bool {
 accounts_activate :: proc(s: ^Accounts_Store, to: ^Account) -> bool {
 	if to == nil || !to.has_login do return false
 	p := to.provider
-	if p == .Codex {
-		home := accounts_home(s)
-		live := fmt.tprintf("%s/.codex/auth.json", home)
+	if p != .Claude {
+		live := login_live_path(accounts_home(s), p)
 		cur_data, have_cur := acc_read_regular(live)
-		if from := accounts_find(s, s.active[.Codex]); from != nil && from.id != to.id && have_cur {
-			// Keep tokens Codex refreshed while it was in use, if the file is still that account's.
-			id, _ := accounts_codex_identity(cur_data)
-			if len(from.ident) == 0 || id == from.ident {
-				// Into Odin's own slot: a store read in place (Diri 1.0's) is never written. From here
-				// on the account uses its own slot, which holds the newer tokens.
-				dir := accounts_own_slot_dir(s, from)
-				acc_mkdirs(dir)
-				if acc_write_private(fmt.tprintf("%s/auth.json", dir), cur_data) do replace_str(&from.store, "")
-			}
+		if from := accounts_find(s, s.active[p]); from != nil && from.id != to.id && have_cur {
+			// Keep what the agent renewed while it was in use, if the file is still that account's.
+			id, _ := login_identity(p, cur_data)
+			if len(from.ident) == 0 || id == from.ident do _ = login_slot_write(s, from, cur_data)
 		}
-		src, ok := acc_read_regular(fmt.tprintf("%s/auth.json", accounts_slot_dir(s, to)))
+		src, _, ok := login_slot_read(s, to)
 		if !ok do return false
-		acc_mkdirs(fmt.tprintf("%s/.codex", home))
+		acc_mkdirs(filepath.dir(live))
 		if have_cur {
-			bdir := fmt.tprintf("%s/logins/codex", s.dir)
+			bdir := fmt.tprintf("%s/logins/%s", s.dir, provider_name(p))
 			acc_mkdirs(bdir)
-			_ = acc_write_private(fmt.tprintf("%s/previous-auth.json", bdir), cur_data)
+			_ = acc_write_private(fmt.tprintf("%s/previous-%s", bdir, p == .Gemini ? "token" : "auth.json"), cur_data)
 		}
 		if !acc_write_private(live, src) do return false
-	} else if p == .Grok {
-		home := accounts_home(s)
-		live := fmt.tprintf("%s/.grok/auth.json", home)
-		cur_data, have_cur := acc_read_regular(live)
-		if from := accounts_find(s, s.active[.Grok]); from != nil && from.id != to.id && have_cur {
-			id, _ := accounts_grok_identity(cur_data)
-			if len(from.ident) == 0 || id == from.ident {
-				dir := accounts_own_slot_dir(s, from)
-				acc_mkdirs(dir)
-				_ = acc_write_private(fmt.tprintf("%s/auth.json", dir), cur_data)
-			}
-		}
-		src, ok := acc_read_regular(fmt.tprintf("%s/auth.json", accounts_slot_dir(s, to)))
-		if !ok do return false
-		acc_mkdirs(fmt.tprintf("%s/.grok", home))
-		if have_cur {
-			bdir := fmt.tprintf("%s/logins/grok", s.dir)
-			acc_mkdirs(bdir)
-			_ = acc_write_private(fmt.tprintf("%s/previous-auth.json", bdir), cur_data)
-		}
-		if !acc_write_private(live, src) do return false
-	} else if p == .Gemini {
-		home := accounts_home(s)
-		live := gemini_token_path(home)
-		cur_data, have_cur := acc_read_regular(live)
-		if from := accounts_find(s, s.active[.Gemini]); from != nil && from.id != to.id && have_cur {
-			em := accounts_gemini_email(cur_data)
-			if len(from.ident) == 0 || em == from.ident {
-				dir := accounts_own_slot_dir(s, from)
-				acc_mkdirs(dir)
-				_ = acc_write_private(fmt.tprintf("%s/antigravity-oauth-token", dir), cur_data)
-			}
-		}
-		src, ok := accounts_gemini_slot_token(s, to)
-		if !ok do return false
-		acc_mkdirs(fmt.tprintf("%s/.gemini/antigravity-cli", home))
-		if have_cur {
-			bdir := fmt.tprintf("%s/logins/gemini", s.dir)
-			acc_mkdirs(bdir)
-			_ = acc_write_private(fmt.tprintf("%s/previous-token", bdir), cur_data)
-		}
-		if !acc_write_private(live, src) do return false
+		s.swaps[p] += 1
 	}
 	replace_str(&s.active[p], to.id)
 	_ = accounts_save(s)
@@ -834,28 +714,30 @@ accounts_next_free :: proc(s: ^Accounts_Store, p: Agent_Provider, after: string,
 }
 
 // Diri opened from a terminal inside a Diri chat gets that chat's login in its environment, and every
-// chat meant for the Mac's own login would run on it. One the person set to a folder of their own stays.
+// chat meant for the computer's own login would run on it. One the person set to a folder of their own stays.
 accounts_drop_inherited_login :: proc() {
-	key :: "CLAUDE_SECURESTORAGE_CONFIG_DIR"
-	if accounts_login_is_ours(os.get_env(key, context.temp_allocator)) do _ = os.unset_env(key)
+	for r in LOGIN_RULES {
+		if len(r.env) == 0 || !accounts_login_is_ours(os.get_env(r.env, context.temp_allocator)) do continue
+		_ = os.unset_env(r.env)
+		if len(r.with[0]) > 0 do _ = os.unset_env(r.with[0])
+	}
 }
 
 // Odin's own folders, and Diri 1.0's (diri1_accounts.odin).
 accounts_login_is_ours :: proc(path: string) -> bool {
 	p, _ := strings.replace_all(path, "\\", "/", context.temp_allocator)
-	return strings.contains(p, "/logins/claude/") || strings.contains(p, "/claude-logins/")
+	for q in Agent_Provider do if login_has_accounts(q) && strings.contains(p, fmt.tprintf("/logins/%s/", provider_name(q))) do return true
+	return strings.contains(p, "/claude-logins/")
 }
 
-// Which account a new turn of `p` uses; for Claude, points the CLI at that account's store.
+// Points a turn of `p` at the login of the account it uses (login_home.odin).
 // `space` is the chat's (daemon_thread_space), "" = in none.
 // Returns the account id ("" = the agent's own login, no accounts set up).
 accounts_apply_argv :: proc(s: ^Accounts_Store, p: Agent_Provider, argv: ^[dynamic]cstring, space: string) -> string {
 	a := accounts_for_space(s, p, space, diri_now_unix()).use
 	if a == nil do return ""
-	if p == .Claude && !a.builtin {
-		env := fmt.tprintf("CLAUDE_SECURESTORAGE_CONFIG_DIR=%s", accounts_slot_dir(s, a))
-		inject_at(argv, 0, cstring("/usr/bin/env"), strings.clone_to_cstring(env, context.temp_allocator))
-	}
+	run, _ := login_run(s, a)
+	login_run_argv(argv, run)
 	return a.id
 }
 

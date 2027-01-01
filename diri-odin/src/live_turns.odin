@@ -226,12 +226,16 @@ live_same_agent :: proc(way: Steer_Way, from, to: Model_Spec, main_busy: bool) -
 	return false
 }
 
-live_takes_input :: proc(th: ^Store_Thread, job: ^Daemon_Job, spec: Model_Spec, cwd: string) -> bool {
+live_takes_input :: proc(d: ^Daemon, th: ^Store_Thread, job: ^Daemon_Job, spec: Model_Spec, cwd: string) -> bool {
 	l := &job.live
 	if l.way == .None || !l.ready || job.stdin_fd <= 0 || job.exited || job.drain_only || job.stopped_by_user || job.limit.hit do return false
 	if len(cwd) > 0 && len(th.cwd) > 0 && cwd != th.cwd do return false
 	launch_spec := model_resolve_for_launch(spec)
 	if job.extra_args != agent_defaults_effective_extra_key(launch_spec.provider, th.extra_args) do return false
+	if was := limit_job_account(&job.limit); len(was) > 0 && len(job.remote_host) == 0 && !live_main_busy(job) && !live_may_lose(th, job) {
+		// The chat is on another account since, or its login is in another place: a new process.
+		if job.limit.swaps != g_accounts.swaps[job.provider] || was != prewarm_account(job.provider, daemon_thread_space(d, th)) do return false
+	}
 	from := model_spec_by_id(job.model_id)
 	from.effort = l.effort
 	if !live_same_agent(l.way, from, launch_spec, live_main_busy(job)) do return false
@@ -250,7 +254,7 @@ live_choose :: proc(d: ^Daemon, th: ^Store_Thread, spec: Model_Spec, cwd: string
 	if ji < 0 || !live_main_busy(&d.jobs[ji]) do if t3_has_it(d, th) do return .Queue // t3_import.odin: another app's agent is on this session
 	if ji < 0 do return send_choose(false, th.running, steer, false, false)
 	job := &d.jobs[ji]
-	return send_choose(true, live_main_busy(job), steer, live_takes_input(th, job, spec, cwd), live_may_lose(th, job))
+	return send_choose(true, live_main_busy(job), steer, live_takes_input(d, th, job, spec, cwd), live_may_lose(th, job))
 }
 
 // What the apps see besides `running` (the main agent is in a turn). Derived, never stored.
@@ -268,7 +272,7 @@ live_sync_thread :: proc(d: ^Daemon, th: ^Store_Thread) {
 	th.live_pid = job.pid > 0 ? job.pid : 0
 	spec := model_spec_by_id(job.model_id)
 	spec.effort = job.live.effort
-	th.live_ok = live_takes_input(th, job, spec, "")
+	th.live_ok = live_takes_input(d, th, job, spec, "")
 	if live_main_busy(job) {
 		th.steer_ok = live_choose(d, th, spec, "", true) != .Queue
 	} else {
@@ -757,7 +761,7 @@ live_settle :: proc(d: ^Daemon, job: ^Daemon_Job, next_is_new: bool) {
 	th.running = false
 	th.updated_at = diri_now_unix()
 	th.last_provider = job.provider
-	if job.codex == nil && job.acp == nil do daemon_usage_on_job_finish(d, th, job.provider)
+	if job.codex == nil && job.acp == nil do daemon_usage_on_job_finish(d, th, job.provider, limit_job_account(&job.limit))
 	journal_daemon_turn_end(d, th, job)
 	turn_resume_on_finish(d, th.id, true)
 	// The reply is finished even though the process goes on: its parent gets it now, not when the
@@ -856,7 +860,7 @@ live_tick :: proc(d: ^Daemon, job: ^Daemon_Job) {
 		th := &d.state.threads[tidx]
 		spec := model_spec_by_id(job.model_id)
 		spec.effort = l.effort
-		if ok := live_takes_input(th, job, spec, "") || !live_may_lose(th, job); ok != l.steer_was {
+		if ok := live_takes_input(d, th, job, spec, "") || !live_may_lose(th, job); ok != l.steer_was {
 			l.steer_was = ok
 			daemon_state_soon(d)
 		}

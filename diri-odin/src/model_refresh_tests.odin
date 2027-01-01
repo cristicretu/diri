@@ -138,13 +138,13 @@ test_models_follow_the_chats_account :: proc(t: ^testing.T) {
 	defer models_bank_publish(prev)
 	A, B := Model_Look{account = 1, cli = 2}, Model_Look{account = 5, cli = 2}
 	now := i64(1_000_000)
-	models_follow("a", now)
+	models_follow(.Claude, "a", now)
 	b := models_bank_answered(new(Model_Bank, al), .Codex, {account = 9, cli = 9}, .Ok, mr_entries(.Codex, "gpt", 2), true, now, al)
 	a := models_bank_answered(b, .Claude, A, .Ok, mr_entries(.Claude, "max", 3), true, now, al)
 	models_bank_publish(a)
 
 	// Never asked before: what was there stays until its own list is, and isn't taken for its own.
-	models_follow("b", now)
+	models_follow(.Claude, "b", now)
 	testing.expect_value(t, models_bank(), a)
 	stand := models_bank_switched(a, .Claude, B.account, nil, al)
 	testing.expect_value(t, stand.status[.Claude], Model_Provider_Status.Ok)
@@ -164,25 +164,35 @@ test_models_follow_the_chats_account :: proc(t: ^testing.T) {
 	models_bank_publish(own)
 
 	// Back and forth: right away, and from the second time on not a new bank each time.
-	models_follow("a", now)
+	models_follow(.Claude, "a", now)
 	back := models_bank()
 	testing.expect(t, back.src[.Claude].account == 1 && mr_listed(back, .Claude) == 3 && mr_listed(back, .Codex) == 2)
-	models_follow("b", now)
+	models_follow(.Claude, "b", now)
 	testing.expect_value(t, models_bank(), own)
-	models_follow("a", now)
+	models_follow(.Claude, "a", now)
 	testing.expect_value(t, models_bank(), back)
 
 	// A newer Codex list is not undone by going back.
 	models_bank_publish(models_bank_answered(back, .Codex, {account = 9, cli = 9}, .Ok, mr_entries(.Codex, "gpt", 4), true, now + 9, al))
-	models_follow("b", now)
+	models_follow(.Claude, "b", now)
 	testing.expect(t, mr_listed(models_bank(), .Codex) == 4 && mr_listed(models_bank(), .Claude) == 2)
 
 	// A stand-in is not remembered as the account's.
-	models_follow("c", now)
+	models_follow(.Claude, "c", now)
 	models_bank_publish(models_bank_switched(models_bank(), .Claude, 7, nil, al))
-	models_follow("b", now)
-	models_follow("c", now)
+	models_follow(.Claude, "b", now)
+	models_follow(.Claude, "c", now)
 	testing.expect_value(t, models_bank().src[.Claude].account, u64(5)) // b's, until c is looked at again
+
+	// Codex follows by itself: its list changes and Claude's doesn't.
+	models_follow(.Claude, "b", now)
+	models_follow(.Codex, "x", now)
+	models_bank_publish(models_bank_answered(models_bank(), .Codex, {account = 20, cli = 9}, .Ok, mr_entries(.Codex, "gpt", 3), true, now, al))
+	models_follow(.Codex, "", now)
+	testing.expect(t, mr_listed(models_bank(), .Codex) == 4 && mr_listed(models_bank(), .Claude) == 2)
+	models_follow(.Codex, "x", now)
+	testing.expect(t, mr_listed(models_bank(), .Codex) == 3 && mr_listed(models_bank(), .Claude) == 2)
+	models_follow(.Codex, "", now)
 }
 
 @(test)
@@ -278,11 +288,14 @@ when ODIN_OS != .Windows {
 		exec(claude, "#!/bin/sh\nexit 1\n")
 		st, _, _ = ask(.Claude)
 		testing.expect_value(t, st, Model_Provider_Status.Failed)
-		exec(claude, fmt.tprintf("#!/bin/sh\nread -r _\n[ \"$CLAUDE_SECURESTORAGE_CONFIG_DIR\" = /slot/b ] || exit 3\ncat <<'EOF'\n%sEOF\n", MODEL_FIXTURE_CLAUDE_INIT))
+		exec(claude, fmt.tprintf("#!/bin/sh\nread -r _\ncase \"$CLAUDE_SECURESTORAGE_CONFIG_DIR\" in */logins/claude/claude-2) ;; *) exit 3;; esac\ncat <<'EOF'\n%sEOF\n", MODEL_FIXTURE_CLAUDE_INIT))
 		st, _, _ = ask(.Claude)
 		testing.expect_value(t, st, Model_Provider_Status.Failed)
-		st, _, _ = ask(.Claude, {store = "CLAUDE_SECURESTORAGE_CONFIG_DIR=/slot/b"})
+		file(data, "accounts.json", `{"active":{"claude":"claude-default"},"accounts":[{"id":"claude-default","agent":"claude","name":"a","builtin":true},{"id":"claude-2","agent":"claude","name":"b"}]}`)
+		st, _, _ = ask(.Claude, {id = "claude-2"})
 		testing.expect_value(t, st, Model_Provider_Status.Ok)
+		st, _, _ = ask(.Claude, {id = "claude-9"}) // gone: never asked as someone else
+		testing.expect_value(t, st, Model_Provider_Status.Failed)
 
 		exec(agy, "#!/bin/sh\necho 'Error: Please sign in to view available models.' >&2\nexit 1\n")
 		st, _, _ = ask(.Gemini)
@@ -331,7 +344,7 @@ when ODIN_OS != .Windows {
 		testing.expect_value(t, st, Model_Provider_Status.Signed_Out)
 
 		// A login changes the account, and nothing else does.
-		key :: proc(p: Agent_Provider) -> u64 {k, _ := models_account_key(p); return k}
+		key :: proc(p: Agent_Provider) -> u64 {return models_account_key(p)}
 		none := key(.Claude)
 		file(home, ".claude.json", `{"numStartups":1,"oauthAccount":{"accountUuid":"u1","emailAddress":"a@example.com"}}`)
 		first := key(.Claude)
@@ -341,13 +354,13 @@ when ODIN_OS != .Windows {
 		testing.expect(t, key(.Claude) != first)
 		lists := fmt.tprintf("%s/model-lists", data)
 		file(data, "accounts.json", `{"active":{"claude":"claude-2"},"accounts":[{"id":"claude-2","agent":"claude","name":"c"}]}`)
-		slot_key, store := models_account_key(.Claude)
-		testing.expect(t, slot_key != first && strings.has_suffix(store, "/logins/claude/claude-2"))
+		slot_key := models_account_key(.Claude)
+		testing.expect(t, slot_key != first)
 		// The chat's own account goes before the one in use for everything; one that is gone doesn't.
 		file(data, "accounts.json", `{"active":{"claude":"claude-2"},"accounts":[{"id":"claude-2","agent":"claude","name":"c"},{"id":"claude-3","agent":"claude","name":"d"}]}`)
-		third, store3 := models_account_key(.Claude, "claude-3")
-		testing.expect(t, third != slot_key && strings.has_suffix(store3, "/logins/claude/claude-3"))
-		gone, _ := models_account_key(.Claude, "claude-9")
+		third := models_account_key(.Claude, "claude-3")
+		testing.expect(t, third != slot_key)
+		gone := models_account_key(.Claude, "claude-9")
 		testing.expect_value(t, gone, slot_key)
 		codex_out := key(.Codex)
 		file(home, ".codex/auth.json", `{"tokens":{"account_id":"acct-1","access_token":"one"}}`)
