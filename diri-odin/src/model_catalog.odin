@@ -703,6 +703,10 @@ models_cache_decode :: proc(text: string, allocator := context.allocator) -> (b:
 				provider = p, listed = json_obj_bool(m, "listed", false), more = json_obj_bool(m, "more", false),
 			}
 			e.listed |= e.more
+			if p == .Grok && !grok_model_id_ok(e.id) { // 2.0.x listed the CLI's sentences as models: ask again
+				src[p].cli = 0
+				continue
+			}
 			if lv, has_l := m["efforts"]; has_l {
 				if la, is_la := lv.(json.Array); is_la {
 					for l in la {

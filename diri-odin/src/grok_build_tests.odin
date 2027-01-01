@@ -263,7 +263,7 @@ test_grok_acp_permissions_and_remote_stream :: proc(t: ^testing.T) {
 	testing.expect(t, ok_i && ev_init.session_id == "g-sess-42")
 
 	ev_th, ok_th := parse_one(`{"type":"thinking","subtype":"delta","text":"Checking tests"}`)
-	testing.expect(t, ok_th && len(ev_th.thinking_text) > 0)
+	testing.expect(t, ok_th && ev_th.thinking_delta == "Checking tests")
 
 	ev_txt, ok_t := parse_one(`{"type":"assistant","message":{"content":[{"type":"text","text":"All set."}]}}`)
 	testing.expect(t, ok_t && ev_txt.text_delta == "All set.")

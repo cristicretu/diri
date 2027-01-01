@@ -862,6 +862,100 @@ def t_settings(env):
     return "port taken over in %.1f s" % took
 
 
+
+def t_address(env):
+    """A custom address: what the link says, where the gateway listens, and who gets in."""
+    def client():
+        c = H.Client(env.sock)
+        c.send({"op": "hello", "app": True})
+        return c
+
+    def op(c, **kw):
+        c.pump(0.05)
+        del c.events[:]
+        c.send(kw)
+        c.wait(lambda: any(e.get("ev") == "phone_state" for e in c.events), what=kw["op"])
+        return [e for e in c.events if e.get("ev") == "phone_state"][-1]
+    env.up()
+    c = client()
+    assert op(c, op="phone_state")["address"] == ""
+    assert op(c, op="phone_set", address="127.0.0.1:7380")["address"] == ""  # an iPhone can't use it
+    ev = env.phone.stream("/api/events")
+    until(lambda: ev.of("ready"), what="events")
+    assert op(c, op="phone_set", address="100.64.0.1")["address"] == "100.64.0.1:7380"
+    until(lambda: ev.closed, 5, "the old socket's stream ending")
+    until(lambda: op(c, op="phone_state")["state"] == "on", what="listening again")
+    assert op(c, op="phone_state")["link"] == "http://100.64.0.1:7380/?token=" + env.token
+    st = op(c, op="phone_set", address="https://mac.example")  # only the words of the link change
+    assert st["state"] == "on" and st["link"] == "https://mac.example/?token=" + env.token
+    st = op(c, op="phone_set", tailnet=True)  # callers can't be told apart: still the shared code
+    assert not st["tailnet"] and st["link"].endswith(env.token)
+    env.phone.rows()
+    op(c, op="phone_set", tailnet=False)
+    until(lambda: op(c, op="phone_set", address="")["link"] == "http://127.0.0.1:%d/?token=%s" % (env.port, env.token), what="the way back")
+    # From one-by-one pairing it takes a new code. When that can't be written nothing changes: the old one may be a removed iPhone's.
+    assert op(c, op="phone_set", tailnet=True)["tailnet"]
+    os.chmod(env.sup, 0o500)
+    try:
+        st = op(c, op="phone_set", address="100.64.0.1")
+    finally:
+        os.chmod(env.sup, 0o700)
+    assert st.get("address_failed") and st["address"] == "" and st["tailnet"] and env.token not in st["link"], st
+    st = op(c, op="phone_set", address="100.64.0.1")
+    assert "address_failed" not in st and st["address"] == "100.64.0.1:7380" and not st["tailnet"]
+    until(lambda: op(c, op="phone_state")["state"] == "on", what="listening with the new code")
+    new = op(c, op="phone_state")["link"].split("token=")[1]
+    assert new != env.token and env.phone.raw("GET", "/api/sessions")[0] == 401
+    env.token = env.phone.token = new
+    env.phone.rows()
+    op(c, op="phone_set", tailnet=False)
+    c.close()
+    env.proc.terminate(); env.proc.wait(10)
+
+    # As on a person's Mac: the real port, no test switch. The address is kept, so Tailscale's is never looked at.
+    probe = socket.socket()
+    probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    try:
+        probe.bind(("127.0.0.1", 7380)); probe.listen(1)
+    except OSError:
+        return "127.0.0.1:7380 is in use here: the real port was not tried"
+    finally:
+        probe.close()
+    del env.env["DIRI_PHONE_LOOPBACK"]
+    env.phone.port = 7380
+    env.up()
+    heard = subprocess.run(["lsof", "-nP", "-a", "-p", str(env.proc.pid), "-iTCP", "-sTCP:LISTEN", "-Fn"], capture_output=True, text=True).stdout
+    assert [l[1:] for l in heard.splitlines() if l.endswith(":7380")] == ["127.0.0.1:7380"], heard
+    vpn = socket.socket(); vpn.bind(("127.0.0.1", 0)); vpn.listen(8)  # the VPN app, carrying the iPhone's connections
+
+    def pump(a, b):
+        try:
+            while d := a.recv(65536): b.sendall(d)
+        except OSError: pass
+        for s in (a, b):
+            try: s.shutdown(socket.SHUT_RDWR)
+            except OSError: pass
+
+    def carry():
+        while True:
+            a, _ = vpn.accept()
+            b = socket.create_connection(("127.0.0.1", 7380))
+            for x, y in ((a, b), (b, a)): threading.Thread(target=pump, args=(x, y), daemon=True).start()
+    threading.Thread(target=carry, daemon=True).start()
+    far = Phone(vpn.getsockname()[1], env.token)
+    far.rows()
+    ev = far.stream("/api/events")
+    until(lambda: ev.of("ready"), what="events through the VPN")
+    for bad in ("", "wrong", env.token[:-1]):
+        assert Phone(far.port, bad).raw("GET", "/api/sessions")[0] == 401
+    c = client()
+    op(c, op="phone_rotate")
+    until(lambda: ev.closed, 5, "the disconnected iPhone's stream ending")
+    assert far.raw("GET", "/api/sessions")[0] == 401
+    c.close()
+    return "listens on 127.0.0.1:7380 only"
+
+
 FAKE_SSH = r'''#!/bin/sh
 # No network: drops ssh's options and runs the command here, with a HOME of its own.
 while [ $# -gt 0 ]; do
@@ -1618,7 +1712,7 @@ def t_comments(env):
     until(lambda: "^[[200~Review comments" in text() and "Why three?" in text(), what="the paste")
 
 
-TESTS = [t_auth, t_missing, t_terminal, t_chat, t_asks, t_places, t_note, t_newnote, t_icons, t_folders, t_staleicon, t_model, t_handoff, t_hostile, t_slow, t_settings, t_mac, t_d1, t_host, t_nohelper, t_idle, t_preview, t_ship, t_schedules, t_newproject, t_accounts, t_login, t_mentions, t_comments, t_side, t_branch]
+TESTS = [t_auth, t_missing, t_terminal, t_chat, t_asks, t_places, t_note, t_newnote, t_icons, t_folders, t_staleicon, t_model, t_handoff, t_hostile, t_slow, t_settings, t_address, t_mac, t_d1, t_host, t_nohelper, t_idle, t_preview, t_ship, t_schedules, t_newproject, t_accounts, t_login, t_mentions, t_comments, t_side, t_branch]
 
 
 def serve(env):

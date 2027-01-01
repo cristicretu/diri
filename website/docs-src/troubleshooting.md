@@ -53,7 +53,8 @@ Check the permission mode next to the message box. **Full access** runs everythi
 | --- | --- |
 | **Tailscale isn't connected on this Mac** | Open Tailscale on the Mac and sign in. |
 | **Diri 1.0 is still answering your iPhone** | Quit Diri 1.0. The new one takes over. |
-| **Couldn't reach your Mac** | Wake the Mac, open Diri, and check that Tailscale is connected on both. |
+| **Couldn't reach your Mac** | Wake the Mac, open Diri, and check that Tailscale, or the VPN you use instead, is connected on both. With a custom address, also check that it leads to `127.0.0.1:7380` on the Mac. |
+| **Another app on this Mac is using port 7380** | Quit that app, or turn off **Custom address** to use Tailscale. |
 | **That code no longer works** | Scan the code that **Phone access** shows on the Mac now. |
 | **This iPhone uses another Tailscale account** | Sign in to Tailscale with the same account as on the Mac. |
 | **Diri on your Mac and on this iPhone don't match** | Update both, then scan the code again. |

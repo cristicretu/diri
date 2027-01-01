@@ -8,7 +8,7 @@ lead: The iPhone app shows the sessions on your Mac and lets you answer, start a
 
 The app is in public beta. Install it through [TestFlight](https://testflight.apple.com/join/82BeaW5c). It needs iOS 17 or newer and also runs on iPad.
 
-Your iPhone reaches your Mac through [Tailscale](https://tailscale.com/download), a private network between your own devices. Install it on both and sign in with the same account. Being on the same Wi-Fi is not enough without it.
+Your iPhone reaches your Mac through [Tailscale](https://tailscale.com/download), a private network between your own devices. Install it on both and sign in with the same account. Being on the same Wi-Fi is not enough without it. If you use another VPN app, see [Connect without the Tailscale app](#connect-without-the-tailscale-app).
 
 ## Connect your Mac
 
@@ -21,6 +21,25 @@ If you can't scan, click **Copy link** on the Mac, get the link to your iPhone, 
 > Treat the code like a password. Anyone who has it and is on your Tailscale network can control your sessions.
 
 To give each phone its own code, turn on **Pair each iPhone on its own**. Each code then works once and runs out after 10 minutes. iPhones you already use have to scan again.
+
+## Connect without the Tailscale app
+
+If another app already connects your iPhone and Mac, such as [Surge with its built-in Tailscale support](https://manual.nssurge.com/policies/tailscale.html), you don't need the Tailscale app.
+
+1. In that app, make connections to port 7380 arrive at `127.0.0.1:7380` on your Mac. Surge can forward connections from your Tailscale network there.
+2. In **Phone access**, turn on **Custom address**. Enter the address your iPhone uses for the Mac, such as `100.64.0.1:7380`, and click **Save**.
+3. Scan the code with your iPhone.
+
+Without a port, Diri uses 7380. If the address has HTTPS, start it with `https://`; the port is then 443 unless you add one.
+
+> [!WARNING]
+> Use an address only your own devices can reach. Diri doesn't encrypt the connection itself: your VPN or HTTPS has to.
+
+Diri then can't tell your iPhones apart, so **Pair each iPhone on its own** isn't available and they all use the same code. **Disconnect all iPhones** still works.
+
+If your iPhone reaches the Mac at another address than the one in the code, tap **Enter address** on the iPhone. Type the address, then paste the link from **Copy link** on the Mac.
+
+## More than one Mac
 
 You can connect more than one Mac. Tap the gear in the sidebar, then **Connect a Mac…**.
 

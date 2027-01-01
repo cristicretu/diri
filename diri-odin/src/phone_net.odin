@@ -22,6 +22,10 @@ import "core:time"
 // needs the daemon's threads or a terminal runs a short procedure there (phone_on_main,
 // phone_on_term) and copies what it needs.
 //
+// A custom address is for a phone that gets here another way: a VPN app or a proxy that carries
+// connections to this Mac's loopback. The gateway then listens on 127.0.0.1 and nowhere else, never
+// looks for Tailscale, and the pairing link names the address the person gave.
+//
 // Off means no socket, no thread and no file read. On and idle means every thread is asleep.
 
 PHONE_PORT       :: 7380 // 1.0's, so paired links keep working
@@ -83,6 +87,7 @@ Phone_Service :: struct {
 	started:   bool,
 	stopping:  bool, // atomic; also the cancel flag for anything that waits
 	tailnet:   bool, // atomic: identify devices with Tailscale instead of the token
+	custom:    bool, // listens on loopback for a custom address; fixed from start to stop
 	sup:       ^thread.Thread,
 	wake_r, wake_w: i32, // supervisor
 	main_r, main_w: i32, // daemon loop
@@ -111,15 +116,56 @@ Phone_Service :: struct {
 
 g_phone: Phone_Service
 
-// The two switches this Mac remembers (the token and devices are 1.0's files). Main loop only.
+// The switches this Mac remembers (the token and devices are 1.0's files). Main loop only.
 Phone_Config :: struct {
 	loaded:     bool,
 	enabled:    bool,
 	tailnet:    bool,
 	read_aloud: bool,
+	address:    string, // heap; what the iPhone connects to, as phone_address_parse gives it. "" = this Mac's Tailscale address
 	path:       string,
 }
 g_phone_cfg: Phone_Config
+
+// Whether devices are told apart by Tailscale. Not with a custom address, whatever the switch says.
+phone_cfg_tailnet :: proc() -> bool {
+	return g_phone_cfg.tailnet && len(g_phone_cfg.address) == 0
+}
+
+// The address an iPhone connects to, as typed: a name or IPv4 address with an optional port, or the
+// http(s) link of one. Gives back "host:port", or "https://host[:port]" for an https one. Refuses
+// anything that isn't just an address, and ones that on an iPhone mean the iPhone itself.
+phone_address_parse :: proc(typed: string, allocator := context.temp_allocator) -> (addr: string, ok: bool) {
+	s := strings.trim_space(typed)
+	https := false
+	if i := strings.index(s, "://"); i >= 0 {
+		https = strings.equal_fold(s[:i], "https")
+		if !https && !strings.equal_fold(s[:i], "http") do return "", false
+		s = s[i + 3:]
+	}
+	s = strings.trim_suffix(s, "/")
+	port := https ? 443 : PHONE_PORT
+	if i := strings.index_byte(s, ':'); i >= 0 {
+		port = phone_parse_uint(s[i + 1:], 65535) or_return
+		if port == 0 do return "", false
+		s = s[:i]
+	}
+	if len(s) == 0 || len(s) > 253 do return "", false
+	host := strings.to_lower(s, context.temp_allocator)
+	rest, last := host, ""
+	for label in strings.split_iterator(&rest, ".") {
+		if len(label) == 0 || len(label) > 63 || label[0] == '-' || label[len(label) - 1] == '-' do return "", false
+		for c in transmute([]u8)label do if !(c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '-') do return "", false
+		last = label
+	}
+	if strings.has_suffix(host, ".") || last == "localhost" do return "", false
+	if last[0] >= '0' && last[0] <= '9' { // no name ends in a number: an IPv4 address, or a mistyped one
+		ip := phone_parse_ipv4(host) or_return
+		if ip >> 24 == 127 || ip == 0 do return "", false
+	}
+	if https do return port == 443 ? fmt.aprintf("https://%s", host, allocator = allocator) : fmt.aprintf("https://%s:%d", host, port, allocator = allocator), true
+	return fmt.aprintf("%s:%d", host, port, allocator = allocator), true
+}
 
 // A scratch daemon can serve the API on 127.0.0.1 for tests: DIRI_PHONE_LOOPBACK=<port>. Loopback
 // only (phone_posix.c refuses anything else), and then the Tailscale address is never touched.
@@ -169,6 +215,7 @@ phone_config_load :: proc(state_path: string) {
 				c.enabled = json_obj_bool(o, "enabled", false)
 				c.tailnet = json_obj_bool(o, "tailnet_identity", false)
 				c.read_aloud = json_obj_bool(o, "read_aloud", false)
+				if a, a_ok := phone_address_parse(json_obj_str(o, "address", "")); a_ok do c.address = strings.clone(a)
 				return
 			}
 		}
@@ -201,7 +248,7 @@ phone_1_0_tailnet_pref :: proc() -> bool {
 phone_config_save :: proc() {
 	c := &g_phone_cfg
 	if len(c.path) == 0 do return
-	s := fmt.tprintf("{{\"version\":1,\"enabled\":%v,\"tailnet_identity\":%v,\"read_aloud\":%v}}\n", c.enabled, c.tailnet, c.read_aloud)
+	s := fmt.tprintf("{{\"version\":1,\"enabled\":%v,\"tailnet_identity\":%v,\"read_aloud\":%v,\"address\":\"%s\"}}\n", c.enabled, c.tailnet, c.read_aloud, c.address)
 	_ = diri_atomic_write_file(strings.clone_to_cstring(c.path, context.temp_allocator), raw_data(s), i32(len(s)))
 }
 
@@ -230,7 +277,8 @@ phone_start :: proc(d: ^Daemon) -> bool {
 	// one it has. Stays well under 2^53.
 	s.seq = max(s.seq, u64(time.to_unix_nanoseconds(time.now()) / 1_000_000) * 1024)
 	s.list_ver = 1
-	s.tailnet = g_phone_cfg.tailnet
+	s.tailnet = phone_cfg_tailnet()
+	s.custom = len(g_phone_cfg.address) > 0
 	s.state = .Starting
 	s.stopping = false
 	s.closed_q = false
@@ -563,13 +611,14 @@ supervisor :: proc(_: ^thread.Thread) {
 	}
 }
 
-// Binds to Tailscale's address, or keeps the socket it has. Returns ms until another look is worth
-// it (0 = only when an address changes).
+// Binds to Tailscale's address (loopback for a custom one), or keeps the socket it has. Returns ms
+// until another look is worth it (0 = only when an address changes).
 @(private = "file")
 rebind :: proc(lfd: ^i32) -> (retry_ms: int) {
 	s := &g_phone
-	if port, loop := phone_loopback_port(); loop {
+	if port, test := phone_loopback_port(); test || s.custom {
 		if lfd^ >= 0 do return 0
+		if !test do port = PHONE_PORT
 		lfd^ = diri_phone_listen(0x7F000001, i32(port))
 		if lfd^ >= 0 {
 			sync.atomic_store(&s.addr, 0x7F000001)
@@ -579,7 +628,7 @@ rebind :: proc(lfd: ^i32) -> (retry_ms: int) {
 		}
 		set_state(lfd^ == -2 ? .Port_Busy : .Failed)
 		lfd^ = -1
-		return 500
+		return test ? 500 : 5_000
 	}
 	when ODIN_TEST do return 0 // tests only ever listen on loopback
 	cands: [8]u32
@@ -641,7 +690,7 @@ phone_auth_changed :: proc() {
 admit_conn :: proc(fd: i32, ip: u32) {
 	s := &g_phone
 	// The socket is bound to the tailnet address, but macOS accepts a packet for it from any
-	// interface: only a caller that is itself on the tailnet gets in.
+	// interface: only a caller that is itself on the tailnet gets in. On loopback, only this Mac.
 	on_net := phone_ip_tailnet(ip) || (sync.atomic_load(&s.addr) == 0x7F000001 && ip == 0x7F000001)
 	sync.mutex_lock(&s.conns_mu)
 	same := 0
