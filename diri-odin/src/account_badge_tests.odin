@@ -7,6 +7,7 @@ import "core:os"
 import "core:strings"
 import "core:sync"
 import "core:testing"
+import "core:time"
 
 @(private = "file")
 ab_move :: proc(x, y: f32, mods: u32 = 0) {sc_frame(Event{kind = .Mouse_Move, x = x, y = y, mods = mods})}
@@ -68,8 +69,9 @@ Ab_Env :: struct {
 ab_begin :: proc(t: ^testing.T, e: ^Ab_Env, name: string) -> bool {
 	e.saved, e.data, e.skin = test_home_save(), g_test_data_dir, g_app.skin
 	e.home = fmt.aprintf("%s/../build/test-homes/%s-%d", #directory, name, os.get_pid())
-	e.store, e.limits = g_accounts_view.store, g_limits
-	g_accounts_view.store, g_limits, g_acct = {}, {}, {}
+	swap_big(&e.store, &g_accounts_view.store)
+	swap_big(&e.limits, &g_limits)
+	g_acct = {}
 	e.peer = -1
 	wl_remove_tree(e.home)
 	_ = os.make_directory_all(fmt.tprintf("%s/.diri-odin/favicons", e.home))
@@ -108,7 +110,9 @@ ab_end :: proc(e: ^Ab_Env) {
 	delete(s.accounts)
 	delete(s.space_assigns)
 	delete(s.host_assigns)
-	g_accounts_view.store, g_limits, g_acct = e.store, e.limits, {}
+	swap_big(&e.store, &g_accounts_view.store)
+	swap_big(&e.limits, &g_limits)
+	g_acct = {}
 	spaces_reset()
 	store_state_destroy(&g_app.client.state)
 	g_app.client.state = {}
@@ -524,7 +528,7 @@ test_account_badge_in_a_space :: proc(t: ^testing.T) {
 	testing.expect(t, use == "claude-default" && backup == "claude-2" && until == now + 3600)
 	b := acct_live(&g_app)
 	testing.expect(t, b.a.id == "claude-2" && b.own != nil && b.own.id == "claude-default")
-	testing.expect(t, strings.has_prefix(acct_note(.EN, b), "northwind: back "), acct_note(.EN, b))
+	testing.expect(t, strings.has_prefix(acct_note(.EN, b), "northwind is back "), acct_note(.EN, b))
 	ab_away()
 	sc_shot("g0-borrowed")
 	ab_move(ab_mid(g_acct.mark_r))
@@ -583,5 +587,22 @@ test_account_icon_plate :: proc(t: ^testing.T) {
 		testing.expect(t, near(corner(t, dir, {}, {250, 250, 250, 255}), {33, 33, 33, 255}), "dark under a light one")
 		ab_tiff(fmt.tprintf("%s/b.tiff", dir), {}, {0, 0, 0, 0})
 		testing.expect(t, !diri_os_account_icon_make(fmt.ctprintf("%s/b.tiff", dir), fmt.ctprintf("%s/b.png", dir)), "nothing to see")
+	}
+}
+
+// Opt-in, it asks the network: DIRI_ICON_LIVE=<domain,domain> stores each one's icon in DIRI_ACCOUNT_PNG.
+@(test)
+test_account_icon_live :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	domains, dir := os.get_env("DIRI_ICON_LIVE", context.temp_allocator), os.get_env("DIRI_ACCOUNT_PNG", context.temp_allocator)
+	if len(domains) == 0 || len(dir) == 0 do return
+	for d in strings.split(domains, ",", context.temp_allocator) {
+		out := fmt.ctprintf("%s/icon-%s.png", dir, d)
+		req := diri_os_account_icon(strings.clone_to_cstring(d, context.temp_allocator), out, true)
+		for _ in 0 ..< 500 {
+			if os.exists(string(out)) do break
+			time.sleep(50 * time.Millisecond)
+		}
+		testing.expectf(t, req > 0 && os.exists(string(out)), "no icon for %s", d)
 	}
 }

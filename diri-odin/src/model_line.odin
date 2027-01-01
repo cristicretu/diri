@@ -533,7 +533,7 @@ draw_model_chip :: proc(dl: ^Draw_List, r: Rect, c: Model_Chip, hot: bool, th: ^
 	if skin_draw_button(dl, Rect{r.x - MODEL_CHIP_OUT, r.y + 1, r.w + MODEL_CHIP_OUT * 2, r.h - 2}, (r.h - 2) * 0.5, th, .Secondary, hot, false, -1.0) {
 		// Clear White Aqua Gel pill behind model switcher!
 	}
-	mln_draw_mark(dl, r.x + COMPOSER_CHIP_LOGO_X, cy, c.spec.logo_id, true, th, c.badge, pop)
+	mln_draw_mark(dl, r.x + COMPOSER_CHIP_LOGO_X, cy, c.spec.logo_id, true, th, c.badge, pop, skin_button_ground(th, r, acct_ground(th)))
 	x := r.x + chip_label_x(c)
 	right := r.x + r.w - COMPOSER_CHIP_CHEV_W
 	if c.need != .None {
@@ -1786,11 +1786,11 @@ mln_draw_line :: proc(dl: ^Draw_List, r: Rect, opts: [16]Effort_Level, n, k: int
 }
 
 @(private = "file")
-mln_draw_mark :: proc(dl: ^Draw_List, cx, cy: f32, logo: Logo_Kind, on: bool, th: ^Theme, badge := Account_Badge{}, pop: f32 = 1) {
+mln_draw_mark :: proc(dl: ^Draw_List, cx, cy: f32, logo: Logo_Kind, on: bool, th: ^Theme, badge := Account_Badge{}, pop: f32 = 1, ground := Color{}) {
 	size := badge.on ? ACCT_LOGO : MLN_LOGO
 	if logo == .None do draw_ui_icon(dl, .Terminal_Square, cx, cy, size, on ? th.text : th.text_muted)
 	else do draw_agent_logo(dl, logo, cx, cy, size, on ? skin_logo_tone(th, agent_logo_tint(logo, th), true) : th.text_muted)
-	if badge.on do acct_mark_draw(dl, badge, cx, cy, acct_ground(th), th, pop)
+	if badge.on do acct_mark_draw(dl, badge, cx, cy, ground[3] > 0 ? ground : acct_ground(th), th, pop)
 }
 
 mln_fade :: proc(dl: ^Draw_List, from: i32, alpha, dy: f32) {

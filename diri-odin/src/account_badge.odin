@@ -191,21 +191,21 @@ acct_take :: proc(app: ^App_State, b: Account_Badge, a: ^Account) {
 	st := &g_accounts_view.store
 	acct_used(b.prov, b.a.id)
 	id := strings.clone(a.id, context.temp_allocator)
-	if b.prov == .Claude && b.space >= 0 {
+	if acct_per_space(b.prov) && b.space >= 0 {
 		space := space_id_str(b.space)
-		x := space_account_find(st, .Claude, space)
+		x := space_account_find(st, b.prov, space)
 		if x == nil do return
 		own := b.own != nil ? b.own : b.a
 		use, backup := strings.clone(x.use, context.temp_allocator), strings.clone(x.backup, context.temp_allocator)
 		if own.limited_until > diri_now_unix() {
 			// Its own account is out and has its turn again at the reset: this is what it goes on with.
 			lasting := len(backup) > 0 && x.backup_until == 0
-			accounts_client_space_set(&app.client, space, .Claude, use, id, lasting ? 0 : own.limited_until)
+			accounts_client_space_set(&app.client, space, b.prov, use, id, lasting ? 0 : own.limited_until)
 			return
 		}
 		if x.backup_until > 0 do backup = ""
 		else if accounts_same_login(a, accounts_find(st, backup)) do backup = use // they change places
-		accounts_client_space_set(&app.client, space, .Claude, id, backup)
+		accounts_client_space_set(&app.client, space, b.prov, id, backup)
 		return
 	}
 	accounts_client_use(&app.client, id)
@@ -407,12 +407,19 @@ acct_room_text :: proc(loc: Locale, r: Account_Room) -> string {
 	return fmt.tprintf(tp_say(loc, "back at %s", "vuelve a las %s", "%s 恢复", "%s に再開", "%s 재개"), at)
 }
 
+// Whether a space can have a login of its own for this agent (accounts_space_set takes only these).
+@(private = "file")
+acct_per_space :: proc(p: Agent_Provider) -> bool {return p == .Claude}
+
 // Under the account: which chats a switch is for, or what is happening to it.
 acct_note :: proc(loc: Locale, b: Account_Badge) -> string {
-	if b.own != nil do return fmt.tprintf("%s: %s", acct_short(b.own), acct_room_text(loc, {known = true, resets_at = b.until}))
+	if b.own != nil {
+		back := acct_room_text(loc, {known = true, resets_at = b.until})
+		return fmt.tprintf(tp_say(loc, "%s is %s", "%s %s", "%s %s", "%s は %s", "%s %s"), acct_short(b.own), back)
+	}
 	if b.busy do return tp_say(loc, "Changes with your next message", "Cambia con tu próximo mensaje", "从下一条消息起生效", "次のメッセージから切り替わります", "다음 메시지부터 바뀝니다")
 	if b.space >= 0 do return fmt.tprintf(tp_say(loc, "For every chat in %s", "Para todos los chats de %s", "用于“%s”中的所有对话", "%s のすべてのチャット", "%s의 모든 채팅"), spaces_name(b.space))
-	if b.prov == .Claude && spaces_on() && len(g_accounts_view.store.space_assigns) > 0 {
+	if acct_per_space(b.prov) && spaces_on() && len(g_accounts_view.store.space_assigns) > 0 {
 		return tp_say(loc, "For spaces without their own account", "Para los espacios sin cuenta propia", "用于没有单独账号的空间", "専用アカウントのないスペース", "전용 계정이 없는 스페이스")
 	}
 	return fmt.tprintf(tp_say(loc, "For every %s chat", "Para todos los chats de %s", "用于所有 %s 对话", "すべての %s チャット", "모든 %s 채팅"), b.prov == .Claude ? "Claude" : agent_provider_label(b.prov))
@@ -524,7 +531,7 @@ acct_face :: proc(dl: ^Draw_List, a: ^Account, cx, cy, size: f32, th: ^Theme, go
 	grey := mix_rgb(th.text_muted, surface_color(th, 1), th.dark ? 0.55 : 0.35, 1)
 	if !privacy_mode_active() do if uv, ok := acct_icon(acct_domain(s, a), g_app.elapsed_sec); ok {
 		if gone do draw_rect(dl, r, grey, size * 0.5)
-		draw_image_rect(dl, r, uv[0], uv[1], uv[2], uv[3], size * 0.5, th.dark ? {} : Color{0, 0, 0, 0.14}, th.dark ? 0 : 0.5, gone ? 0.35 : 1)
+		draw_image_rect(dl, r, uv[0], uv[1], uv[2], uv[3], size * 0.5, th.dark ? Color{1, 1, 1, 0.26} : Color{0, 0, 0, 0.14}, th.dark ? 0.75 : 0.5, gone ? 0.35 : 1)
 		return
 	}
 	at := 0
@@ -538,7 +545,7 @@ acct_face :: proc(dl: ^Draw_List, a: ^Account, cx, cy, size: f32, th: ^Theme, go
 	b, n := utf8.encode_rune(unicode.to_upper(c))
 	letter := string(b[:n])
 	pt := size * 0.64
-	draw_text_centered_y(dl, letter, cx - measure_text(letter, pt, .Bold) * 0.5, r, pt, gone ? mix_rgb(th.text, grey, 0.82, 1) : Color{1, 1, 1, 1}, .Bold)
+	draw_text_centered_y(dl, letter, cx - measure_text(letter, pt, .Bold) * 0.5, r, pt, gone ? mix_rgb(grey, th.text, 0.62, 1) : Color{1, 1, 1, 1}, .Bold)
 }
 
 // The agent's logo with the badge at its lower right. `ground`: what the row stands on, which keeps the
@@ -638,7 +645,7 @@ acct_list_draw :: proc(dl: ^Draw_List, app: ^App_State, sheet: Rect, th: ^Theme,
 	for r in rows do w = max(w, 27 + measure_text(acct_short(r.a), 13) + 16 + measure_text(acct_room_text(loc, r.room), 13, .Tabular) + 2)
 	w = min(clamp(w + (ACCT_PAD + 8) * 2, ACCT_W_MIN, ACCT_W_MAX), sheet.w - 16)
 	HEAD :: f32(50)
-	foot := g.mark_r.y - 1
+	foot := g.mark_r.y - 1 - skin_popover_rim(th)
 	most := max(ACCT_ROW * 2, min(ACCT_LIST_MAX, foot - sheet.y - HEAD - 60))
 	all_h := f32(len(rows)) * ACCT_ROW
 	list_h := min(all_h, most)

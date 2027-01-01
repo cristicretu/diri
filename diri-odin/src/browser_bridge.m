@@ -1214,7 +1214,7 @@ int32_t diri_os_favicon_request(int32_t slot, const char *key) {
 }
 
 // ── A company's icon, for an account's badge (account_badge.odin) ────────────
-// Asked of the company's own site and nobody else: its page for the icon it names, then the usual
+// Asked of the company's own site and no icon service: the icon its page names, then the usual
 // places. Without cookies, and with nothing that says whose account it is.
 
 // The icon as the badge shows it: opaque to the edges. One with a see-through ground gets a plate it
