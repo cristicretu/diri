@@ -68,6 +68,9 @@ xcodebuild -project DiriPhone.xcodeproj -scheme DiriPhone \
 
 The gateway is embedded in the Mac app, so there is no separate server binary
 to install or launch. Its bind is Tailscale-only, not your public/LAN address.
+With **Custom address** on, it binds `127.0.0.1:7380` instead and never looks for
+Tailscale: a VPN app or proxy carries the phone's connections there, and the
+pairing link names the address you typed. The shared code is always required then.
 The [Tailscale CLI](https://tailscale.com/docs/reference/tailscale-cli?tab=macos)
 is probed read-only with `TAILSCALE_BE_CLI=1`; Diri does not change VPN settings.
 The pairing code controls all sessions exposed by this Mac: do not share it.

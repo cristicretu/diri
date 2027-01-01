@@ -1342,7 +1342,12 @@ test_note_ask_words_fit_a_narrow_pane :: proc(t: ^testing.T) {
 			testing.expectf(t, c[k].w > 30 && c[k].x >= box.x && c[k].x + c[k].w <= box.x + box.w + 0.5 && c[k].y >= box.y + box.h, "%s: %v %v in %v", name, k, c[k], box, loc = loc)
 			low = max(low, c[k].y + c[k].h)
 		}
-		testing.expectf(t, c[.Agent].w >= COMPOSER_CHIP_LABEL_X + 60, "%s: the model can be read", name, loc = loc)
+		// The chip hugs its text. Both parts of the name must fit in the current font.
+		label := mln_name(note_chat_chip().spec)
+		testing.expect_value(t, label, Model_Name{"Opus", "5.5"})
+		model_w, ver_w := measure_text(label.name, MLN_PT), measure_text(label.ver, MLN_PT)
+		need := COMPOSER_CHIP_LABEL_X + COMPOSER_CHIP_CHEV_W + (model_w + (MLN_VER_GAP + ver_w))
+		testing.expectf(t, model_w > 0 && ver_w > 0 && c[.Agent].w >= need, "%s: the model can be read (%v of %v)", name, c[.Agent].w, need, loc = loc)
 		testing.expectf(t, c[.Project].x + c[.Project].w <= c[.Permission].x, "%s: side by side", name, loc = loc)
 		testing.expectf(t, low <= ed.geom[1].block.y, "%s: over the next to-do", name, loc = loc)
 	}

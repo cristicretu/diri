@@ -10,7 +10,7 @@ package diri
 //   - Local chats run over ACP (`grok --no-auto-update agent --no-leader [--always-approve] stdio`
 //     or `cursor-agent acp`) via `acp_driver.odin`, enabling interactive "Ask first" approvals,
 //     live model/reasoning negotiation, MCP injection, and real-time context usage.
-//   - Remote chats run headless (`grok --no-auto-update -p --output-format streaming-json` or
+//   - Remote chats and side chats run headless (`grok --no-auto-update -p --output-format streaming-json` or
 //     `cursor-agent -p --output-format stream-json`) over the SSH host link (`remote_chat.odin`).
 //   - Existing Cursor / Grok Build ACP threads (`acp:cursor`, `acp:cursor/<m>`, `acp:grok-build`,
 //     `acp:grok-build/<m>`) and their saved `acp_sid` carry forward seamlessly.
@@ -344,6 +344,7 @@ grok_remote_argv :: proc(
 		for ea in extra_args {
 			if len(ea) > 0 do append(&argv, strings.clone_to_cstring(ea, allocator))
 		}
+		append(&argv, cstring("--")) // a message may start with "-"
 		append(&argv, strings.clone_to_cstring(prompt, allocator))
 	}
 	return argv
@@ -370,7 +371,18 @@ grok_parse_stream_obj :: proc(obj: json.Object, ev: ^Stream_Event, allocator := 
 	case "system":
 		return len(ev.session_id) > 0
 
+	case "thought": // `grok`: a word or two at a time; the daemon joins them (grok_stream_thought)
+		if txt := json_obj_str(obj, "data", ""); len(txt) > 0 {
+			ev.thinking_delta = strings.clone(txt, allocator)
+			return true
+		}
+		return false
+
 	case "thinking", "reasoning":
+		if sub == "delta" { // `cursor-agent` streams it the same way
+			ev.thinking_delta = strings.clone(json_obj_str(obj, "text", ""), allocator)
+			return len(ev.thinking_delta) > 0
+		}
 		if txt := json_obj_str(obj, "text", json_obj_str(obj, "delta", "")); len(txt) > 0 {
 			ev.thinking_text = strings.clone(txt, allocator)
 			return true
@@ -410,13 +422,17 @@ grok_parse_stream_obj :: proc(obj: json.Object, ev: ^Stream_Event, allocator := 
 		return len(ev.thinking_text) > 0
 
 	case "text", "content_delta", "message_delta":
-		if txt := json_obj_str(obj, "text", json_obj_str(obj, "delta", json_obj_str(obj, "content", ""))); len(txt) > 0 {
+		if txt := json_obj_str(obj, "data", json_obj_str(obj, "text", json_obj_str(obj, "delta", json_obj_str(obj, "content", "")))); len(txt) > 0 {
 			ev.text_delta = strings.clone(txt, allocator)
 			return true
 		}
 		return false
 
+	case "tool_call_update":
+		return acp_stream_tool(obj, ev, allocator)
+
 	case "tool_call":
+		if len(json_obj_str(obj, "toolCallId", "")) > 0 do return acp_stream_tool(obj, ev, allocator)
 		call_id := json_obj_str(obj, "call_id", json_obj_str(obj, "id", ""))
 		if len(call_id) == 0 do call_id = "grok-tool"
 		label := ""
@@ -506,6 +522,10 @@ grok_parse_stream_obj :: proc(obj: json.Object, ev: ^Stream_Event, allocator := 
 		}
 		return true
 
+	case "end": // `grok`: the reply was all in the "text" lines
+		ev.is_done = true
+		return true
+
 	case "result":
 		ev.is_done = true
 		ev.duration_ms = json_obj_i64(obj, "duration_ms", 0)
@@ -527,6 +547,17 @@ grok_parse_stream_obj :: proc(obj: json.Object, ev: ^Stream_Event, allocator := 
 		return true
 	}
 	return len(ev.session_id) > 0
+}
+
+// `grok` and `cursor-agent` stream thinking a few letters at a time. turn_stream.odin shows it as one
+// row while it comes; at the first line that is something else, the whole thought is that row's text.
+grok_stream_thought :: proc(job: ^Daemon_Job, ev: ^Stream_Event) {
+	t := &job.typing
+	if t.kind != .Thinking || len(t.buf) == 0 || len(ev.thinking_delta) > 0 || len(ev.thinking_text) > 0 do return
+	if len(ev.text_delta) == 0 && !ev.has_tool_use && !ev.is_done && len(ev.error_text) == 0 do return
+	ev.thinking_text = strings.clone(strings.trim_space(string(t.buf[:])), context.temp_allocator)
+	clear(&t.buf)
+	t.sent_n = 0
 }
 
 // ── Model & reasoning discovery (background probe, zero hardcoded models) ───
@@ -619,6 +650,25 @@ models_parse_grok_acp_output :: proc(text: string, out: ^[dynamic]Model_Entry, a
 	return true
 }
 
+// `grok models` still lists "default" then, and ends with 0.
+models_grok_signed_out :: proc(text: string) -> bool {
+	return strings.contains(text, "You are not authenticated")
+}
+
+// Model IDs are lower case, without spaces: "grok-4.7", "auto", "claude-opus-5[effort=high]".
+// Words the CLI prints around its list ("You are logged in …") are not.
+grok_model_id_ok :: proc(id: string) -> bool {
+	if len(id) == 0 do return false
+	for c in transmute([]u8)id {
+		switch c {
+		case 'a' ..= 'z', '0' ..= '9', '-', '.', '_', '/', '@', '[', ']', '=', ',':
+		case ':': if id[len(id) - 1] == ':' do return false
+		case: return false
+		}
+	}
+	return true
+}
+
 // Parses `cursor-agent --list-models` or `grok models` text (or OpenAI `/v1/models` JSON).
 models_parse_grok_models_text :: proc(text: string, out: ^[dynamic]Model_Entry, allocator := context.allocator) -> bool {
 	trimmed := strings.trim_space(text)
@@ -629,6 +679,8 @@ models_parse_grok_models_text :: proc(text: string, out: ^[dynamic]Model_Entry, 
 	}
 	start := len(out)
 	rest := text
+	// `grok models` says who is signed in and what the default is before the list.
+	if at := strings.index(strings.to_lower(text, context.temp_allocator), "available models"); at >= 0 do rest = text[at:]
 	for raw in strings.split_lines_iterator(&rest) {
 		// Strip ANSI escapes if present.
 		line := strings.trim_space(raw)
@@ -659,7 +711,7 @@ models_parse_grok_models_text :: proc(text: string, out: ^[dynamic]Model_Entry, 
 			}
 		}
 
-		// Split `id - Display Name` or `id\tDisplay Name` or bare `id (default)`.
+		// Split `id - Display Name` or `id\tDisplay Name` or bare `id (default)`. Anything else is a sentence.
 		id := ""
 		name := ""
 		if sep := strings.index(line, " - "); sep > 0 {
@@ -671,11 +723,11 @@ models_parse_grok_models_text :: proc(text: string, out: ^[dynamic]Model_Entry, 
 		} else if sp := strings.index_byte(line, ' '); sp > 0 {
 			id = strings.trim_space(line[:sp])
 			rest_s := strings.trim_space(line[sp + 1:])
-			if !strings.has_prefix(rest_s, "(") do name = rest_s
+			if !strings.has_prefix(rest_s, "(") do continue
 		} else {
 			id = line
 		}
-		if len(id) == 0 || strings.contains_any(id, " \t\x1b") do continue
+		if !grok_model_id_ok(id) || id == "default" do continue // Diri has its own row for the default
 		if strings.has_suffix(name, "(default)") {
 			name = strings.trim_space(strings.trim_suffix(name, "(default)"))
 		}
@@ -789,8 +841,12 @@ models_probe_grok :: proc(out: ^[dynamic]Model_Entry) -> Model_Provider_Status {
 	}
 
 	// 1. Prefer ACP initialize + session/new: returns both the live model list and effort options.
+	//    `grok` refuses a cwd that isn't absolute.
+	cwd := strings.builder_make(context.temp_allocator)
+	json_write_str(&cwd, diri_ensure_data_dir())
 	acp_req := `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":1,"clientCapabilities":{"fs":{"readTextFile":false,"writeTextFile":false},"terminal":false},"clientInfo":{"name":"diri","title":"Diri","version":"dev"}}}` + "\n" +
-		`{"jsonrpc":"2.0","id":2,"method":"session/new","params":{"cwd":".","mcpServers":[]}}` + "\n"
+		`{"jsonrpc":"2.0","id":2,"method":"session/new","params":{"cwd":`
+	acp_req = strings.concatenate({acp_req, strings.to_string(cwd), `,"mcpServers":[]}}`, "\n"}, context.temp_allocator)
 	acp_argv: []string
 	if cli.flavor == .Cursor_Legacy {
 		acp_argv = {cli.path, "acp"}
@@ -804,6 +860,7 @@ models_probe_grok :: proc(out: ^[dynamic]Model_Entry) -> Model_Provider_Status {
 	// 2. Fallback: CLI list-models subcommand (`grok models` / `cursor-agent --list-models`).
 	list_argv := cli.flavor == .Cursor_Legacy ? []string{cli.path, "--list-models"} : []string{cli.path, "--no-auto-update", "models"}
 	if text, ok := models_run_capture(list_argv, "", diri_ensure_data_dir(), filepath.dir(cli.path), 10 * time.Second); ok {
+		if models_grok_signed_out(text) do return .Signed_Out
 		if models_parse_grok_models_text(text, out, context.temp_allocator) do return .Ok
 	}
 
