@@ -1281,6 +1281,17 @@ codex_server_job_line :: proc(d: ^Daemon, job: ^Daemon_Job, line: string) {
 		cx_on_server_request(d, job, raw, method, params)
 		return
 	}
+	// The work log presents a review as a command, and some shell commands as reads.
+	// Only a real tool item closes undo, including one run by a child. Remember it even
+	// if the first batch of output arrives before daemon_handle_send finishes.
+	if (r.phase == .Turn || r.phase == .Closing) && (method == "item/started" || method == "item/completed") {
+		if item, ok := cx_obj(params, "item"); ok {
+			kind := json_obj_str(item, "type", "")
+			if (kind == "commandExecution" || kind == "fileChange") && json_obj_str(item, "status", "") != "declined" {
+				if _, msg := cx_turn_msg(d, job); msg != nil do msg.undo_tool_started = true
+			}
+		}
+	}
 	// Notifications of other threads (subagents) and of the resumed history are not this turn's.
 	if tid := json_obj_str(params, "threadId", ""); len(tid) > 0 && len(r.thread_id) > 0 && tid != r.thread_id {
 		cx_on_child(job, tid, method, params)
@@ -1681,10 +1692,6 @@ cx_on_item :: proc(d: ^Daemon, job: ^Daemon_Job, params: json.Object, completed:
 	id := json_obj_str(item, "id", "")
 	kind := json_obj_str(item, "type", "")
 	if len(id) == 0 do return
-	// A shell command can be displayed as a read or a search. It still ran.
-	if kind == "commandExecution" || kind == "fileChange" {
-		if _, msg := cx_turn_msg(d, job); msg != nil do msg.undo_since = {}
-	}
 	switch kind {
 	case "userMessage":
 		if !completed do _ = live_taken(d, job, "steer") // in the order they were sent

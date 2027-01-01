@@ -122,7 +122,10 @@ subagent_route_claude :: proc(obj: json.Object, ev: ^Stream_Event, allocator: me
 			lbl := format_claude_tool_step(name, in_obj, has_in, allocator)
 			if len(lbl) == 0 || ev.tool_use_count >= len(ev.tool_uses) do continue
 			nested := (name == "Agent" || name == "Task") ? json_obj_str(cobj, "id", "") : ""
-			ev.tool_uses[ev.tool_use_count] = Stream_Tool_Use{label = subagent_make_record('C', {ptu, nested, lbl}, allocator)}
+			ev.tool_uses[ev.tool_use_count] = Stream_Tool_Use{
+				label = subagent_make_record('C', {ptu, nested, lbl}, allocator),
+				meta  = claude_tool_step_meta(name, in_obj, has_in),
+			}
 			ev.tool_use_count += 1
 		}
 		ev.has_tool_use = ev.tool_use_count > 0

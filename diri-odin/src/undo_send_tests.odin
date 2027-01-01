@@ -249,6 +249,7 @@ test_undo_send_composer_and_sidebar_frames :: proc(t: ^testing.T) {
 		tid := strings.clone(app_active_thread_id(app))
 		defer delete(tid)
 		testing.expect_value(t, f.len, 0)
+		testing.expect_value(t, app.beh.focused_id, ID_COMPOSER_INPUT)
 		testing.expect_value(t, app.agent_count, first ? 2 : 1)
 		live := app_active_store_thread(app)
 		if !testing.expect(t, live != nil && live.running) do return
@@ -261,6 +262,7 @@ test_undo_send_composer_and_sidebar_frames :: proc(t: ^testing.T) {
 			sc_key(.Z, MOD_CMD)
 			testing.expect_value(t, f.len, 0)
 			testing.expect(t, !strings.contains(ac_drain(peer), "undo_send"), "typing comes first")
+			app.beh.focused_id = 0 // same key outside the box, with the chat still active
 		}
 		sc_key(.Z, MOD_CMD)
 		req := ac_drain(peer)
@@ -336,4 +338,57 @@ test_undo_send_composer_and_sidebar_frames :: proc(t: ^testing.T) {
 	testing.expect(t, live != nil && live.running && len(live.queued) == 1)
 	testing.expect_value(t, field_str(&app.composer_field), "Show the failing assertion")
 	sc_shot("06-queue-restored")
+}
+
+// A review is displayed like a command before anything runs, and a real shell command
+// can look like a file read. Exercise both directions through the app-server parser.
+@(test)
+test_undo_send_codex_status_before_action :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	for action in ([]string{"", "commandExecution", "fileChange"}) {
+		d: Daemon
+		th := undo_test_turn(&d)
+		defer undo_test_done(&d)
+		job := &d.jobs[0]
+		job.provider = .Codex
+		job.codex = new(Codex_Run)
+		job.codex.phase, job.codex.thought_step = .Turn, -1
+		job.codex.thread_id = strings.clone("parent")
+		m := &th.messages[3]
+		delete(m.model_id)
+		m.model_id = strings.clone("codex")
+		for line in ([]string{
+			`{"method":"thread/status/changed","params":{"status":{"type":"active"}}}`,
+			`{"method":"item/reasoning/summaryTextDelta","params":{"itemId":"thought","delta":"Checking the layout"}}`,
+			`{"method":"item/started","params":{"item":{"id":"view","type":"imageView","path":"mock.png"}}}`,
+			`{"method":"item/agentMessage/delta","params":{"itemId":"reply","delta":"Checking"}}`,
+			`{"method":"item/autoApprovalReview/started","params":{"reviewId":"network","action":{"type":"networkAccess","host":"example.invalid"},"review":{"status":"inProgress"}}}`,
+			`{"method":"item/autoApprovalReview/started","params":{"reviewId":"review","targetItemId":"call","action":{"type":"command","command":"ls"},"review":{"status":"inProgress"}}}`,
+			`{"method":"item/started","params":{"item":{"id":"child","type":"collabAgentToolCall","description":"Look at the docs"}}}`,
+		}) {
+			codex_server_job_line(&d, job, line)
+			testing.expect(t, undo_send_pair(th, "m-latest"), "status before execution")
+		}
+		if len(action) > 0 {
+			tid := action == "fileChange" ? "child" : "parent"
+			codex_server_job_line(&d, job, fmt.tprintf(`{{"method":"item/started","params":{{"threadId":"%s","item":{{"id":"real","type":"%s","command":"cat example","commandActions":[{{"type":"read","path":"example"}}]}}}}}}`, tid, action))
+			undo_send_started(th, "m-latest", false, time.tick_now()) // prewarm can drain output before arming
+		}
+		testing.expect_value(t, daemon_undo_send(&d, "t-undo", "m-latest"), len(action) == 0)
+	}
+}
+
+@(test)
+test_undo_send_claude_subagent_activity :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	for tool in ([]string{"Read", "Edit", "Bash"}) {
+		d: Daemon
+		th := undo_test_turn(&d)
+		defer undo_test_done(&d)
+		job := &d.jobs[0]
+		daemon_process_job_line(&d, job, `{"type":"assistant","parent_tool_use_id":"child","message":{"content":[{"type":"thinking","thinking":"Looking"}]}}`)
+		testing.expect(t, undo_send_pair(th, "m-latest"), "thinking is not a command")
+		daemon_process_job_line(&d, job, fmt.tprintf(`{{"type":"assistant","parent_tool_use_id":"child","message":{{"content":[{{"type":"tool_use","id":"call","name":"%s","input":{{"file_path":"sample.txt","description":"Checking the example."}}}}]}}}}`, tool))
+		testing.expect_value(t, daemon_undo_send(&d, "t-undo", "m-latest"), tool == "Read")
+	}
 }

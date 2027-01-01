@@ -209,6 +209,7 @@ Store_Message :: struct {
 	// Only the daemon that accepted a desktop send can take it back (undo_send.odin).
 	undo_since:         time.Tick,
 	undo_first:         bool,
+	undo_tool_started:  bool, // a Codex execution or edit, distinct from the work log saying it is under review
 	claude_uuid:        string, // last native assistant block for this reply, while this daemon lives
 	// Runtime-only UI state (not serialized to disk; finished chats default collapsed!)
 	steps_user_toggled: bool,

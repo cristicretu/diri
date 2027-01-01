@@ -48,12 +48,16 @@ undo_send_recent :: proc(at: time.Tick) -> bool {
 	return dt >= 0 && dt < UNDO_SEND_WINDOW
 }
 
-// Both ends check the steps. The app can fall through to reopening a closed session right
-// away. The daemon sees work that hasn't reached the window yet.
-undo_send_safe :: proc(m: ^Store_Message) -> bool {
-	if m.from_user || m.mention.is_cross_agent do return false
-	for _, i in m.steps {
-		kind := step_meta_at(m.steps[:], m.step_meta[:], i).kind
+// The app can fall through to reopening a closed session right away for known tools.
+// For local Codex only the daemon knows whether a command shown in the log actually
+// started (codex_server_job_line). A refusal takes the same fallback in undo_send_tick.
+undo_send_safe :: proc(m: ^Store_Message, remote := false) -> bool {
+	if m.from_user || m.mention.is_cross_agent || m.undo_tool_started do return false
+	if !remote && len(m.model_id) > 0 && model_spec_by_id(m.model_id).provider == .Codex do return true
+	for label, i in m.steps {
+		kind := i < len(m.step_meta) ? m.step_meta[i].kind : Step_Kind.Unknown
+		// step_kind_guess treats short untyped status lines as command descriptions.
+		if kind == .Unknown do kind = step_tool_kind_from_label(label)
 		if kind == .Edit || kind == .Command do return false
 	}
 	return true
@@ -64,7 +68,7 @@ undo_send_pair :: proc(th: ^Store_Thread, jid: string) -> bool {
 	if n < 2 || len(jid) == 0 do return false
 	user, reply := &th.messages[n-2], &th.messages[n-1]
 	return user.from_user && !user.mention.is_cross_agent && !user.from_note &&
-	       user.jid == jid && undo_send_safe(reply)
+	       user.jid == jid && undo_send_safe(reply, len(th.host) > 0)
 }
 
 @(private = "file")
