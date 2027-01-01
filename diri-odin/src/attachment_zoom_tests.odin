@@ -100,7 +100,7 @@ zt_state_json :: proc(home, img: string, long := false, second_chat := false) ->
 	if second_chat {
 		strings.write_string(&b, `,{"id":"t-review","group_idx":0,"title":"Review the new layout","cwd":`)
 		json_write_str(&b, home)
-		fmt.sbprintf(&b, `,"model_id":"claude-opus-5-5","last_provider":"claude","updated_at":%d,"messages":[{{"from_user":true,"text":"Which layout should we use?"}}]}}`, diri_now_unix() - 60)
+		fmt.sbprintf(&b, `,"model_id":"claude-opus-5-5","last_provider":"claude","updated_at":%d,"messages":[{{"from_user":true,"text":"Which layout should we use?"}},{{"text":"![Screen recording](demo.webm)"}}]}}`, diri_now_unix() - 60)
 	}
 	strings.write_string(&b, `]}`)
 	return strings.to_string(b)
@@ -156,6 +156,9 @@ test_media_drag_back_into_chat :: proc(t: ^testing.T) {
 		img := fmt.aprintf("%s/Lineup \"A\" 图.png", home)
 		defer delete(img)
 		if !testing.expect(t, os.copy_file(img, #directory + "/../../docs/images/diri-agent-lineup.png") == nil) do return
+		video := fmt.aprintf("%s/demo.webm", home)
+		defer delete(video)
+		if !testing.expect(t, os.write_entire_file(video, "no poster") == nil) do return
 		png := os.get_env("DIRI_MEDIA_DRAG_PNG", context.allocator)
 		g_sc.png = png
 		defer {g_sc.png = ""; delete(png)}
@@ -236,6 +239,9 @@ test_media_drag_back_into_chat :: proc(t: ^testing.T) {
 		testing.expect(t, sc_open() == "review" && g_app.beh.focused_id == ID_COMPOSER_INPUT)
 		testing.expect(t, len(g_app.composer_attachments) == 1 && g_app.composer_attachments[0] == img && os.is_file(img))
 		sc_shot("06-other-chat")
+		x, y = press(t, ZOOM_KEY_MARKDOWN)
+		file := diri_media_drag_path(x + 5, y)
+		testing.expect(t, file != nil && string(file) == video, "a recording without a poster still drags as a file")
 	}
 }
 

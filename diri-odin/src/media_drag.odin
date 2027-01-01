@@ -70,8 +70,8 @@ media_press_event :: proc(app: ^App_State, ev: Event) -> bool {
 			if on != (p.key & ZOOM_KEY_KIND == ZOOM_KEY_WHATS_NEW ? Layer.Whats_New : Layer.Sheet) do return true
 			t := zoom_thumb_at(ev.x, ev.y)
 			if t == nil || t.key != p.key || zoom_thumb_path(t) != path do return true
-			// A step can include a recording the player can't show, such as a browser's .webm.
-			if p.outside || t.is_video && t.key & ZOOM_KEY_KIND == ZOOM_KEY_TOOL && !file_is_playable_video(path) {
+			// A step or reply may include a recording the player can't show, such as a browser's .webm.
+			if p.outside || t.is_video && path_abs(path) && !file_is_playable_video(path) {
 				_ = file_open_external(path)
 			} else {
 				zoom_open(t)

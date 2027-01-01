@@ -131,6 +131,16 @@ zoom_thumb :: proc(dl: ^Draw_List, r: Rect, path: string, key: u64, cover: bool,
 	return false
 }
 
+// Only the focused pane has a link list. Still allow picking up a picture in the
+// other pane, and keep it inside both the page's clip and the chat's viewport.
+zoom_reply_thumb :: proc(dl: ^Draw_List, wi: ^Words_Interact, r: Rect, path: string, at: int, video := false) -> bool {
+	if g_media.vp.w <= 0 || wi != nil && wi != &g_app.words_wi do return false
+	key := wi != nil ? u64(wi.link_count) : code_wrap_key(at) & 0xffffffffff
+	old := clip_push(dl, g_media.vp)
+	defer dl.clip = old
+	return zoom_thumb(dl, r, path, ZOOM_KEY_MARKDOWN | g_media.pane << 40 | key, false, 10, is_video = video)
+}
+
 // The open image's thumbnail is drawn here this frame.
 zoom_src_at :: proc(dl: ^Draw_List, r: Rect) {
 	g_zoom.src = r
