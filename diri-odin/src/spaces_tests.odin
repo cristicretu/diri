@@ -1378,6 +1378,7 @@ test_space_account_frames :: proc(t: ^testing.T) {
 	sc_settle(80)
 	testing.expect_value(t, g_spaces.n, 2)
 
+	sp_mods := u32(ODIN_OS == .Darwin ? MOD_CTRL : MOD_CMD | MOD_ALT)
 	st := &g_accounts_view.store
 	add :: proc(st: ^Accounts_Store, id, name: string, twin := "") {
 		append(&st.accounts, Account{id = strings.clone(id), name = strings.clone(name), provider = .Claude, has_login = true, builtin = id == "claude-default", twin = strings.clone(twin)})
@@ -1473,7 +1474,7 @@ test_space_account_frames :: proc(t: ^testing.T) {
 	sc_settle(2)
 	testing.expect_value(t, models_account(.Claude).id, "claude-4") // back after the reset
 	accounts_find(st, "claude-4").limited_until = diri_now_unix() + 3600
-	sc_key(.Num_1, MOD_CTRL)
+	sc_key(.Num_1, sp_mods)
 	sc_settle(80)
 	sc_shot("a7-borrowing-beside")
 	testing.expect_value(t, models_account(.Claude).id, "claude-default") // the other space's own
@@ -1560,7 +1561,7 @@ test_space_account_frames :: proc(t: ^testing.T) {
 
 	// Each agent's models are those of its own account here, and the app's in the other space.
 	testing.expect_value(t, models_account(.Grok).id, "grok-1")
-	sc_key(.Num_2, MOD_CTRL)
+	sc_key(.Num_2, sp_mods)
 	sc_settle(80)
 	testing.expect_value(t, models_account(.Grok).id, "grok-2")
 	testing.expect_value(t, models_account(.Codex).id, "codex-1")

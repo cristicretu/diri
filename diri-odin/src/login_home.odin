@@ -296,6 +296,13 @@ login_link :: proc(r: ^Login_Rule, shared, own: string) {
 		mine := strings.contains(lines, fmt.tprintf("\n%s\n", fi.name))
 		if login_link_one(from, to, fi, mine) do fmt.sbprintf(&now, "%s\n", fi.name)
 	}
+	when ODIN_OS == .Windows { // a hard link outlives the file: what was deleted from the shared folder goes here too
+		had := string(before)
+		for name in strings.split_lines_iterator(&had) {
+			to := fmt.tprintf("%s/%s", own, name)
+			if len(name) > 0 && !os.exists(fmt.tprintf("%s/%s", shared, name)) && login_mtime(to) != 0 do _ = os.remove(to)
+		}
+	}
 	if strings.to_string(now) != string(before) do _ = acc_write_private(marks, now.buf[:])
 }
 
