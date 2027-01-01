@@ -358,6 +358,24 @@ account_switch_label :: proc(from, to: string, until, now: i64) -> string {
 	return fmt.tprintf("%s · continuing on %s until %s", head, to, limit_format_time(buf, until, now))
 }
 
+// What the cut-off reply's own line says once it has finished and its steps are folded away:
+// "Usage limit after 1m 14s, continued on gmail". "" = it was not cut off so.
+account_switch_head :: proc(m: ^Store_Message, loc: Locale) -> string {
+	if m.from_user || len(m.steps) == 0 do return ""
+	last := m.steps[len(m.steps) - 1]
+	if !strings.has_prefix(last, "Usage limit") do return ""
+	mark :: " · continuing on "
+	at := strings.index(last, mark)
+	if at < 0 do return ""
+	to := last[at + len(mark):]
+	if i := strings.last_index(to, " until "); i > 0 do to = to[:i]
+	s := &g_accounts_view.store
+	for &a in s.accounts do if a.name == to { to = account_short_name(s, &a); break }
+	if m.worked_secs <= 0 do return fmt.tprintf(tp_say(loc, "Usage limit, continued on %s", "Límite de uso, continuó con %s", "达到用量上限，已改用 %s 继续", "使用量の上限に達し、%s で続行", "사용량 한도 도달, %s(으)로 계속함"), to)
+	after := tp_dur(m.worked_secs)
+	return fmt.tprintf(tp_say(loc, "Usage limit after %s, continued on %s", "Límite de uso tras %s, continuó con %s", "%s 后达到用量上限，已改用 %s 继续", "%s 後に使用量の上限に達し、%s で続行", "%s 후 사용량 한도 도달, %s(으)로 계속함"), after, to)
+}
+
 // ── App ──────────────────────────────────────────────────────────────────────
 
 Chat_Account :: struct {

@@ -361,3 +361,20 @@ test_inherited_claude_login_is_ours :: proc(t: ^testing.T) {
 	testing.expect(t, !accounts_login_is_ours("/Users/x/.claude-work"))
 	testing.expect(t, !accounts_login_is_ours(""))
 }
+
+@(test)
+test_account_switch_head :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	m: Store_Message
+	m.steps = make([dynamic]string, context.temp_allocator)
+	m.worked_secs = 74
+	testing.expect_value(t, account_switch_head(&m, .EN), "")
+	append(&m.steps, "Read session.ts", account_switch_label("w@northwind.test", "nobody@else.test", 2000, 1000))
+	testing.expect_value(t, account_switch_head(&m, .EN), "Usage limit after 1m 14s, continued on nobody@else.test")
+	testing.expect_value(t, turn_pages_head_words(&m, .EN), "Usage limit after 1m 14s, continued on nobody@else.test")
+	m.worked_secs = 0
+	testing.expect_value(t, account_switch_head(&m, .EN), "Usage limit, continued on nobody@else.test")
+	for loc in Locale do testing.expect(t, strings.contains(account_switch_head(&m, loc), "nobody@else.test"))
+	append(&m.steps, "Edit session.ts") // the last step is another one: an ordinary reply
+	testing.expect_value(t, account_switch_head(&m, .EN), "")
+}
