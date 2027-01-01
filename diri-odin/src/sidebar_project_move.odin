@@ -101,10 +101,12 @@ chat_project_request :: proc(app: ^App_State, idx, g: int) -> bool {
 }
 
 // A folder header (including a folded one), or a project listed without open sessions. Never a
-// sibling row: it retains its reorder, split and close gestures.
+// sibling row: it retains its reorder, split and close gestures. Dragging a closed chat reopens it,
+// wherever in the list it lands.
 chat_project_hit :: proc(app: ^App_State, sg: ^Sidebar_Geom, x, y: f32) -> (int, Rect) {
 	d := &app.sb_drag
 	if d.kind != .Agent || !sb_drag_lifted(d) || d.from_title || app.sbsel.drag_multi || !sbg_list_hit(sg, x, y) do return -1, {}
+	if d.src_idx < 0 || d.src_idx >= app.agent_count || sbg_settled_now(app, d.src_idx) do return -1, {}
 	for g in 0 ..< min(app.group_count, sg.group_count) {
 		if g == d.orig_group do continue
 		r := sg.sbg.quiet_r[g]

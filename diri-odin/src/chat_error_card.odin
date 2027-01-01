@@ -27,7 +27,7 @@ CHAT_ERROR_GAP    :: f32(10.0) // under it
 CHAT_ERROR_COPIED :: 1.4  // seconds "Copied" stays
 
 // The turn before it went fine: trying that one again would not bring the files back.
-CHAT_ERROR_NOT_RESTORED :: "Files not restored: no checkpoint for that turn (not a git work tree, or the turn predates checkpoints)."
+CHAT_ERROR_NOT_RESTORED :: "Files not restored: there is no saved copy of them from that turn in this folder."
 
 @(private = "file")
 CEC_TEXT_X :: f32(14.0) // after the dot, which stands on the reply's edge
@@ -256,7 +256,7 @@ cec_provider :: proc(live: ^Store_Thread) -> Agent_Provider {
 
 // The prompt Retry sends again, or -1 when there is none.
 chat_error_retry_index :: proc(live: ^Store_Thread) -> int {
-	if thread_working(live) || live.last_error == CHAT_ERROR_NOT_RESTORED do return -1
+	if thread_working(live) || strings.has_prefix(live.last_error, "Files not restored") do return -1
 	pi := branch_prompt_index(live.messages[:], len(live.messages) - 1)
 	return pi >= 0 && len(strings.trim_space(live.messages[pi].text)) > 0 ? pi : -1
 }

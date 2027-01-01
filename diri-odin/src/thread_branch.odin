@@ -391,7 +391,7 @@ daemon_handle_branch_thread :: proc(d: ^Daemon, obj: json.Object) {
 			if len(cwd) == 0 && src.group_idx >= 0 && src.group_idx < len(d.state.groups) do cwd = d.state.groups[src.group_idx].path
 			turn := branch_checkpoint_turn(src.messages[:], keep)
 			checkpoint_flush(3000)
-			ok := len(cwd) > 0 && checkpoint_restore(cwd, src.id, turn)
+			ok := len(cwd) > 0 && checkpoint_restore(cwd, src.id, turn, src.cwd_fixed)
 			store_thread_rewind(src, keep)
 			if !ok do src.last_error = strings.clone(CHAT_ERROR_NOT_RESTORED)
 		} else {

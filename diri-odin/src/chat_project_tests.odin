@@ -368,4 +368,124 @@ test_chat_project_sidebar_frames :: proc(t: ^testing.T) {
 		sc_settle(40)
 		testing.expect(t, !strings.contains(ac_drain(peer), "set_thread_group"))
 	}
+
+	// Dragging a closed chat reopens it, also when it lands on another project's name.
+	th := &g_app.client.state.threads[0]
+	delete(th.worktree_repo)
+	th.worktree_repo = ""
+	sg = sc_geom()
+	dst = sg.sbg.quiet_r[2]
+	ai := g_app.active_agent
+	g_app.sb_drag = {phase = Sidebar_Drag_Lifted{}, kind = .Agent, src_idx = ai, orig_idx = ai, src_group = 1, orig_group = 1}
+	g, _ := chat_project_hit(&g_app, &sg, dst.x + 80, dst.y + dst.h * 0.5)
+	testing.expect_value(t, g, 2)
+	g_app.agents[ai].archived = true
+	g, _ = chat_project_hit(&g_app, &sg, dst.x + 80, dst.y + dst.h * 0.5)
+	testing.expect_value(t, g, -1)
+	g_app.agents[ai].archived = false
+	g_app.sb_drag = {}
+}
+
+// Two checkouts of one repository share their checkpoints. Revert must never put the files of the
+// one a chat left into the one it works in now.
+@(test)
+test_chat_project_revert_keeps_to_its_checkout :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	home := os.make_directory_temp("", "move-revert-*", context.temp_allocator) or_else ""
+	if !testing.expect(t, len(home) > 0) do return
+	defer os.remove_all(home)
+	repo := cp_test_make_repo("move-revert")
+	if !testing.expect(t, len(repo) > 0) do return
+	defer os.remove_all(repo)
+	wt := fmt.tprintf("%s/retry", home)
+	_, added := cp_git(repo, {"worktree", "add", "-q", "-b", "retry", wt})
+	if !testing.expect(t, added) do return
+	testing.expect(t, checkpoint_worktree(repo) == "/" && checkpoint_worktree(wt) == "retry")
+	d: Daemon
+	project_test_init(&d, home)
+	defer store_state_destroy(&d.state)
+	defer {
+		for &u in d.closed_undo do store_thread_destroy(&u.thread)
+		delete(d.closed_undo)
+	}
+	delete(d.state.groups[1].path)
+	d.state.groups[1].path = strings.clone(repo)
+	th := &d.state.threads[0]
+	delete(th.cwd)
+	th.cwd = strings.clone(wt)
+	say :: proc(th: ^Store_Thread) {
+		append(&th.messages, Store_Message{from_user = true, text = strings.clone("Go on")})
+		append(&th.messages, Store_Message{model_id = strings.clone(th.model_id), text = strings.clone("Done")})
+	}
+	turn :: proc(th: ^Store_Thread, n: int, text: string) {
+		checkpoint_turn_begin(th.id, th.cwd, n)
+		checkpoint_flush()
+		_ = os.write_entire_file(fmt.tprintf("%s/a.txt", th.cwd), text)
+		checkpoint_turn_end(th.id)
+		checkpoint_flush()
+	}
+	a, mine := fmt.tprintf("%s/a.txt", repo), fmt.tprintf("%s/mine.txt", repo)
+	revert :: proc(d: ^Daemon, keep: int) {
+		daemon_handle_client_line(d, -1, fmt.tprintf(`{{"op":"branch_thread","thread_id":"s-a","mode":"rewind","keep":%d,"restore_files":true}}`, keep))
+	}
+
+	turn(th, 1, "retry 1\n")
+	say(th)
+	turn(th, 2, "retry 2\n")
+	_ = os.write_entire_file(mine, "unfinished\n")
+	_ = os.write_entire_file(a, "my edit\n")
+	project_test_move(&d, 1)
+	if !testing.expect(t, th.group_idx == 1 && th.cwd == repo) do return
+
+	// The first message after the move: back to this checkout as it was before it.
+	say(th)
+	turn(th, 3, "main 3\n")
+	testing.expect_value(t, cp_test_read(a), "main 3\n")
+	revert(&d, 4)
+	testing.expect_value(t, len(th.last_error), 0)
+	testing.expect_value(t, cp_test_read(a), "my edit\n")
+	testing.expect_value(t, cp_test_read(mine), "unfinished\n")
+
+	// One from before the move: its files are in the other checkout. Nothing here changes.
+	revert(&d, 2)
+	testing.expect_value(t, th.last_error, CHAT_ERROR_NOT_RESTORED)
+	testing.expect_value(t, chat_error_retry_index(th), -1)
+	testing.expect_value(t, cp_test_read(a), "my edit\n")
+	testing.expect_value(t, cp_test_read(mine), "unfinished\n")
+	testing.expect_value(t, cp_test_read(fmt.tprintf("%s/a.txt", wt)), "retry 2\n")
+
+	// A checkpoint from before they said where they're from is refused only once a chat has moved.
+	c, _ := cp_resolve_commit(repo, "HEAD")
+	_, _ = cp_git(repo, {"update-ref", checkpoint_turn_ref("s-old", 1), c})
+	testing.expect(t, !checkpoint_restore(repo, "s-old", 1, true) && cp_test_read(a) == "my edit\n")
+	testing.expect(t, checkpoint_restore(repo, "s-old", 1) && cp_test_read(a) == "one\ntwo\nthree\n")
+}
+
+@(test)
+test_chat_project_tagged_agent_follows :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	home := os.make_directory_temp("", "move-tagged-*", context.temp_allocator) or_else ""
+	if !testing.expect(t, len(home) > 0) do return
+	defer os.remove_all(home)
+	d: Daemon
+	project_test_init(&d, home)
+	defer store_state_destroy(&d.state)
+	child := &d.state.threads[1]
+	child.parent_id = strings.clone("s-a")
+	child.claude_sid = strings.clone("child-session")
+	from, to := d.state.groups[0].path, d.state.groups[1].path
+	chat_project_follow_parent(&d, child, from)
+	testing.expect(t, child.group_idx == 0 && child.claude_sid == "child-session", "its chat has not moved")
+	project_test_move(&d, 1)
+	chat_project_follow_parent(&d, child, from)
+	testing.expect(t, child.group_idx == 0 && child.cwd == from, "a message for its own folder")
+	chat_project_follow_parent(&d, child, to)
+	testing.expect(t, child.group_idx == 1 && child.cwd == to && len(child.claude_sid) == 0)
+	project_test_move(&d, 2)
+	chat_project_follow_parent(&d, child, d.state.groups[2].path)
+	testing.expect(t, child.group_idx == 2 && child.cwd == d.state.groups[2].path, "and again")
+	child.cwd_fixed = true // the person moved it
+	project_test_move(&d, 0)
+	chat_project_follow_parent(&d, child, from)
+	testing.expect_value(t, child.group_idx, 2)
 }

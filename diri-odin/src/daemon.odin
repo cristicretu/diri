@@ -914,6 +914,7 @@ daemon_launch_thread_turn :: proc(
 	if daemon_find_job(d, th.id) >= 0 || claude_refresh_gate_has_pending_turn(d, th.id) {
 		_ = daemon_supersede_active_job(d, th.id)
 	}
+	chat_project_follow_parent(d, th, req_cwd) // chat_project.odin
 	plugins_daemon_sync(d) // plugin_agents.odin
 
 	// Build effective prompt BEFORE appending the new user+assistant messages!

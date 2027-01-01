@@ -87,6 +87,21 @@ chat_project_set_folder :: proc(th: ^Store_Thread, g: int, dir, repo: string) {
 	}
 }
 
+// A tagged agent works where its chat does. Once the chat has moved, the agent comes along with its
+// next tag, unless the person moved it somewhere themselves. It stays free to follow again.
+chat_project_follow_parent :: proc(d: ^Daemon, th: ^Store_Thread, req_cwd: string) {
+	if len(th.parent_id) == 0 || th.cwd_fixed || len(th.host) > 0 || len(req_cwd) == 0 do return
+	pi := store_find_thread(&d.state, th.parent_id)
+	if pi < 0 do return
+	p := &d.state.threads[pi]
+	if !p.cwd_fixed || len(p.host) > 0 || req_cwd != p.cwd do return
+	if th.group_idx == p.group_idx && th.cwd == p.cwd do return
+	bg_compact_cancel(d, th.id)
+	chat_project_set_folder(th, p.group_idx, p.cwd, p.worktree_repo)
+	th.cwd_fixed = false
+	journal_daemon_project(d, th)
+}
+
 daemon_move_chat_project :: proc(d: ^Daemon, fd: i32, obj: json.Object) {
 	// Only the requester gets the notice, and only after the daemon has accepted the move.
 	tid := json_obj_str(obj, "thread_id", "")
