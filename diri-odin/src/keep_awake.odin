@@ -84,7 +84,7 @@ keep_awake_tick :: proc(d: ^Daemon, now_ms: i64) {
 // a chat where only commands are left doesn't keep the Mac up all night.
 keep_awake_running :: proc(d: ^Daemon) -> int {
 	n := fam_working_agents() // dterm_family.odin
-	for &th in d.state.threads do if th.running || (th.background && !th.only_commands) do n += 1
+	for &th in d.state.threads do if th.running || (th.background && !th.only_commands && !th.only_scheduled) do n += 1
 	return n
 }
 

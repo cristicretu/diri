@@ -48,6 +48,7 @@ Fam_Lines :: struct {
 	hl:       int, // -1 none, else a row, or FAM_STOP_ALL
 	at:       [2]f32,
 	pressed:  [2]f32,
+	line_box: Rect, // full width of the line over the composer
 	line_r:   Rect,
 	tail_r:   Rect, // "Settings has a question", after the sentence
 	go_on_r:  Rect, // "Continue", after "You stopped ..."
@@ -70,7 +71,7 @@ fam_key :: proc(id: string) -> u64 {return hash.fnv64a(transmute([]u8)id) | 1}
 fam_frame_begin :: proc() {
 	g_fam.frame += 1
 	g_fam.pad_for = 0
-	g_fam.line_r, g_fam.tail_r, g_fam.go_on_r, g_fam.stop_r = {}, {}, {}, {}
+	g_fam.line_box, g_fam.line_r, g_fam.tail_r, g_fam.go_on_r, g_fam.stop_r = {}, {}, {}, {}, {}
 	fam_doors_begin()
 }
 
@@ -168,7 +169,7 @@ fam_line_pad :: proc(app: ^App_State, th: ^Store_Thread) -> f32 {
 	if fam_page_on(app) do return 0 // the chat waits, not the subagent whose page this is
 	c := fam_count(fam_items(app, th))
 	asides, _ := fam_ask_asides(app, th)
-	if c.sessions + c.subagents + c.commands + c.stopped + asides > 0 do g.pad = FAM_LINE_H + FAM_LINE_GAP
+	if c.sessions + c.subagents + c.commands + c.stopped + asides > 0 || claude_thread_has_self_schedule(th) do g.pad = FAM_LINE_H + FAM_LINE_GAP
 	return g.pad
 }
 
@@ -208,6 +209,7 @@ fam_line_draw :: proc(dl: ^Draw_List, app: ^App_State, live: ^Store_Thread, comp
 	p_th := blades_panel_theme(th) // skin_blades.odin: it stands on the panel itself
 	th := &p_th
 	box := Rect{comp_r.x + FAM_INSET, bottom - FAM_LINE_GAP - FAM_LINE_H, comp_r.w - FAM_INSET * 2, FAM_LINE_H}
+	g.line_box = box
 	if ai := fam_to(app); ai >= 0 {
 		segs := make([dynamic]Fam_Seg, 0, 3, context.temp_allocator)
 		pat := tr(app.locale, .Fam_To)
@@ -223,6 +225,11 @@ fam_line_draw :: proc(dl: ^Draw_List, app: ^App_State, live: ^Store_Thread, comp
 	}
 	items := fam_items(app, live)
 	segs := fam_waiting(app, live, items)
+	only_sched := false
+	if len(segs) == 0 && claude_thread_has_self_schedule(live) {
+		segs = claude_self_schedule_waiting_segs(live, app.locale)
+		only_sched = len(segs) > 0
+	}
 	if app.mention_popup.open do return // the picker stands on it
 	asides, who := fam_ask_asides(app, live)
 	tail := ""
@@ -233,18 +240,18 @@ fam_line_draw :: proc(dl: ^Draw_List, app: ^App_State, live: ^Store_Thread, comp
 	if c := fam_count(items); c.sessions + c.subagents + c.commands == 0 && c.stopped > 0 do stopped = true
 	else if c.commands > 0 && c.sessions + c.subagents == 0 && live.only_commands do only_cmds = true
 	room := box.w
-	// Commands only: the agent is done, and Stop for what it left running is here, not in the box.
+	// Commands or self-scheduled wakeups only: the agent is done, and Stop is here, not in the box.
 	stop_t := tr(app.locale, .Fam_Stop)
 	stop_w := measure_text(stop_t, FAM_PT, .Regular)
-	if only_cmds do room -= stop_w + 16
+	if only_cmds || only_sched do room -= stop_w + 16
 	if tail_w > 0 do room -= tail_w + 16
 	go_on := tr(app.locale, .Fam_Continue)
 	go_w := stopped ? measure_text(go_on, FAM_PT, .Regular) : 0
 	if stopped do room -= go_w + 14
 	for len(segs) > 1 && fam_segs_w(segs) > room && strings.has_prefix(segs[len(segs) - 1].text, " ·") do segs = segs[:len(segs) - 1] // no room: the time goes first
 	w := min(fam_segs_w(segs), max(0, room))
-	g.line_r = Rect{box.x - 6, box.y, w + 12, box.h}
-	hov := !blocked && !g.open && len(segs) > 0 && rect_contains(g.line_r, mx, my)
+	if !only_sched do g.line_r = Rect{box.x - 6, box.y, w + 12, box.h}
+	hov := !blocked && !g.open && !only_sched && len(segs) > 0 && rect_contains(g.line_r, mx, my)
 	x := box.x
 	if len(segs) > 0 do x = fam_run(dl, segs, box.x, box, max(0, room), th, hov ? 1 : 0)
 	if stopped {
@@ -253,7 +260,7 @@ fam_line_draw :: proc(dl: ^Draw_List, app: ^App_State, live: ^Store_Thread, comp
 		draw_text_centered_y(dl, go_on, x + 14, box, FAM_PT, h ? th.text : mln_mix(th.text_secondary, th.text, 0.5), .Regular)
 		x += go_w + 14
 	}
-	if only_cmds && !blocked && !g.open && my >= box.y && my < box.y + box.h && mx >= comp_r.x && mx < comp_r.x + comp_r.w {
+	if (only_cmds || only_sched) && !blocked && !g.open && my >= box.y && my < box.y + box.h && mx >= comp_r.x && mx < comp_r.x + comp_r.w {
 		// Under the pointer only, like every Stop on these lines.
 		right := box.x + box.w
 		g.stop_r = Rect{right - stop_w - 10, box.y, stop_w + 14, box.h}

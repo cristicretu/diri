@@ -498,7 +498,8 @@ daemon_broadcast_done :: proc(d: ^Daemon, t: ^Store_Thread, msg_idx: int) {
 	strings.write_string(&sb, "{\"ev\":\"done\",\"thread_id\":")
 	json_write_str(&sb, t.id)
 	live_sync_thread(d, t) // live_turns.odin
-	fmt.sbprintf(&sb, ",\"msg_idx\":%d,\"worked_secs\":%d,\"background\":%v,\"only_commands\":%v,\"error\":", msg_idx, wsecs, t.background, t.only_commands)
+	fmt.sbprintf(&sb, ",\"msg_idx\":%d,\"worked_secs\":%d,\"background\":%v,\"only_commands\":%v,\"only_scheduled\":%v,\"wakeup_at\":%d,\"cron_count\":%d,\"error\":",
+		msg_idx, wsecs, t.background, t.only_commands, t.only_scheduled, t.wakeup_at, t.cron_count)
 	json_write_str(&sb, t.last_error)
 	strings.write_string(&sb, ",\"claude_sid\":")
 	json_write_str(&sb, t.claude_sid)
@@ -538,7 +539,13 @@ daemon_stop_thread :: proc(d: ^Daemon, thread_id: string) {
 	_ = claude_refresh_gate_cancel_pending_turn(d, thread_id, mark_stopped = true)
 	ji := daemon_find_job(d, thread_id)
 	if ji >= 0 {
+		had_sched := !claude_self_schedule_empty(&d.jobs[ji].live.self_sched)
+		claude_self_schedule_clear(&d.jobs[ji].live.self_sched)
 		d.jobs[ji].stopped_by_user = true
+		if had_sched && d.jobs[ji].live.idle {
+			ask_job_close_stdin(&d.jobs[ji])
+			daemon_state_soon(d)
+		}
 		if ti := store_find_thread(&d.state, thread_id); ti >= 0 && d.state.threads[ti].running do d.state.threads[ti].stopped = true
 		if len(d.jobs[ji].remote_host) > 0 {
 			remote_chat_kill(d.jobs[ji].remote_host, d.jobs[ji].remote_sid)
@@ -1759,6 +1766,7 @@ daemon_handle_client_line :: proc(d: ^Daemon, client_fd: i32, line: string) {
 				if th.archived {
 					th.pinned = false
 					bg_compact_cancel(d, th.id) // bg_compaction.odin
+					claude_self_schedule_cancel_on_close(d, th)
 				}
 			}
 			if _, has_n := obj["named"]; has_n do th.named = json_obj_bool(obj, "named", th.named) // session_rename.odin

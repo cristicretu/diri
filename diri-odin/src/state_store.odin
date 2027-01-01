@@ -500,6 +500,9 @@ Store_Thread :: struct {
 	// From the daemon only, never saved (live_turns.odin); `running` = the main agent is in a turn
 	background:              bool, // ... it is not, but subagents or commands it started are
 	only_commands:           bool, // ... and those are commands only: its turn is over, something was left on
+	only_scheduled:          bool, // ... and it only waits on a self-scheduled Claude wakeup or cron (claude_self_schedule.odin)
+	wakeup_at:               i64,  // unix s when Claude's active ScheduleWakeup is due; -1 = unknown due time, 0 = none
+	cron_count:              int,  // active in-process Claude crons (CronCreate / CronDelete)
 	live_ok:                 bool, // a message goes into the running process
 	steer_ok:                bool, // a steer would not have to wait
 	queue_held:              bool, // queued messages wait for the person (followup_queue.odin)
@@ -1010,6 +1013,9 @@ store_state_write_json :: proc(sb: ^strings.Builder, s: ^Store_State, include_ru
 				if t.res_runaway do fmt.sbprintf(sb, ",\"res_runaway\":true,\"res_runaway_kind\":%d", int(t.res_runaway_kind))
 			}
 			if t.only_commands do strings.write_string(sb, ",\"only_commands\":true")
+			if t.only_scheduled do strings.write_string(sb, ",\"only_scheduled\":true")
+			if t.wakeup_at != 0 do fmt.sbprintf(sb, ",\"wakeup_at\":%d", t.wakeup_at)
+			if t.cron_count > 0 do fmt.sbprintf(sb, ",\"cron_count\":%d", t.cron_count)
 			if len(t.commands) > 0 {
 				strings.write_string(sb, ",\"commands\":")
 				json_write_str(sb, t.commands)
@@ -1491,8 +1497,11 @@ store_state_parse_obj :: proc(root: json.Object, out: ^Store_State) -> bool {
 						codex_fork_from_sid     = strings.clone(json_obj_str(tobj, "codex_fork_from_sid", "")),
 						codex_fork_last_turn_id = strings.clone(json_obj_str(tobj, "codex_fork_last_turn_id", "")),
 						running       = json_obj_bool(tobj, "running", false),
-						background    = json_obj_bool(tobj, "background", false),
-						only_commands = json_obj_bool(tobj, "only_commands", false),
+						background     = json_obj_bool(tobj, "background", false),
+						only_commands  = json_obj_bool(tobj, "only_commands", false),
+						only_scheduled = json_obj_bool(tobj, "only_scheduled", false),
+						wakeup_at      = json_obj_i64(tobj, "wakeup_at", 0),
+						cron_count     = max(0, json_obj_int(tobj, "cron_count", 0)),
 						live_ok       = json_obj_bool(tobj, "live_ok", false),
 						steer_ok      = json_obj_bool(tobj, "steer_ok", true),
 						queue_held    = json_obj_bool(tobj, "queue_held", false),
@@ -2658,6 +2667,12 @@ sjp_parse_thread :: proc(p: ^Store_Json_Parser, th: ^Store_Thread) -> bool {
 		case "running":                 th.running, vok = sjp_val_bool(p, false)
 		case "background":              th.background, vok = sjp_val_bool(p, false)
 		case "only_commands":           th.only_commands, vok = sjp_val_bool(p, false)
+		case "only_scheduled":          th.only_scheduled, vok = sjp_val_bool(p, false)
+		case "wakeup_at":               th.wakeup_at, vok = sjp_val_i64(p, 0)
+		case "cron_count":
+			v: int
+			v, vok = sjp_val_int(p, 0)
+			th.cron_count = max(0, v)
 		case "live_ok":                 th.live_ok, vok = sjp_val_bool(p, false)
 		case "steer_ok":                th.steer_ok, vok = sjp_val_bool(p, true)
 		case "queue_held":              th.queue_held, vok = sjp_val_bool(p, false)
