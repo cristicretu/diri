@@ -10248,6 +10248,7 @@ main :: proc() {
 		delete(log_path)
 	}
 
+	if !is_mcp && !is_tui do accounts_drop_inherited_login()
 	if is_daemon {
 		code := daemon_run(sock_path, state_path)
 		delete(sock_path); delete(state_path); delete(log_path)

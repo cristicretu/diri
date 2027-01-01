@@ -833,6 +833,19 @@ accounts_next_free :: proc(s: ^Accounts_Store, p: Agent_Provider, after: string,
 	return nil
 }
 
+// Diri opened from a terminal inside a Diri chat gets that chat's login in its environment, and every
+// chat meant for the Mac's own login would run on it. One the person set to a folder of their own stays.
+accounts_drop_inherited_login :: proc() {
+	key :: "CLAUDE_SECURESTORAGE_CONFIG_DIR"
+	if accounts_login_is_ours(os.get_env(key, context.temp_allocator)) do _ = os.unset_env(key)
+}
+
+// Odin's own folders, and Diri 1.0's (diri1_accounts.odin).
+accounts_login_is_ours :: proc(path: string) -> bool {
+	p, _ := strings.replace_all(path, "\\", "/", context.temp_allocator)
+	return strings.contains(p, "/logins/claude/") || strings.contains(p, "/claude-logins/")
+}
+
 // Which account a new turn of `p` uses; for Claude, points the CLI at that account's store.
 // `space` is the chat's (daemon_thread_space), "" = in none.
 // Returns the account id ("" = the agent's own login, no accounts set up).

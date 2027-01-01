@@ -3,8 +3,10 @@ package diri
 import "core:encoding/json"
 import "core:fmt"
 import "core:os"
+import "core:path/filepath"
 import "core:strings"
 import "core:testing"
+import "core:time"
 
 @(private = "file")
 spt_store :: proc(name: string) -> (s: Accounts_Store) {
@@ -268,4 +270,94 @@ test_space_account_limits_apart :: proc(t: ^testing.T) {
 	testing.expect(t, a != nil && b != nil && a != b && a.count == 1 && b.count == 1)
 	testing.expect_value(t, g_limits.claude.count, 0)
 	testing.expect(t, limits_claude("claude-9") == nil)
+}
+
+// Both spaces at once through the daemon, with a stand-in `claude` that answers with the login it was given.
+// The work one runs out on its first turn: the chat goes on by itself on the backup, and is back on its own
+// account after the reset.
+@(test)
+test_space_account_turns_end_to_end :: proc(t: ^testing.T) {
+	when ODIN_OS == .Windows do return // a shell script
+	diri_posix_ignore_sigpipe()
+	defer free_all(context.temp_allocator)
+	claude_refresh_cache_clear()
+	defer claude_refresh_cache_clear()
+	saved, saved_bin, saved_home := g_accounts, g_ask_agent_bin_override[.Claude], g_claude_refresh_home
+	g_accounts = spt_store("e2e")
+	dir := g_accounts.dir
+	bin := fmt.tprintf("%s/fake-claude.sh", dir)
+	g_ask_agent_bin_override[.Claude], g_claude_refresh_home = bin, dir
+	d: Daemon
+	d.listen_fd = -1
+	d.prewarm = {pid = -1, stdin_fd = -1, stdout_fd = -1, stderr_fd = -1}
+	d.state_path = fmt.tprintf("%s/state.json", dir)
+	d.refresh_gate.locks_dir = fmt.tprintf("%s/locks", dir)
+	store_state_init(&d.state)
+	defer {
+		for &j in d.jobs {
+			if j.pid > 0 && !j.exited do diri_proc_kill_group(j.pid)
+			daemon_job_destroy(&j)
+		}
+		delete(d.jobs)
+		delete(d.reap_pids)
+		store_state_destroy(&d.state)
+		claude_refresh_gate_destroy(&d)
+		turn_resume_daemon_destroy(&d.turn_resume)
+		spt_free(&g_accounts)
+		g_accounts, g_ask_agent_bin_override[.Claude], g_claude_refresh_home = saved, saved_bin, saved_home
+	}
+	reset := diri_now_unix() + 3600
+	script := fmt.tprintf("#!/bin/sh\nread -r line\nwho=$(basename \"${{CLAUDE_SECURESTORAGE_CONFIG_DIR:-default}}\")\n" +
+		"if [ $who = claude-2 ] && [ ! -e '%s/out' ]; then\n  touch '%s/out'\n" +
+		"  echo '{{\"type\":\"rate_limit_event\",\"rate_limit_info\":{{\"status\":\"rejected\",\"rateLimitType\":\"five_hour\",\"resetsAt\":%d}}}}'\n" +
+		"  echo '{{\"type\":\"result\",\"is_error\":true,\"result\":\"You have hit your limit\"}}'\n  exit 1\nfi\n" +
+		"printf '{{\"type\":\"result\",\"is_error\":false,\"result\":\"%%s\"}}\\n' \"$who\"\n", dir, dir, reset)
+	_ = os.write_entire_file(bin, script)
+	_ = os.chmod(bin, {.Read_User, .Write_User, .Execute_User})
+	home, work := fmt.tprintf("%s/home", dir), fmt.tprintf("%s/work", dir)
+	_ = os.make_directory(home)
+	_ = os.make_directory(work)
+	_ = os.write_entire_file(fmt.tprintf("%s/spaces.json", dir), fmt.tprintf(`{{"version":1,"spaces":[{{"id":"aaaaaaaa","name":"Personal","projects":["%s"]}},{{"id":"bbbbbbbb","name":"Work","projects":["%s"]}}]}}`, home, work))
+	_ = accounts_space_set(&g_accounts, "bbbbbbbb", .Claude, "claude-2", "claude-3")
+	append(&d.state.groups, Store_Group{name = strings.clone("home"), path = strings.clone(home)}, Store_Group{name = strings.clone("work"), path = strings.clone(work)})
+	for id, i in ([2]string{"t-h", "t-w"}) do append(&d.state.threads, Store_Thread{id = strings.clone(id), title = strings.clone("Named"), named = true, group_idx = i, model_id = strings.clone("claude-opus-5-5")})
+	spec := model_spec_by_id("claude-opus-5-5")
+	last :: proc(d: ^Daemon, i: int) -> string {
+		ms := d.state.threads[i].messages[:]
+		return len(ms) > 0 ? ms[len(ms) - 1].text : ""
+	}
+	pump :: proc(d: ^Daemon) -> bool {
+		for start := time.tick_now(); time.duration_seconds(time.tick_since(start)) < 20; {
+			time.sleep(5 * time.Millisecond)
+			daemon_poll_jobs(d)
+			claude_refresh_gate_tick(d)
+			limit_daemon_tick(d)
+			if len(d.jobs) == 0 && len(d.refresh_gate.pending) == 0 && !d.state.threads[1].limit.switching do return true
+		}
+		return false
+	}
+	for i in 0 ..< 2 do daemon_launch_thread_turn(&d, i, spec, "who are you", i == 0 ? home : work, nil, false, defer_sync = true)
+	testing.expect_value(t, len(d.jobs), 2) // side by side
+	testing.expect(t, pump(&d))
+	inherited := os.get_env("CLAUDE_SECURESTORAGE_CONFIG_DIR", context.temp_allocator) // run from inside a chat
+	testing.expect_value(t, last(&d, 0), len(inherited) > 0 ? filepath.base(inherited) : "default")
+	testing.expect_value(t, last(&d, 1), "claude-3")
+	testing.expect_value(t, g_accounts.active[.Claude], "claude-default")
+	said := false
+	for &m in d.state.threads[1].messages do for step in m.steps do said ||= strings.contains(step, "continuing on claude-3@x.test until ")
+	testing.expect(t, said, "the chat says where it went on")
+
+	accounts_find(&g_accounts, "claude-2").limited_until = diri_now_unix() - 1
+	daemon_launch_thread_turn(&d, 1, spec, "and now", work, nil, false, defer_sync = true)
+	testing.expect(t, pump(&d))
+	testing.expect_value(t, last(&d, 1), "claude-2")
+}
+
+@(test)
+test_inherited_claude_login_is_ours :: proc(t: ^testing.T) {
+	testing.expect(t, accounts_login_is_ours("/Users/x/.diri-odin/logins/claude/claude-4"))
+	testing.expect(t, accounts_login_is_ours(`C:\Users\x\.diri-odin\logins\claude\claude-4`))
+	testing.expect(t, accounts_login_is_ours("/Users/x/Library/Application Support/Diri/claude-logins/ab"))
+	testing.expect(t, !accounts_login_is_ours("/Users/x/.claude-work"))
+	testing.expect(t, !accounts_login_is_ours(""))
 }
