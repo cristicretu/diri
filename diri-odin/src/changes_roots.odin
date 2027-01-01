@@ -117,7 +117,7 @@ changes_prepare :: proc(g: ^Changes_Git, id: Changes_Identity) -> bool {
 	for p, i in ([3]string{id.top, id.git_dir, id.common}) {
 		if !path_same(path_own(strings.trim_suffix(parts[i], "\r")), p) do return false
 	}
-	cfg := changes_git(g, {"config", "--includes", "--null", "--name-only", "--get-regexp", "^filter\\..*\\.(clean|process)$"}, config = true)
+	cfg := changes_git(g, {"config", "--includes", "--null", "--name-only", "--get-regexp", "^filter\\..*\\.(clean|smudge|process)$"}, config = true)
 	g.options = make([dynamic]string, context.temp_allocator)
 	append(&g.options, fmt.tprintf("--git-dir=%s", id.git_dir), fmt.tprintf("--work-tree=%s", id.top))
 	for k in strings.split_iterator(&cfg, "\x00") {
@@ -128,7 +128,7 @@ changes_prepare :: proc(g: ^Changes_Git, id: Changes_Identity) -> bool {
 		for c in driver {
 			if !(c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '_' || c == '-' || c == '.') do return false
 		}
-		for suffix in ([]string{"clean=", "process=", "required=false"}) do append(&g.options, "-c", fmt.tprintf("filter.%s.%s", driver, suffix))
+		for suffix in ([]string{"clean=", "smudge=", "process=", "required=false"}) do append(&g.options, "-c", fmt.tprintf("filter.%s.%s", driver, suffix))
 	}
 	return g.err == .None
 }

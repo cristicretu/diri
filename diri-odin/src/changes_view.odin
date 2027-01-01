@@ -4,6 +4,7 @@ import "base:runtime"
 import "core:strings"
 import "core:fmt"
 import "core:os"
+import "core:sync"
 
 // The source remains a local session in the parent folder. In particular a
 // terminal that cd'd to a child is once again an ordinary single repository.
@@ -39,6 +40,9 @@ Changes_View :: struct {
 	started: i64,
 	problem: Changes_Error,
 	version: Changes_Selection,
+	commit,confirm,failed: bool,
+	input: Text_Field,
+	bar: Changes_Bar,
 }
 
 Changes_Job :: struct {
@@ -71,6 +75,8 @@ changes_own :: proc(dst: ^string, value: string) {
 
 changes_clear_preview :: proc(v: ^Diff_View) {
 	m := v.multi
+	if j := g_changes_write; j != nil && j.seq == m.seq do sync.atomic_store(&j.cancelled,true)
+	changes_cancel_form(m)
 	m.seq = changes_token()
 	m.problem, m.loading, m.version = .None, false, {}
 	if v.editing do dv_commit_comment(v)
@@ -235,8 +241,12 @@ changes_done :: proc "c" (p: rawptr) {
 	slot := int(j.preview)
 	g_changes_busy[slot] = false
 	defer changes_pump(slot)
+	changes_land(&g_app,j)
+}
+
+changes_land :: proc(app: ^App_State,j: ^Changes_Job) {
 	v, m := &g_dv, g_dv.multi
-	if !changes_current(m,j) || !changes_source(&g_app,find_agent_idx_by_id(&g_app,j.tid),j.cwd) do return
+	if !changes_current(m,j) || !changes_source(app,find_agent_idx_by_id(app,j.tid),j.cwd) do return
 	defer diri_os_request_render()
 	if j.preview {
 		m.loading, m.problem, m.version = false, j.problem, j.version

@@ -224,10 +224,11 @@ diff_view_tid :: proc() -> string { return string(g_dv.tid[:g_dv.tid_len]) }
 
 diff_view_has_active_text_field :: proc() -> bool {
 	if g_dv.mode == .Files do return false
-	return g_dv.editing || (g_df.open && g_df.focused) || g_dv.multi == nil && (pr_review_has_reply_focus() || g_dga.mode != .None)
+	return changes_writable(&g_dv) && g_dv.multi.commit || g_dv.editing || (g_df.open && g_df.focused) || g_dv.multi == nil && (pr_review_has_reply_focus() || g_dga.mode != .None)
 }
 
 diff_view_active_text_field :: proc() -> (f: ^Text_Field, ctx_key: i64, allow_newlines: bool) {
+	if changes_writable(&g_dv) && g_dv.multi.commit do return &g_dv.multi.input,-5,false
 	if g_dv.multi == nil && g_dga.mode != .None do return &g_dga.input, -5, false
 	if g_df.open && g_df.focused do return &g_df.field, -4, false
 	if g_dv.multi == nil && pr_review_has_reply_focus() do return pr_review_reply_field()
@@ -1325,9 +1326,11 @@ dv_side_w :: proc(v: ^Diff_View, w: f32) -> (side_w: f32, fits: bool) {
 
 diff_view_toggle_list :: proc(v: ^Diff_View) {
 	if v.mode == .Changes && v.multi != nil {
+		changes_cancel_form(v.multi)
 		v.multi.tree_focus = false
 		if v.pane_r.w < 720 {
 			v.multi.narrow_list = !v.multi.narrow_list
+			v.multi.bar = {}
 			v.multi.tree_focus = v.multi.narrow_list
 			return
 		}
@@ -1394,7 +1397,7 @@ diff_view_set_mode :: proc(app: ^App_State, mode: Diff_Mode) {
 	v := &g_dv
 	if v.mode == mode do return
 	v.mode = mode
-	if v.multi != nil do v.multi.layout_rev += 1
+	if v.multi != nil { changes_cancel_form(v.multi); v.multi.layout_rev += 1 }
 	if mode == .Files && diff_view_cwd() != "" {
 		fv_index_request(diff_view_cwd()) // status may have moved on since it was last shown
 		if g_fv.doc == nil do g_fv.focus = .Tree
@@ -1737,7 +1740,7 @@ diff_view_draw :: proc(dl: ^Draw_List, th: ^Theme, app: ^App_State, pane: Rect, 
 	}
 	dl.clip = lold_tb
 
-	git_h := diff_git_bar_height(diff_view_tid())
+	git_h := v.multi != nil ? changes_bar_height(v,right.w) : diff_git_bar_height(diff_view_tid())
 	git_r := Rect{right.x, right.y + right.h - git_h, right.w, git_h}
 	content_y := right.y + DIFF_TOOLBAR_H
 	if v.scope == .Commits && list_w == 0 && g_dc.log != nil && len(g_dc.log.commits) > 0 {
@@ -2059,7 +2062,9 @@ diff_view_draw :: proc(dl: ^Draw_List, th: ^Theme, app: ^App_State, pane: Rect, 
 	if g_df.open do diff_find_draw_bar(dl, th, app, &g_df, body, mx, my, focused, blocked, out_ime_rect)
 	diff_anchor_frame(v)
 	anim |= draw_overlay_scrollbar(dl, body, &v.scroll, mx, my, th, dt)
-	if git_h > 0 do anim |= diff_git_draw_bar(dl, th, app, git_r, diff_view_tid(), mx, my, focused, blocked, out_ime_rect)
+	if v.multi != nil {
+		if git_h > 0 do anim |= changes_draw_bar(dl,th,v,git_r,mx,my,focused,blocked,out_ime_rect)
+	} else if git_h > 0 do anim |= diff_git_draw_bar(dl, th, app, git_r, diff_view_tid(), mx, my, focused, blocked, out_ime_rect)
 	else do g_dga.bar_r = {}
 	return anim
 }
@@ -2399,6 +2404,7 @@ diff_view_event :: proc(app: ^App_State, ev: Event) -> (consumed: bool) {
 		if !focused {
 			diff_view_focus(app, di)
 		}
+		if v.multi != nil && changes_bar_click(app,v,ev.x,ev.y) do return true
 		if diff_git_mouse_down(diff_view_cwd(), diff_view_tid(), ev.x, ev.y) {
 			g_df.focused = false
 			return true
@@ -2665,6 +2671,7 @@ diff_view_event :: proc(app: ^App_State, ev: Event) -> (consumed: bool) {
 		if !focused do return false
 		cmd := (ev.mods & MOD_CMD) != 0
 		shift := (ev.mods & MOD_SHIFT) != 0
+		if v.multi != nil && changes_bar_key(app,v,ev) do return true
 		if v.multi == nil && g_dga.mode != .None {
 			return diff_git_handle_key(diff_view_cwd(), diff_view_tid(), ev)
 		}

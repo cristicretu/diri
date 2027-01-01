@@ -7,6 +7,8 @@ import "core:unicode/utf8"
 
 Changes_Selection :: struct {
 	file, old: Changes_Version,
+	digest,index_digest: [32]u8,
+	writable: bool,
 }
 
 changes_versions :: proc(r: ^Changes_Root, f: ^Changes_File) -> (v: Changes_Selection, ok: bool) {
@@ -72,6 +74,8 @@ changes_preview :: proc(s: ^Changes_Snapshot, selected: int, version: ^Changes_S
 	out.scope = .Uncommitted
 	out.label = strings.clone("Uncommitted",h)
 	out.bytes = diff_result_bytes(out)
+	v.digest = changes_digest(body)
+	v.index_digest,v.writable = changes_index_digest(r)
 	version^ = v
 	return out, .None
 }

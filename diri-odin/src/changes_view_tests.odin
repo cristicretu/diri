@@ -103,6 +103,7 @@ test_changes_layout_roundtrip :: proc(t: ^testing.T) {
 	defer swap_big(saved,&g_dv)
 	m := Changes_View{cwd=root,tid="t-1559",wanted="web/src/index.ts"}
 	g_dv.multi = &m
+	defer g_dv.multi = nil
 	g_dv.scope = .Uncommitted
 	g_dv.tid_len = copy(g_dv.tid[:],m.tid)
 	m.pending_folds = make([dynamic]string,context.temp_allocator)
