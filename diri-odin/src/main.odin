@@ -6994,6 +6994,8 @@ app_frame :: proc "c" (
 			if !is_home && !active_no_composer && active_si < 0 && cua_computer_click(&g_app, active_tid, ev.x, ev.y) {
 				continue
 			}
+			// Before the window drag below, which takes every other press in this row.
+			if !is_home && active_si < 0 && thread_header_pills_click(&g_app, active_live, ev.x, ev.y) do continue // forge_links.odin
 			if !is_home && ws_btn_on && rect_contains(ws_btn_r, ev.x, ev.y) {
 				if g := toolbar_git(&g_app); g.pr > 0 && len(g.pr_url) > 0 && (ev.mods & (MOD_CMD | MOD_CTRL)) != 0 {
 					open_clicked_link(g.pr_url, ev.mods)
@@ -7026,11 +7028,6 @@ app_frame :: proc "c" (
 					trigger_id = ID_MODE_TRIG, roving_count = i32(len(model_cat)), roving_index = i32(model_row_by_id(model_selected_id())),
 				}) {
 					trigger_overlay_entrance(&g_app)
-				}
-			} else if !is_home && active_live != nil && thread_links_header_click(&g_app, active_live, ev.x, ev.y) {
-			} else if !is_home && active_live != nil && g_app.events_view.taint_hit.reset_r.w > 0 && rect_contains(g_app.events_view.taint_hit.reset_r, ev.x, ev.y) {
-				if daemon_client_connected(&g_app.client) {
-					_ = daemon_client_events_reset_taint(&g_app.client, active_live.id)
 				}
 			} else if !active_no_composer && !is_home && ask_ui_click(&g_app, ev.x, ev.y) { // ask_ui.odin
 			} else if !active_no_composer && g_app.events_view.approval_hit.card_r.w > 0 && rect_contains(g_app.events_view.approval_hit.card_r, ev.x, ev.y) {
@@ -7405,6 +7402,7 @@ app_frame :: proc "c" (
 	}
 	cur_model = model_current(&g_app)
 	active_live = (!is_home && !active_no_composer) ? app_active_store_thread(&g_app) : nil
+	thread_header_pills_reset(&g_app) // drawn again below only when this page has them
 	comp = thread_composer(&g_app, active_live, cur_model)
 	if g_app.active_agent != pre_ev_agent && (active_live != nil || active_is_term) { // the branch is this session's from its first frame
 		_, _ = ws_inspect_show(prt_thread_location(&g_app))
