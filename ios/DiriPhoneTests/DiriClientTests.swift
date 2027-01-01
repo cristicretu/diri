@@ -119,6 +119,17 @@ final class DiriClientTests: XCTestCase {
         XCTAssertEqual(endpoint?.baseURL.absoluteString, "http://100.90.0.2:7380")
     }
 
+    func testAnAddressTypedByHandTakesTheCodeOrTheLinkItCameIn() {
+        func link(_ address: String, _ code: String) -> String? { DiriClient.Endpoint.enrolmentLink(address: address, code: code) }
+        XCTAssertEqual(link(" 100.64.0.1 ", "abc\n"), "http://100.64.0.1:7380?token=abc")
+        XCTAssertEqual(link("mac.example:9000", "http://100.90.0.2:7380/?token=abc"), "http://mac.example:9000?token=abc")
+        XCTAssertEqual(link("https://mac.example", "abc"), "https://mac.example?token=abc")
+        for (address, code) in [("", "abc"), ("mac", ""), ("mac", "a b"), ("mac", "http://mac:7380/"), ("mac/path", "abc"),
+                                ("mac?token=x", "abc"), ("ftp://mac", "abc"), ("me:pass@mac", "abc"), ("my mac", "abc")] {
+            XCTAssertNil(link(address, code), "\(address) \(code)")
+        }
+    }
+
     func testRemoteWorktreeSpawnCarriesHostAndMainExplicitly() async throws {
         StubProtocol.respond(json: """
         {"id":"s_9","kind":{"shell":{}},"cwd":"/r-wt","projectID":"p","title":"shell",

@@ -75,6 +75,7 @@
 <p>Extra Claude sign-ins are stored by Claude Code itself. Extra Codex sign-ins are in Diri's folder. Diri never shows or sends them. Your agents keep their conversations in their own folders.</p>
 <h2 id="iphone"><a class="anchor" href="#iphone" aria-hidden="true" tabindex="-1">#</a>iPhone</h2>
 <p><a href="/docs/iphone/">Phone access</a> is off until you turn it on. Your iPhone talks to your Mac through Tailscale, which encrypts the connection. No Diri server is involved, and the Mac doesn't accept connections from outside your Tailscale network.</p>
+<p>With a <a href="/docs/iphone/#connect-without-the-tailscale-app">custom address</a>, Diri accepts connections only from the Mac itself, and the VPN app or proxy you chose passes your iPhone's on. That app then decides who can reach Diri and encrypts the connection. The pairing code is still needed.</p>
 <p>The pairing code gives full control of your sessions. If someone else may have seen it, click <strong>Disconnect all iPhones</strong> to get a new one. On a Tailscale network you share, turn on <strong>Pair each iPhone on its own</strong>. Then Diri also checks that the phone belongs to you.</p>
 <h2 id="remote-machines"><a class="anchor" href="#remote-machines" aria-hidden="true" tabindex="-1">#</a>Remote machines</h2>
 <p>Diri connects with your Mac's own SSH. It never asks for your password, and your agent sign-ins are not copied. On the <a href="/docs/remote-hosts/">remote machine</a> it keeps a small helper in your home folder, which runs as your user there.</p>

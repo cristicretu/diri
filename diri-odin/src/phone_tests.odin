@@ -268,6 +268,101 @@ test_phone_first_run_follows_1_0 :: proc(t: ^testing.T) {
 }
 
 @(test)
+test_phone_address_takes_only_an_address :: proc(t: ^testing.T) {
+	good := [?][2]string{
+		{"100.64.0.1", "100.64.0.1:7380"},
+		{" 100.64.0.1:9000\n", "100.64.0.1:9000"},
+		{"Mac.tail1234.ts.net:7380", "mac.tail1234.ts.net:7380"},
+		{"http://mac:7380/", "mac:7380"},
+		{"https://diri.example.com", "https://diri.example.com"},
+		{"https://diri.example.com:443/", "https://diri.example.com"},
+		{"https://diri.example.com:8443", "https://diri.example.com:8443"},
+	}
+	for g in good {
+		a, ok := phone_address_parse(g[0])
+		testing.expectf(t, ok && a == g[1], "%q gave %q", g[0], a)
+		again, ok2 := phone_address_parse(a)
+		testing.expect(t, ok2 && again == a) // what is stored reads back as itself
+	}
+	bad := [?]string{
+		"", " ", "localhost", "foo.localhost:7380", "127.0.0.1:7380", "127.1.2.3", "0.0.0.0", "100.64.0", "100.64.0.1.5", "100.64.0.256",
+		"mac:0", "mac:65536", "mac:", "mac:73a", "a:1:2", "[::1]:7380", "ftp://mac", "http://", "me@mac", "mac/path", "mac?token=x", "mac#x",
+		"my mac", "mac\"", "mac\r\nx", "-mac", "mac..net", "mac.", "m\u00e4c",
+	}
+	for b in bad {
+		a, ok := phone_address_parse(b)
+		testing.expectf(t, !ok, "%q was taken as %q", b, a)
+	}
+}
+
+@(test)
+test_phone_custom_address :: proc(t: ^testing.T) {
+	sync.mutex_guard(&g_phone_test_mu)
+	dir := scratch("addr")
+	defer scratch_end(dir)
+	saved := g_phone_cfg
+	defer g_phone_cfg = saved
+	saved_state := g_phone.state
+	defer g_phone.state = saved_state
+	load :: proc(dir: string) {
+		delete(g_phone_cfg.path)
+		delete(g_phone_cfg.address)
+		g_phone_cfg = {}
+		phone_config_load(fmt.tprintf("%s/state.json", dir))
+	}
+	g_phone_cfg = {}
+	load(dir)
+	defer {
+		delete(g_phone_cfg.path)
+		delete(g_phone_cfg.address)
+	}
+	_ = phone_token_ensure()
+	before, _ := phone_token_load()
+	d: Daemon
+
+	// Off by default, and a file from before this setting reads as off.
+	_ = os.write_entire_file(fmt.tprintf("%s/phone.json", dir), transmute([]u8)string(`{"version":1,"enabled":true,"tailnet_identity":false,"read_aloud":true}`))
+	load(dir)
+	testing.expect(t, g_phone_cfg.enabled && g_phone_cfg.read_aloud && g_phone_cfg.address == "")
+
+	phone_address_set(&d, "127.0.0.1:7380") // not an address an iPhone can use
+	testing.expect_value(t, g_phone_cfg.address, "")
+	phone_address_set(&d, "100.64.0.1")
+	testing.expect_value(t, g_phone_cfg.address, "100.64.0.1:7380")
+	tok, _ := phone_token_load()
+	testing.expect_value(t, tok, before) // phones that used the shared code keep it
+	g_phone.state = .On
+	testing.expect_value(t, phone_pairing_link(), fmt.tprintf("http://100.64.0.1:7380/?token=%s", tok))
+	phone_address_set(&d, "https://diri.example.com")
+	testing.expect_value(t, phone_pairing_link(), fmt.tprintf("https://diri.example.com/?token=%s", tok))
+	load(dir)
+	testing.expect_value(t, g_phone_cfg.address, "https://diri.example.com") // kept across restarts
+	testing.expect(t, g_phone_cfg.enabled && g_phone_cfg.read_aloud)
+
+	// Tailscale can't tell loopback callers apart: the token is asked for, and it is a new one, so
+	// an iPhone that was removed doesn't come back with the old one.
+	phone_address_set(&d, "")
+	g_phone_cfg.tailnet = true
+	testing.expect(t, phone_cfg_tailnet())
+	phone_address_set(&d, "mac.example")
+	testing.expect(t, !phone_cfg_tailnet() && g_phone_cfg.tailnet)
+	r := ask(tok)
+	testing.expect(t, !phone_admit(&r, 0x7F000001, phone_cfg_tailnet(), nil).ok)
+	fresh, _ := phone_token_load()
+	r = ask(fresh)
+	testing.expect(t, phone_admit(&r, 0x7F000001, phone_cfg_tailnet(), nil).ok)
+	r = ask("")
+	testing.expect(t, !phone_admit(&r, 0x7F000001, phone_cfg_tailnet(), nil).ok)
+	phone_address_set(&d, "")
+	testing.expect(t, phone_cfg_tailnet()) // the switch is as it was
+
+	// A file changed by hand can't put anything else in the link.
+	_ = os.write_entire_file(fmt.tprintf("%s/phone.json", dir), transmute([]u8)string(`{"version":1,"enabled":true,"address":"evil/?x="}`))
+	load(dir)
+	testing.expect_value(t, g_phone_cfg.address, "")
+}
+
+@(test)
 test_phone_note_markdown_round_trip :: proc(t: ^testing.T) {
 	title, body := phone_note_split("# Plan\n\nOne\n\n- [ ] two\n")
 	testing.expect(t, title == "Plan" && body == "One\n\n- [ ] two\n")

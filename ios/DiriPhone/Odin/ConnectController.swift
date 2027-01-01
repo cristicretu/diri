@@ -29,6 +29,7 @@ final class ConnectController: UIViewController {
     }
     private let tailscale = ConnectController.words("Get Tailscale", Odin.Ink.link, "pairing-tailscale")
     private let scan = OdinButton(), paste = ConnectController.words("Paste link", Odin.Ink.secondary, "pairing-paste")
+    private let typed = ConnectController.words("Enter address", Odin.Ink.secondary, "pairing-address")
     private let loader = LoaderView(), connecting = UILabel(Odin.font(Odin.body), Odin.Ink.secondary)
     private let problem = UILabel(Odin.font(Odin.caption), Odin.Ink.failed, lines: 0)
     private let settings = ConnectController.words("Open Settings", Odin.Ink.link, "pairing-settings")
@@ -69,6 +70,7 @@ final class ConnectController: UIViewController {
         scan.accessibilityIdentifier = "pairing-scan"
         scan.onTap = { [weak self] in self?.startScanning() }
         paste.onTap = { [weak self] in self?.pasteOrCancel() }
+        typed.onTap = { [weak self] in self?.askForAddress() }
         settings.onTap = { UIApplication.shared.open(URL(string: UIApplication.openSettingsURLString)!) }
         settings.isHidden = true
         problem.textAlignment = .center
@@ -79,7 +81,7 @@ final class ConnectController: UIViewController {
         close.onTap = { [weak self] in self?.dismiss(animated: true) }
         view.addSubview(scroll)
         view.addSubview(close)
-        for part in [heading, tailscale, scan, paste, loader, connecting, problem, settings] as [UIView] + numbers + steps { scroll.addSubview(part) }
+        for part in [heading, tailscale, scan, paste, typed, loader, connecting, problem, settings] as [UIView] + numbers + steps { scroll.addSubview(part) }
     }
 
     override func viewWillAppear(_ animated: Bool) {
@@ -139,7 +141,9 @@ final class ConnectController: UIViewController {
         y += tall + Odin.pt(6)
         paste.setTitle(busy ? "Cancel" : "Paste link", for: .normal)
         paste.frame = CGRect(x: x, y: y, width: width, height: tall)
-        y = paste.frame.maxY + Odin.pt(10)
+        typed.isHidden = busy
+        typed.frame = CGRect(x: x, y: paste.frame.maxY, width: width, height: tall)
+        y = typed.frame.maxY + Odin.pt(10)
 
         // Centred without the problem, so saying it moves nothing.
         let room = view.bounds.height - safe.top - safe.bottom
@@ -152,7 +156,7 @@ final class ConnectController: UIViewController {
                 y = settings.frame.maxY
             }
         }
-        for part in [heading, tailscale, scan, paste, loader, connecting, problem, settings] as [UIView] + numbers + steps {
+        for part in [heading, tailscale, scan, paste, typed, loader, connecting, problem, settings] as [UIView] + numbers + steps {
             part.frame.origin.y += offset
         }
         scroll.contentInsetAdjustmentBehavior = .never
@@ -220,6 +224,31 @@ final class ConnectController: UIViewController {
         connect(words)
     }
 
+    /// For a Mac whose code names another address than the one this device
+    /// reaches it at.
+    private func askForAddress() {
+        say(nil)
+        let alert = UIAlertController(title: "Enter address", message: "On your Mac, choose Copy link under Phone access and paste it as the code.", preferredStyle: .alert)
+        for placeholder in ["100.64.0.1:7380", "Code"] {
+            alert.addTextField { field in
+                field.placeholder = placeholder
+                field.keyboardType = .URL
+                field.autocorrectionType = .no
+                field.autocapitalizationType = .none
+            }
+        }
+        alert.addAction(UIAlertAction(title: "Cancel", style: .cancel))
+        alert.addAction(UIAlertAction(title: "Connect", style: .default) { [weak self] _ in
+            let words = alert.textFields?.map { $0.text ?? "" } ?? []
+            guard words.count == 2, let link = DiriClient.Endpoint.enrolmentLink(address: words[0], code: words[1]) else {
+                self?.say("That address or code isn’t right. An address looks like 100.64.0.1:7380.")
+                return
+            }
+            self?.connect(link)
+        })
+        present(alert, animated: true)
+    }
+
     private func connect(_ link: String) {
         guard task == nil else { return }
         say(nil)
@@ -252,7 +281,7 @@ enum PairingHelp {
         case DiriClient.Failure.malformed:
             "Diri on your Mac and on this \(Device.name) don’t match. Update both, then scan again."
         default:
-            "Couldn’t reach your Mac. Check that it’s awake with Diri open, and that Tailscale is connected on both."
+            "Couldn’t reach your Mac. Check that it’s awake with Diri open, and that Tailscale, or the VPN you use instead, is connected on both."
         }
     }
 }

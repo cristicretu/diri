@@ -33,6 +33,22 @@ actor DiriClient {
             self.token = token
         }
 
+        /// The enrolment link for an address typed by hand. `code` is the
+        /// Mac's code, or the whole link it came in: only its token is used.
+        static func enrolmentLink(address: String, code: String) -> String? {
+            let address = address.trimmingCharacters(in: .whitespacesAndNewlines)
+            let code = code.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard var components = URLComponents(string: address.contains("://") ? address : "http://" + address),
+                  ["", "/"].contains(components.path), components.query == nil
+            else { return nil }
+            if components.port == nil, components.scheme?.lowercased() == "http" { components.port = 7380 }
+            let token = code.contains("://") ? Endpoint(enrolmentURL: code)?.token : code
+            guard let token, !token.isEmpty, !token.contains(where: \.isWhitespace) else { return nil }
+            components.queryItems = [URLQueryItem(name: "token", value: token)]
+            guard let link = components.string, Endpoint(enrolmentURL: link) != nil else { return nil }
+            return link
+        }
+
         init(baseURL: URL, token: String) {
             self.baseURL = baseURL
             self.token = token

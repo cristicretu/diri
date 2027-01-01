@@ -9339,6 +9339,7 @@ app_frame :: proc "c" (
 	perf_lap(.Overlays)
 	perf_frame_end(&g_app, width, height, dl.count)
 	plugins_tick(&g_app, &th) // plugin_page.odin: what plugins asked the window for
+	phone_settings_tick(&g_app) // phone_settings.odin
 	frame_wake_flush() // frame_clock.odin
 	caret_frame_end() // one redraw at the next blink toggle, not a continuous display link
 	width_warm_tick(&g_app) // width_warm.odin: measures other chats' words in the background

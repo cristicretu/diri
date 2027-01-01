@@ -146,7 +146,9 @@ settings_page_key :: proc(app: ^App_State, ev: Event) -> bool {
 		return plugin_settings_key(app, ev) || (esc && plugin_settings_escape(app))
 	case .Help:
 		return help_settings_key(app, ev)
-	case .Appearance, .Usage, .About, .Accounts, .Phone, .Computer_Use, .Keyboard:
+	case .Phone:
+		return phone_settings_key(app, ev)
+	case .Appearance, .Usage, .About, .Accounts, .Computer_Use, .Keyboard:
 		return false
 	}
 	return false
@@ -167,7 +169,9 @@ settings_page_text :: proc(app: ^App_State, ev: Event) -> bool {
 		return plugin_settings_text(app, ev)
 	case .Hosts:
 		return remote_setup_text(app, ev)
-	case .Appearance, .Usage, .Notifications, .About, .Accounts, .Phone, .Computer_Use, .Keyboard, .Help:
+	case .Phone:
+		return phone_settings_text(app, ev)
+	case .Appearance, .Usage, .Notifications, .About, .Accounts, .Computer_Use, .Keyboard, .Help:
 		return false
 	}
 	return false
