@@ -364,7 +364,8 @@ status_sync_chat :: proc(app: ^App_State, a: ^Agent_Thread, dt: ^Store_Thread, v
 	}
 	a.turn = thread_turn(dt)
 	a.status_failed_at = (!working && len(dt.last_error) > 0) ? dt.updated_at : 0
-	a.status_completed_at = (!working && len(dt.last_error) == 0 && has_reply_text) ? dt.updated_at : 0
+	// One that waits for another agent's reply goes on by itself: nothing to read yet (group_wait.odin).
+	a.status_completed_at = (!working && len(dt.last_error) == 0 && has_reply_text && len(dt.waits_on) == 0) ? dt.updated_at : 0
 
 	v, ok := ui_view_get(&app.ui_view, id)
 	if !ok {

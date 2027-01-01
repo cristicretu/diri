@@ -1436,3 +1436,215 @@ test_live_warm_multi_turn_report_resets_on_next_turn :: proc(t: ^testing.T) {
 		testing.expect(t, d.state.threads[pi].messages[1].mention.relay, "turn 2 auto-relayed on settle")
 	}
 }
+
+// ── Waiting for a tagged agent (group_wait.odin) ─────────────────────────────
+
+// The chat "t-live", idle, with @Astra typing in it.
+@(private = "file")
+wait_test_tagged :: proc(l: ^Live_Test, id := "t-kid") {
+	d := &l.d
+	append(&d.state.threads, Store_Thread{id = strings.clone(id), title = strings.clone("Astra · review it"), parent_id = strings.clone("t-live"), model_id = strings.clone("gpt-6.2-astra"), group_idx = -1, running = true, tagged_turn = true})
+	k := &d.state.threads[len(d.state.threads) - 1]
+	append(&k.messages, Store_Message{from_user = true, text = strings.clone("@Astra review it")}, Store_Message{text = strings.clone(""), started_at = diri_now_unix()})
+	p := &d.state.threads[store_find_thread(&d.state, "t-live")]
+	group_post_block(p, id, "gpt-6.2-astra", "You", "review it", diri_now_unix())
+}
+
+@(private = "file")
+wait_test_answers :: proc(l: ^Live_Test, text: string, id := "t-kid", err := "") {
+	d := &l.d
+	k := &d.state.threads[store_find_thread(&d.state, id)]
+	m := &k.messages[len(k.messages) - 1]
+	delete(m.text)
+	m.text = strings.clone(text)
+	k.running = false
+	_ = group_settle_child_turn(&d.state, id, text, 3, err)
+}
+
+@(private = "file")
+wait_test_pump :: proc(d: ^Daemon) {
+	daemon_wait_pump(d)
+	daemon_relay_pump(d)
+}
+
+@(private = "file")
+wait_test_begin :: proc(l: ^Live_Test) {
+	_, _ = live_test_begin(l)
+	started := AGENT_STARTED
+	feed(l, replay("m-one"))
+	feed(l, ..started[:]) // a subagent keeps its process up, so what it is sent can be read here
+	feed(l, says("Hi."), TURN_OVER)
+	_ = live_test_written(l)
+}
+
+// "@Astra review it", then "wait for the response and fix it" while it works: the agent is told there
+// is no response yet, asks to be told, ends its turn, and the review starts its next one.
+@(test)
+test_wait_for_a_tagged_agent_then_go_on :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	l: Live_Test
+	wait_test_begin(&l)
+	defer live_test_end(&l)
+	d := &l.d
+	wait_test_tagged(&l)
+	spec := model_spec_by_id("claude-opus-5-5")
+	testing.expect_value(t, daemon_submit(d, 0, spec, "then wait for the response and fix it", "", nil), Send_Choice.Live)
+	w := live_test_written(&l)
+	testing.expect(t, strings.contains(w, "No reply yet from") && strings.contains(w, "Diri session t-kid") && strings.contains(w, "then wait for the response and fix it"), w)
+	testing.expect_value(t, d.state.threads[0].messages[len(d.state.threads[0].messages) - 2].text, "then wait for the response and fix it") // the chat shows only that
+
+	daemon_handle_client_line(d, -1, `{"op":"wait_on","thread_id":"t-live","session_ids":["t-kid"]}`)
+	testing.expect_value(t, d.state.threads[0].waits_on, "t-kid")
+	jid := strings.clone(d.state.threads[0].messages[len(d.state.threads[0].messages) - 2].jid, context.temp_allocator)
+	feed(&l, replay(jid), says("Waiting for Astra."), TURN_OVER)
+	_ = live_test_written(&l)
+	wait_test_pump(d)
+	testing.expect_value(t, live_test_written(&l), "") // it isn't done
+
+	wait_test_answers(&l, "Two bugs in the parser.")
+	wait_test_pump(d)
+	w = live_test_written(&l)
+	testing.expect(t, strings.contains(w, "Two bugs in the parser.") && strings.contains(w, "finished"), w)
+	th := &d.state.threads[0]
+	testing.expect(t, th.running && th.waits_on == "", "its turn is on, and it waits for nobody")
+	wait_test_pump(d)
+	testing.expect_value(t, live_test_written(&l), "") // once
+}
+
+// Nobody asked to be told: the review only shows.
+@(test)
+test_wait_is_only_when_asked_for :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	l: Live_Test
+	wait_test_begin(&l)
+	defer live_test_end(&l)
+	wait_test_tagged(&l)
+	wait_test_answers(&l, "Two bugs.")
+	wait_test_pump(&l.d)
+	testing.expect_value(t, live_test_written(&l), "")
+}
+
+// Two: one turn when both are in. One that failed counts, and is named as such. The person's message
+// meanwhile brings the one that has come.
+@(test)
+test_wait_for_two :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	for talk in ([]bool{false, true}) {
+		l: Live_Test
+		wait_test_begin(&l)
+		defer live_test_end(&l)
+		d := &l.d
+		wait_test_tagged(&l)
+		wait_test_tagged(&l, "t-two")
+		daemon_handle_client_line(d, -1, `{"op":"wait_on","thread_id":"t-live","session_ids":["t-kid","t-two"]}`)
+		wait_test_answers(&l, "First is in.")
+		wait_test_pump(d)
+		testing.expect_value(t, live_test_written(&l), "")
+		if talk {
+			_ = daemon_submit(d, 0, model_spec_by_id("claude-opus-5-5"), "anything yet?", "", nil)
+			w := live_test_written(&l)
+			testing.expect(t, strings.contains(w, "First is in.") && strings.contains(w, "You are waiting for it"), w)
+			testing.expect_value(t, d.state.threads[0].waits_on, "t-two")
+			continue
+		}
+		wait_test_answers(&l, "", "t-two", "No credits left")
+		wait_test_pump(d)
+		w := live_test_written(&l)
+		testing.expect(t, strings.contains(w, "First is in.") && strings.contains(w, "It could not reply: No credits left"), w)
+	}
+}
+
+// What ends a wait without a reply: a limit doesn't, Stop does and wakes nobody, a closed chat is told.
+@(test)
+test_wait_ends :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	l: Live_Test
+	wait_test_begin(&l)
+	defer live_test_end(&l)
+	d := &l.d
+	wait_test_tagged(&l)
+	ASK :: `{"op":"wait_on","thread_id":"t-live","session_ids":["t-kid"]}`
+	daemon_handle_client_line(d, -1, ASK)
+	k := &d.state.threads[1]
+	k.running = false
+	k.limit.resume_at = diri_now_unix() + 3600
+	wait_test_pump(d)
+	testing.expect(t, live_test_written(&l) == "" && d.state.threads[0].waits_on == "t-kid", "paused is not done")
+	k.limit.resume_at = 0
+	k.running = true
+
+	daemon_handle_client_line(d, -1, `{"op":"wait_on","thread_id":"t-live","session_ids":["t-kid"],"cancel":true}`)
+	testing.expect_value(t, d.state.threads[0].waits_on, "")
+	daemon_handle_client_line(d, -1, ASK)
+	group_waits_stop(&d.state, "t-live") // daemon_stop_thread
+	wait_test_answers(&l, "Too late.")
+	wait_test_pump(d)
+	testing.expect_value(t, live_test_written(&l), "")
+
+	d.state.threads[1].running = true
+	daemon_handle_client_line(d, -1, ASK)
+	store_thread_destroy(&d.state.threads[1])
+	ordered_remove(&d.state.threads, 1)
+	d.state.threads[0].messages[len(d.state.threads[0].messages) - 1].mention.taken = true // what it said before is known
+	wait_test_pump(d)
+	w := live_test_written(&l)
+	testing.expect(t, strings.contains(w, "closed before it answered"), w)
+}
+
+// Two agents never wait for each other, nor one for the agent whose question it is answering.
+@(test)
+test_wait_never_goes_round :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	l: Live_Test
+	wait_test_begin(&l)
+	defer live_test_end(&l)
+	d := &l.d
+	wait_test_tagged(&l)
+	wait_test_tagged(&l, "t-two")
+	testing.expect_value(t, group_wait_on(d, "t-two", "t-kid"), Group_Wait_Answer.Waiting)
+	testing.expect_value(t, group_wait_on(d, "t-live", "t-two"), Group_Wait_Answer.Waiting)
+	testing.expect_value(t, group_wait_on(d, "t-kid", "t-live"), Group_Wait_Answer.Circle)
+	testing.expect_value(t, group_wait_on(d, "t-kid", "t-kid"), Group_Wait_Answer.Circle)
+	d.state.threads[0].running = true
+	k := &d.state.threads[store_find_thread(&d.state, "t-kid")]
+	group_waits_clear(&d.state.threads[0])
+	k.turn_by = strings.clone("t-live")
+	testing.expect_value(t, group_wait_on(d, "t-kid", "t-live"), Group_Wait_Answer.Circle)
+
+	// "t-two" ended its turn saying it waits: whoever waits for it goes on waiting.
+	testing.expect_value(t, group_wait_on(d, "t-live", "t-two"), Group_Wait_Answer.Waiting)
+	d.state.threads[0].running = false
+	wait_test_answers(&l, "Waiting for the review.", "t-two")
+	wait_test_pump(d)
+	testing.expect(t, live_test_written(&l) == "" && d.state.threads[0].waits_on == "t-two", "its last words were only that it waits")
+}
+
+// A tagged agent that waited goes on: what it says then is a new reply in the chat it was tagged in.
+@(test)
+test_wait_of_a_tagged_agent_answers_in_the_chat :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	l: Live_Test
+	wait_test_begin(&l)
+	defer live_test_end(&l)
+	d := &l.d
+	append(&d.state.threads, Store_Thread{id = strings.clone("t-top"), title = strings.clone("Top"), model_id = strings.clone("gpt-6.2-astra"), group_idx = -1})
+	me := &d.state.threads[0]
+	me.parent_id = strings.clone("t-top")
+	me.tagged_turn = true
+	top := &d.state.threads[1]
+	group_post_block(top, "t-live", me.model_id, "You", "then fix it", diri_now_unix())
+	_ = group_settle_child_turn(&d.state, "t-live", "Waiting for Astra.", 2, "")
+	append(&d.state.threads, Store_Thread{id = strings.clone("t-kid"), title = strings.clone("Astra"), parent_id = strings.clone("t-top"), model_id = strings.clone("gpt-6.2-astra"), group_idx = -1, running = true})
+	append(&d.state.threads[2].messages, Store_Message{from_user = true, text = strings.clone("review")}, Store_Message{text = strings.clone("")})
+	testing.expect_value(t, group_wait_on(d, "t-live", "t-kid"), Group_Wait_Answer.Waiting)
+	wait_test_answers(&l, "Two bugs.")
+	wait_test_pump(d)
+	w := live_test_written(&l)
+	testing.expect(t, strings.contains(w, "Two bugs."), w)
+	top = &d.state.threads[store_find_thread(&d.state, "t-top")]
+	testing.expect_value(t, len(top.messages), 2)
+	if len(top.messages) == 2 {
+		testing.expect(t, top.messages[0].text == "Waiting for Astra." && top.messages[1].mention.pending, "the reply to come is below it")
+		testing.expect_value(t, top.messages[1].mention.reply_to_sender, "You")
+	}
+}

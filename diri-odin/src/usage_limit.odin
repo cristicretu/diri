@@ -905,10 +905,11 @@ limit_draw_row_slot :: proc(dl: ^Draw_List, app: ^App_State, a: ^Agent_Thread, r
 	return lw + 30
 }
 
-// A run that ended on a limit (paused, or moving to another account): no "Finished" alert.
+// A run that ended on a limit (paused, or moving to another account), or to wait for another agent's
+// reply (group_wait.odin): it goes on by itself, so no "Finished" alert.
 limit_agent_quiet :: proc(app: ^App_State, i: int) -> bool {
 	if app.agents[i].limit_resume_at > 0 do return true
-	if dt := app_store_thread_for_agent(app, i); dt != nil && dt.limit.switching do return true
+	if dt := app_store_thread_for_agent(app, i); dt != nil && (dt.limit.switching || len(dt.waits_on) > 0) do return true
 	return false
 }
 

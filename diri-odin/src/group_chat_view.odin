@@ -34,6 +34,14 @@ group_block_live_text :: proc(ch: ^Store_Thread) -> (text, step: string) {
 	return lm.text, step
 }
 
+// In place of the "•••": why nothing comes. "" while it works.
+group_block_note :: proc(app: ^App_State, ch: ^Store_Thread) -> string {
+	if ch == nil do return ""
+	if pending_ask_active(&ch.pending_ask) || len(ch.tool_approvals) > 0 do return tr(app.locale, .Activity_Needs_Input)
+	if limit_paused(&ch.limit) do return limit_paused_line(app.locale, &ch.limit, diri_now_unix())
+	return ""
+}
+
 // Height-cache salt for what the message alone doesn't say: a pending block's streamed
 // text + live step content, and the main agent's working line drawn inline under its reply.
 group_height_salt :: proc(key: u64, app: ^App_State, m: ^Store_Message, inline_working: bool, child: ^Store_Thread = nil) -> u64 {
@@ -99,6 +107,10 @@ group_draw_block_body :: proc(
 		sm_q0 := dl.count
 		text_h := words_layout_or_draw_metal(dl, txt, true, x, y, w, sm, th, false, tr(app.locale, .Copy_Code), tr(app.locale, .Copied_Code), mx, my, blocked, wi, sel, table_room)
 		return text_h + 8.0, stream_mask_apply(dl, sm_q0, m.mention.child_thread_id, -1, len(txt), true, text_bottom = y + text_h, rtl = words_doc_is_rtl(txt))
+	}
+	if note := group_block_note(app, ch); len(note) > 0 { // nothing is being typed
+		draw_text_ellipsized(dl, note, x, Rect{x, y, w, REPLY_THINK_H}, w, pt, th.text_secondary, .Regular)
+		return REPLY_THINK_H + 6.0, false
 	}
 	group_draw_typing(dl, x, y, w, step, app.elapsed_sec, pt, th)
 	return REPLY_THINK_H + 6.0, false // the dots run in Core Animation

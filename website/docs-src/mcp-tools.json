@@ -366,7 +366,7 @@
   },
   {
    "name": "diri_wait_for_session",
-   "description": "Wait until a session finishes its turn, then return its final reply. session_ids: until any finishes; call again with remaining.",
+   "description": "Wait until a session finishes its turn, then return its final reply. session_ids: until any finishes; call again with remaining. mode notify: end your turn; the reply starts your next.",
    "inputSchema": {
     "type": "object",
     "properties": {
@@ -386,6 +386,14 @@
      "poll_ms": {
       "type": "integer",
       "description": "Default 120."
+     },
+     "mode": {
+      "type": "string",
+      "enum": [
+       "wait",
+       "notify",
+       "cancel"
+      ]
      }
     }
    }

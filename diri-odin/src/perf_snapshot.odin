@@ -142,6 +142,7 @@ cp_message :: proc(cp: ^Copier, m: ^Store_Message) -> Store_Message {
 			relay            = n.relay,
 			agent_only       = n.agent_only,
 			direct           = n.direct,
+			taken            = n.taken,
 		}
 	}
 	return out

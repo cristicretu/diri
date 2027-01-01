@@ -125,6 +125,17 @@ wait_many_json :: proc(ids: []string, finished: map[string]string, timed_out: bo
 mcp_tool_wait_for_session :: proc(srv: ^Mcp_Server, args: json.Object, allocator: mem.Allocator) -> (string, bool) {
 	ids, many, id_err := wait_session_ids(args, srv.caller_session_id)
 	if len(id_err) > 0 do return strings.clone(id_err, allocator), true
+	switch mode := json_obj_str(args, "mode", "wait"); mode {
+	case "wait", "":
+	case "notify", "cancel": // group_wait.odin
+		chats := len(srv.caller_session_id) > 0 && !term_id_is_terminal(srv.caller_session_id)
+		for id in ids do if term_id_is_terminal(id) do chats = false
+		if chats {
+			if text, is_err, handled := mcp_wait_notify(srv, ids, mode == "cancel", allocator); handled do return text, is_err
+		}
+	case:
+		return strings.clone("mode is \"wait\", \"notify\" or \"cancel\"", allocator), true
+	}
 	has_term := false
 	for id in ids do if term_id_is_terminal(id) do has_term = true // only with session_ids: fam_mcp_dispatch takes a single one
 
@@ -209,7 +220,7 @@ mcp_tool_wait_for_session :: proc(srv: ^Mcp_Server, args: json.Object, allocator
 				if ti < 0 {
 					if !many do return fmt.aprintf("Session %s no longer exists", id, allocator = allocator), true
 					finished[id] = wait_gone_json(id, "This session no longer exists")
-				} else if !thread_working(&snap.state.threads[ti]) {
+				} else if !thread_working(&snap.state.threads[ti]) && len(snap.state.threads[ti].waits_on) == 0 {
 					wait_relay_taken(srv, fd, &snap, ti)
 					if !many do return mcp_format_wait_result(&snap.state.threads[ti], true, false, allocator), false
 					finished[id] = mcp_format_wait_result(&snap.state.threads[ti], true, false, context.temp_allocator)

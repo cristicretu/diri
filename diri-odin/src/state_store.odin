@@ -512,6 +512,8 @@ Store_Thread :: struct {
 	res_runaway_kind:        Proc_Runaway_Reason, // .Rss / .Cpu / .Both (transient, never saved)
 	commands:                string, // commands its agent left running (live_commands_write)
 	turn_by:                 string, // session that started the latest turn; "" = the person, a schedule or an event (term_family.odin)
+	waits_on:                string, // the sessions whose replies its agent waits for, commas between (group_wait.odin)
+	tagged_turn:             bool, // the work it is on came from a tag in its parent's chat: what it says belongs there (group_wait.odin)
 	task_by:                 string, // who gave its agent the work it is on: "" = the person, or its parent session (group_chat.odin)
 	turn_reported_targets:   [dynamic]string, // daemon only, never saved: targets that already got a terminal report_to_parent this turn (term_family.odin)
 	result_schema:           string, // JSON Schema its result must match, "" = none asked for (session_result.odin)
@@ -636,6 +638,7 @@ store_thread_destroy :: proc(t: ^Store_Thread) {
 	delete(t.commands)
 	delete(t.turn_by)
 	delete(t.task_by)
+	delete(t.waits_on)
 	for s in t.turn_reported_targets do delete(s)
 	delete(t.turn_reported_targets)
 	delete(t.result_schema)
@@ -1129,6 +1132,11 @@ store_state_write_json :: proc(sb: ^strings.Builder, s: ^Store_State, include_ru
 			strings.write_string(sb, ",\"turn_by\":")
 			json_write_str(sb, t.turn_by)
 		}
+		if len(t.waits_on) > 0 {
+			strings.write_string(sb, ",\"waits_on\":")
+			json_write_str(sb, t.waits_on)
+		}
+		if t.tagged_turn do strings.write_string(sb, ",\"tagged_turn\":true")
 		if len(t.task_by) > 0 {
 			strings.write_string(sb, ",\"task_by\":")
 			json_write_str(sb, t.task_by)
@@ -1544,6 +1552,8 @@ store_state_parse_obj :: proc(root: json.Object, out: ^Store_State) -> bool {
 						worktree_repo           = strings.clone(json_obj_str(tobj, "worktree_repo", "")),
 						turn_by                 = strings.clone(json_obj_str(tobj, "turn_by", "")),
 						task_by                 = strings.clone(json_obj_str(tobj, "task_by", "")),
+						waits_on                = strings.clone(json_obj_str(tobj, "waits_on", "")),
+						tagged_turn             = json_obj_bool(tobj, "tagged_turn", false),
 						result_schema           = strings.clone(json_obj_str(tobj, "result_schema", "")),
 						result                  = strings.clone(json_obj_str(tobj, "result", "")),
 						notify_on_completion    = json_obj_bool(tobj, "notify_on_completion", false),
@@ -2240,6 +2250,7 @@ sjp_parse_mention :: proc(p: ^Store_Json_Parser, out: ^Message_Mention_Info) -> 
 		case "relay":            out.relay, vok = sjp_val_bool(p, false)
 		case "agent_only":       out.agent_only, vok = sjp_val_bool(p, false)
 		case "direct":           out.direct, vok = sjp_val_bool(p, false)
+		case "taken":            out.taken, vok = sjp_val_bool(p, false)
 		case:                    vok = sjp_skip_value(p)
 		}
 		if !vok do return false
@@ -2770,6 +2781,8 @@ sjp_parse_thread :: proc(p: ^Store_Json_Parser, th: ^Store_Thread) -> bool {
 		case "worktree_repo":           vok = sjp_val_str(p, &th.worktree_repo)
 		case "turn_by":                 vok = sjp_val_str(p, &th.turn_by)
 		case "task_by":                 vok = sjp_val_str(p, &th.task_by)
+		case "waits_on":                vok = sjp_val_str(p, &th.waits_on)
+		case "tagged_turn":             th.tagged_turn, vok = sjp_val_bool(p, false)
 		case "efforts":                 vok = sjp_val_str(p, &th.efforts)
 		case "result_schema":           vok = sjp_val_str(p, &th.result_schema)
 		case "result":                  vok = sjp_val_str(p, &th.result)
@@ -3826,6 +3839,8 @@ test_state_store_streaming_parity_and_edges :: proc(t: ^testing.T) {
 		claude_sandbox         = .Strict,
 		turn_by                = strings.clone("t-parent"),
 		task_by                = strings.clone("t-parent"),
+		waits_on               = strings.clone("t-a,t-b"),
+		tagged_turn            = true,
 		result_schema          = strings.clone(`{"type":"object"}`),
 		result                 = strings.clone(`{"ok":true}`),
 		notify_on_completion   = true,
@@ -3899,6 +3914,7 @@ test_state_store_streaming_parity_and_edges :: proc(t: ^testing.T) {
 			target_model_id  = strings.clone("codex"),
 			child_thread_id  = strings.clone("t-child"),
 			relay            = true,
+			taken            = true,
 		},
 	}
 	append(&m.steps, strings.clone("Read a.odin"), strings.clone("Edit b.odin"))

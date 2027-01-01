@@ -142,6 +142,9 @@ Message_Mention_Info :: struct {
 	// chat, words for `child_thread_id` and the block they are answered in; in the session's own chat
 	// (no child_thread_id), words of its parent's agent.
 	direct:           bool,
+	// The agent of the chat it stands in has this reply, whichever way it came (group_relay_taken,
+	// group_apply_main_sync): it is never sent it twice.
+	taken:            bool,
 	error_text:       string,
 }
 
@@ -898,6 +901,7 @@ message_mention_info_clone :: proc(src: ^Message_Mention_Info, allocator := cont
 		relay            = src.relay,
 		agent_only       = src.agent_only,
 		direct           = src.direct,
+		taken            = src.taken,
 	}
 }
 
@@ -933,6 +937,7 @@ message_mention_info_write_json :: proc(sb: ^strings.Builder, info: ^Message_Men
 	if info.relay do strings.write_string(sb, ",\"relay\":true")
 	if info.agent_only do strings.write_string(sb, ",\"agent_only\":true")
 	if info.direct do strings.write_string(sb, ",\"direct\":true")
+	if info.taken do strings.write_string(sb, ",\"taken\":true")
 	if len(info.error_text) > 0 {
 		strings.write_string(sb, ",\"error_text\":")
 		json_write_str(sb, info.error_text)
@@ -955,6 +960,7 @@ message_mention_info_from_json :: proc(obj: json.Object, allocator := context.al
 		relay            = json_obj_bool(obj, "relay", false),
 		agent_only       = json_obj_bool(obj, "agent_only", false),
 		direct           = json_obj_bool(obj, "direct", false),
+		taken            = json_obj_bool(obj, "taken", false),
 	}
 }
 

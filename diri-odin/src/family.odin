@@ -67,16 +67,18 @@ fam_asking :: proc(app: ^App_State, ai: int) -> bool {
 fam_busy :: proc(app: ^App_State, ai: int, depth := 0) -> bool {
 	a := &app.agents[ai]
 	if row_working(a) do return true
-	if th := app_store_thread_for_agent(app, ai); th != nil && thread_working(th) do return true
+	if th := app_store_thread_for_agent(app, ai); th != nil && (thread_working(th) || len(th.waits_on) > 0) do return true
 	if depth >= 4 do return false
 	id := agent_id(a)
 	for k in 0 ..< app.agent_count do if fam_is_child(&app.agents[k], id) && !app.agents[k].archived && fam_busy(app, k, depth + 1) do return true
 	return false
 }
 
-// A tagged agent typing its answer into the chat (group_chat.odin): it is seen there.
+// A tagged agent typing its answer into the chat (group_chat.odin): it is seen there. One this chat's
+// agent waits for is named all the same: that is what says the agent goes on by itself (group_wait.odin).
 @(private = "file")
 fam_types_here :: proc(th: ^Store_Thread, id: string) -> bool {
+	if group_waits_has(th, id) do return false
 	for i := len(th.messages) - 1; i >= 0; i -= 1 {
 		m := &th.messages[i]
 		if m.mention.pending && !m.mention.direct && m.mention.child_thread_id == id do return true
@@ -101,7 +103,7 @@ fam_items :: proc(app: ^App_State, th: ^Store_Thread) -> []Fam_Item {
 		switch {
 		case fam_asking(app, ai):
 			it.st = .Asking
-		case fam_busy(app, ai):
+		case fam_busy(app, ai) || group_waits_has(th, agent_id(a)): // paused by a limit it does nothing, and is waited for
 			if fam_types_here(th, agent_id(a)) do continue
 			it.st = .Working
 			if ch != nil && len(ch.messages) > 0 && !ch.messages[len(ch.messages) - 1].from_user do it.since = ch.messages[len(ch.messages) - 1].started_at
@@ -115,6 +117,11 @@ fam_items :: proc(app: ^App_State, th: ^Store_Thread) -> []Fam_Item {
 			it.st = .Done
 		}
 		append(&out, it)
+	}
+	for id in group_waits_ids(th) { // not its own: the chat it was tagged in, or another agent tagged there
+		ai := find_agent_idx_by_id(app, id)
+		if ai < 0 || app.agents[ai].archived || fam_is_child(&app.agents[ai], th.id) do continue
+		append(&out, Fam_Item{agent = ai, mi = -1, ri = -1, name = agent_title(&app.agents[ai], app.locale), st = fam_asking(app, ai) ? .Asking : .Working})
 	}
 	by_state :: proc(a, b: Fam_Item) -> bool {
 		if a.st != b.st do return a.st < b.st

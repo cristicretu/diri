@@ -45,16 +45,10 @@ store_message_clone :: proc(m: ^Store_Message) -> Store_Message {
 		started_at    = m.started_at,
 		worked_secs   = m.worked_secs,
 		codex_turn_id = strings.clone(m.codex_turn_id),
-		mention       = Message_Mention_Info{
-			sender_model_id  = strings.clone(m.mention.sender_model_id),
-			target_model_id  = strings.clone(m.mention.target_model_id),
-			reply_to_sender  = strings.clone(m.mention.reply_to_sender),
-			reply_to_preview = strings.clone(m.mention.reply_to_preview),
-			child_thread_id  = strings.clone(m.mention.child_thread_id),
-			parent_thread_id = strings.clone(m.mention.parent_thread_id),
-			is_cross_agent   = m.mention.is_cross_agent,
-		},
+		mention       = message_mention_info_clone(&m.mention),
+
 	}
+	c.mention.relay = false // owed to the agent of the chat it was sent to, not to a copy's
 	for s in m.steps do append(&c.steps, strings.clone(s))
 	for x in m.step_meta do append(&c.step_meta, x)
 	for a in m.attachments do append(&c.attachments, strings.clone(a))
@@ -83,7 +77,11 @@ store_thread_branch_clone :: proc(src: ^Store_Thread, keep: int, new_id, title: 
 		claude_sandbox = src.claude_sandbox,
 		claude_modes = src.claude_modes,
 	}
-	for i in 0 ..< k do append(&t.messages, store_message_clone(&src.messages[i]))
+	for i in 0 ..< k {
+		append(&t.messages, store_message_clone(&src.messages[i]))
+		// A tagged agent still typing answers in the chat it was tagged in, never in this copy.
+		if m := &t.messages[i]; m.mention.pending do group_settle_block(m, STEERED_TEXT, 0, "")
+	}
 	if sid, prov := fork_native_sid_with_provider(src, k); len(sid) > 0 {
 		t.fork_from_sid = strings.clone(sid)
 		t.last_provider = prov
@@ -398,6 +396,7 @@ store_thread_rewind :: proc(t: ^Store_Thread, keep: int, keep_claude := false, k
 	t.auto = {}
 	t.parent_synced_msg_count = min(t.parent_synced_msg_count, k)
 	t.main_synced_msg_count = min(t.main_synced_msg_count, k)
+	group_waits_clear(t)
 	pw := 0
 	for idx in t.parent_pending_idxs do if idx < k { t.parent_pending_idxs[pw] = idx; pw += 1 }
 	resize(&t.parent_pending_idxs, pw)
