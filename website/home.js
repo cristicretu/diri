@@ -3,7 +3,7 @@
 const clamp = (x, a = 0, b = 1) => Math.max(a, Math.min(b, x)), mix = (a, b, k) => a + (b - a) * k, seg = (t, a, b) => clamp((t - a) / (b - a)), smooth = k => k * k * (3 - 2 * k);
 const show = (e, o) => { if (o !== e._o) e.style.opacity = e._o = o; const v = o > .003 ? 'visible' : 'hidden'; if (v !== e._v) e.style.visibility = e._v = v; };
 const put = (e, x, y, s = 1) => { e.style.transform = s === 1 ? `translate3d(${x}px,${y}px,0)` : `translate3d(${x}px,${y}px,0) scale(${s})`; };
-const NAMES = ['Claude Code', 'Codex', 'Gemini', 'Cursor', 'Copilot', 'OpenCode', 'Grok'], N = 7, M = 150;
+const NAMES = ['Claude Code', 'Codex', 'Gemini', 'Grok Build', 'Copilot', 'OpenCode', 'Pi'], N = 7, M = 150;
 const still = matchMedia('(prefers-reduced-motion: reduce)').matches;
 
 const EMBER = ['#ffb36b', '#ff8f5a', '#f2613d', '#e5455a', '#d93a6a', '#b0549a', '#8a78d8'].map(h => [1, 3, 5].map(i => parseInt(h.slice(i, i + 2), 16))), all = c => Array(N).fill(c);
@@ -473,7 +473,7 @@ const ensureWrite = c => {
   if (!c.t && c.i !== 10) {
     c.t = (c.tags || []).map((label, k) => {
       const tag = document.createElement('div'); tag.className = 'tag';
-      if (c.logoTags) tag.append(LOGOS[k].cloneNode(true), label);
+      if (c.logoTags) { const logo = LOGOS[k].cloneNode(true); logo.removeAttribute('style'); tag.append(logo, label); } // The wall has already moved the original; its copy stands beside the name.
       else if (c.htmlTags) tag.innerHTML = label;
       else tag.textContent = label;
       return tag;
