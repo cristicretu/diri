@@ -36,6 +36,7 @@ ZOOM_KEY_TOOL :: u64(5) << 60 // tool_inspector.odin
 ZOOM_KEY_LINK :: u64(6) << 60 // from a file name or a row; bit 0: it scrolls with the chat
 ZOOM_KEY_STEPPED :: u64(7) << 60 // reached with ← or →: no thumbnail to go back to
 ZOOM_KEY_PLUGIN :: u64(8) << 60 // plugin_view.odin
+ZOOM_KEY_DIFF :: u64(9) << 60 // diff_pictures.odin
 ZOOM_KEY_KIND :: u64(15) << 60
 ZOOM_MARGIN :: f32(40)
 ZOOM_RADIUS :: f32(8)
@@ -62,6 +63,7 @@ Zoom_Item :: struct {
 }
 
 Attachment_Zoom :: struct {
+	press:         Media_Press,
 	open:          bool, // modal: takes clicks and keys until it starts closing
 	active:        bool, // drawn: open, or flying back
 	is_video:      bool,
@@ -103,6 +105,11 @@ g_zoom: Attachment_Zoom
 zoom_is_open :: proc() -> bool { return g_zoom.open }
 zoom_is_active :: proc() -> bool { return g_zoom.active }
 
+// The file to give away for the picture shown from `path`: Changes shows copies that don't last.
+zoom_file :: proc(key: u64, path: string) -> string {
+	return key & ZOOM_KEY_KIND == ZOOM_KEY_DIFF ? diff_picture_out(path) : path
+}
+
 zoom_thumb_path :: proc(th: ^Zoom_Thumb) -> string { return string(th.path[:th.path_n]) }
 
 // Call where a thumbnail is drawn. Returns true while that thumbnail is lifted out into the zoom
@@ -130,6 +137,17 @@ zoom_thumb :: proc(dl: ^Draw_List, r: Rect, path: string, key: u64, cover: bool,
 	return false
 }
 
+// Only the focused pane has a link list. Still allow picking up a picture in the
+// other pane, and keep it inside both the page's clip and the chat's viewport.
+zoom_reply_thumb :: proc(dl: ^Draw_List, wi: ^Words_Interact, r: Rect, path: string, at: int, video := false) -> bool {
+	if g_media.vp.w <= 0 || wi != nil && wi != &g_app.words_wi do return false
+	key := code_wrap_key(at) // its place in the text: links above it scrolling away don't change it
+	if key == 0 do key = u64(at) + 1
+	old := clip_push(dl, g_media.vp)
+	defer dl.clip = old
+	return zoom_thumb(dl, r, path, ZOOM_KEY_MARKDOWN | g_media.pane << 40 | key & 0xffffffffff, false, 10, is_video = video)
+}
+
 // The open image's thumbnail is drawn here this frame.
 zoom_src_at :: proc(dl: ^Draw_List, r: Rect) {
 	g_zoom.src = r
@@ -148,6 +166,10 @@ zoom_thumb_at :: proc(x, y: f32) -> ^Zoom_Thumb {
 }
 
 zoom_open :: proc(t: ^Zoom_Thumb) {
+	// In a split, a picture of a reply opens from its own pane: the arrows go through that chat.
+	if si := split_active_index(&g_app); si >= 0 && t.key & ZOOM_KEY_KIND == ZOOM_KEY_MARKDOWN {
+		if pi := int(t.key >> 40 & 0xff) - 1; pi >= 0 && pi != g_app.splits[si].focused do focus_split_pane(&g_app, si, pi)
+	}
 	zoom_open_image(zoom_thumb_path(t), t.key, t.r, t.cover, t.radius, {}, t.is_video)
 	g_zoom.src_top = t.top
 }
@@ -162,6 +184,8 @@ zoom_scroll :: proc(key: u64) -> f32 {
 		return chat_active_scroll(&g_app).offset
 	case ZOOM_KEY_WHATS_NEW:
 		return g_wn.scroll
+	case ZOOM_KEY_DIFF:
+		return scroll_shown(&g_dv.scroll)
 	case ZOOM_KEY_LINK:
 		if key & 1 != 0 do return chat_active_scroll(&g_app).offset
 	}
@@ -271,6 +295,7 @@ zoom_open_image :: proc(path: string, key: u64, r: Rect, cover: bool, radius: f3
 
 @(private = "file")
 zoom_show :: proc(path: string, key: u64, is_video: bool) {
+	g_zoom.press.kind = .None
 	ivid_give_way(is_video) // a video playing in the chat (inline_video.odin)
 	if g_zoom.vid_opened && (!is_video || g_zoom.path != path) {
 		diri_os_video_close()
@@ -328,6 +353,7 @@ zoom_video_pause :: proc() {
 }
 
 zoom_close :: proc() {
+	g_zoom.press.kind = .None
 	g_zoom.open = false
 	g_zoom.t.target = 0
 	g_zoom.vid_scrubbing = false
@@ -353,8 +379,8 @@ zoom_press_control :: proc(x, y: f32) -> bool {
 	case rect_contains(z.prev_r, x, y):   zoom_step(-1)
 	case rect_contains(z.next_r, x, y):   zoom_step(1)
 	case rect_contains(z.copy_r, x, y):   zoom_copy()
-	case rect_contains(z.reveal_r, x, y): file_act_run(.Reveal, z.path)
-	case rect_contains(z.ext_r, x, y):    _ = file_open_external(z.path)
+	case rect_contains(z.reveal_r, x, y): file_act_run(.Reveal, zoom_file(z.key, z.path))
+	case rect_contains(z.ext_r, x, y):    _ = file_open_external(zoom_file(z.key, z.path))
 	case rect_contains(z.close_r, x, y):  zoom_close()
 	case:                                 return false
 	}
@@ -363,7 +389,7 @@ zoom_press_control :: proc(x, y: f32) -> bool {
 
 @(private = "file")
 zoom_copy :: proc() {
-	if g_zoom.is_video || !file_copy_picture(g_zoom.path) do return
+	if g_zoom.is_video || !file_copy_picture(zoom_file(g_zoom.key, g_zoom.path)) do return
 	g_zoom.copied_t = 1.4
 }
 
@@ -374,6 +400,12 @@ zoom_event :: proc(app: ^App_State, ev: Event) -> bool {
 	#partial switch ev.kind {
 	case .Mouse_Down:
 		if zoom_press_control(ev.x, ev.y) do return true
+		// Once magnified, dragging pans as in Files. Option still picks up the file.
+		when ODIN_OS == .Darwin {
+			if !g_zoom.is_video && (!pic_zoomed(&g_zoom.pic) || ev.mods & MOD_ALT != 0) && pic_hit(&g_zoom.pic, ev.x, ev.y) && path_abs(g_zoom.path) {
+				return media_press(.Large, ev, g_zoom.key, g_zoom.path)
+			}
+		}
 		if !g_zoom.is_video && pic_event(&g_zoom.pic, ev) do return true
 		if g_zoom.is_video && g_zoom.vid_opened {
 			if g_zoom.vid_bar.play.w > 0 && rect_contains(g_zoom.vid_bar.play, ev.x, ev.y) {
@@ -394,11 +426,9 @@ zoom_event :: proc(app: ^App_State, ev: Event) -> bool {
 			if g_zoom.vid_bar.bar.w > 0 && rect_contains(g_zoom.vid_bar.bar, ev.x, ev.y) {
 				return true
 			}
-			if g_zoom.vid_rect.w > 0 && rect_contains(g_zoom.vid_rect, ev.x, ev.y) {
-				g_zoom.vid_playing = !g_zoom.vid_playing
-				diri_os_video_set_playing(g_zoom.vid_playing)
-				return true
-			}
+		}
+		if g_zoom.is_video && g_zoom.vid_rect.w > 0 && rect_contains(g_zoom.vid_rect, ev.x, ev.y) {
+			return media_press(.Large, ev, g_zoom.key, g_zoom.path)
 		}
 		zoom_close()
 		return true
@@ -462,19 +492,14 @@ zoom_event :: proc(app: ^App_State, ev: Event) -> bool {
 	return false
 }
 
-// A press on a picture opens it. What's New's pictures sit on its sheet, all others on the
-// session's: one under another layer is out of reach.
+// Only the top layer takes the press. Wait for release before opening the picture (media_drag.odin).
 zoom_thumb_event :: proc(app: ^App_State, ev: Event, drawn_y: f32) -> bool {
 	if g_zoom.open || ev.kind != .Mouse_Down || (ev.mods != 0 && ev.mods != MOD_CMD) do return false
 	t := zoom_thumb_at(ev.x, drawn_y)
 	if t == nil do return false
 	on: Layer = t.key & ZOOM_KEY_KIND == ZOOM_KEY_WHATS_NEW ? .Whats_New : .Sheet
 	if layer_at(app, ev.x, ev.y) != on do return false
-	if ev.mods == MOD_CMD do return file_open_external(zoom_thumb_path(t))
-	// A step's recording may be one the player can't show, a browser's .webm for one.
-	if t.is_video && t.key & ZOOM_KEY_KIND == ZOOM_KEY_TOOL && !file_is_playable_video(zoom_thumb_path(t)) do return file_open_external(zoom_thumb_path(t))
-	zoom_open(t)
-	return true
+	return media_press(.Thumb, ev, t.key, zoom_thumb_path(t))
 }
 
 zoom_hovering_thumb :: proc(x, y: f32) -> bool {
@@ -535,6 +560,7 @@ lerp_rect :: proc(a, b: Rect, t: f32) -> Rect {
 // Draws the zoom view over everything. Call last in the frame. Returns true while animating.
 zoom_frame :: proc(dl: ^Draw_List, th: ^Theme, width, height, dt: f32, mx: f32 = -1e6, my: f32 = -1e6) -> bool {
 	defer {
+		diff_picture_end_frame()
 		g_zoom.prev = g_zoom.cur
 		g_zoom.prev_n = g_zoom.cur_n
 		g_zoom.cur_n = 0
@@ -608,7 +634,10 @@ zoom_frame :: proc(dl: ^Draw_List, th: ^Theme, width, height, dt: f32, mx: f32 =
 	p := g_zoom.t.value
 	pc := clamp(p, 0, 1)
 	fit_h := g_zoom.is_video ? max(120, height - 56) : height
-	dst := zoom_fit_rect(nat_w, nat_h, width, fit_h, g_zoom.is_video ? 2 : 1) // a small clip is still opened to see it larger
+	// Even a tiny icon should grow from its (up to 2×) diff thumbnail.
+	diff := g_zoom.key & ZOOM_KEY_KIND == ZOOM_KEY_DIFF
+	grow := diff ? f32(4) : (g_zoom.is_video ? 2 : 1)
+	dst := zoom_fit_rect(nat_w, nat_h, width, fit_h, grow)
 	if !g_zoom.is_video {
 		pic_anim: bool
 		dst, pic_anim = pic_frame(&g_zoom.pic, Rect{0, 0, width, height}, dst, nat_w, dt)
@@ -632,7 +661,9 @@ zoom_frame :: proc(dl: ^Draw_List, th: ^Theme, width, height, dt: f32, mx: f32 =
 	draw_rect(dl, Rect{0, 0, width, height}, Color{0, 0, 0, ZOOM_SCRIM * pc})
 	// Near the thumbnail it shows only where its list does, so one that scrolled away goes under the header with it.
 	if c := g_zoom.src_clip; !g_zoom.reduce && c.w > 0 && c.h > 0 do _ = clip_push(dl, lerp_rect(c, Rect{0, 0, width, height}, pc))
+	if diff do radius = 0
 	draw_shadow(dl, r, radius, 28.0, 6.0, Color{0, 0, 0, 0.28 * pc * img_a})
+	if diff do diff_picture_backdrop(dl, th, r, img_a)
 	if g_zoom.is_video {
 		g_zoom.vid_rect = r
 		// Draw poster immediately (zero black flash), then live AVPlayer Metal texture over it.

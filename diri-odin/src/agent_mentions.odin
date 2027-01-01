@@ -132,7 +132,6 @@ Message_Mention_Info :: struct {
 	// so its place in the timeline is fixed by start time. pending until the agent's turn ends.
 	pending:          bool,
 	failed:           bool,
-	error_text:       string,
 	// A reply from a session an agent opened or tagged: the parent's agent has not read it yet and
 	// gets it with its next turn (group_relay_prompt, group_chat.odin).
 	relay:            bool,
@@ -143,6 +142,7 @@ Message_Mention_Info :: struct {
 	// chat, words for `child_thread_id` and the block they are answered in; in the session's own chat
 	// (no child_thread_id), words of its parent's agent.
 	direct:           bool,
+	error_text:       string,
 }
 
 Sidebar_Tree_Entry :: struct {

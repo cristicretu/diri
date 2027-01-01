@@ -1116,6 +1116,54 @@ test_phone_messages_meta_stream :: proc(t: ^testing.T) {
 	testing.expect(t, strings.contains(frames4, `"Inspect API"`))
 }
 
+// The daemon can start before the app has written its first model list.
+@(test)
+test_phone_models_follow_app_cache :: proc(t: ^testing.T) {
+	sync.mutex_guard(&g_phone_test_mu)
+	dir := scratch("models")
+	defer scratch_end(dir)
+	prev_dir := g_phone_data_dir
+	g_phone_data_dir = dir
+	defer {
+		g_phone_data_dir = prev_dir
+		phone_files_reset()
+	}
+	d: Daemon
+	d.state_path = fmt.tprintf("%s/state.json", dir)
+	defer store_state_destroy(&d.state)
+	append(&d.state.groups, Store_Group{name = strings.clone("repo"), path = strings.clone(dir)})
+	append(&d.state.threads, Store_Thread{id = strings.clone("t-models"), model_id = strings.clone("gpt-old")})
+	pump := test_pump_start(&d)
+	defer test_pump_stop(pump)
+	empty: Model_Bank
+	testing.expect(t, phone_on_main(&empty, proc(_: ^Daemon, b: ^Model_Bank) {models_bank_publish(b)}))
+	get :: proc(t: ^testing.T, want: string) -> ^Model_Bank {
+		res := phone_test_dispatch("GET", "/api/models")
+		defer delete(res.body)
+		testing.expect_value(t, res.status, 200)
+		testing.expect(t, strings.contains(string(res.body[:]), want), want)
+		bank: ^Model_Bank
+		testing.expect(t, phone_on_main(&bank, proc(_: ^Daemon, out: ^^Model_Bank) {out^ = models_bank_published()}))
+		return bank
+	}
+	path := fmt.tprintf("%s/model-cache.json", dir)
+	_ = get(t, `"models":[]`)
+	text := `{"version":2,"providers":{"codex":{"status":"ok","models":[{"id":"gpt-new","label":"New","listed":true}]}}}`
+	testing.expect(t, os.write_entire_file(path, transmute([]u8)text) == nil)
+	bank := get(t, `"id":"gpt-new"`)
+	testing.expect(t, get(t, `"available":true`) == bank, "an unchanged cache keeps the same bank")
+	res := phone_test_dispatch("POST", "/api/session/t-models/model", `{"model":"gpt-new"}`)
+	defer delete(res.body)
+	testing.expect_value(t, res.status, 200)
+	testing.expect_value(t, d.state.threads[0].model_id, "gpt-new")
+
+	testing.expect(t, os.write_entire_file(path, transmute([]u8)string("{")) == nil)
+	testing.expect(t, get(t, `"id":"gpt-new"`) == bank, "invalid cache keeps the last good list")
+	text = `{"version":2,"providers":{"codex":{"status":"unavailable","models":[]}}}`
+	testing.expect(t, os.write_entire_file(path, transmute([]u8)text) == nil)
+	_ = get(t, `"models":[]`)
+}
+
 @(test)
 test_phone_chat_model_effort :: proc(t: ^testing.T) {
 	sync.mutex_guard(&g_phone_test_mu)

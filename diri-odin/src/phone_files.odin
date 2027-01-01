@@ -114,6 +114,11 @@ phone_is_regular :: proc(p: string) -> bool {
 	return err == nil && fi.type == .Regular
 }
 
+// A step's picture in Diri's own folder. Its name may have dots in it; its path may not climb out.
+phone_is_kept_media :: proc(p: string) -> bool {
+	return step_media_is_kept(p) && !strings.contains(path_own(p), "/../") && phone_is_regular(p)
+}
+
 // Resolves a path asked for by the phone for a session: relative to the session's cwd, git top,
 // unique repo suffix, an absolute / ~/ regular file (e.g. /tmp/recording.mp4, ~/Desktop/a.html), or
 // in a folder named beside it in the chat (phone_file_beside). `msg_id`: the message it was tapped in,
@@ -180,7 +185,7 @@ phone_file_resolve :: proc(id: string, surface: Phone_Surface, raw_path: string,
 		return ""
 	}
 
-	if step_media_is_kept(p) && !strings.contains(p, "..") && phone_is_regular(p) do return p, "", true // a step's picture is here, wherever the session runs
+	if phone_is_kept_media(p) do return p, "", true // a step's picture is here, wherever the session runs
 	cwd, host := phone_session_dir(id, surface)
 	if len(host) > 0 do return "", "Files on a host aren't available on the phone yet.", false
 	if found := try_path(p, cwd); len(found) > 0 do return found, "", true

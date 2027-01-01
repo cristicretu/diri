@@ -297,7 +297,7 @@ daemon_handle_prewarm :: proc(d: ^Daemon, obj: json.Object) {
 	in_fd: i32 = -1
 	out_fd: i32 = -1
 	err_fd: i32 = -1
-	if diri_proc_spawn_argv_stdin(raw_data(argv), ccwd, &pid, &in_fd, &out_fd, &err_fd) != 0 {
+	if daemon_spawn_turn_child(raw_data(argv), ccwd, &pid, &in_fd, &out_fd, &err_fd, existing_th != nil && existing_th.cwd_fixed) != 0 {
 		claude_refresh_lock_release(&rlock)
 		return
 	}

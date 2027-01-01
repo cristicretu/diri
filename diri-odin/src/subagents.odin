@@ -111,6 +111,7 @@ subagent_route_claude :: proc(obj: json.Object, ev: ^Stream_Event, allocator: me
 			}
 			name := json_obj_str(cobj, "name", "")
 			if name == "SubagentHandback" do continue // its report arrives with the result
+			if claude_tool_acts(name) do ev.tool_acts = true
 			in_obj: json.Object
 			has_in := false
 			if iv, ok := cobj["input"]; ok {
@@ -122,7 +123,10 @@ subagent_route_claude :: proc(obj: json.Object, ev: ^Stream_Event, allocator: me
 			lbl := format_claude_tool_step(name, in_obj, has_in, allocator)
 			if len(lbl) == 0 || ev.tool_use_count >= len(ev.tool_uses) do continue
 			nested := (name == "Agent" || name == "Task") ? json_obj_str(cobj, "id", "") : ""
-			ev.tool_uses[ev.tool_use_count] = Stream_Tool_Use{label = subagent_make_record('C', {ptu, nested, lbl}, allocator)}
+			ev.tool_uses[ev.tool_use_count] = Stream_Tool_Use{
+				label = subagent_make_record('C', {ptu, nested, lbl}, allocator),
+				meta  = claude_tool_step_meta(name, in_obj, has_in),
+			}
 			ev.tool_use_count += 1
 		}
 		ev.has_tool_use = ev.tool_use_count > 0

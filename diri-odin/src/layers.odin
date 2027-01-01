@@ -39,6 +39,7 @@ Layer_Grab :: enum {
 
 Layers :: struct {
 	peek_r:    Rect, // the peek card, this frame
+	popup_r:   [Layer]Rect, // where the composer's popups were drawn last frame
 	painted:   [len(Layer)]Layer, // what this frame drew, in order (layers_tests.odin)
 	painted_n: int,
 }
@@ -130,10 +131,29 @@ layer_mouse :: proc(app: ^App_State, l: Layer, x, y: f32) -> (mx, my: f32) {
 	return x, y
 }
 
-// A web page is a native view above everything the window draws, so anything floating hides it.
-layers_hide_pages :: proc(app: ^App_State) -> bool {
-	for l in Layer do if l != .Sheet && l != .Side_Chat && l != .Clip_Peek && layer_is_open(app, l) do return true // these two cover a chat only
+// A web page is a native view above everything the window draws, so what floats over `page` hides it.
+// A popup that only takes its own rect leaves a page it doesn't touch alone: the "@" menu of a chat
+// beside a page must not stop that page.
+layers_hide_page :: proc(app: ^App_State, page: Rect) -> bool {
+	for l in Layer {
+		if l == .Sheet || l == .Side_Chat || l == .Clip_Peek || !layer_is_open(app, l) do continue // these cover a chat only
+		if layer_grab(l) == .Window || l == .Sidebar_Peek do return true
+		r := layer_rect(app, l)
+		hit := rect_intersect(r, page)
+		if hit.w > 0 && hit.h > 0 do return true
+	}
 	return false
+}
+
+// A popup is placed after the pages are: when it opened, grew or moved in this frame, the next one
+// has to look again at the pages it is over. Call once the popups are drawn.
+layers_popups_moved :: proc(app: ^App_State) -> (moved: bool) {
+	for l in Layer.Mention ..= Layer.Secret_Popover {
+		r := layer_is_open(app, l) ? layer_rect(app, l) : Rect{}
+		moved |= r != g_layers.popup_r[l]
+		g_layers.popup_r[l] = r
+	}
+	return
 }
 
 // ── Painting ─────────────────────────────────────────────────────────────────
@@ -176,7 +196,8 @@ layer_keeps :: proc(k: Event_Kind) -> bool {
 
 // Gives the event to the layers that are open, top to bottom. False: nothing floating took it, or
 // it belongs to the overlay stack or the peeking sidebar, which main.odin handles.
-layers_event :: proc(app: ^App_State, ev: Event, width, height: f32) -> bool {
+layers_event :: proc(app: ^App_State, ev: Event, width, height, drawn_y: f32) -> bool {
+	if media_press_event(app, ev, drawn_y) do return true
 	for i := len(Layer) - 1; i > int(Layer.Sheet); i -= 1 {
 		l := Layer(i)
 		if !layer_is_open(app, l) do continue
@@ -244,10 +265,12 @@ layer_on_peek :: proc(app: ^App_State, ev: Event) -> bool {
 }
 
 // What opens a layer, once nothing above it is open: a thumbnail, ⌘T, ⌘Y. `drawn_y` is where the
-// pointer was over the chat as it was last drawn (drawn_hits.odin).
-layers_open_event :: proc(app: ^App_State, ev: Event, drawn_y: f32) -> bool {
-	if zoom_thumb_event(app, ev, drawn_y) do return true // where layer_at allows it
-	if ivid_event(app, ev, drawn_y) do return true // inline_video.odin
+// pointer was over the chat as it was last drawn (drawn_hits.odin), `chat_vp` where the open chat is.
+layers_open_event :: proc(app: ^App_State, ev: Event, drawn_y: f32, chat_vp: Rect) -> bool {
+	if ev.kind != .Mouse_Down || !chat_controls_at(app, chat_vp, ev.x, ev.y) { // media_drag.odin
+		if zoom_thumb_event(app, ev, drawn_y) do return true // where layer_at allows it
+		if ivid_event(app, ev, drawn_y) do return true // inline_video.odin
+	}
 	if !layer_blocked(app, .Ring) && !ring_is_open() && ring_event(app, ev) do return true
 	if !layer_blocked(app, .Mru_Switcher) && !mru_is_open() && mru_event(app, ev) do return true
 	return !layer_blocked(app, .History) && !history_is_open() && history_event(app, ev)

@@ -105,6 +105,7 @@ Daemon :: struct {
 	fleet:          Daemon_Fleet, // daemon_fleet.odin
 	state_save:     State_Save, // state_save.odin
 	agents_live_sig: u64, // agents_live.odin: the agent set agents.live last listed
+	models_stamp:   u64, // phone_model.odin: the app's model cache last read by the phone picker
 	title_jobs:          [dynamic]Daemon_Title_Job,
 	suggest_jobs:        [dynamic]Suggest_Job, // next messages being suggested (suggest_claude.odin)
 	bg_compacts:         [dynamic]Bg_Compact_Job, // non-blocking Claude background compactions (bg_compaction.odin)
@@ -353,6 +354,7 @@ daemon_build_state_event :: proc(d: ^Daemon, allocator := context.temp_allocator
 	strings.write_string(&sb, "{\"ev\":\"state\",\"state\":")
 	for &t in d.state.threads do live_sync_thread(d, &t) // live_turns.odin
 	store_state_write_json(&sb, &d.state, true, for_clients = true, tail = tail)
+	strings.write_string(&sb, `,"chat_project":true`) // set_thread_group also changes cwd (chat_project.odin)
 	store_problems_write(&sb) // store_notice.odin
 	strings.write_byte(&sb, '}')
 	return strings.to_string(sb)
@@ -568,15 +570,16 @@ daemon_stop_thread :: proc(d: ^Daemon, thread_id: string) {
 // kills the old process group, detaches its pipes & removes it from `d.jobs` immediately
 // so its exit can NEVER clobber the newly launched steering turn's `running = true` state,
 // and queues its PID for async non-blocking reaping (zero zombies!).
-daemon_supersede_active_job :: proc(d: ^Daemon, thread_id: string) -> bool {
+daemon_supersede_active_job :: proc(d: ^Daemon, thread_id: string, mark_steered := true) -> bool {
 	ji := daemon_find_job(d, thread_id)
 	if ji < 0 {
-		return claude_refresh_gate_cancel_pending_turn(d, thread_id, mark_steered = true)
+		return claude_refresh_gate_cancel_pending_turn(d, thread_id, mark_steered = mark_steered)
 	}
 	job := &d.jobs[ji]
-	if !(job.live.warm && job.live.idle) do bg_compact_cancel(d, thread_id) // bg_compaction.odin
+	if mark_steered && !(job.live.warm && job.live.idle) do bg_compact_cancel(d, thread_id) // bg_compaction.odin
 	tidx := store_find_thread(&d.state, thread_id)
-	if tidx >= 0 && job.msg_idx >= 0 && job.msg_idx < len(d.state.threads[tidx].messages) {
+	// Retiring an idle process (e.g. on a project move) leaves its completed reply alone.
+	if mark_steered && !job.live.idle && tidx >= 0 && job.msg_idx >= 0 && job.msg_idx < len(d.state.threads[tidx].messages) {
 		msg := &d.state.threads[tidx].messages[job.msg_idx]
 		if job.started_at > 0 && msg.worked_secs <= 0 {
 			elapsed := int(diri_now_unix() - job.started_at)
@@ -826,9 +829,9 @@ turn_prompt_key :: proc(th: ^Store_Thread, msg_idx: int) -> string {
 	return strings.clone(strings.trim_suffix(th.messages[msg_idx].jid, ".a"), context.temp_allocator)
 }
 
-// Explicit cwd -> the thread's saved one -> its project -> none.
+// A moved chat owns its folder. Otherwise: explicit cwd -> saved folder -> project -> none.
 daemon_thread_cwd :: proc(d: ^Daemon, th: ^Store_Thread, req_cwd: string) -> string {
-	if th.cwd_fixed && len(th.cwd) > 0 do return th.cwd // moved here (machine_move.odin)
+	if th.cwd_fixed && len(th.cwd) > 0 do return th.cwd
 	if len(req_cwd) > 0 do return req_cwd
 	if len(th.cwd) > 0 do return th.cwd
 	if th.group_idx >= 0 && th.group_idx < len(d.state.groups) do return d.state.groups[th.group_idx].path
@@ -912,6 +915,7 @@ daemon_launch_thread_turn :: proc(
 	if daemon_find_job(d, th.id) >= 0 || claude_refresh_gate_has_pending_turn(d, th.id) {
 		_ = daemon_supersede_active_job(d, th.id)
 	}
+	chat_project_follow_parent(d, th, req_cwd) // chat_project.odin
 	plugins_daemon_sync(d) // plugin_agents.odin
 
 	// Build effective prompt BEFORE appending the new user+assistant messages!
@@ -931,6 +935,9 @@ daemon_launch_thread_turn :: proc(
 	auto_compact := agent_defaults_auto_compact(spec.provider)
 	acp_fresh := acp_launch_prepare(th, spec, cli_in, attachments) // acp_driver.odin
 	bg_swapped, bg_pre_tokens, bg_post_tokens := bg_compact_consume_for_turn(d, th, spec, prompt) // bg_compaction.odin
+	if spec.provider == .Claude && len(th.claude_resume_at) > 0 && (th.claude_resume_used || len(th.host) > 0 || !journal_jid_ok(th.claude_drop_turn) || !claude_can_rewind()) {
+		claude_resume_forget(th)
+	}
 	cli_sid, _ := thread_resume_sid(th, spec.provider)
 	if spec.provider == .Claude do fork_parent_moves_on(d, th.claude_sid) // thread_branch.odin
 	if spec.provider == .Codex do codex_fork_parent_moves_on(d, th.codex_sid) // thread_branch.odin
@@ -1077,7 +1084,11 @@ daemon_launch_thread_turn :: proc(
 	if is_pi_rpc do plugin_skill_args(&user_extra, .Pi)
 	pi_resumed := false
 	cl: Claude_Launch
-	if launch_spec.provider == .Claude do cl = claude_launch_for(th.claude_style, th.claude_sandbox, len(sid) > 0, cwd)
+	if launch_spec.provider == .Claude {
+		cl = claude_launch_for(th.claude_style, th.claude_sandbox, len(sid) > 0, cwd)
+		cl.resume_at, cl.drop_turn = th.claude_resume_at, th.claude_drop_turn
+		th.claude_resume_used = len(cl.resume_at) > 0
+	}
 	cl.auto_compact = auto_compact
 	argv := build_provider_argv(launch_spec, sid, effective_prompt, context.temp_allocator, readable, extra[:], stdin_prompt, perm, th.code_mode, cl, fork)
 	if is_pi_rpc do argv, pi_resumed = pi_build_argv(launch_spec, th.acp_sid, th.acp_agent, user_extra[:], context.temp_allocator)
@@ -1109,7 +1120,7 @@ daemon_launch_thread_turn :: proc(
 			claude_refresh_gate_enqueue_turn(
 				d, acc_key, cfg_dir, is_def, th.id, msg_idx, launch_spec,
 				extra_key, acct, turn_key, effective_prompt, cwd, attachments,
-				auto_compact, now, stdin_prompt, argv[:], require_cwd = from_note,
+				auto_compact, now, stdin_prompt, argv[:], require_cwd = from_note || th.cwd_fixed,
 			)
 			return
 		}
@@ -1121,7 +1132,7 @@ daemon_launch_thread_turn :: proc(
 	out_fd: i32 = -1
 	err_fd: i32 = -1
 	in_fd: i32 = -1
-	spawn_rc := daemon_spawn_turn_child(raw_data(argv), ccwd, &pid, stdin_prompt ? &in_fd : nil, &out_fd, &err_fd, from_note)
+	spawn_rc := daemon_spawn_turn_child(raw_data(argv), ccwd, &pid, stdin_prompt ? &in_fd : nil, &out_fd, &err_fd, from_note || th.cwd_fixed)
 	if spawn_rc != 0 {
 		claude_refresh_lock_release(&rlock)
 		th.running = false
@@ -1313,9 +1324,9 @@ daemon_handle_send :: proc(d: ^Daemon, obj: json.Object, client_fd: i32 = -1) {
 
 	// Ensure thread exists (or create new at front so it appears at top of sidebar!)
 	tidx := len(req_tid) > 0 ? store_find_thread(&d.state, req_tid) : -1
-	is_new_thread := false
-	if tidx < 0 {
-		is_new_thread = true
+	created := tidx < 0
+	is_new_thread := created
+	if created {
 		d.next_seq += 1
 		// The GUI shows a new session before it exists here; adopt its id so both sides agree (send_instant.odin).
 		new_id := thread_id_is_client_proposed(req_tid) ? strings.clone(req_tid) : fmt.aprintf("t-%d-%d", diri_now_unix(), d.next_seq)
@@ -1371,7 +1382,12 @@ daemon_handle_send :: proc(d: ^Daemon, obj: json.Object, client_fd: i32 = -1) {
 		codex_server_approve_plan(d, &d.state.threads[tidx], spec, plan)
 	}
 	busy := agent_send_busy(d, &d.state.threads[tidx])
+	can_undo := !from_tool && !new_local_only && len(by) == 0 && undo_send_open(d, &d.state.threads[tidx])
+	sent_at := time.tick_now()
 	choice := daemon_submit(d, tidx, spec, prompt, req_cwd, atts, steer, is_new_thread, by, before = json_obj_str(obj, "queue_before", ""), no_queue = from_tool && req_mode == .Steer, from_note = new_local_only)
+	if can_undo && choice != .Queue {
+		undo_send_started(&d.state.threads[tidx], json_obj_str(obj, "msg_id", ""), created, sent_at)
+	}
 	if !from_tool do return
 	if choice == .Queue && req_mode == .Steer do agent_send_refused(client_fd, AGENT_STEER_LATE)
 	else do agent_send_result(client_fd, choice, busy)
@@ -1419,6 +1435,9 @@ daemon_handle_client_line :: proc(d: ^Daemon, client_fd: i32, line: string) {
 
 	case "prewarm_cancel": // daemon_prewarm.odin
 		prewarm_clear(d)
+
+	case "undo_send":
+		daemon_handle_undo_send(d, client_fd, obj)
 
 	case "branch_thread": // edit / retry / fork / revert (thread_branch.odin)
 		daemon_handle_branch_thread(d, obj)
@@ -1666,10 +1685,9 @@ daemon_handle_client_line :: proc(d: ^Daemon, client_fd: i32, line: string) {
 		after := json_obj_bool(obj, "after", false)
 		si := store_find_thread(&d.state, src_id)
 		di := store_find_thread(&d.state, dst_id)
-		if si >= 0 && di >= 0 && si != di {
-			target_group := d.state.threads[di].group_idx
+		// Reordering siblings must never bypass the project move checks.
+		if si >= 0 && di >= 0 && si != di && d.state.threads[si].group_idx == d.state.threads[di].group_idx {
 			moved := d.state.threads[si]
-			moved.group_idx = target_group
 			ordered_remove(&d.state.threads, si)
 			new_di := store_find_thread(&d.state, dst_id)
 			if new_di >= 0 {
@@ -1684,13 +1702,7 @@ daemon_handle_client_line :: proc(d: ^Daemon, client_fd: i32, line: string) {
 		}
 
 	case "set_thread_group":
-		tid := json_obj_str(obj, "thread_id", "")
-		gidx := json_obj_int(obj, "group_idx", -2)
-		if ti := store_find_thread(&d.state, tid); ti >= 0 && gidx >= -1 && gidx < len(d.state.groups) {
-			d.state.threads[ti].group_idx = gidx
-			daemon_save_state(d)
-			daemon_broadcast_state(d)
-		}
+		daemon_move_chat_project(d, client_fd, obj)
 
 	case "reorder_group":
 		from_idx := json_obj_int(obj, "from_idx", -1)
@@ -2373,6 +2385,8 @@ daemon_record_or_upgrade_tool_step :: proc(d: ^Daemon, th: ^Store_Thread, job: ^
 	if len(tu.label) == 0 do return
 	// Whatever comes through here is a tool; a driver that did not name the kind has a label for it.
 	if tu.meta.kind == .Unknown || tu.meta.kind == .Narration do tu.meta.kind = step_tool_kind_from_label(tu.label)
+	// Claude and the Codex server name their tools; of the others' only the kind is known (undo_send.odin).
+	if tu.meta.kind == .Other && job.provider != .Claude && job.codex == nil && subagent_record_kind(tu.label) == 0 do msg.undo_tool_started = true
 	// If this tool_use ID was already added at content_block_start, upgrade it in-place with rich details!
 	if len(tu.id) > 0 {
 		for i in 0 ..< job.tool_step_count {
@@ -2520,6 +2534,14 @@ daemon_process_job_line :: proc(d: ^Daemon, job: ^Daemon_Job, raw_line: string) 
 		thread_set_provider_sid(th, job.provider, ev.session_id)
 		turn_resume_on_sid(d, th, job.provider, ev.session_id)
 	}
+	if job.provider == .Claude && !ev.subagent_only {
+		if len(ev.claude_uuid) > 0 {
+			delete(msg.claude_uuid)
+			msg.claude_uuid = strings.clone(ev.claude_uuid)
+		}
+		if ev.new_block || len(ev.claude_uuid) > 0 || (ev.is_done && len(ev.error_text) == 0) do claude_resume_clear(th)
+	}
+	if ev.tool_acts do msg.undo_tool_started = true
 	daemon_usage_on_line(d, th, job.provider, line)
 	if job.provider == .Claude do claude_compaction_line(d, th, job.msg_idx, line) // compaction.odin
 	if ev.duration_ms > 0 {

@@ -198,6 +198,13 @@ Store_Group :: struct {
 
 Store_Message :: struct {
 	from_user:          bool,
+	from_note:          bool, // a to-do's text, sent as it was reviewed: no mentions or skills in it, and only in its folder (notes_chat.odin). For the daemon alone
+	// Keep the runtime flags together. Every message in a loaded history has this header.
+	undo_first:         bool,
+	undo_tool_started:  bool, // a Codex execution or edit, distinct from the work log saying it is under review
+	steps_user_toggled: bool,
+	steps_expanded:     bool,
+	user_open:          bool, // a long sent message shown whole (user_fold.odin)
 	model_id:           string,
 	text:               string,
 	steps:              [dynamic]string,
@@ -208,14 +215,12 @@ Store_Message :: struct {
 	worked_secs:        int,
 	mention:            Message_Mention_Info,
 	// Runtime-only UI state (not serialized to disk; finished chats default collapsed!)
-	steps_user_toggled: bool,
-	steps_expanded:     bool,
 	steps_scroll_y:     f32,
-	user_open:          bool, // a long sent message shown whole (user_fold.odin)
 	quotes_open:        u32, // numbers of its quotes shown whole (composer_quotes.odin)
 	fold:               Fold_Motion, // and on its way there or back
 	asked:              [dynamic]Message_Ask_Answer, // answered agent questions (ask_user.odin)
-	from_note:          bool, // a to-do's text, sent as it was reviewed: no mentions or skills in it, and only in its folder (notes_chat.odin). For the daemon alone
+	undo_since:         time.Tick, // only the daemon that accepted this send can take it back (undo_send.odin)
+	claude_uuid:        string, // last native assistant block for this reply, while this daemon lives
 	jid:                string, // journal id (thread_journal.odin); "" for messages older than the journal
 	codex_turn_id:      string, // native Codex turn id on completed Codex replies (codex_server.odin, thread_branch.odin)
 	// Runtime-only amortized append state for streaming deltas (turns O(N^2) concat into O(N)).
@@ -413,6 +418,9 @@ Store_Thread :: struct {
 	extra_args:              string, // optional per-session/per-schedule CLI launch arguments
 	last_provider:           Maybe(Agent_Provider),
 	claude_sid:              string,
+	claude_resume_at:        string, // inclusive message UUID after Undo Send (thread_branch.odin)
+	claude_drop_turn:        string, // only this prompt may be discarded by that resume
+	claude_resume_used:      bool, // a process was started with them and hasn't confirmed its message. For the daemon alone
 	fork_from_sid:           string, // Claude: the conversation the next turn branches off (thread_branch.odin); not this chat's own
 	codex_sid:               string,
 	codex_revert_to_turn_id: string, // Codex: native turn id to keep on next resume; newer turns are reverted via thread/revert
@@ -426,8 +434,8 @@ Store_Thread :: struct {
 	pinned:                  bool,
 	archived:                bool,
 	named:                   bool, // the person chose the title (session_rename.odin): nothing else changes it
-	last_error:              string,
 	gemini_retrying:         bool, // waiting for Gemini to resume
+	last_error:              string,
 	updated_at:              i64,
 	parent_synced_msg_count: int,
 	parent_pending_idxs:     [dynamic]int, // unsettled parent msg indices < parent_synced_msg_count (group_chat.odin)
@@ -443,9 +451,9 @@ Store_Thread :: struct {
 	event_auto_reply:        bool,   // Auto-post final answer strictly back to origin chat
 	event_turn_armed:        bool,   // One-shot per-turn latch armed only for event-dispatched turns
 	event_reply_is_group:    bool,   // True when originating chat is a multi-user group
+	tainted:                 bool,
 	event_reply_prefix:      string, // Optional "[Diri · Name]" tag
 	event_reply_hop:         int,    // Consecutive multi-agent hop counter
-	tainted:                 bool,
 	taint_source:            string,
 	taint_since_ms:          i64,
 	messages:                [dynamic]Store_Message,
@@ -463,8 +471,9 @@ Store_Thread :: struct {
 	host:                    string,
 	remote_cwd:              string,
 	origin:                  string,
-	cwd_fixed:               bool, // moved to this Mac (machine_move.odin): turns run in `cwd`, not the folder a send names
+	worktree_repo:           string, // common Git directory a worktree chat stays tied to after moving within its repo
 	pending_ask:             Pending_Ask, // question waiting for the person (ask_user.odin)
+	cwd_fixed:               bool, // after a move (machine_move.odin, chat_project.odin): turns run in `cwd`, not the folder a send names
 	closed_bg:               bool, // closed while its agent works: hidden from apps, finishes into history (thread_journal.odin)
 	relay_held:              bool, // the person stopped it: replies for its agent wait for their next message (group_chat.odin)
 	stopped:                 bool, // the person stopped its last turn (family.odin)
@@ -508,8 +517,8 @@ Store_Thread :: struct {
 	result_schema:           string, // JSON Schema its result must match, "" = none asked for (session_result.odin)
 	result:                  string, // the JSON it handed in, "" = not yet
 	notify_on_completion:    bool,   // diri_open_session(notify_on_completion=true): wake notify_caller_id when run finishes
-	notify_caller_id:        string, // caller session id to notify when this child session finishes
 	notify_completion_sent:  bool,   // idempotency guard: true once completion notice has been queued
+	notify_caller_id:        string, // caller session id to notify when this child session finishes
 	// Brought over from T3 Code (t3_import.odin)
 	from_id:                 string, // T3 Code's id for this chat, "" = started here
 	from_at:                 i64,    // T3 Code's time for what is here; -1 = written in here since, it no longer follows
@@ -581,6 +590,7 @@ store_message_destroy :: proc(m: ^Store_Message) {
 	ask_message_destroy(m)
 	delete(m.jid)
 	delete(m.codex_turn_id)
+	delete(m.claude_uuid)
 	m^ = {}
 }
 
@@ -589,11 +599,14 @@ store_thread_destroy :: proc(t: ^Store_Thread) {
 	delete(t.parent_id)
 	delete(t.title)
 	delete(t.cwd)
+	delete(t.worktree_repo)
 	delete(t.model_id)
 	delete(t.efforts)
 	delete(t.speed)
 	delete(t.extra_args)
 	delete(t.claude_sid)
+	delete(t.claude_resume_at)
+	delete(t.claude_drop_turn)
 	delete(t.codex_sid)
 	delete(t.codex_revert_to_turn_id)
 	delete(t.codex_fork_from_sid)
@@ -954,6 +967,12 @@ store_state_write_json :: proc(sb: ^strings.Builder, s: ^Store_State, include_ru
 		json_write_str(sb, provider_wire(t.last_provider))
 		strings.write_string(sb, ",\"claude_sid\":")
 		json_write_str(sb, t.claude_sid)
+		if len(t.claude_resume_at) > 0 {
+			strings.write_string(sb, `,"claude_resume_at":`)
+			json_write_str(sb, t.claude_resume_at)
+			strings.write_string(sb, `,"claude_drop_turn":`)
+			json_write_str(sb, t.claude_drop_turn)
+		}
 		strings.write_string(sb, ",\"codex_sid\":")
 		json_write_str(sb, t.codex_sid)
 		strings.write_string(sb, ",\"gemini_sid\":")
@@ -1091,6 +1110,10 @@ store_state_write_json :: proc(sb: ^strings.Builder, s: ^Store_State, include_ru
 		if t.relay_held do strings.write_string(sb, ",\"relay_held\":true")
 		if t.stopped do strings.write_string(sb, ",\"stopped\":true")
 		if t.cwd_fixed do strings.write_string(sb, ",\"cwd_fixed\":true")
+		if len(t.worktree_repo) > 0 {
+			strings.write_string(sb, ",\"worktree_repo\":")
+			json_write_str(sb, t.worktree_repo)
+		}
 		if len(t.from_id) > 0 {
 			strings.write_string(sb, ",\"from_id\":")
 			json_write_str(sb, t.from_id)
@@ -1457,6 +1480,8 @@ store_state_parse_obj :: proc(root: json.Object, out: ^Store_State) -> bool {
 						extra_args    = strings.clone(json_obj_str(tobj, "extra_args", "")),
 						last_provider = provider_parse(json_obj_str(tobj, "last_provider", "")),
 						claude_sid    = strings.clone(json_obj_str(tobj, "claude_sid", "")),
+						claude_resume_at = strings.clone(json_obj_str(tobj, "claude_resume_at", "")),
+						claude_drop_turn = strings.clone(json_obj_str(tobj, "claude_drop_turn", "")),
 						codex_sid     = strings.clone(json_obj_str(tobj, "codex_sid", "")),
 						gemini_sid    = strings.clone(json_obj_str(tobj, "gemini_sid", "")),
 						grok_sid                = strings.clone(json_obj_str(tobj, "grok_sid", "")),
@@ -1510,6 +1535,7 @@ store_state_parse_obj :: proc(root: json.Object, out: ^Store_State) -> bool {
 						relay_held              = json_obj_bool(tobj, "relay_held", false),
 						stopped                 = json_obj_bool(tobj, "stopped", false),
 						cwd_fixed               = json_obj_bool(tobj, "cwd_fixed", false),
+						worktree_repo           = strings.clone(json_obj_str(tobj, "worktree_repo", "")),
 						turn_by                 = strings.clone(json_obj_str(tobj, "turn_by", "")),
 						task_by                 = strings.clone(json_obj_str(tobj, "task_by", "")),
 						result_schema           = strings.clone(json_obj_str(tobj, "result_schema", "")),
@@ -2616,6 +2642,8 @@ sjp_parse_thread :: proc(p: ^Store_Json_Parser, th: ^Store_Thread) -> bool {
 			vok = sok
 			th.last_provider = provider_parse(is_s ? s : "")
 		case "claude_sid":              vok = sjp_val_str(p, &th.claude_sid)
+		case "claude_resume_at":        vok = sjp_val_str(p, &th.claude_resume_at)
+		case "claude_drop_turn":        vok = sjp_val_str(p, &th.claude_drop_turn)
 		case "codex_sid":               vok = sjp_val_str(p, &th.codex_sid)
 		case "gemini_sid":              vok = sjp_val_str(p, &th.gemini_sid)
 		case "grok_sid":                vok = sjp_val_str(p, &th.grok_sid)
@@ -2732,6 +2760,7 @@ sjp_parse_thread :: proc(p: ^Store_Json_Parser, th: ^Store_Thread) -> bool {
 		case "relay_held":              th.relay_held, vok = sjp_val_bool(p, false)
 		case "stopped":                 th.stopped, vok = sjp_val_bool(p, false)
 		case "cwd_fixed":               th.cwd_fixed, vok = sjp_val_bool(p, false)
+		case "worktree_repo":           vok = sjp_val_str(p, &th.worktree_repo)
 		case "turn_by":                 vok = sjp_val_str(p, &th.turn_by)
 		case "task_by":                 vok = sjp_val_str(p, &th.task_by)
 		case "efforts":                 vok = sjp_val_str(p, &th.efforts)
@@ -3743,6 +3772,8 @@ test_state_store_streaming_parity_and_edges :: proc(t: ^testing.T) {
 		extra_args             = strings.clone("--verbose"),
 		last_provider          = .Grok,
 		claude_sid             = strings.clone("csid"),
+		claude_resume_at       = strings.clone("assistant-uuid"),
+		claude_drop_turn       = strings.clone("m-removed"),
 		codex_sid              = strings.clone("xsid"),
 		gemini_sid             = strings.clone("gsid"),
 		grok_sid                = strings.clone("ksid"),

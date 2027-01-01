@@ -23,7 +23,6 @@ final class SideChatController: UIViewController {
     /// Answers set in type, which is what their height comes from.
     private var shapes: [String: AgentTurn.Shape] = [:]
     private var opened: Set<String> = []
-    private var models: [DiriClient.Model] = []
     private var speeds = false
     private var keyboard: CGFloat = 0
     /// The question to bring to the top once it has a place.
@@ -57,20 +56,18 @@ final class SideChatController: UIViewController {
         composer.onResize = { [weak self] in self?.settle() }
         composer.onSend = { [weak self] _ in self?.ask() }
         composer.modelButton.accessibilityIdentifier = "side-model"
-        composer.modelButton.opens { [weak self] in self?.modelMenu() ?? UIMenu() }
+        composer.offerModels(from: model, for: sessionID, side: true, current: { [weak self] in self?.store.chat?.model.id }, onLoad: { [weak self] in
+            self?.showModel(self?.store.chat?.model)
+        }) { [weak self] in self?.modelMenu() ?? UIMenu() }
         for part in [scroll, dock, header] as [UIView] { view.addSubview(part) }
         dock.addSubview(composer)
         NotificationCenter.default.addObserver(self, selector: #selector(keyboardMoved), name: UIResponder.keyboardWillChangeFrameNotification, object: nil)
         reveal = store.ask?.id ?? store.chat?.items.last?.id
         follower.follow { [weak self] in self?.sync() }
         Task { [weak self, model, sessionID] in
-            let list = (try? await model.models())?.models ?? []
             let features = await model.features(for: sessionID)
             guard let self else { return }
-            // The Mac asks no agent that it runs over ACP on the side.
-            models = list.filter { $0.available != false && $0.provider != "acp" }
             speeds = features.contains("chatSpeed")
-            showModel(store.chat?.model)
         }
     }
 
@@ -206,10 +203,11 @@ final class SideChatController: UIViewController {
     private func showModel(_ now: SideChat.Model?) {
         composer.modelButton.isHidden = now == nil
         guard let now else { return }
-        let logo = OdinLogo(kind: now.provider ?? "")
+        let current = composer.models.first { $0.id == now.id }
+        let logo = OdinLogo(kind: now.provider ?? current?.provider ?? "")
         composer.modelButton.set(
-            ModelTitle(now.label, id: now.id, provider: now.provider ?? ""),
-            level: DiriClient.Model.said(now.effort, now.speed, of: models.first { $0.id == now.id }),
+            current?.title ?? ModelTitle(now.label, id: now.id, provider: now.provider ?? ""),
+            level: DiriClient.Model.said(now.effort, now.speed, of: current),
             image: logo?.image(14), tint: logo?.tint ?? Odin.Ink.muted
         )
         composer.setNeedsLayout()
@@ -217,7 +215,7 @@ final class SideChatController: UIViewController {
 
     private func modelMenu() -> UIMenu {
         let now = store.chat?.model
-        return ModelMenu.make(models, current: now?.id, effort: now?.effort, speed: now?.speed, speeds: speeds) { [weak self, store] item, effort, speed in
+        return ModelMenu.make(composer.models, current: now?.id, effort: now?.effort, speed: now?.speed, speeds: speeds) { [weak self, store] item, effort, speed in
             Haptics.play(.pick)
             Task {
                 do { try await store.pick(item, effort: effort == item.defaultEffort && effort != nil ? "default" : effort, speed: speed) } catch { self?.say(error) }

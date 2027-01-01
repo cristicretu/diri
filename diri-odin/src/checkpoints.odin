@@ -131,6 +131,31 @@ cp_resolve_commit :: proc(cwd, rev: string) -> (string, bool) {
 	return out, true
 }
 
+// Which of a repository's checkouts `cwd` is in: a linked worktree's name, "/" for the main one.
+// Worktrees share their refs, so a checkpoint has to say whose files it holds.
+checkpoint_worktree :: proc(cwd: string) -> string {
+	dir, ok := cp_git(cwd, {"rev-parse", "--absolute-git-dir"})
+	if !ok do return ""
+	at := strings.last_index(dir, "/worktrees/")
+	if at < 0 do return "/"
+	name := dir[at + len("/worktrees/"):]
+	return strings.contains(name, "/") ? "/" : name // a main checkout inside a folder called worktrees
+}
+
+@(private = "file")
+CHECKPOINT_WORKTREE :: "Worktree: "
+
+// "" = taken before checkpoints said so.
+@(private = "file")
+checkpoint_taken_in :: proc(cwd, commit: string) -> string {
+	out, ok := cp_git(cwd, {"show", "-s", "--format=%B", commit})
+	if !ok do return ""
+	for line in strings.split_lines_iterator(&out) {
+		if strings.has_prefix(line, CHECKPOINT_WORKTREE) do return strings.trim_space(line[len(CHECKPOINT_WORKTREE):])
+	}
+	return ""
+}
+
 // Captures the work tree into a commit pointed at by `ref`. If `if_missing_ref` is set and does not
 // exist yet, it is created at the same commit (the previous turn's baseline).
 checkpoint_capture :: proc(cwd, ref: string, if_missing_ref: string = "") -> (commit: string, ok: bool) {
@@ -143,6 +168,7 @@ checkpoint_capture :: proc(cwd, ref: string, if_missing_ref: string = "") -> (co
 		append(&args, "-p", head)
 	}
 	append(&args, "-m", fmt.tprintf("diri checkpoint %s", ref))
+	if wt := checkpoint_worktree(cwd); len(wt) > 0 do append(&args, "-m", fmt.tprintf("%s%s", CHECKPOINT_WORKTREE, wt))
 	env := cp_env_with({
 		"GIT_AUTHOR_NAME=Diri", "GIT_AUTHOR_EMAIL=diri@users.noreply.local",
 		"GIT_COMMITTER_NAME=Diri", "GIT_COMMITTER_EMAIL=diri@users.noreply.local",
@@ -188,8 +214,20 @@ checkpoint_restore_ref :: proc(cwd, ref: string) -> bool {
 	return rok
 }
 
-checkpoint_restore :: proc(cwd, thread_id: string, turn: int) -> bool {
-	return checkpoint_restore_ref(cwd, checkpoint_turn_ref(thread_id, turn))
+// The files as they were after `turn`, never another checkout's: a chat can move between two of the
+// same repository (chat_project.odin). Its first turn after that starts from pre/<turn+1>, as
+// turn/<turn> is the folder it left. `moved`: a checkpoint that doesn't say where it's from won't do.
+checkpoint_restore :: proc(cwd, thread_id: string, turn: int, moved := false) -> bool {
+	here := checkpoint_worktree(cwd)
+	if len(here) == 0 do return false
+	if c, ok := cp_resolve_commit(cwd, checkpoint_turn_ref(thread_id, turn)); ok {
+		from := checkpoint_taken_in(cwd, c)
+		if from == here || len(from) == 0 && !moved do return checkpoint_restore_ref(cwd, c)
+	}
+	if c, ok := cp_resolve_commit(cwd, checkpoint_pre_ref(thread_id, turn + 1)); ok {
+		if checkpoint_taken_in(cwd, c) == here do return checkpoint_restore_ref(cwd, c)
+	}
+	return false
 }
 
 // Highest completed turn with a checkpoint for this thread, or -1.

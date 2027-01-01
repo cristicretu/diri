@@ -3520,13 +3520,11 @@ words_layout_or_draw_whole :: proc(
 					if dl != nil && video {
 						uv := [4]f32{u0, v0, u1, v1}
 						plays := ivid_draw(dl, ir, path, code_wrap_key(at + blk.at), st == 1 ? &uv : nil, th, blocked ? -1e6 : mx, blocked ? -1e6 : my) // inline_video.odin
+						if !plays do _ = zoom_reply_thumb(dl, wi, ir, path, at + blk.at, video = true)
 						words_record_link(wi, ir, path, image = !plays) // for the other clicks; where it can't play in place (Files), all of them
 					} else if dl != nil {
-						// Keep the link for middle-click. Lift only the clicked copy of the image.
-						lifted := wi == &g_app.words_wi && g_zoom.active && g_zoom.key == (ZOOM_KEY_MARKDOWN | u64(wi.link_count)) && g_zoom.path == path
-						if lifted {
-							zoom_src_at(dl, ir)
-						} else {
+						// Keep the link for right and middle clicks.
+						if !zoom_reply_thumb(dl, wi, ir, path, at + blk.at) {
 							draw_image_rect(dl, ir, u0, v0, u1, v1, 10.0, th.border, 1.0, 1.0)
 							if in_view := rect_intersect(ir, g_media.vp); in_view.w > 0 && in_view.h > 0 do media_gif_step(path)
 						}
@@ -3549,6 +3547,8 @@ words_layout_or_draw_whole :: proc(
 						tag := (st == 0) ? "Loading image…" : video ? "Video ↗" : "Image ↗"
 						draw_text_ellipsized(dl, tag, bx + 12.0, cr, 104.0, 11.5, (st == 0) ? b_th.text_muted : lcol, .Medium)
 						draw_text_ellipsized(dl, alt_lbl, bx + 114.0, cr, max(40.0, bw - 126.0), 12.0, b_th.text_secondary, .Regular)
+						// A browser recording can still be dragged when there is no poster.
+						if video && found && path_abs(path) do _ = zoom_reply_thumb(dl, wi, cr, path, at + blk.at, video = true)
 						words_record_link(wi, cr, blk.url)
 					}
 					y_content_end = y + card_h

@@ -466,6 +466,7 @@ typedef struct {
     int32_t folders;
     int32_t unreadable;
     int32_t raw_image; // image data with no file behind it (saved to a file on drop)
+    int32_t from_chat; // a picture or video dragged out of this window
 } DiriDragPayload;
 uint32_t diri_os_drag_payload(DiriDragPayload *out);
 // Whether the surface under the pointer takes the drop; read by draggingUpdated/performDragOperation.
@@ -500,6 +501,7 @@ void    diri_os_clear_dropped_paths(void);
 int32_t diri_os_pick_files(char *out_buf, int32_t cap);
 int32_t diri_os_probe_path(const char *path);
 int32_t diri_os_pick_folder(char *out_buf, int32_t cap);
+int32_t diri_os_pick_folder_from(const char *start, char *out_buf, int32_t cap); // opens in `start`, where the panel can
 int32_t diri_os_save_file(const char *default_name, const char *ext, char *out_buf, int32_t cap);
 int32_t diri_os_pick_file(const char *ext, char *out_buf, int32_t cap);
 int64_t diri_os_local_day_start_unix(void);

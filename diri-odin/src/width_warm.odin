@@ -55,6 +55,7 @@ width_warm_load :: proc() {
 	_ = diri_os_widths_load(g_ww.path)
 	diri_os_set_will_quit_fn(proc "c" (_: rawptr) {
 		context = runtime.default_context()
+		diff_picture_shutdown()
 		thread_drafts_flush(&g_app) // thread_drafts.odin
 		analytics_flush() // analytics.odin
 		_ = diri_os_widths_save(g_ww.path, 200)

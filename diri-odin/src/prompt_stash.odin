@@ -500,6 +500,17 @@ stash_push_front :: proc(entry: Prompt_Stash_Entry) {
 	inject_at(&g_stash.entries, 0, entry)
 }
 
+// A send came back after the person had moved on to another draft.
+prompt_stash_return :: proc(entry: ^Prompt_Stash_Entry) {
+	prompt_stash_ensure_loaded()
+	g_stash.seq += 1
+	entry.created_at = diri_now_unix()
+	entry.id = fmt.aprintf("st-%d-%d", entry.created_at, g_stash.seq, allocator = runtime.heap_allocator())
+	stash_push_front(entry^)
+	entry^ = {}
+	prompt_stash_persist()
+}
+
 // Stashes the current composer draft, everything in it, and clears it.
 prompt_stash_save :: proc(app: ^App_State) -> bool {
 	prompt_stash_ensure_loaded()

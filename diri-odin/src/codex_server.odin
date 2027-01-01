@@ -649,6 +649,11 @@ cx_start_turn :: proc(job: ^Daemon_Job) {
 	cx_set(&r.approved_plan, "") // handed over: the thread has it now
 }
 
+// turn/start went out: Codex has the message in its history.
+codex_server_turn_asked :: proc(r: ^Codex_Run) -> bool {
+	return r.phase == .Turn || r.phase == .Closing
+}
+
 // The whole message is "/compact" (Codex's command takes no instructions).
 codex_is_compact_command :: proc(text: string) -> bool {
 	return strings.equal_fold(strings.trim_space(text), "/compact")
@@ -1280,6 +1285,20 @@ codex_server_job_line :: proc(d: ^Daemon, job: ^Daemon_Job, line: string) {
 		if !ok do return
 		cx_on_server_request(d, job, raw, method, params)
 		return
+	}
+	// The work log presents a review as a command, and some shell commands as reads.
+	// Only a real tool item closes undo, including one run by a child. MCP tools count: they can
+	// post or change things elsewhere. Remember it even if the first batch of output arrives
+	// before daemon_handle_send finishes.
+	if (r.phase == .Turn || r.phase == .Closing) && (method == "item/started" || method == "item/completed") {
+		if item, ok := cx_obj(params, "item"); ok {
+			kind := json_obj_str(item, "type", "")
+			switch kind {
+			case "commandExecution", "fileChange", "mcpToolCall", "dynamicToolCall":
+				if json_obj_str(item, "status", "") == "declined" do break
+				if _, msg := cx_turn_msg(d, job); msg != nil do msg.undo_tool_started = true
+			}
+		}
 	}
 	// Notifications of other threads (subagents) and of the resumed history are not this turn's.
 	if tid := json_obj_str(params, "threadId", ""); len(tid) > 0 && len(r.thread_id) > 0 && tid != r.thread_id {

@@ -273,6 +273,18 @@ claude_tool_step_meta :: proc(name: string, input: json.Object, has_input: bool)
 	return {kind = .Other}
 }
 
+// Whether a tool may leave something behind, here or in another app. A message can't be taken back
+// after one (undo_send.odin), so a tool Diri doesn't know counts as yes, and so does every MCP tool.
+claude_tool_acts :: proc(name: string) -> bool {
+	switch name {
+	case "Read", "NotebookRead", "Grep", "Glob", "LS", "LSP", "WebFetch", "WebSearch", "ToolSearch", "Skill",
+	     "Agent", "Task", "TaskOutput", "TodoWrite", "TaskCreate", "TaskUpdate", "TaskGet", "TaskList",
+	     "AskUserQuestion", "EnterPlanMode", "ExitPlanMode", "ListMcpResourcesTool", "ReadMcpResourceTool":
+		return false
+	}
+	return true
+}
+
 // The kind of an ACP tool call (Gemini, agy, OpenCode, …) from its `kind`.
 acp_kind_step_kind :: proc(kind: string) -> Step_Kind {
 	switch kind {

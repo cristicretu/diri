@@ -344,6 +344,19 @@ ivid_frame_end :: proc(dt: f32) -> (anim: bool) {
 	return
 }
 
+ivid_at :: proc(x, y: f32) -> ^Ivid_Seen {
+	#reverse for &s in g_ivid.seen[:g_ivid.seen_n] do if rect_contains(s.hit, x, y) do return &s
+	return nil
+}
+
+ivid_click :: proc(s: ^Ivid_Seen) {
+	if g_ivid.open && g_ivid.key == s.key {
+		ivid_play(!g_ivid.playing)
+	} else {
+		ivid_start(s.key, string(s.path[:s.path_n]))
+	}
+}
+
 // A press on a video of the chat, and the drag along its timeline. `drawn_y`: drawn_hits.odin.
 ivid_event :: proc(app: ^App_State, ev: Event, drawn_y: f32) -> bool {
 	if g_ivid.scrubbing {
@@ -360,14 +373,12 @@ ivid_event :: proc(app: ^App_State, ev: Event, drawn_y: f32) -> bool {
 	}
 	if ev.kind != .Mouse_Down || ev.mods != 0 || g_zoom.active do return false
 	x, y := ev.x, drawn_y
-	s: ^Ivid_Seen
-	for &c in g_ivid.seen[:g_ivid.seen_n] do if rect_contains(c.hit, x, y) do s = &c
+	s := ivid_at(x, y)
 	if s == nil || layer_at(app, ev.x, ev.y) != .Sheet do return false
-	if !g_ivid.open || g_ivid.key != s.key {
-		ivid_start(s.key, string(s.path[:s.path_n]))
-		return true
-	}
 	b := g_ivid.bar
+	if !g_ivid.open || g_ivid.key != s.key || !rect_contains(b.bar, x, y) {
+		return media_press(.Inline, ev, s.key, string(s.path[:s.path_n]))
+	}
 	switch {
 	case rect_contains(b.expand, x, y):
 		ivid_expand(s)
@@ -379,8 +390,7 @@ ivid_event :: proc(app: ^App_State, ev: Event, drawn_y: f32) -> bool {
 		g_ivid.scrubbing, g_ivid.resume = true, g_ivid.playing
 		ivid_play(false)
 		ivid_seek(video_track_ms(b, x, g_ivid.dur_ms))
-	case rect_contains(b.bar, x, y) && !rect_contains(b.play, x, y):
-	case:
+	case rect_contains(b.play, x, y):
 		ivid_play(!g_ivid.playing)
 	}
 	return true

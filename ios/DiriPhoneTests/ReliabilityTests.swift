@@ -93,6 +93,42 @@ final class ReliabilityTests: XCTestCase {
         try await until("the list", timeout: 5) { model.sessions.count == 2 }
     }
 
+    func testChatModelsComeFromTheMacThatOwnsTheSession() async throws {
+        let store = MemoryStore()
+        let other = DiriClient.Endpoint(baseURL: try XCTUnwrap(URL(string: "http://laptop:7380")), token: "t")
+        GatewayStore.save([Gateway(id: "g", name: "Studio", endpoint: FakeMac.endpoint),
+                           Gateway(id: "other", name: "Laptop", endpoint: other)], to: store)
+        FakeMac.on("/api/sessions") { request, _ in
+            let rows = request.url?.host == "laptop" ? FakeMac.row("s_a", "A") : ""
+            return (200, #"{"host":"Mac","sessions":[\#(rows)]}"#)
+        }
+        FakeMac.on("/api/models") { request, _ in
+            let id = request.url?.host ?? ""
+            return (200, #"{"models":[{"id":"\#(id)","label":"A","provider":"codex"}]}"#)
+        }
+        let model = AppModel(store: store, transport: FakeMac.configuration())
+        models.append(model)
+        try await until("both Macs") { model.hasList(of: "g") && model.gateway(of: "s_a") == "other" }
+        let chat = try await model.models(for: "s_a")
+        let fresh = try await model.models()
+        XCTAssertEqual(chat.models.first?.id, "laptop")
+        XCTAssertEqual(fresh.models.first?.id, "fake-mac")
+    }
+
+    func testModelsThatFailedToLoadAreAskedForAgainWithoutATap() async throws {
+        FakeMac.fail("/api/models", times: 1, status: 503)
+        FakeMac.answer("/api/models", with: #"{"models":[{"id":"gpt-5.6","label":"GPT-5.6","provider":"codex"}]}"#)
+        let model = model()
+        try await until("the list") { model.sessions.count == 2 }
+        let composer = ComposerView(kind: .chat)
+        // As the chat does each time something in it changes.
+        try await until("the models after one failure", timeout: 8) {
+            composer.offerModels(from: model, for: "s_a", current: { "gpt-5.6" }) { UIMenu() }
+            return !composer.models.isEmpty
+        }
+        XCTAssertEqual(FakeMac.hits("/api/models"), 2, "not once for every change")
+    }
+
     func testAMissedProbeKeepsTheList() async throws {
         let model = model()
         try await until("the list") { model.sessions.count == 2 }

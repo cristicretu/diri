@@ -56,6 +56,19 @@ stat_stamp :: proc(path: string) -> (stamp: u64, mtime: i64) {
 	return u64(ns) ~ (u64(fi.size) << 40) ~ 1, ns / 1_000_000_000
 }
 
+// Only the desktop app refreshes the catalog. Check its file on the daemon
+// thread so a selection is validated against the same list the phone saw.
+phone_refresh_models :: proc(d: ^Daemon) {
+	when ODIN_TEST {
+		if len(g_phone_data_dir) == 0 do return
+	}
+	dir := phone_data_dir()
+	stamp, _ := stat_stamp(models_cache_path(dir))
+	if stamp == 0 || stamp == d.models_stamp do return
+	// The app saves the ACP rows too. Don't scan the executable paths on the daemon loop.
+	if models_reload_cache(dir, probe_acp = false) do d.models_stamp = stamp
+}
+
 @(private = "file")
 files_stamp :: proc() -> u64 {
 	dir := phone_data_dir()
