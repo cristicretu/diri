@@ -1016,7 +1016,7 @@ daemon_launch_thread_turn :: proc(
 				job := &d.jobs[len(d.jobs) - 1]
 				live_begin(job, turn_key, launch_spec)
 				job.live.auto_compact = auto_compact
-				limit_job_set_account(&job.limit, pw_acct)
+				limit_job_set_account(&job.limit, pw_acct, launch_spec.provider)
 				cua_turn_begin(job, launch_spec.effort)
 				turn_resume_on_start(d, th, msg_idx, launch_spec, cwd, now)
 
@@ -1169,7 +1169,7 @@ daemon_launch_thread_turn :: proc(
 	})
 	live_begin(&d.jobs[len(d.jobs) - 1], turn_key, launch_spec) // live_turns.odin
 	d.jobs[len(d.jobs) - 1].live.auto_compact = auto_compact
-	limit_job_set_account(&d.jobs[len(d.jobs) - 1].limit, acct)
+	limit_job_set_account(&d.jobs[len(d.jobs) - 1].limit, acct, launch_spec.provider)
 	cua_turn_begin(&d.jobs[len(d.jobs) - 1], launch_spec.effort) // cua_trace.odin
 	turn_resume_on_start(d, th, msg_idx, launch_spec, cwd, now)
 	if is_pi_rpc {
@@ -1251,6 +1251,7 @@ daemon_launch_remote_turn :: proc(d: ^Daemon, th: ^Store_Thread, spec: Model_Spe
 	turn_key := turn_prompt_key(th, msg_idx)
 	live_begin(&d.jobs[len(d.jobs) - 1], turn_key, launch_spec) // live_turns.odin
 	d.jobs[len(d.jobs) - 1].live.auto_compact = auto_compact
+	d.jobs[len(d.jobs) - 1].live.host_acct = strings.clone(live_host_account(d, th, launch_spec.provider))
 	turn_resume_on_start(d, th, msg_idx, launch_spec, th.remote_cwd, now)
 	if remote_codex_appserver {
 		codex_server_job_begin(d, &d.jobs[len(d.jobs) - 1], launch_spec, prompt, "", th.remote_cwd, attachments, perm_eff)

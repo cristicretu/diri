@@ -642,3 +642,45 @@ test_account_icon_live :: proc(t: ^testing.T) {
 		testing.expectf(t, req > 0 && os.exists(string(out)), "no icon for %s", d)
 	}
 }
+
+// Its usage says the space's own account is out before any chat has run into the limit: still only until the reset.
+@(test)
+test_account_badge_out_by_its_usage :: proc(t: ^testing.T) {
+	sync.mutex_lock(&g_dterm_test_mu)
+	defer sync.mutex_unlock(&g_dterm_test_mu)
+	defer free_all(context.temp_allocator)
+	context.allocator = runtime.default_allocator()
+	e: Ab_Env
+	defer ab_end(&e)
+	if !ab_begin(t, &e, "account-usage") do return
+	st := &g_accounts_view.store
+	st.dir = strings.clone(g_test_data_dir)
+	for a in ([3][2]string{{"claude-default", "mara@northwind.co"}, {"claude-2", "mara.ito@gmail.com"}, {"claude-3", "ops@lumen.studio"}}) do ab_add(a[0], a[1])
+	st.active[.Claude] = strings.clone("claude-3")
+	g_spaces.n = 2
+	defer g_spaces.n = 0
+	copy(g_spaces.list[0].id[:], "aaaaaaaa")
+	copy(g_spaces.list[1].id[:], "bbbbbbbb")
+	now := diri_now_unix()
+	for reset in ([2]i64{now + 3600, 0}) { // 0: it didn't say when
+		accounts_find(st, "claude-default").limited_until = 0
+		_ = accounts_space_set(st, "aaaaaaaa", .Claude, "claude-default", "claude-3")
+		ab_left("claude-default", 0, reset)
+		acct_take(&g_app, acct_live(&g_app), accounts_find(st, "claude-2"))
+		x := space_account_find(st, .Claude, "aaaaaaaa")
+		testing.expect(t, x.use == "claude-default" && x.backup == "claude-2" && space_account_lasting(x) == "claude-3")
+		if reset > 0 do testing.expect_value(t, x.backup_until, reset)
+		else do testing.expect(t, x.backup_until >= now + LIMIT_UNKNOWN_RETRY && x.backup_until <= now + LIMIT_UNKNOWN_RETRY + 60)
+		// The next message goes to the one picked, and the first after the reset to its own again.
+		testing.expect_value(t, ab_on(), "claude-2")
+		testing.expect_value(t, accounts_for_space(st, .Claude, "aaaaaaaa", x.backup_until - 1).use.id, "claude-2")
+		testing.expect_value(t, accounts_for_space(st, .Claude, "aaaaaaaa", x.backup_until).use.id, "claude-default")
+	}
+	// Low isn't out: a switch for good, as ever.
+	accounts_find(st, "claude-default").limited_until = 0
+	_ = accounts_space_set(st, "aaaaaaaa", .Claude, "claude-default", "claude-3")
+	ab_left("claude-default", 4, now + 3600)
+	acct_take(&g_app, acct_live(&g_app), accounts_find(st, "claude-2"))
+	x := space_account_find(st, .Claude, "aaaaaaaa")
+	testing.expect(t, x.use == "claude-2" && x.backup == "claude-3" && x.backup_until == 0)
+}

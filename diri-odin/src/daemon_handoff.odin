@@ -165,6 +165,9 @@ daemon_handoff_write_json :: proc(d: ^Daemon, sb: ^strings.Builder) {
 		codex_server_handoff_write(sb, &j) // codex_server.odin
 		pi_handoff_write(sb, &j) // pi_driver.odin
 		live_handoff_write(sb, &j) // live_turns.odin
+		strings.write_string(sb, `,"account":`) // what it runs on; `account_moved`: its login is in another place since
+		json_write_str(sb, limit_job_account(&j.limit))
+		if limit_job_moved(&j.limit, j.provider) do strings.write_string(sb, `,"account_moved":true`)
 		strings.write_byte(sb, '}')
 	}
 	strings.write_string(sb, `],"title_jobs":[`)
@@ -463,6 +466,8 @@ daemon_handoff_adopt :: proc(d: ^Daemon, data: []u8) -> int {
 				codex_server_handoff_read(o, &j) // codex_server.odin
 				pi_handoff_read(o, &j) // pi_driver.odin
 				live_handoff_read(o, &j) // live_turns.odin
+				limit_job_set_account(&j.limit, json_obj_str(o, "account", ""), prov)
+				if json_obj_bool(o, "account_moved", false) do j.limit.swaps, j.limit.shared = -1, true
 				j.msg_idx = json_obj_int(o, "msg_idx", -1)
 				j.started_at = i64(json_obj_int(o, "started_at", 0))
 				j.duration_ms = i64(json_obj_int(o, "duration_ms", 0))

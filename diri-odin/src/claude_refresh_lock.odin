@@ -1214,7 +1214,7 @@ claude_refresh_spawn_pending :: proc(d: ^Daemon, p: ^Claude_Pending_Launch, lock
 		job := &d.jobs[len(d.jobs) - 1]
 		live_begin(job, p.turn_key, p.launch_spec)
 		job.live.auto_compact = p.auto_compact
-		limit_job_set_account(&job.limit, p.acct)
+		limit_job_set_account(&job.limit, p.acct, p.launch_spec.provider)
 		cua_turn_begin(job, p.launch_spec.effort)
 		turn_resume_on_start(d, th, p.msg_idx, p.launch_spec, p.cwd, p.started_at)
 		if p.stdin_prompt {

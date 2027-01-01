@@ -25,6 +25,7 @@ import "core:time"
 
 MODEL_LOOK_SECS  :: 10 // opening the picker again and again doesn't look each time
 MODEL_LISTS_KEPT :: 8  // other accounts' lists kept, per provider
+MODEL_MIXES_KEPT :: 32 // banks an account is looked up in
 
 // The providers with a CLI of their own. ACP agents are found by models_check_acp.
 MODEL_CLI_PROVIDERS :: [4]Agent_Provider{.Claude, .Codex, .Gemini, .Grok}
@@ -110,10 +111,12 @@ models_loading :: proc(p: Agent_Provider) -> bool {
 
 // The lists of the accounts seen since the app started, so going back and forth between two spaces
 // shows each at once, and publishes the same bank again rather than a new one (they are never freed).
+// Spaces can differ in several agents, so an account has a bank for each mix of the others' it was seen with.
 @(private = "file")
 Model_Seen :: struct {
 	id:            string, // "" = the account in use for everything
 	bank:          ^Model_Bank,
+	had:           [dynamic; MODEL_MIXES_KEPT]^Model_Bank,
 	looked, tried: i64,
 }
 @(private = "file")
@@ -156,13 +159,20 @@ models_follow :: proc(p: Agent_Provider, id: string, now: i64) {
 	cur := models_bank()
 	was := models_seen(p, string(g.id[:g.id_len]))
 	// Another account's list standing in is not this one's to remember.
-	if was != nil && (cur.src[p].fetched_at > 0 || cur.status[p] != .Ok) do was.bank, was.looked, was.tried = cur, f.looked, f.tried
+	if was != nil && (cur.src[p].fetched_at > 0 || cur.status[p] != .Ok) {
+		was.bank, was.looked, was.tried = cur, f.looked, f.tried
+		models_seen_add(was, cur)
+	}
 	g.id_len = copy(g.id[:], id)
 	to := models_seen(p, id)
 	f.looked, f.tried = 0, 0
 	if to != nil && to.bank != nil {
 		f.looked, f.tried = to.looked, to.tried
-		to.bank = models_bank_back(cur, to.bank, p, runtime.heap_allocator())
+		then := to.bank
+		to.bank = nil
+		for b in to.had do if models_bank_fits(cur, then, b, p) { to.bank = b; break }
+		if to.bank == nil do to.bank = models_bank_back(cur, then, p, runtime.heap_allocator())
+		models_seen_add(to, to.bank)
 		models_bank_publish(to.bank)
 	}
 	if g_model_started && (f.running || now - f.looked >= MODEL_LOOK_SECS) do model_fetch_start(p, false)
@@ -178,16 +188,39 @@ models_seen :: proc(p: Agent_Provider, id: string) -> ^Model_Seen {
 	return &g.seen[len(g.seen) - 1]
 }
 
-// `p` as it was in `then`, everything else as now: `then` itself when nothing else has changed.
-models_bank_back :: proc(cur, then: ^Model_Bank, p: Agent_Provider, allocator := context.allocator) -> ^Model_Bank {
-	same := true
-	for q in Agent_Provider do if q != p && (cur.src[q] != then.src[q] || cur.status[q] != then.status[q]) do same = false
-	known :: proc(b: ^Model_Bank, id: string) -> bool {
-		for &s in b.specs[:b.count] do if s.id == id do return true
+@(private = "file")
+models_seen_add :: proc(x: ^Model_Seen, b: ^Model_Bank) {
+	for y in x.had do if y == b do return
+	if len(x.had) == cap(x.had) do ordered_remove(&x.had, 0)
+	append(&x.had, b)
+}
+
+// `b` has `p` as in `then` and everything else as in `cur`.
+@(private = "file")
+models_bank_fits :: proc(cur, then, b: ^Model_Bank, p: Agent_Provider) -> bool {
+	for q in Agent_Provider {
+		of := q == p ? then : cur
+		if b.src[q] != of.src[q] || b.status[q] != of.status[q] do return false
+		i := 0 // the same models to pick
+		for &s in b.specs[:b.listed] {
+			if s.provider != q do continue
+			for i < of.listed && of.specs[i].provider != q do i += 1
+			if i >= of.listed || of.specs[i].id != s.id do return false
+			i += 1
+		}
+		for i < of.listed && of.specs[i].provider != q do i += 1
+		if i < of.listed do return false
+	}
+	next: for &s in cur.specs[:cur.count] { // a name a chat beside this one may need
+		for &x in b.specs[:b.count] do if x.id == s.id do continue next
 		return false
 	}
-	for &s in cur.specs[:cur.count] do if !known(then, s.id) do same = false // a name a chat beside this one may need
-	if same do return then
+	return true
+}
+
+// `p` as it was in `then`, everything else as now: `then` itself when nothing else has changed.
+models_bank_back :: proc(cur, then: ^Model_Bank, p: Agent_Provider, allocator := context.allocator) -> ^Model_Bank {
+	if models_bank_fits(cur, then, then, p) do return then
 	list := make([dynamic]Model_Entry, 0, 32, context.temp_allocator)
 	model_bank_entries(then, p, &list)
 	models_add_names(cur, p, &list)
@@ -516,7 +549,7 @@ models_codex_home :: proc() -> string {
 // The folder Codex keeps an account's own files in, "" id = the one in use for everything.
 @(private = "file")
 models_codex_dir :: proc(id: string) -> string {
-	if len(id) > 0 do if s, a := login_account(id); a != nil && s.active[.Codex] != a.id do return accounts_own_slot_dir(s, a)
+	if len(id) > 0 do if s, a := login_account(id); a != nil && !login_live_holds(s, a) do return accounts_own_slot_dir(s, a)
 	return models_codex_home()
 }
 

@@ -380,3 +380,58 @@ exit 1
 		}
 	}
 }
+
+// Someone signs in to another account from a terminal, in the folder everything shares. A chat that is on
+// the first one stays on it, and that other login is left as it is.
+@(test)
+test_login_home_changed_from_a_terminal :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	s := lht_store("terminal")
+	defer lht_free(&s)
+	_ = accounts_refresh(&s)
+	for p in ([3]Agent_Provider{.Codex, .Gemini, .Grok}) {
+		one := accounts_find(&s, fmt.tprintf("%s-one", provider_name(p)))
+		live := login_live_path(s.home, p)
+		_ = accounts_space_set(&s, "work", p, one.id, "")
+		// Renewed there first: the same login, so the account's own copy gets it.
+		time.sleep(20 * time.Millisecond)
+		renewed, _ := strings.replace_all(lht_login(p, "one"), "}", " }", context.temp_allocator)
+		lht_file(live, renewed)
+		who, said := lht_argv(&s, p, "work", "agent", "go")
+		testing.expectf(t, who == one.id && said == "agent go", "%v: %s", p, said)
+		data, _, _ := login_slot_read(&s, one)
+		testing.expectf(t, string(data) == renewed, "%v", p)
+
+		time.sleep(20 * time.Millisecond)
+		lht_file(live, lht_login(p, "other"))
+		_ = accounts_refresh(&s)
+		for space in ([2]string{"work", "home"}) { // one that names it, and one that goes by the account in use
+			who, said = lht_argv(&s, p, space, "agent", "go")
+			testing.expectf(t, who == one.id && strings.contains(said, one.id) && said != "agent go", "%v %s: %s", p, space, said)
+		}
+		data, _, _ = login_slot_read(&s, one)
+		testing.expectf(t, string(data) == renewed, "%v: the login it runs on", p)
+		testing.expectf(t, lht_read(live) == lht_login(p, "other"), "%v: the terminal's own", p)
+
+		// Another account is put in use: the stranger's login isn't taken for the first one's.
+		testing.expect(t, accounts_activate(&s, accounts_find(&s, fmt.tprintf("%s-two", provider_name(p)))))
+		data, _, _ = login_slot_read(&s, one)
+		testing.expectf(t, string(data) == renewed, "%v", p)
+		// And the first one again: the shared folder is its own once more.
+		testing.expect(t, accounts_activate(&s, one))
+		who, said = lht_argv(&s, p, "work", "agent", "go")
+		testing.expectf(t, who == one.id && said == "agent go" && lht_read(live) == renewed, "%v: %s", p, said)
+	}
+	// An API key isn't the account either, nor is a colleague in the same Codex workspace.
+	one := accounts_find(&s, "codex-one")
+	live := login_live_path(s.home, .Codex)
+	testing.expect(t, login_live_holds(&s, one))
+	lht_file(live, `{"OPENAI_API_KEY":"k","tokens":null}`)
+	testing.expect(t, !login_live_holds(&s, one))
+	mara, ben := `{"tokens":{"account_id":"ws","id_token":"h.eyJlbWFpbCI6Im1hcmFAeC50ZXN0In0.s"}}`, `{"tokens":{"account_id":"ws","id_token":"h.eyJlbWFpbCI6ImJlbkB4LnRlc3QifQ.s"}}`
+	_ = login_slot_write(&s, one, transmute([]u8)mara)
+	lht_file(live, ben)
+	testing.expect(t, !login_live_holds(&s, one))
+	lht_file(live, mara)
+	testing.expect(t, login_live_holds(&s, one))
+}

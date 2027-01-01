@@ -20,7 +20,8 @@ import "core:strings"
 //
 // The account in use for everything (accounts.odin) runs in the shared folder as it is, as does the agent in
 // a terminal: its login is the live file there, and only there. Any other account's is the one in its slot.
-// So a login the agent renews is never renewed behind the back of a second copy.
+// So a login the agent renews is never renewed behind the back of a second copy. When someone signs in to
+// another account from a terminal, the live file is that one's: the account runs from its slot then too.
 //
 // Checked with codex 0.172, grok 2.0.31 and agy 1.6.7: two at once, each with a made-up login, against a
 // server that noted whose login every request had; then one's conversation opened as the other.
@@ -120,19 +121,32 @@ login_identity :: proc(p: Agent_Provider, data: []u8) -> (ident, email: string) 
 	return
 }
 
-// A login renewed (or signed in to again) in its slot while it is the one in use: the live file gets it.
+// `a` is the one in use for everything and the live file is still its login: nobody has signed in to
+// another account there, from a terminal. A live file that can't be read is left to the agent.
+login_live_holds :: proc(s: ^Accounts_Store, a: ^Account) -> bool {
+	if a == nil || s.active[a.provider] != a.id do return false
+	live, there := acc_read_regular(login_live_path(accounts_home(s), a.provider))
+	if !there do return true
+	ident, email := a.ident, ""
+	if data, _, ok := login_slot_read(s, a); ok do ident, email = login_identity(a.provider, data)
+	if len(ident) == 0 && len(email) == 0 do return true // whose it is was never known
+	who, at := login_identity(a.provider, live)
+	return who == ident && (len(at) == 0 || len(email) == 0 || at == email) // colleagues share a Codex workspace
+}
+
+// The live file and the account's own copy are one login: the one renewed last goes into the other, so
+// the copy is good on the day the live file is someone else's.
 @(private = "file")
 login_catch_up :: proc(s: ^Accounts_Store, a: ^Account) {
 	if len(a.store) > 0 do return
 	live := login_live_path(accounts_home(s), a.provider)
 	at := login_mtime(live)
 	data, path, ok := login_slot_read(s, a)
-	if at == 0 || !ok || login_mtime(path) <= at do return
 	now, have := acc_read_regular(live)
-	if !have || string(now) == string(data) do return
-	was, _ := login_identity(a.provider, now)
-	is, _ := login_identity(a.provider, data)
-	if len(is) > 0 && was == is do _ = acc_write_private(live, data)
+	if at == 0 || !ok || !have || string(now) == string(data) do return
+	if who, _ := login_identity(a.provider, now); len(who) == 0 do return
+	if login_mtime(path) > at do _ = acc_write_private(live, data)
+	else do _ = login_slot_write(s, a, now)
 }
 
 // ── Starting a process on it ─────────────────────────────────────────────────
@@ -146,7 +160,7 @@ login_run :: proc(s: ^Accounts_Store, a: ^Account, daemon := true) -> (run: Logi
 		if !a.builtin do run.env = login_list(fmt.tprintf("%s=%s", r.env, accounts_slot_dir(s, a)))
 		return run, true
 	}
-	if s.active[a.provider] == a.id {
+	if login_live_holds(s, a) {
 		if daemon do login_catch_up(s, a)
 		return {}, true
 	}
@@ -255,7 +269,7 @@ login_account :: proc(id: string) -> (s: ^Accounts_Store, a: ^Account) {
 
 // The login file `id` runs on, for what reads it itself. "" id = the live one.
 login_path_for :: proc(p: Agent_Provider, id: string) -> string {
-	if len(id) > 0 do if s, a := login_account(id); a != nil && s.active[p] != a.id {
+	if len(id) > 0 do if s, a := login_account(id); a != nil && !login_live_holds(s, a) {
 		_, path, _ := login_slot_read(s, a)
 		return path
 	}

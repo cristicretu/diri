@@ -478,3 +478,164 @@ test_account_room :: proc(t: ^testing.T) {
 	c := Account{id = "codex-9", provider = .Codex}
 	testing.expect(t, !account_room(&c, now).known) // not the one in use
 }
+
+// A message never goes into a process that runs on another account than its chat is on now. With something
+// still at work in it, it waits for that instead of ending it.
+@(test)
+test_space_account_running_process :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	saved := g_accounts
+	g_accounts = spt_store("live")
+	defer {
+		spt_free(&g_accounts)
+		g_accounts = saved
+	}
+	s := &g_accounts
+	for id in ([3]string{"codex-1", "codex-2", "codex-3"}) do append(&s.accounts, Account{id = strings.clone(id), name = strings.clone(id), provider = .Codex, has_login = true})
+	s.active[.Codex] = strings.clone("codex-1")
+	_ = os.write_entire_file(fmt.tprintf("%s/spaces.json", s.dir), SPT_SPACES)
+	d: Daemon
+	append(&d.state.groups, Store_Group{name = "work", path = "/p/work"})
+	append(&d.state.threads, Store_Thread{id = "t", group_idx = 0, model_id = "claude-opus-5-5"})
+	defer {
+		delete(d.jobs)
+		delete(d.state.groups)
+		delete(d.state.threads)
+	}
+	th := &d.state.threads[0]
+	spec := model_spec_by_id(th.model_id)
+	append(&d.jobs, Daemon_Job{thread_id = th.id, model_id = th.model_id, provider = .Claude, stdin_fd = 1, extra_args = agent_defaults_effective_extra_key(.Claude, "")})
+	j := &d.jobs[0]
+	j.live.way, j.live.ready, j.live.idle = .Claude_Stdin, true, true
+	says :: proc(t: ^testing.T, d: ^Daemon, spec: Model_Spec, free, busy: Send_Choice, loc := #caller_location) {
+		j := &d.jobs[0]
+		j.live.bg = 0
+		testing.expect_value(t, live_choose(d, &d.state.threads[0], spec, "", false), free, loc)
+		j.live.bg = 1 // its turn is over, a background task of it isn't
+		testing.expect_value(t, live_choose(d, &d.state.threads[0], spec, "", false), busy, loc)
+		j.live.bg = 0
+	}
+	limit_job_set_account(&j.limit, "claude-default")
+	says(t, &d, spec, .Live, .Live)
+	// The space gets one of its own, and has it taken away again.
+	_ = accounts_space_set(s, "bbbbbbbb", .Claude, "claude-2", "")
+	says(t, &d, spec, .Restart, .Queue)
+	j.live.idle, j.live.bg = false, 1 // in its turn a steer still reaches it: a turn ends where it began
+	testing.expect_value(t, live_choose(&d, th, spec, "", true), Send_Choice.Live)
+	j.live.idle, j.live.bg = true, 0
+	_ = accounts_space_set(s, "bbbbbbbb", .Claude, "", "")
+	says(t, &d, spec, .Live, .Live)
+
+	// Started before there were accounts: on the computer's own login, which is the first of them.
+	limit_job_set_account(&j.limit, "")
+	says(t, &d, spec, .Live, .Live)
+	replace_str(&s.active[.Claude], "claude-2")
+	says(t, &d, spec, .Restart, .Queue)
+	replace_str(&s.active[.Claude], "claude-default")
+
+	// On a host: the account chosen for it goes before the space's.
+	j.remote_host, th.host = "box", "box"
+	says(t, &d, spec, .Live, .Live) // not noted: an older build started it
+	j.live.host_acct = live_host_account(&d, th, .Claude)
+	testing.expect_value(t, j.live.host_acct, "claude-default")
+	_ = accounts_space_set(s, "bbbbbbbb", .Claude, "claude-2", "")
+	says(t, &d, spec, .Restart, .Queue)
+	_ = accounts_host_set(s, "box", .Claude, "claude-default")
+	says(t, &d, spec, .Live, .Live)
+	_ = accounts_host_set(s, "box", .Claude, HOST_ACCOUNT_OWN)
+	says(t, &d, spec, .Restart, .Queue)
+	j.remote_host, th.host = "", ""
+
+	// Codex's login moves between its folder and the shared one. Others moving beside it are nothing to it.
+	l := &j.limit
+	limit_job_set_account(l, "codex-3")
+	s.swaps[.Codex] += 1 // from 1 to 2
+	replace_str(&s.active[.Codex], "codex-2")
+	testing.expect(t, !limit_job_moved(l, .Codex))
+	s.swaps[.Codex] += 1
+	replace_str(&s.active[.Codex], "codex-3")
+	testing.expect(t, limit_job_moved(l, .Codex))
+	limit_job_set_account(l, "codex-3")
+	testing.expect(t, !limit_job_moved(l, .Codex))
+	s.swaps[.Codex] += 1
+	replace_str(&s.active[.Codex], "codex-1")
+	testing.expect(t, limit_job_moved(l, .Codex))
+	limit_job_set_account(l, "", .Codex)
+	testing.expect(t, !limit_job_moved(l, .Codex))
+	s.swaps[.Codex] += 1
+	testing.expect(t, limit_job_moved(l, .Codex))
+}
+
+// What a process runs on is still known after an update of Diri takes it over, here and on a host.
+@(test)
+test_space_account_kept_over_an_update :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	saved := g_accounts
+	g_accounts = spt_store("update")
+	defer {
+		spt_free(&g_accounts)
+		g_accounts = saved
+	}
+	append(&g_accounts.accounts, Account{id = strings.clone("codex-1"), name = strings.clone("codex-1"), provider = .Codex, has_login = true})
+	g_accounts.active[.Codex] = strings.clone("codex-1")
+	for moved in ([2]bool{false, true}) {
+		d, n: Daemon
+		for x in ([2]^Daemon{&d, &n}) {
+			x.listen_fd = -1
+			store_state_init(&x.state)
+			append(&x.state.threads, Store_Thread{id = strings.clone("t-u"), model_id = strings.clone("gpt-6.2-sol")})
+			append(&x.state.threads[0].messages, Store_Message{from_user = true, text = strings.clone("hi")}, Store_Message{})
+		}
+		defer for x in ([2]^Daemon{&d, &n}) {
+			for &j in x.jobs do daemon_job_destroy(&j)
+			delete(x.jobs)
+			delete(x.clients)
+			delete(x.title_jobs)
+			delete(x.reap_pids)
+			store_state_destroy(&x.state)
+		}
+		append(&d.jobs, Daemon_Job{thread_id = strings.clone("t-u"), msg_idx = 1, provider = .Codex, model_id = strings.clone("gpt-6.2-sol"), pid = 4242, stdout_fd = -1, stderr_fd = -1, stdin_fd = -1})
+		limit_job_set_account(&d.jobs[0].limit, "codex-1")
+		if moved do g_accounts.swaps[.Codex] += 1
+		sb := strings.builder_make(context.temp_allocator)
+		daemon_handoff_write_json(&d, &sb)
+		g_accounts.swaps[.Codex] = 0 // the new process counts from the start
+		if !testing.expect_value(t, daemon_handoff_adopt(&n, transmute([]u8)strings.to_string(sb)), 1) do return
+		testing.expect_value(t, limit_job_account(&n.jobs[0].limit), "codex-1")
+		testing.expect_value(t, limit_job_moved(&n.jobs[0].limit, .Codex), moved)
+
+		j := &d.jobs[0]
+		j.remote_host, j.remote_sid = strings.clone("box"), remote_new_sid()
+		j.live.host_acct = strings.clone("codex-1")
+		recs := remote_turns_parse(transmute([]u8)remote_turns_json(&d))
+		if testing.expect_value(t, len(recs), 1) do testing.expect_value(t, json_obj_str(recs[0].live, "account", ""), "codex-1")
+	}
+}
+
+// The account of a space that is gone is anyone's again, whether other spaces are left or not.
+@(test)
+test_space_account_of_a_space_that_is_gone :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	now := diri_now_unix()
+	for left, i in ([4]string{
+		`{"version":1,"spaces":[]}`,
+		`{"version":1,"spaces":[{"id":"aaaaaaaa","name":"Personal","projects":["/p/home","/p/work"]}]}`,
+		`{"version":1,"spaces":[{"id":"aaaaaaaa","name":"Personal","projects":["/p/home"]},{"id":"cccccccc","name":"Side","projects":["/p/work"]}]}`,
+		SPT_SPACES, // still there
+	}) {
+		s := spt_store(fmt.tprintf("gone-%d", i))
+		defer spt_free(&s)
+		s.rotate = true
+		path := fmt.tprintf("%s/spaces.json", s.dir)
+		_ = os.write_entire_file(path, SPT_SPACES)
+		_ = accounts_space_set(&s, "bbbbbbbb", .Claude, "claude-2", "")
+		s.accounts[2].limited_until = now + 1000
+		testing.expect_value(t, space_id_of_project(s.dir, "/p/work"), "bbbbbbbb")
+		testing.expect(t, space_account_taken(&s, "claude-2"))
+		_ = os.remove(path)
+		_ = os.write_entire_file(path, left)
+		name, ok := accounts_on_limit(&s, .Claude, "claude-default", now + 1000, now, space_id_of_project(s.dir, "/p/home"))
+		testing.expectf(t, ok == (left != SPT_SPACES), "%s: %s", left, name)
+		testing.expect_value(t, s.active[.Claude], ok ? "claude-2" : "claude-default")
+	}
+}

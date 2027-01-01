@@ -9,6 +9,7 @@ package diri
 // Every message goes through one rule, send_choose, whoever sends it (the composer, the phone, the
 // queue, an agent's diri_send_message, a schedule, an event, a tag). What an agent can do is one
 // value, Steer_Way. An agent without a way in never loses running subagents: the message waits.
+// So does one after the chat moved to another account (live_on_account): it never goes out on the old one.
 //
 //   Claude       stdin, stream-json `user` with a uuid; --replay-user-messages says when it was read.
 //                Mid-turn: `priority:"now"` while only text streams; with a tool open, the control
@@ -115,6 +116,7 @@ Live :: struct {
 	suggest: bool, // an ACP agent was asked for suggestions when it started
 	suggestion: string, // from an ACP agent, pending until the reply is delivered
 	steer_was: bool, // last `steer_ok` the apps were told
+	host_acct: string, // on a host: whose login it was started with (live_host_account), "" = not noted
 	auto_compact: i64, // Claude: the threshold its process was started with, 0 = Auto (context_usage.odin)
 }
 
@@ -133,6 +135,7 @@ live_destroy :: proc(l: ^Live) {
 	delete(l.msgs)
 	delete(l.suggestion)
 	delete(l.commands)
+	delete(l.host_acct)
 	for s in l.tools do delete(s)
 	delete(l.tools)
 	for s in l.children do delete(s)
@@ -226,16 +229,34 @@ live_same_agent :: proc(way: Steer_Way, from, to: Model_Spec, main_busy: bool) -
 	return false
 }
 
+// The process runs on the account the chat's next message uses, and its login is where it was.
+@(private = "file")
+live_on_account :: proc(d: ^Daemon, th: ^Store_Thread, job: ^Daemon_Job) -> bool {
+	if len(job.remote_host) > 0 do return len(job.live.host_acct) == 0 || job.live.host_acct == live_host_account(d, th, job.provider)
+	s := &g_accounts
+	if limit_job_moved(&job.limit, job.provider) do return false
+	was, now := limit_job_account(&job.limit), prewarm_account(job.provider, daemon_thread_space(d, th))
+	if was == now do return true
+	if len(was) > 0 do return false
+	// Started before there were accounts, on the agent's own login: the account that is that one now.
+	a := accounts_find(s, now)
+	return a.builtin || (a.provider != .Claude && s.active[a.provider] == a.id)
+}
+
+// Whose login a chat's turn on its host gets (remote_auth_resolve): an account, or HOST_ACCOUNT_OWN.
+live_host_account :: proc(d: ^Daemon, th: ^Store_Thread, p: Agent_Provider) -> string {
+	id := accounts_host_get(&g_accounts, th.host, p)
+	if len(id) == 0 do id = prewarm_account(p, daemon_thread_space(d, th))
+	return len(id) > 0 ? id : HOST_ACCOUNT_OWN
+}
+
 live_takes_input :: proc(d: ^Daemon, th: ^Store_Thread, job: ^Daemon_Job, spec: Model_Spec, cwd: string) -> bool {
 	l := &job.live
 	if l.way == .None || !l.ready || job.stdin_fd <= 0 || job.exited || job.drain_only || job.stopped_by_user || job.limit.hit do return false
 	if len(cwd) > 0 && len(th.cwd) > 0 && cwd != th.cwd do return false
 	launch_spec := model_resolve_for_launch(spec)
 	if job.extra_args != agent_defaults_effective_extra_key(launch_spec.provider, th.extra_args) do return false
-	if was := limit_job_account(&job.limit); len(was) > 0 && len(job.remote_host) == 0 && !live_main_busy(job) && !live_may_lose(th, job) {
-		// The chat is on another account since, or its login is in another place: a new process.
-		if job.limit.swaps != g_accounts.swaps[job.provider] || was != prewarm_account(job.provider, daemon_thread_space(d, th)) do return false
-	}
+	if !live_main_busy(job) && !live_on_account(d, th, job) do return false // a turn ends on the account it began with
 	from := model_spec_by_id(job.model_id)
 	from.effort = l.effort
 	if !live_same_agent(l.way, from, launch_spec, live_main_busy(job)) do return false
@@ -1169,6 +1190,7 @@ live_remote_adopt :: proc(job: ^Daemon_Job, th: ^Store_Thread, o: json.Object) {
 	l.effort = l.msgs[0].effort
 	l.modes = th.claude_modes
 	l.replay_ms = live_now_ms() + LIVE_REPLAY_MS
+	l.host_acct = strings.clone(json_obj_str(o, "account", ""))
 }
 
 // Absent for a job an older build started: it ends with its turn, as that build meant it to.

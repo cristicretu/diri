@@ -492,3 +492,32 @@ test_model_dropdowns_reach_every_model :: proc(t: ^testing.T) {
 	testing.expect(t, events_view_handle_click(ev, &app.client, mr.x + 20, mr.y + mr.h - 20))
 	testing.expect_value(t, string(ev.flow.model[:ev.flow.model_n]), "codex-model-59")
 }
+
+// Going back and forth between spaces that differ in several agents makes no new catalogs: they are never freed.
+@(test)
+test_models_switching_spaces_keeps_to_few_banks :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	prev := models_bank_published()
+	defer models_bank_publish(prev)
+	now := i64(1_000_000)
+	al := context.temp_allocator
+	// Three spaces, each with accounts of its own for four agents and models no other has.
+	for i in 1 ..= 3 do for p in MODEL_CLI_PROVIDERS {
+		models_follow(p, fmt.tprintf("few-%d-%d", int(p), i), now)
+		models_bank_publish(models_bank_answered(models_bank(), p, {account = u64(i), cli = 1}, .Ok, mr_entries(p, fmt.tprintf("%s-%d", provider_name(p), i), 4 + i), true, now, al))
+	}
+	seen := make(map[^Model_Bank]bool, al)
+	after := 0
+	for k in 0 ..< 300 {
+		i := (k * k + k / 3) % 3 + 1 // in no fixed order
+		for p in MODEL_CLI_PROVIDERS {
+			models_follow(p, fmt.tprintf("few-%d-%d", int(p), i), now)
+			seen[models_bank()] = true
+		}
+		b := models_bank()
+		for p in MODEL_CLI_PROVIDERS do testing.expectf(t, b.src[p].account == u64(i) && mr_listed(b, p) == 4 + i, "%d: %v", k, p)
+		if k == 99 do after = len(seen)
+	}
+	testing.expectf(t, len(seen) == after, "%d banks after 100 switches, %d after 300", after, len(seen))
+	testing.expectf(t, len(seen) < 64, "%d", len(seen))
+}

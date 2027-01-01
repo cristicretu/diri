@@ -60,7 +60,11 @@ Accounts_Store :: struct {
 	diri1_done:   [dynamic]string, // Diri 1.0 profiles already brought over (never again, even if removed)
 }
 
-g_accounts: Accounts_Store
+when ODIN_TEST { // a test's own accounts aren't those of the one beside it
+	@(thread_local) g_accounts: Accounts_Store
+} else {
+	g_accounts: Accounts_Store
+}
 accounts_home :: proc(s: ^Accounts_Store) -> string {
 	if len(s.home) > 0 do return s.home
 	when ODIN_TEST {
@@ -615,8 +619,7 @@ accounts_activate :: proc(s: ^Accounts_Store, to: ^Account) -> bool {
 		cur_data, have_cur := acc_read_regular(live)
 		if from := accounts_find(s, s.active[p]); from != nil && from.id != to.id && have_cur {
 			// Keep what the agent renewed while it was in use, if the file is still that account's.
-			id, _ := login_identity(p, cur_data)
-			if len(from.ident) == 0 || id == from.ident do _ = login_slot_write(s, from, cur_data)
+			if login_live_holds(s, from) do _ = login_slot_write(s, from, cur_data)
 		}
 		src, _, ok := login_slot_read(s, to)
 		if !ok do return false
@@ -818,6 +821,7 @@ accounts_daemon_handle_op :: proc(d: ^Daemon, client_fd: i32, op: string, obj: j
 		if a := accounts_find(s, json_obj_str(obj, "id", "")); a != nil && accounts_activate(s, a) {
 			if d.prewarm.active && d.prewarm.provider == a.provider do prewarm_clear(d)
 			if a.limited_until <= diri_now_unix() do limit_daemon_resume_provider(d, a.provider)
+			daemon_state_soon(d) // which chats' processes still take a message
 		}
 		accounts_daemon_broadcast(d)
 		return true

@@ -223,12 +223,8 @@ resolve_codex_creds :: proc(s: ^Accounts_Store, acc: ^Account, home: string) -> 
 	}
 	if rp.valid_slot(acc.id) do slot = acc.id
 	// Prefer the live file when this account is currently active (Codex refreshes tokens in place).
-	if s.active[.Codex] == acc.id {
-		if d, lok := read_regular_small(live); lok {
-			id, _ := accounts_codex_identity(d)
-			if len(acc.ident) == 0 || id == acc.ident do return slot, d, true
-			mem.zero_slice(d)
-		}
+	if login_live_holds(s, acc) {
+		if d, lok := read_regular_small(live); lok do return slot, d, true
 	}
 	d, sok := read_regular_small(fmt.tprintf("%s/auth.json", accounts_slot_dir(s, acc)))
 	return slot, d, sok
@@ -244,12 +240,8 @@ resolve_gemini_creds :: proc(s: ^Accounts_Store, acc: ^Account, home: string) ->
 	}
 	if rp.valid_slot(acc.id) do slot = acc.id
 	// Prefer the live file when this account is currently active (agy refreshes tokens in place).
-	if s.active[.Gemini] == acc.id {
-		if d, lok := read_regular_small(live); lok {
-			em := accounts_gemini_email(d)
-			if len(acc.ident) == 0 || em == acc.ident do return slot, d, true
-			mem.zero_slice(d)
-		}
+	if login_live_holds(s, acc) {
+		if d, lok := read_regular_small(live); lok do return slot, d, true
 	}
 	d, _, sok := login_slot_read(s, acc)
 	return slot, d, sok
@@ -264,12 +256,8 @@ resolve_grok_creds :: proc(s: ^Accounts_Store, acc: ^Account, home: string) -> (
 		return slot, d, lok
 	}
 	if rp.valid_slot(acc.id) do slot = acc.id
-	if s.active[.Grok] == acc.id {
-		if d, lok := read_regular_small(live); lok {
-			id, _ := accounts_grok_identity(d)
-			if len(acc.ident) == 0 || id == acc.ident do return slot, d, true
-			mem.zero_slice(d)
-		}
+	if login_live_holds(s, acc) {
+		if d, lok := read_regular_small(live); lok do return slot, d, true
 	}
 	d, sok := read_regular_small(fmt.tprintf("%s/auth.json", accounts_slot_dir(s, acc)))
 	return slot, d, sok

@@ -47,7 +47,8 @@ Job_Limit :: struct {
 	known:       bool,
 	account_buf: [LIMIT_NAME_CAP]u8, // the account the turn ran on ("" = the agent's own login)
 	account_len: int,
-	swaps:       int, // Accounts_Store.swaps then: the same account can have moved between its folder and the shared one
+	swaps:       int,  // Accounts_Store.swaps then: the same account can have moved between its folder and the shared one
+	shared:      bool, // it was in the shared one
 }
 
 Limit_Hit :: struct {
@@ -68,9 +69,16 @@ limit_job_account :: proc(j: ^Job_Limit) -> string {
 	return string(j.account_buf[:j.account_len])
 }
 
-limit_job_set_account :: proc(j: ^Job_Limit, id: string) {
+limit_job_set_account :: proc(j: ^Job_Limit, id: string, p := Agent_Provider.Claude) {
 	j.account_len = copy(j.account_buf[:], id)
-	if a := accounts_find(&g_accounts, id); a != nil do j.swaps = g_accounts.swaps[a.provider]
+	a := accounts_find(&g_accounts, id)
+	p := a != nil ? a.provider : p
+	j.swaps, j.shared = g_accounts.swaps[p], len(id) == 0 || g_accounts.active[p] == id
+}
+
+// Its login is in another place since. Accounts that only changed beside it don't count.
+limit_job_moved :: proc(j: ^Job_Limit, p: Agent_Provider) -> bool {
+	return j.swaps != g_accounts.swaps[p] && (j.shared || g_accounts.active[p] == limit_job_account(j))
 }
 
 // ── Text detection ───────────────────────────────────────────────────────────

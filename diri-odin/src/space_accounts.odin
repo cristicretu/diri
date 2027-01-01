@@ -168,9 +168,15 @@ accounts_for_space :: proc(s: ^Accounts_Store, p: Agent_Provider, space: string,
 }
 
 // Another space's own account: never picked for a chat that isn't in that space without being asked.
+// A space that is gone keeps nothing. Daemon only.
 space_account_taken :: proc(s: ^Accounts_Store, id: string) -> bool {
 	a := accounts_find(s, id)
-	for &x in s.space_assigns do if accounts_same_login(a, accounts_find(s, x.use)) do return true
+	m := spa_map(s.dir)
+	for &x in s.space_assigns {
+		if !accounts_same_login(a, accounts_find(s, x.use)) do continue
+		if len(m.path) == 0 do return true // not known which spaces there are
+		for known in m.ids do if known == x.space do return true
+	}
 	return false
 }
 
@@ -199,7 +205,8 @@ space_account_free :: proc(x: Space_Account) {
 	delete(x.lasting)
 }
 
-// `use` "" = none of its own.
+// `use` "" = none of its own. With `backup_until` the space's own account is out until then, also when
+// that was read from its usage before any chat ran into it.
 accounts_space_set :: proc(s: ^Accounts_Store, space: string, p: Agent_Provider, use, backup: string, backup_until: i64 = 0) -> bool {
 	if !login_has_accounts(p) || len(space) == 0 || len(space) > 64 do return false
 	if len(use) > 0 {
@@ -208,6 +215,9 @@ accounts_space_set :: proc(s: ^Accounts_Store, space: string, p: Agent_Provider,
 	}
 	backup := backup
 	if b := accounts_find(s, backup); backup != BACKUP_ANY && (b == nil || b.provider != p || accounts_same_login(b, accounts_find(s, use))) do backup = ""
+	if own := accounts_find(s, use); len(backup) > 0 && backup_until > 0 {
+		for &a in s.accounts do if accounts_same_login(own, &a) do a.limited_until = max(a.limited_until, backup_until)
+	}
 	for &x, i in s.space_assigns {
 		if x.provider != p || x.space != space do continue
 		if len(use) == 0 {
@@ -432,6 +442,7 @@ accounts_space_handle_op :: proc(d: ^Daemon, obj: json.Object) {
 	if d.prewarm.active && d.prewarm.provider == p do prewarm_clear(d)
 	limit_daemon_resume_space(d, p, space)
 	accounts_daemon_broadcast(d)
+	daemon_state_soon(d) // which chats' processes still take a message
 }
 
 // The step that says so, in the reply the limit cut off. In English, as all the daemon's are.
