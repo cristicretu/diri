@@ -344,7 +344,8 @@ test_layers_paint_and_input_walk_one_order :: proc(t: ^testing.T) {
 	for i in 1 ..< len(painted) do testing.expect(t, painted[i] > painted[i - 1], fmt.tprintf("%v is painted over %v", painted[i], painted[i - 1]))
 
 	// Input: whatever was painted last has the pointer and the keys, until it closes.
-	testing.expect(t, layers_hide_pages(&g_app))
+	whole := Rect{0, 0, 1100, 760}
+	testing.expect(t, layers_hide_page(&g_app, whole))
 	for i := len(painted) - 1; i >= 0; i -= 1 {
 		l := painted[i]
 		x, y := f32(600), f32(300)
@@ -369,7 +370,7 @@ test_layers_paint_and_input_walk_one_order :: proc(t: ^testing.T) {
 		for k in 0 ..< i do testing.expect(t, layer_is_open(&g_app, painted[k]), fmt.tprintf("and left %v open", painted[k]))
 	}
 	testing.expect_value(t, layer_at(&g_app, 600, 300), Layer.Sheet)
-	testing.expect(t, !layers_hide_pages(&g_app))
+	testing.expect(t, !layers_hide_page(&g_app, whole))
 	g_app.sidebar_open = true
 	g_app.sidebar_open_sp, g_app.peek_sp = spring_init(1), spring_init(0)
 	sc_settle()
@@ -383,7 +384,7 @@ test_layers_paint_and_input_walk_one_order :: proc(t: ^testing.T) {
 	sc_settle()
 	sr := g_stash.popover_r
 	testing.expect_value(t, layer_at(&g_app, sr.x + 10, sr.y + 10), Layer.Stash)
-	testing.expect(t, layers_hide_pages(&g_app))
+	testing.expect(t, layers_hide_page(&g_app, whole))
 	sc_key(.K, MOD_CMD)
 	sc_key(.Escape)
 	testing.expect(t, g_stash.open && ly_top() == ID_NONE, "Esc closed the palette over it")
@@ -404,19 +405,75 @@ test_layers_paint_and_input_walk_one_order :: proc(t: ^testing.T) {
 	select_agent(&g_app, find_agent_idx_by_id(&g_app, "s-a"))
 	sc_settle()
 
-	// The composer's popups take the pointer only where they are drawn, and hide a web page.
+	// The composer's popups take the pointer only where they are drawn, and hide only a web page that is there.
 	if !ly_slash_menu(t, e.peer) do return
 	r := g_app.mention_popup.popup_rect
 	testing.expect_value(t, layer_at(&g_app, r.x + 10, r.y + 10), Layer.Mention)
 	testing.expect_value(t, layer_at(&g_app, r.x + r.w + 10, r.y + 10), Layer.Sheet)
 	testing.expect(t, !layer_blocked(&g_app, .Sheet))
-	testing.expect(t, layers_hide_pages(&g_app))
+	beside := Rect{r.x + r.w, 0, 300, 760}
+	testing.expect(t, layers_hide_page(&g_app, whole))
+	testing.expect(t, !layers_hide_page(&g_app, beside), "a page beside the menu stays")
 	g_perm_ui.menu_open = true
 	testing.expect(t, layer_blocked(&g_app, .Sheet), "the permission menu blocks the sheet like any menu")
-	testing.expect(t, layers_hide_pages(&g_app))
+	testing.expect(t, layers_hide_page(&g_app, beside), "a menu that takes the whole window hides every page")
 	g_perm_ui.menu_open = false
 	field_clear(&g_app.composer_field)
 	mention_popup_close(&g_app.mention_popup)
+}
+
+// A chat with a web page next to it: the page runs on while the chat's "/" menu is open, unless the
+// menu reaches over it. g_tip.pages has the pages that are live in a frame.
+@(test)
+test_a_menu_beside_a_web_page_leaves_it_live :: proc(t: ^testing.T) {
+	sync.mutex_lock(&g_dterm_test_mu)
+	defer sync.mutex_unlock(&g_dterm_test_mu)
+	defer free_all(context.temp_allocator)
+	context.allocator = runtime.default_allocator()
+	e: Ly_Env
+	defer ly_end(&e)
+	if !ly_begin(t, &e, "layers-page") do return
+
+	b := create_browser_session(&g_app, 0, "")
+	if !testing.expect(t, b >= 0) do return
+	bt := app_browser_for_agent(&g_app, b)
+	bt.editing_url = false
+	bt.native_slot = 7 // no view behind it
+	defer if bt.native_slot == 7 do bt.native_slot = -1
+	u := "https://example.com"
+	copy(bt.url_buf[:], u)
+	bt.url_len = len(u)
+	chat := find_agent_idx_by_id(&g_app, "s-a")
+	select_agent(&g_app, chat)
+	if !testing.expect(t, split_put(&g_app, b, chat, .Right, true)) do return
+	si, pi := find_split_for_agent(&g_app, chat)
+	focus_split_pane(&g_app, si, pi)
+	sc_settle()
+	if !testing.expect_value(t, g_tip.page_n, 1) do return
+	page := g_tip.pages[0]
+
+	if !ly_slash_menu(t, e.peer) do return
+	r := g_app.mention_popup.popup_rect
+	testing.expect(t, r.x + r.w <= page.x, "the menu is beside the page")
+	testing.expect_value(t, g_tip.page_n, 1)
+	sc_shot("menu-beside-page")
+	g_perm_ui.menu_open = true
+	sc_frame()
+	testing.expect_value(t, g_tip.page_n, 0) // that one takes the whole window
+	g_perm_ui.menu_open = false
+	sc_settle()
+	testing.expect_value(t, g_tip.page_n, 1)
+
+	// The menu's place is known once it is drawn, so a change asks for one more frame, and only one.
+	testing.expect(t, !layers_popups_moved(&g_app))
+	g_app.mention_popup.popup_rect.w = page.x - r.x + 20
+	testing.expect(t, layers_popups_moved(&g_app))
+	testing.expect(t, !layers_popups_moved(&g_app))
+	testing.expect(t, layers_hide_page(&g_app, page), "over the page's edge: it has to go")
+	field_clear(&g_app.composer_field)
+	mention_popup_close(&g_app.mention_popup)
+	testing.expect(t, layers_popups_moved(&g_app), "closed")
+	testing.expect(t, !layers_hide_page(&g_app, page))
 }
 
 @(test)

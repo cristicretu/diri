@@ -39,6 +39,7 @@ Layer_Grab :: enum {
 
 Layers :: struct {
 	peek_r:    Rect, // the peek card, this frame
+	popup_r:   [Layer]Rect, // where the composer's popups were drawn last frame
 	painted:   [len(Layer)]Layer, // what this frame drew, in order (layers_tests.odin)
 	painted_n: int,
 }
@@ -130,10 +131,29 @@ layer_mouse :: proc(app: ^App_State, l: Layer, x, y: f32) -> (mx, my: f32) {
 	return x, y
 }
 
-// A web page is a native view above everything the window draws, so anything floating hides it.
-layers_hide_pages :: proc(app: ^App_State) -> bool {
-	for l in Layer do if l != .Sheet && l != .Side_Chat && l != .Clip_Peek && layer_is_open(app, l) do return true // these two cover a chat only
+// A web page is a native view above everything the window draws, so what floats over `page` hides it.
+// A popup that only takes its own rect leaves a page it doesn't touch alone: the "@" menu of a chat
+// beside a page must not stop that page.
+layers_hide_page :: proc(app: ^App_State, page: Rect) -> bool {
+	for l in Layer {
+		if l == .Sheet || l == .Side_Chat || l == .Clip_Peek || !layer_is_open(app, l) do continue // these cover a chat only
+		if layer_grab(l) == .Window || l == .Sidebar_Peek do return true
+		r := layer_rect(app, l)
+		hit := rect_intersect(r, page)
+		if hit.w > 0 && hit.h > 0 do return true
+	}
 	return false
+}
+
+// A popup is placed after the pages are: when it opened, grew or moved in this frame, the next one
+// has to look again at the pages it is over. Call once the popups are drawn.
+layers_popups_moved :: proc(app: ^App_State) -> (moved: bool) {
+	for l in Layer.Mention ..= Layer.Secret_Popover {
+		r := layer_is_open(app, l) ? layer_rect(app, l) : Rect{}
+		moved |= r != g_layers.popup_r[l]
+		g_layers.popup_r[l] = r
+	}
+	return
 }
 
 // ── Painting ─────────────────────────────────────────────────────────────────
