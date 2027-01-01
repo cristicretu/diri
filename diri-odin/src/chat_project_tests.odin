@@ -73,7 +73,7 @@ test_chat_project_folder_history_and_replay :: proc(t: ^testing.T) {
 	old, next := d.state.groups[0].path, d.state.groups[1].path
 	file := fmt.tprintf("%s/payment.txt", old)
 	testing.expect(t, os.write_entire_file(file, "unchanged") == nil)
-	project_test_move(&d, 1, next)
+	project_test_move(&d, 1, path_clean(next)) // as the client read it, even when the daemon has a Windows temp path
 	testing.expect_value(t, th.group_idx, 1)
 	testing.expect_value(t, th.title, "Retry failed payments")
 	testing.expect(t, th.named && len(th.messages) == 2 && th.messages[1].steps[0] == "Checked requests" && th.messages[0].attachments[0] == "example.png")
@@ -131,6 +131,7 @@ test_chat_project_guards_and_idle_process :: proc(t: ^testing.T) {
 	project_test_move(&d, -1)
 	project_test_move(&d, 5)
 	project_test_move(&d, 1, "wrong \"folder\"")
+	project_test_move(&d, 1, d.state.groups[2].path) // a real folder, but the wrong project at this index
 	daemon_handle_client_line(&d, -1, `{"op":"reorder_thread","thread_id":"s-a","target_thread_id":"s-d"}`)
 	testing.expect(t, th.id == "s-a" && th.group_idx == 0)
 	for flag in ([]^bool{&th.running, &th.background, &th.elsewhere, &th.gemini_retrying, &th.archived}) {
@@ -172,6 +173,7 @@ test_chat_project_worktree_boundaries :: proc(t: ^testing.T) {
 	admin := fmt.tprintf("%s/.git/worktrees/retry", d.state.groups[1].path)
 	wt := fmt.tprintf("%s/retry", home)
 	_ = os.make_directory_all(admin)
+	when ODIN_OS == .Windows do admin = win_path_long(admin) // Git's spelling can differ from TEMP's
 	_ = os.make_directory_all(fmt.tprintf("%s/src", wt))
 	_ = os.make_directory_all(fmt.tprintf("%s/.git", d.state.groups[2].path))
 	_ = os.write_entire_file(fmt.tprintf("%s/commondir", admin), "../..\n")

@@ -44,13 +44,20 @@ chat_project_bound_repo :: proc(st: ^Store_State, th: ^Store_Thread) -> (repo: s
 	return "", true
 }
 
+// The client cleans project paths when it reads state. The daemon can still have native
+// separators, and Git for Windows can spell the same directory with long names instead of 8.3.
+chat_project_same_dir :: proc(a, b: string) -> bool {
+	if path_same(path_clean(a), path_clean(b)) do return true
+	return path_abs(a) && path_abs(b) && wtc_same_dir(a, b)
+}
+
 chat_project_target :: proc(st: ^Store_State, th: ^Store_Thread, g: int, repo: string) -> bool {
 	if g < 0 || g >= len(st.groups) || g == th.group_idx do return false
 	dir := st.groups[g].path
 	if !path_abs(dir) || !os.is_dir(dir) do return false
 	if len(repo) == 0 do return true
 	common, _ := chat_project_git(dir)
-	return path_same(repo, common)
+	return chat_project_same_dir(repo, common)
 }
 
 // Claude stores transcripts by folder. ACP (including Gemini, Grok and Cursor) can load a
@@ -101,7 +108,7 @@ daemon_move_chat_project :: proc(d: ^Daemon, fd: i32, obj: json.Object) {
 	g := json_obj_int(obj, "group_idx", -1)
 	if g < 0 || g >= len(d.state.groups) do return
 	dir := d.state.groups[g].path
-	if json_obj_str(obj, "group_path", dir) != dir do return // the project list changed under the pointer
+	if !chat_project_same_dir(json_obj_str(obj, "group_path", dir), dir) do return // the project list changed under the pointer
 	repo, ok := chat_project_bound_repo(&d.state, th)
 	if !ok || !chat_project_target(&d.state, th, g, repo) do return
 
