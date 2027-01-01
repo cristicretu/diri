@@ -3,16 +3,20 @@
 
 #include "plat.h"
 #include "plat_blur.h"
+#include "plat_surprise.h"
 
 #include <EGL/egl.h>
 #include <EGL/eglext.h>
 #include <GLES3/gl3.h>
+#include <pthread.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
-#include "quad_shader_src.h" // build_linux.sh makes them from the .shader files: k_quad_shader, k_blur_shader
+#include "quad_shader_src.h" // build_linux.sh makes them from the .shader files: k_quad_shader, k_blur_shader, k_surprise_shader
 #include "blur_shader_src.h"
+#include "surprise_shader_src.h"
 
 void *plat_native_display(int32_t *platform); // plat_linux.c: the X display, or NULL for none
 
@@ -394,10 +398,274 @@ static void blur_pictures(const DiriQuad *q, int32_t n) {
     quads_from(0);
 }
 
-static void blur_span(int32_t from, int32_t to, const float cut[4]) {
-    glUniform4fv(g_u_cut, 1, cut);
+// ── The surprises (plat_surprise.h) ──────────────────────────────────────────
+
+typedef struct { GLuint prog; GLint u_c, d_k, d_x; } SurProg;
+typedef struct { GLuint tex, fbo; int32_t w, h; } SurPic;
+enum { SUR_UNIT = 6, SUR_VOL_UNIT = SUR_UNIT + SUR_PICS, SUR_INST_UNIT }; // after gfx_picture's
+static SurProg g_sur_prog[SUR_PROG_N];
+static SurPic g_sur_pic[SUR_PICS];
+static GLuint g_sur_vol, g_sur_rows, g_sur_vao;
+static int32_t g_sur_rows_h;
+// Its programs are built on a thread of their own, in a context that shares with the window's, while the
+// message is being typed.
+static struct { pthread_t th; EGLContext ctx; int32_t list[SUR_PROG_N], n; bool on; atomic_int done; } g_sur_make; // done: 1 there, -1 not here
+
+static const char *const k_sur_names[SUR_PROG_N][2] = {
+#define SUR_ONE_NAME(v, f) {#v, #f},
+    SUR_PROGS(SUR_ONE_NAME)
+};
+
+static bool sur_program(SurProg *p, int32_t which) {
+    char vs[96], fs[96];
+    snprintf(vs, sizeof vs, "#version 300 es\n#define VERTEX\n#define MAIN %s\n", k_sur_names[which][0]);
+    snprintf(fs, sizeof fs, "#version 300 es\n#define MAIN %s\n", k_sur_names[which][1]);
+    GLuint g = program(vs, fs, k_surprise_shader);
+    if (!g) return false;
+    *p = (SurProg){g, glGetUniformLocation(g, "u_c"), glGetUniformLocation(g, "d_k"), glGetUniformLocation(g, "d_x")};
+    static const struct { const char *name; GLint unit; } at[] = {
+        {"box_t", SUR_UNIT + SUR_BOX}, {"note_t", SUR_UNIT + SUR_NOTE}, {"word_t", SUR_UNIT + SUR_WORDS}, {"low_t", SUR_UNIT + SUR_LOW0},
+        {"leaf_t", SUR_UNIT + SUR_LEAF}, {"vol", SUR_VOL_UNIT}, {"inst", SUR_INST_UNIT},
+    };
+    glUseProgram(g);
+    for (size_t i = 0; i < sizeof at / sizeof at[0]; i++) glUniform1i(glGetUniformLocation(g, at[i].name), at[i].unit);
+    return true;
+}
+
+static void *sur_make(void *arg) {
+    (void)arg;
+    bool ok = eglBindAPI(EGL_OPENGL_ES_API) && eglMakeCurrent(g_dpy, EGL_NO_SURFACE, EGL_NO_SURFACE, g_sur_make.ctx);
+    if (ok) {
+        GLuint t, f; // a small draw with each: some drivers finish a program only then
+        glGenTextures(1, &t);
+        glBindTexture(GL_TEXTURE_2D, t);
+        glTexStorage2D(GL_TEXTURE_2D, 1, GL_RGBA8, 4, 4);
+        glGenFramebuffers(1, &f);
+        glBindFramebuffer(GL_FRAMEBUFFER, f);
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, t, 0);
+        glViewport(0, 0, 4, 4);
+        glEnable(GL_BLEND);
+        glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+        for (int32_t i = 0; i < g_sur_make.n && ok; i++) {
+            ok = sur_program(&g_sur_prog[g_sur_make.list[i]], g_sur_make.list[i]);
+            if (ok) glDrawArraysInstanced(GL_TRIANGLE_STRIP, 0, 4, 1);
+        }
+        glDeleteFramebuffers(1, &f);
+        glDeleteTextures(1, &t);
+        glFinish(); // the window's context sees them whole
+        eglMakeCurrent(g_dpy, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+    }
+    eglReleaseThread();
+    atomic_store(&g_sur_make.done, ok ? 1 : -1);
+    return NULL;
+}
+
+void diri_os_surprise_prepare(const int32_t *progs, int32_t n) { // every frame while one is next
+    static int8_t soft = -1; // in software only when asked for
+    if (soft < 0) { const char *e = getenv("DIRI_SURPRISE"); soft = e && *e; }
+    if (g_sur_make.on || !g_current || (g_software && !soft) || n <= 0 || n > SUR_PROG_N) return;
+    for (int32_t i = 0; i < n; i++) if (progs[i] < 0 || progs[i] >= SUR_PROG_N) return;
+    memcpy(g_sur_make.list, progs, sizeof(int32_t) * (size_t)n);
+    g_sur_make.n = n;
+    atomic_store(&g_sur_make.done, 0);
+    const EGLint attrs[] = {EGL_CONTEXT_CLIENT_VERSION, 3, EGL_NONE};
+    g_sur_make.ctx = eglCreateContext(g_dpy, g_cfg, g_ctx, attrs);
+    g_sur_make.on = true; // also when it can't be: not tried again on the next frame
+    if (g_sur_make.ctx == EGL_NO_CONTEXT || pthread_create(&g_sur_make.th, NULL, sur_make, NULL) != 0) {
+        if (g_sur_make.ctx != EGL_NO_CONTEXT) eglDestroyContext(g_dpy, g_sur_make.ctx);
+        g_sur_make.ctx = EGL_NO_CONTEXT;
+        atomic_store(&g_sur_make.done, -1);
+    }
+}
+
+static void sur_join(void) { // waits for the thread, once
+    if (g_sur_make.ctx == EGL_NO_CONTEXT) return;
+    pthread_join(g_sur_make.th, NULL);
+    eglDestroyContext(g_dpy, g_sur_make.ctx);
+    g_sur_make.ctx = EGL_NO_CONTEXT;
+}
+
+bool diri_os_surprise_ready(void) {
+    if (!g_sur_make.on || atomic_load(&g_sur_make.done) == 0) return false;
+    sur_join();
+    return atomic_load(&g_sur_make.done) == 1;
+}
+
+static void sur_pic_drop(SurPic *p) {
+    if (p->tex) { glDeleteTextures(1, &p->tex); glDeleteFramebuffers(1, &p->fbo); }
+    *p = (SurPic){0};
+}
+
+void diri_os_surprise_frame(const DiriSurFrame *f) {
+    g_sur_on = f && diri_os_surprise_ready() && sur_keep(f);
+    if (f) return;
+    sur_forget();
+    if (!g_sur_make.on) return;
+    sur_join();
+    for (int32_t i = 0; i < SUR_PROG_N; i++) if (g_sur_prog[i].prog) glDeleteProgram(g_sur_prog[i].prog);
+    memset(g_sur_prog, 0, sizeof g_sur_prog);
+    for (int32_t i = 0; i < SUR_PICS; i++) sur_pic_drop(&g_sur_pic[i]);
+    if (g_sur_vol) glDeleteTextures(1, &g_sur_vol);
+    if (g_sur_rows) glDeleteTextures(1, &g_sur_rows);
+    if (g_sur_vao) glDeleteVertexArrays(1, &g_sur_vao);
+    g_sur_vol = g_sur_rows = g_sur_vao = 0;
+    g_sur_rows_h = 0;
+    g_sur_make.on = false;
+}
+
+int32_t diri_os_surprise_bytes(void) {
+    int32_t n = (g_sur_vol ? SUR_VOL * SUR_VOL * SUR_VOL : 0) + g_sur_rows_h * 1024 * 16;
+    for (int32_t i = 0; i < SUR_PICS; i++) n += g_sur_pic[i].w * g_sur_pic[i].h * 4 * (i == SUR_LOW0 || i == SUR_LOW1 ? 3 : 4) / 3;
+    for (int32_t i = 0; i < SUR_PROG_N; i++) n += g_sur_make.ctx == EGL_NO_CONTEXT && g_sur_prog[i].prog; // a program alone still counts as something held
+    return n;
+}
+
+static int32_t sur_levels(int32_t w, int32_t h) { int32_t n = 1; while ((w > h ? w : h) >> n) n++; return n; }
+static bool sur_pic(int32_t which, int32_t w, int32_t h, bool mips) { // bound to its unit
+    SurPic *p = &g_sur_pic[which];
+    glActiveTexture(GL_TEXTURE0 + SUR_UNIT + (GLenum)which);
+    if (p->tex && p->w == w && p->h == h) { glBindTexture(GL_TEXTURE_2D, p->tex); return true; }
+    sur_pic_drop(p);
+    glGenTextures(1, &p->tex);
+    glBindTexture(GL_TEXTURE_2D, p->tex);
+    glTexStorage2D(GL_TEXTURE_2D, mips ? sur_levels(w, h) : 1, GL_RGBA8, w, h);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, mips ? GL_LINEAR_MIPMAP_LINEAR : GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    glGenFramebuffers(1, &p->fbo);
+    glBindFramebuffer(GL_FRAMEBUFFER, p->fbo);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, p->tex, 0);
+    p->w = w;
+    p->h = h;
+    if (glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE) return true;
+    sur_pic_drop(p);
+    return false;
+}
+static void sur_into(int32_t which) {
+    glBindFramebuffer(GL_FRAMEBUFFER, g_sur_pic[which].fbo);
+    glViewport(0, 0, g_sur_pic[which].w, g_sur_pic[which].h);
+    glClearColor(0, 0, 0, 0);
+    glClear(GL_COLOR_BUFFER_BIT);
+}
+static void sur_unit(int32_t unit, GLuint tex) {
+    glActiveTexture(GL_TEXTURE0 + (GLenum)unit);
+    glBindTexture(GL_TEXTURE_2D, tex);
+}
+
+static void sur_program_on(const SurProg *p, const float *common, const float k[32], int32_t first, int32_t th) {
+    glUseProgram(p->prog);
+    glUniform4fv(p->u_c, DIRI_SUR_COMMON_FLOATS / 4, common);
+    if (k) glUniform4fv(p->d_k, 8, k);
+    glUniform4f(p->d_x, (float)(first / 4), (float)th, 0, 0);
+}
+// One layer's draws, into a target th high. Leaves the quads' program and vertices on.
+static void sur_draws(int32_t layer, const float *common, int32_t th) {
+    glBindVertexArray(g_sur_vao);
+    for (int32_t i = 0; i < SUR_PICS; i++) { // never one that is being drawn to
+        bool there = g_sur_pic[i].tex && !(layer >= 2 && (i == SUR_LOW0 || i == SUR_LOW1));
+        sur_unit(SUR_UNIT + i, g_sur_pic[there ? i : SUR_BOX].tex);
+    }
+    for (int32_t i = 0; i < g_sur.draw_n; i++) {
+        const DiriSurDraw *d = &g_sur.draws[i];
+        if (d->layer != layer || d->prog < 0 || d->prog >= SUR_PROG_N || !g_sur_prog[d->prog].prog || d->count <= 0) continue;
+        const SurPic *low = &g_sur_pic[SUR_LOW0 + (d->low & 1)];
+        if (layer < 2) sur_unit(SUR_UNIT + SUR_LOW0, low->tex ? low->tex : g_sur_pic[SUR_BOX].tex);
+        sur_program_on(&g_sur_prog[d->prog], common, d->k, d->first, th);
+        glDrawArraysInstanced(d->strip ? GL_TRIANGLE_STRIP : GL_TRIANGLES, 0, d->verts, d->count);
+    }
+    glBindVertexArray(g_vao);
+    glUseProgram(g_prog);
+}
+
+// The pictures this frame's draws read, from the quads in g_vbo. False: the frame is drawn as if there were
+// no surprise.
+static bool sur_pictures(int32_t n, float scale) {
+    if (!g_sur_on || !sur_whole(n)) return false;
+    if (!g_sur_vao) glGenVertexArrays(1, &g_sur_vao);
+    if (!g_sur_vol) {
+        uint8_t *px = sur_noise();
+        if (!px) return false;
+        glGenTextures(1, &g_sur_vol);
+        glActiveTexture(GL_TEXTURE0 + SUR_VOL_UNIT);
+        glBindTexture(GL_TEXTURE_3D, g_sur_vol);
+        glTexStorage3D(GL_TEXTURE_3D, 1, GL_R8, SUR_VOL, SUR_VOL, SUR_VOL);
+        glTexSubImage3D(GL_TEXTURE_3D, 0, 0, 0, 0, SUR_VOL, SUR_VOL, SUR_VOL, GL_RED, GL_UNSIGNED_BYTE, px);
+        free(px);
+        glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        const GLenum wrap[3] = {GL_TEXTURE_WRAP_S, GL_TEXTURE_WRAP_T, GL_TEXTURE_WRAP_R};
+        for (int i = 0; i < 3; i++) glTexParameteri(GL_TEXTURE_3D, wrap[i], GL_REPEAT);
+    }
+    int32_t at = g_sur.inst_n / 4, rows = at / 1024, left = at % 1024, high = rows + (left > 0);
+    glActiveTexture(GL_TEXTURE0 + SUR_INST_UNIT);
+    if (!g_sur_rows || high > g_sur_rows_h) {
+        if (g_sur_rows) glDeleteTextures(1, &g_sur_rows);
+        g_sur_rows_h = high < 1 ? 1 : high;
+        glGenTextures(1, &g_sur_rows);
+        glBindTexture(GL_TEXTURE_2D, g_sur_rows);
+        glTexStorage2D(GL_TEXTURE_2D, 1, GL_RGBA32F, 1024, g_sur_rows_h);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    } else glBindTexture(GL_TEXTURE_2D, g_sur_rows);
+    if (rows) glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 1024, rows, GL_RGBA, GL_FLOAT, g_sur.inst);
+    if (left) glTexSubImage2D(GL_TEXTURE_2D, 0, 0, rows, left, 1, GL_RGBA, GL_FLOAT, g_sur.inst + (size_t)rows * 4096);
+
+    for (int32_t i = SUR_BOX; i <= SUR_WORDS; i++) {
+        const float *r;
+        int32_t q0, q1;
+        sur_shot(i, &r, &q0, &q1);
+        if (!sur_pic(i, sur_px(r[2] * scale), sur_px(r[3] * scale), true)) return false;
+        sur_into(i);
+        float u[12];
+        sur_quads_view(r, scale, g_view[3], u);
+        glUniform4fv(g_u_view, 1, u);
+        glUniform4fv(g_u_cut, 1, u + 4);
+        glUniform4fv(g_u_origin, 1, u + 8);
+        quads_from(q0);
+        if (q1 > q0) glDrawArraysInstanced(GL_TRIANGLE_STRIP, 0, 4, q1 - q0);
+        glActiveTexture(GL_TEXTURE0 + SUR_UNIT + (GLenum)i);
+        glGenerateMipmap(GL_TEXTURE_2D);
+    }
+    quads_from(0);
+    if (g_sur_prog[SUR_PRESS].prog && !g_sur_pressed) {
+        if (!sur_pic(SUR_LEAF, SUR_LEAF_W, SUR_LEAF_H, true)) return false;
+        sur_into(SUR_LEAF);
+        glDisable(GL_BLEND);
+        glBindVertexArray(g_sur_vao);
+        sur_program_on(&g_sur_prog[SUR_PRESS], g_sur.common, NULL, 0, SUR_LEAF_H);
+        glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+        glBindVertexArray(g_vao);
+        glUseProgram(g_prog);
+        glEnable(GL_BLEND);
+        glActiveTexture(GL_TEXTURE0 + SUR_UNIT + SUR_LEAF);
+        glGenerateMipmap(GL_TEXTURE_2D);
+        g_sur_pressed = true;
+    }
+    for (int32_t k = 0; k < 2; k++) {
+        if (!sur_has_layer(2 + k)) continue;
+        float common[DIRI_SUR_COMMON_FLOATS], s = scale * SUR_LOW;
+        memcpy(common, g_sur.common, sizeof common);
+        common[32] = s; // u_dpr
+        if (!sur_pic(SUR_LOW0 + k, (int32_t)ceilf(common[28] * s), (int32_t)ceilf(common[29] * s), false)) return false;
+        sur_into(SUR_LOW0 + k);
+        sur_draws(2 + k, common, g_sur_pic[SUR_LOW0 + k].h);
+    }
+    return true;
+}
+
+static bool g_sur_drawing, g_sur_done[2]; // the window's frame has one
+static int32_t g_sur_th;
+static void sur_run(int32_t from, int32_t to) {
     quads_from(from);
     glDrawArraysInstanced(GL_TRIANGLE_STRIP, 0, 4, to - from);
+}
+static void sur_layer(int32_t i) { sur_draws(i, g_sur.common, g_sur_th); }
+
+static void blur_span(int32_t from, int32_t to, const float cut[4]) {
+    glUniform4fv(g_u_cut, 1, cut);
+    if (g_sur_drawing) sur_walk(from, to, g_sur_done, sur_run, sur_layer);
+    else sur_run(from, to);
 }
 static void blur_over(int32_t i) {
     if (!g_blur_slot[i].ok) return;
@@ -420,6 +688,9 @@ static void draw(GLuint to, const DiriQuad *q, int32_t n, float lw, float lh, fl
         pick_quad_prog(q, n);
         glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)sizeof(DiriQuad) * n, q, GL_STREAM_DRAW);
         blur_pictures(q, n);
+        g_sur_drawing = sur_pictures(n, scale);
+        g_sur_done[0] = g_sur_done[1] = false;
+        g_sur_th = ph;
     }
     glBindFramebuffer(GL_FRAMEBUFFER, to);
     glViewport(0, 0, pw, ph);
@@ -430,6 +701,8 @@ static void draw(GLuint to, const DiriQuad *q, int32_t n, float lw, float lh, fl
         glUniform4fv(g_u_view, 1, view);
         glUniform4f(g_u_origin, 0, 0, 0, 0);
         blur_walk(g_blur, g_blur_n, n, blur_span, blur_over);
+        if (g_sur_drawing) sur_walk(INT32_MAX, INT32_MAX, g_sur_done, sur_run, sur_layer);
+        g_sur_drawing = false;
     }
     if (part) glDisable(GL_SCISSOR_TEST);
 }

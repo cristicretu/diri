@@ -4468,10 +4468,8 @@ compute_settings_geom :: proc(app: ^App_State, width, height: f32) -> Settings_G
 			sg.row_kinds[sg.row_count] = k
 			sg.row_count += 1
 		}
-		when SUR_HERE {
-			sg.row_kinds[sg.row_count] = .Surprises // surprise.odin
-			sg.row_count += 1
-		}
+		sg.row_kinds[sg.row_count] = .Surprises // surprise.odin
+		sg.row_count += 1
 		if xm_in_season() { // christmas.odin: that week only
 			sg.row_kinds[sg.row_count] = .Christmas
 			sg.row_count += 1
@@ -10058,12 +10056,12 @@ main :: proc() {
 		if os.args[i] == "--render-visual" && i + 1 < len(os.args) { // visual_tests.odin
 			os.exit(visual_render_main(os.args[i + 1:]))
 		}
+		if os.args[i] == "--render-surprise" && i + 1 < len(os.args) { // surprise_render.odin
+			os.exit(surprise_render_main(os.args[i + 1:]))
+		}
 		when ODIN_OS == .Darwin {
 			if os.args[i] == "--render-christmas" && i + 1 < len(os.args) { // christmas_render.odin
 				os.exit(christmas_render_main(os.args[i + 1:]))
-			}
-			if os.args[i] == "--render-surprise" && i + 1 < len(os.args) { // surprise_render.odin
-				os.exit(surprise_render_main(os.args[i + 1:]))
 			}
 			if os.args[i] == "--render-new-year" && i + 1 < len(os.args) { // new_year_render.odin
 				os.exit(new_year_render_main(os.args[i + 1:]))

@@ -24,7 +24,7 @@ typedef struct {
     int32_t note0, words0, note1; /* the message's: its bubble, then its words; layer 1 goes in after them */
     float box_rect[4];  /* the pictures' places */
     float note_rect[4];
-    float common[DIRI_SUR_COMMON_FLOATS]; /* U in surprise.metal */
+    float common[DIRI_SUR_COMMON_FLOATS]; /* U in surprise.shader */
     const DiriSurDraw *draws;
     const float *inst;
     int32_t draw_n, inst_n;

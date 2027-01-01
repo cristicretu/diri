@@ -13,8 +13,9 @@ opt="-o:minimal"; release="-define:DIRI_RELEASE=false"; debug=()
 tag="${DIRI_BUILD_TAG:-g$(git rev-parse --short HEAD 2>/dev/null || echo local)}"
 
 # The shaders as C strings.
-for s in quad blur; do
-    { echo "static const char *const k_${s}_shader ="; sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' -e 's/^/    "/' -e 's/$/\\n"/' "src/plat/$s.shader"; echo ';'; } > "$out/${s}_shader_src.h"
+for s in plat/quad plat/blur surprise; do
+    f="src/$s.shader"; s="${s#plat/}"
+    { echo "static const char *const k_${s}_shader ="; sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' -e 's/^/    "/' -e 's/$/\\n"/' "$f"; echo ';'; } > "$out/${s}_shader_src.h"
 done
 
 text_flags="$(pkg-config --cflags freetype2 harfbuzz fontconfig)"

@@ -4,6 +4,7 @@
 #include "win_io.h"
 #include "plat.h"
 #include "plat_blur.h"
+#include "plat_surprise.h"
 
 #include <d3d11_1.h>
 #include <dxgi1_3.h>
@@ -17,6 +18,7 @@
 #include "down_ps.h"
 #include "axis_ps.h"
 #include "comp_ps.h"
+#include "surprise_code.h" // and from surprise.shader: g_sur_card_vs, g_sur_card_fs …
 
 static ID3D11Device *g_dev;
 static ID3D11DeviceContext *g_ctx;
@@ -30,6 +32,7 @@ static ID3D11VertexShader *g_vs, *g_blur_v;
 static ID3D11PixelShader *g_ps, *g_down, *g_axis, *g_comp;
 static uint64_t g_puts; // writes to the textures so far
 static bool g_software; // Windows draws on the processor: WARP, or a machine without a graphics driver
+static void sur_drop(void); // the surprises'
 static HWND g_hwnd;
 static int32_t g_w, g_h, g_off_w, g_off_h, g_img_size;
 static int32_t g_shown; // frames on their way to the screen since the buffers were made, at most BUFFERS
@@ -140,6 +143,7 @@ static bool device_setup(void) {
 static void device_drop(void) {
     if (g_ctx) g_ctx->ClearState();
     gfx_blur_drop();
+    sur_drop();
     drop(g_vs); drop(g_ps); drop(g_blur_v); drop(g_down); drop(g_axis); drop(g_comp);
     drop(g_rtv); drop(g_chain); drop(g_vbo); drop(g_cb); drop(g_off); drop(g_off_read);
     for (int i = 0; i < 2; i++) { drop(g_tex[i]); drop(g_srv[i]); }
@@ -401,10 +405,255 @@ static void blur_pictures(const DiriComposerBlurRegion *blur, int32_t blur_n, co
     }
 }
 
+// ── The surprises (plat_surprise.h) ──────────────────────────────────────────
+
+typedef struct { ID3D11VertexShader *vs; ID3D11PixelShader *ps; } SurProg;
+static SurProg g_sur_prog[SUR_PROG_N];
+static Pic g_sur_pic[SUR_PICS];
+static ID3D11Buffer *g_sur_common, *g_sur_k, *g_sur_rows;
+static ID3D11ShaderResourceView *g_sur_vol, *g_sur_rows_v;
+static UINT g_sur_rows_n; // float4s it holds
+static bool g_sur_making, g_sur_ready, g_sur_failed;
+static int32_t g_sur_made; // programs made, one a frame while the message is being typed
+
+static const struct { const BYTE *vs; size_t vs_n; const BYTE *ps; size_t ps_n; } k_sur_code[SUR_PROG_N] = {
+#define SUR_ONE_CODE(v, f) {g_sur_##v, sizeof g_sur_##v, g_sur_##f, sizeof g_sur_##f},
+    SUR_PROGS(SUR_ONE_CODE)
+};
+
+static void sur_drop(void) { // everything but the frame
+    for (int32_t i = 0; i < SUR_PROG_N; i++) { drop(g_sur_prog[i].vs); drop(g_sur_prog[i].ps); }
+    for (int32_t i = 0; i < SUR_PICS; i++) pic_drop(&g_sur_pic[i]);
+    drop(g_sur_common); drop(g_sur_k); drop(g_sur_rows); drop(g_sur_rows_v); drop(g_sur_vol);
+    g_sur_rows_n = 0;
+    g_sur_making = g_sur_ready = g_sur_failed = g_sur_on = g_sur_pressed = false;
+    g_sur_made = 0;
+}
+
+static bool sur_pic(int32_t which, int32_t w, int32_t h, bool mips) {
+    Pic *p = &g_sur_pic[which];
+    if (p->tex && p->w == w && p->h == h) return true;
+    pic_drop(p);
+    D3D11_TEXTURE2D_DESC d = {};
+    d.Width = (UINT)w;
+    d.Height = (UINT)h;
+    d.MipLevels = mips ? 0 : 1;
+    d.ArraySize = 1;
+    d.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    d.SampleDesc.Count = 1;
+    d.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+    d.MiscFlags = mips ? D3D11_RESOURCE_MISC_GENERATE_MIPS : 0;
+    if (SUCCEEDED(g_dev->CreateTexture2D(&d, NULL, &p->tex)) && SUCCEEDED(g_dev->CreateRenderTargetView(p->tex, NULL, &p->rtv)) && SUCCEEDED(g_dev->CreateShaderResourceView(p->tex, NULL, &p->srv))) {
+        p->w = w;
+        p->h = h;
+        return true;
+    }
+    pic_drop(p);
+    return false;
+}
+
+static bool sur_fill(ID3D11Buffer *b, const void *from, size_t n) {
+    D3D11_MAPPED_SUBRESOURCE m;
+    if (FAILED(g_ctx->Map(b, 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) return false;
+    memcpy(m.pData, from, n);
+    g_ctx->Unmap(b, 0);
+    return true;
+}
+static bool sur_buffer(ID3D11Buffer **b, UINT bytes, UINT bind) {
+    D3D11_BUFFER_DESC d = {};
+    d.ByteWidth = bytes;
+    d.Usage = D3D11_USAGE_DYNAMIC;
+    d.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+    d.BindFlags = bind;
+    return SUCCEEDED(g_dev->CreateBuffer(&d, NULL, b));
+}
+
+// Their own constants, and no vertices; sur_state puts back what the quads draw with.
+typedef struct { ID3D11InputLayout *lay; } SurState;
+static SurState sur_state_on(void) {
+    SurState s = {};
+    g_ctx->IAGetInputLayout(&s.lay);
+    g_ctx->IASetInputLayout(NULL);
+    ID3D11Buffer *b[2] = {g_sur_common, g_sur_k};
+    g_ctx->VSSetConstantBuffers(0, 2, b);
+    g_ctx->PSSetConstantBuffers(0, 2, b);
+    return s;
+}
+static void sur_state_off(SurState s) {
+    g_ctx->IASetInputLayout(s.lay);
+    drop(s.lay);
+    g_ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
+    g_ctx->VSSetConstantBuffers(0, 1, &g_cb);
+    g_ctx->PSSetConstantBuffers(0, 1, &g_cb);
+    ID3D11ShaderResourceView *none[SUR_LEAF + 1] = {}; // a picture can't be read while it is drawn to
+    g_ctx->PSSetShaderResources(0, SUR_LEAF + 1, none);
+    quads_on();
+}
+static void sur_program_on(int32_t which, const float *k, int32_t first) {
+    float d[36] = {};
+    if (k) memcpy(d, k, sizeof(float) * 32);
+    d[32] = (float)(first / 4);
+    sur_fill(g_sur_k, d, sizeof d);
+    g_ctx->VSSetShader(g_sur_prog[which].vs, NULL, 0);
+    g_ctx->PSSetShader(g_sur_prog[which].ps, NULL, 0);
+}
+
+// What all of them need: the constants, the noise, the two ways to read a picture.
+static bool sur_base(void) {
+    if (!sur_buffer(&g_sur_common, sizeof(float) * DIRI_SUR_COMMON_FLOATS, D3D11_BIND_CONSTANT_BUFFER) || !sur_buffer(&g_sur_k, sizeof(float) * 36, D3D11_BIND_CONSTANT_BUFFER)) return false;
+    uint8_t *px = sur_noise();
+    if (!px) return false;
+    D3D11_TEXTURE3D_DESC d = {};
+    d.Width = d.Height = d.Depth = SUR_VOL;
+    d.MipLevels = 1;
+    d.Format = DXGI_FORMAT_R8_UNORM;
+    d.Usage = D3D11_USAGE_IMMUTABLE;
+    d.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+    D3D11_SUBRESOURCE_DATA in = {px, SUR_VOL, SUR_VOL * SUR_VOL};
+    ID3D11Texture3D *t = NULL;
+    bool ok = SUCCEEDED(g_dev->CreateTexture3D(&d, &in, &t)) && SUCCEEDED(g_dev->CreateShaderResourceView(t, NULL, &g_sur_vol));
+    drop(t);
+    free(px);
+    for (UINT i = 0; i < 2 && ok; i++) { // s2: nothing outside; s3: over and over
+        D3D11_SAMPLER_DESC s = {};
+        s.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
+        s.AddressU = s.AddressV = s.AddressW = i ? D3D11_TEXTURE_ADDRESS_WRAP : D3D11_TEXTURE_ADDRESS_BORDER;
+        s.MaxLOD = D3D11_FLOAT32_MAX;
+        ID3D11SamplerState *ss = NULL;
+        ok = SUCCEEDED(g_dev->CreateSamplerState(&s, &ss));
+        if (ok) g_ctx->PSSetSamplers(2 + i, 1, &ss);
+        drop(ss);
+    }
+    return ok;
+}
+
+// Called every frame while one is next: a program each time, with a small draw, for the driver finishes a
+// shader only then.
+extern "C" void diri_os_surprise_prepare(const int32_t *progs, int32_t n) {
+    static int8_t soft = -1; // in software only when asked for
+    if (soft < 0) { const char *e = getenv("DIRI_SURPRISE"); soft = e && *e; }
+    if (g_sur_ready || g_sur_failed || g_dev_thread || !g_dev || (g_software && !soft) || n <= 0 || n > SUR_PROG_N) return;
+    if (!g_sur_making) {
+        g_sur_making = true;
+        g_sur_made = 0;
+        g_sur_failed = !sur_base() || !sur_pic(SUR_LOW0, 4, 4, false);
+        return;
+    }
+    int32_t p = progs[g_sur_made];
+    if (p < 0 || p >= SUR_PROG_N || FAILED(g_dev->CreateVertexShader(k_sur_code[p].vs, k_sur_code[p].vs_n, NULL, &g_sur_prog[p].vs)) ||
+        FAILED(g_dev->CreatePixelShader(k_sur_code[p].ps, k_sur_code[p].ps_n, NULL, &g_sur_prog[p].ps))) { g_sur_failed = true; return; }
+    SurState s = sur_state_on();
+    target(g_sur_pic[SUR_LOW0].rtv, 4, 4, NULL);
+    sur_program_on(p, NULL, 0);
+    g_ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
+    g_ctx->DrawInstanced(4, 1, 0, 0);
+    sur_state_off(s);
+    g_ctx->OMSetRenderTargets(0, NULL, NULL);
+    g_sur_ready = ++g_sur_made == n;
+}
+extern "C" bool diri_os_surprise_ready(void) { return g_sur_ready; }
+
+extern "C" void diri_os_surprise_frame(const DiriSurFrame *f) {
+    g_sur_on = f && g_sur_ready && sur_keep(f);
+    if (f) return;
+    sur_forget();
+    sur_drop();
+}
+extern "C" int32_t diri_os_surprise_bytes(void) {
+    int32_t n = (g_sur_vol ? SUR_VOL * SUR_VOL * SUR_VOL : 0) + (int32_t)g_sur_rows_n * 16 + g_sur_made;
+    for (int32_t i = 0; i < SUR_PICS; i++) n += g_sur_pic[i].w * g_sur_pic[i].h * 4 * (i == SUR_LOW0 || i == SUR_LOW1 ? 3 : 4) / 3;
+    return n;
+}
+
+// One layer's draws, into the target that is set. Leaves the quads' state on.
+static void sur_draws(int32_t layer, const float *common) {
+    SurState s = sur_state_on();
+    sur_fill(g_sur_common, common, sizeof(float) * DIRI_SUR_COMMON_FLOATS);
+    ID3D11ShaderResourceView *box = g_sur_pic[SUR_BOX].srv, *v[6] = {box, g_sur_pic[SUR_NOTE].srv, g_sur_pic[SUR_WORDS].srv, box, g_sur_vol, g_sur_pic[SUR_LEAF].srv ? g_sur_pic[SUR_LEAF].srv : box};
+    g_ctx->PSSetShaderResources(0, 6, v);
+    g_ctx->VSSetShaderResources(6, 1, &g_sur_rows_v);
+    for (int32_t i = 0; i < g_sur.draw_n; i++) {
+        const DiriSurDraw *d = &g_sur.draws[i];
+        if (d->layer != layer || d->prog < 0 || d->prog >= SUR_PROG_N || !g_sur_prog[d->prog].ps || d->count <= 0) continue;
+        ID3D11ShaderResourceView *low = g_sur_pic[SUR_LOW0 + (d->low & 1)].srv;
+        if (layer < 2) g_ctx->PSSetShaderResources(3, 1, low ? &low : &box);
+        sur_program_on(d->prog, d->k, d->first);
+        g_ctx->IASetPrimitiveTopology(d->strip ? D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP : D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+        g_ctx->DrawInstanced((UINT)d->verts, (UINT)d->count, 0, 0);
+    }
+    sur_state_off(s);
+}
+
+// The pictures this frame's draws read, from the quads in g_vbo. False: the frame is drawn as if there were
+// no surprise.
+static bool sur_pictures(int32_t n, float scale) {
+    if (!g_sur_on || !sur_whole(n)) return false;
+    UINT rows = (UINT)(g_sur.inst_n / 4);
+    if (!g_sur_rows || rows > g_sur_rows_n) {
+        drop(g_sur_rows_v); drop(g_sur_rows);
+        g_sur_rows_n = (rows + 1024) & ~1023u;
+        D3D11_SHADER_RESOURCE_VIEW_DESC d = {};
+        d.Format = DXGI_FORMAT_R32G32B32A32_FLOAT;
+        d.ViewDimension = D3D11_SRV_DIMENSION_BUFFER;
+        d.Buffer.NumElements = g_sur_rows_n;
+        if (!sur_buffer(&g_sur_rows, g_sur_rows_n * 16, D3D11_BIND_SHADER_RESOURCE) || FAILED(g_dev->CreateShaderResourceView(g_sur_rows, &d, &g_sur_rows_v))) return false;
+    }
+    if (rows && !sur_fill(g_sur_rows, g_sur.inst, (size_t)rows * 16)) return false;
+    quads_on(); // and none of the pictures is read any more
+    for (int32_t i = SUR_BOX; i <= SUR_WORDS; i++) {
+        const float *r;
+        int32_t q0, q1;
+        sur_shot(i, &r, &q0, &q1);
+        if (!sur_pic(i, sur_px(r[2] * scale), sur_px(r[3] * scale), true)) return false;
+        float u[12];
+        sur_quads_view(r, scale, g_view[3], u);
+        target(g_sur_pic[i].rtv, g_sur_pic[i].w, g_sur_pic[i].h, NULL);
+        g_ctx->ClearRenderTargetView(g_sur_pic[i].rtv, k_clear);
+        uniforms(u, sizeof u);
+        if (q1 > q0) g_ctx->DrawInstanced(4, (UINT)(q1 - q0), 0, (UINT)q0);
+        g_ctx->GenerateMips(g_sur_pic[i].srv);
+    }
+    if (g_sur_prog[SUR_PRESS].ps && !g_sur_pressed) {
+        if (!sur_pic(SUR_LEAF, SUR_LEAF_W, SUR_LEAF_H, true)) return false;
+        ID3D11BlendState *bs = NULL;
+        FLOAT factor[4];
+        UINT mask;
+        g_ctx->OMGetBlendState(&bs, factor, &mask);
+        g_ctx->OMSetBlendState(NULL, NULL, 0xFFFFFFFF);
+        SurState s = sur_state_on();
+        sur_fill(g_sur_common, g_sur.common, sizeof g_sur.common);
+        target(g_sur_pic[SUR_LEAF].rtv, SUR_LEAF_W, SUR_LEAF_H, NULL);
+        sur_program_on(SUR_PRESS, NULL, 0);
+        g_ctx->DrawInstanced(4, 1, 0, 0);
+        sur_state_off(s);
+        g_ctx->OMSetBlendState(bs, factor, mask);
+        drop(bs);
+        g_ctx->GenerateMips(g_sur_pic[SUR_LEAF].srv);
+        g_sur_pressed = true;
+    }
+    for (int32_t k = 0; k < 2; k++) {
+        if (!sur_has_layer(2 + k)) continue;
+        float common[DIRI_SUR_COMMON_FLOATS], s = scale * SUR_LOW;
+        memcpy(common, g_sur.common, sizeof common);
+        common[32] = s; // u_dpr
+        Pic *p = &g_sur_pic[SUR_LOW0 + k];
+        if (!sur_pic(SUR_LOW0 + k, (int32_t)ceilf(common[28] * s), (int32_t)ceilf(common[29] * s), false)) return false;
+        target(p->rtv, p->w, p->h, NULL);
+        g_ctx->ClearRenderTargetView(p->rtv, k_clear);
+        sur_draws(2 + k, common);
+    }
+    return true;
+}
+
+static bool g_sur_drawing, g_sur_done[2]; // the window's frame has one
+static void sur_run(int32_t from, int32_t to) { g_ctx->DrawInstanced(4, (UINT)(to - from), 0, (UINT)from); }
+static void sur_layer(int32_t i) { sur_draws(i, g_sur.common); } // and g_cb still holds the window's
+
 static void blur_span(int32_t from, int32_t to, const float cut[4]) {
     memcpy(g_view + 4, cut, sizeof(float) * 4);
     uniforms(g_view, sizeof g_view);
-    g_ctx->DrawInstanced(4, (UINT)(to - from), 0, (UINT)from);
+    if (g_sur_drawing) sur_walk(from, to, g_sur_done, sur_run, sur_layer);
+    else sur_run(from, to);
 }
 static void blur_over(int32_t i) {
     if (!g_blur_slot[i].ok) return;
@@ -430,12 +679,16 @@ static void draw(ID3D11RenderTargetView *to, const DiriQuad *q, int32_t n, float
         memcpy(m.pData, q, sizeof(DiriQuad) * (size_t)n);
         g_ctx->Unmap(g_vbo, 0);
         blur_pictures(blur, blur_n, q, n);
+        g_sur_drawing = sur_pictures(n, scale);
+        g_sur_done[0] = g_sur_done[1] = false;
     }
     quads_on();
     target(to, pw, ph, part);
     if (part) g_ctx1->ClearView(to, bg, part, 1);
     else g_ctx->ClearRenderTargetView(to, bg);
     if (some) blur_walk(blur, blur_n, n, blur_span, blur_over);
+    if (some && g_sur_drawing) sur_walk(INT32_MAX, INT32_MAX, g_sur_done, sur_run, sur_layer);
+    g_sur_drawing = false;
 }
 
 extern "C" void gfx_frame(const DiriQuad *q, int32_t n, float lw, float lh, float scale, const float bg[4], int32_t pw, int32_t ph, const int32_t part[4]) {

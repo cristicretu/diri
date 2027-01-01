@@ -3,7 +3,7 @@ package diri
 import "core:math"
 import "core:math/linalg"
 
-// The ten things a send can turn into (surprise.odin says when; surprise.metal draws them).
+// The ten things a send can turn into (surprise.odin says when; surprise.shader draws them).
 // Each: how it comes, how it takes the words, how it lets them go, how it leaves. Points, y down.
 //
 // `grow` below is how far it has come: 0, 1 while the message travels, 0 again. The composer's own

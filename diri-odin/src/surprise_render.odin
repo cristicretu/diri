@@ -1,12 +1,14 @@
-#+build darwin
 package diri
 
 import "core:fmt"
 import "core:os"
+import "core:path/filepath"
 import "core:slice"
 import "core:strings"
 import "core:sys/posix"
 import "core:time"
+
+when ODIN_OS == .Windows do foreign import lib { PLATFORM_LIB }
 
 // `diri-odin --render-surprise OUT NAME… [light] [1x] [video] [reduce] [small] [words] [draft] [skinN] [time] [settings]`:
 // the sends of surprise.odin, headless, through the real app_frame. HOME is OUT/home. NAME: flood, zero, …, or all.
@@ -14,7 +16,7 @@ import "core:time"
 //   video      every frame instead, 60 per second: NAME-f-0000.png …
 //   words      a message of several lines
 //   draft      the next message is typed meanwhile
-//   time       GPU and CPU ms a frame, no PNGs
+//   time       GPU (Mac only) and CPU ms a frame, no PNGs
 //   settings   the switch
 
 @(private = "file")
@@ -53,11 +55,17 @@ ur_text :: proc(r: rune) {
 
 @(private = "file")
 ur_daemon :: proc() { // one that takes the prompt and never answers
-	fds: [2]posix.FD
-	if posix.socketpair(.UNIX, .STREAM, .IP, &fds) != .OK do return
-	flags := posix.fcntl(fds[1], .GETFL)
-	posix.fcntl(fds[1], .SETFL, flags | i32(posix.O_Flags{.NONBLOCK}))
-	g_app.client.fd = i32(fds[1])
+	when ODIN_OS == .Windows {
+		foreign lib { plat_wake_pair :: proc "c" (out: ^[2]i32) -> bool --- }
+		fds: [2]i32
+		if plat_wake_pair(&fds) do g_app.client.fd = fds[1]
+	} else {
+		fds: [2]posix.FD
+		if posix.socketpair(.UNIX, .STREAM, .IP, &fds) != .OK do return
+		flags := posix.fcntl(fds[1], .GETFL)
+		posix.fcntl(fds[1], .SETFL, flags | i32(posix.O_Flags{.NONBLOCK}))
+		g_app.client.fd = i32(fds[1])
+	}
 }
 
 @(private = "file")
@@ -67,7 +75,7 @@ UR_WORDS :: "The sign-up page has the same problem: after a wrong password it se
 
 surprise_render_main :: proc(args: []string) -> int {
 	ur.out = strings.trim_right(args[0], "/")
-	if !strings.has_prefix(ur.out, "/") {
+	if !filepath.is_abs(ur.out) {
 		fmt.eprintln("render-surprise: give an absolute OUT")
 		return 2
 	}
@@ -79,7 +87,7 @@ surprise_render_main :: proc(args: []string) -> int {
 	os.set_env("HOME", home)
 	wave_fixture(home)
 	if !diri_os_headless_init(has(args, "1x") ? 1 : 2, 1) {
-		fmt.eprintln("render-surprise: Metal unavailable")
+		fmt.eprintln("render-surprise: nothing to draw with")
 		return 1
 	}
 	ur.quads = diri_os_headless_quad_buf(&ur.cap)
@@ -118,7 +126,7 @@ surprise_render_main :: proc(args: []string) -> int {
 @(private = "file")
 ur_one :: proc(k: Sur_Kind, name: string, args: []string) -> int {
 	has :: proc(args: []string, s: string) -> bool { return slice.contains(args, s) }
-	g_app.active_agent = -1
+	start_new_chat_home(&g_app)
 	g_app.new_chat_group = int(k) % 3
 	sur_end()
 	g_sur.always, g_sur.fixed, g_sur.next, g_sur.wait, g_sur.rolled = true, true, k, 0, true

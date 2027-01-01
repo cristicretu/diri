@@ -13,12 +13,12 @@ import "core:math"
 //     takes keys all the while. About three seconds.
 //
 // How it is drawn: the composer and the message are drawn as always, into pictures of their own
-// (surprise_bridge.m); surprise.metal bends, wets and lights those, and what is round them. The programs
+// (surprise_bridge.m; on Linux and Windows plat/plat_surprise.h); surprise.shader bends, wets and lights those, and what is round them. The programs
 // of the next one are made while its message is being typed; one that isn't ready waits for the next
 // send. Nothing is held, and no frame drawn, outside of one.
 //
 // Not there: with Reduce Motion, in a split, on a Canvas tile, in the snow week (the snowball is the
-// send then: christmas.odin), and on Linux and Windows, which have no such pass yet.
+// send then: christmas.odin), and on a computer without a graphics card, where the processor would draw them.
 // surprise_worlds.odin: the ten. DIRI_SURPRISE=cloud (or any, or all of them in turn: all) makes every send one.
 // ═════════════════════════════════════════════════════════════════════════════
 
@@ -83,7 +83,7 @@ SUR_PROGS := [Sur_Kind][]Sur_Prog{
 	.Lantern = {.Card, .Spots, .Lamp, .Lamp_Box, .Lamp_Halo, .Lamp_Note},
 }
 
-// Matches U in surprise.metal.
+// Matches U in surprise.shader.
 Sur_Common :: struct {
 	box_rect, box, mail, mail_rect, sheet, ground, fill: [4]f32,
 	res, eye:                                            [2]f32,
@@ -116,23 +116,14 @@ Sur_Frame :: struct {
 	draw_n, inst_n:                         i32,
 }
 
-when ODIN_OS == .Darwin {
-	foreign import surprise_lib { PLATFORM_LIB }
-	@(default_calling_convention = "c")
-	foreign surprise_lib {
-		diri_os_surprise_prepare :: proc(progs: [^]Sur_Prog, n: i32) ---
-		diri_os_surprise_ready   :: proc() -> bool ---
-		diri_os_surprise_frame   :: proc(f: ^Sur_Frame) ---
-		diri_os_surprise_bytes   :: proc() -> i32 ---
-	}
-} else {
-	diri_os_surprise_prepare :: proc(progs: [^]Sur_Prog, n: i32) {}
-	diri_os_surprise_ready :: proc() -> bool { return false }
-	diri_os_surprise_frame :: proc(f: ^Sur_Frame) {}
-	diri_os_surprise_bytes :: proc() -> i32 { return 0 }
+foreign import surprise_lib { PLATFORM_LIB }
+@(default_calling_convention = "c")
+foreign surprise_lib {
+	diri_os_surprise_prepare :: proc(progs: [^]Sur_Prog, n: i32) --- // again and again until ready: Windows makes one each time
+	diri_os_surprise_ready   :: proc() -> bool ---
+	diri_os_surprise_frame   :: proc(f: ^Sur_Frame) ---
+	diri_os_surprise_bytes   :: proc() -> i32 ---
 }
-
-SUR_HERE :: ODIN_OS == .Darwin
 
 Surprise :: struct {
 	off:     bool, // Settings › Appearance
@@ -223,7 +214,7 @@ SUR_NAMES := [Sur_Kind]string{
 
 @(private = "file")
 sur_wanted :: proc() -> bool {
-	return SUR_HERE && !g_sur.off && !g_marks_still && !xm_throws()
+	return !g_sur.off && !g_marks_still && !xm_throws()
 }
 
 // On the home: where its composer is (`r`: all of it), and while a message is being typed, the programs of
@@ -232,7 +223,7 @@ sur_home :: proc(r, box: Rect, typed: int) {
 	g_sur.home_r, g_sur.home = r, box
 	if g_sur.on || !sur_wanted() do return
 	if !g_sur.rolled do sur_roll()
-	if g_sur.wait > 0 || g_sur.primed || typed == 0 do return
+	if g_sur.wait > 0 || typed == 0 do return
 	g_sur.primed = true
 	list := SUR_PROGS[g_sur.next]
 	diri_os_surprise_prepare(raw_data(list), i32(len(list)))

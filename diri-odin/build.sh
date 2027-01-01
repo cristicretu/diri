@@ -95,8 +95,8 @@ open("build/liquid_glass_src.h", "w").write(f"static const unsigned char DIRI_LG
 fi
 
 # What a send can turn into has one too, loaded for the one that is next (surprise_bridge.m).
-if [[ ! -f build/surprise_src.h || src/surprise.metal -nt build/surprise_src.h || build.sh -nt build/surprise_src.h ]]; then
-    xcrun -sdk macosx metal -Os -std=metal3.0 -mmacosx-version-min=14.0 -c src/surprise.metal -o build/surprise.air
+if [[ ! -f build/surprise_src.h || src/surprise.shader -nt build/surprise_src.h || build.sh -nt build/surprise_src.h ]]; then
+    xcrun -sdk macosx metal -x metal -Os -std=metal3.0 -mmacosx-version-min=14.0 -c src/surprise.shader -o build/surprise.air
     xcrun -sdk macosx metallib build/surprise.air -o build/surprise.metallib
     python3 -c '
 data = open("build/surprise.metallib", "rb").read()

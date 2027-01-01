@@ -16,6 +16,7 @@ extern "C" {
 
 #include "../platform.h" // C: plat_d3d.cpp calls diri_os_request_render
 #include "../composer_blur_bridge.h"
+#include "../surprise_bridge.h" // its four calls are in plat_gl.c and plat_d3d.cpp
 
 #define PLAT_ATLAS 2048
 #define PLAT_IMG_ATLAS 4096

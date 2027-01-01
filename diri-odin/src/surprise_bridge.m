@@ -1,4 +1,4 @@
-// The GPU side of what a send can turn into (surprise.odin computes every frame, surprise.metal draws it).
+// The GPU side of what a send can turn into (surprise.odin computes every frame, surprise.shader draws it).
 //
 // Everything here exists only around one: the programs of the one that is next are made while its
 // message is being typed, the pictures of the composer and the message on its first frame, and

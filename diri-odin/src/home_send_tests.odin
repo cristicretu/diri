@@ -200,7 +200,7 @@ home_send_test_run :: proc(t: ^testing.T) {
 	}
 
 	// Only what is sent from the home counts towards a surprise, or can be one (surprise.odin).
-	when SUR_HERE {
+	{
 		still, fixed, held, sur := g_marks_still, g_marks_still_fixed, g_xm, g_sur
 		g_marks_still, g_marks_still_fixed = false, true
 		g_xm = {held = true} // not the snow week

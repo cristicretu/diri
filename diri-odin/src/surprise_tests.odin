@@ -47,7 +47,7 @@ test_surprises_are_rare :: proc(t: ^testing.T) {
 		testing.expect_value(t, lo, first ? 0 : SUR_GAP_MIN)
 		testing.expect_value(t, hi, SUR_GAP_MAX)
 	}
-	when SUR_HERE {
+	{
 		still := g_marks_still
 		defer g_marks_still = still
 		g_marks_still = false
