@@ -619,6 +619,8 @@ A project is a folder. Press <kbd>⌘</kbd><kbd>P</kbd> to find any folder on yo
 
 Drag projects or sessions to put them in your own order. To go back, right-click the project and choose **Sort by latest message**. **Remove project** takes it out of the sidebar.
 
+To move a chat to another project, drag its row onto the project's name, or right-click it and choose **Move to project…**. **Choose folder…** there takes any folder, also one inside a project. The next message runs in the new folder. Files the agent already changed stay where they are. A chat in a worktree can only move within its repository.
+
 The filter button beside **New** shows one project at a time.
 
 To see every session that is working or waiting for you in one place, drag down the small handle under **New**, click it, or press <kbd>⌘</kbd><kbd>.</kbd>. The handle is there while a session is active. Do the same again to put them back in their projects.

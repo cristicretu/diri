@@ -2003,6 +2003,7 @@ uint32_t diri_os_drag_payload(DiriDragPayload *out) { if (out) *out = g_drag; re
 void diri_os_set_drop_accept(bool on) { (void)on; }
 int32_t diri_os_pick_files(char *out, int32_t cap) { return g_window_loop ? win_pick(false, out, cap) : 0; }
 int32_t diri_os_pick_folder(char *out, int32_t cap) { return g_window_loop ? win_pick(true, out, cap) : 0; }
+int32_t diri_os_pick_folder_from(const char *start, char *out, int32_t cap) { (void)start; return diri_os_pick_folder(out, cap); }
 int32_t diri_os_pick_file(const char *ext, char *out, int32_t cap) {
     (void)ext;
     if (!g_window_loop || !out || cap <= 1) return 0;

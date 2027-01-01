@@ -55,6 +55,7 @@ Daemon_Client :: struct {
 	state:              Store_State,
 	events:             Events_Client_Snapshot,
 	has_state:          bool,
+	chat_project:       bool, // older daemons only change the sidebar group, leaving the agent behind
 	dirty_version:      u64,
 	events_version:     u64,
 	roster_version:     u64, // Increments ONLY on state/done/split (NOT on streaming text deltas!)
@@ -125,6 +126,7 @@ daemon_client_connected :: proc "contextless" (c: ^Daemon_Client) -> bool {
 daemon_client_disconnect :: proc(c: ^Daemon_Client) {
 	if fd, open := c.fd.?; open do diri_fd_close(fd)
 	c.fd = nil
+	c.chat_project = false
 }
 
 daemon_client_write_line :: proc(c: ^Daemon_Client, line: string) -> bool {
@@ -326,6 +328,9 @@ daemon_client_apply_line :: proc(c: ^Daemon_Client, line: string) -> bool {
 
 	case "note_refused":
 		return send_instant_note_refused(c, json_obj_str(obj, "thread_id", ""), json_obj_str(obj, "msg_id", ""))
+	case "chat_project":
+		if c == &g_app.client do chat_project_notice(&g_app, json_obj_str(obj, "cwd"), json_obj_str(obj, "thread_id"))
+		return true
 
 	case "state":
 		if sv, ok := obj["state"]; ok {
@@ -337,6 +342,7 @@ daemon_client_apply_line :: proc(c: ^Daemon_Client, line: string) -> bool {
 				send_echoes_lay(c)
 				chat_msg_text_epoch_bump()
 				c.has_state = true
+				c.chat_project = json_obj_bool(obj, "chat_project", false)
 				c.dirty_version += 1
 				c.roster_version += 1
 				return true
@@ -905,11 +911,26 @@ daemon_client_reorder_thread :: proc(c: ^Daemon_Client, thread_id, target_thread
 }
 
 daemon_client_set_thread_group :: proc(c: ^Daemon_Client, thread_id: string, group_idx: int) -> bool {
+	if !c.chat_project || group_idx < 0 || group_idx >= len(c.state.groups) do return false
 	sb: strings.Builder
 	strings.builder_init(&sb, context.temp_allocator)
 	strings.write_string(&sb, "{\"op\":\"set_thread_group\",\"thread_id\":")
 	json_write_str(&sb, thread_id)
 	fmt.sbprintf(&sb, ",\"group_idx\":%d", group_idx)
+	strings.write_string(&sb, ",\"group_path\":")
+	json_write_str(&sb, c.state.groups[group_idx].path)
+	strings.write_byte(&sb, '}')
+	return daemon_client_write_line(c, strings.to_string(sb))
+}
+
+// Any folder; the daemon finds the project it is listed under.
+daemon_client_set_thread_folder :: proc(c: ^Daemon_Client, thread_id, dir: string) -> bool {
+	if !c.chat_project do return false
+	sb := strings.builder_make(context.temp_allocator)
+	strings.write_string(&sb, `{"op":"set_thread_group","thread_id":`)
+	json_write_str(&sb, thread_id)
+	strings.write_string(&sb, `,"cwd":`)
+	json_write_str(&sb, dir)
 	strings.write_byte(&sb, '}')
 	return daemon_client_write_line(c, strings.to_string(sb))
 }

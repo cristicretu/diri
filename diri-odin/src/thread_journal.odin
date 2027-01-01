@@ -782,6 +782,18 @@ journal_daemon_closed :: proc(d: ^Daemon, tid: string, closed: bool) {
 	_ = jd_threads(&d.journal, journal_simple_line(closed ? "x" : "o", tid), .Fsync)
 }
 
+// A cleared native id would otherwise be filled back in from the last turn at startup.
+// Keep the new folder as well: History can reopen this chat before it has another turn.
+journal_daemon_project :: proc(d: ^Daemon, th: ^Store_Thread) {
+	if !d.journal.ready do return
+	sb := strings.builder_make(context.temp_allocator)
+	jw_kv(&sb, "cwd", th.cwd)
+	if th.group_idx >= 0 && th.group_idx < len(d.state.groups) do jw_kv(&sb, "g", d.state.groups[th.group_idx].path)
+	jw_kv(&sb, "repo", th.worktree_repo)
+	jw_kv(&sb, "xs", th.codex_sid)
+	_ = jd_threads(&d.journal, journal_simple_line("project", th.id, strings.to_string(sb)), .Fsync)
+}
+
 // Before messages[keep:] leave the chat: replay would put them back at its end. `new_session` = the
 // agent's session goes too (store_thread_rewind); it still holds what was cut. A Diri without this
 // record kind skips the line.
@@ -891,6 +903,8 @@ Jr_Msg :: struct {
 Jr_Thread :: struct {
 	id:                 string,
 	group_path, cwd:    string,
+	worktree_repo:      string,
+	moved, move_newer:  bool,
 	model, title:       string,
 	parent:             string,
 	host, rcwd, origin: string,
@@ -1098,6 +1112,16 @@ jr_apply_record :: proc(jr: ^Journal_Replay, obj: json.Object, newer := false) {
 		if t, ok := jr.by_id[tid]; ok {
 			if v := json_obj_str(obj, "title", ""); len(v) > 0 do t.title = strings.clone(v, jr.alloc)
 		}
+	case "project":
+		dir := jr_str(jr, obj, "cwd")
+		if !path_abs(dir) do return
+		t := jr_thread(jr, tid)
+		t.group_path, t.cwd = jr_str(jr, obj, "g"), dir // its folder can be one inside the project's
+		if len(t.group_path) == 0 do t.group_path = dir
+		t.worktree_repo = jr_str(jr, obj, "repo")
+		t.moved, t.move_newer = true, newer
+		t.sids, t.sids_newer = {}, {}
+		t.sids[1] = jr_str(jr, obj, "xs")
 	case "s":
 		if t, ok := jr.by_id[tid]; ok {
 			i := -1
@@ -1271,6 +1295,8 @@ journal_build_thread :: proc(jt: ^Jr_Thread, st: ^Store_State) -> Store_Thread {
 		group_idx  = journal_group_for(st, jt),
 		title      = title,
 		cwd        = strings.clone(jt.cwd),
+		cwd_fixed  = jt.moved,
+		worktree_repo = strings.clone(jt.worktree_repo),
 		model_id   = strings.clone(jt.model),
 		claude_sid = strings.clone(jt.sids[0]),
 		codex_sid  = strings.clone(jt.sids[1]),
@@ -1385,6 +1411,10 @@ journal_apply :: proc(jr: ^Journal_Replay, st: ^Store_State, running: map[string
 			res.changed = true
 		} else {
 			th := &st.threads[ti]
+			if jt.move_newer && !running[th.id] {
+				chat_project_set_folder(th, journal_group_for(st, jt), jt.cwd, jt.worktree_repo)
+				res.changed = true
+			}
 			saved := len(th.messages)
 			for m in jt.msgs {
 				mi := journal_find_msg(th, m.jid)

@@ -49,6 +49,7 @@ Sbg_Item :: struct {
 Sbg_Menu_Kind :: enum u8 {
 	None,
 	Scope,
+	Chat_Project,
 }
 
 Sbg_Menu :: struct {
@@ -59,6 +60,8 @@ Sbg_Menu :: struct {
 	scroll:      f32,  // rows scrolled past the top when the list is taller than SBG_MENU_MAX_ROWS
 	grps:        [MAX_GROUPS]i16, // Scope: the projects it lists, those of the space shown (spaces.odin)
 	grp_n:       int,
+	chat:        Sbsel_Id, // Chat_Project: follow the chat by id, and reject a replaced project
+	paths:       [MAX_GROUPS]u64,
 }
 
 Sidebar_G_State :: struct {
@@ -588,6 +591,10 @@ when ODIN_TEST {
 sbg_rides :: proc(app: ^App_State, i, p: int) -> bool {
 	c := &app.sbg
 	if row_dup_hidden(&app.agents[i]) do return false
+	// A move changes where the chat is listed, not who it can talk to.
+	if app.agents[i].group != app.agents[p].group {
+		for idx in ([2]int{i, p}) do if t := app_store_thread_for_agent(app, idx); t != nil && t.cwd_fixed do return false
+	}
 	ps := c.section[p]
 	if ps == .Hidden do return false
 	if c.section[i] == ps do return true
@@ -823,20 +830,43 @@ sbg_ctx_items :: proc(app: ^App_State, idx: int, out: ^[CTX_MENU_MAX]Ctx_Menu_It
 // ── Menu (project scope) ────────────────────────────────────
 
 SBG_MENU_ROW :: f32(30)
+SBG_MENU_FOOT_GAP :: f32(5) // around the line above Choose folder…
 SBG_MENU_MAX_ROWS :: 12 // a long project list scrolls instead of running off the window
 
 sbg_menu_item_rect :: proc(m: ^Sbg_Menu, i: int) -> Rect {
+	if f := sbg_menu_foot(m); f > 0 && i == m.count - 1 do return Rect{m.rect.x + 5, m.rect.y + m.rect.h - 5 - SBG_MENU_ROW + 2, m.rect.w - 10, SBG_MENU_ROW - 2}
 	return Rect{m.rect.x + 5, m.rect.y + 5 + f32(i) * SBG_MENU_ROW - m.scroll, m.rect.w - 10, SBG_MENU_ROW - 2}
+}
+
+// "Choose folder…" stays below the projects, however many scroll.
+@(private = "file")
+sbg_menu_foot :: proc(m: ^Sbg_Menu) -> f32 {
+	return m.kind == .Chat_Project ? SBG_MENU_ROW + SBG_MENU_FOOT_GAP : 0
+}
+
+@(private = "file")
+sbg_menu_rows :: proc(m: ^Sbg_Menu) -> int {
+	return m.kind == .Chat_Project ? m.count - 1 : m.count
+}
+
+// The row at a point, -1 = none.
+@(private = "file")
+sbg_menu_at :: proc(m: ^Sbg_Menu, x, y: f32) -> int {
+	rows := sbg_menu_rows(m)
+	if rows < m.count && rect_contains(sbg_menu_item_rect(m, rows), x, y) do return rows
+	if !rect_contains(sbg_menu_list_rect(m), x, y) do return -1
+	for i in 0 ..< rows do if rect_contains(sbg_menu_item_rect(m, i), x, y) do return i
+	return -1
 }
 
 @(private = "file")
 sbg_menu_list_rect :: proc(m: ^Sbg_Menu) -> Rect {
-	return Rect{m.rect.x, m.rect.y + 5, m.rect.w, max(0, m.rect.h - 10)}
+	return Rect{m.rect.x, m.rect.y + 5, m.rect.w, max(0, m.rect.h - 10 - sbg_menu_foot(m))}
 }
 
 @(private = "file")
 sbg_menu_scroll_max :: proc(m: ^Sbg_Menu) -> f32 {
-	return max(0, f32(m.count) * SBG_MENU_ROW - sbg_menu_list_rect(m).h)
+	return max(0, f32(sbg_menu_rows(m)) * SBG_MENU_ROW - sbg_menu_list_rect(m).h)
 }
 
 sbg_menu_wheel :: proc(app: ^App_State, x, y, dy: f32) {
@@ -848,7 +878,7 @@ sbg_menu_wheel :: proc(app: ^App_State, x, y, dy: f32) {
 // Scrolls the keyboard-highlighted row into view.
 sbg_menu_follow :: proc(app: ^App_State, i: int) {
 	m := &app.sbg.menu
-	if i >= 0 && i < m.count {
+	if i >= 0 && i < sbg_menu_rows(m) {
 		h := sbg_menu_list_rect(m).h
 		y := f32(i) * SBG_MENU_ROW
 		if y < m.scroll do m.scroll = y
@@ -861,6 +891,7 @@ sbg_menu_follow :: proc(app: ^App_State, i: int) {
 sbg_open_menu :: proc(app: ^App_State, anchor: Rect, w: f32, count: int, align_right: bool, animate := true) {
 	m := &app.sbg.menu
 	h := f32(min(count, SBG_MENU_MAX_ROWS)) * SBG_MENU_ROW + 10
+	if m.kind == .Chat_Project do h += SBG_MENU_FOOT_GAP
 	m.scroll = 0
 	x := align_right ? anchor.x + anchor.w - w : anchor.x
 	x = max(8, x)
@@ -891,6 +922,20 @@ sbg_open_menu :: proc(app: ^App_State, anchor: Rect, w: f32, count: int, align_r
 	}
 }
 
+sbg_open_chat_projects :: proc(app: ^App_State, idx: int) {
+	m := &app.sbg.menu
+	m^ = Sbg_Menu{kind = .Chat_Project}
+	can_move, projects := chat_project_choices(app, idx, m)
+	if !projects {
+		m.kind = .None
+		if can_move do chat_project_pick_folder(app, sbsel_id_str(&m.chat))
+		return
+	}
+	w := min(f32(340), max(200, app.win_w - 16))
+	x := clamp(app.ctx_menu.pos_x, 8, max(8, app.win_w - w - 8))
+	sbg_open_menu(app, {x, app.ctx_menu.pos_y, 0, 0}, w, m.grp_n + 1, false)
+}
+
 sbg_open_scope_menu :: proc(app: ^App_State, anchor: Rect, animate := true) {
 	m := &app.sbg.menu
 	m^ = Sbg_Menu{kind = .Scope}
@@ -909,6 +954,17 @@ sbg_menu_confirm :: proc(app: ^App_State, i: int, animate: bool) {
 	if i < 0 || i >= m.count do return
 	switch m.kind {
 	case .None:
+	case .Chat_Project:
+		if i == m.grp_n {
+			chat := m.chat
+			m.kind = .None
+			chat_project_pick_folder(app, sbsel_id_str(&chat))
+			return
+		}
+		g := int(m.grps[i])
+		if chat_project_matches(app, g) && m.paths[i] == text_hash(app.client.state.groups[g].path) {
+			chat_project_request(app, find_agent_idx_by_id(app, sbsel_id_str(&m.chat)), g)
+		}
 	case .Scope:
 		if i - 1 >= m.grp_n {
 			remote_scope_menu_confirm(app, i - 1 - m.grp_n) // remote_ui.odin: machines
@@ -921,25 +977,15 @@ sbg_menu_confirm :: proc(app: ^App_State, i: int, animate: bool) {
 
 sbg_menu_hover :: proc(app: ^App_State, x, y: f32) {
 	m := &app.sbg.menu
-	if !rect_contains(sbg_menu_list_rect(m), x, y) do return
-	for i in 0 ..< m.count {
-		if rect_contains(sbg_menu_item_rect(m, i), x, y) {
-			behavior_set_roving_index(&app.beh, ID_SBG_MENU, i32(i))
-			return
-		}
-	}
+	if i := sbg_menu_at(m, x, y); i >= 0 do behavior_set_roving_index(&app.beh, ID_SBG_MENU, i32(i))
 }
 
 sbg_menu_click :: proc(app: ^App_State, x, y: f32) {
 	m := &app.sbg.menu
-	if !rect_contains(sbg_menu_list_rect(m), x, y) do return
-	for i in 0 ..< m.count {
-		if rect_contains(sbg_menu_item_rect(m, i), x, y) {
-			behavior_dismiss_top(&app.beh)
-			sbg_menu_confirm(app, i, true)
-			return
-		}
-	}
+	i := sbg_menu_at(m, x, y)
+	if i < 0 do return
+	behavior_dismiss_top(&app.beh)
+	sbg_menu_confirm(app, i, true)
 }
 
 sbg_menu_draw :: proc(dl: ^Draw_List, app: ^App_State, th: ^Theme, roving: i32, sc: f32) {
@@ -956,12 +1002,18 @@ sbg_menu_draw :: proc(dl: ^Draw_List, app: ^App_State, th: ^Theme, roving: i32, 
 	defer if sbg_glass do glass_surface_end(dl, sbg_tok)
 	old := clip_push(dl, pr)
 	defer dl.clip = old
+	rows := sbg_menu_rows(m)
+	if rows < m.count {
+		fr, on := sbg_menu_item_rect(m, rows), roving == i32(rows)
+		if on && !skin_draw_menu_row(dl, fr, th, true, 8.0) do draw_rect(dl, fr, th.hover_fill, 8.0)
+		chat_project_draw_item(dl, app, m, rows, fr, on, th)
+	}
 	lr := sbg_menu_list_rect(m)
 	list_old := clip_push(dl, lr)
 	defer dl.clip = list_old
-	fade := scroll_fade_push(dl, lr, m.scroll, f32(m.count) * SBG_MENU_ROW)
+	fade := scroll_fade_push(dl, lr, m.scroll, f32(rows) * SBG_MENU_ROW)
 	defer dl.fade = fade
-	for i in 0 ..< m.count {
+	for i in 0 ..< rows {
 		ir := sbg_menu_item_rect(m, i)
 		if ir.y + ir.h < lr.y || ir.y > lr.y + lr.h do continue
 		rov := roving == i32(i)
@@ -970,6 +1022,8 @@ sbg_menu_draw :: proc(dl: ^Draw_List, app: ^App_State, th: ^Theme, roving: i32, 
 		}
 		switch m.kind {
 		case .None:
+		case .Chat_Project:
+			chat_project_draw_item(dl, app, m, i, ir, rov, th)
 		case .Scope:
 			if i - 1 >= m.grp_n {
 				remote_scope_menu_draw_item(dl, app, i - 1 - m.grp_n, ir, rov, th) // remote_ui.odin
@@ -1782,6 +1836,7 @@ sbg_draw_chrome :: proc(dl: ^Draw_List, sg: ^Sidebar_Geom, app: ^App_State, th: 
 	for grp in 0 ..< sg.group_count {
 		r := g.quiet_r[grp]
 		if !visible(r, vp_top, vp_bot) do continue
+		if chat_project_draw_target(dl, app, grp, r, pth, sm) do continue
 		h := hov_ok && rect_contains(r, mx, my)
 		if h {
 			if !skin_draw_hover_row(dl, r, r.h * 0.5, pth) do draw_rect(dl, r, pth.hover_fill, r.h * 0.5)
@@ -1871,6 +1926,7 @@ sbg_draw_word :: proc(dl: ^Draw_List, app: ^App_State, s: Str_Id, r: Rect, hov: 
 // Folder header: tile, project name, how many rows it puts away when folded, the word New on hover.
 sbg_draw_folder_header :: proc(dl: ^Draw_List, sg: ^Sidebar_Geom, app: ^App_State, grp: int, hr: Rect, th: ^Theme, sm: Size_Metrics, mx, my: f32, hov: bool, dx: f32) -> bool {
 	g := &sg.sbg
+	if chat_project_draw_target(dl, app, grp, hr, th, sm) do return false
 	banded := skin_draw_section_band(dl, hr, SBG_MARGIN, hov, th)
 	boxed := skin_draw_list_heading(dl, hr, th) // skin_luna.odin
 	if boxed do skin_draw_list_chevron(dl, hr, !app.groups[grp].collapsed, hov, th)

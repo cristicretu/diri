@@ -470,8 +470,9 @@ Store_Thread :: struct {
 	host:                    string,
 	remote_cwd:              string,
 	origin:                  string,
+	worktree_repo:           string, // common Git directory a worktree chat stays tied to after moving within its repo
 	pending_ask:             Pending_Ask, // question waiting for the person (ask_user.odin)
-	cwd_fixed:               bool, // moved to this Mac (machine_move.odin): turns run in `cwd`, not the folder a send names
+	cwd_fixed:               bool, // after a move (machine_move.odin, chat_project.odin): turns run in `cwd`, not the folder a send names
 	closed_bg:               bool, // closed while its agent works: hidden from apps, finishes into history (thread_journal.odin)
 	relay_held:              bool, // the person stopped it: replies for its agent wait for their next message (group_chat.odin)
 	stopped:                 bool, // the person stopped its last turn (family.odin)
@@ -597,6 +598,7 @@ store_thread_destroy :: proc(t: ^Store_Thread) {
 	delete(t.parent_id)
 	delete(t.title)
 	delete(t.cwd)
+	delete(t.worktree_repo)
 	delete(t.model_id)
 	delete(t.efforts)
 	delete(t.speed)
@@ -1107,6 +1109,10 @@ store_state_write_json :: proc(sb: ^strings.Builder, s: ^Store_State, include_ru
 		if t.relay_held do strings.write_string(sb, ",\"relay_held\":true")
 		if t.stopped do strings.write_string(sb, ",\"stopped\":true")
 		if t.cwd_fixed do strings.write_string(sb, ",\"cwd_fixed\":true")
+		if len(t.worktree_repo) > 0 {
+			strings.write_string(sb, ",\"worktree_repo\":")
+			json_write_str(sb, t.worktree_repo)
+		}
 		if len(t.from_id) > 0 {
 			strings.write_string(sb, ",\"from_id\":")
 			json_write_str(sb, t.from_id)
@@ -1527,6 +1533,7 @@ store_state_parse_obj :: proc(root: json.Object, out: ^Store_State) -> bool {
 						relay_held              = json_obj_bool(tobj, "relay_held", false),
 						stopped                 = json_obj_bool(tobj, "stopped", false),
 						cwd_fixed               = json_obj_bool(tobj, "cwd_fixed", false),
+						worktree_repo           = strings.clone(json_obj_str(tobj, "worktree_repo", "")),
 						turn_by                 = strings.clone(json_obj_str(tobj, "turn_by", "")),
 						task_by                 = strings.clone(json_obj_str(tobj, "task_by", "")),
 						result_schema           = strings.clone(json_obj_str(tobj, "result_schema", "")),
@@ -2747,6 +2754,7 @@ sjp_parse_thread :: proc(p: ^Store_Json_Parser, th: ^Store_Thread) -> bool {
 		case "relay_held":              th.relay_held, vok = sjp_val_bool(p, false)
 		case "stopped":                 th.stopped, vok = sjp_val_bool(p, false)
 		case "cwd_fixed":               th.cwd_fixed, vok = sjp_val_bool(p, false)
+		case "worktree_repo":           vok = sjp_val_str(p, &th.worktree_repo)
 		case "turn_by":                 vok = sjp_val_str(p, &th.turn_by)
 		case "task_by":                 vok = sjp_val_str(p, &th.task_by)
 		case "efforts":                 vok = sjp_val_str(p, &th.efforts)

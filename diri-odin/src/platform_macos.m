@@ -6547,7 +6547,9 @@ int32_t diri_os_probe_path(const char *path) {
     return 1;
 }
 
-int32_t diri_os_pick_folder(char *out_buf, int32_t cap) {
+int32_t diri_os_pick_folder(char *out_buf, int32_t cap) { return diri_os_pick_folder_from(NULL, out_buf, cap); }
+
+int32_t diri_os_pick_folder_from(const char *start, char *out_buf, int32_t cap) {
     if (!out_buf || cap <= 1) return 0;
     @autoreleasepool {
         NSOpenPanel *panel = [NSOpenPanel openPanel];
@@ -6556,6 +6558,7 @@ int32_t diri_os_pick_folder(char *out_buf, int32_t cap) {
         panel.allowsMultipleSelection = NO;
         panel.canCreateDirectories = YES;
         panel.prompt = @"Select";
+        if (start && start[0]) panel.directoryURL = [NSURL fileURLWithPath:[NSString stringWithUTF8String:start] isDirectory:YES];
         NSModalResponse resp = [panel runModal];
         if (g_active_view && g_active_view.window) {
             [g_active_view.window makeKeyAndOrderFront:nil];
