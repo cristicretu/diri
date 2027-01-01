@@ -107,7 +107,7 @@ sf_cases := [?]Sf_Case{
 @(private = "file")
 sf_load :: proc(t: ^testing.T, home: string, c: Sf_Case, share: f32 = 0.5) -> bool {
 	b := strings.builder_make(context.temp_allocator)
-	fmt.sbprintf(&b, `{{"version":1,"prefs":{{"onboarding_completed":true,"christmas_off":true,"new_year_off":true,"dark_mode":true,"alerts_on":false,"sounds_on":false,"default_model":"claude-opus-5-5"}},"groups":[{{"name":"harbor","path":"%s/harbor"}}],"threads":[`, home)
+	fmt.sbprintf(&b, `{{"version":1,"prefs":{{"onboarding_completed":true,"christmas_off":true,"dark_mode":true,"alerts_on":false,"sounds_on":false,"default_model":"claude-opus-5-5"}},"groups":[{{"name":"harbor","path":"%s/harbor"}}],"threads":[`, home)
 	for id, i in ([2]string{"s-left", "s-right"}) {
 		if i > 0 do strings.write_byte(&b, ',')
 		fmt.sbprintf(&b, `{{"id":"%s","group_idx":0,"title":"%s","cwd":"%s/%s","model_id":"%s","last_provider":"%s",%s"updated_at":1,"messages":[%s]}}`, id, i == 0 ? "Fix the login race when two tabs sign in at the same moment" : "Release notes", home, id, c.model, strings.has_prefix(c.model, "gemini") ? "gemini" : "claude", c.extra, c.msgs)

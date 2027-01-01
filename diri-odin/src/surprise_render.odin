@@ -106,7 +106,6 @@ surprise_render_main :: proc(args: []string) -> int {
 	g_themes.builtin_auto = false
 	g_marks_still, g_marks_still_fixed = has(args, "reduce"), true
 	g_xm = {held = true} // the same on any day of the year
-	g_ny.off = true
 	for a in args do if strings.has_prefix(a, "skin") && len(a) > 4 {
 		n := 0
 		for c in a[4:] do n = n * 10 + int(c - '0')

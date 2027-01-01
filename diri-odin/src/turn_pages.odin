@@ -721,7 +721,6 @@ tp_say_step :: proc(live: ^Store_Thread, at: int) {
 	g.said_at = g_frame_now
 	if tp_still() || first || g_frame_now - g.turn_at < 0.14 do return
 	g.turn_at = g_frame_now
-	ny_step() // new_year.odin: and the ball in the header
 	m: ^Store_Message = g.mi < len(live.messages) ? &live.messages[g.mi] : nil
 	g.angle.value -= tp_turn_of(model_spec_by_id(m != nil && len(m.model_id) > 0 ? m.model_id : live.model_id).logo_id) // it looks the same there, so it can start from behind
 	g.angle.vel = 0

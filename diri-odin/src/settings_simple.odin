@@ -47,7 +47,7 @@ settings_row_pitch_for :: proc(app: ^App_State, tab: Settings_Tab, k: Settings_S
 
 settings_kind_is_switch :: proc(k: Settings_Select_Kind) -> bool {
 	#partial switch k {
-	case .Surface_Tint, .Alerts, .Sounds, .Auto_Speak, .Share_Usage, .Open_At_Login, .Confirm_Close, .Auto_Resume_Turns, .Screensaver, .Christmas, .New_Year, .Surprises, .Feature_Tips, .Privacy_Mode, .Keep_Awake, .T3_Chats:
+	case .Surface_Tint, .Alerts, .Sounds, .Auto_Speak, .Share_Usage, .Open_At_Login, .Confirm_Close, .Auto_Resume_Turns, .Screensaver, .Christmas, .Surprises, .Feature_Tips, .Privacy_Mode, .Keep_Awake, .T3_Chats:
 		return true
 	}
 	return false
@@ -112,7 +112,6 @@ settings_row_label :: proc(app: ^App_State, k: Settings_Select_Kind) -> (title: 
 	case .Confirm_Close: return sbc_tr(loc, .Setting), ""
 	case .Auto_Resume_Turns: return TURN_RESUME_SETTING_TITLE[loc], ""
 	case .Christmas:    return XM_SETTING[loc][0], XM_SETTING[loc][1]
-	case .New_Year:     return NY_SETTING[loc][0], NY_SETTING[loc][1]
 	case .Surprises:    return SUR_SETTING[loc][0], ""
 	case .Screensaver:  return SS_SETTING[loc][0], SS_SETTING[loc][1]
 	case .Terminal_Font: return tfp_tr(loc, .Title), ""

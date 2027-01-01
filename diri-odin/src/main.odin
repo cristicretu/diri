@@ -62,7 +62,6 @@ Settings_Select_Kind :: enum {
 	Auto_Resume_Turns, // turn_resume.odin
 	Screensaver, // screensaver.odin
 	Christmas, // christmas.odin
-	New_Year, // new_year.odin
 	Surprises, // surprise.odin
 	Terminal_Font, // term_font_picker.odin
 	Code_Font, // term_font_picker.odin (Font_Style.Mono)
@@ -788,7 +787,6 @@ app_build_prefs_snapshot :: proc(app: ^App_State) -> Store_Prefs {
 		codex_suggestions_off = app.codex_suggestions_off,
 		screensaver_off       = g_ss.off,
 		christmas_off         = g_xm.off,
-		new_year_off          = g_ny.off,
 		surprises_off         = g_sur.off,
 		surprises_seen        = int(g_sur.seen),
 		pages_stay_closed     = g_written.off,
@@ -909,7 +907,6 @@ sync_app_from_daemon :: proc(app: ^App_State) {
 		app.codex_suggestions_off = st.prefs.codex_suggestions_off
 		g_ss.off = st.prefs.screensaver_off
 		g_xm.off = st.prefs.christmas_off
-		g_ny.off = st.prefs.new_year_off
 		g_sur.off = st.prefs.surprises_off
 		g_sur.seen = u16(st.prefs.surprises_seen)
 		g_written.off = st.prefs.pages_stay_closed // browser_written.odin
@@ -2645,7 +2642,6 @@ submit_prompt :: proc(app: ^App_State, prompt_in_raw: string, open_in_split: boo
 	split_draft_note_submit(app)
 	home_draft_note_start(app)
 	g_xm.sent = true // christmas.odin: shakes the snow off
-	ny_send() // new_year.odin: fires a popper
 	if daemon_client_connected(&app.client) || offline {
 		mid := model_current(app).id
 		tid := (app.active_agent >= 0) ? app_active_thread_id(app) : ""
@@ -3785,10 +3781,6 @@ settings_select_options :: proc(kind: Settings_Select_Kind, loc: Locale, out: ^[
 		out[0] = tr(loc, .Val_On)
 		out[1] = tr(loc, .Val_Off)
 		return 2, g_xm.off ? 1 : 0
-	case .New_Year:
-		out[0] = tr(loc, .Val_On)
-		out[1] = tr(loc, .Val_Off)
-		return 2, g_ny.off ? 1 : 0
 	case .Surprises:
 		out[0] = tr(loc, .Val_On)
 		out[1] = tr(loc, .Val_Off)
@@ -3886,8 +3878,6 @@ apply_settings_select :: proc(app: ^App_State, kind: Settings_Select_Kind, idx: 
 		g_ss.off = idx != 0
 	case .Christmas:
 		g_xm.off = idx != 0
-	case .New_Year:
-		g_ny.off = idx != 0
 	case .Surprises:
 		sur_set_off(idx != 0)
 	case .Terminal_Font, .Code_Font:
@@ -4494,10 +4484,6 @@ compute_settings_geom :: proc(app: ^App_State, width, height: f32) -> Settings_G
 			sg.row_kinds[sg.row_count] = .Christmas
 			sg.row_count += 1
 		}
-		if ny_in_season() { // new_year.odin: those days only
-			sg.row_kinds[sg.row_count] = .New_Year
-			sg.row_count += 1
-		}
 	case .Usage, .Events, .Notifications, .About, .Hosts, .Accounts, .Phone, .Computer_Use, .Keyboard, .Mcp, .Sandboxes, .Plugins, .Help:
 		sg.row_count = 0 // pages of their own (settings_tabs.odin)
 	}
@@ -4674,7 +4660,6 @@ app_frame :: proc "c" (
 	turn_open_tick(&g_app)
 	stream_mask_frame_begin(dt) // stream_soft_mask.odin: continuous 120Hz Soft Mask frontier
 	composer_smooth_frame_begin(dt) // composer_smooth.odin: smooth caret glide & blink
-	ny_frame_begin() // new_year.odin: what day it is
 	composer_dust_frame_begin(dt) // composer_dust.odin: one compare unless a deleted draft is coming apart
 	perf_frame_begin(events, event_count)
 	g_app.win_w = width
@@ -8098,10 +8083,7 @@ app_frame :: proc "c" (
 			comp_r = Rect{col_x, is_home ? (home_top_y + 54.0) : (sheet.y + sheet.h - comp_h - 18.0), col_w, comp_h}
 			lg = compute_launchpad_geom(&g_app, col_x, col_w, home_top_y, comp_r.y + comp_r.h)
 			if active_si >= 0 do col_x, col_w, home_top_y, comp_h, comp_r, lg = split_draft_home_layout(&g_app, active_si, hdr_h)
-			if is_home && active_si < 0 {
-				xm_sky(&dl, chat_sheet, comp_r, &th, dt) // christmas.odin
-				ny_sky(&dl, chat_sheet, comp_r, &th, dt) // new_year.odin
-			}
+			if is_home && active_si < 0 do xm_sky(&dl, chat_sheet, comp_r, &th, dt) // christmas.odin
 
 			page_th := skin_page_theme(&th) // skin_blades.odin
 			if active_is_browser || active_is_phone || active_is_note || active_is_diff || active_is_plugin || active_is_term do skin_draw_page(&dl, term_vp, &th)
@@ -8401,7 +8383,6 @@ app_frame :: proc "c" (
 			if !cgo_loose() { // christmas.odin
 				bare := canvas_live_is_small() || !is_home && active_live != nil && comp_r.y - (chat_vp.y + chat_vp.h) > 16
 				xm_composer(&dl, composer_geom(comp_r, g_app.size_tier, 0).box, COMPOSER_RADIUS, out_ime_rect != nil ? out_ime_rect[0] : 0, g_app.composer_field.len, xm_whose(&g_app), bare, blocked ? -1 : mx, my, &th, dt)
-				ny_composer(&dl, &g_app, composer_geom(comp_r, g_app.size_tier, 0).box, home_title_rect(&g_app, col_x, home_top_y, col_w), out_ime_rect != nil ? out_ime_rect^ : {}, g_app.composer_field.len, xm_whose(&g_app), bare, blocked ? -1 : mx, my, &th, dt) // new_year.odin
 			}
 			if sur_here do sur_box_hi(&dl, comp_r, composer_geom(comp_r, g_app.size_tier, 0).box, g_app.composer_field.len)
 			if comp_pane_vis {
@@ -8435,7 +8416,6 @@ app_frame :: proc "c" (
 				}
 				bc_right = update_note_toolbar_room(&g_app, bc_x, bc_right, hdr_cy, row_kind(a) == .Diff ? 400 : 160) // update_ready.odin
 				if row_kind(a) == .Diff do bc_right = diff_view_draw_header(&dl, &th, bc_right, sheet.y, hdr_h, mx, my, blocked) - 8.0
-				if row_kind(a) == .Chat && active_si < 0 && !canvas_live_is_small() do bc_right = ny_ball(&dl, &g_app, g_app.active_agent, sheet, hdr_h, bc_right, &th, dt) // new_year.odin
 				// The project leads the trail only when the sidebar, which names it, is hidden.
 				fam_q0 := dl.count
 				anim |= toolbar_pane_header(&dl, &g_app, BC_MAIN_SLOT, g_app.active_agent, bc_x, bc_right, sheet.y, hdr_h, true, !g_app.sidebar_open, &th, mx, my, blocked, dt) // toolbar.odin
@@ -8506,7 +8486,6 @@ app_frame :: proc "c" (
 	anim |= home_send_draw(&dl, &th, dt) // home_send.odin: the prompt carried into its conversation
 	anim |= sur_draw(&dl, &th, active_tid, width, height, sheet_drawn_rect(sheet, width, height), chat_vp, dt) // surprise.odin: or it goes another way
 	xm_air(&dl, &th, dt) // christmas.odin: the snow it takes along
-	ny_air(&dl, sheet, &th, dt) // new_year.odin: confetti, sparks
 
 	// The composer's popups, over everything else in the sheet (layers.odin).
 	if layers_composer_on(&g_app) {
@@ -9377,7 +9356,6 @@ app_frame :: proc "c" (
 	anim |= caret_anim
 	anim |= composer_dust_frame_end() // composer_dust.odin: nor does the dust of a deleted draft
 	anim |= xm_frame_end(is_home, dt) // christmas.odin: nor does snow
-	anim |= ny_frame_end() // new_year.odin: nor confetti
 	out_quad_count^ = dl.count
 	update_wave_frame_end(&g_app, out_quad_count, width, height) // update_wave.odin: the empty window, then the wave
 	spaces_fade_frame_end(&g_app, width, height) // spaces_pane.odin
@@ -10103,9 +10081,6 @@ main :: proc() {
 		when ODIN_OS == .Darwin {
 			if os.args[i] == "--render-christmas" && i + 1 < len(os.args) { // christmas_render.odin
 				os.exit(christmas_render_main(os.args[i + 1:]))
-			}
-			if os.args[i] == "--render-new-year" && i + 1 < len(os.args) { // new_year_render.odin
-				os.exit(new_year_render_main(os.args[i + 1:]))
 			}
 			if os.args[i] == "--render-voice-rim" && i + 1 < len(os.args) { // composer_voice_rim_render.odin
 				os.exit(voice_rim_render_main(os.args[i + 1:]))
