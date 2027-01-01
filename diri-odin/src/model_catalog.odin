@@ -1111,7 +1111,7 @@ model_sign_in :: proc(app: ^App_State, p: Agent_Provider) {
 	cmd := ""
 	#partial switch p {
 	case .Claude:
-		if a := accounts_find(&g_accounts_view.store, accounts_view_active(p)); a != nil && !a.builtin {
+		if a := models_claude_account(); a != nil && !a.builtin {
 			// A login Diri keeps: Settings > Accounts signs in to that one.
 			for app.beh.overlay_count > 0 do behavior_dismiss_top(&app.beh)
 			app.settings_tab = .Accounts

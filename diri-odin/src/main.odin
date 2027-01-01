@@ -4987,6 +4987,7 @@ app_frame :: proc "c" (
 	g_app.split_vis.corner_r = corner_r
 
 	model_cat := model_catalog_slice()
+	models_follow_chat(&g_app) // model_refresh.odin
 	cur_model := model_current(&g_app)
 	active_live := (!is_home) ? app_active_store_thread(&g_app) : nil
 	comp := thread_composer(&g_app, active_live, cur_model) // live_turns.odin
