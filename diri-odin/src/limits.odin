@@ -37,10 +37,12 @@ Provider_Limits :: struct {
 	windows:    [LIMIT_MAX_WINDOWS]Limit_Window,
 	count:      int,
 	checked_at: i64,
+	asked_at:   i64, // the last check of a Claude account began
 }
 
 Limits_State :: struct {
-	claude:          Provider_Limits,
+	claude:          Provider_Limits, // the agent's own login, no accounts set up
+	claude_of:       [ACC_ROWS_MAX]Account_Limits, // each account's (limits_claude)
 	codex:           Provider_Limits,
 	gemini:          Provider_Limits,
 	grok:            Provider_Limits,
@@ -49,7 +51,37 @@ Limits_State :: struct {
 	version:         u64,
 }
 
+Account_Limits :: struct {
+	id:     [64]u8,
+	id_len: int,
+	pl:     Provider_Limits,
+}
+
 g_limits: Limits_State
+
+// Claude's windows for one account. `add`: make room for one not seen before; else nil when there is none.
+limits_claude :: proc(id: string, add := false) -> ^Provider_Limits {
+	if len(id) == 0 do return &g_limits.claude
+	for &a in g_limits.claude_of {
+		if a.id_len > 0 && string(a.id[:a.id_len]) == id do return &a.pl
+		if a.id_len > 0 || !add do continue
+		a.id_len = copy(a.id[:], id)
+		return &a.pl
+	}
+	return nil
+}
+
+// The account the open space's chats use, and its windows.
+limits_claude_open :: proc() -> (pl: ^Provider_Limits, a: ^Account) {
+	@(static) none: Provider_Limits
+	a = space_account_view(.Claude, g_spaces.cur).use
+	pl = limits_claude(a != nil ? a.id : "")
+	if pl == nil {
+		none = {}
+		pl = &none
+	}
+	return
+}
 
 limit_window_key :: proc(w: ^Limit_Window) -> string {return string(w.key_buf[:w.key_len])}
 limit_window_label :: proc(w: ^Limit_Window) -> string {return string(w.label_buf[:w.label_len])}
@@ -836,13 +868,17 @@ daemon_broadcast_context :: proc(d: ^Daemon, th: ^Store_Thread, parts := false) 
 	daemon_broadcast_line(d, strings.to_string(sb))
 }
 
-daemon_broadcast_rate_limit_line :: proc(d: ^Daemon, provider: string, raw: string) {
+daemon_broadcast_rate_limit_line :: proc(d: ^Daemon, provider: string, raw: string, account := "") {
 	sb: strings.Builder
 	strings.builder_init(&sb, context.temp_allocator)
 	strings.write_string(&sb, "{\"ev\":\"rate_limit\",\"provider\":")
 	json_write_str(&sb, provider)
 	strings.write_string(&sb, ",\"line\":")
 	json_write_str(&sb, strings.trim_space(raw))
+	if len(account) > 0 {
+		strings.write_string(&sb, ",\"account\":")
+		json_write_str(&sb, account)
+	}
 	strings.write_byte(&sb, '}')
 	daemon_broadcast_line(d, strings.to_string(sb))
 }
@@ -884,7 +920,7 @@ grok_stream_usage :: proc(line: string) -> (used, window: i64, model: string, ok
 }
 
 // Called for every provider stdout line of a running job.
-daemon_usage_on_line :: proc(d: ^Daemon, th: ^Store_Thread, provider: Agent_Provider, line: string) {
+daemon_usage_on_line :: proc(d: ^Daemon, th: ^Store_Thread, provider: Agent_Provider, line: string, account := "") {
 	if provider == .Grok {
 		if used, win, mdl, ok := grok_stream_usage(line); ok {
 			changed := false
@@ -910,7 +946,7 @@ daemon_usage_on_line :: proc(d: ^Daemon, th: ^Store_Thread, provider: Agent_Prov
 	if provider != .Claude do return
 	info := claude_stream_usage(line, th.ctx_model)
 	if info.is_rate_limit {
-		daemon_broadcast_rate_limit_line(d, "claude", line)
+		daemon_broadcast_rate_limit_line(d, "claude", line, account)
 		return
 	}
 	changed := false
@@ -970,11 +1006,11 @@ daemon_usage_on_job_finish :: proc(d: ^Daemon, th: ^Store_Thread, provider: Agen
 }
 
 // Client side of `{"ev":"rate_limit"}`.
-limits_apply_broadcast :: proc(provider, line: string) -> bool {
+limits_apply_broadcast :: proc(provider, line: string, account := "") -> bool {
 	now := diri_now_unix()
 	switch provider {
 	case "claude":
-		if limits_apply_claude_rate_limit_line(&g_limits.claude, line, now) {
+		if pl := limits_claude(account, add = true); pl != nil && limits_apply_claude_rate_limit_line(pl, line, now) {
 			g_limits.version += 1
 			return true
 		}
@@ -1070,10 +1106,29 @@ limits_find_codex_bin :: proc() -> string {
 
 CLAUDE_USAGE_REQUEST_ID :: "diri-usage"
 
-limits_probe_claude :: proc(pl: ^Provider_Limits, now: i64) -> bool {
+
+limits_probe_claude :: proc(pl: ^Provider_Limits, now: i64) -> bool {return limits_probe_claude_as(pl, now, "")}
+
+// `id`: the account to ask about, "" = the agent's own login.
+limits_probe_claude_as :: proc(pl: ^Provider_Limits, now: i64, id: string) -> bool {
 	bin := cli_find_bin("claude", wait_shell = true)
 	if len(bin) == 0 do return false
 	env := lim_probe_env(lim_dir_of(bin))
+	if len(id) > 0 {
+		s: Accounts_Store
+		{
+			context.allocator = context.temp_allocator
+			accounts_load(&s, diri_ensure_data_dir()) // the app isn't told where an account's login is
+		}
+		a := accounts_find(&s, id)
+		if a == nil do return false
+		if !a.builtin {
+			own := make([dynamic]string, 0, len(env) + 1, context.temp_allocator)
+			for e in env do if !strings.has_prefix(e, "CLAUDE_SECURESTORAGE_CONFIG_DIR=") do append(&own, e)
+			append(&own, fmt.tprintf("CLAUDE_SECURESTORAGE_CONFIG_DIR=%s", accounts_slot_dir(&s, a)))
+			env = own[:]
+		}
+	}
 	cfg_dir, is_def, non_oauth := claude_refresh_config_dir_for_env(env)
 	rlock, _ := claude_refresh_lock_acquire_blocking(cfg_dir, is_def, non_oauth)
 	defer claude_refresh_lock_release(&rlock)
@@ -1131,7 +1186,13 @@ Limits_Probe :: struct {
 	to:  ^Provider_Limits,
 	got: Provider_Limits,
 	ok:  bool,
+	id:     [64]u8, // one of Claude's accounts
+	id_len: int,
 }
+
+// Claude's other accounts, when a list shows how much each has left.
+@(private = "file")
+g_lim_account_probes: [ACC_ROWS_MAX]Limits_Probe
 
 @(private = "file")
 g_lim_probes := [?]Limits_Probe{
@@ -1147,7 +1208,7 @@ lim_bg_work :: proc "c" (ctx: rawptr) {
 	defer free_all(context.temp_allocator)
 	p := (^Limits_Probe)(ctx)
 	p.got = {}
-	p.ok = p.ask(&p.got, diri_now_unix())
+	p.ok = p.id_len > 0 ? limits_probe_claude_as(&p.got, diri_now_unix(), string(p.id[:p.id_len])) : p.ask(&p.got, diri_now_unix())
 }
 
 @(private = "file")
@@ -1161,16 +1222,34 @@ lim_bg_done :: proc "c" (ctx: rawptr) {
 limits_probe_land :: proc(p: ^Limits_Probe) {
 	g_limits.fetches -= 1
 	if !p.ok do return
+	p.got.asked_at = p.to.asked_at
 	p.to^ = p.got
 	g_limits.version += 1
 }
 
 // Asks every provider in the background, at most once a minute and never while one is still answering.
-limits_request_refresh :: proc() {
+// Of Claude's accounts it asks about the open space's, or about all of them with `every_account`.
+limits_request_refresh :: proc(every_account := false) {
 	if g_limits.fetches > 0 do return
 	now := diri_now_unix()
-	if g_limits.last_fetch_unix > 0 && now - g_limits.last_fetch_unix < 60 do return
-	g_limits.fetches = len(g_lim_probes)
-	g_limits.last_fetch_unix = now
-	for &p in g_lim_probes do diri_os_dispatch_async_bg(lim_bg_work, lim_bg_done, &p)
+	recent := g_limits.last_fetch_unix > 0 && now - g_limits.last_fetch_unix < 60
+	_, open := limits_claude_open()
+	ask := make([dynamic]^Limits_Probe, 0, len(g_lim_probes) + ACC_ROWS_MAX, context.temp_allocator)
+	if !recent do for &p in g_lim_probes do if p.to != &g_limits.claude || open == nil do append(&ask, &p)
+	n := 0
+	for &a in g_accounts_view.store.accounts {
+		if a.provider != .Claude || !a.has_login || n >= len(g_lim_account_probes) || (!every_account && (open == nil || a.id != open.id)) do continue
+		to := limits_claude(a.id, add = true)
+		if to == nil || now - to.asked_at < 60 do continue
+		to.asked_at = now
+		p := &g_lim_account_probes[n]
+		n += 1
+		p.to = to
+		p.id_len = copy(p.id[:], a.id)
+		append(&ask, p)
+	}
+	if len(ask) == 0 do return
+	g_limits.fetches = len(ask)
+	if !recent do g_limits.last_fetch_unix = now
+	for p in ask do diri_os_dispatch_async_bg(lim_bg_work, lim_bg_done, p)
 }

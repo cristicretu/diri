@@ -87,10 +87,10 @@ test_accounts_claude_store_with_fake_home :: proc(t: ^testing.T) {
 	// The default login adds nothing to argv; a stored account points Claude at its store.
 	argv := make([dynamic]cstring, 0, 4, context.temp_allocator)
 	append(&argv, cstring("claude"), cstring("-p"), nil)
-	testing.expect_value(t, accounts_apply_argv(&s, .Claude, &argv), "claude-default")
+	testing.expect_value(t, accounts_apply_argv(&s, .Claude, &argv, ""), "claude-default")
 	testing.expect_value(t, len(argv), 3)
 	testing.expect(t, accounts_activate(&s, acc))
-	testing.expect_value(t, accounts_apply_argv(&s, .Claude, &argv), id)
+	testing.expect_value(t, accounts_apply_argv(&s, .Claude, &argv, ""), id)
 	testing.expect_value(t, string(argv[0]), "/usr/bin/env")
 	testing.expect_value(t, string(argv[1]), fmt.tprintf("CLAUDE_SECURESTORAGE_CONFIG_DIR=%s", slot))
 	testing.expect_value(t, string(argv[2]), "claude")

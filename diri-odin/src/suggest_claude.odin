@@ -72,7 +72,7 @@ suggest_claude_prompt :: proc(th: ^Store_Thread, allocator := context.temp_alloc
 
 // Only words come back, so nothing of a coding session is loaded: no tools, MCP servers, hooks,
 // skills or CLAUDE.md. Nothing reads this prompt twice, so it isn't written to the cache, which costs more.
-suggest_claude_argv :: proc() -> [dynamic]cstring {
+suggest_claude_argv :: proc(space: string) -> [dynamic]cstring {
 	argv := make([dynamic]cstring, 0, 32, context.temp_allocator)
 	append(&argv,
 		cstring("claude"), cstring("-p"),
@@ -84,7 +84,7 @@ suggest_claude_argv :: proc() -> [dynamic]cstring {
 		cstring("--output-format"), cstring("text"), nil,
 	)
 	ask_apply_bin_override(.Claude, argv)
-	_ = accounts_apply_argv(&g_accounts, .Claude, &argv) // the account the chat is on
+	_ = accounts_apply_argv(&g_accounts, .Claude, &argv, space) // the account the chat is on
 	if !ODIN_TEST && len(g_ask_agent_bin_override[.Claude]) == 0 && !agent_defaults_apply_argv(.Claude, &argv, context.temp_allocator) {
 		_ = cli_resolve_local_argv(&argv, "claude", context.temp_allocator)
 	}
@@ -106,7 +106,7 @@ suggest_claude_start :: proc(d: ^Daemon, job: ^Daemon_Job) {
 	if len(prompt) == 0 do return
 	suggest_claude_cancel(d, th.id)
 	agent_defaults_reload()
-	argv := suggest_claude_argv()
+	argv := suggest_claude_argv(daemon_thread_space(d, th))
 	cwd_str := diri_ensure_data_dir()
 	rlock, cfg_dir, is_def, acc_key, wait := claude_refresh_gate_try_start(d, argv[:])
 	if wait {

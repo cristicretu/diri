@@ -92,7 +92,7 @@ test_diri1_accounts_import_references_stores_and_runs_once :: proc(t: ^testing.T
 		// Launches point Claude at 1.0's store path: the same Keychain item, nothing copied.
 		argv := make([dynamic]cstring, context.temp_allocator)
 		append(&argv, "claude")
-		_ = accounts_apply_argv(&s, .Claude, &argv)
+		_ = accounts_apply_argv(&s, .Claude, &argv, "")
 		testing.expect_value(t, string(argv[1]), fmt.tprintf("CLAUDE_SECURESTORAGE_CONFIG_DIR=%s", work.store))
 	}
 	base := d1t_acc(&s, "claude-base")

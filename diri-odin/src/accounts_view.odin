@@ -156,15 +156,16 @@ atr :: proc(loc: Locale, id: Acc_Str) -> string {
 
 // Live plan windows of the login in use, from the limits the app already reads (limits.odin).
 @(private = "file")
-acc_live_windows :: proc(p: Agent_Provider, now: i64) -> string {
+acc_live_windows :: proc(a: ^Account, now: i64) -> string {
 	pl: ^Provider_Limits
-	#partial switch p {
-	case .Claude: pl = &g_limits.claude
+	#partial switch a.provider {
+	case .Claude: pl = limits_claude(a.id)
 	case .Codex:  pl = &g_limits.codex
 	case .Gemini: pl = &g_limits.gemini
 	case .Grok:   pl = &g_limits.grok
 	case:         return ""
 	}
+	if pl == nil do return ""
 	parts := make([dynamic]string, 0, 3, context.temp_allocator)
 	for i in 0 ..< pl.count {
 		w := &pl.windows[i]
@@ -182,10 +183,11 @@ accounts_row_status :: proc(loc: Locale, s: ^Accounts_Store, a: ^Account, active
 	if a.limited_until > now {
 		buf := make([]u8, 32, context.temp_allocator)
 		append(&parts, fmt.tprintf(atr(loc, .Limited_Until), limit_format_time(buf, a.limited_until, now)))
-	} else if active {
-		append(&parts, atr(loc, .In_Use))
-		if w := acc_live_windows(a.provider, now); len(w) > 0 do append(&parts, w)
+	} else {
+		if active do append(&parts, atr(loc, .In_Use))
+		if active || a.provider == .Claude do if w := acc_live_windows(a, now); len(w) > 0 do append(&parts, w)
 	}
+	if of := spaces_of_account(s, a.id); len(of) > 0 do append(&parts, fmt.tprintf(atr(loc, .On_Hosts), of))
 	if hosts := accounts_hosts_for_account(s, a.id); len(hosts) > 0 {
 		append(&parts, fmt.tprintf(atr(loc, .On_Hosts), strings.join(hosts, ", ", context.temp_allocator)))
 	}
@@ -306,6 +308,7 @@ accounts_page_refresh :: proc(app: ^App_State) {
 	since := time.duration_seconds(time.tick_diff(g_accp.asked_at, now))
 	if reopened || (waiting && since >= 3.0) {
 		accounts_client_refresh(&app.client)
+		if reopened do limits_request_refresh(every_account = true)
 		g_accp.asked_at = now
 		since = 0
 	}

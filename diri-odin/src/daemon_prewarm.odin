@@ -53,10 +53,16 @@ prewarm_provider_supported :: proc(p: Agent_Provider) -> bool {
 	return p == .Claude || p == .Gemini || p == .Codex
 }
 
-prewarm_active_account :: proc(p: Agent_Provider) -> string {
-	a := accounts_find(&g_accounts, g_accounts.active[p])
+prewarm_account :: proc(p: Agent_Provider, space: string) -> string {
+	a := accounts_for_space(&g_accounts, p, space, diri_now_unix()).use
 	if a == nil do return ""
 	return a.id
+}
+
+// The app's side of the same question.
+prewarm_view_account :: proc(p: Agent_Provider, group_idx: int) -> string {
+	a := chat_account_view(p, group_idx).use
+	return a != nil ? a.id : ""
 }
 
 prewarm_clear :: proc(d: ^Daemon) {
@@ -175,7 +181,8 @@ daemon_handle_prewarm :: proc(d: ^Daemon, obj: json.Object) {
 	th_ref := existing_th != nil ? existing_th : &tmp_th
 	perm := perm_mode_resolved(perm_mode_for_thread(&d.state, th_ref))
 	suggest := launch_spec.provider == .Gemini ? prompt_suggestion_enabled(d, th_ref, .Gemini) : false
-	acct := prewarm_active_account(launch_spec.provider)
+	space := existing_th != nil ? daemon_thread_space(d, existing_th) : space_id_of_group(&g_accounts, d, group_idx)
+	acct := prewarm_account(launch_spec.provider, space)
 	now := diri_now_unix()
 
 	// Already warm for this exact draft/thread and still alive: refresh TTL.
@@ -224,7 +231,7 @@ daemon_handle_prewarm :: proc(d: ^Daemon, obj: json.Object) {
 		cl.auto_compact = auto_compact
 		argv = build_provider_argv(launch_spec, "", "", context.temp_allocator, nil, extra[:], true, perm, false, cl)
 		ask_apply_bin_override(.Claude, argv)
-		acct = accounts_apply_argv(&g_accounts, .Claude, &argv)
+		acct = accounts_apply_argv(&g_accounts, .Claude, &argv, space)
 		if len(g_ask_agent_bin_override[.Claude]) == 0 {
 			if !agent_defaults_apply_argv(.Claude, &argv, context.temp_allocator) {
 				_ = cli_resolve_local_argv(&argv, "claude", context.temp_allocator)
@@ -244,7 +251,7 @@ daemon_handle_prewarm :: proc(d: ^Daemon, obj: json.Object) {
 		agent_extra_args_append(&user_extra, .Gemini, thread_extra_args, context.temp_allocator)
 		argv = gemini_acp_argv(nil, perm, user_extra[:])
 		ask_apply_bin_override(.Gemini, argv)
-		acct = accounts_apply_argv(&g_accounts, .Gemini, &argv)
+		acct = accounts_apply_argv(&g_accounts, .Gemini, &argv, space)
 		agy_turn_prepare(&argv, inj.env_vars[:]) // agy_mcp.odin
 		if len(g_ask_agent_bin_override[.Gemini]) == 0 {
 			if !agent_defaults_apply_argv(.Gemini, &argv, context.temp_allocator) {
@@ -271,7 +278,7 @@ daemon_handle_prewarm :: proc(d: ^Daemon, obj: json.Object) {
 		agent_extra_args_append(&extra, .Codex, thread_extra_args, context.temp_allocator)
 		argv = codex_server_argv(extra[:], perm)
 		ask_apply_bin_override(.Codex, argv)
-		acct = accounts_apply_argv(&g_accounts, .Codex, &argv)
+		acct = accounts_apply_argv(&g_accounts, .Codex, &argv, space)
 		mcpx_argv_env(&argv, inj.env_vars[:]) // mcpx_inject.odin: the token for shared MCP servers
 		if len(g_ask_agent_bin_override[.Codex]) == 0 {
 			if !agent_defaults_apply_argv(.Codex, &argv, context.temp_allocator) {
@@ -474,7 +481,7 @@ home_prewarm_tick :: proc(app: ^App_State, on_home: bool, can_prewarm_active := 
 		}
 		eff := effort_for_spec(spec)
 		perm := g_perm_ui.draft
-		acct := accounts_view_active(spec.provider)
+		acct := prewarm_view_account(spec.provider, gidx)
 		cwd_h := hash.fnv64a(transmute([]u8)cwd)
 		key: string
 		if spec.provider == .Gemini {
@@ -513,7 +520,7 @@ home_prewarm_tick :: proc(app: ^App_State, on_home: bool, can_prewarm_active := 
 	cwd := chat_send_cwd(live, base_cwd)
 	eff := chat_effort(live, spec)
 	perm := live.perm_mode
-	acct := accounts_view_active(spec.provider)
+	acct := prewarm_view_account(spec.provider, gidx)
 	cwd_h := hash.fnv64a(transmute([]u8)cwd)
 	key: string
 	if spec.provider == .Gemini {

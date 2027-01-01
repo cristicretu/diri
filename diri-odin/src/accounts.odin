@@ -48,6 +48,7 @@ Accounts_Store :: struct {
 	accounts:     [dynamic]Account,
 	active:       [Agent_Provider]string,
 	host_assigns: [dynamic]Host_Account_Assign,
+	space_assigns: [dynamic]Space_Account, // space_accounts.odin
 	rotate:       bool,
 	loaded:       bool,
 	next_seq:     int,
@@ -385,6 +386,7 @@ accounts_write_json :: proc(sb: ^strings.Builder, s: ^Accounts_Store, for_client
 		}
 		strings.write_byte(sb, '}')
 	}
+	space_accounts_write(sb, s)
 	if !for_clients && len(s.diri1_done) > 0 {
 		strings.write_string(sb, ",\"diri1_done\":[")
 		for d, i in s.diri1_done {
@@ -408,6 +410,8 @@ accounts_clear :: proc(s: ^Accounts_Store) {
 		delete(ha.account)
 	}
 	clear(&s.host_assigns)
+	for x in s.space_assigns do space_account_free(x)
+	clear(&s.space_assigns)
 	for p in Agent_Provider {
 		delete(s.active[p])
 		s.active[p] = ""
@@ -451,6 +455,7 @@ accounts_parse_obj :: proc(s: ^Accounts_Store, root: json.Object) {
 			for item in arr do if str, is_s := item.(json.String); is_s do append(&s.diri1_done, strings.clone(string(str)))
 		}
 	}
+	space_accounts_parse(s, root)
 	if hv, ok := root["host_accounts"]; ok {
 		if ho, is_o := hv.(json.Object); is_o {
 			for hname, pmap in ho {
@@ -637,6 +642,7 @@ accounts_remove :: proc(s: ^Accounts_Store, id: string) -> bool {
 		delete(a.id); delete(a.name); delete(a.ident); delete(a.store); delete(a.diri1_id)
 		ordered_remove(&s.accounts, i)
 		accounts_host_clear_account(s, id)
+		accounts_space_forget(s, id)
 		if was_active {
 			replace_str(&s.active[p], "")
 			for &b in s.accounts {
@@ -793,23 +799,25 @@ accounts_hosts_for_account :: proc(s: ^Accounts_Store, id: string, allocator := 
 }
 
 // The next account of `p` after `after` (in list order, wrapping) that has a login and no limit.
-accounts_next_free :: proc(s: ^Accounts_Store, p: Agent_Provider, after: string, now: i64) -> ^Account {
+// `unasked`: nobody pressed a button for it, so a space's own account stays that space's.
+accounts_next_free :: proc(s: ^Accounts_Store, p: Agent_Provider, after: string, now: i64, unasked := false) -> ^Account {
 	n := len(s.accounts)
 	start := 0
 	for &a, i in s.accounts do if a.id == after do start = i + 1
 	for k in 0 ..< n {
 		a := &s.accounts[(start + k) % n]
 		if a.provider != p || a.id == after || !a.has_login do continue
-		if a.limited_until > now do continue
+		if a.limited_until > now || (unasked && space_account_taken(s, a.id)) do continue
 		return a
 	}
 	return nil
 }
 
 // Which account a new turn of `p` uses; for Claude, points the CLI at that account's store.
+// `space` is the chat's (daemon_thread_space), "" = in none.
 // Returns the account id ("" = the agent's own login, no accounts set up).
-accounts_apply_argv :: proc(s: ^Accounts_Store, p: Agent_Provider, argv: ^[dynamic]cstring) -> string {
-	a := accounts_find(s, s.active[p])
+accounts_apply_argv :: proc(s: ^Accounts_Store, p: Agent_Provider, argv: ^[dynamic]cstring, space: string) -> string {
+	a := accounts_for_space(s, p, space, diri_now_unix()).use
 	if a == nil do return ""
 	if p == .Claude && !a.builtin {
 		env := fmt.tprintf("CLAUDE_SECURESTORAGE_CONFIG_DIR=%s", accounts_slot_dir(s, a))
@@ -819,19 +827,24 @@ accounts_apply_argv :: proc(s: ^Accounts_Store, p: Agent_Provider, argv: ^[dynam
 }
 
 // A turn on `account` hit its limit (reset 0 = unknown). Records it, and with rotation on picks the
-// account the session continues on. Returns that account's name.
-accounts_on_limit :: proc(s: ^Accounts_Store, p: Agent_Provider, account: string, reset, now: i64) -> (name: string, ok: bool) {
+// account the session continues on. In a space with an account of its own that is the space's backup,
+// and nothing else moves. Returns that account's name.
+accounts_on_limit :: proc(s: ^Accounts_Store, p: Agent_Provider, account: string, reset, now: i64, space := "") -> (name: string, ok: bool) {
 	if !s.loaded || p == .Acp || len(account) == 0 do return
 	a := accounts_find(s, account)
 	if a == nil do return
 	a.limited_until = reset > now ? reset : now + LIMIT_UNKNOWN_RETRY
 	defer _ = accounts_save(s)
+	if r := accounts_for_space(s, p, space, now); r.set {
+		if r.use.id == account || !r.use.has_login || r.use.limited_until > now do return
+		return r.use.name, true
+	}
 	if !s.rotate do return
 	// Another session already moved this agent to a free account: follow it.
 	if cur := accounts_find(s, s.active[p]); cur != nil && cur.id != account && cur.has_login && cur.limited_until <= now {
 		return cur.name, true
 	}
-	next := accounts_next_free(s, p, account, now)
+	next := accounts_next_free(s, p, account, now, unasked = true)
 	if next == nil || !accounts_activate(s, next) do return
 	return next.name, true
 }
@@ -857,8 +870,8 @@ accounts_daemon_broadcast :: proc(d: ^Daemon) {
 	daemon_broadcast_line(d, accounts_build_event(&g_accounts))
 }
 
-accounts_daemon_on_limit :: proc(d: ^Daemon, p: Agent_Provider, account: string, reset, now: i64) -> (string, bool) {
-	name, ok := accounts_on_limit(&g_accounts, p, account, reset, now)
+accounts_daemon_on_limit :: proc(d: ^Daemon, p: Agent_Provider, account: string, reset, now: i64, space: string) -> (string, bool) {
+	name, ok := accounts_on_limit(&g_accounts, p, account, reset, now, space)
 	if ok && d.prewarm.active && d.prewarm.provider == p do prewarm_clear(d)
 	if len(account) > 0 do accounts_daemon_broadcast(d)
 	return name, ok
@@ -930,6 +943,9 @@ accounts_daemon_handle_op :: proc(d: ^Daemon, client_fd: i32, op: string, obj: j
 		}
 		accounts_daemon_broadcast(d)
 		return true
+	case "accounts_space_set":
+		accounts_space_handle_op(d, obj)
+		return true
 	case "accounts_host_set":
 		host := strings.trim_space(json_obj_str(obj, "host", ""))
 		p, pok := acc_provider_from(json_obj_str(obj, "agent", ""))
@@ -974,11 +990,11 @@ accounts_view_active :: proc(p: Agent_Provider) -> string {
 	return g_accounts_view.store.active[p]
 }
 
-// The account a paused session of `p` could switch to now, if any.
-accounts_view_next_free :: proc(p: Agent_Provider) -> ^Account {
+// The account a paused session of `p` in space `k` could switch to now, if any.
+accounts_view_next_free :: proc(p: Agent_Provider, k: int) -> ^Account {
 	s := &g_accounts_view.store
 	if accounts_count(s, p) < 2 do return nil
-	return accounts_next_free(s, p, s.active[p], diri_now_unix())
+	return space_account_offer(s, p, spaces_on() ? space_id_str(k) : "", diri_now_unix())
 }
 
 @(private = "file")

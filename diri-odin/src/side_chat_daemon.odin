@@ -174,7 +174,7 @@ side_ask_own :: proc(d: ^Daemon, a: ^Side_Ask) -> bool {
 	cl.resume_at, cl.drop_turn = undo_at, undo_drop
 	argv := build_provider_argv(spec, sid, "", context.temp_allocator, nil, extra[:], true, perm, th.code_mode, cl)
 	ask_apply_bin_override(.Claude, argv)
-	_ = accounts_apply_argv(&g_accounts, .Claude, &argv)
+	_ = accounts_apply_argv(&g_accounts, .Claude, &argv, daemon_thread_space(d, th))
 	if len(g_ask_agent_bin_override[.Claude]) == 0 && !agent_defaults_apply_argv(.Claude, &argv, context.temp_allocator) {
 		_ = cli_resolve_local_argv(&argv, "claude", context.temp_allocator)
 	}
@@ -235,7 +235,7 @@ side_ask_other :: proc(d: ^Daemon, a: ^Side_Ask, th: ^Store_Thread, question: st
 	if spec.provider == .Codex do append(&extra, "--ephemeral") // not among Codex's own sessions
 	argv := build_provider_argv(spec, "", side_other_prompt(th, question, history), context.temp_allocator, nil, extra[:], perm = .Plan)
 	ask_apply_bin_override(spec.provider, argv)
-	_ = accounts_apply_argv(&g_accounts, spec.provider, &argv)
+	_ = accounts_apply_argv(&g_accounts, spec.provider, &argv, daemon_thread_space(d, th))
 	if len(g_ask_agent_bin_override[spec.provider]) == 0 && !agent_defaults_apply_argv(spec.provider, &argv, context.temp_allocator) {
 		#partial switch spec.provider {
 		case .Codex:  _ = cli_resolve_local_argv(&argv, "codex", context.temp_allocator)

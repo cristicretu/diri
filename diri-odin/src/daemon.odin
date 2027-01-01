@@ -254,8 +254,6 @@ daemon_spawn_title_job :: proc(d: ^Daemon, thread_id: string, prompt: string) {
 	// Fast lightweight Haiku call (non-persisted, ~1s, zero impact on user turn!)
 	argv := make([dynamic]cstring, 0, 22, context.temp_allocator)
 	append(&argv,
-		cstring("/usr/bin/env"),
-		cstring("CLAUDE_CODE_DISABLE_CLAUDE_MDS=1"), // CLAUDE.md says nothing about titles
 		cstring("claude"),
 		cstring("-p"),
 		cstring("--model"), cstring("haiku"),
@@ -272,6 +270,9 @@ daemon_spawn_title_job :: proc(d: ^Daemon, thread_id: string, prompt: string) {
 		strings.clone_to_cstring(title_prompt, context.temp_allocator),
 		nil,
 	)
+	if i := store_find_thread(&d.state, thread_id); i >= 0 do _ = accounts_apply_argv(&g_accounts, .Claude, &argv, daemon_thread_space(d, &d.state.threads[i])) // the account the chat is on
+	if string(argv[0]) != "/usr/bin/env" do inject_at(&argv, 0, cstring("/usr/bin/env"))
+	inject_at(&argv, 1, cstring("CLAUDE_CODE_DISABLE_CLAUDE_MDS=1")) // CLAUDE.md says nothing about titles
 	has_claude := cli_resolve_local_argv(&argv, "claude", context.temp_allocator)
 	title_cwd := diri_ensure_data_dir()
 	rlock: Claude_Refresh_Lock
@@ -993,7 +994,7 @@ daemon_launch_thread_turn :: proc(
 			pw_eligible = true
 		}
 		if pw_eligible {
-			pw_acct_want := prewarm_active_account(launch_spec.provider)
+			pw_acct_want := prewarm_account(launch_spec.provider, daemon_thread_space(d, th))
 			if pw_pid, pw_in, pw_out, pw_err, pw_acct, pw_buf, pw_lock, pw_ok := prewarm_take(
 				d, launch_spec.provider, th.id, launch_spec, perm, cwd, pw_extra,
 				pw_acct_want, th.parent_id, auto_compact, pw_suggest,
@@ -1103,7 +1104,7 @@ daemon_launch_thread_turn :: proc(
 	if launch_spec.provider == .Grok do argv = grok_acp_argv(perm_mode_for_thread(&d.state, th), user_extra[:])
 	if launch_spec.provider == .Codex do argv = codex_server_argv(extra[:], perm_mode_for_thread(&d.state, th))
 	ask_apply_bin_override(launch_spec.provider, argv)
-	acct := accounts_apply_argv(&g_accounts, launch_spec.provider, &argv) // accounts.odin
+	acct := accounts_apply_argv(&g_accounts, launch_spec.provider, &argv, daemon_thread_space(d, th)) // accounts.odin
 	if launch_spec.provider == .Codex do mcpx_argv_env(&argv, inj.env_vars[:]) // mcpx_inject.odin: the token for shared MCP servers
 	if launch_spec.provider == .Gemini do agy_turn_prepare(&argv, inj.env_vars[:]) // agy_mcp.odin
 	custom_bin := false
@@ -1223,7 +1224,7 @@ daemon_launch_remote_turn :: proc(d: ^Daemon, th: ^Store_Thread, spec: Model_Spe
 		argv = remote_chat_argv(build_provider_argv(launch_spec, sid, prompt, context.temp_allocator, nil, remote_extra[:], stdin_prompt, perm_mode_resolved(perm_eff), th.code_mode, cl)[:])
 	}
 	rsid := remote_new_sid()
-	fd, ok := remote_chat_start(th.host, rsid, provider_name(launch_spec.provider), th.title, argv, th.remote_cwd, th.origin, stdin_prompt, launch_spec.provider)
+	fd, ok := remote_chat_start(th.host, rsid, provider_name(launch_spec.provider), th.title, argv, th.remote_cwd, th.origin, stdin_prompt, launch_spec.provider, daemon_thread_space(d, th))
 	if !ok {
 		delete(rsid)
 		th.running = false
@@ -2549,7 +2550,7 @@ daemon_process_job_line :: proc(d: ^Daemon, job: ^Daemon_Job, raw_line: string) 
 		if ev.new_block || len(ev.claude_uuid) > 0 || (ev.is_done && len(ev.error_text) == 0) do claude_resume_clear(th)
 	}
 	if ev.tool_acts do msg.undo_tool_started = true
-	daemon_usage_on_line(d, th, job.provider, line)
+	daemon_usage_on_line(d, th, job.provider, line, limit_job_account(&job.limit))
 	if job.provider == .Claude do claude_compaction_line(d, th, job.msg_idx, line) // compaction.odin
 	if ev.duration_ms > 0 {
 		job.duration_ms = ev.duration_ms

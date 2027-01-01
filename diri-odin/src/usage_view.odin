@@ -486,8 +486,9 @@ draw_usage_settings_page :: proc(
 	lim_cols: [4]Lim_Col
 	lim_col_n := 0
 	max_lim_rows := 0
+	claude_lim, _ := limits_claude_open()
 	lim_provs := [4]struct { pl: ^Provider_Limits, prov: Usage_Provider }{
-		{&g_limits.claude, .Claude},
+		{claude_lim, .Claude},
 		{&g_limits.codex, .Codex},
 		{&g_limits.gemini, .Gemini},
 		{&g_limits.grok, .Grok},

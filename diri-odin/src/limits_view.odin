@@ -19,7 +19,9 @@ USAGE_POP_FOOTER_H :: 3 * USAGE_POP_GAP + 1.0 + 28.0
 @(private = "file")
 limits_section_provider :: proc(i: int) -> (^Provider_Limits, Usage_Provider) {
 	switch i {
-	case 0: return &g_limits.claude, .Claude
+	case 0:
+		pl, _ := limits_claude_open()
+		return pl, .Claude
 	case 1: return &g_limits.codex, .Codex
 	case 2: return &g_limits.gemini, .Gemini
 	case:   return &g_limits.grok, .Grok
@@ -53,6 +55,11 @@ draw_usage_limits_section :: proc(dl: ^Draw_List, popup: Rect, y: f32, th: ^Them
 			draw_agent_logo(dl, lid, hr.x + 6.0, hr.y + 12.0, 12.0, usage_provider_chart_color(prov, th))
 		}
 		draw_text_ellipsized(dl, usage_provider_name(prov), hr.x + USAGE_POP_TEXT_X, hr, 140.0, 12.0, th.text, .Regular)
+		if _, a := limits_claude_open(); prov == .Claude && a != nil && accounts_count(&g_accounts_view.store, .Claude) > 1 { // whose
+			nx := hr.x + USAGE_POP_TEXT_X + measure_text(usage_provider_name(prov), 12.0, .Regular) + 12
+			nw := min(measure_text(a.name, 11.0, .Regular) + 2, hr.x + hr.w - nx)
+			draw_text_ellipsized(dl, a.name, hr.x + hr.w - nw, hr, nw, 11.0, th.text_muted, .Regular)
+		}
 		ry += LIMITS_PROVIDER_ROW_H
 		for wi in 0 ..< pl.count {
 			w := &pl.windows[wi]

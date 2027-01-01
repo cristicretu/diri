@@ -276,7 +276,7 @@ resolve_grok_creds :: proc(s: ^Accounts_Store, acc: ^Account, home: string) -> (
 }
 
 // Resolves which local credential (if any) should be provisioned on `host` for `p`.
-remote_auth_resolve :: proc(s: ^Accounts_Store, host: string, p: Agent_Provider) -> Remote_Auth_Payload {
+remote_auth_resolve :: proc(s: ^Accounts_Store, host: string, p: Agent_Provider, space := "") -> Remote_Auth_Payload {
 	if p == .Acp || len(host) == 0 do return Remote_Auth_Payload{mode = .None, provider = p}
 	assigned := s != nil ? accounts_host_get(s, host, p) : ""
 	if assigned == HOST_ACCOUNT_OWN {
@@ -287,7 +287,7 @@ remote_auth_resolve :: proc(s: ^Accounts_Store, host: string, p: Agent_Provider)
 		if len(assigned) > 0 {
 			acc = accounts_find(s, assigned)
 		} else {
-			acc = accounts_find(s, s.active[p])
+			acc = accounts_for_space(s, p, space, diri_now_unix()).use
 		}
 	}
 	home := s != nil ? accounts_home(s) : os.get_env("HOME", context.temp_allocator)
@@ -317,9 +317,9 @@ remote_auth_resolve :: proc(s: ^Accounts_Store, host: string, p: Agent_Provider)
 
 // Queues a Sync_Auth frame on `cn` before a Spawn if the resolved credentials changed since the
 // last sync on this connection, and appends any needed Spawn env override (Claude slot).
-remote_auth_prepare_conn :: proc(cn: ^Remote_Conn, s: ^Accounts_Store, host: string, p: Agent_Provider, env: ^[dynamic]string) {
+remote_auth_prepare_conn :: proc(cn: ^Remote_Conn, s: ^Accounts_Store, host: string, p: Agent_Provider, env: ^[dynamic]string, space := "") {
 	if cn == nil || p == .Acp || len(host) == 0 do return
-	res := remote_auth_resolve(s, host, p)
+	res := remote_auth_resolve(s, host, p, space)
 	if res.mode != .Synced do return
 	defer mem.zero_slice(res.data)
 	if len(res.env_kv) > 0 && env != nil {

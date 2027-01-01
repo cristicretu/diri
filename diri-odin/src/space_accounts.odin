@@ -1,0 +1,369 @@
+package diri
+
+import "base:runtime"
+import "core:encoding/json"
+import "core:fmt"
+import "core:os"
+import "core:strings"
+
+// ── A login per space ────────────────────────────────────────────────────────
+// A space (spaces.odin) can name the Claude account its chats use, so work and personal chats run side by
+// side on their own logins. One that names none uses the account in use for everything, as without spaces.
+//
+// When that account reaches its limit the space's chats wait for the reset, or go on with one other
+// account the person chose for it ("backup"). That lasts until the reset: every turn asks again which
+// account to use, so the first one after it is back on the space's own. Nothing else moves, unlike
+// "Switch accounts when one runs out" (accounts.odin), which switches every chat and stays there.
+// `backup_until` > 0 is a backup for this one limit, from "Switch to …" under a paused chat.
+//
+// Claude only: its login is an environment variable per process (accounts_apply_argv). Codex, Gemini and
+// Grok Build each read one file, so all of their chats share a login.
+//
+// accounts.json: "space_accounts":{"07d2e41b":{"claude":{"use":"claude-4","backup":"claude-3"}}}
+// The daemon owns it. Which space a project is in it reads from spaces.json, which the app writes.
+
+Space_Account :: struct {
+	space:        string, // its id in spaces.json
+	provider:     Agent_Provider,
+	use:          string, // account ids
+	backup:       string, // "" = wait for the reset
+	backup_until: i64,    // > 0: the backup is for the limit that ends then
+}
+
+// Which account a chat's next turn uses.
+Account_Use :: struct {
+	use:   ^Account, // nil = the agent's own login, no accounts set up
+	own:   ^Account, // the one it would use with no limit; the same as `use` unless borrowing
+	until: i64,      // borrowing: when `own` is back
+	set:   bool,     // the space names an account
+}
+
+space_account_find :: proc(s: ^Accounts_Store, p: Agent_Provider, space: string) -> ^Space_Account {
+	if len(space) == 0 do return nil
+	for &x in s.space_assigns do if x.provider == p && x.space == space do return &x
+	return nil
+}
+
+@(private = "file")
+spa_backup :: proc(s: ^Accounts_Store, x: ^Space_Account, now: i64) -> ^Account {
+	if x.backup_until > 0 && now >= x.backup_until do return nil
+	b := accounts_find(s, x.backup)
+	return b != nil && b.has_login ? b : nil
+}
+
+accounts_for_space :: proc(s: ^Accounts_Store, p: Agent_Provider, space: string, now: i64) -> (r: Account_Use) {
+	x := space_account_find(s, p, space)
+	if x != nil do r.own = accounts_find(s, x.use)
+	if r.own == nil {
+		r.own = accounts_find(s, s.active[p])
+		r.use = r.own
+		return
+	}
+	r.set, r.use = true, r.own
+	if r.own.limited_until <= now do return
+	if b := spa_backup(s, x, now); b != nil && b.limited_until <= now do r.use, r.until = b, r.own.limited_until
+	return
+}
+
+// Another space's own account: never picked for a chat that isn't in that space without being asked.
+space_account_taken :: proc(s: ^Accounts_Store, id: string) -> bool {
+	for &x in s.space_assigns do if x.use == id do return true
+	return false
+}
+
+// With both out of room: when the first of them is back. 0 = there is no backup to wait for.
+space_account_next_reset :: proc(s: ^Accounts_Store, p: Agent_Provider, space: string, now: i64) -> i64 {
+	x := space_account_find(s, p, space)
+	if x == nil do return 0
+	own, b := accounts_find(s, x.use), spa_backup(s, x, now)
+	if own == nil || b == nil || own.limited_until <= now || b.limited_until <= now do return 0
+	return min(own.limited_until, b.limited_until)
+}
+
+// What the button under a paused chat offers: the space's backup if it has one, else the next with room.
+space_account_offer :: proc(s: ^Accounts_Store, p: Agent_Provider, space: string, now: i64) -> ^Account {
+	r := accounts_for_space(s, p, space, now)
+	if !r.set do return accounts_next_free(s, p, s.active[p], now)
+	if r.until > 0 do return r.use
+	if b := accounts_find(s, space_account_find(s, p, space).backup); b != nil && b.has_login && b.limited_until <= now do return b
+	return accounts_next_free(s, p, r.own.id, now)
+}
+
+space_account_free :: proc(x: Space_Account) {
+	delete(x.space)
+	delete(x.use)
+	delete(x.backup)
+}
+
+// `use` "" = none of its own.
+accounts_space_set :: proc(s: ^Accounts_Store, space: string, p: Agent_Provider, use, backup: string, backup_until: i64 = 0) -> bool {
+	if p != .Claude || len(space) == 0 || len(space) > 64 do return false
+	if len(use) > 0 {
+		a := accounts_find(s, use)
+		if a == nil || a.provider != p do return false
+	}
+	backup := backup
+	if b := accounts_find(s, backup); b == nil || b.provider != p || backup == use do backup = ""
+	for &x, i in s.space_assigns {
+		if x.provider != p || x.space != space do continue
+		if len(use) == 0 {
+			space_account_free(x)
+			ordered_remove(&s.space_assigns, i)
+		} else {
+			if x.use != use do replace_str(&x.use, use)
+			if x.backup != backup do replace_str(&x.backup, backup)
+			x.backup_until = len(backup) > 0 ? backup_until : 0
+		}
+		_ = accounts_save(s)
+		return true
+	}
+	if len(use) == 0 do return true
+	append(&s.space_assigns, Space_Account{
+		space        = strings.clone(space),
+		provider     = p,
+		use          = strings.clone(use),
+		backup       = strings.clone(backup),
+		backup_until = len(backup) > 0 ? backup_until : 0,
+	})
+	_ = accounts_save(s)
+	return true
+}
+
+// An account that was removed.
+accounts_space_forget :: proc(s: ^Accounts_Store, id: string) {
+	for i := len(s.space_assigns) - 1; i >= 0; i -= 1 {
+		x := &s.space_assigns[i]
+		if x.use == id {
+			space_account_free(x^)
+			ordered_remove(&s.space_assigns, i)
+		} else if x.backup == id {
+			replace_str(&x.backup, "")
+			x.backup_until = 0
+		}
+	}
+}
+
+// ── accounts.json ────────────────────────────────────────────────────────────
+
+space_accounts_write :: proc(sb: ^strings.Builder, s: ^Accounts_Store) {
+	if len(s.space_assigns) == 0 do return
+	strings.write_string(sb, `,"space_accounts":{`)
+	for &x, i in s.space_assigns { // one agent, so a space is in the list once
+		if i > 0 do strings.write_byte(sb, ',')
+		json_write_str(sb, x.space)
+		fmt.sbprintf(sb, `:{{"%s":{{"use":`, provider_name(x.provider))
+		json_write_str(sb, x.use)
+		if len(x.backup) > 0 {
+			strings.write_string(sb, `,"backup":`)
+			json_write_str(sb, x.backup)
+		}
+		if x.backup_until > 0 do fmt.sbprintf(sb, `,"backup_until":%d`, x.backup_until)
+		strings.write_string(sb, "}}")
+	}
+	strings.write_byte(sb, '}')
+}
+
+space_accounts_parse :: proc(s: ^Accounts_Store, root: json.Object) {
+	spaces, _ := root["space_accounts"].(json.Object)
+	for space, v in spaces {
+		of, _ := v.(json.Object)
+		o, ok := of[provider_name(.Claude)].(json.Object)
+		use := json_obj_str(o, "use", "")
+		if !ok || len(space) == 0 || len(use) == 0 do continue
+		append(&s.space_assigns, Space_Account{
+			space        = strings.clone(space),
+			provider     = .Claude,
+			use          = strings.clone(use),
+			backup       = strings.clone(json_obj_str(o, "backup", "")),
+			backup_until = json_obj_i64(o, "backup_until", 0),
+		})
+	}
+}
+
+// ── Daemon: which space a chat is in ─────────────────────────────────────────
+
+@(private = "file")
+Space_Map :: struct {
+	path:  string,
+	mtime: i64,
+	size:  i64,
+	of:    map[string]string, // project folder -> space id; all owned
+	first: string, // the space with every project that is in no other
+	ids:   [dynamic]string,
+}
+
+@(private = "file", thread_local)
+g_space_map: Space_Map // only the daemon's loop asks; tests run side by side
+
+space_map_reset :: proc() {
+	context.allocator = runtime.heap_allocator()
+	m := &g_space_map
+	for k, v in m.of {
+		delete(k)
+		delete(v)
+	}
+	delete(m.of)
+	for id in m.ids do delete(id)
+	delete(m.ids)
+	delete(m.path)
+	delete(m.first)
+	m^ = {}
+}
+
+// Reads spaces.json again only when it changed.
+@(private = "file")
+spa_map :: proc(dir: string) -> ^Space_Map {
+	m := &g_space_map
+	path := fmt.tprintf("%s/spaces.json", dir)
+	fi, err := os.lstat(path, context.temp_allocator)
+	if err != nil || fi.type != .Regular || fi.size > 1 << 20 {
+		space_map_reset()
+		return m
+	}
+	mtime := fi.modification_time._nsec
+	if m.path == path && m.mtime == mtime && m.size == fi.size do return m
+	data, rerr := os.read_entire_file_from_path(path, context.temp_allocator)
+	if rerr != nil do return m
+	v, perr := json.parse(data, allocator = context.temp_allocator)
+	if perr != nil do return m
+	context.allocator = runtime.heap_allocator()
+	space_map_reset()
+	m.path, m.mtime, m.size = strings.clone(path), mtime, fi.size
+	root, _ := v.(json.Object)
+	list, _ := root["spaces"].(json.Array)
+	if len(list) < 2 do return m // one is none
+	for item in list {
+		o, _ := item.(json.Object)
+		id := json_obj_str(o, "id", "")
+		if len(id) == 0 do continue
+		if len(m.first) == 0 do m.first = strings.clone(id)
+		append(&m.ids, strings.clone(id))
+		projects, _ := o["projects"].(json.Array)
+		for p in projects {
+			key, is := p.(json.String)
+			if is && len(key) > 0 && key not_in m.of do m.of[strings.clone(key)] = strings.clone(id)
+		}
+	}
+	return m
+}
+
+// The id of the space project `key` is in ("" = a chat without one), "" with no spaces.
+space_id_of_project :: proc(dir, key: string) -> string {
+	m := spa_map(dir)
+	return strings.clone(m.of[key] or_else m.first, context.temp_allocator) // the next look may read the file again
+}
+
+space_id_of_group :: proc(s: ^Accounts_Store, d: ^Daemon, group_idx: int) -> string {
+	if len(s.space_assigns) == 0 do return "" // nothing to look up for anyone who doesn't use this
+	key := ""
+	if group_idx >= 0 && group_idx < len(d.state.groups) {
+		g := &d.state.groups[group_idx]
+		key = len(g.path) > 0 ? g.path : g.name
+	}
+	return space_id_of_project(s.dir, key)
+}
+
+// A helper is where the chat that started it is, as in the sidebar.
+@(private = "file")
+spa_root_group :: proc(st: ^Store_State, th: ^Store_Thread) -> int {
+	root := th
+	for _ in 0 ..< 8 {
+		if len(root.parent_id) == 0 do break
+		p := store_find_thread(st, root.parent_id)
+		if p < 0 || &st.threads[p] == root do break
+		root = &st.threads[p]
+	}
+	return root.group_idx
+}
+
+daemon_thread_space :: proc(d: ^Daemon, th: ^Store_Thread) -> string {
+	if th == nil || len(g_accounts.space_assigns) == 0 do return ""
+	return space_id_of_group(&g_accounts, d, spa_root_group(&d.state, th))
+}
+
+// Spaces that are gone take their account with them.
+@(private = "file")
+spa_prune :: proc(s: ^Accounts_Store) {
+	m := spa_map(s.dir)
+	if len(m.ids) == 0 do return // no spaces, or a file that couldn't be read: keep what there is
+	for i := len(s.space_assigns) - 1; i >= 0; i -= 1 {
+		known := false
+		for id in m.ids do known ||= id == s.space_assigns[i].space
+		if known do continue
+		space_account_free(s.space_assigns[i])
+		ordered_remove(&s.space_assigns, i)
+	}
+}
+
+// {"op":"accounts_space_set","space","agent","use","backup"?,"backup_until"?}
+accounts_space_handle_op :: proc(d: ^Daemon, obj: json.Object) {
+	s := &g_accounts
+	p, ok := acc_provider_from(json_obj_str(obj, "agent", ""))
+	space := json_obj_str(obj, "space", "")
+	if !ok || !accounts_space_set(s, space, p, json_obj_str(obj, "use", ""), json_obj_str(obj, "backup", ""), json_obj_i64(obj, "backup_until", 0)) do return
+	spa_prune(s)
+	if d.prewarm.active && d.prewarm.provider == p do prewarm_clear(d)
+	limit_daemon_resume_space(d, p, space)
+	accounts_daemon_broadcast(d)
+}
+
+// The step that says so, in the reply the limit cut off. In English, as all the daemon's are.
+account_switch_label :: proc(from, to: string, until, now: i64) -> string {
+	head := len(from) > 0 ? fmt.tprintf("Usage limit on %s", from) : "Usage limit"
+	if until <= now do return fmt.tprintf("%s · continuing on %s", head, to)
+	buf := make([]u8, 32, context.temp_allocator)
+	return fmt.tprintf("%s · continuing on %s until %s", head, to, limit_format_time(buf, until, now))
+}
+
+// ── App ──────────────────────────────────────────────────────────────────────
+
+Chat_Account :: struct {
+	use:            ^Account, // what the next message uses; nil = no accounts set up
+	own:            ^Account, // the same unless borrowing
+	borrowed_until: i64,      // 0 = not borrowing
+	space:          int,      // the space that names `own`; -1 = it is the one in use for everything
+}
+
+space_id_str :: proc(k: int) -> string {
+	return string(g_spaces.list[k].id[:])
+}
+
+space_account_view :: proc(p: Agent_Provider, k: int) -> (c: Chat_Account) {
+	on := spaces_on() && k >= 0 && k < g_spaces.n
+	r := accounts_for_space(&g_accounts_view.store, p, on ? space_id_str(k) : "", diri_now_unix())
+	return {use = r.use, own = r.own, borrowed_until = r.until, space = r.set ? k : -1}
+}
+
+// For a chat in project `group_idx` (-1 = in none).
+chat_account_view :: proc(p: Agent_Provider, group_idx: int) -> Chat_Account {
+	return space_account_view(p, spaces_of_group(group_idx))
+}
+
+// The space an open chat is in; -1 = no chat.
+chat_space :: proc(app: ^App_State, th: ^Store_Thread) -> int {
+	return th != nil ? spaces_of_group(spa_root_group(&app.client.state, th)) : -1
+}
+
+// `use` "" = none of its own, `backup` "" = wait for the reset.
+accounts_client_space_set :: proc(c: ^Daemon_Client, space_id: string, p: Agent_Provider, use, backup: string, backup_until: i64 = 0) {
+	_ = accounts_space_set(&g_accounts_view.store, space_id, p, use, backup, backup_until) // shown at once; the daemon's echo confirms
+	g_accounts_view.version += 1
+	sb := strings.builder_make(context.temp_allocator)
+	strings.write_string(&sb, `{"op":"accounts_space_set","space":`)
+	json_write_str(&sb, space_id)
+	fmt.sbprintf(&sb, `,"agent":"%s","use":`, provider_name(p))
+	json_write_str(&sb, use)
+	strings.write_string(&sb, `,"backup":`)
+	json_write_str(&sb, backup)
+	if backup_until > 0 do fmt.sbprintf(&sb, `,"backup_until":%d`, backup_until)
+	strings.write_byte(&sb, '}')
+	_ = daemon_client_write_line(c, strings.to_string(sb))
+}
+
+// "Anara, Acme": the spaces that name this account.
+spaces_of_account :: proc(s: ^Accounts_Store, id: string) -> string {
+	if !spaces_on() do return ""
+	names := make([dynamic]string, 0, SPACES_MAX, context.temp_allocator)
+	for k in 0 ..< g_spaces.n do if x := space_account_find(s, .Claude, space_id_str(k)); x != nil && x.use == id do append(&names, spaces_name(k))
+	return strings.join(names[:], ", ", context.temp_allocator)
+}
