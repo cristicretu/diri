@@ -196,15 +196,14 @@ acct_take :: proc(app: ^App_State, b: Account_Badge, a: ^Account) {
 		x := space_account_find(st, b.prov, space)
 		if x == nil do return
 		own := b.own != nil ? b.own : b.a
-		use, backup := strings.clone(x.use, context.temp_allocator), strings.clone(x.backup, context.temp_allocator)
+		use, backup := strings.clone(x.use, context.temp_allocator), strings.clone(space_account_lasting(x), context.temp_allocator)
 		if own.limited_until > diri_now_unix() {
-			// Its own account is out and has its turn again at the reset: this is what it goes on with.
-			lasting := len(backup) > 0 && x.backup_until == 0
-			accounts_client_space_set(&app.client, space, b.prov, use, id, lasting ? 0 : own.limited_until)
+			// Its own account is out and has its turn again at the reset: this is what it goes on with until
+			// then. What the space does at other limits stays.
+			accounts_client_space_set(&app.client, space, b.prov, use, id, own.limited_until)
 			return
 		}
-		if x.backup_until > 0 do backup = ""
-		else if accounts_same_login(a, accounts_find(st, backup)) do backup = use // they change places
+		if accounts_same_login(a, accounts_find(st, backup)) do backup = use // they change places
 		accounts_client_space_set(&app.client, space, b.prov, id, backup)
 		return
 	}

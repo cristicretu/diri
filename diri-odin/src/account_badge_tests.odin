@@ -549,6 +549,22 @@ test_account_badge_in_a_space :: proc(t: ^testing.T) {
 	pick("claude-2")
 	use, backup, until = set()
 	testing.expect(t, use == "claude-2" && backup == BACKUP_ANY && until == 0)
+	// One picked while its own is out is for that limit, whatever the space does at the others.
+	for lasting in ([2]string{BACKUP_ANY, "claude-3"}) {
+		other := lasting == BACKUP_ANY ? "claude-3" : "claude-2" // not the one it went on with by itself
+		_ = accounts_space_set(st, "aaaaaaaa", .Claude, "claude-default", lasting)
+		accounts_find(st, "claude-default").limited_until = now + 3600
+		pick(other)
+		use, backup, until = set()
+		testing.expect(t, use == "claude-default" && backup == other && until == now + 3600)
+		testing.expect_value(t, ab_on(), other)
+		testing.expect_value(t, space_account_lasting(space_account_find(st, .Claude, "aaaaaaaa")), lasting)
+		// And a switch after the reset keeps it too.
+		accounts_find(st, "claude-default").limited_until = 0
+		pick(other)
+		use, backup, until = set()
+		testing.expect(t, use == other && backup == lasting && until == 0)
+	}
 
 	// Every agent goes by its own: a space with a Claude account of its own says nothing about Codex.
 	ab_add("codex-1", "mara@northwind.co", .Codex)
