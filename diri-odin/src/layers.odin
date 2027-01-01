@@ -16,6 +16,7 @@ Layer :: enum {
 	Mention, // the "@" and "/" picker over the composer (mention_picker.odin)
 	Stash, // stashed prompts (prompt_stash.odin)
 	Context, // what fills the context, from its meter (context_popover.odin)
+	Account, // the accounts over the agent's logo (account_badge.odin)
 	Secret_Popover, // pasted API key / secret chip review popover (composer_secrets.odin)
 	Family, // the names over the waiting line (family_line.odin)
 	Perm_Menu, // the permission mode menu (approvals_ui.odin)
@@ -51,7 +52,7 @@ LAYER_AWAY :: f32(-1e6) // where the pointer is for a layer that doesn't have it
 
 layer_grab :: proc(l: Layer) -> Layer_Grab {
 	switch l {
-	case .Side_Chat, .Clip_Peek, .Mention, .Stash, .Context, .Secret_Popover, .Player, .Sidebar_Peek:
+	case .Side_Chat, .Clip_Peek, .Mention, .Stash, .Context, .Account, .Secret_Popover, .Player, .Sidebar_Peek:
 		return .Rect
 	case .Sheet, .Family, .Perm_Menu, .Overlays, .History, .Mru_Switcher, .Ring, .Whats_New, .Theme_Editor, .Zoom, .Mcp_Palette, .Note_Chat, .Mcp_Ask:
 		return .Window
@@ -67,6 +68,7 @@ layer_is_open :: proc(app: ^App_State, l: Layer) -> bool {
 	case .Mention:        return app.mention_popup.open && app.mention_popup.candidate_count > 0 && layers_composer_on(app)
 	case .Stash:          return g_stash.open && layers_composer_on(app)
 	case .Context:        return g_ctx_pop.open && layers_composer_on(app)
+	case .Account:        return g_acct.open && layers_composer_on(app)
 	case .Secret_Popover: return composer_secrets_popover_open() && layers_composer_on(app)
 	case .Family:         return g_fam.open && layers_composer_on(app)
 	case .Perm_Menu:      return g_perm_ui.menu_open && layers_composer_on(app)
@@ -95,6 +97,7 @@ layer_rect :: proc(app: ^App_State, l: Layer) -> Rect {
 	case .Mention:        return app.mention_popup.popup_rect
 	case .Stash:          return g_stash.popover_r
 	case .Context:        return g_ctx_pop.r
+	case .Account:        return g_acct.r
 	case .Secret_Popover: return g_secret_chips.popover_r
 	case .Player:         return g_aud.bar_r
 	case .Sidebar_Peek:   return g_layers.peek_r
@@ -223,6 +226,9 @@ layers_event :: proc(app: ^App_State, ev: Event, width, height, drawn_y: f32) ->
 		case .Context:
 			if layer_context_press(app, ev) do return true
 			continue
+		case .Account:
+			if layer_account_press(app, ev) do return true
+			continue
 		case .Secret_Popover:
 			if layer_secret_press(app, ev) do return true
 			continue
@@ -240,6 +246,7 @@ layers_event :: proc(app: ^App_State, ev: Event, width, height, drawn_y: f32) ->
 				g_perm_ui.menu_open = false
 				prompt_stash_close()
 				ctx_pop_close()
+				acct_shut()
 				composer_secrets_close_popover()
 				return false
 			}
@@ -278,6 +285,7 @@ layers_open_event :: proc(app: ^App_State, ev: Event, drawn_y: f32, chat_vp: Rec
 		if ivid_event(app, ev, drawn_y) do return true // inline_video.odin
 		if audio_event(app, ev, drawn_y) do return true // audio_player.odin
 	}
+	if !layer_blocked(app, .Overlays) && acct_key(app, ev) do return true // ⌘⇧A, over the model names too
 	if !layer_blocked(app, .Ring) && !ring_is_open() && ring_event(app, ev) do return true
 	if !layer_blocked(app, .Mru_Switcher) && !mru_is_open() && mru_event(app, ev) do return true
 	return !layer_blocked(app, .History) && !history_is_open() && history_event(app, ev)
@@ -361,6 +369,14 @@ layer_context_press :: proc(app: ^App_State, ev: Event) -> bool {
 		return true
 	}
 	return false
+}
+
+@(private = "file")
+layer_account_press :: proc(app: ^App_State, ev: Event) -> bool {
+	if !layer_is_press(ev.kind) && ev.kind != .Scroll do return false
+	if layer_at(app, ev.x, ev.y) > .Account || !acct_list_event(app, ev) do return false
+	if ev.kind == .Mouse_Down do layer_popup_pressed(app, ev)
+	return true
 }
 
 @(private = "file")

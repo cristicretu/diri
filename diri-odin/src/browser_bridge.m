@@ -1213,6 +1213,161 @@ int32_t diri_os_favicon_request(int32_t slot, const char *key) {
     return req;
 }
 
+// ── A company's icon, for an account's badge (account_badge.odin) ────────────
+// Asked of the company's own site and nobody else: its page for the icon it names, then the usual
+// places. Without cookies, and with nothing that says whose account it is.
+
+// The icon as the badge shows it: opaque to the edges. One with a see-through ground gets a plate it
+// can be seen on, dark under a light icon.
+static bool account_icon_store(NSData *data, NSString *path) {
+    NSString *raw = [path stringByAppendingString:@".raw"];
+    if (!favicon_decode_and_store(data, raw)) return false;
+    CGImageSourceRef src = CGImageSourceCreateWithURL((__bridge CFURLRef)[NSURL fileURLWithPath:raw], NULL);
+    CGImageRef img = src ? CGImageSourceCreateImageAtIndex(src, 0, NULL) : NULL;
+    if (src) CFRelease(src);
+    if (!img) { unlink(raw.fileSystemRepresentation); return false; }
+    enum { PX = DIRI_FAVICON_PX };
+    static const CGBitmapInfo info = (CGBitmapInfo)(kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big);
+    uint8_t *px = calloc(PX * PX, 4);
+    CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
+    CGContextRef ctx = px ? CGBitmapContextCreate(px, PX, PX, 8, PX * 4, cs, info) : NULL;
+    bool ok = false;
+    if (ctx) {
+        CGContextDrawImage(ctx, CGRectMake(0, 0, PX, PX), img);
+        double lum = 0, cover = 0;
+        int clear = 0, ring = 0;
+        for (int y = 0; y < PX; y++) for (int x = 0; x < PX; x++) {
+            const uint8_t *p = px + (y * PX + x) * 4;
+            lum += 0.2126 * p[0] + 0.7152 * p[1] + 0.0722 * p[2];
+            cover += p[3];
+            double dx = x - PX * 0.5 + 0.5, dy = y - PX * 0.5 + 0.5, d = dx * dx + dy * dy;
+            if (d <= 31 * 31 && d >= 27 * 27) { ring++; clear += p[3] < 200; } // what the round badge has at its edge
+        }
+        bool plate = ring > 0 && clear * 10 > ring;
+        if (cover > PX * PX * 2.0) { // else there is next to nothing to see
+            CGContextClearRect(ctx, CGRectMake(0, 0, PX, PX));
+            double l = lum / cover, g = plate && l > 0.72 ? 0.13 : 1.0;
+            CGContextSetRGBFillColor(ctx, g, g, g, 1);
+            CGContextFillRect(ctx, CGRectMake(0, 0, PX, PX));
+            double in = plate ? PX * 0.17 : 0;
+            CGContextSetInterpolationQuality(ctx, kCGInterpolationHigh);
+            CGContextDrawImage(ctx, CGRectMake(in, in, PX - in * 2, PX - in * 2), img);
+            CGImageRef out = CGBitmapContextCreateImage(ctx);
+            NSString *tmp = [path stringByAppendingFormat:@".%u.tmp", arc4random()];
+            CGImageDestinationRef dst = out ? CGImageDestinationCreateWithURL((__bridge CFURLRef)[NSURL fileURLWithPath:tmp], CFSTR("public.png"), 1, NULL) : NULL;
+            if (dst) {
+                CGImageDestinationAddImage(dst, out, NULL);
+                ok = CGImageDestinationFinalize(dst) && rename(tmp.fileSystemRepresentation, path.fileSystemRepresentation) == 0;
+                CFRelease(dst);
+                if (!ok) unlink(tmp.fileSystemRepresentation);
+            }
+            if (out) CGImageRelease(out);
+        }
+        CGContextRelease(ctx);
+    }
+    CGColorSpaceRelease(cs);
+    free(px);
+    CGImageRelease(img);
+    unlink(raw.fileSystemRepresentation); // not sooner: the picture is read when it is drawn
+    return ok;
+}
+
+// For tests: what is stored for the icon in `from`.
+bool diri_os_account_icon_make(const char *from, const char *to) {
+    @autoreleasepool {
+        NSData *d = [NSData dataWithContentsOfFile:[NSString stringWithUTF8String:from]];
+        return account_icon_store(d, [NSString stringWithUTF8String:to]);
+    }
+}
+
+// The icons a page names, the one meant for a home screen first: it has a ground of its own.
+static NSArray<NSURL *> *account_icon_links(NSData *html, NSURL *base) {
+    NSMutableArray<NSURL *> *touch = [NSMutableArray array], *plain = [NSMutableArray array];
+    if (html.length > 512 * 1024) html = [html subdataWithRange:NSMakeRange(0, 512 * 1024)];
+    NSString *s = [[NSString alloc] initWithData:html encoding:NSUTF8StringEncoding] ?: [[NSString alloc] initWithData:html encoding:NSISOLatin1StringEncoding];
+    if (s.length == 0) return touch;
+    NSRegularExpressionOptions ci = NSRegularExpressionCaseInsensitive;
+    NSRegularExpression *link = [NSRegularExpression regularExpressionWithPattern:@"<link\\s[^>]{1,2000}>" options:ci error:nil];
+    NSRegularExpression *rel = [NSRegularExpression regularExpressionWithPattern:@"\\brel\\s*=\\s*[\"']?([^\"'>]+)" options:ci error:nil];
+    NSRegularExpression *href = [NSRegularExpression regularExpressionWithPattern:@"\\bhref\\s*=\\s*(?:\"([^\"]+)\"|'([^']+)'|([^\\s>]+))" options:ci error:nil];
+    for (NSTextCheckingResult *m in [link matchesInString:s options:0 range:NSMakeRange(0, s.length)]) {
+        NSString *tag = [s substringWithRange:m.range];
+        NSRange all = NSMakeRange(0, tag.length);
+        NSTextCheckingResult *r = [rel firstMatchInString:tag options:0 range:all], *h = [href firstMatchInString:tag options:0 range:all];
+        if (!r || !h) continue;
+        NSString *what = [tag substringWithRange:[r rangeAtIndex:1]].lowercaseString;
+        NSRange hr = [h rangeAtIndex:1];
+        if (hr.location == NSNotFound) hr = [h rangeAtIndex:2];
+        if (hr.location == NSNotFound) hr = [h rangeAtIndex:3];
+        if (![what containsString:@"icon"] || [what containsString:@"mask"]) continue;
+        NSString *at = [[tag substringWithRange:hr] stringByReplacingOccurrencesOfString:@"&amp;" withString:@"&"];
+        NSURL *u = [NSURL URLWithString:at relativeToURL:base].absoluteURL;
+        if (![u.scheme.lowercaseString isEqualToString:@"https"]) continue;
+        [[what containsString:@"apple-touch"] ? touch : plain addObject:u];
+    }
+    if (touch.count > 2) [touch removeObjectsInRange:NSMakeRange(2, touch.count - 2)];
+    if (plain.count > 3) [plain removeObjectsInRange:NSMakeRange(0, plain.count - 3)]; // the larger ones come last
+    [touch addObjectsFromArray:plain.reverseObjectEnumerator.allObjects];
+    return touch;
+}
+
+static void account_icon_try(NSURLSession *web, int32_t req, NSArray<NSURL *> *at, NSUInteger i, NSString *path, bool have) {
+    if (i >= at.count) {
+        [web finishTasksAndInvalidate];
+        favicon_finish(req, have ? FAV_READY : FAV_FAILED);
+        return;
+    }
+    [[web dataTaskWithURL:at[i] completionHandler:^(NSData *data, NSURLResponse *resp, NSError *err) {
+        NSInteger code = [resp isKindOfClass:[NSHTTPURLResponse class]] ? ((NSHTTPURLResponse *)resp).statusCode : 0;
+        if (!err && code == 200 && account_icon_store(data, path)) {
+            [web finishTasksAndInvalidate];
+            favicon_finish(req, FAV_READY);
+        } else {
+            account_icon_try(web, req, at, i + 1, path, have);
+        }
+    }] resume];
+}
+
+// `domain`: "northwind.co". Kept in the file `at` and asked again after a week. `fetch` false: only what is kept. Returns a handle for diri_os_favicon_poll, or -1.
+int32_t diri_os_account_icon(const char *domain, const char *at, bool fetch) {
+    if (!at || !favicon_key_valid(domain) || !strchr(domain, '.')) return -1;
+    int32_t req = -1;
+    for (int32_t i = 0; i < DIRI_FAVICON_REQS; i++) {
+        int32_t expect = FAV_FREE;
+        if (atomic_compare_exchange_strong(&g_favicon_reqs[i], &expect, FAV_PENDING)) { req = i; break; }
+    }
+    if (req < 0) return -1;
+    NSString *host = [NSString stringWithUTF8String:domain];
+    NSString *path = [NSString stringWithUTF8String:at];
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+        struct stat st;
+        bool have = (stat(path.fileSystemRepresentation, &st) == 0 && st.st_size > 0);
+        if (!fetch || (have && difftime(time(NULL), st.st_mtime) < DIRI_FAVICON_STALE_SEC)) {
+            favicon_finish(req, have ? FAV_READY : FAV_FAILED);
+            return;
+        }
+        NSURLSessionConfiguration *c = [NSURLSessionConfiguration ephemeralSessionConfiguration];
+        c.timeoutIntervalForRequest = 6;
+        c.timeoutIntervalForResource = 12;
+        c.HTTPCookieStorage = nil;
+        c.HTTPShouldSetCookies = NO;
+        c.URLCredentialStorage = nil;
+        NSURLSession *web = [NSURLSession sessionWithConfiguration:c];
+        NSURL *home = [NSURL URLWithString:[NSString stringWithFormat:@"https://%@/", host]];
+        [[web dataTaskWithURL:home completionHandler:^(NSData *data, NSURLResponse *resp, NSError *err) {
+            NSMutableArray<NSURL *> *urls = [NSMutableArray array];
+            NSURL *base = !err && resp.URL ? resp.URL : home; // www., mostly
+            if (!err && data.length) [urls addObjectsFromArray:account_icon_links(data, base)];
+            for (NSString *p in @[@"/apple-touch-icon.png", @"/favicon.ico"]) {
+                NSURL *u = [NSURL URLWithString:p relativeToURL:base].absoluteURL;
+                if (u && ![urls containsObject:u]) [urls addObject:u];
+            }
+            account_icon_try(web, req, urls, 0, path, have);
+        }] resume];
+    });
+    return req;
+}
+
 // ── Project icons (project_icons.odin) ──────────────────────────────────────
 // Local files only; called from diri_os_dispatch_async_bg work procs (never the main thread).
 

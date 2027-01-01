@@ -41,7 +41,7 @@ Composer_Geom :: struct {
 }
 
 // One layout for drawing and hit-testing. `r` is the whole composer block (box + meta row).
-composer_geom :: proc(r: Rect, tier: Size_Tier, model_label_w: f32, sched_armed := false) -> (g: Composer_Geom) {
+composer_geom :: proc(r: Rect, tier: Size_Tier, model_label_w: f32, sched_armed := false, label_x := COMPOSER_CHIP_LABEL_X) -> (g: Composer_Geom) {
 	g.btn_h = composer_btn_h(tier)
 	g.box = Rect{r.x, r.y, r.w, max(g.btn_h + COMPOSER_PAD * 2, r.h - COMPOSER_META_TOTAL)}
 	g.meta = Rect{r.x, g.box.y + g.box.h + COMPOSER_META_GAP, r.w, COMPOSER_META_H}
@@ -58,13 +58,13 @@ composer_geom :: proc(r: Rect, tier: Size_Tier, model_label_w: f32, sched_armed 
 	meta_right := g.attach.x - FOOTER_GAP
 	// Past it: the permission in a short word and the schedule's clock, with its ✕ once it is armed.
 	max_model_w := max(72.0, min(r.w * 0.55, meta_right - mx - FOOTER_GAP * 3 - PERM_CTRL_ICON_W - (sched_armed ? FOOTER_CHIP_COMPACT_W : SCHED_CHIP_COMPACT_OFF)))
-	g.model_room = max_model_w - COMPOSER_CHIP_LABEL_X - COMPOSER_CHIP_CHEV_W
-	g.model = Rect{mx, g.meta.y, clamp(COMPOSER_CHIP_LABEL_X + model_label_w + COMPOSER_CHIP_CHEV_W, 72.0, max_model_w), COMPOSER_META_H}
+	g.model_room = max_model_w - label_x - COMPOSER_CHIP_CHEV_W
+	g.model = Rect{mx, g.meta.y, clamp(label_x + model_label_w + COMPOSER_CHIP_CHEV_W, 72.0, max_model_w), COMPOSER_META_H}
 	return
 }
 
 COMPOSER_CHIP_LOGO_X  :: f32(12) // model chip: logo centre from its left edge
-COMPOSER_CHIP_LABEL_X :: f32(26) // model chip: label start from its left edge
+COMPOSER_CHIP_LABEL_X :: f32(26) // model chip: label start from its left edge (chip_label_x: later beside an account's badge)
 COMPOSER_CHIP_CHEV_W  :: f32(5)  // model chip: room after the label
 
 // Left edge of the draft, from the box's left edge.

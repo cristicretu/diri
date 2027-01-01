@@ -137,7 +137,7 @@ clip_peek_note_event :: proc(app: ^App_State, ev: Event) {
 
 // Nothing else on screen takes Tab. `suggested`: a suggested reply is showing.
 clip_peek_tab_free :: proc(app: ^App_State, suggested: bool) -> bool {
-	if suggested || app.beh.overlay_count > 0 || app.mention_popup.open || g_stash.open || g_ctx_pop.open || composer_secrets_popover_open() || g_fam.open || g_perm_ui.menu_open do return false
+	if suggested || app.beh.overlay_count > 0 || app.mention_popup.open || g_stash.open || g_ctx_pop.open || g_acct.open || composer_secrets_popover_open() || g_fam.open || g_perm_ui.menu_open do return false
 	if chat_find_is_open() || rename_active() || app.events_view.editing_appr_n > 0 || app.beh.focused_id == ID_SIDE_CHAT || dict_active(&g_cvoice.dict) do return false
 	tab := Event{kind = .Key_Down, key = .Tab}
 	ctx := keys_app_ctx(app)
