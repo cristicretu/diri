@@ -44,6 +44,10 @@ diri_media_drag_path :: proc "c" (x, y: f32) -> cstring {
 	if !path_abs(string(p.path[:p.n])) do return nil
 	file := cstring(&p.path[0])
 	if diri_os_probe_path(file) != 1 do return nil
+	if out := zoom_file(p.key, string(p.path[:p.n])); len(out) < len(p.path) {
+		p.n = copy(p.path[:], out)
+		p.path[p.n] = 0
+	}
 	if kind == .Large do zoom_close() // uncover the message box and sidebar
 	return file
 }
@@ -72,7 +76,7 @@ media_press_event :: proc(app: ^App_State, ev: Event, drawn_y: f32) -> bool {
 			if t == nil || t.key != p.key || zoom_thumb_path(t) != path do return true
 			// A step or reply may include a recording the player can't show, such as a browser's .webm.
 			if p.outside || t.is_video && path_abs(path) && !file_is_playable_video(path) {
-				_ = file_open_external(path)
+				_ = file_open_external(zoom_file(p.key, path))
 			} else {
 				zoom_open(t)
 			}

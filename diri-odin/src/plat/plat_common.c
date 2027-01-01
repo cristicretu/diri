@@ -4,6 +4,9 @@
 
 #include "plat.h"
 #include "plat_thread.h"
+#ifdef _WIN32
+#include "win_io.h"
+#endif
 
 #include <ctype.h>
 #include <math.h>
@@ -1300,7 +1303,13 @@ typedef struct {
 static ImageSlot g_images[64]; // state: 0 free, 1 loading, 2 ready, -1 failed
 
 static uint8_t *file_read(const char *path, size_t *len) {
+#ifdef _WIN32
+    wchar_t *wide = win_wide_path(path);
+    FILE *f = wide ? _wfopen(wide, L"rb") : NULL;
+    free(wide);
+#else
     FILE *f = fopen(path, "rb");
+#endif
     if (!f) return NULL;
     uint8_t *b = NULL;
     fseek(f, 0, SEEK_END);
@@ -1542,6 +1551,28 @@ void plat_gfx_lost(void) {
     images_forget_ready();
 }
 
+// stb_image has no WebP reader. Use an installed system codec when
+// available, without requiring headers, a linked library or a helper process.
+#ifdef _WIN32
+extern uint8_t *plat_webp(const uint8_t *, size_t, int *, int *);
+#else
+#include <dlfcn.h>
+static uint8_t *plat_webp(const uint8_t *data, size_t len, int *w, int *h) {
+    void *lib = dlopen("libwebp.so.7", RTLD_LOCAL | RTLD_NOW);
+    if (!lib) return NULL;
+    int (*info)(const uint8_t *, size_t, int *, int *) = dlsym(lib, "WebPGetInfo");
+    uint8_t *(*decode)(const uint8_t *, size_t, uint8_t *, size_t, int) = dlsym(lib, "WebPDecodeRGBAInto");
+    uint8_t *px = NULL;
+    if (info && decode && info(data, len, w, h) && *w > 0 && *h > 0 && (int64_t)*w * *h <= (16 << 20)) {
+        size_t bytes = (size_t)*w * *h * 4;
+        px = malloc(bytes);
+        if (px && !decode(data, len, px, bytes, *w * 4)) { free(px); px = NULL; }
+    }
+    dlclose(lib);
+    return px;
+}
+#endif
+
 static void image_decode(void *ctx) {
     ImageSlot *s = ctx;
     uint8_t *data = NULL;
@@ -1558,7 +1589,9 @@ static void image_decode(void *ctx) {
     } else {
         data = file_read(strncmp(s->url, "file://", 7) == 0 ? s->url + 7 : s->url, &len);
     }
-    if (data && len) px = stbi_load_from_memory(data, (int)len, &w, &h, &c, 4);
+    if (data && len >= 12 && !memcmp(data, "RIFF", 4) && !memcmp(data + 8, "WEBP", 4))
+        px = plat_webp(data, len, &w, &h);
+    else if (data && len) px = stbi_load_from_memory(data, (int)len, &w, &h, &c, 4);
     free(data);
     if (!px) return;
     s->w = (float)w;

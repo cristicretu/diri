@@ -7,6 +7,8 @@
 
 #include <d3d11_1.h>
 #include <dxgi1_3.h>
+#include <wincodec.h>
+#pragma comment(lib, "windowscodecs.lib")
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -43,6 +45,37 @@ extern "C" { double g_gfx_min_frame_ms; } // a hidden window's frames aren't hel
 extern "C" double g_plat_frame_wait_ms;    // plat_common.c: how long this frame waited for the screen
 
 template <class T> static void drop(T *&p) { if (p) { p->Release(); p = NULL; } }
+
+// Read frame zero through the Windows Imaging Component's system codec.
+// The atlas takes malloc'd, straight-alpha RGBA just as it does from stb.
+extern "C" uint8_t *plat_webp(const uint8_t *data, size_t len, int *w, int *h) {
+    HRESULT init = CoInitializeEx(NULL, COINIT_MULTITHREADED);
+    if (FAILED(init) && init != RPC_E_CHANGED_MODE) return NULL;
+    IWICImagingFactory *factory = NULL;
+    IWICStream *stream = NULL;
+    IWICBitmapDecoder *decoder = NULL;
+    IWICBitmapFrameDecode *frame = NULL;
+    IWICFormatConverter *rgba = NULL;
+    UINT width = 0, height = 0;
+    uint8_t *px = NULL;
+    if (SUCCEEDED(CoCreateInstance(CLSID_WICImagingFactory, NULL, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&factory))) &&
+        SUCCEEDED(factory->CreateStream(&stream)) &&
+        SUCCEEDED(stream->InitializeFromMemory((BYTE *)data, (DWORD)len)) &&
+        SUCCEEDED(factory->CreateDecoderFromStream(stream, NULL, WICDecodeMetadataCacheOnDemand, &decoder)) &&
+        SUCCEEDED(decoder->GetFrame(0, &frame)) && SUCCEEDED(frame->GetSize(&width, &height)) &&
+        width && height && (uint64_t)width * height <= (16 << 20) &&
+        SUCCEEDED(factory->CreateFormatConverter(&rgba)) &&
+        SUCCEEDED(rgba->Initialize(frame, GUID_WICPixelFormat32bppRGBA, WICBitmapDitherTypeNone, NULL, 0, WICBitmapPaletteTypeCustom))) {
+        UINT bytes = width * height * 4;
+        px = (uint8_t *)malloc(bytes);
+        if (px && FAILED(rgba->CopyPixels(NULL, width * 4, bytes, px))) { free(px); px = NULL; }
+        *w = (int)width;
+        *h = (int)height;
+    }
+    drop(rgba); drop(frame); drop(decoder); drop(stream); drop(factory);
+    if (SUCCEEDED(init)) CoUninitialize();
+    return px;
+}
 
 static bool texture(int i, UINT size, ID3D11Texture2D **t, ID3D11ShaderResourceView **v) {
     D3D11_TEXTURE2D_DESC d = {};

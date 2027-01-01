@@ -1127,20 +1127,24 @@ static id<MTLTexture> create_img_atlas_tex(int32_t w, int32_t h) {
 static bool img_atlas_resize(int32_t size) {
     id<MTLTexture> tex = create_img_atlas_tex(size, size);
     if (!tex) return false;
-    int32_t used = g_img_shelves.top;
-    if (used > g_img_atlas_h) used = g_img_atlas_h;
-    if (g_img_tex && g_img_atlas_size > 0 && used > 0 && g_queue) {
+    if (g_img_tex && g_img_shelves.n > 0 && g_queue) {
         id<MTLCommandBuffer> cb = [g_queue commandBuffer];
         id<MTLBlitCommandEncoder> blit = [cb blitCommandEncoder];
-        [blit copyFromTexture:g_img_tex
-                  sourceSlice:0
-                  sourceLevel:0
-                 sourceOrigin:MTLOriginMake(0, 0, 0)
-                   sourceSize:MTLSizeMake((NSUInteger)g_img_atlas_size, (NSUInteger)used, 1)
-                    toTexture:tex
-             destinationSlice:0
-             destinationLevel:0
-            destinationOrigin:MTLOriginMake(0, 0, 0)];
+        // The next CPU upload can extend an existing shelf before this GPU
+        // copy runs. Copying its unused tail would erase part of that image.
+        for (int i = 0; i < g_img_shelves.n; i++) {
+            ImgShelf sh = g_img_shelves.s[i];
+            MTLOrigin origin = MTLOriginMake(0, sh.y, 0);
+            [blit copyFromTexture:g_img_tex
+                      sourceSlice:0
+                      sourceLevel:0
+                     sourceOrigin:origin
+                       sourceSize:MTLSizeMake(sh.x, sh.h, 1)
+                        toTexture:tex
+                 destinationSlice:0
+                 destinationLevel:0
+                destinationOrigin:origin];
+        }
         [blit endEncoding];
         [cb commit];
     }

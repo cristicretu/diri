@@ -36,6 +36,7 @@ ZOOM_KEY_TOOL :: u64(5) << 60 // tool_inspector.odin
 ZOOM_KEY_LINK :: u64(6) << 60 // from a file name or a row; bit 0: it scrolls with the chat
 ZOOM_KEY_STEPPED :: u64(7) << 60 // reached with ← or →: no thumbnail to go back to
 ZOOM_KEY_PLUGIN :: u64(8) << 60 // plugin_view.odin
+ZOOM_KEY_DIFF :: u64(9) << 60 // diff_pictures.odin
 ZOOM_KEY_KIND :: u64(15) << 60
 ZOOM_MARGIN :: f32(40)
 ZOOM_RADIUS :: f32(8)
@@ -103,6 +104,11 @@ g_zoom: Attachment_Zoom
 
 zoom_is_open :: proc() -> bool { return g_zoom.open }
 zoom_is_active :: proc() -> bool { return g_zoom.active }
+
+// The file to give away for the picture shown from `path`: Changes shows copies that don't last.
+zoom_file :: proc(key: u64, path: string) -> string {
+	return key & ZOOM_KEY_KIND == ZOOM_KEY_DIFF ? diff_picture_out(path) : path
+}
 
 zoom_thumb_path :: proc(th: ^Zoom_Thumb) -> string { return string(th.path[:th.path_n]) }
 
@@ -178,6 +184,8 @@ zoom_scroll :: proc(key: u64) -> f32 {
 		return chat_active_scroll(&g_app).offset
 	case ZOOM_KEY_WHATS_NEW:
 		return g_wn.scroll
+	case ZOOM_KEY_DIFF:
+		return scroll_shown(&g_dv.scroll)
 	case ZOOM_KEY_LINK:
 		if key & 1 != 0 do return chat_active_scroll(&g_app).offset
 	}
@@ -371,8 +379,8 @@ zoom_press_control :: proc(x, y: f32) -> bool {
 	case rect_contains(z.prev_r, x, y):   zoom_step(-1)
 	case rect_contains(z.next_r, x, y):   zoom_step(1)
 	case rect_contains(z.copy_r, x, y):   zoom_copy()
-	case rect_contains(z.reveal_r, x, y): file_act_run(.Reveal, z.path)
-	case rect_contains(z.ext_r, x, y):    _ = file_open_external(z.path)
+	case rect_contains(z.reveal_r, x, y): file_act_run(.Reveal, zoom_file(z.key, z.path))
+	case rect_contains(z.ext_r, x, y):    _ = file_open_external(zoom_file(z.key, z.path))
 	case rect_contains(z.close_r, x, y):  zoom_close()
 	case:                                 return false
 	}
@@ -381,7 +389,7 @@ zoom_press_control :: proc(x, y: f32) -> bool {
 
 @(private = "file")
 zoom_copy :: proc() {
-	if g_zoom.is_video || !file_copy_picture(g_zoom.path) do return
+	if g_zoom.is_video || !file_copy_picture(zoom_file(g_zoom.key, g_zoom.path)) do return
 	g_zoom.copied_t = 1.4
 }
 
@@ -552,6 +560,7 @@ lerp_rect :: proc(a, b: Rect, t: f32) -> Rect {
 // Draws the zoom view over everything. Call last in the frame. Returns true while animating.
 zoom_frame :: proc(dl: ^Draw_List, th: ^Theme, width, height, dt: f32, mx: f32 = -1e6, my: f32 = -1e6) -> bool {
 	defer {
+		diff_picture_end_frame()
 		g_zoom.prev = g_zoom.cur
 		g_zoom.prev_n = g_zoom.cur_n
 		g_zoom.cur_n = 0
@@ -625,7 +634,10 @@ zoom_frame :: proc(dl: ^Draw_List, th: ^Theme, width, height, dt: f32, mx: f32 =
 	p := g_zoom.t.value
 	pc := clamp(p, 0, 1)
 	fit_h := g_zoom.is_video ? max(120, height - 56) : height
-	dst := zoom_fit_rect(nat_w, nat_h, width, fit_h, g_zoom.is_video ? 2 : 1) // a small clip is still opened to see it larger
+	// Even a tiny icon should grow from its (up to 2×) diff thumbnail.
+	diff := g_zoom.key & ZOOM_KEY_KIND == ZOOM_KEY_DIFF
+	grow := diff ? f32(4) : (g_zoom.is_video ? 2 : 1)
+	dst := zoom_fit_rect(nat_w, nat_h, width, fit_h, grow)
 	if !g_zoom.is_video {
 		pic_anim: bool
 		dst, pic_anim = pic_frame(&g_zoom.pic, Rect{0, 0, width, height}, dst, nat_w, dt)
@@ -649,7 +661,9 @@ zoom_frame :: proc(dl: ^Draw_List, th: ^Theme, width, height, dt: f32, mx: f32 =
 	draw_rect(dl, Rect{0, 0, width, height}, Color{0, 0, 0, ZOOM_SCRIM * pc})
 	// Near the thumbnail it shows only where its list does, so one that scrolled away goes under the header with it.
 	if c := g_zoom.src_clip; !g_zoom.reduce && c.w > 0 && c.h > 0 do _ = clip_push(dl, lerp_rect(c, Rect{0, 0, width, height}, pc))
+	if diff do radius = 0
 	draw_shadow(dl, r, radius, 28.0, 6.0, Color{0, 0, 0, 0.28 * pc * img_a})
+	if diff do diff_picture_backdrop(dl, th, r, img_a)
 	if g_zoom.is_video {
 		g_zoom.vid_rect = r
 		// Draw poster immediately (zero black flash), then live AVPlayer Metal texture over it.

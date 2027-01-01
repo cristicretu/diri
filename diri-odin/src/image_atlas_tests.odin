@@ -165,6 +165,18 @@ test_growing_image_atlas_keeps_pictures :: proc(t: ^testing.T) {
 	empty := draw(t, dir, "empty", {})
 	testing.expect(t, len(before) > 0 && string(before) != string(empty), "the icon is drawn")
 
+	// Two equal pictures in Changes: growing from 1024 puts the second
+	// alongside the first, partly in the unused end of the original shelf.
+	if diri_os_img_atlas_size() == 1024 {
+		left, right := fmt.tprintf("%s/left.bmp", dir), fmt.tprintf("%s/right.bmp", dir)
+		iat_bmp(left, 600, 600)
+		iat_bmp(right, 600, 600)
+		a, a_ok := iat_slot(left)
+		b, b_ok := iat_slot(right)
+		testing.expect(t, a_ok && b_ok)
+		testing.expect(t, string(draw(t, dir, "left", a)) == string(draw(t, dir, "right", b)), "the resize must not erase the next upload")
+	}
+
 	// Wider than the first texture: a pasted screenshot is up to 1280.
 	wide := fmt.tprintf("%s/wide.bmp", dir)
 	iat_bmp(wide, 1200, 100)

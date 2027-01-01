@@ -721,7 +721,9 @@ diff_view_build_rows :: proc(v: ^Diff_View, width: f32) {
 		}
 		if v.multi == nil do pr_review_emit_file_top(v, fi32, width)
 		if f.binary || f.too_large || f.hunk_count == 0 {
-			dv_push_row(v, Diff_Row{kind = .Note, file = fi32})
+			h := DIFF_ROW_NOTE_H
+			if p.pictures != nil && diff_picture_file(f) do h = diff_picture_height(f.status, width)
+			dv_push_row(v, Diff_Row{kind = .Note, file = fi32, h = h})
 		}
 		for hi in f.first_hunk ..< f.first_hunk + f.hunk_count {
 			h := &p.hunks[hi]
@@ -1741,11 +1743,13 @@ diff_view_draw :: proc(dl: ^Draw_List, th: ^Theme, app: ^App_State, pane: Rect, 
 			if len(v.res.patch.files) > 1 do tip(Rect{tx - 4, tb.y + 6, min(fw + 8, left_limit - tx + 4), tb.h - 12}, tip_tr(.Tip_Diff_Files_Keys), "] [", 0, blocked)
 			tx += fw + 10
 		}
-		ab, db: [24]u8
-		astr := fmt.bprintf(ab[:], "+%d", v.total_add)
-		dstr := fmt.bprintf(db[:], "-%d", v.total_del)
-		tx += draw_text_ellipsized(dl, astr, tx, tb, 80, 12.0, th.status_active, .Mono) + 6
-		tx += draw_text_ellipsized(dl, dstr, tx, tb, 80, 12.0, skin_danger(), .Mono) + 10
+		if v.res.patch.pictures == nil || v.total_add+v.total_del > 0 {
+			ab, db: [24]u8
+			astr := fmt.bprintf(ab[:], "+%d", v.total_add)
+			dstr := fmt.bprintf(db[:], "-%d", v.total_del)
+			tx += draw_text_ellipsized(dl, astr, tx, tb, 80, 12.0, th.status_active, .Mono) + 6
+			tx += draw_text_ellipsized(dl, dstr, tx, tb, 80, 12.0, skin_danger(), .Mono) + 10
+		}
 		if len(v.res.label) > 0 && !filter_on do tx += draw_text_ellipsized(dl, v.res.label, tx, tb, max(0, left_limit - tx), 12.0, th.text_muted, .Regular) + 10
 	}
 	dl.clip = lold_tb
@@ -1855,6 +1859,10 @@ diff_view_draw :: proc(dl: ^Draw_List, th: ^Theme, app: ^App_State, pane: Rect, 
 			anim |= dv_draw_file_header(dl, th, v, row.file, f, r, mx, my, blocked)
 		case .Spacer:
 		case .Note:
+			if p.pictures != nil && diff_picture_file(f) {
+				diff_picture_draw(dl, th, p, row.file, r)
+				continue
+			}
 			msg := "No textual changes"
 			if f.binary do msg = "Binary file not shown"
 			if f.too_large do msg = "File too large to show"
@@ -2153,15 +2161,17 @@ dv_draw_file_header :: proc(dl: ^Draw_List, th: ^Theme, v: ^Diff_View, fi: i32, 
 	pb: [1024]u8
 	if f.status == .Renamed do disp = fmt.bprintf(pb[:], "%s → %s", f.old_path, f.new_path)
 	if v.multi != nil && f.status == .Renamed do disp = fmt.tprintf("%s → %s",f.old_path,f.new_path)
-	ab, db: [24]u8
-	dstr := fmt.bprintf(db[:], "-%d", f.deletions)
-	astr := fmt.bprintf(ab[:], "+%d", f.additions)
-	dw := measure_text(dstr, 11.0, .Mono)
-	aw := measure_text(astr, 11.0, .Mono)
-	draw_text_right(dl, dstr, r, 14, 11.0, skin_danger(), .Mono)
-	draw_text_right(dl, astr, r, 20 + dw, 11.0, th.status_active, .Mono)
-
-	rx := r.x + r.w - 28 - dw - aw
+	rx := r.x + r.w - 14
+	if !diff_picture_file(f) {
+		ab, db: [24]u8
+		dstr := fmt.bprintf(db[:], "-%d", f.deletions)
+		astr := fmt.bprintf(ab[:], "+%d", f.additions)
+		dw := measure_text(dstr, 11.0, .Mono)
+		aw := measure_text(astr, 11.0, .Mono)
+		draw_text_right(dl, dstr, r, 14, 11.0, skin_danger(), .Mono)
+		draw_text_right(dl, astr, r, 20 + dw, 11.0, th.status_active, .Mono)
+		rx -= 14 + dw + aw
+	}
 	// Per-file Stage / Unstage / Discard actions (Uncommitted scope only).
 	can_stage := dv_can_stage(v, f, r.w)
 	fst := can_stage ? diff_git_file_stage(path) : Diff_File_Stage.None
