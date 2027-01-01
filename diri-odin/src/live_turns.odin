@@ -605,7 +605,8 @@ live_taken :: proc(d: ^Daemon, job: ^Daemon_Job, key: string) -> bool {
 	l := &job.live
 	at := -1
 	for &m, i in l.msgs {
-		if (m.taken && !m.replay) || m.own || (len(key) > 0 && m.key != key) do continue
+		if (m.taken && !m.replay) || m.own do continue
+		if len(key) > 0 && m.key != key && claude_msg_uuid(m.key) != key do continue
 		at = i
 		break
 	}

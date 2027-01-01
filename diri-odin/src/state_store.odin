@@ -418,9 +418,8 @@ Store_Thread :: struct {
 	extra_args:              string, // optional per-session/per-schedule CLI launch arguments
 	last_provider:           Maybe(Agent_Provider),
 	claude_sid:              string,
-	claude_resume_at:        string, // inclusive message UUID after Undo Send (thread_branch.odin)
-	claude_drop_turn:        string, // only this prompt may be discarded by that resume
-	claude_resume_used:      bool, // a process was started with them and hasn't confirmed its message. For the daemon alone
+	claude_resume_at:        string, // after Undo Send, the last block kept, "" = not seen. A hint: claude_undo_point decides
+	claude_drop_turn:        string, // journal ids of the messages taken back, newest first; only these may be discarded
 	fork_from_sid:           string, // Claude: the conversation the next turn branches off (thread_branch.odin); not this chat's own
 	codex_sid:               string,
 	codex_revert_to_turn_id: string, // Codex: native turn id to keep on next resume; newer turns are reverted via thread/revert
@@ -967,7 +966,7 @@ store_state_write_json :: proc(sb: ^strings.Builder, s: ^Store_State, include_ru
 		json_write_str(sb, provider_wire(t.last_provider))
 		strings.write_string(sb, ",\"claude_sid\":")
 		json_write_str(sb, t.claude_sid)
-		if len(t.claude_resume_at) > 0 {
+		if len(t.claude_drop_turn) > 0 {
 			strings.write_string(sb, `,"claude_resume_at":`)
 			json_write_str(sb, t.claude_resume_at)
 			strings.write_string(sb, `,"claude_drop_turn":`)

@@ -125,9 +125,11 @@ test_undo_send_claude_resume_boundary_survives_restart :: proc(t: ^testing.T) {
 	testing.expect_value(t, th.claude_resume_at, "kept-uuid")
 	testing.expect_value(t, build_effective_prompt(th, .Claude, "corrected", context.temp_allocator), "corrected")
 	testing.expect_value(t, th.claude_drop_turn, "m-latest")
-	args := build_provider_argv(model_spec_by_id(th.model_id), sid, "corrected", cl = {resume_at = th.claude_resume_at, drop_turn = th.claude_drop_turn})
+	at, drop, known := claude_undo_point(th) // no file of Claude's to read: the block seen on the stream
+	testing.expect(t, known)
+	args := build_provider_argv(model_spec_by_id(th.model_id), sid, "corrected", cl = {resume_at = at, drop_turn = drop})
 	found := false
-	for a, i in args do if a != nil && string(a) == "--resume-session-at" do found = string(args[i+1]) == "kept-uuid"
+	for a, i in args do if a != nil && string(a) == "--resume-session-at" do found = string(args[i+1]) == "kept-uuid" && claude_is_uuid(string(args[i+3]))
 	testing.expect(t, found)
 	fork_parent_gone(th, "unknown option --resume-session-at")
 	testing.expect(t, len(th.claude_sid) == 0 && len(th.claude_resume_at) == 0)
@@ -135,28 +137,67 @@ test_undo_send_claude_resume_boundary_survives_restart :: proc(t: ^testing.T) {
 	testing.expect(t, strings.contains(p, "First reply") && !strings.contains(p, "second reply"))
 }
 
+// What Claude saved decides where the next turn resumes, not what Diri saw on the stream.
 @(test)
-test_undo_send_older_claude_chat_uses_the_prompts_parent :: proc(t: ^testing.T) {
+test_undo_send_resumes_from_what_claude_saved :: proc(t: ^testing.T) {
 	defer free_all(context.temp_allocator)
 	dir := os.make_directory_temp("", "undo-cli-*", context.temp_allocator) or_else ""
 	if !testing.expect(t, len(dir) > 0) do return
 	defer os.remove_all(dir)
 	g_bg_compact_claude_dir = dir
 	defer g_bg_compact_claude_dir = ""
-	d: Daemon
-	th := undo_test_turn(&d)
-	defer undo_test_done(&d)
-	th.last_provider, th.claude_sid = .Claude, strings.clone("sess-claude")
-	testing.expect(t, claude_undo_anchor(th, 2) == "", "no safe boundary")
 	proj := fmt.tprintf("%s/projects/project", dir)
 	_ = os.make_directory_all(proj)
 	path := fmt.tprintf("%s/sess-claude.jsonl", proj)
-	data := `{"type":"user","uuid":"m-latest","parentUuid":"prior-block","sessionId":"sess-claude"}
-{"type":"assistant","uuid":"different","parentUuid":"m-latest"}`
-	testing.expect(t, os.write_entire_file(path, data) == nil)
-	testing.expect(t, daemon_undo_send(&d, "t-undo", "m-latest"))
-	testing.expect_value(t, th.claude_sid, "sess-claude")
-	testing.expect_value(t, th.claude_resume_at, "prior-block")
+	row :: proc(kind, uuid, parent: string, content := `"x"`) -> string {
+		return fmt.tprintf(`{{"type":"%s","uuid":"%s","parentUuid":"%s","sessionId":"sess-claude","message":{{"content":%s}}}}` + "\n", kind, uuid, parent, content)
+	}
+	older, latest := claude_msg_uuid("m-older"), claude_msg_uuid("m-latest")
+	kept := strings.concatenate({row("user", "first", "root"), row("assistant", "kept", "first")}, context.temp_allocator)
+	read := row("user", "read", latest, `[{"type":"tool_result","tool_use_id":"r"}]`)
+	Case :: struct {
+		name, drop, saved, at, uuid: string,
+	}
+	for c in ([]Case{
+		{"saved", "m-latest", row("user", latest, "kept"), "kept", latest},
+		{"it had read a file", "m-latest", strings.concatenate({row("user", latest, "kept"), row("assistant", "a", latest), read}, context.temp_allocator), "kept", latest},
+		{"not saved yet", "m-latest", "", "", ""},
+		{"gone on without it", "m-latest", strings.concatenate({row("user", latest, "kept"), row("user", "next", "kept")}, context.temp_allocator), "", ""},
+		{"two taken back, both saved", "m-latest m-older", strings.concatenate({row("user", older, "kept"), row("user", latest, "kept")}, context.temp_allocator), "kept", latest},
+		{"two taken back, the first saved", "m-latest m-older", row("user", older, "kept"), "kept", older},
+	}) {
+		testing.expect(t, os.write_entire_file(path, strings.concatenate({kept, c.saved}, context.temp_allocator)) == nil)
+		// The block seen last was never saved: the turn was stopped.
+		th := Store_Thread{claude_sid = "sess-claude", claude_drop_turn = c.drop, claude_resume_at = "never-saved"}
+		at, drop, ok := claude_undo_point(&th)
+		testing.expectf(t, ok && at == c.at && drop == c.uuid, "%s: %q %q %v", c.name, at, drop, ok)
+	}
+}
+
+// A reply stopped right after a fresh start leaves no last provider. Its session is still Claude's.
+@(test)
+test_undo_send_after_a_stopped_reply_keeps_the_session :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	for model in ([]string{"claude-opus-5-5", "gemini:default"}) {
+		d: Daemon
+		th := undo_test_turn(&d)
+		defer undo_test_done(&d)
+		th.last_provider, th.claude_sid = nil, strings.clone("sess-claude")
+		delete(th.messages[1].model_id)
+		th.messages[1].model_id = strings.clone(model)
+		testing.expect(t, daemon_undo_send(&d, "t-undo", "m-latest"))
+		claude := model == "claude-opus-5-5"
+		testing.expect_value(t, th.claude_sid, claude ? "sess-claude" : "")
+		testing.expect_value(t, th.claude_drop_turn, claude ? "m-latest" : "")
+	}
+}
+
+@(test)
+test_claude_msg_uuid :: proc(t: ^testing.T) {
+	a := claude_msg_uuid("m-1798820583-153f900097a2a")
+	testing.expect(t, claude_is_uuid(a) && a == claude_msg_uuid("m-1798820583-153f900097a2a") && a != claude_msg_uuid("m-1798820583-153f900097a2b"))
+	testing.expect_value(t, claude_msg_uuid(a), a)
+	testing.expect(t, !claude_is_uuid("m-1798820583-153f900097a2a") && !claude_is_uuid(""))
 }
 
 @(test)
@@ -516,7 +557,6 @@ test_undo_send_pin_ends_when_claude_has_the_next_message :: proc(t: ^testing.T) 
 		testing.expect(t, daemon_undo_send(&d, "t-undo", "m-latest"))
 		testing.expect_value(t, th.claude_drop_turn, "m-latest")
 		undo_test_send(&d, "m-next")
-		th.claude_resume_used = true // daemon_launch_thread_turn
 		if read {
 			daemon_process_job_line(&d, &d.jobs[0], `{"type":"user","message":{"role":"user","content":[{"type":"text","text":"x"}]},"parent_tool_use_id":null,"uuid":"m-next","isReplay":true}`)
 			testing.expect_value(t, th.claude_resume_at, "")
@@ -524,9 +564,9 @@ test_undo_send_pin_ends_when_claude_has_the_next_message :: proc(t: ^testing.T) 
 			testing.expect_value(t, th.claude_sid, "sess") // not that resume's fault
 		}
 		testing.expect(t, daemon_undo_send(&d, "t-undo", "m-next"))
-		// Not known whether the session holds it: the next turn starts from the kept messages.
-		testing.expect_value(t, th.claude_sid, read ? "sess" : "")
-		testing.expect_value(t, th.claude_drop_turn, read ? "m-next" : "")
+		// Not read yet, it may not be in the session: then the one before it is still the end.
+		testing.expect_value(t, th.claude_sid, "sess")
+		testing.expect_value(t, th.claude_drop_turn, read ? "m-next" : "m-next m-latest")
 	}
 }
 

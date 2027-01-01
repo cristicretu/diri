@@ -329,7 +329,7 @@ test_undo_send_claude_process_and_next_launch :: proc(t: ^testing.T) {
 	dir := ask_test_dir("undo-send")
 	defer os.remove_all(dir)
 	script := fmt.tprintf("%s/claude", dir)
-	ask_test_script(script, dir, `#!/bin/bash
+	code := `#!/bin/bash
 read -r first
 case "$first" in
   *'"uuid":"m-one"'*) uuid=kept-block ;;
@@ -346,7 +346,10 @@ case "$first" in
 esac
 echo '{"type":"assistant","uuid":"'"$uuid"'","session_id":"sess-test","message":{"content":[{"type":"text","text":"Reply"}]}}'
 echo '{"type":"result","subtype":"success","session_id":"sess-test","is_error":false,"result":"Reply"}'
-`)
+`
+	// Like the real one, it knows a message only by a UUID.
+	for jid in ([]string{"m-one", "m-two", "m-three", "m-four"}) do code, _ = strings.replace_all(code, jid, claude_msg_uuid(jid), context.temp_allocator)
+	ask_test_script(script, dir, code)
 	g_ask_agent_bin_override[.Claude] = script
 	defer g_ask_agent_bin_override[.Claude] = ""
 	d: Daemon

@@ -26,6 +26,7 @@ package diri
 // in-place rewind the full thread is pushed onto the closed-thread undo stack, so ⌘⇧T brings the
 // old branch back as its own thread.
 
+import "core:crypto/hash"
 import "core:encoding/json"
 import "core:fmt"
 import "core:strings"
@@ -196,7 +197,7 @@ fork_native_sid :: proc(src: ^Store_Thread, keep: int) -> string {
 
 fork_native_sid_with_provider :: proc(src: ^Store_Thread, keep: int) -> (string, Agent_Provider) {
 	if keep == 0 || keep != len(src.messages) || len(src.host) > 0 do return "", .Claude // the copy runs here, not on the host
-	if src.running || len(src.claude_resume_at) > 0 do return "", .Claude // its native tail is not the branch point
+	if src.running || len(src.claude_drop_turn) > 0 do return "", .Claude // its native tail is not the branch point
 	if src.messages[keep - 1].from_user do return "", .Claude
 	p, ok := src.last_provider.?
 	if !ok || (p != .Claude && p != .Gemini) do return "", .Claude
@@ -232,7 +233,7 @@ fork_parent_gone :: proc(th: ^Store_Thread, err: string) {
 	if len(th.fork_from_sid) > 0 && strings.contains(err, "No conversation found") do fork_forget(th)
 	// Still pinned: the CLI refused that resume, or died before it read the message. Retry with the
 	// kept transcript. An error after that leaves the session alone (live_turns.odin clears the pin).
-	if len(th.claude_resume_at) > 0 do claude_resume_forget(th)
+	if len(th.claude_drop_turn) > 0 do claude_resume_forget(th)
 }
 
 claude_resume_forget :: proc(th: ^Store_Thread) {
@@ -245,54 +246,99 @@ claude_resume_clear :: proc(th: ^Store_Thread) {
 	delete(th.claude_resume_at)
 	delete(th.claude_drop_turn)
 	th.claude_resume_at, th.claude_drop_turn = "", ""
-	th.claude_resume_used = false
 }
 
-// A turn waiting to launch hasn't touched the session. Otherwise Claude can persist even
-// interrupted prompts: resume only through the last kept block, and refuse a cut that would
-// also discard another turn. ask_claude_user_message sends the prompt's journal id as its UUID.
-claude_undo_prepare :: proc(t: ^Store_Thread, keep: int, pending: bool) -> bool {
-	if keep <= 0 || keep + 2 != len(t.messages) || len(t.host) > 0 || len(t.claude_sid) == 0 do return false
-	last := &t.messages[keep - 1]
-	if last.from_user || last.mention.is_cross_agent || t.last_provider != .Claude do return false
-	if len(last.model_id) > 0 && model_spec_by_id(last.model_id).provider != .Claude do return false
-	user := &t.messages[keep]
-	if pending || (len(user.model_id) > 0 && model_spec_by_id(user.model_id).provider != .Claude) {
-		if pending do t.claude_resume_used = false
-		return true
+// The id Claude knows a message by. It takes any text as a message's uuid, but
+// --resume-drops-turn refuses one that is not a UUID, and journal ids are not. The same journal id
+// always gives the same UUID, so nothing else has to be stored.
+claude_msg_uuid :: proc(jid: string, allocator := context.temp_allocator) -> string {
+	if claude_is_uuid(jid) do return strings.clone(jid, allocator)
+	b: [32]u8
+	hash.hash_string_to_buffer(.SHA256, jid, b[:])
+	b[6] = (b[6] & 0x0f) | 0x50
+	b[8] = (b[8] & 0x3f) | 0x80
+	return fmt.aprintf("%02x%02x%02x%02x-%02x%02x-%02x%02x-%02x%02x-%02x%02x%02x%02x%02x%02x",
+		b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7], b[8], b[9], b[10], b[11], b[12], b[13], b[14], b[15], allocator = allocator)
+}
+
+claude_is_uuid :: proc(s: string) -> bool {
+	if len(s) != 36 do return false
+	for c, i in transmute([]u8)s {
+		if i == 8 || i == 13 || i == 18 || i == 23 {
+			if c != '-' do return false
+		} else if !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f' || c >= 'A' && c <= 'F') {
+			return false
+		}
 	}
-	// Taken back twice before Claude said it had read the message: whether its session holds that
-	// one is not known, so neither turn can be named as the one to drop.
-	if t.claude_resume_used do return false
-	anchor := claude_undo_anchor(t, keep)
-	if len(anchor) == 0 do return false
-	claude_resume_clear(t)
-	t.claude_resume_at = strings.clone(anchor)
-	t.claude_drop_turn = strings.clone(user.jid)
 	return true
 }
 
-// In a chat opened from disk the stream UUID isn't in memory. Look up the exact prompt
-// in the transcript's tail and use its parent. Never rewrite Claude's files.
-claude_undo_anchor :: proc(t: ^Store_Thread, keep: int) -> string {
+// Whether Claude's session can go on without messages[keep:], the turn being taken back. Where
+// to cut is decided when the next message starts (claude_undo_point): only then is it known what
+// Claude saved. A turn waiting to launch hasn't touched the session.
+claude_undo_prepare :: proc(t: ^Store_Thread, keep: int, pending: bool) -> bool {
+	if keep <= 0 || keep + 2 != len(t.messages) || len(t.host) > 0 || len(t.claude_sid) == 0 do return false
 	last := &t.messages[keep - 1]
-	if journal_jid_ok(last.claude_uuid) do return last.claude_uuid
-	jid := t.messages[keep].jid
-	if !journal_jid_ok(jid) do return ""
+	if last.from_user || last.mention.is_cross_agent do return false
+	// Not known after a fresh start whose first reply was stopped: then the reply's model tells.
+	p, known := t.last_provider.?
+	if known ? p != .Claude : len(last.model_id) == 0 do return false
+	if len(last.model_id) > 0 && model_spec_by_id(last.model_id).provider != .Claude do return false
+	user := &t.messages[keep]
+	if pending || (len(user.model_id) > 0 && model_spec_by_id(user.model_id).provider != .Claude) do return true
+	if !journal_jid_ok(user.jid) do return false
+	// One taken back before this may still be the end of the session, if Claude never saved this one.
+	drop := len(t.claude_drop_turn) > 0 ? fmt.aprintf("%s %s", user.jid, t.claude_drop_turn) : strings.clone(user.jid)
+	claude_resume_clear(t)
+	t.claude_resume_at = strings.clone(journal_jid_ok(last.claude_uuid) ? last.claude_uuid : "")
+	t.claude_drop_turn = drop
+	return true
+}
+
+CLAUDE_UNDO_TAIL :: 32 << 20 // a prompt's line holds its pictures
+
+// Where the next turn resumes after Undo Send, from what Claude saved. at = "" resumes at the end:
+// the message taken back was never saved, or the session already went on without it. The last
+// block seen on the stream is no answer by itself, because a stopped reply is often not saved.
+// Never rewrites Claude's files.
+claude_undo_point :: proc(t: ^Store_Thread) -> (at, drop: string, ok: bool) {
+	turns := strings.fields(t.claude_drop_turn, context.temp_allocator)
+	if len(turns) == 0 do return "", "", true
 	path := bg_compact_find_transcript(t.claude_sid, t.cwd)
-	if len(path) == 0 do return ""
-	tail := lim_read_tail(path, 2 << 20)
-	for line in strings.split_lines_iterator(&tail) {
-		if !strings.contains(line, jid) do continue
-		val, err := json.parse(transmute([]u8)line, allocator = context.temp_allocator)
-		if err != .None do continue
-		obj := val.(json.Object) or_continue
-		if json_obj_str(obj, "uuid", "") != jid || json_obj_str(obj, "type", "") != "user" do continue
-		if json_obj_bool(obj, "isSidechain", false) || json_obj_str(obj, "sessionId", t.claude_sid) != t.claude_sid do continue
-		parent := json_obj_str(obj, "parentUuid", "")
-		if journal_jid_ok(parent) && parent != jid do return parent
+	if len(path) == 0 {
+		if len(turns) > 1 || !journal_jid_ok(t.claude_resume_at) do return "", "", false
+		return t.claude_resume_at, claude_msg_uuid(turns[0]), true
 	}
-	return ""
+	// From the end: the last prompt decides, and it is nearly always in the last bit of the file.
+	for size in ([]i64{1 << 20, CLAUDE_UNDO_TAIL}) {
+		tail := lim_read_tail(path, size)
+		for len(tail) > 0 {
+			nl := strings.last_index_byte(tail, '\n')
+			line := tail[nl + 1:]
+			tail = tail[:max(nl, 0)]
+			if !strings.contains(line, `"type":"user"`) do continue
+			val, err := json.parse(transmute([]u8)line, allocator = context.temp_allocator)
+			if err != .None do continue
+			obj := val.(json.Object) or_continue
+			if json_obj_str(obj, "type", "") != "user" || json_obj_bool(obj, "isSidechain", false) || json_obj_bool(obj, "isMeta", false) do continue
+			if claude_is_tool_result(obj) do continue
+			id := json_obj_str(obj, "uuid", "")
+			for jid in turns do if id == claude_msg_uuid(jid) {
+				at = json_obj_str(obj, "parentUuid", "")
+				return at, id, journal_jid_ok(at) // not ok: nothing before it to go back to
+			}
+			return "", "", true
+		}
+	}
+	return "", "", true
+}
+
+@(private = "file")
+claude_is_tool_result :: proc(obj: json.Object) -> bool {
+	msg, _ := obj["message"].(json.Object)
+	content, _ := msg["content"].(json.Array)
+	for v in content do if c, is_o := v.(json.Object); is_o && json_obj_str(c, "type", "") == "tool_result" do return true
+	return false
 }
 
 // Drops messages[keep:] and, unless claude_undo_prepare succeeded, the Claude session. For a local Codex thread rewound

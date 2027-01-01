@@ -459,7 +459,7 @@ ask_claude_user_message :: proc(
 	strings.write_string(&sb, `]},"parent_tool_use_id":null`)
 	if len(key) > 0 {
 		strings.write_string(&sb, `,"uuid":`)
-		json_write_str(&sb, key)
+		json_write_str(&sb, claude_msg_uuid(key))
 	}
 	if len(priority) > 0 do fmt.sbprintf(&sb, `,"priority":"%s"`, priority)
 	strings.write_string(&sb, `,"session_id":""}`)

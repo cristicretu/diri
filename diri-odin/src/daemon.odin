@@ -935,8 +935,16 @@ daemon_launch_thread_turn :: proc(
 	auto_compact := agent_defaults_auto_compact(spec.provider)
 	acp_fresh := acp_launch_prepare(th, spec, cli_in, attachments) // acp_driver.odin
 	bg_swapped, bg_pre_tokens, bg_post_tokens := bg_compact_consume_for_turn(d, th, spec, prompt) // bg_compaction.odin
-	if spec.provider == .Claude && len(th.claude_resume_at) > 0 && (th.claude_resume_used || len(th.host) > 0 || !journal_jid_ok(th.claude_drop_turn) || !claude_can_rewind()) {
-		claude_resume_forget(th)
+	undo_at, undo_drop: string
+	if spec.provider == .Claude && len(th.claude_drop_turn) > 0 { // after Undo Send (thread_branch.odin)
+		known: bool
+		if len(th.host) == 0 do undo_at, undo_drop, known = claude_undo_point(th)
+		if !known || (len(undo_at) > 0 && !claude_can_rewind()) {
+			undo_at, undo_drop = "", ""
+			claude_resume_forget(th)
+		} else if len(undo_at) == 0 {
+			claude_resume_clear(th)
+		}
 	}
 	cli_sid, _ := thread_resume_sid(th, spec.provider)
 	if spec.provider == .Claude do fork_parent_moves_on(d, th.claude_sid) // thread_branch.odin
@@ -1086,8 +1094,7 @@ daemon_launch_thread_turn :: proc(
 	cl: Claude_Launch
 	if launch_spec.provider == .Claude {
 		cl = claude_launch_for(th.claude_style, th.claude_sandbox, len(sid) > 0, cwd)
-		cl.resume_at, cl.drop_turn = th.claude_resume_at, th.claude_drop_turn
-		th.claude_resume_used = len(cl.resume_at) > 0
+		cl.resume_at, cl.drop_turn = undo_at, undo_drop
 	}
 	cl.auto_compact = auto_compact
 	argv := build_provider_argv(launch_spec, sid, effective_prompt, context.temp_allocator, readable, extra[:], stdin_prompt, perm, th.code_mode, cl, fork)

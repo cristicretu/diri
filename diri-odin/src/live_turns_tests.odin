@@ -107,7 +107,7 @@ test_live_claude_idle_with_subagents :: proc(t: ^testing.T) {
 	// Plain sends, twice: both go to the same process at once.
 	testing.expect_value(t, daemon_submit(d, 0, spec, "two", "", nil), Send_Choice.Live)
 	th = &d.state.threads[0]
-	k2 := strings.clone(th.messages[2].jid, context.temp_allocator)
+	k2 := claude_msg_uuid(th.messages[2].jid)
 	w := live_test_written(&l)
 	testing.expect(t, strings.contains(w, `"text":"two"`) && strings.contains(w, k2), w)
 	testing.expect(t, !strings.contains(w, "background_tasks") && !strings.contains(w, `"now"`), w)
@@ -950,7 +950,7 @@ test_relay_waits_for_the_turn_then_goes_in :: proc(t: ^testing.T) {
 	testing.expect(t, !th.messages[2].mention.relay, "the agent has it")
 	testing.expect(t, th.running, "its turn is on")
 	testing.expectf(t, strings.has_suffix(th.messages[3].jid, ".a") && th.messages[2].jid == th.messages[3].jid[:len(th.messages[3].jid) - 2], "the turn answers the reply: %s %s", th.messages[2].jid, th.messages[3].jid)
-	k := strings.clone(th.messages[2].jid, context.temp_allocator)
+	k := claude_msg_uuid(th.messages[2].jid)
 	testing.expect(t, strings.contains(w, k), "the agent's echo finds the turn")
 
 	// Once only.

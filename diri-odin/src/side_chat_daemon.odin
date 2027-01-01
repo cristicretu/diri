@@ -158,7 +158,8 @@ side_ask_own :: proc(d: ^Daemon, a: ^Side_Ask) -> bool {
 	th := &d.state.threads[tidx]
 	sid, _ := thread_resume_sid(th, .Claude)
 	if len(sid) == 0 || len(th.host) > 0 do return false
-	if len(th.claude_resume_at) > 0 && !claude_can_rewind() do return false
+	undo_at, undo_drop, undo_known := claude_undo_point(th)
+	if !undo_known || (len(undo_at) > 0 && !claude_can_rewind()) do return false
 	spec := model_spec_by_id(a.model_id)
 	if spec.provider != .Claude do return false
 	spec.effort = effort_clamp(spec, a.effort)
@@ -170,7 +171,7 @@ side_ask_own :: proc(d: ^Daemon, a: ^Side_Ask) -> bool {
 	perm := perm_mode_resolved(perm_mode_for_thread(&d.state, th))
 	cwd := daemon_thread_cwd(d, th, "")
 	cl := claude_launch_for(th.claude_style, th.claude_sandbox, true, cwd) // the session's own style: the same prompt, so its cache
-	cl.resume_at, cl.drop_turn = th.claude_resume_at, th.claude_drop_turn
+	cl.resume_at, cl.drop_turn = undo_at, undo_drop
 	argv := build_provider_argv(spec, sid, "", context.temp_allocator, nil, extra[:], true, perm, th.code_mode, cl)
 	ask_apply_bin_override(.Claude, argv)
 	_ = accounts_apply_argv(&g_accounts, .Claude, &argv)

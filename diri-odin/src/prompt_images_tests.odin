@@ -89,7 +89,7 @@ test_claude_user_message_inlines_images_and_sniffs_mime :: proc(t: ^testing.T) {
 
 	root := val.(json.Object)
 	testing.expect_value(t, json_obj_str(root, "type", ""), "user")
-	testing.expect_value(t, json_obj_str(root, "uuid", ""), "k-img-1")
+	testing.expect_value(t, json_obj_str(root, "uuid", ""), claude_msg_uuid("k-img-1"))
 
 	msg := root["message"].(json.Object)
 	content := msg["content"].(json.Array)
