@@ -238,17 +238,26 @@ test_account_short_names :: proc(t: ^testing.T) {
 	defer free_all(context.temp_allocator)
 	s := spt_store("short")
 	defer spt_free(&s)
-	set :: proc(s: ^Accounts_Store, a, b, c: string) {
-		for n, i in ([3]string{a, b, c}) do replace_str(&s.accounts[i].name, n)
+	for c in ([?][2][3]string{
+		{{"mara.ito@gmail.com", "mara@northwind.co", "Default login"}, {"gmail", "northwind", "Default login"}},
+		{{"mara@northwind.co", "ops@Northwind.co", "x@harbor.io"}, {"mara", "ops", "harbor"}},
+		{{"a@mail.northwind.co.uk", "b@harbor.com.au", "c@dept.harbor.ac.jp"}, {"northwind", "b", "c"}},
+		{{"mara@northwind.co", "mara@northwind.com", "x@harbor.io"}, {"mara@northwind.co", "mara@northwind.com", "harbor"}}, // nothing shorter tells them apart
+		{{"mara@northwind.co", "ops@northwind.co", "x@ops.io"}, {"mara", "ops@northwind.co", "x@ops.io"}},
+		{{"me@localhost", "x@co.uk", "@home"}, {"localhost", "co", "@home"}},
+	}) {
+		for n, i in c[0] do replace_str(&s.accounts[i].name, n)
+		for want, i in c[1] do testing.expect_value(t, account_short_name(&s, &s.accounts[i]), want)
 	}
-	set(&s, "mara@gmail.com", "mara@northwind.co", "Default login")
-	testing.expect_value(t, account_short_name(&s, &s.accounts[0]), "gmail")
-	testing.expect_value(t, account_short_name(&s, &s.accounts[1]), "northwind")
-	testing.expect_value(t, account_short_name(&s, &s.accounts[2]), "Default login")
-	set(&s, "mara@northwind.co", "ops@Northwind.co", "x@harbor.io")
-	testing.expect_value(t, account_short_name(&s, &s.accounts[0]), "mara")
-	testing.expect_value(t, account_short_name(&s, &s.accounts[1]), "ops")
-	testing.expect_value(t, account_short_name(&s, &s.accounts[2]), "harbor")
+	// A name the person chose stays, and an address never shortens to the same.
+	replace_str(&s.accounts[0].name, "Gmail")
+	s.accounts[0].named = true
+	replace_str(&s.accounts[1].name, "mara.ito@gmail.com")
+	replace_str(&s.accounts[2].name, "work@home")
+	s.accounts[2].named = true
+	testing.expect_value(t, account_short_name(&s, &s.accounts[0]), "Gmail")
+	testing.expect_value(t, account_short_name(&s, &s.accounts[1]), "mara.ito@gmail.com")
+	testing.expect_value(t, account_short_name(&s, &s.accounts[2]), "work@home")
 }
 
 // Two logins at work send their windows side by side.

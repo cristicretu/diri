@@ -60,17 +60,38 @@ accounts_mark_twins :: proc(s: ^Accounts_Store) {
 	}
 }
 
-// What tells an account from the others: the company when those differ, else what is before the @.
+// What an account is called where there is little room, told apart from the agent's others: a name the
+// person chose as it is, else the company of its address ("northwind", "gmail"), else what stands
+// before the @ when two share the company, else the whole address.
 account_short_name :: proc(s: ^Accounts_Store, a: ^Account) -> string {
-	at := strings.index_byte(a.name, '@')
-	if at <= 0 || a.named do return a.name
-	domain := a.name[at + 1:]
-	for &b in s.accounts {
-		if b.provider != a.provider || accounts_same_login(a, &b) do continue
-		if i := strings.index_byte(b.name, '@'); i > 0 && strings.equal_fold(b.name[i + 1:], domain) do return a.name[:at]
+	short := spa_short(s, a)
+	if short == a.name do return short
+	for &b in s.accounts do if b.provider == a.provider && !accounts_same_login(a, &b) && strings.equal_fold(spa_short(s, &b), short) do return a.name
+	return short
+}
+
+@(private = "file")
+spa_short :: proc(s: ^Accounts_Store, a: ^Account) -> string {
+	company := spa_company(a)
+	if len(company) == 0 do return a.name
+	for &b in s.accounts do if b.provider == a.provider && !accounts_same_login(a, &b) && strings.equal_fold(spa_company(&b), company) do return a.name[:strings.last_index_byte(a.name, '@')]
+	return company
+}
+
+// "northwind" of mara@mail.northwind.co.uk. "" = a name the person chose, or no address.
+@(private = "file")
+spa_company :: proc(a: ^Account) -> string {
+	at := strings.last_index_byte(a.name, '@')
+	if a.named || at <= 0 || at + 1 >= len(a.name) || strings.index_byte(a.name, ' ') >= 0 do return ""
+	d := a.name[at + 1:]
+	end := strings.last_index_byte(d, '.')
+	if end <= 0 do return d
+	if i := strings.last_index_byte(d[:end], '.'); i > 0 && len(d) - end - 1 == 2 { // .co.uk, .com.au
+		switch strings.to_lower(d[i + 1:end], context.temp_allocator) {
+		case "co", "com", "org", "net", "edu", "gov", "ac", "ne", "or", "gob": end = i
+		}
 	}
-	dot := strings.index_byte(domain, '.')
-	return dot > 0 ? domain[:dot] : a.name[:at]
+	return d[strings.last_index_byte(d[:end], '.') + 1:end]
 }
 
 // The logins a list offers: signed in, each once.
