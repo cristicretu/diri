@@ -5137,12 +5137,12 @@ app_frame :: proc "c" (
 			whats_new_open(&g_app)
 			continue
 		}
-		if layers_event(&g_app, ev, width, height) do continue // layers.odin: whatever floats over the sheet, topmost first
+		if layers_event(&g_app, ev, width, height, cev.y) do continue // layers.odin: whatever floats over the sheet, topmost first
 		if keys_capture_event(&g_app, ev) do continue // keys_settings.odin: Settings › Keyboard is waiting for a key
 		if spaces_edit_event(&g_app, ev) do continue // spaces_edit.odin: a space's name
 		if rename_event(&g_app, ev) do continue // session_rename.odin: the name being edited comes first
 		if fam_ask_field_event(&g_app, ev) do continue // family_ask.odin: so does an answer being typed in its card
-		if layers_open_event(&g_app, ev, cev.y) do continue // layers.odin: a thumbnail, ⌘T, ⌘Y
+		if layers_open_event(&g_app, ev, cev.y, is_home || active_no_composer ? {} : chat_vp) do continue // layers.odin: a thumbnail, ⌘T, ⌘Y
 		if ev.kind == .Magnify && layer_at(&g_app, ev.x, ev.y) == .Sheet && plugins_magnify(ev) do continue // plugin_page.odin
 		if ev.kind == .Magnify && layer_at(&g_app, ev.x, ev.y) == .Sheet && diff_view_event(&g_app, ev) do continue // a pinch on a picture in Files is the picture's
 		if canvas_event(&g_app, ev, cfr) { // canvas.odin: pinch, pan and keys over the plane of sessions
@@ -5567,7 +5567,9 @@ app_frame :: proc "c" (
 				// A file's name or picture in the chat: what can be done with the file (file_open.odin).
 				ctx_file_diff_clear()
 				g_ctx_file = {}
-				if t := zoom_thumb_at(cev.x, cev.y); t != nil do ctx_file_set(zoom_thumb_path(t), "")
+				t := zoom_thumb_at(cev.x, cev.y)
+				in_reply := t != nil && t.key & ZOOM_KEY_KIND == ZOOM_KEY_MARKDOWN // a link too, which knows the file's diff
+				if t != nil && !in_reply do ctx_file_set(zoom_thumb_path(t), "")
 				if !active_no_composer && !g_ctx_file.valid {
 					for li in 0 ..< g_app.words_wi.link_count {
 						lk := g_app.words_wi.links[li]
@@ -5583,6 +5585,7 @@ app_frame :: proc "c" (
 						break
 					}
 				}
+				if in_reply && !g_ctx_file.valid && ctx_file_is(zoom_thumb_path(t)) do ctx_file_set(zoom_thumb_path(t), "") // in the other pane
 				msg_row := g_ctx_file.valid ? -1 : msg_actions_row_at(&g_app, cev.x, cev.y)
 				if msg_row >= 0 || g_ctx_file.valid {
 					g_app.ctx_menu = Ctx_Menu_State{
@@ -7152,10 +7155,7 @@ app_frame :: proc "c" (
 						lk := g_app.words_wi.links[li]
 						if rect_contains(lk.r, cev.x, cev.y) {
 							outside := ev.mods & MOD_CMD != 0
-							vid := file_is_video_path(lk.url)
-							if lk.image.w > 0 && ev.mods == 0 && (!vid || file_is_playable_video(lk.url)) {
-								zoom_open_image(lk.url, ZOOM_KEY_MARKDOWN | u64(li), lk.image, false, 10, chat_vp, vid)
-							} else if cua_rec_is_url(lk.url) {
+							if cua_rec_is_url(lk.url) {
 								_ = cua_rec_modal_open(&g_app, cua_rec_id_from_url(lk.url), width, height)
 							} else if file_link_is_local(lk.url) {
 								link_cwd, _ := prt_thread_location(&g_app)

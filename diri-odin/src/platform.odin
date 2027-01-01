@@ -295,6 +295,7 @@ when NATIVE_PLATFORM {
 			diri_os_test_view_push        :: proc(kind: i32) ---
 			diri_os_test_view_frame       :: proc(fn: proc "c" (events: [^]Event, n: i32, dt: f32) -> bool) -> i32 ---
 			diri_os_test_view_wants_frame :: proc() -> bool ---
+			diri_os_test_media_drag       :: proc(x, y: f32, out: ^Drop_Payload) -> bool ---
 			diri_os_test_swallowed_key :: proc(key_code: u16, chars, source, composing: cstring) -> i32 ---
 			diri_os_open_url_background :: proc "c" (url: cstring) ---
 			diri_os_fonts_held         :: proc "c" () -> i32 --- // the last three: tests and benches
