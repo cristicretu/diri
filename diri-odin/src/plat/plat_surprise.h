@@ -91,7 +91,7 @@ static void sur_quads_view(const float r[4], float scale, float img_k, float u[1
 }
 static bool sur_whole(int32_t n) { // what surprise.odin says fits the frame being drawn
     const DiriSurFrame *f = &g_sur;
-    return f->back >= 0 && f->box0 >= 0 && f->box1 > f->box0 && f->box1 <= n && f->note1 > f->note0 && f->note0 >= 0 && f->words0 >= f->note0 && f->words0 <= f->note1 && f->note1 <= n;
+    return f->back >= 0 && f->box0 >= 0 && f->box1 > f->box0 && f->box1 <= n && f->note1 >= f->note0 && f->note0 >= 0 && f->words0 >= f->note0 && f->words0 <= f->note1 && f->note1 <= n;
 }
 static bool sur_has_layer(int32_t layer) {
     for (int32_t i = 0; i < g_sur.draw_n; i++) if (g_sur.draws[i].layer == layer) return true;

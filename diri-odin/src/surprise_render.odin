@@ -13,8 +13,14 @@ when ODIN_OS == .Windows do foreign import lib { PLATFORM_LIB }
 // `diri-odin --render-surprise OUT NAME… [light] [1x] [video] [reduce] [small] [words] [draft] [skinN] [time] [settings]`:
 // the sends of surprise.odin, headless, through the real app_frame. HOME is OUT/home. NAME: flood, zero, …, or all.
 //   (nothing)  NAME-MMM.png: MMM hundredths of a second after Enter, twelve of them, and NAME-after.png
-//   video      every frame instead, 60 per second: NAME-f-0000.png …
+//   home       before Enter instead: NAME-home-MMM.png while it comes, and while the message is typed
+//   video      every frame instead, 60 per second, from the home on: NAME-f-0000.png …
+//   rest       how many frames it draws on the home until it stands still
 //   words      a message of several lines
+//   long       one too long to be carried: it goes as always
+//   emoji, rtl a message of those
+//   resize     the window narrows under way
+//   welcome    Help › Welcome to Diri opens under way
 //   draft      the next message is typed meanwhile
 //   time       GPU (Mac only) and CPU ms a frame, no PNGs
 //   slow       16 frames a second: it stops, and the message is in its place
@@ -73,6 +79,9 @@ ur_daemon :: proc() { // one that takes the prompt and never answers
 UR_SHORT := [?]string{"And make the header follow along", "Now do the same for the sign-up page", "Looks right, ship it", "Can you add a test for that?", "Try it on a phone too", "Shorter, please", "What happens when it is offline?", "Keep the old one as a fallback", "Do the footer next", "One more pass over the colours"}
 @(private = "file")
 UR_WORDS :: "The sign-up page has the same problem: after a wrong password it sends people to the start page. Keep the address they asked for and add a test."
+
+@(private = "file")
+UR_LONG :: UR_WORDS + " " + UR_WORDS + " " + UR_WORDS + " " + UR_WORDS
 
 surprise_render_main :: proc(args: []string) -> int {
 	ur.out = strings.trim_right(args[0], "/")
@@ -137,13 +146,61 @@ ur_one :: proc(k: Sur_Kind, name: string, args: []string) -> int {
 	g_sur.heavy = false
 	g_sur.seed = 77 + u32(k)
 	g_app.beh.focused_id = ID_COMPOSER_INPUT
-	for _ in 0 ..< 40 do ur_frame()
-	text := has(args, "words") ? UR_WORDS : UR_SHORT[int(k)]
-	for r in text do ur_text(r)
+	shot := 0
+	video := has(args, "video")
+	step :: proc(name: string, video: bool, shot: ^int) {
+		ur_frame()
+		if video {
+			ur_png(fmt.tprintf("%s-f-%04d", name, shot^))
+			shot^ += 1
+		}
+	}
+	for _ in 0 ..< 10 do step(name, video, &shot)
 	t0 := time.tick_now()
-	for !diri_os_surprise_ready() && time.duration_seconds(time.tick_since(t0)) < 20 do time.sleep(2 * time.Millisecond)
+	for !diri_os_surprise_ready() && time.duration_seconds(time.tick_since(t0)) < 20 {
+		time.sleep(2 * time.Millisecond)
+		if ODIN_OS == .Windows do ur_frame() // it makes one a frame
+	}
 	made := time.duration_milliseconds(time.tick_since(t0))
-	for _ in 0 ..< 20 do ur_frame()
+	at_home: [dynamic]f64
+	defer delete(at_home)
+	for f in 0 ..< 110 {
+		step(name, video, &shot)
+		if has(args, "home") && f % 15 == 14 do ur_png(fmt.tprintf("%s-home-%03d", name, f * 100 / 60))
+		if has(args, "time") do append(&at_home, diri_os_headless_frame_gpu_ms(ur.qc, ur.w, ur.h, &ur.bg))
+	}
+	if has(args, "rest") {
+		n := 0
+		its := 0
+		for ; ur.live && n < 60 * 60; n += 1 {
+			ur_frame()
+			if g_sur.easy > 0 do its = n
+		}
+		fmt.printf("%s: still after %.1f s, no frame after %.1f s\n", name, f64(its + 110) / 60, f64(n + 110) / 60)
+		ur_png(fmt.tprintf("%s-still", name))
+		return ur.live ? 1 : 0
+	}
+	text := has(args, "words") ? UR_WORDS : UR_SHORT[int(k)]
+	if has(args, "long") do text = UR_LONG
+	if has(args, "emoji") do text = "🎉 ship this now 🚀"
+	if has(args, "rtl") do text = "שלום עולם, אפשר לעזור לי עם זה?"
+	wide := ur.w
+	defer ur.w = wide
+	for r, i in text {
+		ur_text(r)
+		if video {
+			ur_png(fmt.tprintf("%s-f-%04d", name, shot))
+			shot += 1
+		}
+		for _ in 0 ..< 4 do step(name, video, &shot)
+		if has(args, "home") && i % 12 == 11 do ur_png(fmt.tprintf("%s-type-%02d", name, i))
+	}
+	for _ in 0 ..< 20 do step(name, video, &shot)
+	if has(args, "home") {
+		ur_png(fmt.tprintf("%s-typed", name))
+		field_clear(&g_app.composer_field)
+		return g_sur.stay ? 0 : 1
+	}
 	ur_frame({Event{kind = .Key_Down, key = .Enter}})
 	live := app_active_store_thread(&g_app)
 	if live == nil do return 1
@@ -152,7 +209,7 @@ ur_one :: proc(k: Sur_Kind, name: string, args: []string) -> int {
 	for m in live.messages do have |= m.text == text
 	if !have do append(&live.messages, Store_Message{from_user = true, text = strings.clone(text)})
 
-	frames := int(sur_dur_of(k) * 60) + 2
+	frames := int(sur_dur_of(k, true) * 60) + 2
 	gpu, cpu: [dynamic]f64
 	defer delete(gpu)
 	defer delete(cpu)
@@ -160,6 +217,8 @@ ur_one :: proc(k: Sur_Kind, name: string, args: []string) -> int {
 	began, bytes, most := false, i32(0), 0
 	for f in 0 ..< frames {
 		if has(args, "slow") do time.sleep(60 * time.Millisecond)
+		if f == 64 && has(args, "resize") do ur.w = 760
+		if f == 64 && has(args, "welcome") do ur_frame({Event{kind = .Key_Down, key = .Menu_Welcome}})
 		s := time.tick_now()
 		if has(args, "draft") && f > 20 && f % 5 == 0 && f / 5 - 5 < 30 do ur_text(rune(draft[f / 5 - 5]))
 		else do ur_frame()
@@ -169,7 +228,7 @@ ur_one :: proc(k: Sur_Kind, name: string, args: []string) -> int {
 			append(&gpu, diri_os_headless_frame_gpu_ms(ur.qc, ur.w, ur.h, &ur.bg))
 			bytes = max(bytes, diri_os_surprise_bytes())
 			most = max(most, len(g_sur.inst) * 4)
-		} else if has(args, "video") do ur_png(fmt.tprintf("%s-f-%04d", name, f))
+		} else if has(args, "video") do ur_png(fmt.tprintf("%s-f-%04d", name, shot + f))
 		else if f % (frames / 12) == frames / 24 do ur_png(fmt.tprintf("%s-%03d", name, f * 100 / 60))
 	}
 	for _ in 0 ..< 4 do ur_frame()
@@ -177,7 +236,9 @@ ur_one :: proc(k: Sur_Kind, name: string, args: []string) -> int {
 	if has(args, "time") {
 		slice.sort(gpu[:])
 		slice.sort(cpu[:])
+		slice.sort(at_home[:])
 		n := len(gpu)
+		fmt.printf("%-8s on the home: GPU ms: median %.2f p95 %.2f\n", name, at_home[len(at_home) / 2], at_home[len(at_home) * 95 / 100])
 		fmt.printf("%-8s GPU ms: median %.2f p95 %.2f max %.2f   CPU ms: median %.2f p95 %.2f max %.2f   pictures %.1f MB, particles %d KB, programs waited for %.0f ms\n", name, gpu[n / 2], gpu[n * 95 / 100], gpu[n - 1], cpu[n / 2], cpu[n * 95 / 100], cpu[n - 1], f64(bytes) / 1e6, most / 1024, made)
 	}
 	left := diri_os_surprise_bytes()

@@ -340,7 +340,7 @@ hs_draw :: proc(m: ^Hs_Move, dl: ^Draw_List, th: ^Theme, dt: f32) -> bool {
 	reveal := hs_smooth(clamp((t - vf) / (vt - vf), 0, 1))
 	if !m.follow && reveal < 0.999 && g_hs.rec_quads == dl.quads && g_hs.rec_hi <= dl.count {
 		for &q, i in dl.quads[g_hs.rec_lo:g_hs.rec_hi] {
-			if m.world && sur_has(g_hs.rec_lo + i32(i)) do continue // the composer is there already: it comes down from the home
+			if sur_brings() && sur_has(g_hs.rec_lo + i32(i)) do continue // the composer is there already: it comes down from the home
 			q.a *= reveal
 			if q.kind != XM_KIND && q.kind != VOICE_RIM_KIND do q.border_a *= reveal // the snow's depth, there (christmas.odin), or the voice's levels
 		}
@@ -351,7 +351,7 @@ hs_draw :: proc(m: ^Hs_Move, dl: ^Draw_List, th: ^Theme, dt: f32) -> bool {
 	if ga > 0.002 {
 		for q in m.ghost {
 			if dl.count >= dl.cap do break
-			if m.world && rect_contains(g_sur.home_r, q.x + q.w * 0.5, q.y + q.h * 0.5) && q.h <= g_sur.home_r.h + 4 do continue
+			if sur_brings() && rect_contains(g_sur.home_r, q.x + q.w * 0.5, q.y + q.h * 0.5) && q.h <= g_sur.home_r.h + 4 do continue
 			g := q
 			g.a *= ga
 			if g.kind != XM_KIND && g.kind != VOICE_RIM_KIND do g.border_a *= ga

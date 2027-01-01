@@ -1,6 +1,7 @@
 package diri
 
 import "core:math"
+import "core:slice"
 import "core:time"
 
 // ═════════════════════════════════════════════════════════════════════════════
@@ -9,14 +10,16 @@ import "core:time"
 //
 //   · only for the message that begins a chat, sent from the home (⌘T), of up to three lines;
 //   · one comes after 2 to 6 plain ones, never the same one again before all ten have been;
-//   · the composer comes down from the home to its place with the words in it, and what comes rises to meet
-//     it; that takes the words along, sets them down where the message belongs, and leaves. The composer
-//     takes keys all the while. About three seconds.
+//   · it is on the home already, round the box, and every key stirs it. Left alone it slows down and stands
+//     still, and no frame is drawn; gone from the home without a message, it has had its turn;
+//   · with Enter the composer comes down to its place with the words in it, and all of it with the composer;
+//     it takes the words along, sets them down where the message belongs, and leaves. The composer takes
+//     keys all the while. About three seconds. A message it can't take goes as always, and it just leaves.
 //
 // How it is drawn: the composer and the message are drawn as always, into pictures of their own
 // (surprise_bridge.m; on Linux and Windows plat/plat_surprise.h); surprise.shader bends, wets and lights those, and what is round them. The programs
-// of the next one are made while its message is being typed; one that isn't ready waits for the next
-// send. Nothing is held, and no frame drawn, outside of one.
+// of the next one are made when the home it is due on opens; one that isn't ready by the send waits for the
+// next. Nothing is held, and no frame drawn, outside of one.
 //
 // Not there: with Reduce Motion, in a split, on a Canvas tile, in the snow week (the snowball is the
 // send then: christmas.odin), and on a computer without a graphics card, where the processor would draw them. One whose frames come
@@ -39,6 +42,10 @@ SUR_GAP_MAX :: 6
 SUR_LINES_MAX :: 3 // a longer message goes as always
 SUR_FALL :: f32(0.24) // the composer is on its way down for so long before anything comes …
 SUR_LAND :: f32(0.52) // … and in its place by then, from the start
+SUR_CARRY :: f32(0.42) // what was on the home already comes down with it, and takes the words after so long
+SUR_HOME_WAIT :: f32(0.35) // the home is there for so long first …
+SUR_HOME_RISE :: f32(1.1) // … then it comes up
+SUR_CALM :: f32(20) // on the home: seconds without a key or the pointer until it stands still
 
 // Seconds. The message leaves its place at `lead`; the rest count from there: it is where it belongs at
 // `hit` and has settled by `done`; what came begins to leave at `out` and is gone at `end`.
@@ -141,9 +148,25 @@ Surprise :: struct {
 	fixed:   bool, // … and always this one
 	seed:    u32,
 
-	on:      bool,
+	stay:    bool, // it is on the home
+	at_home: bool, // … which is drawn this frame
+	home_t:  f32,  // how long the home has been there
+	calm:    f32,  // … since the last key or the pointer moved
+	easy:    f32,  // 1 it moves, 0 it stands still
+	pointer: [2]f32,
+	caret:   f32,
+	title:   Rect, // the home's
+	keys:    int, // in the box, last frame
+
+	on:      bool, // the message is sent
+	up:      bool, // it was on the home before
+	noted:   bool, // it has the message
+	leaving: bool, // the message goes as always
 	kind:    Sur_Kind,
 	t:       f32,
+	fly:     f32, // since Enter
+	rise:    f32, // how far it has come, 0 .. 1
+	gone:    f32, // … and left, without a message
 	clock:   f32, // what the water and the wind go by
 	tid_buf: [96]u8,
 	tid_len: int,
@@ -153,12 +176,12 @@ Surprise :: struct {
 	// This frame's, as it is drawn.
 	got:     bool, // the composer was
 	frame:   Sur_Frame,
+	down:    [2]f32, // how far the composer still is from its place
 	start:   [2]f32, // the middle of the words, where they were written
 	from:    [2]f32, // … and once the composer is in its place
 	home:    Rect,   // the composer's box on the home, last frame
 	home_r:  Rect,   // … and all of the composer
 	note:    Rect,   // the bubble, where it belongs
-	glyphs:  bool,   // Seeds: the words are cut up
 	draws:   [dynamic]Sur_Draw,
 	inst:    [dynamic]f32,
 
@@ -222,16 +245,36 @@ sur_wanted :: proc() -> bool {
 	return !g_sur.off && !g_sur.heavy && diri_os_surprise_can() && !g_marks_still && !xm_throws()
 }
 
-// On the home: where its composer is (`r`: all of it), and while a message is being typed, the programs of
-// the next one. `typed`: how much is in the box.
-sur_home :: proc(r, box: Rect, typed: int) {
+// On the home, once its composer is drawn (`r`: all of it, `box`: the box, `typed`: how much is in it):
+// makes the programs of the next one, and lets it come. Returns whether it needs another frame.
+sur_home :: proc(r, box: Rect, typed: int, caret: f32, pointer: [2]f32, dt: f32) -> bool {
 	g_sur.home_r, g_sur.home = r, box
-	if g_sur.on || !sur_wanted() do return
+	if g_sur.on do return false
+	g_sur.at_home = true
+	if g_sur.stay && g_sur.heavy do return true // on its way out
+	if !sur_wanted() || glass_enabled() || box.w < 380 {
+		if g_sur.stay do sur_end()
+		return false
+	}
 	if !g_sur.rolled do sur_roll()
-	if g_sur.wait > 0 || typed == 0 do return
+	if g_sur.wait > 0 do return false
 	g_sur.primed = true
 	list := SUR_PROGS[g_sur.next]
 	diri_os_surprise_prepare(raw_data(list), i32(len(list)))
+	g_sur.home_t += min(dt, 0.05)
+	if !g_sur.stay {
+		if g_sur.home_t < SUR_HOME_WAIT || !diri_os_surprise_ready() do return g_sur.home_t < 5
+		g_sur.stay, g_sur.kind = true, g_sur.next
+		g_sur.up, g_sur.noted, g_sur.leaving = false, false, false
+		g_sur.t, g_sur.clock = SUR_TIMES[g_sur.kind].lead - 1, 20 + sur_rand() * 60
+		g_sur.rise, g_sur.gone, g_sur.calm, g_sur.easy = 0, 0, 0, 1
+		g_sur.keys = typed
+		g_sur.pace = {}
+		sur_world_clear()
+	}
+	if typed != g_sur.keys || pointer != g_sur.pointer do g_sur.calm = 0
+	g_sur.pointer, g_sur.caret = pointer, caret
+	return g_sur.calm < SUR_CALM
 }
 
 // Whether it can go another way at all: short, only words, and landing in sight.
@@ -241,7 +284,21 @@ sur_fits :: proc(plain: bool, lines: f32, br, view: Rect) -> bool {
 
 // A message is on its way from the composer to `br` (home_send.odin). True: this one goes another way.
 sur_begin :: proc(tid: string, plain: bool, lines: f32, br, view: Rect) -> bool {
-	if g_sur.on || !sur_wanted() do return false
+	if g_sur.on do return false
+	if g_sur.stay { // it comes along from the home, with the message or only with the composer
+		g_sur.stay = false
+		if !g_sur.got || !sur_wanted() {
+			sur_end()
+			return false
+		}
+		g_sur.up = true
+		g_sur.noted = sur_fits(plain, lines, br, view)
+		g_sur.leaving = !g_sur.noted
+		if g_sur.noted do g_sur.t = SUR_TIMES[g_sur.kind].lead - SUR_CARRY
+		sur_sent(tid)
+		return g_sur.noted
+	}
+	if !sur_wanted() do return false
 	if !g_sur.rolled do sur_roll()
 	if g_sur.wait > 0 {
 		g_sur.wait -= 1
@@ -249,16 +306,24 @@ sur_begin :: proc(tid: string, plain: bool, lines: f32, br, view: Rect) -> bool 
 	}
 	if !sur_fits(plain, lines, br, view) do return false
 	if !g_sur.got || g_sur.frame.common.box.z < 380 || g_sur.home.w <= 0 || glass_enabled() || !g_sur.primed || !diri_os_surprise_ready() do return false
-	g_sur.on, g_sur.kind = true, g_sur.next
+	g_sur.kind = g_sur.next
 	g_sur.t, g_sur.clock = -SUR_FALL, 20 + sur_rand() * 60
-	g_sur.lift = 0
+	g_sur.up, g_sur.noted, g_sur.leaving = false, true, false
+	g_sur.rise, g_sur.gone = 0, 0
+	sur_world_clear()
+	sur_sent(tid)
+	return true
+}
+
+@(private = "file")
+sur_sent :: proc(tid: string) {
+	g_sur.on = true
+	g_sur.fly, g_sur.lift, g_sur.easy = 0, 0, 1
 	g_sur.tid_len = min(len(tid), len(g_sur.tid_buf))
 	copy(g_sur.tid_buf[:g_sur.tid_len], tid)
 	g_sur.seen |= u16(1) << u8(g_sur.kind)
 	if !g_sur.always do persist_prefs_to_daemon(&g_app)
 	g_sur.pace = {}
-	sur_world_clear()
-	return true
 }
 
 // Whether the frames come fast enough. Judged by the time between them; longer ones than SUR_AWAY don't count:
@@ -278,10 +343,10 @@ sur_too_slow :: proc(p: ^Sur_Pace, secs: f64) -> bool {
 }
 
 sur_end :: proc() {
-	if g_sur.on {
-		g_sur.on = false
-		sur_roll()
-	}
+	if g_sur.stay && g_sur.rise >= 1 do g_sur.seen |= u16(1) << u8(g_sur.kind) // seen on the home, and left there: that was it
+	if g_sur.on || g_sur.stay && g_sur.rise >= 1 do sur_roll()
+	g_sur.on, g_sur.stay = false, false
+	g_sur.home_t = 0
 	sur_drop()
 }
 
@@ -302,16 +367,20 @@ sur_set_off :: proc(off: bool) {
 }
 
 // From Enter on.
-sur_dur_of :: proc(k: Sur_Kind) -> f32 { return SUR_FALL + SUR_TIMES[k].lead + SUR_TIMES[k].end }
-sur_dur :: proc() -> f32 { return sur_dur_of(g_sur.kind) }
+sur_dur_of :: proc(k: Sur_Kind, up: bool) -> f32 { return (up ? SUR_CARRY : SUR_FALL + SUR_TIMES[k].lead) + SUR_TIMES[k].end }
+sur_dur :: proc() -> f32 { return g_sur.leaving ? SUR_LAND + 0.06 : sur_dur_of(g_sur.kind, g_sur.up) }
 // How much of its way down the composer still has: 1 .. 0.
-sur_far :: proc() -> f32 { return math.pow(1 - clamp((g_sur.t + SUR_FALL) / SUR_LAND, 0, 1), 3) }
+sur_far :: proc() -> f32 { return g_sur.on ? math.pow(1 - clamp(g_sur.fly / SUR_LAND, 0, 1), 3) : 0 }
+// It brings the composer down from the home: nothing else fades it in or out.
+sur_brings :: proc() -> bool { return g_sur.on && (g_sur.noted || g_sur.leaving) }
 sur_age :: proc() -> f32 { return g_sur.t - SUR_TIMES[g_sur.kind].lead }
 
 // ── The frame ────────────────────────────────────────────────────────────────
 
 sur_frame_begin :: proc() {
 	g_sur.got = false
+	if !g_sur.at_home && !g_sur.stay do g_sur.home_t = 0
+	g_sur.at_home = false
 	g_sur.frame.note0, g_sur.frame.note1 = 0, 0
 }
 
@@ -320,7 +389,7 @@ sur_mark_back :: proc(dl: ^Draw_List) { g_sur.frame.back = dl.count }
 
 // While the words are still leaving, the box doesn't ask for the next ones.
 sur_placeholder :: proc(ph: string) -> string {
-	return g_sur.on && sur_age() < 0.30 || home_send_fresh() ? "" : ph
+	return g_sur.on && (g_sur.leaving ? g_sur.fly : sur_age()) < 0.30 || home_send_fresh() ? "" : ph
 }
 
 // The composer's quads lie between these two. `r`: all of it; `box`: the box.
@@ -335,6 +404,47 @@ sur_box_hi :: proc(dl: ^Draw_List, r, box: Rect, typed: int) {
 	f.box_rect = {x, y, math.ceil((r.x + r.w + 26 - x) * px) / px, math.ceil((max(r.y + r.h, box.y + box.h) + 26 - y) * px) / px}
 	f.common.box_rect = f.box_rect
 	f.common.box = {box.x, box.y, box.w, box.h}
+	f.note0, f.words0, f.note1 = f.box1, f.box1, f.box1 // no message yet (sur_note)
+	f.note_rect = {box.x, box.y, 16, 16}
+}
+
+// The home's own things, drawn before the composer since `lo`: they stand in front of it all, and the
+// ground goes in behind them.
+sur_home_front :: proc(dl: ^Draw_List, lo: i32) {
+	f := &g_sur.frame
+	if !g_sur.stay || !g_sur.got || lo < 0 || lo > f.box0 do return
+	slice.rotate_left(dl.quads[lo:f.box1], int(f.box0 - lo))
+	f.back, f.box0, f.box1 = lo, lo, lo + f.box1 - f.box0
+	f.note0, f.words0, f.note1 = f.box1, f.box1, f.box1
+}
+
+// Under one of the home's buttons, which are only an outline: so its words can be read over what is there.
+sur_home_plate :: proc(dl: ^Draw_List, r: Rect, radius: f32, th: ^Theme) {
+	if !g_sur.stay || r.w <= 0 || theme_skin(th).button_style != .Flat do return
+	g := composer_blur_bg_rgb(th)
+	draw_rect(dl, r, Color{g[0], g[1], g[2], SUR_PLATE * sur_smooth(g_sur.rise) * (1 - sur_smooth(g_sur.gone))}, radius)
+}
+SUR_PLATE :: 0.88
+
+// The same under the row below the box, where leaves or grass would come between its words.
+sur_home_row :: proc(dl: ^Draw_List, r, box: Rect, th: ^Theme) {
+	if !g_sur.stay || g_sur.kind != .Leaves && g_sur.kind != .Meadow do return
+	y := box.y + box.h + 5
+	sur_home_plate(dl, {r.x, y, r.w, max(r.y + r.h - y, 24)}, 12, th)
+}
+
+// What swells past the box: how far the home's title goes up for it, and its buttons down.
+sur_home_room :: proc() -> (up, down: f32) {
+	if !g_sur.stay do return
+	k := sur_smooth(g_sur.rise) * (1 - sur_smooth(g_sur.gone))
+	#partial switch g_sur.kind {
+	case .Zero:    return 26 * k, 24 * k
+	case .Balloon: return 14 * k, 6 * k
+	case .Flood:   return 6 * k, 4 * k
+	case .Falls:   return 8 * k, 0
+	case .Snow:    return 6 * k, 0
+	}
+	return
 }
 
 sur_has :: proc(i: i32) -> bool { return i >= g_sur.frame.box0 && i < g_sur.frame.box1 }
@@ -353,25 +463,23 @@ sur_note :: proc(dl: ^Draw_List, lo, words: i32, br: Rect, from: [2]f32, tx, ty,
 	b, h := f.common.box, g_sur.home
 	g_sur.start = from
 	g_sur.from = {from.x - h.x + b.x, b.y + b.w * 0.5 - (br.h - (ty - br.y) * 2 - lh) * 0.5} // more than a line stands out of its top
-	if g_sur.kind == .Seeds && !g_sur.glyphs {
-		g_sur.glyphs = true
-		sur_cut_words(dl.quads[words:dl.count], br, tx, ty, lh)
-	}
+	if g_sur.kind == .Seeds do sur_cut_words(dl.quads[words:dl.count], br, tx, ty, lh)
 }
 
 // How much of the bubble is there round the words, as they leave.
 sur_bubble_a :: proc(lines: f32) -> f32 {
 	if g_sur.kind == .Seeds do return 1
-	from := lines > 1.5 ? g_sur.t + SUR_FALL : sur_age() // more than a line stands out of the box, which is small again
+	from := lines > 1.5 ? g_sur.fly : sur_age() // more than a line stands out of the box, which is small again
 	return max(sur_smooth(from / 0.22), g_sur.lift)
 }
 
 // After everything it may touch. `typed`: what the box says now matters only while it is empty.
 sur_draw :: proc(dl: ^Draw_List, th: ^Theme, tid: string, width, height: f32, sheet, view: Rect, dt: f32) -> bool {
-	if !g_sur.on do return false
+	if !g_sur.on && !g_sur.stay do return false
 	f := &g_sur.frame
 	f.draw_n = 0
-	if !g_sur.got || f.note1 <= f.note0 || tid != string(g_sur.tid_buf[:g_sur.tid_len]) || g_sur.t + SUR_FALL >= sur_dur() || !sur_wanted() {
+	here := g_sur.stay ? g_sur.at_home && g_sur.gone < 1 : tid == string(g_sur.tid_buf[:g_sur.tid_len]) && (g_sur.leaving || f.note1 > f.note0) && g_sur.fly < sur_dur() && sur_wanted()
+	if !g_sur.got || !here {
 		sur_end() // over, or the chat isn't the one on screen any more
 		return true
 	}
@@ -380,13 +488,25 @@ sur_draw :: proc(dl: ^Draw_List, th: ^Theme, tid: string, width, height: f32, sh
 	g_sur.pace.last = now
 	if sur_too_slow(&g_sur.pace, gap) && !g_sur.always {
 		g_sur.heavy = true // the message is in its place at once
-		sur_end()
-		return true
+		if g_sur.on {
+			sur_end()
+			return true
+		}
 	}
 	h := min(dt, 0.05)
+	if g_sur.stay { // nobody there: it comes to a stop
+		g_sur.calm += h
+		g_sur.easy = clamp(g_sur.easy + (g_sur.calm < SUR_CALM ? h / 0.3 : -h / 1.5), 0, 1)
+		if g_sur.easy <= 0 do g_sur.pace.last = {}
+		g_sur.rise = min(g_sur.rise + h / SUR_HOME_RISE, 1)
+		if g_sur.heavy do g_sur.gone = min(g_sur.gone + h / 0.5, 1)
+		h *= sur_smooth(g_sur.easy)
+	} else if g_sur.up {
+		g_sur.rise = min(g_sur.rise + h / SUR_TIMES[g_sur.kind].lead, 1)
+		if g_sur.leaving do g_sur.gone = min(g_sur.gone + h / 0.5, 1)
+	} else do g_sur.rise = clamp(g_sur.t / SUR_TIMES[g_sur.kind].lead, 0, 1)
 	c := &f.common
 	c.res = {width, height}
-	c.eye = {c.box.x + c.box.z * 0.5, c.box.y + c.box.w * 0.5}
 	c.dpr = max(diri_os_pixel_scale(), 1)
 	c.sheet = {sheet.x, sheet.y, sheet.w, sheet.h}
 	c.sheet_r = skin_sheet_radius(th)
@@ -402,27 +522,42 @@ sur_draw :: proc(dl: ^Draw_List, th: ^Theme, tid: string, width, height: f32, sh
 	c.bare = theme_skin(th).chrome_material == .Flat ? 1 : 0
 	tm := SUR_TIMES[g_sur.kind]
 	age := sur_age()
-	c.veil = sur_smooth(g_sur.t / (tm.lead * 0.8)) * (1 - sur_smooth(sur_part(age, tm.out, tm.end - 0.03)))
+	c.veil = sur_smooth(g_sur.rise / 0.8) * (1 - sur_smooth(sur_part(age, tm.out, tm.end - 0.03))) * (1 - sur_smooth(g_sur.gone))
 
 	clear(&g_sur.draws)
 	clear(&g_sur.inst)
-	if g_sur.typed > 0 && age < 0.3 || g_sur.lift > 0 do g_sur.lift = min(g_sur.lift + h / 0.12, 1)
+	if g_sur.on && g_sur.typed > 0 && age < 0.3 || g_sur.lift > 0 do g_sur.lift = min(g_sur.lift + h / 0.12, 1)
 	sur_step(h)
 	c.time = g_sur.clock
 	f.draws, f.draw_n = raw_data(g_sur.draws), i32(len(g_sur.draws))
 	f.inst, f.inst_n = raw_data(g_sur.inst), i32(len(g_sur.inst))
-	g_sur.t += h
+	if !g_sur.stay && !g_sur.leaving do g_sur.t += h
+	g_sur.fly += h
 	g_sur.clock += h
-	return true
+	return !g_sur.stay || g_sur.easy > 0
 }
 
-// What there is to draw now: the composer on its way down, then what comes to meet it.
+// What there is to draw now. On its way down the composer, and all that goes by it, is where it has got to:
+// its picture moves with it.
 sur_step :: proc(dt: f32) {
 	c := &g_sur.frame.common
-	home := g_sur.home
-	tall := min(home.h, c.box.w * 1.15) // it is empty, one line: more of them stand out of its top
-	c.drop = {home.x + home.w * 0.5 - c.box.x - c.box.z * 0.5, home.y + home.h - tall * 0.5 - c.box.y - c.box.w * 0.5, home.w / max(c.box.z, 1) - 1, tall / max(c.box.w, 1) - 1} * sur_far()
-	if g_sur.t < 0 do sur_falls_in()
+	c.drop, g_sur.down = {}, {}
+	if g_sur.on {
+		home, far := g_sur.home, sur_far()
+		tall := min(home.h, c.box.w * 1.15) // it is empty, one line: more of them stand out of its top
+		d := [2]f32{home.x + home.w * 0.5 - c.box.x - c.box.z * 0.5, home.y + home.h - tall * 0.5 - c.box.y - c.box.w * 0.5} * far
+		g_sur.down = d
+		c.box.xy += d
+		c.box_rect.xy += d
+		c.drop.zw = {home.w / max(c.box.z, 1) - 1, tall / max(c.box.w, 1) - 1} * far
+	}
+	c.eye = {c.box.x + c.box.z * 0.5, c.box.y + c.box.w * 0.5}
+	if !g_sur.noted {
+		g_sur.note = {c.eye.x - 60, c.eye.y - 20, 120, 40}
+		c.mail = {g_sur.note.x, g_sur.note.y, 120, 40}
+		c.mail_rect, c.mail_r = c.mail, 16
+	}
+	if g_sur.noted && !g_sur.up && g_sur.t < 0 do sur_falls_in()
 	else do sur_world_frame(dt)
 }
 
@@ -434,10 +569,15 @@ sur_falls_in :: proc() {
 	sur_card(.Card, true, {at.x - g_sur.note.x - g_sur.note.w * 0.5, at.y - g_sur.note.y - g_sur.note.h * 0.5, 0})
 }
 
-// On every way out of the frame: the GPU's side gets what was built, or nothing to draw.
+// The app isn't drawn this frame: something covers all of it (welcome.odin, screensaver.odin).
+sur_covered :: proc() {
+	if g_sur.on || g_sur.stay do sur_end()
+}
+
+// The GPU's side gets what was built, or nothing to draw.
 sur_frame_end :: proc() {
-	if !g_sur.on do return
-	if !g_sur.got || g_sur.frame.note1 <= g_sur.frame.note0 || g_sur.frame.draw_n == 0 {
+	if !g_sur.on && !g_sur.stay do return
+	if !g_sur.got || g_sur.noted && g_sur.frame.note1 <= g_sur.frame.note0 || g_sur.frame.draw_n == 0 {
 		sur_end()
 		return
 	}
@@ -463,6 +603,7 @@ sur_put :: proc(p: Sur_Prog, layer: i32, k: [8][4]f32 = {}, verts: i32 = 4, stri
 
 // The composer (note: the message) moved by `at`, turned, scaled; k2 for programs that take more.
 sur_card :: proc(p: Sur_Prog, note: bool, at: [3]f32 = {}, turn: [3]f32 = {}, scale: f32 = 1, k2: [4]f32 = {1, -1e6, 0, 0}) {
+	if note && !g_sur.noted do return
 	sur_put(p, 1, {0 = {at.x, at.y, at.z, scale}, 1 = {turn.x, turn.y, turn.z, note ? 1 : 0}, 2 = k2})
 }
 

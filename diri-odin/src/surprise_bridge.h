@@ -21,7 +21,7 @@ typedef struct {
 typedef struct {
     int32_t back;       /* layer 0 goes in at this quad */
     int32_t box0, box1; /* the composer's quads: drawn by the world, from their picture */
-    int32_t note0, words0, note1; /* the message's: its bubble, then its words; layer 1 goes in after them */
+    int32_t note0, words0, note1; /* the message's: its bubble, then its words; layer 1 goes in after them. No message: all at box1 */
     float box_rect[4];  /* the pictures' places */
     float note_rect[4];
     float common[DIRI_SUR_COMMON_FLOATS]; /* U in surprise.shader */

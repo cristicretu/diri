@@ -1,6 +1,7 @@
 package diri
 
 import "core:math"
+import "core:slice"
 import "core:testing"
 
 @(private = "file")
@@ -86,7 +87,9 @@ test_surprises_begin_and_end_in_place :: proc(t: ^testing.T) {
 	defer sur_test_reset()
 	for k in Sur_Kind do for fps in ([]f32{120, 60, 24}) do for wide in ([]bool{true, false}) {
 		sur_world_clear()
+		g_sur.fly = 0
 		g_sur.on, g_sur.kind, g_sur.t, g_sur.clock = true, k, -SUR_FALL, 30
+		g_sur.noted = true
 		c := &g_sur.frame.common
 		c.sheet = wide ? {244, 8, 1028, 784} : {252, 8, 500, 544}
 		c.box = wide ? {440, 690, 640, 50} : {284, 450, 436, 50}
@@ -100,6 +103,7 @@ test_surprises_begin_and_end_in_place :: proc(t: ^testing.T) {
 		for &q, i in quads do q = {kind = 1, x = g_sur.note.x + 14 + f32(i) * 12, y = g_sur.note.y + 12, w = 9, h = 14}
 		if k == .Seeds do sur_cut_words(quads[:], g_sur.note, g_sur.note.x + 14, g_sur.note.y + 10, 20)
 		for frame := 0; g_sur.t + SUR_FALL < sur_dur(); frame += 1 {
+			g_sur.rise = clamp(g_sur.t / SUR_TIMES[k].lead, 0, 1)
 			clear(&g_sur.draws)
 			clear(&g_sur.inst)
 			sur_step(1 / fps)
@@ -142,6 +146,7 @@ test_surprises_begin_and_end_in_place :: proc(t: ^testing.T) {
 			}
 			if last do testing.expectf(t, boxes > 0 && notes == 1, "%v ends with the composer and the message drawn", k)
 			g_sur.t += 1 / fps
+			g_sur.fly += 1 / fps
 			g_sur.clock += 1 / fps
 		}
 	}
@@ -181,4 +186,75 @@ test_surprises_stop_where_they_are_slow :: proc(t: ^testing.T) {
 	testing.expect(t, !run({0.2}, 200), "a covered window draws five a second")
 	testing.expect(t, run({0.06}, SUR_JUDGE), "16 a second")
 	testing.expect(t, !run({0.06}, SUR_JUDGE - 1))
+}
+
+// On the home: the composer is drawn, no message is, and with no time going by it is the same picture, so
+// it can stand still without a frame.
+@(test)
+test_surprises_on_the_home :: proc(t: ^testing.T) {
+	sur_test_reset()
+	defer sur_test_reset()
+	for k in Sur_Kind do for wide in ([]bool{true, false}) {
+		sur_world_clear()
+		g_sur.stay, g_sur.kind, g_sur.clock, g_sur.rise, g_sur.gone = true, k, 30, 0, 0
+		g_sur.t = SUR_TIMES[k].lead - 1
+		c := &g_sur.frame.common
+		c.sheet = wide ? {244, 8, 1028, 784} : {252, 8, 500, 544}
+		c.box = wide ? {440, 340, 640, 52} : {284, 210, 436, 52}
+		c.mail, c.mail_rect = {}, {}
+		for frame in 0 ..< 200 {
+			clear(&g_sur.draws)
+			clear(&g_sur.inst)
+			g_sur.rise = min(f32(frame) / 66, 1)
+			g_sur.caret = c.box.x + 40 + f32(frame)
+			if frame > 90 && frame % 7 == 0 do g_sur.typed += 1
+			sur_step(1.0 / 60)
+			for x in g_sur.inst do if math.is_nan(x) || math.is_inf(x) do testing.fail_now(t, "not a number")
+			boxes := 0
+			for d in g_sur.draws {
+				for row in d.k do for x in row do if math.is_nan(x) || math.is_inf(x) do testing.fail_now(t, "not a number")
+				#partial switch d.prog {
+				case .Zero_Blob: boxes += 1 // the box is seen through the water
+				case .Card, .Flood_Card, .Falls_Card, .Lamp_Box, .Leaf_Note, .Plate:
+					testing.expectf(t, d.k[1][3] < 0.5, "%v: a message, and none is sent", k)
+					boxes += 1
+				case .Lamp_Note, .Sheet, .Word, .Flood_Jet: testing.expectf(t, false, "%v draws %v with no message", k, d.prog)
+				}
+			}
+			testing.expectf(t, boxes > 0, "%v: the composer", k)
+			g_sur.clock += 1.0 / 60
+		}
+		clear(&g_sur.draws)
+		clear(&g_sur.inst)
+		sur_step(0)
+		draws, inst := slice.clone(g_sur.draws[:], context.temp_allocator), slice.clone(g_sur.inst[:], context.temp_allocator)
+		clear(&g_sur.draws)
+		clear(&g_sur.inst)
+		sur_step(0)
+		testing.expectf(t, slice.equal(draws, g_sur.draws[:]) && slice.equal(inst, g_sur.inst[:]), "%v stands still", k)
+	}
+}
+
+// The window narrows while the seeds carry the words, and words that run from the right.
+@(test)
+test_surprise_words_cut_again :: proc(t: ^testing.T) {
+	sur_test_reset()
+	defer sur_test_reset()
+	quads: [60]Quad
+	lay :: proc(quads: []Quad, row: int, flip: bool) {
+		for &q, i in quads {
+			at := flip ? row - 1 - i % row : i % row
+			q = {kind = i % 9 == 0 ? 3 : 1, x = 100 + f32(at) * 8, y = 200 + f32(i / row) * 20 + 4, w = 7, h = 12}
+		}
+	}
+	for flip in ([]bool{false, true}) do for row in ([]int{60, 30, 20}) {
+		lay(quads[:], row, flip)
+		br := Rect{90, 190, f32(row) * 8 + 20, f32(len(quads) / row) * 20 + 20}
+		sur_cut_words(quads[:], br, 100, 200, 20)
+		for q in quads {
+			n := 0
+			for p in g_sur.pieces do if q.x - br.x >= p.x && q.x + q.w - br.x <= p.x + p.w + 0.01 && q.y - br.y >= p.y && q.y + q.h - br.y <= p.y + p.h do n += 1
+			testing.expectf(t, n == 1, "%v to a line, flipped %v: a letter in %v pieces", row, flip, n)
+		}
+	}
 }

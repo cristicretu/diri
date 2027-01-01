@@ -360,7 +360,7 @@ FS(flood_jet) { // k0: x at its foot, x at its top, how high, half its width; k1
 // ── Zero ─────────────────────────────────────────────────────────────────────
 // No gravity: the box hangs in a drop of water, and the words pull a drop of their own out of it.
 // k0: the message's drop: place, size of its words, wobble; k1: 0 round 1 the bubble's shape, skin, neck, calm;
-// k2: the box's drop: offset, turn, size; k3.x: how far the message's skin has drawn back
+// k2: the box's drop: offset, turn, size; k3: how far the message's skin has drawn back; on the home
 
 STATIC float zsqueeze(G_ float open) { return mix(clamp(94.0 / (u_mail.z * 0.5 + 26.0), 0.3, 1.0), 1.0, open); }
 STATIC float zdrop(G_ float2 q) {
@@ -387,9 +387,10 @@ STATIC float2 zlocal(G_ float2 q) {
 }
 STATIC float zbody(G_ float2 q) {
     float2 l = zlocal(G q);
-    float t = u_time, a = atan2(l.y * 3.0, l.x), calm = d_k[1].w, big = d_k[2].w, drop_h = min(62.0, max(u_sheet.y + u_sheet.w - u_eye.y - 26.0, 30.0));
+    float t = u_time, a = atan2(l.y * 3.0, l.x), calm = d_k[1].w, big = d_k[2].w, drop_h = min(62.0, max(u_sheet.y + u_sheet.w - u_eye.y - 26.0, 30.0)), tall = max(u_box.w - 80.0, 0.0) * 0.5;
+    drop_h += tall; // a draft of many lines
     float2 H = u_box.zw * 0.5 + (float2(min(54.0, max(u_box.x - u_sheet.x - 7.0, 8.0)), drop_h - u_box.w * 0.5 + 8.0) + float2(sin(t * 0.9), cos(t * 1.1)) * 4.0) * big;
-    float r = min(H.x, H.y) * 0.98;
+    float r = max(min(H.x, H.y) * 0.98 - tall * 1.6, 40.0 * step(1.0, tall));
     float2 e = abs(l - float2(0.0, 8.0 * big)) - H + r;
     float dd = length(max(e, 0.0)) + min(max(e.x, e.y), 0.0) - r;
     return dd + (sin(l.x * 0.016 + t * 1.3) * 4.0 * calm + sin(l.x * 0.031 - t * 1.7 + 1.0) * 2.6 * calm + sin(a * 3.0 + t) * 2.0) * big;
@@ -429,6 +430,12 @@ FS(zero_blob) {
     float row = 1.0 - smoothstep(1.0, 4.0, q.y - u_box.y - u_box.w) * d_k[2].w; // so far down it bends too much to be read
     col *= row;
     float a = n0.a * row;
+    if (d_k[3].y > 0.0) { // on the home it is there to be used: seen straight
+        float2 s = zlocal(G p) + u_eye;
+        float4 low = at_box(s) * smoothstep(3.0, 8.0, s.y - u_box.y - u_box.w) * d_k[3].y * d_k[2].w;
+        col = col * (1.0 - low.a) + low.rgb;
+        a = max(a, low.a);
+    }
     if (own > 0.0) {
         float2 v = u_mail.xy + u_mail.zw * 0.5 + (p - d_k[0].xy) / d_k[0].z / zsqueeze(G d_k[1].x) + off;
         float4 m0 = at_note(v), m1 = at_note(v + D2), m2 = at_note(v - D2);
@@ -573,6 +580,7 @@ FS(cloud_sky) {
         T *= 1.0 - a;
     }
     float side = mix(0.25, 1.0, exp(-pow((p.x - u_eye.x) / (u_sheet.z * 0.56), 4.0)));
+    side *= smoothstep(S + 330.0, S + 70.0, p.y); // deeper down there is nothing to see it by
     return fin(G io, float4(col, 1.0 - T) * side);
 }
 
@@ -670,8 +678,9 @@ VS(grass_vs) {
     int seg = k / 6, c = k % 6;
     float a = (float(seg) + ((c == 1 || c == 2 || c == 4) ? 1.0 : 0.0)) / 4.0, side = (c == 0 || c == 1 || c == 3) ? -1.0 : 1.0;
     float W = wind(G x, v), bend = clamp(W * 0.62 + (s.x - 0.5) * 0.55, -1.5, 1.75), th = bend * a, L = H * a;
+    float fat = mix(1.0, mix(2.7, 4.2, u_day), smoothstep(140.0, 420.0, u_sheet.y + u_sheet.w - end) * smoothstep(0.0, 0.04, v)); // on the home as many of them fill more than half the sheet
     float2 P = float2(x, base) + float2(sin(th * 0.9) * L, -cos(th * 0.9) * L);
-    P += float2(cos(th), sin(th)) * side * (1.25 + 1.5 * s.y) * size * (1.0 - a * a * 0.96);
+    P += float2(cos(th), sin(th)) * side * (1.25 + 1.5 * s.y) * size * fat * (1.0 - a * a * 0.96);
     V o = V0;
     o.v = float4(a, v, W, s.z);
     o.p = float2(side, x);
@@ -717,7 +726,7 @@ FS(sheet_fs) {
 
 // ── Falls ────────────────────────────────────────────────────────────────────
 // k0: flow, which way, the box's dip, how loose the column; k1: the message's own column: x, top, half its width, how much;
-// k2: down to here, from here; k3..k5: what already lies in the chat
+// k2: down to here, from here, how much it parts round the home's title; k3: that
 
 STATIC float fallen(G_ float y) { return sqrt(max(y - u_top + 150.0, 0.0) / 250.0); } // seconds since the lip, so it stretches as it speeds up
 STATIC float sheet_of(float x, float v) {
@@ -745,6 +754,7 @@ FS(falls_water) {
     float dx = abs(p.x - b.x - b.z * 0.5) - b.z * 0.5, dark = smoothstep(10.0, -26.0, dx) * step(b.y, p.y) * exp(-max(p.y - b.y - b.w - 34.0, 0.0) / 46.0);
     float dd = (veil * 0.30 + near * 0.80) * edge * (1.0 - 0.90 * dark), above = smoothstep(b.y - 30.0, b.y - 150.0, p.y);
     dd *= mix(1.0, 0.62, above); // the chat stays readable in front of it
+    dd *= 1.0 - 0.86 * d_k[2].z * exp(-pow(max(plate(p, d_k[3], 12.0), 0.0) / 20.0, 2.0)); // and so does the home's title
     if (jet.w > 0.01) {
         float ty = jet.y - loose * (46.0 * vn(float2(p.x * 0.045, flow * 2.0)) + 20.0 * vn(float2(p.x * 0.17, flow * 4.0)) - 20.0), k = saturate((p.y - jet.y) / max(b.y - jet.y, 1.0));
         float w = jet.z * (1.0 - 0.10 * sin(3.14 * k)), e = abs(p.x - jet.x) / w + (vn(float2(p.x * 0.05, v * 1.5)) - 0.5) * 0.16;

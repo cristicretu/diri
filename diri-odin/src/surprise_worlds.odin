@@ -2,9 +2,11 @@ package diri
 
 import "core:math"
 import "core:math/linalg"
+import "core:slice"
 
 // The ten things a send can turn into (surprise.odin says when; surprise.shader draws them).
-// Each: how it comes, how it takes the words, how it lets them go, how it leaves. Points, y down.
+// Each: how it comes, how it is while the message is written, how it takes the words, how it lets them go,
+// how it leaves. Points, y down.
 //
 // `grow` below is how far it has come: 0, 1 while the message travels, 0 again. The composer's own
 // pose is always scaled by it, so it starts and ends exactly where it stands.
@@ -20,8 +22,9 @@ Sur_Hit :: struct { x, y, a, q: f32 }
 Sur_Knot :: struct { x, y, px, py: f32 }
 
 Sur_Seed :: struct { d: [3]f32, on, j: f32 }
-Sur_Head :: struct { x, y, r, lum, a, va, ph: f32, seeds: [SUR_SEEDS]Sur_Seed }
+Sur_Head :: struct { x, y, r, lum, a, va, ph: f32, home: [2]f32, seeds: [SUR_SEEDS]Sur_Seed }
 Sur_Fluff :: struct { p, v, d: [3]f32, L, lum, ph, left: f32, piece: int, s0: [3]f32 }
+Sur_Cut :: struct { w, h: f32, letters: int } // the message the words were cut from
 Sur_Piece :: struct { x, y, w, h, x0, y0, wait, long, up, side, ph: f32, line: int }
 
 Sur_Leaf_Mode :: enum u8 { Lie, Whirl, Fall, Land }
@@ -29,7 +32,7 @@ Sur_Leaf :: struct {
 	h, p, v, s0: [3]f32, // its place; where it is, how it goes, where it set off or came down
 	hr, r, w, r0: [3]f32, // how it lies there; how it is turned now
 	c:           [3]f32,
-	kind, curl, size, lum, depth, ph: f32,
+	kind, curl, size, lum, depth, ph, mound, stray: f32,
 	wait, ang, rho, tall, end, t: f32,
 	mode:        Sur_Leaf_Mode,
 	quat:        [4]f32,
@@ -57,6 +60,9 @@ Sur_World :: struct {
 	lamps:                     [dynamic]Sur_Lamp,
 	heat, flick, fx:           f32,
 	before:                    [2]f32,
+	cut:                       Sur_Cut,
+	box:                       [2]f32, // where the composer was, last frame
+	placed:                    bool,
 }
 
 SUR_SEEDS :: 110
@@ -75,11 +81,20 @@ sur_world_clear :: proc() {
 	delete(w.leaves)
 	delete(w.lamps)
 	w^ = {}
-	g_sur.glyphs = false
 }
 
 sur_world_frame :: proc(dt: f32) {
 	clear_hits()
+	w, b := &g_sur.w, g_sur.frame.common.box
+	if w.placed && g_sur.on && w.box != b.xy { // on its way down: what floats about it comes along
+		d := b.xy - w.box
+		for &s in w.bits do s.x, s.y = s.x + d.x, s.y + d.y
+		for &s in w.bits2 do s.x, s.y = s.x + d.x, s.y + d.y
+		for &h in w.hits do h.x, h.y = h.x + d.x, h.y + d.y
+	}
+	w.box, w.placed = b.xy, true
+	if g_sur.stay && g_sur.typed != g_sur.keys do sur_key()
+	g_sur.keys = g_sur.typed
 	switch g_sur.kind {
 	case .Flood:   sur_flood(dt)
 	case .Zero:    sur_zero(dt)
@@ -104,6 +119,7 @@ Now :: struct {
 	from, to: [2]f32, // the middle of the words, then and there
 	age:      f32,
 	grow:     f32,
+	gone:     f32, // how far it has left
 	tm:       Sur_Times,
 	clock:    f32,
 	held:     f32, // the composer still has the words
@@ -116,17 +132,24 @@ now :: proc() -> (n: Now) {
 	n.b = {c.box.x, c.box.y, c.box.z, c.box.w}
 	n.sheet = {c.sheet.x, c.sheet.y, c.sheet.z, c.sheet.w}
 	n.m = g_sur.note
-	n.from = g_sur.from
-	n.from.y += (min(n.from.y, n.b.y - n.m.h * 0.5 - 4) - n.from.y) * sur_smooth(g_sur.lift)
-	n.from += (g_sur.start - g_sur.from) * sur_far()
+	if g_sur.noted {
+		n.from = g_sur.from
+		n.from.y += (min(n.from.y, n.b.y - g_sur.down.y - n.m.h * 0.5 - 4) - n.from.y) * sur_smooth(g_sur.lift)
+		n.from += (g_sur.start - g_sur.from) * sur_far()
+	} else do n.from = {n.b.x + n.b.w * 0.5, n.b.y + n.b.h * 0.5}
 	n.to = {n.m.x + n.m.w * 0.5, n.m.y + n.m.h * 0.5}
 	n.tm = SUR_TIMES[g_sur.kind]
 	n.age = g_sur.t - n.tm.lead
-	n.grow = sur_smooth(g_sur.t / n.tm.lead) * (1 - sur_smooth(sur_part(n.age, n.tm.out, n.tm.end - 0.03)))
+	n.gone = max(g_sur.gone, sur_part(n.age, n.tm.out, n.tm.end - 0.03))
+	n.grow = sur_smooth(g_sur.rise) * (1 - sur_smooth(n.gone))
 	n.clock = g_sur.clock
 	n.held = 1 - sur_smooth(n.age / 0.30)
 	return
 }
+
+// How much of it is still as on the home: 1 there, 0 once the composer is down.
+@(private = "file")
+home_part :: proc() -> f32 { return g_sur.stay ? 1 : sur_far() }
 
 // The words lie on the composer until they leave it: they move and turn as it does.
 @(private = "file")
@@ -204,6 +227,47 @@ curl :: proc(x, y, t: f32) -> [2]f32 {
 rgb :: proc(night, day: [3]f32, a: f32) -> [4]f32 {
 	c := g_sur.frame.common.day > 0.5 ? day : night
 	return {c.x, c.y, c.z, a}
+}
+
+// A key on the home, where the caret is.
+@(private = "file")
+sur_key :: proc() {
+	n, w := now(), &g_sur.w
+	b := n.b
+	x := clamp(g_sur.caret, b.x + 12, b.x + b.w - 12)
+	side := (x - b.x - b.w * 0.5) / b.w
+	switch g_sur.kind {
+	case .Flood:
+		water_poke(n, x, 24, 2.6)
+		w.vy += 9
+		w.vturn += side * 0.03
+		if sur_rand() < 0.5 do bubbles(2, x, b.y + b.h + 14, 16, 3)
+	case .Zero:
+		hit(x, b.y + b.h * 0.5, 0.34)
+		w.vturn += side * 0.03
+	case .Snow:
+		for _ in 0 ..< 3 do bit(&w.bits, {x = x + rnd(-14, 14), y = b.y - 5, vx = rnd(-34, 34), vy = -rnd(30, 90), r = rnd(0.6, 1.5), life = rnd(0.5, 1)})
+	case .Cloud:
+		hit(x, b.y + b.h + rnd(4, 30), 0.45)
+		w.vy += 9
+		w.vturn += side * 0.03
+	case .Balloon:
+		w.vinf += 0.9
+		w.vturn += side * 0.03
+	case .Meadow:
+		w.vy += 10
+		if sur_rand() < 0.5 do bit(&w.bits, {x = x + rnd(-30, 30), y = b.y + b.h + rnd(0, 30), vx = rnd(20, 90), vy = -rnd(50, 130), r = rnd(1, 2.3), ph = rnd(0, TAU32), life = rnd(1.2, 2.4)})
+	case .Falls:
+		falls_burst(n, x, 5, 10, 240)
+		w.vy += 14
+	case .Seeds:
+		for &h in w.heads do h.va += rnd(0.10, 0.34)
+	case .Leaves:
+		w.vturn += side * 0.16
+	case .Lantern:
+		w.flick = min(w.flick + 0.22, 0.8)
+		w.fx = sur_lerp(w.fx, x, 0.25)
+	}
 }
 
 // ── Flood ────────────────────────────────────────────────────────────────────
@@ -424,7 +488,7 @@ sur_zero :: proc(dt: f32) {
 	k[0] = {at.x, at.y, size, wob}
 	k[1] = {budk, sur_smooth(sur_part(a, 0, 0.16)), neck, 1 + 1.4 * (a > 0 ? math.exp(-a * 1.4) : 0)}
 	k[2] = {dx, dy, turn, n.grow}
-	k[3] = {max(a - n.tm.hit, 0) * 900, 0, 0, 0}
+	k[3] = {max(a - n.tm.hit, 0) * 900, home_part(), 0, 0}
 	// The box itself, under its drop until the drop is there and again while it goes
 	if n.grow < 1 do sur_card(.Card, false, {k[2].x, k[2].y, 0}, {0, 0, k[2].z})
 	sur_put(.Zero_Blob, 1, k)
@@ -468,7 +532,7 @@ sur_snow :: proc(dt: f32) {
 		for _ in 0 ..< 150 do bit(&w.bits2, {x = rnd(b.x - 180, b.x + b.w + 180), y = rnd(b.y - 330, b.y + 60), vy = rnd(38, 95), r = rnd(0.6, 1.8), a = rnd(0.25, 0.95), ph = rnd(0, TAU32), kind = FLAKE})
 	}
 	if a < 0 { // it comes down fast
-		for i in 0 ..< 129 do w.u[i] = deep(i, b.w) * sur_smooth(g_sur.t / n.tm.lead * 1.25 - 0.25 * noise(f32(i) * 0.2, 3))
+		for i in 0 ..< 129 do w.u[i] = deep(i, b.w) * sur_smooth(g_sur.rise * 1.25 - 0.25 * noise(f32(i) * 0.2, 3))
 	} else if !w.done2 {
 		w.done2 = true
 		for i in 2 ..< 127 { // what lies there goes into the ball, most from near the words
@@ -629,6 +693,7 @@ sur_cloud :: proc(dt: f32) {
 // A string from a to b (loose: only from a), as long as `long`.
 @(private = "file")
 hang :: proc(c: []Sur_Knot, a, b: [2]f32, loose: bool, long, dt, g: f32, set: ^bool) {
+	if dt <= 0 && set^ do return // it stands still
 	n := len(c) - 1
 	s := long / f32(n)
 	if !set^ {
@@ -683,12 +748,12 @@ sur_balloon :: proc(dt: f32) {
 	full := a > 0 ? sur_smooth(sur_part(a, 0, 0.36)) * (1 + 0.14 * math.sin(a * 17) * math.exp(-a * 3.5)) * (1 - out) : 0
 	real := sur_smooth(sur_part(a, 0, 0.12)) * (1 - sur_smooth(sur_part(a, 2.1, 2.42)))
 
-	leave := sur_smooth(sur_part(a, n.tm.out, n.tm.end - 0.05))
+	leave := sur_smooth(max(g_sur.gone, sur_part(a, n.tm.out, n.tm.end - 0.05)))
 	limp := a > 0 && a < 1.35
 	want := a < 0 ? f32(0.95) : limp ? 0.03 : sur_lerp(0.05, 0.62, out)
 	w.vinf += ((want * (1 - leave) - w.inf) * (limp ? 70 : 150) - w.vinf * (limp ? 15 : 11)) * dt
 	w.inf = max(w.inf + w.vinf * dt, 0)
-	box_real := sur_smooth(g_sur.t / (n.tm.lead * 0.55)) * (1 - leave)
+	box_real := sur_smooth(g_sur.rise / 0.55) * (1 - leave)
 	w.vturn += (-w.turn * 22 - w.vturn * 2.4 + math.sin(t * 0.9) * 0.05) * dt
 	w.turn += w.vturn * dt
 	w.y = sur_damp(w.y, limp ? 5 : -(w.inf - 0.2) * 24, 0.24, dt)
@@ -741,7 +806,7 @@ sur_balloon :: proc(dt: f32) {
 		}, a, 1 - loose)
 	}
 	sur_put(.Foil_Skin, 1, {0 = {p.x, p.y, ang, 1}, 1 = {w.inf, box_real, 0, 0}})
-	sur_put(.Foil_Skin, 1, {0 = {at.x, at.y, turn, 1}, 1 = {full, real, 1, 0}})
+	if g_sur.noted do sur_put(.Foil_Skin, 1, {0 = {at.x, at.y, turn, 1}, 1 = {full, real, 1, 0}})
 }
 
 // ── Meadow ───────────────────────────────────────────────────────────────────
@@ -788,7 +853,7 @@ sur_meadow :: proc(dt: f32) {
 	k[0] = {a >= 0 ? front : -9e3, gust, 40, n.grow}
 	k[1] = {0, SUR_GRASS, 0, 0}
 	sur_put(.Grass, 1, k, verts = i32(cut * 24), strip = false)
-	lay :: proc(w: ^Sur_World, n: Now, from: f32) { sur_card(.Card, false, {0, w.y * n.grow, 0}, {0, 0, w.turn * n.grow}, k2 = {1, from, n.grow, 0}) }
+	lay :: proc(w: ^Sur_World, n: Now, from: f32) { sur_card(.Card, false, {0, w.y * n.grow, 0}, {0, 0, w.turn * n.grow}, k2 = {1, from, n.grow * (1 - home_part()), 0}) }
 	lay(w, n, -1e6)
 	k[1].x = f32(cut)
 	sur_put(.Grass, 1, k, verts = i32((SUR_GRASS - cut) * 24), strip = false)
@@ -825,10 +890,10 @@ sur_falls :: proc(dt: f32) {
 	n, w := now(), &g_sur.w
 	b, a, t := n.b, n.age, n.clock
 	head := n.sheet.y
-	reach := b.y - head + 200
+	reach := max(b.y - head + 200, n.sheet.h)
 	// Its first water comes down in the lead, its last goes by at the end: down to here, from here
-	low := head - 90 + math.pow(sur_part(g_sur.t, 0, n.tm.lead * 0.9), 1.6) * (reach + 260)
-	high := head - 200 + math.pow(sur_part(a, n.tm.out, n.tm.end - 0.2), 1.5) * (reach + 420)
+	low := head - 90 + math.pow(min(g_sur.rise / 0.9, 1), 1.6) * (reach + 260)
+	high := head - 200 + math.pow(max(g_sur.gone, sur_part(a, n.tm.out, n.tm.end - 0.2)), 1.5) * (reach + 420)
 	if low > b.y && !w.done1 {
 		w.done1 = true
 		falls_burst(n, b.x + b.w * 0.5, 90, b.w * 0.45, 360)
@@ -884,7 +949,8 @@ sur_falls :: proc(dt: f32) {
 	k: [8][4]f32
 	k[0] = {w.flow + 40, w.speed, w.y, sur_smooth(sur_part(a, 1.36, 1.46))}
 	k[1] = jet
-	k[2] = {low, high, 0, 0}
+	k[2] = {low, high, home_part(), 0}
+	k[3] = {g_sur.title.x, g_sur.title.y, g_sur.title.w, g_sur.title.h}
 	sur_put(.Falls_Water, 0, k)
 	under := low > b.y && high < b.y ? n.grow : 0
 	sur_card(.Falls_Card, false, {0, w.y * n.grow, 0}, {0, 0, w.turn * n.grow}, k2 = {under, w.flow + 40, 0, 0})
@@ -905,20 +971,42 @@ sur_falls :: proc(dt: f32) {
 
 // The words, cut into at most 44 pieces along their letters. br: the bubble; the text starts at (tx, ty).
 sur_cut_words :: proc(quads: []Quad, br: Rect, tx, ty, lh: f32) {
-	letters := 0
-	for q in quads do if q.kind == 1 do letters += 1
-	each := max((letters + 43) / 44, 1)
+	Letter :: struct { x0, x1: f32, line: int }
+	is_letter :: proc(q: Quad) -> bool { return q.kind > 0.5 && q.kind < 1.5 || q.kind > 2.5 && q.kind < 3.5 } // text, colour emoji
+	count := 0
+	for q in quads do if is_letter(q) do count += 1
+	w := &g_sur.w
+	if cut := (Sur_Cut{br.w, br.h, count}); cut == w.cut do return
+	else do w.cut = cut
+	if count == 0 do return
+	// As they stand, left to right: words that run the other way come in theirs
+	letters := make([]Letter, count, context.temp_allocator)
+	count = 0
+	for q in quads do if is_letter(q) {
+		letters[count] = {q.x - 1, q.x + q.w + 1, max(int((q.y + q.h * 0.5 - ty) / lh), 0)}
+		count += 1
+	}
+	slice.sort_by(letters, proc(a, b: Letter) -> bool { return a.line != b.line ? a.line < b.line : a.x0 + a.x1 < b.x0 + b.x1 })
+	each := max((count + 43) / 44, 1)
 	n := 0
-	p := &g_sur.w.pieces
-	for q in quads {
-		if q.kind != 1 do continue
-		line := int((q.y + q.h * 0.5 - ty) / lh)
-		if n == 0 || p[len(p) - 1].line != line do append(p, Sur_Piece{x = q.x - 1, y = ty + f32(line) * lh, w = q.w + 2, h = lh, line = line, ph = rnd(0, TAU32)})
-		c := &p[len(p) - 1]
-		x1 := max(c.x + c.w, q.x + q.w + 1)
-		c.x = min(c.x, q.x - 1)
-		c.w = x1 - c.x
-		n = (n + 1) % each
+	p := &w.pieces
+	old := make([]Sur_Piece, len(p), context.temp_allocator)
+	copy(old, p[:])
+	clear(p)
+	for l in letters {
+		last: ^Sur_Piece = len(p) > 0 ? &p[len(p) - 1] : nil
+		fresh := last == nil || last.line != l.line
+		// A mark over a letter goes with it
+		on_it := !fresh && l.x1 - max(l.x0, last.x) > 0 && min(last.x + last.w, l.x1) - max(last.x, l.x0) > 0.5 * min(l.x1 - l.x0, last.w)
+		if fresh || n >= each && !on_it {
+			append(p, Sur_Piece{x = l.x0, y = ty + f32(l.line) * lh, w = l.x1 - l.x0, h = lh, line = l.line, ph = rnd(0, TAU32)})
+			n = 1
+			continue
+		}
+		x1 := max(last.x + last.w, l.x1)
+		last.x = min(last.x, l.x0)
+		last.w = x1 - last.x
+		n += on_it ? 0 : 1
 	}
 	for &c, i in p { // pieces next to each other share the gap, so nothing is drawn twice
 		if i + 1 >= len(p) || p[i + 1].line != c.line do continue
@@ -940,7 +1028,9 @@ sur_cut_words :: proc(quads: []Quad, br: Rect, tx, ty, lh: f32) {
 		c.long = rnd(1.02, 1.06)
 		c.up = 34 + (34 * noise(f32(i) * 0.35, 5) + rnd(0, 6)) / f32(lines)
 		c.side = (mid.x - br.w * 0.5) * clamp(130 / br.w, 0.12, 0.45) - 16 + rnd(-1.5, 1.5)
+		if i < len(old) do c.wait, c.long, c.up, c.ph = old[i].wait, old[i].long, old[i].up, old[i].ph // the window's width changed: they go on from where they are
 	}
+	for &s in w.fluff do if s.piece >= len(p) do s.piece, s.left = -1, 1
 }
 
 @(private = "file")
@@ -962,9 +1052,10 @@ sur_seeds :: proc(dt: f32) {
 	if !w.done1 {
 		w.done1 = true
 		SPOTS := [6][4]f32{{-0.74, -34, 84, 0.74}, {-0.40, -104, 58, 0.55}, {1.06, 4, 90, 0.74}, {0.20, -12, 46, 0.42}, {-1.12, 30, 60, 0.55}, {-0.92, -150, 34, 0.32}}
+		HOME := [6][2]f32{{-0.80, -26}, {-0.56, -128}, {1.06, 4}, {0.62, -92}, {-1.16, 34}, {-0.98, -176}} // clear of the title
 		G := f32(math.PI) * (3 - math.sqrt(f32(5)))
 		for s, i in SPOTS {
-			append(&w.heads, Sur_Head{x = s.x, y = s.y, r = s.z, lum = s.w, ph = rnd(0, TAU32)})
+			append(&w.heads, Sur_Head{x = s.x, y = s.y, r = s.z, lum = s.w, ph = rnd(0, TAU32), home = HOME[i]})
 			for &d, j in w.heads[i].seeds {
 				v := 1 - 2 * (f32(j) + 0.5) / SUR_SEEDS
 				k, A := math.sqrt(1 - v * v), f32(j) * G + f32(i)
@@ -975,7 +1066,8 @@ sur_seeds :: proc(dt: f32) {
 	wide := min(b.w * 0.5 + 40, n.sheet.w * 0.5 - 20)
 	small: f32 = n.sheet.w < 760 ? 0.72 : 0.9
 	spot :: proc(n: Now, h: Sur_Head, wide, small: f32) -> [3]f32 {
-		return {n.b.x + n.b.w * 0.5 + h.x * wide + h.a * 90, n.b.y + h.y * small + abs(h.a) * 14 + (1 - n.grow) * 260, h.r * small}
+		p := [2]f32{h.x, h.y} + (h.home - [2]f32{h.x, h.y}) * sur_smooth(home_part())
+		return {n.b.x + n.b.w * 0.5 + p.x * wide + h.a * 90, n.b.y + p.y * small + abs(h.a) * 14 + (1 - n.grow) * 260, h.r * small}
 	}
 	seed_at :: proc(h: Sur_Head, s: Sur_Seed, at: [3]f32, t: f32) -> (p, d: [3]f32, L: f32) {
 		c, q := math.cos(h.a), math.sin(h.a)
@@ -1006,7 +1098,7 @@ sur_seeds :: proc(dt: f32) {
 	}
 	lines := 1
 	for c in w.pieces do lines = max(lines, c.line + 1)
-	if g_sur.t > n.tm.lead * 0.55 && !w.done2 { // one for every piece of the words comes over
+	if g_sur.noted && g_sur.t > n.tm.lead * 0.55 && !w.done2 { // one for every piece of the words comes over
 		w.done2 = true
 		for c, i in w.pieces do if f, ok := take(n, c.x0, wide, small, t); ok {
 			f.piece = i
@@ -1060,7 +1152,7 @@ sur_seeds :: proc(dt: f32) {
 	for i in order {
 		h := &w.heads[i]
 		at := spot(n, h^, wide, small)
-		sur_put(.Stem, 1, {0 = {at.x, at.y, at.z / 80 * 1.1, h.a * -60}, 1 = {b.x + b.w * 0.5 + (at.x - b.x - b.w * 0.5) * 0.86, b.y + 330, 0, 0}}, verts = 42)
+		sur_put(.Stem, 1, {0 = {at.x, at.y, at.z / 80 * 1.1, h.a * -60}, 1 = {b.x + b.w * 0.5 + (at.x - b.x - b.w * 0.5) * 0.86, max(b.y + 330, n.sheet.y + n.sheet.h + 40), 0, 0}}, verts = 42)
 		gone := 0
 		for side in 0 ..< 2 {
 			first := len(g_sur.inst)
@@ -1079,7 +1171,9 @@ sur_seeds :: proc(dt: f32) {
 		}
 	}
 	sur_card(.Card, false)
-	if a >= n.tm.done || len(w.pieces) == 0 do sur_card(.Card, true, off(n, a >= n.tm.done ? n.to : way(n, sur_smooth(sur_part(a, 0, n.tm.hit)), 20)))
+	if !g_sur.noted {
+		// nothing is written yet
+	} else if a >= n.tm.done || len(w.pieces) == 0 do sur_card(.Card, true, off(n, a >= n.tm.done ? n.to : way(n, sur_smooth(sur_part(a, 0, n.tm.hit)), 20)))
 	else {
 		come := sur_smooth(sur_part(a, 0.80, 1.45))
 		if come > 0 do sur_card(.Plate, true, {0, (1 - sur_smooth(sur_part(a, 0.75, 1.4))) * 6, 0}, k2 = {come, 0, 0, 0})
@@ -1106,6 +1200,10 @@ euler_quat :: proc(r: [3]f32) -> [4]f32 {
 	return {d * b * c + a * e * f, a * e * c - d * b * f, a * b * f + d * e * c, a * b * c - d * e * f}
 }
 
+// The heap reaches from the composer to the foot of the sheet, wherever the composer is.
+@(private = "file")
+leaf_y :: proc(n: Now, l: Sur_Leaf) -> f32 { return sur_lerp(n.b.y + 14 - l.mound, n.sheet.y + n.sheet.h + 30, math.pow(l.depth, 1.35)) + l.stray }
+
 @(private = "file")
 sur_leaves :: proc(dt: f32) {
 	n, w := now(), &g_sur.w
@@ -1118,23 +1216,25 @@ sur_leaves :: proc(dt: f32) {
 		for i in 0 ..< SUR_LEAVES {
 			d := (f32(i) + sur_rand()) / SUR_LEAVES
 			l: Sur_Leaf
+			l.stray = rnd(-5, 5)
 			x := n.sheet.x + rnd(-0.03, 1.03) * n.sheet.w
 			k := abs(x - b.x - b.w * 0.5)
 			mound := 24 * math.exp(-math.pow(k / (b.w * 0.62), 2)) + 14 * noise(x * 0.013, 3)
-			far, near := b.y + 14 - mound, n.sheet.y + n.sheet.h + 30
-			l.h = {x, sur_lerp(far, near, math.pow(d, 1.35)) + rnd(-5, 5), 0}
+			l.depth, l.mound = d, mound
+			l.h = {x, leaf_y(n, l), 0}
 			l.size = sur_lerp(14, 27, math.pow(d, 0.8)) * rnd(0.75, 1.25)
 			mid := math.exp(-math.pow(k / (n.sheet.w * 0.46), 2))
 			under := sur_smooth((b.w * 0.5 + 12 - k) / 30) * sur_smooth((b.y + b.h + 62 - l.h.y) / 34)
 			l.lum = sur_lerp(0.25 + 0.75 * mid, 1, g_sur.frame.common.day) * (1 - 0.40 * sur_smooth((d - 0.45) / 0.55)) * (1 - under * sur_lerp(0.66, 0.40, g_sur.frame.common.day)) * sur_lerp(0.72, 1, sur_smooth(d / 0.12))
 			l.c = FALL[min(int(sur_rand() * 7), 6)] * rnd(0.55, 1.12)
 			l.kind = KINDS[min(int(sur_rand() * 6), 5)]
-			l.curl, l.ph, l.depth = rnd(-0.75, 0.75), rnd(0, TAU32), d
+			l.curl, l.ph = rnd(-0.75, 0.75), rnd(0, TAU32)
 			l.hr = {rnd(0.25, 1.1), rnd(-0.45, 0.45), rnd(0, TAU32)}
 			l.quat = euler_quat(l.hr)
 			append(&w.leaves, l)
 		}
 	}
+	if g_sur.on && sur_far() > 0 && !w.done2 do for &l in w.leaves do l.h.y = leaf_y(n, l)
 	sink := (1 - n.grow) * (n.sheet.y + n.sheet.h - b.y + 70) // they come up from below, and go again
 	u := sur_part(a, 0.22, n.tm.hit)
 	at := way(n, sur_lerp(sur_both(u), sur_smooth(u), 0.65), 26)
@@ -1228,7 +1328,7 @@ sur_leaves :: proc(dt: f32) {
 		up: f32 = still ? 0 : l.mode == .Land ? 1 - sur_smooth(l.t / 0.34) : 1
 		p, q := still ? l.h : l.p, still ? l.quat : euler_quat(l.r)
 		lum := sur_lerp(l.lum, max(l.lum, 0.95), up)
-		size := l.mode == .Whirl ? sur_lerp(l.size, 16, up) : l.size
+		size := l.mode == .Whirl ? sur_lerp(l.size, 16, up) : l.size * (1 + 0.35 * home_part()) // on the home as many of them cover more than half the sheet
 		append(&g_sur.inst, p.x, p.y + sink, still ? 0 : p.z, size, q[0], q[1], q[2], q[3], l.c.x * lum, l.c.y * lum, l.c.z * lum, l.kind, l.curl, still || l.mode == .Land ? 0.62 : 0, 0, 0)
 	}
 	clear_of :: proc(l: Sur_Leaf, x, y, w, h: f32) -> bool { return abs(l.p.x - x) > w * 0.5 + 14 || abs(l.p.y - y) > h * 0.5 + 13 }
@@ -1244,7 +1344,7 @@ sur_leaves :: proc(dt: f32) {
 		}
 		leaves(first)
 	}
-	sur_card(.Card, false, {}, {0, 0, w.turn * 0.25 * n.grow}, k2 = {1, -1e6, n.grow, 0})
+	sur_card(.Card, false, {}, {0, 0, w.turn * 0.25 * n.grow}, k2 = {1, -1e6, n.grow * (1 - home_part()), 0})
 	k := sur_smooth(sur_part(a, 0.12, 0.5)) * (1 - sur_smooth(sur_part(a, n.tm.hit - 0.35, n.tm.hit + 0.25)))
 	sur_card(k > 0 ? .Leaf_Note : .Card, true, off(n, at, 30 * k), {0.22 * k * math.sin(a * 5.1), 0.62 * k * math.sin(a * 4.3), 0.13 * k * math.sin(a * 5.7 + 0.8)})
 	first := len(g_sur.inst)
@@ -1337,10 +1437,15 @@ sur_lantern :: proc(dt: f32) {
 			show = sur_smooth((l.b - 0.02) / 0.006)
 		}
 		l.y -= l.v * dt
+		if g_sur.stay && l.f < 90 && l.y < n.sheet.y - 30 do l.y += n.sheet.h * 1.1 + 30 // the sky stays as full for as long as the home is there
 		x := l.x + math.sin(t * 0.6 + l.ph) * 10 * (0.3 + l.z)
 		hush := 1 - 0.82 * sur_smooth((b.w * 0.5 + 20 - abs(x - b.x - b.w * 0.5)) / 40) * sur_smooth((34 - abs(l.y - b.y - b.h - 14)) / 24)
 		beat := 0.93 + 0.07 * math.sin(t * 7 + l.ph * 5) * math.sin(t * 3.1 + l.ph)
 		if l.y < b.y - 150 do hush = 1 - 0.75 * sur_smooth((b.w * 0.5 + 24 - abs(x - b.x - b.w * 0.5)) / 60) * sur_smooth((b.y - 150 - l.y) / 60) // nor over the chat's words
+		if home := home_part(); home > 0 { // nor behind the home's title
+			q := g_sur.title
+			hush *= 1 - 0.9 * home * sur_smooth((q.w * 0.5 + 40 - abs(x - q.x - q.w * 0.5)) / 30) * sur_smooth((q.h * 0.5 + 56 - abs(l.y - q.y - q.h * 0.5 + 12)) / 30)
+		}
 		append(&g_sur.inst, x, l.y, l.s * (0.5 + 0.5 * show), l.l * hush * beat * show, l.b, 0.09 * math.sin(t * 0.7 + l.ph), l.f, 0)
 	}
 	if c := (len(g_sur.inst) - first) / 8; c > 0 do sur_put(.Lamp, 0, first = first, count = c)

@@ -4845,7 +4845,7 @@ app_frame :: proc "c" (
 			anim := welcome_frame(&dl, events[:event_count], width, height, dt)
 			chrome_draw(&dl, &th, width) // window_chrome.odin
 			composer_blur_frame_end()
-			sur_frame_end()
+			sur_covered()
 			glass_frame_end(true)
 			anim |= ca_marks_finish(&dl, anim)
 			out_quad_count^ = dl.count
@@ -4864,7 +4864,7 @@ app_frame :: proc "c" (
 		diri_os_browser_hide_all()
 		_ = ss_draw(&dl, width, height, dt)
 		composer_blur_frame_end()
-		sur_frame_end()
+		sur_covered()
 		glass_frame_end(true)
 		_ = ca_marks_finish(&dl, true) // no working marks over the black
 		out_quad_count^ = dl.count
@@ -4971,7 +4971,8 @@ app_frame :: proc "c" (
 
 	lg: Launchpad_Geom
 	if is_home {
-		lg = compute_launchpad_geom(&g_app, col_x, col_w, home_top_y, comp_r.y + comp_r.h)
+		sur_up, sur_down := sur_home_room() // surprise.odin
+		lg = compute_launchpad_geom(&g_app, col_x, col_w, home_top_y - sur_up, comp_r.y + comp_r.h + sur_down)
 	}
 
 	note_chat_frame(&g_app, sheet) // notes_chat_ui.odin
@@ -7389,7 +7390,8 @@ app_frame :: proc "c" (
 	home_top_y = max(sheet.y + hdr_h + 24.0, sheet.y + (sheet.h - home_block_h) * 0.44)
 	comp_r = Rect{col_x, is_home ? (home_top_y + 54.0) : (sheet.y + sheet.h - comp_h - 18.0), col_w, comp_h}
 	if is_home {
-		lg = compute_launchpad_geom(&g_app, col_x, col_w, home_top_y, comp_r.y + comp_r.h)
+		sur_up, sur_down := sur_home_room() // surprise.odin
+		lg = compute_launchpad_geom(&g_app, col_x, col_w, home_top_y - sur_up, comp_r.y + comp_r.h + sur_down)
 	}
 	cur_model = model_current(&g_app)
 	active_live = (!is_home && !active_no_composer) ? app_active_store_thread(&g_app) : nil
@@ -8081,7 +8083,8 @@ app_frame :: proc "c" (
 			comp_h = composer_desired_height(&g_app.composer_field, col_w, is_home, len(g_app.composer_attachments))
 			if active_si < 0 do comp_h = composer_shown_h(comp_h, composer_h_key(is_home, g_app.active_agent, active_si))
 			comp_r = Rect{col_x, is_home ? (home_top_y + 54.0) : (sheet.y + sheet.h - comp_h - 18.0), col_w, comp_h}
-			lg = compute_launchpad_geom(&g_app, col_x, col_w, home_top_y, comp_r.y + comp_r.h)
+			sur_up, sur_down := sur_home_room() // surprise.odin
+			lg = compute_launchpad_geom(&g_app, col_x, col_w, home_top_y - sur_up, comp_r.y + comp_r.h + sur_down)
 			if active_si >= 0 do col_x, col_w, home_top_y, comp_h, comp_r, lg = split_draft_home_layout(&g_app, active_si, hdr_h)
 			if is_home && active_si < 0 do xm_sky(&dl, chat_sheet, comp_r, &th, dt) // christmas.odin
 
@@ -8135,6 +8138,7 @@ app_frame :: proc "c" (
 					pr := lg.project_pill_r
 					p_open := behavior_is_open(&g_app.beh, ID_PROJECT_TARGET_MENU)
 					p_hov := !blocked && rect_contains(pr, mx, my)
+					sur_home_plate(&dl, pr, pr.h * 0.5, &th)
 					if !skin_draw_button(&dl, pr, pr.h * 0.5, &th, .Secondary, p_hov, p_open, -1.0) {
 						draw_rect(&dl, pr, (p_hov || p_open) ? th.hover_fill : Color{0, 0, 0, 0}, pr.h * 0.5, (p_hov || p_open) ? th.border_strong : th.border, 1.0)
 					}
@@ -8144,11 +8148,13 @@ app_frame :: proc "c" (
 					draw_chevron_down(&dl, pr.x + pr.w - 12.0, pr.y + pr.h * 0.5, (p_hov || p_open || p_skin) ? th.text_secondary : th.text_muted, p_open)
 					tip_hov(p_hov && !p_open, pr, tr(g_app.locale, .Tip_Project))
 
+					sur_home_plate(&dl, lg.machine_pill_r, lg.machine_pill_r.h * 0.5, &th)
 					remote_machine_chip_draw(&dl, &g_app, lg.machine_pill_r, !blocked && rect_contains(lg.machine_pill_r, mx, my), &th)
 					if lg.has_checkout {
 						cr := lg.checkout_pill_r
 						c_open := g_ckm.menu == .Branch && behavior_is_open(&g_app.beh, ID_CHECKOUT_MENU)
 						c_hov := !blocked && rect_contains(cr, mx, my)
+						sur_home_plate(&dl, cr, cr.h * 0.5, &th)
 						if !skin_draw_button(&dl, cr, cr.h * 0.5, &th, .Secondary, c_hov, c_open, -1.0) {
 							c_fill := (c_hov || c_open) ? th.hover_fill : Color{0, 0, 0, 0}
 							c_bdr := (c_hov || c_open) ? th.border_strong : th.border
@@ -8165,15 +8171,20 @@ app_frame :: proc "c" (
 				}
 
 				disp := type_spec(.Display, g_app.size_tier)
-				draw_home_title(&dl, &g_app, Rect{col_x, home_top_y, col_w, disp.line_h}, disp, &th)
+				title_up, _ := sur_home_room()
+				title_w := measure_text(tr(g_app.locale, .Home_Title), disp.size_pt, disp.style)
+				g_sur.title = {col_x + (col_w - title_w) * 0.5, home_top_y - title_up, title_w, disp.line_h}
+				draw_home_title(&dl, &g_app, Rect{col_x, home_top_y - title_up, col_w, disp.line_h}, disp, &th)
 
 				// Unified Dia-style Launchpad chips: Row 1 = Installed TUI Agents (MRU) + More, Row 2 = Workspace Surfaces
 				for i in 0 ..< lg.row1_count {
 					ch := lg.row1[i]
+					sur_home_plate(&dl, ch.r, ch.r.h * 0.5, &th)
 					draw_launchpad_chip(&dl, ch, !blocked && rect_contains(ch.r, mx, my), g_app.locale, &th)
 				}
 				for i in 0 ..< lg.row2_count {
 					ch := lg.row2[i]
+					sur_home_plate(&dl, ch.r, ch.r.h * 0.5, &th)
 					draw_launchpad_chip(&dl, ch, !blocked && rect_contains(ch.r, mx, my), g_app.locale, &th)
 				}
 			} else {
@@ -8330,6 +8341,7 @@ app_frame :: proc "c" (
 			sur_here := !is_home && active_si < 0 && !canvas_on && !cgo_loose() // surprise.odin
 			if sur_here do ph = sur_placeholder(ph)
 			sur_box_lo(&dl)
+			if is_home do sur_home_row(&dl, comp_r, composer_geom(comp_r, g_app.size_tier, 0).box, &th)
 			input_r, c_att_r, drawn_mode_r, c_send_r: Rect
 			cgo_r, cgo_clip: Rect
 			if !is_home && active_si < 0 {
@@ -8379,12 +8391,15 @@ app_frame :: proc "c" (
 			tips_composer(&g_app, c_att_r, drawn_mode_r, c_send_r, comp, blocked)
 			composer_footer_draw(&dl, &g_app, drawn_mode_r, comp_r, active_live, is_home, cur_model.provider, &th, mx, my, blocked) // composer_footer.odin
 			home_send_mark_hi(&dl, is_home && active_si < 0)
-			if is_home && active_si < 0 do sur_home(comp_r, composer_geom(comp_r, g_app.size_tier, 0).box, g_app.composer_field.len) // surprise.odin
+			if is_home && active_si < 0 && !canvas_on && !sched_on && !arrive_active() { // surprise.odin
+				anim |= sur_home(comp_r, composer_geom(comp_r, g_app.size_tier, 0).box, g_app.composer_field.len, out_ime_rect != nil ? out_ime_rect[0] : 0, {mx, my}, dt)
+			}
 			if !cgo_loose() { // christmas.odin
 				bare := canvas_live_is_small() || !is_home && active_live != nil && comp_r.y - (chat_vp.y + chat_vp.h) > 16
 				xm_composer(&dl, composer_geom(comp_r, g_app.size_tier, 0).box, COMPOSER_RADIUS, out_ime_rect != nil ? out_ime_rect[0] : 0, g_app.composer_field.len, xm_whose(&g_app), bare, blocked ? -1 : mx, my, &th, dt)
 			}
-			if sur_here do sur_box_hi(&dl, comp_r, composer_geom(comp_r, g_app.size_tier, 0).box, g_app.composer_field.len)
+			if sur_here || g_sur.at_home && g_sur.stay do sur_box_hi(&dl, comp_r, composer_geom(comp_r, g_app.size_tier, 0).box, g_app.composer_field.len)
+			if g_sur.at_home do sur_home_front(&dl, g_hs.rec_lo)
 			if comp_pane_vis {
 				cua_computer_draw_pane(&dl, &th, active_tid, comp_pane_r, hdr_h, toolbar_corner_rect(sheet, width, sb_toggle_r, hdr_cy), mx, my, blocked)
 			}
@@ -8484,7 +8499,7 @@ app_frame :: proc "c" (
 	update_note_toolbar_draw(&dl, &g_app, &th, mx, my, blocked) // update_ready.odin: sidebar hidden
 	anim |= sling_draw(&dl, &th, dt) // slingshot.odin: the send button pulled off its place
 	anim |= home_send_draw(&dl, &th, dt) // home_send.odin: the prompt carried into its conversation
-	anim |= sur_draw(&dl, &th, active_tid, width, height, sheet_drawn_rect(sheet, width, height), chat_vp, dt) // surprise.odin: or it goes another way
+	anim |= sur_draw(&dl, &th, active_tid, width, height, sheet_drawn_rect(sheet, width, height), g_sur.stay ? Rect{y = sheet.y + hdr_h + 1} : chat_vp, dt) // surprise.odin: or it goes another way
 	xm_air(&dl, &th, dt) // christmas.odin: the snow it takes along
 
 	// The composer's popups, over everything else in the sheet (layers.odin).
