@@ -1437,6 +1437,10 @@ test_space_account_frames :: proc(t: ^testing.T) {
 	sc_key(.Escape)
 	testing.expect_value(t, spaces_edit_of(), -1)
 
+	// The models and the sign-in beside the composer are those of the open chat's account.
+	sc_settle(2)
+	testing.expect_value(t, models_claude_account().id, "claude-4")
+
 	// It runs out: borrowing shows on the space and in its tooltip.
 	accounts_space_set(st, space_id_str(0), .Claude, "claude-default", "")
 	accounts_find(st, "claude-4").limited_until = diri_now_unix() + 3600
@@ -1464,9 +1468,15 @@ test_space_account_frames :: proc(t: ^testing.T) {
 	sc_frame(Event{kind = .Mouse_Move, x = x, y = y})
 	sc_settle(60)
 	sc_shot("a6-borrowing")
+	testing.expect_value(t, models_claude_account().id, "claude-default")
+	accounts_find(st, "claude-4").limited_until = 0
+	sc_settle(2)
+	testing.expect_value(t, models_claude_account().id, "claude-4") // back after the reset
+	accounts_find(st, "claude-4").limited_until = diri_now_unix() + 3600
 	sc_key(.Num_1, MOD_CTRL)
 	sc_settle(80)
 	sc_shot("a7-borrowing-beside")
+	testing.expect_value(t, models_claude_account().id, "claude-default") // the other space's own
 
 	// Worst case: long addresses at one company, and a theme of light colours.
 	g_app.dark_mode = false

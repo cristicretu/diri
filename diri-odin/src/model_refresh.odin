@@ -7,9 +7,12 @@ package diri
 //   probe  Ask the CLI. Only when its list is an hour old, the account or the CLI changed since it
 //          was read, or there is none yet.
 //
-// Another account's list is never shown for this one: a switch shows the list that account had last
-// time (`model-lists/`), or "Loading models", until the CLI has answered. A CLI that fails keeps the
-// list it gave before and is asked again five minutes later.
+// A switch shows the list that account had last time (`model-lists/`), or "Loading models", until the
+// CLI has answered. A CLI that fails keeps the list it gave before and is asked again five minutes later.
+//
+// Claude's list is that of the account the open chat uses (models_follow_chat), which can differ from
+// space to space. An account never asked before shows the list that was there until its own arrives;
+// that list is never kept as its own (fetched_at stays 0), and goes if the CLI can't answer.
 
 import "base:runtime"
 import "core:encoding/json"
@@ -44,6 +47,8 @@ Model_Fetch :: struct { // main thread
 Model_Job :: struct {
 	p:       Agent_Provider,
 	force:   bool,
+	claude:  [64]u8, // the account asked as, "" = the one in use for everything (models_follow)
+	claude_len: int,
 	prev:    ^Model_Bank, // published when the job started
 	// What the work procs found. Temp memory, good until the done proc returns (bg_temp.odin).
 	look:    Model_Look,
@@ -101,6 +106,110 @@ models_loading :: proc(p: Agent_Provider) -> bool {
 	return g_model_fetch[p].running
 }
 
+// ── Claude's account ────────────────────────────────────────────────────────
+
+// The lists of the accounts seen since the app started, so going back and forth between two spaces
+// shows each at once, and publishes the same bank again rather than a new one (they are never freed).
+@(private = "file")
+Model_Claude_Seen :: struct {
+	id:            string, // "" = the account in use for everything
+	bank:          ^Model_Bank,
+	looked, tried: i64,
+}
+@(private = "file")
+Model_Claude_State :: struct {
+	id:     [64]u8, // whose list shows; main thread
+	id_len: int,
+	seen:   [dynamic; MODEL_LISTS_KEPT]Model_Claude_Seen,
+}
+when ODIN_TEST {
+	@(private = "file", thread_local) g_model_claude: Model_Claude_State
+} else {
+	@(private = "file") g_model_claude: Model_Claude_State
+}
+
+// The account whose models and sign-in the composer shows; nil = no accounts set up.
+models_claude_account :: proc() -> ^Account {
+	s := &g_accounts_view.store
+	if a := accounts_find(s, string(g_model_claude.id[:g_model_claude.id_len])); a != nil do return a
+	return accounts_find(s, s.active[.Claude])
+}
+
+// Once a frame, before anything asks for the models: Claude's are those of the account the open chat's
+// next message uses. Main thread.
+models_follow_chat :: proc(app: ^App_State) {
+	c: Chat_Account
+	if th := app_active_store_thread(app); th != nil do c = chat_account_of(app, .Claude, th)
+	else if app.active_agent >= 0 do return // a terminal or a page: as it was
+	else {
+		h := ckm_host()
+		c = chat_account_view(.Claude, app.new_chat_group, h >= 0 ? g_remote.hosts[h].name : "")
+	}
+	id := c.use != nil ? c.use.id : accounts_view_active(.Claude) // a host's own login says nothing of its models
+	models_follow(id, time.to_unix_seconds(time.now()))
+}
+
+models_follow :: proc(id: string, now: i64) {
+	g := &g_model_claude
+	if string(g.id[:g.id_len]) == id || len(id) > len(g.id) do return
+	f := &g_model_fetch[.Claude]
+	cur := models_bank()
+	was := models_claude_seen(string(g.id[:g.id_len]))
+	// Another account's list standing in is not this one's to remember.
+	if was != nil && (cur.src[.Claude].fetched_at > 0 || cur.status[.Claude] != .Ok) do was.bank, was.looked, was.tried = cur, f.looked, f.tried
+	g.id_len = copy(g.id[:], id)
+	to := models_claude_seen(id)
+	f.looked, f.tried = 0, 0
+	if to != nil && to.bank != nil {
+		f.looked, f.tried = to.looked, to.tried
+		to.bank = models_bank_back(cur, to.bank, .Claude, runtime.heap_allocator())
+		models_bank_publish(to.bank)
+	}
+	if g_model_started && (f.running || now - f.looked >= MODEL_LOOK_SECS) do model_fetch_start(.Claude, false)
+}
+
+// Its place among those seen; nil when there is no room.
+@(private = "file")
+models_claude_seen :: proc(id: string) -> ^Model_Claude_Seen {
+	g := &g_model_claude
+	for &x in g.seen do if x.id == id do return &x
+	if len(g.seen) >= cap(g.seen) do return nil
+	append(&g.seen, Model_Claude_Seen{id = strings.clone(id, runtime.heap_allocator())})
+	return &g.seen[len(g.seen) - 1]
+}
+
+// `p` as it was in `then`, everything else as now: `then` itself when nothing else has changed.
+models_bank_back :: proc(cur, then: ^Model_Bank, p: Agent_Provider, allocator := context.allocator) -> ^Model_Bank {
+	same := true
+	for q in Agent_Provider do if q != p && (cur.src[q] != then.src[q] || cur.status[q] != then.status[q]) do same = false
+	known :: proc(b: ^Model_Bank, id: string) -> bool {
+		for &s in b.specs[:b.count] do if s.id == id do return true
+		return false
+	}
+	for &s in cur.specs[:cur.count] do if !known(then, s.id) do same = false // a name a chat beside this one may need
+	if same do return then
+	list := make([dynamic]Model_Entry, 0, 32, context.temp_allocator)
+	model_bank_entries(then, p, &list)
+	models_add_names(cur, p, &list)
+	return model_bank_with(cur, p, list[:], then.status[p], then.src[p], allocator)
+}
+
+// The models `b` knows, as names only: a chat in another space may be using one this account hasn't.
+// The bank keeps an ID once, the listed one first.
+@(private = "file")
+models_add_names :: proc(b: ^Model_Bank, p: Agent_Provider, list: ^[dynamic]Model_Entry) {
+	n := len(list)
+	model_bank_entries(b, p, list)
+	for &e in list[n:] do e.listed = false
+}
+
+// The job asked as another account than the one that shows now.
+@(private = "file")
+model_job_past :: proc(j: ^Model_Job) -> bool {
+	g := &g_model_claude
+	return j.p == .Claude && string(j.claude[:j.claude_len]) != string(g.id[:g.id_len])
+}
+
 // Given what a look found: is it another account than the list's, and should the CLI be asked?
 models_due :: proc(status: Model_Provider_Status, src: Model_Source, look: Model_Look, newer, force: bool, now, tried: i64) -> (switched, ask: bool) {
 	switched = src.account != 0 && look.account != src.account
@@ -122,6 +231,7 @@ model_fetch_start :: proc(p: Agent_Provider, force: bool) {
 	f.looked = time.to_unix_seconds(time.now())
 	j := new(Model_Job, runtime.heap_allocator())
 	j.p, j.force, j.prev = p, force, models_bank()
+	j.claude, j.claude_len = g_model_claude.id, g_model_claude.id_len
 	diri_os_dispatch_async_bg(model_look_work, model_look_done, j)
 }
 
@@ -142,14 +252,14 @@ model_fetch_end :: proc(j: ^Model_Job) {
 model_look_work :: proc "c" (ctx: rawptr) {
 	context = runtime.default_context()
 	j := (^Model_Job)(ctx)
-	j.look = models_look(j.p)
+	j.look = models_look(j.p, string(j.claude[:j.claude_len]))
 	old := j.prev.src[j.p]
 	#partial switch j.p {
 	case .Codex:  j.newer = models_codex_cache_newer(old.fetched_at)
 	case .Claude: j.newer = j.look.cli != 0 && claude_facts().cli != j.look.cli // this build hasn't said what it can do
 	}
 	if old.account != 0 && old.account != j.look.account {
-		if j.prev.status[j.p] == .Ok do models_list_keep(j.prev, j.p)
+		if j.prev.status[j.p] == .Ok && old.fetched_at > 0 do models_list_keep(j.prev, j.p)
 		j.saved = models_list_kept(j.p, j.look.account)
 	}
 }
@@ -158,12 +268,19 @@ model_look_work :: proc "c" (ctx: rawptr) {
 model_look_done :: proc "c" (ctx: rawptr) {
 	context = runtime.default_context()
 	j := (^Model_Job)(ctx)
+	if model_job_past(j) { // models_follow has asked for a look as the other one
+		model_fetch_end(j)
+		return
+	}
 	cur := models_bank()
 	f := &g_model_fetch[j.p]
 	now := time.to_unix_seconds(time.now())
 	switched, ask := models_due(cur.status[j.p], cur.src[j.p], j.look, j.newer, j.force, now, f.tried)
 	if switched {
-		models_bank_publish(models_bank_switched(cur, j.p, j.look.account, j.saved, runtime.heap_allocator()))
+		cur = models_bank_switched(cur, j.p, j.look.account, j.saved, runtime.heap_allocator())
+		models_bank_publish(cur)
+		// Its own list from within the hour is good: two spaces side by side don't ask at every turn.
+		if j.p == .Claude do _, ask = models_due(cur.status[j.p], cur.src[j.p], j.look, j.newer, j.force, now, 0)
 		models_cache_save()
 		diri_os_request_render()
 	}
@@ -175,8 +292,8 @@ model_look_done :: proc "c" (ctx: rawptr) {
 	diri_os_dispatch_async_bg(model_probe_work, model_probe_done, j)
 }
 
-models_look :: proc(p: Agent_Provider) -> (l: Model_Look) {
-	l.account, l.store = models_account_key(p)
+models_look :: proc(p: Agent_Provider, claude := "") -> (l: Model_Look) {
+	l.account, l.store = models_account_key(p, claude)
 	l.cli = models_cli_key(models_cli_bin(p))
 	return
 }
@@ -214,8 +331,8 @@ models_cli_key :: proc(bin: string) -> u64 {
 }
 
 // Whose models `p` lists: the account's IDs and what else decides it, as a hash. Never 0. Keys and
-// tokens only count as there or not there.
-models_account_key :: proc(p: Agent_Provider) -> (key: u64, store: string) {
+// tokens only count as there or not there. `claude`: the Claude account, "" = the one in use for everything.
+models_account_key :: proc(p: Agent_Provider, claude := "") -> (key: u64, store: string) {
 	sb := strings.builder_make(context.temp_allocator)
 	home := os.get_env("HOME", context.temp_allocator)
 	env :: proc(sb: ^strings.Builder, names: []string, value: bool) {
@@ -232,7 +349,9 @@ models_account_key :: proc(p: Agent_Provider) -> (key: u64, store: string) {
 			context.allocator = context.temp_allocator
 			accounts_load(&s, diri_ensure_data_dir()) // accounts.odin; the daemon writes it before it says so
 		}
-		if a := accounts_find(&s, s.active[.Claude]); a != nil && !a.builtin {
+		a := accounts_find(&s, claude)
+		if a == nil do a = accounts_find(&s, s.active[.Claude])
+		if a != nil && !a.builtin {
 			slot := accounts_slot_dir(&s, a)
 			store = fmt.tprintf("CLAUDE_SECURESTORAGE_CONFIG_DIR=%s", slot)
 			email, _ := accounts_claude_email(fmt.tprintf("%s/.claude.json", slot))
@@ -311,11 +430,12 @@ model_read_file :: proc(path: string, max_bytes: i64) -> string {
 model_probe_work :: proc "c" (ctx: rawptr) {
 	context = runtime.default_context()
 	j := (^Model_Job)(ctx)
-	j.look = models_look(j.p)
+	claude := string(j.claude[:j.claude_len])
+	j.look = models_look(j.p, claude)
 	j.entries = make([dynamic]Model_Entry, 0, 32, context.temp_allocator)
 	old := j.prev.src[j.p].account
 	j.status, j.live = models_probe(j.p, j.look, old == 0 || old == j.look.account, &j.entries)
-	now_account, _ := models_account_key(j.p)
+	now_account, _ := models_account_key(j.p, claude)
 	j.moved = now_account != j.look.account
 }
 
@@ -323,7 +443,9 @@ model_probe_work :: proc "c" (ctx: rawptr) {
 model_probe_done :: proc "c" (ctx: rawptr) {
 	context = runtime.default_context()
 	j := (^Model_Job)(ctx)
-	if j.moved {
+	if model_job_past(j) {
+		// The one that shows now is looked at next.
+	} else if j.moved {
 		// The answer may be either account's. Ask again as the one that is active now.
 		g_model_fetch[j.p].again = true
 		g_model_fetch[j.p].forced |= j.force
@@ -445,12 +567,19 @@ models_bank_answered :: proc(cur: ^Model_Bank, p: Agent_Provider, look: Model_Lo
 	was := cur.src[p]
 	src := Model_Source{now, look.account, look.cli}
 	if status == .Ok {
+		entries := entries
+		if p == .Claude {
+			all := make([dynamic]Model_Entry, 0, 32, context.temp_allocator)
+			append(&all, ..entries)
+			models_add_names(cur, p, &all)
+			entries = all[:]
+		}
 		if !live do src.fetched_at = now - MODEL_CACHE_TTL_SECS // due again at the next retry
 		return model_bank_with(cur, p, entries, .Ok, src, allocator)
 	}
 	old := make([dynamic]Model_Entry, 0, 32, context.temp_allocator)
 	model_bank_entries(cur, p, &old)
-	if (status == .Failed || status == .Empty) && cur.status[p] == .Ok && (was.account == 0 || was.account == look.account) {
+	if (status == .Failed || status == .Empty) && cur.status[p] == .Ok && (was.account == 0 || was.account == look.account && was.fetched_at > 0) {
 		src.fetched_at = was.fetched_at
 		return model_bank_with(cur, p, old[:], .Ok, src, allocator)
 	}
@@ -460,14 +589,17 @@ models_bank_answered :: proc(cur: ^Model_Bank, p: Agent_Provider, look: Model_Lo
 	return model_bank_with(cur, p, old[:], status, src, allocator)
 }
 
-// The catalog right after `p` moved to another account: that account's last list, or none yet.
+// The catalog right after `p` moved to another account: that account's last list, or none yet. For
+// Claude, whose account changes with the chat, the list there was stays up until then.
 models_bank_switched :: proc(cur: ^Model_Bank, p: Agent_Provider, account: u64, saved: ^Model_Bank, allocator := context.allocator) -> ^Model_Bank {
 	list := make([dynamic]Model_Entry, 0, 32, context.temp_allocator)
 	if saved != nil && saved.status[p] == .Ok {
 		model_bank_entries(saved, p, &list)
+		if p == .Claude do models_add_names(cur, p, &list)
 		return model_bank_with(cur, p, list[:], .Ok, {saved.src[p].fetched_at, account, saved.src[p].cli}, allocator)
 	}
 	model_bank_entries(cur, p, &list)
+	if p == .Claude && cur.status[p] == .Ok do return model_bank_with(cur, p, list[:], .Ok, {0, account, 0}, allocator)
 	for &e in list do e.listed = false
 	return model_bank_with(cur, p, list[:], .Unknown, {0, account, 0}, allocator)
 }
