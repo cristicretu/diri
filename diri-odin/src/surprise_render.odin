@@ -19,6 +19,8 @@ when ODIN_OS == .Windows do foreign import lib { PLATFORM_LIB }
 //   words      a message of several lines
 //   long       one too long to be carried: it goes as always
 //   emoji, rtl a message of those
+//   image=PATH a message with that picture in it
+//   bare       no words: with image=, only the picture
 //   resize     the window narrows under way
 //   welcome    Help › Welcome to Diri opens under way
 //   draft      the next message is typed meanwhile
@@ -180,8 +182,17 @@ ur_one :: proc(k: Sur_Kind, name: string, args: []string) -> int {
 		ur_png(fmt.tprintf("%s-still", name))
 		return ur.live ? 1 : 0
 	}
+	for p in args do if strings.has_prefix(p, "image=") { // it takes its place in the words, as a pasted one
+		if !composer_add_attachment(&g_app, p[6:]) do return 1
+		ur_frame()
+		for _ in 0 ..< 400 {
+			time.sleep(time.Millisecond) // it is read beside
+			if u: [4]f32; diri_os_image_slot(strings.clone_to_cstring(p[6:], context.temp_allocator), nil, nil, &u[0], &u[1], &u[2], &u[3]) == 1 do break
+		}
+	}
 	text := has(args, "words") ? UR_WORDS : UR_SHORT[int(k)]
 	if has(args, "long") do text = UR_LONG
+	if has(args, "bare") do text = ""
 	if has(args, "emoji") do text = "🎉 ship this now 🚀"
 	if has(args, "rtl") do text = "שלום עולם, אפשר לעזור לי עם זה?"
 	wide := ur.w
@@ -206,7 +217,7 @@ ur_one :: proc(k: Sur_Kind, name: string, args: []string) -> int {
 	if live == nil do return 1
 	live.running = false
 	have := false
-	for m in live.messages do have |= m.text == text
+	for m in live.messages do have |= strings.has_suffix(m.text, text) // after its picture's place, with image=
 	if !have do append(&live.messages, Store_Message{from_user = true, text = strings.clone(text)})
 
 	frames := int(sur_dur_of(k, true) * 60) + 2

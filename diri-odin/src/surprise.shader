@@ -387,7 +387,7 @@ STATIC float2 zlocal(G_ float2 q) {
 }
 STATIC float zbody(G_ float2 q) {
     float2 l = zlocal(G q);
-    float t = u_time, a = atan2(l.y * 3.0, l.x), calm = d_k[1].w, big = d_k[2].w, drop_h = min(62.0, max(u_sheet.y + u_sheet.w - u_eye.y - 26.0, 30.0)), tall = max(u_box.w - 80.0, 0.0) * 0.5;
+    float t = u_time, a = atan2(l.y * 3.0, l.x), calm = d_k[1].w, big = d_k[2].w, drop_h = min(62.0, max(u_sheet.y + u_sheet.w - u_eye.y - 26.0, 30.0)), tall = max(u_box.w - 54.0, 0.0) * 0.5;
     drop_h += tall; // a draft of many lines
     float2 H = u_box.zw * 0.5 + (float2(min(54.0, max(u_box.x - u_sheet.x - 7.0, 8.0)), drop_h - u_box.w * 0.5 + 8.0) + float2(sin(t * 0.9), cos(t * 1.1)) * 4.0) * big;
     float r = max(min(H.x, H.y) * 0.98 - tall * 1.6, 40.0 * step(1.0, tall));
@@ -424,7 +424,9 @@ FS(zero_blob) {
     N = normalize(N + float3(wv * 0.42 * min(-dd / 20.0, 1.0), 0));
     float in_ = smoothstep(0.8, -0.8, dd);
     // Light from inside bends on its way out: what is seen lies further in, and a little apart for each colour
-    float2 off = (g * pow(sl, 2.4) * -R * mix(0.85, 0.35, u_day) + wv * 7.0) * u_veil, D2 = N.xy * N.xy * sign(N.xy) * 1.2 * u_veil, q = zlocal(G p) + u_eye + off;
+    float2 off = (g * pow(sl, 2.4) * -R * mix(0.85, 0.35, u_day) + wv * 7.0) * u_veil, D2 = N.xy * N.xy * sign(N.xy) * 1.2 * u_veil, q0 = zlocal(G p) + u_eye;
+    off *= mix(1.0, 0.2, smoothstep(54.0, 90.0, u_box.w)); // pictures along the top of a tall box aren't stretched, or seen twice
+    float2 q = q0 + off;
     float4 n0 = at_box(q), n1 = at_box(q + D2), n2 = at_box(q - D2);
     float3 col = float3(n1.r, n0.g, n2.b);
     float row = 1.0 - smoothstep(1.0, 4.0, q.y - u_box.y - u_box.w) * d_k[2].w; // so far down it bends too much to be read
@@ -624,8 +626,13 @@ FS(foil_skin) {
     at -= N.xy * f.y * 0.10;
     float in_ = smoothstep(-2.0, -4.0, plate(at, R0, old > 0.5 ? u_mail_r : u_box_r));
     float4 ink; // the print: what is written on it
+    float pic = 0.0;
     if (old > 0.5) ink = at_word(at) * in_;
-    else { float4 c = at_box(at); ink = float4(c.rgb, 1.0) * ink_of(G c) * in_; }
+    else {
+        float4 c = at_box(at);
+        for (int i = 2; i < 8; i++) if (d_k[i].z > 0.0) pic = max(pic, smoothstep(0.5, -0.5, plate(at, d_k[i], 10.0) - 1.0)); // pictures are printed whole
+        ink = float4(c.rgb, 1.0) * max(ink_of(G c), pic) * in_;
+    }
     float hz = r.y * 0.5 + 0.5;
     float3 room = mix(float3(0.30, 0.33, 0.40), float3(0.035, 0.037, 0.045), smoothstep(0.0, 0.42, hz));
     room = mix(room, float3(0.17, 0.155, 0.15), smoothstep(0.56, 1.0, hz));

@@ -258,3 +258,36 @@ test_surprise_words_cut_again :: proc(t: ^testing.T) {
 		}
 	}
 }
+
+// Pictures in the box: each has its place on the balloon, those too many share the last, and what only
+// scrolled out of the box, an emoji or a letter has none.
+@(test)
+test_surprise_finds_the_pictures :: proc(t: ^testing.T) {
+	quads: [12]Quad
+	for &q, i in quads do q = {kind = 3, x = 100 + f32(i) * 50, y = 300, w = 44, h = 44}
+	quads[1].w, quads[1].h = 15, 15 // an emoji
+	quads[2].kind = 1
+	quads[3].clip_x, quads[3].clip_y, quads[3].clip_w, quads[3].clip_h = 90, 310, 600, 100 // half under the top
+	quads[4].clip_x, quads[4].clip_y, quads[4].clip_w, quads[4].clip_h = 90, 400, 600, 100 // out of sight
+	out: [SUR_PICS][4]f32
+	n: int
+	sur_find_pics(quads[:], out[:], &n)
+	testing.expect_value(t, n, SUR_PICS)
+	testing.expect_value(t, out[0], [4]f32{100, 300, 44, 44})
+	testing.expect_value(t, out[1], [4]f32{250, 310, 44, 34})
+	testing.expect_value(t, out[5], [4]f32{500, 300, 194, 44}) // the last four
+	sur_find_pics(quads[1:3], out[:], &n)
+	testing.expect_value(t, n, 0)
+}
+
+// The number a picture has in the words goes with what it stands on.
+@(test)
+test_surprise_words_keep_a_pictures_number :: proc(t: ^testing.T) {
+	sur_test_reset()
+	defer sur_test_reset(true)
+	quads := [4]Quad{{kind = 0, x = 100, y = 203, w = 16, h = 14}, {kind = 1, x = 105, y = 204, w = 6, h = 12}, {kind = 1, x = 120, y = 204, w = 7, h = 12}, {kind = 1, x = 128, y = 204, w = 7, h = 12}}
+	sur_cut_words(quads[:], {90, 190, 60, 40}, 100, 200, 20)
+	testing.expect_value(t, len(g_sur.pieces), 3)
+	p := g_sur.pieces[0]
+	testing.expect(t, p.x <= 10 && p.x + p.w >= 26, "all of it in one piece")
+}

@@ -316,13 +316,14 @@ hs_draw :: proc(m: ^Hs_Move, dl: ^Draw_List, th: ^Theme, dt: f32) -> bool {
 		return false
 	}
 	if !m.found { // the conversation isn't the one on screen (closed, switched away): let it go
+		if !m.follow && m.t == 0 && g_sur.stay do sur_begin(string(m.tid_buf[:m.tid_len]), false, 1, {}, {}) // or it is only pictures, with no words to carry: what was on the home leaves
 		hs_end(m)
 		return false
 	}
 	t := m.t
 	if t == 0 do m.thrown = !m.reduce && !m.sling.on && m.from_pt == 0 && !m.queued && xm_throws()
 	if t == 0 && !m.world && !m.follow { // every one from the home counts towards the next surprise; only some can be one
-		plain := !m.reduce && !m.sling.on && !m.queued && !m.thrown && len(m.atts) == 0 && m.fold.shown_h >= m.fold.full_h && user_bubble_plain(m.raw)
+		plain := !m.reduce && !m.sling.on && !m.queued && !m.thrown && m.fold.shown_h >= m.fold.full_h && user_bubble_plain(m.raw)
 		m.world = sur_begin(string(m.tid_buf[:m.tid_len]), plain, hs_lines(m), m.br, m.view)
 	}
 	dur := hs_dur(m)

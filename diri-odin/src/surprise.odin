@@ -39,6 +39,7 @@ SUR_SETTING := [Locale][2]string{ // the switch, and the line under it
 
 SUR_GAP_MIN :: 2 // plain ones between two
 SUR_GAP_MAX :: 6
+SUR_PICS :: 6 // places for pictures (foil_skin)
 SUR_LINES_MAX :: 3 // a longer message goes as always
 SUR_FALL :: f32(0.24) // the composer is on its way down for so long before anything comes …
 SUR_LAND :: f32(0.52) // … and in its place by then, from the start
@@ -138,6 +139,8 @@ foreign surprise_lib {
 Surprise :: struct {
 	off:     bool, // Settings › Appearance
 	held:    bool, // tests: none comes
+	pics:    [SUR_PICS][4]f32, // the pictures in the box
+	pic_n:   int,
 	seen:    u16,  // which have been, since all ten last had (kept: state_store.odin)
 	wait:    int,  // plain sends until the next; 0: the next send
 	rolled:  bool,
@@ -278,7 +281,7 @@ sur_home :: proc(r, box: Rect, typed: int, caret: f32, pointer: [2]f32, dt: f32)
 	return g_sur.calm < SUR_CALM
 }
 
-// Whether it can go another way at all: short, only words, and landing in sight.
+// Whether it can go another way at all: short, and landing in sight. Its pictures are in their row already.
 sur_fits :: proc(plain: bool, lines: f32, br, view: Rect) -> bool {
 	return plain && lines <= SUR_LINES_MAX + 0.5 && br.h <= view.h * 0.5 && br.y >= view.y - 1 && br.y + br.h <= view.y + view.h + 60
 }
@@ -407,6 +410,27 @@ sur_box_hi :: proc(dl: ^Draw_List, r, box: Rect, typed: int) {
 	f.common.box = {box.x, box.y, box.w, box.h}
 	f.note0, f.words0, f.note1 = f.box1, f.box1, f.box1 // no message yet (sur_note)
 	f.note_rect = {box.x, box.y, 16, 16}
+	sur_find_pics(dl.quads[f.box0:f.box1], g_sur.pics[:], &g_sur.pic_n)
+}
+
+// Where the pictures in the box are: on the balloon they are printed whole, however dark. More than there
+// is room for share the last place.
+sur_find_pics :: proc(quads: []Quad, out: [][4]f32, n: ^int) {
+	n^ = 0
+	for q in quads {
+		if q.kind < 2.5 || q.kind > 3.5 || q.w < 24 || q.h < 24 do continue // an emoji is smaller
+		x0, y0, x1, y1 := q.x, q.y, q.x + q.w, q.y + q.h
+		if q.clip_w > 0 && q.clip_h > 0 do x0, y0, x1, y1 = max(x0, q.clip_x), max(y0, q.clip_y), min(x1, q.clip_x + q.clip_w), min(y1, q.clip_y + q.clip_h)
+		if x1 - x0 < 2 || y1 - y0 < 2 do continue
+		if n^ < len(out) {
+			out[n^] = {x0, y0, x1 - x0, y1 - y0}
+			n^ += 1
+			continue
+		}
+		l := &out[len(out) - 1]
+		x0, y0, x1, y1 = min(x0, l.x), min(y0, l.y), max(x1, l.x + l.z), max(y1, l.y + l.w)
+		l^ = {x0, y0, x1 - x0, y1 - y0}
+	}
 }
 
 // The home's own things, drawn before the composer since `lo`: they stand in front of it all, and the

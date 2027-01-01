@@ -805,7 +805,9 @@ sur_balloon :: proc(dt: f32) {
 			return 3.0 + 0.5 * math.sin(u * 60) + g * 6.5
 		}, a, 1 - loose)
 	}
-	sur_put(.Foil_Skin, 1, {0 = {p.x, p.y, ang, 1}, 1 = {w.inf, box_real, 0, 0}})
+	skin := [8][4]f32{0 = {p.x, p.y, ang, 1}, 1 = {w.inf, box_real, 0, 0}}
+	for r, i in g_sur.pics[:g_sur.pic_n] do skin[2 + i] = r + {g_sur.down.x, g_sur.down.y, 0, 0}
+	sur_put(.Foil_Skin, 1, skin)
 	if g_sur.noted do sur_put(.Foil_Skin, 1, {0 = {at.x, at.y, turn, 1}, 1 = {full, real, 1, 0}})
 }
 
@@ -972,7 +974,7 @@ sur_falls :: proc(dt: f32) {
 // The words, cut into at most 44 pieces along their letters. br: the bubble; the text starts at (tx, ty).
 sur_cut_words :: proc(quads: []Quad, br: Rect, tx, ty, lh: f32) {
 	Letter :: struct { x0, x1: f32, line: int }
-	is_letter :: proc(q: Quad) -> bool { return q.kind > 0.5 && q.kind < 1.5 || q.kind > 2.5 && q.kind < 3.5 } // text, colour emoji
+	is_letter :: proc(q: Quad) -> bool { return q.kind < 1.5 || q.kind > 2.5 && q.kind < 3.5 } // text, what it stands on (a picture's number), colour emoji
 	count := 0
 	for q in quads do if is_letter(q) do count += 1
 	w := &g_sur.w
