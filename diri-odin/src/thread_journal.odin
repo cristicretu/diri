@@ -778,6 +778,7 @@ journal_daemon_project :: proc(d: ^Daemon, th: ^Store_Thread) {
 	if !d.journal.ready do return
 	sb := strings.builder_make(context.temp_allocator)
 	jw_kv(&sb, "cwd", th.cwd)
+	if th.group_idx >= 0 && th.group_idx < len(d.state.groups) do jw_kv(&sb, "g", d.state.groups[th.group_idx].path)
 	jw_kv(&sb, "repo", th.worktree_repo)
 	jw_kv(&sb, "xs", th.codex_sid)
 	_ = jd_threads(&d.journal, journal_simple_line("project", th.id, strings.to_string(sb)), .Fsync)
@@ -1105,7 +1106,8 @@ jr_apply_record :: proc(jr: ^Journal_Replay, obj: json.Object, newer := false) {
 		dir := jr_str(jr, obj, "cwd")
 		if !path_abs(dir) do return
 		t := jr_thread(jr, tid)
-		t.group_path, t.cwd = dir, dir
+		t.group_path, t.cwd = jr_str(jr, obj, "g"), dir // its folder can be one inside the project's
+		if len(t.group_path) == 0 do t.group_path = dir
 		t.worktree_repo = jr_str(jr, obj, "repo")
 		t.moved, t.move_newer = true, newer
 		t.sids, t.sids_newer = {}, {}

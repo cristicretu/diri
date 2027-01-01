@@ -52,12 +52,38 @@ chat_project_same_dir :: proc(a, b: string) -> bool {
 }
 
 chat_project_target :: proc(st: ^Store_State, th: ^Store_Thread, g: int, repo: string) -> bool {
-	if g < 0 || g >= len(st.groups) || g == th.group_idx do return false
+	if g < 0 || g >= len(st.groups) do return false
 	dir := st.groups[g].path
+	// Its own project only takes it back from another folder.
+	if g == th.group_idx && (len(th.cwd) == 0 || chat_project_same_dir(th.cwd, dir)) do return false
 	if !path_abs(dir) || !os.is_dir(dir) do return false
 	if len(repo) == 0 do return true
 	common, _ := chat_project_git(dir)
 	return chat_project_same_dir(repo, common)
+}
+
+// Any folder the person picks, as long as a worktree's chat stays in its repository.
+chat_project_takes_folder :: proc(dir, repo: string) -> bool {
+	if !path_abs(dir) || !os.is_dir(dir) do return false
+	if len(repo) == 0 do return true
+	common, _ := chat_project_git(dir)
+	return len(common) > 0 && chat_project_same_dir(repo, common)
+}
+
+// The project a picked folder is listed under: the innermost one holding it, its repository's, or a
+// new one for it. The person chose it, so their home or a temporary folder will do as well.
+@(private = "file")
+chat_project_for_folder :: proc(d: ^Daemon, dir: string) -> int {
+	if g := session_project_for(d, dir); g >= 0 do return g // session_project.odin
+	sb := strings.builder_make(context.temp_allocator)
+	strings.write_string(&sb, `{"op":"add_group","name":`)
+	json_write_str(&sb, path_base(dir))
+	strings.write_string(&sb, `,"path":`)
+	json_write_str(&sb, dir)
+	strings.write_byte(&sb, '}')
+	daemon_handle_client_line(d, -1, strings.to_string(sb))
+	for &g, i in d.state.groups do if chat_project_same_dir(g.path, dir) do return i
+	return -1
 }
 
 // Claude stores transcripts by folder. ACP (including Gemini, Grok and Cursor) can load a
@@ -102,6 +128,8 @@ chat_project_follow_parent :: proc(d: ^Daemon, th: ^Store_Thread, req_cwd: strin
 	journal_daemon_project(d, th)
 }
 
+// `set_thread_group` {thread_id, group_idx, group_path}: to a project's folder. With `cwd` instead of
+// a project: to that folder, listed under the project it belongs to.
 daemon_move_chat_project :: proc(d: ^Daemon, fd: i32, obj: json.Object) {
 	// Only the requester gets the notice, and only after the daemon has accepted the move.
 	tid := json_obj_str(obj, "thread_id", "")
@@ -120,20 +148,37 @@ daemon_move_chat_project :: proc(d: ^Daemon, fd: i32, obj: json.Object) {
 	th := &d.state.threads[ti]
 	if !chat_project_idle(th) || store_thread_has_pending_approval(&d.state, tid) do return
 	if claude_refresh_gate_has_pending_turn(d, tid) || side_daemon_waits(d, tid) || t3_has_it(d, th) do return
-	g := json_obj_int(obj, "group_idx", -1)
-	if g < 0 || g >= len(d.state.groups) do return
-	dir := d.state.groups[g].path
-	if !chat_project_same_dir(json_obj_str(obj, "group_path", dir), dir) do return // the project list changed under the pointer
 	repo, ok := chat_project_bound_repo(&d.state, th)
-	if !ok || !chat_project_target(&d.state, th, g, repo) do return
+	if !ok do return
+	g := json_obj_int(obj, "group_idx", -1)
+	dir := json_obj_str(obj, "cwd", "")
+	picked := len(dir) > 0
+	if picked {
+		dir = path_clean(dir)
+		if len(dir) > 1 do dir = strings.trim_right(dir, "/")
+		if !chat_project_takes_folder(dir, repo) do return
+		if chat_project_same_dir(daemon_thread_cwd(d, th, ""), dir) {
+			moved = dir // already there
+			return
+		}
+	} else {
+		if g < 0 || g >= len(d.state.groups) do return
+		dir = d.state.groups[g].path
+		if !chat_project_same_dir(json_obj_str(obj, "group_path", dir), dir) do return // the project list changed under the pointer
+		if !chat_project_target(&d.state, th, g, repo) do return
+	}
 
 	if ji := daemon_find_job(d, tid); ji >= 0 {
 		job := &d.jobs[ji]
 		if live_main_busy(job) || live_unread(job) > 0 || live_may_lose(th, job) do return
 		if !job.live.warm && job.stdin_fd > 0 && !live_only_suggesting(job) do return
-		// An idle agent between turns still runs in the old folder.
-		_ = daemon_supersede_active_job(d, tid)
 	}
+	if picked {
+		g = chat_project_for_folder(d, dir)
+		if g < 0 do return
+	}
+	// An idle agent between turns still runs in the old folder.
+	if daemon_find_job(d, tid) >= 0 do _ = daemon_supersede_active_job(d, tid)
 	if d.prewarm.active && d.prewarm.tid == tid do prewarm_clear(d)
 	bg_compact_cancel(d, tid)
 	t3_turn_starts(d, th) // a later import must not put back the old session

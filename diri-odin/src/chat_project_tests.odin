@@ -189,6 +189,11 @@ test_chat_project_worktree_boundaries :: proc(t: ^testing.T) {
 	testing.expect(t, th.group_idx == 1 && th.cwd == d.state.groups[1].path && th.worktree_repo == repo)
 	project_test_move(&d, 2)
 	testing.expect(t, th.group_idx == 1, "a second move cannot escape the repository")
+	folder := fmt.tprintf("%s/src", path_clean(wt))
+	testing.expect(t, chat_project_takes_folder(folder, repo) && !chat_project_takes_folder(d.state.groups[2].path, repo) && !chat_project_takes_folder(home, repo))
+	groups := len(d.state.groups)
+	daemon_handle_client_line(&d, -1, fmt.tprintf(`{{"op":"set_thread_group","thread_id":"s-a","cwd":"%s"}}`, path_clean(d.state.groups[2].path)))
+	testing.expect(t, th.cwd == d.state.groups[1].path && len(d.state.groups) == groups)
 	state := fmt.tprintf("%s/state.json", home)
 	testing.expect(t, store_state_save_atomic(state, &d.state))
 	reopened: Store_State
@@ -294,7 +299,7 @@ test_chat_project_sidebar_frames :: proc(t: ^testing.T) {
 	project_test_click(x + 70, my)
 	m := &g_app.sbg.menu
 	if !testing.expect(t, m.kind == .Chat_Project && behavior_is_open(&g_app.beh, ID_SBG_MENU)) do return
-	testing.expect(t, m.count == 2 && m.grps[0] == 1 && m.grps[1] == 2)
+	testing.expect(t, m.count == 3 && m.grps[0] == 1 && m.grps[1] == 2)
 	sc_shot("02-projects")
 	r := m.rect
 	project_test_click(r.x + 52, r.y + 5 + SBG_MENU_ROW * 1.5)
@@ -354,7 +359,9 @@ test_chat_project_sidebar_frames :: proc(t: ^testing.T) {
 		}
 		g_app.ctx_menu = {target_kind = .Agent, target_idx = g_app.active_agent}
 		count := build_ctx_menu_items(&g_app, &items)
-		for item in items[:count] do testing.expect(t, item.action != .Move_To_Project)
+		label := ""
+		for item in items[:count] do if item.action == .Move_To_Project do label = item.label
+		testing.expect_value(t, label, i == 2 ? CHAT_FOLDER_LABEL[.EN] : "") // another folder of its repository is still fine
 		g_app.ctx_menu = {}
 		sg = sc_geom()
 		dst = sg.sbg.quiet_r[2]
@@ -384,6 +391,117 @@ test_chat_project_sidebar_frames :: proc(t: ^testing.T) {
 	testing.expect_value(t, g, -1)
 	g_app.agents[ai].archived = false
 	g_app.sb_drag = {}
+
+	// Any folder, from the last row of the same menu.
+	picked := fmt.aprintf("%s/src", d.state.groups[2].path)
+	defer delete(picked)
+	_ = os.make_directory_all(picked)
+	choose :: proc(t: ^testing.T, d: ^Daemon, peer: i32, dir, shot: string) -> (sent: int) {
+		g_test_picked_folder = dir
+		defer g_test_picked_folder = ""
+		sbg_open_chat_projects(&g_app, g_app.active_agent)
+		sc_settle(16)
+		m := &g_app.sbg.menu
+		if !testing.expect(t, m.kind == .Chat_Project) do return
+		r := sbg_menu_item_rect(m, m.count - 1)
+		sc_frame(Event{kind = .Mouse_Move, x = r.x + 40, y = r.y + 12})
+		if len(shot) > 0 do sc_shot(shot)
+		project_test_click(r.x + 40, r.y + 12)
+		rest := ac_drain(peer)
+		for line in strings.split_lines_iterator(&rest) do if strings.contains(line, `"op":"set_thread_group"`) {
+			daemon_handle_client_line(d, peer, line)
+			sent += 1
+		}
+		sc_settle(32)
+		return
+	}
+	testing.expect_value(t, choose(t, &d, peer, "", "05-choose-folder"), 0) // backed out
+	testing.expect_value(t, choose(t, &d, peer, picked, ""), 1)
+	sc_shot("06-in-folder")
+	testing.expect(t, d.state.threads[0].group_idx == 2 && d.state.threads[0].cwd == picked && len(d.state.groups) == 3)
+	testing.expect_value(t, active_session_cwd(&g_app), picked)
+	testing.expect(t, strings.contains(g_move_notice.text, "Receipts/src"))
+	// Its own project takes it back to the main folder.
+	testing.expect(t, chat_project_can_move(&g_app, g_app.active_agent, 2))
+	// A worktree's chat with no project to go to picks a folder at once, and says why it can't be that one.
+	g_app.client.state.threads[0].worktree_repo = strings.clone("another-repo/.git")
+	g_test_picked_folder = d.state.groups[0].path
+	sbg_open_chat_projects(&g_app, g_app.active_agent)
+	g_test_picked_folder = ""
+	testing.expect(t, g_app.sbg.menu.kind == .None && !strings.contains(ac_drain(peer), "set_thread_group"))
+	sc_settle(16)
+	testing.expect_value(t, g_move_notice.text, CHAT_FOLDER_REPO[.EN])
+	sc_shot("07-other-repository")
+}
+
+@(test)
+test_chat_project_any_folder :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	home := os.make_directory_temp("", "move-folder-*", context.temp_allocator) or_else ""
+	if !testing.expect(t, len(home) > 0) do return
+	defer os.remove_all(home)
+	home = path_clean(home)
+	d: Daemon
+	project_test_init(&d, home)
+	defer store_state_destroy(&d.state)
+	d.state_path = fmt.tprintf("%s/state.json", home)
+	jdir := fmt.tprintf("%s/journal", home)
+	_ = journal_daemon_boot(&d, jdir)
+	defer journal_daemon_close(&d)
+	to :: proc(d: ^Daemon, dir: string) {
+		sb := strings.builder_make(context.temp_allocator)
+		strings.write_string(&sb, `{"op":"set_thread_group","thread_id":"s-a","cwd":`)
+		json_write_str(&sb, dir)
+		strings.write_byte(&sb, '}')
+		daemon_handle_client_line(d, -1, strings.to_string(sb))
+	}
+	th := &d.state.threads[0]
+	job: Daemon_Job
+	journal_daemon_turn_begin(&d, th, 0, 1)
+	journal_daemon_turn_end(&d, th, &job)
+	a, b := path_clean(d.state.groups[0].path), path_clean(d.state.groups[1].path)
+	x, y, z := fmt.tprintf("%s/x", a), fmt.tprintf("%s/y", a), fmt.tprintf("%s/deep/z", b)
+	for dir in ([]string{x, y, z}) do _ = os.make_directory_all(dir)
+
+	// From one folder of a project to another, then to one in another project.
+	to(&d, x)
+	testing.expect(t, th.group_idx == 0 && th.cwd == x && th.cwd_fixed && len(th.claude_sid) == 0)
+	to(&d, y)
+	testing.expect(t, th.group_idx == 0 && daemon_thread_cwd(&d, th, a) == y)
+	to(&d, fmt.tprintf("%s/", z))
+	testing.expect(t, th.group_idx == 1 && th.cwd == z && len(d.state.groups) == 3)
+	delete(th.claude_sid)
+	th.claude_sid = strings.clone("kept")
+	to(&d, z)
+	testing.expect_value(t, th.claude_sid, "kept") // already there
+	project_test_move(&d, 1)
+	testing.expect(t, th.group_idx == 1 && path_clean(th.cwd) == b, "back to its project's main folder")
+	to(&d, fmt.tprintf("%s/gone", a))
+	th.running = true
+	to(&d, x)
+	th.running = false
+	testing.expect(t, th.group_idx == 1 && path_clean(th.cwd) == b)
+
+	// A project inside another one is the closer match. A folder in none becomes a project.
+	append(&d.state.groups, Store_Group{name = strings.clone("Deep"), path = fmt.aprintf("%s/deep", b)})
+	to(&d, z)
+	testing.expect_value(t, th.group_idx, 3)
+	loose := fmt.tprintf("%s/loose", home)
+	_ = os.make_directory_all(fmt.tprintf("%s/.git", loose)) // a repository of its own, whatever the temp folder is in
+	to(&d, loose)
+	testing.expect(t, th.group_idx == 4 && len(d.state.groups) == 5 && d.state.groups[4].name == "loose" && th.cwd == loose)
+
+	// Without state.json, the journal still has both the folder and its project.
+	to(&d, y)
+	journal_daemon_close(&d)
+	n: Daemon
+	defer store_state_destroy(&n.state)
+	store_state_init(&n.state)
+	for &g in d.state.groups do append(&n.state.groups, Store_Group{name = strings.clone(g.name), path = strings.clone(g.path)})
+	_ = journal_daemon_boot(&n, jdir)
+	defer journal_daemon_close(&n)
+	if !testing.expect(t, len(n.state.threads) > 0) do return
+	testing.expect(t, n.state.threads[0].group_idx == 0 && n.state.threads[0].cwd == y && n.state.threads[0].cwd_fixed)
 }
 
 // Two checkouts of one repository share their checkpoints. Revert must never put the files of the

@@ -268,7 +268,7 @@ Ctx_Menu_State :: struct {
 	target_idx:  int,
 	pos_x:       f32,
 	pos_y:       f32,
-	move_checked, can_move: bool,
+	move_checked, can_move, move_projects: bool,
 	move_roster: u64,
 }
 
@@ -3285,7 +3285,7 @@ build_ctx_menu_items :: proc(app: ^App_State, out: ^[CTX_MENU_MAX]Ctx_Menu_Item)
 		}
 		sbg_ctx_items(app, idx, out, &n)
 		if chat_project_offered(app, idx) {
-			out[n] = {.Move_To_Project, CHAT_PROJECT_LABEL[app.locale], false, 0}
+			out[n] = {.Move_To_Project, app.ctx_menu.move_projects ? CHAT_PROJECT_LABEL[app.locale] : CHAT_FOLDER_LABEL[app.locale], false, 0}
 			n += 1
 		}
 		move_ctx_items(app, idx, out[:len(out)-1], &n) // leave room for Close

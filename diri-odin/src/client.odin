@@ -913,6 +913,18 @@ daemon_client_set_thread_group :: proc(c: ^Daemon_Client, thread_id: string, gro
 	return daemon_client_write_line(c, strings.to_string(sb))
 }
 
+// Any folder; the daemon finds the project it is listed under.
+daemon_client_set_thread_folder :: proc(c: ^Daemon_Client, thread_id, dir: string) -> bool {
+	if !c.chat_project do return false
+	sb := strings.builder_make(context.temp_allocator)
+	strings.write_string(&sb, `{"op":"set_thread_group","thread_id":`)
+	json_write_str(&sb, thread_id)
+	strings.write_string(&sb, `,"cwd":`)
+	json_write_str(&sb, dir)
+	strings.write_byte(&sb, '}')
+	return daemon_client_write_line(c, strings.to_string(sb))
+}
+
 daemon_client_set_thread_flags :: proc(c: ^Daemon_Client, thread_id: string, pinned, archived: bool) -> bool {
 	sb: strings.Builder
 	strings.builder_init(&sb, context.temp_allocator)

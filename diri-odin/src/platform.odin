@@ -442,6 +442,7 @@ when NATIVE_PLATFORM {
 		diri_os_pick_files              :: proc(out_buf: [^]u8, cap: i32) -> i32 ---
 		diri_os_probe_path              :: proc(path: cstring) -> i32 ---
 		diri_os_pick_folder      :: proc(out_buf: [^]u8, cap: i32) -> i32 ---
+		diri_os_pick_folder_from :: proc(start: cstring, out_buf: [^]u8, cap: i32) -> i32 ---
 		diri_os_save_file        :: proc(default_name, ext: cstring, out_buf: [^]u8, cap: i32) -> i32 ---
 		diri_os_pick_file        :: proc(ext: cstring, out_buf: [^]u8, cap: i32) -> i32 ---
 		diri_os_local_day_start_unix :: proc() -> i64 ---
