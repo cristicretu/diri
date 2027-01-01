@@ -169,7 +169,13 @@ flat VARY vec4 v_f;
 
 #define CAM 1100.0
 
-STATIC float3 h3(float n) { return fract(sin(float3(n * 127.1, n * 311.7 + 1.7, n * 74.7 + 5.3)) * 43758.5453); }
+STATIC float3 h3(int n, int k) { // in whole numbers: every card has its own idea of the sine of a large one
+    uint a = uint(n) * 1664525u + 1013904223u, b = uint(k) * 1664525u + 1013904223u, c = uint(n + k) * 1664525u + 1013904223u;
+    a += b * c; b += c * a; c += a * b;
+    a ^= a >> 16u; b ^= b >> 16u; c ^= c >> 16u;
+    a += b * c; b += c * a; c += a * b;
+    return float3(float(a >> 8u), float(b >> 8u), float(c >> 8u)) / 16777216.0;
+}
 STATIC float h2(float2 p) { float3 q = fract(F3(p.xyx) * 0.1031); q += dot(q, q.yzx + 33.33); return fract((q.x + q.y) * q.z); }
 STATIC float vn(float2 p) {
     float2 i = floor(p), f = fract(p);
@@ -651,7 +657,7 @@ STATIC float wind(G_ float x, float v) {
 VS(grass_vs) {
     float id = d_k[1].x + float(vid / 24u), N = d_k[1].y;
     int k = int(vid % 24u);
-    float3 r = h3(id * 0.731 + 1.7), s = h3(id * 1.317 + 9.1);
+    float3 r = h3(int(id), 1), s = h3(int(id), 2);
     float v = (id + 0.5) / N; // 0 the far edge, 1 at our feet
     float end = u_box.y + u_box.w, far = end - 30.0, base = mix(far, u_sheet.y + u_sheet.w + 60.0, pow(v, 1.25)), size = mix(0.42, 1.25, pow(v, 0.9)), x = mix(u_sheet.x - 40.0, u_sheet.x + u_sheet.z + 40.0, r.x);
     float H = (46.0 + 58.0 * r.y * r.y) * size * (0.7 + 0.75 * vn(float2(x * 0.011, v * 5.0)));

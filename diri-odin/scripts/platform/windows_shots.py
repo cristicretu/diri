@@ -199,6 +199,22 @@ if start("windows-use", "left", "dark"):
     try: proc.wait(8); check("close", proc.returncode == 0)
     except subprocess.TimeoutExpired: check("close", False)
 stop()
+
+# What a new chat's first message can turn into (src/surprise.odin): one in the window, then all ten.
+g.GetPixel.argtypes = [w.HDC, ctypes.c_int, ctypes.c_int]; g.GetPixel.restype = w.DWORD
+def wet(): # the flood stands at the foot of the window
+    x, y, a, b = seen_rect(win); s = u.GetDC(None); c = g.GetPixel(s, x + a // 2, y + b - 12); u.ReleaseDC(None, s); return (c >> 16 & 255) > (c & 255) + 25
+os.environ["DIRI_SURPRISE"] = "flood"
+if start("windows-surprise", "left", "dark"):
+    press("ctrl+n"); typed("Shorten the intro", 1.5); press("enter", 0); seen = False
+    for i in range(8): time.sleep(0.25); seen |= wet(); shot("windows-surprise-%d" % (i + 1))
+    check("a surprise plays in the window", seen)
+    time.sleep(6); shot("windows-surprise-after")
+stop()
+os.environ["DIRI_SURPRISE"] = "all"; ten = os.path.join(out, "surprises").replace("\\", "/")
+with open(ten + ".log", "wb") as log: check("all ten surprises play", subprocess.run([app, "--render-surprise", ten, "all", "1x"], stdout=log, stderr=subprocess.STDOUT).returncode == 0)
+shutil.rmtree(ten + "/home", ignore_errors=True)
+
 for d, _, fs in os.walk(tmp): # what the daemon said, for a run that went wrong
     for f in fs:
         if f.endswith(".log"): shutil.copy(os.path.join(d, f), os.path.join(out, os.path.basename(os.path.dirname(d)) + "-" + f))
