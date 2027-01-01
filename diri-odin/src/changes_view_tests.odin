@@ -123,6 +123,8 @@ test_changes_layout_roundtrip :: proc(t: ^testing.T) {
 
 @(test)
 test_changes_link_identity :: proc(t: ^testing.T) {
+	sync.mutex_lock(&g_dterm_test_mu)
+	defer sync.mutex_unlock(&g_dterm_test_mu)
 	defer free_all(context.temp_allocator)
 	s := changes_snapshot()
 	defer changes_release(s)

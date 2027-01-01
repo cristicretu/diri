@@ -3,21 +3,26 @@ package diri
 import "core:fmt"
 import "core:strings"
 
+changes_text :: proc(en, es, zh, ja, ko: string) -> string {
+	copy := [Locale]string{.EN = en, .ES = es, .ZH = zh, .JA = ja, .KO = ko}
+	return copy[g_app.locale]
+}
+
 changes_problem :: proc(reason: Changes_Error) -> string {
 	switch reason {
 	case .None: return ""
-	case .Conflict: return "Merge conflict"
-	case .Offset: return "Staged and unstaged changes cancel each other out"
-	case .Binary: return "Binary file"
-	case .Large, .Output_Limit: return "Too large to preview"
-	case .Untrusted: return "Can’t safely preview this change"
-	case .Changed: return "File or repository changed"
-	case .Timeout: return "Check timed out"
-	case .Entry_Limit: return "Only 256 entries checked"
-	case .Repo_Limit: return "Only 16 repositories checked"
-	case .Missing_Git: return "Git not found"
-	case .Denied: return "Folder unavailable"
-	case .Broken, .Invalid: return "Changes unavailable"
+	case .Conflict: return changes_text("Merge conflict", "Conflicto de fusión", "合并冲突", "マージの競合", "병합 충돌")
+	case .Offset: return changes_text("Staged and unstaged changes cancel each other out", "Los cambios preparados y sin preparar se anulan", "暂存与未暂存的修改相互抵消", "ステージ済みと未ステージの変更が相殺されています", "스테이징된 변경과 나머지 변경이 상쇄됩니다")
+	case .Binary: return changes_text("Binary file", "Archivo binario", "二进制文件", "バイナリファイル", "바이너리 파일")
+	case .Large, .Output_Limit: return changes_text("Too large to preview", "Demasiado grande para previsualizar", "内容过大，无法预览", "サイズが大きすぎるためプレビューできません", "크기가 너무 커서 미리 볼 수 없습니다")
+	case .Untrusted: return changes_text("Can’t safely preview this change", "No se puede previsualizar de forma segura", "暂无法安全预览", "安全にプレビューできません", "안전하게 미리 볼 수 없습니다")
+	case .Changed: return changes_text("File or repository changed", "El archivo o repositorio cambió", "文件或仓库已变化", "ファイルまたはリポジトリが変更されました", "파일 또는 저장소가 변경되었습니다")
+	case .Timeout: return changes_text("Check timed out", "Tiempo de espera agotado", "检查超时", "確認がタイムアウトしました", "확인 시간 초과")
+	case .Entry_Limit: return changes_text("Only 256 entries checked", "Solo se comprobaron 256 elementos", "仅检查了 256 项", "256 件のみ確認しました", "256개 항목만 확인했습니다")
+	case .Repo_Limit: return changes_text("Only 16 repositories checked", "Solo se comprobaron 16 repositorios", "仅检查了 16 个仓库", "16 件のリポジトリのみ確認しました", "저장소 16개만 확인했습니다")
+	case .Missing_Git: return changes_text("Git not found", "Git no encontrado", "未找到 Git", "Git が見つかりません", "Git을 찾을 수 없습니다")
+	case .Denied: return changes_text("Folder unavailable", "Carpeta no disponible", "无法访问文件夹", "フォルダにアクセスできません", "폴더를 열 수 없습니다")
+	case .Broken, .Invalid: return changes_text("Changes unavailable", "Cambios no disponibles", "无法读取变更", "変更を取得できません", "변경 사항을 불러올 수 없습니다")
 	}
 	return ""
 }
@@ -28,25 +33,25 @@ changes_notice :: proc(m: ^Changes_View) -> string {
 		b := strings.builder_make(context.temp_allocator)
 		for issue,i in m.snap.issues {
 			if i > 0 do strings.write_string(&b," · ")
-			if issue.name != "" do fmt.sbprintf(&b,"Couldn’t check %s",issue.name)
+			if issue.name != "" do fmt.sbprintf(&b,changes_text("Couldn’t check %s", "No se pudo comprobar %s", "未能检查 %s", "%s を確認できませんでした", "%s 확인 실패"),issue.name)
 			else do strings.write_string(&b,changes_problem(issue.reason))
 		}
 		return strings.to_string(b)
 	}
-	return m.missing ? "The previous file has no changes" : ""
+	return m.missing ? changes_text("The previous file has no changes", "El archivo anterior ya no tiene cambios", "此前的文件已无变更", "以前のファイルには変更がありません", "이전 파일에 변경 사항이 없습니다") : ""
 }
 
 changes_message :: proc(m: ^Changes_View) -> string {
-	if m.suspended do return "Folder unavailable"
-	if m.scanning || m.loading do return dterm_now_ms()-m.started >= 150 ? "Loading…" : ""
+	if m.suspended do return changes_text("Folder unavailable", "Carpeta no disponible", "无法访问文件夹", "フォルダにアクセスできません", "폴더를 열 수 없습니다")
+	if m.scanning || m.loading do return dterm_now_ms()-m.started >= 150 ? changes_text("Loading…", "Cargando…", "正在载入…", "読み込み中…", "불러오는 중…") : ""
 	if m.problem != .None do return changes_problem(m.problem)
 	if m.snap == nil do return ""
-	if m.snap.kind == .Empty do return "No repositories found"
+	if m.snap.kind == .Empty do return changes_text("No repositories found", "No se encontraron repositorios", "未找到仓库", "リポジトリが見つかりません", "저장소를 찾을 수 없습니다")
 	if len(m.snap.issues) > 0 {
 		i := m.snap.issues[0]
-		return i.name == "" ? changes_problem(i.reason) : fmt.tprintf("Couldn’t check %s",i.name)
+		return i.name == "" ? changes_problem(i.reason) : fmt.tprintf(changes_text("Couldn’t check %s", "No se pudo comprobar %s", "未能检查 %s", "%s を確認できませんでした", "%s 확인 실패"),i.name)
 	}
-	return "No uncommitted changes"
+	return changes_text("No uncommitted changes", "No hay cambios sin confirmar", "没有未提交的变更", "未コミットの変更はありません", "커밋되지 않은 변경 사항이 없습니다")
 }
 
 changes_activate :: proc(app: ^App_State, v: ^Diff_View, i: int, open: bool) {

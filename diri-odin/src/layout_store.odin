@@ -455,7 +455,6 @@ make_terminal :: proc(app: ^App_State, o: json.Object) -> string {
 	return strings.clone(agent_id(a), context.temp_allocator)
 }
 
-@(private = "file")
 make_diff :: proc(app: ^App_State, o: json.Object) -> string {
 	if diff_agent_idx(app) >= 0 do return DIFF_AGENT_ID
 	cwd := json_obj_str(o, "cwd", "")
@@ -467,9 +466,10 @@ make_diff :: proc(app: ^App_State, o: json.Object) -> string {
 	gidx := si >= 0 ? app.agents[si].group : layout_group_by_path(app, cwd) // no chat: opened on a project
 	_, saved := o["changes_folds"]
 	if (saved || json_obj_str(o,"changes_file","") != "") && !changes_source(app,si,cwd) do return ""
+	if src == "" && gidx < 0 do return ""
 	if si >= 0 {
 		if remote_agent_is(&app.agents[si]) || app.agents[si].cloud_session do return ""
-		if st := app_store_thread_for_agent(app,si); st != nil && (st.host != "" || st.cwd != cwd && layout_group_by_path(app,cwd) >= 0) do return ""
+		if st := app_store_thread_for_agent(app,si); st != nil && (st.host != "" || st.cwd != cwd && !changes_saved_worktree(st.id,cwd)) do return ""
 	}
 	changes_route(app,cwd,src,Diff_Scope(scope))
 	if m := g_dv.multi; m != nil {
@@ -479,7 +479,7 @@ make_diff :: proc(app: ^App_State, o: json.Object) -> string {
 			h := runtime.heap_allocator()
 			m.pending_folds = make([dynamic]string,h)
 			for item in arr {
-				fold,valid := item.(string)
+				fold,valid := item.(json.String)
 				if valid && changes_relative(fold) do append(&m.pending_folds,strings.clone(fold,h))
 				if len(m.pending_folds) == 64 do break
 			}
@@ -488,7 +488,7 @@ make_diff :: proc(app: ^App_State, o: json.Object) -> string {
 	if diff_agent_alloc(app, gidx) < 0 { changes_close(&g_dv); return "" }
 	if json_obj_str(o, "mode", "") == "files" {
 		diff_view_set_mode(app, .Files)
-		if f := json_obj_str(o, "file", ""); len(f) > 0 do fv_open(strings.clone(f, context.temp_allocator))
+		if f := json_obj_str(o, "file", ""); changes_relative(f) do fv_open(strings.clone(f, context.temp_allocator))
 	}
 	return DIFF_AGENT_ID
 }
@@ -686,4 +686,10 @@ layout_restore :: proc(app: ^App_State, root: json.Object) {
 	if idx := find_agent_idx_by_id(app, prev_active); len(prev_active) > 0 && idx >= 0 && idx != app.active_agent {
 		select_agent(app, idx)
 	}
+}
+
+
+changes_saved_worktree :: proc(tid,cwd: string) -> bool {
+	p := prt_find(tid)
+	return p != nil && p.wt_len > 0 && p.wt_len < len(p.wt_buf) && path_same(prt_str(p.wt_buf[:],p.wt_len),cwd)
 }

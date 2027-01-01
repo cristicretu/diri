@@ -764,6 +764,7 @@ ws_pop_click :: proc(app: ^App_State, p: ^Ws_Pop, pr: Rect, arts: []Captured_Art
 	}
 	if p.plan.changes {
 		if p.changes_r.h > 0 && rect_contains(p.changes_r, x, y) && !wi.pr_only {
+			if !p.plan.git && !changes_source(app,app.active_agent,p.cwd) do return false
 			diff_view_open(app, p.cwd, p.plan.git && wi.changes_vs_base)
 			diff_view_set_mode(app,.Changes)
 			return true

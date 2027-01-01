@@ -2,6 +2,7 @@ package diri
 
 import "base:runtime"
 import "core:fmt"
+import "core:encoding/json"
 import "core:os"
 import "core:strings"
 import "core:sync"
@@ -61,6 +62,42 @@ test_changes_end_to_end :: proc(t: ^testing.T) {
 	testing.expect(t,changes_writable(&g_dv))
 	di := diff_agent_alloc(app,0)
 	app.active_agent = di
+	diff_view_build_rows(&g_dv,640)
+	defer {
+		delete(g_dv.rows)
+		delete(g_dv.row_y)
+		delete(g_dv.gaps)
+		delete(g_dv.stops)
+		delete(g_dv.file_row)
+	}
+	g_dv.sel = diff_sel_line(0,DIFF_SIDE_NEW,1)
+	diff_view_sel_rows(&g_dv)
+	sb := strings.builder_make(context.temp_allocator)
+	side_pane_json(app,&sb,di,"right",true)
+	pane,err := json.parse(transmute([]u8)strings.to_string(sb),allocator=context.temp_allocator)
+	if testing.expect(t,err == nil) {
+		obj := pane.(json.Object)
+		testing.expect_value(t,json_obj_str(obj,"showing"),"web/src/index.ts")
+		testing.expect_value(t,json_obj_str(obj,"root"),root)
+		testing.expect_value(t,json_obj_int(obj,"files"),2)
+	}
+	testing.expect(t,strings.contains(side_changes_diff().text,"'web'"))
+	dv_ctree_refresh(&g_dv)
+	changes_activate(app,&g_dv,0,false)
+	b := strings.builder_make(context.temp_allocator)
+	layout_write_agent(app,&b,di)
+	saved_pane,parse_err := json.parse(transmute([]u8)strings.to_string(b),allocator=context.temp_allocator)
+	if !testing.expect(t,parse_err==nil) do return
+	changes_close(&g_dv)
+	app.agents[0] = app.agents[1]
+	app.agent_count,app.active_agent = 1,0
+	id := make_diff(app,saved_pane.(json.Object))
+	if !testing.expect(t,id==DIFF_AGENT_ID && g_dv.multi != nil) do return
+	changes_test_drain(app)
+	m = g_dv.multi
+	app.active_agent = diff_agent_idx(app)
+	testing.expect(t,m.wanted=="web/src/index.ts" && g_dv.ccollapsed[dv_key(&g_dv,"api")])
+	defer delete(g_dv.ccollapsed)
 	_ = os.write_entire_file(fmt.tprintf("%s/shared/new.ts",root),"export const count = 1\n")
 	fourth := fmt.tprintf("%s/infra",root)
 	_ = os.make_directory_all(fourth)
@@ -169,6 +206,10 @@ test_changes_visual_png :: proc(t: ^testing.T) {
 	diff_comments_add(&g_diff_comments,m.wanted,DIFF_SIDE_NEW,4,4,"Handle an empty project list here.","+  const response = await fetch('/api/projects')")
 	g_dv.dirty = true
 	shot(t,app,dir,"10-comment",960)
+	shot(t,app,dir,"10-comment-narrow",480,false)
+	changes_activate(app,&g_dv,0,false)
+	shot(t,app,dir,"10-fold",960)
+	changes_activate(app,&g_dv,0,false)
 	shot(t,app,dir,"11-comment-classic",960,false,false,true)
 	_ = os.make_directory_all(fmt.tprintf("%s/broken",root))
 	_ = os.write_entire_file(fmt.tprintf("%s/broken/.git",root),"gitdir: ../missing\n")
@@ -183,5 +224,9 @@ test_changes_visual_png :: proc(t: ^testing.T) {
 	changes_refresh(&g_dv)
 	changes_test_drain(app)
 	shot(t,app,dir,"13-clean",960)
+	for repo in ([]string{api,web,fmt.tprintf("%s/shared",root)}) do wl_remove_tree(repo)
+	changes_refresh(&g_dv)
+	changes_test_drain(app)
+	shot(t,app,dir,"14-empty",960,false)
 	testing.expect(t,len(m.snap.files)==0 && len(m.snap.issues)==0)
 }

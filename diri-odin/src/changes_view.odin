@@ -91,6 +91,9 @@ changes_clear_preview :: proc(v: ^Diff_View) {
 	clear(&v.file_row)
 	clear(&v.gaps)
 	diff_find_close(&g_df)
+	clear(&g_df.hits)
+	field_clear(&g_df.field)
+	g_df.q_len = 0
 	diff_find_invalidate(&g_df)
 	diff_result_free(r)
 }
@@ -124,16 +127,16 @@ changes_route :: proc(app: ^App_State, cwd, tid: string, scope: Diff_Scope) {
 	ai := find_agent_idx_by_id(app,tid)
 	// An ordinary checkout already has its own HEAD. Preserve the synchronous
 	// cache handoff on open, without probing child folders or invoking Git.
-	if !changes_source(app, ai, cwd) || os.is_file(fmt.tprintf("%s/.git/HEAD",cwd)) || (app.ws_inspect.is_git_repo && !app.ws_inspect.pr_only &&
-	   string(app.ws_inspect.cwd_buf[:app.ws_inspect.cwd_len]) == cwd) {
+	if !changes_source(app, ai, cwd) || os.is_file(fmt.tprintf("%s/.git/HEAD",cwd)) {
 		diff_view_retarget(cwd,tid,scope)
 		return
 	}
 	if v.multi != nil && v.multi.tid == tid && v.multi.cwd == cwd {
-		if v.multi.suspended { v.multi.suspended = false; changes_refresh(v) }
+		if v.multi.suspended || v.multi.stale { v.multi.suspended = false; changes_refresh(v) }
 		return
 	}
 	changes_close(v)
+	if v.editing do dv_commit_comment(v)
 	dga_detach_view()
 	v.res = nil
 	v.scope, v.filter, v.jump_path_len = .Uncommitted, .All, 0
@@ -171,9 +174,9 @@ changes_find :: proc(s: ^Changes_Snapshot, rel: string) -> int {
 
 changes_select :: proc(v: ^Diff_View, i: int) {
 	m := v.multi
-	if m == nil || m.snap == nil || m.scanning || i < 0 || i >= len(m.snap.files) do return
+	if m == nil || m.snap == nil || m.scanning || m.suspended || i < 0 || i >= len(m.snap.files) do return
 	m.narrow_list = false
-	if m.selected == i && (m.loading || v.res != nil) do return
+	if m.selected == i && (m.loading || v.res != nil) { m.missing = false; return }
 	changes_clear_preview(v)
 	f := &m.snap.files[i]
 	m.selected, m.started, m.missing = i, dterm_now_ms(), false
@@ -246,7 +249,12 @@ changes_done :: proc "c" (p: rawptr) {
 
 changes_land :: proc(app: ^App_State,j: ^Changes_Job) {
 	v, m := &g_dv, g_dv.multi
-	if !changes_current(m,j) || !changes_source(app,find_agent_idx_by_id(app,j.tid),j.cwd) do return
+	if !changes_current(m,j) do return
+	if !changes_source(app,find_agent_idx_by_id(app,j.tid),j.cwd) {
+		changes_clear_preview(v)
+		m.suspended, m.stale, m.scanning = true,true,false
+		return
+	}
 	defer diri_os_request_render()
 	if j.preview {
 		m.loading, m.problem, m.version = false, j.problem, j.version
@@ -298,11 +306,13 @@ changes_land :: proc(app: ^App_State,j: ^Changes_Job) {
 }
 
 changes_note_done :: proc(tid: string, idx: int) {
+	if tid == "" do return
 	if m := g_dv.multi; m != nil && m.tid == tid && (idx < 0 || m.done_idx != idx || g_dv.src_running) {
 		m.done_idx, m.stale = idx,true
 	}
+	suffix := strings.concatenate({"\x00",tid},context.temp_allocator)
 	for &e in g_ws_cache {
-		if e.key_len > 0 && strings.has_suffix(string(e.key_buf[:e.key_len]),strings.concatenate({"\x00",tid},context.temp_allocator)) do e.state.scanned_at_sec = 0
+		if e.key_len > 0 && strings.has_suffix(string(e.key_buf[:e.key_len]),suffix) do e.state.scanned_at_sec = 0
 	}
 	if ws_inspect_thread_id() == tid {
 		g_app.ws_inspect.scanned_at_sec = 0
@@ -318,6 +328,7 @@ changes_track :: proc(app: ^App_State) {
 		if !m.suspended {
 			changes_clear_preview(v)
 			m.suspended, m.stale = true,true
+			m.scanning = false
 			m.generation = changes_token()
 		}
 		return
@@ -329,5 +340,8 @@ changes_track :: proc(app: ^App_State) {
 		v.src_running, m.messages = running,len(st.messages)
 		if running do return
 	}
-	if m.stale do changes_refresh(v)
+	if m.stale {
+		changes_refresh(v)
+		if v.mode == .Files do fv_index_request(m.cwd)
+	}
 }

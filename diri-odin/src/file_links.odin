@@ -396,7 +396,7 @@ Fl_Stage :: enum u8 {
 
 @(private = "file")
 Fl_Job :: struct {
-	project: bool,
+	project, check_project: bool,
 	app:         ^App_State,
 	gen:         u64,
 	stage:       Fl_Stage,
@@ -452,7 +452,10 @@ fl_job_new :: proc(app: ^App_State, url, base: string, ref: File_Ref, fallback: 
 	j.fallback, j.mods = fallback, mods
 	if app != nil && app.active_agent >= 0 && app.active_agent < app.agent_count {
 		j.agent_len = copy(j.agent[:], agent_id(&app.agents[app.active_agent]))
-		j.project = changes_source(app,app.active_agent,base) && (app.ws_inspect.changes == .Parent || g_dv.multi != nil && g_dv.multi.cwd == base)
+		if changes_source(app,app.active_agent,base) {
+			j.project = app.ws_inspect.changes == .Parent || g_dv.multi != nil && g_dv.multi.cwd == base
+			j.check_project = !j.project && !app.ws_inspect.is_git_repo && app.ws_inspect.changes == .Unknown
+		}
 	}
 	return j
 }
@@ -472,6 +475,11 @@ fl_needs_root :: proc(j: ^Fl_Job) -> bool {
 // One background step. Touches only the job.
 @(private = "file")
 fl_job_step :: proc(j: ^Fl_Job) {
+	if j.check_project {
+		s := changes_discover(j.base,true)
+		j.project, j.check_project = s.kind == .Parent,false
+		changes_release(s)
+	}
 	if j.project {
 		rel := changes_project_rel(j.base,strings.trim_prefix(j.path,"./"))
 		if rel == "" do return

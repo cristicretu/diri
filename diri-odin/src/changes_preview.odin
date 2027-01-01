@@ -28,6 +28,8 @@ changes_preview :: proc(s: ^Changes_Snapshot, selected: int, version: ^Changes_S
 	if f.binary do return nil, .Binary
 	g := Changes_Git{cwd = r.id.top, deadline = dterm_now_ms()+4000}
 	if !changes_prepare(&g, r.id) || !changes_unchanged(&g,r) do return nil, .Changed
+	checked := [1]Changes_File{f^}
+	if !changes_check_attrs(&g,checked[:]) || checked[0].problem != .None do return nil,.Untrusted
 	v, valid := changes_versions(r, f)
 	if !valid do return nil, .Untrusted
 	body, patch := "", ""
@@ -54,14 +56,15 @@ changes_preview :: proc(s: ^Changes_Snapshot, selected: int, version: ^Changes_S
 	if !utf8.valid_string(patch) do return nil, .Binary
 	h := runtime.heap_allocator()
 	p := diff_parse_patch(patch,h)
-	if len(p.files) != 1 || p.truncated || diff_file_display_path(&p.files[0]) != f.rel ||
-	   f.old != "" && p.files[0].old_path != f.old {
+	if len(p.files) != 1 || p.truncated || (f.status != '?' && (diff_file_display_path(&p.files[0]) != f.rel ||
+	   f.old != "" && p.files[0].old_path != f.old)) {
 		diff_patch_destroy(&p)
 		return nil, .Invalid
 	}
 	// The rendered patch uses project paths throughout, including anchors,
 	// comments and quotes. Keep those strings with the owned context texts.
 	df := &p.files[0]
+	if df.binary { diff_patch_destroy(&p); return nil,.Binary }
 	df.new_path = f.project
 	df.old_path = f.old != "" ? f.previous : f.project
 	diff_enrich(&p, {body})

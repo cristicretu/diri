@@ -163,7 +163,7 @@ changes_discover :: proc(cwd: string, hint := false) -> ^Changes_Snapshot {
 		return s
 	}
 	home, _ := os.user_home_dir(context.temp_allocator)
-	if probe != "" || !changes_local(parent) || path_same(parent, wtc_realpath(path_own(home))) {
+	if probe != "" || !changes_local(parent) || parent == "/private/tmp" || parent == "/tmp" || home == "" || changes_dir_id(parent) == changes_dir_id(path_own(home)) {
 		changes_issue(s, "", .Denied)
 		return s
 	}

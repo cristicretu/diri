@@ -574,6 +574,8 @@ app_init :: proc() {
 	// First call runs against fresh OS zero-filled .bss pages; skipping mem_zero avoids faulting
 	// ~15 MB of unused slots (agents[1024], notes[16], browsers[16]) into dirty physical RAM.
 	if g_app_inited {
+		changes_close(&g_dv)
+		for &group in g_app.groups[:g_app.group_count] do changes_own(&group.long_path,"")
 		destroy_all_notes(&g_app)
 		destroy_all_phones(&g_app)
 		runtime.mem_zero(&g_app, size_of(g_app)) // field by field: a whole App_State literal would be built on the stack first
@@ -9703,8 +9705,6 @@ g_bg_ws_tid_buf:   [64]u8  // thread whose changes are counted
 g_bg_ws_tid_len:   int
 g_ws_inspect_key:  [640]u8 // cwd + PR + thread the shown values belong to
 g_ws_inspect_key_len: int
-g_bg_ws_key:       [640]u8 // cwd + PR + thread of the run in flight
-g_bg_ws_key_len:   int
 
 // Per-thread results, so switching back to a conversation shows its details instantly.
 WS_CACHE_CAP :: 16
@@ -9724,7 +9724,7 @@ ws_cache_find :: proc(key: string) -> ^WS_Cache_Entry {
 }
 
 ws_cache_put :: proc(key: string, st: ^Workspace_Inspect_State) {
-	if len(key) > len(g_bg_ws_key) do return
+	if len(key) > len(g_ws_cache[0].key_buf) do return
 	e := ws_cache_find(key)
 	if e == nil {
 		e = &g_ws_cache[g_ws_cache_next]
@@ -9872,7 +9872,6 @@ trigger_bg_ws_inspect :: proc(cwd: string, thread_pr: string = "", force: bool =
 ws_inspect_start :: proc(key: string, ai: int) {
 	cwd, _, rest := strings.partition(key, "\x00")
 	pr, _, tid := strings.partition(rest, "\x00")
-	ws_set(g_bg_ws_key[:], &g_bg_ws_key_len, key)
 	changes_own(&g_bg_ws_full_key,key)
 	changes_own(&g_bg_ws_cwd,cwd)
 	g_bg_ws_project = changes_source(&g_app,ai,cwd)
@@ -10240,6 +10239,7 @@ main :: proc() {
 	defer destroy_all_browsers(&g_app)
 	defer destroy_all_phones(&g_app)
 	defer destroy_all_notes(&g_app)
+	defer changes_close(&g_dv)
 	defer plugin_page_destroy_all()
 	{
 		vbuf: [32]u8

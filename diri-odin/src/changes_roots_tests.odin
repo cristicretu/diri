@@ -50,6 +50,7 @@ changes_fixture :: proc(t: ^testing.T) -> string {
 	wl_remove_tree(root)
 	_ = os.make_directory_all(root)
 	root = wtc_realpath(root)
+	when ODIN_OS == .Windows do root = win_path_long(root)
 	for name in ([]string{"web","api","shared"}) {
 		dir := fmt.tprintf("%s/%s",root,name)
 		_ = os.make_directory_all(fmt.tprintf("%s/src",dir))
@@ -143,4 +144,77 @@ test_changes_comments :: proc(t: ^testing.T) {
 	testing.expect_value(t,diff_comments_unsent(&s),0)
 	s.project = false
 	testing.expect_value(t,diff_comments_unsent(&s),1)
+}
+
+@(test)
+test_changes_limits_and_filters :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	root := changes_fixture(t)
+	defer wl_remove_tree(root)
+	api := fmt.tprintf("%s/api",root)
+	_, _ = cp_git(api,{"config","filter.example.clean","false"})
+	_, _ = cp_git(api,{"config","filter.example.required","true"})
+	_ = os.write_entire_file(fmt.tprintf("%s/.gitattributes",api),"*.ts filter=example\n")
+	_ = os.write_entire_file(fmt.tprintf("%s/blob",api),"x\x00y")
+	_ = os.write_entire_file(fmt.tprintf("%s/empty",api),"")
+	s := changes_discover(root)
+	defer changes_release(s)
+	i := changes_find(s,"api/src/index.ts")
+	testing.expectf(t,i >= 0 && s.files[i].problem == .Untrusted,"%v",s.issues[:])
+	testing.expect(t,changes_find(s,"web/src/index.ts") >= 0)
+	v: Changes_Selection
+	if j := changes_find(s,"api/blob"); testing.expect(t,j>=0) {
+		r,e := changes_preview(s,j,&v)
+		testing.expect(t,r==nil && e==.Binary)
+		diff_result_free(r)
+	}
+	if j := changes_find(s,"api/empty"); testing.expect(t,j>=0) {
+		r,e := changes_preview(s,j,&v)
+		testing.expect(t,r!=nil && e==.None)
+		diff_result_free(r)
+	}
+	g := Changes_Git{cwd=api,deadline=dterm_now_ms()-1}
+	_ = changes_git(&g,{"version"})
+	testing.expect_value(t,g.err,.Timeout)
+	g = {cwd=api,deadline=dterm_now_ms()+2000}
+	_ = changes_git(&g,{"version"},3)
+	testing.expect_value(t,g.err,.Output_Limit)
+	for n in 0 ..< 258 do _ = os.write_entire_file(fmt.tprintf("%s/item-%d",root,n),"")
+	bounded := changes_discover(root,true)
+	defer changes_release(bounded)
+	testing.expect(t,len(bounded.issues)>0 && bounded.issues[0].reason==.Entry_Limit)
+}
+
+@(test)
+test_changes_long_project :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	app := new(App_State)
+	defer free(app)
+	b := strings.builder_make(context.temp_allocator)
+	for i in 0 ..< 160 do strings.write_string(&b,"/project")
+	p := strings.to_string(b)
+	a,b2 := fmt.tprintf("%s/api",p),fmt.tprintf("%s/web",p)
+	ga := add_or_select_project_folder(app,a,"api")
+	gb := add_or_select_project_folder(app,b2,"web")
+	defer for &g in app.groups[:app.group_count] do changes_own(&g.long_path,"")
+	testing.expect(t,ga != gb && add_or_select_project_folder(app,a,"api")==ga)
+	testing.expect_value(t,sidebar_group_path(&app.groups[ga]),a)
+	testing.expect_value(t,sidebar_group_path(&app.groups[gb]),b2)
+}
+
+@(test)
+test_changes_symlinks :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	root := changes_fixture(t)
+	defer wl_remove_tree(root)
+	other := fmt.tprintf("%s/web",root)
+	link := fmt.tprintf("%s/api/link",root)
+	if os.symlink(other,link) != nil do return
+	defer os.remove(link)
+	_, ok := changes_file_version(fmt.tprintf("%s/api",root),"link/src/index.ts")
+	testing.expect(t,!ok)
+	_, ok = changes_file_version(fmt.tprintf("%s/api",root),"link")
+	testing.expect(t,!ok)
+	_, ok = changes_identity(link)
+	testing.expect(t,!ok)
 }

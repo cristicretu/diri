@@ -137,8 +137,6 @@ Files_View :: struct {
 	quote_open:     bool,
 	quote_field:    Text_Field,
 	quote_store:    [512]u8,
-	quote_rel:      [512]u8,
-	quote_rel_len:  int,
 	quote_lo:       i32, // 1-based inclusive
 	quote_hi:       i32,
 	quote_code:     [dynamic]u8,
@@ -1370,7 +1368,6 @@ fv_quote_begin :: proc(fallback_line: i32 = -1) {
 	lo, hi, code, ok := file_quote_selection_lines(d, fallback_line, context.temp_allocator)
 	if !ok do return
 	changes_own(&v.quote_long, fv_rel(d))
-	ws_set(v.quote_rel[:], &v.quote_rel_len, fv_rel(d))
 	v.quote_lo, v.quote_hi = lo, hi
 	if v.quote_code == nil do v.quote_code = make([dynamic]u8, 0, len(code), runtime.heap_allocator())
 	clear(&v.quote_code)

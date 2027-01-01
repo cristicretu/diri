@@ -65,6 +65,9 @@ changes_version :: proc(fi: os.File_Info) -> Changes_Version {
 
 changes_dir_id :: proc(path: string) -> Changes_Id {
 	fi, err := changes_info(path)
+	when ODIN_OS != .Windows {
+		if err == nil && fi.type == .Directory && !diri_changes_local_dir(strings.clone_to_cstring(path,context.temp_allocator)) do return {}
+	}
 	if err != nil || fi.type != .Directory || fi.inode == 0 do return {}
 	return {fi.device, fi.inode}
 }
@@ -72,14 +75,14 @@ changes_dir_id :: proc(path: string) -> Changes_Id {
 // Refuse links at every component. A missing tail is allowed only for a
 // deletion, never as evidence of an accessible file.
 changes_file_version :: proc(top, rel: string) -> (Changes_Version, bool) {
-	if !changes_relative(rel) do return {}, false
+	if !changes_relative(rel) || changes_dir_id(top) == {} do return {}, false
 	for i in 0 ..= len(rel) {
 		if i < len(rel) && rel[i] != '/' do continue
 		fi, err := changes_info(fmt.tprintf("%s/%s", top, rel[:i]))
 		if err == .Not_Exist do return {}, true
 		if err != nil || fi.inode == 0 do return {}, false
 		if i == len(rel) do return changes_version(fi), fi.type == .Regular
-		if fi.type != .Directory do return {}, false
+		if fi.type != .Directory || changes_dir_id(fmt.tprintf("%s/%s", top, rel[:i])) == {} do return {}, false
 	}
 	return {}, false
 }
@@ -137,7 +140,9 @@ Changes_Identity :: struct {
 
 changes_identity :: proc(top: string) -> (Changes_Identity, bool) {
 	x := Changes_Identity{top = top, work_id = changes_dir_id(top)}
-	if x.work_id == {} do return {}, false
+	if x.work_id == {} || !path_same(wtc_realpath(top),top) do return {}, false
+	k := strings.last_index_byte(top,'/')
+	if k <= 0 || changes_dir_id(top[:k]) == {} do return {}, false
 	marker := fmt.tprintf("%s/.git", top)
 	fi, err := changes_info(marker)
 	if err != nil do return {}, false
@@ -161,6 +166,12 @@ changes_identity :: proc(top: string) -> (Changes_Identity, bool) {
 	x.common_id = changes_dir_id(x.common)
 	for p in ([]string{fmt.tprintf("%s/config", x.common), fmt.tprintf("%s/HEAD", x.git_dir), fmt.tprintf("%s/index", x.git_dir)}) {
 		if f, e := changes_info(p); e != .Not_Exist && (e != nil || f.type != .Regular) do return {}, false
+	}
+	// Neither a symlinked object store nor an alternates file is part
+	// of the verified metadata boundary.
+	if changes_dir_id(fmt.tprintf("%s/objects",x.common)) == {} do return {},false
+	for alt in ([]string{"alternates","http-alternates"}) {
+		if _,e := changes_info(fmt.tprintf("%s/objects/info/%s",x.common,alt)); e != .Not_Exist do return {},false
 	}
 	return x, x.common_id != {}
 }

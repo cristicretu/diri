@@ -317,6 +317,7 @@ diff_view_retarget :: proc(cwd, tid: string, scope: Diff_Scope) {
 // Shows what the cache has for the current target, from the top.
 @(private = "file")
 dv_show_cached :: proc() {
+	if g_dv.multi != nil do return
 	v := &g_dv
 	v.let_go = false
 	if v.scope == .Commits {
@@ -349,6 +350,7 @@ diff_view_filter_shown :: proc() -> bool {
 }
 
 diff_view_set_filter :: proc(filter: Diff_Filter) {
+	if g_dv.multi != nil do return
 	if filter == g_dv.filter do return
 	g_dv.filter = filter
 	dv_show_cached()
@@ -425,7 +427,7 @@ diff_view_open :: proc(app: ^App_State, cwd: string, prefer_branch: bool) {
 	di := diff_agent_idx(app)
 	if di < 0 {
 		di = diff_agent_alloc(app, app.agents[src].group)
-		if di < 0 do return
+		if di < 0 { changes_close(&g_dv); return }
 	} else {
 		si, _ := find_split_for_agent(app, di)
 		ssi, _ := find_split_for_agent(app, find_agent_idx_by_id(app, src_id))
@@ -449,6 +451,7 @@ diff_view_open_changes_file :: proc(app: ^App_State, cwd, file_path: string, sco
 	}
 	if len(file_path) == 0 do return
 	if m := g_dv.multi; m != nil {
+		if !path_same(m.cwd,cwd) do return
 		diff_view_set_mode(app,.Changes)
 		p := changes_link_path(m.cwd,file_path)
 		if m.scanning {
@@ -461,7 +464,8 @@ diff_view_open_changes_file :: proc(app: ^App_State, cwd, file_path: string, sco
 		return
 	}
 	rel := td_rel_path(file_path, strings.trim_right(strings.trim_space(cwd), "/"))
-	n := min(len(rel), len(g_dv.jump_path))
+	if len(rel) > len(g_dv.jump_path) { g_dv.jump_path_len = 0; return }
+	n := len(rel)
 	copy(g_dv.jump_path[:n], rel[:n])
 	g_dv.jump_path_len = n
 	g_dv.mode = .Changes
@@ -519,6 +523,7 @@ diff_prefetch_tick :: proc(app: ^App_State, is_home: bool) {
 	cwd, _ := prt_thread_location(app)
 	cwd = strings.trim_right(strings.trim_space(cwd), "/")
 	if len(cwd) == 0 do return
+	if g_dv.multi != nil && g_dv.multi.cwd == cwd do return
 	if changes_source(app,app.active_agent,cwd) && !app.ws_inspect.is_git_repo do return
 	// The pane's own target refreshes first when it is this thread.
 	if run_ended && diff_view_cwd() == cwd do diff_request(cwd, id, g_dv.scope, urgent = true, filter = g_dv.filter)
@@ -1522,6 +1527,7 @@ diff_view_draw :: proc(dl: ^Draw_List, th: ^Theme, app: ^App_State, pane: Rect, 
 	anim := false
 	v.drawn = true
 	v.pane_r = pane
+	if v.multi != nil && pane.w >= 720 do v.multi.narrow_list = false
 	v.stage_hit_count = 0
 	pr_review_begin_frame()
 	if pane.w < 40 || pane.h < 40 do return false
@@ -1660,7 +1666,7 @@ diff_view_draw :: proc(dl: ^Draw_List, th: ^Theme, app: ^App_State, pane: Rect, 
 	}
 	rx -= 8
 	v.layout_r = {}
-	if v.multi == nil || list_w > 0 || pane.w >= 444 {
+	if v.multi == nil || list_w > 0 || pane.w >= 444 && (pane.w >= 610 || diff_comments_unsent(&g_diff_comments) == 0) {
 		lbls := [2]string{"Unified", "Split"}
 		lw: [2]f32
 		for i in 0 ..< 2 do lw[i] = measure_text(lbls[i], 12.0, .Regular) + 16
@@ -1699,7 +1705,7 @@ diff_view_draw :: proc(dl: ^Draw_List, th: ^Theme, app: ^App_State, pane: Rect, 
 		}
 	}
 	v.send_r = {}
-	if unsent := diff_comments_unsent(&g_diff_comments); unsent > 0 && rx - (v.multi != nil || filter_on && !filter_row ? tx : right.x) > (v.multi != nil ? 76 : 330) {
+	if unsent := diff_comments_unsent(&g_diff_comments); unsent > 0 && rx - (v.multi != nil || filter_on && !filter_row ? tx : right.x) > (v.multi != nil ? 112 : 330) {
 		sb: [64]u8
 		lbl := fmt.bprintf(sb[:], "Add %d %s to prompt", unsent, unsent == 1 ? "comment" : "comments")
 		if v.multi != nil && rx-tx < 200 do lbl = "Add to prompt"
@@ -2141,6 +2147,7 @@ dv_draw_file_header :: proc(dl: ^Draw_List, th: ^Theme, v: ^Diff_View, fi: i32, 
 	disp := path
 	pb: [1024]u8
 	if f.status == .Renamed do disp = fmt.bprintf(pb[:], "%s → %s", f.old_path, f.new_path)
+	if v.multi != nil && f.status == .Renamed do disp = fmt.tprintf("%s → %s",f.old_path,f.new_path)
 	ab, db: [24]u8
 	dstr := fmt.bprintf(db[:], "-%d", f.deletions)
 	astr := fmt.bprintf(ab[:], "+%d", f.additions)
@@ -2212,6 +2219,11 @@ dv_draw_file_header :: proc(dl: ^Draw_List, th: ^Theme, v: ^Diff_View, fi: i32, 
 	}
 	// Copy path: beside the name while the header is hovered; a check for a moment after a click.
 	avail := max(0, rx - (r.x + 30) - 8 - 26)
+	if v.multi != nil && measure_text(disp,12,.Mono) > avail {
+		tip_hov(hov,r,disp)
+		first, last := strings.index_byte(path,'/'), strings.last_index_byte(path,'/')
+		if first > 0 && last > first do disp = fmt.tprintf("%s/…/%s",path[:first],path[last+1:])
+	}
 	tw := draw_text_ellipsized(dl, disp, r.x + 30, r, avail, 12.0, th.text, .Mono)
 	copied := v.copied_t > 0 && v.copied_file == fi
 	if hov || copied {

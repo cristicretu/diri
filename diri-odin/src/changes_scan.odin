@@ -211,6 +211,7 @@ changes_scan_root :: proc(s: ^Changes_Snapshot, parent, name: string, deadline: 
 		names := changes_diff(&g, r.base, "--name-status")
 		stats := changes_diff(&g, r.base, "--numstat")
 		if changes_merge(files[:], names, stats) != .None || !changes_check_attrs(&g, files[:]) do return
+		for f in files do if f.staged && f.problem != .None do r.staged = false
 	}
 	reason = .Changed
 	if !changes_unchanged(&g, &r) do return
