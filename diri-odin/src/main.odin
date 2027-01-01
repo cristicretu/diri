@@ -9560,7 +9560,7 @@ bg_wt_launch_work :: proc "c" (ctx: rawptr) {
 	defer free_all(context.temp_allocator)
 	job := cast(^Async_Wt_Job)ctx
 	if job == nil do return
-	if job.is_git_repo || !job.use_sandbox {
+	if !job.wt_ok && (job.is_git_repo || !job.use_sandbox) {
 		job.wt_path, job.wt_ok = checkout_create_worktree_direct(job.base_path, job.base_branch, job.wt_seq, context.allocator, why = &job.wt_why)
 		if !job.wt_ok do return // nothing starts in the project folder instead
 	}
@@ -9633,6 +9633,7 @@ bg_wt_launch_done :: proc "c" (ctx: rawptr) {
 			}
 		}
 	} else {
+		undo_worktree_made(&g_app.client, job.tid, final_cwd) // undo_send.odin
 		send_instant_ready(&g_app.client, job.tid, final_cwd)
 	}
 	diri_os_request_render()
@@ -9652,6 +9653,9 @@ dispatch_async_worktree_chat :: proc(app: ^App_State, gidx: int, model_id, promp
 		is_git_repo = true,
 		tid         = strings.clone(tid),
 	}
+	job.wt_path = undo_worktree_take(&app.client, base_path, branch) // undo_send.odin
+	job.wt_ok = len(job.wt_path) > 0
+	undo_worktree_asked(&app.client, tid, base_path, branch)
 	diri_os_dispatch_async_bg(bg_wt_launch_work, bg_wt_launch_done, job)
 }
 

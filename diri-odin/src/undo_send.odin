@@ -7,10 +7,12 @@ package diri
 import "base:runtime"
 import "core:encoding/json"
 import "core:fmt"
+import "core:os"
 import "core:strings"
 import "core:time"
 
 UNDO_SEND_WINDOW :: 5 * time.Second
+UNDO_WORKTREE_KEEP :: 5 * time.Minute
 
 Undo_Send :: struct {
 	tid, jid: string,
@@ -21,6 +23,51 @@ Undo_Send :: struct {
 	first:    bool,
 	answered: bool,
 	accepted: bool,
+	modes:    Claude_Modes, // a new chat's Ultracode and Fast picks (claude_modes.odin)
+	worktree: Undo_Worktree, // a new chat's own, when it asked for one
+}
+
+// The worktree of a new chat that was taken back. The corrected message gets it instead of
+// another one: an agent that edited nothing and ran nothing left it as it was made.
+Undo_Worktree :: struct {
+	tid, base, branch: string,
+	path:              string, // "" = still being made
+	at:                time.Tick,
+}
+
+undo_worktree_clear :: proc(w: ^Undo_Worktree) {
+	delete(w.tid)
+	delete(w.base)
+	delete(w.branch)
+	delete(w.path)
+	w^ = {}
+}
+
+// A new chat asked for a worktree off `branch` of `base`.
+undo_worktree_asked :: proc(c: ^Daemon_Client, tid, base, branch: string) {
+	u := c.last_send
+	if u == nil || u.tid != tid do return
+	undo_worktree_clear(&u.worktree)
+	u.worktree = {tid = strings.clone(tid), base = strings.clone(base), branch = strings.clone(branch)}
+}
+
+// It is made, but its chat may be gone.
+undo_worktree_made :: proc(c: ^Daemon_Client, tid, path: string) {
+	w := &c.undo_worktree
+	if len(w.tid) == 0 || w.tid != tid || len(w.path) > 0 do return
+	w.path = strings.clone(path)
+}
+
+// "" = none to use again. The caller owns the path.
+undo_worktree_take :: proc(c: ^Daemon_Client, base, branch: string) -> string {
+	w := &c.undo_worktree
+	if len(w.path) == 0 || w.base != base || w.branch != branch do return ""
+	path := strings.clone(w.path)
+	fresh := time.tick_since(w.at) < UNDO_WORKTREE_KEEP && os.exists(fmt.tprintf("%s/.git", path))
+	undo_worktree_clear(w)
+	if fresh do return path
+	delete(path)
+	return ""
 }
 
 undo_send_clear :: proc(slot: ^^Undo_Send) {
@@ -29,6 +76,7 @@ undo_send_clear :: proc(slot: ^^Undo_Send) {
 	delete(u.tid)
 	delete(u.jid)
 	stash_entry_free(&u.draft)
+	undo_worktree_clear(&u.worktree)
 	free(u)
 	slot^ = nil
 }
@@ -43,6 +91,7 @@ undo_send_arm :: proc(c: ^Daemon_Client, tid, jid: string, draft: ^Prompt_Stash_
 undo_send_new :: proc(app: ^App_State, tid: string, draft: ^Prompt_Stash_Entry) {
 	if p := send_instant_find(&app.client, tid); p != nil && p.phase != .Failed {
 		undo_send_arm(&app.client, tid, p.jid, draft, false, true)
+		app.client.last_send.modes = p.claude_modes
 	}
 }
 
@@ -54,7 +103,7 @@ undo_send_recent :: proc(at: time.Tick) -> bool {
 
 // The app can fall through to reopening a closed session right away for known tools.
 // For local Codex only the daemon knows whether a command shown in the log actually
-// started (codex_server_job_line). A refusal takes the same fallback in undo_send_tick.
+// started (codex_server_job_line), and only it knows of an MCP call or of background work.
 undo_send_safe :: proc(m: ^Store_Message, remote := false) -> bool {
 	if m.from_user || m.mention.is_cross_agent || m.undo_tool_started do return false
 	if !remote && len(m.model_id) > 0 && model_spec_by_id(m.model_id).provider == .Codex do return true
@@ -90,6 +139,9 @@ undo_send_key :: proc(app: ^App_State) -> bool {
 	if th == nil do return false
 	u := c.last_send
 	ours := u != nil && th.id == u.tid && undo_send_recent(u.at)
+	if ours && len(u.worktree.tid) > 0 && len(u.worktree.path) == 0 && len(th.cwd) > 0 && th.cwd != u.worktree.base {
+		u.worktree.path = strings.clone(th.cwd)
+	}
 	if ours && undo_send_before_dispatch(app, th, u) do return true
 
 	// Waiting messages have no deadline. If the last send is still on its way into the
@@ -134,6 +186,7 @@ undo_send_answer :: proc(c: ^Daemon_Client, obj: json.Object) -> bool {
 	if u.accepted {
 		send_instant_forget(c, u.tid)
 		send_echo_forget(c, u.jid)
+		tool_details_clear_thread(u.tid) // the daemon's file has what is left of them
 	}
 	return true
 }
@@ -146,14 +199,22 @@ undo_send_tick :: proc(app: ^App_State) {
 	u := c.undo_pending
 	if u == nil do return
 	if !u.answered {
-		if !daemon_client_connected(c) || time.tick_since(u.at) > 15*time.Second do undo_send_clear(&c.undo_pending)
+		if !daemon_client_connected(c) || time.tick_since(u.at) > 15*time.Second {
+			// The daemon may have taken the message out before the answer got lost.
+			prompt_stash_return(&u.draft)
+			undo_send_clear(&c.undo_pending)
+		}
 		return
 	}
 	defer undo_send_clear(&c.undo_pending)
 	here := app_active_thread_id(app) == u.tid && !cgo_away(app) && g_msg_act.edit_mi < 0
-	if !u.accepted {
-		if here && !send_has_draft(app) do _ = sbsel_undo(app)
-		return
+	// Too late for this message, and that was what the key was for: no closed session comes back
+	// instead. The next ⌘Z does that.
+	if !u.accepted do return
+	if u.first && len(u.worktree.tid) > 0 {
+		undo_worktree_clear(&c.undo_worktree)
+		c.undo_worktree, u.worktree = u.worktree, {}
+		c.undo_worktree.at = time.tick_now()
 	}
 	if !here || send_has_draft(app) || c.last_send != nil {
 		prompt_stash_return(&u.draft)
@@ -164,6 +225,7 @@ undo_send_tick :: proc(app: ^App_State) {
 		group := app.active_agent >= 0 && app.active_agent < app.agent_count ? app.agents[app.active_agent].group : app.new_chat_group
 		start_new_chat_home(app, group)
 		if send_has_draft(app) do _ = prompt_stash_save(app)
+		g_claude_modes_draft = u.modes
 	}
 	ask_ui_composer_taken(app)
 	composer_empty(app)
@@ -181,6 +243,15 @@ undo_send_tick :: proc(app: ^App_State) {
 }
 
 // ── Daemon ───────────────────────────────────────────────────────────────────
+
+// Whether a message sent now could be taken back: it starts a turn of its own, and ending that
+// turn ends nothing from before it. A dev server or a subagent an earlier turn left running lives in
+// the same process as a follow-up.
+undo_send_open :: proc(d: ^Daemon, th: ^Store_Thread) -> bool {
+	if th.running do return false
+	ji := daemon_find_job(d, th.id)
+	return ji < 0 || (!live_main_busy(&d.jobs[ji]) && !live_may_lose(th, &d.jobs[ji]))
+}
 
 // A plain start or a follow-up to an idle process, never a steer into an active turn.
 undo_send_started :: proc(th: ^Store_Thread, jid: string, first: bool, at: time.Tick) {
@@ -230,6 +301,8 @@ daemon_undo_send :: proc(d: ^Daemon, tid, jid: string) -> bool {
 	if first do for &ch in d.state.threads do if ch.parent_id == tid do return false
 
 	pending := claude_refresh_gate_has_pending_turn(d, tid)
+	ji := daemon_find_job(d, tid)
+	codex_unasked := ji >= 0 && d.jobs[ji].codex != nil && !codex_server_turn_asked(d.jobs[ji].codex)
 	// Stop before any journal flush or other disk work can give the agent time to act.
 	_ = daemon_supersede_active_job(d, tid, mark_steered = false)
 	reflex_sidecar_abort_for_thread(tid)
@@ -245,7 +318,10 @@ daemon_undo_send :: proc(d: ^Daemon, tid, jid: string) -> bool {
 		ordered_remove(&d.state.threads, ti)
 	} else {
 		keep_claude := claude_undo_prepare(th, keep, pending)
+		reverts := th.codex_revert_turns
 		store_thread_rewind(th, keep, keep_claude)
+		// Codex never got this message. Counted, it would take the kept turn before it along.
+		if codex_unasked do th.codex_revert_turns = min(th.codex_revert_turns, reverts)
 		if len(th.codex_sid) > 0 do codex_fork_parent_rewound(d, th.codex_sid, th.messages[:])
 		branch_clamp_children_sync(&d.state, tid, keep)
 	}

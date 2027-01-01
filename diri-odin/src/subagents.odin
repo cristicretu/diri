@@ -111,6 +111,7 @@ subagent_route_claude :: proc(obj: json.Object, ev: ^Stream_Event, allocator: me
 			}
 			name := json_obj_str(cobj, "name", "")
 			if name == "SubagentHandback" do continue // its report arrives with the result
+			if claude_tool_acts(name) do ev.tool_acts = true
 			in_obj: json.Object
 			has_in := false
 			if iv, ok := cobj["input"]; ok {

@@ -931,7 +931,7 @@ daemon_launch_thread_turn :: proc(
 	auto_compact := agent_defaults_auto_compact(spec.provider)
 	acp_fresh := acp_launch_prepare(th, spec, cli_in, attachments) // acp_driver.odin
 	bg_swapped, bg_pre_tokens, bg_post_tokens := bg_compact_consume_for_turn(d, th, spec, prompt) // bg_compaction.odin
-	if spec.provider == .Claude && len(th.claude_resume_at) > 0 && (len(th.host) > 0 || !journal_jid_ok(th.claude_drop_turn) || !claude_can_rewind()) {
+	if spec.provider == .Claude && len(th.claude_resume_at) > 0 && (th.claude_resume_used || len(th.host) > 0 || !journal_jid_ok(th.claude_drop_turn) || !claude_can_rewind()) {
 		claude_resume_forget(th)
 	}
 	cli_sid, _ := thread_resume_sid(th, spec.provider)
@@ -1083,6 +1083,7 @@ daemon_launch_thread_turn :: proc(
 	if launch_spec.provider == .Claude {
 		cl = claude_launch_for(th.claude_style, th.claude_sandbox, len(sid) > 0, cwd)
 		cl.resume_at, cl.drop_turn = th.claude_resume_at, th.claude_drop_turn
+		th.claude_resume_used = len(cl.resume_at) > 0
 	}
 	cl.auto_compact = auto_compact
 	argv := build_provider_argv(launch_spec, sid, effective_prompt, context.temp_allocator, readable, extra[:], stdin_prompt, perm, th.code_mode, cl, fork)
@@ -1377,7 +1378,7 @@ daemon_handle_send :: proc(d: ^Daemon, obj: json.Object, client_fd: i32 = -1) {
 		codex_server_approve_plan(d, &d.state.threads[tidx], spec, plan)
 	}
 	busy := agent_send_busy(d, &d.state.threads[tidx])
-	can_undo := !busy && !d.state.threads[tidx].running && !from_tool && !new_local_only && len(by) == 0
+	can_undo := !from_tool && !new_local_only && len(by) == 0 && undo_send_open(d, &d.state.threads[tidx])
 	sent_at := time.tick_now()
 	choice := daemon_submit(d, tidx, spec, prompt, req_cwd, atts, steer, is_new_thread, by, before = json_obj_str(obj, "queue_before", ""), no_queue = from_tool && req_mode == .Steer, from_note = new_local_only)
 	if can_undo && choice != .Queue {
@@ -2387,6 +2388,8 @@ daemon_record_or_upgrade_tool_step :: proc(d: ^Daemon, th: ^Store_Thread, job: ^
 	if len(tu.label) == 0 do return
 	// Whatever comes through here is a tool; a driver that did not name the kind has a label for it.
 	if tu.meta.kind == .Unknown || tu.meta.kind == .Narration do tu.meta.kind = step_tool_kind_from_label(tu.label)
+	// Claude and the Codex server name their tools; of the others' only the kind is known (undo_send.odin).
+	if tu.meta.kind == .Other && job.provider != .Claude && job.codex == nil && subagent_record_kind(tu.label) == 0 do msg.undo_tool_started = true
 	// If this tool_use ID was already added at content_block_start, upgrade it in-place with rich details!
 	if len(tu.id) > 0 {
 		for i in 0 ..< job.tool_step_count {
@@ -2541,6 +2544,7 @@ daemon_process_job_line :: proc(d: ^Daemon, job: ^Daemon_Job, raw_line: string) 
 		}
 		if ev.new_block || len(ev.claude_uuid) > 0 || (ev.is_done && len(ev.error_text) == 0) do claude_resume_clear(th)
 	}
+	if ev.tool_acts do msg.undo_tool_started = true
 	daemon_usage_on_line(d, th, job.provider, line)
 	if job.provider == .Claude do claude_compaction_line(d, th, job.msg_idx, line) // compaction.odin
 	if ev.duration_ms > 0 {

@@ -230,7 +230,8 @@ fork_parent_moves_on :: proc(d: ^Daemon, sid: string) {
 // Claude no longer has the parent's conversation: Retry starts from the messages.
 fork_parent_gone :: proc(th: ^Store_Thread, err: string) {
 	if len(th.fork_from_sid) > 0 && strings.contains(err, "No conversation found") do fork_forget(th)
-	// A CLI that rejects the pinned resume never answered. Retry with the kept transcript.
+	// Still pinned: the CLI refused that resume, or died before it read the message. Retry with the
+	// kept transcript. An error after that leaves the session alone (live_turns.odin clears the pin).
 	if len(th.claude_resume_at) > 0 do claude_resume_forget(th)
 }
 
@@ -244,6 +245,7 @@ claude_resume_clear :: proc(th: ^Store_Thread) {
 	delete(th.claude_resume_at)
 	delete(th.claude_drop_turn)
 	th.claude_resume_at, th.claude_drop_turn = "", ""
+	th.claude_resume_used = false
 }
 
 // A turn waiting to launch hasn't touched the session. Otherwise Claude can persist even
@@ -255,7 +257,13 @@ claude_undo_prepare :: proc(t: ^Store_Thread, keep: int, pending: bool) -> bool 
 	if last.from_user || last.mention.is_cross_agent || t.last_provider != .Claude do return false
 	if len(last.model_id) > 0 && model_spec_by_id(last.model_id).provider != .Claude do return false
 	user := &t.messages[keep]
-	if pending || (len(user.model_id) > 0 && model_spec_by_id(user.model_id).provider != .Claude) do return true
+	if pending || (len(user.model_id) > 0 && model_spec_by_id(user.model_id).provider != .Claude) {
+		if pending do t.claude_resume_used = false
+		return true
+	}
+	// Taken back twice before Claude said it had read the message: whether its session holds that
+	// one is not known, so neither turn can be named as the one to drop.
+	if t.claude_resume_used do return false
 	anchor := claude_undo_anchor(t, keep)
 	if len(anchor) == 0 do return false
 	claude_resume_clear(t)
@@ -299,6 +307,7 @@ store_thread_rewind :: proc(t: ^Store_Thread, keep: int, keep_claude := false) {
 	kept_tid := k > 0 ? strings.clone(t.messages[k - 1].codex_turn_id, context.temp_allocator) : ""
 
 	if !keep_claude do claude_resume_forget(t)
+	if k < orig_len do tool_details_cut(t.id, k) // the next reply has the same number
 	for i in k ..< orig_len do store_message_destroy(&t.messages[i])
 	resize(&t.messages, k)
 	fork_forget(t)

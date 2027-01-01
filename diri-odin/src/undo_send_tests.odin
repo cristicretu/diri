@@ -1,6 +1,7 @@
 package diri
 
 import "base:runtime"
+import "core:encoding/json"
 import "core:fmt"
 import "core:os"
 import "core:strings"
@@ -196,6 +197,19 @@ test_undo_send_pending_and_new_drafts_have_separate_lifetimes :: proc(t: ^testin
 	sync.mutex_lock(&g_dterm_test_mu)
 	defer sync.mutex_unlock(&g_dterm_test_mu)
 	defer free_all(context.temp_allocator)
+	saved := test_home_save()
+	defer test_home_restore(saved)
+	home := os.make_directory_temp("", "undo-stash-*", context.temp_allocator) or_else ""
+	if !testing.expect(t, len(home) > 0) do return
+	defer os.remove_all(home)
+	os.set_env("HOME", home)
+	stash := g_stash
+	g_stash = {loaded = true}
+	defer {
+		for &e in g_stash.entries do stash_entry_free(&e)
+		delete(g_stash.entries)
+		g_stash = stash
+	}
 	app := new(App_State)
 	defer free(app)
 	c := &app.client
@@ -217,6 +231,8 @@ test_undo_send_pending_and_new_drafts_have_separate_lifetimes :: proc(t: ^testin
 	undo_send_tick(app)
 	if !testing.expect(t, c.undo_pending == nil && c.last_send != nil) do return
 	testing.expect_value(t, c.last_send.draft.text, "newer")
+	// The daemon may have taken the message out already: its words are not lost with the answer.
+	if testing.expect_value(t, len(g_stash.entries), 1) do testing.expect_value(t, g_stash.entries[0].text, "waiting")
 	c.last_send.at._nsec -= i64(UNDO_SEND_WINDOW)
 	undo_send_tick(app)
 	testing.expect(t, c.last_send == nil)
@@ -271,6 +287,7 @@ test_undo_send_composer_and_sidebar_frames :: proc(t: ^testing.T) {
 		_ = field_append_text(f, " and ", true)
 		testing.expect(t, composer_add_attachment(app, #directory + "main.odin"))
 		_ = field_append_text(f, "  ", true)
+		if first do g_claude_modes_draft = {.Ultracode}
 		sc_settle()
 		before := strings.clone(composer_inline_export(app, field_str(f)))
 		defer delete(before)
@@ -321,6 +338,8 @@ test_undo_send_composer_and_sidebar_frames :: proc(t: ^testing.T) {
 		if first {
 			testing.expect_value(t, find_agent_idx_by_id(app, tid), -1)
 			testing.expect(t, hd_on_home(app) && hd_current(app) >= 0)
+			testing.expect_value(t, g_claude_modes_draft, Claude_Modes{.Ultracode})
+			g_claude_modes_draft = {}
 		}
 		testing.expect_value(t, app_active_thread_id(app), first ? "" : "s-old")
 		testing.expect_value(t, len(c.state.threads[0].messages), 2)
@@ -425,5 +444,202 @@ test_undo_send_claude_subagent_activity :: proc(t: ^testing.T) {
 		testing.expect(t, undo_send_pair(th, "m-latest"), "thinking is not a command")
 		daemon_process_job_line(&d, job, fmt.tprintf(`{{"type":"assistant","parent_tool_use_id":"child","message":{{"content":[{{"type":"tool_use","id":"call","name":"%s","input":{{"file_path":"sample.txt","description":"Checking the example."}}}}]}}}}`, tool))
 		testing.expect_value(t, daemon_undo_send(&d, "t-undo", "m-latest"), tool == "Read")
+	}
+}
+
+// A second message, sent the way the daemon takes one from the app.
+@(private = "file")
+undo_test_send :: proc(d: ^Daemon, jid: string) {
+	th := &d.state.threads[0]
+	delete(d.journal.pending_jid)
+	d.journal.pending_jid = strings.clone(jid)
+	spec := model_spec_by_id("claude-opus-5-5")
+	i := daemon_append_turn(d, th, spec, jid, "", nil, {}, true)
+	th.running = true
+	undo_send_started(th, jid, false, time.tick_now())
+	append(&d.jobs, Daemon_Job{thread_id = strings.clone(th.id), msg_idx = i, provider = .Claude, stdin_fd = -1, stdout_fd = -1, stderr_fd = -1})
+	live_begin(&d.jobs[len(d.jobs)-1], jid, spec)
+}
+
+// A follow-up runs in the process that still has an earlier turn's dev server or subagent.
+@(test)
+test_undo_send_leaves_earlier_background_work :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	d: Daemon
+	th := undo_test_turn(&d)
+	defer undo_test_done(&d)
+	job := &d.jobs[0]
+	testing.expect(t, !undo_send_open(&d, th), "a steer into a turn is no turn of its own")
+	th.running, job.live.idle = false, true
+	testing.expect(t, undo_send_open(&d, th))
+	job.live.bg = 1
+	testing.expect(t, !undo_send_open(&d, th), "ending the process would end what it left running")
+	th.messages[3].undo_since = {} // so it was never armed
+	testing.expect(t, !daemon_undo_send(&d, "t-undo", "m-latest") && len(d.jobs) == 1)
+}
+
+@(test)
+test_undo_send_closes_on_tools_that_act_elsewhere :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	for tool in ([]string{"Grep", "ToolSearch", "TodoWrite", "Agent", "mcp__slack__send_message", "CronCreate"}) {
+		for parent in ([]string{"null", `"child"`}) {
+			d: Daemon
+			_ = undo_test_turn(&d)
+			defer undo_test_done(&d)
+			daemon_process_job_line(&d, &d.jobs[0], fmt.tprintf(`{{"type":"assistant","parent_tool_use_id":%s,"message":{{"content":[{{"type":"tool_use","id":"call","name":"%s","input":{{"description":"x"}}}}]}}}}`, parent, tool))
+			acts := strings.has_prefix(tool, "mcp__") || tool == "CronCreate"
+			testing.expectf(t, daemon_undo_send(&d, "t-undo", "m-latest") == !acts, "%s, parent %s", tool, parent)
+		}
+	}
+	// Of the other agents' tools only the kind is known.
+	for kind in ([]Step_Kind{.Read, .Other}) {
+		d: Daemon
+		th := undo_test_turn(&d)
+		defer undo_test_done(&d)
+		d.jobs[0].provider = .Gemini
+		daemon_record_or_upgrade_tool_step(&d, th, &d.jobs[0], &th.messages[3], {id = "call", label = "Post a message", meta = {kind = kind}})
+		testing.expect_value(t, daemon_undo_send(&d, "t-undo", "m-latest"), kind == .Read)
+	}
+}
+
+// Claude refuses to drop the undone turn once another message follows the kept block, so the pin
+// goes as soon as it says it has that message, not when it first answers.
+@(test)
+test_undo_send_pin_ends_when_claude_has_the_next_message :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	for read in ([]bool{false, true}) {
+		d: Daemon
+		th := undo_test_turn(&d)
+		defer undo_test_done(&d)
+		th.last_provider, th.claude_sid = .Claude, strings.clone("sess")
+		th.messages[1].claude_uuid = strings.clone("kept-uuid")
+		testing.expect(t, daemon_undo_send(&d, "t-undo", "m-latest"))
+		testing.expect_value(t, th.claude_drop_turn, "m-latest")
+		undo_test_send(&d, "m-next")
+		th.claude_resume_used = true // daemon_launch_thread_turn
+		if read {
+			daemon_process_job_line(&d, &d.jobs[0], `{"type":"user","message":{"role":"user","content":[{"type":"text","text":"x"}]},"parent_tool_use_id":null,"uuid":"m-next","isReplay":true}`)
+			testing.expect_value(t, th.claude_resume_at, "")
+			fork_parent_gone(th, "Error: rate limited")
+			testing.expect_value(t, th.claude_sid, "sess") // not that resume's fault
+		}
+		testing.expect(t, daemon_undo_send(&d, "t-undo", "m-next"))
+		// Not known whether the session holds it: the next turn starts from the kept messages.
+		testing.expect_value(t, th.claude_sid, read ? "sess" : "")
+		testing.expect_value(t, th.claude_drop_turn, read ? "m-next" : "")
+	}
+}
+
+// A block id from before a compaction is not in the session that replaced it.
+@(test)
+test_undo_send_block_ids_stay_with_their_session :: proc(t: ^testing.T) {
+	th: Store_Thread
+	defer store_thread_destroy(&th)
+	append(&th.messages, Store_Message{claude_uuid = strings.clone("kept-uuid")})
+	thread_set_provider_sid(&th, .Claude, "sess-compacted")
+	testing.expect_value(t, th.messages[0].claude_uuid, "")
+}
+
+@(test)
+test_undo_send_before_codex_has_the_message :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	for phase in ([]Codex_Phase{.Resume, .Turn}) {
+		d: Daemon
+		th := undo_test_turn(&d)
+		defer undo_test_done(&d)
+		th.last_provider, th.codex_sid = .Codex, strings.clone("codex-thread") // no turn ids: an older chat
+		for i in ([]int{1, 3}) {
+			delete(th.messages[i].model_id)
+			th.messages[i].model_id = strings.clone("codex")
+		}
+		d.jobs[0].provider = .Codex
+		d.jobs[0].codex = new(Codex_Run)
+		d.jobs[0].codex.phase = phase
+		testing.expect(t, daemon_undo_send(&d, "t-undo", "m-latest"))
+		testing.expect_value(t, th.codex_sid, "codex-thread")
+		testing.expect_value(t, th.codex_revert_turns, phase == .Turn ? 1 : 0)
+	}
+}
+
+@(test)
+test_undo_send_takes_the_tool_details_along :: proc(t: ^testing.T) {
+	sync.mutex_lock(&g_dterm_test_mu)
+	defer sync.mutex_unlock(&g_dterm_test_mu)
+	defer free_all(context.temp_allocator)
+	dir := os.make_directory_temp("", "undo-details-*", context.temp_allocator) or_else ""
+	if !testing.expect(t, len(dir) > 0) do return
+	defer os.remove_all(dir)
+	saved := g_tool_details_dir_override
+	g_tool_details_dir_override = dir
+	defer g_tool_details_dir_override = saved
+	defer tool_details_clear_thread("t-undo")
+	d: Daemon
+	_ = undo_test_turn(&d)
+	defer undo_test_done(&d)
+	tool_detail_upsert("t-undo", {msg_idx = 1, step_idx = 0, tool_id = "kept", file_path = "/kept.go"})
+	tool_detail_upsert("t-undo", {msg_idx = 3, step_idx = 0, tool_id = "gone", file_path = "/a.go", output = "package a"}, true)
+	testing.expect(t, daemon_undo_send(&d, "t-undo", "m-latest"))
+	for again in 0 ..< 2 {
+		_, gone := tool_detail_get("t-undo", 3, 0)
+		kept, has := tool_detail_get("t-undo", 1, 0)
+		testing.expect(t, !gone && has && kept.file_path == "/kept.go")
+		tool_details_clear_thread("t-undo") // and on disk
+	}
+	// The app keeps its own copy, and hears of the next call in the same place.
+	for id in ([]string{"first", "second"}) {
+		val, _ := json.parse_string(fmt.tprintf(`{{"thread_id":"t-undo","d":{{"mi":3,"si":0,"id":"%s","%s":"x"}}}}`, id, id == "first" ? "fp" : "pat"), allocator = context.temp_allocator)
+		testing.expect(t, tool_detail_ingest_wire(val.(json.Object)))
+	}
+	now, _ := tool_detail_get("t-undo", 3, 0)
+	testing.expect_value(t, now.file_path, "")
+	testing.expect_value(t, now.pattern, "x")
+}
+
+// Too late for the message: the key was for it, so no closed session comes back instead.
+@(test)
+test_undo_send_refused_opens_nothing :: proc(t: ^testing.T) {
+	sync.mutex_lock(&g_dterm_test_mu)
+	defer sync.mutex_unlock(&g_dterm_test_mu)
+	defer free_all(context.temp_allocator)
+	app := new(App_State)
+	defer free(app)
+	c := &app.client
+	daemon_client_init(c, "", "", "")
+	defer daemon_client_destroy(c)
+	peer := ac_connect(c)
+	defer ac_disconnect(c, peer)
+	if !testing.expect(t, peer >= 0) do return
+	c.has_state = true
+	append(&c.state.threads, Store_Thread{id = strings.clone("t")})
+	append(&c.state.threads[0].queued, Queued_Message{jid = strings.clone("m-queue"), prompt = strings.clone("waiting")})
+	app_set_active_thread_id(app, "t")
+	if !testing.expect(t, undo_send_key(app)) do return
+	_ = ac_drain(peer)
+	val, _ := json.parse_string(`{"ev":"undo_send","msg_id":"m-queue","ok":false}`, allocator = context.temp_allocator)
+	testing.expect(t, undo_send_answer(c, val.(json.Object)))
+	undo_send_tick(app)
+	testing.expect_value(t, ac_drain(peer), "")
+	testing.expect(t, c.undo_pending == nil)
+}
+
+@(test)
+test_undo_send_worktree_is_used_again :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	dir := os.make_directory_temp("", "undo-wt-*", context.temp_allocator) or_else ""
+	if !testing.expect(t, len(dir) > 0) do return
+	defer os.remove_all(dir)
+	_ = os.write_entire_file(fmt.tprintf("%s/.git", dir), "gitdir: x")
+	c: Daemon_Client
+	defer undo_worktree_clear(&c.undo_worktree)
+	for made_first in ([]bool{true, false}) {
+		c.undo_worktree = {tid = strings.clone("t-gone"), base = strings.clone("/repo"), branch = strings.clone("main"), at = time.tick_now()}
+		if !made_first do testing.expect_value(t, undo_worktree_take(&c, "/repo", "main"), "") // still being made
+		undo_worktree_made(&c, "t-other", "/elsewhere")
+		undo_worktree_made(&c, "t-gone", dir)
+		testing.expect_value(t, undo_worktree_take(&c, "/repo", "release"), "")
+		path := undo_worktree_take(&c, "/repo", "main")
+		defer delete(path)
+		testing.expect_value(t, path, dir)
+		testing.expect_value(t, undo_worktree_take(&c, "/repo", "main"), "") // once
 	}
 }

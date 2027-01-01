@@ -419,6 +419,7 @@ Store_Thread :: struct {
 	claude_sid:              string,
 	claude_resume_at:        string, // inclusive message UUID after Undo Send (thread_branch.odin)
 	claude_drop_turn:        string, // only this prompt may be discarded by that resume
+	claude_resume_used:      bool, // a process was started with them and hasn't confirmed its message. For the daemon alone
 	fork_from_sid:           string, // Claude: the conversation the next turn branches off (thread_branch.odin); not this chat's own
 	codex_sid:               string,
 	codex_revert_to_turn_id: string, // Codex: native turn id to keep on next resume; newer turns are reverted via thread/revert

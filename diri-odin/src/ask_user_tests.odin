@@ -339,6 +339,9 @@ case "$first" in
   *'"uuid":"m-three"'*)
     case " $* " in *" --resume sess-test --resume-session-at kept-block --resume-drops-turn m-two "*) ;; *) exit 11 ;; esac
     uuid=next-block ;;
+  *'"uuid":"m-four"'*)
+    case " $* " in *" --resume-session-at "*) exit 13 ;; *" --resume sess-test "*) ;; *) exit 14 ;; esac
+    uuid=last-block ;;
   *) exit 12 ;;
 esac
 echo '{"type":"assistant","uuid":"'"$uuid"'","session_id":"sess-test","message":{"content":[{"type":"text","text":"Reply"}]}}'
@@ -377,4 +380,13 @@ echo '{"type":"result","subtype":"success","session_id":"sess-test","is_error":f
 	testing.expect_value(t, th.claude_sid, "sess-test")
 	testing.expect_value(t, th.claude_resume_at, "")
 	if testing.expect_value(t, len(th.messages), 4) do testing.expect_value(t, th.messages[3].claude_uuid, "next-block")
+	// One that waited for the turn before it can be taken back as well, once it has started.
+	d.journal.pending_jid = strings.clone("m-four")
+	_ = daemon_enqueue_message(&d, 0, model_spec_by_id("claude-opus-5-5"), "Try again", "", nil)
+	testing.expect(t, daemon_maybe_drain_next_queued(&d, "t-1-cabc"))
+	if !testing.expect(t, ask_test_pump(&d, nil)) do return
+	if testing.expect_value(t, len(th.messages), 6) {
+		testing.expect_value(t, th.messages[5].claude_uuid, "last-block")
+		testing.expect(t, th.messages[5].undo_since != {})
+	}
 }

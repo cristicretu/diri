@@ -66,6 +66,7 @@ Daemon_Client :: struct {
 	echoes:             [dynamic]Send_Echo, // follow-ups shown before the daemon has them (send_echo.odin)
 	last_send:          ^Undo_Send, // composer before sending (undo_send.odin)
 	undo_pending:       ^Undo_Send, // waiting for the daemon to accept the cut
+	undo_worktree:      Undo_Worktree, // of a new chat that was taken back
 	sent_jid:           string, // journal id of the last prompt sent
 	on_screen:          proc(tid: string) -> bool, // whose older messages to fetch first
 	history_busy:       bool, // a page is on its way (state_tail.odin)
@@ -112,6 +113,7 @@ daemon_client_destroy :: proc(c: ^Daemon_Client) {
 	delete(c.sent_jid)
 	undo_send_clear(&c.last_send)
 	undo_send_clear(&c.undo_pending)
+	undo_worktree_clear(&c.undo_worktree)
 	c^ = {}
 }
 
