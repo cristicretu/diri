@@ -15,7 +15,9 @@ import "core:strings"
 // the same agent the person chose for it ("backup"), or any other with room (BACKUP_ANY). That lasts until the reset: every turn asks again which
 // account to use, so the first one after it is back on the space's own. Nothing else moves, unlike
 // "Switch accounts when one runs out" (accounts.odin), which switches every chat and stays there.
-// `backup_until` > 0 is a backup for this one limit, from "Switch to …" under a paused chat.
+// `backup_until` > 0 is a backup for this one limit, from "Switch to …" under a paused chat or the account
+// badge. What the space did before is kept in `lasting`: it goes for when that one runs out as well, and is
+// all there is again after the reset.
 //
 // How a process gets a login of its own is the agent's row in LOGIN_RULES (login_home.odin).
 //
@@ -28,6 +30,7 @@ Space_Account :: struct {
 	use:          string, // account ids
 	backup:       string, // "" = wait for the reset, BACKUP_ANY
 	backup_until: i64,    // > 0: the backup is for the limit that ends then
+	lasting:      string, // and this is the space's own, as `backup` is otherwise
 }
 
 BACKUP_ANY :: "*" // whichever of the agent's others has room
@@ -124,8 +127,12 @@ space_account_find :: proc(s: ^Accounts_Store, p: Agent_Provider, space: string)
 
 @(private = "file")
 spa_backup :: proc(s: ^Accounts_Store, x: ^Space_Account, now: i64) -> ^Account {
-	if x.backup_until > 0 && now >= x.backup_until do return nil
-	if x.backup == BACKUP_ANY { // the next with room, else the one that is back first
+	if x.backup_until > 0 {
+		b := now < x.backup_until ? accounts_find(s, x.backup) : nil
+		if b != nil && b.has_login && (b.limited_until <= now || len(x.lasting) == 0) do return b
+	}
+	backup := space_account_lasting(x)
+	if backup == BACKUP_ANY { // the next with room, else the one that is back first
 		own, first := accounts_find(s, x.use), (^Account)(nil)
 		n, start := len(s.accounts), 0
 		for &a, i in s.accounts do if &a == own do start = i + 1
@@ -137,8 +144,13 @@ spa_backup :: proc(s: ^Accounts_Store, x: ^Space_Account, now: i64) -> ^Account 
 		}
 		return first
 	}
-	b := accounts_find(s, x.backup)
+	b := accounts_find(s, backup)
 	return b != nil && b.has_login ? b : nil
+}
+
+// What the space does at every limit, whatever was chosen for this one. "" = it waits.
+space_account_lasting :: proc(x: ^Space_Account) -> string {
+	return x.backup_until > 0 ? x.lasting : x.backup
 }
 
 accounts_for_space :: proc(s: ^Accounts_Store, p: Agent_Provider, space: string, now: i64) -> (r: Account_Use) {
@@ -176,7 +188,7 @@ space_account_offer :: proc(s: ^Accounts_Store, p: Agent_Provider, space: string
 	r := accounts_for_space(s, p, space, now)
 	if !r.set do return accounts_next_free(s, p, s.active[p], now)
 	if r.until > 0 do return r.use
-	if b := accounts_find(s, space_account_find(s, p, space).backup); b != nil && b.has_login && b.limited_until <= now do return b
+	if b := spa_backup(s, space_account_find(s, p, space), now); b != nil && b.limited_until <= now do return b
 	return accounts_next_free(s, p, r.own.id, now)
 }
 
@@ -184,6 +196,7 @@ space_account_free :: proc(x: Space_Account) {
 	delete(x.space)
 	delete(x.use)
 	delete(x.backup)
+	delete(x.lasting)
 }
 
 // `use` "" = none of its own.
@@ -201,6 +214,9 @@ accounts_space_set :: proc(s: ^Accounts_Store, space: string, p: Agent_Provider,
 			space_account_free(x)
 			ordered_remove(&s.space_assigns, i)
 		} else {
+			lasting := len(backup) > 0 && backup_until > 0 ? space_account_lasting(&x) : ""
+			if accounts_same_login(accounts_find(s, lasting), accounts_find(s, use)) do lasting = ""
+			if x.lasting != lasting do replace_str(&x.lasting, lasting)
 			if x.use != use do replace_str(&x.use, use)
 			if x.backup != backup do replace_str(&x.backup, backup)
 			x.backup_until = len(backup) > 0 ? backup_until : 0
@@ -227,8 +243,12 @@ accounts_space_forget :: proc(s: ^Accounts_Store, id: string) {
 		if x.use == id {
 			space_account_free(x^)
 			ordered_remove(&s.space_assigns, i)
-		} else if x.backup == id {
-			replace_str(&x.backup, "")
+			continue
+		}
+		if x.lasting == id do replace_str(&x.lasting, "")
+		if x.backup == id {
+			replace_str(&x.backup, x.lasting)
+			replace_str(&x.lasting, "")
 			x.backup_until = 0
 		}
 	}
@@ -258,6 +278,10 @@ space_accounts_write :: proc(sb: ^strings.Builder, s: ^Accounts_Store) {
 				json_write_str(sb, x.backup)
 			}
 			if x.backup_until > 0 do fmt.sbprintf(sb, `,"backup_until":%d`, x.backup_until)
+			if len(x.lasting) > 0 {
+				strings.write_string(sb, `,"lasting":`)
+				json_write_str(sb, x.lasting)
+			}
 			strings.write_byte(sb, '}')
 		}
 		strings.write_byte(sb, '}')
@@ -278,6 +302,7 @@ space_accounts_parse :: proc(s: ^Accounts_Store, root: json.Object) {
 			use          = strings.clone(use),
 			backup       = strings.clone(json_obj_str(o, "backup", "")),
 			backup_until = json_obj_i64(o, "backup_until", 0),
+			lasting      = strings.clone(json_obj_str(o, "lasting", "")),
 		})
 	}
 }
