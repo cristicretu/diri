@@ -17,6 +17,9 @@ import "../sysport/posix"
 //
 // The tailnet mode never falls back to the token. The token is never logged and only leaves this
 // file inside the pairing link.
+//
+// With a custom address (phone_net.odin) every caller arrives from this Mac's own loopback, so
+// Tailscale can't say who it is: that mode always asks for the token.
 
 PHONE_PAIR_SECS :: 600
 PHONE_PEER_TTL_MS :: 30_000

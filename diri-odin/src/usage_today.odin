@@ -1030,6 +1030,7 @@ usage_scan_today_from_home :: proc(s: ^Usage_Today_Summary, home: string, day_st
 		budget = 200
 		usage_scan_tree(fmt.tprintf("%s/sessions", gdir), ".jsonl", 0, win_start, .Grok, &seen, &s.by_provider[.Grok], s, &budget, &s.files_skipped[.Grok])
 	}
+	usage_scan_grok_sessions(home, win_start, &seen, &s.by_provider[.Grok], s, &s.files_skipped[.Grok])
 	usage_scan_grok_billed_cache(home, win_start, &seen, &s.by_provider[.Grok], s)
 
 	for p in Usage_Provider {

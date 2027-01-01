@@ -89,6 +89,45 @@ final class ChatFlowTests: XCTestCase {
 
     /// Opens the first page and pastes `words`: the simulator can't show the
     /// question iOS asks before a paste.
+    /// Needs no Mac: nothing answers at the address.
+    func testEnteringAnAddress() {
+        let app = XCUIApplication()
+        app.launchArguments = ["-unpaired"]
+        app.launch()
+        XCTAssertTrue(app.buttons["pairing-address"].waitForExistence(timeout: 10))
+        app.buttons["pairing-address"].tap()
+        let address = app.textFields["pairing-address-field"], link = app.textFields["pairing-link-field"]
+        XCTAssertTrue(address.waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["pairing-paste"].exists)
+        sleep(1)
+        keep(app)
+        app.typeText("10.255.255.1:99999\n") // Next: the link
+        app.typeText("http://127.0.0.1:7380/?token=x\n") // Go
+        let problem = app.staticTexts["pairing-error"]
+        XCTAssertTrue(problem.waitForExistence(timeout: 5))
+        XCTAssertTrue(problem.label.contains("An address looks like"))
+        if app.keyboards.firstMatch.exists { // a simulator can hide it
+            for part in [problem, app.buttons["pairing-connect"], app.buttons["pairing-back"]] {
+                XCTAssertLessThanOrEqual(part.frame.maxY, app.keyboards.firstMatch.frame.minY)
+            }
+        }
+        keep(app)
+        address.tap()
+        address.buttons.firstMatch.tap() // Clear text
+        address.typeText("10.255.255.1:7380")
+        keep(app)
+        app.buttons["pairing-connect"].tap()
+        XCTAssertTrue(app.buttons["Cancel"].waitForExistence(timeout: 5))
+        keep(app)
+        app.buttons["Cancel"].tap()
+        XCTAssertTrue(app.buttons["pairing-connect"].waitForExistence(timeout: 5))
+        XCTAssertEqual(address.value as? String, "10.255.255.1:7380", "what was typed stays")
+        app.buttons["pairing-back"].tap()
+        XCTAssertTrue(app.buttons["pairing-paste"].waitForExistence(timeout: 5))
+        sleep(1)
+        keep(app)
+    }
+
     private func paste(_ words: String, into app: XCUIApplication) {
         app.launchArguments = ["-unpaired", "-clipboard", words]
         app.launch()

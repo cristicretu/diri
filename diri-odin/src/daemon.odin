@@ -27,7 +27,7 @@ Daemon_Client_Conn :: struct {
 }
 
 Daemon_Tool_Step_Ref :: struct {
-	id_buf:   [64]u8,
+	id_buf:   [160]u8, // Grok's are 85 long; a longer one is never found again
 	id_len:   int,
 	step_idx: int,
 }
@@ -2494,10 +2494,11 @@ daemon_process_job_line :: proc(d: ^Daemon, job: ^Daemon_Job, raw_line: string) 
 	if limit_daemon_on_line(d, job, line) do return // usage_limit.odin: a limit is not reply text or an error
 	ev, ok := parse_provider_stream_line(job.provider, line, context.temp_allocator)
 	if !ok do return
+	if job.provider == .Grok do grok_stream_thought(job, &ev) // grok_build.odin
 	defer if ev.is_done && job.provider == .Claude do live_claude_turn_over(d, job) // live_turns.odin
 	if job.provider == .Codex && strings.contains(line, "collab") do job.live.saw_sub = true
 	agent_events_ingest_daemon(d, job.thread_id, job.provider, line)
-	if !ev.subagent_only && (len(ev.text_delta) > 0 || ev.tool_use_count > 0 || len(ev.step_label) > 0 || len(ev.final_result_text) > 0 || len(ev.fallback_full_text) > 0 || len(ev.error_text) > 0) {
+	if !ev.subagent_only && (len(ev.text_delta) > 0 || ev.tool_use_count > 0 || (job.provider == .Grok && len(ev.thinking_delta) > 0) || len(ev.step_label) > 0 || len(ev.final_result_text) > 0 || len(ev.fallback_full_text) > 0 || len(ev.error_text) > 0) {
 		live_on_output(d, job)
 		if job.provider == .Claude do claude_refresh_lock_on_progress(&job.refresh_lock)
 	} else if job.provider == .Claude && (ev.is_done || len(ev.thinking_text) > 0 || ev.has_tool_use) {
