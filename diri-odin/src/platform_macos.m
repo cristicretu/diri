@@ -3058,8 +3058,8 @@ static bool drag_path_is_video(NSString *path) {
     return [@[@"mp4", @"mov", @"m4v", @"webm", @"mkv"] containsObject:ext];
 }
 
-static DiriDragPayload drag_payload_from_pasteboard(NSPasteboard *pb) {
-    DiriDragPayload pl = {0};
+static DiriDragPayload drag_payload_from_pasteboard(NSPasteboard *pb, bool from_chat) {
+    DiriDragPayload pl = {.from_chat = from_chat};
     if (!pb) return pl;
     NSArray<NSURL *> *urls = [pb readObjectsForClasses:@[[NSURL class]]
                                                options:@{ NSPasteboardURLReadingFileURLsOnlyKey: @YES }];
@@ -3096,6 +3096,40 @@ static DiriDragPayload drag_payload_from_pasteboard(NSPasteboard *pb) {
         }
     }
     return pl;
+}
+
+// Only the pointer image comes from the atlas (including a video's poster).
+// Reading the file again here could stall the drag on a large screenshot.
+static NSImage *media_drag_preview(NSString *path) {
+    img_atlas_ensure_nonvolatile();
+    for (int i = 0; g_img_tex && i < MAX_CACHED_IMAGES; i++) {
+        ImageCacheEntry *im = &g_img_cache[i];
+        if (im->state != 2 || strcmp(im->url, path.UTF8String) != 0) continue;
+        NSBitmapImageRep *rep = [[NSBitmapImageRep alloc] initWithBitmapDataPlanes:NULL
+            pixelsWide:im->pw pixelsHigh:im->ph bitsPerSample:8 samplesPerPixel:4 hasAlpha:YES
+            isPlanar:NO colorSpaceName:NSDeviceRGBColorSpace bytesPerRow:im->pw * 4 bitsPerPixel:32];
+        if (!rep.bitmapData) break;
+        [g_img_tex getBytes:rep.bitmapData bytesPerRow:rep.bytesPerRow
+                 fromRegion:MTLRegionMake2D(im->px, im->py, im->pw, im->ph) mipmapLevel:0];
+        return [[NSImage alloc] initWithCGImage:rep.CGImage size:NSZeroSize];
+    }
+    return [NSWorkspace.sharedWorkspace iconForFile:path]; // still loading, or no playable poster
+}
+
+// Called only for a left-button drag. The path belongs to the press in media_drag.odin.
+extern const char *diri_media_drag_path(float x, float y);
+static NSDraggingItem *media_drag_item(NSPoint point) {
+    const char *file = diri_media_drag_path(point.x / g_ui_zoom, point.y / g_ui_zoom);
+    if (!file) return nil;
+    NSString *path = [NSString stringWithUTF8String:file];
+    if (!path) return nil;
+    NSDraggingItem *item = [[NSDraggingItem alloc] initWithPasteboardWriter:[NSURL fileURLWithPath:path isDirectory:NO]];
+    NSImage *preview = media_drag_preview(path);
+    NSSize size = preview.size;
+    CGFloat scale = fmin(1, 112 / fmax(1, fmax(size.width, size.height)));
+    CGFloat w = fmax(1, round(size.width * scale)), h = fmax(1, round(size.height * scale));
+    [item setDraggingFrame:NSMakeRect(point.x - w / 2, point.y - h / 2, w, h) contents:preview];
+    return item;
 }
 
 // Archived rows crumbling (archive_dissolve.odin): Uniforms in shader.metal. The app sets them for
@@ -3341,7 +3375,7 @@ void diri_os_ribbon_fx_prepare(void) { diri_ribbon_fx_prepare(g_device); }
 void diri_os_lens_prepare(void) { diri_lens_prepare(g_device); }
 
 
-@interface DiriMetalView : NSView <NSTextInputClient, NSDraggingDestination> {
+@interface DiriMetalView : NSView <NSTextInputClient, NSDraggingDestination, NSDraggingSource> {
     CAMetalLayer *_layer;
     DiriEvQueue _evq;          // events since the last frame took them
     CADisplayLink *_link;      // vsync-aligned frames for animation, scroll and pointer streams
@@ -3416,9 +3450,14 @@ void diri_os_lens_prepare(void) { diri_lens_prepare(g_device); }
     return self;
 }
 
+- (NSDragOperation)draggingSession:(NSDraggingSession *)session sourceOperationMaskForDraggingContext:(NSDraggingContext)context {
+    return NSDragOperationCopy; // both inside Diri and out, even on the same volume
+}
+
+- (BOOL)ignoreModifierKeysForDraggingSession:(NSDraggingSession *)session { return YES; }
+
 - (NSDragOperation)draggingEntered:(id<NSDraggingInfo>)sender {
-    if ([sender draggingSource] == self) return NSDragOperationNone; // never our own drags
-    DiriDragPayload pl = drag_payload_from_pasteboard([sender draggingPasteboard]);
+    DiriDragPayload pl = drag_payload_from_pasteboard(sender.draggingPasteboard, sender.draggingSource == self);
     if (pl.items <= 0) return NSDragOperationNone;
     g_drag_payload = pl;
     g_drag_gen++;
@@ -3458,6 +3497,15 @@ void diri_os_lens_prepare(void) { diri_lens_prepare(g_device); }
     DiriEvent ev = { .kind = DIRI_EV_DRAG_LEAVE };
     [self pushEvent:ev];
     [self requestInputFrame]; // exited and ended come together: one frame
+}
+
+- (BOOL)prepareForDragOperation:(id<NSDraggingInfo>)sender {
+    if (sender.draggingSource == self) {
+        // The last update may still be queued for vsync. Resolve the actual row at release.
+        [self draggingUpdated:sender];
+        [self renderNow:now_ms()];
+    }
+    return g_drop_accept;
 }
 
 - (BOOL)performDragOperation:(id<NSDraggingInfo>)sender {
@@ -3779,7 +3827,13 @@ void diri_os_lens_prepare(void) { diri_lens_prepare(g_device); }
     [self requestInputFrame];
 }
 
-- (void)mouseDragged:(NSEvent *)e { [self mouseMoved:e]; }
+- (void)mouseDragged:(NSEvent *)e {
+    NSDraggingItem *item = media_drag_item([self convertPoint:e.locationInWindow fromView:nil]);
+    if (!item) { [self mouseMoved:e]; return; }
+    [self requestInputFrame]; // a drag from the large view uncovers the chat
+    NSDraggingSession *session = [self beginDraggingSessionWithItems:@[item] event:e source:self];
+    session.animatesToStartingPositionsOnCancelOrFail = YES;
+}
 
 - (void)mouseExited:(NSEvent *)e {
     if (NSEvent.pressedMouseButtons != 0) return;
@@ -4492,6 +4546,24 @@ int32_t diri_os_test_view_frame(bool (*fn)(const DiriEvent *, int32_t, float)) {
     return g_test_view_events;
 }
 bool diri_os_test_view_wants_frame(void) { return g_test_view->_evq.n > 0; }
+
+// Exercise the real dragging item and inbound file reader without a window or the user's clipboard.
+bool diri_os_test_media_drag(float x, float y, DiriDragPayload *out) {
+    @autoreleasepool {
+        NSDraggingItem *item = media_drag_item(NSMakePoint(x * g_ui_zoom, y * g_ui_zoom));
+        if (!item || !item.imageComponents.count) return false;
+        NSSize size = item.draggingFrame.size;
+        if (size.width <= 0 || size.height <= 0 || MAX(size.width, size.height) > 112) return false;
+        NSPasteboard *pb = [NSPasteboard pasteboardWithUniqueName];
+        BOOL wrote = [pb writeObjects:@[item.item]];
+        if (wrote) {
+            *out = drag_payload_from_pasteboard(pb, true);
+            g_dropped_paths = [extract_pasteboard_paths(pb, nil, "test") mutableCopy];
+        }
+        [pb releaseGlobally];
+        return wrote && g_dropped_paths.count == 1;
+    }
+}
 
 @end
 

@@ -7134,10 +7134,7 @@ app_frame :: proc "c" (
 						lk := g_app.words_wi.links[li]
 						if rect_contains(lk.r, cev.x, cev.y) {
 							outside := ev.mods & MOD_CMD != 0
-							vid := file_is_video_path(lk.url)
-							if lk.image.w > 0 && ev.mods == 0 && (!vid || file_is_playable_video(lk.url)) {
-								zoom_open_image(lk.url, ZOOM_KEY_MARKDOWN | u64(li), lk.image, false, 10, chat_vp, vid)
-							} else if cua_rec_is_url(lk.url) {
+							if cua_rec_is_url(lk.url) {
 								_ = cua_rec_modal_open(&g_app, cua_rec_id_from_url(lk.url), width, height)
 							} else if file_link_is_local(lk.url) {
 								link_cwd, _ := prt_thread_location(&g_app)

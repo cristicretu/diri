@@ -81,6 +81,15 @@ test_step_media_keeps_what_each_step_made :: proc(t: ^testing.T) {
 	os.remove(sm_join(cwd, "web/shots/a.png"))
 	testing.expect_value(t, sm_read(made[0]), "picture 0")
 	testing.expect_value(t, sm_read(made[1]), "picture 1")
+	when ODIN_OS == .Darwin {
+		testing.expect(t, att_base_name(made[0]) == "a.png" && att_base_name(made[1]) == "a.png")
+		original := sm_join(cwd, "After 预览 (2).PNG")
+		_ = os.write_entire_file(original, "whole")
+		copy := step_media_keep_file(original)
+		testing.expect(t, step_media_is_kept(copy) && att_base_name(copy) == att_base_name(original))
+		testing.expect_value(t, step_media_keep_file(copy), copy)
+		testing.expect(t, !step_media_is_kept(sm_join(dir, "data/images-other/tm-1.png")))
+	}
 
 	// A picture that was read: one copy of the file, in place of the agent's own.
 	_ = os.write_entire_file(sm_join(cwd, "shot.png"), "whole")
@@ -117,6 +126,12 @@ test_step_media_trim_drops_the_oldest :: proc(t: ^testing.T) {
 	step_media_trim(dir, 20)
 	testing.expect(t, !os.exists(sm_join(dir, "tm-1-a.png")) && os.exists(sm_join(dir, "tm-2-b.png")) && os.exists(sm_join(dir, "tm-3-c.png")))
 	testing.expect(t, os.exists(sm_join(dir, "ti-4.png")), "what others keep there stays")
+	version := sm_join(dir, "tm-0123456789abcdef")
+	_ = os.make_directory(version)
+	_ = os.write_entire_file(sm_join(version, "Demo clip.mov"), "video")
+	step_media_trim(dir, 0)
+	testing.expect(t, !os.exists(version), "the file and its empty snapshot directory go together")
+	testing.expect(t, os.exists(sm_join(dir, "ti-4.png")), "a tool result stays")
 }
 
 @(test)
@@ -154,6 +169,7 @@ test_step_strip_fits :: proc(t: ^testing.T) {
 test_step_media_from_result_to_phone :: proc(t: ^testing.T) {
 	sync.mutex_lock(&g_tool_dir_test_mu)
 	defer sync.mutex_unlock(&g_tool_dir_test_mu)
+	defer phone_logs_reset()
 	dir := sm_dir(t)
 	defer os.remove_all(dir)
 	saved := g_tool_details_dir_override
@@ -179,9 +195,19 @@ test_step_media_from_result_to_phone :: proc(t: ^testing.T) {
 	if !testing.expectf(t, len(det.images) == 2 && step_media_is_kept(det.images[0]) && step_media_is_kept(det.images[1]), "%v", det.images) do return
 	page, ok := phone_messages_page_json(&d, tid)
 	testing.expect(t, ok)
-	testing.expect(t, strings.contains(page, `"media":["`) && strings.contains(page, "-a.png") && strings.contains(page, "-b.mp4"), page)
+	media := strings.builder_make(context.temp_allocator)
+	strings.write_string(&media, `"media":[`)
+	json_write_str(&media, det.images[0])
+	strings.write_byte(&media, ',')
+	json_write_str(&media, det.images[1])
+	strings.write_byte(&media, ']')
+	testing.expect(t, strings.contains(page, strings.to_string(media)), page)
 	// One that is gone isn't offered.
 	_ = os.remove(det.images[0])
 	page, _ = phone_messages_page_json(&d, tid)
-	testing.expect(t, strings.contains(page, `"media":["`) && !strings.contains(page, "-a.png"), page)
+	strings.builder_reset(&media)
+	strings.write_string(&media, `"media":[`)
+	json_write_str(&media, det.images[1])
+	strings.write_byte(&media, ']')
+	testing.expect(t, strings.contains(page, strings.to_string(media)), page)
 }

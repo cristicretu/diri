@@ -1,0 +1,98 @@
+package diri
+
+import "base:runtime"
+import "core:strings"
+
+// A press belongs to the picture until release or until AppKit takes the drag.
+// The thumbnail and inline video lists are rebuilt every frame, so keep the path
+// here, not a pointer into either list.
+Media_Press_Kind :: enum {None, Thumb, Inline, Large}
+
+Media_Press :: struct {
+	kind:    Media_Press_Kind,
+	x, y:    f32,
+	key:     u64,
+	outside: bool,
+	path:    [1025]u8,
+	n:       int,
+}
+
+media_press :: proc(kind: Media_Press_Kind, ev: Event, key: u64, path: string) -> bool {
+	p := &g_zoom.press
+	if len(path) == 0 || len(path) >= len(p.path) || strings.contains(path, "\x00") do return false
+	p.kind, p.x, p.y, p.key, p.outside = kind, ev.x, ev.y, key, ev.mods == MOD_CMD
+	p.n = copy(p.path[:], path)
+	p.path[p.n] = 0
+	return true
+}
+
+media_moved :: proc(p: ^Media_Press, x, y: f32) -> bool {
+	return abs(x - p.x) > PIC_CLICK || abs(y - p.y) > PIC_CLICK
+}
+
+// AppKit needs the actual mouseDragged event, before mouse moves are coalesced.
+// Run between frames: starting the session can synchronously ask us about a drop.
+@(export, link_name = "diri_media_drag_path")
+diri_media_drag_path :: proc "c" (x, y: f32) -> cstring {
+	when ODIN_OS != .Darwin do return nil
+	if g_zoom.press.kind == .None do return nil
+	context = runtime.default_context()
+	p := &g_zoom.press
+	if !media_moved(p, x, y) do return nil
+	kind := p.kind
+	p.kind = .None // AppKit takes the release. Even a failed drag is no longer a click.
+	if !path_abs(string(p.path[:p.n])) do return nil
+	file := cstring(&p.path[0])
+	if diri_os_probe_path(file) != 1 do return nil
+	if kind == .Large do zoom_close() // uncover the message box and sidebar
+	return file
+}
+
+media_press_event :: proc(app: ^App_State, ev: Event) -> bool {
+	p := &g_zoom.press
+	if p.kind == .None do return false
+	#partial switch ev.kind {
+	case .Mouse_Move:
+		// A move without a native drag (including on Linux and Windows).
+		if media_moved(p, ev.x, ev.y) do p.kind = .None
+		app.mouse_x, app.mouse_y = ev.x, ev.y
+		return true
+	case .Mouse_Up:
+		kind := p.kind
+		p.kind = .None
+		if media_moved(p, ev.x, ev.y) do return true
+		path := string(p.path[:p.n])
+		if path_abs(path) && diri_os_probe_path(cstring(&p.path[0])) != 1 do return true
+		on := layer_at(app, ev.x, ev.y)
+		switch kind {
+		case .None:
+		case .Thumb:
+			if on != (p.key & ZOOM_KEY_KIND == ZOOM_KEY_WHATS_NEW ? Layer.Whats_New : Layer.Sheet) do return true
+			t := zoom_thumb_at(ev.x, ev.y)
+			if t == nil || t.key != p.key || zoom_thumb_path(t) != path do return true
+			// A step can include a recording the player can't show, such as a browser's .webm.
+			if p.outside || t.is_video && t.key & ZOOM_KEY_KIND == ZOOM_KEY_TOOL && !file_is_playable_video(path) {
+				_ = file_open_external(path)
+			} else {
+				zoom_open(t)
+			}
+		case .Inline:
+			s := ivid_at(ev.x, ev.y)
+			if on == .Sheet && s != nil && s.key == p.key && string(s.path[:s.path_n]) == path do ivid_click(s)
+		case .Large:
+			if on != .Zoom || g_zoom.key != p.key || g_zoom.path != path do return true
+			if !g_zoom.is_video {
+				pic_toggle(&g_zoom.pic, ev.x, ev.y)
+			} else if g_zoom.vid_opened {
+				g_zoom.vid_playing = !g_zoom.vid_playing
+				diri_os_video_set_playing(g_zoom.vid_playing)
+			}
+		}
+		return true
+	case .Mouse_Down, .Right_Mouse_Down, .Middle_Click, .Scroll, .Magnify, .Resize, .Drag_Update:
+		p.kind = .None
+	case .Key_Down:
+		if ev.key == .Escape do p.kind = .None
+	}
+	return false
+}

@@ -466,6 +466,7 @@ typedef struct {
     int32_t folders;
     int32_t unreadable;
     int32_t raw_image; // image data with no file behind it (saved to a file on drop)
+    int32_t from_chat; // a picture or video dragged out of this window
 } DiriDragPayload;
 uint32_t diri_os_drag_payload(DiriDragPayload *out);
 // Whether the surface under the pointer takes the drop; read by draggingUpdated/performDragOperation.

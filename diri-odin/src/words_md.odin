@@ -3522,11 +3522,16 @@ words_layout_or_draw_whole :: proc(
 						plays := ivid_draw(dl, ir, path, code_wrap_key(at + blk.at), st == 1 ? &uv : nil, th, blocked ? -1e6 : mx, blocked ? -1e6 : my) // inline_video.odin
 						words_record_link(wi, ir, path, image = !plays) // for the other clicks; where it can't play in place (Files), all of them
 					} else if dl != nil {
-						// Keep the link for middle-click. Lift only the clicked copy of the image.
-						lifted := wi == &g_app.words_wi && g_zoom.active && g_zoom.key == (ZOOM_KEY_MARKDOWN | u64(wi.link_count)) && g_zoom.path == path
-						if lifted {
-							zoom_src_at(dl, ir)
-						} else {
+						// Keep the link for right and middle clicks. Each copy in a chat
+						// takes a press of its own, including in an unfocused split pane.
+						lifted := false
+						if g_media.vp.w > 0 && (wi == nil || wi == &g_app.words_wi) {
+							key := wi != nil ? u64(wi.link_count) : code_wrap_key(at + blk.at) & 0xffffffffff
+							old := clip_push(dl, g_media.vp)
+							lifted = zoom_thumb(dl, ir, path, ZOOM_KEY_MARKDOWN | g_media.pane << 40 | key, false, 10)
+							dl.clip = old
+						}
+						if !lifted {
 							draw_image_rect(dl, ir, u0, v0, u1, v1, 10.0, th.border, 1.0, 1.0)
 							if in_view := rect_intersect(ir, g_media.vp); in_view.w > 0 && in_view.h > 0 do media_gif_step(path)
 						}

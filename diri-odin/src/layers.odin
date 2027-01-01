@@ -177,6 +177,7 @@ layer_keeps :: proc(k: Event_Kind) -> bool {
 // Gives the event to the layers that are open, top to bottom. False: nothing floating took it, or
 // it belongs to the overlay stack or the peeking sidebar, which main.odin handles.
 layers_event :: proc(app: ^App_State, ev: Event, width, height: f32) -> bool {
+	if media_press_event(app, ev) do return true
 	for i := len(Layer) - 1; i > int(Layer.Sheet); i -= 1 {
 		l := Layer(i)
 		if !layer_is_open(app, l) do continue
