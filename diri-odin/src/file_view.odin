@@ -82,6 +82,7 @@ Files_View :: struct {
 	tree_cur:     int, // keyboard row
 	docs:         [dynamic]^File_Doc,
 	doc:          ^File_Doc,
+	index_long, wanted_long, quote_long: string,
 	want_rel:     [1024]u8, // file asked for while it loads in the background
 	want_rel_len: int,
 	scroll:       Scroll_Area,
@@ -136,8 +137,6 @@ Files_View :: struct {
 	quote_open:     bool,
 	quote_field:    Text_Field,
 	quote_store:    [512]u8,
-	quote_rel:      [512]u8,
-	quote_rel_len:  int,
 	quote_lo:       i32, // 1-based inclusive
 	quote_hi:       i32,
 	quote_code:     [dynamic]u8,
@@ -172,7 +171,33 @@ g_fx_again: bool // asked for again while a load runs
 @(private = "file") g_fd_rel:      string
 @(private = "file") g_fd_out:      ^File_Doc
 
+// Do not display another project's index or quote while the new one loads.
+// Dirty documents stay in the document cache under their absolute paths.
+fv_parent_target :: proc(cwd: string) {
+	if fv_index_cwd() != cwd {
+		fv_clear_wanted()
+		fv_quote_cancel()
+	}
+	if x := g_fv.idx; x != nil && x.cwd != cwd {
+		clear(&g_fv.rows)
+		g_fv.idx, g_fv.match_idx, g_fv.rows_dirty = nil, nil, true
+		g_fv.tree_scroll, g_fv.tree_cur = {}, 0
+		files_index_free(x)
+	}
+	if d := g_fv.doc; d != nil && !strings.has_prefix(d.path,fmt.tprintf("%s/",cwd)) {
+		g_fv.doc, g_fv.find_open = nil,false
+	}
+}
+
+// One cached document may be opened from both a parent and a checkout.
+fv_rel :: proc(d: ^File_Doc) -> string {
+	root := fv_root()
+	if root != "" && len(d.path)>len(root) && d.path[len(root)]=='/' && path_same(d.path[:len(root)],root) do return d.path[len(root)+1:]
+	return d.rel
+}
+
 fv_root :: proc() -> string {
+	if g_dv.multi != nil do return g_dv.multi.cwd
 	return g_fv.idx != nil ? g_fv.idx.root : ""
 }
 
@@ -190,6 +215,7 @@ fv_index_lists :: proc(rel: string) -> bool {
 // Asks for the index of `cwd` (refreshes it when it is already showing).
 fv_index_request :: proc(cwd: string) {
 	if len(cwd) == 0 do return
+	changes_own(&g_fv.index_long,len(cwd)>len(g_fv.idx_cwd) ? cwd : "")
 	ws_set(g_fv.idx_cwd[:], &g_fv.idx_cwd_len, cwd)
 	if g_fx_busy {
 		g_fx_again = true
@@ -217,7 +243,7 @@ fx_job_done :: proc "c" (_: rawptr) {
 	g_fx_busy = false
 	x := g_fx_out
 	g_fx_out = nil
-	want := string(g_fv.idx_cwd[:g_fv.idx_cwd_len])
+	want := fv_index_cwd()
 	if x != nil && g_fx_cwd == want {
 		fv_index_install(x)
 	} else {
@@ -229,6 +255,7 @@ fx_job_done :: proc "c" (_: rawptr) {
 
 // Loads the index of `cwd` on this thread and shows it (tests; the app uses fv_index_request).
 fv_index_load_now :: proc(cwd: string) {
+	changes_own(&g_fv.index_long,len(cwd)>len(g_fv.idx_cwd) ? cwd : "")
 	ws_set(g_fv.idx_cwd[:], &g_fv.idx_cwd_len, cwd)
 	fv_index_install(files_index_load(cwd, runtime.heap_allocator()))
 }
@@ -250,7 +277,7 @@ fv_index_install :: proc(x: ^Files_Index) {
 		}
 		files_index_free(old)
 		// A file opened before the index landed (a link click): show where it is.
-		if d := g_fv.doc; d != nil && strings.has_prefix(d.path, strings.concatenate({x.root, "/"}, context.temp_allocator)) do fv_reveal(d.rel)
+		if d := g_fv.doc; d != nil && strings.has_prefix(d.path, strings.concatenate({x.root, "/"}, context.temp_allocator)) do fv_reveal(fv_rel(d))
 	}
 }
 
@@ -370,10 +397,10 @@ fd_job_done :: proc "c" (_: rawptr) {
 	d := g_fd_out
 	g_fd_out = nil
 	h := runtime.heap_allocator()
-	if d != nil && string(g_fv.want_rel[:g_fv.want_rel_len]) == d.rel {
+	if d != nil && fv_wanted() == d.rel && d.path == fv_abs_path(d.rel) {
 		d.reading = g_fv.goto_line <= 0 && d.kind == .Text && file_is_markdown_path(d.rel)
 		fv_adopt_doc(d)
-		g_fv.want_rel_len = 0
+		fv_clear_wanted()
 	} else if d != nil {
 		fd_destroy(d)
 	}
@@ -381,7 +408,7 @@ fd_job_done :: proc "c" (_: rawptr) {
 	delete(g_fd_rel, h)
 	g_fd_path, g_fd_rel = "", ""
 	// Another file was asked for meanwhile.
-	if g_fv.want_rel_len > 0 do fv_open(string(g_fv.want_rel[:g_fv.want_rel_len]), g_fv.goto_line, g_fv.goto_col)
+	if g_fv.want_rel_len > 0 do fv_open(strings.clone(fv_wanted(),context.temp_allocator), g_fv.goto_line, g_fv.goto_col)
 	diri_os_request_render()
 }
 
@@ -390,7 +417,7 @@ fd_job_done :: proc "c" (_: rawptr) {
 fv_abs_path :: proc(rel: string) -> string {
 	if path_abs(rel) do return rel
 	root := fv_root()
-	if g_dv.cwd_len > 0 && (g_fv.idx == nil || g_fv.idx.cwd != diff_view_cwd()) {
+	if g_dv.multi == nil && diff_view_cwd() != "" && (g_fv.idx == nil || g_fv.idx.cwd != diff_view_cwd()) {
 		// The index has not landed yet, or is still the last project's: paths are relative to the repository top.
 		root = diff_view_cwd()
 		if t, ok := cp_git(root, {"rev-parse", "--show-toplevel"}); ok && len(t) > 0 do root = t
@@ -429,6 +456,7 @@ fv_show_doc :: proc(d: ^File_Doc) {
 		g_fv.marked_len = 0
 		g_fv.dragging = false
 		g_fv.quote_open = false
+		changes_own(&g_fv.quote_long,"")
 		if g_fv.focus == .Quote do g_fv.focus = .Editor
 		pic_reset(&g_fv.pic)
 	}
@@ -446,17 +474,22 @@ fv_show_doc :: proc(d: ^File_Doc) {
 		g_fv.scroll.offset = max(0, f32(p.line) * FV_LINE_H - max(0, g_fv.text_r.h * 0.4))
 	}
 	g_fv.goto_line, g_fv.goto_col = 0, 0
-	fv_reveal(d.rel)
+	fv_reveal(fv_rel(d))
 }
 
 // Opens `rel` (relative to the Files root, or absolute) at `line`/`col` (1-based, 0 = keep).
 fv_open :: proc(rel: string, line: i32 = 0, col: i32 = 0, sync := false) {
 	if len(rel) == 0 do return
+	if m := g_dv.multi; m != nil {
+		if !changes_relative(rel) do return
+		if version, ok := changes_file_version(m.cwd,rel); !ok || version.id == {} do return
+		m.layout_rev += 1
+	}
 	g_fv.goto_line, g_fv.goto_col = line, col
 	path := fv_abs_path(rel)
 	for d in g_fv.docs {
 		if d.path == path {
-			g_fv.want_rel_len = 0
+			fv_clear_wanted()
 			fv_show_doc(d)
 			return
 		}
@@ -464,12 +497,13 @@ fv_open :: proc(rel: string, line: i32 = 0, col: i32 = 0, sync := false) {
 	size: i64 = 0
 	if info, err := os.stat(path, context.temp_allocator); err == nil do size = info.size
 	if sync || size <= FV_SYNC_BYTES || file_is_image_path(rel) {
-		g_fv.want_rel_len = 0
+		fv_clear_wanted()
 		d := fd_load(path, rel, runtime.heap_allocator())
 		d.reading = line <= 0 && d.kind == .Text && file_is_markdown_path(rel)
 		fv_adopt_doc(d)
 		return
 	}
+	changes_own(&g_fv.wanted_long,len(rel)>len(g_fv.want_rel) ? rel : "")
 	ws_set(g_fv.want_rel[:], &g_fv.want_rel_len, rel)
 	g_fv.tree_only = false
 	fv_reveal(rel)
@@ -622,7 +656,8 @@ fv_save :: proc() -> bool {
 
 // The work tree changed under the view (a save, a run ended): refresh status and the diff.
 fv_after_files_changed :: proc() {
-	if g_fv.idx_cwd_len > 0 do fv_index_request(string(g_fv.idx_cwd[:g_fv.idx_cwd_len]))
+	if g_dv.multi != nil { fv_index_request(diff_view_cwd()); changes_refresh(&g_dv); return }
+	if g_fv.idx_cwd_len > 0 do fv_index_request(fv_index_cwd())
 	if g_dv.cwd_len == 0 do return
 	diff_request(diff_view_cwd(), diff_view_tid(), .Uncommitted, urgent = true)
 	if g_dv.filter != .All do diff_view_refresh()
@@ -632,7 +667,7 @@ fv_after_files_changed :: proc() {
 
 @(private = "file")
 fv_uncommitted :: proc() -> ^Diff_Result {
-	if g_dv.cwd_len == 0 do return nil
+	if g_dv.multi != nil || g_dv.cwd_len == 0 do return nil
 	return diff_cache_get(diff_view_cwd(), diff_view_tid(), .Uncommitted)
 }
 
@@ -668,7 +703,7 @@ fv_marks_refresh :: proc() {
 	clear(&g_fv.marks)
 	p := &r.patch
 	for &f in p.files {
-		if diff_file_display_path(&f) != d.rel do continue
+		if diff_file_display_path(&f) != fv_rel(d) do continue
 		for hi in f.first_hunk ..< f.first_hunk + f.hunk_count {
 			h := &p.hunks[hi]
 			for li in h.first_line ..< h.first_line + h.line_count {
@@ -778,7 +813,7 @@ fv_draw_side :: proc(dl: ^Draw_List, th: ^Theme, app: ^App_State, r: Rect, mx, m
 		return fv_index_loading()
 	}
 	hov_tree := !blocked && rect_contains(tr, mx, my)
-	open_rel := v.doc != nil ? v.doc.rel : string(v.want_rel[:v.want_rel_len])
+	open_rel := v.doc != nil ? fv_rel(v.doc) : fv_wanted()
 	old := clip_push(dl, tr)
 	if fv_filtering() {
 		fv_matches_refresh()
@@ -832,7 +867,7 @@ fv_draw_toolbar :: proc(dl: ^Draw_List, th: ^Theme, tb: Rect, mx, my: f32, block
 	v := &g_fv
 	d := v.doc
 	v.save_r, v.open_r, v.path_r, v.tb_find_r, v.tb_quote_r, v.tb_read_r = {}, {}, {}, {}, {}, {}
-	rel := d != nil ? d.rel : string(v.want_rel[:v.want_rel_len])
+	rel := d != nil ? fv_rel(d) : fv_wanted()
 	if len(rel) == 0 && !narrow do return
 	rx := tb.x + tb.w - 10
 	if d != nil {
@@ -1350,7 +1385,7 @@ fv_quote_begin :: proc(fallback_line: i32 = -1) {
 	if !fv_editing(d) do return
 	lo, hi, code, ok := file_quote_selection_lines(d, fallback_line, context.temp_allocator)
 	if !ok do return
-	ws_set(v.quote_rel[:], &v.quote_rel_len, d.rel)
+	changes_own(&v.quote_long, fv_rel(d))
 	v.quote_lo, v.quote_hi = lo, hi
 	if v.quote_code == nil do v.quote_code = make([dynamic]u8, 0, len(code), runtime.heap_allocator())
 	clear(&v.quote_code)
@@ -1364,6 +1399,7 @@ fv_quote_begin :: proc(fallback_line: i32 = -1) {
 fv_quote_cancel :: proc() {
 	v := &g_fv
 	v.quote_open = false
+	changes_own(&v.quote_long,"")
 	field_clear(&v.quote_field)
 	if v.focus == .Quote do v.focus = .Editor
 }
@@ -1371,11 +1407,12 @@ fv_quote_cancel :: proc() {
 fv_quote_commit :: proc(app: ^App_State) {
 	v := &g_fv
 	if !v.quote_open do return
-	rel := string(v.quote_rel[:v.quote_rel_len])
+	rel := v.quote_long
 	code := string(v.quote_code[:])
 	note := field_str(&v.quote_field)
 	_ = fv_send_quote_to_composer(app, rel, v.quote_lo, v.quote_hi, code, note)
 	v.quote_open = false
+	changes_own(&v.quote_long,"")
 	field_clear(&v.quote_field)
 	v.focus = .Editor
 }
@@ -1403,7 +1440,7 @@ fv_draw_quote_bar :: proc(dl: ^Draw_List, th: ^Theme, app: ^App_State, vp: Rect,
 	}
 	defer if fq_glass do glass_surface_end(dl, fq_tok)
 
-	loc, _ := file_quote_format(string(v.quote_rel[:v.quote_rel_len]), v.quote_lo, v.quote_hi, "", context.temp_allocator)
+	loc, _ := file_quote_format(v.quote_long, v.quote_lo, v.quote_hi, "", context.temp_allocator)
 	draw_text_ellipsized(dl, loc, r.x + 12, Rect{r.x, r.y + 6, r.w - 24, 18}, r.w - 24, 11.5, th.text_muted, .Mono)
 
 	bh := f32(26)
@@ -2097,7 +2134,7 @@ fv_event :: proc(app: ^App_State, ev: Event, focused: bool) -> bool {
 	case .Right_Mouse_Down:
 		// A file's row, a picture, or a link in a formatted text: what can be done with the file.
 		g_ctx_file = {}
-		g_ctx_file_diff = {}
+		ctx_file_diff_clear()
 		switch {
 		case in_side && rect_contains(v.tree_r, ev.x, ev.y):
 			if rel := fv_file_at(ev.y); len(rel) > 0 do ctx_file_set(fv_abs_path(rel), "")
@@ -2451,6 +2488,7 @@ diff_view_ibeam_at :: proc(app: ^App_State, x, y: f32) -> bool {
 	if di < 0 || !is_agent_visible(app, di) do return false
 	if g_dv.mode == .Files do return fv_ibeam_at(x, y)
 	if g_df.open && rect_contains(g_df.field_r, x, y) do return true
+	if changes_form_open(&g_dv) && rect_contains(g_dv.multi.bar.input,x,y) do return true
 	if g_dga.mode != .None && rect_contains(g_dga.input_r, x, y) do return true
 	if g_dv.editing && rect_contains(g_dv.edit_in_r, x, y) do return true
 	return false
@@ -2462,4 +2500,17 @@ diff_view_pointer_at :: proc(app: ^App_State, x, y: f32) -> bool {
 	di := diff_agent_idx(app)
 	if di < 0 || !is_agent_visible(app, di) do return false
 	return fr_pointer_at(x, y)
+}
+
+fv_index_cwd :: proc() -> string {
+	return g_fv.index_long != "" ? g_fv.index_long : string(g_fv.idx_cwd[:g_fv.idx_cwd_len])
+}
+
+fv_wanted :: proc() -> string {
+	return g_fv.wanted_long != "" ? g_fv.wanted_long : string(g_fv.want_rel[:g_fv.want_rel_len])
+}
+
+fv_clear_wanted :: proc() {
+	g_fv.want_rel_len = 0
+	changes_own(&g_fv.wanted_long,"")
 }

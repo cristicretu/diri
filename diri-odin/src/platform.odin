@@ -581,6 +581,7 @@ when NATIVE_PLATFORM {
 		diri_atomic_write_file     :: proc(path: cstring, data: [^]u8, len: i32) -> i32 ---
 		diri_atomic_write_file_keep_prev :: proc(path: cstring, data: [^]u8, len: i32) -> i32 --- // store_file.odin
 		diri_file_keep_prev        :: proc(path: cstring) --- // store_file.odin
+		diri_changes_local_dir     :: proc(path: cstring) -> bool ---
 		diri_file_room             :: proc(path: cstring) -> i64 --- // save_keep.odin
 		diri_append_record         :: proc(fd: i32, data: [^]u8, len: i32) -> i32 --- // thread_journal.odin
 		diri_append_torn           :: proc(fd: i32, on: i32) ---

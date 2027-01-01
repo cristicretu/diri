@@ -127,7 +127,7 @@ move_chat_thread :: proc(app: ^App_State, a: ^Agent_Thread) -> ^Store_Thread {
 move_chat_mac_cwd :: proc(app: ^App_State, a: ^Agent_Thread, st: ^Store_Thread) -> string {
 	if len(st.host) == 0 && len(st.cwd) > 0 do return st.cwd
 	if a.group >= 0 && a.group < app.group_count && app.groups[a.group].path_len > 0 {
-		return strings.trim_right(string(app.groups[a.group].path_buf[:app.groups[a.group].path_len]), "/")
+		return strings.trim_right(sidebar_group_path(&app.groups[a.group]), "/")
 	}
 	return st.cwd
 }
@@ -345,7 +345,7 @@ move_start :: proc(app: ^App_State, idx: int, dst: int) -> bool {
 move_local_facts :: proc(app: ^App_State, a: ^Agent_Thread) -> (cwd: string, pid: i32, conv: string) {
 	cwd = row_cwd(a)
 	conv = row_resume_id(a)
-	if len(cwd) == 0 && a.group >= 0 && a.group < app.group_count do cwd = string(app.groups[a.group].path_buf[:app.groups[a.group].path_len])
+	if len(cwd) == 0 && a.group >= 0 && a.group < app.group_count do cwd = sidebar_group_path(&app.groups[a.group])
 	if ts := app_term_for_agent(app, find_agent_idx_by_id(app, agent_id(a))); ts != nil && ts.pid > 0 do pid = ts.pid
 	if len(g_dterm_sock) > 0 && len(row_dterm_id(a)) > 0 {
 		reply := dterm_request(g_dterm_sock, `{"op":"term_list"}`, context.temp_allocator)
@@ -758,7 +758,7 @@ move_to_remote_row :: proc(app: ^App_State, idx: int, host, cwd: string, agent: 
 	move_drop_pane(app, a)
 	old_id := strings.clone(agent_id(a), context.temp_allocator)
 	project := string(a.project_path_buf[:a.project_path_len])
-	if len(project) == 0 && a.group >= 0 && a.group < app.group_count do project = strings.trim_right(string(app.groups[a.group].path_buf[:app.groups[a.group].path_len]), "/")
+	if len(project) == 0 && a.group >= 0 && a.group < app.group_count do project = strings.trim_right(sidebar_group_path(&app.groups[a.group]), "/")
 	sid := remote_new_sid()
 	title := string(a.title_buf[:a.title_len])
 	if len(title) == 0 do title = tui_agent_display_name(agent)
@@ -808,7 +808,7 @@ move_to_local_row :: proc(app: ^App_State, idx: int, cwd: string, agent: Tui_Age
 		td.resume_len = copy(td.resume_buf[:], conv)
 	}
 	if g := a.group; g >= 0 && g < app.group_count && a.project_path_len == 0 {
-		a.project_path_len = copy(a.project_path_buf[:], strings.trim_right(string(app.groups[g].path_buf[:app.groups[g].path_len]), "/"))
+		a.project_path_len = copy(a.project_path_buf[:], strings.trim_right(sidebar_group_path(&app.groups[g]), "/"))
 	}
 	move_row_renamed(app, old_id, new_id)
 	if !g_move_no_spawn do _ = ensure_terminal_spawned(app, idx)

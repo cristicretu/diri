@@ -353,7 +353,7 @@ project_style_header_click :: proc(app: ^App_State, sg: ^Sidebar_Geom, x, y: f32
 		hit := project_style_tile_hit(hr)
 		if !rect_contains(hit, x, y) do continue
 		pg := &app.groups[grp]
-		root := string(pg.path_buf[:pg.path_len])
+		root := sidebar_group_path(pg)
 		if len(root) == 0 do return false
 		if project_style_open_path(app) == root {
 			project_style_close(app)
@@ -368,7 +368,7 @@ project_style_header_click :: proc(app: ^App_State, sg: ^Sidebar_Geom, x, y: f32
 // Folder header tile: hover pill (lit while its popover is open) and the tooltip.
 project_style_draw_trigger :: proc(dl: ^Draw_List, app: ^App_State, grp: int, hr: Rect, mx, my: f32, hov: bool, th: ^Theme) {
 	pg := &app.groups[grp]
-	root := string(pg.path_buf[:pg.path_len])
+	root := sidebar_group_path(pg)
 	if len(root) == 0 do return
 	hit := project_style_tile_hit(hr)
 	open := project_style_open_path(app) == root

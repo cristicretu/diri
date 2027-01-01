@@ -112,7 +112,7 @@ Side_Files :: struct {
 }
 
 side_files_facts :: proc() -> (f: Side_Files) {
-	f.root = g_fv.idx != nil ? g_fv.idx.root : diff_view_cwd()
+	f.root = g_dv.multi == nil && g_fv.idx != nil ? g_fv.idx.root : diff_view_cwd()
 	d := g_fv.doc
 	if d == nil do return
 	f.doc = d
@@ -212,7 +212,7 @@ side_pane_line :: proc(app: ^App_State, ai: int, rel: string, sb: ^strings.Build
 			f := side_files_facts()
 			if f.doc == nil do return
 			d := f.doc
-			fmt.sbprintf(sb, "Files (%s): %s", rel, d.rel)
+			fmt.sbprintf(sb, "Files (%s): %s", rel, fv_rel(d))
 			switch d.kind {
 			case .Image:   strings.write_string(sb, ", an image")
 			case .Bytes:   fmt.sbprintf(sb, ", binary (%d bytes)", d.size)
@@ -231,10 +231,13 @@ side_pane_line :: proc(app: ^App_State, ai: int, rel: string, sb: ^strings.Build
 		}
 		fmt.sbprintf(sb, "Changes (%s)", rel)
 		if g_dv.res == nil {
-			strings.write_string(sb, ": loading")
+			if m := g_dv.multi; m != nil && !m.loading && !m.scanning do fmt.sbprintf(sb, ": %s",changes_message(m))
+			else do strings.write_string(sb, ": loading")
 			return
 		}
-		fmt.sbprintf(sb, ": %s, %d files", side_scope_word(g_dv.scope), len(g_dv.res.patch.files))
+		count := len(g_dv.res.patch.files)
+		if m := g_dv.multi; m != nil do count = len(m.snap.files)
+		fmt.sbprintf(sb, ": %s, %d files", side_scope_word(g_dv.scope), count)
 		if path, lo, hi := side_changes_in_view(); len(path) > 0 {
 			fmt.sbprintf(sb, ", showing %s", path)
 			if lo > 0 {
@@ -301,7 +304,7 @@ side_panes_block :: proc(app: ^App_State, self_ai: int, hint := true, allocator 
 				txt := fd_text_range(f.doc, f.lo, f.hi)
 				body, cut := side_clip(txt, SIDE_SEL_PUSH)
 				fence := strings.contains(body, "```") ? "````" : "```"
-				fmt.sbprintf(&sb, "\n%s%s\n%s\n%s", fence, side_ext(f.doc.rel), strings.trim_right(body, "\n"), fence)
+				fmt.sbprintf(&sb, "\n%s%s\n%s\n%s", fence, side_ext(fv_rel(f.doc)), strings.trim_right(body, "\n"), fence)
 				if cut do fmt.sbprintf(&sb, "\n(first %d of %d bytes)", len(body), len(txt))
 			}
 		}
@@ -481,7 +484,7 @@ side_pane_json :: proc(app: ^App_State, sb: ^strings.Builder, ai: int, rel: stri
 				return
 			}
 			d := f.doc
-			side_kv(sb, "path", d.rel)
+			side_kv(sb, "path", fv_rel(d))
 			switch d.kind {
 			case .Image:   side_kv(sb, "content", "image")
 			case .Bytes:   side_kv(sb, "content", "binary")
@@ -508,7 +511,10 @@ side_pane_json :: proc(app: ^App_State, sb: ^strings.Builder, ai: int, rel: stri
 		}
 		side_kv(sb, "root", diff_view_cwd())
 		if g_dv.res == nil {
-			strings.write_string(sb, `,"loading":true}`)
+			if m := g_dv.multi; m != nil && !m.loading && !m.scanning {
+				side_kv(sb,"status",changes_message(m))
+				strings.write_byte(sb,'}')
+			} else do strings.write_string(sb, `,"loading":true}`)
 			return
 		}
 		side_kv(sb, "scope", side_scope_word(g_dv.scope))
@@ -517,7 +523,8 @@ side_pane_json :: proc(app: ^App_State, sb: ^strings.Builder, ai: int, rel: stri
 			adds += f.additions
 			dels += f.deletions
 		}
-		fmt.sbprintf(sb, `,"files":%d,"additions":%d,"deletions":%d`, len(g_dv.res.patch.files), adds, dels)
+		if m := g_dv.multi; m != nil do fmt.sbprintf(sb,`,"files":%d,"partial":%v`,len(m.snap.files),len(m.snap.issues)>0)
+		else do fmt.sbprintf(sb, `,"files":%d,"additions":%d,"deletions":%d`, len(g_dv.res.patch.files), adds, dels)
 		if path, lo, hi := side_changes_in_view(); len(path) > 0 {
 			side_kv(sb, "showing", path)
 			if lo > 0 do fmt.sbprintf(sb, `,"selected_lines":[%d,%d]`, lo, hi)
