@@ -196,6 +196,7 @@ SETUP_CATALOG := [?]Catalog_Builtin{
 	{id = "vercel",  name = "Vercel",  has_mcp = true,  has_event = true,  event_kind = .Vercel,  oauth = true,  description = "Deployments, logs, projects, and build webhooks"},
 	{id = "notion",  name = "Notion",  has_mcp = true,  has_event = false,                        oauth = true,  description = "Pages, databases, and workspace docs"},
 	{id = "posthog", name = "PostHog", has_mcp = true,  has_event = false,                        oauth = true,  description = "Product analytics, feature flags, and insights"},
+	{id = "peach",   name = "Peach",   has_mcp = true,  has_event = false,                        oauth = true,  description = "iPhone and Android simulators that run and test apps"},
 	{id = "webhook", name = "Webhook", has_mcp = false, has_event = true,  event_kind = .Webhook, oauth = false, description = "Incoming HTTP webhook triggers"},
 	{id = "folder",  name = "Folder",  has_mcp = false, has_event = true,  event_kind = .Folder,  oauth = false, description = "Watch a local folder for file changes"},
 	{id = "git",     name = "Git",     has_mcp = false, has_event = true,  event_kind = .Git,     oauth = false, description = "Watch a git repository for commits and branches"},

@@ -381,7 +381,7 @@ written_remember :: proc(thread, path, tab: string) {
 @(private = "file")
 written_open :: proc(app: ^App_State, chat: int, path: string) {
 	url := written_url(path)
-	if len(url) >= 500 do return // Browser_Tab_State.url_buf
+	if len(url) >= BROWSER_URL_MAX do return
 	thread := strings.clone(agent_id(&app.agents[chat]), context.temp_allocator)
 	// The chat's page from before, if it still shows what was opened there: no second pane.
 	for s in g_written.seen[:g_written.seen_n] {

@@ -371,7 +371,7 @@ mcpx_tool_op :: proc(d: ^Daemon, fd: i32, obj: json.Object) {
 			}
 		} else {
 			sync.mutex_unlock(&s.mu)
-			reply(fd, "Pass a preset (slack, whatsapp, imessage, telegram, obsidian, linear, notion, github, sentry), a url, or a command.", true)
+			reply(fd, "Pass a preset (slack, whatsapp, imessage, telegram, obsidian, linear, notion, github, sentry, vercel, posthog, peach), a url, or a command.", true)
 			return
 		}
 		if len(s.cfg.servers) >= MCPX_SERVERS_MAX {
