@@ -66,7 +66,7 @@ changes_version :: proc(fi: os.File_Info) -> Changes_Version {
 changes_dir_id :: proc(path: string) -> Changes_Id {
 	fi, err := changes_info(path)
 	when ODIN_OS != .Windows {
-		if err == nil && fi.type == .Directory && !diri_changes_local_dir(strings.clone_to_cstring(path,context.temp_allocator)) do return {}
+		if err == nil && fi.type == .Directory && !diri_changes_local_dir(strings.clone_to_cstring(path, context.temp_allocator)) do return {}
 	}
 	if err != nil || fi.type != .Directory || fi.inode == 0 do return {}
 	return {fi.device, fi.inode}
@@ -140,7 +140,7 @@ Changes_Identity :: struct {
 
 changes_identity :: proc(top: string) -> (Changes_Identity, bool) {
 	x := Changes_Identity{top = top, work_id = changes_dir_id(top)}
-	if x.work_id == {} || !path_same(wtc_realpath(top),top) do return {}, false
+	if x.work_id == {} || !path_same(wtc_realpath(top), top) do return {}, false
 	k := strings.last_index_byte(top,'/')
 	if k <= 0 || changes_dir_id(top[:k]) == {} do return {}, false
 	marker := fmt.tprintf("%s/.git", top)
@@ -169,9 +169,9 @@ changes_identity :: proc(top: string) -> (Changes_Identity, bool) {
 	}
 	// Neither a symlinked object store nor an alternates file is part
 	// of the verified metadata boundary.
-	if changes_dir_id(fmt.tprintf("%s/objects",x.common)) == {} do return {},false
+	if changes_dir_id(fmt.tprintf("%s/objects", x.common)) == {} do return {}, false
 	for alt in ([]string{"alternates","http-alternates"}) {
-		if _,e := changes_info(fmt.tprintf("%s/objects/info/%s",x.common,alt)); e != .Not_Exist do return {},false
+		if _, e := changes_info(fmt.tprintf("%s/objects/info/%s", x.common, alt)); e != .Not_Exist do return {}, false
 	}
 	return x, x.common_id != {}
 }

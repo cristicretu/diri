@@ -481,7 +481,8 @@ fl_job_step :: proc(j: ^Fl_Job) {
 		changes_release(s)
 	}
 	if j.project {
-		rel := changes_project_rel(j.base,strings.trim_prefix(j.path,"./"))
+		rel := path_own(strings.trim_prefix(j.path,"./"))
+		if path_abs(rel) do rel = changes_project_rel(j.base,rel)
 		if rel == "" do return
 		if version, ok := changes_file_version(j.base,rel); !ok || version.id == {} do return
 		fl_set(&j.abs,fmt.tprintf("%s/%s",j.base,rel))

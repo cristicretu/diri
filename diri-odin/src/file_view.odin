@@ -171,6 +171,24 @@ g_fx_again: bool // asked for again while a load runs
 @(private = "file") g_fd_rel:      string
 @(private = "file") g_fd_out:      ^File_Doc
 
+// Do not display another project's index or quote while the new one loads.
+// Dirty documents stay in the document cache under their absolute paths.
+fv_parent_target :: proc(cwd: string) {
+	if fv_index_cwd() != cwd {
+		fv_clear_wanted()
+		fv_quote_cancel()
+	}
+	if x := g_fv.idx; x != nil && x.cwd != cwd {
+		clear(&g_fv.rows)
+		g_fv.idx, g_fv.match_idx, g_fv.rows_dirty = nil, nil, true
+		g_fv.tree_scroll, g_fv.tree_cur = {}, 0
+		files_index_free(x)
+	}
+	if d := g_fv.doc; d != nil && !strings.has_prefix(d.path,fmt.tprintf("%s/",cwd)) {
+		g_fv.doc, g_fv.find_open = nil,false
+	}
+}
+
 // One cached document may be opened from both a parent and a checkout.
 fv_rel :: proc(d: ^File_Doc) -> string {
 	root := fv_root()

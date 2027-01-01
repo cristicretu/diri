@@ -1288,7 +1288,7 @@ add_or_select_project_folder :: proc(app: ^App_State, path: string, opt_name: st
 	// If this folder already exists as a project, select it immediately!
 	for gi in 0 ..< app.group_count {
 		gp := (app.groups[gi].path_len > 0) ? strings.trim_right(sidebar_group_path(&app.groups[gi]), "/") : ""
-		if len(gp) > 0 && gp == clean {
+		if len(gp) > 0 && path_same(gp, clean) {
 			app.new_chat_group = gi
 			return gi
 		}
@@ -9781,11 +9781,18 @@ bg_ws_inspect_work :: proc "c" (_: rawptr) {
 	defer free_all(context.temp_allocator)
 	cwd := g_bg_ws_cwd
 	tmp: Workspace_Inspect_State
-	workspace_inspect_session_bg(cwd, string(g_bg_ws_pr_buf[:g_bg_ws_pr_len]), string(g_bg_ws_tid_buf[:g_bg_ws_tid_len]), &tmp)
-	if g_bg_ws_project && !tmp.is_git_repo {
-		hint := changes_discover(cwd,true)
+	if g_bg_ws_project {
+		hint := changes_discover(cwd, true)
 		tmp.changes = hint.kind
 		changes_release(hint)
+	}
+	if tmp.changes == .Unknown || tmp.changes == .Single {
+		workspace_inspect_session_bg(cwd, string(g_bg_ws_pr_buf[:g_bg_ws_pr_len]), string(g_bg_ws_tid_buf[:g_bg_ws_tid_len]), &tmp)
+	} else {
+		// The parent has no branch, PR or diff of its own.
+		kind := tmp.changes
+		workspace_inspect_cwd_bg(cwd, &tmp, skip_git = true)
+		tmp.changes = kind
 	}
 	g_bg_ws_result = tmp
 }

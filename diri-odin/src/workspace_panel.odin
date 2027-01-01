@@ -683,7 +683,7 @@ ws_set :: proc(buf: []u8, n: ^int, v: string) {
 
 // Runs OFF the main thread. Every value comes from the
 // thread's own working directory (its worktree when it has one).
-workspace_inspect_cwd_bg :: proc(cwd: string, out: ^Workspace_Inspect_State) {
+workspace_inspect_cwd_bg :: proc(cwd: string, out: ^Workspace_Inspect_State, skip_git := false) {
 	out^ = {}
 	clean := strings.trim_right(strings.trim_space(cwd), "/")
 	if len(clean) <= len(out.cwd_buf) do ws_set(out.cwd_buf[:], &out.cwd_len, clean)
@@ -693,6 +693,7 @@ workspace_inspect_cwd_bg :: proc(cwd: string, out: ^Workspace_Inspect_State) {
 	if len(clean) == 0 || !os.exists(clean) do return
 	common_dir := ""
 	defer claude_memory_inspect_bg(clean, common_dir, out)
+	if skip_git do return
 
 	git := workspace_find_bin("git")
 	if len(git) == 0 do return

@@ -1404,6 +1404,7 @@ diff_view_set_mode :: proc(app: ^App_State, mode: Diff_Mode) {
 	v.mode = mode
 	if v.multi != nil { changes_cancel_form(v.multi); v.multi.layout_rev += 1 }
 	if mode == .Files && diff_view_cwd() != "" {
+		if v.multi != nil do fv_parent_target(v.multi.cwd)
 		fv_index_request(diff_view_cwd()) // status may have moved on since it was last shown
 		if g_fv.doc == nil do g_fv.focus = .Tree
 	}
@@ -1476,7 +1477,9 @@ dv_draw_files :: proc(dl: ^Draw_List, th: ^Theme, app: ^App_State, pane: Rect, m
 	v := &g_dv
 	fv := &g_fv
 	nchanges := 0
-	if r := diff_cache_get(diff_view_cwd(), diff_view_tid(), .Uncommitted); r != nil do nchanges = len(r.patch.files)
+	if m := v.multi; m != nil {
+		if m.snap != nil do nchanges = len(m.snap.files)
+	} else if r := diff_cache_get(diff_view_cwd(), diff_view_tid(), .Uncommitted); r != nil do nchanges = len(r.patch.files)
 	if g_fv.idx == nil && !fv_index_loading() && diff_view_cwd() != "" do fv_index_request(diff_view_cwd())
 	side_w, fits := dv_side_w(v, pane.w)
 	no_file := fv.doc == nil && fv.want_rel_len == 0
@@ -1612,6 +1615,7 @@ diff_view_draw :: proc(dl: ^Draw_List, th: ^Theme, app: ^App_State, pane: Rect, 
 				continue
 			}
 			if m := v.multi; m != nil {
+				if m.snap == nil || int(n.entry) >= len(m.snap.files) do continue
 				f := &m.snap.files[n.entry]
 				name := row.name
 				if f.old != "" do name = fmt.tprintf("%s ← %s", name, f.old)

@@ -13,7 +13,7 @@ changes_take :: proc(rest: ^string, delim: u8 = 0) -> string {
 		return ""
 	}
 	part := rest^[:n]
-	rest^ = rest^[n+1:]
+	rest^ = rest^[n + 1:]
 	return part
 }
 
@@ -220,7 +220,7 @@ changes_scan_root :: proc(s: ^Changes_Snapshot, parent, name: string, deadline: 
 	r.id.git_dir = strings.clone(r.id.git_dir, a)
 	r.id.common = strings.clone(r.id.common, a)
 	r.base, r.prefix = strings.clone(r.base, a), strings.clone(name, a)
-	slice.sort_by_cmp(files[:], proc(a,b: Changes_File) -> slice.Ordering {return slice.Ordering(ftree_path_cmp(a.rel,b.rel))})
+	slice.sort_by_cmp(files[:], proc(a, b: Changes_File) -> slice.Ordering {return slice.Ordering(ftree_path_cmp(a.rel, b.rel))})
 	reason = .Output_Limit
 	total := s.bytes
 	for f in files do total += len(name)+1+len(f.rel)+(f.old == "" ? 0 : len(name)+1+len(f.old))

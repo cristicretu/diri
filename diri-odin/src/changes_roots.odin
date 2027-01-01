@@ -184,7 +184,7 @@ changes_discover :: proc(cwd: string, hint := false) -> ^Changes_Snapshot {
 	}
 	names := make([dynamic]string, context.temp_allocator)
 	if len(entries) > 256 do changes_issue(s, "", .Entry_Limit)
-	for entry in entries[:min(len(entries),256)] {
+	for entry in entries[:min(len(entries), 256)] {
 		name := entry.name
 		if changes_skip_dir(name) || entry.type != .Directory do continue
 		top := fmt.tprintf("%s/%s", parent, name)
@@ -198,7 +198,7 @@ changes_discover :: proc(cwd: string, hint := false) -> ^Changes_Snapshot {
 		if _, e := changes_info(fmt.tprintf("%s/.git", top)); e == .Not_Exist do continue
 		append(&names, name)
 	}
-	slice.sort_by_cmp(names[:], proc(a, b: string) -> slice.Ordering {return slice.Ordering(ftree_name_cmp(a,b))})
+	slice.sort_by_cmp(names[:], proc(a, b: string) -> slice.Ordering {return slice.Ordering(ftree_name_cmp(a, b))})
 	if len(names) > 16 do changes_issue(s, "", .Repo_Limit)
 	if len(names) == 0 {
 		if len(s.issues) == 0 do s.kind = .Empty
@@ -206,7 +206,7 @@ changes_discover :: proc(cwd: string, hint := false) -> ^Changes_Snapshot {
 	}
 	s.kind = .Parent
 	if hint do return s
-	for name in names[:min(16,len(names))] {
+	for name in names[:min(16, len(names))] {
 		if dterm_now_ms() >= end {
 			changes_issue(s, name, .Timeout)
 			break

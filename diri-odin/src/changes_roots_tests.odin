@@ -19,7 +19,7 @@ test_changes_paths :: proc(t: ^testing.T) {
 	testing.expect_value(t, strings.to_string(sb), `"C:\\dev\\work"`)
 	for i in 0 ..< 550 do strings.write_string(&sb, "/x")
 	long := fmt.tprintf("/project%s", strings.to_string(sb)[len(`"C:\\dev\\work"`):])
-	testing.expect_value(t, changes_project_rel(long,fmt.tprintf("%s/api/x",long)), "api/x")
+	testing.expect_value(t, changes_project_rel(long, fmt.tprintf("%s/api/x", long)), "api/x")
 	when ODIN_OS == .Windows {
 		testing.expect_value(t, changes_project_rel("C:/dev/work", `c:\dev\WORK\web\x`),"web/x")
 		testing.expect(t, !changes_local("//server/share") && !changes_local("C:/") && !changes_local("//?/C:/work"))
@@ -34,14 +34,14 @@ test_changes_records :: proc(t: ^testing.T) {
 	raw :: "# branch.oid (initial)\x00# branch.head main\x002 R. N... 1 1 1 a b R100 new x\x00old x\x00? sub/file\x00"
 	r: Changes_Root
 	files := make([dynamic]Changes_File, context.temp_allocator)
-	testing.expect_value(t, changes_records(raw,&r,&files), .None)
-	if !testing.expect_value(t, len(files),2) do return
+	testing.expect_value(t, changes_records(raw, &r, &files), .None)
+	if !testing.expect_value(t, len(files), 2) do return
 	testing.expect(t, r.unborn && r.staged && files[0].old == "old x" && files[1].rel == "sub/file")
 	testing.expect_value(t, changes_merge(files[:],"R100\x00old x\x00new x\x00","0\t0\t\x00old x\x00new x\x00"), .None)
 	for bad in ([]string{raw[:len(raw)-1], "# branch.oid invalid\x00", raw+"? ../outside\x00", raw+"\x00"}) {
 		clear(&files)
 		r = {}
-		testing.expect(t, changes_records(bad,&r,&files) != .None)
+		testing.expect(t, changes_records(bad, &r, &files) != .None)
 	}
 }
 
@@ -52,17 +52,17 @@ changes_fixture :: proc(t: ^testing.T) -> string {
 	root = wtc_realpath(root)
 	when ODIN_OS == .Windows do root = win_path_long(root)
 	for name in ([]string{"web","api","shared"}) {
-		dir := fmt.tprintf("%s/%s",root,name)
-		_ = os.make_directory_all(fmt.tprintf("%s/src",dir))
-		_, _ = cp_git(dir,{"init","-q","-b","main"})
-		_, _ = cp_git(dir,{"config","user.name","Ada"})
-		_, _ = cp_git(dir,{"config","user.email","ada@example.com"})
-		path := fmt.tprintf("%s/src/index.ts",dir)
+		dir := fmt.tprintf("%s/%s", root, name)
+		_ = os.make_directory_all(fmt.tprintf("%s/src", dir))
+		_, _ = cp_git(dir, {"init","-q","-b","main"})
+		_, _ = cp_git(dir, {"config","user.name","Ada"})
+		_, _ = cp_git(dir, {"config","user.email","ada@example.com"})
+		path := fmt.tprintf("%s/src/index.ts", dir)
 		_ = os.write_entire_file(path, "export const version = 1\n")
-		_, _ = cp_git(dir,{"add","src/index.ts"})
-		_, ok := cp_git(dir,{"commit","-qm","initial"})
-		testing.expect(t,ok)
-		if name != "shared" do _ = os.write_entire_file(path,fmt.tprintf("export const version = '%s'\n",name))
+		_, _ = cp_git(dir, {"add","src/index.ts"})
+		_, ok := cp_git(dir, {"commit","-qm","initial"})
+		testing.expect(t, ok)
+		if name != "shared" do _ = os.write_entire_file(path, fmt.tprintf("export const version = '%s'\n", name))
 	}
 	return root
 }
@@ -76,16 +76,16 @@ test_changes_classify :: proc(t: ^testing.T) {
 	s := changes_discover(root, true)
 	defer changes_release(s)
 	testing.expect(t, s.kind == .Parent && len(s.roots) == 0)
-	one := changes_discover(fmt.tprintf("%s/api/src",root))
+	one := changes_discover(fmt.tprintf("%s/api/src", root))
 	defer changes_release(one)
-	testing.expect_value(t,one.kind,.Single)
-	_ = os.make_directory_all(fmt.tprintf("%s/bad",root))
-	_ = os.write_entire_file(fmt.tprintf("%s/bad/.git",root), "gitdir: ../api/.git\n")
-	_, ok := cp_git(fmt.tprintf("%s/web",root),{"worktree","add","--detach","../linked"})
-	testing.expect(t,ok)
+	testing.expect_value(t, one.kind, .Single)
+	_ = os.make_directory_all(fmt.tprintf("%s/bad", root))
+	_ = os.write_entire_file(fmt.tprintf("%s/bad/.git", root), "gitdir: ../api/.git\n")
+	_, ok := cp_git(fmt.tprintf("%s/web", root), {"worktree","add","--detach","../linked"})
+	testing.expect(t, ok)
 	all := changes_discover(root)
 	defer changes_release(all)
-	testing.expectf(t,len(all.roots)==4 && len(all.issues)==1, "roots %d, issues %v",len(all.roots),all.issues[:])
+	testing.expectf(t, len(all.roots) == 4 && len(all.issues) == 1, "roots %d, issues %v", len(all.roots), all.issues[:])
 }
 
 @(test)
@@ -93,57 +93,57 @@ test_changes_read_only :: proc(t: ^testing.T) {
 	defer free_all(context.temp_allocator)
 	root := changes_fixture(t)
 	defer wl_remove_tree(root)
-	api := fmt.tprintf("%s/api",root)
-	_ = os.write_entire_file(fmt.tprintf("%s/-[x]",api),"untracked\n")
-	_ = os.write_entire_file(fmt.tprintf("%s/.git/info/exclude",api),"ignored\n")
-	_ = os.write_entire_file(fmt.tprintf("%s/ignored",api),"hidden")
-	idx := fmt.tprintf("%s/.git/index",api)
+	api := fmt.tprintf("%s/api", root)
+	_ = os.write_entire_file(fmt.tprintf("%s/-[x]", api),"untracked\n")
+	_ = os.write_entire_file(fmt.tprintf("%s/.git/info/exclude", api),"ignored\n")
+	_ = os.write_entire_file(fmt.tprintf("%s/ignored", api),"hidden")
+	idx := fmt.tprintf("%s/.git/index", api)
 	before, _ := changes_info(idx)
 	s := changes_discover(root)
 	defer changes_release(s)
-	if !testing.expectf(t,len(s.files)==3 && len(s.roots)==3, "kind %v, issues %v, files %d",s.kind,s.issues[:],len(s.files)) do return
+	if !testing.expectf(t, len(s.files) == 3 && len(s.roots) == 3, "kind %v, issues %v, files %d", s.kind, s.issues[:], len(s.files)) do return
 	for &f, i in s.files {
 		v: Changes_Selection
-		res, e := changes_preview(s,i,&v)
-		testing.expectf(t, res != nil && e == .None,"%s: %v",f.project,e)
+		res, e := changes_preview(s, i, &v)
+		testing.expectf(t, res != nil && e == .None,"%s: %v", f.project, e)
 		if res == nil do continue
-		testing.expect_value(t,diff_file_display_path(&res.patch.files[0]),f.project)
+		testing.expect_value(t, diff_file_display_path(&res.patch.files[0]), f.project)
 		diff_result_free(res)
 	}
 	after, _ := changes_info(idx)
-	testing.expect_value(t,changes_version(before),changes_version(after))
-	_, _ = cp_git(api,{"add","src/index.ts"})
-	_ = os.write_entire_file(fmt.tprintf("%s/src/index.ts",api),"export const version = 1\n")
+	testing.expect_value(t, changes_version(before), changes_version(after))
+	_, _ = cp_git(api, {"add","src/index.ts"})
+	_ = os.write_entire_file(fmt.tprintf("%s/src/index.ts", api),"export const version = 1\n")
 	offset := changes_discover(root)
 	defer changes_release(offset)
-	testing.expectf(t,len(offset.files)>0 && offset.files[0].problem == .Offset, "%v %v",offset.files[:],offset.issues[:])
+	testing.expectf(t, len(offset.files) > 0 && offset.files[0].problem == .Offset, "%v %v", offset.files[:], offset.issues[:])
 }
 
 @(test)
 test_changes_comments :: proc(t: ^testing.T) {
 	defer free_all(context.temp_allocator)
-	dir := fmt.tprintf("%s/diri-changes-comments-%d",TEST_TMP,os.get_pid())
+	dir := fmt.tprintf("%s/diri-changes-comments-%d", TEST_TMP, os.get_pid())
 	_ = os.make_directory_all(dir)
 	defer wl_remove_tree(dir)
-	s := Diff_Comment_Store{dir=dir}
+	s := Diff_Comment_Store{dir = dir}
 	defer {diff_comments_clear(&s); delete(s.comments)}
 	kb: [192]u8
-	key := diff_comments_key("t-1559","/work",kb[:])
-	diff_comments_load(&s,key)
-	diff_comments_add(&s,"src/index.ts",DIFF_SIDE_NEW,1,1,"legacy","")
+	key := diff_comments_key("t-1559","/work", kb[:])
+	diff_comments_load(&s, key)
+	diff_comments_add(&s,"src/index.ts", DIFF_SIDE_NEW, 1, 1,"legacy","")
 	s.project = true
-	diff_comments_add(&s,"api/src/index.ts",DIFF_SIDE_NEW,1,1,"server","")
-	diff_comments_add(&s,"web/src/index.ts",DIFF_SIDE_NEW,1,1,"client","")
+	diff_comments_add(&s,"api/src/index.ts", DIFF_SIDE_NEW, 1, 1,"server","")
+	diff_comments_add(&s,"web/src/index.ts", DIFF_SIDE_NEW, 1, 1,"client","")
 	diff_comments_clear(&s)
-	diff_comments_load(&s,key)
+	diff_comments_load(&s, key)
 	text := diff_comments_prompt(&s,"Uncommitted")
-	testing.expect(t,strings.contains(text,"api/src/index.ts:1") && strings.contains(text,"web/src/index.ts:1") && !strings.contains(text,"legacy"),text)
-	diff_comments_remove(&s,1)
-	testing.expect_value(t,diff_comments_unsent(&s),1)
+	testing.expect(t, strings.contains(text,"api/src/index.ts:1") && strings.contains(text,"web/src/index.ts:1") && !strings.contains(text,"legacy"), text)
+	diff_comments_remove(&s, 1)
+	testing.expect_value(t, diff_comments_unsent(&s), 1)
 	diff_comments_mark_sent(&s)
-	testing.expect_value(t,diff_comments_unsent(&s),0)
+	testing.expect_value(t, diff_comments_unsent(&s), 0)
 	s.project = false
-	testing.expect_value(t,diff_comments_unsent(&s),1)
+	testing.expect_value(t, diff_comments_unsent(&s), 1)
 }
 
 @(test)
@@ -151,38 +151,38 @@ test_changes_limits_and_filters :: proc(t: ^testing.T) {
 	defer free_all(context.temp_allocator)
 	root := changes_fixture(t)
 	defer wl_remove_tree(root)
-	api := fmt.tprintf("%s/api",root)
-	_, _ = cp_git(api,{"config","filter.example.clean","false"})
-	_, _ = cp_git(api,{"config","filter.example.required","true"})
-	_ = os.write_entire_file(fmt.tprintf("%s/.gitattributes",api),"*.ts filter=example\n")
-	_ = os.write_entire_file(fmt.tprintf("%s/blob",api),"x\x00y")
-	_ = os.write_entire_file(fmt.tprintf("%s/empty",api),"")
+	api := fmt.tprintf("%s/api", root)
+	_, _ = cp_git(api, {"config","filter.example.clean","false"})
+	_, _ = cp_git(api, {"config","filter.example.required","true"})
+	_ = os.write_entire_file(fmt.tprintf("%s/.gitattributes", api),"*.ts filter=example\n")
+	_ = os.write_entire_file(fmt.tprintf("%s/blob", api),"x\x00y")
+	_ = os.write_entire_file(fmt.tprintf("%s/empty", api),"")
 	s := changes_discover(root)
 	defer changes_release(s)
 	i := changes_find(s,"api/src/index.ts")
-	testing.expectf(t,i >= 0 && s.files[i].problem == .Untrusted,"%v",s.issues[:])
-	testing.expect(t,changes_find(s,"web/src/index.ts") >= 0)
+	testing.expectf(t, i >= 0 && s.files[i].problem == .Untrusted,"%v", s.issues[:])
+	testing.expect(t, changes_find(s,"web/src/index.ts") >= 0)
 	v: Changes_Selection
-	if j := changes_find(s,"api/blob"); testing.expect(t,j>=0) {
-		r,e := changes_preview(s,j,&v)
-		testing.expect(t,r==nil && e==.Binary)
+	if j := changes_find(s,"api/blob"); testing.expect(t, j >= 0) {
+		r, e := changes_preview(s, j, &v)
+		testing.expect(t, r == nil && e == .Binary)
 		diff_result_free(r)
 	}
-	if j := changes_find(s,"api/empty"); testing.expect(t,j>=0) {
-		r,e := changes_preview(s,j,&v)
-		testing.expect(t,r!=nil && e==.None)
+	if j := changes_find(s,"api/empty"); testing.expect(t, j >= 0) {
+		r, e := changes_preview(s, j, &v)
+		testing.expect(t, r != nil && e == .None)
 		diff_result_free(r)
 	}
-	g := Changes_Git{cwd=api,deadline=dterm_now_ms()-1}
-	_ = changes_git(&g,{"version"})
-	testing.expect_value(t,g.err,.Timeout)
-	g = {cwd=api,deadline=dterm_now_ms()+2000}
-	_ = changes_git(&g,{"version"},3)
-	testing.expect_value(t,g.err,.Output_Limit)
-	for n in 0 ..< 258 do _ = os.write_entire_file(fmt.tprintf("%s/item-%d",root,n),"")
-	bounded := changes_discover(root,true)
+	g := Changes_Git{cwd = api, deadline = dterm_now_ms()-1}
+	_ = changes_git(&g, {"version"})
+	testing.expect_value(t, g.err, .Timeout)
+	g = {cwd = api, deadline = dterm_now_ms()+2000}
+	_ = changes_git(&g, {"version"}, 3)
+	testing.expect_value(t, g.err, .Output_Limit)
+	for n in 0 ..< 258 do _ = os.write_entire_file(fmt.tprintf("%s/item-%d", root, n),"")
+	bounded := changes_discover(root, true)
 	defer changes_release(bounded)
-	testing.expect(t,len(bounded.issues)>0 && bounded.issues[0].reason==.Entry_Limit)
+	testing.expect(t, len(bounded.issues) > 0 && bounded.issues[0].reason == .Entry_Limit)
 }
 
 @(test)
@@ -193,13 +193,13 @@ test_changes_long_project :: proc(t: ^testing.T) {
 	b := strings.builder_make(context.temp_allocator)
 	for i in 0 ..< 160 do strings.write_string(&b,"/project")
 	p := strings.to_string(b)
-	a,b2 := fmt.tprintf("%s/api",p),fmt.tprintf("%s/web",p)
-	ga := add_or_select_project_folder(app,a,"api")
-	gb := add_or_select_project_folder(app,b2,"web")
+	a, b2 := fmt.tprintf("%s/api", p), fmt.tprintf("%s/web", p)
+	ga := add_or_select_project_folder(app, a,"api")
+	gb := add_or_select_project_folder(app, b2,"web")
 	defer for &g in app.groups[:app.group_count] do changes_own(&g.long_path,"")
-	testing.expect(t,ga != gb && add_or_select_project_folder(app,a,"api")==ga)
-	testing.expect_value(t,sidebar_group_path(&app.groups[ga]),a)
-	testing.expect_value(t,sidebar_group_path(&app.groups[gb]),b2)
+	testing.expect(t, ga != gb && add_or_select_project_folder(app, a,"api") == ga)
+	testing.expect_value(t, sidebar_group_path(&app.groups[ga]), a)
+	testing.expect_value(t, sidebar_group_path(&app.groups[gb]), b2)
 }
 
 @(test)
@@ -207,14 +207,14 @@ test_changes_symlinks :: proc(t: ^testing.T) {
 	defer free_all(context.temp_allocator)
 	root := changes_fixture(t)
 	defer wl_remove_tree(root)
-	other := fmt.tprintf("%s/web",root)
-	link := fmt.tprintf("%s/api/link",root)
-	if os.symlink(other,link) != nil do return
+	other := fmt.tprintf("%s/web", root)
+	link := fmt.tprintf("%s/api/link", root)
+	if os.symlink(other, link) != nil do return
 	defer os.remove(link)
-	_, ok := changes_file_version(fmt.tprintf("%s/api",root),"link/src/index.ts")
-	testing.expect(t,!ok)
-	_, ok = changes_file_version(fmt.tprintf("%s/api",root),"link")
-	testing.expect(t,!ok)
+	_, ok := changes_file_version(fmt.tprintf("%s/api", root),"link/src/index.ts")
+	testing.expect(t, !ok)
+	_, ok = changes_file_version(fmt.tprintf("%s/api", root),"link")
+	testing.expect(t, !ok)
 	_, ok = changes_identity(link)
-	testing.expect(t,!ok)
+	testing.expect(t, !ok)
 }
