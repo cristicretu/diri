@@ -10,8 +10,8 @@ import "core:strings"
 // (project_style.odin), with the space's letter in place of the folder. The round ones below are themes and
 // the square ones skins: a space has one or the other, or what the app has.
 //
-// With two Claude accounts or more there are two lines under those: which one the space uses, and what its
-// chats do when that one runs out (space_accounts.odin). A press lists the choices over the rest, the
+// Under those, a line for each agent with two accounts or more: which one the space uses. And one for what
+// its chats do when that one runs out (space_accounts.odin). A press lists the choices over the rest, the
 // nearest one right above the line, which stays where it was pressed.
 
 ID_SPACE_EDIT :: Widget_Id(197)
@@ -27,9 +27,6 @@ ID_SPACE_EDIT :: Widget_Id(197)
 @(private = "file") SE_LINE_H :: f32(30)
 @(private = "file") SE_LINE0  :: 1000 // items: the lines, then what the open one lists
 @(private = "file") SE_PICK0  :: 2000
-
-@(private = "file")
-Se_Line :: enum u8 {Account, Limit}
 
 @(private = "file")
 Space_Edit :: struct {
@@ -50,7 +47,7 @@ Space_Edit :: struct {
 	drag:   bool,
 	less:   int, // rows of icons left out, in a window too short for all of them
 	list:   bool, // `line` is open
-	line:   Se_Line,
+	line:   int, // an agent's (se_agents), or the last: at the limit
 }
 
 @(private = "file")
@@ -71,47 +68,71 @@ se_h :: proc(app: ^App_State) -> f32 {
 	return se_item(Rect{}, se_count(app) - 1).y + SE_THEME_H + PS_PAD - 3 + se_lines_h()
 }
 
-// ── Its Claude account ──────────────────────────────────────────────────────
+// ── Its accounts ────────────────────────────────────────────────────────────
 
-// Both lines show even while the space has no account of its own: then they say what the app does, dimmed,
-// and only the first can be pressed.
+@(private = "file")
+se_agents :: proc() -> []Agent_Provider {
+	return accounts_agents(&g_accounts_view.store)
+}
+
+// All show even while the space has no account of its own: then they say what the app does, dimmed, and
+// the last can't be pressed.
 @(private = "file")
 se_lines_h :: proc() -> f32 {
-	return len(accounts_choices(&g_accounts_view.store, .Claude)) >= 2 ? SE_LINE_H * 2 + 7 : 0
+	n := len(se_agents())
+	return n > 0 ? SE_LINE_H * f32(n + 1) + 7 : 0
 }
 
 @(private = "file")
 se_lines :: proc() -> int {
-	if se_lines_h() == 0 do return 0
-	return space_account_view(.Claude, g_se.k).space >= 0 ? 2 : 1
+	n := len(se_agents())
+	for p in se_agents() do if space_account_view(p, g_se.k).space >= 0 do return n + 1
+	return n
 }
 
 @(private = "file")
 se_line_rect :: proc(i: int) -> Rect {
 	r := g_se.rect
-	return Rect{r.x + 4, r.y + r.h - 4 - SE_LINE_H * f32(2 - i), r.w - 8, SE_LINE_H}
+	return Rect{r.x + 4, r.y + r.h - 4 - SE_LINE_H * f32(len(se_agents()) + 1 - i), r.w - 8, SE_LINE_H}
+}
+
+// What the space does at a limit. With one agent that can be one account; with more, it is the same for all.
+@(private = "file")
+se_backup :: proc() -> string {
+	agents := se_agents()
+	for p in agents {
+		x := space_account_find(&g_accounts_view.store, p, space_id_str(g_se.k))
+		if x != nil && len(x.backup) > 0 && x.backup_until == 0 do return len(agents) > 1 ? BACKUP_ANY : x.backup // for one limit: it still waits
+	}
+	return ""
 }
 
 @(private = "file")
 Se_Pick :: struct {
-	a:  ^Account, // nil = the first choice: the app's account, or to wait
-	on: bool,
+	a:   ^Account, // nil = the first choice: the app's account, or to wait
+	any: bool,     // any other
+	on:  bool,
 }
 
 // What the open line lists.
 @(private = "file")
 se_picks :: proc() -> []Se_Pick {
-	s := &g_accounts_view.store
-	x := space_account_find(s, .Claude, space_id_str(g_se.k))
-	use := x != nil ? accounts_find(s, x.use) : nil
-	now := x != nil ? accounts_find(s, g_se.line == .Account ? x.use : x.backup) : nil
-	if g_se.line == .Limit && x != nil && x.backup_until > 0 do now = nil // for one limit: it still waits
+	s, agents := &g_accounts_view.store, se_agents()
 	out := make([dynamic]Se_Pick, 0, 8, context.temp_allocator)
-	append(&out, Se_Pick{on = now == nil})
-	for a in accounts_choices(s, .Claude) {
-		if g_se.line == .Limit && accounts_same_login(a, use) do continue
-		append(&out, Se_Pick{a = a, on = accounts_same_login(a, now)})
+	if len(agents) == 0 do return nil
+	limit := g_se.line >= len(agents)
+	p := agents[limit ? 0 : g_se.line]
+	x := space_account_find(s, p, space_id_str(g_se.k))
+	use := x != nil ? accounts_find(s, x.use) : nil
+	if !limit {
+		append(&out, Se_Pick{on = use == nil})
+		for a in accounts_choices(s, p) do append(&out, Se_Pick{a = a, on = accounts_same_login(a, use)})
+		return out[:]
 	}
+	now := se_backup()
+	append(&out, Se_Pick{on = len(now) == 0})
+	if len(agents) > 1 || now == BACKUP_ANY do append(&out, Se_Pick{any = true, on = now == BACKUP_ANY})
+	if len(agents) == 1 do for a in accounts_choices(s, p) do if !accounts_same_login(a, use) do append(&out, Se_Pick{a = a, on = accounts_same_login(a, accounts_find(s, now))})
 	return out[:]
 }
 
@@ -128,18 +149,17 @@ se_pick_take :: proc(i: int) {
 	s := &g_accounts_view.store
 	picks := se_picks()
 	g_se.list = false
-	if g_se.keys do g_se.hot = SE_LINE0 + int(g_se.line)
+	if g_se.keys do g_se.hot = SE_LINE0 + g_se.line
 	else do g_se.hot = -1
 	if i < 0 || i >= len(picks) do return
-	space, to := space_id_str(g_se.k), picks[i].a != nil ? picks[i].a.id : ""
-	x := space_account_find(s, .Claude, space)
-	if g_se.line == .Limit {
-		if x != nil do accounts_client_space_set(&g_app.client, space, .Claude, strings.clone(x.use, context.temp_allocator), to)
+	space, to, agents := space_id_str(g_se.k), picks[i].a != nil ? picks[i].a.id : picks[i].any ? BACKUP_ANY : "", se_agents()
+	if g_se.line >= len(agents) {
+		for p in agents do if x := space_account_find(s, p, space); x != nil {
+			accounts_client_space_set(&g_app.client, space, p, strings.clone(x.use, context.temp_allocator), to)
+		}
 		return
 	}
-	backup, until := "", i64(0)
-	if x != nil do backup, until = strings.clone(x.backup, context.temp_allocator), x.backup_until
-	accounts_client_space_set(&g_app.client, space, .Claude, to, until > 0 ? "" : backup)
+	accounts_client_space_set(&g_app.client, space, agents[g_se.line], to, strings.clone(se_backup(), context.temp_allocator))
 }
 
 @(private = "file")
@@ -283,7 +303,7 @@ se_take :: proc(item: int) {
 		se_pick_take(item - SE_PICK0)
 		return
 	case item >= SE_LINE0:
-		line := Se_Line(item - SE_LINE0)
+		line := item - SE_LINE0
 		g_se.list = !g_se.list || g_se.line != line
 		g_se.line = line
 		if g_se.list && g_se.keys do for p, i in se_picks() do if p.on do g_se.hot = SE_PICK0 + i
@@ -549,20 +569,25 @@ se_lines_draw :: proc(dl: ^Draw_List, app: ^App_State, th: ^Theme) {
 		if hot && !skin_draw_hover_row(dl, r, 7, th) do draw_rect(dl, r, th.hover_fill, 7)
 	}
 	rule(dl, se_line_rect(0).y - 4, th)
-	x := space_account_find(st, .Claude, space_id_str(s.k))
-	for i in 0 ..< 2 {
+	agents, backup := se_agents(), se_backup()
+	for i in 0 ..= len(agents) {
 		r, hot := se_line_rect(i), s.hot == SE_LINE0 + i && i < se_lines()
-		open := s.list && int(s.line) == i
+		open := s.list && s.line == i
 		row(dl, r, hot || open, th)
-		label, value := words[.Account], ""
-		if a := space_account_view(.Claude, s.k).own; a != nil do value = account_short_name(st, a)
-		if Se_Line(i) == .Limit {
-			label, value = words[.At_Limit], words[x == nil && st.rotate ? .Next_Account : .Wait]
-			if x != nil do if b := accounts_find(st, x.backup); b != nil && x.backup_until == 0 do value = fmt.tprintf(words[.Continue_On], account_short_name(st, b))
+		label, value, limit := words[.At_Limit], words[.Wait], i == len(agents)
+		own := hot || open
+		if limit {
+			own ||= se_lines() > i
+			if se_lines() <= i && st.rotate do value = words[.Next_Account]
+			else if b := accounts_find(st, backup); b != nil do value = fmt.tprintf(words[.Continue_On], account_short_name(st, b))
+			else if backup == BACKUP_ANY do value = words[.Continue_Other]
+		} else {
+			c := space_account_view(agents[i], s.k)
+			own ||= c.space >= 0
+			label, value = fmt.tprintf(words[.Account], LOGIN_RULES[agents[i]].name), c.own != nil ? account_short_name(st, c.own) : ""
 		}
-		own := x != nil || hot || open
 		lw := measure_text(label, 12.5, .Regular)
-		draw_text_ellipsized(dl, label, r.x + 9, r, lw + 2, 12.5, own || i == 0 ? th.text_secondary : th.text_muted, .Regular)
+		draw_text_ellipsized(dl, label, r.x + 9, r, lw + 2, 12.5, own || !limit ? th.text_secondary : th.text_muted, .Regular)
 		room := r.w - 18 - lw - 12 - 14
 		vw := min(measure_text(value, 12.5, .Regular) + 1, room)
 		draw_text_ellipsized(dl, value, r.x + r.w - 9 - 14 - vw, r, vw, 12.5, own ? th.text : th.text_muted, .Regular)
@@ -573,8 +598,9 @@ se_lines_draw :: proc(dl: ^Draw_List, app: ^App_State, th: ^Theme) {
 	for p, i in picks {
 		r := se_pick_rect(i, len(picks))
 		row(dl, r, s.hot == SE_PICK0 + i, th)
-		label := s.line == .Account ? words[.App_Theme] : words[.Wait]
-		if p.a != nil do label = s.line == .Account ? p.a.name : fmt.tprintf(words[.Continue_On], account_short_name(st, p.a))
+		limit := s.line >= len(agents)
+		label := limit ? words[p.any ? .Continue_Other : .Wait] : words[.App_Theme]
+		if p.a != nil do label = limit ? fmt.tprintf(words[.Continue_On], account_short_name(st, p.a)) : p.a.name
 		if p.on do draw_ui_icon(dl, .Check, r.x + 15, r.y + r.h * 0.5, 11.5, th.text)
 		draw_text_ellipsized(dl, label, r.x + 28, r, r.w - 36, 12.5, th.text, .Regular)
 	}

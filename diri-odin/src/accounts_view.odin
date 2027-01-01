@@ -154,17 +154,10 @@ atr :: proc(loc: Locale, id: Acc_Str) -> string {
 	return ACC_STRINGS[loc][id]
 }
 
-// Live plan windows of the login in use, from the limits the app already reads (limits.odin).
+// Live plan windows of a login, from the limits the app already reads (limits.odin).
 @(private = "file")
 acc_live_windows :: proc(a: ^Account, now: i64) -> string {
-	pl: ^Provider_Limits
-	#partial switch a.provider {
-	case .Claude: pl = limits_claude(a.id)
-	case .Codex:  pl = &g_limits.codex
-	case .Gemini: pl = &g_limits.gemini
-	case .Grok:   pl = &g_limits.grok
-	case:         return ""
-	}
+	pl := limits_of(a.provider, a.id)
 	if pl == nil do return ""
 	parts := make([dynamic]string, 0, 3, context.temp_allocator)
 	for i in 0 ..< pl.count {
@@ -185,7 +178,7 @@ accounts_row_status :: proc(loc: Locale, s: ^Accounts_Store, a: ^Account, active
 		append(&parts, fmt.tprintf(atr(loc, .Limited_Until), limit_format_time(buf, a.limited_until, now)))
 	} else {
 		if active do append(&parts, atr(loc, .In_Use))
-		if active || a.provider == .Claude do if w := acc_live_windows(a, now); len(w) > 0 do append(&parts, w)
+		if w := acc_live_windows(a, now); len(w) > 0 do append(&parts, w)
 	}
 	if of := spaces_of_account(s, a.id); len(of) > 0 do append(&parts, fmt.tprintf(atr(loc, .On_Hosts), of))
 	if hosts := accounts_hosts_for_account(s, a.id); len(hosts) > 0 {

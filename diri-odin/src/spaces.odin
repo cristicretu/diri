@@ -158,21 +158,22 @@ Spaces_Str :: enum u8 {
 	Right,
 	Unread, // what a swipe on a chat does; room for a word
 	Read,
-	Account, // Edit space: which Claude account, and what its chats do when that one runs out
+	Account, // Edit space: which account of an agent's, and what its chats do when that one runs out
 	At_Limit,
 	Wait,
 	Continue_On,
+	Continue_Other, // with more than one agent to choose for
 	Next_Account, // what the app does then (Settings, Accounts)
 	Borrowing, // the space's tooltip: the other account, until when
 }
 
 @(rodata)
 SPACES_STRINGS := [Locale][Spaces_Str]string{
-	.EN = {.First = "Personal", .Move_New = "Move to new space", .Move_To = "Move to %s", .Move_It = "Move %s to %s", .New = "New space: %s", .New_Word = "New space", .Go = "Go to %s", .Edit = "Edit space", .Name = "Name", .App_Theme = "Same as the app", .Merge = "Merge into %s", .Left = "Move left", .Right = "Move right", .Unread = "Unread", .Read = "Read", .Account = "Claude account", .At_Limit = "At the limit", .Wait = "Wait for the reset", .Continue_On = "Continue on %s", .Next_Account = "Next account", .Borrowing = "On %s until %s"},
-	.ES = {.First = "Personal", .Move_New = "Mover a un espacio nuevo", .Move_To = "Mover a %s", .Move_It = "Mover %s a %s", .New = "Espacio nuevo: %s", .New_Word = "Espacio nuevo", .Go = "Ir a %s", .Edit = "Editar espacio", .Name = "Nombre", .App_Theme = "Igual que la app", .Merge = "Unir a %s", .Left = "Mover a la izquierda", .Right = "Mover a la derecha", .Unread = "No leído", .Read = "Leído", .Account = "Cuenta de Claude", .At_Limit = "Al llegar al límite", .Wait = "Esperar", .Continue_On = "Seguir en %s", .Next_Account = "Siguiente cuenta", .Borrowing = "En %s hasta las %s"},
-	.ZH = {.First = "个人", .Move_New = "移到新空间", .Move_To = "移到 %s", .Move_It = "将 %s 移到 %s", .New = "新空间：%s", .New_Word = "新空间", .Go = "前往 %s", .Edit = "编辑空间", .Name = "名称", .App_Theme = "与应用相同", .Merge = "合并到 %s", .Left = "左移", .Right = "右移", .Unread = "未读", .Read = "已读", .Account = "Claude 账户", .At_Limit = "达到上限时", .Wait = "等待重置", .Continue_On = "在 %s 上继续", .Next_Account = "下一个账户", .Borrowing = "使用 %s，直到 %s"},
-	.JA = {.First = "個人", .Move_New = "新しいスペースに移動", .Move_To = "%s に移動", .Move_It = "%s を %s に移動", .New = "新しいスペース：%s", .New_Word = "新しいスペース", .Go = "%s を開く", .Edit = "スペースを編集", .Name = "名前", .App_Theme = "アプリと同じ", .Merge = "%s に統合", .Left = "左へ移動", .Right = "右へ移動", .Unread = "未読", .Read = "既読", .Account = "Claude アカウント", .At_Limit = "上限に達したら", .Wait = "リセットを待つ", .Continue_On = "%s で続行", .Next_Account = "次のアカウント", .Borrowing = "%s を使用中（%s まで）"},
-	.KO = {.First = "개인", .Move_New = "새 공간으로 이동", .Move_To = "%s(으)로 이동", .Move_It = "%s을(를) %s(으)로 이동", .New = "새 공간: %s", .New_Word = "새 공간", .Go = "%s 열기", .Edit = "공간 편집", .Name = "이름", .App_Theme = "앱과 동일", .Merge = "%s에 합치기", .Left = "왼쪽으로 이동", .Right = "오른쪽으로 이동", .Unread = "안 읽음", .Read = "읽음", .Account = "Claude 계정", .At_Limit = "한도 도달 시", .Wait = "재설정까지 대기", .Continue_On = "%s에서 계속", .Next_Account = "다음 계정", .Borrowing = "%s 사용 중 (%s까지)"},
+	.EN = {.First = "Personal", .Move_New = "Move to new space", .Move_To = "Move to %s", .Move_It = "Move %s to %s", .New = "New space: %s", .New_Word = "New space", .Go = "Go to %s", .Edit = "Edit space", .Name = "Name", .App_Theme = "Same as the app", .Merge = "Merge into %s", .Left = "Move left", .Right = "Move right", .Unread = "Unread", .Read = "Read", .Account = "%s account", .At_Limit = "At the limit", .Wait = "Wait for the reset", .Continue_On = "Continue on %s", .Continue_Other = "Continue on another", .Next_Account = "Next account", .Borrowing = "On %s until %s"},
+	.ES = {.First = "Personal", .Move_New = "Mover a un espacio nuevo", .Move_To = "Mover a %s", .Move_It = "Mover %s a %s", .New = "Espacio nuevo: %s", .New_Word = "Espacio nuevo", .Go = "Ir a %s", .Edit = "Editar espacio", .Name = "Nombre", .App_Theme = "Igual que la app", .Merge = "Unir a %s", .Left = "Mover a la izquierda", .Right = "Mover a la derecha", .Unread = "No leído", .Read = "Leído", .Account = "Cuenta de %s", .At_Limit = "Al llegar al límite", .Wait = "Esperar", .Continue_On = "Seguir en %s", .Continue_Other = "Seguir en otra", .Next_Account = "Siguiente cuenta", .Borrowing = "En %s hasta las %s"},
+	.ZH = {.First = "个人", .Move_New = "移到新空间", .Move_To = "移到 %s", .Move_It = "将 %s 移到 %s", .New = "新空间：%s", .New_Word = "新空间", .Go = "前往 %s", .Edit = "编辑空间", .Name = "名称", .App_Theme = "与应用相同", .Merge = "合并到 %s", .Left = "左移", .Right = "右移", .Unread = "未读", .Read = "已读", .Account = "%s 账户", .At_Limit = "达到上限时", .Wait = "等待重置", .Continue_On = "在 %s 上继续", .Continue_Other = "在其他账户上继续", .Next_Account = "下一个账户", .Borrowing = "使用 %s，直到 %s"},
+	.JA = {.First = "個人", .Move_New = "新しいスペースに移動", .Move_To = "%s に移動", .Move_It = "%s を %s に移動", .New = "新しいスペース：%s", .New_Word = "新しいスペース", .Go = "%s を開く", .Edit = "スペースを編集", .Name = "名前", .App_Theme = "アプリと同じ", .Merge = "%s に統合", .Left = "左へ移動", .Right = "右へ移動", .Unread = "未読", .Read = "既読", .Account = "%s アカウント", .At_Limit = "上限に達したら", .Wait = "リセットを待つ", .Continue_On = "%s で続行", .Continue_Other = "別のアカウントで続行", .Next_Account = "次のアカウント", .Borrowing = "%s を使用中（%s まで）"},
+	.KO = {.First = "개인", .Move_New = "새 공간으로 이동", .Move_To = "%s(으)로 이동", .Move_It = "%s을(를) %s(으)로 이동", .New = "새 공간: %s", .New_Word = "새 공간", .Go = "%s 열기", .Edit = "공간 편집", .Name = "이름", .App_Theme = "앱과 동일", .Merge = "%s에 합치기", .Left = "왼쪽으로 이동", .Right = "오른쪽으로 이동", .Unread = "안 읽음", .Read = "읽음", .Account = "%s 계정", .At_Limit = "한도 도달 시", .Wait = "재설정까지 대기", .Continue_On = "%s에서 계속", .Continue_Other = "다른 계정에서 계속", .Next_Account = "다음 계정", .Borrowing = "%s 사용 중 (%s까지)"},
 }
 
 spaces_on :: #force_inline proc() -> bool {return g_spaces.n >= 2}
@@ -1284,10 +1285,19 @@ sp_mark :: proc(dl: ^Draw_List, k: int, cx, cy, al: f32, th: ^Theme, size := SPA
 
 @(private = "file")
 sp_borrowing :: proc(k: int, loc: Locale) -> (says: string, from: ^Account) {
-	c := space_account_view(.Claude, k)
-	if c.borrowed_until <= 0 do return
-	buf := make([]u8, 32, context.temp_allocator)
-	return fmt.tprintf(SPACES_STRINGS[loc][.Borrowing], account_short_name(&g_accounts_view.store, c.use), limit_format_time(buf, c.borrowed_until, diri_now_unix())), c.use
+	s := &g_accounts_view.store
+	if len(s.space_assigns) == 0 do return
+	which := len(accounts_agents(s)) > 1
+	for p in Agent_Provider {
+		c := space_account_view(p, k)
+		if c.borrowed_until <= 0 do continue
+		buf := make([]u8, 32, context.temp_allocator)
+		one := fmt.tprintf(SPACES_STRINGS[loc][.Borrowing], account_short_name(s, c.use), limit_format_time(buf, c.borrowed_until, diri_now_unix()))
+		if which do one = fmt.tprintf("%s: %s", LOGIN_RULES[p].name, one)
+		says = len(says) > 0 ? fmt.tprintf("%s, %s", says, one) : one
+		if from == nil do from = c.use
+	}
+	return
 }
 
 spaces_draw :: proc(dl: ^Draw_List, sg: ^Sidebar_Geom, app: ^App_State, th: ^Theme, mx, my: f32, blocked: bool) {

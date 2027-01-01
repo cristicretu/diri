@@ -48,8 +48,7 @@ test_space_account_two_at_once :: proc(t: ^testing.T) {
 	testing.expect_value(t, accounts_apply_argv(&s, .Claude, &argv, "bbbbbbbb"), "claude-2")
 	testing.expect(t, strings.has_suffix(string(argv[1]), "/logins/claude/claude-2"), string(argv[1]))
 	testing.expect_value(t, s.active[.Claude], "claude-default")
-	// Only Claude can: the others share one login file.
-	testing.expect(t, !accounts_space_set(&s, "bbbbbbbb", .Codex, "claude-2", ""))
+	testing.expect(t, !accounts_space_set(&s, "bbbbbbbb", .Codex, "claude-2", "")) // another agent's
 	testing.expect(t, !accounts_space_set(&s, "bbbbbbbb", .Claude, "gone", ""))
 	testing.expect(t, !accounts_for_space(&s, .Codex, "bbbbbbbb", now).set)
 }
@@ -275,10 +274,10 @@ test_space_account_limits_apart :: proc(t: ^testing.T) {
 	}
 	testing.expect(t, limits_apply_broadcast("claude", line("0.8"), "claude-2"))
 	testing.expect(t, limits_apply_broadcast("claude", line("0.9"), "claude-3"))
-	a, b := limits_claude("claude-2"), limits_claude("claude-3")
+	a, b := limits_of(.Claude, "claude-2"), limits_of(.Claude, "claude-3")
 	testing.expect(t, a != nil && b != nil && a != b && a.count == 1 && b.count == 1)
 	testing.expect_value(t, g_limits.claude.count, 0)
-	testing.expect(t, limits_claude("claude-9") == nil)
+	testing.expect(t, limits_of(.Claude, "claude-9") == nil)
 }
 
 // Both spaces at once through the daemon, with a stand-in `claude` that answers with the login it was given.

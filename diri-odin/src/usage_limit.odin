@@ -47,6 +47,7 @@ Job_Limit :: struct {
 	known:       bool,
 	account_buf: [LIMIT_NAME_CAP]u8, // the account the turn ran on ("" = the agent's own login)
 	account_len: int,
+	swaps:       int, // Accounts_Store.swaps then: the same account can have moved between its folder and the shared one
 }
 
 Limit_Hit :: struct {
@@ -69,6 +70,7 @@ limit_job_account :: proc(j: ^Job_Limit) -> string {
 
 limit_job_set_account :: proc(j: ^Job_Limit, id: string) {
 	j.account_len = copy(j.account_buf[:], id)
+	if a := accounts_find(&g_accounts, id); a != nil do j.swaps = g_accounts.swaps[a.provider]
 }
 
 // ── Text detection ───────────────────────────────────────────────────────────
@@ -673,7 +675,7 @@ limit_daemon_on_finish :: proc(d: ^Daemon, th: ^Store_Thread, job: ^Daemon_Job) 
 	l.reset_known = job.limit.known && reset > 0
 	l.resume_at = l.reset_known ? max(reset + LIMIT_RESUME_GRACE, now) : now + LIMIT_UNKNOWN_RETRY
 	if job.provider == .Gemini {
-		daemon_broadcast_rate_limit_line(d, "gemini", fmt.tprintf(`{{"limited":true,"resets_at":%d}}`, reset))
+		daemon_broadcast_rate_limit_line(d, "gemini", fmt.tprintf(`{{"limited":true,"resets_at":%d}}`, reset), limit_job_account(&job.limit))
 	}
 	space := daemon_thread_space(d, th)
 	if name, ok := accounts_daemon_on_limit(d, job.provider, limit_job_account(&job.limit), reset, now, space); ok {
@@ -887,6 +889,7 @@ g_limit_switch_r: Rect
 g_limit_switch_id: [64]u8
 g_limit_switch_len: int
 g_limit_switch_space: int // the space whose account it is about, -1 = everyone's
+g_limit_switch_agent: Agent_Provider
 
 // "Usage limit · resumes at 15:00", with one action when another account of that agent is free.
 limit_draw_banner :: proc(dl: ^Draw_List, app: ^App_State, live: ^Store_Thread, x, y, w: f32, vp: Rect, th: ^Theme, mx, my: f32, blocked: bool, focused := true) -> f32 {
@@ -905,7 +908,7 @@ limit_draw_banner :: proc(dl: ^Draw_List, app: ^App_State, live: ^Store_Thread, 
 			if focused {
 				g_limit_switch_r = rect_intersect(br, vp)
 				g_limit_switch_len = copy(g_limit_switch_id[:], acc.id)
-				g_limit_switch_space = p == .Claude ? chat_space(app, live) : -1
+				g_limit_switch_space, g_limit_switch_agent = chat_space(app, live), p
 			}
 		}
 	}
@@ -916,9 +919,9 @@ limit_draw_banner :: proc(dl: ^Draw_List, app: ^App_State, live: ^Store_Thread, 
 limit_banner_mouse_down :: proc(app: ^App_State, x, y: f32) -> bool {
 	if g_limit_switch_r.w <= 0 || !rect_contains(g_limit_switch_r, x, y) do return false
 	to := string(g_limit_switch_id[:g_limit_switch_len])
-	if c := space_account_view(.Claude, g_limit_switch_space); g_limit_switch_space >= 0 && c.space >= 0 {
+	if c := space_account_view(g_limit_switch_agent, g_limit_switch_space); g_limit_switch_space >= 0 && c.space >= 0 {
 		// For this limit only: Edit space is where it becomes what always happens.
-		accounts_client_space_set(&app.client, space_id_str(c.space), .Claude, c.own.id, to, max(c.own.limited_until, diri_now_unix() + 60))
+		accounts_client_space_set(&app.client, space_id_str(c.space), g_limit_switch_agent, c.own.id, to, max(c.own.limited_until, diri_now_unix() + 60))
 	} else {
 		accounts_client_use(&app.client, to)
 	}

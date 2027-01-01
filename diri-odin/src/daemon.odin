@@ -2924,7 +2924,7 @@ daemon_finish_job :: proc(d: ^Daemon, job: ^Daemon_Job) -> (drain_tid: string) {
 		fam_turn_finished(d, th, job) // term_family.odin: the reply, when a terminal asked for it
 		if th.limit.resume_at == 0 do fam_turn_report_clear(th)
 		// app-server streams context and async questions (codex_server.odin); only exec needs the rollout
-		if job.codex == nil do daemon_usage_on_job_finish(d, th, job.provider)
+		if job.codex == nil do daemon_usage_on_job_finish(d, th, job.provider, limit_job_account(&job.limit))
 		ask_on_job_gone(d, job)
 		if job.codex == nil do ask_codex_after_job(d, job)
 		journal_daemon_turn_end(d, th, job) // thread_journal.odin

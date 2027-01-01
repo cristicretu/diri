@@ -1439,7 +1439,7 @@ test_space_account_frames :: proc(t: ^testing.T) {
 
 	// The models and the sign-in beside the composer are those of the open chat's account.
 	sc_settle(2)
-	testing.expect_value(t, models_claude_account().id, "claude-4")
+	testing.expect_value(t, models_account(.Claude).id, "claude-4")
 
 	// It runs out: borrowing shows on the space and in its tooltip.
 	accounts_space_set(st, space_id_str(0), .Claude, "claude-default", "")
@@ -1468,15 +1468,15 @@ test_space_account_frames :: proc(t: ^testing.T) {
 	sc_frame(Event{kind = .Mouse_Move, x = x, y = y})
 	sc_settle(60)
 	sc_shot("a6-borrowing")
-	testing.expect_value(t, models_claude_account().id, "claude-default")
+	testing.expect_value(t, models_account(.Claude).id, "claude-default")
 	accounts_find(st, "claude-4").limited_until = 0
 	sc_settle(2)
-	testing.expect_value(t, models_claude_account().id, "claude-4") // back after the reset
+	testing.expect_value(t, models_account(.Claude).id, "claude-4") // back after the reset
 	accounts_find(st, "claude-4").limited_until = diri_now_unix() + 3600
 	sc_key(.Num_1, MOD_CTRL)
 	sc_settle(80)
 	sc_shot("a7-borrowing-beside")
-	testing.expect_value(t, models_claude_account().id, "claude-default") // the other space's own
+	testing.expect_value(t, models_account(.Claude).id, "claude-default") // the other space's own
 
 	// Worst case: long addresses at one company, and a theme of light colours.
 	g_app.dark_mode = false
@@ -1506,4 +1506,78 @@ test_space_account_frames :: proc(t: ^testing.T) {
 	sc_key(.Escape)
 	for _ in 0 ..< 12 do sc_key(.Up)
 	sc_key(.Escape)
+
+	// Accounts for three agents: a line each, and one for the limit that goes for all of them.
+	g_sc.h = 0
+	sc_settle(40)
+	for p in ([2]Agent_Provider{.Codex, .Grok}) {
+		for name, i in ([2]string{"mara.ito@gmail.com", "mara@northwind.co"}) {
+			id := fmt.tprintf("%s-%d", provider_name(p), i + 1)
+			append(&st.accounts, Account{id = strings.clone(id), name = strings.clone(name), provider = p, has_login = true})
+			if i == 0 do st.active[p] = strings.clone(id)
+		}
+	}
+	accounts_space_set(st, space_id_str(0), .Claude, "", "")
+	accounts_space_set(st, space_id_str(1), .Claude, "", "")
+	pick :: proc(line, choice: int) {
+		x, y := mid(spaces_edit_line_rect(line))
+		sc_click_at(x, y)
+		x, y = mid(spaces_edit_pick_rect(choice))
+		sc_click_at(x, y)
+	}
+	edit(1)
+	sc_shot("c1-three-agents")
+	testing.expect(t, spaces_edit_line_rect(2).w > 0 && spaces_edit_line_rect(3).w == 0)
+	pick(1, 2)
+	x1 := space_account_find(st, .Codex, space_id_str(1))
+	testing.expect(t, x1 != nil && x1.use == "codex-2" && len(x1.backup) == 0)
+	testing.expect(t, space_account_find(st, .Claude, space_id_str(1)) == nil && space_account_find(st, .Grok, space_id_str(1)) == nil)
+	x, y = mid(spaces_edit_line_rect(3))
+	sc_click_at(x, y)
+	sc_shot("c2-limit-choices")
+	sc_key(.Escape)
+	pick(3, 1)
+	testing.expect_value(t, space_account_find(st, .Codex, space_id_str(1)).backup, BACKUP_ANY)
+	pick(2, 2) // one set later does the same at its limit
+	x1 = space_account_find(st, .Grok, space_id_str(1))
+	testing.expect(t, x1 != nil && x1.use == "grok-2" && x1.backup == BACKUP_ANY)
+	sc_shot("c3-continue-on-another")
+	g_app.dark_mode = true
+	sc_settle(4)
+	sc_shot("c4-dark")
+	pick(3, 0)
+	testing.expect(t, len(space_account_find(st, .Codex, space_id_str(1)).backup) == 0 && len(space_account_find(st, .Grok, space_id_str(1)).backup) == 0)
+	// Back to the app's account for one: the other keeps its own.
+	pick(1, 0)
+	testing.expect(t, space_account_find(st, .Codex, space_id_str(1)) == nil && space_account_find(st, .Grok, space_id_str(1)) != nil)
+	// With the keys, past the last agent's.
+	for _ in 0 ..< 4 do sc_key(.Tab)
+	for _ in 0 ..< 3 do sc_key(.Down)
+	sc_key(.Enter)
+	sc_shot("c5-keys")
+	sc_key(.Escape)
+	sc_key(.Escape)
+
+	// Each agent's models are those of its own account here, and the app's in the other space.
+	testing.expect_value(t, models_account(.Grok).id, "grok-1")
+	sc_key(.Num_2, MOD_CTRL)
+	sc_settle(80)
+	testing.expect_value(t, models_account(.Grok).id, "grok-2")
+	testing.expect_value(t, models_account(.Codex).id, "codex-1")
+	g_sc.h = 420
+	sc_settle(40)
+	edit(1)
+	sc_shot("c6-short")
+	testing.expect(t, spaces_edit_line_rect(0).y > 60)
+	sc_key(.Escape)
+	g_sc.h = 0
+	sc_settle(4)
+	if accounts_space_set(st, space_id_str(1), .Codex, "codex-2", BACKUP_ANY) {
+		accounts_find(st, "codex-2").limited_until = diri_now_unix() + 3600
+		sg = sc_geom()
+		x, y = mid(spaces_item_rects(&sg)[1])
+		sc_frame(Event{kind = .Mouse_Move, x = x, y = y})
+		sc_settle(60)
+		sc_shot("c7-codex-borrowing")
+	}
 }
