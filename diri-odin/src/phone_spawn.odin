@@ -145,6 +145,7 @@ phone_models :: proc(r: ^Phone_Request, res: ^Phone_Response) {
 	q.sb = strings.builder_make()
 	defer strings.builder_destroy(&q.sb)
 	reached := phone_on_main(&q, proc(d: ^Daemon, q: ^Text) {
+		phone_refresh_models(d)
 		strings.write_string(&q.sb, `{"models":[`)
 		n_out := 0
 		for &m in model_catalog_slice() {

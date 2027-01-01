@@ -726,8 +726,8 @@ models_cache_decode :: proc(text: string, allocator := context.allocator) -> (b:
 	return b, true
 }
 
-models_cache_path :: proc() -> string {
-	return fmt.tprintf("%s/model-cache.json", diri_ensure_data_dir())
+models_cache_path :: proc(dir := "") -> string {
+	return fmt.tprintf("%s/model-cache.json", len(dir) > 0 ? dir : diri_ensure_data_dir())
 }
 
 // ── Catalog access ──────────────────────────────────────────────────────────
@@ -753,19 +753,23 @@ models_bank :: proc() -> ^Model_Bank {
 	return b
 }
 
-// The daemon reads the cache file once. On a new install it starts before the app has written that
-// file: read it again. Whatever was handed out from the old list stays valid (it isn't freed).
-models_reload_cache :: proc() {
-	when !ODIN_TEST {
-		data, err := os.read_entire_file_from_path(models_cache_path(), context.temp_allocator)
-		if err != nil do return
-		b, ok := models_cache_decode(string(data), runtime.heap_allocator())
-		if !ok || b == nil do return
-		b = models_bank_with_live_acp(b)
-		sync.mutex_lock(&g_model_bank_mu)
-		defer sync.mutex_unlock(&g_model_bank_mu)
-		sync.atomic_store(&g_model_bank, b)
+// The daemon can start before the app writes its first list. Published specs stay
+// valid for existing runs. Tests read only an explicit fixture, with no CLI probes.
+models_reload_cache :: proc(dir := "", probe_acp := true) -> bool {
+	when ODIN_TEST {
+		if len(dir) == 0 do return false
 	}
+	data, err := os.read_entire_file_from_path(models_cache_path(dir), context.temp_allocator)
+	if err != nil do return false
+	b, ok := models_cache_decode(string(data), ODIN_TEST ? context.temp_allocator : runtime.heap_allocator())
+	if !ok || b == nil do return false
+	when !ODIN_TEST {
+		if probe_acp do b = models_bank_with_live_acp(b)
+	}
+	sync.mutex_lock(&g_model_bank_mu)
+	defer sync.mutex_unlock(&g_model_bank_mu)
+	sync.atomic_store(&g_model_bank, b)
+	return true
 }
 
 // ACP agents are re-detected on every load (a few hundred stats, no processes), so a newly

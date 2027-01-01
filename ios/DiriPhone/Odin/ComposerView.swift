@@ -250,7 +250,46 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
     }
 
     /// The Mac's list, for the level a chat runs at when it says none.
-    var models: [DiriClient.Model] = [] { didSet { if models != oldValue { setModel(lastSession) } } }
+    private(set) var models: [DiriClient.Model] = []
+    private var loadingModels: Task<Void, Never>?
+    private var modelsFailed = false
+
+    /// Fetch once for the title. A tap waits for that request, or tries again
+    /// if the Mac had no choices yet. Only a nonempty list is reused.
+    func offerModels(from model: AppModel, for sessionID: String, side: Bool = false,
+                     onLoad: @escaping () -> Void = {}, menu: @escaping () -> UIMenu) {
+        guard modelButton.menu == nil else { return }
+        let fetch = { try await model.models(for: sessionID).models.filter { $0.available != false && (!side || $0.provider != "acp") } }
+        loadModels(fetch, onLoad: onLoad)
+        modelButton.menu = UIMenu(children: [UIDeferredMenuElement.uncached { [weak self] done in
+            Task { @MainActor in
+                guard let self else { done([]); return }
+                if self.models.isEmpty { await self.loadModels(fetch, onLoad: onLoad).value }
+                var choices = menu().children
+                if self.models.isEmpty {
+                    let title = self.modelsFailed ? "Couldn’t load models" : "No models available"
+                    choices.insert(UIAction(title: title, attributes: .disabled) { _ in }, at: 0)
+                }
+                done(choices)
+            }
+        }])
+    }
+
+    @discardableResult
+    private func loadModels(_ fetch: @escaping () async throws -> [DiriClient.Model], onLoad: @escaping () -> Void) -> Task<Void, Never> {
+        if let loadingModels { return loadingModels }
+        let request = Task { [weak self] in
+            let list = try? await fetch()
+            guard let self else { return }
+            loadingModels = nil
+            modelsFailed = list == nil
+            models = list ?? []
+            setModel(lastSession)
+            onLoad()
+        }
+        loadingModels = request
+        return request
+    }
 
     func setModel(_ session: SessionRecord?) {
         guard kind == .chat else { return }

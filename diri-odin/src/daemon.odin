@@ -105,6 +105,7 @@ Daemon :: struct {
 	fleet:          Daemon_Fleet, // daemon_fleet.odin
 	state_save:     State_Save, // state_save.odin
 	agents_live_sig: u64, // agents_live.odin: the agent set agents.live last listed
+	models_stamp:   u64, // phone_model.odin: the app's model cache last read by the phone picker
 	title_jobs:          [dynamic]Daemon_Title_Job,
 	suggest_jobs:        [dynamic]Suggest_Job, // next messages being suggested (suggest_claude.odin)
 	bg_compacts:         [dynamic]Bg_Compact_Job, // non-blocking Claude background compactions (bg_compaction.odin)

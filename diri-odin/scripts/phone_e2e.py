@@ -552,10 +552,13 @@ def t_model(env):
     until(lambda: (lambda m: m["messages"] and m["messages"][-1]["state"] == "done")(p("GET", "/api/session/%s/messages" % sid)), what="first reply")
     row = lambda: next(r for r in p("GET", "/api/sessions")["sessions"] if r["id"] == sid)
     now = row()["model"]["id"]
-    # The scratch Mac lists only the models its fake agents report.
-    models = [m for m in p("GET", "/api/models")["models"] if m.get("available") and m["id"] != now]
-    assert models, ("no other model listed", now, p("GET", "/api/models"))
-    want = models[0]
+    # The app finishes its first probe after the daemon has already served the picker.
+    want = {"id": "gpt-test", "label": "GPT Test", "listed": True}
+    assert all(m["id"] != want["id"] for m in p("GET", "/api/models")["models"])
+    with open(os.path.join(env.home, ".diri-odin", "model-cache.json"), "w") as cache:
+        json.dump({"version": 2, "providers": {"codex": {"status": "ok", "models": [want]}}}, cache)
+    models = p("GET", "/api/models")["models"]
+    assert any(m["id"] == want["id"] and m.get("available") for m in models), "new model missing after refresh"
     assert p("POST", "/api/session/%s/model" % sid, {"model": want["id"]}) == {"ok": True}
     until(lambda: row()["model"]["id"] == want["id"], what="the list shows the new model")
     p("POST", "/api/session/%s/model" % sid, {"model": "not-a-model"}, want=400)

@@ -31,6 +31,7 @@ purpose, for the app's reliability tests:
     /fixture/code             a chat whose code blocks have long lines
     /fixture/signed-out       a chat that stopped because Claude is signed out
     /fixture/lacks {"features": ["skills"]}   an older Mac, without these
+    /fixture/empty-models {"on": true}   the Mac hasn't found its models yet
     /fixture/patch {"path": "README.md", "patch": "@@ …"}
                    a changed file changes again; no "patch" puts it back
     /fixture/agent-terminal   an agent in a terminal, "s_term", with changes
@@ -1050,6 +1051,8 @@ class Handler(BaseHTTPRequestHandler):
                 f.state["takesNotes"] = bool(body.get("on"))
             elif parts[1] == "lacks":
                 f.state["lacks"] = body.get("features", [])
+            elif parts[1] == "empty-models":
+                f.state["emptyModels"] = body["on"]
             elif parts[1] == "down":
                 f.down_until = time.time() + float(body.get("seconds", 10))
             elif parts[1] == "fail":
@@ -1207,6 +1210,8 @@ class Handler(BaseHTTPRequestHandler):
             case ("POST", ["api", "sidebar", "move"]):
                 return {"ok": True}
             case ("GET", ["api", "models"]) if new:
+                if f.state.get("emptyModels"):
+                    return {"models": []}
                 return {"default": "claude-opus-5-5", "models": [
                     {"id": "claude-opus-5-5", "label": "Claude Opus 5.5", "provider": "claude", "available": True,
                      "efforts": ["low", "medium", "high", "max"], "defaultEffort": "medium"},

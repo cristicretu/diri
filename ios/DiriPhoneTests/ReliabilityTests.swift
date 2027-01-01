@@ -93,6 +93,28 @@ final class ReliabilityTests: XCTestCase {
         try await until("the list", timeout: 5) { model.sessions.count == 2 }
     }
 
+    func testChatModelsComeFromTheMacThatOwnsTheSession() async throws {
+        let store = MemoryStore()
+        let other = DiriClient.Endpoint(baseURL: try XCTUnwrap(URL(string: "http://laptop:7380")), token: "t")
+        GatewayStore.save([Gateway(id: "g", name: "Studio", endpoint: FakeMac.endpoint),
+                           Gateway(id: "other", name: "Laptop", endpoint: other)], to: store)
+        FakeMac.on("/api/sessions") { request, _ in
+            let rows = request.url?.host == "laptop" ? FakeMac.row("s_a", "A") : ""
+            return (200, #"{"host":"Mac","sessions":[\#(rows)]}"#)
+        }
+        FakeMac.on("/api/models") { request, _ in
+            let id = request.url?.host ?? ""
+            return (200, #"{"models":[{"id":"\#(id)","label":"A","provider":"codex"}]}"#)
+        }
+        let model = AppModel(store: store, transport: FakeMac.configuration())
+        models.append(model)
+        try await until("both Macs") { model.hasList(of: "g") && model.gateway(of: "s_a") == "other" }
+        let chat = try await model.models(for: "s_a")
+        let fresh = try await model.models()
+        XCTAssertEqual(chat.models.first?.id, "laptop")
+        XCTAssertEqual(fresh.models.first?.id, "fake-mac")
+    }
+
     func testAMissedProbeKeepsTheList() async throws {
         let model = model()
         try await until("the list") { model.sessions.count == 2 }

@@ -51,8 +51,7 @@ final class ChatController: UIViewController, UIScrollViewDelegate {
     private var stopping = false
     /// The failed reply whose agent was signed in to since, here.
     private var signedInFor: String?
-    /// The Mac's models to switch to, `nil` until asked for; `picked` waits for the list to show it.
-    private var models: [DiriClient.Model]?
+    /// The model chosen here, until the Mac's list shows it.
     private var picked: String?
     private var pickedEffort: String?
     private var pickedSpeed: String?
@@ -77,7 +76,6 @@ final class ChatController: UIViewController, UIScrollViewDelegate {
         super.viewDidLoad()
         view.backgroundColor = Odin.Ink.surface1
         scroll.delegate = self
-        composer.modelButton.opens { [weak self] in self.map { $0.composer.modelMenu($0.modelMenu(), permissions: $0.permissionMenu()) } ?? UIMenu() }
         composer.permissionButton.opens { [weak self] in self?.permissionMenu() ?? UIMenu() }
         composer.permissionButton.accessibilityIdentifier = "chat-permission"
         scroll.alwaysBounceVertical = true
@@ -338,7 +336,6 @@ final class ChatController: UIViewController, UIScrollViewDelegate {
                 pickedSpeed = nil
             }
         }
-        composer.models = models ?? []
         composer.setModel(session)
         showPermission(session, features)
         tell(\.working, working)
@@ -350,7 +347,12 @@ final class ChatController: UIViewController, UIScrollViewDelegate {
         tell(\.canVoice, features.contains("messages"))
         composer.picker.source = completions(session, features)
         voice.observe(session, entries, outbox)
-        if features.contains("chatModel"), models == nil { loadModels() }
+        if composer.canPickModel {
+            composer.offerModels(from: model, for: sessionID) { [weak self] in
+                guard let self else { return UIMenu() }
+                return composer.modelMenu(modelMenu(), permissions: permissionMenu())
+            }
+        }
         composer.placeholder = session?.approval != nil ? "Reply to deny with a note"
             : session?.ask?.isTerminalMenu == false ? "Type your own answer..." : working ? "Follow up..." : "Message..."
         showWords()
@@ -763,16 +765,6 @@ final class ChatController: UIViewController, UIScrollViewDelegate {
 
     // MARK: - Model
 
-    private func loadModels() {
-        models = []
-        Task { [weak self, model] in
-            let list = (try? await model.models())?.models.filter { $0.available != false }
-            guard let self else { return }
-            if let list { models = list } else { models = nil }
-            composer.models = list ?? []
-        }
-    }
-
     /// The chat's permission, beside its model. A chat in a terminal has the
     /// agent's own, which only the agent changes.
     private func showPermission(_ session: SessionRecord?, _ features: Set<String>) {
@@ -802,9 +794,8 @@ final class ChatController: UIViewController, UIScrollViewDelegate {
     }
 
     private func modelMenu() -> UIMenu {
-        if models == nil, store.features.contains("chatModel") { loadModels() }
         return ModelMenu.make(
-            models ?? [], current: picked ?? session?.model?.id, effort: pickedEffort ?? session?.model?.effort,
+            composer.models, current: picked ?? session?.model?.id, effort: pickedEffort ?? session?.model?.effort,
             speed: pickedSpeed ?? session?.model?.speed, speeds: store.features.contains("chatSpeed")
         ) { [weak self] in self?.pick($0, effort: $1, speed: $2) }
     }
