@@ -375,7 +375,6 @@ codex_home_dir :: proc(allocator := context.temp_allocator) -> string {
 	return fmt.aprintf("%s/.codex", home, allocator = allocator)
 }
 
-@(private = "file")
 lim_read_tail :: proc(path: string, max_bytes: i64, allocator := context.temp_allocator) -> string {
 	f, err := os.open(path)
 	if err != nil do return ""

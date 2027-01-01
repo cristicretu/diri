@@ -1681,6 +1681,10 @@ cx_on_item :: proc(d: ^Daemon, job: ^Daemon_Job, params: json.Object, completed:
 	id := json_obj_str(item, "id", "")
 	kind := json_obj_str(item, "type", "")
 	if len(id) == 0 do return
+	// A shell command can be displayed as a read or a search. It still ran.
+	if kind == "commandExecution" || kind == "fileChange" {
+		if _, msg := cx_turn_msg(d, job); msg != nil do msg.undo_since = {}
+	}
 	switch kind {
 	case "userMessage":
 		if !completed do _ = live_taken(d, job, "steer") // in the order they were sent

@@ -319,3 +319,62 @@ CODEX_FAKE_LOG="@D@/log.jsonl" exec /usr/bin/python3 "@D@/fake.py"
 	testing.expect_value(t, th.messages[len(th.messages) - 1].text, "Got: No")
 	testing.expect(t, !pending_ask_active(&th.pending_ask))
 }
+
+// An actual child process reads the send before ⌘Z, and the next invocation resumes at the
+// last *kept* block. The test agent never reads an account or writes a real transcript.
+@(test)
+test_undo_send_claude_process_and_next_launch :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	diri_posix_ignore_sigpipe() // like the daemon, when a test process exits between two writes
+	dir := ask_test_dir("undo-send")
+	defer os.remove_all(dir)
+	script := fmt.tprintf("%s/claude", dir)
+	ask_test_script(script, dir, `#!/bin/bash
+read -r first
+case "$first" in
+  *'"uuid":"m-one"'*) uuid=kept-block ;;
+  *'"uuid":"m-two"'*)
+    echo '{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"Partial"}}}'
+    exec sleep 30 ;;
+  *'"uuid":"m-three"'*)
+    case " $* " in *" --resume sess-test --resume-session-at kept-block --resume-drops-turn m-two "*) ;; *) exit 11 ;; esac
+    uuid=next-block ;;
+  *) exit 12 ;;
+esac
+echo '{"type":"assistant","uuid":"'"$uuid"'","session_id":"sess-test","message":{"content":[{"type":"text","text":"Reply"}]}}'
+echo '{"type":"result","subtype":"success","session_id":"sess-test","is_error":false,"result":"Reply"}'
+`)
+	g_ask_agent_bin_override[.Claude] = script
+	defer g_ask_agent_bin_override[.Claude] = ""
+	d: Daemon
+	store_state_init(&d.state)
+	defer ask_test_daemon_cleanup(&d)
+	defer turn_resume_daemon_destroy(&d.turn_resume)
+	d.turn_resume.journal_path = fmt.aprintf("%s/turns.json", dir)
+	send :: proc(d: ^Daemon, jid: string) {
+		daemon_handle_client_line(d, -1, fmt.tprintf(`{{"op":"send","thread_id":"t-1-cabc","group_idx":-1,"model_id":"claude-opus-5-5","msg_id":"%s","prompt":"Try again"}}`, jid))
+	}
+	send(&d, "m-one")
+	if !testing.expect(t, ask_test_pump(&d, nil)) do return
+	th := &d.state.threads[0]
+	testing.expect_value(t, th.messages[1].claude_uuid, "kept-block")
+	send(&d, "m-two")
+	partial :: proc(d: ^Daemon) -> bool {
+		msgs := d.state.threads[0].messages[:]
+		return len(msgs) == 4 && msgs[3].text == "Partial"
+	}
+	if !testing.expect(t, ask_test_pump(&d, partial, 5000)) do return
+	daemon_handle_client_line(&d, -1, `{"op":"undo_send","thread_id":"t-1-cabc","msg_id":"m-two"}`)
+	if !testing.expect(t, !th.running && len(th.messages) == 2 && len(d.jobs) == 0) do return
+	for pid in d.reap_pids {
+		ec: i32
+		start := time.tick_now()
+		for diri_proc_wait_nonblock(pid, &ec) == 0 && time.tick_since(start) < 3*time.Second do time.sleep(time.Millisecond)
+		testing.expect(t, time.tick_since(start) < 3*time.Second, "agent stopped")
+	}
+	send(&d, "m-three")
+	if !testing.expect(t, ask_test_pump(&d, nil)) do return
+	testing.expect_value(t, th.claude_sid, "sess-test")
+	testing.expect_value(t, th.claude_resume_at, "")
+	if testing.expect_value(t, len(th.messages), 4) do testing.expect_value(t, th.messages[3].claude_uuid, "next-block")
+}

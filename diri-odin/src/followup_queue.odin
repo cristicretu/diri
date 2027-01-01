@@ -75,7 +75,7 @@ daemon_enqueue_message :: proc(
 	return qm.id
 }
 
-daemon_remove_queued_at :: proc(d: ^Daemon, tidx: int, qidx: int) -> bool {
+daemon_remove_queued_at :: proc(d: ^Daemon, tidx: int, qidx: int, defer_sync := false) -> bool {
 	if tidx < 0 || tidx >= len(d.state.threads) do return false
 	th := &d.state.threads[tidx]
 	if qidx < 0 || qidx >= len(th.queued) do return false
@@ -83,8 +83,10 @@ daemon_remove_queued_at :: proc(d: ^Daemon, tidx: int, qidx: int) -> bool {
 	queued_message_destroy(&th.queued[qidx])
 	ordered_remove(&th.queued, qidx)
 	th.updated_at = diri_now_unix()
-	daemon_save_state(d)
-	daemon_broadcast_state(d)
+	if !defer_sync {
+		daemon_save_state(d)
+		daemon_broadcast_state(d)
+	}
 	return true
 }
 

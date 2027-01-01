@@ -31,6 +31,7 @@ import "base:runtime"
 Claude_Version :: [3]int // {} = not known
 
 CLAUDE_HAS_SUBAGENT_TEXT   :: Claude_Version{2, 1, 211}
+CLAUDE_HAS_DROP_TURN       :: Claude_Version{2, 1, 223}
 CLAUDE_HAS_ACCOUNT_SWITCH  :: Claude_Version{2, 1, 341}
 
 Claude_Sandbox :: enum u8 {
@@ -225,6 +226,8 @@ claude_facts_save :: proc(f: Claude_Facts) {
 // ── What a turn asks for ────────────────────────────────────────────────────
 
 Claude_Launch :: struct {
+	resume_at:      string, // start from this message of the resumed session (undo_send.odin)
+	drop_turn:      string, // guard against discarding a different or additional turn
 	style:          string, // "" = Claude Code's own setting
 	sandbox:        Claude_Sandbox,
 	account_switch: bool,
@@ -255,6 +258,13 @@ claude_launch_for :: proc(style: string, sandbox: Claude_Sandbox, resume: bool, 
 	l.subagent_text = claude_version_has(v, CLAUDE_HAS_SUBAGENT_TEXT)
 	l.account_switch = resume && claude_version_has(v, CLAUDE_HAS_ACCOUNT_SWITCH)
 	return
+}
+
+// A guarded rewind needs both flags. Without them, hand off the kept messages instead of
+// letting the CLI resume through the message the person took back.
+claude_can_rewind :: proc() -> bool {
+	when ODIN_TEST do if len(g_ask_agent_bin_override[.Claude]) > 0 do return true
+	return claude_version_has(claude_version_of(claude_bin()), CLAUDE_HAS_DROP_TURN)
 }
 
 // The claude a turn runs: the one chosen in Settings, else the one on the PATH.

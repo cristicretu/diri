@@ -2607,6 +2607,13 @@ submit_prompt :: proc(app: ^App_State, prompt_in_raw: string, open_in_split: boo
 	if from_box && chip_need_stops_send(app, typed) do return // signed out or not installed: the words stay (chip_need.odin)
 	if from_box && cloud_submit(app, prompt_in, typed, open_in_split) do return // Runs on: Cloud (remote_cloud.odin)
 	pending_links := forge_collect_send_links(prompt_in, context.temp_allocator)
+	// Keep the box before its chips are expanded and its whitespace is trimmed for the agent.
+	draft: Prompt_Stash_Entry
+	if g_msg_act.edit_mi < 0 {
+		stash_text_capture(app, &draft, prompt_in_raw)
+		stash_parts_capture(&draft, prompt_in_raw)
+	}
+	defer stash_entry_free(&draft)
 	prompt := composer_context_compose(prompt_in) // @thread / @project / #PR / issue refs (composer_context.odin)
 	prompt = composer_paste_compose(prompt) // large pasted-text chips (composer_paste.odin)
 	prompt = composer_secrets_compose(prompt) // auto-secure secret chips -> path refs (composer_secrets.odin)
@@ -2641,6 +2648,7 @@ submit_prompt :: proc(app: ^App_State, prompt_in_raw: string, open_in_split: boo
 			if (app.checkout.mode == .New_Worktree || app.checkout.mode == .Sandbox) && app.checkout.is_git_repo && g_remote.machine == 0 {
 				// The session shows now; the prompt goes out once the worktree exists (send_instant.odin).
 				new_tid := send_instant_start(app, gidx, mid, prompt, base_cwd, app.composer_attachments[:], effort_for_spec(model_spec_by_id(mid)), open_in_split, true)
+				if len(mention_extract_targets(typed, context.temp_allocator)) == 0 do undo_send_new(app, new_tid, &draft)
 				forge_apply_send_links(app, new_tid, base_cwd, pending_links)
 				if !open_in_split do home_send_start(new_tid) // home_send.odin
 				chat_follow_jump(&app.chat_follow, &app.chat_scroll, Chat_End{})
@@ -2662,6 +2670,7 @@ submit_prompt :: proc(app: ^App_State, prompt_in_raw: string, open_in_split: boo
 		if len(tid) == 0 && len(mentions) == 0 {
 			pw_tid := home_prewarm_take_tid(app)
 			new_tid = send_instant_start(app, gidx, mid, prompt, cwd, app.composer_attachments[:], effort_for_spec(model_spec_by_id(mid)), open_in_split, false, remote_chat_target_new(app), pw_tid)
+			undo_send_new(app, new_tid, &draft)
 			if !open_in_split do home_send_start(new_tid) // home_send.odin
 		} else if len(tid) == 0 {
 			// Tagging from Home (⌘T): propose the parent id and show the new group chat on Frame 0!
@@ -2704,7 +2713,10 @@ submit_prompt :: proc(app: ^App_State, prompt_in_raw: string, open_in_split: boo
 			if live_now != nil && !live_now.running do usage_turn_start(parent_arg)
 			daemon_client_tag_agent(&app.client, parent_arg, gidx, tgt.id, "user", prompt, cwd, app.composer_attachments[:], group_mention_ids(mentions[:]))
 		} else if len(new_tid) > 0 || send_instant_hold_followup(&app.client, tid, prompt) {
-			// already sent by send_instant_start, or held until its worktree exists
+			// Already sent by send_instant_start, or held until its worktree exists.
+			if p := send_instant_find(&app.client, tid); p != nil && len(p.followup_jids) > 0 {
+				undo_send_arm(&app.client, tid, p.followup_jids[len(p.followup_jids)-1], &draft, true)
+			}
 		} else {
 			home_prewarm_drop_local(app)
 			if live_now != nil && !live_now.running do usage_turn_start(tid) // not one its agent is already on
@@ -2717,6 +2729,9 @@ submit_prompt :: proc(app: ^App_State, prompt_in_raw: string, open_in_split: boo
 				same := 0
 				for &q in live_now.queued do if q.prompt == prompt do same += 1
 				home_send_follow_start(tid, prompt, len(live_now.messages), same)
+			}
+			if sent && live_now != nil && (!live_now.running || waits) {
+				undo_send_arm(&app.client, tid, app.client.sent_jid, &draft, waits)
 			}
 			if sent && !waits do send_echo_start(&app.client, tid, app.client.sent_jid, prompt, mid, app.composer_attachments[:]) // in this frame
 		}
@@ -4680,6 +4695,7 @@ app_frame :: proc "c" (
 	daemon_reconnect_tick() // daemon_handoff.odin: reconnects only after a lost connection
 	if len(g_app.client.provisional) > 0 do send_instant_tick(&g_app.client)
 	if len(g_app.client.echoes) > 0 do send_echoes_tick(&g_app.client) // send_echo.odin
+	undo_send_tick(&g_app)
 	if daemon_client_connected(&g_app.client) {
 		owed := g_app.sync_owed && !sb_drag_floating(&g_app.sb_drag) && !sb_drag_settling(&g_app.sb_settle) // a drop's own echo usually gets there first
 		if g_app.client.roster_version != g_app.daemon_sync_ver || owed {
@@ -6174,7 +6190,7 @@ app_frame :: proc "c" (
 					// ⌘⇧Z: Redo closing session
 					_ = sbsel_redo(&g_app)
 				} else if g_app.beh.overlay_count == 0 && !active_is_term && g_app.composer_field.len == 0 {
-					// ⌘Z: Undo closing session when composer isn't holding typed text
+					if undo_send_key(&g_app) do continue
 					_ = sbsel_undo(&g_app) // sidebar_select.odin: also a bulk archive
 				}
 				continue
