@@ -16,7 +16,7 @@ changes_button :: proc(dl: ^Draw_List, th: ^Theme, x: ^f32, y: f32, label: strin
 }
 
 changes_bar_height :: proc(v: ^Diff_View, w: f32) -> f32 {
-	if !changes_writable(v) do return 0
+	if !changes_writable(v) && !changes_form_open(v) do return 0
 	m := v.multi
 	return m.commit || m.failed || w < 470 ? 72 : 40
 }
@@ -24,7 +24,7 @@ changes_bar_height :: proc(v: ^Diff_View, w: f32) -> f32 {
 changes_draw_bar :: proc(dl: ^Draw_List, th: ^Theme, v: ^Diff_View, r: Rect, mx, my: f32, focused, blocked: bool, ime: ^[4]f32) -> bool {
 	m := v.multi
 	m.bar = {}
-	if !changes_writable(v) do return false
+	if !changes_writable(v) && !changes_form_open(v) do return false
 	f := &m.snap.files[m.selected]
 	root := &m.snap.roots[f.root]
 	if !skin_draw_toolbar_strip(dl, r, th) do draw_rect(dl, Rect{r.x, r.y, r.w, 1}, th.border)
@@ -32,7 +32,8 @@ changes_draw_bar :: proc(dl: ^Draw_List, th: ^Theme, v: ^Diff_View, r: Rect, mx,
 	b := &m.bar
 	b.seq = m.seq
 	label := root.prefix
-	if m.failed do label = fmt.tprintf("%s    Action failed. Refresh to check changes.", root.prefix)
+	if m.failed && m.error != "" do label = fmt.tprintf("%s    %s", root.prefix, m.error)
+	else if m.failed do label = fmt.tprintf("%s    Action failed. Refresh to check changes.", root.prefix)
 	else if m.commit do label = fmt.tprintf("%s    Staged changes only", root.prefix)
 	if g_changes_write != nil || g_dga.busy_op != .None {
 		draw_text_ellipsized(dl, root.prefix, r.x + 14, r, r.w - 56, 12, th.text, .Medium)
@@ -112,7 +113,7 @@ changes_bar_click :: proc(app: ^App_State, v: ^Diff_View, x, y: f32) -> bool {
 changes_bar_key :: proc(app: ^App_State, v: ^Diff_View, ev: Event) -> bool {
 	m := v.multi
 	if g_changes_write != nil && (m.commit || m.confirm) do return true
-	if !changes_writable(v) || g_changes_write != nil do return false
+	if !changes_writable(v) && !changes_form_open(v) || g_changes_write != nil do return false
 	if m.commit || m.confirm {
 		if ev.kind == .Key_Down && ev.key == .Escape do changes_cancel_form(m)
 		else if m.commit {

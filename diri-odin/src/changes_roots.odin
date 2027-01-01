@@ -8,7 +8,7 @@ import "core:slice"
 import "core:strings"
 
 Changes_Kind :: enum { Unknown, Single, Parent, Empty, Failed }
-Changes_Error :: enum { None, Denied, Broken, Untrusted, Changed, Timeout, Output_Limit, Entry_Limit, Repo_Limit, Missing_Git, Invalid, Binary, Large, Conflict, Offset }
+Changes_Error :: enum { None, Denied, Broken, Untrusted, Changed, Timeout, Output_Limit, Entry_Limit, Repo_Limit, Missing_Git, Invalid, Binary, Large, Conflict, Offset, Kept, Shared }
 Changes_Root :: struct {
 	id: Changes_Identity,
 	prefix, base: string,
@@ -66,6 +66,7 @@ Changes_Git :: struct {
 	deadline: i64,
 	options: [dynamic]string,
 	err: Changes_Error,
+	said: string, // why the last command failed, in git's words
 }
 
 changes_git :: proc(g: ^Changes_Git, args: []string, limit := 2<<20, probe := false, config := false) -> string {
@@ -102,6 +103,7 @@ changes_git :: proc(g: ^Changes_Git, args: []string, limit := 2<<20, probe := fa
 		if config && st.exit_code == 1 && len(out) == 0 && len(stderr) == 0 do return ""
 		if probe && st.exit_code == 128 && strings.has_prefix(string(stderr), "fatal: not a git repository") do return ""
 		g.err = .Broken
+		g.said = diff_git_first_error_line(string(stderr), string(out))
 	}
 	return g.err == .None ? string(out) : ""
 }
@@ -146,13 +148,13 @@ changes_skip_dir :: proc(name: string) -> bool {
 changes_discover :: proc(cwd: string, hint := false) -> ^Changes_Snapshot {
 	s := changes_snapshot()
 	s.kind = .Failed
-	if !changes_local(cwd) || changes_dir_id(cwd) == {} {
+	if !path_abs(cwd) || !os.is_dir(cwd) {
 		changes_issue(s, "", .Denied)
 		return s
 	}
 	end := dterm_now_ms() + 12000
 	parent := wtc_realpath(cwd)
-	g := Changes_Git{cwd = parent, deadline = end}
+	g := Changes_Git{cwd = cwd, deadline = end}
 	probe := changes_git(&g, {"rev-parse", "--is-inside-work-tree", "--show-toplevel"}, probe = true)
 	if g.err != .None {
 		changes_issue(s, "", g.err)
@@ -160,6 +162,12 @@ changes_discover :: proc(cwd: string, hint := false) -> ^Changes_Snapshot {
 	}
 	if strings.has_prefix(probe, "true\n") || strings.has_prefix(probe, "true\r\n") {
 		s.kind = .Single
+		return s
+	}
+	// Only a folder that is about to be searched has to be local and not a link. An ordinary
+	// repository on a network drive or behind a symlink opens as it always did.
+	if !changes_local(cwd) || changes_dir_id(cwd) == {} {
+		changes_issue(s, "", .Denied)
 		return s
 	}
 	home, _ := os.user_home_dir(context.temp_allocator)

@@ -2488,7 +2488,7 @@ diff_view_ibeam_at :: proc(app: ^App_State, x, y: f32) -> bool {
 	if di < 0 || !is_agent_visible(app, di) do return false
 	if g_dv.mode == .Files do return fv_ibeam_at(x, y)
 	if g_df.open && rect_contains(g_df.field_r, x, y) do return true
-	if changes_writable(&g_dv) && g_dv.multi.commit && rect_contains(g_dv.multi.bar.input,x,y) do return true
+	if changes_form_open(&g_dv) && rect_contains(g_dv.multi.bar.input,x,y) do return true
 	if g_dga.mode != .None && rect_contains(g_dga.input_r, x, y) do return true
 	if g_dv.editing && rect_contains(g_dv.edit_in_r, x, y) do return true
 	return false

@@ -138,6 +138,12 @@ Changes_Identity :: struct {
 	work_id, git_id, common_id: Changes_Id,
 }
 
+// Made with `git clone --shared` or `--reference`.
+changes_shared :: proc(top: string) -> bool {
+	_, e := changes_info(fmt.tprintf("%s/.git/objects/info/alternates", top))
+	return e == nil
+}
+
 changes_identity :: proc(top: string) -> (Changes_Identity, bool) {
 	x := Changes_Identity{top = top, work_id = changes_dir_id(top)}
 	if x.work_id == {} || !path_same(wtc_realpath(top), top) do return {}, false

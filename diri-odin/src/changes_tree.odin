@@ -13,6 +13,8 @@ changes_problem :: proc(reason: Changes_Error) -> string {
 	case .None: return ""
 	case .Conflict: return changes_text("Merge conflict", "Conflicto de fusión", "合并冲突", "マージの競合", "병합 충돌")
 	case .Offset: return changes_text("Staged and unstaged changes cancel each other out", "Los cambios preparados y sin preparar se anulan", "暂存与未暂存的修改相互抵消", "ステージ済みと未ステージの変更が相殺されています", "스테이징된 변경과 나머지 변경이 상쇄됩니다")
+	case .Kept: return changes_text("Removed from Git but kept on disk", "Quitado de Git, pero conservado en el disco", "已从 Git 移除，但保留在磁盘上", "Git から削除済み（ディスクには残っています）", "Git에서 제거되었지만 디스크에는 남아 있습니다")
+	case .Shared: return changes_text("Shares its history with another clone", "Comparte su historial con otro clon", "与另一个克隆共享历史记录", "別のクローンと履歴を共有しています", "다른 클론과 기록을 공유합니다")
 	case .Binary: return changes_text("Binary file", "Archivo binario", "二进制文件", "バイナリファイル", "바이너리 파일")
 	case .Large, .Output_Limit: return changes_text("Too large to preview", "Demasiado grande para previsualizar", "内容过大，无法预览", "サイズが大きすぎるためプレビューできません", "크기가 너무 커서 미리 볼 수 없습니다")
 	case .Untrusted: return changes_text("Can’t safely preview this change", "No se puede previsualizar de forma segura", "暂无法安全预览", "安全にプレビューできません", "안전하게 미리 볼 수 없습니다")
@@ -27,14 +29,22 @@ changes_problem :: proc(reason: Changes_Error) -> string {
 	return ""
 }
 
+changes_issue_text :: proc(issue: Changes_Issue) -> string {
+	if issue.name == "" do return changes_problem(issue.reason)
+	text := fmt.tprintf(changes_text("Couldn’t check %s", "No se pudo comprobar %s", "未能检查 %s", "%s を確認できませんでした", "%s 확인 실패"), issue.name)
+	#partial switch issue.reason {
+	case .Timeout, .Changed, .Shared, .Missing_Git: return fmt.tprintf("%s: %s", text, changes_problem(issue.reason))
+	}
+	return text
+}
+
 changes_notice :: proc(m: ^Changes_View) -> string {
 	if m.scanning do return ""
 	if m.snap != nil && len(m.snap.issues) > 0 && len(m.snap.roots) > 0 {
 		b := strings.builder_make(context.temp_allocator)
 		for issue, i in m.snap.issues {
 			if i > 0 do strings.write_string(&b," · ")
-			if issue.name != "" do fmt.sbprintf(&b, changes_text("Couldn’t check %s", "No se pudo comprobar %s", "未能检查 %s", "%s を確認できませんでした", "%s 확인 실패"), issue.name)
-			else do strings.write_string(&b, changes_problem(issue.reason))
+			strings.write_string(&b, changes_issue_text(issue))
 		}
 		return strings.to_string(b)
 	}
@@ -47,10 +57,7 @@ changes_message :: proc(m: ^Changes_View) -> string {
 	if m.problem != .None do return changes_problem(m.problem)
 	if m.snap == nil do return ""
 	if m.snap.kind == .Empty do return changes_text("No repositories found", "No se encontraron repositorios", "未找到仓库", "リポジトリが見つかりません", "저장소를 찾을 수 없습니다")
-	if len(m.snap.issues) > 0 {
-		i := m.snap.issues[0]
-		return i.name == "" ? changes_problem(i.reason) : fmt.tprintf(changes_text("Couldn’t check %s", "No se pudo comprobar %s", "未能检查 %s", "%s を確認できませんでした", "%s 확인 실패"), i.name)
-	}
+	if len(m.snap.issues) > 0 do return changes_issue_text(m.snap.issues[0])
 	return changes_text("No uncommitted changes", "No hay cambios sin confirmar", "没有未提交的变更", "未コミットの変更はありません", "커밋되지 않은 변경 사항이 없습니다")
 }
 

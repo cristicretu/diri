@@ -469,7 +469,7 @@ make_diff :: proc(app: ^App_State, o: json.Object) -> string {
 	if src == "" && gidx < 0 do return ""
 	if si >= 0 {
 		if remote_agent_is(&app.agents[si]) || app.agents[si].cloud_session do return ""
-		if st := app_store_thread_for_agent(app,si); st != nil && (st.host != "" || st.cwd != cwd && !changes_saved_worktree(st.id,cwd)) do return ""
+		if st := app_store_thread_for_agent(app,si); st != nil && st.host != "" do return ""
 	}
 	changes_route(app, cwd, src, Diff_Scope(scope), project = gidx)
 	if m := g_dv.multi; m != nil {
@@ -488,7 +488,7 @@ make_diff :: proc(app: ^App_State, o: json.Object) -> string {
 	if diff_agent_alloc(app, gidx) < 0 { changes_close(&g_dv); return "" }
 	if json_obj_str(o, "mode", "") == "files" {
 		diff_view_set_mode(app, .Files)
-		if f := json_obj_str(o, "file", ""); changes_relative(f) do fv_open(strings.clone(f, context.temp_allocator))
+		if f := json_obj_str(o, "file", ""); len(f) > 0 do fv_open(strings.clone(f, context.temp_allocator))
 	} else if g_dv.multi != nil {
 		diff_view_set_mode(app, .Changes)
 	}
@@ -688,10 +688,4 @@ layout_restore :: proc(app: ^App_State, root: json.Object) {
 	if idx := find_agent_idx_by_id(app, prev_active); len(prev_active) > 0 && idx >= 0 && idx != app.active_agent {
 		select_agent(app, idx)
 	}
-}
-
-
-changes_saved_worktree :: proc(tid,cwd: string) -> bool {
-	p := prt_find(tid)
-	return p != nil && p.wt_len > 0 && p.wt_len < len(p.wt_buf) && path_same(prt_str(p.wt_buf[:],p.wt_len),cwd)
 }

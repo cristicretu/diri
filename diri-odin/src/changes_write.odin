@@ -12,7 +12,7 @@ Changes_Write :: struct {
 	snap: ^Changes_Snapshot,
 	selected: int,
 	seq, generation: u64,
-	tid, message: string,
+	tid, message, error: string,
 	version: Changes_Selection,
 	op: Diff_Git_Op,
 	cancelled, ok: bool,
@@ -54,10 +54,23 @@ changes_writable :: proc(v: ^Diff_View) -> bool {
 	       v.res.cwd == m.snap.roots[m.snap.files[m.selected].root].id.top && !v.editing
 }
 
+// The commit form stays up, and keeps taking text, while a refresh runs behind it.
+changes_form_open :: proc(v: ^Diff_View) -> bool {
+	m := v.multi
+	return m != nil && m.commit && v.mode == .Changes && !v.editing && !m.suspended && !m.narrow_list &&
+	       m.snap != nil && m.snap.kind == .Parent && m.selected >= 0 && m.selected < len(m.snap.files)
+}
+
+changes_set_error :: proc(m: ^Changes_View, failed: bool, text := "") {
+	m.failed = failed
+	changes_own(&m.error, text)
+}
+
 changes_cancel_form :: proc(m: ^Changes_View) {
 	m.bar = {}
+	changes_set_error(m, false)
 	field_clear(&m.input)
-	m.commit, m.confirm, m.failed = false, false, false
+	m.commit, m.confirm = false, false
 }
 
 changes_prepare_write :: proc(app: ^App_State, v: ^Diff_View, op: Diff_Git_Op) -> ^Changes_Write {
@@ -75,7 +88,8 @@ changes_prepare_write :: proc(app: ^App_State, v: ^Diff_View, op: Diff_Git_Op) -
 	j.snap.refs += 1
 	j.tid, j.message = strings.clone(m.tid, h), strings.clone(msg, h)
 	j.version, j.op = m.version, op
-	m.bar, m.confirm, m.failed = {}, false, false
+	m.bar, m.confirm = {}, false
+	changes_set_error(m, false)
 	return j
 }
 
@@ -112,7 +126,6 @@ changes_execute :: proc(j: ^Changes_Write) -> bool {
 		if strings.trim_space(j.message) == "" || strings.contains(j.message,"\x00") do return false
 		staged := changes_git(&g, {"diff","--cached","--name-only","--no-ext-diff","--no-textconv","-z", r.base,"--"})
 		if staged == "" do return false
-		append(&args,"commit","-m", j.message)
 	case .Stage_File:
 		// In a staged rename the old name is already absent from the index.
 		append(&args,"add","--", f.rel)
@@ -133,7 +146,14 @@ changes_execute :: proc(j: ^Changes_Write) -> bool {
 	if !changes_unchanged(&g, r) do return false
 	after, still := changes_versions(r, f)
 	if !still || after.file != versions.file || after.old != versions.old || sync.atomic_load(&j.cancelled) do return false
+	if j.op == .Commit {
+		// The person's own commit: their hooks, signature and time, as in any other repository.
+		done, why, _ := diff_git_commit_run(r.id.top, j.message, staged_only = true)
+		changes_own(&j.error, why)
+		return done
+	}
 	_ = changes_git(&g, args[:])
+	changes_own(&j.error, g.said)
 	return g.err == .None
 }
 
@@ -151,16 +171,22 @@ changes_write_done :: proc "c" (p: rawptr) {
 	h := runtime.heap_allocator()
 	defer free(j, h)
 	defer delete(j.message, h)
+	defer delete(j.error, h)
 	defer delete(j.tid, h)
 	defer changes_release(j.snap)
 	g_changes_write = nil
 	if j.ok do g_dga.done_rev += 1
 	if m := g_dv.multi; m != nil {
-		if m.generation == j.generation && m.seq == j.seq && m.tid == j.tid && m.snap == j.snap && !j.ok {
-			m.failed = true
-		} else if j.ok {
-			id := j.snap.roots[j.snap.files[j.selected].root].id.work_id
-			if m.snap != nil do for r in m.snap.roots do if r.id.work_id == id do m.stale = true
+		id := j.snap.roots[j.snap.files[j.selected].root].id.work_id
+		shown := false
+		if m.snap != nil do for r in m.snap.roots do shown |= r.id.work_id == id
+		// Hooks can outlast a refresh. The form that asked is still the one on screen.
+		asked := shown && m.tid == j.tid && j.op == .Commit && m.commit && strings.trim_space(field_str(&m.input)) == j.message
+		if j.ok {
+			if asked do changes_cancel_form(m)
+			m.stale |= shown
+		} else if asked || m.generation == j.generation && m.seq == j.seq && m.tid == j.tid && m.snap == j.snap {
+			changes_set_error(m, true, j.error)
 		}
 	} else if j.ok && diff_view_cwd() == j.snap.roots[j.snap.files[j.selected].root].id.top {
 		diff_view_refresh()

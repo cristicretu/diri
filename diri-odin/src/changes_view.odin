@@ -61,6 +61,7 @@ Changes_View :: struct {
 	version: Changes_Selection,
 	commit, confirm, failed: bool,
 	input: Text_Field,
+	error: string,
 	bar: Changes_Bar,
 }
 
@@ -92,27 +93,33 @@ changes_own :: proc(dst: ^string, value: string) {
 	dst^ = owned
 }
 
-changes_clear_preview :: proc(v: ^Diff_View) {
+// `keep`: the same file is being read again, so the commit form, the search and the scroll position stay.
+changes_clear_preview :: proc(v: ^Diff_View, keep := false) {
 	m := v.multi
 	if j := g_changes_write; j != nil && j.seq == m.seq do sync.atomic_store(&j.cancelled, true)
-	changes_cancel_form(m)
+	if keep do m.bar, m.confirm = {}, false
+	else do changes_cancel_form(m)
 	m.seq = changes_token()
 	m.problem, m.loading, m.version = .None, false, {}
 	if v.editing do dv_commit_comment(v)
 	r := v.res
 	v.res = nil
 	v.dirty, v.plus_drag, v.confirm_kind, v.stage_hit_count = true, false, .None, 0
-	v.sel, v.nav, v.anchor, v.scroll, v.hscroll, v.copied_t = {}, {}, {}, {}, 0, 0
+	v.sel, v.nav, v.copied_t = {}, {}, 0
+	if !keep do v.anchor, v.scroll, v.hscroll = {}, {}, 0
 	v.body_r, v.plus_r, v.send_r, v.edit_in_r, v.edit_cancel_r, v.edit_ok_r = {}, {}, {}, {}, {}, {}
 	clear(&v.rows)
 	clear(&v.row_y)
 	clear(&v.stops)
 	clear(&v.file_row)
 	clear(&v.gaps)
-	diff_find_close(&g_df)
 	clear(&g_df.hits)
-	field_clear(&g_df.field)
-	g_df.q_len = 0
+	g_df.cur = -1
+	if !keep {
+		diff_find_close(&g_df)
+		field_clear(&g_df.field)
+		g_df.q_len = 0
+	}
 	diff_find_invalidate(&g_df)
 	diff_result_free(r)
 }
@@ -133,6 +140,7 @@ changes_close :: proc(v: ^Diff_View) {
 	delete(m.tid, h)
 	delete(m.cwd, h)
 	delete(m.wanted, h)
+	delete(m.error, h)
 	for fold in m.pending_folds do delete(fold, h)
 	delete(m.pending_folds)
 	free(m, h)
@@ -189,7 +197,8 @@ changes_route :: proc(app: ^App_State, cwd, tid: string, scope: Diff_Scope, proj
 changes_refresh :: proc(v: ^Diff_View, retry := false) {
 	m := v.multi
 	if m == nil || m.suspended do return
-	changes_clear_preview(v)
+	changes_clear_preview(v, keep = true)
+	changes_set_error(m, false)
 	m.generation, m.scanning, m.stale, m.retry = changes_token(), true, false, retry
 	m.started = dterm_now_ms()
 	changes_enqueue(m, false)
@@ -202,17 +211,18 @@ changes_find :: proc(s: ^Changes_Snapshot, rel: string) -> int {
 	return -1
 }
 
-changes_select :: proc(v: ^Diff_View, i: int) {
+changes_select :: proc(v: ^Diff_View, i: int, keep := false) {
 	m := v.multi
 	if m == nil || m.snap == nil || m.scanning || m.suspended || i < 0 || i >= len(m.snap.files) do return
 	m.narrow_list = false
 	if m.selected == i && (m.loading || v.res != nil) { m.missing = false; return }
-	changes_clear_preview(v)
+	changes_clear_preview(v, keep)
 	f := &m.snap.files[i]
 	m.selected, m.started, m.missing = i, dterm_now_ms(), false
 	changes_own(&m.wanted, f.project)
 	m.layout_rev += 1
 	m.problem = f.problem
+	if m.commit && (m.problem != .None || !m.snap.roots[f.root].staged) do changes_cancel_form(m)
 	if m.problem == .None {
 		m.loading = true
 		changes_enqueue(m, true)
@@ -292,6 +302,7 @@ changes_land :: proc(app: ^App_State, j: ^Changes_Job) {
 			changes_refresh(v, true)
 			return
 		}
+		if m.problem != .None || !m.version.writable do changes_cancel_form(m)
 		v.res, j.res, v.dirty = j.res, nil, true
 		if v.res != nil do v.res.serial = changes_token()
 		return
@@ -318,7 +329,10 @@ changes_land :: proc(app: ^App_State, j: ^Changes_Job) {
 	}
 	clear(&m.pending_folds)
 	m.missing = false
-	if len(paths) == 0 do return
+	if len(paths) == 0 {
+		changes_cancel_form(m)
+		return
+	}
 	idx := changes_find(m.snap, m.wanted)
 	missing := idx < 0 && m.wanted != ""
 	if idx < 0 {
@@ -332,7 +346,11 @@ changes_land :: proc(app: ^App_State, j: ^Changes_Job) {
 			}
 		}
 	}
-	changes_select(v, idx)
+	f := &m.snap.files[idx]
+	same := f.project == m.wanted
+	form := m.commit && strings.has_prefix(m.wanted, fmt.tprintf("%s/", m.snap.roots[f.root].prefix))
+	changes_select(v, idx, keep = same || form)
+	if !same do v.anchor, v.scroll, v.hscroll = {}, {}, 0
 	m.missing = missing
 }
 
@@ -370,7 +388,7 @@ changes_track :: proc(app: ^App_State) {
 		v.src_running, m.messages = running, len(st.messages)
 		if running do return
 	}
-	if m.stale {
+	if m.stale && !v.editing { // a comment being written is finished first
 		changes_refresh(v)
 		if v.mode == .Files do fv_index_request(m.cwd)
 	}

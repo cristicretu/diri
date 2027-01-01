@@ -116,6 +116,29 @@ test_changes_end_to_end :: proc(t: ^testing.T) {
 	changes_note_done("t-1559", 4)
 	for _ in 0 ..< 300 do changes_track(app)
 	testing.expect(t, !m.scanning && g_changes_pending[0] == nil && g_changes_pending[1] == nil)
+
+	// The agent finishes while a commit message is being written: words, place and search stay.
+	web := fmt.tprintf("%s/web", root)
+	_, _ = cp_git(web, {"add", "src/index.ts"})
+	changes_refresh(&g_dv)
+	changes_test_drain(app)
+	m.commit = true
+	_ = field_append_text(&m.input, "Fix the login", true)
+	g_dv.scroll.offset = 40
+	g_df.open = true
+	defer diff_find_close(&g_df)
+	changes_note_done("t-1559", 5)
+	changes_track(app)
+	testing.expect(t, m.scanning && !changes_writable(&g_dv) && changes_form_open(&g_dv) && diff_view_has_active_text_field())
+	testing.expect(t, changes_bar_key(app, &g_dv, {kind = .Text, text_len = 1, text = {0 = '!'}}))
+	changes_test_drain(app)
+	testing.expect(t, changes_writable(&g_dv) && m.commit && g_df.open && g_dv.scroll.offset == 40)
+	testing.expect_value(t, field_str(&m.input), "Fix the login!")
+	// A comment being written is not cut off by a refresh.
+	g_dv.editing, m.stale = true, true
+	changes_track(app)
+	testing.expect(t, g_dv.editing && !m.scanning)
+	g_dv.editing = false
 }
 
 @(test)

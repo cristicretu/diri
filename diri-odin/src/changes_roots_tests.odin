@@ -3,7 +3,9 @@ package diri
 import "core:fmt"
 import "core:os"
 import "core:strings"
+import "core:sync"
 import "core:testing"
+import "core:time"
 
 @(test)
 test_changes_paths :: proc(t: ^testing.T) {
@@ -89,6 +91,104 @@ test_changes_classify :: proc(t: ^testing.T) {
 	all := changes_discover(root)
 	defer changes_release(all)
 	testing.expectf(t, len(all.roots) == 4 && len(all.issues) == 1, "roots %d, issues %v", len(all.roots), all.issues[:])
+}
+
+// What git reports for one file must never hide the rest of its repository.
+@(test)
+test_changes_odd_states :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	find :: proc(s: ^Changes_Snapshot, path: string) -> ^Changes_File {
+		for &f in s.files do if f.project == path do return &f
+		return nil
+	}
+	Case :: enum {Touched, Kept, Moved_Rewritten, Renames_Off, Moved_Deleted, Shared}
+	for c in Case {
+		root := changes_fixture(t)
+		defer wl_remove_tree(root)
+		api := fmt.tprintf("%s/api", root)
+		file := fmt.tprintf("%s/src/index.ts", api)
+		_, _ = cp_git(api, {"restore", "--", "src/index.ts"})
+		b := strings.builder_make(context.temp_allocator)
+		for i in 0 ..< 40 do fmt.sbprintf(&b, "line %d of the original\n", i)
+		_ = os.write_entire_file(fmt.tprintf("%s/big.ts", api), strings.to_string(b))
+		_, _ = cp_git(api, {"add", "big.ts"})
+		_, _ = cp_git(api, {"commit", "-qm", "big"})
+		_ = os.write_entire_file(fmt.tprintf("%s/other.ts", api), "other\n")
+		moved := fmt.tprintf("%s/moved.ts", api)
+		repos := 3
+		switch c {
+		case .Touched:
+			testing.expect(t, os.change_times(file, time.unix(1_700_000_000, 0), time.unix(1_700_000_000, 0)) == nil)
+		case .Kept: _, _ = cp_git(api, {"rm", "--cached", "-q", "src/index.ts"})
+		case .Moved_Rewritten:
+			_, _ = cp_git(api, {"mv", "big.ts", "moved.ts"})
+			strings.builder_reset(&b)
+			for i in 0 ..< 40 do fmt.sbprintf(&b, "rewritten %d\n", i * 7)
+			_ = os.write_entire_file(moved, strings.to_string(b))
+		case .Renames_Off:
+			_, _ = cp_git(api, {"mv", "big.ts", "moved.ts"})
+			_, _ = cp_git(api, {"config", "status.renames", "false"})
+		case .Moved_Deleted:
+			_, _ = cp_git(api, {"mv", "big.ts", "moved.ts"})
+			_ = os.remove(moved)
+		case .Shared: _, _ = cp_git(root, {"clone", "-q", "--shared", "api", "twin"})
+		}
+		s := changes_discover(root)
+		defer changes_release(s)
+		testing.expectf(t, len(s.roots) == repos && len(s.issues) == (c == .Shared ? 1 : 0), "%v: %v", c, s.issues[:])
+		testing.expectf(t, find(s, "api/other.ts") != nil, "%v hides the other change", c)
+		f: ^Changes_File
+		#partial switch c {
+		case .Touched: testing.expect(t, find(s, "api/src/index.ts") == nil, "unchanged")
+		case .Kept:
+			f = find(s, "api/src/index.ts")
+			testing.expect(t, f != nil && f.status == 'D' && f.problem == .Kept && len(s.files) == 3 && s.roots[0].staged)
+		case .Moved_Rewritten:
+			old := find(s, "api/big.ts")
+			f = find(s, "api/moved.ts")
+			testing.expect(t, f != nil && old != nil && f.status == 'A' && old.status == 'D')
+		case .Renames_Off:
+			f = find(s, "api/moved.ts")
+			testing.expect(t, f != nil && f.status == 'R' && f.old == "big.ts")
+		case .Shared:
+			testing.expect(t, len(s.issues) == 1 && s.issues[0].reason == .Shared)
+		}
+		for &file, i in s.files {
+			if file.problem != .None do continue
+			v: Changes_Selection
+			res, e := changes_preview(s, i, &v)
+			testing.expectf(t, res != nil, "%v %s: %v", c, file.project, e)
+			diff_result_free(res)
+		}
+	}
+}
+
+// A repository that is not a plain folder on this disk still has its branch on the card.
+@(test)
+test_changes_card_keeps_repositories :: proc(t: ^testing.T) {
+	when ODIN_OS != .Windows {
+		sync.mutex_lock(&g_dterm_test_mu)
+		defer sync.mutex_unlock(&g_dterm_test_mu)
+		root := strings.clone(changes_fixture(t))
+		defer {wl_remove_tree(root); delete(root)}
+		api, link := fmt.aprintf("%s/api", root), fmt.aprintf("%s-link", root)
+		defer {delete(api); delete(link)}
+		_ = os.remove(link)
+		if !testing.expect(t, os.symlink(api, link) == nil) do return
+		defer os.remove(link)
+		defer changes_own(&g_bg_ws_cwd, "")
+		for p in ([2]string{api, link}) {
+			changes_own(&g_bg_ws_cwd, p)
+			g_bg_ws_project = true
+			bg_ws_inspect_work(nil) // frees the temporary memory
+			r := &g_bg_ws_result
+			testing.expect(t, r.is_git_repo && string(r.branch_buf[:r.branch_len]) == "main" && r.changed_files == 1 && r.changes == .Single, p)
+		}
+		changes_own(&g_bg_ws_cwd, root)
+		bg_ws_inspect_work(nil)
+		testing.expect(t, !g_bg_ws_result.is_git_repo && g_bg_ws_result.changes == .Parent)
+		g_bg_ws_project = false
+	}
 }
 
 @(test)

@@ -224,11 +224,11 @@ diff_view_tid :: proc() -> string { return string(g_dv.tid[:g_dv.tid_len]) }
 
 diff_view_has_active_text_field :: proc() -> bool {
 	if g_dv.mode == .Files do return false
-	return changes_writable(&g_dv) && g_dv.multi.commit || g_dv.editing || (g_df.open && g_df.focused) || g_dv.multi == nil && (pr_review_has_reply_focus() || g_dga.mode != .None)
+	return changes_form_open(&g_dv) || g_dv.editing || (g_df.open && g_df.focused) || g_dv.multi == nil && (pr_review_has_reply_focus() || g_dga.mode != .None)
 }
 
 diff_view_active_text_field :: proc() -> (f: ^Text_Field, ctx_key: i64, allow_newlines: bool) {
-	if changes_writable(&g_dv) && g_dv.multi.commit do return &g_dv.multi.input,-5,false
+	if changes_form_open(&g_dv) do return &g_dv.multi.input,-5,false
 	if g_dv.multi == nil && g_dga.mode != .None do return &g_dga.input, -5, false
 	if g_df.open && g_df.focused do return &g_df.field, -4, false
 	if g_dv.multi == nil && pr_review_has_reply_focus() do return pr_review_reply_field()
@@ -1781,6 +1781,7 @@ diff_view_draw :: proc(dl: ^Draw_List, th: ^Theme, app: ^App_State, pane: Rect, 
 			draw_text_ellipsized(dl,m.wanted,band.x+14,band,band.w-28,12,th.text,.Mono)
 		}
 		draw_text_center(dl,changes_message(m),content,12.5,th.text_muted)
+		if git_h > 0 do anim |= changes_draw_bar(dl,th,v,git_r,mx,my,focused,blocked,out_ime_rect)
 		return anim
 	}
 	if v.res == nil {

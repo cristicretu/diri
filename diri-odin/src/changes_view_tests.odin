@@ -1,5 +1,6 @@
 package diri
 
+import "core:encoding/json"
 import "core:strings"
 import "core:sync"
 import "core:testing"
@@ -140,4 +141,24 @@ test_changes_link_identity :: proc(t: ^testing.T) {
 	defer g_dv.multi = old
 	testing.expect_value(t, fv_rel(&d),"b/src/index.ts")
 	testing.expect_value(t, d.rel,"src/index.ts")
+}
+
+// A chat whose agent works in its own worktree: its record is read after the window is restored.
+@(test)
+test_changes_restore_worktree_pane :: proc(t: ^testing.T) {
+	sync.mutex_lock(&g_dterm_test_mu)
+	defer sync.mutex_unlock(&g_dterm_test_mu)
+	defer free_all(context.temp_allocator)
+	app := new(App_State)
+	defer free(app)
+	changes_test_source(app, "/work")
+	saved := new(Diff_View)
+	defer free(saved)
+	swap_big(saved, &g_dv)
+	defer swap_big(saved, &g_dv)
+	pane, err := json.parse(transmute([]u8)string(`{"k":"diff","cwd":"/wt/feature","src":"t-1559","scope":0}`), allocator = context.temp_allocator)
+	if !testing.expect(t, err == nil) do return
+	testing.expect(t, prt_find("t-1559") == nil)
+	testing.expect_value(t, make_diff(app, pane.(json.Object)), DIFF_AGENT_ID)
+	testing.expect(t, g_dv.multi == nil && diff_view_cwd() == "/wt/feature")
 }

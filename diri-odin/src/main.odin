@@ -9787,14 +9787,14 @@ bg_ws_inspect_work :: proc "c" (_: rawptr) {
 		tmp.changes = hint.kind
 		changes_release(hint)
 	}
-	if tmp.changes == .Unknown || tmp.changes == .Single {
-		workspace_inspect_session_bg(cwd, string(g_bg_ws_pr_buf[:g_bg_ws_pr_len]), string(g_bg_ws_tid_buf[:g_bg_ws_tid_len]), &tmp)
-	} else {
+	kind := tmp.changes
+	if kind == .Parent || kind == .Empty {
 		// The parent has no branch, PR or diff of its own.
-		kind := tmp.changes
 		workspace_inspect_cwd_bg(cwd, &tmp, skip_git = true)
-		tmp.changes = kind
+	} else {
+		workspace_inspect_session_bg(cwd, string(g_bg_ws_pr_buf[:g_bg_ws_pr_len]), string(g_bg_ws_tid_buf[:g_bg_ws_tid_len]), &tmp)
 	}
+	tmp.changes = kind
 	g_bg_ws_result = tmp
 }
 

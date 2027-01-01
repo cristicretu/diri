@@ -68,6 +68,25 @@ changes_records :: proc(raw: string, r: ^Changes_Root, files: ^[dynamic]Changes_
 	return r.base != "" ? .None : .Invalid
 }
 
+// `git rm --cached` leaves the file behind: git lists it as a staged removal and as untracked.
+// Both are one path, so they are one row.
+changes_join_kept :: proc(files: ^[dynamic]Changes_File) {
+	tracked := make(map[string]int, context.temp_allocator)
+	for f, i in files do if f.status != '?' do tracked[f.rel] = i
+	kept := 0
+	for f in files {
+		if f.status == '?' {
+			if i, twin := tracked[f.rel]; twin {
+				if files[i].problem == .None do files[i].problem = .Kept
+				continue
+			}
+		}
+		files[kept] = f
+		kept += 1
+	}
+	resize(files, kept)
+}
+
 // Join the two net-HEAD reports by exact path. Status entries absent
 // from both are index changes cancelled by unstaged edits.
 changes_merge :: proc(files: []Changes_File, names, stats: string) -> Changes_Error {
@@ -84,6 +103,9 @@ changes_merge :: proc(files: []Changes_File, names, stats: string) -> Changes_Er
 		old := code[0] == 'R' ? changes_take(&rest) : ""
 		path := changes_take(&rest)
 		i, ok := by_path[path]
+		// Touched but unchanged: status compares the bytes, --name-status only the time. A real
+		// change also has a --numstat record, which is refused below.
+		if !ok && code[0] == 'M' do continue
 		if !ok || files[i].status != 0 || old != files[i].old do return .Invalid
 		files[i].status = code[0]
 		pending[path] = true
@@ -127,11 +149,12 @@ changes_merge :: proc(files: []Changes_File, names, stats: string) -> Changes_Er
 	return .None
 }
 
-changes_diff :: proc(g: ^Changes_Git, base, mode: string, file: ^Changes_File = nil) -> string {
+changes_diff :: proc(g: ^Changes_Git, base, mode: string, file: ^Changes_File = nil, renames := true) -> string {
 	args := make([dynamic]string, context.temp_allocator)
 	common := DIFF_GIT_DIFF_ARGS
 	append(&args, ..common[:])
 	append(&args, "--ignore-submodules=all", mode)
+	if !renames do append(&args, "--no-renames")
 	if file == nil do append(&args, "-z")
 	append(&args, base, "--")
 	if file != nil {
@@ -195,23 +218,37 @@ changes_scan_root :: proc(s: ^Changes_Snapshot, parent, name: string, deadline: 
 	r.id, ok = changes_identity(g.cwd)
 	reason := Changes_Error.Untrusted
 	defer if reason != .None do changes_issue(s, name, g.err != .None ? g.err : reason)
-	if !ok do return
+	if !ok {
+		if changes_shared(g.cwd) do reason = .Shared
+		return
+	}
 	for other in s.roots do if other.id.work_id == r.id.work_id do return
 	if !changes_prepare(&g, r.id) do return
 	r.index, ok = changes_index(r.id)
 	if !ok do return
-	status := changes_git(&g, {"status", "--porcelain=v2", "-z", "--branch", "--untracked-files=all", "--ignore-submodules=all"})
 	files := make([dynamic]Changes_File, context.temp_allocator)
-	reason = changes_records(status, &r, &files)
-	if reason != .None do return
-	if r.unborn do r.base = strings.trim_right(changes_git(&g, {"hash-object", "-t", "tree", "--stdin"}), "\r\n")
-	reason = .Invalid
-	if !changes_oid(r.base) do return
-	if len(files) > 0 {
-		names := changes_diff(&g, r.base, "--name-status")
-		stats := changes_diff(&g, r.base, "--numstat")
-		if changes_merge(files[:], names, stats) != .None || !changes_check_attrs(&g, files[:]) do return
-		for f in files do if f.staged && f.problem != .None do r.staged = false
+	// Status pairs renames through the index, the diff against the work tree. After a rename and a
+	// rewrite they disagree about what was renamed; without renames both name the same paths.
+	for renames in ([2]bool{true, false}) {
+		clear(&files)
+		r.base, r.staged = "", false
+		status := changes_git(&g, {"status", "--porcelain=v2", "-z", "--branch", "--untracked-files=all", "--ignore-submodules=all", renames ? "--find-renames" : "--no-renames"})
+		reason = changes_records(status, &r, &files)
+		if reason != .None do return
+		if r.unborn do r.base = strings.trim_right(changes_git(&g, {"hash-object", "-t", "tree", "--stdin"}), "\r\n")
+		reason = .Invalid
+		if !changes_oid(r.base) do return
+		if len(files) == 0 do break
+		changes_join_kept(&files)
+		names := changes_diff(&g, r.base, "--name-status", renames = renames)
+		stats := changes_diff(&g, r.base, "--numstat", renames = renames)
+		if g.err != .None do return
+		if changes_merge(files[:], names, stats) == .None {
+			if !changes_check_attrs(&g, files[:]) do return
+			for f in files do if f.staged && f.problem != .None && f.problem != .Kept do r.staged = false
+			break
+		}
+		if !renames do return
 	}
 	reason = .Changed
 	if !changes_unchanged(&g, &r) do return

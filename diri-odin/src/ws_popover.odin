@@ -127,7 +127,7 @@ ws_pop_build :: proc(app: ^App_State, x, y: f32, link_vis, link_total: int) -> (
 	}
 	p.link_vis, p.link_total = link_vis, link_total
 	p.plan = ws_pop_plan(row_kind(a), p.host, p.cwd, wi.is_git_repo, wi.editor_app_len > 0 || wi.editor_id_len > 0, link_vis)
-	if p.plan.files && !p.plan.git && (wi.changes == .Parent || wi.changes == .Failed) && changes_source(app,app.active_agent,p.cwd) do p.plan.changes = true
+	if p.plan.files && !p.plan.git && wi.changes == .Parent && changes_source(app,app.active_agent,p.cwd) do p.plan.changes = true
 	p.plan.memory = p.plan.files && wi.memory_len > 0
 	if pr, has_pr := app_active_proc_res(app); has_pr {
 		p.plan.process = true

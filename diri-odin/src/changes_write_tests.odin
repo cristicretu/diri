@@ -92,3 +92,41 @@ test_changes_replacement_and_rename :: proc(t: ^testing.T) {
 	testing.expect(t, os.rename(fmt.tprintf("%s/web", root), api) == nil)
 	testing.expect(t, !changes_execute(&j))
 }
+
+// The commit button runs the person's hooks and signs like their own git commit.
+@(test)
+test_changes_commit_runs_hooks :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	root := changes_fixture(t)
+	defer wl_remove_tree(root)
+	api := fmt.tprintf("%s/api", root)
+	commit :: proc(t: ^testing.T, root: string) -> (ok: bool, why: string) {
+		s := changes_discover(root)
+		defer changes_release(s)
+		j := Changes_Write{snap = s, selected = changes_find(s, "api/src/index.ts"), op = .Commit, message = "Review only"}
+		res, _ := changes_preview(s, j.selected, &j.version)
+		defer diff_result_free(res)
+		ok = changes_execute(&j)
+		why = strings.clone(j.error, context.temp_allocator)
+		changes_own(&j.error, "")
+		return
+	}
+	_, _ = cp_git(api, {"add", "src/index.ts"})
+	hook := fmt.tprintf("%s/.git/hooks/pre-commit", api)
+	_ = os.make_directory_all(fmt.tprintf("%s/.git/hooks", api))
+	_ = os.write_entire_file(hook, "#!/usr/bin/env sh\necho 'lint: 2 problems' >&2\nexit 1\n")
+	when ODIN_OS != .Windows do _ = os.chmod(hook, os.perm(0o755))
+	ok, why := commit(t, root)
+	testing.expect(t, !ok, "the hook refused it")
+	testing.expect_value(t, why, "lint: 2 problems")
+	_ = os.remove(hook)
+	_, _ = cp_git(api, {"config", "commit.gpgsign", "true"})
+	_, _ = cp_git(api, {"config", "gpg.program", fmt.tprintf("%s/no-such-gpg", root)})
+	ok, why = commit(t, root)
+	testing.expect(t, !ok && why != "", "no unsigned commit when signing is asked for")
+	log, _ := cp_git(api, {"log", "--format=%s"})
+	testing.expect_value(t, log, "initial")
+	_, _ = cp_git(api, {"config", "commit.gpgsign", "false"})
+	ok, _ = commit(t, root)
+	testing.expect(t, ok)
+}
