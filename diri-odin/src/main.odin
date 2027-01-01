@@ -8932,7 +8932,7 @@ app_frame :: proc "c" (
 			case .Hosts:
 				anim |= remote_settings_draw(&dl, &g_app, set_g.pane_r, &th, mx, my, is_top, dt) // remote_settings.odin
 			case .Phone:
-				phone_settings_draw(&g_app, &dl, set_g.pane_r, &th, mx, my, is_top) // phone_settings.odin
+				anim |= phone_settings_draw(&g_app, &dl, set_g.pane_r, &th, mx, my, is_top, dt) // phone_settings.odin
 			case .Mcp:
 				anim |= mcpx_settings_draw(&dl, &g_app, set_g.pane_r, &th, mx, my, is_top, dt) // mcpx_settings.odin
 			case .Sandboxes:
@@ -9367,6 +9367,7 @@ app_frame :: proc "c" (
 	perf_lap(.Overlays)
 	perf_frame_end(&g_app, width, height, dl.count)
 	plugins_tick(&g_app, &th) // plugin_page.odin: what plugins asked the window for
+	phone_settings_tick(&g_app) // phone_settings.odin
 	frame_wake_flush() // frame_clock.odin
 	caret_frame_end() // one redraw at the next blink toggle, not a continuous display link
 	width_warm_tick(&g_app) // width_warm.odin: measures other chats' words in the background

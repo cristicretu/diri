@@ -7,6 +7,7 @@ package diri
 //      `usage.inputTokens`, `outputTokens`, `cachedReadTokens`, `cacheCreationTokens`, `costUsdTicks`,
 //      and per-model `modelUsage`). Exact charges (`costUsdTicks / 1e10`) are recorded as billed cost;
 //      turns without `costUsdTicks` fall back to LiteLLM list-price estimates.
+//      Since the unified CLI (2.0): `$GROK_HOME/agent-host/sessions/<id>/usage.json`, one entry per turn.
 //   2. Cursor / Grok Build account billed usage: `GetFilteredUsageEvents` on `api2.cursor.sh`
 //      (`tokenUsage.totalCents / 100.0`) when `CURSOR_AUTH_TOKEN`, `CURSOR_API_KEY`, or
 //      `~/.cursor/sdk/auth.json` is available. Cached locally so scans remain fast and offline-safe.
@@ -199,79 +200,124 @@ usage_parse_grok_jsonl :: proc(
 		ts_unix := ts_ms / 1000
 		if ts_unix < min_unix do continue
 
-		sid := json_obj_str(params, "sessionId", "")
-		pid := json_obj_str(upd, "prompt_id", "")
-		top := grok_read_raw_totals(usage_o)
+		grok_record_usage(usage_o, json_obj_str(params, "sessionId", ""), json_obj_str(upd, "prompt_id", ""), ts_ms, seen, out, hist)
+	}
+}
 
-		Model_Entry_Local :: struct { model: string, totals: Grok_Raw_Totals }
-		entries := make([dynamic]Model_Entry_Local, 0, 4, context.temp_allocator)
-		if mu, has_mu := usage_o["modelUsage"].(json.Object); has_mu {
-			for mname, mv in mu {
-				if len(mname) == 0 do continue
-				mo, is_mo := mv.(json.Object)
-				if !is_mo do continue
-				mt := grok_read_raw_totals(mo)
-				if mt.input_tokens + mt.output_tokens + mt.cached_read + mt.cache_creation == 0 do continue
-				append(&entries, Model_Entry_Local{model = mname, totals = mt})
-			}
+// One turn's totals, each model's on its own.
+@(private = "file")
+grok_record_usage :: proc(usage_o: json.Object, sid, pid: string, ts_ms: i64, seen: ^Usage_Seen, out: ^Usage_Bucket, hist: ^Usage_Today_Summary) {
+	ts_unix := ts_ms / 1000
+	top := grok_read_raw_totals(usage_o)
+
+	Model_Entry_Local :: struct { model: string, totals: Grok_Raw_Totals }
+	entries := make([dynamic]Model_Entry_Local, 0, 4, context.temp_allocator)
+	if mu, has_mu := usage_o["modelUsage"].(json.Object); has_mu {
+		for mname, mv in mu {
+			if len(mname) == 0 do continue
+			mo, is_mo := mv.(json.Object)
+			if !is_mo do continue
+			mt := grok_read_raw_totals(mo)
+			if mt.input_tokens + mt.output_tokens + mt.cached_read + mt.cache_creation == 0 do continue
+			append(&entries, Model_Entry_Local{model = mname, totals = mt})
 		}
+	}
 
-		record_one :: proc(
-			seen: ^Usage_Seen,
-			sid, pid: string,
-			ts_ms, ts_unix: i64,
-			model: string,
-			b: Usage_Bucket,
-			out: ^Usage_Bucket,
-			hist: ^Usage_Today_Summary,
-		) {
-			if seen != nil && len(pid) > 0 {
-				h := usage_fnv1a(fmt.tprintf("%s:%s:%d", sid, pid, ts_ms), model)
-				if usage_seen_before(seen, h, ts_unix, hist) do return
-			}
-			if hist != nil {
-				usage_record_history(hist, .Grok, model, ts_unix, b)
-				if ts_unix >= hist.day_start_unix do usage_bucket_add(out, b)
-			} else {
-				usage_bucket_add(out, b)
-			}
+	record_one :: proc(
+		seen: ^Usage_Seen,
+		sid, pid: string,
+		ts_ms, ts_unix: i64,
+		model: string,
+		b: Usage_Bucket,
+		out: ^Usage_Bucket,
+		hist: ^Usage_Today_Summary,
+	) {
+		if seen != nil && len(pid) > 0 {
+			h := usage_fnv1a(fmt.tprintf("%s:%s:%d", sid, pid, ts_ms), model)
+			if usage_seen_before(seen, h, ts_unix, hist) do return
 		}
+		if hist != nil {
+			usage_record_history(hist, .Grok, model, ts_unix, b)
+			if ts_unix >= hist.day_start_unix do usage_bucket_add(out, b)
+		} else {
+			usage_bucket_add(out, b)
+		}
+	}
 
-		if len(entries) == 0 {
-			if top.input_tokens + top.output_tokens + top.cached_read + top.cache_creation == 0 do continue
-			b := grok_totals_to_bucket(top, "grok", top.has_cost_ticks, top.cost_ticks / GROK_COST_USD_TICKS_PER_DOLLAR)
-			record_one(seen, sid, pid, ts_ms, ts_unix, "grok", b, out, hist)
+	if len(entries) == 0 {
+		if top.input_tokens + top.output_tokens + top.cached_read + top.cache_creation == 0 do return
+		b := grok_totals_to_bucket(top, "grok", top.has_cost_ticks, top.cost_ticks / GROK_COST_USD_TICKS_PER_DOLLAR)
+		record_one(seen, sid, pid, ts_ms, ts_unix, "grok", b, out, hist)
+		return
+	}
+
+	// Allocate remaining top-level cost proportionally to any unticked models.
+	top_cost := top.has_cost_ticks ? top.cost_ticks / GROK_COST_USD_TICKS_PER_DOLLAR : 0.0
+	used_ticked := 0.0
+	unticked_toks: i64 = 0
+	for e in entries {
+		if e.totals.has_cost_ticks {
+			used_ticked += e.totals.cost_ticks / GROK_COST_USD_TICKS_PER_DOLLAR
+		} else {
+			unticked_toks += max(i64(0), e.totals.input_tokens - e.totals.cached_read - e.totals.cache_creation) +
+				e.totals.cached_read + e.totals.cache_creation + e.totals.output_tokens
+		}
+	}
+	rem_cost := max(0.0, top_cost - used_ticked)
+
+	for e in entries {
+		has_cost := e.totals.has_cost_ticks
+		cost := has_cost ? e.totals.cost_ticks / GROK_COST_USD_TICKS_PER_DOLLAR : 0.0
+		if !has_cost && top.has_cost_ticks && unticked_toks > 0 {
+			toks := max(i64(0), e.totals.input_tokens - e.totals.cached_read - e.totals.cache_creation) +
+				e.totals.cached_read + e.totals.cache_creation + e.totals.output_tokens
+			has_cost = true
+			cost = rem_cost * (f64(toks) / f64(unticked_toks))
+		}
+		mt := e.totals
+		if mt.model_calls == 0 && len(entries) == 1 do mt.model_calls = top.model_calls
+		b := grok_totals_to_bucket(mt, e.model, has_cost, cost)
+		record_one(seen, sid, pid, ts_ms, ts_unix, e.model, b, out, hist)
+	}
+}
+
+// The unified CLI (2.0) keeps no `updates.jsonl`. Each session has a `usage.json` with its turns:
+// `$GROK_HOME/agent-host/sessions/<id>/usage.json`, written again after every turn.
+usage_parse_grok_session :: proc(text: string, min_unix: i64, seen: ^Usage_Seen, out: ^Usage_Bucket, hist: ^Usage_Today_Summary = nil) {
+	val, err := json.parse_string(text, allocator = context.temp_allocator)
+	if err != .None do return
+	root, is_o := val.(json.Object)
+	if !is_o do return
+	turns, _ := root["turns"].(json.Array)
+	for tv in turns {
+		turn := tv.(json.Object) or_continue
+		at, ok := usage_parse_rfc3339_unix(json_obj_str(turn, "endedAt", ""))
+		if !ok || at < min_unix do continue
+		grok_record_usage(turn, json_obj_str(root, "sessionId", ""), json_obj_str(turn, "turnId", ""), at * 1000, seen, out, hist)
+	}
+}
+
+GROK_SESSION_FILES_MAX :: 400
+
+usage_scan_grok_sessions :: proc(home: string, min_unix: i64, seen: ^Usage_Seen, out: ^Usage_Bucket, hist: ^Usage_Today_Summary, skipped: ^int) {
+	gdir := grok_home_dir(home, context.temp_allocator)
+	if len(gdir) == 0 do return
+	// The account's billed events, when Diri can read them, already have these turns.
+	if os.exists(fmt.tprintf("%s/.diri-odin/%s", strings.trim_right(home, "/"), GROK_BILLED_CACHE_FILE)) do return
+	dirs, err := os.read_all_directory_by_path(fmt.tprintf("%s/agent-host/sessions", gdir), context.temp_allocator)
+	if err != nil do return
+	left := GROK_SESSION_FILES_MAX
+	for dir in dirs {
+		if dir.type != .Directory do continue
+		path := fmt.tprintf("%s/usage.json", dir.fullpath)
+		fi, serr := os.lstat(path, context.temp_allocator)
+		if serr != nil || fi.type != .Regular || time.to_unix_seconds(fi.modification_time) < min_unix do continue
+		if left <= 0 {
+			if skipped != nil do skipped^ += 1
 			continue
 		}
-
-		// Allocate remaining top-level cost proportionally to any unticked models.
-		top_cost := top.has_cost_ticks ? top.cost_ticks / GROK_COST_USD_TICKS_PER_DOLLAR : 0.0
-		used_ticked := 0.0
-		unticked_toks: i64 = 0
-		for e in entries {
-			if e.totals.has_cost_ticks {
-				used_ticked += e.totals.cost_ticks / GROK_COST_USD_TICKS_PER_DOLLAR
-			} else {
-				unticked_toks += max(i64(0), e.totals.input_tokens - e.totals.cached_read - e.totals.cache_creation) +
-					e.totals.cached_read + e.totals.cache_creation + e.totals.output_tokens
-			}
-		}
-		rem_cost := max(0.0, top_cost - used_ticked)
-
-		for e in entries {
-			has_cost := e.totals.has_cost_ticks
-			cost := has_cost ? e.totals.cost_ticks / GROK_COST_USD_TICKS_PER_DOLLAR : 0.0
-			if !has_cost && top.has_cost_ticks && unticked_toks > 0 {
-				toks := max(i64(0), e.totals.input_tokens - e.totals.cached_read - e.totals.cache_creation) +
-					e.totals.cached_read + e.totals.cache_creation + e.totals.output_tokens
-				has_cost = true
-				cost = rem_cost * (f64(toks) / f64(unticked_toks))
-			}
-			mt := e.totals
-			if mt.model_calls == 0 && len(entries) == 1 do mt.model_calls = top.model_calls
-			b := grok_totals_to_bucket(mt, e.model, has_cost, cost)
-			record_one(seen, sid, pid, ts_ms, ts_unix, e.model, b, out, hist)
-		}
+		left -= 1
+		if data, ok := grok_read_regular_file(path, 4 << 20); ok do usage_parse_grok_session(string(data), min_unix, seen, out, hist)
 	}
 }
 

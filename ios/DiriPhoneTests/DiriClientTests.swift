@@ -119,6 +119,24 @@ final class DiriClientTests: XCTestCase {
         XCTAssertEqual(endpoint?.baseURL.absoluteString, "http://100.90.0.2:7380")
     }
 
+    func testAnAddressTypedByHandTakesTheCodeOrTheLinkItCameIn() {
+        func link(_ address: String, _ code: String) -> String? { DiriClient.Endpoint.enrolmentLink(address: address, code: code) }
+        XCTAssertEqual(link(" 100.64.0.1 ", "abc\n"), "http://100.64.0.1:7380?token=abc")
+        XCTAssertEqual(link("mac.example:9000", "http://100.90.0.2:7380/?token=abc"), "http://mac.example:9000?token=abc")
+        XCTAssertEqual(link("https://mac.example", "abc"), "https://mac.example?token=abc")
+        XCTAssertEqual(link("HTTPS://Mac.example:443/", "abc"), "https://mac.example?token=abc")
+        XCTAssertEqual(link("https://mac.example:8443", "abc"), "https://mac.example:8443?token=abc")
+        XCTAssertEqual(link("mac:65535", "abc"), "http://mac:65535?token=abc")
+        for code in ["", "a b", "http://mac:7380/"] { XCTAssertNil(link("mac", code), code) }
+        // What the Mac refuses (test_phone_address_takes_only_an_address).
+        for address in ["", " ", "localhost", "LOCALHOST", "foo.localhost:7380", "127.0.0.1:7380", "127.1.2.3", "0.0.0.0", "100.64.0",
+                        "100.64.0.1.5", "100.64.0.256", "mac:0", "mac:65536", "mac:99999999999999999999", "mac:", "mac:73a", "mac:+80", "a:1:2",
+                        "[::1]:7380", "ftp://mac", "http://", "me@mac", "me:pass@mac", "mac/path", "mac?token=x", "mac#x", "my mac", "mac\"",
+                        "mac\r\nx", "-mac", "mac..net", "mac.", "m\u{E4}c"] {
+            XCTAssertNil(link(address, "abc"), address)
+        }
+    }
+
     func testRemoteWorktreeSpawnCarriesHostAndMainExplicitly() async throws {
         StubProtocol.respond(json: """
         {"id":"s_9","kind":{"shell":{}},"cwd":"/r-wt","projectID":"p","title":"shell",
