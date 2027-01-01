@@ -1,0 +1,123 @@
+package diri
+
+// Changing a local chat's project never moves files. Both the sidebar and the daemon check
+// the same folders. The daemon checks again on receipt, before touching a live process.
+
+import "core:encoding/json"
+import "core:fmt"
+import "core:os"
+import "core:strings"
+
+chat_project_idle :: proc(th: ^Store_Thread) -> bool {
+	return th != nil && th.kind != .Other && !th.archived && !th.closed_bg &&
+	       len(th.host) == 0 && len(th.remote_cwd) == 0 &&
+	       !th.running && !th.background && !th.elsewhere && !th.gemini_retrying &&
+	       len(th.queued) == 0 && !pending_ask_active(&th.pending_ask) && !thread_has_tool_approval(th) &&
+	       th.auto.at == 0 && th.limit.resume_at == 0 && !th.limit.switching && th.turn_resume.status != .Pending
+}
+
+// Git's common directory identifies a repository even through a linked checkout or a subfolder.
+// Never infer that two repositories are the same from a folder name or remote URL.
+chat_project_git :: proc(dir: string) -> (repo: string, linked: bool) {
+	p := strings.trim_right(path_clean(wtc_realpath(dir)), "/")
+	for len(p) > 0 && path_abs(p) {
+		if admin, common, ok := checkout_resolve_git_dirs(p); ok {
+			linked = !path_same(admin, common)
+			// A stale worktree pointer can outlive its commondir file.
+			if !linked && strings.contains(admin, "/.git/worktrees/") do return "", true
+			return wtc_realpath(common), linked
+		}
+		slash := strings.last_index_byte(p, '/')
+		if slash <= 0 do break
+		p = p[:slash]
+	}
+	// A cleaned-up Diri worktree must not silently become an unrestricted chat.
+	return "", wtc_inside(dir, fmt.tprintf("%s/worktrees", diri_data_dir(context.temp_allocator)))
+}
+
+chat_project_bound_repo :: proc(st: ^Store_State, th: ^Store_Thread) -> (repo: string, ok: bool) {
+	if len(th.worktree_repo) > 0 do return th.worktree_repo, true
+	dir := th.cwd
+	if len(dir) == 0 && th.group_idx >= 0 && th.group_idx < len(st.groups) do dir = st.groups[th.group_idx].path
+	if len(dir) == 0 do return "", true
+	if common, linked := chat_project_git(dir); linked do return common, len(common) > 0
+	return "", true
+}
+
+chat_project_target :: proc(st: ^Store_State, th: ^Store_Thread, g: int, repo: string) -> bool {
+	if g < 0 || g >= len(st.groups) || g == th.group_idx do return false
+	dir := st.groups[g].path
+	if !path_abs(dir) || !os.is_dir(dir) do return false
+	if len(repo) == 0 do return true
+	common, _ := chat_project_git(dir)
+	return path_same(repo, common)
+}
+
+// Claude stores transcripts by folder. ACP (including Gemini, Grok and Cursor) can load a
+// workspace-bound session, and Pi's --session file is stored in acp_sid. Forget those handles,
+// including a pending native fork, so handoff_build supplies the conversation on the next turn.
+// Codex explicitly takes cwd on thread/resume and thread/fork. codex_server_launch_prepare
+// prepares the same history fallback if the server refuses either.
+chat_project_set_folder :: proc(th: ^Store_Thread, g: int, dir, repo: string) {
+	th.group_idx = g
+	th.cwd_fixed = true
+	if repo != th.worktree_repo {
+		delete(th.worktree_repo)
+		th.worktree_repo = strings.clone(repo)
+	}
+	delete(th.cwd)
+	th.cwd = strings.clone(dir)
+	fork_forget(th)
+	delete(th.claude_sid); th.claude_sid = ""
+	delete(th.gemini_sid); th.gemini_sid = ""
+	delete(th.grok_sid); th.grok_sid = ""
+	delete(th.acp_sid); th.acp_sid = ""
+	delete(th.acp_agent); th.acp_agent = ""
+	if th.last_provider != .Codex {
+		th.ctx_used_tokens, th.ctx_window_tokens = 0, 0
+		delete(th.ctx_model); th.ctx_model = ""
+		delete(th.ctx_parts); th.ctx_parts = ""
+	}
+}
+
+daemon_move_chat_project :: proc(d: ^Daemon, fd: i32, obj: json.Object) {
+	// Only the requester gets the notice, and only after the daemon has accepted the move.
+	tid := json_obj_str(obj, "thread_id", "")
+	moved := ""
+	defer if fd >= 0 {
+		sb := strings.builder_make(context.temp_allocator)
+		strings.write_string(&sb, "{\"ev\":\"chat_project\",\"thread_id\":")
+		json_write_str(&sb, tid)
+		strings.write_string(&sb, ",\"cwd\":")
+		json_write_str(&sb, moved)
+		strings.write_byte(&sb, '}')
+		_ = daemon_send_line(fd, strings.to_string(sb))
+	}
+	ti := store_find_thread(&d.state, tid)
+	if ti < 0 do return
+	th := &d.state.threads[ti]
+	if !chat_project_idle(th) || store_thread_has_pending_approval(&d.state, tid) do return
+	if claude_refresh_gate_has_pending_turn(d, tid) || side_daemon_waits(d, tid) || t3_has_it(d, th) do return
+	g := json_obj_int(obj, "group_idx", -1)
+	if g < 0 || g >= len(d.state.groups) do return
+	dir := d.state.groups[g].path
+	if json_obj_str(obj, "group_path", dir) != dir do return // the project list changed under the pointer
+	repo, ok := chat_project_bound_repo(&d.state, th)
+	if !ok || !chat_project_target(&d.state, th, g, repo) do return
+
+	if ji := daemon_find_job(d, tid); ji >= 0 {
+		job := &d.jobs[ji]
+		if live_main_busy(job) || live_unread(job) > 0 || live_may_lose(th, job) do return
+		if !job.live.warm && job.stdin_fd > 0 && !live_only_suggesting(job) do return
+		// An idle agent between turns still runs in the old folder.
+		_ = daemon_supersede_active_job(d, tid)
+	}
+	if d.prewarm.active && d.prewarm.tid == tid do prewarm_clear(d)
+	bg_compact_cancel(d, tid)
+	t3_turn_starts(d, th) // a later import must not put back the old session
+	chat_project_set_folder(th, g, dir, repo)
+	journal_daemon_project(d, th)
+	daemon_save_state(d)
+	daemon_broadcast_state(d)
+	moved = dir
+}

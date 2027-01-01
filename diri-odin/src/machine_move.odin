@@ -96,6 +96,8 @@ g_move_ctx: runtime.Context
 g_move_notice: struct {
 	text: string,
 	left: f32, // seconds it stays up (0 = while a move runs)
+	chat: Sbsel_Id, // a project move can show its new folder beside this chat's title
+	in_header: bool,
 }
 g_move_no_spawn: bool // tests: don't start agents after a move
 g_move_spawn_env: []string // tests: extra environment for the moved session on a host
@@ -330,8 +332,7 @@ move_start :: proc(app: ^App_State, idx: int, dst: int) -> bool {
 		return true
 	}
 	delete(g_move_notice.text)
-	g_move_notice.text = fmt.aprintf(MOVE_STRINGS[app.locale][.Moving], job.dst_label)
-	g_move_notice.left = 0
+	g_move_notice = {text = fmt.aprintf(MOVE_STRINGS[app.locale][.Moving], job.dst_label)}
 	sync.atomic_store(&job.stage, Move_Stage.Preparing)
 	g_move_ctx = context
 	g_move_ctx.allocator = runtime.heap_allocator()
@@ -955,6 +956,10 @@ move_draw :: proc(dl: ^Draw_List, th: ^Theme, sheet: Rect, top: f32, dt: f32) ->
 			g_move_notice = {}
 			return false
 		}
+	}
+	if g_move_notice.in_header {
+		g_move_notice.in_header = false
+		return true
 	}
 	a := g_move_notice.left > 0 ? clamp(g_move_notice.left / 0.6, 0, 1) : f32(1)
 	label := g_move_notice.text

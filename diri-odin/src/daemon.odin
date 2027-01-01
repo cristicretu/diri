@@ -353,6 +353,7 @@ daemon_build_state_event :: proc(d: ^Daemon, allocator := context.temp_allocator
 	strings.write_string(&sb, "{\"ev\":\"state\",\"state\":")
 	for &t in d.state.threads do live_sync_thread(d, &t) // live_turns.odin
 	store_state_write_json(&sb, &d.state, true, for_clients = true, tail = tail)
+	strings.write_string(&sb, `,"chat_project":true`) // set_thread_group also changes cwd (chat_project.odin)
 	store_problems_write(&sb) // store_notice.odin
 	strings.write_byte(&sb, '}')
 	return strings.to_string(sb)
@@ -576,7 +577,8 @@ daemon_supersede_active_job :: proc(d: ^Daemon, thread_id: string) -> bool {
 	job := &d.jobs[ji]
 	if !(job.live.warm && job.live.idle) do bg_compact_cancel(d, thread_id) // bg_compaction.odin
 	tidx := store_find_thread(&d.state, thread_id)
-	if tidx >= 0 && job.msg_idx >= 0 && job.msg_idx < len(d.state.threads[tidx].messages) {
+	// Retiring an idle process (e.g. on a project move) leaves its completed reply alone.
+	if !job.live.idle && tidx >= 0 && job.msg_idx >= 0 && job.msg_idx < len(d.state.threads[tidx].messages) {
 		msg := &d.state.threads[tidx].messages[job.msg_idx]
 		if job.started_at > 0 && msg.worked_secs <= 0 {
 			elapsed := int(diri_now_unix() - job.started_at)
@@ -826,9 +828,9 @@ turn_prompt_key :: proc(th: ^Store_Thread, msg_idx: int) -> string {
 	return strings.clone(strings.trim_suffix(th.messages[msg_idx].jid, ".a"), context.temp_allocator)
 }
 
-// Explicit cwd -> the thread's saved one -> its project -> none.
+// A moved chat owns its folder. Otherwise: explicit cwd -> saved folder -> project -> none.
 daemon_thread_cwd :: proc(d: ^Daemon, th: ^Store_Thread, req_cwd: string) -> string {
-	if th.cwd_fixed && len(th.cwd) > 0 do return th.cwd // moved here (machine_move.odin)
+	if th.cwd_fixed && len(th.cwd) > 0 do return th.cwd
 	if len(req_cwd) > 0 do return req_cwd
 	if len(th.cwd) > 0 do return th.cwd
 	if th.group_idx >= 0 && th.group_idx < len(d.state.groups) do return d.state.groups[th.group_idx].path
@@ -1109,7 +1111,7 @@ daemon_launch_thread_turn :: proc(
 			claude_refresh_gate_enqueue_turn(
 				d, acc_key, cfg_dir, is_def, th.id, msg_idx, launch_spec,
 				extra_key, acct, turn_key, effective_prompt, cwd, attachments,
-				auto_compact, now, stdin_prompt, argv[:], require_cwd = from_note,
+				auto_compact, now, stdin_prompt, argv[:], require_cwd = from_note || th.cwd_fixed,
 			)
 			return
 		}
@@ -1121,7 +1123,7 @@ daemon_launch_thread_turn :: proc(
 	out_fd: i32 = -1
 	err_fd: i32 = -1
 	in_fd: i32 = -1
-	spawn_rc := daemon_spawn_turn_child(raw_data(argv), ccwd, &pid, stdin_prompt ? &in_fd : nil, &out_fd, &err_fd, from_note)
+	spawn_rc := daemon_spawn_turn_child(raw_data(argv), ccwd, &pid, stdin_prompt ? &in_fd : nil, &out_fd, &err_fd, from_note || th.cwd_fixed)
 	if spawn_rc != 0 {
 		claude_refresh_lock_release(&rlock)
 		th.running = false
@@ -1666,10 +1668,9 @@ daemon_handle_client_line :: proc(d: ^Daemon, client_fd: i32, line: string) {
 		after := json_obj_bool(obj, "after", false)
 		si := store_find_thread(&d.state, src_id)
 		di := store_find_thread(&d.state, dst_id)
-		if si >= 0 && di >= 0 && si != di {
-			target_group := d.state.threads[di].group_idx
+		// Reordering siblings must never bypass the project move checks.
+		if si >= 0 && di >= 0 && si != di && d.state.threads[si].group_idx == d.state.threads[di].group_idx {
 			moved := d.state.threads[si]
-			moved.group_idx = target_group
 			ordered_remove(&d.state.threads, si)
 			new_di := store_find_thread(&d.state, dst_id)
 			if new_di >= 0 {
@@ -1684,13 +1685,7 @@ daemon_handle_client_line :: proc(d: ^Daemon, client_fd: i32, line: string) {
 		}
 
 	case "set_thread_group":
-		tid := json_obj_str(obj, "thread_id", "")
-		gidx := json_obj_int(obj, "group_idx", -2)
-		if ti := store_find_thread(&d.state, tid); ti >= 0 && gidx >= -1 && gidx < len(d.state.groups) {
-			d.state.threads[ti].group_idx = gidx
-			daemon_save_state(d)
-			daemon_broadcast_state(d)
-		}
+		daemon_move_chat_project(d, client_fd, obj)
 
 	case "reorder_group":
 		from_idx := json_obj_int(obj, "from_idx", -1)

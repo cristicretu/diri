@@ -235,6 +235,7 @@ Ctx_Action :: enum {
 	Rename_Session,     // session_rename.odin
 	Sort_By_Latest,     // sidebar_order.odin: undo a folder's own order
 	Move_Session,       // machine_move.odin: arg = the machine
+	Move_To_Project,    // sidebar_project_move.odin
 	Settle_Done,        // canvas_menu.odin: an island's sessions that are done
 	Collapse_Island,    // canvas_menu.odin
 	Pane_Big,           // a split's pane fills the sheet, or all of them show again (split_motion.odin)
@@ -267,6 +268,8 @@ Ctx_Menu_State :: struct {
 	target_idx:  int,
 	pos_x:       f32,
 	pos_y:       f32,
+	move_checked, can_move: bool,
+	move_roster: u64,
 }
 
 agent_title :: proc(a: ^Agent_Thread, loc: Locale) -> string {
@@ -3281,8 +3284,12 @@ build_ctx_menu_items :: proc(app: ^App_State, out: ^[CTX_MENU_MAX]Ctx_Menu_Item)
 			n += 1
 		}
 		sbg_ctx_items(app, idx, out, &n)
-		move_ctx_items(app, idx, out[:], &n) // machine_move.odin
-		if si, pi := find_split_for_agent(app, idx); si >= 0 do split_ctx_items(app, si, pi, out[:], &n) // split_motion.odin
+		if chat_project_offered(app, idx) {
+			out[n] = {.Move_To_Project, CHAT_PROJECT_LABEL[app.locale], false, 0}
+			n += 1
+		}
+		move_ctx_items(app, idx, out[:len(out)-1], &n) // leave room for Close
+		if si, pi := find_split_for_agent(app, idx); si >= 0 do split_ctx_items(app, si, pi, out[:len(out)-1], &n)
 		out[n] = Ctx_Menu_Item{.Close_Session, tr(app.locale, len(agent_id(a)) > 0 && sbg_closed_now(app, idx) ? .Ctx_To_History : .Ctx_Close_Session), true, 0}
 		n += 1
 	case .Group:
@@ -3379,6 +3386,8 @@ execute_ctx_action :: proc(app: ^App_State, act: Ctx_Action, arg := 0) {
 		if app.ctx_menu.target_kind == .Group do sbo_group_reset(app, app.ctx_menu.target_idx)
 	case .Move_Session:
 		if app.ctx_menu.target_kind == .Agent || app.ctx_menu.target_kind == .Move_Targets do _ = move_start(app, app.ctx_menu.target_idx, arg)
+	case .Move_To_Project:
+		if app.ctx_menu.target_kind == .Agent do sbg_open_chat_projects(app, app.ctx_menu.target_idx)
 	case .File_Default_App:
 		ctx_file_run(app, .Default_App)
 	case .File_Reveal:
@@ -4111,6 +4120,7 @@ sidebar_drag_update_position :: proc(
 
 	if sb_drag_is_session(&app.sb_drag) {
 		sbg_drag_follow(app, sg, raw_y)
+		if chat_project_hover(app, sg, px, py) do return
 		if sbo_drag(app, sg) { // sidebar_order.odin: the others made room
 			sg^ = app.sidebar_open ? compute_sidebar_geom_in_box(app, lay.sidebar_content_x, lay.sb_top_y, lay.sidebar_full_w, 0, height, lay.sidebar_clip_r) : compute_sidebar_geom_in_box(app, peek_r.x, peek_r.y + 12, peek_r.w, peek_r.y, peek_r.h, peek_r)
 		}
@@ -5385,6 +5395,7 @@ app_frame :: proc "c" (
 				if !split_drag_drop(&g_app, &sg, ev.x, ev.y) do split_drag_settle(&g_app, &sg) // split_hold.odin
 			case Sidebar_Drag_Lifted:
 				if spaces_drop(&g_app, &sg, ev.x, ev.y) do break // spaces_drag.odin
+				if chat_project_drop(&g_app, &sg, ev.x, ev.y) do break
 				drop := sbd_drop(&g_app, &sg, ev.x, ev.y) // sidebar_drop_settle.odin
 				split_hold_drop_list(&g_app, &sg, ev.y) // split_hold.odin: it joins or leaves a split
 				if drop == .Settle {
@@ -5393,28 +5404,9 @@ app_frame :: proc "c" (
 					// Un-settled by the drop or reordered: the row springs into its slot.
 					if drop == .None {
 						sbo_drop(&g_app) // sidebar_order.odin
-						// Commit final order & project group once to detached daemon cleanly!
-						if daemon_client_connected(&g_app.client) && (g_app.sb_drag.src_idx != g_app.sb_drag.orig_idx || g_app.sb_drag.src_group != g_app.sb_drag.orig_group) {
-							if g_app.sb_drag.kind != .Group && g_app.sb_drag.src_idx >= 0 && g_app.sb_drag.src_idx < g_app.agent_count {
-								src_id := agent_id(&g_app.agents[g_app.sb_drag.src_idx])
-								prev := find_sibling_session(&g_app, g_app.sb_drag.src_idx, -1)
-								if prev >= 0 {
-									dst_id := agent_id(&g_app.agents[prev])
-									if len(src_id) > 0 && len(dst_id) > 0 {
-										daemon_client_reorder_thread(&g_app.client, src_id, dst_id, true)
-									}
-								} else if next := find_sibling_session(&g_app, g_app.sb_drag.src_idx, 1); next >= 0 {
-									dst_id := agent_id(&g_app.agents[next])
-									if len(src_id) > 0 && len(dst_id) > 0 {
-										daemon_client_reorder_thread(&g_app.client, src_id, dst_id, false)
-									}
-								} else if len(src_id) > 0 && g_app.sb_drag.src_group != g_app.sb_drag.orig_group {
-									// Dropped into an empty project!
-									daemon_client_set_thread_group(&g_app.client, src_id, g_app.sb_drag.src_group)
-								}
-							} else if g_app.sb_drag.kind == .Group {
-								daemon_client_reorder_group(&g_app.client, g_app.sb_drag.orig_idx, g_app.sb_drag.src_idx)
-							}
+						// Row order lives in the sidebar. Only dragging a project reorders daemon groups.
+						if d := &g_app.sb_drag; d.kind == .Group && d.src_idx != d.orig_idx && daemon_client_connected(&g_app.client) {
+							daemon_client_reorder_group(&g_app.client, d.orig_idx, d.src_idx)
 						}
 					}
 					if g_app.sbg.dirty do sg = g_app.sidebar_open ? compute_sidebar_geom_in_box(&g_app, lay.sidebar_content_x, lay.sb_top_y, lay.sidebar_full_w, 0, height, lay.sidebar_clip_r) : compute_sidebar_geom_in_box(&g_app, peek_r.x, peek_r.y + 12, peek_r.w, peek_r.y, peek_r.h, peek_r)

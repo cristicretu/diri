@@ -49,6 +49,7 @@ Sbg_Item :: struct {
 Sbg_Menu_Kind :: enum u8 {
 	None,
 	Scope,
+	Chat_Project,
 }
 
 Sbg_Menu :: struct {
@@ -59,6 +60,8 @@ Sbg_Menu :: struct {
 	scroll:      f32,  // rows scrolled past the top when the list is taller than SBG_MENU_MAX_ROWS
 	grps:        [MAX_GROUPS]i16, // Scope: the projects it lists, those of the space shown (spaces.odin)
 	grp_n:       int,
+	chat:        Sbsel_Id, // Chat_Project: follow the chat by id, and reject a replaced project
+	paths:       [MAX_GROUPS]u64,
 }
 
 Sidebar_G_State :: struct {
@@ -588,6 +591,10 @@ when ODIN_TEST {
 sbg_rides :: proc(app: ^App_State, i, p: int) -> bool {
 	c := &app.sbg
 	if row_dup_hidden(&app.agents[i]) do return false
+	// A move changes where the chat is listed, not who it can talk to.
+	if app.agents[i].group != app.agents[p].group {
+		for idx in ([2]int{i, p}) do if t := app_store_thread_for_agent(app, idx); t != nil && t.cwd_fixed do return false
+	}
 	ps := c.section[p]
 	if ps == .Hidden do return false
 	if c.section[i] == ps do return true
@@ -891,6 +898,15 @@ sbg_open_menu :: proc(app: ^App_State, anchor: Rect, w: f32, count: int, align_r
 	}
 }
 
+sbg_open_chat_projects :: proc(app: ^App_State, idx: int) {
+	m := &app.sbg.menu
+	m^ = Sbg_Menu{kind = .Chat_Project}
+	if !chat_project_choices(app, idx, m) do return
+	w := min(f32(340), max(200, app.win_w - 16))
+	x := clamp(app.ctx_menu.pos_x, 8, max(8, app.win_w - w - 8))
+	sbg_open_menu(app, {x, app.ctx_menu.pos_y, 0, 0}, w, m.grp_n, false)
+}
+
 sbg_open_scope_menu :: proc(app: ^App_State, anchor: Rect, animate := true) {
 	m := &app.sbg.menu
 	m^ = Sbg_Menu{kind = .Scope}
@@ -909,6 +925,11 @@ sbg_menu_confirm :: proc(app: ^App_State, i: int, animate: bool) {
 	if i < 0 || i >= m.count do return
 	switch m.kind {
 	case .None:
+	case .Chat_Project:
+		g := int(m.grps[i])
+		if chat_project_matches(app, g) && m.paths[i] == text_hash(app.client.state.groups[g].path) {
+			chat_project_request(app, find_agent_idx_by_id(app, sbsel_id_str(&m.chat)), g)
+		}
 	case .Scope:
 		if i - 1 >= m.grp_n {
 			remote_scope_menu_confirm(app, i - 1 - m.grp_n) // remote_ui.odin: machines
@@ -970,6 +991,8 @@ sbg_menu_draw :: proc(dl: ^Draw_List, app: ^App_State, th: ^Theme, roving: i32, 
 		}
 		switch m.kind {
 		case .None:
+		case .Chat_Project:
+			chat_project_draw_item(dl, app, m, i, ir, rov, th)
 		case .Scope:
 			if i - 1 >= m.grp_n {
 				remote_scope_menu_draw_item(dl, app, i - 1 - m.grp_n, ir, rov, th) // remote_ui.odin
@@ -1782,6 +1805,7 @@ sbg_draw_chrome :: proc(dl: ^Draw_List, sg: ^Sidebar_Geom, app: ^App_State, th: 
 	for grp in 0 ..< sg.group_count {
 		r := g.quiet_r[grp]
 		if !visible(r, vp_top, vp_bot) do continue
+		if chat_project_draw_target(dl, app, grp, r, pth, sm) do continue
 		h := hov_ok && rect_contains(r, mx, my)
 		if h {
 			if !skin_draw_hover_row(dl, r, r.h * 0.5, pth) do draw_rect(dl, r, pth.hover_fill, r.h * 0.5)
@@ -1871,6 +1895,7 @@ sbg_draw_word :: proc(dl: ^Draw_List, app: ^App_State, s: Str_Id, r: Rect, hov: 
 // Folder header: tile, project name, how many rows it puts away when folded, the word New on hover.
 sbg_draw_folder_header :: proc(dl: ^Draw_List, sg: ^Sidebar_Geom, app: ^App_State, grp: int, hr: Rect, th: ^Theme, sm: Size_Metrics, mx, my: f32, hov: bool, dx: f32) -> bool {
 	g := &sg.sbg
+	if chat_project_draw_target(dl, app, grp, hr, th, sm) do return false
 	banded := skin_draw_section_band(dl, hr, SBG_MARGIN, hov, th)
 	boxed := skin_draw_list_heading(dl, hr, th) // skin_luna.odin
 	if boxed do skin_draw_list_chevron(dl, hr, !app.groups[grp].collapsed, hov, th)

@@ -249,6 +249,15 @@ toolbar_pane_header :: proc(
 	room := right - x
 	if slot < MAX_SPLIT_PANES && y <= app.split_vis.sheet.y + 0.5 do room -= SPLIT_TITLE_GAP
 	anim |= bc_draw(dl, app, slot, ai, x, y, h, max(0, room), th, mx, my, blocked, !focused, dt, with_project) // breadcrumb.odin
+	// Keep the conversation readable. In a narrow pane the normal move notice takes over.
+	if !working && g_move_notice.chat.n > 0 && agent_id(a) == sbsel_id_str(&g_move_notice.chat) {
+		ax := bc_trail_right(slot, x) + TOOLBAR_ACTIVITY_GAP
+		if w := measure_text(g_move_notice.text, TOOLBAR_GIT_PT) + 2; ax + w <= right {
+			tb_mut[3] *= clamp(g_move_notice.left / 0.6, 0, 1)
+			draw_text_ellipsized(dl, g_move_notice.text, ax, Rect{ax, cy - 10, w, 20}, w, TOOLBAR_GIT_PT, tb_mut, .Regular)
+			g_move_notice.in_header = true
+		}
+	}
 	if !working || agent_activity_card_shown(app, ai) do return
 
 	// The activity shows whole or not at all; the elapsed time is the first thing to go.
