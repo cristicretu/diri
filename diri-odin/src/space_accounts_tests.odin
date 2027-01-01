@@ -201,3 +201,71 @@ test_space_account_limit_in_a_chat :: proc(t: ^testing.T) {
 	limit_daemon_resume_space(&d, .Claude, "bbbbbbbb")
 	testing.expect(t, th.limit.switching)
 }
+
+// Signed in twice to one plan, and once to another.
+@(test)
+test_space_account_same_login_twice :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	s := spt_store("twin")
+	defer spt_free(&s)
+	now := diri_now_unix()
+	s.rotate = true
+	for id, i in ([3]string{"u1/org1", "u1/org1", "u1/org2"}) do s.accounts[i].ident = strings.clone(id) // one email can have a plan in two organizations
+	accounts_mark_twins(&s)
+	testing.expect_value(t, s.accounts[1].twin, "claude-default")
+	testing.expect_value(t, s.accounts[2].twin, "")
+	list := accounts_choices(&s, .Claude)
+	testing.expect(t, len(list) == 2 && list[0].id == "claude-default" && list[1].id == "claude-3")
+
+	_ = accounts_space_set(&s, "bbbbbbbb", .Claude, "claude-2", "claude-default")
+	testing.expect_value(t, space_account_find(&s, .Claude, "bbbbbbbb").backup, "") // no way out of its own limit
+	_ = accounts_space_set(&s, "bbbbbbbb", .Claude, "", "")
+
+	// It runs out for both, so the switch goes to the other plan at once.
+	name, ok := accounts_on_limit(&s, .Claude, "claude-default", now + 3600, now)
+	testing.expect(t, ok && name == "claude-3@x.test", name)
+	testing.expect_value(t, accounts_find(&s, "claude-2").limited_until, now + 3600)
+
+	// The first of them goes: the other is an account of its own again.
+	_ = accounts_remove(&s, "claude-default")
+	testing.expect_value(t, accounts_find(&s, "claude-2").twin, "")
+}
+
+@(test)
+test_account_short_names :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	s := spt_store("short")
+	defer spt_free(&s)
+	set :: proc(s: ^Accounts_Store, a, b, c: string) {
+		for n, i in ([3]string{a, b, c}) do replace_str(&s.accounts[i].name, n)
+	}
+	set(&s, "mara@gmail.com", "mara@northwind.co", "Default login")
+	testing.expect_value(t, account_short_name(&s, &s.accounts[0]), "gmail")
+	testing.expect_value(t, account_short_name(&s, &s.accounts[1]), "northwind")
+	testing.expect_value(t, account_short_name(&s, &s.accounts[2]), "Default login")
+	set(&s, "mara@northwind.co", "ops@Northwind.co", "x@harbor.io")
+	testing.expect_value(t, account_short_name(&s, &s.accounts[0]), "mara")
+	testing.expect_value(t, account_short_name(&s, &s.accounts[1]), "ops")
+	testing.expect_value(t, account_short_name(&s, &s.accounts[2]), "harbor")
+}
+
+// Two logins at work send their windows side by side.
+@(test)
+test_space_account_limits_apart :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	saved := new_clone(g_limits)
+	defer {
+		g_limits = saved^
+		free(saved)
+	}
+	g_limits = {}
+	line :: proc(pct: string) -> string {
+		return fmt.tprintf(`{{"type":"rate_limit_event","rate_limit_info":{{"status":"allowed_warning","rateLimitType":"five_hour","utilization":%s,"resetsAt":%d}}}}`, pct, diri_now_unix() + 3600)
+	}
+	testing.expect(t, limits_apply_broadcast("claude", line("0.8"), "claude-2"))
+	testing.expect(t, limits_apply_broadcast("claude", line("0.9"), "claude-3"))
+	a, b := limits_claude("claude-2"), limits_claude("claude-3")
+	testing.expect(t, a != nil && b != nil && a != b && a.count == 1 && b.count == 1)
+	testing.expect_value(t, g_limits.claude.count, 0)
+	testing.expect(t, limits_claude("claude-9") == nil)
+}

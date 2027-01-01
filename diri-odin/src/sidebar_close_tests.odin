@@ -20,13 +20,17 @@ g_sc: struct {
 	bg:    [4]f32,
 	png:   string,
 	talk:  bool, // the open chat has messages (sc_reset)
+	h:     f32, // a shorter window; 0 = SC_H
 }
+
+@(private = "file")
+sc_h :: proc() -> f32 {return g_sc.h > 0 ? g_sc.h : SC_H}
 
 sc_frame :: proc(events: ..Event) {
 	dark: bool
 	ime: [4]f32
 	diri_os_headless_frame_tick()
-	_ = app_frame(raw_data(events), i32(len(events)), SC_W, SC_H, 1.0 / 60, g_sc.quads, g_sc.qcap, &g_sc.qc, &g_sc.bg, &dark, &ime)
+	_ = app_frame(raw_data(events), i32(len(events)), SC_W, sc_h(), 1.0 / 60, g_sc.quads, g_sc.qcap, &g_sc.qc, &g_sc.bg, &dark, &ime)
 }
 
 sc_settle :: proc(n := 30) {for _ in 0 ..< n do sc_frame()}
@@ -36,12 +40,12 @@ sc_shot :: proc(name: string) {
 	bg := g_sc.bg
 	bg[3] = 1
 	cp := strings.clone_to_cstring(fmt.tprintf("%s/%s.png", g_sc.png, name), context.temp_allocator)
-	_ = diri_os_headless_render_png(cp, g_sc.qc, SC_W, SC_H, &bg[0])
+	_ = diri_os_headless_render_png(cp, g_sc.qc, SC_W, sc_h(), &bg[0])
 }
 
 sc_geom :: proc() -> Sidebar_Geom {
-	lay := compute_shell_layout(SC_W, SC_H, g_app.sidebar_side, g_app.sidebar_width, 1.0, 0.0)
-	return compute_sidebar_geom_in_box(&g_app, lay.sidebar_content_x, lay.sb_top_y, lay.sidebar_full_w, 0, SC_H, lay.sidebar_clip_r)
+	lay := compute_shell_layout(SC_W, sc_h(), g_app.sidebar_side, g_app.sidebar_width, 1.0, 0.0)
+	return compute_sidebar_geom_in_box(&g_app, lay.sidebar_content_x, lay.sb_top_y, lay.sidebar_full_w, 0, sc_h(), lay.sidebar_clip_r)
 }
 
 // Centre of the row of session `id`.

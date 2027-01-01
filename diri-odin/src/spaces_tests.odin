@@ -1325,3 +1325,157 @@ test_spaces_theme_mix_stays_readable :: proc(t: ^testing.T) {
 	}
 	testing.expectf(t, low <= 8, "hard to read for %d of 50 steps", low)
 }
+
+// A space's own Claude account (space_accounts.odin): chosen in Edit space with the pointer and the keys, and
+// what shows while it borrows another.
+@(test)
+test_space_account_frames :: proc(t: ^testing.T) {
+	sync.mutex_lock(&g_dterm_test_mu)
+	defer sync.mutex_unlock(&g_dterm_test_mu)
+	defer free_all(context.temp_allocator)
+	context.allocator = runtime.default_allocator()
+	saved := test_home_save()
+	defer test_home_restore(saved)
+	home := fmt.aprintf("%s/../build/test-homes/space-acc-%d", #directory, os.get_pid())
+	wl_remove_tree(home)
+	_ = os.make_directory_all(fmt.tprintf("%s/.diri-odin", home))
+	defer {wl_remove_tree(home); delete(home)}
+	png, has_png := os.lookup_env("DIRI_SIDEBAR_PNG", context.allocator)
+	g_sc.png = has_png ? png : ""
+	defer if has_png do delete(png)
+	diri_os_wake_owner_only(true)
+	os.set_env("HOME", home)
+	saved_view := g_accounts_view
+	g_accounts_view = {}
+	g_spt_talk = true
+	defer {
+		g_spt_talk = false
+		diri_os_wake_owner_only(false)
+		accounts_clear(&g_accounts_view.store)
+		delete(g_accounts_view.store.accounts)
+		delete(g_accounts_view.store.space_assigns)
+		g_accounts_view = saved_view
+		spaces_reset()
+		store_state_destroy(&g_app.client.state)
+		g_app.client.state = {}
+		g_app.client.has_state = false
+		for k in g_app.ui_view.entries do delete(k, runtime.heap_allocator())
+		delete(g_app.ui_view.entries)
+		g_app.ui_view = {}
+		g_app.sbg, g_app.sidebar_scroll = {}, {}
+		g_app.agent_count, g_app.group_count, g_app.active_agent = 0, 0, -1
+	}
+	tips_were := g_ftips.dismissed
+	for id in Feature_Tip_Id do g_ftips.dismissed += {id}
+	defer g_ftips.dismissed = tips_were
+	if !testing.expect(t, diri_os_headless_init(2.0, 1.0), "Metal headless") do return
+	g_sc.quads = diri_os_headless_quad_buf(&g_sc.qcap)
+	g_frame_test_dt = 1.0 / 60
+	defer g_frame_test_dt = 0
+	if !spt_load(t, home) do return
+	if !testing.expect(t, spt_menu(2, .Move_To_Space, -1)) do return
+	sc_settle(80)
+	testing.expect_value(t, g_spaces.n, 2)
+
+	st := &g_accounts_view.store
+	add :: proc(st: ^Accounts_Store, id, name: string, twin := "") {
+		append(&st.accounts, Account{id = strings.clone(id), name = strings.clone(name), provider = .Claude, has_login = true, builtin = id == "claude-default", twin = strings.clone(twin)})
+	}
+	use :: proc(k: int) -> (use, backup: string) {
+		x := space_account_find(&g_accounts_view.store, .Claude, space_id_str(k))
+		return x != nil ? x.use : "", x != nil ? x.backup : ""
+	}
+	mid :: proc(r: Rect) -> (x, y: f32) {return r.x + r.w * 0.5, r.y + r.h * 0.5}
+	edit :: proc(k: int) {
+		spaces_edit_ask(k)
+		sc_settle(20)
+	}
+
+	// One login, even signed in to twice: nothing to choose.
+	add(st, "claude-default", "mara.ito@gmail.com")
+	add(st, "claude-3", "mara.ito@gmail.com", "claude-default")
+	st.active[.Claude] = strings.clone("claude-default")
+	edit(1)
+	testing.expect_value(t, spaces_edit_line_rect(0), Rect{})
+	sc_shot("a0-one-login")
+	sc_key(.Escape)
+
+	add(st, "claude-4", "mara@northwind.co")
+	edit(1)
+	testing.expect(t, spaces_edit_line_rect(0).w > 0)
+	testing.expect_value(t, spaces_edit_line_rect(1), Rect{}) // no account of its own: nothing to say about its limit
+	sc_shot("a1-closed")
+	line := spaces_edit_line_rect(0)
+	x, y := mid(line)
+	sc_click_at(x, y)
+	sc_shot("a2-accounts")
+	testing.expect_value(t, spaces_edit_line_rect(0), line) // what was pressed stays there
+	x, y = mid(spaces_edit_pick_rect(2))
+	sc_click_at(x, y)
+	got, backup := use(1)
+	testing.expect_value(t, got, "claude-4")
+	testing.expect_value(t, backup, "")
+	got, _ = use(0)
+	testing.expect_value(t, got, "") // only this space
+	testing.expect_value(t, spaces_edit_line_rect(0), line)
+	sc_shot("a3-own")
+
+	// With the keys: to the second line, open it, choose, and back out of the other one.
+	for _ in 0 ..< 4 do sc_key(.Tab)
+	sc_key(.Down)
+	sc_key(.Enter)
+	sc_shot("a4-limit")
+	sc_key(.Down)
+	sc_key(.Enter)
+	_, backup = use(1)
+	testing.expect_value(t, backup, "claude-default")
+	sc_shot("a5-backup")
+	sc_key(.Enter)
+	sc_key(.Escape)
+	testing.expect(t, spaces_edit_of() == 1, "Escape closes the list first")
+	sc_key(.Escape)
+	testing.expect_value(t, spaces_edit_of(), -1)
+
+	// It runs out: borrowing shows on the space and in its tooltip.
+	accounts_space_set(st, space_id_str(0), .Claude, "claude-default", "")
+	accounts_find(st, "claude-4").limited_until = diri_now_unix() + 3600
+	c := chat_account_view(.Claude, 2)
+	testing.expect(t, c.use != nil && c.use.id == "claude-default" && c.own.id == "claude-4" && c.borrowed_until > 0 && c.space == 1)
+	sg := sc_geom()
+	x, y = mid(spaces_item_rects(&sg)[1])
+	sc_frame(Event{kind = .Mouse_Move, x = x, y = y})
+	sc_settle(60)
+	sc_shot("a6-borrowing")
+	sc_key(.Num_1, MOD_CTRL)
+	sc_settle(80)
+	sc_shot("a7-borrowing-beside")
+
+	// Worst case: long addresses at one company, and a theme of light colours.
+	g_app.dark_mode = false
+	for name, i in ([3]string{"customer-success-automation@northwind.co", "an-even-longer-shared-mailbox-name@northwind.co", "ops@northwind.co"}) do add(st, fmt.tprintf("claude-%d", 10 + i), name)
+	edit(1)
+	sc_settle(40)
+	sc_shot("a8-long")
+	if spaces_edit_of() < 0 do return
+	x, y = mid(spaces_edit_line_rect(0))
+	sc_click_at(x, y)
+	sc_shot("a9-long-list")
+	sc_key(.Escape)
+	sc_key(.Escape)
+
+	// The smallest window: icons give way, and both lines are there to press.
+	g_sc.h = 420
+	defer g_sc.h = 0
+	sc_settle(40)
+	edit(1)
+	sc_shot("b1-short")
+	last := spaces_edit_line_rect(1)
+	testing.expect(t, last.w > 0 && last.y + last.h < 420 - SPACES_H)
+	x, y = mid(spaces_edit_line_rect(0))
+	sc_click_at(x, y)
+	testing.expect(t, spaces_edit_pick_rect(0).y > 40)
+	sc_shot("b2-short-list")
+	sc_key(.Escape)
+	for _ in 0 ..< 12 do sc_key(.Up)
+	sc_key(.Escape)
+}

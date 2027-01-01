@@ -61,7 +61,9 @@ g_limits: Limits_State
 
 // Claude's windows for one account. `add`: make room for one not seen before; else nil when there is none.
 limits_claude :: proc(id: string, add := false) -> ^Provider_Limits {
+	id := id
 	if len(id) == 0 do return &g_limits.claude
+	if a := accounts_find(&g_accounts_view.store, id); a != nil && len(a.twin) > 0 do id = a.twin
 	for &a in g_limits.claude_of {
 		if a.id_len > 0 && string(a.id[:a.id_len]) == id do return &a.pl
 		if a.id_len > 0 || !add do continue
@@ -1238,7 +1240,7 @@ limits_request_refresh :: proc(every_account := false) {
 	if !recent do for &p in g_lim_probes do if p.to != &g_limits.claude || open == nil do append(&ask, &p)
 	n := 0
 	for &a in g_accounts_view.store.accounts {
-		if a.provider != .Claude || !a.has_login || n >= len(g_lim_account_probes) || (!every_account && (open == nil || a.id != open.id)) do continue
+		if a.provider != .Claude || !a.has_login || n >= len(g_lim_account_probes) || (every_account ? len(a.twin) > 0 : open == nil || a.id != open.id) do continue
 		to := limits_claude(a.id, add = true)
 		if to == nil || now - to.asked_at < 60 do continue
 		to.asked_at = now

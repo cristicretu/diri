@@ -38,6 +38,48 @@ Account_Use :: struct {
 	set:   bool,     // the space names an account
 }
 
+// ── The same login twice ─────────────────────────────────────────────────────
+// Signing in again to an account that is there already gives two entries for one plan: they run out
+// together, so neither is a way out for the other, and a list to choose from has it once.
+
+accounts_same_login :: proc(a, b: ^Account) -> bool {
+	if a == nil || b == nil || a.provider != b.provider do return false
+	if a.id == b.id || (len(a.ident) > 0 && a.ident == b.ident) do return true
+	return (len(a.twin) > 0 ? a.twin : a.id) == (len(b.twin) > 0 ? b.twin : b.id) // the app isn't told `ident`
+}
+
+accounts_mark_twins :: proc(s: ^Accounts_Store) {
+	for &a, i in s.accounts {
+		twin := ""
+		if a.provider == .Claude && a.has_login && len(a.ident) > 0 do for &b in s.accounts[:i] {
+			if b.provider != .Claude || !b.has_login || b.ident != a.ident do continue
+			twin = b.id
+			break
+		}
+		if twin != a.twin do replace_str(&a.twin, twin)
+	}
+}
+
+// What tells an account from the others: the company when those differ, else what is before the @.
+account_short_name :: proc(s: ^Accounts_Store, a: ^Account) -> string {
+	at := strings.index_byte(a.name, '@')
+	if at <= 0 || a.named do return a.name
+	domain := a.name[at + 1:]
+	for &b in s.accounts {
+		if b.provider != a.provider || accounts_same_login(a, &b) do continue
+		if i := strings.index_byte(b.name, '@'); i > 0 && strings.equal_fold(b.name[i + 1:], domain) do return a.name[:at]
+	}
+	dot := strings.index_byte(domain, '.')
+	return dot > 0 ? domain[:dot] : a.name[:at]
+}
+
+// The logins a list offers: signed in, each once.
+accounts_choices :: proc(s: ^Accounts_Store, p: Agent_Provider) -> []^Account {
+	out := make([dynamic]^Account, 0, len(s.accounts), context.temp_allocator)
+	for &a in s.accounts do if a.provider == p && a.has_login && len(a.twin) == 0 do append(&out, &a)
+	return out[:]
+}
+
 space_account_find :: proc(s: ^Accounts_Store, p: Agent_Provider, space: string) -> ^Space_Account {
 	if len(space) == 0 do return nil
 	for &x in s.space_assigns do if x.provider == p && x.space == space do return &x
@@ -67,7 +109,8 @@ accounts_for_space :: proc(s: ^Accounts_Store, p: Agent_Provider, space: string,
 
 // Another space's own account: never picked for a chat that isn't in that space without being asked.
 space_account_taken :: proc(s: ^Accounts_Store, id: string) -> bool {
-	for &x in s.space_assigns do if x.use == id do return true
+	a := accounts_find(s, id)
+	for &x in s.space_assigns do if accounts_same_login(a, accounts_find(s, x.use)) do return true
 	return false
 }
 
@@ -103,7 +146,7 @@ accounts_space_set :: proc(s: ^Accounts_Store, space: string, p: Agent_Provider,
 		if a == nil || a.provider != p do return false
 	}
 	backup := backup
-	if b := accounts_find(s, backup); b == nil || b.provider != p || backup == use do backup = ""
+	if b := accounts_find(s, backup); b == nil || b.provider != p || accounts_same_login(b, accounts_find(s, use)) do backup = ""
 	for &x, i in s.space_assigns {
 		if x.provider != p || x.space != space do continue
 		if len(use) == 0 {

@@ -28,7 +28,8 @@ Account :: struct {
 	name:          string, // the login's email when known
 	builtin:       bool,   // Claude: the login Claude uses with no store of its own
 	limited_until: i64,    // unix; the account hit a limit that resets then
-	ident:         string, // Codex: the account id the slot's auth.json names (not secret)
+	ident:         string, // whose login it is, as the agent names it (not secret); stays in the daemon
+	twin:          string, // the account before this one that is the same login, signed in to twice (space_accounts.odin)
 	has_login:     bool,
 	store:         string, // a login store this account reads in place (Diri 1.0's slot); "" = its own slot
 	diri1_id:      string, // the Diri 1.0 profile it came from (diri1_accounts.odin)
@@ -165,6 +166,12 @@ accounts_codex_identity :: proc(data: []u8) -> (account_id, email: string) {
 
 // Claude's account record (`oauthAccount.emailAddress`) in a .claude.json.
 accounts_claude_email :: proc(path: string) -> (email: string, signed_in: bool) {
+	email, _, signed_in = accounts_claude_identity(path)
+	return
+}
+
+// `ident`: the person and the organization, since one email can have a plan in each.
+accounts_claude_identity :: proc(path: string) -> (email, ident: string, signed_in: bool) {
 	data, ok := acc_read_regular(path, 8 << 20)
 	if !ok do return
 	val, err := json.parse(data, allocator = context.temp_allocator)
@@ -175,7 +182,8 @@ accounts_claude_email :: proc(path: string) -> (email: string, signed_in: bool) 
 	if !has do return
 	oo, is_oo := ov.(json.Object)
 	if !is_oo do return
-	return json_obj_str(oo, "emailAddress", ""), true
+	if who := json_obj_str(oo, "accountUuid", ""); len(who) > 0 do ident = fmt.tprintf("%s/%s", who, json_obj_str(oo, "organizationUuid", ""))
+	return json_obj_str(oo, "emailAddress", ""), ident, true
 }
 
 // Gemini (agy) antigravity-oauth-token: the email its ID token names (not secret).
@@ -267,11 +275,16 @@ accounts_refresh :: proc(s: ^Accounts_Store) -> (changed: bool) {
 		has := false
 		#partial switch a.provider { // ACP agents have no Diri-managed accounts
 		case .Claude:
+			ident := ""
 			if a.builtin {
-				email, has = accounts_claude_email(fmt.tprintf("%s/.claude.json", home))
+				email, ident, has = accounts_claude_identity(fmt.tprintf("%s/.claude.json", home))
 			} else {
-				email, has = accounts_claude_email(fmt.tprintf("%s/.claude.json", accounts_slot_dir(s, &a)))
+				email, ident, has = accounts_claude_identity(fmt.tprintf("%s/.claude.json", accounts_slot_dir(s, &a)))
 				if !has && len(a.store) > 0 do email, has = diri1_claude_store_identity(a.store) // diri1_accounts.odin
+			}
+			if ident != a.ident {
+				replace_str(&a.ident, ident)
+				changed = true
 			}
 		case .Codex:
 			if data, ok := acc_read_regular(fmt.tprintf("%s/auth.json", accounts_slot_dir(s, &a))); ok {
@@ -316,6 +329,7 @@ accounts_refresh :: proc(s: ^Accounts_Store) -> (changed: bool) {
 			changed = true
 		}
 	}
+	accounts_mark_twins(s)
 	return
 }
 
@@ -355,6 +369,10 @@ accounts_write_json :: proc(sb: ^strings.Builder, s: ^Accounts_Store, for_client
 		if len(a.diri1_id) > 0 {
 			strings.write_string(sb, ",\"diri1\":")
 			json_write_str(sb, a.diri1_id)
+		}
+		if len(a.twin) > 0 {
+			strings.write_string(sb, ",\"twin\":")
+			json_write_str(sb, a.twin)
 		}
 		if a.named do strings.write_string(sb, ",\"named\":true")
 		strings.write_byte(sb, '}')
@@ -400,7 +418,7 @@ accounts_write_json :: proc(sb: ^strings.Builder, s: ^Accounts_Store, for_client
 
 accounts_clear :: proc(s: ^Accounts_Store) {
 	for &a in s.accounts {
-		delete(a.id); delete(a.name); delete(a.ident); delete(a.store); delete(a.diri1_id)
+		delete(a.id); delete(a.name); delete(a.ident); delete(a.store); delete(a.diri1_id); delete(a.twin)
 	}
 	clear(&s.accounts)
 	for d in s.diri1_done do delete(d)
@@ -446,6 +464,7 @@ accounts_parse_obj :: proc(s: ^Accounts_Store, root: json.Object) {
 					store         = strings.clone(json_obj_str(o, "store", "")),
 					diri1_id      = strings.clone(json_obj_str(o, "diri1", "")),
 					named         = json_obj_bool(o, "named", false),
+					twin          = strings.clone(json_obj_str(o, "twin", "")),
 				})
 			}
 		}
@@ -639,10 +658,11 @@ accounts_remove :: proc(s: ^Accounts_Store, id: string) -> bool {
 		if a.id != id do continue
 		p := a.provider
 		was_active := s.active[p] == id
-		delete(a.id); delete(a.name); delete(a.ident); delete(a.store); delete(a.diri1_id)
+		delete(a.id); delete(a.name); delete(a.ident); delete(a.store); delete(a.diri1_id); delete(a.twin)
 		ordered_remove(&s.accounts, i)
 		accounts_host_clear_account(s, id)
 		accounts_space_forget(s, id)
+		accounts_mark_twins(s)
 		if was_active {
 			replace_str(&s.active[p], "")
 			for &b in s.accounts {
@@ -834,6 +854,7 @@ accounts_on_limit :: proc(s: ^Accounts_Store, p: Agent_Provider, account: string
 	a := accounts_find(s, account)
 	if a == nil do return
 	a.limited_until = reset > now ? reset : now + LIMIT_UNKNOWN_RETRY
+	for &b in s.accounts do if accounts_same_login(a, &b) do b.limited_until = a.limited_until // one plan, out for both
 	defer _ = accounts_save(s)
 	if r := accounts_for_space(s, p, space, now); r.set {
 		if r.use.id == account || !r.use.has_login || r.use.limited_until > now do return
