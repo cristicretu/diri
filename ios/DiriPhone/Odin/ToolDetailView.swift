@@ -16,7 +16,7 @@ struct ToolDetailView: View {
         let combined = [detail.output, step.subagent?.report].compactMap(\.self).joined(separator: "\n")
         let files = FileLinkParser.extractOutputFiles(from: combined)
         // What is shown above needs no link as well.
-        return media.isEmpty ? files : files.filter { ![.image, .video].contains(FilePreviewKind.classify(path: $0)) }
+        return media.isEmpty ? files : files.filter { ![.image, .video, .audio].contains(FilePreviewKind.classify(path: $0)) }
     }
 
     private var media: [String] { detail.media ?? [] }
@@ -155,8 +155,12 @@ struct ToolDetailView: View {
     private var mediaSection: some View {
         VStack(spacing: 10) {
             ForEach(media, id: \.self) { path in
-                StepMedia(path: path, sessionID: sessionID, client: client) { onOpenFile?(path, nil) }
-                    .aspectRatio(16 / 9, contentMode: .fit)
+                let view = StepMedia(path: path, sessionID: sessionID, client: client) { onOpenFile?(path, nil) }
+                if MediaBlockView.isAudio(path) {
+                    view.frame(height: MediaBlockView.audioHeight)
+                } else {
+                    view.aspectRatio(16 / 9, contentMode: .fit)
+                }
             }
         }
         .padding(.horizontal, 20)
@@ -321,7 +325,7 @@ struct ToolDetailView: View {
     }
 }
 
-/// A step's picture or video, drawn as in a reply.
+/// A step's picture, video or audio, drawn as in a reply.
 private struct StepMedia: UIViewRepresentable {
     let path: String
     let sessionID: String

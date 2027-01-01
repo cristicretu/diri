@@ -7552,6 +7552,7 @@ app_frame :: proc "c" (
 	sb_blocked := layer_blocked(&g_app, sb_layer)
 	sent_inline_frame(mx, my, blocked) // inline_images.odin: hover link between sent anchors and thumbnails
 	ivid_frame_begin() // inline_video.odin
+	audio_frame_begin() // audio_player.odin
 
 	// Fluid Hover: Sidebar (pinned OR peeked!) + Dia Split Hover Popover detection
 	sb_hit_r: Rect
@@ -8555,6 +8556,9 @@ app_frame :: proc "c" (
 		composer_secrets_close_popover()
 		ctx_pop_close()
 	}
+	au_mx, au_my := layer_paint(&g_app, .Player, raw_mx, raw_my)
+	anim |= audio_frame_end(&dl, &g_app, is_home ? sheet : active_no_composer ? term_vp : chat_vp, sheet, &th, au_mx, au_my, dt) // audio_player.odin
+	g_tip.mx, g_tip.my = mx, my
 	anim |= drop_frame(&dl, &g_app, &th, sheet, hdr_h, comp_r, active_si, dt) // drop_overlay.odin
 
 	cur_box := cgo_away(&g_app) ? cgo_box_r(comp_r) : comp_g.box
@@ -8732,6 +8736,7 @@ app_frame :: proc "c" (
 		}
 	}
 	if !blocked && cursor == .Arrow && zoom_hovering_thumb(mx, my) do cursor = .Pointer // attachment_zoom.odin
+	if !blocked && cursor == .Arrow && audio_hovering(mx, my) do cursor = .Pointer // audio_player.odin
 	if !blocked && cursor == .Arrow && update_note_back_hover(mx, my) do cursor = .Pointer // update_ready.odin: "Updated" opens What's New
 	if !blocked && cursor == .Arrow && feature_tips_hover_pointer(mx, my) do cursor = .Pointer // feature_tips.odin
 	if !blocked && cursor == .Arrow && first_line_hover_pointer(mx, my) do cursor = .Pointer // welcome_arrive.odin

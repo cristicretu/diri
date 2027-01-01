@@ -10,6 +10,7 @@ import "core:testing"
 //
 //   What you work in opens on the right: text in Files, pages and PDFs in a browser pane.
 //   What you look at opens over the chat: pictures and videos (attachment_zoom.odin).
+//   What you listen to plays where you are, in a bar at the top (audio_player.odin).
 //   What Diri can't show goes to the default app.
 //
 // ⌘-click is always the default app; a right click offers that, its folder and its path.
@@ -17,6 +18,7 @@ import "core:testing"
 File_Open_As :: enum u8 {
 	Files,
 	Viewer,
+	Player,
 	Browser,
 	Default_App,
 }
@@ -49,6 +51,7 @@ file_is_playable_video :: proc(path: string) -> bool {
 // a picture shows in the pane itself.
 file_open_as :: proc(path: string, line: i32 = 0, listed := false) -> File_Open_As {
 	if file_is_video_path(path) do return file_is_playable_video(path) ? .Viewer : .Default_App
+	if audio_is(path) do return audio_plays(path) ? .Player : .Default_App
 	if file_is_html_path(path) {
 		if line > 0 do return .Files
 		return HAS_BROWSER ? .Browser : .Default_App
@@ -65,6 +68,9 @@ file_open_shown :: proc(app: ^App_State, abs: string, as: File_Open_As, from: Re
 		return false
 	case .Viewer:
 		zoom_open_file(abs, from, scrolls)
+		return true
+	case .Player:
+		audio_toggle(abs)
 		return true
 	case .Browser:
 		if browser_pane_open(app, file_page_url(abs)) do return true
@@ -240,6 +246,8 @@ test_file_open_as :: proc(t: ^testing.T) {
 	testing.expect_value(t, file_open_as("clip.mp4"), plays ? File_Open_As.Viewer : .Default_App)
 	testing.expect_value(t, file_open_as("clip.MOV", 1), plays ? File_Open_As.Viewer : .Default_App)
 	testing.expect_value(t, file_open_as("a\\b\\clip.webm"), webm)
+	testing.expect_value(t, file_open_as("out/vocals.WAV"), plays ? File_Open_As.Player : .Default_App)
+	testing.expect_value(t, file_open_as("out/mix.mp3", listed = true), plays ? File_Open_As.Player : .Default_App)
 	testing.expect_value(t, file_open_as("v2/index.HTM"), mac ? File_Open_As.Browser : .Default_App)
 	testing.expect_value(t, file_open_as("index.html", 42), File_Open_As.Files)
 	testing.expect_value(t, file_open_as("spec.pdf"), mac ? File_Open_As.Browser : .Files)

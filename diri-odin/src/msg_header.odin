@@ -501,7 +501,8 @@ draw_user_attachments :: proc(dl: ^Draw_List, atts: []string, right_x, y, max_w:
 			ic[3] *= img_alpha
 			tc[3] *= img_alpha
 			draw_rect(dl, r, th.surfaces[2], 12.0, linked ? th.border_strong : outline, 1.0)
-			draw_ui_icon(dl, att_icon(p), r.x + 15.0 + num_w, r.y + r.h * 0.5, 12.5, ic)
+			ir := Rect{r.x + 15.0 + num_w - 8, r.y + r.h * 0.5 - 8, 16, 16}
+			if zoom_key == 0 || !audio_tile_draw(dl, r, ir, p, 12.0, ic, th) do draw_ui_icon(dl, att_icon(p), ir.x + 8, ir.y + 8, 12.5, ic) // audio_player.odin
 			draw_text_ellipsized(dl, att_base_name(p), r.x + 28.0 + num_w, r, max(12.0, r.w - 38.0 - num_w), 12.0, tc, .Regular)
 			if linked do draw_rect(dl, rect_inset(r, -2.0), Color{0, 0, 0, 0}, 14.0, th.focus_ring, 1.5)
 			if placed do inline_draw_thumb_badge(dl, r, idx1, true, dimmed ? 0.65 : 1.0)

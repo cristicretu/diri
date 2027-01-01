@@ -1160,7 +1160,8 @@ ask_answered_atts_draw :: proc(dl: ^Draw_List, atts: []string, x, y, w: f32, th:
 				}
 			}
 		} else {
-			draw_ui_icon(dl, att_icon(p), pr.x + 14.0, pr.y + ASK_ATT_H * 0.5, 12.5, th.text_muted)
+			icr := Rect{pr.x + 6.0, pr.y + ASK_ATT_H * 0.5 - 8, 16, 16}
+			if zoom_key == 0 || !audio_tile_draw(dl, pr, icr, p, 10.0, th.text_muted, th) do draw_ui_icon(dl, att_icon(p), icr.x + 8, icr.y + 8, 12.5, th.text_muted) // audio_player.odin
 			draw_text_ellipsized(dl, att_base_name(p), pr.x + 25.0, pr, max(12.0, pr.w - 34.0), 11.5, th.text_secondary, .Regular)
 		}
 	}

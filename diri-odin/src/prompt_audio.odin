@@ -24,13 +24,7 @@ PROMPT_CODEX_AUDIO_FILE_BUDGET     :: ((PROMPT_CODEX_AUDIO_ENCODED_BUDGET - 24) 
 PROMPT_CODEX_AUDIO_DECODED_BUDGET  :: 64 << 20 // 64 MiB decoded 24 kHz PCM16 budget per Codex turn
 
 attachment_is_audio :: proc(path: string) -> bool {
-	low := strings.to_lower(path, context.temp_allocator)
-	return strings.has_suffix(low, ".wav") ||
-		strings.has_suffix(low, ".m4a") ||
-		strings.has_suffix(low, ".mp3") ||
-		strings.has_suffix(low, ".ogg") ||
-		strings.has_suffix(low, ".aac") ||
-		strings.has_suffix(low, ".flac")
+	return audio_is(path) // audio_player.odin
 }
 
 attachment_is_acp_audio :: proc(path: string) -> bool {

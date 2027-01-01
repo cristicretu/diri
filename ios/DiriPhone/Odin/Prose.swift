@@ -503,7 +503,7 @@ final class SetPart {
         case .quote: Measure.size(text, width: width - Odin.pt(14)).height
         case .code: Odin.pt(34) + (wrapped && overflows(width) ? wrap(width).height : natural.height) + Odin.pt(26)
         case .table: rows.reduce(0, +)
-        case let .media(alt, _, _): MediaBlockView.height(for: width, hasCaption: !alt.isEmpty)
+        case let .media(alt, url, _): MediaBlockView.height(for: width, url: url, hasCaption: !alt.isEmpty)
         case .rule: Odin.pt(13)
         }
         measured = (width, wrapped, height)
@@ -963,6 +963,8 @@ final class MediaBlockView: UIView, Sized {
     private var currentKey = ""
     private var mediaURL = ""
     private var isVideo = false
+    private var isAudio = false
+    private var playIconShift: CGFloat = 1.5 // a triangle looks centred a little to the right
     private var loadTask: Task<Void, Never>?
     private var load: (@MainActor () async -> Void)?
 
@@ -1008,35 +1010,57 @@ final class MediaBlockView: UIView, Sized {
 
     @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
 
-    static func height(for width: CGFloat, hasCaption: Bool) -> CGFloat {
+    /// Audio is one row, a play button and its name: there is no picture to make room for.
+    static var audioHeight: CGFloat { Odin.pt(56) }
+
+    static func isAudio(_ url: String) -> Bool {
+        if FilePreviewKind.classify(path: url) == .audio { return true }
+        return FilePreviewKind.oggExtensions.contains((url as NSString).pathExtension.lowercased())
+    }
+
+    static func height(for width: CGFloat, url: String, hasCaption: Bool) -> CGFloat {
+        if isAudio(url) { return audioHeight }
         let mediaH = min(Odin.pt(230), max(Odin.pt(150), round(width * 9 / 16)))
         return mediaH + (hasCaption ? Odin.pt(22) : 0)
     }
 
     func height(_ width: CGFloat) -> CGFloat {
-        Self.height(for: width, hasCaption: !captionLabel.isHidden)
+        Self.height(for: width, url: mediaURL, hasCaption: !captionLabel.isHidden)
     }
 
     func configure(alt: String, url: String, isVideo: Bool, sessionID: String, client: DiriClient?) {
         let key = "\(sessionID)|\(url)|\(isVideo ? "v" : "i")"
         mediaURL = url
         self.isVideo = isVideo
+        isAudio = Self.isAudio(url)
         captionLabel.text = alt
-        captionLabel.isHidden = alt.isEmpty
-        playBadge.isHidden = !isVideo
+        captionLabel.isHidden = alt.isEmpty || isAudio
+        playBadge.isHidden = !isVideo && !isAudio
+        playBadge.backgroundColor = isAudio ? Odin.Ink.surface3 : UIColor.black.withAlphaComponent(0.58)
+        playIcon.tintColor = isAudio ? Odin.Ink.primary : .white
+        // One this system can't play opens as a file, and doesn't promise more.
+        let plays = !isAudio || FilePreviewKind.classify(path: url) == .audio
+        playIcon.image = UIImage(systemName: plays ? "play.fill" : "doc", withConfiguration: UIImage.SymbolConfiguration(pointSize: 18, weight: .semibold))
+        playIconShift = plays ? 1.5 : 0
+        fallbackLabel.textAlignment = isAudio ? .natural : .center
+        fallbackLabel.textColor = isAudio ? Odin.Ink.primary : Odin.Ink.muted
         frameBox.isAccessibilityElement = true
         frameBox.accessibilityTraits = .button
-        frameBox.accessibilityLabel = isVideo ? (alt.isEmpty ? "Play video \((url as NSString).lastPathComponent)" : "Play video \(alt)")
+        let name = (url as NSString).lastPathComponent
+        frameBox.accessibilityLabel = isAudio ? "\(plays ? "Play audio" : "Open file") \(alt.isEmpty ? name : alt)" : isVideo ? (alt.isEmpty ? "Play video \((url as NSString).lastPathComponent)" : "Play video \(alt)")
             : (alt.isEmpty ? "View image \((url as NSString).lastPathComponent)" : alt)
-        frameBox.accessibilityIdentifier = isVideo ? "inline-video" : "inline-image"
+        frameBox.accessibilityIdentifier = isAudio ? "inline-audio" : isVideo ? "inline-video" : "inline-image"
 
         guard key != currentKey else { return }
         currentKey = key
         loadTask?.cancel()
         imageView.image = nil
         durationLabel.isHidden = true
-        fallbackLabel.text = (url as NSString).lastPathComponent
+        fallbackLabel.text = isAudio && !alt.isEmpty ? alt : name
         fallbackLabel.isHidden = false
+        // It comes from the Mac when it is played, not for being on screen.
+        load = nil
+        if isAudio { return }
 
         if let cached = SessionMediaCache.shared.cachedThumb(for: key) { apply(cached) }
         load = { [weak self] in
@@ -1086,11 +1110,14 @@ final class MediaBlockView: UIView, Sized {
         let boxH = max(0, bounds.height - capH)
         frameBox.frame = CGRect(x: 0, y: 0, width: bounds.width, height: boxH)
         imageView.frame = frameBox.bounds
-        let badgeSide = Odin.pt(44)
-        playBadge.frame = CGRect(x: (bounds.width - badgeSide) / 2, y: (boxH - badgeSide) / 2, width: badgeSide, height: badgeSide)
+        let badgeSide = Odin.pt(isAudio ? 36 : 44)
+        playBadge.frame = CGRect(x: isAudio ? Odin.pt(10) : (bounds.width - badgeSide) / 2, y: (boxH - badgeSide) / 2, width: badgeSide, height: badgeSide)
         playBadge.layer.cornerRadius = badgeSide / 2
-        playIcon.frame = playBadge.bounds.offsetBy(dx: 1.5, dy: 0)
-        if isVideo {
+        playIcon.frame = playBadge.bounds.offsetBy(dx: playIconShift, dy: 0)
+        if isAudio {
+            let left = playBadge.frame.maxX + Odin.pt(12)
+            fallbackLabel.frame = CGRect(x: left, y: 0, width: max(0, bounds.width - left - Odin.pt(14)), height: boxH)
+        } else if isVideo {
             fallbackLabel.frame = CGRect(x: 16, y: playBadge.frame.maxY + Odin.pt(8), width: max(0, bounds.width - 32), height: Odin.pt(18))
         } else {
             fallbackLabel.frame = frameBox.bounds.insetBy(dx: 16, dy: 8)

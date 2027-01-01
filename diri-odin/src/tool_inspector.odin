@@ -355,6 +355,12 @@ td_draw_images :: proc(dl: ^Draw_List, imgs: []string, x, y, max_w: f32, zoom_ba
 		if tx + TOOL_THUMB_W > x + max_w + 1.0 do break
 		dr := Rect{tx, ty, TOOL_THUMB_W, TOOL_THUMB_H}
 		draw_rect(dl, dr, th.surfaces[2], TOOL_THUMB_R)
+		if audio_is(p) {
+			if !audio_tile_draw(dl, dr, dr, p, TOOL_THUMB_R, th.text_secondary, th) do draw_ui_icon(dl, .Volume_Max, dr.x + dr.w * 0.5, dr.y + dr.h * 0.5, 16.0, th.text_muted)
+			draw_rect(dl, dr, Color{0, 0, 0, 0}, TOOL_THUMB_R, th.border, 1.0)
+			tx += TOOL_THUMB_W + TOOL_THUMB_GAP
+			continue
+		}
 		lifted := zoom_thumb(dl, dr, p, zoom_base | u64(ii), true, TOOL_THUMB_R, is_video = vid)
 		if !lifted {
 			cbuf: [1024]u8

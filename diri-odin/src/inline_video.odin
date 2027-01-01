@@ -175,6 +175,7 @@ video_time :: proc(buf: []u8, ms: f64) -> string {
 
 @(private = "file")
 ivid_play :: proc(on: bool) {
+	if on do audio_pause() // audio_player.odin
 	g_ivid.playing = on
 	diri_os_video_set_playing(on)
 }
@@ -222,6 +223,11 @@ ivid_forget :: proc() {
 	if spot.key != g_ivid.key do g_ivid.spot_at = (g_ivid.spot_at + 1) % len(g_ivid.spots)
 	spot^ = {g_ivid.key, at < g_ivid.dur_ms - 250 ? at : 0} // played to the end: from the start
 	g_ivid.open, g_ivid.lent, g_ivid.playing, g_ivid.scrubbing = false, false, false, false
+}
+
+// Something else is about to be heard (audio_player.odin).
+ivid_pause :: proc() {
+	if g_ivid.open && !g_ivid.lent && g_ivid.playing do ivid_play(false)
 }
 
 // The large view is about to open: another video takes the player, a picture only quiets it.
