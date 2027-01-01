@@ -6,7 +6,7 @@ import "core:strings"
 // A press belongs to the picture until release or until AppKit takes the drag.
 // The thumbnail and inline video lists are rebuilt every frame, so keep the path
 // here, not a pointer into either list.
-Media_Press_Kind :: enum {None, Thumb, Inline, Large}
+Media_Press_Kind :: enum {None, Thumb, Inline, Large, Audio}
 
 Media_Press :: struct {
 	kind:    Media_Press_Kind,
@@ -83,6 +83,9 @@ media_press_event :: proc(app: ^App_State, ev: Event, drawn_y: f32) -> bool {
 		case .Inline:
 			s := ivid_at(ev.x, drawn_y)
 			if on == .Sheet && s != nil && s.key == p.key && string(s.path[:s.path_n]) == path do ivid_click(s)
+		case .Audio:
+			if on != .Sheet || audio_path_at(ev.x, drawn_y) != path do return true
+			audio_toggle(path) // audio_player.odin
 		case .Large:
 			if on != .Zoom || g_zoom.key != p.key || g_zoom.path != path do return true
 			if !g_zoom.is_video {

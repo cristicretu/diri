@@ -426,7 +426,7 @@ enum FileLinkParser {
 
     private static let previewableExtensions: Set<String> = [
         "mp4", "mov", "m4v", "webm", "mkv",
-        "mp3", "m4a", "wav", "aac", "ogg", "flac",
+        "mp3", "m4a", "wav", "aac", "ogg", "oga", "opus", "flac", "aif", "aiff", "caf",
         "html", "htm", "pdf",
         "png", "jpg", "jpeg", "gif", "webp", "heic", "svg", "avif",
         "md", "markdown", "mdx", "json", "csv", "txt", "log",

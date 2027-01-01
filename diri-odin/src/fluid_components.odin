@@ -991,7 +991,8 @@ draw_ff_input_message :: proc(
 					ic, tc := th.text_muted, linked ? th.text : th.text_secondary
 					ic[3] *= img_alpha
 					tc[3] *= img_alpha
-					draw_ui_icon(dl, att_icon(p), pr.x + 14.0 + num_w, pr.y + 18.0, 12.5, ic)
+					icr := Rect{pr.x + 14.0 + num_w - 8, pr.y + 10.0, 16, 16}
+					if !is_comp || !audio_tile_draw(dl, pr, icr, p, 10.0, ic, th, rem_r) do draw_ui_icon(dl, att_icon(p), icr.x + 8, icr.y + 8, 12.5, ic) // audio_player.odin
 					draw_text_ellipsized(dl, att_base_name(p), pr.x + 24.0 + num_w, pr, max(12.0, pr.w - 44.0 - num_w), 11.5, tc, .Regular)
 				}
 				// Corner index badge matching the inline numeric anchor in the text.

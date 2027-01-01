@@ -479,6 +479,14 @@ when NATIVE_PLATFORM {
 		diri_os_video_set_rate    :: proc(rate: f32) ---
 		diri_os_video_set_muted   :: proc(muted: bool) ---
 		diri_os_video_poll        :: proc(out_time_ms, out_dur_ms: ^f64, out_w, out_h: ^f32, out_playing: ^bool) -> bool ---
+
+		// Audio files (audio_bridge.m; Linux: plat_media.c), for audio_player.odin
+		diri_os_afile_open        :: proc(path: cstring) -> bool ---
+		diri_os_afile_close       :: proc() ---
+		diri_os_afile_play        :: proc(on: bool) ---
+		diri_os_afile_seek_ms     :: proc(ms: f64) ---
+		diri_os_afile_poll        :: proc(at_ms, dur_ms: ^f64, playing, ended: ^bool) ---
+		diri_os_afile_wave        :: proc(path: cstring, out: [^]u8, ms: ^f64) -> i32 --- // 1 there, 0 being read, -1 none (plat/audio_wave.h)
 		diri_os_reveal_in_finder  :: proc(path: cstring) ---
 
 		// macOS Sparkle 2 dynamic updater bridge + Appcast fallback

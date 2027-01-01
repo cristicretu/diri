@@ -23,7 +23,7 @@ enum FilePreviewKind: Equatable, Sendable {
         let ext = (clean as NSString).pathExtension.lowercased()
         switch ext {
         case "mp4", "mov", "m4v", "webm", "mkv": return .video
-        case "mp3", "m4a", "wav", "aac", "ogg", "flac": return .audio
+        case "mp3", "m4a", "wav", "aac", "ogg", "flac", "aif", "aiff", "caf": return .audio
         case "html", "htm": return .html
         case "svg": return .svg
         case "png", "jpg", "jpeg", "gif", "webp", "heic", "bmp", "avif", "ico": return .image

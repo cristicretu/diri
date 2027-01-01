@@ -8,13 +8,14 @@ import "core:slice"
 import "core:strings"
 import "core:time"
 
-// The pictures and videos of a step: a screenshot it read, a tool's picture, a file a command made.
+// The pictures, videos and audio of a step: a screenshot it read, a tool's picture, a file a command made.
 //
 // An agent writes `shot.png` again and again. So when a step ends, the service keeps a copy of the file
 // as it is then, in `<data_dir>/tool-images`, and the step names the copy: every step shows what it
 // made, also after the file changed or was deleted. On a Mac a copy takes no room until the file changes.
 //
-// A page of the turn shows them at its right edge, as tall as the page (turn_pages.odin).
+// A page of the turn shows pictures and videos at its right edge, as tall as the page, and audio under what
+// the step said (turn_pages.odin).
 
 STEP_MEDIA_KEEP_MAX  :: i64(512 << 20) // a file larger than this isn't copied: the step names the file itself
 STEP_MEDIA_COPY_MAX  :: i64(64 << 20)  // the same, where a copy means writing all of it
@@ -58,7 +59,7 @@ step_media_is_kept :: proc(path: string) -> bool {
 }
 
 @(private = "file")
-step_media_is :: proc(path: string) -> bool {return attachment_is_image(path) || attachment_is_video(path)}
+step_media_is :: proc(path: string) -> bool {return attachment_is_image(path) || attachment_is_video(path) || audio_is(path)}
 
 when ODIN_OS == .Darwin {
 	foreign import step_media_libc "system:System"
@@ -151,7 +152,7 @@ step_media_trim :: proc(dir: string, max_bytes: i64) {
 }
 
 @(private = "file")
-STEP_MEDIA_EXTS := [?]string{"png", "jpg", "jpeg", "webp", "gif", "bmp", "heic", "mp4", "mov", "m4v", "webm", "mkv"}
+STEP_MEDIA_EXTS := [?]string{"png", "jpg", "jpeg", "webp", "gif", "bmp", "heic", "mp4", "mov", "m4v", "webm", "mkv", "wav", "mp3", "m4a", "aac", "flac", "aif", "aiff", "caf", "ogg", "oga", "opus"}
 
 @(private = "file")
 step_media_ext_at :: proc(s: string, dot: int) -> int {
@@ -162,7 +163,7 @@ step_media_ext_at :: proc(s: string, dot: int) -> int {
 	return -1
 }
 
-// Every name of a picture or video in `text`, as written. One with spaces only counts inside quotes.
+// Every name of a picture, a video or audio in `text`, as written. One with spaces only counts inside quotes.
 step_media_names :: proc(text: string, out: ^[dynamic]string) {
 	for i := 0; i < len(text) && len(out) < STEP_MEDIA_NAMES; i += 1 {
 		if text[i] != '.' do continue
@@ -227,7 +228,7 @@ step_media_abs :: proc(p, dir: string) -> string {
 	return strings.concatenate({strings.trim_right(path_own(dir), "/"), "/", p}, context.temp_allocator)
 }
 
-// The pictures and videos a command named and wrote while it ran.
+// The pictures, videos and audio a command named and wrote while it ran.
 step_media_made :: proc(d: ^Tool_Detail, cwd: string) -> []string {
 	out := make([dynamic]string, 0, 4, context.temp_allocator)
 	if d.started_ms <= 0 do return out[:]
@@ -294,8 +295,23 @@ step_media_on_detail :: proc(d: ^Daemon, thread_id: string, det: Tool_Detail) ->
 
 // Chats from before copies were kept name a picture that was read twice: the file, and what the agent saw.
 step_media_shown :: proc(d: Tool_Detail) -> []string {
+	// From before audio was kept: the file itself.
+	if len(d.images) == 0 && d.kind == .Read && d.status == .Done && audio_is(d.file_path) && path_abs(d.file_path) {
+		one := make([]string, 1, context.temp_allocator)
+		one[0] = d.file_path
+		return one
+	}
 	if len(d.images) < 2 || len(d.file_path) == 0 || d.images[0] != d.file_path || !step_media_is_kept(d.images[1]) do return d.images[:]
 	return d.images[1:]
+}
+
+// What a tool says in place of a picture or audio it read: "Showing binary file of type audio/wav". The
+// page shows the file itself.
+step_media_is_note :: proc(output: string) -> bool {
+	if !strings.contains(output, "Showing binary file of type ") do return false
+	rest := output
+	for ln in strings.split_lines_iterator(&rest) do if s := strings.trim_space(ln); len(s) > 0 && !strings.has_prefix(s, "Showing ") do return false
+	return true
 }
 
 // All of the reply that has `path`, in order: what ← and → go through in the large view.
@@ -535,10 +551,20 @@ step_thumbs_draw :: proc(dl: ^Draw_List, media: []string, row: Rect, key: u64, t
 	right := row.x + row.w
 	x := right
 	for i := n - 1; i >= 0; i -= 1 {
-		a, _ := step_media_aspect(media[i])
-		w := clamp(STEP_THUMB_H * a, 12, 34)
+		audio := audio_is(media[i])
+		w := AUD_CHIP_W
+		if !audio {
+			a, _ := step_media_aspect(media[i])
+			w = clamp(STEP_THUMB_H * a, 12, 34)
+		}
 		x -= w
 		r := Rect{x, row.y + (row.h - STEP_THUMB_H) * 0.5, w, STEP_THUMB_H}
+		if audio {
+			draw_rect(dl, r, mix_rgb(surface_color(th, 2), th.text, 0.05, 1), 4, th.border, 1)
+			if !audio_tile_draw(dl, r, r, media[i], 4, th.text_secondary, th) do draw_ui_icon(dl, .Volume_Max, r.x + r.w * 0.5, r.y + r.h * 0.5, 11, th.text_muted)
+			x -= 4
+			continue
+		}
 		vid := attachment_is_video(media[i])
 		draw_rect(dl, r, mix_rgb(surface_color(th, 2), th.text, 0.05, 1), 4)
 		if !zoom_thumb(dl, r, media[i], key | u64(i), true, 4, is_video = vid, top = true) {

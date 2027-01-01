@@ -84,6 +84,28 @@ final class MediaCacheTests: XCTestCase {
         try await wait { Self.picture(old) !== second }
     }
 
+    func testAudioIsARowWithItsNameAndWaitsForATap() async throws {
+        FileMac.file = .init(data: Data("sound".utf8), etag: "\"1\"")
+        let before = FileMac.downloads
+        let view = MediaBlockView()
+        view.configure(alt: "The mix", url: "out/\(UUID().uuidString).wav", isVideo: false, sessionID: "s", client: client)
+        let box = try XCTUnwrap(view.subviews.first { $0.accessibilityIdentifier == "inline-audio" })
+        XCTAssertEqual(box.accessibilityLabel, "Play audio The mix")
+        XCTAssertEqual(view.height(320), MediaBlockView.audioHeight)
+        XCTAssertLessThan(view.height(320), MediaBlockView.height(for: 320, url: "out/shot.png", hasCaption: false))
+        try await Task.sleep(for: .milliseconds(200))
+        XCTAssertEqual(FileMac.downloads, before, "nothing is fetched for a file nobody played")
+
+        var opened = ""
+        view.onOpen = { url, _ in opened = url }
+        _ = view.perform(NSSelectorFromString("tapped"))
+        XCTAssertTrue(opened.hasSuffix(".wav"))
+        // The same block, used for a picture next.
+        view.configure(alt: "", url: "out/shot.png", isVideo: false, sessionID: "s", client: nil)
+        XCTAssertNotNil(Self.box(view))
+        XCTAssertGreaterThan(view.height(320), MediaBlockView.audioHeight)
+    }
+
     private func wait(_ done: () -> Bool) async throws {
         for _ in 0 ..< 200 {
             if done() { return }

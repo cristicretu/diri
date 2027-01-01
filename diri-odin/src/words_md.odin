@@ -3505,12 +3505,20 @@ words_layout_or_draw_whole :: proc(
 				ch := cua_rec_draw_inline_card(dl, blk.url, blk.lang, bx, y, bw, th, wi, mx, my, blocked)
 				y_content_end = y + ch
 				y += ch
+			} else if path, found := media_path(blk.url); found && audio_is(blk.url) && !media_is_web(path) {
+				if ar := (Rect{bx, y, min(bw, AUD_MAX_W), AUD_CARD_H}); dl != nil {
+					audio_card_draw(dl, ar, path, len(blk.lang) > 0 ? blk.lang : audio_name(path), th, blocked ? -1e6 : mx, blocked ? -1e6 : my) // audio_player.odin
+					words_record_link(wi, ar, path) // for the other clicks; outside a chat, all of them
+				}
+				y_content_end = y + AUD_CARD_H
+				y += AUD_CARD_H + 12.0
 			} else {
 				nat_w, nat_h, u0, v0, u1, v1: f32
 				st: i32 = -1
 				path, found := media_path(blk.url) // media_paths.odin
-				if found do st = diri_os_image_slot(strings.clone_to_cstring(path, context.temp_allocator), &nat_w, &nat_h, &u0, &v0, &u1, &v1)
-				if st != 1 do g_words_img_waits += 1
+				audio := audio_is(blk.url)
+				if found && !audio do st = diri_os_image_slot(strings.clone_to_cstring(path, context.temp_allocator), &nat_w, &nat_h, &u0, &v0, &u1, &v1)
+				if st != 1 && !audio do g_words_img_waits += 1
 				alt_lbl := len(blk.lang) > 0 ? blk.lang : blk.url
 				video := media_is_video(blk.url)
 				if video && st == 0 do nat_w, nat_h = 1920, 1080 // its place, until the first frame is read
@@ -3544,7 +3552,7 @@ words_layout_or_draw_whole :: proc(
 						b_th := blades_box_theme(th)
 						draw_surface(dl, cr, 2, 10.0, &b_th, 0)
 						lcol := theme_tok(&b_th, .Link)
-						tag := (st == 0) ? "Loading image…" : video ? "Video ↗" : "Image ↗"
+						tag := (st == 0) ? "Loading image…" : video ? "Video ↗" : audio ? "Audio ↗" : "Image ↗"
 						draw_text_ellipsized(dl, tag, bx + 12.0, cr, 104.0, 11.5, (st == 0) ? b_th.text_muted : lcol, .Medium)
 						draw_text_ellipsized(dl, alt_lbl, bx + 114.0, cr, max(40.0, bw - 126.0), 12.0, b_th.text_secondary, .Regular)
 						// A browser recording can still be dragged when there is no poster.

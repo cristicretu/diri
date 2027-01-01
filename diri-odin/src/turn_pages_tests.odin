@@ -1,8 +1,10 @@
 package diri
 
 import "base:runtime"
+import "core:encoding/endian"
 import "core:encoding/json"
 import "core:fmt"
+import "core:math"
 import "core:os"
 import "core:slice"
 import "core:strings"
@@ -2644,4 +2646,239 @@ test_ink_edge_is_not_a_black_word :: proc(t: ^testing.T) {
 	testing.expect(t, !ink_is_edge(&plain, black), "a black word")
 	testing.expect(t, ink_is_edge(&edged, black), "an edge")
 	testing.expect(t, !ink_is_edge(&edged, Quad{kind = 1, r = 0.1, a = 1}), "a dark word beside it")
+}
+
+// A mono WAV of `secs` s, loud and quiet like someone talking.
+@(private = "file")
+tt_wav :: proc(path: string, secs: f32, seed: f32 = 0) {
+	RATE :: 16000
+	n := int(secs * RATE)
+	b := make([]u8, 44 + n * 2, context.temp_allocator)
+	copy(b, "RIFF\x00\x00\x00\x00WAVEfmt \x10\x00\x00\x00\x01\x00\x01\x00")
+	endian.put_u32(b[4:], .Little, u32(36 + n * 2))
+	endian.put_u32(b[24:], .Little, RATE)
+	endian.put_u32(b[28:], .Little, RATE * 2)
+	endian.put_u16(b[32:], .Little, 2)
+	endian.put_u16(b[34:], .Little, 16)
+	copy(b[36:], "data")
+	endian.put_u32(b[40:], .Little, u32(n * 2))
+	for i in 0 ..< n {
+		at := f32(i) / RATE + seed
+		loud := abs(math.sin(at * 9.1)) * abs(math.sin(at * 2.3 + 1)) * (math.sin(at * 0.9 + seed) > -0.55 ? 1 : 0.04)
+		endian.put_i16(b[44 + i * 2:], .Little, i16(22000 * loud * math.sin(at * 2 * math.PI * 180)))
+	}
+	_ = os.write_entire_file(path, b)
+}
+
+// Until every audio file on screen was read.
+@(private = "file")
+tt_heard :: proc(paths: ..string) {
+	for _ in 0 ..< 400 {
+		sc_frame()
+		done := true
+		for p in paths do if diri_os_afile_wave(strings.clone_to_cstring(p, context.temp_allocator), nil, &tt_ms) == 0 do done = false
+		if done do break
+		time.sleep(5 * time.Millisecond)
+	}
+	sc_settle(60)
+}
+@(private = "file")
+tt_ms: f64
+
+// An audio file plays on the page of the step that read or made it, at the end of that step's row, in a
+// reply and as an attachment; where none of those is in view, a bar has its controls.
+@(test)
+test_audio_frames :: proc(t: ^testing.T) {
+	when ODIN_OS == .Windows do return // there it opens in the system's player
+	when ODIN_OS == .Linux do if !diri_os_video_plays() do return // and on Linux without ffmpeg
+	sync.mutex_lock(&g_dterm_test_mu)
+	defer sync.mutex_unlock(&g_dterm_test_mu)
+	sync.mutex_lock(&g_tool_dir_test_mu) // where the copies go
+	defer sync.mutex_unlock(&g_tool_dir_test_mu)
+	defer free_all(context.temp_allocator)
+	context.allocator = runtime.default_allocator()
+	saved := test_home_save()
+	defer test_home_restore(saved)
+	home := fmt.aprintf("%s/../build/test-homes/audio-%d", #directory, os.get_pid())
+	wl_remove_tree(home)
+	_ = os.make_directory_all(fmt.tprintf("%s/.diri-odin", home))
+	_ = os.make_directory_all(fmt.tprintf("%s/out", home))
+	defer {wl_remove_tree(home); delete(home)}
+	png, has_png := os.lookup_env("DIRI_PAGES_PNG", context.allocator)
+	g_sc.png = has_png ? png : ""
+	defer if has_png do delete(png)
+	os.set_env("HOME", home)
+	diri_os_wake_owner_only(true)
+	defer {
+		audio_stop()
+		g_aud.bar_r = {}
+		diri_os_wake_owner_only(false)
+		store_state_destroy(&g_app.client.state)
+		g_app.client.state = {}
+		g_app.client.has_state = false
+		for k in g_app.ui_view.entries do delete(k, runtime.heap_allocator())
+		delete(g_app.ui_view.entries)
+		g_app.ui_view = {}
+		g_app.beh.overlay_count = 0
+		composer_blur_frame_begin()
+		g_app.dark_mode = true
+	}
+	if !testing.expect(t, diri_os_headless_init(2.0, 1.0), "Metal headless") do return
+	g_sc.quads = diri_os_headless_quad_buf(&g_sc.qcap)
+	acp_test_pin_none()
+	defer acp_test_unlock_dirs()
+	if !sc_reset(t, home) do return
+	tool_details_clear_thread("s-a")
+	g_frame_now = diri_os_frame_time()
+	g_frame_test_dt = 1.0 / 60
+	g_marks_still, g_marks_still_fixed = false, true
+	defer {
+		g_marks_still_fixed = false
+		g_frame_test_dt = 0
+		g_app.clock_start_s = diri_os_media_time() - g_app.elapsed_sec
+	}
+	light, _ := os.lookup_env("DIRI_PAGES_LIGHT", context.temp_allocator)
+	if len(light) > 0 do g_app.dark_mode = false
+
+	out :: proc(home, name: string) -> string {return fmt.tprintf("%s/out/%s", home, name)}
+	// Presses the player of `path` a share of the way along it.
+	press :: proc(path: string, k: f32) -> bool {
+		#reverse for &h in g_aud.hits[:g_aud.hit_n] do if string(h.path[:h.path_n]) == path {
+			tt_click(h.r.x + h.r.w * k, h.r.y + h.r.h * 0.5)
+			return true
+		}
+		return false
+	}
+
+	// Gemini listened to a file: its page is the file, not what the tool says in its place.
+	tt_wav(out(home, "vocals.wav"), 20.5)
+	tt_begin("Cut the voices out of the clip and put them over the song")
+	tt_reply(40)
+	r1 := tt_step("Read vocals.wav", .Read, .Running, {tool_name = "view_file", file_path = out(home, "vocals.wav")})
+	tt_end(r1, .Done, "Showing 0–20500 ms of 20500 ms.\nShowing binary file of type audio/wav (EndTime=20500)", 400)
+	tt_keep(r1, home)
+	if !testing.expect_value(t, len(tt_media(r1)), 1) do return
+	vocals := strings.clone(tt_media(r1)[0], context.temp_allocator)
+	vocals = strings.clone(vocals)
+	defer delete(vocals)
+	tt_heard(vocals)
+	sc_shot("a0-read")
+	testing.expect_value(t, audio_name(vocals), "vocals.wav")
+	pr := turn_pages_test_pile()
+	testing.expectf(t, turn_pages_test_front_h() < TP_PAGE_H, "no taller than the player: %.0f", turn_pages_test_front_h())
+	testing.expect(t, audio_path_at(pr.x + 40, pr.y + 26) == vocals, "its player is on the page")
+
+	// The button plays it, in place; the page stays closed.
+	front := turn_pages_test_front()
+	tt_click(pr.x + 30, pr.y + 26)
+	testing.expect(t, g_aud.open && g_aud.path == vocals, "a press plays it")
+	testing.expect(t, abs(g_aud.dur_ms - 20500) < 60, fmt.tprintf("it knows its length: %v", g_aud.dur_ms))
+	testing.expect(t, turn_pages_test_front() == front && !audio_bar_showing(), "where it is")
+	// A machine without an output can't play; what follows needs no sound.
+	heard := g_aud.playing
+	press(vocals, 0.5)
+	testing.expectf(t, g_aud.at_ms > 7000 && g_aud.at_ms < 13000, "a press on the sound goes there: %v", g_aud.at_ms)
+	sc_settle(4)
+	sc_shot("a1-playing")
+
+	// The next step takes the page: the sound goes on, and the bar has it.
+	mk := tt_step("Mix the voices over the song", .Command, .Running, {tool_name = "Bash", command = "python3 build_mix.py --voices out/vocals.wav --song song.wav --out out/mix.wav out/quiet.wav"})
+	time.sleep(20 * time.Millisecond)
+	tt_wav(out(home, "mix.wav"), 31, 3)
+	tt_wav(out(home, "quiet.wav"), 31, 8)
+	tt_end(mk, .Done, "loading 2 files\nwrote out/mix.wav\nwrote out/quiet.wav", 2400)
+	tt_keep(mk, home)
+	testing.expectf(t, len(tt_media(mk)) == 2, "the two it wrote: %v", tt_media(mk))
+	mix := strings.clone(tt_media(mk)[0])
+	defer delete(mix)
+	tt_heard(mix, tt_media(mk)[1])
+	sc_shot("a2-made")
+	testing.expect(t, turn_pages_test_front_h() > TP_PAGE_H, "the page has both its words and its players")
+	if heard {
+		testing.expect(t, g_aud.playing && audio_bar_showing(), "the sound goes on, in the bar")
+		b := g_aud.bar_play
+		testing.expect_value(t, layer_at(&g_app, b.x + 5, b.y + 5), Layer.Player)
+		tt_click(b.x + b.w * 0.5, b.y + b.h * 0.5)
+		testing.expect(t, !g_aud.playing && audio_bar_showing(), "paused, it stays")
+		w := g_aud.bar_wave
+		tt_click(w.x + w.w * 0.25, w.y + 4)
+		testing.expectf(t, abs(g_aud.at_ms - 20500 * 0.25) < 400, "its timeline: %v", g_aud.at_ms)
+		c := g_aud.bar_close
+		tt_click(c.x + c.w * 0.5, c.y + c.h * 0.5)
+		sc_settle(3)
+		testing.expect(t, !g_aud.open && !audio_bar_showing(), "✕ closes it")
+	}
+
+	tt_say("The voices sit over the song now:\n\n![The mix](out/mix.wav)\n\nThe quiet one is `out/quiet.wav`, and there was no [third take](out/none.wav).\n\n![](out/none.wav)")
+	tt_finish(52)
+	reply := strings.clone(out(home, "mix.wav")) // a frame clears what was made before it
+	defer delete(reply)
+	tt_heard(reply)
+	sc_shot("a3-reply")
+	testing.expect(t, press(reply, 0.02), "the reply has its player")
+	testing.expect(t, g_aud.open && g_aud.path == reply)
+	sc_settle(4)
+	sc_shot("a4-reply-playing")
+	audio_stop()
+
+	// Behind "Worked for": a small one at the end of each row, and the player in an opened one.
+	head := g_app.steps_hits[g_app.steps_hit_count - 1].toggle_r
+	tt_click(head.x + 20, head.y + 10)
+	tt_move(900, 620)
+	sc_settle(60)
+	sc_shot("a5-worked-for")
+	_, row := turn_open_test_rows(r1)
+	testing.expect(t, audio_path_at(row.x + row.w - 24, row.y + row.h * 0.5) == vocals, "a small one at the end of its row")
+	tt_click(row.x + 60, row.y + row.h * 0.5)
+	tt_move(900, 620)
+	sc_settle(60)
+	_, row = turn_open_test_rows(mk)
+	tt_click(row.x + 60, row.y + row.h * 0.5)
+	tt_move(900, 620)
+	sc_settle(60)
+	sc_shot("a6-rows-open")
+	_, row = turn_open_test_rows(r1)
+	testing.expect(t, audio_path_at(row.x + 60, row.y + row.h + 16) == vocals, "the player in the opened row")
+
+	// Attached: its tile plays it, in the message box and once sent.
+	testing.expect(t, composer_add_attachment(&g_app, reply))
+	tt_heard(reply)
+	sc_shot("a7-composer")
+	testing.expect(t, press(reply, 0.3) && g_aud.open && g_aud.path == reply, "the tile in the message box plays it")
+	sc_settle(4)
+	sc_shot("a8-composer-playing")
+	audio_stop()
+	composer_clear_attachments(&g_app)
+
+	// The file is gone: the step keeps its copy; a name clicked plays in the bar.
+	_ = os.remove(out(home, "vocals.wav"))
+	testing.expect(t, file_open_shown(&g_app, vocals, file_open_as(vocals), {}))
+	sc_settle(10)
+	testing.expect(t, g_aud.open && g_aud.path == vocals)
+}
+
+// A file that is still being written is another one at every look. Its waveform comes once it is done, and
+// the looks before leave nothing behind that keeps later ones out.
+@(test)
+test_audio_wave_of_a_growing_file :: proc(t: ^testing.T) {
+	when ODIN_OS == .Windows do return
+	when ODIN_OS == .Linux do if !diri_os_video_plays() do return
+	defer free_all(context.temp_allocator)
+	dir := fmt.tprintf("%s/../build/test-homes", #directory)
+	_ = os.make_directory_all(dir)
+	path := fmt.ctprintf("%s/grow-%d.wav", dir, os.get_pid())
+	defer os.remove(string(path))
+	ms: f64
+	for i in 1 ..= 80 {
+		tt_wav(string(path), f32(i) * 0.05)
+		diri_os_afile_wave(path, nil, &ms)
+	}
+	state: i32
+	for _ in 0 ..< 1000 {
+		state = diri_os_afile_wave(path, nil, &ms)
+		if state != 0 do break
+		time.sleep(5 * time.Millisecond)
+	}
+	testing.expect_value(t, state, 1)
+	testing.expectf(t, abs(ms - 4000) < 20, "all of it: %v", ms)
 }
