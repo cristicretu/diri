@@ -23,16 +23,20 @@ Undo_Send :: struct {
 	accepted: bool,
 }
 
-undo_send_clear :: proc(u: ^Undo_Send) {
+undo_send_clear :: proc(slot: ^^Undo_Send) {
+	u := slot^
+	if u == nil do return
 	delete(u.tid)
 	delete(u.jid)
 	stash_entry_free(&u.draft)
-	u^ = {}
+	free(u)
+	slot^ = nil
 }
 
 undo_send_arm :: proc(c: ^Daemon_Client, tid, jid: string, draft: ^Prompt_Stash_Entry, queued: bool, first := false) {
 	undo_send_clear(&c.last_send)
-	c.last_send = {tid = strings.clone(tid), jid = strings.clone(jid), at = time.tick_now(), draft = draft^, queued = queued, first = first}
+	c.last_send = new(Undo_Send)
+	c.last_send^ = {tid = strings.clone(tid), jid = strings.clone(jid), at = time.tick_now(), draft = draft^, queued = queued, first = first}
 	draft^ = {}
 }
 
@@ -81,11 +85,11 @@ undo_send_in_queue :: proc(th: ^Store_Thread, jid: string) -> bool {
 undo_send_key :: proc(app: ^App_State) -> bool {
 	if send_has_draft(app) || cgo_away(app) || g_msg_act.edit_mi >= 0 do return false
 	c := &app.client
-	if len(c.undo_pending.jid) > 0 do return app_active_thread_id(app) == c.undo_pending.tid
+	if c.undo_pending != nil do return app_active_thread_id(app) == c.undo_pending.tid
 	th := app_active_store_thread(app)
 	if th == nil do return false
-	u := &c.last_send
-	ours := th.id == u.tid && undo_send_recent(u.at)
+	u := c.last_send
+	ours := u != nil && th.id == u.tid && undo_send_recent(u.at)
 	if ours && undo_send_before_dispatch(app, th, u) do return true
 
 	// Waiting messages have no deadline. If the last send is still on its way into the
@@ -103,6 +107,7 @@ undo_send_key :: proc(app: ^App_State) -> bool {
 			draft.atts = make([dynamic]string, 0, len(q.attachments), h)
 			for path in q.attachments do append(&draft.atts, strings.clone(path, h))
 			undo_send_arm(c, th.id, q.jid, &draft, true)
+			u = c.last_send
 			u.exported = true
 		}
 	} else if !ours || (!u.queued && !undo_send_pair(th, u.jid)) {
@@ -115,16 +120,15 @@ undo_send_key :: proc(app: ^App_State) -> bool {
 	json_write_str(&sb, u.jid)
 	strings.write_byte(&sb, '}')
 	if !daemon_client_write_line(c, strings.to_string(sb)) do return false
-	c.undo_pending = u^
-	u^ = {}
+	c.undo_pending, c.last_send = u, nil
 	return true
 }
 
 // The confirmation precedes the replacement state. Otherwise a first send and an echo
 // taken back in the same daemon loop could lay themselves over the cut a second time.
 undo_send_answer :: proc(c: ^Daemon_Client, obj: json.Object) -> bool {
-	u := &c.undo_pending
-	if len(u.jid) == 0 || json_obj_str(obj, "msg_id", "") != u.jid do return false
+	u := c.undo_pending
+	if u == nil || json_obj_str(obj, "msg_id", "") != u.jid do return false
 	u.answered = true
 	u.accepted = json_obj_bool(obj, "ok", false)
 	if u.accepted {
@@ -138,20 +142,20 @@ undo_send_answer :: proc(c: ^Daemon_Client, obj: json.Object) -> bool {
 // reply was in flight wins. In that case the returned draft is saved with the other stashes.
 undo_send_tick :: proc(app: ^App_State) {
 	c := &app.client
-	if len(c.last_send.jid) > 0 && !undo_send_recent(c.last_send.at) do undo_send_clear(&c.last_send)
-	u := &c.undo_pending
-	if len(u.jid) == 0 do return
+	if c.last_send != nil && !undo_send_recent(c.last_send.at) do undo_send_clear(&c.last_send)
+	u := c.undo_pending
+	if u == nil do return
 	if !u.answered {
-		if !daemon_client_connected(c) || time.tick_since(u.at) > 15*time.Second do undo_send_clear(u)
+		if !daemon_client_connected(c) || time.tick_since(u.at) > 15*time.Second do undo_send_clear(&c.undo_pending)
 		return
 	}
-	defer undo_send_clear(u)
+	defer undo_send_clear(&c.undo_pending)
 	here := app_active_thread_id(app) == u.tid && !cgo_away(app) && g_msg_act.edit_mi < 0
 	if !u.accepted {
 		if here && !send_has_draft(app) do _ = sbsel_undo(app)
 		return
 	}
-	if !here || send_has_draft(app) || len(c.last_send.jid) > 0 {
+	if !here || send_has_draft(app) || c.last_send != nil {
 		prompt_stash_return(&u.draft)
 		return
 	}

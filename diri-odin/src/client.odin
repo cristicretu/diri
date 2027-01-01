@@ -64,8 +64,8 @@ Daemon_Client :: struct {
 	pending_tool_tabs:  [dynamic]Pending_Tool_Tab_Req,
 	provisional:        [dynamic]Provisional_Send, // new sessions shown before the daemon has them (send_instant.odin)
 	echoes:             [dynamic]Send_Echo, // follow-ups shown before the daemon has them (send_echo.odin)
-	last_send:          Undo_Send, // composer before sending (undo_send.odin)
-	undo_pending:       Undo_Send, // waiting for the daemon to accept the cut
+	last_send:          ^Undo_Send, // composer before sending (undo_send.odin)
+	undo_pending:       ^Undo_Send, // waiting for the daemon to accept the cut
 	sent_jid:           string, // journal id of the last prompt sent
 	on_screen:          proc(tid: string) -> bool, // whose older messages to fetch first
 	history_busy:       bool, // a page is on its way (state_tail.odin)

@@ -197,6 +197,13 @@ Store_Group :: struct {
 
 Store_Message :: struct {
 	from_user:          bool,
+	from_note:          bool, // a to-do's text, sent as it was reviewed: no mentions or skills in it, and only in its folder (notes_chat.odin). For the daemon alone
+	// Keep the runtime flags together. Every message in a loaded history has this header.
+	undo_first:         bool,
+	undo_tool_started:  bool, // a Codex execution or edit, distinct from the work log saying it is under review
+	steps_user_toggled: bool,
+	steps_expanded:     bool,
+	user_open:          bool, // a long sent message shown whole (user_fold.odin)
 	model_id:           string,
 	text:               string,
 	steps:              [dynamic]string,
@@ -206,20 +213,13 @@ Store_Message :: struct {
 	started_at:         i64,
 	worked_secs:        int,
 	mention:            Message_Mention_Info,
-	// Only the daemon that accepted a desktop send can take it back (undo_send.odin).
-	undo_since:         time.Tick,
-	undo_first:         bool,
-	undo_tool_started:  bool, // a Codex execution or edit, distinct from the work log saying it is under review
-	claude_uuid:        string, // last native assistant block for this reply, while this daemon lives
 	// Runtime-only UI state (not serialized to disk; finished chats default collapsed!)
-	steps_user_toggled: bool,
-	steps_expanded:     bool,
 	steps_scroll_y:     f32,
-	user_open:          bool, // a long sent message shown whole (user_fold.odin)
 	quotes_open:        u32, // numbers of its quotes shown whole (composer_quotes.odin)
 	fold:               Fold_Motion, // and on its way there or back
 	asked:              [dynamic]Message_Ask_Answer, // answered agent questions (ask_user.odin)
-	from_note:          bool, // a to-do's text, sent as it was reviewed: no mentions or skills in it, and only in its folder (notes_chat.odin). For the daemon alone
+	undo_since:         time.Tick, // only the daemon that accepted this send can take it back (undo_send.odin)
+	claude_uuid:        string, // last native assistant block for this reply, while this daemon lives
 	jid:                string, // journal id (thread_journal.odin); "" for messages older than the journal
 	codex_turn_id:      string, // native Codex turn id on completed Codex replies (codex_server.odin, thread_branch.odin)
 	// Runtime-only amortized append state for streaming deltas (turns O(N^2) concat into O(N)).
@@ -432,8 +432,8 @@ Store_Thread :: struct {
 	pinned:                  bool,
 	archived:                bool,
 	named:                   bool, // the person chose the title (session_rename.odin): nothing else changes it
-	last_error:              string,
 	gemini_retrying:         bool, // waiting for Gemini to resume
+	last_error:              string,
 	updated_at:              i64,
 	parent_synced_msg_count: int,
 	parent_pending_idxs:     [dynamic]int, // unsettled parent msg indices < parent_synced_msg_count (group_chat.odin)
@@ -449,9 +449,9 @@ Store_Thread :: struct {
 	event_auto_reply:        bool,   // Auto-post final answer strictly back to origin chat
 	event_turn_armed:        bool,   // One-shot per-turn latch armed only for event-dispatched turns
 	event_reply_is_group:    bool,   // True when originating chat is a multi-user group
+	tainted:                 bool,
 	event_reply_prefix:      string, // Optional "[Diri · Name]" tag
 	event_reply_hop:         int,    // Consecutive multi-agent hop counter
-	tainted:                 bool,
 	taint_source:            string,
 	taint_since_ms:          i64,
 	messages:                [dynamic]Store_Message,
@@ -469,8 +469,8 @@ Store_Thread :: struct {
 	host:                    string,
 	remote_cwd:              string,
 	origin:                  string,
-	cwd_fixed:               bool, // moved to this Mac (machine_move.odin): turns run in `cwd`, not the folder a send names
 	pending_ask:             Pending_Ask, // question waiting for the person (ask_user.odin)
+	cwd_fixed:               bool, // moved to this Mac (machine_move.odin): turns run in `cwd`, not the folder a send names
 	closed_bg:               bool, // closed while its agent works: hidden from apps, finishes into history (thread_journal.odin)
 	relay_held:              bool, // the person stopped it: replies for its agent wait for their next message (group_chat.odin)
 	stopped:                 bool, // the person stopped its last turn (family.odin)
@@ -514,8 +514,8 @@ Store_Thread :: struct {
 	result_schema:           string, // JSON Schema its result must match, "" = none asked for (session_result.odin)
 	result:                  string, // the JSON it handed in, "" = not yet
 	notify_on_completion:    bool,   // diri_open_session(notify_on_completion=true): wake notify_caller_id when run finishes
-	notify_caller_id:        string, // caller session id to notify when this child session finishes
 	notify_completion_sent:  bool,   // idempotency guard: true once completion notice has been queued
+	notify_caller_id:        string, // caller session id to notify when this child session finishes
 	// Brought over from T3 Code (t3_import.odin)
 	from_id:                 string, // T3 Code's id for this chat, "" = started here
 	from_at:                 i64,    // T3 Code's time for what is here; -1 = written in here since, it no longer follows

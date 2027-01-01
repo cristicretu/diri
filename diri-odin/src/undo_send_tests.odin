@@ -191,6 +191,37 @@ test_undo_send_codex_keeps_native_revert :: proc(t: ^testing.T) {
 	testing.expect_value(t, th.codex_revert_turns, 1)
 }
 
+@(test)
+test_undo_send_pending_and_new_drafts_have_separate_lifetimes :: proc(t: ^testing.T) {
+	sync.mutex_lock(&g_dterm_test_mu)
+	defer sync.mutex_unlock(&g_dterm_test_mu)
+	defer free_all(context.temp_allocator)
+	app := new(App_State)
+	defer free(app)
+	c := &app.client
+	daemon_client_init(c, "", "", "")
+	defer daemon_client_destroy(c)
+	peer := ac_connect(c)
+	defer ac_disconnect(c, peer)
+	if !testing.expect(t, peer >= 0) do return
+	c.has_state = true
+	append(&c.state.threads, Store_Thread{id = strings.clone("t")})
+	append(&c.state.threads[0].queued, Queued_Message{jid = strings.clone("m-queue"), prompt = strings.clone("waiting")})
+	app_set_active_thread_id(app, "t")
+	testing.expect(t, c.last_send == nil && c.undo_pending == nil)
+	if !testing.expect(t, undo_send_key(app) && c.undo_pending != nil) do return
+	draft := Prompt_Stash_Entry{text = strings.clone("newer", runtime.heap_allocator())}
+	undo_send_arm(c, "t", "m-next", &draft, false)
+	testing.expect_value(t, c.undo_pending.draft.text, "waiting")
+	daemon_client_disconnect(c)
+	undo_send_tick(app)
+	if !testing.expect(t, c.undo_pending == nil && c.last_send != nil) do return
+	testing.expect_value(t, c.last_send.draft.text, "newer")
+	c.last_send.at._nsec -= i64(UNDO_SEND_WINDOW)
+	undo_send_tick(app)
+	testing.expect(t, c.last_send == nil)
+}
+
 // Run the real keyboard, composer, sidebar and client socket. The daemon accepts the optimistic
 // message pair here without starting an external agent. DIRI_UNDO_PNG also captures the frames.
 @(test)
@@ -246,6 +277,8 @@ test_undo_send_composer_and_sidebar_frames :: proc(t: ^testing.T) {
 		_ = ac_drain(peer)
 		sc_key(.Enter)
 		if !testing.expect(t, strings.contains(ac_drain(peer), `"op":"send"`), "sent immediately") do return
+		snapshot := c.last_send
+		if !testing.expect(t, snapshot != nil && c.undo_pending == nil) do return
 		tid := strings.clone(app_active_thread_id(app))
 		defer delete(tid)
 		testing.expect_value(t, f.len, 0)
@@ -267,6 +300,7 @@ test_undo_send_composer_and_sidebar_frames :: proc(t: ^testing.T) {
 		sc_key(.Z, MOD_CMD)
 		req := ac_drain(peer)
 		if !testing.expect(t, strings.contains(req, `"op":"undo_send"`), "undo requested") do return
+		if !testing.expect(t, c.last_send == nil && c.undo_pending == snapshot) do return
 		testing.expect(t, f.len == 0, "wait for acceptance")
 		d: Daemon
 		defer store_state_destroy(&d.state)
@@ -282,6 +316,7 @@ test_undo_send_composer_and_sidebar_frames :: proc(t: ^testing.T) {
 		for line in strings.split_lines_iterator(&req) do if strings.contains(line, `"op":"undo_send"`) do daemon_handle_client_line(&d, peer, line)
 		testing.expect(t, daemon_send_line(peer, daemon_build_state_event(&d)))
 		sc_settle()
+		testing.expect(t, c.last_send == nil && c.undo_pending == nil)
 		testing.expect_value(t, app.agent_count, 1)
 		if first {
 			testing.expect_value(t, find_agent_idx_by_id(app, tid), -1)

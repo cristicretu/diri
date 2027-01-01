@@ -368,9 +368,8 @@ undo_send_before_dispatch :: proc(app: ^App_State, th: ^Store_Thread, u: ^Undo_S
 	journal_gui_take_back(c, u.tid, u.jid)
 	c.dirty_version += 1
 	c.roster_version += 1
-	c.undo_pending = u^
-	u^ = {}
-	c.undo_pending.answered, c.undo_pending.accepted = true, true
+	c.undo_pending, c.last_send = u, nil
+	u.answered, u.accepted = true, true
 	undo_send_tick(app)
 	sync_app_from_daemon(app)
 	return true

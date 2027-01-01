@@ -2607,9 +2607,16 @@ submit_prompt :: proc(app: ^App_State, prompt_in_raw: string, open_in_split: boo
 	if from_box && chip_need_stops_send(app, typed) do return // signed out or not installed: the words stay (chip_need.odin)
 	if from_box && cloud_submit(app, prompt_in, typed, open_in_split) do return // Runs on: Cloud (remote_cloud.odin)
 	pending_links := forge_collect_send_links(prompt_in, context.temp_allocator)
-	// Keep the box before its chips are expanded and its whitespace is trimmed for the agent.
+	mentions := mention_extract_targets(cgo_sending() ? uq_typed_lines(typed) : typed, context.temp_allocator) // not quotes
+	tid := app.active_agent >= 0 ? app_active_thread_id(app) : ""
+	live_now := len(tid) > 0 ? app_active_store_thread(app) : nil
+	spec := model_current(app)
+	waits := live_now == nil || thread_enter_waits(live_now, spec, send_wants_steer(mode))
+	// Chips are consumed below. Only copy them for a normal send or a queued follow-up.
+	can_undo := g_msg_act.edit_mi < 0 && len(mentions) == 0 && fam_to(app) < 0 &&
+	            (live_now == nil || !live_now.running || waits) && (daemon_client_connected(&app.client) || offline)
 	draft: Prompt_Stash_Entry
-	if g_msg_act.edit_mi < 0 {
+	if can_undo {
 		stash_text_capture(app, &draft, prompt_in_raw)
 		stash_parts_capture(&draft, prompt_in_raw)
 	}
@@ -2632,9 +2639,7 @@ submit_prompt :: proc(app: ^App_State, prompt_in_raw: string, open_in_split: boo
 	g_xm.sent = true // christmas.odin: shakes the snow off
 	ny_send() // new_year.odin: fires a popper
 	if daemon_client_connected(&app.client) || offline {
-		mid := model_current(app).id
-		tid := (app.active_agent >= 0) ? app_active_thread_id(app) : ""
-		live_now := (len(tid) > 0) ? app_active_store_thread(app) : nil
+		mid := spec.id
 		gidx := app.new_chat_group
 		if app.active_agent >= 0 && app.active_agent < app.agent_count {
 			gidx = app.agents[app.active_agent].group
@@ -2648,7 +2653,7 @@ submit_prompt :: proc(app: ^App_State, prompt_in_raw: string, open_in_split: boo
 			if (app.checkout.mode == .New_Worktree || app.checkout.mode == .Sandbox) && app.checkout.is_git_repo && g_remote.machine == 0 {
 				// The session shows now; the prompt goes out once the worktree exists (send_instant.odin).
 				new_tid := send_instant_start(app, gidx, mid, prompt, base_cwd, app.composer_attachments[:], effort_for_spec(model_spec_by_id(mid)), open_in_split, true)
-				if len(mention_extract_targets(typed, context.temp_allocator)) == 0 do undo_send_new(app, new_tid, &draft)
+				if can_undo do undo_send_new(app, new_tid, &draft)
 				forge_apply_send_links(app, new_tid, base_cwd, pending_links)
 				if !open_in_split do home_send_start(new_tid) // home_send.odin
 				chat_follow_jump(&app.chat_follow, &app.chat_scroll, Chat_End{})
@@ -2661,7 +2666,6 @@ submit_prompt :: proc(app: ^App_State, prompt_in_raw: string, open_in_split: boo
 		}
 
 		cwd := chat_send_cwd(live_now, base_cwd)
-		mentions := mention_extract_targets(cgo_sending() ? uq_typed_lines(typed) : typed, context.temp_allocator) // not quotes
 		if len(mentions) == 0 && fam_submit(app, prompt) do return // family_zoom.odin: for an agent this chat sent
 		if len(tid) > 0 && g_fam_page.open do g_fam_page.open = false
 		new_tid := ""
@@ -2670,7 +2674,7 @@ submit_prompt :: proc(app: ^App_State, prompt_in_raw: string, open_in_split: boo
 		if len(tid) == 0 && len(mentions) == 0 {
 			pw_tid := home_prewarm_take_tid(app)
 			new_tid = send_instant_start(app, gidx, mid, prompt, cwd, app.composer_attachments[:], effort_for_spec(model_spec_by_id(mid)), open_in_split, false, remote_chat_target_new(app), pw_tid)
-			undo_send_new(app, new_tid, &draft)
+			if can_undo do undo_send_new(app, new_tid, &draft)
 			if !open_in_split do home_send_start(new_tid) // home_send.odin
 		} else if len(tid) == 0 {
 			// Tagging from Home (⌘T): propose the parent id and show the new group chat on Frame 0!
@@ -2714,15 +2718,13 @@ submit_prompt :: proc(app: ^App_State, prompt_in_raw: string, open_in_split: boo
 			daemon_client_tag_agent(&app.client, parent_arg, gidx, tgt.id, "user", prompt, cwd, app.composer_attachments[:], group_mention_ids(mentions[:]))
 		} else if len(new_tid) > 0 || send_instant_hold_followup(&app.client, tid, prompt) {
 			// Already sent by send_instant_start, or held until its worktree exists.
-			if p := send_instant_find(&app.client, tid); p != nil && len(p.followup_jids) > 0 {
+			if p := send_instant_find(&app.client, tid); can_undo && p != nil && len(p.followup_jids) > 0 {
 				undo_send_arm(&app.client, tid, p.followup_jids[len(p.followup_jids)-1], &draft, true)
 			}
 		} else {
 			home_prewarm_drop_local(app)
 			if live_now != nil && !live_now.running do usage_turn_start(tid) // not one its agent is already on
-			spec := model_spec_by_id(mid)
 			spec.effort = chat_effort(live_now, spec)
-			waits := live_now == nil || thread_enter_waits(live_now, spec, send_wants_steer(mode))
 			sent := daemon_client_send_prompt(&app.client, tid, gidx, mid, prompt, cwd, app.composer_attachments[:], mode, spec.effort, len(tid) == 0 ? remote_chat_target_new(app) : {}, queue_before = queue_edit_take(tid))
 			// A follow-up moves to its bubble too, in the chat or among the waiting ones (home_send.odin).
 			if len(tid) > 0 && live_now != nil && !open_in_split && split_active_index(app) < 0 && !text_only_atts(prompt, app.composer_attachments[:]) {
@@ -2730,7 +2732,7 @@ submit_prompt :: proc(app: ^App_State, prompt_in_raw: string, open_in_split: boo
 				for &q in live_now.queued do if q.prompt == prompt do same += 1
 				home_send_follow_start(tid, prompt, len(live_now.messages), same)
 			}
-			if sent && live_now != nil && (!live_now.running || waits) {
+			if sent && can_undo && live_now != nil {
 				undo_send_arm(&app.client, tid, app.client.sent_jid, &draft, waits)
 			}
 			if sent && !waits do send_echo_start(&app.client, tid, app.client.sent_jid, prompt, mid, app.composer_attachments[:]) // in this frame
