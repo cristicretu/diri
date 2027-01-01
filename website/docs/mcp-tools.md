@@ -90,6 +90,7 @@ Waits until a session finishes its turn, then returns its answer. Given several 
 | `session_ids` | string array |  |
 | `timeout_s` | number | Default 300. |
 | `poll_ms` | integer | Default 120. |
+| `mode` | `wait`, `notify`, `cancel` |  |
 
 ### `diri_close_session`
 
