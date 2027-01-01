@@ -378,3 +378,34 @@ test_account_switch_head :: proc(t: ^testing.T) {
 	append(&m.steps, "Edit session.ts") // the last step is another one: an ordinary reply
 	testing.expect_value(t, account_switch_head(&m, .EN), "")
 }
+
+@(test)
+test_account_room :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	saved := new_clone(g_limits)
+	defer {
+		g_limits = saved^
+		free(saved)
+	}
+	g_limits = {}
+	now := diri_now_unix()
+	a := Account{id = "claude-2", provider = .Claude}
+	testing.expect(t, !account_room(nil, now).known)
+	testing.expect(t, !account_room(&a, now).known) // never read
+	read :: proc(kind, pct: string, at: i64) {
+		_ = limits_apply_broadcast("claude", fmt.tprintf(`{{"type":"rate_limit_event","rate_limit_info":{{"status":"allowed_warning","rateLimitType":"%s","utilization":%s,"resetsAt":%d}}}}`, kind, pct, at), "claude-2")
+	}
+	read("five_hour", "0.38", now + 600)
+	read("seven_day", "0.20", now + 90000)
+	read("seven_day_opus", "0.99", now + 90000) // one model's, not the account's
+	r := account_room(&a, now)
+	testing.expect(t, r.known && abs(r.left_pct - 62) < 0.01 && r.resets_at == now + 600 && r.read_at > 0)
+	r = account_room(&a, now + 601) // the short one has reset
+	testing.expect(t, r.known && abs(r.left_pct - 80) < 0.01 && r.resets_at == now + 90000)
+	testing.expect(t, !account_room(&a, now + 90001).known)
+	a.limited_until = now + 300000
+	r = account_room(&a, now + 90001)
+	testing.expect(t, r.known && r.left_pct == 0 && r.resets_at == now + 300000)
+	c := Account{id = "codex-9", provider = .Codex}
+	testing.expect(t, !account_room(&c, now).known) // not the one in use
+}

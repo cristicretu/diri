@@ -383,6 +383,7 @@ Chat_Account :: struct {
 	own:            ^Account, // the same unless borrowing
 	borrowed_until: i64,      // 0 = not borrowing
 	space:          int,      // the space that names `own`; -1 = it is the one in use for everything
+	host:           bool,     // the SSH host decides: `use` is the account chosen for it, nil = its own login
 }
 
 space_id_str :: proc(k: int) -> string {
@@ -395,9 +396,59 @@ space_account_view :: proc(p: Agent_Provider, k: int) -> (c: Chat_Account) {
 	return {use = r.use, own = r.own, borrowed_until = r.until, space = r.set ? k : -1}
 }
 
-// For a chat in project `group_idx` (-1 = in none).
-chat_account_view :: proc(p: Agent_Provider, group_idx: int) -> Chat_Account {
-	return space_account_view(p, spaces_of_group(group_idx))
+// For a new chat in project `group_idx` (-1 = in none), on `host` ("" = this computer).
+chat_account_view :: proc(p: Agent_Provider, group_idx: int, host := "") -> Chat_Account {
+	return spa_view_on(p, spaces_of_group(group_idx), host)
+}
+
+// For a chat there is, whichever one is open. nil = none of its own: the open space's.
+chat_account_of :: proc(app: ^App_State, p: Agent_Provider, th: ^Store_Thread) -> Chat_Account {
+	return spa_view_on(p, th != nil ? chat_space(app, th) : g_spaces.cur, th != nil ? th.host : "")
+}
+
+// A host set to an account, or to its own login, goes before the space (remote_auth_resolve).
+@(private = "file")
+spa_view_on :: proc(p: Agent_Provider, k: int, host: string) -> Chat_Account {
+	if len(host) > 0 {
+		st := &g_accounts_view.store
+		if id := accounts_host_get(st, host, p); len(id) > 0 {
+			a := id == HOST_ACCOUNT_OWN ? nil : accounts_find(st, id)
+			return {use = a, own = a, space = -1, host = true}
+		}
+	}
+	return space_account_view(p, k)
+}
+
+// How much an account has left, from its last reading. `known` false = nothing read, or what was read
+// has reset since: not the same as 0 left.
+Account_Room :: struct {
+	known:     bool,
+	left_pct:  f64, // 0..100, of the window with the least left
+	resets_at: i64, // that window's; 0 = not said
+	read_at:   i64,
+}
+
+account_room :: proc(a: ^Account, now: i64) -> (r: Account_Room) {
+	if a == nil do return
+	pl: ^Provider_Limits
+	st := &g_accounts_view.store
+	#partial switch a.provider {
+	case .Claude: pl = limits_claude(a.id)
+	case .Codex:  if st.active[.Codex] == a.id do pl = &g_limits.codex // only the one in use is ever asked
+	case .Gemini: if st.active[.Gemini] == a.id do pl = &g_limits.gemini
+	case .Grok:   if st.active[.Grok] == a.id do pl = &g_limits.grok
+	}
+	if pl != nil {
+		r.read_at = pl.checked_at
+		for &w in pl.windows[:pl.count] {
+			if !limit_window_live(&w, now) || strings.has_prefix(limit_window_key(&w), "seven_day_") do continue // one model's own
+			left := w.limited ? 0 : clamp(100 - w.used_pct, 0, 100)
+			if r.known && (left > r.left_pct || left == r.left_pct && w.resets_at <= r.resets_at) do continue // both out: the later one
+			r.known, r.left_pct, r.resets_at = true, left, w.resets_at
+		}
+	}
+	if a.limited_until > now && (!r.known || r.left_pct > 0 || r.resets_at < a.limited_until) do r.known, r.left_pct, r.resets_at = true, 0, a.limited_until
+	return
 }
 
 // The space an open chat is in; -1 = no chat.

@@ -1354,6 +1354,7 @@ test_space_account_frames :: proc(t: ^testing.T) {
 		accounts_clear(&g_accounts_view.store)
 		delete(g_accounts_view.store.accounts)
 		delete(g_accounts_view.store.space_assigns)
+		delete(g_accounts_view.store.host_assigns)
 		g_accounts_view = saved_view
 		spaces_reset()
 		store_state_destroy(&g_app.client.state)
@@ -1441,6 +1442,23 @@ test_space_account_frames :: proc(t: ^testing.T) {
 	accounts_find(st, "claude-4").limited_until = diri_now_unix() + 3600
 	c := chat_account_view(.Claude, 2)
 	testing.expect(t, c.use != nil && c.use.id == "claude-default" && c.own.id == "claude-4" && c.borrowed_until > 0 && c.space == 1)
+	// A host set to an account, or to its own login, goes before the space; one that is not follows it.
+	accounts_host_set(st, "box", .Claude, "claude-4")
+	accounts_host_set(st, "lab", .Claude, HOST_ACCOUNT_OWN)
+	c = chat_account_view(.Claude, 2, "box")
+	testing.expect(t, c.host && c.use.id == "claude-4" && c.borrowed_until == 0)
+	c = chat_account_view(.Claude, 2, "lab")
+	testing.expect(t, c.host && c.use == nil)
+	c = chat_account_view(.Claude, 2, "other")
+	testing.expect(t, !c.host && c.use.id == "claude-default" && c.borrowed_until > 0)
+	// Each chat by itself, whichever is open; /ultrareview runs on its chat's.
+	ths := g_app.client.state.threads[:]
+	accounts_find(st, "claude-4").limited_until = 0
+	testing.expect_value(t, chat_account_of(&g_app, .Claude, &ths[0]).use.id, "claude-default")
+	testing.expect_value(t, chat_account_of(&g_app, .Claude, &ths[4]).use.id, "claude-4")
+	testing.expect(t, ultrareview_open(&g_app, "/x", "", &ths[4]) && strings.contains(g_ultrareview_test, "claude-4"), g_ultrareview_test)
+	testing.expect(t, ultrareview_open(&g_app, "/x", "", &ths[0]) && !strings.contains(g_ultrareview_test, "CLAUDE_"), g_ultrareview_test)
+	accounts_find(st, "claude-4").limited_until = diri_now_unix() + 3600
 	sg := sc_geom()
 	x, y = mid(spaces_item_rects(&sg)[1])
 	sc_frame(Event{kind = .Mouse_Move, x = x, y = y})
