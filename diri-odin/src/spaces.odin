@@ -1282,25 +1282,12 @@ sp_mark :: proc(dl: ^Draw_List, k: int, cx, cy, al: f32, th: ^Theme, size := SPA
 	return m
 }
 
-// The account space `k` is borrowing, until when, and the colour of the space whose own it is (0 = no one's).
 @(private = "file")
-sp_lender :: proc(k: int) -> (a: ^Account, until: i64, color: int) {
+sp_borrowing :: proc(k: int, loc: Locale) -> (says: string, from: ^Account) {
 	c := space_account_view(.Claude, k)
 	if c.borrowed_until <= 0 do return
-	st := &g_accounts_view.store
-	for j in 0 ..< g_spaces.n {
-		if j == k do continue
-		if x := space_account_find(st, .Claude, space_id_str(j)); x != nil && accounts_same_login(accounts_find(st, x.use), c.use) do return c.use, c.borrowed_until, int(g_spaces.list[j].color)
-	}
-	return c.use, c.borrowed_until, 0
-}
-
-@(private = "file")
-sp_borrowing :: proc(k: int, loc: Locale) -> string {
-	a, until, _ := sp_lender(k)
-	if a == nil do return ""
 	buf := make([]u8, 32, context.temp_allocator)
-	return fmt.tprintf(SPACES_STRINGS[loc][.Borrowing], account_short_name(&g_accounts_view.store, a), limit_format_time(buf, until, diri_now_unix()))
+	return fmt.tprintf(SPACES_STRINGS[loc][.Borrowing], account_short_name(&g_accounts_view.store, c.use), limit_format_time(buf, c.borrowed_until, diri_now_unix())), c.use
 }
 
 spaces_draw :: proc(dl: ^Draw_List, sg: ^Sidebar_Geom, app: ^App_State, th: ^Theme, mx, my: f32, blocked: bool) {
@@ -1320,11 +1307,10 @@ spaces_draw :: proc(dl: ^Draw_List, sg: ^Sidebar_Geom, app: ^App_State, th: ^The
 		sp_light(dl, r, lit, th)
 		m := sp_mark(dl, k, cx, cy, 0.5 + 0.5 * max(lv, hov ? 0.7 : 0, lit, wide ? 0.6 * tray : 0), th, SPACES_MARK * (1 + 0.2 * lit))
 		name := spaces_name(k)
-		says := sp_borrowing(k, app.locale)
+		says, from := sp_borrowing(k, app.locale)
 		if len(says) > 0 {
-			// On another account until the reset: a dot in the colour of the space that lends it.
-			_, _, c := sp_lender(k)
-			draw_rect(dl, Rect{m.x + m.w - 5, m.y + m.h - 5, 7, 7}, c > 0 ? project_style_color(u8(c), th) : th.text_secondary, 3.5)
+			// On another account until the reset: a dot in that account's colour.
+			draw_rect(dl, Rect{m.x + m.w - 5, m.y + m.h - 5, 7, 7}, account_color(from, th), 3.5)
 		}
 		if calls[k] > 0 && lv < 0.99 {
 			c := calls[k] == 2 ? th.status_waiting : th.status_active

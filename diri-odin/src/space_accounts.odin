@@ -472,6 +472,16 @@ accounts_client_space_set :: proc(c: ^Daemon_Client, space_id: string, p: Agent_
 	_ = daemon_client_write_line(c, strings.to_string(sb))
 }
 
+// The one colour an account has wherever it shows: that of the first space that names it, else a plain grey.
+account_color :: proc(a: ^Account, th: ^Theme) -> [4]f32 {
+	st := &g_accounts_view.store
+	if a != nil && spaces_on() do for k in 0 ..< g_spaces.n {
+		x := space_account_find(st, a.provider, space_id_str(k))
+		if x != nil && g_spaces.list[k].color > 0 && accounts_same_login(accounts_find(st, x.use), a) do return project_style_color(u8(g_spaces.list[k].color), th)
+	}
+	return th.text_secondary
+}
+
 // "Anara, Acme": the spaces that name this account.
 spaces_of_account :: proc(s: ^Accounts_Store, id: string) -> string {
 	if !spaces_on() do return ""
