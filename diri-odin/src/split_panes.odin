@@ -225,13 +225,6 @@ split_draft_home_layout :: proc(app: ^App_State, si: int, hdr_h: f32) -> (col_x,
 }
 
 // The ⌘T question, smaller where the column is narrower than it.
-// Where the heading's words are.
-home_title_rect :: proc(app: ^App_State, col_x, top_y, col_w: f32) -> Rect {
-	disp := type_spec(.Display, app.size_tier)
-	w := min(measure_text(tr(app.locale, .Home_Title), disp.size_pt, disp.style), max(col_w - 16, 0))
-	return {col_x + (col_w - w) * 0.5, top_y, w, disp.line_h}
-}
-
 draw_home_title :: proc(dl: ^Draw_List, app: ^App_State, r: Rect, disp: Type_Spec, th: ^Theme) {
 	s := tr(app.locale, .Home_Title)
 	w := measure_text(s, disp.size_pt, disp.style)

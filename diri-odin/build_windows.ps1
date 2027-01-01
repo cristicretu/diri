@@ -31,6 +31,24 @@ foreach ($s in @("vs", "ps")) {
 foreach ($s in @("blur_vs", "down_ps", "axis_ps", "comp_ps")) {
     Run "$sdk\fxc.exe" /nologo /O3 /T "$($s.Substring($s.Length - 2))_4_0" /E $s /D HLSL=1 /Fh "$out\$s.h" /Vn "g_$s" src\plat\blur.shader
 }
+# What a send can turn into (src\plat\plat_surprise.h): each program of surprise.shader, several at a time.
+$jobs = @(Select-String -Path src\surprise.shader -Pattern '^([VF])S\((\w+)\)' | ForEach-Object {
+    $name = $_.Matches[0].Groups[2].Value
+    $kind = if ($_.Matches[0].Groups[1].Value -eq "V") { "vs_4_0" } else { "ps_4_0" }
+    @{ name = $name; args = "/nologo /O3 /Qstrip_debug /Qstrip_reflect /T $kind /E $name /D HLSL=1 /Fh $out\sur_$name.h /Vn g_sur_$name src\surprise.shader" }
+})
+$running = @()
+foreach ($j in $jobs) {
+    while (@($running | Where-Object { -not $_.p.HasExited }).Count -ge [Math]::Max(2, [Environment]::ProcessorCount)) { Start-Sleep -Milliseconds 20 }
+    $p = Start-Process "$sdk\fxc.exe" $j.args -NoNewWindow -PassThru -RedirectStandardOutput "$out\sur_$($j.name).log" -RedirectStandardError "$out\sur_$($j.name).err"
+    $null = $p.Handle # or its exit code is lost
+    $running += @{ p = $p; name = $j.name }
+}
+foreach ($r in $running) {
+    $r.p.WaitForExit()
+    if ($r.p.ExitCode -ne 0) { Get-Content "$out\sur_$($r.name).err"; throw "fxc failed on $($r.name) ($($r.p.ExitCode))" }
+}
+Set-Content "$out\surprise_code.h" -Encoding ascii (($jobs | ForEach-Object { "#include `"sur_$($_.name).h`"" }) -join "`n")
 Run "$sdk\rc.exe" /nologo /I "$out" /fo "$out\diri.res" windows\diri.rc
 
 $stb = Join-Path (odin root) "vendor\stb\src"

@@ -2099,6 +2099,17 @@ skin_primary_btn_etch :: #force_inline proc(th: ^Theme) -> Color {
 	return theme_skin(th).primary_btn_etch
 }
 
+// The colour of the well below, for what is drawn over or in place of it.
+skin_input_fill :: proc(th: ^Theme, flat: Color) -> Color {
+	#partial switch theme_skin(th).input_style {
+	case .Flat: return flat
+	case .Blades_Field:
+		c := surface_color(th, 3)
+		return {c[0], c[1], c[2], 1}
+	}
+	return {1, 1, 1, 1}
+}
+
 // Draws a crisp recessed pure-white input/composer well (Aqua inset bevel, Win95 sunken 3D, or Win7 Aero box).
 skin_draw_input_well :: proc(dl: ^Draw_List, r: Rect, radius: f32, th: ^Theme, focused: bool, allow_pill: bool = false) -> bool {
 	sp := theme_skin(th)

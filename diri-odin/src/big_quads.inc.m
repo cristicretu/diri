@@ -152,8 +152,7 @@ static inline void draw_quads_plain(id<MTLRenderCommandEncoder> enc, int32_t fro
            baseInstance:(NSUInteger)from];
 }
 
-// Quads [from, to) of the frame big_plan last looked at, in order.
-static void draw_quad_span(id<MTLRenderCommandEncoder> enc, int32_t from, int32_t to) {
+static void draw_quad_run(id<MTLRenderCommandEncoder> enc, int32_t from, int32_t to) {
     for (int32_t i = 0; i < g_big_n && from < to; i++) {
         const BigQuad *b = &g_big[i];
         if (b->q < from) continue;
@@ -163,6 +162,44 @@ static void draw_quad_span(id<MTLRenderCommandEncoder> enc, int32_t from, int32_
         from = b->q + 1;
     }
     draw_quads_plain(enc, from, to);
+}
+
+// What draw_quad_span needs while a send has turned into something (surprise_bridge.m).
+typedef struct {
+    const DiriSurFrame *sur;
+    __unsafe_unretained id<MTLBuffer> buf;
+    __unsafe_unretained id<MTLTexture> vtex;
+    const DiriUniforms *u; // the pass's, as they are now
+    bool drawn[2];
+} QuadSpan;
+static QuadSpan g_span;
+
+// The layers that go in before quad `q`.
+static void sur_layers(id<MTLRenderCommandEncoder> enc, int32_t q) {
+    if (!g_span.sur) return;
+    const int32_t at[2] = { g_span.sur->back, g_span.sur->note1 };
+    for (int32_t i = 0; i < 2; i++) {
+        if (g_span.drawn[i] || q < at[i]) continue;
+        g_span.drawn[i] = true;
+        diri_sur_draw_layer(enc, i);
+        bind_quad_pipeline(enc, g_span.buf, g_span.u, g_span.vtex);
+    }
+}
+
+// Quads [from, to) of the frame big_plan last looked at, in order. The composer and the message are left
+// out while the surprise draws them.
+static void draw_quad_span(id<MTLRenderCommandEncoder> enc, int32_t from, int32_t to) {
+    const DiriSurFrame *s = g_span.sur;
+    if (!s) { draw_quad_run(enc, from, to); return; }
+    const int32_t mark[] = { s->back, s->box0, s->box1, s->note0, s->note1 };
+    while (from < to) {
+        sur_layers(enc, from);
+        int32_t next = to;
+        for (size_t i = 0; i < sizeof mark / sizeof mark[0]; i++) if (mark[i] > from && mark[i] < next) next = mark[i];
+        bool out = (from >= s->box0 && from < s->box1) || (from >= s->note0 && from < s->note1);
+        if (!out) draw_quad_run(enc, from, next);
+        from = next;
+    }
 }
 
 // Off the main thread at launch; the first frames are drawn the plain way if it isn't done by then.

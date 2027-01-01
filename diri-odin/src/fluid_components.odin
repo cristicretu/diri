@@ -583,7 +583,6 @@ draw_ff_multiline_input :: proc(
 	if len(txt) == 0 && len(marked) == 0 {
 		field.scroll_y = 0
 		snap_caret := composer_smooth_sync_text(field, "", 0, false, focused)
-		ny_typed(field, "", 0, focused) // new_year.odin
 		_ = composer_smooth_scroll_y(field, 0.0, false)
 		line_box := Rect{r.x, r.y, r.w, line_h}
 		caret_local_y := (line_h - caret_h) * 0.5
@@ -605,7 +604,6 @@ draw_ff_multiline_input :: proc(
 		mark_start = mark_end
 	}
 	snap_caret := composer_smooth_sync_text(field, full, mark_end, len(marked) > 0, focused)
-	ny_typed(field, full, mark_end, len(marked) == 0 && focused) // new_year.odin
 	scratch: [dynamic]Composer_Wrapped_Line
 	scratch.allocator = context.temp_allocator
 	avail_w := composer_wrap_w(r.w)
@@ -731,7 +729,6 @@ draw_ff_multiline_input :: proc(
 				end_x += draw_text_centered_y(dl, seg, end_x, line_box, pt, th.text, .Regular)
 			}
 			composer_smooth_line_reveals(dl, q0, field, full, ln.start, ln.end, r.x, pt)
-			ny_line(dl, q0, field, full, ln.start, ln.end, r.x, line_box, pt, th) // new_year.odin
 			voice_ink_line(dl, q0, &g_cvoice.rim, field, full, lines, first_vis, li, r.x, avail_w, pt)
 		} else {
 			// Prefix before IME marked range

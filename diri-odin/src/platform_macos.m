@@ -39,6 +39,7 @@
 #include "drop_lens_bridge.h"
 #include "ribbon_fx_bridge.h"
 #include "composer_blur_bridge.h"
+#include "surprise_bridge.h"
 #include "glass_bridge.h"
 #include "../build/shader_src.h"
 
@@ -3223,11 +3224,31 @@ static void encode_quads(id<MTLCommandBuffer> cb, id<MTLTexture> target, MTLClea
                                               clear, logical_w, logical_h, sc, g_dark_chrome);
     }
 
-    int32_t soft[16][2], soft_n = 0;
+    // A send that turned into something (surprise_bridge.m): the composer and the message into pictures of
+    // their own; the window draws around them.
+    const DiriSurFrame *sur = quad_count > 0 ? diri_sur_frame() : NULL;
+    if (sur) {
+        const DiriUniforms su = diri_uniforms(logical_w, logical_h, sc);
+        if (!diri_sur_encode_pre(cb, g_device, sc, ^(id<MTLRenderCommandEncoder> e, const float *r, int32_t q0, int32_t q1) {
+                DiriUniforms u = su;
+                u.viewport[0] = r[2];
+                u.viewport[1] = r[3];
+                u.origin[0] = r[0];
+                u.origin[1] = r[1];
+                bind_quad_pipeline(e, quad_buf, &u, vtex);
+                draw_quads_plain(e, q0, q1);
+            })) sur = NULL;
+    }
+
+    int32_t soft[20][2], soft_n = 0;
     bool soft_fits = blur_n <= 16;
     for (int32_t i = 0; i < blur_n && soft_fits; i++) {
         const DiriComposerBlurRegion *r = diri_cblur_region(i);
         if (r) { soft[soft_n][0] = r->q0; soft[soft_n++][1] = r->q1; }
+    }
+    if (sur) { // drawn from its picture, and not where it lies: it hides nothing
+        soft[soft_n][0] = sur->box0; soft[soft_n++][1] = sur->box1;
+        soft[soft_n][0] = sur->note0; soft[soft_n++][1] = sur->note1;
     }
     big_plan((const DiriQuad *)[quad_buf contents], soft_fits ? quad_count : 0, target.width, target.height, sc, soft, soft_n);
 
@@ -3240,6 +3261,7 @@ static void encode_quads(id<MTLCommandBuffer> cb, id<MTLTexture> target, MTLClea
     if (quad_count > 0) {
         DiriUniforms uniforms = diri_uniforms(logical_w, logical_h, sc);
         bind_quad_pipeline(enc, quad_buf, &uniforms, vtex);
+        g_span = (QuadSpan){ .sur = sur, .buf = quad_buf, .vtex = vtex, .u = &uniforms };
         if (blur_n <= 0 && glass_n <= 0) {
             draw_quad_span(enc, 0, quad_count);
         } else {
@@ -3283,6 +3305,7 @@ static void encode_quads(id<MTLCommandBuffer> cb, id<MTLTexture> target, MTLClea
                             }
                         }
                         [enc setVertexBytes:&cu length:sizeof(cu) atIndex:1];
+                        g_span.u = &cu;
                         while (gi < glass_n) {
                             const DiriGlassSurface *igs = diri_glass_surface_at(gi);
                             if (!igs || igs->q_at >= q1) break;
@@ -3299,6 +3322,7 @@ static void encode_quads(id<MTLCommandBuffer> cb, id<MTLTexture> target, MTLClea
                             draw_quad_span(enc, cursor, q1);
                             cursor = q1;
                         }
+                        g_span.u = &uniforms;
                     }
                     for (int32_t k = bi; k < bi_end; k++) {
                         diri_cblur_draw_composite(enc, k, logical_w, logical_h);
@@ -3326,6 +3350,8 @@ static void encode_quads(id<MTLCommandBuffer> cb, id<MTLTexture> target, MTLClea
                 draw_quad_span(enc, cursor, quad_count);
             }
         }
+        sur_layers(enc, INT32_MAX);
+        g_span = (QuadSpan){0};
     }
     if (over) over(enc);
     [enc endEncoding];
@@ -3376,6 +3402,7 @@ static int g_seam_count = 0;
 
 void diri_os_wave_prepare(void) { diri_wave_prepare(g_device); }
 void diri_os_ribbon_fx_prepare(void) { diri_ribbon_fx_prepare(g_device); }
+void diri_os_surprise_prepare(const int32_t *progs, int32_t n) { diri_sur_prepare(g_device, progs, n); }
 void diri_os_lens_prepare(void) { diri_lens_prepare(g_device); }
 
 

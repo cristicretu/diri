@@ -80,6 +80,7 @@ Hs_Move :: struct {
 	now_y:       f32,
 	snowed:      bool, // it landed in the snow (christmas.odin)
 	thrown:      bool, // it goes as a snowball instead
+	world:       bool, // or as one of the surprises (surprise.odin)
 	hit:         int, // which one it was
 	queued:      bool, // it lands among the messages waiting for the agent
 	view:        Rect, // the chat's viewport
@@ -153,7 +154,7 @@ home_send_start :: proc(tid: string) {
 	}
 	g_hs.on = true
 	g_hs.pointer = g_haptic_pointer
-	g_hs.felt, g_hs.snowed = false, false
+	g_hs.felt, g_hs.snowed, g_hs.world = false, false, false
 	when ODIN_TEST { g_hs.reduce = false } else { g_hs.reduce = diri_os_reduce_motion() }
 	g_hs.t = 0
 	g_hs.sling = g_sling.next
@@ -237,6 +238,9 @@ home_send_playing :: proc() -> bool {
 	return g_hs.on
 }
 
+// The home's prompt was sent, and its conversation is being drawn for the first time.
+home_send_fresh :: proc() -> bool { return g_hs.on && !g_hs.follow && g_hs.t == 0 }
+
 // The chat loop asks before drawing a user bubble: the first message of the session being
 // carried over (or the follow-up just sent) is drawn by the move instead, until it lands.
 // `text`: as stored. `shown`: as the bubble draws it (images in place), when it differs.
@@ -274,8 +278,12 @@ hs_take :: proc(m: ^Hs_Move, thread_id: string, mi: int, text: string, br: Rect,
 
 @(private = "file")
 hs_dur :: proc(m: ^Hs_Move) -> f32 {
+	if m.world do return g_sur.on ? sur_dur() : 0 // over: its bubble draws itself
 	return m.reduce ? HS_REDUCED_DUR : m.sling.on ? sling_dur(&m.sling) : m.thrown ? XM_THROW_DUR : HS_DUR
 }
+
+@(private = "file")
+hs_lines :: proc(m: ^Hs_Move) -> f32 { return (m.br.h - (m.ty - m.br.y) * 2) / max(m.lh, 1) }
 
 // The move's shape at time t: where the bubble's text origin is, and its scale.
 @(private = "file")
@@ -308,11 +316,16 @@ hs_draw :: proc(m: ^Hs_Move, dl: ^Draw_List, th: ^Theme, dt: f32) -> bool {
 		return false
 	}
 	if !m.found { // the conversation isn't the one on screen (closed, switched away): let it go
+		if !m.follow && m.t == 0 && g_sur.stay do sur_begin(string(m.tid_buf[:m.tid_len]), false, 1, {}, {}) // or it is only pictures, with no words to carry: what was on the home leaves
 		hs_end(m)
 		return false
 	}
 	t := m.t
 	if t == 0 do m.thrown = !m.reduce && !m.sling.on && m.from_pt == 0 && !m.queued && xm_throws()
+	if t == 0 && !m.world && !m.follow { // every one from the home counts towards the next surprise; only some can be one
+		plain := !m.reduce && !m.sling.on && !m.queued && !m.thrown && m.fold.shown_h >= m.fold.full_h && user_bubble_plain(m.raw)
+		m.world = sur_begin(string(m.tid_buf[:m.tid_len]), plain, hs_lines(m), m.br, m.view)
+	}
 	dur := hs_dur(m)
 	if t >= dur {
 		hs_rest(m) // not yet felt: the bubble draws itself in this frame
@@ -327,7 +340,8 @@ hs_draw :: proc(m: ^Hs_Move, dl: ^Draw_List, th: ^Theme, dt: f32) -> bool {
 	vt := m.reduce ? dur : HS_VEIL_TO
 	reveal := hs_smooth(clamp((t - vf) / (vt - vf), 0, 1))
 	if !m.follow && reveal < 0.999 && g_hs.rec_quads == dl.quads && g_hs.rec_hi <= dl.count {
-		for &q in dl.quads[g_hs.rec_lo:g_hs.rec_hi] {
+		for &q, i in dl.quads[g_hs.rec_lo:g_hs.rec_hi] {
+			if sur_brings() && sur_has(g_hs.rec_lo + i32(i)) do continue // the composer is there already: it comes down from the home
 			q.a *= reveal
 			if q.kind != XM_KIND && q.kind != VOICE_RIM_KIND do q.border_a *= reveal // the snow's depth, there (christmas.odin), or the voice's levels
 		}
@@ -338,6 +352,7 @@ hs_draw :: proc(m: ^Hs_Move, dl: ^Draw_List, th: ^Theme, dt: f32) -> bool {
 	if ga > 0.002 {
 		for q in m.ghost {
 			if dl.count >= dl.cap do break
+			if sur_brings() && rect_contains(g_sur.home_r, q.x + q.w * 0.5, q.y + q.h * 0.5) && q.h <= g_sur.home_r.h + 4 do continue
 			g := q
 			g.a *= ga
 			if g.kind != XM_KIND && g.kind != VOICE_RIM_KIND do g.border_a *= ga
@@ -360,6 +375,9 @@ hs_draw :: proc(m: ^Hs_Move, dl: ^Draw_List, th: ^Theme, dt: f32) -> bool {
 		veil = hs_smooth(m.sling.words)
 		if home >= 0.999 || linalg.length([2]f32{x - m.tx, y - m.ty}) < 0.25 && abs(1 - s) * max(m.br.w, m.br.h) < 0.25 do hs_rest(m)
 		sling_draw_hits(dl, &m.sling, t, th)
+	} else if m.world { // drawn where it belongs: surprise.odin moves its picture
+		x, y, s = m.tx, m.ty, 1
+		if sur_age() >= SUR_TIMES[g_sur.kind].hit do hs_rest(m)
 	} else if m.thrown { // christmas.odin
 		from, to, r := hs_throw(m)
 		if t < XM_HIT {
@@ -398,9 +416,10 @@ hs_draw :: proc(m: ^Hs_Move, dl: ^Draw_List, th: ^Theme, dt: f32) -> bool {
 	k := m.reduce ? 1 : clamp(t / (HS_DUR * 0.55), 0, 1)
 	waited := m.from_pt > 0
 	if m.thrown do k = t < XM_HIT ? 0 : 1 // the ball, then the bubble
-	box_a := m.reduce ? alpha : waited ? 1 : hs_smooth(k)
+	if m.world do k = 1
+	box_a := m.world ? sur_bubble_a(hs_lines(m)) : m.reduce ? alpha : waited ? 1 : hs_smooth(k)
 	wait_fill := theme_skin(th).id != .Default ? SKIN_WAIT_FILL : 0 // a waiting one's own (skin.odin)
-	fill_a := m.reduce ? alpha : waited && m.from_filled ? 1 : waited ? wait_fill + (1 - wait_fill) * hs_smooth(k) : hs_smooth(k)
+	fill_a := m.world ? box_a : m.reduce ? alpha : waited && m.from_filled ? 1 : waited ? wait_fill + (1 - wait_fill) * hs_smooth(k) : hs_smooth(k)
 	b := m.br
 	box := Rect{x + (b.x - m.tx) * s * sq.x, y + (b.y - m.ty) * s * sq.y, b.w * s * sq.x, b.h * s * sq.y}
 	if slung {
@@ -411,7 +430,7 @@ hs_draw :: proc(m: ^Hs_Move, dl: ^Draw_List, th: ^Theme, dt: f32) -> bool {
 		x, y = mid.x + (x - mid.x) * open.x, mid.y + (y - mid.y) * open.y
 		sq *= open
 	}
-	if !m.reduce && !slung && !m.thrown && !m.snowed {
+	if !m.reduce && !slung && !m.thrown && !m.world && !m.snowed {
 		lx, ly, _ := hs_pose(m, max(0, t - min(dt, 0.05)))
 		m.snowed = math.hypot(x - m.tx, y - m.ty) < 8
 		xm_carry(box, {x - lx, y - ly}, m.snowed)
@@ -444,6 +463,7 @@ hs_draw :: proc(m: ^Hs_Move, dl: ^Draw_List, th: ^Theme, dt: f32) -> bool {
 		xm_splat(dl, box, skin_rad, t - XM_HIT, m.hit, th)
 	}
 	dl.clip = clip
+	lo := dl.count
 	if box_a > 0.002 {
 		if slung do r0 = min(box.h * 0.5, r0)
 		rad := r0 + ((m.wait_look ? wait_r : skin_rad) - r0) * (slung ? home : hs_smooth(k))
@@ -503,6 +523,12 @@ hs_draw :: proc(m: ^Hs_Move, dl: ^Draw_List, th: ^Theme, dt: f32) -> bool {
 				q.shadow_blur = split
 			}
 		}
+	}
+	if m.world {
+		_, _, s0 := hs_pose(m, 0)
+		inner := [2]f32{b.w - (m.tx - b.x) * 2, b.h - (m.ty - b.y) * 2}
+		from := [2]f32{m.src_x + inner.x * 0.5 * s0, m.src_mid + (inner.y - m.lh) * 0.5 * s0}
+		sur_note(dl, lo, n0, b, from, m.tx, m.ty, m.lh, skin_rad)
 	}
 	return true
 }

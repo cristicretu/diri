@@ -62,7 +62,7 @@ Settings_Select_Kind :: enum {
 	Auto_Resume_Turns, // turn_resume.odin
 	Screensaver, // screensaver.odin
 	Christmas, // christmas.odin
-	New_Year, // new_year.odin
+	Surprises, // surprise.odin
 	Terminal_Font, // term_font_picker.odin
 	Code_Font, // term_font_picker.odin (Font_Style.Mono)
 	Chat_Text_Size, // term_font.odin
@@ -626,6 +626,7 @@ app_init :: proc() {
 	// onboarding was never completed (see sync_app_from_daemon / welcome_open).
 	discovery_init_defaults(&g_app.onboarding.disc)
 	g_app.onboarding.active = false
+	when !ODIN_TEST do sur_env(os.get_env("DIRI_SURPRISE", context.temp_allocator)) // surprise.odin
 }
 
 // Butter-smooth resizable + collapsible + Left/Right inset-sheet layout
@@ -789,7 +790,8 @@ app_build_prefs_snapshot :: proc(app: ^App_State) -> Store_Prefs {
 		codex_suggestions_off = app.codex_suggestions_off,
 		screensaver_off       = g_ss.off,
 		christmas_off         = g_xm.off,
-		new_year_off          = g_ny.off,
+		surprises_off         = g_sur.off,
+		surprises_seen        = int(g_sur.seen),
 		pages_stay_closed     = g_written.off,
 		cookies_until_quit    = g_cookies.until_quit,
 		working_mark          = g_mark_pattern,
@@ -908,7 +910,8 @@ sync_app_from_daemon :: proc(app: ^App_State) {
 		app.codex_suggestions_off = st.prefs.codex_suggestions_off
 		g_ss.off = st.prefs.screensaver_off
 		g_xm.off = st.prefs.christmas_off
-		g_ny.off = st.prefs.new_year_off
+		g_sur.off = st.prefs.surprises_off
+		g_sur.seen = u16(st.prefs.surprises_seen)
 		g_written.off = st.prefs.pages_stay_closed // browser_written.odin
 		cookies_set_until_quit(app, st.prefs.cookies_until_quit) // browser_cookies.odin
 		term_font_set(st.prefs.term_font_pt) // term_font.odin
@@ -2656,7 +2659,6 @@ submit_prompt :: proc(app: ^App_State, prompt_in_raw: string, open_in_split: boo
 	split_draft_note_submit(app)
 	home_draft_note_start(app)
 	g_xm.sent = true // christmas.odin: shakes the snow off
-	ny_send() // new_year.odin: fires a popper
 	if daemon_client_connected(&app.client) || offline {
 		mid := spec.id
 		gidx := app.new_chat_group
@@ -3805,10 +3807,10 @@ settings_select_options :: proc(kind: Settings_Select_Kind, loc: Locale, out: ^[
 		out[0] = tr(loc, .Val_On)
 		out[1] = tr(loc, .Val_Off)
 		return 2, g_xm.off ? 1 : 0
-	case .New_Year:
+	case .Surprises:
 		out[0] = tr(loc, .Val_On)
 		out[1] = tr(loc, .Val_Off)
-		return 2, g_ny.off ? 1 : 0
+		return 2, g_sur.off ? 1 : 0
 	case .Terminal_Font, .Code_Font:
 		return 0, 0 // custom searchable picker (term_font_picker.odin)
 	case .Chat_Text_Size:
@@ -3902,8 +3904,8 @@ apply_settings_select :: proc(app: ^App_State, kind: Settings_Select_Kind, idx: 
 		g_ss.off = idx != 0
 	case .Christmas:
 		g_xm.off = idx != 0
-	case .New_Year:
-		g_ny.off = idx != 0
+	case .Surprises:
+		sur_set_off(idx != 0)
 	case .Terminal_Font, .Code_Font:
 		return // handled by term_font_picker.odin
 	case .Chat_Text_Size:
@@ -4501,12 +4503,12 @@ compute_settings_geom :: proc(app: ^App_State, width, height: f32) -> Settings_G
 			sg.row_kinds[sg.row_count] = k
 			sg.row_count += 1
 		}
-		if xm_in_season() { // christmas.odin: that week only
-			sg.row_kinds[sg.row_count] = .Christmas
+		if diri_os_surprise_can() { // surprise.odin
+			sg.row_kinds[sg.row_count] = .Surprises
 			sg.row_count += 1
 		}
-		if ny_in_season() { // new_year.odin: those days only
-			sg.row_kinds[sg.row_count] = .New_Year
+		if xm_in_season() { // christmas.odin: that week only
+			sg.row_kinds[sg.row_count] = .Christmas
 			sg.row_count += 1
 		}
 	case .Usage, .Events, .Notifications, .About, .Hosts, .Accounts, .Phone, .Computer_Use, .Keyboard, .Mcp, .Sandboxes, .Plugins, .Help:
@@ -4685,7 +4687,6 @@ app_frame :: proc "c" (
 	turn_open_tick(&g_app)
 	stream_mask_frame_begin(dt) // stream_soft_mask.odin: continuous 120Hz Soft Mask frontier
 	composer_smooth_frame_begin(dt) // composer_smooth.odin: smooth caret glide & blink
-	ny_frame_begin() // new_year.odin: what day it is
 	composer_dust_frame_begin(dt) // composer_dust.odin: one compare unless a deleted draft is coming apart
 	perf_frame_begin(events, event_count)
 	g_app.win_w = width
@@ -4872,6 +4873,7 @@ app_frame :: proc "c" (
 			anim := welcome_frame(&dl, events[:event_count], width, height, dt)
 			chrome_draw(&dl, &th, width) // window_chrome.odin
 			composer_blur_frame_end()
+			sur_covered()
 			glass_frame_end(true)
 			anim |= ca_marks_finish(&dl, anim)
 			out_quad_count^ = dl.count
@@ -4890,6 +4892,7 @@ app_frame :: proc "c" (
 		diri_os_browser_hide_all()
 		_ = ss_draw(&dl, width, height, dt)
 		composer_blur_frame_end()
+		sur_covered()
 		glass_frame_end(true)
 		_ = ca_marks_finish(&dl, true) // no working marks over the black
 		out_quad_count^ = dl.count
@@ -4996,7 +4999,8 @@ app_frame :: proc "c" (
 
 	lg: Launchpad_Geom
 	if is_home {
-		lg = compute_launchpad_geom(&g_app, col_x, col_w, home_top_y, comp_r.y + comp_r.h)
+		sur_up, sur_down := sur_home_room() // surprise.odin
+		lg = compute_launchpad_geom(&g_app, col_x, col_w, home_top_y - sur_up, comp_r.y + comp_r.h + sur_down)
 	}
 
 	note_chat_frame(&g_app, sheet) // notes_chat_ui.odin
@@ -7396,7 +7400,8 @@ app_frame :: proc "c" (
 	home_top_y = max(sheet.y + hdr_h + 24.0, sheet.y + (sheet.h - home_block_h) * 0.44)
 	comp_r = Rect{col_x, is_home ? (home_top_y + 54.0) : (sheet.y + sheet.h - comp_h - 18.0), col_w, comp_h}
 	if is_home {
-		lg = compute_launchpad_geom(&g_app, col_x, col_w, home_top_y, comp_r.y + comp_r.h)
+		sur_up, sur_down := sur_home_room() // surprise.odin
+		lg = compute_launchpad_geom(&g_app, col_x, col_w, home_top_y - sur_up, comp_r.y + comp_r.h + sur_down)
 	}
 	cur_model = model_current(&g_app)
 	active_live = (!is_home && !active_no_composer) ? app_active_store_thread(&g_app) : nil
@@ -7643,6 +7648,7 @@ app_frame :: proc "c" (
 	// ── Draw Frame into Unified Zero-Copy Metal Buffer ───────────────────────
 	dl := Draw_List{quads = out_quads, cap = max_quads, ink_shadow = skin_panel_light_ink(&th)}
 	home_send_frame_begin() // home_send.odin
+	sur_frame_begin() // surprise.odin
 	drawn_hits_begin(&g_app, active_si, width, height) // drawn_hits.odin
 	_ = skin_draw_chrome_backdrop(&dl, Rect{0, 0, width, height}, &th) // extensible OS skin window chrome
 	skin_draw_frame(&dl, &g_app, width, height, &th, blocked ? -1e6 : mx, my) // skin_blades.odin
@@ -8088,12 +8094,10 @@ app_frame :: proc "c" (
 			comp_h = composer_desired_height(&g_app.composer_field, col_w, is_home, len(g_app.composer_attachments))
 			if active_si < 0 do comp_h = composer_shown_h(comp_h, composer_h_key(is_home, g_app.active_agent, active_si))
 			comp_r = Rect{col_x, is_home ? (home_top_y + 54.0) : (sheet.y + sheet.h - comp_h - 18.0), col_w, comp_h}
-			lg = compute_launchpad_geom(&g_app, col_x, col_w, home_top_y, comp_r.y + comp_r.h)
+			sur_up, sur_down := sur_home_room() // surprise.odin
+			lg = compute_launchpad_geom(&g_app, col_x, col_w, home_top_y - sur_up, comp_r.y + comp_r.h + sur_down)
 			if active_si >= 0 do col_x, col_w, home_top_y, comp_h, comp_r, lg = split_draft_home_layout(&g_app, active_si, hdr_h)
-			if is_home && active_si < 0 {
-				xm_sky(&dl, chat_sheet, comp_r, &th, dt) // christmas.odin
-				ny_sky(&dl, chat_sheet, comp_r, &th, dt) // new_year.odin
-			}
+			if is_home && active_si < 0 do xm_sky(&dl, chat_sheet, comp_r, &th, dt) // christmas.odin
 
 			page_th := skin_page_theme(&th) // skin_blades.odin
 			if active_is_browser || active_is_phone || active_is_note || active_is_diff || active_is_plugin || active_is_term do skin_draw_page(&dl, term_vp, &th)
@@ -8145,6 +8149,7 @@ app_frame :: proc "c" (
 					pr := lg.project_pill_r
 					p_open := behavior_is_open(&g_app.beh, ID_PROJECT_TARGET_MENU)
 					p_hov := !blocked && rect_contains(pr, mx, my)
+					sur_home_plate(&dl, pr, pr.h * 0.5, &th)
 					if !skin_draw_button(&dl, pr, pr.h * 0.5, &th, .Secondary, p_hov, p_open, -1.0) {
 						draw_rect(&dl, pr, (p_hov || p_open) ? th.hover_fill : Color{0, 0, 0, 0}, pr.h * 0.5, (p_hov || p_open) ? th.border_strong : th.border, 1.0)
 					}
@@ -8154,11 +8159,13 @@ app_frame :: proc "c" (
 					draw_chevron_down(&dl, pr.x + pr.w - 12.0, pr.y + pr.h * 0.5, (p_hov || p_open || p_skin) ? th.text_secondary : th.text_muted, p_open)
 					tip_hov(p_hov && !p_open, pr, tr(g_app.locale, .Tip_Project))
 
+					sur_home_plate(&dl, lg.machine_pill_r, lg.machine_pill_r.h * 0.5, &th)
 					remote_machine_chip_draw(&dl, &g_app, lg.machine_pill_r, !blocked && rect_contains(lg.machine_pill_r, mx, my), &th)
 					if lg.has_checkout {
 						cr := lg.checkout_pill_r
 						c_open := g_ckm.menu == .Branch && behavior_is_open(&g_app.beh, ID_CHECKOUT_MENU)
 						c_hov := !blocked && rect_contains(cr, mx, my)
+						sur_home_plate(&dl, cr, cr.h * 0.5, &th)
 						if !skin_draw_button(&dl, cr, cr.h * 0.5, &th, .Secondary, c_hov, c_open, -1.0) {
 							c_fill := (c_hov || c_open) ? th.hover_fill : Color{0, 0, 0, 0}
 							c_bdr := (c_hov || c_open) ? th.border_strong : th.border
@@ -8175,15 +8182,20 @@ app_frame :: proc "c" (
 				}
 
 				disp := type_spec(.Display, g_app.size_tier)
-				draw_home_title(&dl, &g_app, Rect{col_x, home_top_y, col_w, disp.line_h}, disp, &th)
+				title_up, _ := sur_home_room()
+				title_w := measure_text(tr(g_app.locale, .Home_Title), disp.size_pt, disp.style)
+				g_sur.title = {col_x + (col_w - title_w) * 0.5, home_top_y - title_up, title_w, disp.line_h}
+				draw_home_title(&dl, &g_app, Rect{col_x, home_top_y - title_up, col_w, disp.line_h}, disp, &th)
 
 				// Unified Dia-style Launchpad chips: Row 1 = Installed TUI Agents (MRU) + More, Row 2 = Workspace Surfaces
 				for i in 0 ..< lg.row1_count {
 					ch := lg.row1[i]
+					sur_home_plate(&dl, ch.r, ch.r.h * 0.5, &th)
 					draw_launchpad_chip(&dl, ch, !blocked && rect_contains(ch.r, mx, my), g_app.locale, &th)
 				}
 				for i in 0 ..< lg.row2_count {
 					ch := lg.row2[i]
+					sur_home_plate(&dl, ch.r, ch.r.h * 0.5, &th)
 					draw_launchpad_chip(&dl, ch, !blocked && rect_contains(ch.r, mx, my), g_app.locale, &th)
 				}
 			} else {
@@ -8283,6 +8295,7 @@ app_frame :: proc "c" (
 				dl.fade = fade_old
 				chat_blur_vp := Rect{chat_sheet.x, chat_vp.y, chat_sheet.w, chat_vp.h}
 				composer_blur_chat_end(&dl, chat_blur, chat_q0, cy, chat_blur_vp, comp_r, sheet_drawn_rect(sheet, width, height), skin_sheet_radius(&th), sheet.y + sheet.h, stack_top, g_app.size_tier, &th, pane_top = sheet.y, scroll_y = chat_scroll_y, top_blur = chat_top_blur)
+				sur_mark_back(&dl) // surprise.odin
 				fam_vp := Rect{chat_sheet.x, sheet.y + hdr_h + 1, chat_sheet.w, max(0, stack_top - sheet.y - hdr_h - 1)}
 				if active_live != nil {
 					anim |= fam_page_draw(&dl, &g_app, active_live, chat_q0, fam_vp, col_x, col_w, &th, mx, my, blocked, dt) // family_zoom.odin
@@ -8309,6 +8322,7 @@ app_frame :: proc "c" (
 				tray_r := Rect{chat_sheet.x, tray_y, chat_sheet.w, max(0, sheet.y + sheet.h - tray_y)}
 				_ = skin_draw_chrome_backdrop(&dl, tray_r, &th)
 				if !skin_is_blades(&th) do draw_rect(&dl, Rect{tray_r.x, tray_r.y, tray_r.w, 1.0}, theme_skin(&th).divider)
+				if active_si < 0 && !canvas_on do sur_mark_back(&dl) // surprise.odin: over the tray, or it would hide it
 			}
 
 			// Inline Provenance Taint Pending Approval Card docked cleanly above composer!
@@ -8335,6 +8349,10 @@ app_frame :: proc "c" (
 			if show_suggestion do ph = ""
 			if !is_home do if aph, ok := ask_ui_placeholder(&g_app); ok do ph = aph // ask_ui.odin
 			else if fph, fok := fam_placeholder(&g_app); fok do ph = fph // family_zoom.odin
+			sur_here := !is_home && active_si < 0 && !canvas_on && !cgo_loose() // surprise.odin
+			if sur_here do ph = sur_placeholder(ph)
+			sur_box_lo(&dl)
+			if is_home do sur_home_row(&dl, comp_r, composer_geom(comp_r, g_app.size_tier, 0).box, &th)
 			input_r, c_att_r, drawn_mode_r, c_send_r: Rect
 			cgo_r, cgo_clip: Rect
 			if !is_home && active_si < 0 {
@@ -8384,11 +8402,15 @@ app_frame :: proc "c" (
 			tips_composer(&g_app, c_att_r, drawn_mode_r, c_send_r, comp, blocked)
 			composer_footer_draw(&dl, &g_app, drawn_mode_r, comp_r, active_live, is_home, cur_model.provider, &th, mx, my, blocked) // composer_footer.odin
 			home_send_mark_hi(&dl, is_home && active_si < 0)
+			if is_home && active_si < 0 && !canvas_on && !sched_on && !arrive_active() { // surprise.odin
+				anim |= sur_home(comp_r, composer_geom(comp_r, g_app.size_tier, 0).box, g_app.composer_field.len, out_ime_rect != nil ? out_ime_rect[0] : 0, {mx, my}, dt)
+			}
 			if !cgo_loose() { // christmas.odin
 				bare := canvas_live_is_small() || !is_home && active_live != nil && comp_r.y - (chat_vp.y + chat_vp.h) > 16
 				xm_composer(&dl, composer_geom(comp_r, g_app.size_tier, 0).box, COMPOSER_RADIUS, out_ime_rect != nil ? out_ime_rect[0] : 0, g_app.composer_field.len, xm_whose(&g_app), bare, blocked ? -1 : mx, my, &th, dt)
-				ny_composer(&dl, &g_app, composer_geom(comp_r, g_app.size_tier, 0).box, home_title_rect(&g_app, col_x, home_top_y, col_w), out_ime_rect != nil ? out_ime_rect^ : {}, g_app.composer_field.len, xm_whose(&g_app), bare, blocked ? -1 : mx, my, &th, dt) // new_year.odin
 			}
+			if sur_here || g_sur.at_home && g_sur.stay do sur_box_hi(&dl, comp_r, composer_geom(comp_r, g_app.size_tier, 0).box, g_app.composer_field.len)
+			if g_sur.at_home do sur_home_front(&dl, g_hs.rec_lo)
 			if comp_pane_vis {
 				cua_computer_draw_pane(&dl, &th, active_tid, comp_pane_r, hdr_h, toolbar_corner_rect(sheet, width, sb_toggle_r, hdr_cy), mx, my, blocked)
 			}
@@ -8420,7 +8442,6 @@ app_frame :: proc "c" (
 				}
 				bc_right = update_note_toolbar_room(&g_app, bc_x, bc_right, hdr_cy, row_kind(a) == .Diff ? 400 : 160) // update_ready.odin
 				if row_kind(a) == .Diff do bc_right = diff_view_draw_header(&dl, &th, bc_right, sheet.y, hdr_h, mx, my, blocked) - 8.0
-				if row_kind(a) == .Chat && active_si < 0 && !canvas_live_is_small() do bc_right = ny_ball(&dl, &g_app, g_app.active_agent, sheet, hdr_h, bc_right, &th, dt) // new_year.odin
 				// The project leads the trail only when the sidebar, which names it, is hidden.
 				fam_q0 := dl.count
 				anim |= toolbar_pane_header(&dl, &g_app, BC_MAIN_SLOT, g_app.active_agent, bc_x, bc_right, sheet.y, hdr_h, true, !g_app.sidebar_open, &th, mx, my, blocked, dt) // toolbar.odin
@@ -8489,8 +8510,8 @@ app_frame :: proc "c" (
 	update_note_toolbar_draw(&dl, &g_app, &th, mx, my, blocked) // update_ready.odin: sidebar hidden
 	anim |= sling_draw(&dl, &th, dt) // slingshot.odin: the send button pulled off its place
 	anim |= home_send_draw(&dl, &th, dt) // home_send.odin: the prompt carried into its conversation
+	anim |= sur_draw(&dl, &th, active_tid, width, height, sheet_drawn_rect(sheet, width, height), g_sur.stay ? Rect{y = sheet.y + hdr_h + 1} : chat_vp, dt) // surprise.odin: or it goes another way
 	xm_air(&dl, &th, dt) // christmas.odin: the snow it takes along
-	ny_air(&dl, sheet, &th, dt) // new_year.odin: confetti, sparks
 
 	// The composer's popups, over everything else in the sheet (layers.odin).
 	if layers_composer_on(&g_app) {
@@ -9353,6 +9374,7 @@ app_frame :: proc "c" (
 	if layout_store_tick(&g_app) do diri_os_request_render_after(f64(max(0, LAYOUT_SAVE_INTERVAL - (g_app.elapsed_sec - g_app.layout_store.last_write))) * 1000.0 + 1.0) // debounced layout.json save: one later frame writes it
 	if thread_drafts_tick(&g_app) do diri_os_request_render_after(f64(THREAD_DRAFT_SAVE_SEC) * 1000.0 + 1.0) // thread_drafts.odin: one later frame writes them
 	anim |= ad_frame_end(&g_app, &th) // archive_dissolve.odin: crumbling rows' masks, before marks pick a layer
+	sur_frame_end() // surprise.odin
 	composer_blur_frame_end() // composer_blur.odin: publish scrolled chat blur strips before CA mark hosting
 	glass_frame_end(g_ss.on || wave_covers() || canvas_live_is_small()) // glass_experiment.odin
 	anim |= glass_demo_anim || glass_key_anim
@@ -9365,7 +9387,6 @@ app_frame :: proc "c" (
 	anim |= caret_anim
 	anim |= composer_dust_frame_end() // composer_dust.odin: nor does the dust of a deleted draft
 	anim |= xm_frame_end(is_home, dt) // christmas.odin: nor does snow
-	anim |= ny_frame_end() // new_year.odin: nor confetti
 	out_quad_count^ = dl.count
 	update_wave_frame_end(&g_app, out_quad_count, width, height) // update_wave.odin: the empty window, then the wave
 	spaces_fade_frame_end(&g_app, width, height) // spaces_pane.odin
@@ -10089,12 +10110,12 @@ main :: proc() {
 		if os.args[i] == "--render-visual" && i + 1 < len(os.args) { // visual_tests.odin
 			os.exit(visual_render_main(os.args[i + 1:]))
 		}
+		if os.args[i] == "--render-surprise" && i + 1 < len(os.args) { // surprise_render.odin
+			os.exit(surprise_render_main(os.args[i + 1:]))
+		}
 		when ODIN_OS == .Darwin {
 			if os.args[i] == "--render-christmas" && i + 1 < len(os.args) { // christmas_render.odin
 				os.exit(christmas_render_main(os.args[i + 1:]))
-			}
-			if os.args[i] == "--render-new-year" && i + 1 < len(os.args) { // new_year_render.odin
-				os.exit(new_year_render_main(os.args[i + 1:]))
 			}
 			if os.args[i] == "--render-voice-rim" && i + 1 < len(os.args) { // composer_voice_rim_render.odin
 				os.exit(voice_rim_render_main(os.args[i + 1:]))

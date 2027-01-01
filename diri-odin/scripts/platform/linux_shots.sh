@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Runs the built Linux app on a virtual display, uses it, and takes pictures of the real window.
-# usage: linux_shots.sh OUT_DIR [looks|use]   both at once when neither is named (needs Xvfb openbox xdotool imagemagick xclip)
+# usage: linux_shots.sh OUT_DIR [looks|use|surprises]   all of them when none is named (needs Xvfb openbox xdotool imagemagick xclip)
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 app="$PWD/build/linux/diri-odin"; out="$(mkdir -p "$1" && cd "$1" && pwd)"; part="${2:-}"
@@ -8,6 +8,7 @@ if [[ -z "$part" ]]; then # how it looks, and using it, each on a display of its
     "$PWD/scripts/platform/linux_shots.sh" "$out" looks & looks=$!
     "$PWD/scripts/platform/linux_shots.sh" "$out" use & use=$!
     bad=0; wait "$looks" || bad=1; wait "$use" || bad=1
+    "$PWD/scripts/platform/linux_shots.sh" "$out" surprises || bad=1 # by itself: drawn by the processor, it slows the others down
     exit "$bad"
 fi
 n=97; [[ "$part" == looks ]] || n=98
@@ -55,7 +56,16 @@ geom() { xdotool getwindowgeometry --shell "$win" | grep -E '^(X|Y|WIDTH|HEIGHT)
 ticks() { awk '{print $14 + $15}' "/proc/$pid/stat"; }
 
 screen 1280x800 1
-if [[ "$part" == looks ]]; then
+if [[ "$part" == surprises ]]; then
+# What a new chat's first message can turn into (src/surprise.odin): one in the window, then all ten.
+DIRI_SURPRISE=flood start linux-surprise left dark && {
+    xdotool key --window "$win" ctrl+n; sleep 1; xdotool type --window "$win" --delay 60 "Shorten the intro"; sleep 1.5; xdotool key --window "$win" Return
+    wet=0; for i in 1 2 3 4 5 6 7 8; do sleep 0.25; shot "linux-surprise-$i"; [[ "$(convert "$out/linux-surprise-$i.png" -gravity South -crop 200x6+0+4 +repage -scale 1x1! -format '%[fx:b>r+0.1]' info:)" == 1 ]] && wet=1; done
+    check "a surprise plays in the window" '[[ "$wet" == 1 ]]'
+    sleep 6; shot linux-surprise-after; stop
+}
+check "all ten surprises play" 'DIRI_SURPRISE=all "$app" --render-surprise "$out/surprises" all 1x >"$out/surprises.log" 2>&1'; rm -rf "$out/surprises/home"
+elif [[ "$part" == looks ]]; then
 for theme in dark light; do
     for side in left right; do
         start "linux-$side-$theme" "$side" "$theme" || continue
@@ -94,6 +104,7 @@ done
 unset GSETTINGS_BACKEND; XDG_CURRENT_DESKTOP="$DESKTOP_WAS"
 screen 2560x1600 2
 start linux-2x right dark && { shot linux-2x; stop; }
+
 else
 # Using it: a message and its answer, the palette, a terminal, paste, and the window's own gestures.
 if start linux-working left dark; then # an agent that thinks: only its marks move
