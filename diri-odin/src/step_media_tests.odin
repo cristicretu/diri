@@ -89,6 +89,11 @@ test_step_media_keeps_what_each_step_made :: proc(t: ^testing.T) {
 		testing.expect(t, step_media_is_kept(copy) && att_base_name(copy) == att_base_name(original))
 		testing.expect_value(t, step_media_keep_file(copy), copy)
 		testing.expect(t, !step_media_is_kept(sm_join(dir, "data/images-other/tm-1.png")))
+		// The phone gets it too, dots in its name and all.
+		dots := sm_join(cwd, "After...final.png")
+		_ = os.write_entire_file(dots, "dots")
+		kept := step_media_keep_file(dots)
+		testing.expect(t, att_base_name(kept) == "After...final.png" && phone_is_kept_media(kept), kept)
 	}
 
 	// A picture that was read: one copy of the file, in place of the agent's own.
@@ -131,6 +136,11 @@ test_step_media_trim_drops_the_oldest :: proc(t: ^testing.T) {
 	_ = os.write_entire_file(sm_join(version, "Demo clip.mov"), "video")
 	step_media_trim(dir, 0)
 	testing.expect(t, !os.exists(version), "the file and its empty snapshot directory go together")
+	_ = os.make_directory(version)
+	_ = os.write_entire_file(sm_join(version, "Demo clip.mov"), "video")
+	_ = os.write_entire_file(sm_join(version, ".DS_Store"), "finder")
+	step_media_trim(dir, 0)
+	testing.expect(t, !os.exists(version), "what Finder left in the folder goes with it")
 	testing.expect(t, os.exists(sm_join(dir, "ti-4.png")), "a tool result stays")
 }
 

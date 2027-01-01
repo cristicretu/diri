@@ -130,11 +130,15 @@ step_media_trim :: proc(dir: string, max_bytes: i64) {
 		if !strings.has_prefix(entry.name, STEP_MEDIA_PREFIX) do continue
 		fi := entry
 		if entry.type == .Directory && step_media_folder(entry.name) {
+			// Finder may have left a .DS_Store beside the file. The folder counts, and goes, as one.
 			files, e := os.read_all_directory_by_path(entry.fullpath, context.temp_allocator)
-			if e != nil || len(files) != 1 || !step_media_is(files[0].name) do continue
-			fi = files[0]
-		}
-		if fi.type != .Regular do continue
+			if e != nil do continue
+			fi.size = 0
+			for f in files {
+				fi.size += f.size
+				if step_media_is(f.name) do fi.modification_time = f.modification_time
+			}
+		} else if fi.type != .Regular do continue
 		append(&ours, fi)
 		total += fi.size
 	}
@@ -142,9 +146,7 @@ step_media_trim :: proc(dir: string, max_bytes: i64) {
 	slice.sort_by(ours[:], proc(a, b: os.File_Info) -> bool {return time.diff(a.modification_time, b.modification_time) > 0})
 	for fi in ours {
 		if total <= max_bytes do return
-		if os.remove(fi.fullpath) != nil do continue
-		total -= fi.size
-		if parent := filepath.dir(fi.fullpath); parent != dir && step_media_folder(filepath.base(parent)) do _ = os.remove(parent)
+		if (fi.type == .Directory ? os.remove_all(fi.fullpath) : os.remove(fi.fullpath)) == nil do total -= fi.size
 	}
 }
 

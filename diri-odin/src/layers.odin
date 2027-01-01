@@ -176,8 +176,8 @@ layer_keeps :: proc(k: Event_Kind) -> bool {
 
 // Gives the event to the layers that are open, top to bottom. False: nothing floating took it, or
 // it belongs to the overlay stack or the peeking sidebar, which main.odin handles.
-layers_event :: proc(app: ^App_State, ev: Event, width, height: f32) -> bool {
-	if media_press_event(app, ev) do return true
+layers_event :: proc(app: ^App_State, ev: Event, width, height, drawn_y: f32) -> bool {
+	if media_press_event(app, ev, drawn_y) do return true
 	for i := len(Layer) - 1; i > int(Layer.Sheet); i -= 1 {
 		l := Layer(i)
 		if !layer_is_open(app, l) do continue
@@ -245,10 +245,12 @@ layer_on_peek :: proc(app: ^App_State, ev: Event) -> bool {
 }
 
 // What opens a layer, once nothing above it is open: a thumbnail, ⌘T, ⌘Y. `drawn_y` is where the
-// pointer was over the chat as it was last drawn (drawn_hits.odin).
-layers_open_event :: proc(app: ^App_State, ev: Event, drawn_y: f32) -> bool {
-	if zoom_thumb_event(app, ev, drawn_y) do return true // where layer_at allows it
-	if ivid_event(app, ev, drawn_y) do return true // inline_video.odin
+// pointer was over the chat as it was last drawn (drawn_hits.odin), `chat_vp` where the open chat is.
+layers_open_event :: proc(app: ^App_State, ev: Event, drawn_y: f32, chat_vp: Rect) -> bool {
+	if ev.kind != .Mouse_Down || !chat_controls_at(app, chat_vp, ev.x, ev.y) { // media_drag.odin
+		if zoom_thumb_event(app, ev, drawn_y) do return true // where layer_at allows it
+		if ivid_event(app, ev, drawn_y) do return true // inline_video.odin
+	}
 	if !layer_blocked(app, .Ring) && !ring_is_open() && ring_event(app, ev) do return true
 	if !layer_blocked(app, .Mru_Switcher) && !mru_is_open() && mru_event(app, ev) do return true
 	return !layer_blocked(app, .History) && !history_is_open() && history_event(app, ev)

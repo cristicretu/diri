@@ -135,10 +135,11 @@ zoom_thumb :: proc(dl: ^Draw_List, r: Rect, path: string, key: u64, cover: bool,
 // other pane, and keep it inside both the page's clip and the chat's viewport.
 zoom_reply_thumb :: proc(dl: ^Draw_List, wi: ^Words_Interact, r: Rect, path: string, at: int, video := false) -> bool {
 	if g_media.vp.w <= 0 || wi != nil && wi != &g_app.words_wi do return false
-	key := wi != nil ? u64(wi.link_count) : code_wrap_key(at) & 0xffffffffff
+	key := code_wrap_key(at) // its place in the text: links above it scrolling away don't change it
+	if key == 0 do key = u64(at) + 1
 	old := clip_push(dl, g_media.vp)
 	defer dl.clip = old
-	return zoom_thumb(dl, r, path, ZOOM_KEY_MARKDOWN | g_media.pane << 40 | key, false, 10, is_video = video)
+	return zoom_thumb(dl, r, path, ZOOM_KEY_MARKDOWN | g_media.pane << 40 | key & 0xffffffffff, false, 10, is_video = video)
 }
 
 // The open image's thumbnail is drawn here this frame.
@@ -159,6 +160,10 @@ zoom_thumb_at :: proc(x, y: f32) -> ^Zoom_Thumb {
 }
 
 zoom_open :: proc(t: ^Zoom_Thumb) {
+	// In a split, a picture of a reply opens from its own pane: the arrows go through that chat.
+	if si := split_active_index(&g_app); si >= 0 && t.key & ZOOM_KEY_KIND == ZOOM_KEY_MARKDOWN {
+		if pi := int(t.key >> 40 & 0xff) - 1; pi >= 0 && pi != g_app.splits[si].focused do focus_split_pane(&g_app, si, pi)
+	}
 	zoom_open_image(zoom_thumb_path(t), t.key, t.r, t.cover, t.radius, {}, t.is_video)
 	g_zoom.src_top = t.top
 }

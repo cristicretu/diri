@@ -48,7 +48,8 @@ diri_media_drag_path :: proc "c" (x, y: f32) -> cstring {
 	return file
 }
 
-media_press_event :: proc(app: ^App_State, ev: Event) -> bool {
+// `drawn_y`: drawn_hits.odin.
+media_press_event :: proc(app: ^App_State, ev: Event, drawn_y: f32) -> bool {
 	p := &g_zoom.press
 	if p.kind == .None do return false
 	#partial switch ev.kind {
@@ -62,13 +63,12 @@ media_press_event :: proc(app: ^App_State, ev: Event) -> bool {
 		p.kind = .None
 		if media_moved(p, ev.x, ev.y) do return true
 		path := string(p.path[:p.n])
-		if path_abs(path) && diri_os_probe_path(cstring(&p.path[0])) != 1 do return true
 		on := layer_at(app, ev.x, ev.y)
 		switch kind {
 		case .None:
 		case .Thumb:
 			if on != (p.key & ZOOM_KEY_KIND == ZOOM_KEY_WHATS_NEW ? Layer.Whats_New : Layer.Sheet) do return true
-			t := zoom_thumb_at(ev.x, ev.y)
+			t := zoom_thumb_at(ev.x, drawn_y)
 			if t == nil || t.key != p.key || zoom_thumb_path(t) != path do return true
 			// A step or reply may include a recording the player can't show, such as a browser's .webm.
 			if p.outside || t.is_video && path_abs(path) && !file_is_playable_video(path) {
@@ -77,7 +77,7 @@ media_press_event :: proc(app: ^App_State, ev: Event) -> bool {
 				zoom_open(t)
 			}
 		case .Inline:
-			s := ivid_at(ev.x, ev.y)
+			s := ivid_at(ev.x, drawn_y)
 			if on == .Sheet && s != nil && s.key == p.key && string(s.path[:s.path_n]) == path do ivid_click(s)
 		case .Large:
 			if on != .Zoom || g_zoom.key != p.key || g_zoom.path != path do return true
@@ -95,4 +95,26 @@ media_press_event :: proc(app: ^App_State, ev: Event) -> bool {
 		if ev.key == .Escape do p.kind = .None
 	}
 	return false
+}
+
+// The chat's own controls are drawn over its pictures, so a press there is theirs: the find bar,
+// Jump to latest, the prompts on the right and the scrollbar. `vp`: the chat's, empty when none is open.
+chat_controls_at :: proc(app: ^App_State, vp: Rect, x, y: f32) -> bool {
+	on_track :: proc(vp: Rect, sa: ^Scroll_Area, x, y: f32) -> bool {
+		track, _, _, _, shown := scroll_area_thumb_metrics(vp, sa)
+		return shown && rect_contains(track, x, y)
+	}
+	if g_find.open && rect_contains(g_find.bar_r, x, y) do return true
+	if si := split_active_index(app); si >= 0 {
+		for pi in 0 ..< app.splits[si].pane_count {
+			if pvp := app.split_vis.pane_vp_rects[pi]; rect_contains(pvp, x, y) do return on_track(pvp, &app.split_vis.pane_scrolls[pi], x, y)
+		}
+		return false
+	}
+	if !rect_contains(vp, x, y) do return false
+	if fam_page_on(app) do return on_track(g_fam_page.vp, &g_fam_page.scroll, x, y) // over the chat (family_zoom.odin)
+	ms := &app.msg_scroller
+	if ms.jump_vis_sp.value > 0.2 && rect_contains(ms.jump_btn_r, x, y) do return true
+	if ms.overflowing && rect_contains(ms.rail_rect, x, y) do return true
+	return (!ms.overflowing || active_skin_spec().always_scrollbars) && on_track(vp, &app.chat_scroll, x, y)
 }
