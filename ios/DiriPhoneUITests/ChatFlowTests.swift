@@ -483,7 +483,7 @@ final class ChatFlowTests: XCTestCase {
         button.tap()
         let other = app.buttons["GPT-5.6"].firstMatch
         XCTAssertTrue(other.waitForExistence(timeout: 5))
-        XCTAssertTrue(button.label.contains("Astra 6.3"))
+        XCTAssertTrue(wait(for: button, toSay: "Astra 6.3"))
         other.tap()
         XCTAssertTrue(button.label.contains("GPT-5.6"))
         XCTAssertEqual(text(field), draft)

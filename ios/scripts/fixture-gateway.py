@@ -31,6 +31,7 @@ purpose, for the app's reliability tests:
     /fixture/code             a chat whose code blocks have long lines
     /fixture/signed-out       a chat that stopped because Claude is signed out
     /fixture/lacks {"features": ["skills"]}   an older Mac, without these
+    /fixture/side-model {"sid": "s_search", "model": "gpt-6.3-astra"}   only the raw ID is known
     /fixture/empty-models {"on": true}   the Mac hasn't found its models yet
     /fixture/patch {"path": "README.md", "patch": "@@ …"}
                    a changed file changes again; no "patch" puts it back
@@ -1052,6 +1053,10 @@ class Handler(BaseHTTPRequestHandler):
                 f.state["takesNotes"] = bool(body.get("on"))
             elif parts[1] == "lacks":
                 f.state["lacks"] = body.get("features", [])
+            elif parts[1] == "side-model":
+                sid = body["sid"]
+                f.side(sid)
+                f.state["side"][sid]["model"] = {"id": body["model"], "label": body["model"]}
             elif parts[1] == "empty-models":
                 f.state["emptyModels"] = body["on"]
             elif parts[1] == "down":
@@ -1222,7 +1227,7 @@ class Handler(BaseHTTPRequestHandler):
                      "efforts": ["low", "medium", "high", "xhigh"], "defaultEffort": "medium",
                      "tiers": [{"id": "priority", "name": "Fast"}, {"id": "ultrafast", "name": "Ultrafast"}]},
                     {"id": "gpt-6.3-astra", "label": "GPT-6.3-Astra", "provider": "codex", "available": True,
-                     "efforts": ["low", "medium", "high", "xhigh"], "defaultEffort": "medium"},
+                     "efforts": ["low", "medium", "high", "xhigh"]},
                     # As the Gemini CLI names it: the version is only in the ID.
                     {"id": "gemini-4-neon-high", "label": "Gemini Neon", "provider": "gemini", "available": True,
                      "efforts": ["", "low", "medium", "high"], "defaultEffort": "high"}]}

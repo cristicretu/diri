@@ -8,13 +8,14 @@ final class SideChatTests: XCTestCase {
     /// The chat's, or the one of the sheet over it.
     private var field: XCUIElement { app.textViews.matching(identifier: "composer-field").allElementsBoundByIndex.last ?? app.textViews["composer-field"].firstMatch }
 
-    private func launch(_ session: String, lacks: String = "[]") throws {
+    private func launch(_ session: String, lacks: String = "[]", sideModel: String? = nil) throws {
         continueAfterFailure = false
         guard let link = ProcessInfo.processInfo.environment["DIRI_SHOTS_URL"] else {
             throw XCTSkip("Set TEST_RUNNER_DIRI_SHOTS_URL.")
         }
         try mac("reset")
         try mac("lacks", #"{"features": \#(lacks)}"#)
+        if let sideModel { try mac("side-model", #"{"sid":"\#(session)","model":"\#(sideModel)"}"#) }
         if session == "s_pictures" { try mac("pictures") }
         app = XCUIApplication()
         app.launchArguments = ["-endpoint", link, "-session", session, "-chat.unsent", "0"]
@@ -56,6 +57,21 @@ final class SideChatTests: XCTestCase {
         guard let dir = ProcessInfo.processInfo.environment["DIRI_SHOTS_DIR"] else { return }
         try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
         try? shot.pngRepresentation.write(to: URL(fileURLWithPath: dir).appendingPathComponent("\(name).png"))
+    }
+
+    func testSideModelTitleRefreshesWhenModelsLoad() throws {
+        try launch("s_search", sideModel: "gpt-6.3-astra")
+        try mac("empty-models", #"{"on":true}"#)
+        defer { try? mac("empty-models", #"{"on":false}"#) }
+        hold(app.textViews.matching(NSPredicate(format: "label BEGINSWITH 'One gap'")).firstMatch, for: "Ask in side chat")
+        item("Ask in side chat").tap()
+        let button = app.otherElements["side-chat"].buttons["side-model"]
+        XCTAssertTrue(button.waitForExistence(timeout: 5))
+        XCTAssertEqual(button.label, "gpt-6.3-astra")
+        try mac("empty-models", #"{"on":false}"#)
+        button.tap()
+        XCTAssertTrue(item("GPT-5.6").waitForExistence(timeout: 5))
+        XCTAssertTrue(button.wait(for: \.label, toEqual: "Astra 6.3", timeout: 5))
     }
 
     /// The agent works in this chat the whole time.
