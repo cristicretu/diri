@@ -893,7 +893,22 @@ def t_address(env):
     env.phone.rows()
     op(c, op="phone_set", tailnet=False)
     until(lambda: op(c, op="phone_set", address="")["link"] == "http://127.0.0.1:%d/?token=%s" % (env.port, env.token), what="the way back")
-    op(c, op="phone_set", address="100.64.0.1")
+    # From one-by-one pairing it takes a new code. When that can't be written nothing changes: the old one may be a removed iPhone's.
+    assert op(c, op="phone_set", tailnet=True)["tailnet"]
+    os.chmod(env.sup, 0o500)
+    try:
+        st = op(c, op="phone_set", address="100.64.0.1")
+    finally:
+        os.chmod(env.sup, 0o700)
+    assert st.get("address_failed") and st["address"] == "" and st["tailnet"] and env.token not in st["link"], st
+    st = op(c, op="phone_set", address="100.64.0.1")
+    assert "address_failed" not in st and st["address"] == "100.64.0.1:7380" and not st["tailnet"]
+    until(lambda: op(c, op="phone_state")["state"] == "on", what="listening with the new code")
+    new = op(c, op="phone_state")["link"].split("token=")[1]
+    assert new != env.token and env.phone.raw("GET", "/api/sessions")[0] == 401
+    env.token = env.phone.token = new
+    env.phone.rows()
+    op(c, op="phone_set", tailnet=False)
     c.close()
     env.proc.terminate(); env.proc.wait(10)
 

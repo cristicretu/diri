@@ -356,10 +356,130 @@ test_phone_custom_address :: proc(t: ^testing.T) {
 	phone_address_set(&d, "")
 	testing.expect(t, phone_cfg_tailnet()) // the switch is as it was
 
+	// No new code, no change: an iPhone that was removed would be let in with the old one.
+	kept, _ := phone_token_load()
+	tok_path := fmt.tprintf("%s/phone-access.token", dir)
+	_ = os.rename(tok_path, fmt.tprintf("%s.aside", tok_path))
+	_ = os.make_directory(tok_path) // nothing can be written over a folder
+	testing.expect(t, !phone_address_set(&d, "mac.example"), "said it went wrong")
+	testing.expect(t, g_phone_cfg.address == "" && phone_cfg_tailnet(), "still one by one")
+	_ = os.remove(tok_path)
+	_ = os.rename(fmt.tprintf("%s.aside", tok_path), tok_path)
+	r = ask(kept)
+	testing.expect(t, !phone_admit(&r, 0x7F000001, phone_cfg_tailnet(), nil).ok, "the old code opens nothing")
+	testing.expect(t, phone_address_set(&d, "mac.example"))
+	_ = phone_address_set(&d, "")
+
 	// A file changed by hand can't put anything else in the link.
 	_ = os.write_entire_file(fmt.tprintf("%s/phone.json", dir), transmute([]u8)string(`{"version":1,"enabled":true,"address":"evil/?x="}`))
 	load(dir)
 	testing.expect_value(t, g_phone_cfg.address, "")
+}
+
+// In a window as small as it gets, everything under the code can be scrolled to and clicked.
+// DIRI_PHONE_SET_PNG=<dir> writes the frames.
+@(test)
+test_phone_settings_scroll_in_a_small_window :: proc(t: ^testing.T) {
+	when ODIN_OS != .Darwin do return
+	sync.mutex_lock(&g_dterm_test_mu) // swaps HOME and app-wide state: one at a time
+	defer sync.mutex_unlock(&g_dterm_test_mu)
+	defer free_all(context.temp_allocator)
+	context.allocator = runtime.default_allocator()
+	saved := test_home_save()
+	defer test_home_restore(saved)
+	home := fmt.aprintf("%s/../build/test-homes/phone-set-%d", #directory, os.get_pid())
+	wl_remove_tree(home)
+	_ = os.make_directory_all(fmt.tprintf("%s/.diri-odin", home))
+	defer {wl_remove_tree(home); delete(home)}
+	png, has_png := os.lookup_env("DIRI_PHONE_SET_PNG", context.allocator)
+	defer if has_png do delete(png)
+	os.set_env("HOME", home)
+	say :: proc(s: string) {
+		v, _ := json.parse(transmute([]u8)s, allocator = context.temp_allocator)
+		phone_settings_event("phone_state", v.(json.Object))
+	}
+	defer {
+		for g_app.beh.overlay_count > 0 do behavior_dismiss_top(&g_app.beh)
+		g_app.settings_tab = .General
+		g_app.settings_scroll = {}
+		g_app.dark_mode = true
+		say(`{"enabled":false,"state":"off","link":""}`)
+		g_phone_set.known, g_phone_set.confirm = false, false
+	}
+	if !testing.expect(t, diri_os_headless_init(2.0, 1.0), "Metal headless") do return
+	F :: struct {
+		quads: [^]Quad,
+		cap:   i32,
+		qc:    i32,
+		bg:    [4]f32,
+		w, h:  f32,
+	}
+	frame :: proc(f: ^F, events: ..Event) {
+		dark: bool
+		ime: [4]f32
+		diri_os_headless_frame_tick()
+		_ = app_frame(raw_data(events), i32(len(events)), f.w, f.h, 1.0 / 60, f.quads, f.cap, &f.qc, &f.bg, &dark, &ime)
+	}
+	settle :: proc(f: ^F) {for _ in 0 ..< 40 do frame(f)}
+	shot :: proc(f: ^F, dir, name: string) {
+		f.bg[3] = 1
+		_ = diri_os_headless_render_png(fmt.ctprintf("%s/%s.png", dir, name), f.qc, f.w, f.h, &f.bg[0])
+	}
+	click :: proc(f: ^F, r: Rect) {
+		x, y := r.x + r.w * 0.5, r.y + r.h * 0.5
+		frame(f, Event{kind = .Mouse_Move, x = x, y = y})
+		frame(f, Event{kind = .Mouse_Down, x = x, y = y, key = Key_Code(1)})
+		frame(f, Event{kind = .Mouse_Up, x = x, y = y})
+	}
+	inside :: proc(vp, r: Rect) -> bool {return r.w > 0 && r.y >= vp.y && r.y + r.h <= vp.y + vp.h}
+
+	f := F{w = 900, h = 540}
+	f.quads = diri_os_headless_quad_buf(&f.cap)
+	app_init()
+	g_app.onboarding.active = false
+	g_app.dark_mode = true
+	g_app.settings_tab = .Phone
+	g_app.settings_scroll = {}
+	_ = behavior_open_overlay(&g_app.beh, Overlay_Layer{id = ID_SETTINGS_DIALOG, kind = .Modal})
+	say(`{"enabled":true,"state":"on","address":"100.64.0.1:7380","link":"http://100.64.0.1:7380/?token=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}`)
+	settle(&f)
+	v := &g_phone_set
+	vp := settings_general_vp(compute_settings_geom(&g_app, f.w, f.h).pane_r)
+	testing.expect(t, inside(vp, v.on_r), "the page starts at its top")
+	testing.expect(t, !inside(vp, v.reset_r), "too tall for this window")
+	if has_png do shot(&f, png, "small-top")
+	frame(&f, Event{kind = .Scroll, x = vp.x + vp.w * 0.5, y = vp.y + vp.h * 0.5, dy = -2000})
+	settle(&f)
+	if has_png do shot(&f, png, "small-end")
+	testing.expect(t, inside(vp, v.custom_r) && inside(vp, v.addr_r) && inside(vp, v.reset_r), "all of them in view at the end")
+	click(&f, v.reset_r)
+	testing.expect(t, v.confirm, "Disconnect all iPhones takes the click")
+	click(&f, v.custom_r)
+	testing.expect(t, !v.addr_on && v.address == "", "and the switch")
+	// Scrolled under the title, a control doesn't take a click meant for the title.
+	say(`{"enabled":true,"state":"on","address":"100.64.0.1:7380","link":"http://100.64.0.1:7380/?token=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}`)
+	settle(&f)
+	frame(&f, Event{kind = .Scroll, x = vp.x + vp.w * 0.5, y = vp.y + vp.h * 0.5, dy = -2000})
+	settle(&f)
+	pane := compute_settings_geom(&g_app, f.w, f.h).pane_r
+	testing.expect(t, v.app_r.y > pane.y && v.app_r.y + v.app_r.h * 0.5 < vp.y, "Get is under the title")
+	click(&f, v.app_r)
+	testing.expect(t, !v.show_app, "not through the title")
+	// The code goes away: the page is short again and back at its top.
+	say(`{"enabled":true,"state":"no_tailscale","link":""}`)
+	settle(&f)
+	testing.expect_value(t, g_app.settings_scroll.offset, 0)
+	testing.expect(t, inside(vp, v.on_r) && inside(vp, v.custom_r))
+
+	// A change that couldn't be made says so, with the typed address still there.
+	click(&f, v.custom_r)
+	field_clear(&g_phone_addr_field)
+	_ = field_append_text(&g_phone_addr_field, "mac.example")
+	v.addr_focus = false
+	say(`{"enabled":true,"state":"no_tailscale","link":"","address":"","address_failed":true}`)
+	settle(&f)
+	if has_png do shot(&f, png, "small-failed")
+	testing.expect(t, v.addr_on && v.addr_failed && field_str(&g_phone_addr_field) == "mac.example")
 }
 
 @(test)

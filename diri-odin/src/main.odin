@@ -8905,7 +8905,7 @@ app_frame :: proc "c" (
 			case .Hosts:
 				anim |= remote_settings_draw(&dl, &g_app, set_g.pane_r, &th, mx, my, is_top, dt) // remote_settings.odin
 			case .Phone:
-				phone_settings_draw(&g_app, &dl, set_g.pane_r, &th, mx, my, is_top) // phone_settings.odin
+				anim |= phone_settings_draw(&g_app, &dl, set_g.pane_r, &th, mx, my, is_top, dt) // phone_settings.odin
 			case .Mcp:
 				anim |= mcpx_settings_draw(&dl, &g_app, set_g.pane_r, &th, mx, my, is_top, dt) // mcpx_settings.odin
 			case .Sandboxes:

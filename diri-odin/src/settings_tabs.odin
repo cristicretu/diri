@@ -104,11 +104,11 @@ settings_tab_icon :: proc(dl: ^Draw_List, tab: Settings_Tab, x, y: f32, col: Col
 // Pages whose content scrolls in the pane, under the title.
 settings_tab_scrolls :: proc(tab: Settings_Tab) -> bool {
 	switch tab {
-	case .General, .Appearance, .Computer_Use, .Keyboard, .Mcp, .Sandboxes, .Plugins, .Help:
+	case .General, .Appearance, .Computer_Use, .Keyboard, .Mcp, .Sandboxes, .Plugins, .Phone, .Help:
 		return true
 	case .Hosts:
 		return g_rsetup.open // remote_setup.odin
-	case .Usage, .Events, .Notifications, .About, .Accounts, .Phone:
+	case .Usage, .Events, .Notifications, .About, .Accounts:
 		return false
 	}
 	return false

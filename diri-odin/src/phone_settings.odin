@@ -65,25 +65,29 @@ phone_pairing_link :: proc() -> string {
 	return fmt.tprintf("http://%s:%d/?token=%s", phone_ip_string(sync.atomic_load(&g_phone.addr)), sync.atomic_load(&g_phone.port), key)
 }
 
-// "" goes back to Tailscale's address. One that isn't an address changes nothing.
-phone_address_set :: proc(d: ^Daemon, typed: string) {
+// "" goes back to Tailscale's address. One that isn't an address changes nothing. False: it couldn't
+// be done safely, and everything is as it was.
+phone_address_set :: proc(d: ^Daemon, typed: string) -> bool {
 	c := &g_phone_cfg
 	addr, ok := phone_address_parse(typed)
-	if !ok && len(typed) > 0 || addr == c.address do return
+	if !ok && len(typed) > 0 || addr == c.address do return true
 	moves := (len(addr) > 0) != (len(c.address) > 0) // another socket: between loopback and Tailscale's
 	// iPhones were let in one by one until now, and one removed then may still hold the shared code.
-	if moves && len(addr) > 0 && c.tailnet do _ = phone_token_rotate()
+	// Without a new code it would be let in again.
+	if moves && len(addr) > 0 && c.tailnet && !phone_token_rotate() do return false
 	replace_str(&c.address, addr)
 	phone_config_save()
 	if moves && phone_running() {
 		phone_stop()
 		_ = phone_start(d)
 	}
+	return true
 }
 
 phone_daemon_op :: proc(d: ^Daemon, client_fd: i32, op: string, obj: json.Object) {
 	ci := daemon_client_index(d, client_fd)
 	if ci < 0 || !d.clients[ci].is_app do return // an agent's tools share this socket
+	address_failed := false
 	switch op {
 	case "phone_set":
 		c := &g_phone_cfg
@@ -99,7 +103,7 @@ phone_daemon_op :: proc(d: ^Daemon, client_fd: i32, op: string, obj: json.Object
 			sync.atomic_store(&g_phone.tailnet, phone_cfg_tailnet())
 			if phone_running() do phone_auth_changed()
 		}
-		if v, has := obj["address"].(json.String); has do phone_address_set(d, string(v))
+		if v, has := obj["address"].(json.String); has do address_failed = !phone_address_set(d, string(v))
 	case "phone_rotate":
 		if phone_token_rotate() && phone_running() do phone_auth_changed()
 	case "phone_remove_device":
@@ -111,6 +115,7 @@ phone_daemon_op :: proc(d: ^Daemon, client_fd: i32, op: string, obj: json.Object
 	json_write_str(&sb, phone_pairing_link())
 	strings.write_string(&sb, `,"address":`)
 	json_write_str(&sb, g_phone_cfg.address)
+	if address_failed do strings.write_string(&sb, `,"address_failed":true`)
 	strings.write_string(&sb, `,"devices":[`)
 	if phone_cfg_tailnet() do for dev, i in phone_devices_load() {
 		if i > 0 do strings.write_byte(&sb, ',')
@@ -154,6 +159,7 @@ Phone_Settings_View :: struct {
 	address:  string, // heap; the custom address in use, "" = Tailscale's
 	addr_on:  bool,   // the custom address switch: on before there is an address to use
 	addr_focus, addr_bad: bool,
+	addr_failed: bool, // the daemon couldn't change to the address
 	devices:  [dynamic]Phone_Set_Device,
 	qr:       Phone_Qr, // the pairing link
 	app_qr:   Phone_Qr, // PHONE_APP_URL
@@ -191,6 +197,7 @@ phone_settings_event :: proc(ev: string, obj: json.Object) {
 		v.addr_on = len(a) > 0
 		if len(a) > 0 && !v.addr_focus do phone_addr_field_set(a)
 	}
+	if json_obj_bool(obj, "address_failed", false) do v.addr_on, v.addr_failed = true, true // the typed one stays to try again
 	for d in v.devices {
 		delete(d.id)
 		delete(d.name)
@@ -211,7 +218,7 @@ phone_settings_tick :: proc(app: ^App_State) {
 	v := &g_phone_set
 	if app.settings_tab == .Phone && behavior_is_open(&app.beh, ID_SETTINGS_DIALOG) do return
 	if !v.addr_on && !v.addr_focus do return
-	v.addr_focus, v.addr_bad = false, false
+	v.addr_focus, v.addr_bad, v.addr_failed = false, false, false
 	v.addr_on = len(v.address) > 0
 	if v.addr_on && field_str(&g_phone_addr_field) != v.address do phone_addr_field_set(v.address)
 }
@@ -271,6 +278,7 @@ Pstr :: enum {
 	Custom_Note,
 	Custom_Bad,
 	Custom_Busy,
+	Custom_Failed,
 	Save,
 }
 
@@ -300,6 +308,7 @@ pstr :: proc(loc: Locale, s: Pstr) -> string {
 		.Custom_Note = "Use an address only your own devices can reach. Connections to it have to arrive at 127.0.0.1:7380 on this Mac.",
 		.Custom_Bad = "Enter the address your iPhone uses for this Mac, like 100.64.0.1:7380.",
 		.Custom_Busy = "Another app on this Mac is using port 7380. Diri connects when it's free.",
+		.Custom_Failed = "Couldn't save a new pairing code, so nothing changed. Try again.",
 		.Save = "Save",
 	}
 	es := [Pstr]string{
@@ -326,6 +335,7 @@ pstr :: proc(loc: Locale, s: Pstr) -> string {
 		.Custom_Note = "Usa una dirección a la que solo lleguen tus dispositivos. Sus conexiones tienen que llegar a 127.0.0.1:7380 en este Mac.",
 		.Custom_Bad = "Escribe la dirección que usa tu iPhone para este Mac, como 100.64.0.1:7380.",
 		.Custom_Busy = "Otra app de este Mac usa el puerto 7380. Diri se conectará cuando quede libre.",
+		.Custom_Failed = "No se pudo guardar un código nuevo, así que nada cambió. Inténtalo de nuevo.",
 		.Save = "Guardar",
 	}
 	zh := [Pstr]string{
@@ -352,6 +362,7 @@ pstr :: proc(loc: Locale, s: Pstr) -> string {
 		.Custom_Note = "请使用只有你自己的设备能访问的地址。发往该地址的连接需要到达这台 Mac 的 127.0.0.1:7380。",
 		.Custom_Bad = "请输入 iPhone 访问这台 Mac 所用的地址，例如 100.64.0.1:7380。",
 		.Custom_Busy = "这台 Mac 上的其他应用正在使用端口 7380。端口空闲后 Diri 会自动连接。",
+		.Custom_Failed = "无法保存新的配对码，因此没有任何更改。请重试。",
 		.Save = "保存",
 	}
 	ja := [Pstr]string{
@@ -378,6 +389,7 @@ pstr :: proc(loc: Locale, s: Pstr) -> string {
 		.Custom_Note = "自分のデバイスだけが接続できるアドレスを使ってください。そのアドレスへの接続は、この Mac の 127.0.0.1:7380 に届く必要があります。",
 		.Custom_Bad = "iPhone からこの Mac に接続するアドレスを入力してください（例: 100.64.0.1:7380）。",
 		.Custom_Busy = "この Mac の別のアプリがポート 7380 を使用しています。空き次第 Diri が接続します。",
+		.Custom_Failed = "新しいペアリングコードを保存できなかったため、何も変更されていません。もう一度お試しください。",
 		.Save = "保存",
 	}
 	ko := [Pstr]string{
@@ -404,6 +416,7 @@ pstr :: proc(loc: Locale, s: Pstr) -> string {
 		.Custom_Note = "내 기기만 연결할 수 있는 주소를 사용하세요. 이 주소로 온 연결은 이 Mac의 127.0.0.1:7380에 도달해야 합니다.",
 		.Custom_Bad = "iPhone에서 이 Mac에 연결할 때 쓰는 주소를 입력하세요. 예: 100.64.0.1:7380",
 		.Custom_Busy = "이 Mac의 다른 앱이 포트 7380을 사용 중입니다. 포트가 비면 Diri가 연결합니다.",
+		.Custom_Failed = "새 페어링 코드를 저장하지 못해 아무것도 변경되지 않았습니다. 다시 시도하세요.",
 		.Save = "저장",
 	}
 	switch loc {
@@ -480,12 +493,30 @@ code_block :: proc(dl: ^Draw_List, v: ^Phone_Settings_View, q: ^Phone_Qr, what, 
 	return max(y + side, ty) + 24
 }
 
-phone_settings_draw :: proc(app: ^App_State, dl: ^Draw_List, pane: Rect, th: ^Theme, mx, my: f32, live: bool) {
+phone_settings_draw :: proc(app: ^App_State, dl: ^Draw_List, pane: Rect, th: ^Theme, mx, my: f32, live: bool, dt: f32) -> (anim: bool) {
+	phone_settings_refresh(app)
+	sa := &app.settings_scroll
+	vp := settings_general_vp(pane)
+	old_clip := clip_push(dl, vp)
+	old_fade := scroll_fade_push(dl, vp, sa.offset, sa.content_h)
+	top := pane.y + 69 - scroll_shown(sa)
+	end := page_draw(app, dl, pane.x + 28, top, max(260, pane.w - 56), th, mx, my, live && rect_contains(vp, mx, my))
+	dl.fade = old_fade
+	dl.clip = old_clip
+	sa.content_h = end + 16 - vp.y + scroll_shown(sa)
+	if over := max(0, sa.content_h - vp.h); sa.offset > over { // the code went away, or the window grew
+		sa.offset = over
+		anim = true
+	}
+	return draw_overlay_scrollbar(dl, vp, sa, mx, my, th, dt) || anim
+}
+
+// The page from `top` down. Returns where it ends.
+@(private = "file")
+page_draw :: proc(app: ^App_State, dl: ^Draw_List, px, top, pw: f32, th: ^Theme, mx, my: f32, live: bool) -> (y: f32) {
 	v := &g_phone_set
 	loc := app.locale
-	phone_settings_refresh(app)
-	px, pw := pane.x + 28, max(260, pane.w - 56)
-	y := pane.y + 69
+	y = top
 	v.on_r, v.app_r, v.each_r, v.copy_r, v.reset_r, v.ts_r = {}, {}, {}, {}, {}, {}
 	v.custom_r, v.addr_r, v.save_r = {}, {}, {}
 	v.remove_r = {}
@@ -509,7 +540,7 @@ phone_settings_draw :: proc(app: ^App_State, dl: ^Draw_List, pane: Rect, th: ^Th
 		y += 8
 	}
 	if v.show_app { // one code at a time: the camera takes whichever it sees
-		_ = code_block(dl, v, &v.app_qr, pstr(loc, .App_Scan), pstr(loc, .App_Note), px, y, pw, loc, th, mx, my, live)
+		y = code_block(dl, v, &v.app_qr, pstr(loc, .App_Scan), pstr(loc, .App_Note), px, y, pw, loc, th, mx, my, live)
 		return
 	}
 	if !v.enabled do return
@@ -565,9 +596,8 @@ phone_settings_draw :: proc(app: ^App_State, dl: ^Draw_List, pane: Rect, th: ^Th
 			draw_ff_button(dl, v.save_r, save, .Outline, th, .Compact, hot(v.save_r, mx, my, live), false, false)
 		}
 		y += 38
-		y = para(dl, pstr(loc, v.addr_bad ? .Custom_Bad : .Custom_Note), px, y, min(pw, 440), 12.5, v.addr_bad ? th.text : th.text_muted) + 14
-		if !custom do return
-		phone_reset_draw(dl, v, px, y, pw, loc, th, mx, my, live)
+		y = para(dl, pstr(loc, v.addr_bad ? .Custom_Bad : v.addr_failed ? .Custom_Failed : .Custom_Note), px, y, min(pw, 440), 12.5, v.addr_bad || v.addr_failed ? th.text : th.text_muted) + 14
+		if custom do y = phone_reset_draw(dl, v, px, y, pw, loc, th, mx, my, live)
 		return
 	}
 	tr_ := Rect{px, y + 5, min(pw - 60, measure_text(pstr(loc, .Each), 13.5, .Regular) + 4), 20}
@@ -582,7 +612,7 @@ phone_settings_draw :: proc(app: ^App_State, dl: ^Draw_List, pane: Rect, th: ^Th
 		draw_text_ellipsized(dl, pstr(loc, .Paired), px, Rect{px, y, pw, 18}, pw, 12, th.text_muted, .Regular)
 		y += 26
 		for d, i in v.devices {
-			if i >= PHONE_SET_ROWS || y + 34 > pane.y + pane.h do break
+			if i >= PHONE_SET_ROWS do break
 			lbl := pstr(loc, .Remove)
 			bw := measure_text(lbl, 12, .Regular) + 20
 			v.remove_r[i] = Rect{px + pw - bw, y, bw, 24}
@@ -591,16 +621,18 @@ phone_settings_draw :: proc(app: ^App_State, dl: ^Draw_List, pane: Rect, th: ^Th
 			draw_ff_button(dl, v.remove_r[i], lbl, .Ghost, th, .Compact, hot(v.remove_r[i], mx, my, live), false, false)
 			y += 32
 		}
-	} else do phone_reset_draw(dl, v, px, y, pw, loc, th, mx, my, live)
+	} else do y = phone_reset_draw(dl, v, px, y, pw, loc, th, mx, my, live)
+	return
 }
 
 @(private = "file")
-phone_reset_draw :: proc(dl: ^Draw_List, v: ^Phone_Settings_View, x, y, w: f32, loc: Locale, th: ^Theme, mx, my: f32, live: bool) {
-	if v.state != .On do return
+phone_reset_draw :: proc(dl: ^Draw_List, v: ^Phone_Settings_View, x, y, w: f32, loc: Locale, th: ^Theme, mx, my: f32, live: bool) -> f32 {
+	if v.state != .On do return y
 	lbl := pstr(loc, v.confirm ? .Reset_Sure : .Reset)
 	v.reset_r = Rect{x, y, min(w, measure_text(lbl, 12.5, .Regular) + 28), 30}
 	draw_ff_button(dl, v.reset_r, lbl, .Outline, th, .Compact, live && rect_contains(v.reset_r, mx, my), false, false)
 	if !v.confirm do tip(v.reset_r, pstr(loc, .Tip_Reset), "", 9301, !live)
+	return y + 30
 }
 
 @(private = "file")
@@ -619,6 +651,7 @@ phone_address_save :: proc(app: ^App_State) {
 	v := &g_phone_set
 	addr, ok := phone_address_parse(field_str(&g_phone_addr_field))
 	v.addr_bad = !ok
+	v.addr_failed = false
 	v.addr_focus = !ok
 	if !ok do return
 	phone_addr_field_set(addr)
@@ -633,12 +666,12 @@ phone_settings_key :: proc(app: ^App_State, ev: Event) -> bool {
 		phone_address_save(app)
 		return true
 	case .Escape:
-		v.addr_focus, v.addr_bad = false, false
+		v.addr_focus, v.addr_bad, v.addr_failed = false, false, false
 		v.addr_on = len(v.address) > 0
 		phone_addr_field_set(v.address)
 		return true
 	}
-	v.addr_bad = false
+	v.addr_bad, v.addr_failed = false, false
 	if ev.mods & MOD_CMD != 0 {
 		#partial switch ev.key {
 		case .V:
@@ -657,7 +690,7 @@ phone_settings_key :: proc(app: ^App_State, ev: Event) -> bool {
 
 phone_settings_text :: proc(app: ^App_State, ev: Event) -> bool {
 	if !g_phone_set.addr_on || !g_phone_set.addr_focus do return false
-	g_phone_set.addr_bad = false
+	g_phone_set.addr_bad, g_phone_set.addr_failed = false, false
 	return field_handle_event(&g_phone_addr_field, ev)
 }
 
@@ -680,7 +713,7 @@ phone_settings_click :: proc(app: ^App_State, x, y: f32) -> bool {
 		_ = daemon_client_write_line(&app.client, v.tailnet ? `{"op":"phone_set","tailnet":true}` : `{"op":"phone_set","tailnet":false}`)
 	case rect_contains(v.custom_r, x, y) && v.custom_r.w > 0:
 		v.addr_on = !v.addr_on
-		v.addr_bad = false
+		v.addr_bad, v.addr_failed = false, false
 		v.addr_focus = v.addr_on
 		if !v.addr_on && len(v.address) > 0 do phone_address_send(app, "")
 	case rect_contains(v.addr_r, x, y) && v.addr_r.w > 0:
