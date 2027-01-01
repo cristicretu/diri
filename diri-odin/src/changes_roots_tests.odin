@@ -117,3 +117,30 @@ test_changes_read_only :: proc(t: ^testing.T) {
 	defer changes_release(offset)
 	testing.expectf(t,len(offset.files)>0 && offset.files[0].problem == .Offset, "%v %v",offset.files[:],offset.issues[:])
 }
+
+@(test)
+test_changes_comments :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	dir := fmt.tprintf("%s/diri-changes-comments-%d",TEST_TMP,os.get_pid())
+	_ = os.make_directory_all(dir)
+	defer wl_remove_tree(dir)
+	s := Diff_Comment_Store{dir=dir}
+	defer {diff_comments_clear(&s); delete(s.comments)}
+	kb: [192]u8
+	key := diff_comments_key("t-1559","/work",kb[:])
+	diff_comments_load(&s,key)
+	diff_comments_add(&s,"src/index.ts",DIFF_SIDE_NEW,1,1,"legacy","")
+	s.project = true
+	diff_comments_add(&s,"api/src/index.ts",DIFF_SIDE_NEW,1,1,"server","")
+	diff_comments_add(&s,"web/src/index.ts",DIFF_SIDE_NEW,1,1,"client","")
+	diff_comments_clear(&s)
+	diff_comments_load(&s,key)
+	text := diff_comments_prompt(&s,"Uncommitted")
+	testing.expect(t,strings.contains(text,"api/src/index.ts:1") && strings.contains(text,"web/src/index.ts:1") && !strings.contains(text,"legacy"),text)
+	diff_comments_remove(&s,1)
+	testing.expect_value(t,diff_comments_unsent(&s),1)
+	diff_comments_mark_sent(&s)
+	testing.expect_value(t,diff_comments_unsent(&s),0)
+	s.project = false
+	testing.expect_value(t,diff_comments_unsent(&s),1)
+}

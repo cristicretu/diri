@@ -360,7 +360,7 @@ msg_note_create :: proc(app: ^App_State) -> bool {
 	id := fmt.tprintf("note-%d-%d", diri_now_unix(), app.next_note_seq)
 	project := ""
 	group := app.active_agent >= 0 && app.active_agent < app.agent_count ? app.agents[app.active_agent].group : -1
-	if group >= 0 && group < app.group_count do project = string(app.groups[group].path_buf[:app.groups[group].path_len])
+	if group >= 0 && group < app.group_count do project = sidebar_group_path(&app.groups[group])
 	note_doc_init(&doc, id, NOTE_UNTITLED, project)
 	if st != nil do msg_note_blocks(&doc, st.messages[:], msg_note_at(app), txt, chat_selection_in_code())
 	else do note_doc_from_markdown(&doc, txt)

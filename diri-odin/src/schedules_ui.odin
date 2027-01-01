@@ -402,7 +402,7 @@ sched_intercept_submit :: proc(app: ^App_State, prompt_in: string) -> bool {
 	gidx := app.new_chat_group
 	if app.active_agent >= 0 && app.active_agent < app.agent_count do gidx = app.agents[app.active_agent].group
 	cwd := ""
-	if gidx >= 0 && gidx < app.group_count && app.groups[gidx].path_len > 0 do cwd = string(app.groups[gidx].path_buf[:app.groups[gidx].path_len])
+	if gidx >= 0 && gidx < app.group_count && app.groups[gidx].path_len > 0 do cwd = sidebar_group_path(&app.groups[gidx])
 	host := ""
 	remote_cwd := ""
 	origin := ""

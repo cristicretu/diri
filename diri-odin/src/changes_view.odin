@@ -34,6 +34,7 @@ Changes_View :: struct {
 	snap: ^Changes_Snapshot,
 	generation, seq, layout_rev: u64,
 	selected, focus, messages, done_idx: int,
+	pending_folds: [dynamic]string,
 	scanning, loading, retry, narrow_list, tree_focus, stale, suspended, missing: bool,
 	started: i64,
 	problem: Changes_Error,
@@ -104,8 +105,11 @@ changes_close :: proc(v: ^Diff_View) {
 	delete(m.tid,h)
 	delete(m.cwd,h)
 	delete(m.wanted,h)
+	for fold in m.pending_folds do delete(fold,h)
+	delete(m.pending_folds)
 	free(m,h)
 	v.multi = nil
+	g_diff_comments.project = false
 	v.cwd_len, v.tid_len = 0, 0
 }
 
@@ -120,7 +124,7 @@ changes_route :: proc(app: ^App_State, cwd, tid: string, scope: Diff_Scope) {
 		return
 	}
 	if v.multi != nil && v.multi.tid == tid && v.multi.cwd == cwd {
-		if !v.multi.scanning do changes_refresh(v)
+		if v.multi.suspended { v.multi.suspended = false; changes_refresh(v) }
 		return
 	}
 	changes_close(v)
@@ -137,6 +141,7 @@ changes_route :: proc(app: ^App_State, cwd, tid: string, scope: Diff_Scope) {
 	v.src_running = false
 	v.list = {}
 	kb: [192]u8
+	g_diff_comments.project = true
 	diff_comments_load(&g_diff_comments, diff_comments_key(tid,cwd,kb[:]))
 	if v.mode == .Files do fv_index_request(cwd)
 	changes_refresh(v)
@@ -259,6 +264,11 @@ changes_done :: proc "c" (p: rawptr) {
 	paths := make([]string,len(m.snap.files),context.temp_allocator)
 	for f,i in m.snap.files do paths[i] = f.project
 	ftree_build(&v.ctree, paths, runtime.heap_allocator())
+	for fold in m.pending_folds {
+		if idx := ftree_find(&v.ctree,fold); idx >= 0 && v.ctree.nodes[idx].entry < 0 do path_keys_set(&v.ccollapsed,dv_key(v,fold),true)
+		delete(fold,runtime.heap_allocator())
+	}
+	clear(&m.pending_folds)
 	if len(paths) == 0 do return
 	idx := changes_find(m.snap,m.wanted)
 	missing := idx < 0 && m.wanted != ""

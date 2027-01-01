@@ -449,7 +449,7 @@ ed_cwd :: proc(app: ^App_State) -> string {
 	if e.group == e.was_group && e.id_len > 0 do return e.was_cwd
 	if e.group < 0 || e.group >= app.group_count do return ""
 	g := &app.groups[e.group]
-	return string(g.path_buf[:g.path_len])
+	return sidebar_group_path(g)
 }
 
 @(private = "file")

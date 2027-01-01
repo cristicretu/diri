@@ -735,7 +735,7 @@ folder_collect_pinned :: proc(app: ^App_State, out: []Folder_Pinned) -> int {
 	for gi in 0 ..< app.group_count {
 		g := &app.groups[gi]
 		if g.path_len <= 0 || n >= len(out) do continue
-		p := strings.trim_right(string(g.path_buf[:g.path_len]), "/")
+		p := strings.trim_right(sidebar_group_path(g), "/")
 		if len(p) == 0 || !path_abs(p) do continue
 		dup := false
 		for k in 0 ..< n do if out[k].path == p { dup = true; break }

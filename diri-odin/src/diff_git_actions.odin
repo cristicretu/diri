@@ -917,7 +917,7 @@ dga_action_done :: proc "c" (_: rawptr) {
 		if op == .Commit && g_dc.cwd_len > 0 && string(g_dc.cwd[:g_dc.cwd_len]) == cwd {
 			diff_commits_request(cwd)
 		}
-		if g_fv.idx_cwd_len > 0 && string(g_fv.idx_cwd[:g_fv.idx_cwd_len]) == cwd {
+		if g_fv.idx_cwd_len > 0 && fv_index_cwd() == cwd {
 			fv_index_request(cwd)
 		}
 	}

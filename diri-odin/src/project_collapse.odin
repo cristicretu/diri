@@ -61,7 +61,7 @@ project_collapse_saved :: proc(path: string) -> bool {
 project_collapse_note :: proc(app: ^App_State, gidx: int) {
 	if gidx < 0 || gidx >= app.group_count do return
 	g := &app.groups[gidx]
-	path := strings.trim_right(string(g.path_buf[:g.path_len]), "/")
+	path := strings.trim_right(sidebar_group_path(g), "/")
 	if len(path) == 0 do return
 	context.allocator = runtime.heap_allocator() // the list outlives the caller
 	if g.collapsed {

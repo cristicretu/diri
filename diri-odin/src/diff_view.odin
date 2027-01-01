@@ -447,6 +447,18 @@ diff_view_open_changes_file :: proc(app: ^App_State, cwd, file_path: string, sco
 		diff_view_set_scope(sc)
 	}
 	if len(file_path) == 0 do return
+	if m := g_dv.multi; m != nil {
+		diff_view_set_mode(app,.Changes)
+		p := changes_link_path(m.cwd,file_path)
+		if m.scanning {
+			changes_own(&m.wanted,p)
+		} else if idx := changes_find(m.snap,p); idx >= 0 {
+			changes_select(&g_dv,idx)
+		} else {
+			m.missing = true
+		}
+		return
+	}
 	rel := td_rel_path(file_path, strings.trim_right(strings.trim_space(cwd), "/"))
 	n := min(len(rel), len(g_dv.jump_path))
 	copy(g_dv.jump_path[:n], rel[:n])
@@ -615,14 +627,14 @@ dv_push_row :: proc(v: ^Diff_View, row: Diff_Row) {
 @(private = "file")
 dv_after_line :: proc(v: ^Diff_View, fi: i32, path: string, old_no, new_no: i32, comment_w: f32) {
 	for &c, ci in g_diff_comments.comments {
-		if c.path != path do continue
+		if c.project != (v.multi != nil) || c.path != path do continue
 		no := c.side == DIFF_SIDE_OLD ? old_no : new_no
 		if no > 0 && no == c.line_end {
 			dv_push_row(v, Diff_Row{kind = .Comment, file = fi, a = i32(ci), h = dv_comment_h(c.text, comment_w)})
 		}
 	}
 	if v.multi == nil do pr_review_emit_after_line(v, fi, old_no, new_no, v.built_w)
-	if v.editing && string(v.edit_path[:v.edit_path_len]) == path {
+	if v.editing && dv_edit_path(v) == path {
 		no := v.edit_side == DIFF_SIDE_OLD ? old_no : new_no
 		if no > 0 && no == v.edit_hi do dv_push_row(v, Diff_Row{kind = .Editor, file = fi})
 	}
@@ -963,10 +975,15 @@ dv_begin_comment :: proc(v: ^Diff_View) {
 	v.dirty = true
 }
 
+dv_edit_path :: proc(v: ^Diff_View) -> string {
+	if v.multi != nil do return v.multi.wanted
+	return string(v.edit_path[:v.edit_path_len])
+}
+
 dv_commit_comment :: proc(v: ^Diff_View) {
 	txt := strings.trim_space(field_str(&v.edit_field))
 	if len(txt) > 0 {
-		diff_comments_add(&g_diff_comments, string(v.edit_path[:v.edit_path_len]), v.edit_side, v.edit_lo, v.edit_hi, txt, string(v.edit_snip[:]))
+		diff_comments_add(&g_diff_comments, dv_edit_path(v), v.edit_side, v.edit_lo, v.edit_hi, txt, string(v.edit_snip[:]))
 	}
 	v.editing = false
 	field_clear(&v.edit_field)
@@ -1389,7 +1406,7 @@ diff_view_set_mode :: proc(app: ^App_State, mode: Diff_Mode) {
 diff_pane_title :: proc() -> string {
 	if g_dv.mode != .Files do return "Changes"
 	if g_fv.doc == nil do return "Files"
-	rel := g_fv.doc.rel
+	rel := fv_rel(g_fv.doc)
 	return rel[strings.last_index_byte(rel, '/') + 1:]
 }
 

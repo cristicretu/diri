@@ -84,3 +84,57 @@ test_changes_no_git_actions :: proc(t: ^testing.T) {
 	testing.expect_value(t,diff_git_bar_height("t"),f32(0))
 	testing.expect(t,!strings.contains(diff_view_cwd(),"api"))
 }
+
+@(test)
+test_changes_layout_roundtrip :: proc(t: ^testing.T) {
+	sync.mutex_lock(&g_dterm_test_mu)
+	defer sync.mutex_unlock(&g_dterm_test_mu)
+	defer free_all(context.temp_allocator)
+	app := new(App_State)
+	defer free(app)
+	root := "/work"
+	when ODIN_OS == .Windows do root = "C:/dev/work"
+	changes_test_source(app,root)
+	di := diff_agent_alloc(app,0)
+	if !testing.expect(t,di >= 0) do return
+	saved := new(Diff_View)
+	defer free(saved)
+	swap_big(saved,&g_dv)
+	defer swap_big(saved,&g_dv)
+	m := Changes_View{cwd=root,tid="t-1559",wanted="web/src/index.ts"}
+	g_dv.multi = &m
+	g_dv.scope = .Uncommitted
+	g_dv.tid_len = copy(g_dv.tid[:],m.tid)
+	m.pending_folds = make([dynamic]string,context.temp_allocator)
+	append(&m.pending_folds,"api")
+	old := layout_signature(app)
+	m.layout_rev += 1
+	testing.expect(t,old != layout_signature(app))
+	b := strings.builder_make(context.temp_allocator)
+	layout_write_agent(app,&b,di)
+	s := strings.to_string(b)
+	testing.expect(t,strings.contains(s,`"changes_file":"web/src/index.ts"`) && strings.contains(s,`"changes_folds":["api"]`),s)
+	testing.expect(t,strings.contains(s,`"src":"t-1559"`))
+	testing.expect(t,changes_source(app,find_agent_idx_by_id(app,m.tid),root))
+	app.client.state.threads[0].cwd = "/other"
+	testing.expect(t,!changes_source(app,find_agent_idx_by_id(app,m.tid),root))
+}
+
+@(test)
+test_changes_link_identity :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	s := changes_snapshot()
+	defer changes_release(s)
+	append(&s.files,Changes_File{project="a/src/index.ts",previous="a/src/old.ts"},Changes_File{project="b/src/index.ts"})
+	testing.expect_value(t,changes_find(s,changes_link_path("/work","diri-file:a/src/index.ts:10")),0)
+	testing.expect_value(t,changes_find(s,changes_link_path("/work","/work/b/src/index.ts#L3")),1)
+	testing.expect_value(t,changes_find(s,changes_link_path("/work","a/src/old.ts")),0)
+	for bad in ([]string{"index.ts","src/index.ts","/work2/b/src/index.ts","../a/src/index.ts"}) do testing.expect_value(t,changes_find(s,changes_link_path("/work",bad)),-1)
+	d := File_Doc{path="/work/b/src/index.ts",rel="src/index.ts"}
+	old := g_dv.multi
+	m := Changes_View{cwd="/work"}
+	g_dv.multi = &m
+	defer g_dv.multi = old
+	testing.expect_value(t,fv_rel(&d),"b/src/index.ts")
+	testing.expect_value(t,d.rel,"src/index.ts")
+}

@@ -145,7 +145,7 @@ mru_session_subtitle :: proc(app: ^App_State, a: ^Agent_Thread, live: ^Store_Thr
 	if a.group >= 0 && a.group < app.group_count {
 		g := &app.groups[a.group]
 		if g.name_len > 0 do return string(g.name_buf[:g.name_len])
-		if g.path_len > 0 do return mru_folder_basename(string(g.path_buf[:g.path_len]))
+		if g.path_len > 0 do return mru_folder_basename(sidebar_group_path(g))
 	}
 	if live != nil && len(live.cwd) > 0 do return mru_folder_basename(live.cwd)
 	if cwd := row_cwd(a); len(cwd) > 0 do return mru_folder_basename(cwd)

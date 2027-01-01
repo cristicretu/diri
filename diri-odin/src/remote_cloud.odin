@@ -157,7 +157,7 @@ cloud_notice :: proc(app: ^App_State, title, body: Remote_Str) {
 cloud_terminal :: proc(app: ^App_State, argv: []string, title: string, open_in_split := false) -> bool {
 	g := app.new_chat_group
 	if len(argv[0]) == 0 || g < 0 || g >= app.group_count do return false
-	cwd := strings.clone(string(app.groups[g].path_buf[:app.groups[g].path_len]), context.temp_allocator)
+	cwd := strings.clone(sidebar_group_path(&app.groups[g]), context.temp_allocator)
 	when ODIN_TEST {
 		for a in argv do append(&g_cloud_started.argv, strings.clone(a))
 		g_cloud_started.cwd = strings.clone(cwd)
