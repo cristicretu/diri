@@ -35,7 +35,7 @@ ab_add :: proc(id, name: string, p := Agent_Provider.Claude, twin := "") {
 
 @(private = "file")
 ab_left :: proc(id: string, left: f64, back: i64 = 0) {
-	pl := limits_claude(id, add = true)
+	pl := limits_of(.Claude, id, add = true)
 	pl^ = {checked_at = diri_now_unix()}
 	w := limits_find_or_add(pl, "five_hour")
 	w.used_pct, w.resets_at, w.limited = 100 - left, back, left <= 0
@@ -543,6 +543,26 @@ test_account_badge_in_a_space :: proc(t: ^testing.T) {
 	// Back at the reset by itself.
 	accounts_find(st, "claude-default").limited_until = 0
 	testing.expect(t, ab_on() == "claude-default" && acct_live(&g_app).own == nil)
+
+	// "Any other with room" stays that when the space changes account.
+	_ = accounts_space_set(st, "aaaaaaaa", .Claude, "claude-default", BACKUP_ANY)
+	pick("claude-2")
+	use, backup, until = set()
+	testing.expect(t, use == "claude-2" && backup == BACKUP_ANY && until == 0)
+
+	// Every agent goes by its own: a space with a Claude account of its own says nothing about Codex.
+	ab_add("codex-1", "mara@northwind.co", .Codex)
+	ab_add("codex-2", "mara.ito@gmail.com", .Codex)
+	st.active[.Codex] = strings.clone("codex-1")
+	codex :: proc() -> Account_Badge {return acct_badge(&g_app, .Codex, app_active_store_thread(&g_app))}
+	testing.expect_value(t, acct_note(.EN, codex()), "For every Codex chat")
+	_ = accounts_space_set(st, "aaaaaaaa", .Codex, "codex-1", "codex-2")
+	testing.expect_value(t, acct_note(.EN, codex()), "For every chat in Work")
+	acct_take(&g_app, codex(), accounts_find(st, "codex-2"))
+	x := space_account_find(st, .Codex, "aaaaaaaa")
+	testing.expect(t, x.use == "codex-2" && x.backup == "codex-1" && codex().a.id == "codex-2")
+	testing.expect_value(t, st.active[.Codex], "codex-1")
+	testing.expect_value(t, space_account_find(st, .Claude, "aaaaaaaa").use, "claude-2")
 }
 
 @(test)

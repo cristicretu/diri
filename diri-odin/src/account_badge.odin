@@ -109,7 +109,7 @@ acct_many :: proc(p: Agent_Provider) -> bool {
 
 // `th` nil: the new chat that the home page writes.
 acct_badge :: proc(app: ^App_State, p: Agent_Provider, th: ^Store_Thread) -> (b: Account_Badge) {
-	if p == .Acp || !acct_many(p) do return
+	if !login_has_accounts(p) || !acct_many(p) do return
 	c: Chat_Account
 	host := ""
 	if th != nil {
@@ -191,7 +191,7 @@ acct_take :: proc(app: ^App_State, b: Account_Badge, a: ^Account) {
 	st := &g_accounts_view.store
 	acct_used(b.prov, b.a.id)
 	id := strings.clone(a.id, context.temp_allocator)
-	if acct_per_space(b.prov) && b.space >= 0 {
+	if b.space >= 0 {
 		space := space_id_str(b.space)
 		x := space_account_find(st, b.prov, space)
 		if x == nil do return
@@ -407,9 +407,11 @@ acct_room_text :: proc(loc: Locale, r: Account_Room) -> string {
 	return fmt.tprintf(tp_say(loc, "back at %s", "vuelve a las %s", "%s 恢复", "%s に再開", "%s 재개"), at)
 }
 
-// Whether a space can have a login of its own for this agent (accounts_space_set takes only these).
 @(private = "file")
-acct_per_space :: proc(p: Agent_Provider) -> bool {return p == .Claude}
+acct_some_space_has_own :: proc(p: Agent_Provider) -> bool {
+	for &x in g_accounts_view.store.space_assigns do if x.provider == p do return true
+	return false
+}
 
 // Under the account: which chats a switch is for, or what is happening to it.
 acct_note :: proc(loc: Locale, b: Account_Badge) -> string {
@@ -419,10 +421,10 @@ acct_note :: proc(loc: Locale, b: Account_Badge) -> string {
 	}
 	if b.busy do return tp_say(loc, "Changes with your next message", "Cambia con tu próximo mensaje", "从下一条消息起生效", "次のメッセージから切り替わります", "다음 메시지부터 바뀝니다")
 	if b.space >= 0 do return fmt.tprintf(tp_say(loc, "For every chat in %s", "Para todos los chats de %s", "用于“%s”中的所有对话", "%s のすべてのチャット", "%s의 모든 채팅"), spaces_name(b.space))
-	if acct_per_space(b.prov) && spaces_on() && len(g_accounts_view.store.space_assigns) > 0 {
+	if spaces_on() && acct_some_space_has_own(b.prov) {
 		return tp_say(loc, "For spaces without their own account", "Para los espacios sin cuenta propia", "用于没有单独账号的空间", "専用アカウントのないスペース", "전용 계정이 없는 스페이스")
 	}
-	return fmt.tprintf(tp_say(loc, "For every %s chat", "Para todos los chats de %s", "用于所有 %s 对话", "すべての %s チャット", "모든 %s 채팅"), b.prov == .Claude ? "Claude" : agent_provider_label(b.prov))
+	return fmt.tprintf(tp_say(loc, "For every %s chat", "Para todos los chats de %s", "用于所有 %s 对话", "すべての %s チャット", "모든 %s 채팅"), LOGIN_RULES[b.prov].name)
 }
 
 // On the logo where the list doesn't open: a host's own choice, and with the model names up.
