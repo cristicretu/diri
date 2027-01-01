@@ -204,9 +204,10 @@ final class SideChatController: UIViewController {
         composer.modelButton.isHidden = now == nil
         guard let now else { return }
         let logo = OdinLogo(kind: now.provider ?? "")
+        let current = composer.models.first { $0.id == now.id }
         composer.modelButton.set(
-            ModelTitle(now.label, id: now.id, provider: now.provider ?? ""),
-            level: DiriClient.Model.said(now.effort, now.speed, of: composer.models.first { $0.id == now.id }),
+            current?.title ?? ModelTitle(now.label, id: now.id, provider: now.provider ?? ""),
+            level: DiriClient.Model.said(now.effort, now.speed, of: current),
             image: logo?.image(14), tint: logo?.tint ?? Odin.Ink.muted
         )
         composer.setNeedsLayout()

@@ -460,11 +460,19 @@ final class ChatFlowTests: XCTestCase {
     }
 
     func testModelMenuRecoversFromAnEmptyList() throws {
+        try mac("reset")
         try mac("empty-models", #"{"on":true}"#)
         defer { try? mac("empty-models", #"{"on":false}"#) }
-        let app = try launch(["-session", "s_receipts"])
+        let app = try launch(["-session", "s_tide_ci", "-chat.unsent", "0"])
         let button = app.buttons["chat-model"].firstMatch
         XCTAssertTrue(button.waitForExistence(timeout: 10))
+        let field = app.textViews["composer-field"].firstMatch
+        let draft = "Check the build"
+        type(draft, into: field, app)
+        XCTAssertTrue(app.keyboards.firstMatch.exists)
+        XCTAssertTrue(button.label.contains("gpt-6.3-astra"))
+        XCTAssertTrue(button.isHittable)
+        keep(app)
         button.tap()
         let empty = app.buttons["No models available"].firstMatch
         XCTAssertTrue(empty.waitForExistence(timeout: 5))
@@ -473,7 +481,12 @@ final class ChatFlowTests: XCTestCase {
         XCTAssertTrue(empty.waitForNonExistence(timeout: 5))
         try mac("empty-models", #"{"on":false}"#)
         button.tap()
-        XCTAssertTrue(app.buttons["Sonnet 5.5"].firstMatch.waitForExistence(timeout: 5))
+        let other = app.buttons["GPT-5.6"].firstMatch
+        XCTAssertTrue(other.waitForExistence(timeout: 5))
+        XCTAssertTrue(button.label.contains("Astra 6.3"))
+        other.tap()
+        XCTAssertTrue(button.label.contains("GPT-5.6"))
+        XCTAssertEqual(text(field), draft)
     }
 
     func testChangingTheModel() throws {

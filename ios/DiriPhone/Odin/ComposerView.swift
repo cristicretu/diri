@@ -313,8 +313,9 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
         let effort = pickedEffort ?? (own ? session.model?.effort : picked?.effort)
         let speed = pickedSpeed ?? (own ? session.model?.speed : nil)
         let logo = picked.flatMap { OdinLogo(kind: $0.provider) }
+        // A session listed before the Mac's first scan has only the raw ID.
         modelButton.set(
-            picked?.title ?? session.modelTitle ?? ModelTitle(name: session.effectiveKind.displayName.capitalized),
+            model?.title ?? session.modelTitle ?? ModelTitle(name: session.effectiveKind.displayName.capitalized),
             level: DiriClient.Model.said(effort, speed, of: model),
             image: logo?.image(14) ?? mark.image, tint: logo?.tint ?? mark.tint
         )

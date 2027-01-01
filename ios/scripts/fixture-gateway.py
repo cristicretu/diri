@@ -263,8 +263,9 @@ def build_state(settled=0, laptop=False):
                 surface="chat", model={"id": "claude-opus-5-5", "label": "Claude Opus 5.5"}, permMode="auto",
                 preview="I recorded the animation and exported the breakdown.",
                 changes={"files": 4, "added": 37, "removed": 10}),
+        # A session listed before the Mac learned the model's display name.
         session("s_tide_ci", "p_tide", "Linux build fails on arm64", kind="codex", status={"working": {}}, age=1,
-                gitBranch="arm64-ci", surface="chat", model={"id": "gpt-5.6", "label": "GPT-5.6"},
+                gitBranch="arm64-ci", surface="chat", permMode="full", model={"id": "gpt-6.3-astra", "label": "gpt-6.3-astra"},
                 activity="Reading .github/workflows/release.yml", turnStartedAt=t - 1 * MINUTE),
         session("s_rss", "p_site", "RSS feed drops images", kind="gemini", age=95, surface="chat",
                 model={"id": "gemini-4-neon-high", "label": "Gemini Neon", "effort": "high"},
@@ -1220,6 +1221,8 @@ class Handler(BaseHTTPRequestHandler):
                     {"id": "gpt-5.6", "label": "GPT-5.6", "provider": "codex", "available": True,
                      "efforts": ["low", "medium", "high", "xhigh"], "defaultEffort": "medium",
                      "tiers": [{"id": "priority", "name": "Fast"}, {"id": "ultrafast", "name": "Ultrafast"}]},
+                    {"id": "gpt-6.3-astra", "label": "GPT-6.3-Astra", "provider": "codex", "available": True,
+                     "efforts": ["low", "medium", "high", "xhigh"], "defaultEffort": "medium"},
                     # As the Gemini CLI names it: the version is only in the ID.
                     {"id": "gemini-4-neon-high", "label": "Gemini Neon", "provider": "gemini", "available": True,
                      "efforts": ["", "low", "medium", "high"], "defaultEffort": "high"}]}
@@ -1787,7 +1790,7 @@ class Handler(BaseHTTPRequestHandler):
                 return send_raw
             case ("POST", ["model"]):
                 labels = {"claude-opus-5-5": "Claude Opus 5.5", "claude-sonnet-5-5": "Claude Sonnet 5.5", "gpt-5.6": "GPT-5.6",
-                          "gemini-4-neon-high": "Gemini Neon"}
+                          "gpt-6.3-astra": "GPT-6.3-Astra", "gemini-4-neon-high": "Gemini Neon"}
                 if s.get("surface", "chat") != "chat":
                     return {"error": "only a chat has a model to change"}, 400
                 if body.get("model") not in labels:
