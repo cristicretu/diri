@@ -10,7 +10,7 @@ Each agent gets a scratch daemon (own socket, state and HOME). The agent's own C
 HOME, because that is where it is signed in, so this uses the account: one short turn each, and the
 chat shows up in that CLI's history. An agent that fails is asked once more before it counts.
 
-usage: agents_live_check.py <diri-odin executable> [--skip claude|codex|gemini ...]
+usage: agents_live_check.py <diri-odin executable> [--skip claude|codex|gemini ...] [--also grok]
 """
 
 import argparse
@@ -25,6 +25,7 @@ import threading
 import time
 
 AGENTS = {"claude": "claude", "codex": "codex", "gemini": "agy"}  # the CLI each one runs
+EXTRA = {"grok": "grok"}  # asked with --also: a free Grok plan is soon out of turns, which must not stop a release
 PROMPT = "Reply with only this word: periwinkle"
 TIMEOUT = 90
 
@@ -35,7 +36,7 @@ def ask(exe, agent, cli, root):
     os.makedirs(f"{home}/.local/bin")
     os.makedirs(f"{home}/.diri-odin")
     os.makedirs(f"{root}/project")
-    wrapper = f"{home}/.local/bin/{AGENTS[agent]}"
+    wrapper = f"{home}/.local/bin/{(AGENTS | EXTRA)[agent]}"
     with open(wrapper, "w") as f:
         f.write('#!/bin/sh\nHOME="$DIRI_CHECK_HOME" exec "$DIRI_CHECK_CLI" "$@"\n')
     os.chmod(wrapper, 0o755)
@@ -95,9 +96,10 @@ def ask(exe, agent, cli, root):
 
 
 def check(exe, agent, results):
-    cli = shutil.which(AGENTS[agent])
+    name = (AGENTS | EXTRA)[agent]
+    cli = shutil.which(name)
     if not cli:
-        results[agent] = f"{AGENTS[agent]} is not installed on this Mac"
+        results[agent] = f"{name} is not installed on this Mac"
         return
     for _ in range(2):
         root = tempfile.mkdtemp(prefix="diri-live-", dir="/tmp")  # short: a socket path has 104 bytes
@@ -118,11 +120,12 @@ def main():
     parser = argparse.ArgumentParser(usage=__doc__)
     parser.add_argument("exe")
     parser.add_argument("--skip", action="append", default=[], choices=sorted(AGENTS))
+    parser.add_argument("--also", action="append", default=[], choices=sorted(EXTRA))
     options = parser.parse_args()
     exe = os.path.abspath(options.exe)
     if not os.access(exe, os.X_OK):
         sys.exit(f"error: no executable at {exe}")
-    asked = [a for a in AGENTS if a not in options.skip]
+    asked = [a for a in AGENTS if a not in options.skip] + options.also
     for agent in options.skip:
         print(f"SKIP  {agent} was not asked")
     results = {a: "never asked" for a in asked}

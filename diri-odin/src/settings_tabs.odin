@@ -104,11 +104,11 @@ settings_tab_icon :: proc(dl: ^Draw_List, tab: Settings_Tab, x, y: f32, col: Col
 // Pages whose content scrolls in the pane, under the title.
 settings_tab_scrolls :: proc(tab: Settings_Tab) -> bool {
 	switch tab {
-	case .General, .Appearance, .Computer_Use, .Keyboard, .Mcp, .Sandboxes, .Plugins, .Help:
+	case .General, .Appearance, .Computer_Use, .Keyboard, .Mcp, .Sandboxes, .Plugins, .Phone, .Help:
 		return true
 	case .Hosts:
 		return g_rsetup.open // remote_setup.odin
-	case .Usage, .Events, .Notifications, .About, .Accounts, .Phone:
+	case .Usage, .Events, .Notifications, .About, .Accounts:
 		return false
 	}
 	return false
@@ -146,7 +146,9 @@ settings_page_key :: proc(app: ^App_State, ev: Event) -> bool {
 		return plugin_settings_key(app, ev) || (esc && plugin_settings_escape(app))
 	case .Help:
 		return help_settings_key(app, ev)
-	case .Appearance, .Usage, .About, .Accounts, .Phone, .Computer_Use, .Keyboard:
+	case .Phone:
+		return phone_settings_key(app, ev)
+	case .Appearance, .Usage, .About, .Accounts, .Computer_Use, .Keyboard:
 		return false
 	}
 	return false
@@ -167,7 +169,9 @@ settings_page_text :: proc(app: ^App_State, ev: Event) -> bool {
 		return plugin_settings_text(app, ev)
 	case .Hosts:
 		return remote_setup_text(app, ev)
-	case .Appearance, .Usage, .Notifications, .About, .Accounts, .Phone, .Computer_Use, .Keyboard, .Help:
+	case .Phone:
+		return phone_settings_text(app, ev)
+	case .Appearance, .Usage, .Notifications, .About, .Accounts, .Computer_Use, .Keyboard, .Help:
 		return false
 	}
 	return false

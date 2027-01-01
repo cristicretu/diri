@@ -265,6 +265,24 @@ wl_render_main :: proc(out: string) -> int {
 	g_phone_set.has_app = false
 	wl_r_settle()
 	wl_r_shot("settings-phone-no-tailscale")
+	_ = phone_settings_click(&g_app, g_phone_set.custom_r.x + 4, g_phone_set.custom_r.y + 4)
+	wl_r_settle()
+	wl_r_shot("settings-phone-custom-empty")
+	_ = field_append_text(&g_phone_addr_field, "127.0.0.1")
+	wl_r_settle()
+	wl_r_shot("settings-phone-custom-typed")
+	_ = phone_settings_click(&g_app, g_phone_set.save_r.x + 4, g_phone_set.save_r.y + 4)
+	wl_r_settle()
+	wl_r_shot("settings-phone-custom-bad")
+	wl_r_phone(`{"enabled":true,"state":"on","address":"100.64.0.1:7380","link":"http://100.64.0.1:7380/?token=made-up-for-a-screenshot"}`)
+	g_phone_set.addr_focus, g_phone_set.addr_bad = false, false
+	field_clear(&g_phone_addr_field)
+	_ = field_append_text(&g_phone_addr_field, "100.64.0.1:7380")
+	for l in Locale {
+		g_app.locale = l
+		wl_r_settle()
+		wl_r_shot(fmt.tprintf("settings-phone-custom-on-%v", l))
+	}
 	for l in ([]Locale{.ES, .ZH, .JA, .KO}) {
 		g_app.locale = l
 		g_app.settings_tab = .Computer_Use

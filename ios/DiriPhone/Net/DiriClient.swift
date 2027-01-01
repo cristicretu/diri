@@ -33,6 +33,56 @@ actor DiriClient {
             self.token = token
         }
 
+        /// The enrolment link for an address typed by hand. `code` is the
+        /// Mac's code, or the whole link it came in: only its token is used.
+        static func enrolmentLink(address: String, code: String) -> String? {
+            let code = code.trimmingCharacters(in: .whitespacesAndNewlines)
+            let token = code.contains("://") ? Endpoint(enrolmentURL: code)?.token : code
+            guard let base = base(typed: address), var components = URLComponents(string: base),
+                  let token, !token.isEmpty, !token.contains(where: \.isWhitespace)
+            else { return nil }
+            components.queryItems = [URLQueryItem(name: "token", value: token)]
+            guard let link = components.string, Endpoint(enrolmentURL: link) != nil else { return nil }
+            return link
+        }
+
+        /// A typed address as a URL. The Mac's rules (`phone_address_parse` in
+        /// `phone_net.odin`): a name or IPv4 address, a port from 1 to 65535,
+        /// and nothing that on this device means the device itself.
+        static func base(typed: String) -> String? {
+            var rest = typed.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            var scheme = "http"
+            if let range = rest.range(of: "://") {
+                scheme = String(rest[..<range.lowerBound])
+                guard ["http", "https"].contains(scheme) else { return nil }
+                rest = String(rest[range.upperBound...])
+            }
+            if rest.hasSuffix("/") { rest.removeLast() }
+            func number(_ text: Substring, max: Int) -> Int? {
+                guard (1...5).contains(text.utf8.count), text.utf8.allSatisfy({ (48...57).contains($0) }),
+                      let value = Int(text), value <= max else { return nil }
+                return value
+            }
+            var port = scheme == "https" ? 443 : 7380
+            if let colon = rest.firstIndex(of: ":") {
+                guard let typed = number(rest[rest.index(after: colon)...], max: 65535), typed > 0 else { return nil }
+                port = typed
+                rest = String(rest[..<colon])
+            }
+            let labels = rest.split(separator: ".", omittingEmptySubsequences: false)
+            guard rest.utf8.count <= 253, let last = labels.last, last != "localhost",
+                  labels.allSatisfy({ label in
+                      (1...63).contains(label.utf8.count) && label.first != "-" && label.last != "-"
+                          && label.utf8.allSatisfy { (97...122).contains($0) || (48...57).contains($0) || $0 == 45 }
+                  })
+            else { return nil }
+            if last.first?.isNumber == true { // no name ends in a number: an IPv4 address, or a mistyped one
+                let parts = labels.compactMap { number($0, max: 255) }
+                guard labels.count == 4, parts.count == 4, parts[0] != 127, parts != [0, 0, 0, 0] else { return nil }
+            }
+            return scheme == "https" && port == 443 ? "https://\(rest)" : "\(scheme)://\(rest):\(port)"
+        }
+
         init(baseURL: URL, token: String) {
             self.baseURL = baseURL
             self.token = token
