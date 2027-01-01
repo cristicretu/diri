@@ -33,6 +33,7 @@ purpose, for the app's reliability tests:
     /fixture/lacks {"features": ["skills"]}   an older Mac, without these
     /fixture/side-model {"sid": "s_search", "model": "gpt-6.3-astra"}   only the raw ID is known
     /fixture/empty-models {"on": true}   the Mac hasn't found its models yet
+    /fixture/models-of {"provider": "claude"}   it has only asked that agent so far; no "provider" lists them all
     /fixture/patch {"path": "README.md", "patch": "@@ …"}
                    a changed file changes again; no "patch" puts it back
     /fixture/agent-terminal   an agent in a terminal, "s_term", with changes
@@ -1059,6 +1060,8 @@ class Handler(BaseHTTPRequestHandler):
                 f.state["side"][sid]["model"] = {"id": body["model"], "label": body["model"]}
             elif parts[1] == "empty-models":
                 f.state["emptyModels"] = body["on"]
+            elif parts[1] == "models-of":
+                f.state["modelsOf"] = body.get("provider")
             elif parts[1] == "down":
                 f.down_until = time.time() + float(body.get("seconds", 10))
             elif parts[1] == "fail":
@@ -1218,7 +1221,8 @@ class Handler(BaseHTTPRequestHandler):
             case ("GET", ["api", "models"]) if new:
                 if f.state.get("emptyModels"):
                     return {"models": []}
-                return {"default": "claude-opus-5-5", "models": [
+                only = f.state.get("modelsOf")
+                return {"default": "claude-opus-5-5", "models": [m for m in [
                     {"id": "claude-opus-5-5", "label": "Claude Opus 5.5", "provider": "claude", "available": True,
                      "efforts": ["low", "medium", "high", "max"], "defaultEffort": "medium"},
                     {"id": "claude-sonnet-5-5", "label": "Claude Sonnet 5.5", "provider": "claude", "available": True,
@@ -1230,7 +1234,7 @@ class Handler(BaseHTTPRequestHandler):
                      "efforts": ["low", "medium", "high", "xhigh"]},
                     # As the Gemini CLI names it: the version is only in the ID.
                     {"id": "gemini-4-neon-high", "label": "Gemini Neon", "provider": "gemini", "available": True,
-                     "efforts": ["", "low", "medium", "high"], "defaultEffort": "high"}]}
+                     "efforts": ["", "low", "medium", "high"], "defaultEffort": "high"}] if only in (None, m["provider"])]}
             case ("GET", ["api", "project", "icon"]) if new:
                 if query.get("id") != "p_store":
                     return {"error": "the project has no icon"}, 404

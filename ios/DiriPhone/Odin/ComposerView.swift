@@ -252,22 +252,29 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
     /// The Mac's list, for the level a chat runs at when it says none.
     private(set) var models: [DiriClient.Model] = []
     private var loadingModels: Task<Void, Never>?
-    private var modelsFailed = false
+    private var modelsFailedAt: ContinuousClock.Instant?
 
-    /// Fetch once for the title. A tap waits for that request, or tries again
-    /// if the Mac had no choices yet. Only a nonempty list is reused.
-    func offerModels(from model: AppModel, for sessionID: String, side: Bool = false,
+    /// Fetch once for the title, and again on a later update if that failed.
+    /// A tap waits for that request, or asks again while the list is empty or
+    /// lacks `current`: on its first scan the Mac lists one agent at a time.
+    func offerModels(from model: AppModel, for sessionID: String, side: Bool = false, current: @escaping () -> String?,
                      onLoad: @escaping () -> Void = {}, menu: @escaping () -> UIMenu) {
-        guard modelButton.menu == nil else { return }
         let fetch = { try await model.models(for: sessionID).models.filter { $0.available != false && (!side || $0.provider != "acp") } }
+        guard modelButton.menu == nil else {
+            if models.isEmpty, let modelsFailedAt, modelsFailedAt.duration(to: .now) > .seconds(3) { loadModels(fetch, onLoad: onLoad) }
+            return
+        }
         loadModels(fetch, onLoad: onLoad)
         modelButton.menu = UIMenu(children: [UIDeferredMenuElement.uncached { [weak self] done in
             Task { @MainActor in
                 guard let self else { done([]); return }
-                if self.models.isEmpty { await self.loadModels(fetch, onLoad: onLoad).value }
+                let now = current()
+                if self.models.isEmpty || (now != nil && !self.models.contains { $0.id == now }) {
+                    await self.loadModels(fetch, onLoad: onLoad).value
+                }
                 var choices = menu().children
                 if self.models.isEmpty {
-                    let title = self.modelsFailed ? "Couldn’t load models" : "No models available"
+                    let title = self.modelsFailedAt != nil ? "Couldn’t load models" : "No models available"
                     choices.insert(UIAction(title: title, attributes: .disabled) { _ in }, at: 0)
                 }
                 done(choices)
@@ -282,8 +289,9 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
             let list = try? await fetch()
             guard let self else { return }
             loadingModels = nil
-            modelsFailed = list == nil
-            models = list ?? []
+            modelsFailedAt = list == nil ? .now : nil
+            // No answer, or an empty one, doesn't take away what is there to choose.
+            if let list, !list.isEmpty { models = list }
             setModel(lastSession)
             onLoad()
         }

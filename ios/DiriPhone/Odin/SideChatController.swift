@@ -56,7 +56,7 @@ final class SideChatController: UIViewController {
         composer.onResize = { [weak self] in self?.settle() }
         composer.onSend = { [weak self] _ in self?.ask() }
         composer.modelButton.accessibilityIdentifier = "side-model"
-        composer.offerModels(from: model, for: sessionID, side: true, onLoad: { [weak self] in
+        composer.offerModels(from: model, for: sessionID, side: true, current: { [weak self] in self?.store.chat?.model.id }, onLoad: { [weak self] in
             self?.showModel(self?.store.chat?.model)
         }) { [weak self] in self?.modelMenu() ?? UIMenu() }
         for part in [scroll, dock, header] as [UIView] { view.addSubview(part) }

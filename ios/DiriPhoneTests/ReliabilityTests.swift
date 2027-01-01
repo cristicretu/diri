@@ -115,6 +115,20 @@ final class ReliabilityTests: XCTestCase {
         XCTAssertEqual(fresh.models.first?.id, "fake-mac")
     }
 
+    func testModelsThatFailedToLoadAreAskedForAgainWithoutATap() async throws {
+        FakeMac.fail("/api/models", times: 1, status: 503)
+        FakeMac.answer("/api/models", with: #"{"models":[{"id":"gpt-5.6","label":"GPT-5.6","provider":"codex"}]}"#)
+        let model = model()
+        try await until("the list") { model.sessions.count == 2 }
+        let composer = ComposerView(kind: .chat)
+        // As the chat does each time something in it changes.
+        try await until("the models after one failure", timeout: 8) {
+            composer.offerModels(from: model, for: "s_a", current: { "gpt-5.6" }) { UIMenu() }
+            return !composer.models.isEmpty
+        }
+        XCTAssertEqual(FakeMac.hits("/api/models"), 2, "not once for every change")
+    }
+
     func testAMissedProbeKeepsTheList() async throws {
         let model = model()
         try await until("the list") { model.sessions.count == 2 }

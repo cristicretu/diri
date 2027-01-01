@@ -348,7 +348,7 @@ final class ChatController: UIViewController, UIScrollViewDelegate {
         composer.picker.source = completions(session, features)
         voice.observe(session, entries, outbox)
         if composer.canPickModel {
-            composer.offerModels(from: model, for: sessionID) { [weak self] in
+            composer.offerModels(from: model, for: sessionID, current: { [weak self] in self?.session?.model?.id }) { [weak self] in
                 guard let self else { return UIMenu() }
                 return composer.modelMenu(modelMenu(), permissions: permissionMenu())
             }

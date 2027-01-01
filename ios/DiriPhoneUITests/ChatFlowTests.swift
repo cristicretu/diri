@@ -528,6 +528,27 @@ final class ChatFlowTests: XCTestCase {
         XCTAssertEqual(text(field), draft)
     }
 
+    /// The Mac's first scan lists one agent's models before the others'.
+    func testModelMenuAsksAgainForTheChatsOwnAgent() throws {
+        try mac("reset")
+        try mac("models-of", #"{"provider":"claude"}"#)
+        defer { try? mac("models-of") }
+        let app = try launch(["-session", "s_tide_ci", "-chat.unsent", "0"])
+        let button = app.buttons["chat-model"].firstMatch
+        XCTAssertTrue(button.waitForExistence(timeout: 10))
+        button.tap()
+        let claude = app.buttons["Sonnet 5.5"].firstMatch
+        XCTAssertTrue(claude.waitForExistence(timeout: 5), "what is there can be chosen")
+        XCTAssertFalse(app.buttons["GPT-5.6"].exists)
+        XCTAssertTrue(button.label.contains("gpt-6.3-astra"))
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.1)).tap()
+        XCTAssertTrue(claude.waitForNonExistence(timeout: 5))
+        try mac("models-of")
+        button.tap()
+        XCTAssertTrue(app.buttons["GPT-5.6"].firstMatch.waitForExistence(timeout: 5))
+        XCTAssertTrue(wait(for: button, toSay: "Astra 6.3"))
+    }
+
     func testChangingTheModel() throws {
         let app = try launch(["-session", "s_receipts"])
         let button = app.buttons["chat-model"].firstMatch
