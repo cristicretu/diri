@@ -7669,7 +7669,7 @@ app_frame :: proc "c" (
 	// Track visible native WKWebView slots this frame so overlays/peek/drag never clip under WebKit!
 	vis_browser_slots := [4]i32{-1, -1, -1, -1}
 	vis_browser_n := 0
-	browser_obscured := layers_hide_pages(&g_app) || wave_covers() || spaces_pane_moving() || (!g_app.sidebar_open && g_app.peek_sp.value > 0.02) || sb_drag_active(&g_app.sb_drag) || g_app.drag_hover_active
+	browser_obscured := wave_covers() || spaces_pane_moving() || (!g_app.sidebar_open && g_app.peek_sp.value > 0.02) || sb_drag_active(&g_app.sb_drag) || g_app.drag_hover_active
 
 	perf_lap(.Anim)
 	layers_frame_begin()
@@ -7817,12 +7817,12 @@ app_frame :: proc "c" (
 				if row_kind(pa) == .Browser {
 					p_br_vp := p_body
 					bt := app_browser_for_agent(&g_app, ai)
-					p_away := browser_obscured || pd.on || annot_covers(bt) // moving: a picture of the page goes with the pane
 					b_geom, b_anim := draw_browser_toolbar(&dl, p_br_vp, bt, is_foc && !blocked, &page_th, g_app.size_tier, mx, my, blocked, dt, out_ime_rect)
 					anim |= b_anim
 					if is_foc do g_app.browser_tb_geom = b_geom
 					page_r := (bt != nil && bt.vp_preset != .Fill) ? b_geom.page_r : sheet_page_rect(b_geom.webview_r, sheet, width, height) // sheet_edge.odin
 					page_bl, page_br := sheet_page_corners(page_r, sheet, width, height)
+					p_away := browser_obscured || pd.on || annot_covers(bt) || layers_hide_page(&g_app, page_r) // moving: a picture of the page goes with the pane
 					if bt != nil && bt.native_slot >= 0 && browser_tab_shows_page(bt) && !p_away && page_r.w > 16.0 && page_r.h > 16.0 {
 						diri_os_browser_set_frame(bt.native_slot, page_r.x, page_r.y, page_r.w, page_r.h, true)
 						diri_os_browser_set_corners(bt.native_slot, max(f32(0), skin_sheet_radius(&th) - 1), page_bl, page_br)
@@ -8111,7 +8111,7 @@ app_frame :: proc "c" (
 				g_app.browser_tb_geom = b_geom
 				page_r := (bt != nil && bt.vp_preset != .Fill) ? b_geom.page_r : sheet_page_rect(b_geom.webview_r, sheet, width, height) // sheet_edge.odin
 				page_bl, page_br := sheet_page_corners(page_r, sheet, width, height)
-				p_away := browser_obscured || annot_covers(bt)
+				p_away := browser_obscured || annot_covers(bt) || layers_hide_page(&g_app, page_r)
 				if bt != nil && bt.native_slot >= 0 && browser_tab_shows_page(bt) && !p_away && page_r.w > 16.0 && page_r.h > 16.0 {
 					diri_os_browser_set_frame(bt.native_slot, page_r.x, page_r.y, page_r.w, page_r.h, true)
 					diri_os_browser_set_corners(bt.native_slot, max(f32(0), skin_sheet_radius(&th) - 1), page_bl, page_br)
@@ -8534,6 +8534,7 @@ app_frame :: proc "c" (
 		}
 		dl.clip = old
 		g_tip.mx, g_tip.my = mx, my
+		anim |= layers_popups_moved(&g_app) // a web page under one is hidden from the next frame on
 	} else {
 		g_perm_ui.menu_open = false
 		g_fam.open = false
