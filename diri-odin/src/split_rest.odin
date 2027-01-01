@@ -77,7 +77,7 @@ split_rest_ws_tick :: proc(app: ^App_State) {
 			rest_lend_end(app, pi, was)
 			w.want ||= !same || (!running && (msgs != w.msgs || w.running)) || key != string(w.key_buf[:w.key_len])
 			w.late ||= same && w.running && !running
-			ws_set(w.key_buf[:], &w.key_len, key)
+			ws_set(w.key_buf[:], &w.key_len, len(key) <= len(w.key_buf) ? key : "")
 			w.msgs, w.running, w.prt_gen = msgs, running, g_prt_gen
 		}
 		key := string(w.key_buf[:w.key_len])
@@ -85,8 +85,8 @@ split_rest_ws_tick :: proc(app: ^App_State) {
 			w.state = c.state // a line of its own: it is large (scripts/big_copies.py)
 			w.at = c.state.scanned_at_sec
 		}
-		if !w.want || g_bg_ws_in_flight do continue
-		if w.late || w.at <= 0 || app.elapsed_sec - w.at >= 15 do ws_inspect_start(key)
+		if key == "" || !w.want || g_bg_ws_in_flight do continue
+		if w.late || w.at <= 0 || app.elapsed_sec - w.at >= 15 do ws_inspect_start(key, ai)
 		w.want, w.late = false, false
 	}
 }

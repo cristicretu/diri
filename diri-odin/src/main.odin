@@ -98,6 +98,7 @@ Closed_Local_Entry :: struct {
 }
 
 Sidebar_Group :: struct {
+	long_path: string, // owned when the display buffer cannot hold the project path
 	name_buf:  [96]u8,
 	name_len:  int,
 	path_buf:  [256]u8,
@@ -106,6 +107,16 @@ Sidebar_Group :: struct {
 	has_key:   bool,
 	collapsed: bool,   // Click project header to collapse / expand its sessions!
 	y_off_sp:  Spring, // Smooth Dia-style displacement spring when projects reorder!
+}
+
+sidebar_group_path :: proc(g: ^Sidebar_Group) -> string {
+	if g.long_path != "" do return g.long_path
+	return string(g.path_buf[:g.path_len])
+}
+
+sidebar_group_set_path :: proc(g: ^Sidebar_Group, path: string) {
+	changes_own(&g.long_path,len(path)>len(g.path_buf) ? path : "")
+	g.path_len = copy(g.path_buf[:],path)
 }
 
 group_label :: proc(g: ^Sidebar_Group, loc: Locale) -> string {
@@ -138,6 +149,7 @@ Reply_Bar_Hit :: struct {
 }
 
 Agent_Thread :: struct {
+	cloud_session: bool,
 	id_buf:          [64]u8,
 	id_len:          int,
 	parent_id_buf:   [64]u8,
@@ -202,6 +214,7 @@ Ctx_Target_Kind :: enum {
 }
 
 Ctx_File_Diff :: struct {
+	full_cwd, full_path: string,
 	valid:    bool,
 	cwd_buf:  [1024]u8,
 	cwd_len:  int,
@@ -211,6 +224,12 @@ Ctx_File_Diff :: struct {
 }
 
 g_ctx_file_diff: Ctx_File_Diff
+
+ctx_file_diff_clear :: proc() {
+	changes_own(&g_ctx_file_diff.full_cwd,"")
+	changes_own(&g_ctx_file_diff.full_path,"")
+	g_ctx_file_diff = {}
+}
 
 Ctx_Action :: enum {
 	New_Session,
@@ -556,6 +575,8 @@ app_init :: proc() {
 	// First call runs against fresh OS zero-filled .bss pages; skipping mem_zero avoids faulting
 	// ~15 MB of unused slots (agents[1024], notes[16], browsers[16]) into dirty physical RAM.
 	if g_app_inited {
+		changes_close(&g_dv)
+		for &group in g_app.groups[:g_app.group_count] do changes_own(&group.long_path,"")
 		destroy_all_notes(&g_app)
 		destroy_all_phones(&g_app)
 		runtime.mem_zero(&g_app, size_of(g_app)) // field by field: a whole App_State literal would be built on the stack first
@@ -794,7 +815,7 @@ persist_onboarding_to_daemon :: proc(app: ^App_State) {
 		g := &app.groups[i]
 		append(&groups, Store_Group{
 			name = group_label(g, app.locale),
-			path = g.path_len > 0 ? string(g.path_buf[:g.path_len]) : "",
+			path = g.path_len > 0 ? sidebar_group_path(g) : "",
 		})
 	}
 	// Onboarding imports projects only; threads are created by real sends, never from sidebar rows.
@@ -815,7 +836,7 @@ groups_by_path :: proc(app: ^App_State) -> map[string]int {
 	m := make(map[string]int, app.group_count, context.temp_allocator)
 	for gi in 0 ..< app.group_count {
 		g := &app.groups[gi]
-		index_first(&m, strings.trim_right(string(g.path_buf[:g.path_len]), "/"), gi)
+		index_first(&m, strings.trim_right(sidebar_group_path(g), "/"), gi)
 	}
 	return m
 }
@@ -934,7 +955,7 @@ sync_app_from_daemon :: proc(app: ^App_State) {
 	old_g_by_path := make(map[string]int, old_g_cnt, context.temp_allocator)
 	for gi in 0 ..< old_g_cnt {
 		old_g_names[gi] = strings.clone(group_label(&app.groups[gi], app.locale), context.temp_allocator)
-		gp := (app.groups[gi].path_len > 0) ? strings.trim_right(string(app.groups[gi].path_buf[:app.groups[gi].path_len]), "/") : ""
+		gp := (app.groups[gi].path_len > 0) ? strings.trim_right(sidebar_group_path(&app.groups[gi]), "/") : ""
 		old_g_paths[gi] = strings.clone(gp, context.temp_allocator)
 		index_first(&old_g_by_name, old_g_names[gi], gi)
 		index_first(&old_g_by_path, old_g_paths[gi], gi)
@@ -987,6 +1008,7 @@ sync_app_from_daemon :: proc(app: ^App_State) {
 
 	// Sync groups from daemon if present (or after onboarding completed!)
 	if len(st.groups) > 0 || app.onboarding_completed {
+		for &old in app.groups[:old_g_cnt] do changes_own(&old.long_path,"")
 		app.group_count = min(len(st.groups), MAX_GROUPS)
 		for gi in 0 ..< app.group_count {
 			sg := &st.groups[gi]
@@ -995,9 +1017,7 @@ sync_app_from_daemon :: proc(app: ^App_State) {
 			nn := min(len(sg.name), len(g.name_buf))
 			if nn > 0 do copy(g.name_buf[:nn], sg.name[:nn])
 			g.name_len = nn
-			pn := min(len(sg.path), len(g.path_buf))
-			if pn > 0 do copy(g.path_buf[:pn], sg.path[:pn])
-			g.path_len = pn
+			sidebar_group_set_path(g,sg.path)
 			sg_p := strings.trim_right(sg.path, "/")
 			g.collapsed = project_collapse_saved(sg_p) // project_collapse.odin
 			og, kept := old_g_by_name[sg.name]
@@ -1023,9 +1043,7 @@ sync_app_from_daemon :: proc(app: ^App_State) {
 				nn := min(len(old_g_names[og]), len(g.name_buf))
 				if nn > 0 do copy(g.name_buf[:nn], old_g_names[og][:nn])
 				g.name_len = nn
-				pn := min(len(old_g_paths[og]), len(g.path_buf))
-				copy(g.path_buf[:pn], old_g_paths[og][:pn])
-				g.path_len = pn
+				sidebar_group_set_path(g,old_g_paths[og])
 				app.group_count += 1
 			}
 		}
@@ -1275,8 +1293,8 @@ add_or_select_project_folder :: proc(app: ^App_State, path: string, opt_name: st
 
 	// If this folder already exists as a project, select it immediately!
 	for gi in 0 ..< app.group_count {
-		gp := (app.groups[gi].path_len > 0) ? strings.trim_right(string(app.groups[gi].path_buf[:app.groups[gi].path_len]), "/") : ""
-		if len(gp) > 0 && gp == clean {
+		gp := (app.groups[gi].path_len > 0) ? strings.trim_right(sidebar_group_path(&app.groups[gi]), "/") : ""
+		if len(gp) > 0 && path_same(gp, clean) {
 			app.new_chat_group = gi
 			return gi
 		}
@@ -1301,14 +1319,12 @@ add_or_select_project_folder :: proc(app: ^App_State, path: string, opt_name: st
 	nn := min(len(name), len(g.name_buf))
 	if nn > 0 do copy(g.name_buf[:nn], name[:nn])
 	g.name_len = nn
-	pn := min(len(clean), len(g.path_buf))
-	if pn > 0 do copy(g.path_buf[:pn], clean[:pn])
-	g.path_len = pn
+	sidebar_group_set_path(g,clean)
 	app.group_count += 1
 	app.new_chat_group = idx
 
 	if daemon_client_connected(&app.client) {
-		daemon_client_add_group(&app.client, string(g.name_buf[:g.name_len]), string(g.path_buf[:g.path_len]))
+		daemon_client_add_group(&app.client, string(g.name_buf[:g.name_len]), sidebar_group_path(g))
 	}
 	return idx
 }
@@ -1662,7 +1678,7 @@ create_phone_session :: proc(app: ^App_State, group_idx: int = -2, show := true)
 		sort_ts = diri_now_unix(),
 	}
 	if gidx >= 0 && gidx < app.group_count && app.groups[gidx].path_len > 0 {
-		gp := string(app.groups[gidx].path_buf[:app.groups[gidx].path_len])
+		gp := sidebar_group_path(&app.groups[gidx])
 		gn := min(len(gp), len(a.project_path_buf))
 		copy(a.project_path_buf[:gn], gp[:gn])
 		a.project_path_len = gn
@@ -1774,7 +1790,7 @@ create_note_session :: proc(app: ^App_State, group_idx: int = -2, note_id: strin
 	eff_nid := len(note_id) > 0 ? note_id : fmt.tprintf("note-%d-%d", diri_now_unix(), app.next_note_seq)
 	proj := ""
 	if gidx >= 0 && gidx < app.group_count && app.groups[gidx].path_len > 0 {
-		proj = string(app.groups[gidx].path_buf[:app.groups[gidx].path_len])
+		proj = sidebar_group_path(&app.groups[gidx])
 	}
 
 	slot := -1
@@ -1854,7 +1870,7 @@ note_group_for :: proc(app: ^App_State, path: string) -> int {
 	sp := strings.trim_right(path, "/")
 	if len(sp) == 0 do return -1
 	for gi in 0 ..< app.group_count {
-		if strings.trim_right(string(app.groups[gi].path_buf[:app.groups[gi].path_len]), "/") == sp do return gi
+		if strings.trim_right(sidebar_group_path(&app.groups[gi]), "/") == sp do return gi
 	}
 	return -1
 }
@@ -1898,7 +1914,7 @@ create_browser_session :: proc(app: ^App_State, group_idx: int = -2, initial_url
 		sort_ts = diri_now_unix(),
 	}
 	if gidx >= 0 && gidx < app.group_count && app.groups[gidx].path_len > 0 {
-		gp := string(app.groups[gidx].path_buf[:app.groups[gidx].path_len])
+		gp := sidebar_group_path(&app.groups[gidx])
 		gn := min(len(gp), len(a.project_path_buf))
 		copy(a.project_path_buf[:gn], gp[:gn])
 		a.project_path_len = gn
@@ -2136,7 +2152,7 @@ ensure_terminal_spawned :: proc(app: ^App_State, idx: int) -> ^Term_Session {
 
 	cwd := row_cwd(a)
 	if len(cwd) == 0 && a.group >= 0 && a.group < app.group_count && app.groups[a.group].path_len > 0 {
-		cwd = string(app.groups[a.group].path_buf[:app.groups[a.group].path_len])
+		cwd = sidebar_group_path(&app.groups[a.group])
 	}
 	cwd = d1_rows_cwd(app, a, cwd) // diri1_rows.odin
 	if len(g_open_cwd) > 0 { // open_handler.odin
@@ -2217,7 +2233,7 @@ create_terminal_session :: proc(app: ^App_State, group_idx: int = -2, agent: Tui
 
 	base_cwd := ""
 	if gidx >= 0 && gidx < app.group_count && app.groups[gidx].path_len > 0 {
-		base_cwd = string(app.groups[gidx].path_buf[:app.groups[gidx].path_len])
+		base_cwd = sidebar_group_path(&app.groups[gidx])
 	}
 	want_async_wt := false
 	want_sandbox := false
@@ -2640,7 +2656,7 @@ submit_prompt :: proc(app: ^App_State, prompt_in_raw: string, open_in_split: boo
 		}
 		base_cwd := ""
 		if gidx >= 0 && gidx < app.group_count && app.groups[gidx].path_len > 0 {
-			base_cwd = string(app.groups[gidx].path_buf[:app.groups[gidx].path_len])
+			base_cwd = sidebar_group_path(&app.groups[gidx])
 		}
 		if len(tid) == 0 && len(base_cwd) > 0 {
 			checkout_sync_for_path(&app.checkout, base_cwd)
@@ -2764,6 +2780,7 @@ submit_prompt :: proc(app: ^App_State, prompt_in_raw: string, open_in_split: boo
 // Row `idx` leaves app.agents. The one place that does it, so what is on screen, the splits and their
 // scroll positions move together.
 agent_row_remove :: proc(app: ^App_State, idx: int) {
+	if row_kind(&app.agents[idx]) == .Diff do changes_close(&g_dv)
 	shown := split_active_index(app)
 	save_current_scroll_positions(app)
 	if app.active_agent == idx {
@@ -3037,7 +3054,7 @@ reorder_session_local :: proc(app: ^App_State, src_idx, dst_idx: int, after: boo
 	moved.group = app.agents[dst_idx].group
 	if row_kind(&moved) == .Terminal {
 		if moved.group >= 0 && moved.group < app.group_count && app.groups[moved.group].path_len > 0 {
-			gp := string(app.groups[moved.group].path_buf[:app.groups[moved.group].path_len])
+			gp := sidebar_group_path(&app.groups[moved.group])
 			gn := min(len(gp), len(moved.project_path_buf))
 			copy(moved.project_path_buf[:gn], gp[:gn])
 			moved.project_path_len = gn
@@ -3233,6 +3250,7 @@ remove_project_group :: proc(app: ^App_State, gidx: int) {
 			i += 1
 		}
 	}
+	changes_own(&app.groups[gidx].long_path,"")
 	for j := gidx; j < app.group_count - 1; j += 1 {
 		app.groups[j] = app.groups[j + 1]
 	}
@@ -3395,11 +3413,11 @@ execute_ctx_action :: proc(app: ^App_State, act: Ctx_Action, arg := 0) {
 		if g_ctx_file_diff.valid {
 			diff_view_open_changes_file(
 				app,
-				string(g_ctx_file_diff.cwd_buf[:g_ctx_file_diff.cwd_len]),
-				string(g_ctx_file_diff.path_buf[:g_ctx_file_diff.path_len]),
+				g_ctx_file_diff.full_cwd,
+				g_ctx_file_diff.full_path,
 				g_ctx_file_diff.scope,
 			)
-			g_ctx_file_diff = {}
+			ctx_file_diff_clear()
 		}
 	case .Stop_Run:
 		if app.ctx_menu.target_kind == .Agent {
@@ -5563,7 +5581,7 @@ app_frame :: proc "c" (
 				}
 			} else if layer_at(&g_app, ev.x, ev.y) == .Sheet && !is_home {
 				// A file's name or picture in the chat: what can be done with the file (file_open.odin).
-				g_ctx_file_diff = {}
+				ctx_file_diff_clear()
 				g_ctx_file = {}
 				if t := zoom_thumb_at(cev.x, cev.y); t != nil do ctx_file_set(zoom_thumb_path(t), "")
 				if !active_no_composer && !g_ctx_file.valid {
@@ -5574,8 +5592,8 @@ app_frame :: proc "c" (
 						ctx_file_set(lk.url, link_cwd)
 						if mp, sc, ok := diff_session_find_file(link_cwd, active_tid, lk.url); ok {
 							g_ctx_file_diff.valid = true
-							ws_set(g_ctx_file_diff.cwd_buf[:], &g_ctx_file_diff.cwd_len, link_cwd)
-							ws_set(g_ctx_file_diff.path_buf[:], &g_ctx_file_diff.path_len, mp)
+							changes_own(&g_ctx_file_diff.full_cwd,link_cwd)
+							changes_own(&g_ctx_file_diff.full_path,mp)
 							g_ctx_file_diff.scope = sc
 						}
 						break
@@ -9701,21 +9719,19 @@ active_session_cwd :: proc(app: ^App_State) -> string {
 		if len(st.cwd) > 0 do return st.cwd
 	}
 	if a.group >= 0 && a.group < app.group_count && app.groups[a.group].path_len > 0 {
-		return string(app.groups[a.group].path_buf[:app.groups[a.group].path_len])
+		return sidebar_group_path(&app.groups[a.group])
 	}
 	return ""
 }
 
-g_bg_ws_cwd_buf:   [256]u8
-g_bg_ws_cwd_len:   int
+g_bg_ws_cwd, g_bg_ws_full_key, g_ws_shown_full_key: string
+g_bg_ws_project: bool
 g_bg_ws_pr_buf:    [256]u8 // the thread's newest PR link, if any
 g_bg_ws_pr_len:    int
 g_bg_ws_tid_buf:   [64]u8  // thread whose changes are counted
 g_bg_ws_tid_len:   int
 g_ws_inspect_key:  [640]u8 // cwd + PR + thread the shown values belong to
 g_ws_inspect_key_len: int
-g_bg_ws_key:       [640]u8 // cwd + PR + thread of the run in flight
-g_bg_ws_key_len:   int
 
 // Per-thread results, so switching back to a conversation shows its details instantly.
 WS_CACHE_CAP :: 16
@@ -9735,6 +9751,7 @@ ws_cache_find :: proc(key: string) -> ^WS_Cache_Entry {
 }
 
 ws_cache_put :: proc(key: string, st: ^Workspace_Inspect_State) {
+	if len(key) > len(g_ws_cache[0].key_buf) do return
 	e := ws_cache_find(key)
 	if e == nil {
 		e = &g_ws_cache[g_ws_cache_next]
@@ -9789,9 +9806,21 @@ g_bg_ws_in_flight: bool
 bg_ws_inspect_work :: proc "c" (_: rawptr) {
 	context = runtime.default_context()
 	defer free_all(context.temp_allocator)
-	cwd := (g_bg_ws_cwd_len > 0) ? string(g_bg_ws_cwd_buf[:g_bg_ws_cwd_len]) : ""
+	cwd := g_bg_ws_cwd
 	tmp: Workspace_Inspect_State
-	workspace_inspect_session_bg(cwd, string(g_bg_ws_pr_buf[:g_bg_ws_pr_len]), string(g_bg_ws_tid_buf[:g_bg_ws_tid_len]), &tmp)
+	if g_bg_ws_project {
+		hint := changes_discover(cwd, true)
+		tmp.changes = hint.kind
+		changes_release(hint)
+	}
+	kind := tmp.changes
+	if kind == .Parent || kind == .Empty {
+		// The parent has no branch, PR or diff of its own.
+		workspace_inspect_cwd_bg(cwd, &tmp, skip_git = true)
+	} else {
+		workspace_inspect_session_bg(cwd, string(g_bg_ws_pr_buf[:g_bg_ws_pr_len]), string(g_bg_ws_tid_buf[:g_bg_ws_tid_len]), &tmp)
+	}
+	tmp.changes = kind
 	g_bg_ws_result = tmp
 }
 
@@ -9801,12 +9830,14 @@ bg_ws_inspect_done :: proc "c" (_: rawptr) {
 	g_bg_ws_in_flight = false
 	g_bg_ws_result.scanned_at_sec = g_app.elapsed_sec
 	g_bg_ws_result.loading = false
-	key := string(g_bg_ws_key[:g_bg_ws_key_len])
+	key := g_bg_ws_full_key
+	defer changes_own(&g_bg_ws_full_key,"")
+	changes_own(&g_bg_ws_cwd,"")
 	ws_cache_put(key, &g_bg_ws_result)
 	// The user may have moved to another thread while this ran: only show it if it is still theirs.
-	if key == string(g_ws_inspect_key[:g_ws_inspect_key_len]) {
+	if key == ws_shown_key() {
 		prev := g_app.ws_inspect
-		changed := prev.is_git_repo != g_bg_ws_result.is_git_repo ||
+		changed := prev.changes != g_bg_ws_result.changes || prev.is_git_repo != g_bg_ws_result.is_git_repo ||
 			prev.additions != g_bg_ws_result.additions ||
 			prev.deletions != g_bg_ws_result.deletions ||
 			prev.changed_files != g_bg_ws_result.changed_files ||
@@ -9817,6 +9848,7 @@ bg_ws_inspect_done :: proc "c" (_: rawptr) {
 			prev.pr_checks_pend != g_bg_ws_result.pr_checks_pend ||
 			string(prev.branch_buf[:prev.branch_len]) != string(g_bg_ws_result.branch_buf[:g_bg_ws_result.branch_len]) ||
 			behavior_is_open(&g_app.beh, ID_WORKSPACE_POPOVER)
+		if g_bg_ws_result.is_git_repo && !prev.is_git_repo do g_dv.pf_agent_len = 0
 		g_app.ws_inspect = g_bg_ws_result
 		if behavior_is_open(&g_app.beh, ID_WORKSPACE_POPOVER) && g_app.ws_inspect.has_pr {
 			pr_artifacts_request_on_open(&g_app.ws_inspect)
@@ -9837,10 +9869,16 @@ ws_inspect_key :: proc(cwd, thread_pr: string) -> string {
 }
 
 // Puts this thread's values on screen: its last scan, or blanks until one lands. Returns its key.
+ws_shown_key :: proc() -> string {
+	if g_ws_shown_full_key != "" do return g_ws_shown_full_key
+	return string(g_ws_inspect_key[:g_ws_inspect_key_len])
+}
+
 ws_inspect_show :: proc(cwd, thread_pr: string) -> (key: string, switched: bool) {
 	key = ws_inspect_key(cwd, thread_pr)
-	if key == string(g_ws_inspect_key[:g_ws_inspect_key_len]) do return key, false
-	ws_set(g_ws_inspect_key[:], &g_ws_inspect_key_len, key)
+	if key == ws_shown_key() do return key, false
+	changes_own(&g_ws_shown_full_key,len(key) > len(g_ws_inspect_key) ? key : "")
+	ws_set(g_ws_inspect_key[:], &g_ws_inspect_key_len, g_ws_shown_full_key == "" ? key : "")
 	if c := ws_cache_find(key); c != nil {
 		g_app.ws_inspect = c.state // seen before: show it at once
 		return key, true
@@ -9861,15 +9899,16 @@ trigger_bg_ws_inspect :: proc(cwd: string, thread_pr: string = "", force: bool =
 	scanned := g_app.ws_inspect.scanned_at_sec // 0: never
 	if !force && scanned > 0 && (g_app.elapsed_sec - scanned) < (switched ? 30.0 : 15.0) do return
 	g_app.ws_inspect.loading = true
-	ws_inspect_start(key)
+	ws_inspect_start(key, g_app.active_agent)
 }
 
 // Scans in the background what `key` (ws_inspect_key) names. One at a time: not while g_bg_ws_in_flight.
-ws_inspect_start :: proc(key: string) {
+ws_inspect_start :: proc(key: string, ai: int) {
 	cwd, _, rest := strings.partition(key, "\x00")
 	pr, _, tid := strings.partition(rest, "\x00")
-	ws_set(g_bg_ws_key[:], &g_bg_ws_key_len, key)
-	ws_set(g_bg_ws_cwd_buf[:], &g_bg_ws_cwd_len, cwd)
+	changes_own(&g_bg_ws_full_key,key)
+	changes_own(&g_bg_ws_cwd,cwd)
+	g_bg_ws_project = changes_source(&g_app,ai,cwd)
 	ws_set(g_bg_ws_pr_buf[:], &g_bg_ws_pr_len, pr)
 	ws_set(g_bg_ws_tid_buf[:], &g_bg_ws_tid_len, tid)
 	g_bg_ws_in_flight = true
@@ -10237,6 +10276,7 @@ main :: proc() {
 	defer destroy_all_browsers(&g_app)
 	defer destroy_all_phones(&g_app)
 	defer destroy_all_notes(&g_app)
+	defer changes_close(&g_dv)
 	defer plugin_page_destroy_all()
 	{
 		vbuf: [32]u8

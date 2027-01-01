@@ -589,7 +589,7 @@ rc_facts_for_agent :: proc(app: ^App_State, idx: int, section: Sbg_Section, cwd_
 		f.kind = .Note
 	case .Diff:
 		f.kind = .Diff
-		if g_dv.mode == .Files do f.url = g_fv.doc != nil ? g_fv.doc.rel : tr(app.locale, .Launch_Files) // the folder too
+		if g_dv.mode == .Files do f.url = g_fv.doc != nil ? fv_rel(g_fv.doc) : tr(app.locale, .Launch_Files) // the folder too
 	case .Plugin:
 		f.kind = .Plugin
 	}

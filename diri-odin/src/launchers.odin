@@ -327,7 +327,7 @@ compute_launchpad_geom :: proc(
 	grp_path := ""
 	if app.new_chat_group >= 0 && app.new_chat_group < app.group_count {
 		if app.groups[app.new_chat_group].path_len > 0 {
-			grp_path = string(app.groups[app.new_chat_group].path_buf[:app.groups[app.new_chat_group].path_len])
+			grp_path = sidebar_group_path(&app.groups[app.new_chat_group])
 		}
 	}
 	checkout_sync_for_path(&app.checkout, grp_path)
@@ -476,7 +476,7 @@ build_project_target_entries :: proc(app: ^App_State, out: ^[MAX_PROJECT_TARGETS
 	n += 1
 	for gi in 0 ..< app.group_count {
 		if n >= len(out) - 1 do break
-		p := (app.groups[gi].path_len > 0) ? string(app.groups[gi].path_buf[:app.groups[gi].path_len]) : ""
+		p := (app.groups[gi].path_len > 0) ? sidebar_group_path(&app.groups[gi]) : ""
 		out[n] = Project_Target_Entry{
 			kind      = .Existing_Group,
 			group_idx = gi,
@@ -496,7 +496,7 @@ build_project_target_entries :: proc(app: ^App_State, out: ^[MAX_PROJECT_TARGETS
 			if len(dpath) == 0 || len(dname) == 0 do continue
 			dup := false
 			for gi in 0 ..< app.group_count {
-				gp := (app.groups[gi].path_len > 0) ? string(app.groups[gi].path_buf[:app.groups[gi].path_len]) : ""
+				gp := (app.groups[gi].path_len > 0) ? sidebar_group_path(&app.groups[gi]) : ""
 				if (len(gp) > 0 && gp == dpath) || group_label(&app.groups[gi], app.locale) == dname {
 					dup = true
 					break

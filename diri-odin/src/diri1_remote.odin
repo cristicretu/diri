@@ -140,7 +140,7 @@ d1_remote_project :: proc(app: ^App_State, name: string) -> string {
 		if at >= 0 do return ""
 		at = g
 	}
-	return at < 0 ? "" : strings.trim_right(string(app.groups[at].path_buf[:app.groups[at].path_len]), "/")
+	return at < 0 ? "" : strings.trim_right(sidebar_group_path(&app.groups[at]), "/")
 }
 
 // The host, added if needed without connecting to it.

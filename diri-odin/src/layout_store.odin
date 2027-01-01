@@ -64,6 +64,8 @@ layout_signature :: proc(app: ^App_State) -> u64 {
 	fnv_mix(&h, u64(app.new_chat_group + 2))
 	fnv_mix(&h, app.sidebar_open ? 1 : 0)
 	fnv_mix(&h, g_dv.list_hidden ? 1 : 0)
+	fnv_mix(&h,u64(g_dv.mode))
+	if m := g_dv.multi; m != nil do fnv_mix(&h,m.layout_rev)
 	fnv_mix(&h, u64(app.home_drafts.rev))
 	fnv_mix(&h, u64(app.checkout.choices_rev))
 	fnv_mix(&h, sbg_tree_saved_sig(app)) // sidebar_tree.odin: collapsed parent rows
@@ -107,7 +109,7 @@ layout_store_tick :: proc(app: ^App_State) -> (keep_alive: bool) {
 
 group_path :: proc(app: ^App_State, g: int) -> string {
 	if g < 0 || g >= app.group_count || app.groups[g].path_len <= 0 do return ""
-	return string(app.groups[g].path_buf[:app.groups[g].path_len])
+	return sidebar_group_path(&app.groups[g])
 }
 
 @(private = "file")
@@ -115,7 +117,7 @@ layout_group_by_path :: proc(app: ^App_State, path: string) -> int {
 	want := strings.trim_right(path, "/")
 	if len(want) == 0 do return -1
 	for gi in 0 ..< app.group_count {
-		if strings.trim_right(group_path(app, gi), "/") == want do return gi
+		if path_same(strings.trim_right(group_path(app, gi), "/"), want) do return gi
 	}
 	return -1
 }
@@ -185,9 +187,27 @@ layout_write_agent :: proc(app: ^App_State, sb: ^strings.Builder, ai: int) {
 		write_kv(sb, "cwd", diff_view_cwd())
 		write_kv(sb, "src", diff_view_tid())
 		fmt.sbprintf(sb, `,"scope":%d`, int(g_dv.scope))
+		if m := g_dv.multi; m != nil {
+			if m.wanted != "" do write_kv(sb,"changes_file",m.wanted)
+			strings.write_string(sb,`,"changes_folds":[`)
+			count := 0
+			for path in m.pending_folds {
+				if count > 0 do strings.write_byte(sb,',')
+				json_write_str(sb,path)
+				count += 1
+			}
+			for n in g_dv.ctree.nodes {
+				if count >= 64 do break
+				if n.entry >= 0 || n.path == "" || !g_dv.ccollapsed[dv_key(&g_dv,n.path)] do continue
+				if count > 0 do strings.write_byte(sb,',')
+				json_write_str(sb,n.path)
+				count += 1
+			}
+			strings.write_byte(sb,']')
+		}
 		if g_dv.mode == .Files {
 			strings.write_string(sb, `,"mode":"files"`)
-			if g_fv.doc != nil do write_kv(sb, "file", g_fv.doc.rel)
+			if g_fv.doc != nil do write_kv(sb, "file", fv_rel(g_fv.doc))
 		}
 	case .Plugin:
 		strings.write_string(sb, `{"k":"plugin"`)
@@ -435,7 +455,6 @@ make_terminal :: proc(app: ^App_State, o: json.Object) -> string {
 	return strings.clone(agent_id(a), context.temp_allocator)
 }
 
-@(private = "file")
 make_diff :: proc(app: ^App_State, o: json.Object) -> string {
 	if diff_agent_idx(app) >= 0 do return DIFF_AGENT_ID
 	cwd := json_obj_str(o, "cwd", "")
@@ -445,11 +464,33 @@ make_diff :: proc(app: ^App_State, o: json.Object) -> string {
 	scope := json_obj_int(o, "scope", int(Diff_Scope.Uncommitted))
 	if scope < 0 || scope > int(max(Diff_Scope)) do scope = int(Diff_Scope.Uncommitted)
 	gidx := si >= 0 ? app.agents[si].group : layout_group_by_path(app, cwd) // no chat: opened on a project
-	diff_view_retarget(cwd, src, Diff_Scope(scope))
-	if diff_agent_alloc(app, gidx) < 0 do return ""
+	_, saved := o["changes_folds"]
+	if (saved || json_obj_str(o,"changes_file","") != "") && !changes_target_valid(app, src, cwd, gidx) do return ""
+	if src == "" && gidx < 0 do return ""
+	if si >= 0 {
+		if remote_agent_is(&app.agents[si]) || app.agents[si].cloud_session do return ""
+		if st := app_store_thread_for_agent(app,si); st != nil && st.host != "" do return ""
+	}
+	changes_route(app, cwd, src, Diff_Scope(scope), project = gidx)
+	if m := g_dv.multi; m != nil {
+		path := json_obj_str(o,"changes_file","")
+		if changes_relative(path) && strings.contains(path,"/") do changes_own(&m.wanted,path)
+		if arr,ok := o["changes_folds"].(json.Array); ok {
+			h := runtime.heap_allocator()
+			m.pending_folds = make([dynamic]string,h)
+			for item in arr {
+				fold,valid := item.(json.String)
+				if valid && changes_relative(fold) do append(&m.pending_folds,strings.clone(fold,h))
+				if len(m.pending_folds) == 64 do break
+			}
+		}
+	}
+	if diff_agent_alloc(app, gidx) < 0 { changes_close(&g_dv); return "" }
 	if json_obj_str(o, "mode", "") == "files" {
 		diff_view_set_mode(app, .Files)
 		if f := json_obj_str(o, "file", ""); len(f) > 0 do fv_open(strings.clone(f, context.temp_allocator))
+	} else if g_dv.multi != nil {
+		diff_view_set_mode(app, .Changes)
 	}
 	return DIFF_AGENT_ID
 }
