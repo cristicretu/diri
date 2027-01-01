@@ -746,7 +746,7 @@ bg_compact_maybe_start :: proc(d: ^Daemon, tidx: int, finishing: ^Daemon_Job = n
 	}
 	if d == nil || tidx < 0 || tidx >= len(d.state.threads) do return false
 	th := &d.state.threads[tidx]
-	if len(th.host) > 0 || len(th.claude_sid) == 0 || len(th.fork_from_sid) > 0 || len(th.claude_resume_at) > 0 do return false
+	if len(th.host) > 0 || len(th.claude_sid) == 0 || len(th.fork_from_sid) > 0 || len(th.claude_drop_turn) > 0 do return false
 	if th.running || th.background || th.closed_bg || th.archived do return false
 	if len(th.queued) > 0 || th.limit.resume_at > 0 || th.auto.at > 0 || pending_ask_active(&th.pending_ask) do return false
 	if p, ok := th.last_provider.?; ok && p != .Claude do return false

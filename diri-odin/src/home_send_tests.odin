@@ -201,13 +201,17 @@ home_send_test_run :: proc(t: ^testing.T) {
 
 	// Only what is sent from the home counts towards a surprise, or can be one (surprise.odin).
 	{
-		still, fixed, held, sur := g_marks_still, g_marks_still_fixed, g_xm, g_sur
+		still, fixed := g_marks_still, g_marks_still_fixed
+		held := g_xm // a line each: together they take minutes to compile (swap_big.odin)
+		sur := g_sur
 		g_marks_still, g_marks_still_fixed = false, true
 		g_xm = {held = true} // not the snow week
 		g_sur = {seed = 1, rolled = true, wait = 5}
 		defer {
 			sur_end()
-			g_marks_still, g_marks_still_fixed, g_xm, g_sur = still, fixed, held, sur
+			g_marks_still, g_marks_still_fixed = still, fixed
+			g_xm = held
+			g_sur = sur
 		}
 		for home, i in ([]bool{false, true, false}) {
 			if home do start_new_chat_home(&g_app)

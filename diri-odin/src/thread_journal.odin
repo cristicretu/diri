@@ -568,7 +568,7 @@ journal_jid_ok :: proc(jid: string) -> bool {
 journal_daemon_sids :: proc(d: ^Daemon, th: ^Store_Thread, tt: ^Journal_Turn) {
 	cur := [4]string{th.claude_sid, th.codex_sid, th.gemini_sid, th.grok_sid}
 	// A bare sid recovered without its pinned resume point would revive a retracted prompt.
-	if len(th.claude_resume_at) > 0 do cur[0] = ""
+	if len(th.claude_drop_turn) > 0 do cur[0] = ""
 	names := [4]string{"claude", "codex", "gemini", "grok"}
 	for i in 0 ..< 4 {
 		if len(cur[i]) == 0 || cur[i] == tt.sids[i] do continue

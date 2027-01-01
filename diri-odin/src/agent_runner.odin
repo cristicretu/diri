@@ -365,7 +365,7 @@ thread_set_provider_sid :: proc(t: ^Store_Thread, provider: Agent_Provider, sid:
 		claude_resume_clear(t)
 		delete(t.claude_sid)
 		t.claude_sid = strings.clone(sid)
-		// Block ids belong to the session they were said in (claude_undo_anchor).
+		// Block ids belong to the session they were said in (claude_undo_point).
 		for &m in t.messages do if len(m.claude_uuid) > 0 {
 			delete(m.claude_uuid)
 			m.claude_uuid = ""
