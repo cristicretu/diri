@@ -17,6 +17,7 @@ package diri
 
 import "core:fmt"
 import "core:strings"
+import "core:time"
 
 // ── Daemon ───────────────────────────────────────────────────────────────────
 
@@ -75,7 +76,7 @@ daemon_enqueue_message :: proc(
 	return qm.id
 }
 
-daemon_remove_queued_at :: proc(d: ^Daemon, tidx: int, qidx: int) -> bool {
+daemon_remove_queued_at :: proc(d: ^Daemon, tidx: int, qidx: int, defer_sync := false) -> bool {
 	if tidx < 0 || tidx >= len(d.state.threads) do return false
 	th := &d.state.threads[tidx]
 	if qidx < 0 || qidx >= len(th.queued) do return false
@@ -83,8 +84,10 @@ daemon_remove_queued_at :: proc(d: ^Daemon, tidx: int, qidx: int) -> bool {
 	queued_message_destroy(&th.queued[qidx])
 	ordered_remove(&th.queued, qidx)
 	th.updated_at = diri_now_unix()
-	daemon_save_state(d)
-	daemon_broadcast_state(d)
+	if !defer_sync {
+		daemon_save_state(d)
+		daemon_broadcast_state(d)
+	}
 	return true
 }
 
@@ -192,9 +195,13 @@ daemon_pop_and_launch_queued :: proc(d: ^Daemon, tidx: int, qidx: int, is_steer:
 			)
 		}
 	}
+	can_undo := !q.is_tag_prompt && len(q.by) == 0 && !q.event_reply.armed && undo_send_open(d, th)
+	sent_at := time.tick_now()
 	// `before`: the process may close its input at this very moment, and the message keeps its place.
 	q_reply: ^Event_Turn_Reply = q.event_reply.armed ? &q.event_reply : nil
 	ch_choice := daemon_submit(d, tidx, spec, prompt_tmp, cwd_tmp, atts_tmp, is_steer, by = strings.clone(q.by, context.temp_allocator), cli_prompt = cli_prompt, before = before, is_tag_prompt = q.is_tag_prompt, event_reply = q_reply)
+	// It waited only a moment: the person's ⌘Z may still be on its way (undo_send.odin).
+	if can_undo && ch_choice != .Queue do undo_send_started(&d.state.threads[tidx], q.jid, false, sent_at)
 	if next_synced >= 0 && ch_choice != .Queue {
 		if ci := store_find_thread(&d.state, th.id); ci >= 0 {
 			group_apply_child_sync(&d.state.threads[ci], next_synced, next_pending[:])

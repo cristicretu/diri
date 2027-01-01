@@ -324,7 +324,7 @@ field_history_sync :: proc(h: ^Field_History, now: f64) {
 		return
 	}
 	// field_clear (prompt sent, conversation switched) leaves the caret inactive: a fresh start,
-	// so ⌘Z on an empty composer still reopens the last closed tab.
+	// so the empty composer's ⌘Z can take back a send or reopen the last closed tab.
 	if f.len == 0 && !f.cursor_active {
 		history_clear_stacks(h)
 		clear(&h.seen_buf)

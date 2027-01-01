@@ -84,9 +84,7 @@ Events_View_State :: struct {
 }
 
 events_view_init :: proc(ev: ^Events_View_State) {
-	ev^ = Events_View_State{
-		sub_tab = 0,
-	}
+	// app_init starts with zeroed storage. Leave the four 64 KiB text buffers untouched until use.
 	ev.approval_hit.approval_idx = -1
 	ev.flow.focus = -1
 }

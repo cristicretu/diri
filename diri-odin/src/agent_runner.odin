@@ -25,6 +25,8 @@ Stream_Tool_Result :: struct {
 }
 
 Stream_Event :: struct {
+	claude_uuid:        string,
+	tool_acts:          bool, // Claude: it calls a tool that may leave something behind (claude_tool_acts)
 	session_id:         string,
 	text_delta:         string,
 	fallback_full_text: string,
@@ -360,8 +362,14 @@ thread_set_provider_sid :: proc(t: ^Store_Thread, provider: Agent_Provider, sid:
 	switch provider {
 	case .Claude:
 		if t.claude_sid == sid do return
+		claude_resume_clear(t)
 		delete(t.claude_sid)
 		t.claude_sid = strings.clone(sid)
+		// Block ids belong to the session they were said in (claude_undo_anchor).
+		for &m in t.messages do if len(m.claude_uuid) > 0 {
+			delete(m.claude_uuid)
+			m.claude_uuid = ""
+		}
 	case .Codex:
 		if t.codex_sid == sid do return
 		delete(t.codex_sid)
@@ -494,6 +502,10 @@ build_provider_argv :: proc(
 			append(&argv, cstring("--resume"))
 			append(&argv, strings.clone_to_cstring(sid, allocator))
 			if fork do append(&argv, cstring("--fork-session"))
+			if !fork && len(cl.resume_at) > 0 {
+				append(&argv, cstring("--resume-session-at"), strings.clone_to_cstring(cl.resume_at, allocator))
+				append(&argv, cstring("--resume-drops-turn"), strings.clone_to_cstring(cl.drop_turn, allocator))
+			}
 			if cl.account_switch do append(&argv, cstring("--allow-account-switch"))
 		}
 		if cl.subagent_text do append(&argv, cstring("--forward-subagent-text"))
@@ -691,6 +703,7 @@ parse_provider_stream_line :: proc(
 				}
 			}
 		case "assistant":
+			ev.claude_uuid = strings.clone(json_obj_str(obj, "uuid", ""), allocator)
 			if mv, has_m := obj["message"]; has_m {
 				if mobj, is_mo := mv.(json.Object); is_mo {
 					if cv, has_c := mobj["content"]; has_c {
@@ -717,6 +730,7 @@ parse_provider_stream_line :: proc(
 												has_in = true
 											}
 										}
+										if claude_tool_acts(tname) do ev.tool_acts = true
 										lbl := format_claude_tool_step(tname, in_obj, has_in, allocator)
 										lbl = subagent_launch_label(tname, tid, in_obj, has_in, lbl, allocator)
 										if len(lbl) > 0 {
