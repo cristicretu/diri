@@ -316,6 +316,7 @@ zoom_show :: proc(path: string, key: u64, is_video: bool) {
 	g_zoom.t.target = 1
 	g_zoom.vid_scrubbing = false
 	if is_video {
+		audio_pause() // audio_player.odin
 		if !g_zoom.vid_opened {
 			cp := strings.clone_to_cstring(path, context.temp_allocator)
 			g_zoom.vid_opened = diri_os_video_open(cp)

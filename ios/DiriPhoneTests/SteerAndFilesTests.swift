@@ -57,6 +57,11 @@ final class SteerAndFilesTests: XCTestCase {
     func testFilePreviewKindClassification() {
         XCTAssertEqual(FilePreviewKind.classify(path: "out/demo.mp4"), .video)
         XCTAssertEqual(FilePreviewKind.classify(path: "clip.MOV"), .video)
+        XCTAssertEqual(FilePreviewKind.classify(path: "out/mix.wav"), .audio)
+        for name in ["a.ogg", "a.oga", "a.OPUS"] {
+            XCTAssertEqual(FilePreviewKind.classify(path: name, playsOgg: true), .audio)
+            XCTAssertEqual(FilePreviewKind.classify(path: name, playsOgg: false), .other)
+        }
         XCTAssertEqual(FilePreviewKind.classify(path: "dist/index.html"), .html)
         XCTAssertEqual(FilePreviewKind.classify(path: "report.HTM"), .html)
         XCTAssertEqual(FilePreviewKind.classify(path: "shots/shot.png"), .image)

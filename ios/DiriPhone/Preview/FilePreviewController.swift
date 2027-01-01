@@ -18,12 +18,17 @@ enum FilePreviewKind: Equatable, Sendable {
     case code(language: String?)
     case other
 
-    static func classify(path: String, mime: String? = nil, hintKind: String? = nil) -> FilePreviewKind {
+    /// Ogg files play on newer systems only. On the others they open as any file does, to share.
+    static let systemPlaysOgg = AVURLAsset.audiovisualTypes().contains(AVFileType("org.xiph.ogg-audio"))
+    static let oggExtensions: Set<String> = ["ogg", "oga", "opus"]
+
+    static func classify(path: String, mime: String? = nil, hintKind: String? = nil, playsOgg: Bool = systemPlaysOgg) -> FilePreviewKind {
         let clean = path.split(separator: "?").first.map(String.init) ?? path
         let ext = (clean as NSString).pathExtension.lowercased()
+        if oggExtensions.contains(ext) { return playsOgg ? .audio : .other }
         switch ext {
         case "mp4", "mov", "m4v", "webm", "mkv": return .video
-        case "mp3", "m4a", "wav", "aac", "ogg", "flac": return .audio
+        case "mp3", "m4a", "wav", "aac", "flac", "aif", "aiff", "caf": return .audio
         case "html", "htm": return .html
         case "svg": return .svg
         case "png", "jpg", "jpeg", "gif", "webp", "heic", "bmp", "avif", "ico": return .image

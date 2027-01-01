@@ -221,3 +221,29 @@ test_step_media_from_result_to_phone :: proc(t: ^testing.T) {
 	strings.write_byte(&media, ']')
 	testing.expect(t, strings.contains(page, strings.to_string(media)), page)
 }
+
+@(test)
+test_step_media_audio :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	// What Gemini's tool says in place of a file it can't print; anything more is the step's own words.
+	testing.expect(t, step_media_is_note("Showing 0–20500 ms of 20500 ms.\nShowing binary file of type audio/wav (EndTime=20500)"))
+	testing.expect(t, step_media_is_note("Showing binary file of type image/png.\n"))
+	testing.expect(t, !step_media_is_note("Showing binary file of type image/png.\nIt is a cat."))
+	testing.expect(t, !step_media_is_note("Showing lines 1 to 20"))
+	testing.expect(t, !step_media_is_note(""))
+
+	names := make([dynamic]string, context.temp_allocator)
+	step_media_names("wrote out/mix.wav and 'my take.mp3', see notes.txt", &names)
+	testing.expect_value(t, len(names), 3) // and "take.mp3", should the quotes be something else
+	if len(names) == 3 {
+		testing.expect_value(t, names[0], "out/mix.wav")
+		testing.expect_value(t, names[1], "my take.mp3")
+	}
+
+	// A chat from before audio was kept still names the file.
+	old := Tool_Detail{kind = .Read, status = .Done, file_path = "/x/vocals.wav"}
+	shown := step_media_shown(old)
+	testing.expect(t, len(shown) == 1 && shown[0] == "/x/vocals.wav")
+	old.file_path = "/x/notes.txt"
+	testing.expect_value(t, len(step_media_shown(old)), 0)
+}

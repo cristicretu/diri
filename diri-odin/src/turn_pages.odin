@@ -80,7 +80,7 @@ Tp_Page :: struct {
 	path:      string,
 	tail:      string,
 	ask:       bool, // a question put to the person, and what they answered
-	media:     []string, // its pictures and videos, at its right edge (step_media.odin)
+	media:     []string, // its pictures and videos, at its right edge, and its audio, under its words (step_media.odin)
 }
 
 @(private = "file")
@@ -773,16 +773,40 @@ tp_is_said :: proc(p: ^Tp_Page) -> bool {return p.kind == .Narration && p.key !=
 
 // Those that are still there.
 @(private = "file")
-tp_media :: proc(p: ^Tp_Page) -> []string {
+tp_kept :: proc(p: ^Tp_Page) -> []string {
 	out := make([dynamic]string, 0, len(p.media), context.temp_allocator)
 	for m in p.media do if _, there := media_path(m); there do append(&out, m)
 	return out[:]
 }
 
 @(private = "file")
+tp_media :: proc(p: ^Tp_Page) -> []string {
+	out := make([dynamic]string, 0, len(p.media), context.temp_allocator)
+	for m in p.media do if _, there := media_path(m); there && !audio_is(m) do append(&out, m)
+	return out[:]
+}
+
+@(private = "file")
 tp_shows_media :: proc(p: ^Tp_Page) -> bool {
-	for m in p.media do if _, there := media_path(m); there do return true
+	for m in p.media do if _, there := media_path(m); there && !audio_is(m) do return true
 	return false
+}
+
+// Its audio, the same way, and whether each needs its name: the step's words say only the one it read.
+@(private = "file")
+tp_audio :: proc(p: ^Tp_Page) -> (out: []string, named: bool) {
+	list := make([dynamic]string, 0, len(p.media), context.temp_allocator)
+	for m in p.media do if _, there := media_path(m); there && audio_is(m) do append(&list, m)
+	return list[:], len(list) > 1 || p.kind != .Read
+}
+
+// What its audio takes at the bottom of a page, with the gap over it. `w`: the width of its text.
+@(private = "file")
+tp_audio_h :: proc(p: ^Tp_Page, w: f32, full, under: bool) -> f32 {
+	if len(p.media) == 0 do return 0
+	list, named := tp_audio(p)
+	if len(list) == 0 do return 0
+	return audio_rows_h(len(list), w, named, full) + (under ? AUD_GAP : 0)
 }
 
 // Their place on a page `w` wide and `h` high.
@@ -807,13 +831,18 @@ tp_media_lines :: proc(p: ^Tp_Page, out: ^[dynamic]Tp_Line, a: runtime.Allocator
 			gone += 1
 			continue
 		}
+		if audio_is(m) do continue
 		w, h, known := step_media_size(m)
 		if sizes && known do append(out, Tp_Line{text = fmt.aprintf("%d × %d", int(w), int(h), allocator = a)})
 	}
 	if gone == 0 do return
 	loc := g_app.locale
 	vid := attachment_is_video(p.media[0])
+	audio := false
+	for m in p.media do audio ||= audio_is(m)
 	switch {
+	case gone > 1 && audio: append(out, Tp_Line{text = fmt.aprintf(tp_say(loc, "%d files aren’t there any more", "%d archivos ya no están", "%d 个文件已不存在", "%d 個のファイルはもうありません", "파일 %d개가 더 이상 없습니다"), gone, allocator = a), mark = 'g'})
+	case audio:    append(out, Tp_Line{text = tp_say(loc, "The audio isn’t there any more", "El audio ya no está", "音频已不存在", "音声はもうありません", "오디오가 더 이상 없습니다"), mark = 'g'})
 	case gone > 1: append(out, Tp_Line{text = fmt.aprintf(tp_say(loc, "%d pictures aren’t there any more", "%d imágenes ya no están", "%d 张图片已不存在", "%d 枚の画像はもうありません", "사진 %d장이 더 이상 없습니다"), gone, allocator = a), mark = 'g'})
 	case vid:      append(out, Tp_Line{text = tp_say(loc, "The video isn’t there any more", "El vídeo ya no está", "视频已不存在", "動画はもうありません", "동영상이 더 이상 없습니다"), mark = 'g'})
 	case:          append(out, Tp_Line{text = tp_say(loc, "The picture isn’t there any more", "La imagen ya no está", "图片已不存在", "画像はもうありません", "사진이 더 이상 없습니다"), mark = 'g'})
@@ -825,7 +854,9 @@ tp_media_lines :: proc(p: ^Tp_Page, out: ^[dynamic]Tp_Line, a: runtime.Allocator
 tp_media_sig :: proc(p: ^Tp_Page) -> (sig: u64) {
 	for m in p.media {
 		_, there := media_path(m)
-		w, h, known := step_media_size(m)
+		w, h: f32
+		known := false
+		if !audio_is(m) do w, h, known = step_media_size(m)
 		sig = (sig ~ (there ? 1 : 2) ~ (known ? u64(w) << 24 ~ u64(h) << 4 : 0)) * 0x100000001b3 + 1
 	}
 	return
@@ -853,10 +884,11 @@ tp_fit_h :: proc(live: ^Store_Thread, p: ^Tp_Page, w: f32, vp_h: f32 = 0) -> f32
 		ch += f32(max(1, rows)) * TP_LINE_H // there from the start, for the first second
 	}
 	if tp_is_said(p) do return ch + 2 * TP_TEXT_Y
-	around := tp_footed(p) ? TP_BODY_Y : TP_BARE_Y
-	if ch <= 0 && !tp_shows_media(p) do return TP_FOOT_H
+	audio := tp_audio_h(p, w, full, ch > 0)
+	around := (tp_footed(p) ? TP_BODY_Y : TP_BARE_Y) + audio
+	if ch <= 0 && audio <= 0 && !tp_shows_media(p) do return TP_FOOT_H
 	room := g.wide ? vp_h - TP_TOP - f32(g.rows) * TP_FOOT_H - TP_WIDE_PAD : vp_h - 160 // the rows stay in view under it
-	most := full ? max(TP_PAGE_H, min(TP_FULL_H, room)) : TP_PAGE_H - TP_BODY_Y + around
+	most := full ? max(TP_PAGE_H, min(TP_FULL_H, room)) + audio : TP_PAGE_H - TP_BODY_Y + around
 	if tp_shows_media(p) do return clamp(ch + around, TP_PAGE_H, max(TP_PAGE_H, most))
 	return min(ch + around, most)
 }
@@ -1192,10 +1224,11 @@ tp_body :: proc(live: ^Store_Thread, p: ^Tp_Page, full: bool) {
 			for k in p.key ..= p.last {
 				dk, ok := tool_detail_get(live.id, g.mi, k)
 				if !ok || dk.kind != .Read do continue
-				if p.n > 1 do append(&out, Tp_Line{text = strings.clone(att_base_name(dk.file_path), a), mark = '#'})
-				split(&out, dk.output, TP_FULL_LINES, true, a)
+				note := len(step_media_shown(dk)) > 0 && step_media_is_note(dk.output)
+				if p.n > 1 && !(note && audio_is(dk.file_path)) do append(&out, Tp_Line{text = strings.clone(att_base_name(dk.file_path), a), mark = '#'})
+				if !note do split(&out, dk.output, TP_FULL_LINES, true, a)
 			}
-		} else {
+		} else if len(p.media) == 0 || !step_media_is_note(d.output) {
 			split(&out, d.output, 90, true, a)
 		}
 	case .Edit:
@@ -1576,7 +1609,7 @@ tp_draw_page :: proc(dl: ^Draw_List, app: ^App_State, live: ^Store_Thread, p: ^T
 	draw_rect(dl, r, tp_rgba(fill, a), tp_r, tp_rgba(th.border, a), 1)
 	q0 := dl.count
 	strip := front ? tp_strip(p, W, H) : Step_Strip{}
-	if front && p.key != TP_TEXT do tp_draw_body(dl, live, p, Rect{r.x, r.y, r.w - strip.used, r.h}, th, s.ft)
+	if front && p.key != TP_TEXT do tp_draw_body(dl, live, p, Rect{r.x, r.y, r.w - strip.used, r.h}, th, s.ft, blocked ? LAYER_AWAY : mx, blocked ? LAYER_AWAY : my, a > 0.9)
 	if strip.n > 0 {
 		q1 := dl.count
 		step_strip_draw(dl, tp_media(p), &strip, rect_inset(r, 1), max(f32(0), tp_r - 1), false, tp_media_key(p), th)
@@ -1586,6 +1619,7 @@ tp_draw_page :: proc(dl: ^Draw_List, app: ^App_State, live: ^Store_Thread, p: ^T
 	if front && !blocked && !g.leaf && g.phase != .Done && g.phase != .Waiting && rect_contains(r, mx, my) && tp_has_more(live, p, foot.w) {
 		lbl := tr(app.locale, tp_is_full() ? .Sbg_Show_Less : .User_Show_More)
 		lw := measure_text(lbl, 13)
+		if s.ft < 1 && (len(g.body) > 0 || len(g.body_prose) > 0) do if h := tp_audio_h(p, foot.w, tp_is_full(), true); h > 0 do foot.y -= (h + 4) * (1 - s.ft) // on the last line of words, not over the players
 		g.more_r = Rect{foot.x + foot.w - lw - 6, foot.y, lw + 12, foot.h}
 		if s.ft < 1 do draw_rect(dl, Rect{g.more_r.x - 4, foot.y + 4, lw + 10, foot.h - 8}, tp_rgba(fill, 1 - s.ft)) // over the last line's end
 		draw_text_centered_y(dl, lbl, foot.x + foot.w - lw, foot, 13, rect_contains(g.more_r, mx, my) ? th.text : th.text_secondary)
@@ -1655,10 +1689,20 @@ tp_draw_words :: proc(dl: ^Draw_List, app: ^App_State, p: ^Tp_Page, r: Rect, hov
 }
 
 // `foot`: how much of its words are under it, 0..1.
+// Its audio lies under what it says. `plays`: it takes presses there.
 @(private = "file")
-tp_draw_body :: proc(dl: ^Draw_List, live: ^Store_Thread, p: ^Tp_Page, r: Rect, th: ^Theme, foot: f32 = 1) {
+tp_draw_body :: proc(dl: ^Draw_List, live: ^Store_Thread, p: ^Tp_Page, r: Rect, th: ^Theme, foot: f32 = 1, mx: f32 = LAYER_AWAY, my: f32 = LAYER_AWAY, plays := false) {
 	full := tp_is_full()
 	tp_body(live, p, full)
+	r := r
+	if h := tp_audio_h(p, r.w - 2 * TP_OUT, full, false); h > 0 {
+		list, named := tp_audio(p)
+		at := Rect{r.x + TP_OUT, r.y + r.h - (TP_BARE_Y * 0.5 + (TP_BODY_Y - TP_BARE_Y) * foot) - h, r.w - 2 * TP_OUT, h}
+		was := clip_push(dl, rect_inset(r, 1))
+		audio_rows_draw(dl, list, at, named, full, th, mx, my, plays) // audio_player.odin
+		dl.clip = was
+		r.h -= h + AUD_GAP
+	}
 	win := Rect{r.x + TP_OUT, r.y + 10, r.w - 2 * TP_OUT, max(1, r.h - (tp_is_said(p) ? 20 : TP_BARE_Y + (TP_BODY_Y - TP_BARE_Y) * foot))}
 	old := clip_push(dl, win)
 	defer dl.clip = old
@@ -1796,6 +1840,7 @@ tp_ticks_on :: proc(p: ^Tp_Page) -> bool {
 tp_has_more :: proc(live: ^Store_Thread, p: ^Tp_Page, w: f32) -> bool {
 	if p.run || p.key >= TP_TEXT || tp_is_said(p) do return false
 	if p.kind == .Read && p.n > 1 || tp_body_h(p, w) > TP_PAGE_H - TP_BODY_Y do return true
+	if list, _ := tp_audio(p); len(list) > audio_per_row(len(list), w) do return true
 	if p.ask || p.kind == .Read || p.kind == .Edit || p.kind == .Thinking do return false
 	d, _ := tool_detail_get(live.id, g.mi, p.last)
 	if strings.count(strings.trim_right_space(d.output), "\n") >= 3 do return true
@@ -2293,10 +2338,19 @@ to_swap_body :: proc(o: ^To_Page) {
 to_inside_h :: proc(app: ^App_State, live: ^Store_Thread, p: ^Tp_Page, w: f32) -> f32 {
 	tp_body(live, p, true)
 	shows := tp_shows_media(p)
-	ch := tp_body_h(p, w)
-	if ch <= 0 && !shows do return 0
-	h := min(ch, max(90, min(360, app.last_chat_vp_h - 160))) + 14
-	return shows ? max(h, TO_MEDIA_H) : h
+	h := shows ? TO_MEDIA_H : 0
+	// Its pictures take some of the width, more of it the higher it is, and narrower words and players make
+	// it higher again. Their share has a limit, so this settles.
+	for _ in 0 ..< 6 {
+		room := shows ? max(1, w - tp_strip(p, w + 2 * TP_OUT, h, TO_MEDIA_H).used) : w
+		ch := tp_body_h(p, room)
+		audio := tp_audio_h(p, room, true, ch > 0)
+		if ch <= 0 && audio <= 0 && !shows do return 0
+		was := h
+		h = max(h, min(ch, max(90, min(360, app.last_chat_vp_h - 160))) + audio + 14)
+		if h <= was || !shows do break
+	}
+	return h
 }
 
 @(private = "file")
@@ -2440,7 +2494,7 @@ turn_open_draw :: proc(dl: ^Draw_List, app: ^App_State, live: ^Store_Thread, mi:
 			draw_text_centered_y(dl, fmt.tprintf(tp_say(app.locale, "%d earlier steps", "%d pasos anteriores", "前面 %d 步", "前の %d ステップ", "이전 단계 %d개"), from), x, words, 13, hov ? th.text : th.text_muted)
 		} else {
 			if o != nil && o.open do words.w = to_draw_actions(dl, app, live, p, words, vp, th, mx, my, blocked) - x
-			else if len(p.media) > 0 do words.w -= step_thumbs_draw(dl, tp_media(p), words, tp_media_key(p), th)
+			else if len(p.media) > 0 do words.w -= step_thumbs_draw(dl, tp_kept(p), words, tp_media_key(p), th)
 			tp_draw_words(dl, app, p, words, hov || o != nil && o.open, th)
 		}
 		body: Rect
@@ -2449,7 +2503,7 @@ turn_open_draw :: proc(dl: ^Draw_List, app: ^App_State, live: ^Store_Thread, mi:
 			g.pin, g.front = p.key, from + i - lead
 			body = Rect{px, y0 + TP_FOOT_H, W, o.h}
 			strip := tp_strip(p, W, o.h, TO_MEDIA_H)
-			tp_draw_body(dl, live, p, Rect{px, y0 + TP_FOOT_H - 8, W - strip.used, o.h + 27}, th)
+			tp_draw_body(dl, live, p, Rect{px, y0 + TP_FOOT_H - 8, W - strip.used, o.h + 27}, th, 1, over ? mx : LAYER_AWAY, over ? my : LAYER_AWAY, v.t == 1)
 			if strip.n > 0 do step_strip_draw(dl, tp_media(p), &strip, Rect{px + 1, y0 + TP_FOOT_H + 1, W - 2, o.h - 2}, TP_R - 1, true, tp_media_key(p), th)
 			g.pin, g.front = -1, -1
 			to_swap_body(o)

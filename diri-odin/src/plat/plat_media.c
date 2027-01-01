@@ -534,7 +534,11 @@ typedef struct {
     int32_t refs;
     char path[1024];
     double at_ms, wall_ms, rate; // the clock: at_ms was shown at wall_ms
+    bool alone; // an audio file: no picture to keep up with, and it goes on while the window isn't drawn
     bool stop;
+    bool over;   // its thread is done: all of it was heard, or
+    bool failed; // there was nothing to hear in it, or nothing here plays it, or
+    bool lost;   // what played it is gone
     pid_t reader, player;
 } Sound;
 
@@ -599,6 +603,7 @@ static PLAT_THREAD_FN sound_main(void *arg) {
     Sound *s = arg;
     Input in;
     int from[2] = {-1, -1}, to[2] = {-1, -1};
+    bool heard_any = false, all = false, lost = false;
     if (input_of(s->path, &in) && pipe2(from, O_CLOEXEC) == 0) {
         char af[64];
         Num ss = num(s->at_ms / 1000);
@@ -622,10 +627,10 @@ static PLAT_THREAD_FN sound_main(void *arg) {
             // How long a player takes to start isn't known, but once it holds all it can, what is written is
             // heard SOUND_LATE_MS later: so silence first, until it does.
             memset(buf, 0, sizeof buf);
-            for (int i = 0; up && i < 12; i++) up = write_all(to[1], buf, sizeof buf);
-            bool in_step = false;
+            for (int i = 0; up && i < 12 && !s->alone; i++) up = write_all(to[1], buf, sizeof buf);
+            bool in_step = s->alone;
             while (up) {
-                if (!read_all(from[0], buf, sizeof buf)) { ends = true; break; }
+                if (!read_all(from[0], buf, sizeof buf)) { ends = all = true; break; }
                 double heard = plat_now_ms() + SOUND_LATE_MS - s->wall_ms; // when this would be, on the clock
                 played += 10;
                 if (!in_step) {
@@ -633,7 +638,7 @@ static PLAT_THREAD_FN sound_main(void *arg) {
                     in_step = true;
                     if (played - heard > 15) diri_sleep_ms((int32_t)(played - heard));
                 }
-                if (plat_now_ms() - (double)g_polled_ms > 1000) { ends = true; break; }
+                if (!s->alone && plat_now_ms() - (double)g_polled_ms > 1000) { ends = true; break; }
                 if (!write_all(to[1], buf, sizeof buf)) break;
             }
             close(to[1]);
@@ -643,11 +648,22 @@ static PLAT_THREAD_FN sound_main(void *arg) {
             plat_unlock(&s->mu);
             // It isn't here, or can't play: the next one, from where the sound is now.
             if (!ends && plat_now_ms() - began < 1500) g_player = (which + 1) % 3;
-            else ends = true;
+            else {
+                lost = !ends;
+                ends = true;
+            }
         }
         close(from[0]);
+        heard_any = played > 0;
         sound_reap(s, &s->reader, true);
     }
+    plat_lock(&s->mu);
+    s->over = true;
+    s->lost = lost;
+    s->failed = !lost && !(all && heard_any);
+    bool tell = s->alone && !s->stop;
+    plat_unlock(&s->mu);
+    if (tell) diri_os_request_render();
     sound_drop(s);
     return PLAT_THREAD_END;
 }
@@ -851,4 +867,148 @@ bool diri_os_video_poll(double *time_ms, double *dur_ms, float *w, float *h, boo
     if (h) *h = g_v.shown ? (float)g_v.info.h : 0;
     if (playing) *playing = g_v.play;
     return g_v.open && (fresh || g_v.play || g_v.settling);
+}
+
+// ── An audio file (audio_player.odin) ────────────────────────────────────────
+
+#include "audio_wave.h"
+
+static bool wave_read(const char *path, Wave_In *in, double *rate) {
+    Input from;
+    int fd[2];
+    if (!diri_os_video_plays() || !input_of(path, &from) || pipe2(fd, O_CLOEXEC) != 0) return false;
+    char *argv[ARGS_IN + 16];
+    int argc = args_in(argv, &from, "quiet", "0", true);
+    ARGS(argv, argc, "-map", "0:a:0", "-vn", "-sn", "-dn", "-f", "s16le", "-ac", "1", "-ar", "16000", "pipe:1");
+    pid_t pid = spawn(argv, -1, fd[1], -1);
+    close(fd[1]);
+    in->per = 160;
+    *rate = 16000;
+    bool ok = pid > 0;
+    int16_t buf[8192];
+    size_t have = 0; // bytes; a read may end in the middle of a sample
+    while (ok) {
+        ssize_t r = read(fd[0], (char *)buf + have, sizeof buf - have);
+        if (r < 0 && errno == EINTR) continue;
+        if (r <= 0) break;
+        have += (size_t)r;
+        ok = wave_take(in, buf, have / 2);
+        if (have & 1) ((char *)buf)[0] = ((char *)buf)[have - 1];
+        have &= 1;
+    }
+    close(fd[0]);
+    if (pid > 0) { kill(pid, SIGKILL); reap(pid); }
+    return ok;
+}
+
+typedef struct {
+    uint64_t key;
+    char path[];
+} Wave_Job;
+static PLAT_THREAD_FN wave_main(void *arg) {
+    Wave_Job *j = arg;
+    wave_job(j->path, j->key);
+    free(j);
+    return PLAT_THREAD_END;
+}
+static void wave_later(const char *path, uint64_t key) {
+    size_t n = strlen(path) + 1;
+    Wave_Job *j = malloc(sizeof *j + n);
+    if (!j) return;
+    j->key = key;
+    memcpy(j->path, path, n);
+    if (!plat_thread(wave_main, j)) free(j);
+}
+
+static struct {
+    bool open, on;
+    char path[1024];
+    uint64_t id;               // the file that was opened
+    double at_ms, wall_ms, ms; // at_ms was heard at wall_ms; while it stands, at_ms is where it is
+    Sound *s;
+} g_a;
+#define AUDIO_STARTS_MS 120 // ffmpeg and the player below it take about this long to be heard
+
+static double a_now(void) {
+    double at = g_a.on ? g_a.at_ms + fmax(0, plat_now_ms() - g_a.wall_ms) : g_a.at_ms;
+    return g_a.ms > 0 && at > g_a.ms ? g_a.ms : at;
+}
+
+static void a_hold(void) {
+    g_a.at_ms = a_now();
+    g_a.on = false;
+    sound_stop(g_a.s);
+    g_a.s = NULL;
+}
+
+void diri_os_afile_close(void) {
+    sound_stop(g_a.s);
+    memset(&g_a, 0, sizeof g_a);
+}
+
+bool diri_os_afile_open(const char *path) {
+    diri_os_afile_close();
+    Input in;
+    if (!path || !path[0] || strlen(path) >= sizeof g_a.path || !diri_os_video_plays() || !input_of(path, &in)) return false;
+    strcpy(g_a.path, path);
+    g_a.id = diri_os_afile_id(path);
+    g_a.open = true;
+    return true;
+}
+
+void diri_os_afile_play(bool on) {
+    if (!g_a.open || on == g_a.on) return;
+    if (!on) { a_hold(); return; }
+    Sound *s = calloc(1, sizeof *s);
+    if (!s) return;
+    pthread_mutex_init(&s->mu, NULL);
+    s->refs = 2;
+    s->rate = 1;
+    s->alone = true;
+    s->at_ms = g_a.at_ms;
+    strcpy(s->path, g_a.path);
+    if (!plat_thread(sound_main, s)) { free(s); return; }
+    g_a.s = s;
+    g_a.on = true;
+    g_a.wall_ms = plat_now_ms() + AUDIO_STARTS_MS;
+}
+
+void diri_os_afile_seek_ms(double ms) {
+    if (!g_a.open) return;
+    bool on = g_a.on;
+    if (on) a_hold();
+    g_a.at_ms = fmax(0, g_a.ms > 0 ? fmin(ms, g_a.ms) : ms);
+    if (on) diri_os_afile_play(true);
+}
+
+void diri_os_afile_poll(double *at_ms, double *dur_ms, bool *playing, bool *ended, bool *failed) {
+    *ended = *failed = false;
+    // Its length, once all of it was read. Written again since, the name is another file's.
+    if (g_a.open && g_a.ms <= 0 && diri_os_afile_id(g_a.path) == g_a.id) (void)diri_os_afile_wave(g_a.path, NULL, &g_a.ms);
+    if (g_a.on) {
+        Sound *s = g_a.s;
+        plat_lock(&s->mu);
+        bool over = s->over, lost = s->lost, none = s->failed;
+        plat_unlock(&s->mu);
+        // From the last moment of it on there may be nothing left to hear.
+        if (over && none && g_a.ms > 0 && s->at_ms > g_a.ms - 50) none = false;
+        if (over && none) {
+            g_a.at_ms = s->at_ms;
+            *failed = true;
+        } else if (over && lost) {
+            g_a.at_ms = a_now();
+        } else if (over || (g_a.ms > 0 && a_now() >= g_a.ms)) {
+            if (g_a.ms <= 0) g_a.ms = fmax(1, a_now());
+            g_a.at_ms = g_a.ms; // what is left of its sound plays out
+            *ended = true;
+        }
+        if (*failed || *ended || over) {
+            g_a.on = false;
+            sound_drop(s);
+            g_a.s = NULL;
+        }
+    }
+    *at_ms = a_now();
+    *dur_ms = g_a.ms;
+    *playing = g_a.on;
 }

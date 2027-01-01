@@ -19,6 +19,7 @@ Layer :: enum {
 	Secret_Popover, // pasted API key / secret chip review popover (composer_secrets.odin)
 	Family, // the names over the waiting line (family_line.odin)
 	Perm_Menu, // the permission mode menu (approvals_ui.odin)
+	Player, // the bar of a file that plays out of view (audio_player.odin)
 	Sidebar_Peek, // the closed sidebar's card at the window's edge
 	Overlays, // menus, ⌘K, Settings: their own stack, last opened on top (ui_behavior.odin)
 	History, // ⌘Y
@@ -50,7 +51,7 @@ LAYER_AWAY :: f32(-1e6) // where the pointer is for a layer that doesn't have it
 
 layer_grab :: proc(l: Layer) -> Layer_Grab {
 	switch l {
-	case .Side_Chat, .Clip_Peek, .Mention, .Stash, .Context, .Secret_Popover, .Sidebar_Peek:
+	case .Side_Chat, .Clip_Peek, .Mention, .Stash, .Context, .Secret_Popover, .Player, .Sidebar_Peek:
 		return .Rect
 	case .Sheet, .Family, .Perm_Menu, .Overlays, .History, .Mru_Switcher, .Ring, .Whats_New, .Theme_Editor, .Zoom, .Mcp_Palette, .Note_Chat, .Mcp_Ask:
 		return .Window
@@ -69,6 +70,7 @@ layer_is_open :: proc(app: ^App_State, l: Layer) -> bool {
 	case .Secret_Popover: return composer_secrets_popover_open() && layers_composer_on(app)
 	case .Family:         return g_fam.open && layers_composer_on(app)
 	case .Perm_Menu:      return g_perm_ui.menu_open && layers_composer_on(app)
+	case .Player:       return audio_bar_showing()
 	case .Sidebar_Peek: return !app.sidebar_open && app.sidebar_peeking
 	case .Overlays:     return app.beh.overlay_count > 0
 	case .History:      return history_is_open()
@@ -94,6 +96,7 @@ layer_rect :: proc(app: ^App_State, l: Layer) -> Rect {
 	case .Stash:          return g_stash.popover_r
 	case .Context:        return g_ctx_pop.r
 	case .Secret_Popover: return g_secret_chips.popover_r
+	case .Player:         return g_aud.bar_r
 	case .Sidebar_Peek:   return g_layers.peek_r
 	}
 	return {}
@@ -229,6 +232,9 @@ layers_event :: proc(app: ^App_State, ev: Event, width, height, drawn_y: f32) ->
 		case .Perm_Menu:
 			if layer_perm_press(app, ev) do return true
 			continue
+		case .Player:
+			if layer_player_press(app, ev) do return true
+			continue
 		case .Sidebar_Peek:
 			if layer_is_press(ev.kind) && layer_at(app, ev.x, ev.y) == l {
 				g_perm_ui.menu_open = false
@@ -270,6 +276,7 @@ layers_open_event :: proc(app: ^App_State, ev: Event, drawn_y: f32, chat_vp: Rec
 	if ev.kind != .Mouse_Down || !chat_controls_at(app, chat_vp, ev.x, ev.y) { // media_drag.odin
 		if zoom_thumb_event(app, ev, drawn_y) do return true // where layer_at allows it
 		if ivid_event(app, ev, drawn_y) do return true // inline_video.odin
+		if audio_event(app, ev, drawn_y) do return true // audio_player.odin
 	}
 	if !layer_blocked(app, .Ring) && !ring_is_open() && ring_event(app, ev) do return true
 	if !layer_blocked(app, .Mru_Switcher) && !mru_is_open() && mru_event(app, ev) do return true
@@ -302,6 +309,16 @@ layer_clip_peek_press :: proc(app: ^App_State, ev: Event) -> bool {
 	if ev.kind != .Mouse_Down do return true
 	layer_popup_pressed(app, ev)
 	clip_peek_press(app)
+	return true
+}
+
+@(private = "file")
+layer_player_press :: proc(app: ^App_State, ev: Event) -> bool {
+	if !layer_is_press(ev.kind) || layer_at(app, ev.x, ev.y) != .Player do return false
+	if ev.kind != .Mouse_Down do return true
+	layer_popup_pressed(app, ev)
+	app.mouse_down = false // nothing of the sheet is held
+	audio_bar_press(ev.x, ev.y)
 	return true
 }
 
