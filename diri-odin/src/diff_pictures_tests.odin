@@ -148,7 +148,7 @@ test_diff_picture_formats_limits :: proc(t: ^testing.T) {
 	for ext in ([]string{"png", "jpg", "gif", "webp"}) {
 		name := fmt.tprintf("red.%s", ext)
 		_ = os.write_entire_file(fmt.tprintf("%s/%s", root, name), picture_bytes(ext))
-		im := Diff_Picture{top = root, rel = name}
+		im := Diff_Picture{key = {top = root, rel = name}}
 		if !testing.expect_value(t, diff_picture_load(&im, c), .None) do continue
 		defer { diff_picture_remove(im.path); delete(im.path, runtime.heap_allocator()) }
 		cp := strings.clone_to_cstring(im.path, context.temp_allocator)
@@ -163,7 +163,7 @@ test_diff_picture_formats_limits :: proc(t: ^testing.T) {
 			testing.expect_value(t, diri_os_image_show_frame(cp, 0), i32(0))
 		}
 	}
-	im := Diff_Picture{top = root, rel="bad.png"}
+	im := Diff_Picture{key = {top = root, rel = "bad.png"}}
 	file := fmt.tprintf("%s/bad.png", root)
 	testing.expect_value(t, diff_picture_message(diff_picture_load(&im, c)), "Couldn’t read image")
 	_ = os.write_entire_file(file, "broken")
@@ -175,6 +175,32 @@ test_diff_picture_formats_limits :: proc(t: ^testing.T) {
 	testing.expect_value(t, diff_picture_message(diff_picture_load(&im, c)), "Image too large to preview")
 	_ = os.write_entire_file(file, make([]u8, DIFF_PICTURE_BYTES+1, context.temp_allocator))
 	testing.expect_value(t, diff_picture_load(&im, c), .Large)
+}
+
+@(private = "file")
+picture_frame :: proc(t: ^testing.T, app: ^App_State, w, h: f32, dark := true, path := "", settle := false) {
+	qcap: i32
+	q := diri_os_headless_quad_buf(&qcap)
+	th := theme_build(.Neutral, dark, false)
+	bg := th.surfaces[1]
+	bg[3] = 1
+	pane := Rect{0, 0, w, h}
+	for k in 0 ..< 500 {
+		diri_os_headless_frame_tick()
+		dl := Draw_List{quads = q, cap = qcap, clip = pane}
+		draw_rect(&dl, pane, bg)
+		ime: [4]f32
+		_ = diff_view_draw(&dl, &th, app, pane, -1, -1, true, false, 1.0/60, &ime)
+		_ = zoom_frame(&dl, &th, w, h, 1.0/60)
+		if g_diff_pictures != nil && g_diff_pictures.busy > 0 {
+			time.sleep(5*time.Millisecond)
+			continue
+		}
+		if k < (settle ? 48 : 2) do continue
+		if path != "" do testing.expect(t, diri_os_headless_render_png(strings.clone_to_cstring(path, context.temp_allocator), dl.count, w, h, &bg[0]))
+		return
+	}
+	testing.expect(t, false, "background picture reads timed out")
 }
 
 // Exercise the real viewport loop, platform image slots, hit testing and zoom.
@@ -237,35 +263,12 @@ test_diff_picture_viewport_zoom :: proc(t: ^testing.T) {
 	diff_view_build_rows(&g_dv, 710)
 	testing.expect(t, g_diff_pictures == nil)
 	defer diff_picture_shutdown()
-	frame :: proc(t: ^testing.T, app: ^App_State, w, h: f32, dark := true, path := "", settle := false) {
-		qcap: i32
-		q := diri_os_headless_quad_buf(&qcap)
-		th := theme_build(.Neutral, dark, false)
-		bg := th.surfaces[1]
-		bg[3] = 1
-		pane := Rect{0, 0, w, h}
-		for k in 0 ..< 500 {
-			diri_os_headless_frame_tick()
-			dl := Draw_List{quads = q, cap = qcap, clip = pane}
-			draw_rect(&dl, pane, bg)
-			ime: [4]f32
-			_ = diff_view_draw(&dl, &th, app, pane, -1, -1, true, false, 1.0/60, &ime)
-			_ = zoom_frame(&dl, &th, w, h, 1.0/60)
-			if g_diff_pictures != nil && g_diff_pictures.busy > 0 {
-				time.sleep(5*time.Millisecond)
-				continue
-			}
-			if k < (settle ? 48 : 2) do continue
-			if path != "" do testing.expect(t, diri_os_headless_render_png(strings.clone_to_cstring(path, context.temp_allocator), dl.count, w, h, &bg[0]))
-			return
-		}
-		testing.expect(t, false, "background picture reads timed out")
-	}
+	frame :: picture_frame
 	frame(t, app, 960, 310)
 	if !testing.expect_value(t, g_zoom.prev_n, 2) do return
 	if repo != demo {
 		if !testing.expect_value(t, len(p.files), 200) do return
-		for &im in g_diff_pictures.slots do testing.expect(t, im.id == 0 || im.file == 0, "only the visible pair was read")
+		for &im in g_diff_pictures.slots do testing.expect(t, im.rel == "" || im.rel == "000.png", "only the visible pair was read")
 	}
 	paths := [2]string{strings.clone(zoom_thumb_path(&g_zoom.prev[0]), context.temp_allocator), strings.clone(zoom_thumb_path(&g_zoom.prev[1]), context.temp_allocator)}
 	if repo == demo {
@@ -280,7 +283,9 @@ test_diff_picture_viewport_zoom :: proc(t: ^testing.T) {
 		testing.expect(t, zoom_thumb_event(app, ev, ev.y))
 		when ODIN_OS == .Darwin {
 			drag := diri_media_drag_path(ev.x+10, ev.y)
-			testing.expect(t, drag != nil && path_same(string(drag), paths[side]) && !zoom_is_open())
+			// The old one is a copy that outlives the preview; the new one is the file itself.
+			testing.expect(t, drag != nil && string(drag) != paths[side] && os.exists(string(drag)) && !zoom_is_open())
+			if side == 1 do testing.expect_value(t, string(drag), fmt.tprintf("%s/%s", repo, p.files[0].new_path))
 			testing.expect(t, zoom_thumb_event(app, ev, ev.y))
 		}
 		ev.kind = .Mouse_Up
@@ -317,4 +322,146 @@ test_diff_picture_viewport_zoom :: proc(t: ^testing.T) {
 	for path in paths {
 		testing.expect(t, !os.exists(path) && !os.exists(path[:strings.last_index_byte(path, '/')]), "snapshot removed after closing")
 	}
+}
+
+// One frame, with no wait for anything still loading. Returns how many pictures it showed.
+@(private = "file")
+picture_frame_once :: proc(app: ^App_State) -> int {
+	qcap: i32
+	q := diri_os_headless_quad_buf(&qcap)
+	th := theme_build(.Neutral, true, false)
+	pane := Rect{0, 0, 960, 310}
+	dl := Draw_List{quads = q, cap = qcap, clip = pane}
+	ime: [4]f32
+	diri_os_headless_frame_tick()
+	_ = diff_view_draw(&dl, &th, app, pane, -1, -1, true, false, 1.0/60, &ime)
+	_ = zoom_frame(&dl, &th, 960, 310, 1.0/60)
+	return g_zoom.prev_n
+}
+
+// A refresh that changes nothing keeps the pictures on screen, and so does scrolling on to text and
+// back. What is dragged out or copied is a file that stays. A photo stored on its side keeps its shape.
+@(test)
+test_diff_picture_refresh_and_files :: proc(t: ^testing.T) {
+	sync.mutex_lock(&g_dterm_test_mu)
+	defer sync.mutex_unlock(&g_dterm_test_mu)
+	defer free_all(context.temp_allocator)
+	context.allocator = runtime.default_allocator()
+	dir, e := os.make_directory_temp("", "diri-picture-refresh-", context.temp_allocator)
+	if !testing.expect(t, e == nil) do return
+	defer wl_remove_tree(dir)
+	repo := wtc_realpath(dir)
+	when ODIN_OS == .Windows do repo = win_path_long(repo)
+	old_data := g_test_data_dir
+	g_test_data_dir = fmt.tprintf("%s/.git/diri-data", repo)
+	defer g_test_data_dir = old_data
+	for args in ([][]string{{"init", "-q", "-b", "main"}, {"config", "core.autocrlf", "false"}, {"config", "user.name", "Ada"}, {"config", "user.email", "ada@example.com"}}) {
+		_, _ = cp_git(repo, args)
+	}
+	file := fmt.tprintf("%s/a.jpg", repo)
+	_ = os.write_entire_file(file, picture_bytes("jpg"))
+	_ = os.write_entire_file(fmt.tprintf("%s/b.png", repo), picture_bytes("png"))
+	_, _ = cp_git(repo, {"add", "."})
+	_, _ = cp_git(repo, {"commit", "-qm", "pictures"})
+	_, _ = cp_git(repo, {"mv", "b.png", "c.png"})
+	// The same 12 x 7 picture, marked as lying on its side (EXIF orientation 6).
+	EXIF :: "\xff\xe1\x00\x22Exif\x00\x00MM\x00\x2a\x00\x00\x00\x08\x00\x01\x01\x12\x00\x03\x00\x00\x00\x01\x00\x06\x00\x00\x00\x00\x00\x00"
+	jpg := picture_bytes("jpg")
+	_ = os.write_entire_file(file, strings.concatenate({jpg[:2], EXIF, jpg[2:]}, context.temp_allocator))
+	b := strings.builder_make(context.temp_allocator)
+	for i in 0 ..< 200 do fmt.sbprintf(&b, "line %d\n", i)
+	_ = os.write_entire_file(fmt.tprintf("%s/z.txt", repo), strings.to_string(b))
+
+	load :: proc(repo: string) -> ^Diff_Result {
+		r := new(Diff_Result)
+		r.patch, _, _ = diff_load(repo, "", .Uncommitted, context.allocator)
+		r.scope, r.cwd, r.label = .Uncommitted, repo, "Uncommitted, vs HEAD"
+		return r
+	}
+	refresh :: proc(repo: string) {
+		old := g_dv.res
+		diff_view_on_result(old, load(repo))
+		diff_patch_destroy(&old.patch)
+		free(old)
+	}
+	old_view, old_zoom := new(Diff_View), new(Attachment_Zoom)
+	swap_big(old_view, &g_dv)
+	swap_big(old_zoom, &g_zoom)
+	defer {
+		diff_patch_destroy(&g_dv.res.patch)
+		free(g_dv.res)
+		ftree_destroy(&g_dv.ctree)
+		delete(g_dv.crows)
+		delete(g_dv.rows)
+		delete(g_dv.row_y)
+		delete(g_dv.file_row)
+		delete(g_dv.stops)
+		delete(g_dv.gaps)
+		swap_big(old_view, &g_dv)
+		swap_big(old_zoom, &g_zoom)
+		free(old_view)
+		free(old_zoom)
+	}
+	diri_os_wake_owner_only(true)
+	defer diri_os_wake_owner_only(false)
+	if !testing.expect(t, diri_os_headless_init(2, 1)) do return
+	app := new(App_State)
+	defer free(app)
+	changes_test_source(app, repo)
+	g_dv.scope, g_dv.res = .Uncommitted, load(repo)
+	if !testing.expect_value(t, len(g_dv.res.patch.files), 3) do return
+	ws_set(g_dv.cwd[:], &g_dv.cwd_len, repo)
+	// The Changes pane is open in the app, which is what keeps the previews.
+	was_n, was_active, was_first := g_app.agent_count, g_app.active_agent, new(Agent_Thread)
+	swap_big(was_first, &g_app.agents[0])
+	g_app.agent_count = 0
+	g_app.active_agent = diff_agent_alloc(&g_app, 0)
+	defer {
+		swap_big(was_first, &g_app.agents[0])
+		free(was_first)
+		g_app.agent_count, g_app.active_agent = was_n, was_active
+	}
+	if !testing.expect(t, diff_view_is_open(&g_app)) do return
+	defer diff_picture_shutdown()
+	diff_view_build_rows(&g_dv, 710)
+
+	top :: proc(fi: int) -> f32 {return g_dv.row_y[g_dv.file_row[fi]]}
+	for fi in 0 ..< 2 { // changed, then only renamed
+		g_dv.scroll.offset = top(fi)
+		picture_frame(t, app, 960, 310)
+		shown := g_zoom.prev_n
+		testing.expect(t, shown >= 2)
+		refresh(repo)
+		testing.expectf(t, picture_frame_once(app) == shown, "file %d stays through a refresh", fi)
+	}
+	g_dv.scroll.offset = top(0)
+	picture_frame(t, app, 960, 310)
+	before, after := g_zoom.prev[0], g_zoom.prev[1]
+	testing.expect(t, before.r.w > before.r.h)
+	when ODIN_OS == .Darwin do testing.expect(t, after.r.h > after.r.w, "a photo on its side is drawn upright")
+
+	old_path, new_path := strings.clone(zoom_thumb_path(&before), context.temp_allocator), strings.clone(zoom_thumb_path(&after), context.temp_allocator)
+	kept := zoom_file(before.key, old_path)
+	testing.expect(t, kept != old_path && strings.has_suffix(kept, "/a.jpg"))
+	testing.expect_value(t, zoom_file(before.key, old_path), kept)
+	testing.expect(t, path_same(zoom_file(after.key, new_path), file))
+
+	g_dv.scroll.offset = top(2) + 400
+	testing.expect_value(t, picture_frame_once(app), 0)
+	testing.expect_value(t, picture_frame_once(app), 0)
+	g_dv.scroll.offset = top(0)
+	testing.expect(t, picture_frame_once(app) >= 2, "the pictures are still there after scrolling back")
+
+	// Changed on disk: until the refresh the old preview is no longer the file, then the new one loads.
+	_ = os.write_entire_file(file, picture_bytes("gif"))
+	testing.expect(t, !path_same(zoom_file(after.key, new_path), file))
+	refresh(repo)
+	picture_frame(t, app, 960, 310)
+	testing.expect(t, zoom_thumb_path(&g_zoom.prev[0]) == old_path && zoom_thumb_path(&g_zoom.prev[1]) != new_path)
+
+	g_app.agent_count = 0 // the pane closes
+	diff_picture_end_frame()
+	testing.expect(t, g_diff_pictures == nil && !os.exists(old_path) && os.exists(kept))
+	got, _ := os.read_entire_file_from_path(kept, context.temp_allocator)
+	testing.expect(t, string(got) == picture_bytes("jpg"), "what was dragged out is still the old picture")
 }

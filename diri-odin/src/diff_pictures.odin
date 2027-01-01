@@ -14,7 +14,8 @@ import "core:sync"
 Diff_Picture_Range :: struct {
 	top, from, to: string,
 	prefix: int, // parent projects prepend the child name to both display paths
-	version: Changes_Version,
+	version: Changes_Version, // parent projects: the one file, which must not have changed since
+	disk: []Changes_Version, // by file, when the new side is the work tree's copy
 	id: u64,
 }
 
@@ -40,6 +41,34 @@ diff_picture_range :: proc(p: ^Diff_Patch, top, from, to: string) {
 	}
 }
 
+// Background only. What tells an unchanged picture from a new one after a refresh: a file's size and
+// time on disk. A rename alone has no blob ids, so there the commit stands in for a name like HEAD.
+diff_picture_stamp :: proc(p: ^Diff_Patch) {
+	r := p.pictures
+	if r == nil do return
+	if r.to == "" do r.disk = make([]Changes_Version, len(p.files), p.allocator)
+	named := false
+	for &f, i in p.files {
+		if !diff_picture_file(&f) do continue
+		named |= f.index_at == 0 && diff_picture_pair(f.status)
+		if r.to == "" && f.status != .Deleted do r.disk[i], _ = changes_file_version(r.top, f.new_path)
+	}
+	if !named do return
+	for rev in ([2]^string{&r.from, &r.to}) {
+		if rev^ == "" || changes_oid(rev^) do continue
+		if id, ok := cp_resolve_commit(r.top, rev^); ok && changes_oid(id) {
+			rev^ = strings.clone(id, p.allocator)
+			append(&p.ctx_texts, rev^)
+		}
+	}
+}
+
+diff_picture_range_free :: proc(p: ^Diff_Patch) {
+	if p.pictures == nil do return
+	delete(p.pictures.disk, p.allocator)
+	free(p.pictures, p.allocator)
+}
+
 DIFF_PICTURE_BYTES :: 8 << 20
 DIFF_PICTURE_PIXELS :: 16 << 20
 
@@ -55,14 +84,21 @@ diff_picture_message :: proc(err: Diff_Picture_Error) -> string {
 	return ""
 }
 
+// Which picture it is, whatever diff it is seen in: a refresh keeps the ones that stayed the same.
+Diff_Picture_Key :: struct {
+	top, rel: string,
+	rev: string, // a blob's id, or what `rel` is read from; empty = the work tree
+	blob: bool,
+	version: Changes_Version, // the work tree's file
+	patch: u64, // set when `rev` is a name that can move, such as the index
+}
+
 Diff_Picture :: struct {
-	id, used: u64,
-	file: i32,
-	side: int,
-	busy, ready: bool,
-	top, rel, object: string, // owned copies: a refresh can free the patch during the read
-	version: Changes_Version,
-	path: string, // private snapshot, also used by zoom and native drag
+	using key: Diff_Picture_Key, // owned copies: a refresh can free the patch during the read
+	used, patch_id: u64,
+	busy, ready, strict: bool,
+	seen: Changes_Version, // the file that was read
+	path: string, // private snapshot, shown here and by zoom; diff_picture_out is for other apps
 	w, h, bytes: int,
 	err: Diff_Picture_Error,
 }
@@ -90,24 +126,24 @@ diff_picture_blob :: proc(top, object: string) -> (string, Diff_Picture_Error) {
 
 diff_picture_read :: proc(im: ^Diff_Picture) -> (string, Diff_Picture_Error) {
 	if !changes_relative(im.rel) do return "", .Unreadable
-	if im.object != "" do return diff_picture_blob(im.top, im.object)
+	if im.rev != "" do return diff_picture_blob(im.top, im.blob ? im.rev : fmt.tprintf("%s:%s", im.rev, im.rel))
 	v, ok := changes_file_version(im.top, im.rel)
-	if !ok || v.id == {} || im.version.id != {} && im.version != v do return "", .Unreadable
+	if !ok || v.id == {} || im.strict && im.version != v do return "", .Unreadable
+	im.seen = v
 	if v.size > DIFF_PICTURE_BYTES do return "", .Large
 	body, read := changes_read(fmt.tprintf("%s/%s", im.top, im.rel), v, DIFF_PICTURE_BYTES)
 	return body, read ? .None : .Unreadable
 }
 
-diff_picture_source :: proc(im: ^Diff_Picture, p: ^Diff_Patch, fi: i32, side: int) {
+// Points into the patch.
+diff_picture_key :: proc(p: ^Diff_Patch, fi: i32, side: int) -> (key: Diff_Picture_Key) {
 	r, f := p.pictures, &p.files[fi]
-	im.id, im.file, im.side = r.id, fi, side
-	a := runtime.heap_allocator()
-	im.top = strings.clone(r.top, a)
 	path := side == 0 ? f.old_path : f.new_path
-	im.rel = strings.clone(path[min(len(path), r.prefix):], a)
-	rev := side == 0 ? r.from : r.to
-	if rev == "" {
-		im.version = r.version
+	key.top, key.rel = r.top, path[min(len(path), r.prefix):]
+	key.rev = side == 0 ? r.from : r.to
+	if key.rev == "" {
+		key.version = r.version
+		if r.version.id == {} && int(fi) < len(r.disk) do key.version = r.disk[fi]
 		return
 	}
 	if f.index_at > 0 {
@@ -117,14 +153,22 @@ diff_picture_source :: proc(im: ^Diff_Picture, p: ^Diff_Patch, fi: i32, side: in
 		if sep := strings.index(ids, ".."); sep > 0 {
 			oid := side == 0 ? ids[:sep] : ids[sep+2:]
 			if changes_oid(oid) {
-				im.object = strings.clone(oid, a)
+				key.rev, key.blob = oid, true
 				return
 			}
 		}
 	}
 	// A pure rename has no index line. Parent previews use the verified
 	// child's base commit and repository-relative name.
-	im.object = fmt.aprintf("%s:%s", rev, im.rel, allocator = a)
+	if !changes_oid(key.rev) do key.patch = r.id
+	return
+}
+
+diff_picture_source :: proc(im: ^Diff_Picture, p: ^Diff_Patch, fi: i32, side: int) {
+	im.key = diff_picture_key(p, fi, side)
+	im.patch_id, im.strict = p.pictures.id, p.pictures.version.id != {}
+	a := runtime.heap_allocator()
+	im.top, im.rel, im.rev = strings.clone(im.top, a), strings.clone(im.rel, a), strings.clone(im.rev, a)
 }
 
 Diff_Picture_Cache :: struct {
@@ -204,7 +248,7 @@ diff_picture_drop :: proc(im: ^Diff_Picture) {
 	a := runtime.heap_allocator()
 	delete(im.top, a)
 	delete(im.rel, a)
-	delete(im.object, a)
+	delete(im.rev, a)
 	delete(im.path, a)
 	im^ = {}
 }
@@ -226,17 +270,37 @@ diff_picture_shutdown :: proc() {
 	}
 }
 
-// zoom_frame runs even when Changes isn't drawn. Retain the source through
-// the closing flight, then release snapshots when the pane goes away.
+// zoom_frame runs even when Changes isn't drawn. Scrolling on to text keeps the
+// snapshots; they go with the pane, after the closing flight.
 diff_picture_end_frame :: proc() {
 	c := g_diff_pictures
 	if c == nil do return
 	if !c.drawn do diff_picture_collect(c)
-	if !c.drawn && c.busy == 0 && !(g_zoom.active && g_zoom.key & ZOOM_KEY_KIND == ZOOM_KEY_DIFF) {
+	if !c.drawn && c.busy == 0 && !(g_zoom.active && g_zoom.key & ZOOM_KEY_KIND == ZOOM_KEY_DIFF) && !diff_view_is_open(&g_app) {
 		diff_picture_shutdown()
 		return
 	}
 	c.drawn = false
+}
+
+// The file to drag, copy or open for a snapshot, which goes away with the pane: the one in the work
+// tree while it is still what is shown, else a copy kept where pasted pictures are.
+diff_picture_out :: proc(path: string) -> string {
+	c := g_diff_pictures
+	if c == nil do return path
+	for &im in c.slots {
+		if im.busy || im.path == "" || im.path != path do continue
+		if im.rev == "" {
+			if v, ok := changes_file_version(im.top, im.rel); ok && v.id != {} && v == im.seen do return fmt.tprintf("%s/%s", im.top, im.rel)
+		}
+		cut := strings.last_index_byte(path, '/')
+		folder := fmt.tprintf("%s/pasted-images/%s", diri_data_dir(context.temp_allocator), path[max(0, cut-12):cut])
+		out := fmt.tprintf("%s%s", folder, path[cut:])
+		if os.exists(out) do return out
+		_ = os.make_directory_all(folder)
+		return os.copy_file(out, path) == nil ? out : path
+	}
+	return path
 }
 
 diff_picture_get :: proc(p: ^Diff_Patch, fi: i32, side: int) -> ^Diff_Picture {
@@ -249,11 +313,15 @@ diff_picture_get :: proc(p: ^Diff_Patch, fi: i32, side: int) -> ^Diff_Picture {
 		g_diff_picture_id += 1
 		p.pictures.id = g_diff_picture_id
 	}
+	key := diff_picture_key(p, fi, side)
 	victim: ^Diff_Picture
 	for &im in c.slots {
-		if im.id == p.pictures.id && im.file == fi && im.side == side {
+		if im.top != "" && im.key == key {
 			im.used = c.clock
-			return im.busy ? nil : &im
+			if im.busy do return nil
+			if im.err != .Unreadable || im.patch_id == p.pictures.id do return &im
+			victim = &im // a refresh tries again
+			break
 		}
 		if im.busy || g_zoom.active && im.path == g_zoom.path do continue
 		if victim == nil || im.used < victim.used do victim = &im
@@ -323,33 +391,45 @@ diff_picture_draw :: proc(dl: ^Draw_List, th: ^Theme, p: ^Diff_Patch, fi: i32, r
 	first, last := int(status == .Added), int(status != .Deleted)
 	images: [2]^Diff_Picture
 	for side in first ..= last do images[side] = diff_picture_get(p, fi, side)
-	cells, rects := diff_picture_layout(row, status, images)
+	// Sizes come from the decoded pictures: a photo's file can hold it lying on its side. Wait for
+	// both so the first one never changes scale.
+	shown: [2]^Diff_Picture
+	errs: [2]Diff_Picture_Error
+	uv: [2][4]f32
+	waiting := false
 	for side in first ..= last {
-		im, cell, r := images[side], cells[side], rects[side]
+		im := images[side]
+		if im == nil {
+			waiting = true
+			continue
+		}
+		if errs[side] = im.err; im.err != .None do continue
+		w, h: f32
+		q := &uv[side]
+		switch diri_os_image_slot(strings.clone_to_cstring(im.path, context.temp_allocator), &w, &h, &q[0], &q[1], &q[2], &q[3]) {
+		case 1:
+			im.w, im.h = int(w), int(h)
+			shown[side] = im
+		case -1: errs[side] = .Invalid
+		case:    waiting = true
+		}
+	}
+	cells, rects := diff_picture_layout(row, status, shown)
+	for side in first ..= last {
+		im, cell, r, q := shown[side], cells[side], rects[side], uv[side]
 		if rect_intersect(dl.clip, cell).h <= 0 do continue
 		label := ""
 		if first != last do label = side == 0 ? "Old  ·  " : "New  ·  "
-		err := Diff_Picture_Error.None
-		if im != nil do err = im.err
-		// Wait for both headers so the first picture never changes scale.
-		if err == .None && images[first] != nil && images[last] != nil {
-			cp := strings.clone_to_cstring(im.path, context.temp_allocator)
-			u0, v0, u1, v1: f32
-			switch diri_os_image_slot(cp, nil, nil, &u0, &v0, &u1, &v1) {
-			case 1:
-				diff_picture_backdrop(dl, th, r)
-				key := ZOOM_KEY_DIFF | u64(fi)*2 | u64(side)
-				if !zoom_thumb(dl, r, im.path, key, false, 0) {
-					draw_image_rect(dl, r, u0, v0, u1, v1, 0)
-				}
-				size := paste_format_size(im.bytes)
-				if im.bytes >= 1024 && im.bytes < 1<<20 do size = fmt.tprintf("%.1f KB", f64(im.bytes)/1024)
-				caption := fmt.tprintf("%s%d × %d  ·  %s", label, im.w, im.h, size)
-				draw_text_center(dl, caption, {cell.x, cell.y+cell.h-36, cell.w, 28}, 12, th.text_secondary)
-				continue
-			case -1: err = .Invalid
-			}
+		if waiting || im == nil {
+			draw_text_center(dl, fmt.tprintf("%s%s", label, diff_picture_message(errs[side])), cell, 12, th.text_muted)
+			continue
 		}
-		draw_text_center(dl, fmt.tprintf("%s%s", label, diff_picture_message(err)), cell, 12, th.text_muted)
+		diff_picture_backdrop(dl, th, r)
+		if !zoom_thumb(dl, r, im.path, ZOOM_KEY_DIFF | u64(fi)*2 | u64(side), false, 0) {
+			draw_image_rect(dl, r, q[0], q[1], q[2], q[3], 0)
+		}
+		size := paste_format_size(im.bytes)
+		if im.bytes >= 1024 && im.bytes < 1<<20 do size = fmt.tprintf("%.1f KB", f64(im.bytes)/1024)
+		draw_text_center(dl, fmt.tprintf("%s%d × %d  ·  %s", label, im.w, im.h, size), {cell.x, cell.y+cell.h-36, cell.w, 28}, 12, th.text_secondary)
 	}
 }

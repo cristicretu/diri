@@ -103,7 +103,7 @@ diff_patch_destroy :: proc(p: ^Diff_Patch) {
 		p^ = {}
 		return
 	}
-	if p.pictures != nil do free(p.pictures, p.allocator)
+	diff_picture_range_free(p)
 	delete(p.text, p.allocator)
 	delete(p.files)
 	delete(p.hunks)
@@ -676,6 +676,7 @@ diff_load :: proc(cwd, tid: string, scope: Diff_Scope, allocator: runtime.Alloca
 	contents := diff_load_contents(&p, top, contents_rev)
 	diff_enrich(&p, contents)
 	diff_picture_range(&p, top, old_rev, contents_rev)
+	diff_picture_stamp(&p)
 	return p, label, ""
 }
 

@@ -105,6 +105,11 @@ g_zoom: Attachment_Zoom
 zoom_is_open :: proc() -> bool { return g_zoom.open }
 zoom_is_active :: proc() -> bool { return g_zoom.active }
 
+// The file to give away for the picture shown from `path`: Changes shows copies that don't last.
+zoom_file :: proc(key: u64, path: string) -> string {
+	return key & ZOOM_KEY_KIND == ZOOM_KEY_DIFF ? diff_picture_out(path) : path
+}
+
 zoom_thumb_path :: proc(th: ^Zoom_Thumb) -> string { return string(th.path[:th.path_n]) }
 
 // Call where a thumbnail is drawn. Returns true while that thumbnail is lifted out into the zoom
@@ -374,8 +379,8 @@ zoom_press_control :: proc(x, y: f32) -> bool {
 	case rect_contains(z.prev_r, x, y):   zoom_step(-1)
 	case rect_contains(z.next_r, x, y):   zoom_step(1)
 	case rect_contains(z.copy_r, x, y):   zoom_copy()
-	case rect_contains(z.reveal_r, x, y): file_act_run(.Reveal, z.path)
-	case rect_contains(z.ext_r, x, y):    _ = file_open_external(z.path)
+	case rect_contains(z.reveal_r, x, y): file_act_run(.Reveal, zoom_file(z.key, z.path))
+	case rect_contains(z.ext_r, x, y):    _ = file_open_external(zoom_file(z.key, z.path))
 	case rect_contains(z.close_r, x, y):  zoom_close()
 	case:                                 return false
 	}
@@ -384,7 +389,7 @@ zoom_press_control :: proc(x, y: f32) -> bool {
 
 @(private = "file")
 zoom_copy :: proc() {
-	if g_zoom.is_video || !file_copy_picture(g_zoom.path) do return
+	if g_zoom.is_video || !file_copy_picture(zoom_file(g_zoom.key, g_zoom.path)) do return
 	g_zoom.copied_t = 1.4
 }
 

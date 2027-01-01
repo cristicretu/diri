@@ -22,7 +22,7 @@ diff_result_bytes :: proc(r: ^Diff_Result) -> int {
 	if r == nil do return 0
 	p := &r.patch
 	n := len(p.text) + len(r.cwd) + len(r.tid) + len(r.label) + len(r.err) + size_of(Diff_Result)
-	if p.pictures != nil do n += size_of(Diff_Picture_Range)
+	if p.pictures != nil do n += size_of(Diff_Picture_Range) + len(p.pictures.disk) * size_of(Changes_Version)
 	n += cap(p.files) * size_of(Diff_File)
 	n += cap(p.hunks) * size_of(Diff_Hunk)
 	n += cap(p.lines) * size_of(Diff_Line)
