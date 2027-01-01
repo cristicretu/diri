@@ -1191,7 +1191,7 @@ mention_project_root :: proc() -> string {
 	gidx := app.new_chat_group
 	if app.active_agent >= 0 && app.active_agent < app.agent_count do gidx = app.agents[app.active_agent].group
 	if gidx >= 0 && gidx < app.group_count && app.groups[gidx].path_len > 0 {
-		return string(app.groups[gidx].path_buf[:app.groups[gidx].path_len])
+		return sidebar_group_path(&app.groups[gidx])
 	}
 	return ""
 }

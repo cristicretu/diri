@@ -434,6 +434,7 @@ daemon_client_apply_line :: proc(c: ^Daemon_Client, line: string) -> bool {
 	case "done":
 		tid := json_obj_str(obj, "thread_id", "")
 		midx := json_obj_int(obj, "msg_idx", -1)
+		if c == &g_app.client do changes_note_done(tid,midx)
 		wsecs := json_obj_int(obj, "worked_secs", 0)
 		if ti := store_find_thread(&c.state, tid); ti >= 0 {
 			th := &c.state.threads[ti]

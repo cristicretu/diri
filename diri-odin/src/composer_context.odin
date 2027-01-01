@@ -535,7 +535,7 @@ mention_add_project_candidates :: proc(app: ^App_State, query: string, out: []Me
 
 	for gi in 0 ..< app.group_count {
 		g := &app.groups[gi]
-		add_proj(&hits, q, string(g.name_buf[:g.name_len]), string(g.path_buf[:g.path_len]))
+		add_proj(&hits, q, string(g.name_buf[:g.name_len]), sidebar_group_path(g))
 	}
 	if app.client.has_state {
 		for &sg in app.client.state.groups {

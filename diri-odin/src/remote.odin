@@ -352,7 +352,7 @@ remote_reconcile :: proc(app: ^App_State, hi: int) {
 remote_project_for_origin :: proc(app: ^App_State, key: string) -> string {
 	if len(key) == 0 do return ""
 	for g in 0 ..< app.group_count {
-		p := strings.trim_right(string(app.groups[g].path_buf[:app.groups[g].path_len]), "/")
+		p := strings.trim_right(sidebar_group_path(&app.groups[g]), "/")
 		if len(p) == 0 do continue
 		if remote_project_origin(p) == key do return p
 	}
@@ -362,7 +362,7 @@ remote_project_for_origin :: proc(app: ^App_State, key: string) -> string {
 remote_group_for_path :: proc(app: ^App_State, path: string) -> int {
 	if len(path) == 0 do return -1
 	for g in 0 ..< app.group_count {
-		if strings.trim_right(string(app.groups[g].path_buf[:app.groups[g].path_len]), "/") == path do return g
+		if strings.trim_right(sidebar_group_path(&app.groups[g]), "/") == path do return g
 	}
 	return -1
 }
@@ -465,7 +465,7 @@ remote_spawn :: proc(app: ^App_State, hi: int, agent: Tui_Agent_Kind, group_idx:
 	if hi < 0 || hi >= len(g_remote.hosts) || app.agent_count >= MAX_AGENTS do return -1
 	project := ""
 	if group_idx >= 0 && group_idx < app.group_count {
-		project = strings.trim_right(string(app.groups[group_idx].path_buf[:app.groups[group_idx].path_len]), "/")
+		project = strings.trim_right(sidebar_group_path(&app.groups[group_idx]), "/")
 	}
 	origin := folder != nil ? folder.origin : remote_project_origin(project)
 	cwd := folder != nil ? folder.path : "" // "" = the host looks for its clone

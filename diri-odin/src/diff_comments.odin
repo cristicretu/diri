@@ -15,6 +15,7 @@ DIFF_SIDE_OLD :: u8(0)
 DIFF_SIDE_NEW :: u8(1)
 
 Diff_Comment :: struct {
+	project: bool, // path includes the child checkout; absent in legacy drafts
 	path:       string,
 	side:       u8,
 	line_start: i32,
@@ -32,6 +33,7 @@ Diff_Comment_File :: struct {
 }
 
 Diff_Comment_Store :: struct {
+	project: bool,
 	key:      string, // file key (ref-safe thread id, or "cwd-<hash>")
 	comments: [dynamic]Diff_Comment,
 	dir:      string, // override for tests; empty means ~/.diri-odin/diff-comments
@@ -103,7 +105,7 @@ diff_comments_load :: proc(s: ^Diff_Comment_Store, key: string) {
 		path, text, line := json_obj_str(o, "path"), json_obj_str(o, "text"), json_obj_int(o, "line_start")
 		if len(path) == 0 || len(text) == 0 || line <= 0 do continue
 		append(&s.comments, Diff_Comment{
-			path = strings.clone(path, a), side = json_obj_int(o, "side") == int(DIFF_SIDE_OLD) ? DIFF_SIDE_OLD : DIFF_SIDE_NEW,
+			project = json_obj_bool(o,"project"), path = strings.clone(path, a), side = json_obj_int(o, "side") == int(DIFF_SIDE_OLD) ? DIFF_SIDE_OLD : DIFF_SIDE_NEW,
 			line_start = i32(line), line_end = i32(max(line, json_obj_int(o, "line_end"))),
 			text = strings.clone(text, a), snippet = strings.clone(json_obj_str(o, "snippet"), a),
 			created = json_obj_i64(o, "created"), sent = json_obj_bool(o, "sent"),
@@ -133,7 +135,7 @@ diff_comments_add :: proc(s: ^Diff_Comment_Store, path: string, side: u8, a, b: 
 	if s.comments == nil do s.comments = make([dynamic]Diff_Comment, 0, 8, dc_heap())
 	al := dc_heap()
 	append(&s.comments, Diff_Comment{
-		path = strings.clone(path, al), side = side, line_start = min(a, b), line_end = max(a, b),
+		project = s.project, path = strings.clone(path, al), side = side, line_start = min(a, b), line_end = max(a, b),
 		text = strings.clone(strings.trim_space(text), al), snippet = strings.clone(snippet, al),
 		created = diri_now_unix(),
 	})
@@ -149,7 +151,7 @@ diff_comments_remove :: proc(s: ^Diff_Comment_Store, idx: int) {
 
 diff_comments_unsent :: proc(s: ^Diff_Comment_Store) -> int {
 	n := 0
-	for c in s.comments do if !c.sent do n += 1
+	for c in s.comments do if !c.sent && c.project == s.project do n += 1
 	return n
 }
 
@@ -164,7 +166,7 @@ diff_comments_prompt :: proc(s: ^Diff_Comment_Store, scope_label: string, alloca
 		strings.write_string(&b, "Review comments on the diff:\n")
 	}
 	for c in s.comments {
-		if c.sent do continue
+		if c.sent || c.project != s.project do continue
 		strings.write_byte(&b, '\n')
 		side := c.side == DIFF_SIDE_OLD ? " (old)" : ""
 		if c.line_start == c.line_end {
@@ -190,7 +192,7 @@ diff_comments_prompt :: proc(s: ^Diff_Comment_Store, scope_label: string, alloca
 }
 
 diff_comments_mark_sent :: proc(s: ^Diff_Comment_Store) {
-	for &c in s.comments do c.sent = true
+	for &c in s.comments do if c.project == s.project do c.sent = true
 	_ = diff_comments_save(s)
 }
 

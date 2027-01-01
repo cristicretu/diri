@@ -1692,7 +1692,7 @@ sbg_handle_click :: proc(app: ^App_State, sg: ^Sidebar_Geom, x, y: f32) -> bool 
 // Project icon (project_icons.odin), or its letter tile until one is found.
 sbg_draw_tile :: proc(dl: ^Draw_List, app: ^App_State, grp: int, cx, cy: f32, th: ^Theme, alpha: f32) {
 	if grp < 0 || grp >= app.group_count do return
-	if pg := &app.groups[grp]; draw_project_icon(dl, string(pg.path_buf[:pg.path_len]), cx, cy, 14, th, alpha, label = group_label(pg, app.locale)) do return
+	if pg := &app.groups[grp]; draw_project_icon(dl, sidebar_group_path(pg), cx, cy, 14, th, alpha, label = group_label(pg, app.locale)) do return
 	r := Rect{cx - 7, cy - 7, 14, 14}
 	lbl := group_label(&app.groups[grp], app.locale)
 	letter: [8]u8

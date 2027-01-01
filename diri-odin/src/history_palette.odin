@@ -465,7 +465,7 @@ history_group_for_path :: proc(app: ^App_State, path: string) -> int {
 	best, best_len := -1, 0
 	for gi in 0 ..< app.group_count {
 		g := &app.groups[gi]
-		gp := strings.trim_right(string(g.path_buf[:g.path_len]), "/")
+		gp := strings.trim_right(sidebar_group_path(g), "/")
 		if len(gp) == 0 || len(gp) <= best_len do continue
 		if p == gp || (strings.has_prefix(p, gp) && p[len(gp)] == '/') {
 			best, best_len = gi, len(gp)
@@ -516,7 +516,7 @@ history_add_resume_terminal :: proc(app: ^App_State, r: ^Hist_Row) -> int {
 	td.cwd_len = set_buf(td.cwd_buf[:], cwd)
 	if gidx >= 0 {
 		g := &app.groups[gidx]
-		a.project_path_len = set_buf(a.project_path_buf[:], string(g.path_buf[:g.path_len]))
+		a.project_path_len = set_buf(a.project_path_buf[:], sidebar_group_path(g))
 	}
 	td.resume_len = set_buf(td.resume_buf[:], r.sid)
 	return idx

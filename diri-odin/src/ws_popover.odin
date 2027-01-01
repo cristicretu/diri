@@ -23,6 +23,7 @@ WS_POP_APPROVE_ROW :: 30.0
 WS_POP_GAP :: 9.0 // between sections, divider centred in it
 
 Ws_Pop_Plan :: struct {
+	changes: bool,
 	host:    bool,
 	git:     bool,
 	editor:  bool,
@@ -43,6 +44,7 @@ ws_pop_plan :: proc(kind: Session_Kind, remote_host, cwd: string, is_git, has_ed
 	}
 	if len(cwd) == 0 || kind == .Diff || kind == .Plugin do return
 	p.git = is_git && (kind == .Chat || kind == .Terminal) // notes and browsers have no branch of their own
+	p.changes = p.git
 	p.editor = has_editor
 	p.finder = true
 	p.files = kind == .Chat || kind == .Terminal // the pane follows a session
@@ -50,7 +52,7 @@ ws_pop_plan :: proc(kind: Session_Kind, remote_host, cwd: string, is_git, has_ed
 }
 
 ws_pop_plan_any :: proc(p: Ws_Pop_Plan) -> bool {
-	return p.host || p.git || p.editor || p.finder || p.links || p.process
+	return p.host || p.git || p.changes || p.editor || p.finder || p.links || p.process
 }
 
 Ws_Pop :: struct {
@@ -125,12 +127,13 @@ ws_pop_build :: proc(app: ^App_State, x, y: f32, link_vis, link_total: int) -> (
 	}
 	p.link_vis, p.link_total = link_vis, link_total
 	p.plan = ws_pop_plan(row_kind(a), p.host, p.cwd, wi.is_git_repo, wi.editor_app_len > 0 || wi.editor_id_len > 0, link_vis)
+	if p.plan.files && !p.plan.git && wi.changes == .Parent && changes_source(app,app.active_agent,p.cwd) do p.plan.changes = true
 	p.plan.memory = p.plan.files && wi.memory_len > 0
 	if pr, has_pr := app_active_proc_res(app); has_pr {
 		p.plan.process = true
 		p.proc_res = pr
 	}
-	if !p.plan.git && row_kind(a) == .Chat {
+	if !p.plan.changes && row_kind(a) == .Chat {
 		if st := app_store_thread_for_agent(app, app.active_agent); st != nil && pr_link_has(&st.pr) {
 			p.has_linked_pr = true
 		}
@@ -159,11 +162,14 @@ ws_pop_build :: proc(app: ^App_State, x, y: f32, link_vis, link_total: int) -> (
 			cy += WS_POP_ROW
 		}
 	}
-	if p.plan.git {
+	if p.plan.changes {
 		section(&p, &cy, y)
 		p.git_y = cy
-		pr_h, cr_h, _ := ws_git_rows(wi)
-		ry := cy + WS_ROW_H // after branch row
+		pr_h, cr_h, ry := f32(0), f32(0), cy
+		if p.plan.git {
+			pr_h, cr_h, _ = ws_git_rows(wi)
+			ry += WS_ROW_H
+		}
 		if pr_h > 0 {
 			pr_approve_sync_pr(&g_pr_approve, string(wi.pr_url_buf[:wi.pr_url_len]), wi.pr_number)
 			p.pr_r = Rect{x + 8, ry, WS_POP_W - 16, 46}
@@ -513,6 +519,8 @@ ws_pop_draw :: proc(dl: ^Draw_List, app: ^App_State, p: ^Ws_Pop, pr: Rect, arts:
 			draw_text_right(dl, fmt.bprintf(abuf[:], "%d ahead", wi.ahead), r, 8.0, 11.0, chov ? skin_selection_fg(th, true, th.text_muted) : th.text_muted, .Regular)
 		}
 
+	}
+	if p.plan.changes {
 		ch_r := p.changes_r
 		ch_hov := !wi.pr_only && rect_contains(ch_r, mx, my)
 		if ch_hov {
@@ -520,6 +528,9 @@ ws_pop_draw :: proc(dl: ^Draw_List, app: ^App_State, p: ^Ws_Pop, pr: Rect, arts:
 		}
 		draw_ui_icon(dl, .File_06, ch_r.x + 14, ch_r.y + 14, 13.0, ch_hov ? skin_selection_fg(th, true, th.text) : th.text_muted)
 		draw_text_ellipsized(dl, "Changes", ch_r.x + 28, ch_r, 70, 12.5, ch_hov ? skin_selection_fg(th, true, th.text) : th.text_secondary, .Regular)
+	}
+	if p.plan.git {
+		ch_r := p.changes_r
 		basis_buf: [120]u8
 		basis := wi.changes_vs_base ? fmt.bprintf(basis_buf[:], "vs %s", string(wi.base_buf[:wi.base_len])) : "uncommitted"
 		if wi.session_only do basis = "in this session"
@@ -750,8 +761,12 @@ ws_pop_click :: proc(app: ^App_State, p: ^Ws_Pop, pr: Rect, arts: []Captured_Art
 			open_clicked_link(string(wi.compare_url_buf[:wi.compare_url_len]), mods)
 			return true
 		}
+	}
+	if p.plan.changes {
 		if p.changes_r.h > 0 && rect_contains(p.changes_r, x, y) && !wi.pr_only {
-			diff_view_open(app, p.cwd, wi.changes_vs_base)
+			if !p.plan.git && !changes_source(app,app.active_agent,p.cwd) do return false
+			diff_view_open(app, p.cwd, p.plan.git && wi.changes_vs_base)
+			diff_view_set_mode(app,.Changes)
 			return true
 		}
 	}
@@ -777,7 +792,7 @@ ws_pop_click :: proc(app: ^App_State, p: ^Ws_Pop, pr: Rect, arts: []Captured_Art
 test_ws_pop_plan_per_session_kind :: proc(t: ^testing.T) {
 	// Local chat in a git checkout, no links: branch first, editor + Finder, no Links section.
 	p := ws_pop_plan(.Chat, "", "/repo", true, true, 0)
-	testing.expect_value(t, p, Ws_Pop_Plan{git = true, editor = true, finder = true, files = true})
+	testing.expect_value(t, p, Ws_Pop_Plan{git = true, changes = true, editor = true, finder = true, files = true})
 	// Same chat with links.
 	p = ws_pop_plan(.Chat, "", "/repo", true, true, 3)
 	testing.expect(t, p.links && p.git)

@@ -494,7 +494,7 @@ t3_app_set :: proc(app: ^App_State, on: bool) {
 	// The projects it made go too, unless something else is in them by now.
 	next: for g := app.group_count - 1; g >= 0; g -= 1 {
 		mine := false
-		for p in added.groups do mine ||= path_same(p, strings.trim_right(string(app.groups[g].path_buf[:app.groups[g].path_len]), "/"))
+		for p in added.groups do mine ||= path_same(p, strings.trim_right(sidebar_group_path(&app.groups[g]), "/"))
 		if !mine do continue
 		for i in 0 ..< app.agent_count {
 			if app.agents[i].group != g do continue

@@ -67,7 +67,7 @@ Home_Drafts :: struct {
 @(private = "file")
 hd_group_path :: proc(app: ^App_State, g: int) -> string {
 	if g < 0 || g >= app.group_count || app.groups[g].path_len <= 0 do return ""
-	return strings.trim_right(string(app.groups[g].path_buf[:app.groups[g].path_len]), "/")
+	return strings.trim_right(sidebar_group_path(&app.groups[g]), "/")
 }
 
 hd_text :: proc(d: ^Home_Draft) -> string {return string(d.text_buf[:d.text_len])}
