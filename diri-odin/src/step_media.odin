@@ -3,6 +3,7 @@ package diri
 import "core:fmt"
 import "core:hash"
 import "core:os"
+import "core:path/filepath"
 import "core:slice"
 import "core:strings"
 import "core:time"
@@ -29,10 +30,31 @@ step_media_dir :: proc() -> string {
 	return fmt.tprintf("%s/tool-images", diri_data_dir(context.temp_allocator))
 }
 
-// Diri's own copy, not the file the agent named.
+// A snapshot can be a flat tm-…-name.png or a tm-… folder holding the file under
+// its original name. Tool results without a name are still flat ti-… files.
+@(private = "file")
+step_media_folder :: proc(name: string) -> bool {
+	if len(name) != len(STEP_MEDIA_PREFIX) + 16 || !strings.has_prefix(name, STEP_MEDIA_PREFIX) do return false
+	for c in name[len(STEP_MEDIA_PREFIX):] do if !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f') do return false
+	return true
+}
+
+@(private = "file")
+step_media_entry :: proc(path: string) -> string {
+	dir := path_own(step_media_dir())
+	p := path_own(path)
+	if len(p) <= len(dir) + 1 || p[len(dir)] != '/' || !strings.has_prefix(p, dir) do return ""
+	entry := p[len(dir) + 1:]
+	if slash := strings.index_byte(entry, '/'); slash >= 0 {
+		if !step_media_folder(entry[:slash]) || strings.contains(entry[slash + 1:], "/") do return ""
+		return entry[:slash]
+	}
+	return entry
+}
+
 step_media_is_kept :: proc(path: string) -> bool {
-	base := att_base_name(path)
-	return (strings.has_prefix(base, STEP_MEDIA_PREFIX) || strings.has_prefix(base, "ti-")) && strings.has_prefix(path_own(path), path_own(step_media_dir()))
+	entry := step_media_entry(path)
+	return strings.has_prefix(entry, STEP_MEDIA_PREFIX) || strings.has_prefix(entry, "ti-")
 }
 
 @(private = "file")
@@ -66,19 +88,32 @@ step_media_keep_file :: proc(path: string, allocator := context.temp_allocator) 
 	if err != nil || fi.type != .Regular || fi.size <= 0 || fi.size > STEP_MEDIA_KEEP_MAX do return strings.clone(path, allocator)
 	dir := step_media_dir()
 	if !os.exists(dir) do _ = os.make_directory(dir)
-	base := att_base_name(path)
-	dot := strings.last_index_byte(base, '.')
-	name := make([dynamic]u8, 0, 48, context.temp_allocator)
-	for ch in transmute([]u8)base[:max(0, dot)] {
-		if len(name) >= 40 do break
-		switch ch {
-		case 'a' ..= 'z', 'A' ..= 'Z', '0' ..= '9', '-', '_': append(&name, ch)
-		}
-	}
 	id := fmt.tprintf("%s\x00%d\x00%d", path, time.to_unix_nanoseconds(fi.modification_time), fi.size)
-	dst := fmt.aprintf("%s/%s%016x-%s%s", dir, STEP_MEDIA_PREFIX, hash.fnv64a(transmute([]u8)id), string(name[:]), strings.to_lower(base[dot:], context.temp_allocator), allocator = allocator)
+	key := fmt.tprintf("%s/%s%016x", dir, STEP_MEDIA_PREFIX, hash.fnv64a(transmute([]u8)id))
+	dst: string
+	when ODIN_OS == .Darwin {
+		// Dragging a file URL gives Finder its last component, including case, spaces and Unicode.
+		if os.make_directory(key) != nil {
+			if old, e := os.lstat(key, context.temp_allocator); e != nil || old.type != .Directory do return strings.clone(path, allocator)
+		}
+		dst = fmt.aprintf("%s/%s", key, filepath.base(path), allocator = allocator)
+	} else {
+		base := att_base_name(path)
+		dot := strings.last_index_byte(base, '.')
+		name := make([dynamic]u8, 0, 48, context.temp_allocator)
+		for ch in transmute([]u8)base[:max(0, dot)] {
+			if len(name) >= 40 do break
+			switch ch {
+			case 'a' ..= 'z', 'A' ..= 'Z', '0' ..= '9', '-', '_': append(&name, ch)
+			}
+		}
+		dst = fmt.aprintf("%s-%s%s", key, string(name[:]), strings.to_lower(base[dot:], context.temp_allocator), allocator = allocator)
+	}
 	if os.exists(dst) do return dst
-	if !step_media_copy(path, dst, fi.size) do return strings.clone(path, allocator)
+	if !step_media_copy(path, dst, fi.size) {
+		when ODIN_OS == .Darwin do _ = os.remove(key) // only if empty
+		return strings.clone(path, allocator)
+	}
 	@(static) kept: int
 	if kept % 64 == 0 do step_media_trim(dir, STEP_MEDIA_TOTAL_MAX)
 	kept += 1
@@ -91,7 +126,19 @@ step_media_trim :: proc(dir: string, max_bytes: i64) {
 	if err != nil do return
 	ours := make([dynamic]os.File_Info, 0, len(infos), context.temp_allocator)
 	total: i64
-	for fi in infos do if fi.type == .Regular && strings.has_prefix(fi.name, STEP_MEDIA_PREFIX) {
+	for entry in infos {
+		if !strings.has_prefix(entry.name, STEP_MEDIA_PREFIX) do continue
+		fi := entry
+		if entry.type == .Directory && step_media_folder(entry.name) {
+			// Finder may have left a .DS_Store beside the file. The folder counts, and goes, as one.
+			files, e := os.read_all_directory_by_path(entry.fullpath, context.temp_allocator)
+			if e != nil do continue
+			fi.size = 0
+			for f in files {
+				fi.size += f.size
+				if step_media_is(f.name) do fi.modification_time = f.modification_time
+			}
+		} else if fi.type != .Regular do continue
 		append(&ours, fi)
 		total += fi.size
 	}
@@ -99,7 +146,7 @@ step_media_trim :: proc(dir: string, max_bytes: i64) {
 	slice.sort_by(ours[:], proc(a, b: os.File_Info) -> bool {return time.diff(a.modification_time, b.modification_time) > 0})
 	for fi in ours {
 		if total <= max_bytes do return
-		if os.remove(fi.fullpath) == nil do total -= fi.size
+		if (fi.type == .Directory ? os.remove_all(fi.fullpath) : os.remove(fi.fullpath)) == nil do total -= fi.size
 	}
 }
 
@@ -212,7 +259,7 @@ step_media_keep :: proc(thread_id, cwd: string, local: bool, msg_idx, step_idx: 
 	#partial switch d.kind {
 	case .Thinking, .Narration, .Edit, .Search, .Web: return false
 	}
-	for p in d.images do if strings.has_prefix(att_base_name(p), STEP_MEDIA_PREFIX) && step_media_is_kept(p) do return false // done before
+	for p in d.images do if strings.has_prefix(step_media_entry(p), STEP_MEDIA_PREFIX) do return false // done before
 	now := make([dynamic]string, 0, TOOL_DETAIL_MAX_IMAGES, context.temp_allocator)
 	file := len(d.file_path) > 0 && step_media_is(d.file_path) ? step_media_abs(d.file_path, cwd) : ""
 	if d.status == .Done && len(file) > 0 && os.is_file(file) {

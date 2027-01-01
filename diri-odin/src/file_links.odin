@@ -69,7 +69,7 @@ file_ref_trim :: proc(s: string) -> string {
 // Parses a reference. `code`: it came from inline code, where a bare "README.md" counts.
 file_ref_parse :: proc(s_in: string, code: bool) -> (ref: File_Ref, ok: bool) {
 	s := file_ref_trim(s_in)
-	if len(s) < 3 || len(s) > 1024 do return
+	if len(s) < 3 || len(s) > 32<<10 do return
 	if strings.has_prefix(s, "file://") {
 		s = s[len("file://"):]
 		if len(s) == 0 || s[0] != '/' do return
@@ -396,6 +396,7 @@ Fl_Stage :: enum u8 {
 
 @(private = "file")
 Fl_Job :: struct {
+	project, check_project: bool,
 	app:         ^App_State,
 	gen:         u64,
 	stage:       Fl_Stage,
@@ -451,6 +452,10 @@ fl_job_new :: proc(app: ^App_State, url, base: string, ref: File_Ref, fallback: 
 	j.fallback, j.mods = fallback, mods
 	if app != nil && app.active_agent >= 0 && app.active_agent < app.agent_count {
 		j.agent_len = copy(j.agent[:], agent_id(&app.agents[app.active_agent]))
+		if changes_source(app,app.active_agent,base) {
+			j.project = app.ws_inspect.changes == .Parent || g_dv.multi != nil && g_dv.multi.cwd == base
+			j.check_project = !j.project && !app.ws_inspect.is_git_repo && app.ws_inspect.changes == .Unknown
+		}
 	}
 	return j
 }
@@ -470,6 +475,21 @@ fl_needs_root :: proc(j: ^Fl_Job) -> bool {
 // One background step. Touches only the job.
 @(private = "file")
 fl_job_step :: proc(j: ^Fl_Job) {
+	if j.check_project {
+		s := changes_discover(j.base,true)
+		j.project, j.check_project = s.kind == .Parent,false
+		changes_release(s)
+	}
+	if j.project {
+		rel := path_own(strings.trim_prefix(j.path,"./"))
+		if path_abs(rel) do rel = changes_project_rel(j.base,rel)
+		if rel == "" do return
+		if version, ok := changes_file_version(j.base,rel); !ok || version.id == {} do return
+		fl_set(&j.abs,fmt.tprintf("%s/%s",j.base,rel))
+		fl_set(&j.root,j.base)
+		fl_set(&j.rel,rel)
+		return
+	}
 	switch j.stage {
 	case .Resolve:
 		r := fl_resolve_direct(j.path, j.base)
@@ -544,6 +564,7 @@ fl_job_done :: proc "c" (p: rawptr) {
 
 @(private = "file")
 fl_job_land :: proc(app: ^App_State, j: ^Fl_Job) {
+	if j.project && (!changes_source(app,app.active_agent,j.base) || j.abs == "") do return
 	if len(j.abs) == 0 {
 		switch j.fallback {
 		case .None:
@@ -597,7 +618,7 @@ diff_view_open_file :: proc(app: ^App_State, root, abs: string, line, col: i32) 
 	diff_view_open(app, root, false)
 	if diff_agent_idx(app) < 0 do return false
 	// A file made since the list was read (a pasted image, one the agent just wrote) isn't in it yet.
-	if string(g_fv.idx_cwd[:g_fv.idx_cwd_len]) != diff_view_cwd() || !fv_index_lists(rel_c) do fv_index_request(diff_view_cwd())
+	if fv_index_cwd() != diff_view_cwd() || !fv_index_lists(rel_c) do fv_index_request(diff_view_cwd())
 	diff_view_set_mode(app, .Files)
 	fv_open(rel_c, line, col)
 	return true
@@ -630,7 +651,7 @@ files_open_project :: proc(app: ^App_State, group_idx: int, beside: string) {
 	}
 	anchor := find_agent_idx_by_id(app, beside)
 	src := anchor >= 0 && anchor != di ? beside : ""
-	diff_view_retarget(root, src, .Uncommitted)
+	changes_route(app, root, src, .Uncommitted, project = group_idx)
 	diff_view_set_mode(app, .Files)
 	fv_index_request(root)
 	g_fv.focus = .Tree

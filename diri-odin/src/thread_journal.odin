@@ -305,6 +305,14 @@ journal_gui_record_send :: proc(c: ^Daemon_Client, jid, thread_id: string, group
 	return false
 }
 
+// A message taken back while the new chat still waited for its worktree or daemon.
+journal_gui_take_back :: proc(c: ^Daemon_Client, tid, jid: string) {
+	when ODIN_TEST do if len(g_journal_test_gui_dir) == 0 do return
+	_ = journal_gui_fd(c)
+	if len(g_journal_gui.dir) == 0 do return
+	_ = append_or_keep(&g_journal_gui.fd, g_journal_gui.dir, JOURNAL_THREADS_FILE, journal_unqueued_line(tid, jid), .Fsync, &g_journal_gui.stats)
+}
+
 // A chat the daemon never had, closed: its message is in the journal, and would bring it back at the
 // daemon's next start. History keeps it.
 journal_gui_record_closed :: proc(c: ^Daemon_Client, tid: string) {
@@ -559,6 +567,8 @@ journal_jid_ok :: proc(jid: string) -> bool {
 @(private = "file")
 journal_daemon_sids :: proc(d: ^Daemon, th: ^Store_Thread, tt: ^Journal_Turn) {
 	cur := [4]string{th.claude_sid, th.codex_sid, th.gemini_sid, th.grok_sid}
+	// A bare sid recovered without its pinned resume point would revive a retracted prompt.
+	if len(th.claude_resume_at) > 0 do cur[0] = ""
 	names := [4]string{"claude", "codex", "gemini", "grok"}
 	for i in 0 ..< 4 {
 		if len(cur[i]) == 0 || cur[i] == tt.sids[i] do continue

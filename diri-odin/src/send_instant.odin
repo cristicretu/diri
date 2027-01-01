@@ -154,7 +154,7 @@ si_make_thread :: proc(p: ^Provisional_Send) -> Store_Thread {
 		codex_persistent = p.codex_persistent,
 		speed      = strings.clone(p.speed),
 	}
-	um := Store_Message{from_user = true, model_id = strings.clone(p.model_id), text = strings.clone(p.prompt)}
+	um := Store_Message{from_user = true, model_id = strings.clone(p.model_id), text = strings.clone(p.prompt), jid = strings.clone(p.jid)}
 	for a in p.attachments do append(&um.attachments, strings.clone(a))
 	um.att_refs = att_refs_for(um.text, len(um.attachments)) // inline_images.odin
 	append(&th.messages, um)
@@ -343,6 +343,35 @@ send_instant_hold_followup :: proc(c: ^Daemon_Client, tid, prompt: string) -> bo
 	if retry do si_dispatch(c, p)
 	c.dirty_version += 1
 	c.roster_version += 1
+	return true
+}
+
+// While the worktree or daemon is still starting, no process has this message. Forget
+// the provisional send so even a late worktree callback cannot dispatch it.
+undo_send_before_dispatch :: proc(app: ^App_State, th: ^Store_Thread, u: ^Undo_Send) -> bool {
+	c := &app.client
+	p := send_instant_find(c, th.id)
+	if p == nil || p.phase != .Creating || p.from_note do return false
+	if n := len(p.followup_jids); n > 0 {
+		if p.followup_jids[n-1] != u.jid do return false
+		delete(pop(&p.followups))
+		delete(pop(&p.followup_jids))
+		store_thread_destroy(th)
+		th^ = si_make_thread(p)
+	} else {
+		if !u.first || p.jid != u.jid do return false
+		ti := store_find_thread(&c.state, u.tid)
+		send_instant_forget(c, u.tid)
+		store_thread_destroy(th)
+		ordered_remove(&c.state.threads, ti)
+	}
+	journal_gui_take_back(c, u.tid, u.jid)
+	c.dirty_version += 1
+	c.roster_version += 1
+	c.undo_pending, c.last_send = u, nil
+	u.answered, u.accepted = true, true
+	undo_send_tick(app)
+	sync_app_from_daemon(app)
 	return true
 }
 

@@ -8,13 +8,14 @@ final class SideChatTests: XCTestCase {
     /// The chat's, or the one of the sheet over it.
     private var field: XCUIElement { app.textViews.matching(identifier: "composer-field").allElementsBoundByIndex.last ?? app.textViews["composer-field"].firstMatch }
 
-    private func launch(_ session: String, lacks: String = "[]") throws {
+    private func launch(_ session: String, lacks: String = "[]", sideModel: String? = nil) throws {
         continueAfterFailure = false
         guard let link = ProcessInfo.processInfo.environment["DIRI_SHOTS_URL"] else {
             throw XCTSkip("Set TEST_RUNNER_DIRI_SHOTS_URL.")
         }
         try mac("reset")
         try mac("lacks", #"{"features": \#(lacks)}"#)
+        if let sideModel { try mac("side-model", #"{"sid":"\#(session)","model":"\#(sideModel)"}"#) }
         if session == "s_pictures" { try mac("pictures") }
         app = XCUIApplication()
         app.launchArguments = ["-endpoint", link, "-session", session, "-chat.unsent", "0"]
@@ -58,6 +59,21 @@ final class SideChatTests: XCTestCase {
         try? shot.pngRepresentation.write(to: URL(fileURLWithPath: dir).appendingPathComponent("\(name).png"))
     }
 
+    func testSideModelTitleRefreshesWhenModelsLoad() throws {
+        try launch("s_search", sideModel: "gpt-6.3-astra")
+        try mac("empty-models", #"{"on":true}"#)
+        defer { try? mac("empty-models", #"{"on":false}"#) }
+        hold(app.textViews.matching(NSPredicate(format: "label BEGINSWITH 'One gap'")).firstMatch, for: "Ask in side chat")
+        item("Ask in side chat").tap()
+        let button = app.otherElements["side-chat"].buttons["side-model"]
+        XCTAssertTrue(button.waitForExistence(timeout: 5))
+        XCTAssertEqual(button.label, "gpt-6.3-astra")
+        try mac("empty-models", #"{"on":false}"#)
+        button.tap()
+        XCTAssertTrue(item("GPT-5.6").waitForExistence(timeout: 5))
+        XCTAssertTrue(button.wait(for: \.label, toEqual: "Astra 6.3", timeout: 5))
+    }
+
     /// The agent works in this chat the whole time.
     func testAskingWithAReplyQuoted() throws {
         try launch("s_search")
@@ -67,16 +83,18 @@ final class SideChatTests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Side chat"].waitForExistence(timeout: 5))
         sleep(1)
         save("side-2-quoted")
-        XCTAssertEqual(app.buttons.matching(identifier: "composer-send").allElementsBoundByIndex.last?.isEnabled, false, "a quote alone asks nothing")
-        field.typeText("What is retried?")
-        app.buttons.matching(identifier: "composer-send").allElementsBoundByIndex.last?.tap()
+        let sheet = app.otherElements["side-chat"]
+        let question = sheet.textViews["composer-field"], send = sheet.buttons["composer-send"]
+        XCTAssertFalse(send.isEnabled, "a quote alone asks nothing")
+        question.typeText("What is retried?")
+        send.tap()
         XCTAssertTrue(words("What is retried?").waitForExistence(timeout: 5))
         save("side-3-thinking")
         XCTAssertTrue(words("Only dropped connections").waitForExistence(timeout: 10))
         save("side-4-answer")
-        field.tap()
-        field.typeText("This one will fail")
-        app.buttons.matching(identifier: "composer-send").allElementsBoundByIndex.last?.tap()
+        question.tap()
+        question.typeText("This one will fail")
+        send.tap()
         XCTAssertTrue(app.buttons["Ask again"].waitForExistence(timeout: 10))
         save("side-5-failed")
         app.buttons["Ask again"].tap()
@@ -85,6 +103,7 @@ final class SideChatTests: XCTestCase {
         XCTAssertTrue(item("Sonnet 5.5").waitForExistence(timeout: 5))
         save("side-6-model")
         item("Sonnet 5.5").tap()
+        XCTAssertTrue(sheet.buttons.matching(NSPredicate(format: "identifier == 'side-model' AND label CONTAINS 'Sonnet 5.5'")).firstMatch.waitForExistence(timeout: 5))
         app.buttons["sheet-close"].tap()
         XCTAssertTrue(app.staticTexts["Side chat"].waitForNonExistence(timeout: 5))
         XCTAssertFalse(words("What is retried?").exists, "none of it is in the chat")

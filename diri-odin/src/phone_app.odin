@@ -43,7 +43,7 @@ phone_app_note :: proc(app: ^App_State, id: string, fresh: bool) {
 		group := -1
 		for gi in 0 ..< app.group_count {
 			g := &app.groups[gi]
-			p := strings.trim_right(string(g.path_buf[:g.path_len]), "/")
+			p := strings.trim_right(sidebar_group_path(g), "/")
 			if len(p) > 0 && p == strings.trim_right(doc.project_path, "/") do group = gi
 		}
 		idx = create_note_session(app, group, id, title, false)

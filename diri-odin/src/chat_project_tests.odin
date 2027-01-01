@@ -464,8 +464,10 @@ test_chat_project_any_folder :: proc(t: ^testing.T) {
 	for dir in ([]string{x, y, z}) do _ = os.make_directory_all(dir)
 
 	// From one folder of a project to another, then to one in another project.
+	th.claude_resume_at, th.claude_drop_turn = strings.clone("kept-block"), strings.clone("taken-back") // after Undo Send
 	to(&d, x)
 	testing.expect(t, th.group_idx == 0 && th.cwd == x && th.cwd_fixed && len(th.claude_sid) == 0)
+	testing.expect(t, len(th.claude_resume_at) == 0 && len(th.claude_drop_turn) == 0, "no resume point without its session")
 	to(&d, y)
 	testing.expect(t, th.group_idx == 0 && daemon_thread_cwd(&d, th, a) == y)
 	to(&d, fmt.tprintf("%s/", z))

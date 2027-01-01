@@ -629,6 +629,13 @@ test_step_media_frames :: proc(t: ^testing.T) {
 	// A click opens it over the chat; the page behind stays as it is. The arrows go through the reply's.
 	pr = turn_pages_test_pile()
 	front := turn_pages_test_front()
+	when ODIN_OS == .Darwin {
+		x, y := pr.x + pr.w - 30, pr.y + 40
+		sc_frame(Event{kind = .Mouse_Down, x = x, y = y})
+		file := diri_media_drag_path(x + 5, y)
+		testing.expect(t, file != nil && string(file) == tt_media(s2)[0], "dragging the step takes its own saved version")
+		testing.expect(t, !zoom_is_open() && turn_pages_test_front() == front)
+	}
 	tt_click(pr.x + pr.w - 30, pr.y + 40)
 	testing.expect(t, zoom_is_open(), "a click opens the picture")
 	testing.expectf(t, len(g_zoom.list) == 2, "%v", g_zoom.list[:]) // the one that was made and then read is the same

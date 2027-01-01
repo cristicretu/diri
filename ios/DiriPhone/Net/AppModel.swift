@@ -930,8 +930,10 @@ final class AppModel {
         await refreshOwner(of: sessionID)
     }
 
-    func models() async throws -> DiriClient.ModelList {
-        guard let client = liveClient else { throw DiriClient.Failure.daemonUnreachable("No paired computer answered.") }
+    func models(for sessionID: String? = nil) async throws -> DiriClient.ModelList {
+        guard let client = sessionID.flatMap(client(for:)) ?? liveClient else {
+            throw DiriClient.Failure.daemonUnreachable("No paired computer answered.")
+        }
         return try await client.models()
     }
 

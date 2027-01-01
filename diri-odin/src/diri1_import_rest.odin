@@ -416,7 +416,7 @@ diri1_rest_apply :: proc(app: ^App_State, m: ^D1_Marker, p: ^Diri1_Prefs, collap
 		for c in collapsed {
 			for gi in 0 ..< app.group_count {
 				g := &app.groups[gi]
-				if strings.trim_right(string(g.path_buf[:g.path_len]), "/") == c && !g.collapsed {
+				if strings.trim_right(sidebar_group_path(g), "/") == c && !g.collapsed {
 					g.collapsed = true
 					project_collapse_note(app, gi) // saved, like a click
 					n += 1
@@ -426,7 +426,7 @@ diri1_rest_apply :: proc(app: ^App_State, m: ^D1_Marker, p: ^Diri1_Prefs, collap
 		paths := make([dynamic]string, 0, app.group_count, context.temp_allocator)
 		for gi in 0 ..< app.group_count {
 			g := &app.groups[gi]
-			append(&paths, strings.clone(strings.trim_right(string(g.path_buf[:g.path_len]), "/"), context.temp_allocator))
+			append(&paths, strings.clone(strings.trim_right(sidebar_group_path(g), "/"), context.temp_allocator))
 		}
 		for mv in diri1_order_moves(paths[:], order) {
 			reorder_project_group(app, mv[0], mv[1])

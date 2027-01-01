@@ -211,7 +211,7 @@ plugin_open_tab :: proc(app: ^App_State, id: string, group_idx: int = -2, select
 	a^ = Agent_Thread{data = Plugin_Data{}, group = gidx, sort_ts = diri_now_unix()}
 	pd := &a.data.(Plugin_Data)
 	pd.id_len = set_buf(pd.id_buf[:], id)
-	if gidx >= 0 do a.project_path_len = set_buf(a.project_path_buf[:], string(app.groups[gidx].path_buf[:app.groups[gidx].path_len]))
+	if gidx >= 0 do a.project_path_len = set_buf(a.project_path_buf[:], sidebar_group_path(&app.groups[gidx]))
 	a.id_len = len(fmt.bprintf(a.id_buf[:], "plugin-%s", id))
 	a.title_len = set_buf(a.title_buf[:], plugin_name(id))
 
@@ -254,7 +254,7 @@ plugin_row_cwd :: proc(app: ^App_State, row: int) -> string {
 
 @(private = "file")
 group_path :: proc(app: ^App_State, g: int) -> string {
-	return g >= 0 && g < app.group_count ? string(app.groups[g].path_buf[:app.groups[g].path_len]) : ""
+	return g >= 0 && g < app.group_count ? sidebar_group_path(&app.groups[g]) : ""
 }
 
 // The chat in the pane beside the plugin.

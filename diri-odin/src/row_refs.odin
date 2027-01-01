@@ -27,7 +27,7 @@ ref_id :: proc(app: ^App_State, idx: int, group: bool) -> string {
 	if !group do return idx < app.agent_count ? agent_id(&app.agents[idx]) : ""
 	if idx >= app.group_count do return ""
 	g := &app.groups[idx]
-	return g.path_len > 0 ? strings.trim_right(string(g.path_buf[:g.path_len]), "/") : string(g.name_buf[:g.name_len])
+	return g.path_len > 0 ? strings.trim_right(sidebar_group_path(g), "/") : string(g.name_buf[:g.name_len])
 }
 
 // Where the thing at `idx` is now (-1 = gone). An `idx` other than the last one seen is a new choice.

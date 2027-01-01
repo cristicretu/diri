@@ -852,6 +852,30 @@ tool_details_msg_version :: proc(thread_id: string, msg_idx: int) -> u64 {
 	return slot != nil ? slot.msg_ver[msg_idx] : 0
 }
 
+// Messages[keep:] were taken out of the chat: what their tools said goes with them, on disk too.
+tool_details_cut :: proc(tid: string, keep: int) {
+	if len(tid) == 0 do return
+	sync.mutex_lock(&g_tool_details_mu)
+	defer sync.mutex_unlock(&g_tool_details_mu)
+	if td_slot_locked(tid, false) == nil && !os.exists(td_file_path(tid)) do return
+	slot := td_slot_locked(tid, true)
+	td_load_disk_locked(tid, slot)
+	h := td_heap()
+	w := 0
+	for &it in slot.items {
+		if it.msg_idx >= keep {
+			td_changed_locked(slot, it.msg_idx)
+			tool_detail_free(&it, h)
+			continue
+		}
+		slot.items[w] = it
+		w += 1
+	}
+	if w == len(slot.items) do return
+	resize(&slot.items, w)
+	td_save_disk_locked(tid, slot)
+}
+
 tool_details_clear_thread :: proc(tid: string) {
 	if len(tid) == 0 do return
 	sync.mutex_lock(&g_tool_details_mu)
@@ -920,6 +944,22 @@ daemon_broadcast_tool_detail :: proc(d: ^Daemon, thread_id: string, detail: Tool
 	daemon_broadcast_line(d, s)
 }
 
+@(private = "file")
+td_drop_other_call :: proc(tid: string, det: ^Tool_Detail) {
+	sync.mutex_lock(&g_tool_details_mu)
+	defer sync.mutex_unlock(&g_tool_details_mu)
+	slot := td_slot_locked(tid, true)
+	td_load_disk_locked(tid, slot)
+	for &ex, i in slot.items {
+		if ex.msg_idx != det.msg_idx || ex.step_idx != det.step_idx do continue
+		if len(ex.tool_id) > 0 && ex.tool_id != det.tool_id {
+			tool_detail_free(&ex, td_heap())
+			ordered_remove(&slot.items, i)
+		}
+		return
+	}
+}
+
 tool_detail_ingest_wire :: proc(obj: json.Object) -> bool {
 	tid := json_obj_str(obj, "thread_id", "")
 	if len(tid) == 0 do return false
@@ -929,6 +969,9 @@ tool_detail_ingest_wire :: proc(obj: json.Object) -> bool {
 	if !is_o do return false
 	det := td_parse_detail_obj(do_, context.temp_allocator)
 	if det.msg_idx < 0 || det.step_idx < 0 do return false
+	// Another call in the same place: its message was edited, retried or taken back. The daemon sends
+	// all it has of a call, so nothing of the old one belongs to it.
+	if len(det.tool_id) > 0 do td_drop_other_call(tid, &det)
 	tool_detail_upsert(tid, det, false)
 	return true
 }

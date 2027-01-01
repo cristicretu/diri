@@ -99,8 +99,13 @@ it_walk :: proc(home, video: string, reply := "") {
 	}
 
 	b := strings.builder_make(context.temp_allocator)
-	fmt.sbprintf(&b, `{{"version":1,"prefs":{{"onboarding_completed":true,"dark_mode":true,"ui_zoom":1.0,"sidebar_width":244.0,"alerts_on":false,"sounds_on":false,"default_model":"claude-opus-5-5","last_active_thread_id":"t-vid"}},"groups":[{{"name":"site","path":"%s"}}],"threads":[`, home)
-	fmt.sbprintf(&b, `{{"id":"t-vid","group_idx":0,"title":"%s","cwd":"%s","model_id":"claude-opus-5-5","last_provider":"claude","running":false,"updated_at":%d,"messages":[`, len(reply) > 0 ? "Before and after" : "Checkout demo", len(reply) > 0 ? video : home, diri_now_unix())
+	strings.write_string(&b, `{"version":1,"prefs":{"onboarding_completed":true,"dark_mode":true,"ui_zoom":1.0,"sidebar_width":244.0,"alerts_on":false,"sounds_on":false,"default_model":"claude-opus-5-5","last_active_thread_id":"t-vid"},"groups":[{"name":"site","path":`)
+	json_write_str(&b, home)
+	strings.write_string(&b, `}],"threads":[{"id":"t-vid","group_idx":0,"title":`)
+	json_write_str(&b, len(reply) > 0 ? "Before and after" : "Checkout demo")
+	strings.write_string(&b, `,"cwd":`)
+	json_write_str(&b, len(reply) > 0 ? video : home)
+	fmt.sbprintf(&b, `,"model_id":"claude-opus-5-5","last_provider":"claude","running":false,"updated_at":%d,"messages":[`, diri_now_unix())
 	strings.write_string(&b, `{"from_user":true,"model_id":"claude-opus-5-5","text":"Show me how it looks now","steps":[]},{"from_user":false,"model_id":"claude-opus-5-5","text":`)
 	json_write_str(&b, len(reply) > 0 ? string(bytes) : "The address step now saves as you type. Here it is start to finish:\n\n![Checkout demo](shots/checkout demo.mp4)\n\nThe pause in the middle is the test card being declined, then retried.\n\n![The new icon](shots/after.png)")
 	strings.write_string(&b, `,"steps":[]}`)
@@ -140,6 +145,14 @@ it_walk :: proc(home, video: string, reply := "") {
 	it_shot("1-still")
 	r := g_ivid.seen[0].r
 	x, y := it_mid(r)
+	when ODIN_OS == .Darwin {
+		it_frame({Event{kind = .Mouse_Down, x = x, y = y}})
+		_ = it_check(!g_ivid.open, "the press waits for release")
+		file := diri_media_drag_path(x, y + 5)
+		_ = it_check(file != nil && strings.has_suffix(string(file), "/shots/checkout demo.mp4"), "the poster drags its video")
+		it_frame({Event{kind = .Mouse_Up, x = x, y = y}})
+		_ = it_check(!g_ivid.open && !zoom_is_open(), "a drag doesn't play the video")
+	}
 
 	// A click plays it, in the same place.
 	it_click(x, y)
@@ -180,7 +193,14 @@ it_walk :: proc(home, video: string, reply := "") {
 	_ = it_check(g_zoom.vid_time_ms >= before - 60, "without starting over (%v, was %v)", g_zoom.vid_time_ms, before)
 	_ = it_check(it_showing(), "its picture is on screen")
 	it_shot("4-large")
-	it_frame({Event{kind = .Key_Down, key = .Escape}})
+	when ODIN_OS == .Darwin {
+		vx, vy := it_mid(g_zoom.vid_rect)
+		it_frame({Event{kind = .Mouse_Down, x = vx, y = vy}})
+		large_file := diri_media_drag_path(vx - 5, vy)
+		_ = it_check(large_file != nil && strings.has_suffix(string(large_file), "/shots/checkout demo.mp4"), "the large view drags the same video")
+	} else {
+		it_frame({Event{kind = .Key_Down, key = .Escape}})
+	}
 	for _ in 0 ..< 200 do if g_zoom.active {
 		it_frame()
 		_ = it_check(it_showing(), "its picture is on screen") // no flash of the first frame as it lands

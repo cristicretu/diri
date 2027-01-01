@@ -37,6 +37,12 @@
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/statvfs.h>
+#ifdef __APPLE__
+#include <sys/mount.h>
+#else
+#include <sys/vfs.h>
+#include <linux/magic.h>
+#endif
 #include <sys/time.h>
 #include <sys/types.h>
 #include <sys/un.h>
@@ -735,6 +741,29 @@ int32_t diri_atomic_write_file(const char *path, const uint8_t *data, int32_t le
     if (!err) return 0;
     unlink(tmp);
     return write_failed(err);
+}
+
+// Parent-project discovery must not descend onto a network filesystem.
+// Filesystem type is queried only by a background discovery/preview job.
+bool diri_changes_local_dir(const char *path) {
+    struct statfs fs;
+    if (statfs(path, &fs) != 0) return false;
+#ifdef __APPLE__
+    return (fs.f_flags & MNT_LOCAL) != 0;
+#else
+    switch ((unsigned long)fs.f_type) {
+    case NFS_SUPER_MAGIC:
+    case 0xff534d42: // CIFS
+    case 0xfe534d42: // SMB2
+    case 0x9fa0:     // PROC_SUPER_MAGIC
+    case 0x65735546: // FUSE, including SSHFS
+    case 0x73757245: // CODA
+    case 0x5346414f: // AFS
+        return false;
+    default:
+        return true;
+    }
+#endif
 }
 
 // Bytes free next to `path`, or -1 when that can't be known.

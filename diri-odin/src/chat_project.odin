@@ -101,7 +101,7 @@ chat_project_set_folder :: proc(th: ^Store_Thread, g: int, dir, repo: string) {
 	delete(th.cwd)
 	th.cwd = strings.clone(dir)
 	fork_forget(th)
-	delete(th.claude_sid); th.claude_sid = ""
+	claude_resume_forget(th) // with the point Undo Send left in it
 	delete(th.gemini_sid); th.gemini_sid = ""
 	delete(th.grok_sid); th.grok_sid = ""
 	delete(th.acp_sid); th.acp_sid = ""

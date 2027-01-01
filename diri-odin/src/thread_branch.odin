@@ -196,7 +196,7 @@ fork_native_sid :: proc(src: ^Store_Thread, keep: int) -> string {
 
 fork_native_sid_with_provider :: proc(src: ^Store_Thread, keep: int) -> (string, Agent_Provider) {
 	if keep == 0 || keep != len(src.messages) || len(src.host) > 0 do return "", .Claude // the copy runs here, not on the host
-	if src.running do return "", .Claude // its last turn is not finished
+	if src.running || len(src.claude_resume_at) > 0 do return "", .Claude // its native tail is not the branch point
 	if src.messages[keep - 1].from_user do return "", .Claude
 	p, ok := src.last_provider.?
 	if !ok || (p != .Claude && p != .Gemini) do return "", .Claude
@@ -230,12 +230,75 @@ fork_parent_moves_on :: proc(d: ^Daemon, sid: string) {
 // Claude no longer has the parent's conversation: Retry starts from the messages.
 fork_parent_gone :: proc(th: ^Store_Thread, err: string) {
 	if len(th.fork_from_sid) > 0 && strings.contains(err, "No conversation found") do fork_forget(th)
+	// Still pinned: the CLI refused that resume, or died before it read the message. Retry with the
+	// kept transcript. An error after that leaves the session alone (live_turns.odin clears the pin).
+	if len(th.claude_resume_at) > 0 do claude_resume_forget(th)
 }
 
-// Drops messages[keep:] and drops non-Codex native session ids. For a local Codex thread rewound
+claude_resume_forget :: proc(th: ^Store_Thread) {
+	claude_resume_clear(th)
+	delete(th.claude_sid)
+	th.claude_sid = ""
+}
+
+claude_resume_clear :: proc(th: ^Store_Thread) {
+	delete(th.claude_resume_at)
+	delete(th.claude_drop_turn)
+	th.claude_resume_at, th.claude_drop_turn = "", ""
+	th.claude_resume_used = false
+}
+
+// A turn waiting to launch hasn't touched the session. Otherwise Claude can persist even
+// interrupted prompts: resume only through the last kept block, and refuse a cut that would
+// also discard another turn. ask_claude_user_message sends the prompt's journal id as its UUID.
+claude_undo_prepare :: proc(t: ^Store_Thread, keep: int, pending: bool) -> bool {
+	if keep <= 0 || keep + 2 != len(t.messages) || len(t.host) > 0 || len(t.claude_sid) == 0 do return false
+	last := &t.messages[keep - 1]
+	if last.from_user || last.mention.is_cross_agent || t.last_provider != .Claude do return false
+	if len(last.model_id) > 0 && model_spec_by_id(last.model_id).provider != .Claude do return false
+	user := &t.messages[keep]
+	if pending || (len(user.model_id) > 0 && model_spec_by_id(user.model_id).provider != .Claude) {
+		if pending do t.claude_resume_used = false
+		return true
+	}
+	// Taken back twice before Claude said it had read the message: whether its session holds that
+	// one is not known, so neither turn can be named as the one to drop.
+	if t.claude_resume_used do return false
+	anchor := claude_undo_anchor(t, keep)
+	if len(anchor) == 0 do return false
+	claude_resume_clear(t)
+	t.claude_resume_at = strings.clone(anchor)
+	t.claude_drop_turn = strings.clone(user.jid)
+	return true
+}
+
+// In a chat opened from disk the stream UUID isn't in memory. Look up the exact prompt
+// in the transcript's tail and use its parent. Never rewrite Claude's files.
+claude_undo_anchor :: proc(t: ^Store_Thread, keep: int) -> string {
+	last := &t.messages[keep - 1]
+	if journal_jid_ok(last.claude_uuid) do return last.claude_uuid
+	jid := t.messages[keep].jid
+	if !journal_jid_ok(jid) do return ""
+	path := bg_compact_find_transcript(t.claude_sid, t.cwd)
+	if len(path) == 0 do return ""
+	tail := lim_read_tail(path, 2 << 20)
+	for line in strings.split_lines_iterator(&tail) {
+		if !strings.contains(line, jid) do continue
+		val, err := json.parse(transmute([]u8)line, allocator = context.temp_allocator)
+		if err != .None do continue
+		obj := val.(json.Object) or_continue
+		if json_obj_str(obj, "uuid", "") != jid || json_obj_str(obj, "type", "") != "user" do continue
+		if json_obj_bool(obj, "isSidechain", false) || json_obj_str(obj, "sessionId", t.claude_sid) != t.claude_sid do continue
+		parent := json_obj_str(obj, "parentUuid", "")
+		if journal_jid_ok(parent) && parent != jid do return parent
+	}
+	return ""
+}
+
+// Drops messages[keep:] and, unless claude_undo_prepare succeeded, the Claude session. For a local Codex thread rewound
 // onto an earlier Codex reply, keeps `codex_sid` (or pending `codex_fork_from_sid`) and records
 // the pending native revert boundary so `codex_server.odin` calls `thread/revert` on next resume.
-store_thread_rewind :: proc(t: ^Store_Thread, keep: int) {
+store_thread_rewind :: proc(t: ^Store_Thread, keep: int, keep_claude := false) {
 	orig_len := len(t.messages)
 	k := clamp(keep, 0, orig_len)
 	keep_codex_sid := len(t.host) == 0 && len(t.codex_sid) > 0 && k > 0 && msg_is_codex_reply(&t.messages[k - 1], t.last_provider)
@@ -243,9 +306,10 @@ store_thread_rewind :: proc(t: ^Store_Thread, keep: int) {
 	dropped_codex := k < orig_len ? codex_count_turns(t.messages[k:], t.last_provider) : 0
 	kept_tid := k > 0 ? strings.clone(t.messages[k - 1].codex_turn_id, context.temp_allocator) : ""
 
+	if !keep_claude do claude_resume_forget(t)
+	if k < orig_len do tool_details_cut(t.id, k) // the next reply has the same number
 	for i in k ..< orig_len do store_message_destroy(&t.messages[i])
 	resize(&t.messages, k)
-	delete(t.claude_sid); t.claude_sid = ""
 	fork_forget(t)
 	delete(t.gemini_sid); t.gemini_sid = ""
 	delete(t.grok_sid); t.grok_sid = ""
@@ -280,6 +344,7 @@ store_thread_rewind :: proc(t: ^Store_Thread, keep: int) {
 		codex_fork_forget(t)
 		t.last_provider = nil
 	}
+	if keep_claude do t.last_provider = .Claude
 	delete(t.last_error); t.last_error = ""
 	t.auto = {}
 	t.parent_synced_msg_count = min(t.parent_synced_msg_count, k)
@@ -294,7 +359,6 @@ store_thread_rewind :: proc(t: ^Store_Thread, keep: int) {
 }
 
 // Clamps every child's parent sync watermark when its parent thread is rewound to `keep`.
-@(private = "file")
 branch_clamp_children_sync :: proc(s: ^Store_State, parent_id: string, keep: int) {
 	for &ch in s.threads {
 		if ch.parent_id != parent_id do continue

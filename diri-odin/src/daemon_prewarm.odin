@@ -466,7 +466,7 @@ home_prewarm_tick :: proc(app: ^App_State, on_home: bool, can_prewarm_active := 
 		gidx := app.new_chat_group
 		cwd := ""
 		if gidx >= 0 && gidx < app.group_count && app.groups[gidx].path_len > 0 {
-			cwd = string(app.groups[gidx].path_buf[:app.groups[gidx].path_len])
+			cwd = sidebar_group_path(&app.groups[gidx])
 		}
 		if len(cwd) > 0 && (app.checkout.mode == .New_Worktree || app.checkout.mode == .Sandbox) && app.checkout.is_git_repo {
 			home_prewarm_cancel(app)
@@ -508,7 +508,7 @@ home_prewarm_tick :: proc(app: ^App_State, on_home: bool, can_prewarm_active := 
 	gidx := live.group_idx
 	base_cwd := ""
 	if gidx >= 0 && gidx < app.group_count && app.groups[gidx].path_len > 0 {
-		base_cwd = string(app.groups[gidx].path_buf[:app.groups[gidx].path_len])
+		base_cwd = sidebar_group_path(&app.groups[gidx])
 	}
 	cwd := chat_send_cwd(live, base_cwd)
 	eff := chat_effort(live, spec)

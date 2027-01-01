@@ -977,7 +977,11 @@ live_claude_line :: proc(d: ^Daemon, job: ^Daemon_Job, line: string) -> bool {
 		}
 	case "user":
 		if json_obj_bool(obj, "isReplay", false) {
-			_ = live_taken(d, job, json_obj_str(obj, "uuid", ""))
+			// It is in Claude's session now, after the last kept block: a plain resume continues from
+			// it, and one that still named the undone turn would be refused (thread_branch.odin).
+			if live_taken(d, job, json_obj_str(obj, "uuid", "")) {
+				if ti := store_find_thread(&d.state, job.thread_id); ti >= 0 do claude_resume_clear(&d.state.threads[ti])
+			}
 			l.want_bg = false
 			return true
 		}

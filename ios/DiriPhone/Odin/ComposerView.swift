@@ -250,7 +250,54 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
     }
 
     /// The Mac's list, for the level a chat runs at when it says none.
-    var models: [DiriClient.Model] = [] { didSet { if models != oldValue { setModel(lastSession) } } }
+    private(set) var models: [DiriClient.Model] = []
+    private var loadingModels: Task<Void, Never>?
+    private var modelsFailedAt: ContinuousClock.Instant?
+
+    /// Fetch once for the title, and again on a later update if that failed.
+    /// A tap waits for that request, or asks again while the list is empty or
+    /// lacks `current`: on its first scan the Mac lists one agent at a time.
+    func offerModels(from model: AppModel, for sessionID: String, side: Bool = false, current: @escaping () -> String?,
+                     onLoad: @escaping () -> Void = {}, menu: @escaping () -> UIMenu) {
+        let fetch = { try await model.models(for: sessionID).models.filter { $0.available != false && (!side || $0.provider != "acp") } }
+        guard modelButton.menu == nil else {
+            if models.isEmpty, let modelsFailedAt, modelsFailedAt.duration(to: .now) > .seconds(3) { loadModels(fetch, onLoad: onLoad) }
+            return
+        }
+        loadModels(fetch, onLoad: onLoad)
+        modelButton.menu = UIMenu(children: [UIDeferredMenuElement.uncached { [weak self] done in
+            Task { @MainActor in
+                guard let self else { done([]); return }
+                let now = current()
+                if self.models.isEmpty || (now != nil && !self.models.contains { $0.id == now }) {
+                    await self.loadModels(fetch, onLoad: onLoad).value
+                }
+                var choices = menu().children
+                if self.models.isEmpty {
+                    let title = self.modelsFailedAt != nil ? "Couldn’t load models" : "No models available"
+                    choices.insert(UIAction(title: title, attributes: .disabled) { _ in }, at: 0)
+                }
+                done(choices)
+            }
+        }])
+    }
+
+    @discardableResult
+    private func loadModels(_ fetch: @escaping () async throws -> [DiriClient.Model], onLoad: @escaping () -> Void) -> Task<Void, Never> {
+        if let loadingModels { return loadingModels }
+        let request = Task { [weak self] in
+            let list = try? await fetch()
+            guard let self else { return }
+            loadingModels = nil
+            modelsFailedAt = list == nil ? .now : nil
+            // No answer, or an empty one, doesn't take away what is there to choose.
+            if let list, !list.isEmpty { models = list }
+            setModel(lastSession)
+            onLoad()
+        }
+        loadingModels = request
+        return request
+    }
 
     func setModel(_ session: SessionRecord?) {
         guard kind == .chat else { return }
@@ -274,8 +321,9 @@ final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegat
         let effort = pickedEffort ?? (own ? session.model?.effort : picked?.effort)
         let speed = pickedSpeed ?? (own ? session.model?.speed : nil)
         let logo = picked.flatMap { OdinLogo(kind: $0.provider) }
+        // A session listed before the Mac's first scan has only the raw ID.
         modelButton.set(
-            picked?.title ?? session.modelTitle ?? ModelTitle(name: session.effectiveKind.displayName.capitalized),
+            model?.title ?? session.modelTitle ?? ModelTitle(name: session.effectiveKind.displayName.capitalized),
             level: DiriClient.Model.said(effort, speed, of: model),
             image: logo?.image(14) ?? mark.image, tint: logo?.tint ?? mark.tint
         )

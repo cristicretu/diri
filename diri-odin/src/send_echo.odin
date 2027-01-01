@@ -91,6 +91,15 @@ send_echo_start :: proc(c: ^Daemon_Client, tid, jid, prompt, model_id: string, a
 	echo_changed(c)
 }
 
+// A send can be taken back before the daemon ever broadcasts its first state.
+send_echo_forget :: proc(c: ^Daemon_Client, jid: string) {
+	for &e, i in c.echoes do if e.jid == jid {
+		echo_destroy(&e)
+		ordered_remove(&c.echoes, i)
+		return
+	}
+}
+
 // Before a new state is read over this one: the store as the daemon last had it, since what is kept from
 // it is checked against what the daemon says it was (state_tail.odin).
 send_echoes_lift :: proc(c: ^Daemon_Client) {

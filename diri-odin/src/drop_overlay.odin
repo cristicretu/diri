@@ -41,6 +41,7 @@ Drop_Payload :: struct {
 	folders:    i32,
 	unreadable: i32,
 	raw_image:  i32,
+	from_chat:  i32,
 }
 
 Drop_Surface :: struct {
@@ -232,7 +233,8 @@ drop_add_session :: proc(app: ^App_State, s: ^Drop_Overlay, ai, pane: int, body,
 	switch kind {
 	case .Chat:
 		drop_add_surface(s, .Composer, comp_r, pane, row)
-		drop_add_surface(s, .Chat, body, pane, row)
+		// Letting go near the picture itself cancels. Aim at a message box or a sidebar row.
+		if s.payload.from_chat == 0 do drop_add_surface(s, .Chat, body, pane, row)
 	case .Terminal:
 		drop_add_surface(s, .Terminal, body, pane, row)
 	case .Note:

@@ -362,7 +362,7 @@ test_layers_paint_and_input_walk_one_order :: proc(t: ^testing.T) {
 		case .Sidebar_Peek:
 			g_app.sidebar_peeking = false
 		case:
-			_ = layers_event(&g_app, Event{kind = .Key_Down, key = .Escape}, 1100, 760) || layers_popup_key(&g_app, Event{kind = .Key_Down, key = .Escape})
+			_ = layers_event(&g_app, Event{kind = .Key_Down, key = .Escape}, 1100, 760, 0) || layers_popup_key(&g_app, Event{kind = .Key_Down, key = .Escape})
 			for l == .Overlays && g_app.beh.overlay_count > 0 do behavior_dismiss_top(&g_app.beh) // main.odin: behavior_key_down
 		}
 		testing.expect(t, !layer_is_open(&g_app, l), fmt.tprintf("Esc closed %v", l))

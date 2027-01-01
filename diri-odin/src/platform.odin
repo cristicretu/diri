@@ -295,6 +295,7 @@ when NATIVE_PLATFORM {
 			diri_os_test_view_push        :: proc(kind: i32) ---
 			diri_os_test_view_frame       :: proc(fn: proc "c" (events: [^]Event, n: i32, dt: f32) -> bool) -> i32 ---
 			diri_os_test_view_wants_frame :: proc() -> bool ---
+			diri_os_test_media_drag       :: proc(x, y: f32, out: ^Drop_Payload) -> bool ---
 			diri_os_test_swallowed_key :: proc(key_code: u16, chars, source, composing: cstring) -> i32 ---
 			diri_os_open_url_background :: proc "c" (url: cstring) ---
 			diri_os_fonts_held         :: proc "c" () -> i32 --- // the last three: tests and benches
@@ -582,6 +583,7 @@ when NATIVE_PLATFORM {
 		diri_atomic_write_file     :: proc(path: cstring, data: [^]u8, len: i32) -> i32 ---
 		diri_atomic_write_file_keep_prev :: proc(path: cstring, data: [^]u8, len: i32) -> i32 --- // store_file.odin
 		diri_file_keep_prev        :: proc(path: cstring) --- // store_file.odin
+		diri_changes_local_dir     :: proc(path: cstring) -> bool ---
 		diri_file_room             :: proc(path: cstring) -> i64 --- // save_keep.odin
 		diri_append_record         :: proc(fd: i32, data: [^]u8, len: i32) -> i32 --- // thread_journal.odin
 		diri_append_torn           :: proc(fd: i32, on: i32) ---
