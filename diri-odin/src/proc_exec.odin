@@ -88,6 +88,7 @@ proc_exec :: proc(
 	desc: os.Process_Desc,
 	allocator: runtime.Allocator,
 	timeout_ms := 0,
+	output_limits := [2]int{}, // stdout and stderr, in bytes. Zero means unlimited.
 ) -> (
 	state: os.Process_State,
 	stdout: []byte,
@@ -135,16 +136,29 @@ proc_exec :: proc(
 			if fds[i].fd < 0 || fds[i].revents == {} do continue
 			n := posix.read(fds[i].fd, raw_data(buf[:]), len(buf))
 			if n > 0 {
-				append(i == 0 ? &out_b : &err_b, ..buf[:n])
+				dst := i == 0 ? &out_b : &err_b
+				if output_limits[i] > 0 && len(dst^) + int(n) > output_limits[i] {
+					err = .Short_Buffer
+					break
+				}
+				append(dst, ..buf[:n])
 			} else if n == 0 || posix.errno() != .EINTR && posix.errno() != .EAGAIN {
 				fds[i].fd = -1 // EOF (or a dead pipe): poll ignores negative fds
 				open -= 1
 			}
 		}
+		if err != nil do break
+	}
+	// Closing both pipes does not imply the child has exited.
+	if err == nil && timeout_ms > 0 {
+		left := timeout_ms - int(time.duration_milliseconds(time.tick_since(started)))
+		state, err = os.process_wait(process, timeout = time.Duration(max(0, left)) * time.Millisecond)
+		if state.exited do return state, out_b[:], err_b[:], err
+		err = .Timeout
 	}
 	stdout = out_b[:]
 	stderr = err_b[:]
-	if err == .Timeout && process.pid > 1 { // asked first: git puts its lock files away
+	if (err == .Timeout || err == .Short_Buffer) && timeout_ms > 0 && process.pid > 1 { // asked first: git puts its lock files away
 		diri_proc_kill_group(i32(process.pid))
 		state, _ = os.process_wait(process, timeout = 3 * time.Second)
 		diri_proc_kill_group_hard(i32(process.pid))

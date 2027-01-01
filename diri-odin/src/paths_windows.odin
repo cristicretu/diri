@@ -1,6 +1,7 @@
 package diri
 
 import "core:fmt"
+import "core:os"
 import "core:strings"
 import win32 "core:sys/windows"
 
@@ -49,4 +50,34 @@ win_path_long :: proc(p: string) -> string {
 // The same folder on Windows, whichever way each path is written (letter case too: the disk ignores it).
 win_path_same :: proc(a, b: string) -> bool {
 	return len(a) > 0 && len(b) > 0 && strings.equal_fold(win_path_long(a), win_path_long(b))
+}
+
+foreign import changes_kernel "system:Kernel32.lib"
+foreign changes_kernel {
+	GetDriveTypeW :: proc "system" (root: cstring16) -> u32 ---
+}
+
+changes_local_drive :: proc(p: string) -> bool {
+	kind := GetDriveTypeW(win32.utf8_to_wstring(p[:3]))
+	return kind == 2 || kind == 3 || kind == 6 // removable, fixed or RAM disk
+}
+
+// lstat's fast path lacks the volume and file number on Windows.
+changes_windows_info :: proc(p: string, info: os.File_Info) -> (os.File_Info, os.Error) {
+	w := win32.utf8_to_wstring(p, context.temp_allocator)
+	h := win32.CreateFileW(w, 0, win32.FILE_SHARE_READ | win32.FILE_SHARE_WRITE | win32.FILE_SHARE_DELETE, nil,
+		win32.OPEN_EXISTING, win32.FILE_FLAG_BACKUP_SEMANTICS | win32.FILE_FLAG_OPEN_REPARSE_POINT, nil)
+	if h == win32.INVALID_HANDLE_VALUE do return {}, .Invalid_Path
+	defer win32.CloseHandle(h)
+	d: win32.BY_HANDLE_FILE_INFORMATION
+	if !win32.GetFileInformationByHandle(h, &d) || d.dwFileAttributes & win32.FILE_ATTRIBUTE_REPARSE_POINT != 0 do return {}, .Invalid_Path
+	fi := info
+	fi.device = u64(d.dwVolumeSerialNumber)
+	fi.inode = u128(d.nFileIndexHigh) << 32 | u128(d.nFileIndexLow)
+	return fi, nil
+}
+
+changes_windows_hidden :: proc(p: string) -> bool {
+	a := win32.GetFileAttributesW(win32.utf8_to_wstring(p, context.temp_allocator))
+	return a & (win32.FILE_ATTRIBUTE_HIDDEN | win32.FILE_ATTRIBUTE_SYSTEM | win32.FILE_ATTRIBUTE_REPARSE_POINT) != 0
 }

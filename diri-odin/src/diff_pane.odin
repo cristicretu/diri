@@ -409,7 +409,6 @@ DIFF_FILE_MAX_BYTES      :: 1024 * 1024
 DIFF_CONTENT_MAX_BYTES   :: 24 * 1024 * 1024
 DIFF_CONTENT_MAX_FILES   :: 300
 
-@(private = "file")
 diff_looks_binary :: proc(data: []u8) -> bool {
 	n := min(len(data), 8000)
 	for i in 0 ..< n do if data[i] == 0 do return true
@@ -450,20 +449,24 @@ diff_untracked_patch :: proc(top: string, allocator := context.temp_allocator) -
 		}
 		if len(data) == 0 do continue
 		total += len(data)
-		text := string(data)
-		nl := strings.count(text, "\n")
-		no_eol := text[len(text) - 1] != '\n'
-		if no_eol do nl += 1
-		fmt.sbprintf(&b, "--- /dev/null\n+++ b/%s\n@@ -0,0 +1,%d @@\n", path, nl)
-		lines := text
-		for ln in strings.split_lines_iterator(&lines) {
-			strings.write_byte(&b, '+')
-			strings.write_string(&b, ln)
-			strings.write_byte(&b, '\n')
-		}
-		if no_eol do strings.write_string(&b, "\\ No newline at end of file\n")
+		diff_append_added_text(&b, path, string(data))
 	}
 	return strings.to_string(b)
+}
+
+diff_append_added_text :: proc(b: ^strings.Builder, path, text: string) {
+	if len(text) == 0 do return
+	nl := strings.count(text, "\n")
+	no_eol := text[len(text) - 1] != '\n'
+	if no_eol do nl += 1
+	fmt.sbprintf(b, "--- /dev/null\n+++ b/%s\n@@ -0,0 +1,%d @@\n", path, nl)
+	lines := text
+	for ln in strings.split_lines_iterator(&lines) {
+		strings.write_byte(b, '+')
+		strings.write_string(b, ln)
+		strings.write_byte(b, '\n')
+	}
+	if no_eol do strings.write_string(b, "\\ No newline at end of file\n")
 }
 
 // Runs git with `input` on stdin (via a private temp file; os.process_exec has no stdin pipe).
