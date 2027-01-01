@@ -420,18 +420,18 @@ sur_home_front :: proc(dl: ^Draw_List, lo: i32) {
 }
 
 // Under one of the home's buttons, which are only an outline: so its words can be read over what is there.
-sur_home_plate :: proc(dl: ^Draw_List, r: Rect, radius: f32, th: ^Theme) {
+sur_home_plate :: proc(dl: ^Draw_List, r: Rect, radius: f32, th: ^Theme, much: f32 = 1) {
 	if !g_sur.stay || r.w <= 0 || theme_skin(th).button_style != .Flat do return
 	g := composer_blur_bg_rgb(th)
-	draw_rect(dl, r, Color{g[0], g[1], g[2], SUR_PLATE * sur_smooth(g_sur.rise) * (1 - sur_smooth(g_sur.gone))}, radius)
+	draw_rect(dl, r, Color{g[0], g[1], g[2], SUR_PLATE * much * sur_smooth(g_sur.rise) * (1 - sur_smooth(g_sur.gone))}, radius)
 }
 SUR_PLATE :: 0.88
 
-// The same under the row below the box, where leaves or grass would come between its words.
+// The same under the row below the box, where leaves, grass or a cloud would come between its words.
 sur_home_row :: proc(dl: ^Draw_List, r, box: Rect, th: ^Theme) {
-	if !g_sur.stay || g_sur.kind != .Leaves && g_sur.kind != .Meadow do return
+	if !g_sur.stay || g_sur.kind != .Leaves && g_sur.kind != .Meadow && g_sur.kind != .Cloud do return
 	y := box.y + box.h + 5
-	sur_home_plate(dl, {r.x, y, r.w, max(r.y + r.h - y, 24)}, 12, th)
+	sur_home_plate(dl, {r.x, y, r.w, max(r.y + r.h - y, 24)}, 12, th, g_sur.kind == .Cloud ? 0.6 : 1)
 }
 
 // What swells past the box: how far the home's title goes up for it, and its buttons down.
