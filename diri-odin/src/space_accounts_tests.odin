@@ -104,6 +104,67 @@ test_space_account_just_this_once :: proc(t: ^testing.T) {
 	testing.expect_value(t, accounts_for_space(&s, .Claude, "bbbbbbbb", now + 4000).use.id, "claude-2")
 }
 
+// One chosen for this limit doesn't change what the space does at every other one.
+@(test)
+test_space_account_keeps_what_it_does :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	s := spt_store("keeps")
+	defer spt_free(&s)
+	append(&s.accounts, Account{id = strings.clone("claude-4"), name = strings.clone("claude-4@x.test"), provider = .Claude, has_login = true})
+	now := diri_now_unix()
+	back := now + 3600
+	on :: proc(s: ^Accounts_Store, at: i64) -> string {return accounts_for_space(s, .Claude, "work", at).use.id}
+	x :: proc(s: ^Accounts_Store) -> ^Space_Account {return space_account_find(s, .Claude, "work")}
+	for was in ([2]string{BACKUP_ANY, "claude-3"}) {
+		for &a in s.accounts do a.limited_until = 0
+		_ = accounts_space_set(&s, "work", .Claude, "claude-2", was)
+		accounts_find(&s, "claude-2").limited_until = back
+		testing.expect_value(t, on(&s, now), "claude-3")
+		_ = accounts_space_set(&s, "work", .Claude, "claude-2", "claude-4", back)
+		testing.expect_value(t, on(&s, now), "claude-4")
+		_ = accounts_space_set(&s, "work", .Claude, "claude-2", "claude-default", back) // and another: the first choice isn't what it was
+		testing.expect_value(t, on(&s, now), "claude-default")
+		testing.expect_value(t, space_account_lasting(x(&s)), was)
+
+		// It is in the file.
+		sb := strings.builder_make(context.temp_allocator)
+		accounts_write_json(&sb, &s, false)
+		v, err := json.parse_string(strings.to_string(sb), allocator = context.temp_allocator)
+		if !testing.expect(t, err == nil, strings.to_string(sb)) do return
+		b: Accounts_Store
+		accounts_parse_obj(&b, v.(json.Object))
+		got := x(&b)
+		testing.expect(t, got != nil && got.backup == "claude-default" && got.backup_until == back && got.lasting == was)
+		accounts_clear(&b)
+		delete(b.accounts)
+		delete(b.space_assigns)
+		delete(b.host_assigns)
+		delete(b.diri1_done)
+
+		// It runs out as well: on with what the space does.
+		accounts_find(&s, "claude-default").limited_until = now + 600
+		testing.expect_value(t, on(&s, now), "claude-3")
+		// After the reset its own, and at the next limit as before.
+		testing.expect_value(t, on(&s, back), "claude-2")
+		accounts_find(&s, "claude-2").limited_until = back + 9000
+		testing.expect_value(t, on(&s, back + 1), "claude-3")
+		// The same at a limit that comes before anyone asked in between.
+		_ = accounts_space_set(&s, "work", .Claude, "claude-2", "claude-4", back + 9000)
+		testing.expect_value(t, space_account_lasting(x(&s)), was)
+	}
+	// Chosen for good in Edit space: that, and nothing remembered.
+	_ = accounts_space_set(&s, "work", .Claude, "claude-2", "")
+	testing.expect(t, len(x(&s).lasting) == 0 && len(space_account_lasting(x(&s))) == 0)
+	// An account that goes leaves what the space does, or takes only its own part.
+	_ = accounts_space_set(&s, "work", .Claude, "claude-2", "claude-3")
+	_ = accounts_space_set(&s, "work", .Claude, "claude-2", "claude-4", back)
+	_ = accounts_remove(&s, "claude-4")
+	testing.expect(t, x(&s).backup == "claude-3" && x(&s).backup_until == 0 && len(x(&s).lasting) == 0)
+	_ = accounts_space_set(&s, "work", .Claude, "claude-2", "claude-default", back)
+	_ = accounts_remove(&s, "claude-3")
+	testing.expect(t, x(&s).backup == "claude-default" && x(&s).backup_until == back && len(x(&s).lasting) == 0)
+}
+
 @(test)
 test_space_account_stays_its_spaces :: proc(t: ^testing.T) {
 	defer free_all(context.temp_allocator)

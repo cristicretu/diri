@@ -102,7 +102,8 @@ se_backup :: proc() -> string {
 	agents := se_agents()
 	for p in agents {
 		x := space_account_find(&g_accounts_view.store, p, space_id_str(g_se.k))
-		if x != nil && len(x.backup) > 0 && x.backup_until == 0 do return len(agents) > 1 ? BACKUP_ANY : x.backup // for one limit: it still waits
+		if x == nil do continue
+		if b := space_account_lasting(x); len(b) > 0 do return len(agents) > 1 ? BACKUP_ANY : b
 	}
 	return ""
 }
