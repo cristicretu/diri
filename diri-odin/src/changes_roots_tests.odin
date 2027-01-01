@@ -55,6 +55,9 @@ changes_fixture :: proc(t: ^testing.T) -> string {
 		dir := fmt.tprintf("%s/%s", root, name)
 		_ = os.make_directory_all(fmt.tprintf("%s/src", dir))
 		_, _ = cp_git(dir, {"init","-q","-b","main"})
+		// Discard restores the exact LF bytes this fixture writes, even on Git for Windows.
+		_, configured := cp_git(dir, {"config", "--local", "core.autocrlf", "false"})
+		testing.expect(t, configured)
 		_, _ = cp_git(dir, {"config","user.name","Ada"})
 		_, _ = cp_git(dir, {"config","user.email","ada@example.com"})
 		path := fmt.tprintf("%s/src/index.ts", dir)

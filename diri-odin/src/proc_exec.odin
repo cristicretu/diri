@@ -110,6 +110,10 @@ proc_exec :: proc(
 		d.stderr = stderr_w
 		process = proc_start(d, own_group = timeout_ms > 0) or_return
 	}
+	// On Windows a timed command also owns a Job and a process handle in
+	// win_start's child table. os.process_wait closes only Odin's handle.
+	// Reap the table entry after the last wait, including on early returns.
+	defer if ODIN_OS == .Windows && timeout_ms > 0 do _ = diri_proc_wait_nonblock(i32(process.pid), nil)
 	started := time.tick_now()
 
 	out_b := make([dynamic]byte, allocator)
