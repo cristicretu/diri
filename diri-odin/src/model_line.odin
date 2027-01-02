@@ -212,6 +212,24 @@ Model_Chip :: struct {
 	live: bool, // the composer in use
 	side: bool, // the side chat's (side_chat.odin)
 	need: Chip_Need, // its agent can't answer yet: says what to do instead (chip_need.odin)
+	badge: Account_Badge, // whose account answers, with two to tell apart (account_badge.odin)
+}
+
+// Where its words start, from its left edge.
+chip_label_x :: proc(c: Model_Chip) -> f32 {return COMPOSER_CHIP_LABEL_X + (c.badge.on ? ACCT_LABEL_MORE : 0)}
+
+// The same in the picker, for the model that is chosen now.
+mln_label_x :: proc() -> f32 {return COMPOSER_CHIP_LABEL_X + (mln_badge().on ? ACCT_LABEL_MORE : 0)}
+
+// The side chat and the note answer with their chat's account and say nothing about it.
+@(private = "file")
+mln_badge :: proc() -> Account_Badge {return g_mln.side ? {} : acct_live(&g_app)}
+
+// Another provider's logo in the picker, with the account its models would run on.
+@(private = "file")
+mln_tab_badge :: proc(key: string) -> Account_Badge {
+	if !g_mln.side do for p in Agent_Provider do if p != .Acp && provider_name(p) == key do return acct_badge(&g_app, p, app_active_store_thread(&g_app))
+	return {}
 }
 
 // Code Mode stands right after the name, in the same place on and off: its braces come into room kept
@@ -357,7 +375,10 @@ model_chip :: proc(spec: Model_Spec, live := false, side := false) -> Model_Chip
 	if live do _, modes, _ = mln_modes_for(spec)
 	spec := spec
 	if t, fast := speed_for_spec(spec, mln_thread()); len(spec.tiers) > 0 do spec.speed = fast ? t.id : SPEED_STANDARD // rest_chip's chat is not the active one when this is drawn
-	return {spec = spec, level = mln_saved(spec), code = on, modes = modes, live = live, side = side, need = live && !side ? chip_need_for(&g_app, spec.provider) : .None}
+	need := live && !side ? chip_need_for(&g_app, spec.provider) : Chip_Need.None
+	badge: Account_Badge
+	if live && !side && need == .None do badge = acct_badge(&g_app, spec.provider, app_active_store_thread(&g_app))
+	return {spec = spec, level = mln_saved(spec), code = on, modes = modes, live = live, side = side, need = need, badge = badge}
 }
 
 @(private = "file")
@@ -462,7 +483,8 @@ model_chip_fit_w :: proc(c: Model_Chip, room: f32) -> f32 {
 // The composer's layout with this model in it.
 composer_geom_chip :: proc(r: Rect, tier: Size_Tier, c: Model_Chip) -> Composer_Geom {
 	armed := g_sched_ui.armed
-	return composer_geom(r, tier, model_chip_fit_w(c, composer_geom(r, tier, 0, armed).model_room), armed)
+	x := chip_label_x(c)
+	return composer_geom(r, tier, model_chip_fit_w(c, composer_geom(r, tier, 0, armed, x).model_room), armed, x)
 }
 
 // The room its text takes in full.
@@ -506,12 +528,13 @@ MODEL_CHIP_OUT :: f32(4) // how far a skin's button stands out of its rect, left
 draw_model_chip :: proc(dl: ^Draw_List, r: Rect, c: Model_Chip, hot: bool, th: ^Theme) {
 	opts, n, k := mln_chip_level(c)
 	cy := r.y + r.h * 0.5
+	pop := c.live && !c.side && c.badge.on ? acct_shown(r, c.badge) : 1
 	if c.live && c.side == g_mln.side && g_mln.fly.on do return // on its way (model_line_draw)
 	if skin_draw_button(dl, Rect{r.x - MODEL_CHIP_OUT, r.y + 1, r.w + MODEL_CHIP_OUT * 2, r.h - 2}, (r.h - 2) * 0.5, th, .Secondary, hot, false, -1.0) {
 		// Clear White Aqua Gel pill behind model switcher!
 	}
-	mln_draw_mark(dl, r.x + COMPOSER_CHIP_LOGO_X, cy, c.spec.logo_id, true, th)
-	x := r.x + COMPOSER_CHIP_LABEL_X
+	mln_draw_mark(dl, r.x + COMPOSER_CHIP_LOGO_X, cy, c.spec.logo_id, true, th, c.badge, pop, skin_button_ground(th, r, acct_ground(th)))
+	x := r.x + chip_label_x(c)
 	right := r.x + r.w - COMPOSER_CHIP_CHEV_W
 	if c.need != .None {
 		// What to do, in the words' own colour: it is the next step, not a detail. While the chip widens
@@ -708,7 +731,7 @@ mln_fly_from :: proc(cat: []Model_Spec, pick: string) {
 		break
 	}
 	if !f.on do return
-	f.over = abs(l.x - p.trigger.x - COMPOSER_CHIP_LABEL_X) < 1
+	f.over = abs(l.x - p.trigger.x - mln_label_x()) < 1
 	f.l = {l.x, l.y0, p.scroll, l.vp, l.own}
 	for tab, i in l.tabs do f.keys[i], f.xs[i] = tab.key, l.tab_x[i]
 	f.n = len(l.tabs)
@@ -747,7 +770,7 @@ mln_layout :: proc(cat: []Model_Spec, rows: []Picker_Row) -> (l: Mln_Layout) {
 	l.foot = t.y + t.h * 0.5
 	l.right = p.sheet.x + p.sheet.w - 16
 	l.tabs = mln_tabs(cat)
-	name_x := t.x + COMPOSER_CHIP_LABEL_X
+	name_x := t.x + mln_label_x()
 
 	// The logos start past everything the composer's own row can show, so nothing moves under the
 	// pointer. Short of room, in turn: the logos stand closer, the line's
@@ -965,7 +988,7 @@ mln_foot_geo :: proc(l: ^Mln_Layout, cat: []Model_Spec) -> (g: Mln_Row_Geo) {
 	p := &g_mln
 	if p.qn > 0 || l.cell <= 0 || len(l.tabs) == 0 || p.tab == l.tabs[0].key do return
 	f := l^
-	f.own, f.x, f.y0, f.band = true, p.trigger.x + COMPOSER_CHIP_LABEL_X, l.foot - p.scroll, 0
+	f.own, f.x, f.y0, f.band = true, p.trigger.x + mln_label_x(), l.foot - p.scroll, 0
 	return mln_row_geo(&f, cat, Picker_Row{kind = .Chosen}, 0)
 }
 
@@ -1030,6 +1053,7 @@ model_line_highlighted :: proc() -> string {
 model_line_open :: proc(x, y: f32, pressed := false, side := false, note := false) {
 	models_check_acp()     // off the main thread: the names show at once, a new agent joins them
 	models_refresh_maybe() // retries missing CLIs on background thread (rate-limited by MODEL_RETRY_SECS)
+	if !side do acct_shut() // account_badge.odin
 	p := &g_mln
 	was, trigger, sheet, serial := p.open, p.trigger, p.sheet, p.serial + 1
 	p^ = {side = side, note = note, at = 0, look = -1, serial = serial, open = was, trigger = trigger, sheet = sheet, swap = spring_init(1)}
@@ -1210,7 +1234,7 @@ model_line_click :: proc(x, y: f32, clicks := 1, mods: u32 = 0) -> (pick: string
 	l := mln_layout(cat, rows)
 	p.held = .None
 	if p.qn > 0 {
-		qx := p.trigger.x + COMPOSER_CHIP_LABEL_X
+		qx := p.trigger.x + mln_label_x()
 		qr := Rect{qx, p.trigger.y, max(10, l.right - qx), p.trigger.h}
 		if rect_contains(qr, x, y) {
 			f := mln_field()
@@ -1263,6 +1287,7 @@ model_line_click :: proc(x, y: f32, clicks := 1, mods: u32 = 0) -> (pick: string
 		mln_set_at(k)
 		return mln_take(cat, r, true), false
 	}
+	if !p.side && acct_press_in_picker(&g_app, p.trigger, x, y) do return // account_badge.odin: the names stay
 	if p.qn == 0 && abs(y - l.foot) <= p.trigger.h * 0.5 + 2 {
 		for tab, i in l.tabs do if i > 0 && abs(x - l.tab_x[i]) < min(MLN_MARK_R + 4, l.step * 0.5) {
 			if tab.key != p.tab {
@@ -1570,7 +1595,8 @@ model_line_draw :: proc(dl: ^Draw_List, trigger, sheet, drawn: Rect, mx, my: f32
 		spec := mln_current()
 		c := model_chip(spec, true, p.side)
 		e := f.go.value
-		x1, y1 := trigger.x + COMPOSER_CHIP_LABEL_X, trigger.y + (trigger.h - MLN_ROW) * 0.5
+		label := trigger.x + chip_label_x(c)
+		x1, y1 := label + (f.over ? (f.l.x - label) * e : 0), trigger.y + (trigger.h - MLN_ROW) * 0.5
 		s := dl.count
 		y := y1 - 10 * e
 		if f.over do y = y1 + (f.l.y0 - f32(f.k) * MLN_ROW + f.l.scroll - MLN_ROW * 0.5 - y1) * e
@@ -1578,7 +1604,7 @@ model_line_draw :: proc(dl: ^Draw_List, trigger, sheet, drawn: Rect, mx, my: f32
 		lv := mln_step_of(opts, n, mln_saved(spec))
 		word := n > 0 ? effort_label(opts[lv]) : ""
 		word_w := n > 0 ? measure_text(word, MLN_PT, .Regular) + 9 : 0
-		room := trigger.x + trigger.w - COMPOSER_CHIP_CHEV_W - x1 // as the composer will have it
+		room := trigger.x + trigger.w - COMPOSER_CHIP_CHEV_W - label // as the composer will have it
 		code_w, modes_w: f32
 		said: Mln_Modes
 		word_w, code_w, modes_w, said = mln_chip_parts(c, room, word_w)
@@ -1593,7 +1619,7 @@ model_line_draw :: proc(dl: ^Draw_List, trigger, sheet, drawn: Rect, mx, my: f32
 		}
 		if !f.over do mln_fade(dl, s, 1 - e, 0)
 		s = dl.count
-		mln_draw_mark(dl, trigger.x + COMPOSER_CHIP_LOGO_X, l.foot, spec.logo_id, true, th)
+		mln_draw_mark(dl, trigger.x + COMPOSER_CHIP_LOGO_X, l.foot, spec.logo_id, true, th, c.badge)
 		if f.keys[0] != mln_tab_of(cat, spec.id) do mln_fade(dl, s, 1 - e, 0)
 		if f.was_n > 0 {
 			s = dl.count
@@ -1606,13 +1632,13 @@ model_line_draw :: proc(dl: ^Draw_List, trigger, sheet, drawn: Rect, mx, my: f32
 	start := dl.count
 	th = &foot_th
 	if p.qn > 0 || mln_field().marked_len > 0 {
-		x := trigger.x + COMPOSER_CHIP_LABEL_X
+		x := trigger.x + mln_label_x()
 		qr := Rect{x, trigger.y, max(10, l.right - x), trigger.h}
 		p.query_text_x = ff_line_draw(dl, qr, mln_field(), "", true, th, &p.ime, MLN_PT + 1)
 		if open && out_ime_rect != nil && p.ime[2] > 0 do out_ime_rect^ = p.ime
 	} else {
 		if !own && (open || f.n == 0) {
-			r := Rect{trigger.x + COMPOSER_CHIP_LABEL_X, trigger.y, trigger.w, trigger.h}
+			r := Rect{trigger.x + mln_label_x(), trigger.y, trigger.w, trigger.h}
 			spec := mln_current()
 			_, code, _ := mln_code_for(spec)
 			opts, n := mln_steps(spec)
@@ -1646,7 +1672,10 @@ model_line_draw :: proc(dl: ^Draw_List, trigger, sheet, drawn: Rect, mx, my: f32
 				if at < 0 do continue
 				x = f.xs[at]
 			}
-			mln_draw_mark(dl, x, l.foot, tab.logo, on, th)
+			badge := i == 0 ? mln_badge() : mln_tab_badge(tab.key)
+			pop := i == 0 && badge.on ? acct_shown(trigger, badge) : 1
+			mln_draw_mark(dl, x, l.foot, tab.logo, on, th, badge, pop)
+			if i == 0 && badge.on && open do tip(acct_mark_rect(trigger), acct_tip(g_app.locale, badge), key = 9310)
 			if i > 0 {
 				mln_fade(dl, s, o, 0)
 			}
@@ -1664,7 +1693,7 @@ mln_draw_row :: proc(dl: ^Draw_List, l: ^Mln_Layout, cat: []Model_Spec, r: Picke
 	name, from := mln_row_name(cat, r)
 	level := mln_row_level(g.spec, hot)
 	cur := mln_step_of(g.opts, g.n, level)
-	if p.qn > 0 do mln_draw_mark(dl, l.x - COMPOSER_CHIP_LABEL_X + COMPOSER_CHIP_LOGO_X, g.cy, g.spec.logo_id, hot, th)
+	if p.qn > 0 do mln_draw_mark(dl, l.x - mln_label_x() + COMPOSER_CHIP_LOGO_X, g.cy, g.spec.logo_id, hot, th)
 	lit := mln_lit(p.glow.value, k)
 	// The newest of each stands out; what it replaced, and the CLI's own default, stay back.
 	rest := r.old ? th.text_muted : r.kind == .Cli_Default || r.kind == .More ? th.text_secondary : mln_mix(th.text_secondary, th.text, 0.6)
@@ -1757,9 +1786,11 @@ mln_draw_line :: proc(dl: ^Draw_List, r: Rect, opts: [16]Effort_Level, n, k: int
 }
 
 @(private = "file")
-mln_draw_mark :: proc(dl: ^Draw_List, cx, cy: f32, logo: Logo_Kind, on: bool, th: ^Theme) {
-	if logo == .None do draw_ui_icon(dl, .Terminal_Square, cx, cy, MLN_LOGO, on ? th.text : th.text_muted)
-	else do draw_agent_logo(dl, logo, cx, cy, MLN_LOGO, on ? skin_logo_tone(th, agent_logo_tint(logo, th), true) : th.text_muted)
+mln_draw_mark :: proc(dl: ^Draw_List, cx, cy: f32, logo: Logo_Kind, on: bool, th: ^Theme, badge := Account_Badge{}, pop: f32 = 1, ground := Color{}) {
+	size := badge.on ? ACCT_LOGO : MLN_LOGO
+	if logo == .None do draw_ui_icon(dl, .Terminal_Square, cx, cy, size, on ? th.text : th.text_muted)
+	else do draw_agent_logo(dl, logo, cx, cy, size, on ? skin_logo_tone(th, agent_logo_tint(logo, th), true) : th.text_muted)
+	if badge.on do acct_mark_draw(dl, badge, cx, cy, ground[3] > 0 ? ground : acct_ground(th), th, pop)
 }
 
 mln_fade :: proc(dl: ^Draw_List, from: i32, alpha, dy: f32) {

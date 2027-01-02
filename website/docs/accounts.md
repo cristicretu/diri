@@ -14,9 +14,11 @@ You can keep several Claude Code and Codex accounts, for example one for work an
 
 The account you already had stays in the list. Other agents have one account, which you manage in the agent itself.
 
-## Switch accounts
+## See and switch accounts
 
-Click **Use** next to an account. Every chat with that agent uses it from its next message, and the conversations stay as they are. Restart an agent that is running in a terminal to be sure it uses the new account.
+With two or more accounts for an agent, its logo under the message box carries a badge: the icon of the account’s company, or its first letter. Rest the pointer on the logo to see the account, how much it has left and the others. Click the logo to go back to the one you used last, or pick another from the list. <kbd>⇧</kbd><kbd>⌘</kbd><kbd>A</kbd> does the same: press it once for the last one, or keep <kbd>⌘</kbd> down and press <kbd>A</kbd> again to go through them.
+
+You can also open **Settings › Accounts** and click **Use** next to an account. Every chat with that agent uses it from its next message, and the conversations stay as they are. Restart an agent that is running in a terminal to be sure it uses the new account.
 
 To take an account off the list, move the pointer over it and click **Remove**.
 

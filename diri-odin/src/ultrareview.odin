@@ -73,11 +73,11 @@ ultrareview_parse :: proc(prompt: string) -> (target: string, ok: bool) {
 
 g_ultrareview_test: string // tests only: "<folder>|<line>" of the last tab they would have opened
 
-ultrareview_open :: proc(app: ^App_State, cwd, target: string) -> bool {
+// `th`: the chat it is for, nil = a new one.
+ultrareview_open :: proc(app: ^App_State, cwd, target: string, th: ^Store_Thread) -> bool {
 	if len(cwd) == 0 do return false // a tab without a folder has nothing to review
 	login := ""
-	s := &g_accounts_view.store
-	if a := accounts_find(s, s.active[.Claude]); a != nil && !a.builtin do login = accounts_slot_dir(s, a)
+	if a := chat_account_of(app, .Claude, th).use; a != nil && !a.builtin do login = accounts_slot_dir(&g_accounts_view.store, a)
 	bin := agent_defaults_binary_path(.Claude)
 	if len(bin) > 0 do bin = agent_defaults_expand_path(bin)
 	line := ultrareview_line(target, bin, login)
@@ -101,7 +101,7 @@ ultrareview_run_here :: proc(app: ^App_State, target: string) -> bool {
 	if !ok || agent != "claude" || len(cwd) == 0 do return false
 	cwd = strings.clone(cwd, context.temp_allocator)
 	target := strings.clone(target, context.temp_allocator) // may be in the box, cleared below
-	if !ultrareview_open(app, cwd, target) do return false
+	if !ultrareview_open(app, cwd, target, app_active_store_thread(app)) do return false
 	field_clear(&app.composer_field)
 	mention_popup_close(&app.mention_popup)
 	return true

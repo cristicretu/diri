@@ -484,7 +484,7 @@ daemon_client_apply_line :: proc(c: ^Daemon_Client, line: string) -> bool {
 		}
 
 	case "rate_limit":
-		if limits_apply_broadcast(json_obj_str(obj, "provider", ""), json_obj_str(obj, "line", "")) {
+		if limits_apply_broadcast(json_obj_str(obj, "provider", ""), json_obj_str(obj, "line", ""), json_obj_str(obj, "account", "")) {
 			c.dirty_version += 1
 			return true
 		}

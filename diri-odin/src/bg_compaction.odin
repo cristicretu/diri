@@ -807,7 +807,7 @@ bg_compact_maybe_start :: proc(d: ^Daemon, tidx: int, finishing: ^Daemon_Job = n
 		argv[0] = strings.clone_to_cstring(g_bg_compact_test_bin, context.temp_allocator)
 	} else {
 		ask_apply_bin_override(.Claude, argv)
-		_ = accounts_apply_argv(&g_accounts, .Claude, &argv)
+		_ = accounts_apply_argv(&g_accounts, .Claude, &argv, daemon_thread_space(d, th))
 		if len(g_ask_agent_bin_override[.Claude]) == 0 && !agent_defaults_apply_argv(.Claude, &argv, context.temp_allocator) {
 			_ = cli_resolve_local_argv(&argv, "claude", context.temp_allocator)
 		}

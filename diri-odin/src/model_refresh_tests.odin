@@ -129,6 +129,72 @@ test_models_answer_replaces_only_its_provider :: proc(t: ^testing.T) {
 	testing.expect(t, ask)
 }
 
+// Two spaces on two Claude accounts: each shows its own models, at once after the first time.
+@(test)
+test_models_follow_the_chats_account :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	al := context.temp_allocator
+	prev := models_bank_published()
+	defer models_bank_publish(prev)
+	A, B := Model_Look{account = 1, cli = 2}, Model_Look{account = 5, cli = 2}
+	now := i64(1_000_000)
+	models_follow(.Claude, "a", now)
+	b := models_bank_answered(new(Model_Bank, al), .Codex, {account = 9, cli = 9}, .Ok, mr_entries(.Codex, "gpt", 2), true, now, al)
+	a := models_bank_answered(b, .Claude, A, .Ok, mr_entries(.Claude, "max", 3), true, now, al)
+	models_bank_publish(a)
+
+	// Never asked before: what was there stays until its own list is, and isn't taken for its own.
+	models_follow(.Claude, "b", now)
+	testing.expect_value(t, models_bank(), a)
+	stand := models_bank_switched(a, .Claude, B.account, nil, al)
+	testing.expect_value(t, stand.status[.Claude], Model_Provider_Status.Ok)
+	testing.expect_value(t, mr_listed(stand, .Claude), 3)
+	_, ask := models_due(.Ok, stand.src[.Claude], B, false, false, now, 0)
+	testing.expect(t, ask)
+	failed := models_bank_answered(stand, .Claude, B, .Failed, nil, true, now, al)
+	testing.expect_value(t, failed.status[.Claude], Model_Provider_Status.Failed)
+	testing.expect_value(t, mr_listed(failed, .Claude), 0)
+	out := models_bank_answered(stand, .Claude, B, .Signed_Out, nil, true, now, al)
+	testing.expect_value(t, out.status[.Claude], Model_Provider_Status.Signed_Out)
+
+	// Its own: only its models to pick, the other's known by name for a chat beside it.
+	own := models_bank_answered(stand, .Claude, B, .Ok, mr_entries(.Claude, "pro", 2), true, now, al)
+	testing.expect_value(t, mr_listed(own, .Claude), 2)
+	testing.expect_value(t, own.count, 2 + 2 + 3)
+	models_bank_publish(own)
+
+	// Back and forth: right away, and from the second time on not a new bank each time.
+	models_follow(.Claude, "a", now)
+	back := models_bank()
+	testing.expect(t, back.src[.Claude].account == 1 && mr_listed(back, .Claude) == 3 && mr_listed(back, .Codex) == 2)
+	models_follow(.Claude, "b", now)
+	testing.expect_value(t, models_bank(), own)
+	models_follow(.Claude, "a", now)
+	testing.expect_value(t, models_bank(), back)
+
+	// A newer Codex list is not undone by going back.
+	models_bank_publish(models_bank_answered(back, .Codex, {account = 9, cli = 9}, .Ok, mr_entries(.Codex, "gpt", 4), true, now + 9, al))
+	models_follow(.Claude, "b", now)
+	testing.expect(t, mr_listed(models_bank(), .Codex) == 4 && mr_listed(models_bank(), .Claude) == 2)
+
+	// A stand-in is not remembered as the account's.
+	models_follow(.Claude, "c", now)
+	models_bank_publish(models_bank_switched(models_bank(), .Claude, 7, nil, al))
+	models_follow(.Claude, "b", now)
+	models_follow(.Claude, "c", now)
+	testing.expect_value(t, models_bank().src[.Claude].account, u64(5)) // b's, until c is looked at again
+
+	// Codex follows by itself: its list changes and Claude's doesn't.
+	models_follow(.Claude, "b", now)
+	models_follow(.Codex, "x", now)
+	models_bank_publish(models_bank_answered(models_bank(), .Codex, {account = 20, cli = 9}, .Ok, mr_entries(.Codex, "gpt", 3), true, now, al))
+	models_follow(.Codex, "", now)
+	testing.expect(t, mr_listed(models_bank(), .Codex) == 4 && mr_listed(models_bank(), .Claude) == 2)
+	models_follow(.Codex, "x", now)
+	testing.expect(t, mr_listed(models_bank(), .Codex) == 3 && mr_listed(models_bank(), .Claude) == 2)
+	models_follow(.Codex, "", now)
+}
+
 @(test)
 test_models_cache_keeps_sources :: proc(t: ^testing.T) {
 	defer free_all(context.temp_allocator)
@@ -222,11 +288,14 @@ when ODIN_OS != .Windows {
 		exec(claude, "#!/bin/sh\nexit 1\n")
 		st, _, _ = ask(.Claude)
 		testing.expect_value(t, st, Model_Provider_Status.Failed)
-		exec(claude, fmt.tprintf("#!/bin/sh\nread -r _\n[ \"$CLAUDE_SECURESTORAGE_CONFIG_DIR\" = /slot/b ] || exit 3\ncat <<'EOF'\n%sEOF\n", MODEL_FIXTURE_CLAUDE_INIT))
+		exec(claude, fmt.tprintf("#!/bin/sh\nread -r _\ncase \"$CLAUDE_SECURESTORAGE_CONFIG_DIR\" in */logins/claude/claude-2) ;; *) exit 3;; esac\ncat <<'EOF'\n%sEOF\n", MODEL_FIXTURE_CLAUDE_INIT))
 		st, _, _ = ask(.Claude)
 		testing.expect_value(t, st, Model_Provider_Status.Failed)
-		st, _, _ = ask(.Claude, {store = "CLAUDE_SECURESTORAGE_CONFIG_DIR=/slot/b"})
+		file(data, "accounts.json", `{"active":{"claude":"claude-default"},"accounts":[{"id":"claude-default","agent":"claude","name":"a","builtin":true},{"id":"claude-2","agent":"claude","name":"b"}]}`)
+		st, _, _ = ask(.Claude, {id = "claude-2"})
 		testing.expect_value(t, st, Model_Provider_Status.Ok)
+		st, _, _ = ask(.Claude, {id = "claude-9"}) // gone: never asked as someone else
+		testing.expect_value(t, st, Model_Provider_Status.Failed)
 
 		exec(agy, "#!/bin/sh\necho 'Error: Please sign in to view available models.' >&2\nexit 1\n")
 		st, _, _ = ask(.Gemini)
@@ -275,7 +344,7 @@ when ODIN_OS != .Windows {
 		testing.expect_value(t, st, Model_Provider_Status.Signed_Out)
 
 		// A login changes the account, and nothing else does.
-		key :: proc(p: Agent_Provider) -> u64 {k, _ := models_account_key(p); return k}
+		key :: proc(p: Agent_Provider) -> u64 {return models_account_key(p)}
 		none := key(.Claude)
 		file(home, ".claude.json", `{"numStartups":1,"oauthAccount":{"accountUuid":"u1","emailAddress":"a@example.com"}}`)
 		first := key(.Claude)
@@ -285,8 +354,14 @@ when ODIN_OS != .Windows {
 		testing.expect(t, key(.Claude) != first)
 		lists := fmt.tprintf("%s/model-lists", data)
 		file(data, "accounts.json", `{"active":{"claude":"claude-2"},"accounts":[{"id":"claude-2","agent":"claude","name":"c"}]}`)
-		slot_key, store := models_account_key(.Claude)
-		testing.expect(t, slot_key != first && strings.has_suffix(store, "/logins/claude/claude-2"))
+		slot_key := models_account_key(.Claude)
+		testing.expect(t, slot_key != first)
+		// The chat's own account goes before the one in use for everything; one that is gone doesn't.
+		file(data, "accounts.json", `{"active":{"claude":"claude-2"},"accounts":[{"id":"claude-2","agent":"claude","name":"c"},{"id":"claude-3","agent":"claude","name":"d"}]}`)
+		third := models_account_key(.Claude, "claude-3")
+		testing.expect(t, third != slot_key)
+		gone := models_account_key(.Claude, "claude-9")
+		testing.expect_value(t, gone, slot_key)
 		codex_out := key(.Codex)
 		file(home, ".codex/auth.json", `{"tokens":{"account_id":"acct-1","access_token":"one"}}`)
 		codex_in := key(.Codex)
@@ -416,4 +491,33 @@ test_model_dropdowns_reach_every_model :: proc(t: ^testing.T) {
 	shot(&dl, &th, png, "events-end")
 	testing.expect(t, events_view_handle_click(ev, &app.client, mr.x + 20, mr.y + mr.h - 20))
 	testing.expect_value(t, string(ev.flow.model[:ev.flow.model_n]), "codex-model-59")
+}
+
+// Going back and forth between spaces that differ in several agents makes no new catalogs: they are never freed.
+@(test)
+test_models_switching_spaces_keeps_to_few_banks :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	prev := models_bank_published()
+	defer models_bank_publish(prev)
+	now := i64(1_000_000)
+	al := context.temp_allocator
+	// Three spaces, each with accounts of its own for four agents and models no other has.
+	for i in 1 ..= 3 do for p in MODEL_CLI_PROVIDERS {
+		models_follow(p, fmt.tprintf("few-%d-%d", int(p), i), now)
+		models_bank_publish(models_bank_answered(models_bank(), p, {account = u64(i), cli = 1}, .Ok, mr_entries(p, fmt.tprintf("%s-%d", provider_name(p), i), 4 + i), true, now, al))
+	}
+	seen := make(map[^Model_Bank]bool, al)
+	after := 0
+	for k in 0 ..< 300 {
+		i := (k * k + k / 3) % 3 + 1 // in no fixed order
+		for p in MODEL_CLI_PROVIDERS {
+			models_follow(p, fmt.tprintf("few-%d-%d", int(p), i), now)
+			seen[models_bank()] = true
+		}
+		b := models_bank()
+		for p in MODEL_CLI_PROVIDERS do testing.expectf(t, b.src[p].account == u64(i) && mr_listed(b, p) == 4 + i, "%d: %v", k, p)
+		if k == 99 do after = len(seen)
+	}
+	testing.expectf(t, len(seen) == after, "%d banks after 100 switches, %d after 300", after, len(seen))
+	testing.expectf(t, len(seen) < 64, "%d", len(seen))
 }

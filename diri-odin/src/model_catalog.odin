@@ -1022,8 +1022,8 @@ model_current :: proc(app: ^App_State) -> Model_Spec {
 // ── Running the CLIs ─────────────────────────────────────────────────────────
 
 // Runs `cmd` with `stdin_text` on stdin and composed child PATH; returns stdout. Kills it after `timeout`.
-models_run_capture :: proc(cmd: []string, stdin_text: string, cwd: string, bin_dir: string, timeout: time.Duration) -> (string, bool) {
-	env := cli_probe_env(bin_dir, wait_shell = true, allocator = context.temp_allocator)
+models_run_capture :: proc(cmd: []string, stdin_text: string, cwd: string, bin_dir: string, timeout: time.Duration, run := Login_Run{}) -> (string, bool) {
+	env := login_run_env(cli_probe_env(bin_dir, wait_shell = true, allocator = context.temp_allocator), run)
 	out, _, ok := run_capture_timed(cmd, stdin_text, cwd, env, timeout)
 	return out, ok
 }
@@ -1109,16 +1109,15 @@ model_can_sign_in :: proc(p: Agent_Provider) -> bool {return model_provider_stat
 // Runs the CLI's own sign-in in a terminal tab. Its models are there the next time a picker opens.
 model_sign_in :: proc(app: ^App_State, p: Agent_Provider) {
 	cmd := ""
+	if a := models_account(p); a != nil && (p == .Claude ? !a.builtin : a.id != accounts_view_active(p)) {
+		// A login Diri keeps: Settings > Accounts signs in to that one.
+		for app.beh.overlay_count > 0 do behavior_dismiss_top(&app.beh)
+		app.settings_tab = .Accounts
+		_ = behavior_open_overlay(&app.beh, Overlay_Layer{id = ID_SETTINGS_DIALOG, kind = .Modal})
+		return
+	}
 	#partial switch p {
-	case .Claude:
-		if a := accounts_find(&g_accounts_view.store, accounts_view_active(p)); a != nil && !a.builtin {
-			// A login Diri keeps: Settings > Accounts signs in to that one.
-			for app.beh.overlay_count > 0 do behavior_dismiss_top(&app.beh)
-			app.settings_tab = .Accounts
-			_ = behavior_open_overlay(&app.beh, Overlay_Layer{id = ID_SETTINGS_DIALOG, kind = .Modal})
-			return
-		}
-		cmd = "claude auth login"
+	case .Claude: cmd = "claude auth login"
 	case .Codex:  cmd = "codex login"
 	case .Gemini: cmd = "agy login"
 	case: return

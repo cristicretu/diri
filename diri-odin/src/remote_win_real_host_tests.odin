@@ -352,7 +352,7 @@ mac_claude_sign_in :: proc(service: string, allocator := context.temp_allocator)
 		pw := posix.getpwuid(posix.getuid())
 		if pw == nil do return nil, false
 		home := fmt.tprintf("HOME=%s", pw.pw_dir)
-		st, out, _, err := proc_exec(os.Process_Desc{command = {"/usr/bin/env", home, "/usr/bin/security", "find-generic-password", "-s", service, "-w"}}, allocator)
+		st, out, _, err := proc_exec(os.Process_Desc{command = {"/usr/bin/env", home, "/usr/bin/security", "find-generic-password", "-a", string(pw.pw_name), "-s", service, "-w"}}, allocator)
 		if err != nil || !st.exited || st.exit_code != 0 do return nil, false
 		trimmed := strings.trim_space(string(out))
 		return transmute([]u8)trimmed, len(trimmed) > 0

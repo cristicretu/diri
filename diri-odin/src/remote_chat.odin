@@ -71,7 +71,7 @@ remote_chat_conn :: proc(host: string) -> ^Remote_Conn {
 // Starts one turn: `argv` is exactly what would run locally; `cwd` is the host-side checkout
 // ("" = the clone of `origin` the host finds under $HOME, else $HOME). Returns the read end of
 // the turn's output stream (non-blocking).
-remote_chat_start :: proc(host, sid, agent, title: string, argv: []string, cwd, origin: string, pipe_stdin := false, provider: Agent_Provider = .Acp) -> (fd: posix.FD, ok: bool) {
+remote_chat_start :: proc(host, sid, agent, title: string, argv: []string, cwd, origin: string, pipe_stdin := false, provider: Agent_Provider = .Acp, space := "") -> (fd: posix.FD, ok: bool) {
 	cn := remote_chat_conn(host)
 	if cn == nil do return -1, false
 	sv: [2]posix.FD
@@ -82,7 +82,7 @@ remote_chat_start :: proc(host, sid, agent, title: string, argv: []string, cwd, 
 	append(&env, "TERM=dumb", "NO_COLOR=1")
 	append(&env, ..g_remote_chat_env)
 	if provider != .Acp {
-		remote_auth_prepare_conn(cn, &g_accounts, host, provider, &env)
+		remote_auth_prepare_conn(cn, &g_accounts, host, provider, &env, space)
 	}
 	frame := make([dynamic]u8)
 	rp.write_spawn(&frame, rp.Spawn_Req{

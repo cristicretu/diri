@@ -90,6 +90,7 @@ old_shortcut :: proc(ev: Event, dialog: bool) -> (cmd: Key_Cmd, early: bool) {
 	case .Backslash:    return .Sidebar_Flip, false
 	case .Period:       if m == MOD_CMD do return .Sidebar_Active, false // sidebar_gather.odin
 	case .L:            if shift do return .Theme_Toggle, false
+	case .A:            if m == MOD_CMD | MOD_SHIFT do return .Account_Switch, false // account_badge.odin
 	case .Slash:        return .Settings_Keyboard, false
 	case .Comma:        return .Settings_Open, false
 	}

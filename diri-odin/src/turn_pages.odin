@@ -370,7 +370,7 @@ turn_stopped_word :: proc(loc: Locale) -> string {return tp_say(loc, "Stopped", 
 
 // What a finished reply's line says, "" for "Worked for".
 turn_pages_head_words :: proc(m: ^Store_Message, loc: Locale) -> string {
-	if m.text != TURN_STOPPED_TEXT do return ""
+	if m.text != TURN_STOPPED_TEXT do return account_switch_head(m, loc) // space_accounts.odin
 	if m.worked_secs <= 0 do return tp_say(loc, "Stopped", "Detenido", "已停止", "停止済み", "중단됨")
 	return fmt.tprintf(tp_say(loc, "Stopped after %s", "Detenido tras %s", "%s 后停止", "%s 後に停止", "%s 후 중단됨"), tp_dur(m.worked_secs))
 }

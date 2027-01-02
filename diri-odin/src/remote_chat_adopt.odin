@@ -69,6 +69,10 @@ remote_turns_json :: proc(d: ^Daemon, allocator := context.temp_allocator) -> st
 		json_write_str(&sb, provider_name(j.provider))
 		fmt.sbprintf(&sb, `,"msg":%d,"started":%d,"stdin":%v,"live":{{"msgs":`, j.msg_idx, j.started_at, j.stdin_fd > 0)
 		live_write_msgs(&sb, &j)
+		if len(j.live.host_acct) > 0 {
+			strings.write_string(&sb, `,"account":`)
+			json_write_str(&sb, j.live.host_acct)
+		}
 		strings.write_string(&sb, "}}")
 	}
 	strings.write_string(&sb, "]}\n")

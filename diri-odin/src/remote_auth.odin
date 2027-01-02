@@ -19,6 +19,7 @@ import "core:encoding/json"
 import "core:fmt"
 import "core:mem"
 import "core:os"
+import "core:slice"
 import "core:strings"
 import "core:sync"
 import rp "../rproto"
@@ -158,19 +159,28 @@ remote_auth_claude_keychain_service :: proc(slot_dir: string, allocator := conte
 	return strings.concatenate({"Claude Code-credentials-", hex}, allocator)
 }
 
+// What to ask the Keychain for that login, in order. It can hold several items of one name, each under a
+// user's: Claude Code reads and writes $USER's, and a process without one leaves another beside it that
+// may have no login in it. Asked by name alone, the Keychain gives whichever it finds first.
+claude_keychain_asks :: proc(service, user: string, allocator := context.temp_allocator) -> [][]string {
+	asks := make([dynamic][]string, 0, 2, allocator)
+	if len(user) > 0 do append(&asks, slice.clone([]string{"/usr/bin/security", "find-generic-password", "-a", user, "-s", service, "-w"}, allocator))
+	append(&asks, slice.clone([]string{"/usr/bin/security", "find-generic-password", "-s", service, "-w"}, allocator))
+	return asks[:]
+}
+
 @(private = "file")
 read_claude_keychain :: proc(service: string, allocator := context.temp_allocator) -> ([]u8, bool) {
 	if g_remote_auth_keychain_override != nil {
 		return g_remote_auth_keychain_override(service, allocator)
 	}
 	when ODIN_OS == .Darwin && !ODIN_TEST {
-		st, stdout_b, _, perr := proc_exec(
-			os.Process_Desc{command = {"/usr/bin/security", "find-generic-password", "-s", service, "-w"}},
-			allocator,
-		)
-		if perr != nil || !st.exited || st.exit_code != 0 || len(stdout_b) == 0 do return nil, false
-		trimmed := strings.trim_space(string(stdout_b))
-		return transmute([]u8)trimmed, len(trimmed) > 0
+		for ask in claude_keychain_asks(service, os.get_env("USER", context.temp_allocator)) {
+			st, stdout_b, _, perr := proc_exec(os.Process_Desc{command = ask}, allocator)
+			if perr != nil || !st.exited || st.exit_code != 0 do continue
+			trimmed := strings.trim_space(string(stdout_b))
+			if len(trimmed) > 0 do return transmute([]u8)trimmed, true
+		}
 	}
 	return nil, false
 }
@@ -223,12 +233,8 @@ resolve_codex_creds :: proc(s: ^Accounts_Store, acc: ^Account, home: string) -> 
 	}
 	if rp.valid_slot(acc.id) do slot = acc.id
 	// Prefer the live file when this account is currently active (Codex refreshes tokens in place).
-	if s.active[.Codex] == acc.id {
-		if d, lok := read_regular_small(live); lok {
-			id, _ := accounts_codex_identity(d)
-			if len(acc.ident) == 0 || id == acc.ident do return slot, d, true
-			mem.zero_slice(d)
-		}
+	if login_live_holds(s, acc) {
+		if d, lok := read_regular_small(live); lok do return slot, d, true
 	}
 	d, sok := read_regular_small(fmt.tprintf("%s/auth.json", accounts_slot_dir(s, acc)))
 	return slot, d, sok
@@ -244,14 +250,10 @@ resolve_gemini_creds :: proc(s: ^Accounts_Store, acc: ^Account, home: string) ->
 	}
 	if rp.valid_slot(acc.id) do slot = acc.id
 	// Prefer the live file when this account is currently active (agy refreshes tokens in place).
-	if s.active[.Gemini] == acc.id {
-		if d, lok := read_regular_small(live); lok {
-			em := accounts_gemini_email(d)
-			if len(acc.ident) == 0 || em == acc.ident do return slot, d, true
-			mem.zero_slice(d)
-		}
+	if login_live_holds(s, acc) {
+		if d, lok := read_regular_small(live); lok do return slot, d, true
 	}
-	d, sok := accounts_gemini_slot_token(s, acc)
+	d, _, sok := login_slot_read(s, acc)
 	return slot, d, sok
 }
 
@@ -264,19 +266,15 @@ resolve_grok_creds :: proc(s: ^Accounts_Store, acc: ^Account, home: string) -> (
 		return slot, d, lok
 	}
 	if rp.valid_slot(acc.id) do slot = acc.id
-	if s.active[.Grok] == acc.id {
-		if d, lok := read_regular_small(live); lok {
-			id, _ := accounts_grok_identity(d)
-			if len(acc.ident) == 0 || id == acc.ident do return slot, d, true
-			mem.zero_slice(d)
-		}
+	if login_live_holds(s, acc) {
+		if d, lok := read_regular_small(live); lok do return slot, d, true
 	}
 	d, sok := read_regular_small(fmt.tprintf("%s/auth.json", accounts_slot_dir(s, acc)))
 	return slot, d, sok
 }
 
 // Resolves which local credential (if any) should be provisioned on `host` for `p`.
-remote_auth_resolve :: proc(s: ^Accounts_Store, host: string, p: Agent_Provider) -> Remote_Auth_Payload {
+remote_auth_resolve :: proc(s: ^Accounts_Store, host: string, p: Agent_Provider, space := "") -> Remote_Auth_Payload {
 	if p == .Acp || len(host) == 0 do return Remote_Auth_Payload{mode = .None, provider = p}
 	assigned := s != nil ? accounts_host_get(s, host, p) : ""
 	if assigned == HOST_ACCOUNT_OWN {
@@ -287,7 +285,7 @@ remote_auth_resolve :: proc(s: ^Accounts_Store, host: string, p: Agent_Provider)
 		if len(assigned) > 0 {
 			acc = accounts_find(s, assigned)
 		} else {
-			acc = accounts_find(s, s.active[p])
+			acc = accounts_for_space(s, p, space, diri_now_unix()).use
 		}
 	}
 	home := s != nil ? accounts_home(s) : os.get_env("HOME", context.temp_allocator)
@@ -317,9 +315,9 @@ remote_auth_resolve :: proc(s: ^Accounts_Store, host: string, p: Agent_Provider)
 
 // Queues a Sync_Auth frame on `cn` before a Spawn if the resolved credentials changed since the
 // last sync on this connection, and appends any needed Spawn env override (Claude slot).
-remote_auth_prepare_conn :: proc(cn: ^Remote_Conn, s: ^Accounts_Store, host: string, p: Agent_Provider, env: ^[dynamic]string) {
+remote_auth_prepare_conn :: proc(cn: ^Remote_Conn, s: ^Accounts_Store, host: string, p: Agent_Provider, env: ^[dynamic]string, space := "") {
 	if cn == nil || p == .Acp || len(host) == 0 do return
-	res := remote_auth_resolve(s, host, p)
+	res := remote_auth_resolve(s, host, p, space)
 	if res.mode != .Synced do return
 	defer mem.zero_slice(res.data)
 	if len(res.env_kv) > 0 && env != nil {

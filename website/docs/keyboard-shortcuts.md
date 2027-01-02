@@ -62,6 +62,7 @@ After you click a row in the sidebar:
 | <kbd>⇧</kbd><kbd>⌘</kbd><kbd>Return</kbd> | Send the oldest waiting message now |
 | <kbd>⌥</kbd><kbd>↑</kbd> | In an empty box, edit the last waiting message |
 | <kbd>@</kbd> | Tag an agent or a file |
+| <kbd>⇧</kbd><kbd>⌘</kbd><kbd>A</kbd> | Switch to the [account](/docs/accounts/#see-and-switch-accounts) used last. Keep <kbd>⌘</kbd> down and press <kbd>A</kbd> again for the next one |
 | <kbd>Esc</kbd> | Cancel dictation or an edit |
 
 In an empty composer, <kbd>Tab</kbd> or <kbd>→</kbd> takes the suggested next message and <kbd>Esc</kbd> hides it.

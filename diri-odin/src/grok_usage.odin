@@ -70,10 +70,14 @@ grok_cursor_api_key :: proc(home: string, allocator := context.temp_allocator) -
 }
 
 // Reads the active OAuth access token from `$GROK_HOME/auth.json` (never logs secrets).
-grok_oauth_access_token :: proc(home: string, allocator := context.temp_allocator) -> string {
-	gdir := grok_home_dir(home, context.temp_allocator)
-	if len(gdir) == 0 do return ""
-	data, ok := grok_read_regular_file(fmt.tprintf("%s/auth.json", gdir), 256 * 1024)
+grok_oauth_access_token :: proc(home: string, allocator := context.temp_allocator, path := "") -> string {
+	path := path // an account's login file, "" = the live one
+	if len(path) == 0 {
+		gdir := grok_home_dir(home, context.temp_allocator)
+		if len(gdir) == 0 do return ""
+		path = fmt.tprintf("%s/auth.json", gdir)
+	}
+	data, ok := grok_read_regular_file(path, 256 * 1024)
 	if !ok do return ""
 	val, err := json.parse(data, allocator = context.temp_allocator)
 	if err != .None do return ""
@@ -585,11 +589,12 @@ limits_apply_grok_billing :: proc(pl: ^Provider_Limits, body: string, now: i64) 
 }
 
 // Probes Grok Build plan limits (Cursor DashboardService first, then xAI Grok billing endpoint).
-limits_probe_grok :: proc(pl: ^Provider_Limits, now: i64) -> bool {
+limits_probe_grok :: proc(pl: ^Provider_Limits, now: i64, id: string) -> bool {
 	when ODIN_TEST do return false
 	home := os.get_env("HOME", context.temp_allocator)
 	// 1. Cursor / Grok Build DashboardService plan usage.
-	if token := grok_cursor_access_token(home, context.temp_allocator); len(token) > 0 {
+	// That key is the computer's, whichever account is asked about.
+	if token := len(id) > 0 ? "" : grok_cursor_access_token(home, context.temp_allocator); len(token) > 0 {
 		url := fmt.tprintf("%s/aiserver.v1.DashboardService/GetCurrentPeriodUsage", grok_cursor_endpoint())
 		auth_hdr := fmt.tprintf("Authorization: Bearer %s", token)
 		text, code, ok := run_capture_timed(
@@ -602,7 +607,8 @@ limits_probe_grok :: proc(pl: ^Provider_Limits, now: i64) -> bool {
 		if ok && code == 0 && limits_apply_cursor_period_usage(pl, text, now) do return true
 	}
 	// 2. xAI Grok CLI credits billing endpoint (from ~/.grok/auth.json).
-	if token := grok_oauth_access_token(home, context.temp_allocator); len(token) > 0 {
+	path := len(id) > 0 ? login_path_for(.Grok, id) : ""
+	if token := grok_oauth_access_token(home, context.temp_allocator, path); len(token) > 0 {
 		auth_hdr := fmt.tprintf("Authorization: Bearer %s", token)
 		text, code, ok := run_capture_timed(
 			{GROK_CURL, "-fsSL", "--max-time", "10",

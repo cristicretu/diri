@@ -291,6 +291,7 @@ After you click a row in the sidebar:
 | <kbd>⇧</kbd><kbd>⌘</kbd><kbd>Return</kbd> | Send the oldest waiting message now |
 | <kbd>⌥</kbd><kbd>↑</kbd> | In an empty box, edit the last waiting message |
 | <kbd>@</kbd> | Tag an agent or a file |
+| <kbd>⇧</kbd><kbd>⌘</kbd><kbd>A</kbd> | Switch to the [account](/docs/accounts/#see-and-switch-accounts) used last. Keep <kbd>⌘</kbd> down and press <kbd>A</kbd> again for the next one |
 | <kbd>Esc</kbd> | Cancel dictation or an edit |
 
 In an empty composer, <kbd>Tab</kbd> or <kbd>→</kbd> takes the suggested next message and <kbd>Esc</kbd> hides it.
@@ -1517,6 +1518,16 @@ Agents can do these things:
 
 To give your agents the tools of another service, add its MCP server in **Settings › MCP servers**. A [plugin](/docs/plugins/) can bring servers too. They are in the same list, and you can turn each one off.
 
+### iPhone and Android simulators
+
+With [Peach](https://peachsim.com), an agent can make an app, run it on a simulated phone and tap through it to test it. You don't need Xcode or Android Studio.
+
+1. In **Settings › MCP servers**, click **Add server** and choose **Peach**.
+2. Sign in to Peach in the browser tab that opens.
+3. In a new chat, ask for an app, or for one of the builds in your Peach account.
+
+On a Mac the phone opens beside the chat, and you can use it while the agent works. On Linux and Windows the agent gives you a link to it. The simulator and the app's code are on Peach's servers, and its [plans](https://peachsim.com/docs/peach/plans) limit how long you can run one.
+
 ## Sessions that agents start
 
 A session an agent opens sits under the agent’s own session in the sidebar, so you can see what belongs together. Open it to read along or send a message. You can also ask an agent to move a session under another one, or back to the top.
@@ -2264,9 +2275,11 @@ You can keep several Claude Code and Codex accounts, for example one for work an
 
 The account you already had stays in the list. Other agents have one account, which you manage in the agent itself.
 
-## Switch accounts
+## See and switch accounts
 
-Click **Use** next to an account. Every chat with that agent uses it from its next message, and the conversations stay as they are. Restart an agent that is running in a terminal to be sure it uses the new account.
+With two or more accounts for an agent, its logo under the message box carries a badge: the icon of the account’s company, or its first letter. Rest the pointer on the logo to see the account, how much it has left and the others. Click the logo to go back to the one you used last, or pick another from the list. <kbd>⇧</kbd><kbd>⌘</kbd><kbd>A</kbd> does the same: press it once for the last one, or keep <kbd>⌘</kbd> down and press <kbd>A</kbd> again to go through them.
+
+You can also open **Settings › Accounts** and click **Use** next to an account. Every chat with that agent uses it from its next message, and the conversations stay as they are. Restart an agent that is running in a terminal to be sure it uses the new account.
 
 To take an account off the list, move the pointer over it and click **Remove**.
 

@@ -66,6 +66,7 @@ Key_Cmd :: enum u8 {
 	Chat_Next_Turn,
 	Effort_Decrease,
 	Effort_Increase,
+	Account_Switch,
 	Sidebar_Toggle,
 	Sidebar_Flip,
 	Sidebar_Active,
@@ -134,6 +135,7 @@ KEY_CMD_ID := [Key_Cmd]string {
 	.Chat_Next_Turn    = "chat.nextTurn",
 	.Effort_Decrease   = "effort.decrease",
 	.Effort_Increase   = "effort.increase",
+	.Account_Switch    = "account.switch",
 	.Sidebar_Toggle    = "sidebar.toggle",
 	.Sidebar_Flip      = "sidebar.flip",
 	.Sidebar_Active    = "sidebar.activeOnTop",
@@ -505,6 +507,7 @@ KEY_DEFAULTS := [?]Key_Default{
 	{.Chat_Next_Turn, "ctrl+shift+down", 0, "chatFocus && !dialogOpen", false},
 	{.Effort_Decrease, "ctrl+shift+,", 0, "chatFocus && !dialogOpen", false},
 	{.Effort_Increase, "ctrl+shift+.", 0, "chatFocus && !dialogOpen", false},
+	{.Account_Switch, "cmd+shift+a", 0, "", false}, // account_badge.odin
 	{.Sidebar_Toggle, "cmd+b", MOD_ANY, "", false},
 	{.Sidebar_Flip, "cmd+\\", MOD_ANY, "", false},
 	{.Sidebar_Active, "cmd+.", 0, "", false}, // sidebar_gather.odin
