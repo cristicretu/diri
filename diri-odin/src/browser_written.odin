@@ -358,7 +358,6 @@ written_was_closed :: proc(app: ^App_State, thread, path: string) -> bool {
 	return false
 }
 
-@(private = "file")
 written_remember :: proc(thread, path, tab: string) {
 	w := &g_written
 	heap := runtime.heap_allocator()
@@ -388,7 +387,7 @@ written_open :: proc(app: ^App_State, chat: int, path: string) {
 		if s.thread != thread do continue
 		ti := find_agent_idx_by_id(app, s.tab)
 		bt := app_browser_for_agent(app, ti)
-		if bt == nil || annot_is_on(bt) || bt.editing_url || written_url_path(browser_tab_url(bt)) != s.path do continue
+		if bt == nil || annot_is_on(bt) || bt.editing_url || bt.name_len > 0 || written_url_path(browser_tab_url(bt)) != s.path do continue
 		tab := strings.clone(s.tab, context.temp_allocator)
 		browser_tab_go(bt, url)
 		written_remember(thread, path, tab)
@@ -397,6 +396,7 @@ written_open :: proc(app: ^App_State, chat: int, path: string) {
 	if si, _ := find_split_for_agent(app, chat); si >= 0 ? app.splits[si].pane_count >= MAX_SPLIT_PANES : split_free(app) < 0 do return
 	idx := create_browser_session(app, app.agents[chat].group, url, show = false)
 	if idx < 0 do return
+	agent_tab_mark(app_browser_for_agent(app, idx), thread)
 	if !agent_pane_put(app, idx, find_agent_idx_by_id(app, thread), .Right) do return
 	written_remember(thread, path, agent_id(&app.agents[idx]))
 }

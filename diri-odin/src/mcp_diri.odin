@@ -869,7 +869,7 @@ mcp_tool_open_session :: proc(srv: ^Mcp_Server, args: json.Object, allocator: me
 		}
 		op_sb: strings.Builder
 		strings.builder_init(&op_sb, context.temp_allocator)
-		strings.write_string(&op_sb, "{\"op\":\"open_tool_tab\",\"kind\":")
+		strings.write_string(&op_sb, "{\"op\":\"open_tool_tab\",\"reuse\":true,\"kind\":")
 		json_write_str(&op_sb, kind)
 		strings.write_string(&op_sb, ",\"url\":")
 		json_write_str(&op_sb, url)
@@ -1630,7 +1630,9 @@ mcp_tool_open_browser :: proc(srv: ^Mcp_Server, args: json.Object, allocator: me
 
 	op_sb: strings.Builder
 	strings.builder_init(&op_sb, context.temp_allocator)
-	strings.write_string(&op_sb, "{\"op\":\"open_tool_tab\",\"kind\":\"browser\",\"url\":")
+	strings.write_string(&op_sb, "{\"op\":\"open_tool_tab\",\"kind\":\"browser\",\"reuse\":true,\"tab\":")
+	json_write_str(&op_sb, strings.trim_space(json_obj_str(args, "tab", "")))
+	strings.write_string(&op_sb, ",\"url\":")
 	json_write_str(&op_sb, url)
 	strings.write_string(&op_sb, ",\"note_id\":\"\",\"title\":")
 	json_write_str(&op_sb, title)
@@ -2343,7 +2345,7 @@ mcp_build_tools_list_json :: proc(allocator := context.allocator) -> string {
 		`{"name":"diri_list_children","description":"List the sessions nested under this one.","inputSchema":{"type":"object","properties":{"parent_session_id":{"type":"string","description":"Default: the calling session."},"include_archived":{"type":"boolean"}}}},` +
 		`{"name":"diri_report_to_parent","description":"Post a mid-turn update, blocker or result. Chats auto-relay final replies; terminals use this.","inputSchema":{"type":"object","properties":{"summary":{"type":"string"},"status":{"type":"string","enum":["update","done","blocked","failed"],"description":"Default: done."},"details":{"type":"string"},"parent_session_id":{"type":"string"}},"required":["summary"]}},` +
 		`{"name":"diri_submit_result","description":"Hand in the typed result your prompt asked for.","inputSchema":{"type":"object","properties":{"result":{}},"required":["result"]}},` +
-		`{"name":"diri_open_browser","description":"Open a live browser tab in Diri, in a split pane or on its own.","inputSchema":{"type":"object","properties":{"url":{"type":"string"},"split":{"type":"string","enum":["right","left","bottom","none"],"description":"Default: right."},"title":{"type":"string"},"target_session_id":{"type":"string","description":"Default: the calling session."}},"required":["url"]}},` +
+		`{"name":"diri_open_browser","description":"Show a page in this chat's browser tab; later calls reuse or reload it.","inputSchema":{"type":"object","properties":{"url":{"type":"string"},"split":{"type":"string","enum":["right","left","bottom","none"],"default":"right"},"title":{"type":"string"},"tab":{"type":"string","description":"Names a second tab to keep."},"target_session_id":{"type":"string"}},"required":["url"]}},` +
 		`{"name":"diri_notes_list","description":"List notes: IDs, titles, projects, last editor.","inputSchema":{"type":"object","properties":{"project_path":{"type":"string","description":"Filter by project path or title."}}}},` +
 		`{"name":"diri_notes_read","description":"Read a note as blocks (with block IDs) and Markdown.","inputSchema":{"type":"object","properties":{"note_id":{"type":"string"}},"required":["note_id"]}},` +
 		`{"name":"diri_notes_create","description":"Create a note from Markdown or typed blocks, and show it beside the user. Block types: paragraph, heading_1..3, bulleted_list, numbered_list, todo_item, toggle, quote, callout, code_block, divider, table, math_equation.","inputSchema":{"type":"object","properties":{"title":{"type":"string"},"icon":{"type":"string","description":"Emoji or icon name."},"project_path":{"type":"string"},"markdown":{"type":"string"},"blocks":{"type":"array","items":{"type":"object"},"description":"[{type, text, detail, lang, icon, checked, indent}]"},"open_in_split":{"type":"string","enum":["right","left","bottom","tab","none"],"description":"Default: right."}},"required":["title"]}},` +

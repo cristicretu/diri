@@ -12,7 +12,9 @@ Pending_Split_Req :: struct {
 }
 
 Browser_Tab_Req :: struct {
-	url: string,
+	url:   string,
+	reuse: bool,   // an agent's page: goes in the tab its chat already has (browser_agent_tab.odin)
+	tab:   string, // which one, when the chat keeps several; "" = the usual
 }
 
 Note_Tab_Req :: struct {
@@ -38,7 +40,9 @@ pending_split_destroy :: proc(r: ^Pending_Split_Req) {
 
 pending_tool_tab_destroy :: proc(r: ^Pending_Tool_Tab_Req) {
 	switch target in r.target {
-	case Browser_Tab_Req: delete(target.url)
+	case Browser_Tab_Req:
+		delete(target.url)
+		delete(target.tab)
 	case Note_Tab_Req:    delete(target.note_id)
 	}
 	delete(r.title)
@@ -547,7 +551,7 @@ daemon_client_apply_line :: proc(c: ^Daemon_Client, line: string) -> bool {
 	case "open_tool_tab":
 		target: Tool_Tab_Target
 		switch json_obj_str(obj, "kind", "") {
-		case "browser": target = Browser_Tab_Req{url = strings.clone(json_obj_str(obj, "url", ""))}
+		case "browser": target = Browser_Tab_Req{url = strings.clone(json_obj_str(obj, "url", "")), reuse = json_obj_bool(obj, "reuse", false), tab = strings.clone(json_obj_str(obj, "tab", ""))}
 		case "note":    target = Note_Tab_Req{note_id = strings.clone(json_obj_str(obj, "note_id", ""))}
 		case:           return false
 		}

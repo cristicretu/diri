@@ -65,6 +65,11 @@ Browser_Tab_State :: struct {
 	// Browser panel polish (browser_polish.odin)
 	vp_preset:      Browser_Viewport_Preset,
 	vp_landscape:   bool,
+	// The chat whose agent shows its pages here, "" = the person's own tab (browser_agent_tab.odin)
+	chat_buf:       [64]u8,
+	chat_len:       int,
+	name_buf:       [32]u8, // the agent's name for it, when its chat keeps several
+	name_len:       int,
 }
 
 browser_cstr_len :: proc(buf: []u8) -> int {

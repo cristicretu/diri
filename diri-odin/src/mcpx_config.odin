@@ -66,7 +66,7 @@ Mcpx_Preset :: struct {
 // Peach runs iPhone and Android simulators. Its paneUrl is the live phone: it works once, within five
 // minutes, and needs no sign-in, so the agent has to open it, and has to do it now. Diri has a browser
 // pane on the Mac only; elsewhere Peach's own answer has the agent give the link to the person.
-PEACH_AGENT_NOTE :: "" when !HAS_BROWSER else "When a Peach tool returns paneUrl, open it right away with diri_open_browser, so the live simulator runs beside the chat. It works once: for another, call resume_simulator."
+PEACH_AGENT_NOTE :: "" when !HAS_BROWSER else "When a Peach tool returns paneUrl, open it right away with diri_open_browser (tab: simulator), so the live simulator runs beside the chat. It works once: for another, call resume_simulator."
 
 // Remote servers their makers run. OAuth ones register Diri on first sign-in unless they require a
 // pre-registered client (Slack does not expose RFC 7591 dynamic registration).
