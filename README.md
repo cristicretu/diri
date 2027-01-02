@@ -207,6 +207,33 @@ OpenCode, Pi and Amp. Anything else runs in a terminal.
 <br clear="all">
 
 <picture>
+  <source media="(prefers-reduced-motion: reduce) and (max-width: 1279px)" srcset="docs/images/readme/sponsors-s.svg#still">
+  <source media="(prefers-reduced-motion: reduce)" srcset="docs/images/readme/sponsors.svg#still">
+  <source media="(max-width: 1279px)" srcset="docs/images/readme/sponsors-s.svg">
+  <img align="right" src="docs/images/readme/sponsors.svg" alt="">
+</picture>
+
+## Sponsors
+
+<a href="https://browser302.com/?ref=diri" rel="sponsored"><img align="absmiddle" width="40" height="40" src="docs/images/readme/sponsors/browser302.svg" alt=""></a>&nbsp; <a href="https://browser302.com/?ref=diri" rel="sponsored"><b>Browser302</b></a>
+
+Cloud browsers for AI agents.
+
+<br clear="all">
+
+<picture>
+  <source media="(max-width: 1279px)" srcset="docs/images/readme/none.svg">
+  <source media="(prefers-reduced-motion: reduce)" srcset="docs/images/readme/solo.svg#still">
+  <img align="right" src="docs/images/readme/solo.svg" alt="">
+</picture>
+
+Diri is a solo project. I build and maintain it, with help from contributors.
+It's free, and sponsors help me keep working on it. If you use Diri, or your
+company does, you can [sponsor it](https://github.com/sponsors/cristicretu).
+
+<br clear="all">
+
+<picture>
   <source media="(prefers-reduced-motion: reduce) and (max-width: 1279px)" srcset="docs/images/readme/end-s.svg#still">
   <source media="(prefers-reduced-motion: reduce)" srcset="docs/images/readme/end.svg#still">
   <source media="(max-width: 1279px)" srcset="docs/images/readme/end-s.svg">
@@ -239,6 +266,6 @@ Free code signing provided by [SignPath.io](https://signpath.io), certificate by
 - **Approvers:** [@cristicretu](https://github.com/cristicretu)
 - **Privacy policy:** See [PRIVACY.md](PRIVACY.md).
 
-Bug fixes, clearer docs and support for new agents are welcome. You can also [sponsor Diri](https://github.com/sponsors/cristicretu).
+Bug fixes, clearer docs and support for new agents are welcome.
 
 Copyright 2026 Cristian Crețu and the Diri contributors. Licensed under [AGPL-3.0](LICENSE), with [notices](NOTICE).

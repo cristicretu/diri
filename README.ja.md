@@ -191,6 +191,31 @@ Cursor、GitHub Copilot、OpenCode、Pi、Amp を含む [21 種類のエージ�
 <br clear="all">
 
 <picture>
+  <source media="(prefers-reduced-motion: reduce) and (max-width: 1279px)" srcset="docs/images/readme/sponsors-s.svg#still">
+  <source media="(prefers-reduced-motion: reduce)" srcset="docs/images/readme/sponsors.svg#still">
+  <source media="(max-width: 1279px)" srcset="docs/images/readme/sponsors-s.svg">
+  <img align="right" src="docs/images/readme/sponsors.svg" alt="">
+</picture>
+
+## スポンサー
+
+<a href="https://browser302.com/?ref=diri" rel="sponsored"><img align="absmiddle" width="40" height="40" src="docs/images/readme/sponsors/browser302.svg" alt=""></a>&nbsp; <a href="https://browser302.com/?ref=diri" rel="sponsored"><b>Browser302</b></a>
+
+AI 向けのクラウドブラウザ。
+
+<br clear="all">
+
+<picture>
+  <source media="(max-width: 1279px)" srcset="docs/images/readme/none.svg">
+  <source media="(prefers-reduced-motion: reduce)" srcset="docs/images/readme/solo.svg#still">
+  <img align="right" src="docs/images/readme/solo.svg" alt="">
+</picture>
+
+Diri は個人プロジェクトです。コントリビューターの協力を得ながら、私が開発・保守しています。無料で使え、スポンサーの支援が開発を続ける助けになります。ご自身や会社で Diri をお使いなら、[スポンサーになる](https://github.com/sponsors/cristicretu)ことができます。
+
+<br clear="all">
+
+<picture>
   <source media="(prefers-reduced-motion: reduce) and (max-width: 1279px)" srcset="docs/images/readme/end-s.svg#still">
   <source media="(prefers-reduced-motion: reduce)" srcset="docs/images/readme/end.svg#still">
   <source media="(max-width: 1279px)" srcset="docs/images/readme/end-s.svg">
@@ -223,6 +248,6 @@ Free code signing provided by [SignPath.io](https://signpath.io), certificate by
 - **Approvers:** [@cristicretu](https://github.com/cristicretu)
 - **Privacy policy:** See [PRIVACY.md](PRIVACY.md).
 
-バグ修正、ドキュメントの改善、新しいエージェントへの対応など、コントリビューションを歓迎します。[Diri のスポンサー](https://github.com/sponsors/cristicretu)も募集しています。
+バグ修正、ドキュメントの改善、新しいエージェントへの対応など、コントリビューションを歓迎します。
 
 Copyright 2026 Cristian Crețu and the Diri contributors. Licensed under [AGPL-3.0](LICENSE), with [notices](NOTICE).

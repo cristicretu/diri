@@ -191,6 +191,31 @@ Mac 版同时支持 Apple Silicon 与 Intel；Linux 版需要 glibc 2.35 及以�
 <br clear="all">
 
 <picture>
+  <source media="(prefers-reduced-motion: reduce) and (max-width: 1279px)" srcset="docs/images/readme/sponsors-s.svg#still">
+  <source media="(prefers-reduced-motion: reduce)" srcset="docs/images/readme/sponsors.svg#still">
+  <source media="(max-width: 1279px)" srcset="docs/images/readme/sponsors-s.svg">
+  <img align="right" src="docs/images/readme/sponsors.svg" alt="">
+</picture>
+
+## 赞助商
+
+<a href="https://browser302.com/?ref=diri" rel="sponsored"><img align="absmiddle" width="40" height="40" src="docs/images/readme/sponsors/browser302.svg" alt=""></a>&nbsp; <a href="https://browser302.com/?ref=diri" rel="sponsored"><b>Browser302</b></a>
+
+面向 AI Agent 的云端浏览器。
+
+<br clear="all">
+
+<picture>
+  <source media="(max-width: 1279px)" srcset="docs/images/readme/none.svg">
+  <source media="(prefers-reduced-motion: reduce)" srcset="docs/images/readme/solo.svg#still">
+  <img align="right" src="docs/images/readme/solo.svg" alt="">
+</picture>
+
+Diri 是个人项目，由我开发和维护，也得到了贡献者的帮助。它是免费的，赞助能支持我继续做下去。如果你或你的公司在使用 Diri，欢迎[赞助](https://github.com/sponsors/cristicretu)。
+
+<br clear="all">
+
+<picture>
   <source media="(prefers-reduced-motion: reduce) and (max-width: 1279px)" srcset="docs/images/readme/end-s.svg#still">
   <source media="(prefers-reduced-motion: reduce)" srcset="docs/images/readme/end.svg#still">
   <source media="(max-width: 1279px)" srcset="docs/images/readme/end-s.svg">
@@ -223,6 +248,6 @@ Free code signing provided by [SignPath.io](https://signpath.io), certificate by
 - **Approvers:** [@cristicretu](https://github.com/cristicretu)
 - **Privacy policy:** See [PRIVACY.md](PRIVACY.md).
 
-欢迎提交缺陷修复、改进文档或适配新的编程 Agent。也欢迎[赞助 Diri](https://github.com/sponsors/cristicretu)。
+欢迎提交缺陷修复、改进文档或适配新的编程 Agent。
 
 Copyright 2026 Cristian Crețu and the Diri contributors. Licensed under [AGPL-3.0](LICENSE), with [notices](NOTICE).

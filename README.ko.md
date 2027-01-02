@@ -191,6 +191,31 @@ Cursor, GitHub Copilot, OpenCode, Pi, Amp를 포함해 [21개 에이전트](http
 <br clear="all">
 
 <picture>
+  <source media="(prefers-reduced-motion: reduce) and (max-width: 1279px)" srcset="docs/images/readme/sponsors-s.svg#still">
+  <source media="(prefers-reduced-motion: reduce)" srcset="docs/images/readme/sponsors.svg#still">
+  <source media="(max-width: 1279px)" srcset="docs/images/readme/sponsors-s.svg">
+  <img align="right" src="docs/images/readme/sponsors.svg" alt="">
+</picture>
+
+## 스폰서
+
+<a href="https://browser302.com/?ref=diri" rel="sponsored"><img align="absmiddle" width="40" height="40" src="docs/images/readme/sponsors/browser302.svg" alt=""></a>&nbsp; <a href="https://browser302.com/?ref=diri" rel="sponsored"><b>Browser302</b></a>
+
+AI 에이전트를 위한 클라우드 브라우저.
+
+<br clear="all">
+
+<picture>
+  <source media="(max-width: 1279px)" srcset="docs/images/readme/none.svg">
+  <source media="(prefers-reduced-motion: reduce)" srcset="docs/images/readme/solo.svg#still">
+  <img align="right" src="docs/images/readme/solo.svg" alt="">
+</picture>
+
+Diri는 1인 프로젝트입니다. 제가 직접 만들고 관리하며, 기여자들의 도움을 받고 있습니다. 무료로 쓸 수 있고, 후원은 개발을 계속하는 데 큰 힘이 됩니다. 본인이나 회사에서 Diri를 사용한다면 [후원](https://github.com/sponsors/cristicretu)하실 수 있습니다.
+
+<br clear="all">
+
+<picture>
   <source media="(prefers-reduced-motion: reduce) and (max-width: 1279px)" srcset="docs/images/readme/end-s.svg#still">
   <source media="(prefers-reduced-motion: reduce)" srcset="docs/images/readme/end.svg#still">
   <source media="(max-width: 1279px)" srcset="docs/images/readme/end-s.svg">
@@ -223,6 +248,6 @@ Free code signing provided by [SignPath.io](https://signpath.io), certificate by
 - **Approvers:** [@cristicretu](https://github.com/cristicretu)
 - **Privacy policy:** See [PRIVACY.md](PRIVACY.md).
 
-버그 수정, 문서 개선, 새로운 에이전트 지원 PR을 환영합니다. [Diri를 후원](https://github.com/sponsors/cristicretu)하실 수도 있습니다.
+버그 수정, 문서 개선, 새로운 에이전트 지원 PR을 환영합니다.
 
 Copyright 2026 Cristian Crețu and the Diri contributors. Licensed under [AGPL-3.0](LICENSE), with [notices](NOTICE).
