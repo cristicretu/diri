@@ -15,6 +15,7 @@ import "core:time"
 Notify_Str :: enum {
 	Show,
 	Bg_Only,
+	Quiet_Hours,
 	Sounds,
 	Ev_Finished,
 	Ev_Failed,
@@ -42,6 +43,7 @@ notify_str :: proc(loc: Locale, s: Notify_Str) -> string {
 		switch s {
 		case .Show:              return "Show notifications"
 		case .Bg_Only:           return "Only when Diri is in the background"
+		case .Quiet_Hours:       return "Quiet hours"
 		case .Sounds:            return "Sounds"
 		case .Ev_Finished:       return "Finished"
 		case .Ev_Failed:         return "Failed"
@@ -66,6 +68,7 @@ notify_str :: proc(loc: Locale, s: Notify_Str) -> string {
 		switch s {
 		case .Show:              return "Mostrar notificaciones"
 		case .Bg_Only:           return "Solo con Diri en segundo plano"
+		case .Quiet_Hours:       return "Horario de silencio"
 		case .Sounds:            return "Sonidos"
 		case .Ev_Finished:       return "Terminado"
 		case .Ev_Failed:         return "Falló"
@@ -90,6 +93,7 @@ notify_str :: proc(loc: Locale, s: Notify_Str) -> string {
 		switch s {
 		case .Show:              return "显示通知"
 		case .Bg_Only:           return "仅在 Diri 处于后台时"
+		case .Quiet_Hours:       return "免打扰时段"
 		case .Sounds:            return "声音"
 		case .Ev_Finished:       return "已完成"
 		case .Ev_Failed:         return "失败"
@@ -114,6 +118,7 @@ notify_str :: proc(loc: Locale, s: Notify_Str) -> string {
 		switch s {
 		case .Show:              return "通知を表示"
 		case .Bg_Only:           return "Diri がバックグラウンドにあるときだけ"
+		case .Quiet_Hours:       return "通知を停止する時間帯"
 		case .Sounds:            return "サウンド"
 		case .Ev_Finished:       return "完了"
 		case .Ev_Failed:         return "失敗"
@@ -138,6 +143,7 @@ notify_str :: proc(loc: Locale, s: Notify_Str) -> string {
 		switch s {
 		case .Show:              return "알림 표시"
 		case .Bg_Only:           return "Diri가 백그라운드에 있을 때만"
+		case .Quiet_Hours:       return "방해 금지 시간"
 		case .Sounds:            return "사운드"
 		case .Ev_Finished:       return "완료됨"
 		case .Ev_Failed:         return "실패함"
@@ -171,6 +177,12 @@ NOTIFY_PICK_W     :: f32(172.0)
 Notify_Settings_View :: struct {
 	master_r:     Rect,
 	bg_r:         Rect,
+	quiet_r:      Rect,
+	time_r:       [2]Rect,
+	time_menu:    int, // 1 = start, 2 = end
+	time_list:    Ff_List,
+	time_menu_r:  Rect,
+	time_mx, time_my: f32,
 	perm_btn:     Rect,
 	speak_r:          Rect,
 	speak_menu_open:  bool,
@@ -308,7 +320,7 @@ notify_speak_menu_rect :: proc(trigger: Rect, dlg: Rect) -> Rect {
 	return Rect{trigger.x, y, trigger.w, h}
 }
 
-notify_settings_draw :: proc(app: ^App_State, dl: ^Draw_List, pane, dlg: Rect, th: ^Theme, mx, my: f32, live: bool, dt: f32) -> (anim: bool) {
+notify_settings_draw :: proc(app: ^App_State, dl: ^Draw_List, pane: Rect, th: ^Theme, mx, my: f32, live: bool, dt: f32) -> (anim: bool) {
 	v := &g_notify_settings
 	loc := app.locale
 	if v.last_draw._nsec == 0 || time.duration_seconds(time.tick_since(v.last_draw)) > 0.5 {
@@ -321,13 +333,20 @@ notify_settings_draw :: proc(app: ^App_State, dl: ^Draw_List, pane, dlg: Rect, t
 	v.last_draw = time.tick_now()
 	v.auth = alert_bridge(&g_alerts).auth()
 	menu := v.menu_open >= 0
-	any_menu := menu || v.speak_menu_open || v.voice_menu_open
-	hit_live := live && !any_menu
+	any_menu := menu || v.time_menu != 0 || v.speak_menu_open || v.voice_menu_open
+	vp := settings_general_vp(pane)
+	hit_live := live && !any_menu && rect_contains(vp, mx, my)
 
 	px := pane.x + 28
 	pw := max(100.0, pane.w - 56)
 	ctrl_x := px + pw - NOTIFY_PICK_W
 	y := pane.y + 76
+	sa := &app.settings_scroll
+	old_clip := dl.clip
+	when HAS_SOUNDS {
+		_ = clip_push(dl, vp)
+		y -= scroll_shown(sa)
+	}
 
 	row_title :: proc(dl: ^Draw_List, s: string, px, y, max_w: f32, col: Color) {
 		draw_text_ellipsized(dl, s, px, Rect{px, y + 7, max_w, 20}, max_w, 13.5, col, .Regular)
@@ -366,6 +385,41 @@ notify_settings_draw :: proc(app: ^App_State, dl: ^Draw_List, pane, dlg: Rect, t
 		}
 		draw_text_ellipsized(dl, notify_str(loc, txt), px, Rect{px, y + 7, tw, 20}, tw, 12.5, th.text_secondary, .Regular)
 		y += 48
+	}
+	draw_rect(dl, Rect{px, y - 13, pw, 1}, th.border)
+	q := app.notify.quiet
+	v.quiet_r = switch_r(px, pw, y)
+	draw_settings_switch(dl, v.quiet_r, q.enabled, hit_live && rect_contains(v.quiet_r, mx, my), th)
+	label := notify_str(loc, .Quiet_Hours)
+	right := v.quiet_r.x - 16
+	wrap := q.enabled && right - px < measure_text(label, 13.5, .Regular) + 212
+	row_title(dl, label, px, y, right - px, th.text)
+	if q.enabled {
+		if wrap {
+			y += 40
+			right = px + pw
+		}
+		for minute, i in ([2]int{q.start, q.end}) {
+			r := Rect{right - 200 + f32(i) * 112, y, 88, 34}
+			v.time_r[i] = r
+			draw_ff_select_trigger(dl, r, ff_time_text(minute), v.time_menu == i + 1, hit_live && rect_contains(r, mx, my), false, th)
+		}
+		draw_text_center(dl, "–", Rect{right - 112, y, 24, 34}, 13, th.text_secondary)
+	}
+	y += SETTINGS_ROW_PITCH
+
+	// Draw the list last, above the sound controls on macOS.
+	defer if v.time_menu != 0 {
+		r := v.time_r[v.time_menu - 1]
+		l := &v.time_list
+		h := min(FF_LIST_MAX_H, vp.h - 24)
+		v.time_menu_r = Rect{r.x, clamp(r.y + r.h + 4, vp.y + 12, vp.y + vp.h - h - 12), r.w, h}
+		if live && (mx != v.time_mx || my != v.time_my) {
+			v.time_mx, v.time_my = mx, my
+			if i := ff_list_at(l, v.time_menu_r, mx, my); i >= 0 do l.at = i
+		}
+		ff_popup_surface(dl, v.time_menu_r, r, 1, th)
+		anim |= ff_list_draw(dl, l, v.time_menu_r, proc(i: int) -> string {return ff_time_text(i * 15)}, th, dt, true)
 	}
 	when !HAS_SOUNDS do return
 	draw_rect(dl, Rect{px, y - 13, pw, 1}, th.border)
@@ -477,9 +531,17 @@ notify_settings_draw :: proc(app: ^App_State, dl: ^Draw_List, pane, dlg: Rect, t
 		}
 	}
 
+	dl.clip = old_clip
+	sa.content_h = y + 50 - vp.y + scroll_shown(sa)
+	if over := max(0, sa.content_h - vp.h); sa.offset > over {
+		sa.offset = over
+		anim = true
+	}
+	anim |= draw_overlay_scrollbar(dl, vp, sa, mx, my, th, dt)
+
 	// Read-aloud scope menu, over everything else on the page.
 	if v.speak_menu_open {
-		v.speak_menu_r = notify_speak_menu_rect(v.speak_r, dlg)
+		v.speak_menu_r = notify_speak_menu_rect(v.speak_r, vp)
 		draw_surface(dl, v.speak_menu_r, 4, 14.0, th, 2)
 		inner := Rect{v.speak_menu_r.x + 2, v.speak_menu_r.y + NOTIFY_PICK_PAD, v.speak_menu_r.w - 4, v.speak_menu_r.h - NOTIFY_PICK_PAD * 2}
 		in_inner := live && rect_contains(inner, mx, my)
@@ -497,7 +559,7 @@ notify_settings_draw :: proc(app: ^App_State, dl: ^Draw_List, pane, dlg: Rect, t
 
 	// Voice picker menu, over everything else on the page.
 	if v.voice_menu_open {
-		v.voice_menu_r = notify_voice_menu_rect(v.voice_pick_r, dlg)
+		v.voice_menu_r = notify_voice_menu_rect(v.voice_pick_r, vp)
 		draw_surface(dl, v.voice_menu_r, 4, 14.0, th, 2)
 		inner := Rect{v.voice_menu_r.x + 2, v.voice_menu_r.y + NOTIFY_PICK_PAD, v.voice_menu_r.w - 4, v.voice_menu_r.h - NOTIFY_PICK_PAD * 2}
 		old_clip := clip_push(dl, inner)
@@ -523,7 +585,7 @@ notify_settings_draw :: proc(app: ^App_State, dl: ^Draw_List, pane, dlg: Rect, t
 	// Sound picker, over everything else on the page.
 	if menu {
 		k := v.menu_open
-		v.menu_r = notify_menu_rect(v.pick_r[k], dlg)
+		v.menu_r = notify_menu_rect(v.pick_r[k], vp)
 		max_s := notify_menu_max_scroll(v.menu_r)
 		v.menu_scroll = clamp(v.menu_scroll, 0, max_s)
 		draw_surface(dl, v.menu_r, 4, 14.0, th, 2)
@@ -639,6 +701,14 @@ notify_settings_play :: proc(app: ^App_State, k: int) {
 notify_settings_scroll :: proc(app: ^App_State, x, y, dy: f32) -> bool {
 	if app.settings_tab != .Notifications do return false
 	v := &g_notify_settings
+	if v.time_menu != 0 {
+		l := &v.time_list
+		if rect_contains(v.time_menu_r, x, y) {
+			l.scroll = clamp(l.scroll - dy, 0, ff_list_max_scroll(l, v.time_menu_r.h))
+			l.at = ff_list_at(l, v.time_menu_r, x, y)
+		}
+		return true
+	}
 	if v.speak_menu_open || v.voice_menu_open do return true
 	if v.menu_open < 0 do return false
 	if rect_contains(v.menu_r, x, y) {
@@ -647,8 +717,31 @@ notify_settings_scroll :: proc(app: ^App_State, x, y, dy: f32) -> bool {
 	return true
 }
 
+notify_time_pick :: proc(app: ^App_State, i: int) {
+	v := &g_notify_settings
+	if i >= 0 {
+		if v.time_menu == 1 do app.notify.quiet.start = i * 15
+		else do app.notify.quiet.end = i * 15
+		persist_prefs_to_daemon(app)
+	}
+	v.time_menu = 0
+}
+
+notify_settings_key :: proc(app: ^App_State, key: Key_Code) -> bool {
+	v := &g_notify_settings
+	if v.time_menu == 0 do return key == .Escape && notify_settings_escape(app)
+	if key == .Escape do v.time_menu = 0
+	else if key == .Enter || key == .Space do notify_time_pick(app, v.time_list.at)
+	else do return ff_list_key(&v.time_list, key, v.time_menu_r.h)
+	return true
+}
+
 notify_settings_click :: proc(app: ^App_State, x, y: f32) -> bool {
 	v := &g_notify_settings
+	if v.time_menu != 0 {
+		notify_time_pick(app, ff_list_at(&v.time_list, v.time_menu_r, x, y))
+		return true
+	}
 	if v.speak_menu_open {
 		if rect_contains(v.speak_menu_r, x, y) {
 			rel_y := y - (v.speak_menu_r.y + NOTIFY_PICK_PAD)
@@ -715,6 +808,21 @@ notify_settings_click :: proc(app: ^App_State, x, y: f32) -> bool {
 		app.notify.bg_only = !app.notify.bg_only
 		persist_prefs_to_daemon(app)
 		return true
+	}
+	q := &app.notify.quiet
+	if rect_contains(v.quiet_r, x, y) {
+		q.enabled = !q.enabled
+		persist_prefs_to_daemon(app)
+		return true
+	}
+	if q.enabled {
+		for r, i in v.time_r {
+			if !rect_contains(r, x, y) do continue
+			v.time_menu = i + 1
+			v.time_mx, v.time_my = x, y
+			ff_list_open(&v.time_list, 96, (i == 0 ? q.start : q.end) / 15)
+			return true
+		}
 	}
 	if v.perm_btn.w > 0 && rect_contains(v.perm_btn, x, y) {
 		if v.auth == .Denied do diri_os_open_notification_settings()
@@ -844,7 +952,7 @@ test_notify_picker_and_preview_interaction :: proc(t: ^testing.T) {
 	draw_one :: proc(app: ^App_State, quads: [^]Quad, cap_q: i32, pane, dlg: Rect, th: ^Theme, mx, my, dt: f32) -> (qc: i32, anim: bool) {
 		dl := Draw_List{quads = quads, cap = cap_q}
 		draw_rect(&dl, dlg, th.surfaces[1], 14)
-		anim = notify_settings_draw(app, &dl, pane, dlg, th, mx, my, true, dt)
+		anim = notify_settings_draw(app, &dl, pane, th, mx, my, true, dt)
 		return dl.count, anim
 	}
 

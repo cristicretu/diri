@@ -1051,7 +1051,7 @@ limit_alert_transition :: proc(prev: Limit_Alert_Slot, seen: bool, paused: bool,
 }
 
 // Once per frame from alerts_tick; only walks the roster when the client state changed.
-limit_alerts_tick :: proc(app: ^App_State, br: ^Notify_Bridge) {
+limit_alerts_tick :: proc(app: ^App_State, br: ^Notify_Bridge, quiet: bool) {
 	st := &g_limit_alerts
 	if st.ver == app.client.dirty_version do return
 	st.ver = app.client.dirty_version
@@ -1079,6 +1079,7 @@ limit_alerts_tick :: proc(app: ^App_State, br: ^Notify_Bridge) {
 		ev := limit_alert_transition(prev, seen, cur.paused, cur.resumed, cur.rotated)
 		if ev != .None && app.alerts_on && !a.archived {
 			d := notify_decide(Notify_View{
+				quiet      = quiet,
 				master     = app.alerts_on,
 				bg_only    = app.notify.bg_only,
 				app_active = br.app_active(),

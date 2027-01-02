@@ -323,6 +323,7 @@ settings_sub_sync :: proc(app: ^App_State) {
 		if g_set_gen.sub == .Browser do cookies_forget()
 		g_set_gen.sub = .None
 	}
+	if app.settings_tab != .Notifications || !open do g_notify_settings.time_menu = 0
 	if app.settings_tab != .Hosts || !open do g_rsetup.open = false // remote_setup.odin
 }
 

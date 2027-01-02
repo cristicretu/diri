@@ -108,7 +108,9 @@ settings_tab_scrolls :: proc(tab: Settings_Tab) -> bool {
 		return true
 	case .Hosts:
 		return g_rsetup.open // remote_setup.odin
-	case .Usage, .Events, .Notifications, .About, .Accounts:
+	case .Notifications:
+		return HAS_SOUNDS // the sound and voice rows can extend past the bottom
+	case .Usage, .Events, .About, .Accounts:
 		return false
 	}
 	return false
@@ -135,7 +137,7 @@ settings_page_key :: proc(app: ^App_State, ev: Event) -> bool {
 	case .Events:
 		return settings_events_key(app, ev) || (esc && settings_events_escape(app))
 	case .Notifications:
-		return esc && notify_settings_escape(app)
+		return notify_settings_key(app, ev.key)
 	case .Hosts:
 		return remote_setup_key(app, ev) || (esc && remote_settings_escape())
 	case .Mcp:

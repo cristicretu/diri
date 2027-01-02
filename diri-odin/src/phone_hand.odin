@@ -363,7 +363,7 @@ phone_hand_card_draw :: proc(dl: ^Draw_List, tid: string, next: bool, th: ^Theme
 // ── The knock ────────────────────────────────────────────────────────────────
 
 phone_hand_knock :: proc(app: ^App_State, idx: int) {
-	if !app.alerts_on do return
+	if !app.alerts_on || notify_quiet_now(app.notify.quiet) do return
 	br := alert_bridge(&g_alerts)
 	choice := app.notify.sounds[notify_event_slot(.Finished)]
 	if choice == 0 || br.sound_off() || (app.notify.bg_only && br.app_active()) do return
