@@ -1963,6 +1963,7 @@ browser_apply_toolbar_action :: proc(app: ^App_State, bt: ^Browser_Tab_State, ac
 			field_clear(&bt.url_field)
 			field_append_text(&bt.url_field, norm, false)
 			bt.editing_url = false
+			agent_tab_release(bt) // browser_agent_tab.odin
 			browser_navigate(bt, norm) // browser_newtab.odin
 		}
 	case .Annotate:
@@ -2101,8 +2102,10 @@ agent_panes_tick :: proc(app: ^App_State) {
 		idx := -1
 		switch target in r.target {
 		case Browser_Tab_Req:
+			if target.reuse && agent_tab_reuse(app, r.target_session_id, target.tab, target.url, r.title, r.side) do continue // browser_agent_tab.odin
 			idx = create_browser_session(app, group, target.url, show = false)
 			if idx >= 0 && len(r.title) > 0 do ws_set(app.agents[idx].title_buf[:], &app.agents[idx].title_len, r.title)
+			if target.reuse do agent_tab_opened(app, idx, r.target_session_id, target.tab)
 		case Note_Tab_Req:
 			idx = create_note_session(app, group, target.note_id, len(r.title) > 0 ? r.title : "Untitled note", show = false)
 		}

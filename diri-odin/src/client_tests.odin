@@ -69,9 +69,13 @@ test_client_pane_requests_parse :: proc(t: ^testing.T) {
 	testing.expect(t, daemon_client_apply_line(&c, `{"ev":"open_tool_tab","kind":"browser","url":"https://diri.sh","note_id":"","title":"Site","split":"none","target_session_id":"b"}`))
 	testing.expect_value(t, tab(&c).target.(Browser_Tab_Req).url, "https://diri.sh")
 	testing.expect_value(t, tab(&c).side, Split_Drop_Side.None)
+	testing.expect(t, !tab(&c).target.(Browser_Tab_Req).reuse, "a sender that doesn't ask gets a tab of its own")
+	testing.expect(t, daemon_client_apply_line(&c, `{"ev":"open_tool_tab","kind":"browser","url":"https://diri.sh","reuse":true,"tab":"simulator"}`))
+	testing.expect(t, tab(&c).target.(Browser_Tab_Req).reuse)
+	testing.expect_value(t, tab(&c).target.(Browser_Tab_Req).tab, "simulator")
 	testing.expect(t, daemon_client_apply_line(&c, `{"ev":"open_tool_tab","kind":"note","note_id":"n1"}`))
 	testing.expect_value(t, tab(&c).target.(Note_Tab_Req).note_id, "n1")
 	testing.expect_value(t, tab(&c).side, Split_Drop_Side.Right) // the default when none is named
 	testing.expect(t, !daemon_client_apply_line(&c, `{"ev":"open_tool_tab","kind":"teapot"}`), "a kind it doesn't know is skipped")
-	testing.expect_value(t, len(c.pending_tool_tabs), 2)
+	testing.expect_value(t, len(c.pending_tool_tabs), 3)
 }

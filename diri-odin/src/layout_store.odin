@@ -70,6 +70,7 @@ layout_signature :: proc(app: ^App_State) -> u64 {
 	fnv_mix(&h, u64(app.checkout.choices_rev))
 	fnv_mix(&h, sbg_tree_saved_sig(app)) // sidebar_tree.odin: collapsed parent rows
 	fnv_mix(&h, app.sbg.up.on ? 1 : 0) // sidebar_gather.odin
+	fnv_mix(&h, g_agent_tab_rev) // browser_agent_tab.odin
 	fnv_mix(&h, canvas_saved_sig()) // canvas.odin: where the canvas was last left
 	for si in 0 ..< MAX_SPLITS {
 		sp := &app.splits[si]
@@ -173,6 +174,10 @@ layout_write_agent :: proc(app: ^App_State, sb: ^strings.Builder, ai: int) {
 		if bt := row_browser(app, a); bt != nil do url = browser_tab_url(bt)
 		strings.write_string(sb, `{"k":"browser"`)
 		write_kv(sb, "url", url)
+		if bt := row_browser(app, a); bt != nil && bt.chat_len > 0 {
+			write_kv(sb, "chat", agent_tab_chat(bt))
+			if bt.name_len > 0 do write_kv(sb, "tab", agent_tab_name(bt))
+		}
 		write_kv(sb, "project", group_path(app, a.group))
 	case .Phone:
 		strings.write_string(sb, `{"k":"phone"`)
@@ -515,6 +520,7 @@ resolve_pane :: proc(app: ^App_State, v: json.Value) -> (id: string) {
 	case "browser":
 		url := json_obj_str(o, "url", "")
 		if idx := create_browser_session(app, layout_group_by_path(app, json_obj_str(o, "project", "")), url); idx >= 0 {
+			agent_tab_mark(app_browser_for_agent(app, idx), json_obj_str(o, "chat", ""), json_obj_str(o, "tab", ""))
 			id = strings.clone(agent_id(&app.agents[idx]), context.temp_allocator)
 		}
 	case "phone":

@@ -108,7 +108,10 @@ browser_srv_menu_apply :: proc(app: ^App_State, i: int) {
 	bt := srv_tab(app)
 	if bt == nil do return
 	own, other, _ := browser_srv_rows(browser_tab_project(bt))
-	if s := srv_row(own, other, i); s != nil do browser_tab_go(bt, browser_sug_url(s))
+	if s := srv_row(own, other, i); s != nil {
+		agent_tab_release(bt) // browser_agent_tab.odin
+		browser_tab_go(bt, browser_sug_url(s))
+	}
 }
 
 @(private = "file")

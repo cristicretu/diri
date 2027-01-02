@@ -472,7 +472,7 @@ daemon_broadcast_split_pane :: proc(d: ^Daemon, direction, session_id, target_se
 	daemon_broadcast_line(d, strings.to_string(sb))
 }
 
-daemon_broadcast_open_tool_tab :: proc(d: ^Daemon, kind, url, note_id, title, split, target_session_id: string) {
+daemon_broadcast_open_tool_tab :: proc(d: ^Daemon, kind, url, note_id, title, split, target_session_id: string, reuse := false, tab := "") {
 	sb: strings.Builder
 	strings.builder_init(&sb, context.temp_allocator)
 	strings.write_string(&sb, "{\"ev\":\"open_tool_tab\",\"kind\":")
@@ -487,6 +487,10 @@ daemon_broadcast_open_tool_tab :: proc(d: ^Daemon, kind, url, note_id, title, sp
 	json_write_str(&sb, len(split) > 0 ? split : "right")
 	strings.write_string(&sb, ",\"target_session_id\":")
 	json_write_str(&sb, target_session_id)
+	if reuse {
+		strings.write_string(&sb, ",\"reuse\":true,\"tab\":")
+		json_write_str(&sb, tab)
+	}
 	strings.write_byte(&sb, '}')
 	daemon_broadcast_line(d, strings.to_string(sb))
 }
@@ -1823,7 +1827,7 @@ daemon_handle_client_line :: proc(d: ^Daemon, client_fd: i32, line: string) {
 		split := strings.to_lower(strings.trim_space(json_obj_str(obj, "split", "right")), context.temp_allocator)
 		tsid := strings.trim_space(json_obj_str(obj, "target_session_id", ""))
 		if kind == "browser" || kind == "note" {
-			daemon_broadcast_open_tool_tab(d, kind, url, nid, title, split, tsid)
+			daemon_broadcast_open_tool_tab(d, kind, url, nid, title, split, tsid, json_obj_bool(obj, "reuse", false), strings.trim_space(json_obj_str(obj, "tab", "")))
 		}
 		rb: strings.Builder
 		strings.builder_init(&rb, context.temp_allocator)
