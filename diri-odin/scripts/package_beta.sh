@@ -126,6 +126,10 @@ if [[ -z "${SKIP_NOTARIZE:-}" ]]; then
     spctl -a -t open --context context:primary-signature -v "${DMG}"
 fi
 
+# The beta label contains a suffix. The app itself uses the three-part version.
+bash scripts/check_mounted_dmg.sh "${DMG}" "$(basename "${APP}")" "${ZIP}" \
+    "${DIRI_PKG_VERSION:-${DIRI_VERSION:-2.0.0}}" "${BN}"
+
 sums=("$(basename "${DMG}")" "$(basename "${ZIP}")")
 if [[ -z "${DIRI_PKG_NO_FEED:-}" ]]; then
     [[ -z "${DELTAS}" ]] || { wait "${DELTAS}" || { echo "error: the small updates failed (above); DIRI_DELTAS=0 releases without them" >&2; exit 1; }; }
