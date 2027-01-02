@@ -24,7 +24,7 @@ test_events_daemon_destroy :: proc(d: ^Daemon) {
 	events_engine_destroy(&d.events)
 	for &j in d.jobs do daemon_job_destroy(&j)
 	delete(d.jobs)
-	delete(d.reap_pids)
+	delete(d.reap_pids); delete(d.reap_hard)
 	store_state_destroy(&d.state)
 }
 

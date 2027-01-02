@@ -742,7 +742,7 @@ group_stop_children :: proc(d: ^Daemon, parent_id: string) {
 			} else if job.exited {
 				// already reaped; pipes still draining
 			} else if !acp_job_cancel(d, job) && !codex_server_job_cancel(d, job) {
-				diri_proc_kill_group(job.pid)
+				daemon_job_term(job)
 			}
 		} else {
 			// Child has no live job (paused for usage limit, queued, or exited before block settled).

@@ -2955,7 +2955,7 @@ test_open_session_default_model_uses_prefs_or_catalog_not_haiku :: proc(t: ^test
 	defer {
 		for &j in d.jobs do daemon_job_destroy(&j)
 		delete(d.jobs)
-		delete(d.reap_pids)
+		delete(d.reap_pids); delete(d.reap_hard)
 		store_state_destroy(&d.state)
 	}
 	append(&d.state.groups, Store_Group{name = strings.clone("diri"), path = strings.clone("/tmp/diri")})

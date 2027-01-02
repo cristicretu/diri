@@ -58,6 +58,7 @@ Daemon_Job :: struct {
 	stopped_by_user:     bool,
 	exited:              bool,
 	exit_code:           i32,
+	term_at_ms:          i64, // SIGTERM sent (diri_awake_ms); still there after JOB_KILL_GRACE_MS = SIGKILL; -1 after it
 	stdin_fd:            i32, // Claude stream-json stdin (prompt + permission answers); <= 0 = none
 	// Turn running on a host (remote_chat.odin); pid is -1 then
 	remote_host:         string,
@@ -118,6 +119,7 @@ Daemon :: struct {
 	rest:           Daemon_Rest, // quits when the app is closed and nothing is left to do (daemon_rest.odin)
 	queue_pump_ms:  i64, // followup_queue.odin
 	reap_pids:      [dynamic]i32,                  // Superseded steer PIDs reaped asynchronously without blocking
+	reap_hard:      [dynamic]Reap_Due,             // of those, replaced agents that get SIGKILL if SIGTERM didn't end them
 	closed_undo:    [dynamic]Closed_Thread_Entry, // Undo stack for closed sessions (⌘Z / ⌘⇧T!)
 	closed_redo:    [dynamic]string,              // Redo stack of restored thread IDs (⌘⇧Z!)
 	events:         Event_Engine,                 // Pine-inspired Reactive Event Engine
@@ -534,6 +536,55 @@ daemon_find_job :: proc(d: ^Daemon, thread_id: string) -> int {
 	return -1
 }
 
+// How long an agent gets to end after SIGTERM. A frozen one (seen with Codex's app-server) ignores
+// it and, while it lives, holds its conversation: Codex refuses a new app-server on that thread.
+JOB_KILL_GRACE_MS :: i64(3000)
+
+// SIGTERM now, SIGKILL from daemon_job_term_tick if it is still there after the grace.
+daemon_job_term :: proc(job: ^Daemon_Job) {
+	if job.pid <= 0 || job.exited || len(job.remote_host) > 0 do return
+	diri_proc_kill_group(job.pid)
+	if job.term_at_ms == 0 do job.term_at_ms = diri_awake_ms()
+}
+
+// Every loop turn, per job: one compare unless a SIGTERM is pending. The pid is still this job's:
+// it is reaped (exited) only by this loop.
+daemon_job_term_tick :: proc(job: ^Daemon_Job) {
+	if job.term_at_ms <= 0 || job.exited || job.pid <= 0 do return
+	if diri_awake_ms() - job.term_at_ms < JOB_KILL_GRACE_MS do return
+	diri_proc_kill_group_hard(job.pid)
+	job.term_at_ms = -1
+}
+
+Reap_Due :: struct {
+	pid:   i32,
+	at_ms: i64, // diri_awake_ms when it gets SIGKILL
+}
+
+// A replaced agent sent SIGTERM and left to reap_pids: SIGKILL when the grace is up.
+daemon_reap_hard_later :: proc(d: ^Daemon, pid: i32) {
+	for r in d.reap_hard do if r.pid == pid do return
+	append(&d.reap_hard, Reap_Due{pid, diri_awake_ms() + JOB_KILL_GRACE_MS})
+}
+
+daemon_reap_hard_tick :: proc(d: ^Daemon) {
+	if len(d.reap_hard) == 0 do return
+	now := diri_awake_ms()
+	i := 0
+	for i < len(d.reap_hard) {
+		r := d.reap_hard[i]
+		waiting := false
+		for p in d.reap_pids do if p == r.pid {waiting = true; break}
+		if waiting && now < r.at_ms {
+			i += 1
+			continue
+		}
+		// Not waiting = reaped: the pid may be someone else's now, so no signal.
+		if waiting do diri_proc_kill_group_hard(r.pid)
+		unordered_remove(&d.reap_hard, i)
+	}
+}
+
 daemon_stop_thread :: proc(d: ^Daemon, thread_id: string) {
 	reflex_sidecar_abort_for_thread(thread_id)
 	bg_compact_cancel(d, thread_id) // bg_compaction.odin
@@ -549,7 +600,7 @@ daemon_stop_thread :: proc(d: ^Daemon, thread_id: string) {
 		} else if d.jobs[ji].exited {
 			// Already reaped, only its pipes are draining: the pid may belong to another process now.
 		} else if !acp_job_cancel(d, &d.jobs[ji]) && !codex_server_job_cancel(d, &d.jobs[ji]) && !pi_job_cancel(d, &d.jobs[ji]) { // session/cancel, turn/interrupt, abort first
-			diri_proc_kill_group(d.jobs[ji].pid)
+			daemon_job_term(&d.jobs[ji])
 		}
 	}
 	if ti := store_find_thread(&d.state, thread_id); ti >= 0 {
@@ -608,6 +659,7 @@ daemon_supersede_active_job :: proc(d: ^Daemon, thread_id: string, mark_steered 
 		ec: i32 = 0
 		if diri_proc_wait_nonblock(job.pid, &ec) == 0 {
 			append(&d.reap_pids, job.pid)
+			if len(job.remote_host) == 0 do daemon_reap_hard_later(d, job.pid)
 		}
 	}
 	acp_job_withdraw(d, job)
@@ -3232,6 +3284,7 @@ daemon_poll_jobs :: proc(d: ^Daemon) {
 			_ = daemon_maybe_drain_next_queued(d, strings.clone(d.jobs[ji].thread_id, context.temp_allocator))
 			if len(d.jobs) != n || d.jobs[ji].pid == 0 do continue
 		}
+		daemon_job_term_tick(&d.jobs[ji])
 		if !d.jobs[ji].exited && len(d.jobs[ji].remote_host) > 0 {
 			j := &d.jobs[ji]
 			if remote_chat_eof_tick(j) {
@@ -3371,7 +3424,7 @@ daemon_run :: proc(sock_path, state_path: string) -> int {
 		for &tj in d.title_jobs do daemon_title_job_destroy(&tj)
 		delete(d.title_jobs)
 		claude_refresh_gate_destroy(&d) // claude_refresh_lock.odin
-		delete(d.reap_pids)
+		delete(d.reap_pids); delete(d.reap_hard)
 		for &u in d.closed_undo do store_thread_destroy(&u.thread)
 		delete(d.closed_undo)
 		for rid in d.closed_redo do delete(rid)
@@ -3642,6 +3695,7 @@ daemon_run :: proc(sock_path, state_path: string) -> int {
 		remote_kills_tick(d.state_path) // remote_kills.odin
 
 		// 3b. Non-blocking reap of superseded steer child PIDs (zero zombies!)
+		daemon_reap_hard_tick(&d)
 		ri := 0
 		for ri < len(d.reap_pids) {
 			ec: i32 = 0
@@ -3934,7 +3988,7 @@ test_daemon_queue_steer_and_persistence :: proc(t: ^testing.T) {
 	defer {
 		for &j in d.jobs do daemon_job_destroy(&j)
 		delete(d.jobs)
-		delete(d.reap_pids)
+		delete(d.reap_pids); delete(d.reap_hard)
 		store_state_destroy(&d.state)
 	}
 
@@ -4016,7 +4070,7 @@ test_import_onboarding_merges_groups_by_path :: proc(t: ^testing.T) {
 	store_state_init(&d.state)
 	defer {
 		delete(d.jobs)
-		delete(d.reap_pids)
+		delete(d.reap_pids); delete(d.reap_hard)
 		store_state_destroy(&d.state)
 	}
 	append(&d.state.groups, Store_Group{name = strings.clone("anara"), path = strings.clone("/w/anara")})

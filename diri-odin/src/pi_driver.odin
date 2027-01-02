@@ -1241,7 +1241,7 @@ pi_job_tick :: proc(d: ^Daemon, job: ^Daemon_Job) {
 		(r.cancel_at_ms > 0 && !r.completed && now - r.cancel_at_ms > PI_CANCEL_GRACE_MS)
 	if late {
 		r.killed = true
-		diri_proc_kill_group(job.pid)
+		daemon_job_term(job)
 	}
 }
 

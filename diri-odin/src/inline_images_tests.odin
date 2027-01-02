@@ -669,7 +669,7 @@ test_inline_removed_image_is_gone_end_to_end :: proc(t: ^testing.T) {
 			daemon_job_destroy(&j)
 		}
 		delete(d.jobs)
-		delete(d.reap_pids)
+		delete(d.reap_pids); delete(d.reap_hard)
 		for &tj in d.title_jobs do daemon_title_job_destroy(&tj)
 		delete(d.title_jobs)
 		for &u in d.closed_undo do store_thread_destroy(&u.thread)
@@ -1257,7 +1257,7 @@ test_model_switch_keeps_images_end_to_end :: proc(t: ^testing.T) {
 			daemon_job_destroy(&j)
 		}
 		delete(d.jobs)
-		delete(d.reap_pids)
+		delete(d.reap_pids); delete(d.reap_hard)
 		for &tj in d.title_jobs do daemon_title_job_destroy(&tj)
 		delete(d.title_jobs)
 		store_state_destroy(&d.state)

@@ -330,7 +330,7 @@ test_login_home_turns_end_to_end :: proc(t: ^testing.T) {
 			daemon_job_destroy(&j)
 		}
 		delete(d.jobs)
-		delete(d.reap_pids)
+		delete(d.reap_pids); delete(d.reap_hard)
 		store_state_destroy(&d.state)
 		turn_resume_daemon_destroy(&d.turn_resume)
 		lht_free(&g_accounts)

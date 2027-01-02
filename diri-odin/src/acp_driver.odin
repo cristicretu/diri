@@ -2043,7 +2043,7 @@ acp_job_tick :: proc(d: ^Daemon, job: ^Daemon_Job) {
 	}
 	if late {
 		r.killed = true
-		diri_proc_kill_group(job.pid)
+		daemon_job_term(job)
 	}
 }
 

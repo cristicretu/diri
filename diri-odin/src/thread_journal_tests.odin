@@ -41,7 +41,7 @@ jt_crash :: proc(d: ^Daemon) {
 		daemon_job_destroy(&j)
 	}
 	delete(d.jobs)
-	delete(d.reap_pids)
+	delete(d.reap_pids); delete(d.reap_hard)
 	for &tj in d.title_jobs do daemon_title_job_destroy(&tj)
 	delete(d.title_jobs)
 	for &u in d.closed_undo do store_thread_destroy(&u.thread)

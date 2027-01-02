@@ -512,7 +512,7 @@ test_agent_commands_claude_turn :: proc(t: ^testing.T) {
 			daemon_job_destroy(&j)
 		}
 		delete(d.jobs)
-		delete(d.reap_pids)
+		delete(d.reap_pids); delete(d.reap_hard)
 		store_state_destroy(&d.state)
 	}
 	append(&d.state.threads, Store_Thread{id = strings.clone("t-cl"), title = strings.clone("C"), model_id = strings.clone("claude-opus-5-5"), cwd = strings.clone(dir), group_idx = -1})

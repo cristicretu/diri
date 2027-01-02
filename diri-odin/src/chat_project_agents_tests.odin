@@ -63,7 +63,7 @@ test_chat_project_agent_launches :: proc(t: ^testing.T) {
 				daemon_job_destroy(&j)
 			}
 			delete(d.jobs)
-			delete(d.reap_pids)
+			delete(d.reap_pids); delete(d.reap_hard)
 			turn_resume_daemon_destroy(&d.turn_resume)
 			store_state_destroy(&d.state)
 		}

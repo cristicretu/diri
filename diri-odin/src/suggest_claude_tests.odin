@@ -49,7 +49,7 @@ sug_end :: proc(r: ^Sug_Rig) {
 			time.sleep(5 * time.Millisecond)
 		}
 	}
-	delete(r.d.reap_pids)
+	delete(r.d.reap_pids); delete(r.d.reap_hard)
 	for &j in r.d.jobs do daemon_job_destroy(&j)
 	delete(r.d.jobs)
 	delete(r.d.clients)

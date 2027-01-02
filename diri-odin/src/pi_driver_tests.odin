@@ -180,7 +180,7 @@ test_pi_rpc_end_to_end_multi_turn_tools_and_resume :: proc(t: ^testing.T) {
 			if j.pid > 0 && !j.exited do diri_proc_kill_group(j.pid)
 			daemon_job_destroy(&j)
 		}
-		delete(d.jobs); delete(d.reap_pids)
+		delete(d.jobs); delete(d.reap_pids); delete(d.reap_hard)
 		store_state_destroy(&d.state)
 	}
 
@@ -239,7 +239,7 @@ test_pi_rpc_error_stop_reason_sets_thread_error :: proc(t: ^testing.T) {
 			if j.pid > 0 && !j.exited do diri_proc_kill_group(j.pid)
 			daemon_job_destroy(&j)
 		}
-		delete(d.jobs); delete(d.reap_pids)
+		delete(d.jobs); delete(d.reap_pids); delete(d.reap_hard)
 		store_state_destroy(&d.state)
 	}
 
