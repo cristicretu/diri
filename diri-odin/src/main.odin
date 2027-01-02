@@ -4700,6 +4700,7 @@ app_frame :: proc "c" (
 	caret_frame_begin(events[:event_count]) // caret blink clock (caret_blink.odin)
 	clip_peek_frame_begin(&g_app, g_caret.window_key) // clip_peek.odin: one compare unless the window just got the keys
 	key_guard_filter(events[:event_count]) // ⌘W / Delete meant for another window (key_guard.odin)
+	alert_note_input(&g_alerts, events[:event_count]) // alerts.odin: is anybody there
 	ss_frame_begin(events[:event_count], width, height) // screensaver.odin: input that wakes it is swallowed here
 	usage_input(&g_app, events[:event_count]) // analytics_usage.odin: nothing without input
 	wave_frame_begin(events[:event_count], width, height, dt) // wave.odin: one compare unless the welcome just closed

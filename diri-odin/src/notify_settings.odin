@@ -722,6 +722,7 @@ notify_time_pick :: proc(app: ^App_State, i: int) {
 	if i >= 0 {
 		if v.time_menu == 1 do app.notify.quiet.start = i * 15
 		else do app.notify.quiet.end = i * 15
+		alert_quiet_changed(&g_alerts, notify_quiet_now(app.notify.quiet))
 		persist_prefs_to_daemon(app)
 	}
 	v.time_menu = 0
@@ -812,6 +813,7 @@ notify_settings_click :: proc(app: ^App_State, x, y: f32) -> bool {
 	q := &app.notify.quiet
 	if rect_contains(v.quiet_r, x, y) {
 		q.enabled = !q.enabled
+		alert_quiet_changed(&g_alerts, notify_quiet_now(q^))
 		persist_prefs_to_daemon(app)
 		return true
 	}
