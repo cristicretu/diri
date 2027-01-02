@@ -276,7 +276,7 @@ rig_close :: proc(r: ^Side_Rig) {
 		daemon_job_destroy(&j)
 	}
 	delete(d.jobs)
-	delete(d.reap_pids)
+	delete(d.reap_pids); delete(d.reap_hard)
 	for &tj in d.title_jobs do daemon_title_job_destroy(&tj)
 	delete(d.title_jobs)
 	delete(d.clients)

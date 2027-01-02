@@ -7,6 +7,8 @@
 #              lines and a request Diri does not serve, then "Done."
 #   deny       one command approval; after a decline, waits for the note (turn/steer)
 #   interrupt  streams "Working", waits for turn/interrupt, ends the turn "interrupted"
+#   frozen     streams "Working", then hangs: ignores SIGTERM, reads nothing, answers nothing;
+#              writes <log>.frozen.pid first
 #   limit      the usage-limit error, then a failed turn
 #   ask        asks with request_user_input_async (questions on the agentMessage item)
 #   ask2       the same with two questions in one call
@@ -245,6 +247,17 @@ def run_interrupt():
     complete("interrupted")
 
 
+def run_frozen():
+    import signal, time
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    with open(LOG + ".frozen.pid", "w") as f:
+        f.write(str(os.getpid()))
+    item("started", {"type": "agentMessage", "id": "m4", "text": ""})
+    delta("m4", "Working")
+    while True:
+        time.sleep(60)
+
+
 def run_late_steer():
     item("started", {"type": "agentMessage", "id": "m5", "text": ""})
     delta("m5", "Pushing")
@@ -445,6 +458,8 @@ def run_turn(text, mode=None, tid_str=None):
         run_deny()
     elif text == "interrupt":
         run_interrupt()
+    elif text == "frozen":
+        run_frozen()
     elif text == "late_steer":
         run_late_steer()
     elif text == "limit":

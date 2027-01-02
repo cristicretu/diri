@@ -46,7 +46,7 @@ cxt_cleanup :: proc(d: ^Daemon) {
 		daemon_job_destroy(&j)
 	}
 	delete(d.jobs)
-	delete(d.reap_pids)
+	delete(d.reap_pids); delete(d.reap_hard)
 	turn_resume_daemon_destroy(&d.turn_resume) // a message sent into a live server opens an entry
 	store_state_destroy(&d.state)
 }
@@ -81,6 +81,7 @@ cxt_pump :: proc(d: ^Daemon, until: proc(d: ^Daemon) -> bool, timeout_ms: int = 
 		for ji < len(d.jobs) {
 			daemon_drain_job_pipes(d, &d.jobs[ji])
 			if d.jobs[ji].codex != nil do codex_server_job_tick(d, &d.jobs[ji])
+			daemon_job_term_tick(&d.jobs[ji])
 			if !d.jobs[ji].exited {
 				ec: i32 = 0
 				if diri_proc_wait_nonblock(d.jobs[ji].pid, &ec) != 0 {
@@ -1943,4 +1944,38 @@ test_codex_revert_visual_frames :: proc(t: ^testing.T) {
 	settle(&f, 16)
 	shot(&f, png, has_png, "04-after-native-fork")
 }
+}
+
+// Stop on a frozen app-server that ignores turn/interrupt and SIGTERM: SIGKILL follows, the turn
+// ends and the thread is free for the next message.
+@(test)
+test_codex_server_stop_kills_a_frozen_server :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	dir, log := cxt_setup("frozen")
+	defer os.remove_all(dir)
+	d: Daemon
+	cxt_daemon(&d, dir, .Auto_Edit)
+	defer cxt_cleanup(&d)
+	cxt_turn(t, &d, dir, "frozen")
+	streaming :: proc(d: ^Daemon) -> bool {
+		th := &d.state.threads[0]
+		return len(d.jobs) > 0 && d.jobs[0].codex != nil && len(d.jobs[0].codex.turn_id) > 0 && strings.contains(th.messages[len(th.messages) - 1].text, "Working")
+	}
+	if !testing.expect(t, cxt_pump(&d, streaming), "streams") do return
+	pid := d.jobs[0].pid
+	stop_at := diri_awake_ms()
+	daemon_stop_thread(&d, "t-cx")
+	// The loop's own order: SIGTERM after the interrupt's grace, then SIGKILL after JOB_KILL_GRACE_MS.
+	ended := cxt_pump(&d, nil, int(CODEX_SERVER_CANCEL_GRACE_MS + JOB_KILL_GRACE_MS + 8000))
+	took := diri_awake_ms() - stop_at
+	if !ended {
+		testing.expect(t, false, "the turn ended")
+		diri_proc_kill_group_hard(pid)
+		return
+	}
+	testing.expectf(t, took >= CODEX_SERVER_CANCEL_GRACE_MS + JOB_KILL_GRACE_MS, "SIGKILL waits for both graces (%d ms)", took)
+	th := &d.state.threads[0]
+	testing.expect(t, !th.running, "not running")
+	// turn/interrupt went first (the wait above covers its grace); the fake reads nothing, so it isn't in its log.
+	testing.expect(t, len(cxt_read(fmt.tprintf("%s.frozen.pid", log))) > 0, "the fake froze")
 }

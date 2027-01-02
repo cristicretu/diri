@@ -46,7 +46,7 @@ t3_rig_drop_daemon :: proc(r: ^T3_Rig) {
 		daemon_job_destroy(&j)
 	}
 	delete(r.d.jobs)
-	delete(r.d.reap_pids)
+	delete(r.d.reap_pids); delete(r.d.reap_hard)
 	for &u in r.d.closed_undo do store_thread_destroy(&u.thread)
 	delete(r.d.closed_undo)
 	t3_ledger_destroy(&r.d.t3.ledger)

@@ -368,7 +368,7 @@ test_space_account_turns_end_to_end :: proc(t: ^testing.T) {
 			daemon_job_destroy(&j)
 		}
 		delete(d.jobs)
-		delete(d.reap_pids)
+		delete(d.reap_pids); delete(d.reap_hard)
 		store_state_destroy(&d.state)
 		claude_refresh_gate_destroy(&d)
 		turn_resume_daemon_destroy(&d.turn_resume)
@@ -591,7 +591,7 @@ test_space_account_kept_over_an_update :: proc(t: ^testing.T) {
 			delete(x.jobs)
 			delete(x.clients)
 			delete(x.title_jobs)
-			delete(x.reap_pids)
+			delete(x.reap_pids); delete(x.reap_hard)
 			store_state_destroy(&x.state)
 		}
 		append(&d.jobs, Daemon_Job{thread_id = strings.clone("t-u"), msg_idx = 1, provider = .Codex, model_id = strings.clone("gpt-6.2-sol"), pid = 4242, stdout_fd = -1, stderr_fd = -1, stdin_fd = -1})

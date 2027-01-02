@@ -266,7 +266,7 @@ appr_cleanup :: proc(d: ^Daemon) {
 		daemon_job_destroy(&j)
 	}
 	delete(d.jobs)
-	delete(d.reap_pids)
+	delete(d.reap_pids); delete(d.reap_hard)
 	store_state_destroy(&d.state)
 }
 

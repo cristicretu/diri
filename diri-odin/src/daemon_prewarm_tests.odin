@@ -97,7 +97,7 @@ pwt_daemon_cleanup :: proc(d: ^Daemon) {
 	}
 	delete(d.jobs)
 	_ = pwt_reap_all(d, 3000)
-	delete(d.reap_pids)
+	delete(d.reap_pids); delete(d.reap_hard)
 	delete(d.clients)
 	delete(d.state_path)
 	turn_resume_daemon_destroy(&d.turn_resume)

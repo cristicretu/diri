@@ -421,7 +421,7 @@ test_fam_turn_origin_saved_and_queued :: proc(t: ^testing.T) {
 	defer {
 		for &j in d.jobs do daemon_job_destroy(&j)
 		delete(d.jobs)
-		delete(d.reap_pids)
+		delete(d.reap_pids); delete(d.reap_hard)
 		store_state_destroy(&d.state)
 	}
 	append(&d.state.threads, Store_Thread{id = strings.clone("t-kid"), parent_id = strings.clone(P1), title = strings.clone("Kid"), model_id = strings.clone("claude-haiku-4-5"), running = true})
