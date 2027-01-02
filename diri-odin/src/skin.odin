@@ -2086,6 +2086,31 @@ skin_draw_button :: proc(
 	return true
 }
 
+// What is behind the lower half of a plain button at `r`, for what has to stand clear of its icon. `flat`
+// where the skin draws no button.
+skin_button_ground :: proc(th: ^Theme, r: Rect, flat: Color) -> Color {
+	sp := theme_skin(th)
+	switch sp.button_style {
+	case .Flat: return flat
+	case .Blades_Gloss:
+		if skin_on_footer(r, th) do return mix_rgb(flat, {0, 0, 0, 1}, 0.18, 1) // bare, on the band
+		return mix_rgb(surface_color(th, 1), surface_color(th, 3), 0.45, 1)
+	case .Luna_Push: return {0.945, 0.94, 0.915, 1}
+	case .Classic_3D_Bevel:
+		face := sp.chrome_bg[3] > 0.01 ? sp.chrome_bg : surface_color(th, 0)
+		return {face[0], face[1], face[2], 1}
+	case .IOS6_Bezel: return mix_rgb(IOS6_FACE_HI, IOS6_FACE_LO, 0.7, 1)
+	case .Aero_Split: return {0.86, 0.86, 0.86, 1}
+	case .Aqua_Gel: return {0.91, 0.91, 0.925, 1}
+	}
+	return flat
+}
+
+// How far a floating panel's frame stands out of its rect (`skin_draw_popover_box`, tier 2).
+skin_popover_rim :: proc(th: ^Theme) -> f32 {
+	return theme_skin(th).chrome_material == .IOS6_Linen ? 5 : 0
+}
+
 skin_primary_btn_fg :: #force_inline proc(th: ^Theme) -> Color {
 	sp := theme_skin(th)
 	if sp.button_style == .Flat do return th.primary_fg

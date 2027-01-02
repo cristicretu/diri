@@ -4987,6 +4987,7 @@ app_frame :: proc "c" (
 	g_app.split_vis.corner_r = corner_r
 
 	model_cat := model_catalog_slice()
+	models_follow_chat(&g_app) // model_refresh.odin
 	cur_model := model_current(&g_app)
 	active_live := (!is_home) ? app_active_store_thread(&g_app) : nil
 	comp := thread_composer(&g_app, active_live, cur_model) // live_turns.odin
@@ -5400,6 +5401,7 @@ app_frame :: proc "c" (
 		case .Mouse_Up:
 			g_app.mouse_down = false
 			sidebar_nav_mouse_up(&g_app)
+			if acct_release(&g_app, ev.x, ev.y) do continue // account_badge.odin
 			if pick := model_line_release(ev.x, ev.y); len(pick) > 0 && behavior_is_open(&g_app.beh, ID_MODE_MENU) {
 				model_line_take(&g_app, pick)
 				behavior_dismiss_top(&g_app.beh)
@@ -7017,6 +7019,8 @@ app_frame :: proc "c" (
 			} else if !active_no_composer && !dict_active(&g_cvoice.dict) && rect_contains(attach_btn_r, ev.x, ev.y) {
 				_ = composer_attach_paths(&g_app, pick_files())
 				g_app.beh.focused_id = ID_COMPOSER_INPUT
+			} else if !active_no_composer && acct_press(&g_app, mode_btn_r, ev.x, ev.y) {
+				// on the agent's logo: the account (account_badge.odin)
 			} else if !active_no_composer && rect_contains(mode_btn_r, ev.x, ev.y) && chip_need_click(&g_app, cur_model) {
 				// signed out or not installed: the chip signs in or installs instead (chip_need.odin)
 			} else if !active_no_composer && (rect_contains(mode_btn_r, ev.x, ev.y) || (model_notice.change.w > 0 && rect_contains(model_notice.change, ev.x, ev.y))) {
@@ -8210,6 +8214,7 @@ app_frame :: proc "c" (
 				if (g_app.mention_popup.open && rect_contains(g_app.mention_popup.popup_rect, mx, my)) ||
 				   (g_stash.open && rect_contains(g_stash.popover_r, mx, my)) ||
 				   (g_ctx_pop.open && rect_contains(g_ctx_pop.r, mx, my)) ||
+				   (g_acct.open && rect_contains(g_acct.r, mx, my)) ||
 				   (g_perm_ui.menu_open && rect_contains(g_perm_ui.menu_r, mx, my)) ||
 				   (g_ftips.vis.value > 0.02 && rect_contains(g_ftips.card_r, mx, my)) || cgo_covers(mx, my) {
 					mx, my = -1e6, -1e6
@@ -8520,7 +8525,10 @@ app_frame :: proc "c" (
 		}
 		comp_pop_anchor := cgo_box_r(comp_r)
 		for l in Layer.Clip_Peek ..= Layer.Perm_Menu {
-			if l != .Perm_Menu && l != .Family && layer_blocked(&g_app, l) do continue
+			if l != .Perm_Menu && l != .Family && layer_blocked(&g_app, l) {
+				if l == .Account do acct_shut()
+				continue
+			}
 			l_mx, l_my := layer_paint(&g_app, l, raw_mx, raw_my)
 			#partial switch l {
 			case .Clip_Peek:
@@ -8536,6 +8544,8 @@ app_frame :: proc "c" (
 				if g_stash.open || g_stash.open_sp.value > 0.02 do anim |= prompt_stash_draw_popover(&dl, &g_app, comp_pop_anchor, &th, l_mx, l_my, dt)
 			case .Context:
 				if g_ctx_pop.open || g_ctx_pop.sp.value > 0 do anim |= ctx_pop_draw(&dl, &g_app, is_home ? nil : active_live, comp_pop_anchor, &th, l_mx, l_my, dt) // context_popover.odin
+			case .Account:
+				anim |= acct_list_draw(&dl, &g_app, sheet, &th, l_mx, l_my, dt) // account_badge.odin
 			case .Secret_Popover:
 				if composer_secrets_popover_open() || g_secret_chips.open_sp.value > 0.02 do anim |= composer_secrets_draw_popover(&dl, &g_app, comp_pop_anchor, &th, l_mx, l_my, dt, out_ime_rect)
 			case .Family:
@@ -8553,6 +8563,7 @@ app_frame :: proc "c" (
 		prompt_stash_close()
 		composer_secrets_close_popover()
 		ctx_pop_close()
+		acct_shut()
 	}
 	au_mx, au_my := layer_paint(&g_app, .Player, raw_mx, raw_my)
 	anim |= audio_frame_end(&dl, &g_app, is_home ? sheet : active_no_composer ? term_vp : chat_vp, sheet, &th, au_mx, au_my, dt) // audio_player.odin
@@ -10246,6 +10257,7 @@ main :: proc() {
 		delete(log_path)
 	}
 
+	if !is_mcp && !is_tui do accounts_drop_inherited_login()
 	if is_daemon {
 		code := daemon_run(sock_path, state_path)
 		delete(sock_path); delete(state_path); delete(log_path)

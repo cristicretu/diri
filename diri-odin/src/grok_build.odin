@@ -830,7 +830,9 @@ models_parse_cursor_api_models :: proc(text: string, out: ^[dynamic]Model_Entry,
 }
 
 // Background model probe for Grok Build (`model_catalog.odin`).
-models_probe_grok :: proc(out: ^[dynamic]Model_Entry) -> Model_Provider_Status {
+models_probe_grok :: proc(out: ^[dynamic]Model_Entry, id := "") -> Model_Provider_Status {
+	run, known := login_run_for(id)
+	if !known do return .Failed
 	cli := grok_find_cli(wait_shell = true)
 	if len(cli.path) == 0 {
 		// Even without a CLI binary, CURSOR_API_KEY or ~/.cursor/sdk/auth.json can still list models.
@@ -853,13 +855,13 @@ models_probe_grok :: proc(out: ^[dynamic]Model_Entry) -> Model_Provider_Status {
 	} else {
 		acp_argv = {cli.path, "--no-auto-update", "agent", "--no-leader", "stdio"}
 	}
-	if text, ok := limits_run_cli(acp_argv, cli_probe_env(filepath.dir(cli.path), wait_shell = true), acp_req, `"id":2`, false, 10_000); ok {
+	if text, ok := limits_run_cli(acp_argv, login_run_env(cli_probe_env(filepath.dir(cli.path), wait_shell = true), run), acp_req, `"id":2`, false, 10_000); ok {
 		if models_parse_grok_acp_output(text, out, context.temp_allocator) do return .Ok
 	}
 
 	// 2. Fallback: CLI list-models subcommand (`grok models` / `cursor-agent --list-models`).
 	list_argv := cli.flavor == .Cursor_Legacy ? []string{cli.path, "--list-models"} : []string{cli.path, "--no-auto-update", "models"}
-	if text, ok := models_run_capture(list_argv, "", diri_ensure_data_dir(), filepath.dir(cli.path), 10 * time.Second); ok {
+	if text, ok := models_run_capture(list_argv, "", diri_ensure_data_dir(), filepath.dir(cli.path), 10 * time.Second, run); ok {
 		if models_grok_signed_out(text) do return .Signed_Out
 		if models_parse_grok_models_text(text, out, context.temp_allocator) do return .Ok
 	}

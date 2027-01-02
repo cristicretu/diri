@@ -1105,7 +1105,7 @@ draw_ff_input_message :: proc(
 	// Settings row under the box: model chip on the left, "+" and mic/dictation on the right;
 	// composer_footer_draw fills the span between them (permissions, schedule, context meter).
 	mode_r = g.model
-	m_hov := !blocked && rect_contains(mode_r, mx, my)
+	m_hov := !blocked && rect_contains(mode_r, mx, my) && !(chip.badge.on && len(chip.badge.host) == 0 && rect_contains(acct_mark_rect(mode_r), mx, my)) // there it is the account's
 	mcy := mode_r.y + mode_r.h * 0.5
 	label_x := mode_r.x + COMPOSER_CHIP_LABEL_X
 	if len(chip.spec.label) > 0 {

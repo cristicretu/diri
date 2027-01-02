@@ -1248,7 +1248,8 @@ diff_git_mouse_down :: proc(cwd, tid: string, x, y: f32) -> bool {
 		return true
 	}
 	if g_dga.review_r.w > 0 && rect_contains(g_dga.review_r, x, y) {
-		_ = ultrareview_open(&g_app, cwd, ultrareview_target(diff_git_effective_status(tid)))
+		ti := store_find_thread(&g_app.client.state, tid)
+		_ = ultrareview_open(&g_app, cwd, ultrareview_target(diff_git_effective_status(tid)), ti >= 0 ? &g_app.client.state.threads[ti] : nil)
 		return true
 	}
 	if g_dga.pr_link_r.w > 0 && rect_contains(g_dga.pr_link_r, x, y) {

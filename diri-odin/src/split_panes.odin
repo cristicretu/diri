@@ -306,6 +306,7 @@ split_draw_draft_body :: proc(dl: ^Draw_List, app: ^App_State, pr: Rect, g: int,
 	chip := model_chip(m)
 	chip.level = mln_level_in(nil, m) // a new chat's
 	chip.live = false
+	chip.badge = acct_badge(app, m.provider, nil)
 	rest_box_draw(dl, app, field, atts, nil, m, chip, len(unsent) > 0 ? unsent : tr(app.locale, .Composer_Placeholder), false, comp_r, false, th)
 }
 

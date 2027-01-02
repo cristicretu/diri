@@ -355,7 +355,15 @@ tips_composer :: proc(app: ^App_State, attach_r, mode_r, send_r: Rect, comp: Com
 	if blocked do return
 	loc := app.locale
 	if !dict_active(&g_cvoice.dict) do tip(attach_r, tr(loc, .Tip_Attach))
-	if !behavior_is_open(&app.beh, ID_MODE_MENU) && chip_need_for(app, model_current(app).provider) == .None do tip(mode_r, tr(loc, .Tip_Model)) // else it says what it does (chip_need.odin)
+	if !behavior_is_open(&app.beh, ID_MODE_MENU) && chip_need_for(app, model_current(app).provider) == .None { // else it says what it does (chip_need.odin)
+		name_r := mode_r
+		if b := acct_live(app); b.on { // the logo is the account's (account_badge.odin), and its list is its tooltip
+			mark := acct_mark_rect(mode_r)
+			if len(b.host) > 0 do tip(mark, acct_tip(loc, b))
+			name_r.x, name_r.w = name_r.x + mark.w, name_r.w - mark.w
+		}
+		tip(name_r, tr(loc, .Tip_Model))
+	}
 	has_draft := app.composer_field.len > 0 || app.composer_field.marked_len > 0 || len(app.composer_attachments) > 0
 	if comp.stop && !has_draft {
 		tip(send_r, tr(loc, .Tip_Stop), "Esc")

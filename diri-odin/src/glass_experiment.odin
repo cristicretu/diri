@@ -46,6 +46,7 @@ GLASS_ID_MRU_SWITCHER   :: u32(23)
 GLASS_ID_SECRET_POPOVER :: u32(24)
 GLASS_ID_CONTEXT_POPOVER :: u32(25)
 GLASS_ID_CLIP_PEEK      :: u32(26)
+GLASS_ID_ACCOUNTS       :: u32(27)
 
 Glass_Mode :: enum i32 {
 	Off     = 0,
@@ -260,7 +261,7 @@ glass_workspace_covered :: proc() -> bool {
 
 // True when a composer-anchored popup sits directly over the chat bottom band.
 glass_composer_popup_open :: proc() -> bool {
-	return g_app.mention_popup.open || g_stash.open || g_stash.open_sp.value > 0.02 || g_ctx_pop.open || g_ctx_pop.sp.value > 0.02 || g_perm_ui.menu_open || g_ring.phase == .Open || g_ring.leaving || behavior_is_open(&g_app.beh, ID_MODE_MENU)
+	return g_app.mention_popup.open || g_stash.open || g_stash.open_sp.value > 0.02 || g_ctx_pop.open || g_ctx_pop.sp.value > 0.02 || g_acct.open || g_acct.sp.value > 0.02 || g_perm_ui.menu_open || g_ring.phase == .Open || g_ring.leaving || behavior_is_open(&g_app.beh, ID_MODE_MENU)
 }
 
 glass_frame_begin :: proc() {

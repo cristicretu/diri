@@ -17,13 +17,12 @@ USAGE_POP_ROW_H    :: f32(28.0)
 USAGE_POP_FOOTER_H :: 3 * USAGE_POP_GAP + 1.0 + 28.0
 
 @(private = "file")
-limits_section_provider :: proc(i: int) -> (^Provider_Limits, Usage_Provider) {
-	switch i {
-	case 0: return &g_limits.claude, .Claude
-	case 1: return &g_limits.codex, .Codex
-	case 2: return &g_limits.gemini, .Gemini
-	case:   return &g_limits.grok, .Grok
-	}
+limits_section_provider :: proc(i: int) -> (pl: ^Provider_Limits, as: Usage_Provider, whose: ^Account) { // nil = there is only one
+	provs := [LIMITS_PROVIDER_COUNT]struct {p: Agent_Provider, as: Usage_Provider}{{.Claude, .Claude}, {.Codex, .Codex}, {.Gemini, .Gemini}, {.Grok, .Grok}}
+	a: ^Account
+	pl, a = limits_open(provs[i].p)
+	if a != nil && accounts_count(&g_accounts_view.store, a.provider) < 2 do a = nil
+	return pl, provs[i].as, a
 }
 
 // Extra popover height for the limits section; 0 when no real readings exist.
@@ -31,7 +30,7 @@ limits_popover_height :: proc() -> f32 {
 	now := diri_now_unix()
 	h: f32 = 0
 	for i in 0 ..< LIMITS_PROVIDER_COUNT {
-		pl, _ := limits_section_provider(i)
+		pl, _, _ := limits_section_provider(i)
 		n := limits_live_count(pl, now)
 		if n > 0 do h += LIMITS_PROVIDER_ROW_H + f32(n) * LIMITS_WINDOW_ROW_H
 	}
@@ -46,13 +45,18 @@ draw_usage_limits_section :: proc(dl: ^Draw_List, popup: Rect, y: f32, th: ^Them
 	draw_rect(dl, Rect{body.x, y + USAGE_POP_GAP, body.w, 1.0}, th.border)
 	ry := y + 2 * USAGE_POP_GAP + 1.0
 	for i in 0 ..< LIMITS_PROVIDER_COUNT {
-		pl, prov := limits_section_provider(i)
+		pl, prov, a := limits_section_provider(i)
 		if limits_live_count(pl, now) == 0 do continue
 		hr := Rect{body.x, ry, body.w, LIMITS_PROVIDER_ROW_H}
 		if lid := usage_provider_logo_id(prov); lid != .None {
 			draw_agent_logo(dl, lid, hr.x + 6.0, hr.y + 12.0, 12.0, usage_provider_chart_color(prov, th))
 		}
 		draw_text_ellipsized(dl, usage_provider_name(prov), hr.x + USAGE_POP_TEXT_X, hr, 140.0, 12.0, th.text, .Regular)
+		if a != nil {
+			nx := hr.x + USAGE_POP_TEXT_X + measure_text(usage_provider_name(prov), 12.0, .Regular) + 12
+			nw := min(measure_text(a.name, 11.0, .Regular) + 2, hr.x + hr.w - nx)
+			draw_text_ellipsized(dl, a.name, hr.x + hr.w - nw, hr, nw, 11.0, th.text_muted, .Regular)
+		}
 		ry += LIMITS_PROVIDER_ROW_H
 		for wi in 0 ..< pl.count {
 			w := &pl.windows[wi]

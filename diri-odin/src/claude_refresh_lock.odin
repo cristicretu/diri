@@ -535,26 +535,16 @@ claude_refresh_read_keychain :: proc(service: string, allocator := context.temp_
 		return g_claude_refresh_keychain_override(service, allocator)
 	}
 	when ODIN_OS == .Darwin && !ODIN_TEST {
-		out, code, ok := run_capture_timed(
-			{"/usr/bin/security", "find-generic-password", "-s", service, "-w"},
-			"",
-			"",
-			nil,
-			1500 * time.Millisecond,
-		)
-		if !ok || code != 0 || len(out) == 0 {
-			if len(out) > 0 do mem.zero_slice(transmute([]u8)out)
-			return nil, false
+		for ask in claude_keychain_asks(service, os.get_env("USER", context.temp_allocator)) { // remote_auth.odin
+			out, code, ok := run_capture_timed(ask, "", "", nil, 1500 * time.Millisecond)
+			defer if len(out) > 0 do mem.zero_slice(transmute([]u8)out)
+			if !ok do return nil, false // no answer in time: asking again would only wait longer
+			trimmed := strings.trim_space(out)
+			if code != 0 || len(trimmed) == 0 do continue
+			buf := make([]u8, len(trimmed), allocator)
+			copy(buf, trimmed)
+			return buf, true
 		}
-		trimmed := strings.trim_space(out)
-		if len(trimmed) == 0 {
-			mem.zero_slice(transmute([]u8)out)
-			return nil, false
-		}
-		buf := make([]u8, len(trimmed), allocator)
-		copy(buf, trimmed)
-		mem.zero_slice(transmute([]u8)out)
-		return buf, true
 	}
 	return nil, false
 }
@@ -1214,7 +1204,7 @@ claude_refresh_spawn_pending :: proc(d: ^Daemon, p: ^Claude_Pending_Launch, lock
 		job := &d.jobs[len(d.jobs) - 1]
 		live_begin(job, p.turn_key, p.launch_spec)
 		job.live.auto_compact = p.auto_compact
-		limit_job_set_account(&job.limit, p.acct)
+		limit_job_set_account(&job.limit, p.acct, p.launch_spec.provider)
 		cua_turn_begin(job, p.launch_spec.effort)
 		turn_resume_on_start(d, th, p.msg_idx, p.launch_spec, p.cwd, p.started_at)
 		if p.stdin_prompt {

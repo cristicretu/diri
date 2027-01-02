@@ -486,11 +486,12 @@ draw_usage_settings_page :: proc(
 	lim_cols: [4]Lim_Col
 	lim_col_n := 0
 	max_lim_rows := 0
+	open :: proc(p: Agent_Provider) -> ^Provider_Limits {pl, _ := limits_open(p); return pl}
 	lim_provs := [4]struct { pl: ^Provider_Limits, prov: Usage_Provider }{
-		{&g_limits.claude, .Claude},
-		{&g_limits.codex, .Codex},
-		{&g_limits.gemini, .Gemini},
-		{&g_limits.grok, .Grok},
+		{open(.Claude), .Claude},
+		{open(.Codex), .Codex},
+		{open(.Gemini), .Gemini},
+		{open(.Grok), .Grok},
 	}
 	for lp in lim_provs {
 		ln := limits_live_count(lp.pl, now_u)

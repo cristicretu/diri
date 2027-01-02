@@ -16,6 +16,8 @@ when NATIVE_PLATFORM {
 	foreign favicon_lib {
 		diri_os_favicon_request :: proc(slot: i32, key: cstring) -> i32 ---
 		diri_os_favicon_poll    :: proc(req: i32) -> i32 ---
+		diri_os_account_icon    :: proc(domain, at: cstring, fetch: bool) -> i32 --- // account_badge.odin
+		diri_os_account_icon_make :: proc(from, to: cstring) -> bool ---
 		diri_os_favicon_key     :: proc(url: cstring, out: [^]u8, cap: i32) -> i32 ---
 	}
 }

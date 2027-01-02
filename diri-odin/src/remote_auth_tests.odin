@@ -267,6 +267,17 @@ test_remote_auth_claude_extract_and_resolve :: proc(t: ^testing.T) {
 	testing.expect_value(t, res_own.mode, Remote_Auth_Mode.Host_Own)
 }
 
+// Two Keychain items can share Claude's name. The one under the person's name is Claude's.
+@(test)
+test_claude_keychain_asks_for_the_users_item :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	asks := claude_keychain_asks("Claude Code-credentials", "mara")
+	if !testing.expect_value(t, len(asks), 2) do return
+	testing.expect_value(t, strings.join(asks[0], " ", context.temp_allocator), "/usr/bin/security find-generic-password -a mara -s Claude Code-credentials -w")
+	testing.expect_value(t, strings.join(asks[1], " ", context.temp_allocator), "/usr/bin/security find-generic-password -s Claude Code-credentials -w")
+	testing.expect_value(t, len(claude_keychain_asks("Claude Code-credentials", "")), 1)
+}
+
 @(test)
 test_remote_settings_accounts_popover :: proc(t: ^testing.T) {
 	app := new(App_State)
