@@ -265,7 +265,7 @@ test_project_menu_lists_the_hosts_folders :: proc(t: ^testing.T) {
 	testing.expect_value(t, new_session_project_label(&g_app), "parser")
 	ph_open()
 	testing.expect_value(t, g_pp.host, 0)
-	testing.expect_value(t, pp_row_label(g_pp.rows[1]), "parser")
+	testing.expect_value(t, pp_row_label(g_pp.rows[2]), "parser")
 	sc_key(.Escape)
 	g_remote.machine = 1
 	sc_settle()

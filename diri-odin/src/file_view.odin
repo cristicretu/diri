@@ -416,6 +416,8 @@ fd_job_done :: proc "c" (_: rawptr) {
 
 fv_abs_path :: proc(rel: string) -> string {
 	if path_abs(rel) do return rel
+	// A space's settings belong to its own folder, even inside a checkout.
+	if root := diff_view_cwd(); space_folder_index(root) >= 0 do return fmt.tprintf("%s/%s", root, rel)
 	root := fv_root()
 	if g_dv.multi == nil && diff_view_cwd() != "" && (g_fv.idx == nil || g_fv.idx.cwd != diff_view_cwd()) {
 		// The index has not landed yet, or is still the last project's: paths are relative to the repository top.

@@ -148,6 +148,7 @@ Reply_Bar_Hit :: struct {
 }
 
 Agent_Thread :: struct {
+	space_id: [8]u8, // direct space chats only, never a project group
 	cloud_session: bool,
 	id_buf:          [64]u8,
 	id_len:          int,
@@ -268,6 +269,9 @@ Ctx_Action :: enum {
 	Move_To_Space,      // spaces.odin: arg = the space, -1 = a new one
 	Space_Edit,         // spaces.odin, from here on: arg = the space
 	Space_New_Session,
+	Space_Chat,
+	Space_Instructions,
+	Space_Memory,
 	Space_Left,
 	Space_Right,
 	Space_Merge,
@@ -1067,6 +1071,7 @@ sync_app_from_daemon :: proc(app: ^App_State) {
 				archived        = dt.archived,
 				sort_ts         = dt.updated_at,
 			}
+			copy(a.space_id[:], space_thread_id(dt))
 			idn := min(len(dt.id), len(a.id_buf))
 			if idn > 0 do copy(a.id_buf[:idn], dt.id[:idn])
 			a.id_len = idn
@@ -1247,7 +1252,9 @@ start_new_chat_home :: proc(app: ^App_State, group: int = -2) {
 	if app.active_agent >= 0 && app.active_agent < app.agent_count {
 		app.prev_active_agent = app.active_agent
 		if group == -2 {
-			app.new_chat_group = app.agents[app.active_agent].group
+			a := &app.agents[app.active_agent]
+			app.new_chat_group = a.group
+			if k := space_chat_index(space_row_id(a)); k >= 0 do app.new_chat_group = space_chat_draft(k)
 		} else {
 			app.new_chat_group = group
 		}
@@ -1337,6 +1344,13 @@ execute_project_target_entry :: proc(app: ^App_State, entry: Project_Target_Entr
 	switch entry.kind {
 	case .No_Project:
 		app.new_chat_group = -1
+	case .Space_Chat:
+		k := space_draft_index(entry.group_idx)
+		if k < 0 || !space_chat_prepare(space_chat_id(k)) {
+			space_chat_error(app)
+			return
+		}
+		app.new_chat_group = entry.group_idx
 	case .Existing_Group:
 		if entry.group_idx >= 0 && entry.group_idx < app.group_count {
 			app.new_chat_group = entry.group_idx
@@ -1385,6 +1399,7 @@ find_agent_idx_by_id :: proc(app: ^App_State, id: string) -> int {
 
 execute_launcher_item :: proc(app: ^App_State, item: Launcher_Item, group_idx: int, open_in_split: bool = false) {
 	group_idx := group_idx
+	if group_idx < -2 && item.kind != .Gui_Chat do group_idx = -1
 	if item.kind == .Files && !files_pick_project(app, &group_idx) do return // file_links.odin
 	draft := split_focused_draft(app) // launched from a ⌘D pane: the session fills that pane
 	open_in_split := open_in_split && draft == 0
@@ -2601,6 +2616,18 @@ send_btn_act :: proc(app: ^App_State, live: ^Store_Thread, comp: Composer_Send, 
 
 submit_prompt :: proc(app: ^App_State, prompt_in_raw: string, open_in_split: bool = false, mode: Maybe(Followup_Mode) = nil) {
 	if p := send_instant_find(&app.client, app_active_thread_id(app)); p != nil && p.from_note && p.phase != .Resolved do return
+	space_dir := ""
+	if app.active_agent < 0 && app.new_chat_group < -2 {
+		k := space_draft_index(app.new_chat_group)
+		if k < 0 || g_remote.machine != 0 || cloud_chosen(app) || !space_chat_prepare(space_chat_id(k)) {
+			space_chat_error(app)
+			return
+		}
+		space_dir = space_chat_path(space_chat_id(k))
+	} else if id := space_thread_id(app_active_store_thread(app)); len(id) > 0 && !space_chat_prepare(id) {
+		space_chat_error(app)
+		return
+	}
 	prompt_in_raw := prompt_in_raw
 	// No daemon yet: a new session waits for it (si_dispatch), anything else stays in the box.
 	offline := app.client.expected && !daemon_client_connected(&app.client)
@@ -2687,6 +2714,7 @@ submit_prompt :: proc(app: ^App_State, prompt_in_raw: string, open_in_split: boo
 		}
 
 		cwd := chat_send_cwd(live_now, base_cwd)
+		if len(space_dir) > 0 do cwd, gidx = space_dir, -1
 		if len(mentions) == 0 && fam_submit(app, prompt) do return // family_zoom.odin: for an agent this chat sent
 		if len(tid) > 0 && g_fam_page.open do g_fam_page.open = false
 		new_tid := ""
@@ -3312,7 +3340,8 @@ build_ctx_menu_items :: proc(app: ^App_State, out: ^[CTX_MENU_MAX]Ctx_Menu_Item)
 			out[n] = Ctx_Menu_Item{.Mark_Unread, tr(app.locale, .Ctx_Mark_Unread), false, 0}
 			n += 1
 		}
-		if !a.archived {
+		if k := space_chat_index(space_row_id(a)); k >= 0 do space_chat_menu(app, k, out[:], &n)
+		if !a.archived && a.space_id[0] == 0 {
 			out[n] = Ctx_Menu_Item{.Pin_Session, tr(app.locale, a.pinned ? .Ctx_Unpin_Session : .Ctx_Pin_Session), false, 0}
 			n += 1
 		}
@@ -3477,6 +3506,8 @@ execute_ctx_action :: proc(app: ^App_State, act: Ctx_Action, arg := 0) {
 		}
 	case .Move_To_Space:
 		if app.ctx_menu.target_kind == .Group do spaces_move(app, app.ctx_menu.target_idx, arg)
+	case .Space_Chat, .Space_Instructions, .Space_Memory:
+		space_chat_action(app, act, arg)
 	case .Space_Edit, .Space_New_Session, .Space_Left, .Space_Right, .Space_Merge:
 		spaces_ctx_run(app, act, arg)
 	case .Settle_Done, .Collapse_Island, .Split_Turn, .Split_Apart: // islands and whole splits only, above

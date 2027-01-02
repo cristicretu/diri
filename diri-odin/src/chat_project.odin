@@ -9,7 +9,7 @@ import "core:os"
 import "core:strings"
 
 chat_project_idle :: proc(th: ^Store_Thread) -> bool {
-	return th != nil && th.kind != .Other && !th.archived && !th.closed_bg &&
+	return th != nil && len(space_thread_id(th)) == 0 && th.kind != .Other && !th.archived && !th.closed_bg &&
 	       len(th.host) == 0 && len(th.remote_cwd) == 0 &&
 	       !th.running && !th.background && !th.elsewhere && !th.gemini_retrying &&
 	       len(th.queued) == 0 && !pending_ask_active(&th.pending_ask) && !thread_has_tool_approval(th) &&

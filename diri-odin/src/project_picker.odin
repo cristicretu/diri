@@ -36,6 +36,7 @@ Project_Picker :: struct {
 	trigger:       Rect,
 	vw, vh:        f32,
 	entries:       [MAX_PROJECT_TARGETS]Project_Target_Entry, // text borrowed from the app, refreshed by every sync
+	space_label: [112]u8,
 	entry_count:   int, // without "Choose folder..."
 	results:       [FOLDER_MAX_RESULTS]Folder_Result,
 	rows:          [MAX_PROJECT_TARGETS + FOLDER_MAX_RESULTS]Pp_Row,
@@ -165,6 +166,12 @@ pp_build :: proc(app: ^App_State) -> bool {
 	p := &g_pp
 	if p.host > 0 do return pph_build(app)
 	p.entry_count = build_project_target_entries(app, &p.entries) - 1
+	if _, schedule := sched_ed_project_group(); !schedule && !cloud_chosen(app) {
+		for i := p.entry_count; i > 1; i -= 1 do p.entries[i] = p.entries[i-1]
+		n := copy(p.space_label[:], space_chat_label(app.locale, g_spaces.cur))
+		p.entries[1] = {.Space_Chat, space_chat_draft(g_spaces.cur), string(p.space_label[:n]), ""}
+		p.entry_count += 1
+	}
 	q := pp_query()
 	h: u64 = 14695981039346656037
 	pp_hash(&h, q)
@@ -311,7 +318,7 @@ pp_row_is_current :: proc(app: ^App_State, r: Pp_Row) -> bool {
 	e := g_pp.entries[r.entry]
 	cur, for_schedule := sched_ed_project_group()
 	if !for_schedule do cur = app.new_chat_group
-	return (e.kind == .No_Project && cur < 0) || (e.kind == .Existing_Group && e.group_idx == cur)
+	return (e.kind == .No_Project || e.kind == .Space_Chat || e.kind == .Existing_Group) && e.group_idx == cur
 }
 
 // ── Layout ───────────────────────────────────────────────────────────────────
@@ -539,7 +546,7 @@ pp_draw_row :: proc(dl: ^Draw_List, app: ^App_State, i: int, on: bool, th: ^Them
 		row := g_pp.rows[i]
 		label, root, hl = pp_row_label(row), pp_row_path(row), row.hl
 		shown = folder_display_path(root, g_folders.home, buf[:])
-		cur, chat = pp_row_is_current(app, row), pp_row_kind(row) == .No_Project
+		cur, chat = pp_row_is_current(app, row), pp_row_kind(row) == .No_Project || pp_row_kind(row) == .Space_Chat
 	}
 	if on {
 		if !skin_draw_menu_row(dl, ir, th, true, 8.0) do draw_rect(dl, ir, th.hover_fill, 8.0)

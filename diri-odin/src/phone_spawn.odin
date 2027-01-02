@@ -340,7 +340,7 @@ phone_directories :: proc(r: ^Phone_Request, res: ^Phone_Response) {
 Spawn :: struct {
 	kind:    Tui_Agent_Kind,
 	chat:    bool,
-	cwd, project, host, prompt, title, model, effort, perm, once: string,
+	cwd, project, host, prompt, title, model, effort, perm, once, space: string,
 	atts:    []string,
 	cols:    int, // a terminal's width; 0 = 120
 	// out
@@ -400,7 +400,18 @@ phone_spawn :: proc(r: ^Phone_Request, res: ^Phone_Response) {
 	defer phone_once_end(ledger)
 
 	worktree := json_obj_bool(o, "worktree", false)
-	if len(q.host) == 0 {
+	if requested := json_obj_str(o, "spaceID"); len(requested) > 0 {
+		if !q.chat || worktree || len(q.host) > 0 || (len(q.prompt) == 0 && len(q.atts) == 0) {
+			phone_error(res, 400, "A space chat needs a message on this computer.")
+			return
+		}
+		q.space = phone_space_chat_id(phone_data_dir(), requested)
+		if len(q.space) == 0 || !space_chat_prepare(q.space) {
+			phone_error(res, 409, "That space isn’t available.")
+			return
+		}
+		q.cwd = space_chat_path(q.space)
+	} else if len(q.host) == 0 {
 		cwd = phone_expand_home(cwd)
 		if len(cwd) == 0 || !path_abs(cwd) || !os.is_dir(cwd) {
 			phone_error(res, 400, "that folder isn't on this Mac" when ODIN_OS == .Darwin else "that folder isn't on this computer")
@@ -541,7 +552,7 @@ spawn_chat :: proc(d: ^Daemon, q: ^Spawn) {
 		q.err = len(q.model) > 0 ? "that model isn't available on your Mac" : "your Mac hasn't listed this agent's models yet. Open Diri there once"
 		return
 	}
-	gi := len(q.host) > 0 ? -1 : phone_ensure_group(d, q.project)
+	gi := len(q.host) > 0 || len(q.space) > 0 ? -1 : phone_ensure_group(d, q.project)
 	before := make(map[string]bool, len(d.state.threads), context.temp_allocator)
 	for &th in d.state.threads do before[strings.clone(th.id, context.temp_allocator)] = true
 	prompt := len(q.prompt) > 0 || len(q.atts) > 0
@@ -550,7 +561,7 @@ spawn_chat :: proc(d: ^Daemon, q: ^Spawn) {
 		fmt.sbprintf(sb, `,"%s":`, k)
 		phone_json_str(sb, v)
 	}
-	if prompt do fmt.sbprintf(&sb, `{{"op":"send","thread_id":"t-%d-c%06x"`, diri_now_unix(), phone_next_seq() & 0xFFFFFF)
+	if prompt do fmt.sbprintf(&sb, `{{"op":"send","thread_id":"t-%d-c%06x%s"`, diri_now_unix(), phone_next_seq() & 0xFFFFFF, len(q.space) > 0 ? fmt.tprintf("-s%s", q.space) : "")
 	else do strings.write_string(&sb, `{"op":"open_session","kind":"chat"`)
 	fmt.sbprintf(&sb, `,"group_idx":%d`, gi)
 	put(&sb, "model_id", spec.id)
@@ -579,6 +590,9 @@ spawn_chat :: proc(d: ^Daemon, q: ^Spawn) {
 	if len(q.id) == 0 {
 		q.err = "your Mac didn't start the session"
 		return
+	}
+	if len(q.space) > 0 do for &th in d.state.threads {
+		if th.id != q.id && space_thread_id(&th) == q.space do _ = phone_mark_row(d, th.id, .Chat, .Settle)
 	}
 	if !prompt && len(q.perm) > 0 {
 		sb = strings.builder_make(context.temp_allocator)

@@ -20,6 +20,22 @@ SPACES_FILE :: `{"version":1,"open":1,"spaces":[{"id":"aaaaaaaa","name":"Persona
 	`{"id":"bbbbbbbb","name":"Acme","color":"red","icon":"cart","theme":"nord","projects":["/w/api/","/w/web"]},` +
 	`{"id":"cccccccc","name":"Lab","color":"green","skin":"blades-05","projects":["/w/lab"]}]}`
 
+@(test)
+test_phone_space_chat_target :: proc(t: ^testing.T) {
+	dir := os.make_directory_temp("", "space-phone-*", context.allocator) or_else ""
+	if !testing.expect(t, len(dir) > 0) do return
+	defer {os.remove_all(dir); delete(dir)}
+	testing.expect_value(t, phone_space_chat_id(dir, "implicit"), SPACE_PERSONAL)
+	path := fmt.tprintf("%s/spaces.json", dir)
+	_ = os.write_entire_file(path, SPACES_FILE)
+	testing.expect_value(t, phone_space_chat_id(dir, "implicit"), "")
+	testing.expect_value(t, phone_space_chat_id(dir, "bbbbbbbb"), "bbbbbbbb")
+	testing.expect_value(t, phone_space_chat_id(dir, "cccccccd"), "")
+	testing.expect_value(t, phone_space_chat_id(dir, "../other"), "")
+	_ = os.write_entire_file(path, `{"spaces":[],"implicit_id":"bbbbbbbb"}`)
+	testing.expect_value(t, phone_space_chat_id(dir, "implicit"), "bbbbbbbb")
+}
+
 // Whatever a space looks like on the Mac can be read on the phone's plain grounds.
 @(test)
 test_phone_space_colours_can_be_read :: proc(t: ^testing.T) {
@@ -243,4 +259,44 @@ test_phone_spaces_requests :: proc(t: ^testing.T) {
 	testing.expect_value(t, len(list()), 0) // the last one: as if there never were any
 }
 
+}
+
+@(test)
+test_space_chat_survives_merge_and_restart :: proc(t: ^testing.T) {
+	sync.mutex_guard(&g_dterm_test_mu)
+	dir := os.make_directory_temp("", "space-merge-*", context.allocator) or_else ""
+	if !testing.expect(t, len(dir) > 0) do return
+	defer {os.remove_all(dir); delete(dir)}
+	was := g_test_data_dir
+	g_test_data_dir = dir
+	defer g_test_data_dir = was
+	spaces_reset()
+	defer spaces_reset()
+	testing.expect(t, !space_chat_prepare("../other"))
+	keys := []string{"/w/notes", "/w/api"}
+	names := []string{"Notes", "API"}
+	state := spaces_change_text(nil, obj(`{"do":"new","project":"/w/api","new_id":"bbbbbbbb"}`), keys, names, .EN)
+	spaces_parse(transmute([]u8)state)
+	testing.expect_value(t, space_chat_id(0), SPACE_PERSONAL)
+	testing.expect_value(t, space_chat_id(1), "bbbbbbbb")
+	testing.expect(t, space_chat_prepare(SPACE_PERSONAL) && space_chat_prepare("bbbbbbbb"))
+	a := fmt.tprintf("%s/MEMORY.md", space_chat_path(SPACE_PERSONAL))
+	b := fmt.tprintf("%s/MEMORY.md", space_chat_path("bbbbbbbb"))
+	_ = os.write_entire_file(a, "first")
+	_ = os.write_entire_file(b, "second")
+	state = spaces_change_text(transmute([]u8)state, obj(`{"do":"edit","id":"bbbbbbbb","name":"Personal"}`), keys, names, .EN)
+	state = spaces_change_text(transmute([]u8)state, obj(`{"do":"place","id":"bbbbbbbb","to":0}`), keys, names, .EN)
+	state = spaces_change_text(transmute([]u8)state, obj(`{"do":"merge","id":"00000000"}`), keys, names, .EN)
+	spaces_parse(transmute([]u8)state)
+	testing.expect(t, !spaces_on())
+	testing.expect_value(t, space_chat_id(0), "bbbbbbbb")
+	testing.expect(t, space_chat_prepare(space_chat_id(0)))
+	one, _ := os.read_entire_file(a, context.temp_allocator)
+	two, _ := os.read_entire_file(b, context.temp_allocator)
+	testing.expect_value(t, string(one), "first")
+	testing.expect_value(t, string(two), "second")
+	state = spaces_change_text(transmute([]u8)state, obj(`{"do":"new","project":"/w/api","new_id":"00000000"}`), keys, names, .EN)
+	spaces_parse(transmute([]u8)state)
+	testing.expect_value(t, space_chat_id(0), "bbbbbbbb")
+	testing.expect(t, spaces_on() && space_chat_id(1) != SPACE_PERSONAL && space_chat_id(1) != "bbbbbbbb")
 }

@@ -428,7 +428,9 @@ list_chats :: proc(d: ^Daemon, l: ^Phone_List) {
 		failed := !busy && len(th.last_error) > 0
 		asking := pending_ask_active(&th.pending_ask)
 		st: Thread_Status = len(th.tool_approvals) > 0 ? .Pending_Approval : asking ? .Awaiting_Input : busy ? .Working : .Idle
-		_ = sbg_step(&view, {status = st, working = busy, failed_at = failed ? th.updated_at : 0, run_started = run}, now)
+		space_id := space_thread_id(&th)
+		working := len(space_id) > 0 && view.settled_at > 0 && !busy ? view.settled_working : busy
+		_ = sbg_step(&view, {status = st, working = working, failed_at = failed ? th.updated_at : 0, run_started = run}, now)
 		settled := view.settled_at
 		if settled == 0 && th.archived do settled = max(th.updated_at, 1)
 		if st == .Pending_Approval || st == .Awaiting_Input do settled = 0 // a question is never shelved out of sight
@@ -437,6 +439,7 @@ list_chats :: proc(d: ^Daemon, l: ^Phone_List) {
 		gid := ""
 		if th.group_idx >= 0 && th.group_idx < len(d.state.groups) do gid = phone_group_id(&d.state.groups[th.group_idx])
 		row_head(&sb, th.id, phone_chat_kind(&th), len(th.host) > 0 && len(th.remote_cwd) > 0 ? th.remote_cwd : th.cwd, gid, th.title, "chat")
+		if len(space_id) > 0 do kv_str(&sb, "spaceID", space_id)
 		if len(th.host) > 0 do kv_str(&sb, "host", th.host)
 		if store_find_thread(&d.state, th.parent_id) >= 0 || term_id_is_terminal(th.parent_id) || strings.has_prefix(th.parent_id, REMOTE_ID_PREFIX) do phone_row_parent(&sb, th.parent_id, false)
 		for c in ([?]string{th.claude_sid, th.codex_sid, th.gemini_sid, th.grok_sid}) do if len(c) > 0 && len(l.only) == 0 do l.have[strings.clone(c, l.al)] = true

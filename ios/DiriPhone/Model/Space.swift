@@ -124,20 +124,29 @@ extension Palette.Ink {
 struct SpaceHomes: Equatable {
     /// The place of each project's space. One that is in none is in the first.
     private var places: [String: Int] = [:]
+    private var spacePlaces: [String: Int] = [:]
     var open: Int
 
     init(_ spaces: [Space], open: Int) {
-        for (place, space) in spaces.enumerated() { for project in space.projects { places[project] = place } }
+        for (place, space) in spaces.enumerated() {
+            spacePlaces[space.id] = place
+            for project in space.projects { places[project] = place }
+        }
         self.open = open
     }
 
     func place(of project: String) -> Int { places[project] ?? 0 }
 
+    func place(of session: SessionRecord) -> Int {
+        if let id = session.spaceID, let place = spacePlaces[id] { return place }
+        return place(of: session.projectID)
+    }
+
     /// A session another one started is where that one is, whatever its folder.
     func places(of sessions: [SessionRecord]) -> [Int] {
-        guard sessions.contains(where: { $0.parentID ?? $0.parent != nil }) else { return sessions.map { place(of: $0.projectID) } }
+        guard sessions.contains(where: { $0.parentID ?? $0.parent != nil }) else { return sessions.map { place(of: $0) } }
         let byID = Dictionary(sessions.indices.map { (sessions[$0].id, $0) }, uniquingKeysWith: { first, _ in first })
-        return sessions.map { session in place(of: Self.top(of: session) { byID[$0].map { sessions[$0] } }.projectID) }
+        return sessions.map { session in place(of: Self.top(of: session) { byID[$0].map { sessions[$0] } }) }
     }
 
     static func top(of session: SessionRecord, find: (String) -> SessionRecord?) -> SessionRecord {

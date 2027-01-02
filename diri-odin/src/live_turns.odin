@@ -497,8 +497,11 @@ live_send :: proc(d: ^Daemon, tidx: int, spec: Model_Spec, prompt, cwd: string, 
 	if ji < 0 do return false
 	job := &d.jobs[ji]
 	l := &job.live
+	if id := space_thread_id(th); len(id) > 0 && !space_chat_prepare(id) do return false
 	cli := mention_files_for_provider(len(cli_prompt) > 0 ? cli_prompt : prompt, spec.provider)
 	if len(th.host) == 0 && plugin_skills_in_text(spec) do cli = plugin_skills_expand(cli) // plugin_agents.odin
+	space_key: u64
+	cli, space_key = space_chat_prompt(th, spec, cli, true)
 	cli = prompt_with_attachments(cli, atts)
 	if !journal_jid_ok(d.journal.pending_jid) {
 		delete(d.journal.pending_jid)
@@ -530,6 +533,7 @@ live_send :: proc(d: ^Daemon, tidx: int, spec: Model_Spec, prompt, cwd: string, 
 		live_msg_destroy(&m)
 		return false
 	}
+	th.space_context = space_key
 	delete(l.suggestion)
 	l.suggestion = ""
 	if m.no_resend do m.by = strings.clone(by)

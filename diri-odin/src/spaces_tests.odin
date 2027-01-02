@@ -237,7 +237,7 @@ test_spaces_frames :: proc(t: ^testing.T) {
 	select_agent(&g_app, find_agent_idx_by_id(&g_app, "s-g"))
 	sc_settle(5)
 	testing.expect_value(t, spt_cmd(""), "New space: Acme|acme-web +2")
-	testing.expect_value(t, spt_cmd("space", "0-cmd-space"), "New space: Acme|acme-web +2\nNew space: Mara|garden\nNew space: Dotfiles|\nNew space: Northwind|northwind-shop")
+	testing.expect_value(t, spt_cmd("space", "0-cmd-space"), "New space chat|Personal chat\nEdit space instructions|Personal chat\nEdit space memory|Personal chat\nNew space: Acme|acme-web +2\nNew space: Mara|garden\nNew space: Dotfiles|\nNew space: Northwind|northwind-shop")
 	testing.expect_value(t, spt_cmd("new space: a"), "New space: Acme|acme-web +2")
 	sc_key(.Enter)
 	sc_settle(60)
@@ -245,7 +245,7 @@ test_spaces_frames :: proc(t: ^testing.T) {
 	testing.expect_value(t, sc_rows(), "efghkl")
 	testing.expect_value(t, sc_open(), "g") // the chat you made it from stays
 	testing.expect_value(t, spt_cmd("", "0-cmd-go"), fmt.tprintf("Go to Personal|%s", keys_label(.Space_1)))
-	testing.expect_value(t, spt_cmd("new space"), "New space: Acme-api|\nNew space: Acme-web|\nNew space: Acme-mobile|") // Personal's stay out of sight
+	testing.expect_value(t, spt_cmd("new space"), "New space chat|Acme chat\nNew space: Acme-api|\nNew space: Acme-web|\nNew space: Acme-mobile|") // Personal's stay out of sight
 	testing.expect_value(t, spt_cmd("move acme"), "Move acme-api to Personal|")
 	testing.expect_value(t, spt_cmd("go to"), fmt.tprintf("Go to Personal|%s", keys_label(.Space_1)))
 	sc_key(.Enter)
@@ -973,7 +973,7 @@ test_spaces_frames :: proc(t: ^testing.T) {
 	testing.expect(t, g_app.dark_mode)
 
 	// ⌘K has it too.
-	testing.expect_value(t, spt_cmd("edit sp", "f6-cmd"), "Edit space|Shops")
+	testing.expect_value(t, spt_cmd("edit sp", "f6-cmd"), "Edit space|Shops\nEdit space instructions|Shops chat\nEdit space memory|Shops chat")
 	sc_key(.Enter)
 	sc_settle(20)
 	testing.expect(t, editing())
@@ -1324,4 +1324,137 @@ test_spaces_theme_mix_stays_readable :: proc(t: ^testing.T) {
 		if contrast_ratio(opaque_color(m.text), opaque_color(m.surfaces[1])) < 3 do low += 1
 	}
 	testing.expectf(t, low <= 8, "hard to read for %d of 50 steps", low)
+}
+
+@(test)
+test_space_chat_frames :: proc(t: ^testing.T) {
+	sync.mutex_lock(&g_dterm_test_mu) // swaps HOME and app-wide state: one at a time
+	defer sync.mutex_unlock(&g_dterm_test_mu)
+	defer free_all(context.temp_allocator)
+	context.allocator = runtime.default_allocator()
+	saved := test_home_save()
+	defer test_home_restore(saved)
+	home := os.make_directory_temp("", "space-chat-*", context.allocator) or_else ""
+	if !testing.expect(t, len(home) > 0) do return
+	_ = os.make_directory_all(fmt.tprintf("%s/.diri-odin", home))
+	defer {wl_remove_tree(home); delete(home)}
+	png, has_png := os.lookup_env("DIRI_SIDEBAR_PNG", context.allocator)
+	g_sc.png = has_png ? png : ""
+	defer if has_png do delete(png)
+	diri_os_wake_owner_only(true)
+	os.set_env("HOME", home)
+	defer {
+		diri_os_wake_owner_only(false)
+		spaces_reset()
+		store_state_destroy(&g_app.client.state)
+		g_app.client.state = {}
+		g_app.client.has_state = false
+		for k in g_app.ui_view.entries do delete(k, runtime.heap_allocator())
+		delete(g_app.ui_view.entries)
+		g_app.ui_view = {}
+		g_app.sbg, g_app.sidebar_scroll = {}, {}
+		g_app.agent_count, g_app.group_count, g_app.active_agent = 0, 0, -1
+	}
+
+	// A long test: no feature tip may come up under the list while it runs.
+	tips_were := g_ftips.dismissed
+	for id in Feature_Tip_Id do g_ftips.dismissed += {id}
+	defer g_ftips.dismissed = tips_were
+
+	if !testing.expect(t, diri_os_headless_init(2.0, 1.0), "Metal headless") do return
+	g_sc.quads = diri_os_headless_quad_buf(&g_sc.qcap)
+	g_frame_test_dt = 1.0 / 60
+	defer g_frame_test_dt = 0
+
+	dir := fmt.aprintf("%s/.diri-odin", home)
+	was := g_test_data_dir
+	g_test_data_dir = dir
+	defer {g_test_data_dir = was; delete(dir)}
+	if !spt_load(t, home) do return
+	app := &g_app
+	testing.expect(t, !spaces_on() && !os.exists(space_chat_path(SPACE_PERSONAL)))
+	start_new_chat_home(app, 0)
+	sc_settle()
+	pp_open(app, Rect{455, 350, 120, 26}, 1100, 760)
+	sc_settle()
+	testing.expect_value(t, pp_row_label(g_pp.rows[1]), "Personal chat")
+	sc_shot("space-picker")
+	testing.expect_value(t, g_pp.entries[1].group_idx, -3)
+	sc_key(.Up)
+	sc_key(.Enter)
+	testing.expect(t, os.exists(space_chat_path(SPACE_PERSONAL)))
+	testing.expect_value(t, app.new_chat_group, -3)
+	sc_settle()
+	testing.expect_value(t, new_session_project_label(app), "Personal chat")
+	testing.expect_value(t, mention_project_root(), space_chat_path(SPACE_PERSONAL))
+	testing.expect_value(t, app.group_count, len(SPT_PROJECTS))
+	testing.expect(t, !spaces_on())
+	sc_shot("space-new")
+	// The same instant-send path as Enter, waiting for a daemon in the scratch home.
+	send :: proc(app: ^App_State, prompt: string) -> string {
+		app.client.expected = true
+		submit_prompt(app, prompt)
+		app.client.expected = false
+		id := strings.clone(app_active_thread_id(app))
+		send_instant_forget(&app.client, id)
+		if ti := store_find_thread(&app.client.state, id); ti >= 0 {
+			th := &app.client.state.threads[ti]
+			th.running = false
+			if len(th.messages) > 1 {
+				delete(th.messages[1].text)
+				th.messages[1].text = strings.clone("The garden and the shop are in separate projects.")
+			}
+		}
+		sync_app_from_daemon(app)
+		sc_settle(70)
+		return id
+	}
+	first := send(app, "Which projects are here?")
+	defer delete(first)
+	if !testing.expect(t, len(first) > 0 && space_thread_id(app_active_store_thread(app)) == SPACE_PERSONAL) do return
+	testing.expect(t, strings.has_prefix(sc_rows(), first[2:]))
+	sc_shot("space-personal")
+	space_chat_action(app, .Space_Chat, 0)
+	sc_settle()
+	second := send(app, "Start a new conversation")
+	defer delete(second)
+	one, two := find_agent_idx_by_id(app, first), find_agent_idx_by_id(app, second)
+	if !testing.expect(t, one >= 0 && two >= 0 && one != two) do return
+	testing.expect(t, sbg_closed_now(app, one) && !sbg_closed_now(app, two))
+	select_agent(app, one)
+	sc_settle()
+	testing.expect(t, !sbg_closed_now(app, one) && sbg_closed_now(app, two))
+	testing.expect(t, spt_menu(2, .Move_To_Space, -1))
+	sc_settle(70)
+	spaces_go(app, 1)
+	sc_settle(70)
+	testing.expect_value(t, g_spaces.cur, 1)
+	testing.expect_value(t, space_chat_id(0), SPACE_PERSONAL)
+	testing.expect(t, !strings.contains(sc_rows(), first[2:]))
+	space_chat_action(app, .Space_Chat, 1)
+	sc_settle()
+	other := strings.clone(space_chat_id(1))
+	defer delete(other)
+	testing.expect_value(t, mention_project_root(), space_chat_path(other))
+	third := send(app, "Which projects are in this space?")
+	defer delete(third)
+	testing.expect_value(t, space_thread_id(app_active_store_thread(app)), other)
+	testing.expect_value(t, g_spaces.cur, 1)
+	sc_shot("space-acme")
+	spaces_go(app, 0)
+	sc_settle(70)
+	testing.expect_value(t, g_spaces.cur, 0)
+	testing.expect(t, strings.contains(sc_rows(), first[2:]) && !strings.contains(sc_rows(), third[2:]))
+	space_chat_action(app, .Space_Memory, 0)
+	sc_settle(60)
+	testing.expect_value(t, diff_view_cwd(), space_chat_path(SPACE_PERSONAL))
+	if !testing.expect(t, g_fv.doc != nil && g_fv.doc.kind == .Text && !g_fv.doc.reading) do return
+	fv_index_load_now(diff_view_cwd())
+	fd_insert(g_fv.doc, "Use metric units for garden measurements.", .Type, 1)
+	testing.expect(t, fv_save())
+	sc_settle(45)
+	sc_shot("space-memory")
+	space_chat_action(app, .Space_Instructions, 0)
+	sc_settle(30)
+	testing.expect(t, strings.has_suffix(g_fv.doc.path, "/INSTRUCTIONS.md") && !g_fv.doc.reading)
 }

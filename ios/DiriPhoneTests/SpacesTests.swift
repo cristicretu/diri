@@ -91,6 +91,15 @@ final class SpacesTests: XCTestCase {
 
     // MARK: - Which space
 
+    func testDirectChatsUseSpaceIdentityWithoutAProject() throws {
+        let homes = SpaceHomes([space("a"), space("b")], open: 1)
+        let chat = try record("chat", "", extra: ["spaceID": "b"])
+        let child = try record("child", "", extra: ["parentID": "chat"])
+        let ordinary = try record("other", "")
+        XCTAssertEqual(homes.places(of: [chat, child, ordinary]), [1, 1, 0])
+        XCTAssertEqual(homes.places(of: [chat, ordinary]), [1, 0])
+    }
+
     func testASessionIsWhereTheOneThatStartedItIs() throws {
         let homes = SpaceHomes([space("a", ["one"]), space("b", ["two"])], open: 0)
         let list = try [

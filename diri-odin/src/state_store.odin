@@ -407,6 +407,7 @@ pending_approval_clone :: proc(a: ^Pending_Approval, allocator := context.alloca
 }
 
 Store_Thread :: struct {
+	space_context: u64, // last local settings handed to the live model, never serialized
 	id:                      string,
 	parent_id:               string,
 	kind:                    Thread_Kind,

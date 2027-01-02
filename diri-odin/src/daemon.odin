@@ -915,6 +915,17 @@ daemon_launch_thread_turn :: proc(
 	if daemon_find_job(d, th.id) >= 0 || claude_refresh_gate_has_pending_turn(d, th.id) {
 		_ = daemon_supersede_active_job(d, th.id)
 	}
+	if id := space_thread_id(th); len(id) > 0 {
+		th.cwd_fixed = true
+		if !space_chat_prepare(id) {
+			delete(th.last_error)
+			th.last_error = strings.clone(SPACE_CHAT_WORDS[d.state.prefs.locale][4])
+			th.running = false
+			daemon_save_soon(d)
+			daemon_state_soon(d)
+			return
+		}
+	}
 	chat_project_follow_parent(d, th, req_cwd) // chat_project.odin
 	plugins_daemon_sync(d) // plugin_agents.odin
 
@@ -952,9 +963,11 @@ daemon_launch_thread_turn :: proc(
 	if spec.provider == .Gemini do fork_parent_moves_on(d, th.gemini_sid) // thread_branch.odin
 	prior_lim := (prompt_at >= 0 && prompt_at < len(th.messages) && th.messages[prompt_at].from_user && len(cli_sid) == 0) ? prompt_at : -1
 	handoff := handoff_build(th, spec.provider, cli_in, context.temp_allocator, attachments, prior_lim, spec.id, auto_compact)
-	effective_prompt := handoff.prompt
 	native_atts := handoff.native_atts // current attachments + carried recent images/PDFs on provider switch
-	readable := handoff_attachments(th, native_atts, effective_prompt, acp_fresh) // also the earlier files a handoff names
+	readable := handoff_attachments(th, native_atts, handoff.prompt, acp_fresh) // before settings: never grant access from Markdown
+	effective_prompt, space_key := space_chat_prompt(th, spec, handoff.prompt, len(cli_sid) > 0)
+	if space_key != 0 && len(acp_fresh) > 0 do acp_fresh, _ = space_chat_prompt(th, spec, acp_fresh, false)
+	th.space_context = space_key
 
 	th.running = true
 	now := diri_now_unix()

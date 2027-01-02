@@ -73,6 +73,31 @@ phone_spaces_read :: proc(dir: string, al: mem.Allocator) -> (out: Phone_Spaces)
 	return {json = strings.to_string(sb), ids = ids[:]}
 }
 
+// Read without touching GUI globals. Only the current implicit space or
+// an id still present on this Mac is a valid target for a phone send.
+phone_space_chat_id :: proc(dir, requested: string) -> string {
+	data := phone_spaces_file(dir)
+	if len(data) == 0 {
+		if requested == "implicit" && !os.exists(fmt.tprintf("%s/spaces.json", dir)) do return SPACE_PERSONAL
+		return ""
+	}
+	v, err := json.parse(data, allocator = context.temp_allocator)
+	if err != nil do return ""
+	root, _ := v.(json.Object)
+	list, ok := root["spaces"].(json.Array)
+	if !ok do return ""
+	if len(list) == 0 && requested == "implicit" {
+		id := json_obj_str(root, "implicit_id", SPACE_PERSONAL)
+		return space_id_valid(id) ? id : ""
+	}
+	if len(list) < 2 || !space_id_valid(requested) do return ""
+	for item in list {
+		o, _ := item.(json.Object)
+		if json_obj_str(o, "id") == requested do return requested
+	}
+	return ""
+}
+
 @(private = "file")
 phone_spaces_file :: proc(dir: string) -> []u8 {
 	path := fmt.tprintf("%s/spaces.json", dir)

@@ -120,6 +120,10 @@ hd_resolve :: proc(app: ^App_State, d: ^Home_Draft) -> bool {
 @(private = "file")
 hd_set_group :: proc(app: ^App_State, d: ^Home_Draft, g: int) {
 	d.group = g
+	if k := space_draft_index(g); k >= 0 {
+		ws_set(d.path_buf[:], &d.path_len, space_chat_path(space_chat_id(k)))
+		return
+	}
 	ws_set(d.path_buf[:], &d.path_len, hd_group_path(app, g))
 }
 
@@ -597,7 +601,9 @@ home_draft_draw_row :: proc(dl: ^Draw_List, sg: ^Sidebar_Geom, ri: int, app: ^Ap
 	tcol := sel_classic ? skin_selection_fg(th, true, th.text) : (typed ? pth.text : pth.text_muted)
 	slot_w: f32 = hov ? 36 : 14 + measure_text(tr(app.locale, .Draft_Label), sm.cap_pt - 1.0, .Regular) + 10
 	tx := rr.x + 32
-	draw_text_ellipsized(dl, home_draft_label(app, i), tx, rr, max(0, rr.x + rr.w - slot_w - tx), sm.body_pt - 0.5, tcol, .Regular)
+	label := home_draft_label(app, i)
+	if k := space_draft_index(g); k >= 0 && !typed do label = space_chat_label(app.locale, k)
+	draw_text_ellipsized(dl, label, tx, rr, max(0, rr.x + rr.w - slot_w - tx), sm.body_pt - 0.5, tcol, .Regular)
 	if hov {
 		cr := sg.row_close_r[ri]
 		cr.y = rr.y + (rr.h - cr.h) * 0.5
@@ -668,7 +674,8 @@ home_draft_read_json :: proc(app: ^App_State, root: json.Object) {
 					break
 				}
 			}
-			if g < 0 do continue // project removed
+			if k := space_folder_index(path); k >= 0 do g = space_chat_draft(k)
+			else if g < 0 do continue // project removed
 		}
 		if home_draft_find(app, g) >= 0 do continue
 		i := hd_alloc(app, g)

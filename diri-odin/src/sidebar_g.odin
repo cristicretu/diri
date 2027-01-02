@@ -435,6 +435,9 @@ sbg_rebuild :: proc(app: ^App_State, now: i64) {
 				run_started = run_started,
 				visible     = is_agent_visible(app, i),
 			}
+			// Finishing an older turn must not reclaim a space's current chat.
+			// New questions and approvals still wake the row as usual.
+			if a.space_id[0] != 0 && v.settled_at > 0 && !f.working do f.working = v.settled_working
 			if sbg_step(&v, f, now) {
 				_ = ui_view_put(&app.ui_view, id, v)
 				changed = true
@@ -463,7 +466,11 @@ sbg_rebuild :: proc(app: ^App_State, now: i64) {
 		if hs, held := ad_held(i); held do sec = hs // archive_dissolve.odin: settled, still crumbling in its place
 		if scope_grp >= 0 && a.group != scope_grp do sec = .Hidden
 		if !remote_scope_admits(a) do sec = .Hidden // remote.odin: machine filter
-		if !spaces_lists(a.group) do sec = .Hidden // spaces.odin
+		if spaces_on() && spaces_of_agent(app, i) != g_spaces.shown do sec = .Hidden
+		if id := space_row_id(a); len(id) > 0 && sec != .Hidden {
+			if space_chat_index(id) < 0 do sec = .Settled // retained history of a removed space
+			else if sec != .Settled do sec = .Ungrouped
+		}
 		if row_dup_hidden(a) do sec = .Hidden // dup_resume.odin: another row shows this conversation
 		c.section[i] = sec
 	}
@@ -514,6 +521,7 @@ sbg_rebuild :: proc(app: ^App_State, now: i64) {
 				k.b = sec == .Pinned ? i64(i) : -c.top_key[i]
 				ord := sbo_ord(app, agent_id(&app.agents[i]))
 				if ord > 0 do k.a, k.b = 1, ord
+				if app.agents[i].space_id[0] != 0 do k.a = -1
 				if sec == .Active do k.a += i64(app.agents[i].group) * 2
 			case .Archived:
 				k.b = i64(i)
@@ -560,7 +568,7 @@ sbg_auto_close :: proc(app: ^App_State, now: i64) -> (changed: bool) {
 	for i in 0 ..< min(app.agent_count, MAX_AGENTS) {
 		a := &app.agents[i]
 		sec := c.section[i]
-		if row_kind(a) != .Chat || (sec != .Active && sec != .Ungrouped) || c.play[i] || c.woke[i] do continue
+		if a.space_id[0] != 0 || row_kind(a) != .Chat || (sec != .Active && sec != .Ungrouped) || c.play[i] || c.woke[i] do continue
 		if c.sort_key[i] <= 0 || max(c.top_key[i], a.last_viewed_at, a.status_completed_at, a.status_failed_at) > at do continue
 		if si, _ := find_split_for_agent(app, i); si >= 0 || is_agent_visible(app, i) do continue
 		if a.parent_id_len > 0 && find_agent_idx_by_id(app, string(a.parent_id_buf[:a.parent_id_len])) >= 0 do continue // goes with its parent
@@ -738,6 +746,7 @@ sbg_settle :: proc(app: ^App_State, idx: int, animate := false) {
 sbg_unsettle :: proc(app: ^App_State, idx: int, animate := false) {
 	v, id, ok := sbg_view_for(app, idx)
 	if !ok do return
+	space_chat_promote(app, idx)
 	if app.agents[idx].archived do sbg_clear_archived(app, idx) // an archived row listed as settled comes back too
 	v.settled_at = 0
 	v.settled_working = false
@@ -752,6 +761,7 @@ sbg_unsettle :: proc(app: ^App_State, idx: int, animate := false) {
 sbg_put_back :: proc(app: ^App_State, idx: int, was: Ui_Thread_View, pinned: bool) {
 	_, id, ok := sbg_view_for(app, idx)
 	if !ok do return
+	if was.settled_at == 0 do space_chat_promote(app, idx)
 	if pinned && !app.agents[idx].pinned do toggle_pin_session(app, idx)
 	sbg_commit(app, id, was, true)
 }
@@ -1148,6 +1158,10 @@ sbg_lay :: proc(app: ^App_State, sg: ^Sidebar_Geom, inner_x, inner_w, y_in, top_
 	y += 6 // the same gap over whatever comes first
 	first_y := y
 
+	// Space drafts use the same draft row, separate from No project.
+	if app.sbg.scope == 0 {
+		y = home_draft_emit_row(app, sg, space_chat_draft(g_spaces.shown), false, inner_x, inner_w, y, row_h, row_step)
+	}
 	// No-project rows (after the no-project draft, home_drafts.odin), then pinned rows.
 	if ny := home_draft_emit_row(app, sg, -1, false, inner_x, inner_w, y, row_h, row_step); ny != y {
 		y = c.sec_len[.Ungrouped] > 0 ? ny : ny + 6
@@ -2298,6 +2312,7 @@ sbg_draw_row :: proc(dl: ^Draw_List, r: Rect, idx: int, m: Sbg_Row_Meta, act: Re
 	tcol = dim(tcol, row_a)
 	tmax := max(0, (r.x + r.w - 12 - slot_w) - tx)
 	title := agent_title(a, app.locale)
+	if k := space_chat_index(space_row_id(a)); k >= 0 && m.section != .Settled do title = space_chat_label(app.locale, k)
 	if split_row_of(app, idx) >= 0 do title = split_short_name(app, idx, title, tmax, sm.body_pt - 0.5, .Regular) // split_motion.odin
 	draw_text_ellipsized(dl, title, tx, r, tmax, sm.body_pt - 0.5, tcol, .Regular)
 	return

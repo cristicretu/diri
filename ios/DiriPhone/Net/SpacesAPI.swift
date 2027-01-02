@@ -135,7 +135,7 @@ final class Spaces {
     }
 
     func home(of session: SessionRecord, find: (String) -> SessionRecord?) -> Int {
-        SpaceHomes(list, open: 0).place(of: SpaceHomes.top(of: session, find: find).projectID)
+        SpaceHomes(list, open: 0).place(of: SpaceHomes.top(of: session, find: find))
     }
 
     func enter(_ id: String) { if self[id] != nil { openID = id } }

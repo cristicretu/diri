@@ -455,6 +455,7 @@ actor DiriClient {
     /// What Odin understands on top of the first spawn call; an older Mac
     /// ignores it.
     struct StartOptions: Sendable {
+        var spaceID: String?
         var surface: String?
         var model: String?
         var effort: String?
@@ -467,6 +468,7 @@ actor DiriClient {
                worktree: Bool = false, branch: String? = nil, base: String? = nil,
                title: String? = nil, start: StartOptions = .init()) async throws -> SessionRecord {
         var body: [String: Any] = ["kind": kind, "cwd": cwd]
+        if let space = start.spaceID { body["spaceID"] = space }
         if let surface = start.surface { body["surface"] = surface }
         if let model = start.model { body["model"] = model }
         if let effort = start.effort, !effort.isEmpty { body["effort"] = effort }

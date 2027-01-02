@@ -2201,3 +2201,83 @@ printf '{"type":"result","subtype":"success","session_id":"sess-ph-sk","result":
 		}
 	}
 }
+
+// A real subprocess behind the normal daemon launch path. The stand-in edits
+// only its own working directory and reports no prompt or credentials.
+@(test)
+test_space_chat_local_turn :: proc(t: ^testing.T) {
+	when ODIN_OS == .Windows do return
+	sync.mutex_guard(&g_phone_test_mu)
+	dir := scratch("space-chat")
+	defer scratch_end(dir)
+	before := g_test_data_dir
+	g_test_data_dir = dir
+	defer g_test_data_dir = before
+	testing.expect(t, space_chat_prepare("aaaaaaaa") && space_chat_prepare("bbbbbbbb"))
+	a, b := space_chat_path("aaaaaaaa"), space_chat_path("bbbbbbbb")
+	phone_skills_test_write(fmt.tprintf("%s/INSTRUCTIONS.md", a), "answer in French")
+	phone_skills_test_write(fmt.tprintf("%s/MEMORY.md", b), "B only")
+	phone_skills_test_write(fmt.tprintf("%s/.agents/skills/report/SKILL.md", a), "---\nname: report\ndescription: Report\n---\nReport body")
+	skills := skill_discover_in(a, "", "", "", context.temp_allocator)
+	testing.expect(t, len(skills) == 1 && skills[0].name == "report")
+	testing.expect_value(t, len(skill_discover_in(b, "", "", "", context.temp_allocator)), 0)
+	script := fmt.tprintf("%s/fake-claude", dir)
+	phone_skills_test_script(script, dir, `#!/bin/sh
+IFS= read -r line
+case "$line" in
+  *"remember concise replies"*"answer in French"*) test -f .agents/skills/report/SKILL.md && printf 'concise replies' > MEMORY.md ;;
+esac
+printf '{"type":"system","subtype":"init","session_id":"sess-space"}\n'
+printf '{"type":"result","subtype":"success","session_id":"sess-space","result":"ok"}\n'
+`)
+	d: Daemon
+	d.listen_fd = -1
+	d.state_path = fmt.tprintf("%s/state.json", dir)
+	store_state_init(&d.state)
+	defer turn_resume_daemon_destroy(&d.turn_resume)
+	defer phone_skills_test_cleanup(&d)
+	append(&d.state.threads, Store_Thread{
+		id = strings.clone("t-1-c12345-saaaaaaaa"), model_id = strings.clone("claude-opus-5-5"),
+		title = strings.clone("Space"), named = true, cwd = strings.clone(a), group_idx = -1,
+	})
+	old := g_ask_agent_bin_override[.Claude]
+	g_ask_agent_bin_override[.Claude] = script
+	defer g_ask_agent_bin_override[.Claude] = old
+	spec := model_spec_by_id("claude-opus-5-5")
+	daemon_launch_thread_turn(&d, 0, spec, "remember concise replies", a, nil, true)
+	if !testing.expect(t, len(d.jobs) == 1 && phone_skills_test_pump(&d), "space turn finished") do return
+	testing.expect_value(t, phone_skills_test_read(fmt.tprintf("%s/MEMORY.md", a)), "concise replies")
+	testing.expect_value(t, phone_skills_test_read(fmt.tprintf("%s/MEMORY.md", b)), "B only")
+	testing.expect_value(t, d.state.threads[0].messages[0].text, "remember concise replies")
+	testing.expect(t, store_state_save_atomic(d.state_path, &d.state))
+	back: Store_State
+	if !testing.expect(t, store_state_load(d.state_path, &back)) do return
+	defer store_state_destroy(&back)
+	th := &back.threads[0]
+	testing.expect_value(t, space_thread_id(th), "aaaaaaaa")
+	testing.expect(t, !chat_project_idle(th))
+	snap, key := space_chat_prompt(th, spec, "next", true)
+	testing.expect(t, strings.count(snap, "concise replies") == 1 && !strings.contains(snap, "B only"))
+	th.space_context = key
+	same, _ := space_chat_prompt(th, spec, "again", true)
+	testing.expect_value(t, same, "again")
+	switched, _ := space_chat_prompt(th, Model_Spec{id = "codex:default", provider = .Codex}, "next", true)
+	testing.expect(t, strings.contains(switched, "concise replies"))
+	fresh := Store_Thread{id = "t-2-c23456-saaaaaaaa", cwd = a, group_idx = -1}
+	first, _ := space_chat_prompt(&fresh, spec, "hello", false)
+	testing.expect(t, strings.contains(first, "concise replies"))
+	phone_skills_test_write(fmt.tprintf("%s/MEMORY.md", a), "")
+	cleared, _ := space_chat_prompt(th, spec, "next", true)
+	testing.expect(t, strings.contains(cleared, "answer in French") && !strings.contains(cleared, "concise replies"))
+	for other in ([]Store_Thread{
+		{id = "t-2-c23456", cwd = a, group_idx = -1},
+		{id = th.id, cwd = a, group_idx = 0},
+		{id = th.id, cwd = b, group_idx = -1},
+		{id = th.id, cwd = a, group_idx = -1, host = "remote"},
+		{id = th.id, cwd = a, group_idx = -1, parent_id = "t-parent"},
+	}) {
+		candidate := other
+		plain, _ := space_chat_prompt(&candidate, spec, "safe", false)
+		testing.expect_value(t, plain, "safe")
+	}
+}

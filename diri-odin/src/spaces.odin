@@ -190,8 +190,11 @@ sp_put :: proc(buf: []u8, n: ^int, v: string) {
 
 @(private = "file")
 sp_new_id :: proc() -> (id: [8]u8) {
-	copy(id[:], fmt.tprintf("%08x", rand.uint32()))
-	return
+	for {
+		copy(id[:], fmt.tprintf("%08x", rand.uint32()))
+		key := string(id[:])
+		if key != SPACE_PERSONAL && space_chat_index(key) < 0 && !os.exists(space_chat_path(key)) do return
+	}
 }
 
 sp_rename :: proc(k: int, name: string) {
@@ -266,13 +269,19 @@ spaces_skin_pick :: proc(app: ^App_State, id: Skin_Id, slot: u16) -> bool {
 // ── Which space ─────────────────────────────────────────────────────────────
 
 spaces_of_group :: proc(grp: int) -> int {
+	if grp < -2 do return max(0, space_draft_index(grp))
 	if !spaces_on() || grp < 0 || grp >= MAX_GROUPS do return 0
 	return int(g_spaces.grp[grp])
 }
 
 // A helper is where the session that started it is.
 spaces_of_agent :: proc(app: ^App_State, idx: int) -> int {
-	return spaces_of_group(sp_agent_group(app, idx))
+	root := sp_agent_root(app, idx)
+	if row_kind(&app.agents[root]) == .Diff && app.agents[root].group < 0 {
+		if k := space_folder_index(diff_view_cwd()); k >= 0 do return k
+	}
+	if id := space_row_id(&app.agents[root]); len(id) > 0 do return max(0, space_chat_index(id))
+	return spaces_of_group(app.agents[root].group)
 }
 
 // Whether session `idx` is one of the open space's.
@@ -288,6 +297,13 @@ spaces_ends_without :: proc(app: ^App_State, grp: int) -> bool {
 
 @(private = "file")
 sp_agent_group :: proc(app: ^App_State, idx: int) -> int {
+	a := &app.agents[sp_agent_root(app, idx)]
+	if k := space_chat_index(space_row_id(a)); k >= 0 do return space_chat_draft(k)
+	return a.group
+}
+
+@(private = "file")
+sp_agent_root :: proc(app: ^App_State, idx: int) -> int {
 	i := idx
 	for _ in 0 ..< 8 {
 		a := &app.agents[i]
@@ -296,7 +312,7 @@ sp_agent_group :: proc(app: ^App_State, idx: int) -> int {
 		if p < 0 || p == i do break
 		i = p
 	}
-	return app.agents[i].group
+	return i
 }
 
 // Whether the sidebar's list has project `grp` (-1 = sessions without one).
@@ -391,6 +407,7 @@ spaces_own_ctx_items :: proc(app: ^App_State, k: int, out: []Ctx_Menu_Item, n: ^
 	}
 	put(out, n, .Space_New_Session, tr(app.locale, .Ctx_New_Session), k)
 	put(out, n, .Space_Edit, words[.Edit], k)
+	space_chat_menu(app, k, out, n)
 	if k > 0 do put(out, n, .Space_Left, words[.Left], k)
 	if k < g_spaces.n - 1 do put(out, n, .Space_Right, words[.Right], k)
 	put(out, n, .Space_Merge, fmt.tprintf(words[.Merge], spaces_name(sp_beside(k))), k)
@@ -517,9 +534,14 @@ sp_make :: proc(keys, labels: []string, at: int, first: string) -> int {
 	if s.n >= SPACES_MAX do return -1
 	from := sp_of_key(keys[at])
 	if s.n == 0 {
-		s.list[0] = {id = sp_new_id(), color = u8(1 + SPACES_COLORS[0])}
+		first_id: [8]u8
+		copy(first_id[:], space_chat_id(0))
+		s.list[0] = {id = first_id, color = u8(1 + SPACES_COLORS[0])}
 		sp_put(s.list[0].name[:], &s.list[0].name_n, first)
 		s.n, s.cur, s.shown, s.base = 1, 0, 0, 0
+		// The phone can reorder before the first desktop frame has run sp_sync.
+		// Record the original membership now so a swap moves both sets of projects.
+		for key in keys do sp_set(key, 0)
 	}
 	to := s.n
 	s.n += 1
@@ -630,6 +652,7 @@ spaces_cmd_append :: proc(app: ^App_State, query: string, out: ^[48]Cmd_Entry, n
 	}
 	typed := len(strings.trim_space(query)) > 0
 	if typed && spaces_on() do put(out, &n, query, words[.Edit], spaces_name(s.cur), -1, SPACE_EDIT)
+	if typed do for word, i in SPACE_CHAT_WORDS[app.locale][1:4] do put(out, &n, query, word, space_chat_label(app.locale, s.cur), -1, -3-i)
 	if typed && spaces_on() && here >= 0 do for k in 0 ..< s.n do if k != spaces_of_group(here) {
 		put(out, &n, query, fmt.tprintf(words[.Move_It], group_label(&app.groups[here], app.locale), spaces_name(k)), "", here, k)
 	}
@@ -649,7 +672,8 @@ spaces_cmd_append :: proc(app: ^App_State, query: string, out: ^[48]Cmd_Entry, n
 SPACE_EDIT :: -2
 
 spaces_cmd_execute :: proc(app: ^App_State, e: Cmd_Entry) {
-	if e.search_idx == SPACE_EDIT do spaces_edit_ask(g_spaces.cur)
+	if e.search_idx <= -3 do space_chat_action(app, SPACE_CHAT_ACTIONS[-3-e.search_idx], g_spaces.cur)
+	else if e.search_idx == SPACE_EDIT do spaces_edit_ask(g_spaces.cur)
 	else if e.agent_idx >= 0 do spaces_move(app, e.agent_idx, e.search_idx)
 	else do spaces_go(app, e.search_idx)
 }
@@ -811,7 +835,7 @@ sp_frame :: proc(app: ^App_State, page_w, dt: f32, visible: bool) -> bool {
 			}
 			// The last one here can close or end on its own: the new-session view that is left is this space's.
 			if k == s.cur && spaces_of_group(app.new_chat_group) != k do app.new_chat_group = sp_agent_group(app, app.active_agent)
-		} else if app.new_chat_group >= 0 {
+		} else if app.new_chat_group >= 0 || app.new_chat_group < -2 {
 			k = spaces_of_group(app.new_chat_group)
 		}
 		if k != s.cur do spaces_go(app, k, sel = false)
@@ -1393,7 +1417,7 @@ sp_change :: proc(o: json.Object, keys, labels: []string, locale: Locale) -> boo
 		if at < 0 do return false
 		to := sp_make(keys, labels, at, SPACES_STRINGS[locale][.First])
 		if to < 0 do return false
-		if id := json_obj_str(o, "new_id"); len(id) == len(s.list[to].id) do copy(s.list[to].id[:], id)
+		if id := json_obj_str(o, "new_id"); space_id_valid(id) && space_chat_index(id) < 0 && !os.exists(space_chat_path(id)) do copy(s.list[to].id[:], id)
 	case:
 		return false
 	}
@@ -1463,7 +1487,9 @@ sp_skin_key :: proc(id: Skin_Id) -> string {
 spaces_json :: proc(allocator := context.temp_allocator) -> string {
 	s := &g_spaces
 	b := strings.builder_make(allocator)
-	fmt.sbprintf(&b, `{{"version":1,"open":%d,"spaces":[`, s.cur)
+	fmt.sbprintf(&b, `{{"version":1,"open":%d`, s.cur)
+	if s.n == 0 do fmt.sbprintf(&b, `,"implicit_id":"%s"`, space_chat_id(0))
+	strings.write_string(&b, `,"spaces":[`)
 	for k in 0 ..< s.n {
 		sp := &s.list[k]
 		if k > 0 do strings.write_byte(&b, ',')
@@ -1527,14 +1553,20 @@ spaces_parse :: proc(data: []u8) {
 	o, ok := v.(json.Object)
 	if !ok do return
 	list, lok := o["spaces"].(json.Array)
-	if !lok || len(list) < 2 do return
+	if !lok || len(list) < 2 {
+		if id := json_obj_str(o, "implicit_id"); space_id_valid(id) do copy(s.list[0].id[:], id)
+		return
+	}
 	for item in list {
 		so, sok := item.(json.Object)
 		if !sok || s.n >= SPACES_MAX do continue
 		sp := &s.list[s.n]
 		name, _ := so["name"].(json.String)
 		if len(name) == 0 do continue
-		if id := json_obj_str(so, "id"); len(id) == len(sp.id) do copy(sp.id[:], id)
+		id := json_obj_str(so, "id")
+		unique := space_id_valid(id)
+		for &prev in s.list[:s.n] do if string(prev.id[:]) == id do unique = false
+		if unique do copy(sp.id[:], id)
 		else do sp.id, s.unsaved = sp_new_id(), true
 		sp_put(sp.name[:], &sp.name_n, name)
 		if own, has := so["owner"].(json.String); has do sp_put(sp.owner[:], &sp.owner_n, own)

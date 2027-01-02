@@ -1064,7 +1064,7 @@ final class AppModel {
     var recentDirectories: [String] {
         var seen: Set<String> = []
         var result: [String] = []
-        let live = sessions.filter { sessionOwner[$0.id] == liveGatewayID }
+        let live = sessions.filter { $0.spaceID == nil && sessionOwner[$0.id] == liveGatewayID }
         for session in live.sorted(by: { $0.updatedAt > $1.updatedAt }) {
             if seen.insert(session.cwd).inserted { result.append(session.cwd) }
             if result.count == 8 { break }

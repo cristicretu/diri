@@ -257,7 +257,7 @@ layout_serialize :: proc(app: ^App_State, sb: ^strings.Builder) {
 			if pi > 0 do strings.write_byte(sb, ',')
 			if split_is_draft(sp, pi) {
 				strings.write_string(sb, `{"k":"draft"`)
-				write_kv(sb, "project", group_path(app, sp.draft_group[pi]))
+				write_kv(sb, "project", space_draft_path(app, sp.draft_group[pi]))
 				strings.write_byte(sb, '}')
 			} else {
 				layout_write_agent(app, sb, sp.panes[pi])
@@ -277,7 +277,7 @@ layout_serialize :: proc(app: ^App_State, sb: ^strings.Builder) {
 		strings.write_byte(sb, '}')
 	} else {
 		strings.write_string(sb, `{"home":`)
-		json_write_str(sb, group_path(app, app.new_chat_group))
+		json_write_str(sb, space_draft_path(app, app.new_chat_group))
 		strings.write_byte(sb, '}')
 	}
 	home_draft_write_json(app, sb) // home_drafts.odin: ,"drafts":[...] when any
@@ -598,7 +598,9 @@ layout_restore :: proc(app: ^App_State, root: json.Object) {
 				po, _ := pv.(json.Object)
 				if json_obj_str(po, "k", "") == "draft" {
 					p.draft[pi] = true
-					p.group[pi] = layout_group_by_path(app, json_obj_str(po, "project", ""))
+					path := json_obj_str(po, "project", "")
+					p.group[pi] = layout_group_by_path(app, path)
+					if k := space_folder_index(path); k >= 0 do p.group[pi] = space_chat_draft(k)
 				} else {
 					p.ids[pi] = resolve_pane(app, pv)
 				}
@@ -681,7 +683,8 @@ layout_restore :: proc(app: ^App_State, root: json.Object) {
 		}
 	} else if hv, has_home := ao["home"]; has_home {
 		hp, _ := hv.(json.String)
-		start_new_chat_home(app, layout_group_by_path(app, hp))
+		if k := space_folder_index(hp); k >= 0 do start_new_chat_home(app, space_chat_draft(k))
+		else do start_new_chat_home(app, layout_group_by_path(app, hp))
 		return
 	}
 	// Nothing recorded (or it is gone): keep what the daemon sync chose.

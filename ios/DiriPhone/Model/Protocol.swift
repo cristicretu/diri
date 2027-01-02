@@ -271,6 +271,7 @@ struct SessionRecord: Identifiable, Hashable, Sendable {
     var foregroundAgent: AgentKind?
     var cwd: String
     var projectID: String
+    var spaceID: String? = nil
     var worktreePath: String?
     var gitBranch: String?
     var title: String
@@ -375,7 +376,7 @@ struct SessionRecord: Identifiable, Hashable, Sendable {
 
 extension SessionRecord: Decodable {
     private enum CodingKeys: String, CodingKey {
-        case id, kind, foregroundAgent, cwd, projectID, worktreePath, gitBranch, title, status, needsInput, parent, parentID
+        case id, kind, foregroundAgent, cwd, projectID, spaceID, worktreePath, gitBranch, title, status, needsInput, parent, parentID
         case createdAt, updatedAt, lastSeenAt, pinned, archivedAt, host, hibernation, noteId
         case surface, model, preview, activity, turnStartedAt, changes, settled, error, approval, approvalCount, ask, permMode, snoozedUntil, steerOk, queueHeld, pr, sideChat
     }
@@ -389,6 +390,7 @@ extension SessionRecord: Decodable {
         foregroundAgent = try optional(.foregroundAgent)
         cwd = try row.decode(String.self, forKey: .cwd)
         projectID = try row.decode(String.self, forKey: .projectID)
+        spaceID = try optional(.spaceID)
         worktreePath = try optional(.worktreePath)
         gitBranch = try optional(.gitBranch)
         title = try row.decode(String.self, forKey: .title)

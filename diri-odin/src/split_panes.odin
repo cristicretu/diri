@@ -104,7 +104,7 @@ split_focus_draft :: proc(app: ^App_State, si, pi: int) {
 	if app.active_agent >= 0 && app.active_agent < app.agent_count do app.prev_active_agent = app.active_agent
 	sp.focused = pi
 	g := sp.draft_group[pi]
-	app.new_chat_group = (g >= 0 && g < app.group_count) ? g : -1
+	app.new_chat_group = (g >= 0 && g < app.group_count || g < -2) ? g : -1
 	_ = app_set_active(app, -1)
 	app.split_home_draft = sp.draft_serial[pi]
 	if prev_si != si {

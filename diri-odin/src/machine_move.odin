@@ -151,6 +151,7 @@ move_busy :: proc() -> bool {
 
 // The session's machine: 0 = this Mac, i+1 = hosts[i]; -1 = can't be moved.
 move_source_machine :: proc(app: ^App_State, a: ^Agent_Thread) -> int {
+	if a.space_id[0] != 0 do return -1
 	td := row_terminal(a)
 	if a.archived || (td != nil && td.wt_pending) do return -1
 	if row_kind(a) == .Chat {

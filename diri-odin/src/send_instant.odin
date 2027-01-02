@@ -431,12 +431,17 @@ send_instant_start :: proc(app: ^App_State, group: int, model_id, prompt, cwd: s
 	}
 	pending_newest_clear(app)
 	app.pending_split_anc_len = 0
-	id := send_instant_begin(&app.client, group, model_id, prompt, cwd, attachments, effort, defer_send, remote, tid_override)
+	tid := tid_override
+	if k := space_draft_index(app.new_chat_group); k >= 0 && group == -1 && cwd == space_chat_path(space_chat_id(k)) && len(remote.host) == 0 {
+		tid = fmt.tprintf("%s-s%s", send_instant_new_id(context.temp_allocator), space_chat_id(k))
+	}
+	id := send_instant_begin(&app.client, group, model_id, prompt, cwd, attachments, effort, defer_send, remote, tid)
 	sync_app_from_daemon(app)
 	app.daemon_sync_ver = app.client.roster_version
 	app.daemon_stream_ver = app.client.dirty_version
 	idx := find_agent_idx_by_id(app, id)
 	if idx < 0 do return id
+	space_chat_promote(app, idx)
 	anc := len(anc_id) > 0 ? find_agent_idx_by_id(app, anc_id) : -1
 	if split_draft_claim(app, idx) {
 	} else if !split_put(app, idx, anc, .Right) {

@@ -451,6 +451,7 @@ draw_launchpad_chip :: proc(
 
 Project_Target_Kind :: enum {
 	No_Project,
+	Space_Chat,
 	Existing_Group,
 	Discovered_Repo,
 	Choose_Folder,
