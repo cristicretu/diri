@@ -83,7 +83,6 @@ phone_app_apply :: proc(app: ^App_State, o: json.Object) {
 	case "seen":
 		if idx < 0 do return
 		status_mark_viewed(app, idx)
-		alert_quiet_seen_id(&g_alerts, agent_id(&app.agents[idx])) // alerts.odin
 		if a := &app.agents[idx]; row_kind(a) == .Terminal {
 			a.unread = .No
 			if ts := app_term_for_agent(app, idx); ts != nil {

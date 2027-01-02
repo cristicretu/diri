@@ -575,7 +575,7 @@ Diri notifies you when a session finishes, fails or needs your input, unless you
 
 Settings › Notifications has the sounds, and **Only when Diri is in the background** for fewer interruptions.
 
-Turn on **Quiet hours** there and choose a start and end time, such as 22:00 to 8:00. The hours follow your computer’s clock every day. Agents keep working and the sidebar and Dock badge still update. Diri skips sounds, notifications and automatic reading aloud. When quiet hours end, one silent notification counts the sessions that finished, failed, paused for a usage limit or still need you. Anything you already opened is left out.
+Turn on **Quiet hours** there and choose a start and end time, such as 22:00 to 8:00. The hours follow your computer’s clock every day. Agents keep working and the sidebar and Dock badge still update. Diri skips sounds, notifications and automatic reading aloud.
 
 ## Put sessions away
 
