@@ -193,8 +193,7 @@ space_account_next_reset :: proc(s: ^Accounts_Store, p: Agent_Provider, space: s
 space_account_offer :: proc(s: ^Accounts_Store, p: Agent_Provider, space: string, now: i64) -> ^Account {
 	r := accounts_for_space(s, p, space, now)
 	if !r.set do return accounts_next_free(s, p, s.active[p], now)
-	if r.until > 0 do return r.use
-	if b := spa_backup(s, space_account_find(s, p, space), now); b != nil && b.limited_until <= now do return b
+	if b := spa_backup(s, space_account_find(s, p, space), now); b != nil && !acct_out(account_room(b, now)) do return b
 	return accounts_next_free(s, p, r.own.id, now)
 }
 
@@ -391,7 +390,6 @@ space_id_of_project :: proc(dir, key: string) -> string {
 }
 
 space_id_of_group :: proc(s: ^Accounts_Store, d: ^Daemon, group_idx: int) -> string {
-	if len(s.space_assigns) == 0 do return "" // nothing to look up for anyone who doesn't use this
 	key := ""
 	if group_idx >= 0 && group_idx < len(d.state.groups) {
 		g := &d.state.groups[group_idx]
@@ -413,8 +411,9 @@ spa_root_group :: proc(st: ^Store_State, th: ^Store_Thread) -> int {
 	return root.group_idx
 }
 
-daemon_thread_space :: proc(d: ^Daemon, th: ^Store_Thread) -> string {
-	if th == nil || len(g_accounts.space_assigns) == 0 do return ""
+// Removing the last assignment still needs the project's space to resume just its chats.
+daemon_thread_space :: proc(d: ^Daemon, th: ^Store_Thread, even_if_unassigned := false) -> string {
+	if th == nil || (!even_if_unassigned && len(g_accounts.space_assigns) == 0) do return ""
 	return space_id_of_group(&g_accounts, d, spa_root_group(&d.state, th))
 }
 
@@ -522,6 +521,8 @@ Account_Room :: struct {
 	resets_at: i64, // that window's; 0 = not said
 	read_at:   i64,
 }
+
+acct_out :: proc(r: Account_Room) -> bool {return r.known && r.left_pct < 0.5}
 
 account_room :: proc(a: ^Account, now: i64) -> (r: Account_Room) {
 	if a == nil do return

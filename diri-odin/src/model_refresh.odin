@@ -146,7 +146,8 @@ models_follow_chat :: proc(app: ^App_State) {
 	h := th == nil ? ckm_host() : -1
 	now := time.to_unix_seconds(time.now())
 	for p in MODEL_CLI_PROVIDERS {
-		if len(accounts_view_active(p)) == 0 && g_model_whose[p].id_len == 0 do continue // no accounts set up
+		// A space or host can choose a login even when the CLI had no default to import.
+		if len(g_accounts_view.store.accounts) == 0 && g_model_whose[p].id_len == 0 do continue
 		c := th != nil ? chat_account_of(app, p, th) : chat_account_view(p, app.new_chat_group, h >= 0 ? g_remote.hosts[h].name : "")
 		models_follow(p, c.use != nil ? c.use.id : accounts_view_active(p), now) // a host's own login says nothing of its models
 	}

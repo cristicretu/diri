@@ -137,9 +137,6 @@ acct_live :: proc(app: ^App_State) -> (b: Account_Badge) {
 }
 
 @(private = "file")
-acct_out :: proc(r: Account_Room) -> bool {return r.known && r.left_pct < 0.5}
-
-@(private = "file")
 acct_low :: proc(r: Account_Room) -> bool {return r.known && !acct_out(r) && r.left_pct <= ACCT_LOW_PCT}
 
 @(private = "file")

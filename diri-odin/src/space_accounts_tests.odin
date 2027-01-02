@@ -639,3 +639,43 @@ test_space_account_of_a_space_that_is_gone :: proc(t: ^testing.T) {
 		testing.expect_value(t, s.active[.Claude], ok ? "claude-2" : "claude-default")
 	}
 }
+
+// A change to a space only wakes chats that can actually use the new account.
+@(test)
+test_space_account_resume_scope :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	saved, due := g_accounts, g_limit_next_due
+	g_accounts = spt_store("resume-scope")
+	defer {
+		spt_free(&g_accounts)
+		g_accounts = saved
+		g_limit_next_due = due
+	}
+	s := &g_accounts
+	_ = os.write_entire_file(fmt.tprintf("%s/spaces.json", s.dir), SPT_SPACES)
+	_ = accounts_space_set(s, "bbbbbbbb", .Claude, "claude-2", "")
+	_ = accounts_host_set(s, "box", .Claude, HOST_ACCOUNT_OWN)
+	d: Daemon
+	defer store_state_destroy(&d.state)
+	for path in ([2]string{"/p/home", "/p/work"}) do append(&d.state.groups, Store_Group{path = strings.clone(path)})
+	at := diri_now_unix() + 3600
+	for id, i in ([4]string{"home", "work", "helper", "fixed"}) {
+		append(&d.state.threads, Store_Thread{
+			id = strings.clone(id), model_id = strings.clone("claude-opus-5-5"),
+			group_idx = i % 2, limit = {resume_at = at},
+		})
+	}
+	ts := d.state.threads[:]
+	ts[2].parent_id = strings.clone("work")
+	ts[3].host = strings.clone("box")
+	limit_daemon_resume_space(&d, .Claude, "bbbbbbbb")
+	testing.expect_value(t, ts[3].limit.resume_at, at)
+	for &th in ts do th.limit = {resume_at = at}
+	// The last assignment goes away. Work and its helper now follow the app.
+	_ = accounts_space_set(s, "bbbbbbbb", .Claude, "", "")
+	limit_daemon_resume_space(&d, .Claude, "bbbbbbbb")
+	testing.expect(t, ts[1].limit.switching && ts[2].limit.switching, "both work chats should resume")
+	testing.expect_value(t, ts[0].limit.resume_at, at)
+	limit_daemon_resume_provider(&d, .Claude)
+	testing.expect_value(t, ts[3].limit.resume_at, at)
+}

@@ -796,7 +796,8 @@ lim_resume_where :: proc(d: ^Daemon, provider: Agent_Provider, space: string) {
 	for &th in d.state.threads {
 		if th.limit.resume_at <= 0 do continue
 		if p, ok := limit_thread_provider(&th); ok && p == provider {
-			at := daemon_thread_space(d, &th)
+			if len(th.host) > 0 && len(accounts_host_get(&g_accounts, th.host, provider)) > 0 do continue
+			at := daemon_thread_space(d, &th, even_if_unassigned = len(space) > 0)
 			if len(space) > 0 ? at != space : space_account_find(&g_accounts, provider, at) != nil do continue
 			th.limit.resume_at = now
 			th.limit.switching = true
@@ -907,7 +908,7 @@ limit_draw_banner :: proc(dl: ^Draw_List, app: ^App_State, live: ^Store_Thread, 
 	chat_notice_page(dl, x, y, w, LIMIT_BANNER_H, th)
 	text_w := w
 	if p, ok := limit_thread_provider(live); ok {
-		if acc := accounts_view_next_free(p, chat_space(app, live)); acc != nil {
+		if acc := accounts_view_next_free(p, chat_space(app, live), live.host); acc != nil {
 			label := fmt.tprintf(ltr(app.locale, .Switch_To), acc.name)
 			bw := min(chat_notice_btn_w(label), w * 0.5)
 			br := Rect{x + chat_notice_right(w) - bw, y + CHAT_NOTICE_EDGE, bw, CHAT_NOTICE_BTN_H}

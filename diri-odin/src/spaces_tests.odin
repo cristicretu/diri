@@ -1435,6 +1435,17 @@ test_space_account_frames :: proc(t: ^testing.T) {
 	sc_key(.Enter)
 	sc_key(.Escape)
 	testing.expect(t, spaces_edit_of() == 1, "Escape closes the list first")
+
+	// Picking the backup as primary swaps them, just as in the composer.
+	for choice in ([2]int{1, 2}) {
+		x, y = mid(spaces_edit_line_rect(0))
+		sc_click_at(x, y)
+		x, y = mid(spaces_edit_pick_rect(choice))
+		sc_click_at(x, y)
+		got, backup = use(1)
+		testing.expect_value(t, got, choice == 1 ? "claude-default" : "claude-4")
+		testing.expect_value(t, backup, choice == 1 ? "claude-4" : "claude-default")
+	}
 	sc_key(.Escape)
 	testing.expect_value(t, spaces_edit_of(), -1)
 
@@ -1574,6 +1585,13 @@ test_space_account_frames :: proc(t: ^testing.T) {
 	g_sc.h = 0
 	sc_settle(4)
 	if accounts_space_set(st, space_id_str(1), .Codex, "codex-2", BACKUP_ANY) {
+		// An account added before the CLI has a default login can be used in a space.
+		replace_str(&st.active[.Codex], "")
+		models_follow(.Codex, "", diri_now_unix())
+		models_follow_chat(&g_app)
+		a := models_account(.Codex)
+		testing.expect(t, a != nil && a.id == "codex-2", "use the space's models without an app-wide login")
+		replace_str(&st.active[.Codex], "codex-1")
 		accounts_find(st, "codex-2").limited_until = diri_now_unix() + 3600
 		sg = sc_geom()
 		x, y = mid(spaces_item_rects(&sg)[1])

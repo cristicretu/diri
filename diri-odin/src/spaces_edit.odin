@@ -160,7 +160,14 @@ se_pick_take :: proc(i: int) {
 		}
 		return
 	}
-	accounts_client_space_set(&g_app.client, space, agents[g_se.line], to, strings.clone(se_backup(), context.temp_allocator))
+	p := agents[g_se.line]
+	backup := se_backup()
+	if x := space_account_find(s, p, space); x != nil {
+		if picks[i].on do return
+		backup = space_account_lasting(x)
+		if accounts_same_login(picks[i].a, accounts_find(s, backup)) do backup = x.use
+	}
+	accounts_client_space_set(&g_app.client, space, p, to, strings.clone(backup, context.temp_allocator))
 }
 
 @(private = "file")

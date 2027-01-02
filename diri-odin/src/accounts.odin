@@ -702,15 +702,21 @@ accounts_hosts_for_account :: proc(s: ^Accounts_Store, id: string, allocator := 
 }
 
 // The next account of `p` after `after` (in list order, wrapping) that has a login and no limit.
-// `unasked`: nobody pressed a button for it, so a space's own account stays that space's.
+// Automatic rotation runs in the daemon and leaves each space its own login.
+// The app's switch button also knows about usage readings that arrived before a chat hit the limit.
 accounts_next_free :: proc(s: ^Accounts_Store, p: Agent_Provider, after: string, now: i64, unasked := false) -> ^Account {
 	n := len(s.accounts)
 	start := 0
-	for &a, i in s.accounts do if a.id == after do start = i + 1
+	current: ^Account
+	for &a, i in s.accounts do if a.id == after {
+		current, start = &a, i + 1
+		break
+	}
 	for k in 0 ..< n {
 		a := &s.accounts[(start + k) % n]
-		if a.provider != p || a.id == after || !a.has_login do continue
-		if a.limited_until > now || (unasked && space_account_taken(s, a.id)) do continue
+		if a.provider != p || !a.has_login || accounts_same_login(a, current) do continue
+		if a.limited_until > now do continue
+		if unasked ? space_account_taken(s, a.id) : acct_out(account_room(a, now)) do continue
 		return a
 	}
 	return nil
@@ -911,8 +917,9 @@ accounts_view_active :: proc(p: Agent_Provider) -> string {
 }
 
 // The account a paused session of `p` in space `k` could switch to now, if any.
-accounts_view_next_free :: proc(p: Agent_Provider, k: int) -> ^Account {
+accounts_view_next_free :: proc(p: Agent_Provider, k: int, host := "") -> ^Account {
 	s := &g_accounts_view.store
+	if len(host) > 0 && len(accounts_host_get(s, host, p)) > 0 do return nil
 	if accounts_count(s, p) < 2 do return nil
 	return space_account_offer(s, p, spaces_on() ? space_id_str(k) : "", diri_now_unix())
 }

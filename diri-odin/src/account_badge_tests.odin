@@ -676,6 +676,21 @@ test_account_badge_out_by_its_usage :: proc(t: ^testing.T) {
 		testing.expect_value(t, accounts_for_space(st, .Claude, "aaaaaaaa", x.backup_until - 1).use.id, "claude-2")
 		testing.expect_value(t, accounts_for_space(st, .Claude, "aaaaaaaa", x.backup_until).use.id, "claude-default")
 	}
+	// The paused chat offers the same available accounts as the badge.
+	_ = accounts_space_set(st, "aaaaaaaa", .Claude, "claude-default", "claude-3")
+	ab_left("claude-3", 0, now + 3600)
+	offered := accounts_view_next_free(.Claude, 0)
+	testing.expect(t, offered != nil && offered.id == "claude-2", "skip the exhausted backup")
+	ab_left("claude-2", 0, now + 3600)
+	testing.expect(t, accounts_view_next_free(.Claude, 0) == nil, "nothing left to offer")
+	ab_left("claude-2", 50, now + 3600)
+	ab_left("claude-3", 50, now + 3600)
+
+	for pin in ([2]string{HOST_ACCOUNT_OWN, "claude-3"}) {
+		_ = accounts_host_set(st, "box", .Claude, pin)
+		testing.expect(t, accounts_view_next_free(.Claude, 0, "box") == nil)
+		testing.expect(t, accounts_view_next_free(.Claude, 0, "other") != nil)
+	}
 	// Low isn't out: a switch for good, as ever.
 	accounts_find(st, "claude-default").limited_until = 0
 	_ = accounts_space_set(st, "aaaaaaaa", .Claude, "claude-default", "claude-3")

@@ -181,7 +181,7 @@ daemon_handle_prewarm :: proc(d: ^Daemon, obj: json.Object) {
 	th_ref := existing_th != nil ? existing_th : &tmp_th
 	perm := perm_mode_resolved(perm_mode_for_thread(&d.state, th_ref))
 	suggest := launch_spec.provider == .Gemini ? prompt_suggestion_enabled(d, th_ref, .Gemini) : false
-	space := existing_th != nil ? daemon_thread_space(d, existing_th) : space_id_of_group(&g_accounts, d, group_idx)
+	space := daemon_thread_space(d, th_ref)
 	acct := prewarm_account(launch_spec.provider, space)
 	now := diri_now_unix()
 
