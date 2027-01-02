@@ -19,6 +19,7 @@ import "core:encoding/json"
 import "core:fmt"
 import "core:mem"
 import "core:os"
+import "core:slice"
 import "core:strings"
 import "core:sync"
 import rp "../rproto"
@@ -158,19 +159,28 @@ remote_auth_claude_keychain_service :: proc(slot_dir: string, allocator := conte
 	return strings.concatenate({"Claude Code-credentials-", hex}, allocator)
 }
 
+// What to ask the Keychain for that login, in order. It can hold several items of one name, each under a
+// user's: Claude Code reads and writes $USER's, and a process without one leaves another beside it that
+// may have no login in it. Asked by name alone, the Keychain gives whichever it finds first.
+claude_keychain_asks :: proc(service, user: string, allocator := context.temp_allocator) -> [][]string {
+	asks := make([dynamic][]string, 0, 2, allocator)
+	if len(user) > 0 do append(&asks, slice.clone([]string{"/usr/bin/security", "find-generic-password", "-a", user, "-s", service, "-w"}, allocator))
+	append(&asks, slice.clone([]string{"/usr/bin/security", "find-generic-password", "-s", service, "-w"}, allocator))
+	return asks[:]
+}
+
 @(private = "file")
 read_claude_keychain :: proc(service: string, allocator := context.temp_allocator) -> ([]u8, bool) {
 	if g_remote_auth_keychain_override != nil {
 		return g_remote_auth_keychain_override(service, allocator)
 	}
 	when ODIN_OS == .Darwin && !ODIN_TEST {
-		st, stdout_b, _, perr := proc_exec(
-			os.Process_Desc{command = {"/usr/bin/security", "find-generic-password", "-s", service, "-w"}},
-			allocator,
-		)
-		if perr != nil || !st.exited || st.exit_code != 0 || len(stdout_b) == 0 do return nil, false
-		trimmed := strings.trim_space(string(stdout_b))
-		return transmute([]u8)trimmed, len(trimmed) > 0
+		for ask in claude_keychain_asks(service, os.get_env("USER", context.temp_allocator)) {
+			st, stdout_b, _, perr := proc_exec(os.Process_Desc{command = ask}, allocator)
+			if perr != nil || !st.exited || st.exit_code != 0 do continue
+			trimmed := strings.trim_space(string(stdout_b))
+			if len(trimmed) > 0 do return transmute([]u8)trimmed, true
+		}
 	}
 	return nil, false
 }
