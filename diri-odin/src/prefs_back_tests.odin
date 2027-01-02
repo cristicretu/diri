@@ -21,6 +21,12 @@ test_every_setting_can_be_put_back :: proc(t: ^testing.T) {
 		v, _ := json.parse(sb.buf[:], allocator = context.temp_allocator)
 		store_prefs_from_json(v.(json.Object), saved)
 	}
+	want.notify_quiet = {true, 0, 90}
+	save(&want, &saved)
+	testing.expect_value(t, saved.notify_quiet, want.notify_quiet)
+	want.notify_quiet = QUIET_DEFAULT
+	save(&want, &saved)
+	testing.expect_value(t, saved.notify_quiet, QUIET_DEFAULT)
 	n := 0
 	for f in reflect.struct_fields_zipped(Store_Prefs) {
 		b := reflect.struct_field_value(want, f)

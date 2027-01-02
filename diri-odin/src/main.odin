@@ -599,7 +599,7 @@ app_init :: proc() {
 	g_app.sounds_on = true
 	g_app.auto_resume_turns = true
 	g_app.prompt_suggestions = true
-	g_app.notify = Notify_Prefs{sounds = NOTIFY_DEFAULT_SOUNDS}
+	g_app.notify = Notify_Prefs{sounds = NOTIFY_DEFAULT_SOUNDS, quiet = QUIET_DEFAULT}
 	g_app.active_agent = -1
 	g_app.prev_active_agent = -1
 	thread_drafts_destroy(&g_app)
@@ -781,6 +781,7 @@ app_build_prefs_snapshot :: proc(app: ^App_State) -> Store_Prefs {
 		theme_auto            = g_themes.builtin_auto,
 		theme_id              = themes_selected_id(),
 		notify_bg_only        = app.notify.bg_only,
+		notify_quiet          = app.notify.quiet,
 		notify_sounds         = notify_sounds_encode(app.notify.sounds),
 		start_in_terminal     = app.start_in_terminal,
 		confirm_close         = app.sbc.confirm,
@@ -897,6 +898,7 @@ sync_app_from_daemon :: proc(app: ^App_State) {
 		app.alerts_on = st.prefs.alerts_on
 		app.sounds_on = st.prefs.sounds_on
 		app.notify.bg_only = st.prefs.notify_bg_only
+		app.notify.quiet = st.prefs.notify_quiet
 		app.notify.sounds = notify_sounds_decode(st.prefs.notify_sounds, st.prefs.sounds_on)
 		_ = voice_set_speak_mode(&app.voice, voice_speak_mode_from_id(st.prefs.speak_mode, st.prefs.auto_speak))
 		voice_set_voice_id(&app.voice, st.prefs.tts_voice)
@@ -4760,7 +4762,8 @@ app_frame :: proc "c" (
 	term_end_tick(&g_app) // term_end.odin: close, keep or restart tabs whose process ended
 	dup_resume_tick(&g_app) // dup_resume.odin: one row and one process per conversation
 	d1_row_tick(&g_app) // d1_row.odin: sessions that run in Diri 1.0
-	alerts_tick(&g_app)
+	quiet := notify_quiet_now(g_app.notify.quiet)
+	alerts_tick(&g_app, quiet, &g_alerts)
 	state_edge_track(&g_app) // state_edge.odin: which sessions just finished their turn
 	voice_fast_anim := false
 
@@ -4817,7 +4820,7 @@ app_frame :: proc "c" (
 					last_from_user = lm.from_user
 					last_text_len = len(lm.text)
 				}
-				if voice_poll_thread_completion(&g_app.voice, th.id, th.running, len(th.messages), last_from_user, last_text_len, ti) && !g_app.voice.tts_interrupted_by_user {
+				if voice_poll_thread_completion(&g_app.voice, th.id, th.running, len(th.messages), last_from_user, last_text_len, ti) && !quiet && !g_app.voice.tts_interrupted_by_user {
 					last_m := &th.messages[len(th.messages) - 1]
 					spoken := voice_prepare_reply_for_tts(&g_app.voice, last_m.text, context.temp_allocator)
 					if len(spoken) > 0 {
@@ -8979,7 +8982,7 @@ app_frame :: proc "c" (
 			case .Computer_Use:
 				anim |= cua_settings_draw(&g_app, &dl, set_g.pane_r, &th, mx, my, is_top, dt) // cua_settings.odin
 			case .Notifications:
-				anim |= notify_settings_draw(&g_app, &dl, set_g.pane_r, set_g.dlg_r, &th, mx, my, is_top, dt) // notify_settings.odin
+				anim |= notify_settings_draw(&g_app, &dl, set_g.pane_r, &th, mx, my, is_top, dt) // notify_settings.odin
 			case .Keyboard:
 				anim |= keys_settings_draw(&dl, &g_app, set_g.pane_r, &th, mx, my, is_top, dt) // keys_settings.odin
 			case .Help:

@@ -76,6 +76,10 @@ term_look :: proc(a: ^Agent_Thread, ts: ^Term_Session) -> Term_Look {
 app_term_pump :: proc "c" () -> bool {
 	context = runtime.default_context()
 	defer free_all(context.temp_allocator)
+	if g_alerts.quiet_pending {
+		if !notify_quiet_now(g_app.notify.quiet) do return true
+		alert_quiet_wake()
+	}
 	return term_pump(&g_app)
 }
 

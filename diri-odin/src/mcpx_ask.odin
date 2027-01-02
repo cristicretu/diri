@@ -1380,7 +1380,7 @@ mcpx_ask_notify_run :: proc(app: ^App_State, br: ^Notify_Bridge, n: ^Mcpx_Ask_No
 	front := a != nil && br.app_active() && br.window_shown()
 	st := mcpx_ask_notify_step(n, shown, front)
 	if st.remove.n > 0 do br.remove(mcpx_ask_notify_ident(string(st.remove.b[:st.remove.n])))
-	if !st.post do return
+	if !st.post || notify_quiet_now(app.notify.quiet) do return
 	br.attention()
 	if !app.alerts_on do return // Settings › Notifications is off: the bounce alone
 	title, body := mcpx_ask_notify_text(app.locale, mcpx_ask_agent_name(app, a.session), a)

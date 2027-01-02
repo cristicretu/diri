@@ -60,6 +60,37 @@ test_settings_pages_frames :: proc(t: ^testing.T) {
 		g_app.settings_scroll.offset = 0
 		settle(&f)
 		testing.expect(t, behavior_is_open(&g_app.beh, ID_SETTINGS_DIALOG))
+		if tab == .Notifications {
+			br := alert_bridge(&g_alerts)
+			auth := br.auth
+			defer br.auth = auth
+			br.auth = proc() -> Notify_Auth {return .Authorized}
+			v := &g_notify_settings
+			testing.expect(t, notify_settings_click(&g_app, v.quiet_r.x + 5, v.quiet_r.y + 5))
+			settle(&f)
+			testing.expect(t, g_app.notify.quiet.enabled)
+			if has_png do _ = diri_os_headless_render_png(fmt.ctprintf("%s/quiet-hours.png", png), f.qc, f.w, f.h, &f.bg[0])
+			for r, i in v.time_r {
+				testing.expect(t, notify_settings_click(&g_app, r.x + 5, r.y + 5))
+				settle(&f)
+				if has_png && i == 1 do _ = diri_os_headless_render_png(fmt.ctprintf("%s/quiet-hours-end.png", png), f.qc, f.w, f.h, &f.bg[0])
+				if i == 0 {
+					testing.expect(t, notify_settings_key(&g_app, .Down))
+					testing.expect(t, notify_settings_key(&g_app, .Enter))
+				} else {
+					next := ff_list_row(&v.time_list, v.time_menu_r, v.time_list.cur + 1)
+					testing.expect(t, notify_settings_click(&g_app, next.x + 5, next.y + 5))
+				}
+			}
+			testing.expect_value(t, g_app.notify.quiet, Quiet_Hours{true, 22 * 60 + 15, 8 * 60 + 15})
+			f.w, f.h = 640, 420
+			settle(&f)
+			testing.expect(t, v.time_r[0].y > v.quiet_r.y + v.quiet_r.h, "times fit under the label in a narrow window")
+			if has_png do _ = diri_os_headless_render_png(fmt.ctprintf("%s/quiet-hours-small.png", png), f.qc, f.w, f.h, &f.bg[0])
+			f.w, f.h = 1100, 760
+			g_app.notify.quiet = QUIET_DEFAULT
+			settle(&f)
+		}
 		if !has_png do continue
 		bg := f.bg
 		bg[3] = 1

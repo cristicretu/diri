@@ -171,6 +171,7 @@ Store_Prefs :: struct {
 	theme_auto:            bool,   // built-in themes follow the macOS appearance (themes.odin)
 	theme_id:              string, // selected custom theme id; empty = built-in preset
 	notify_bg_only:        bool,   // alerts only while Diri is in the background (alerts.odin)
+	notify_quiet:          Quiet_Hours,
 	notify_sounds:         string, // "Glass,Basso,Ping": finished, failed, needs input; "" name = none
 	working_mark:          Mark_Pattern, // how working marks move (mark_patterns.odin)
 	term_font_pt:          f32,            // terminal text size (term_font.odin); 0 = the default
@@ -551,6 +552,7 @@ store_prefs_default :: proc() -> Store_Prefs {
 		sidebar_width        = 244.0,
 		alerts_on            = true,
 		sounds_on            = true,
+		notify_quiet         = QUIET_DEFAULT,
 		auto_resume_turns    = true,
 		prompt_suggestions   = true,
 		default_model        = strings.clone(model_default_id()),
@@ -834,6 +836,7 @@ json_write_prefs :: proc(sb: ^strings.Builder, p: ^Store_Prefs) {
 		json_write_str(sb, p.theme_id)
 	}
 	if p.notify_bg_only do strings.write_string(sb, ",\"notify_bg_only\":true")
+	fmt.sbprintf(sb, `,"notify_quiet":%t,"notify_quiet_start":%d,"notify_quiet_end":%d`, p.notify_quiet.enabled, p.notify_quiet.start, p.notify_quiet.end)
 	if len(p.notify_sounds) > 0 {
 		strings.write_string(sb, ",\"notify_sounds\":")
 		json_write_str(sb, p.notify_sounds)
@@ -1366,6 +1369,10 @@ store_prefs_from_json :: proc(obj: json.Object, p: ^Store_Prefs) {
 		p.theme_id = strings.clone(tid)
 	}
 	p.notify_bg_only = json_obj_bool(obj, "notify_bg_only", false)
+	q := &p.notify_quiet
+	q.enabled = json_obj_bool(obj, "notify_quiet", q.enabled)
+	q.start = clamp(json_obj_int(obj, "notify_quiet_start", q.start), 0, 1439)
+	q.end = clamp(json_obj_int(obj, "notify_quiet_end", q.end), 0, 1439)
 	ns := json_obj_str(obj, "notify_sounds", "")
 	if ns != p.notify_sounds {
 		delete(p.notify_sounds)
@@ -2139,6 +2146,13 @@ sjp_parse_prefs :: proc(p: ^Store_Json_Parser, pr: ^Store_Prefs) -> bool {
 				pr.theme_id = strings.clone(tid)
 			}
 		case "notify_bg_only":       pr.notify_bg_only, vok = sjp_val_bool(p, false)
+		case "notify_quiet":         pr.notify_quiet.enabled, vok = sjp_val_bool(p, false)
+		case "notify_quiet_start":
+			pr.notify_quiet.start, vok = sjp_val_int(p, QUIET_DEFAULT.start)
+			pr.notify_quiet.start = clamp(pr.notify_quiet.start, 0, 1439)
+		case "notify_quiet_end":
+			pr.notify_quiet.end, vok = sjp_val_int(p, QUIET_DEFAULT.end)
+			pr.notify_quiet.end = clamp(pr.notify_quiet.end, 0, 1439)
 		case "notify_sounds":
 			s, is_s, sok := sjp_val_str_tmp(p)
 			vok = sok
@@ -3765,6 +3779,7 @@ test_state_store_streaming_parity_and_edges :: proc(t: ^testing.T) {
 	s.prefs.auto_resume_turns = false
 	s.prefs.keep_awake = true
 	s.prefs.notify_bg_only = true
+	s.prefs.notify_quiet = {true, 23 * 60 + 15, 0}
 	delete(s.prefs.default_model)
 	s.prefs.default_model = strings.clone("claude-opus-5-5")
 	s.prefs.last_active_thread_id = strings.clone("t-rich")
@@ -3962,6 +3977,7 @@ test_state_store_streaming_parity_and_edges :: proc(t: ^testing.T) {
 	store_state_write_json(&sb_ref, &ref_state, include_running = true)
 	store_state_write_json(&sb_fast, &fast_state, include_running = true)
 	testing.expect_value(t, strings.to_string(sb_fast), strings.to_string(sb_ref))
+	testing.expect_value(t, fast_state.prefs.notify_quiet, s.prefs.notify_quiet)
 	testing.expect_value(t, fast_state.threads[0].wire, ref_state.threads[0].wire)
 	testing.expect_value(t, fast_state.groups[0].path, ref_state.groups[0].path)
 
@@ -3974,6 +3990,7 @@ test_state_store_streaming_parity_and_edges :: proc(t: ^testing.T) {
 	defer { store_state_destroy(&r2); store_state_destroy(&f2) }
 	testing.expect(t, store_state_parse_whole(ref2_val.(json.Object), &r2))
 	testing.expect(t, store_state_parse_json(transmute([]u8)tricky, &f2))
+	testing.expect_value(t, f2.prefs.notify_quiet, QUIET_DEFAULT)
 	testing.expect_value(t, f2.threads[0].title, "rocket \U0001F680 A")
 	testing.expect_value(t, f2.threads[0].group_idx, -1)
 	testing.expect_value(t, len(f2.threads[0].messages[0].step_meta), 2)

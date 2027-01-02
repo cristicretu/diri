@@ -3,6 +3,7 @@ package diri
 import "core:strings"
 import "core:testing"
 import "core:time"
+import "../sysport/posix"
 
 // Agent alerts (Settings > Notifications):
 // a run that finishes, fails or starts waiting on the user posts a system notification
@@ -43,6 +44,7 @@ Alert_Slot :: struct {
 	running:   bool,
 	answering: bool,
 	attention: bool,
+	quiet:     Alert_Kind, // latest alert held for the end of quiet hours
 	unread:    bool, // notified while unseen; viewing the session withdraws the notification
 	run_from:  f64, // when it last started working (tracker clock, seconds)
 	done_at:   f64, // when it last finished, alerted or not
@@ -92,7 +94,36 @@ notify_sound_voice_by_name :: proc(name: string) -> (Notify_Voice, bool) {
 	return .Diri_Glass, false
 }
 
+Quiet_Hours :: struct {
+	enabled: bool,
+	start, end: int, // local minutes since midnight
+}
+
+QUIET_DEFAULT :: Quiet_Hours{start = 22 * 60, end = 8 * 60}
+
+notify_quiet_at :: proc(q: Quiet_Hours, minute: int) -> bool {
+	if !q.enabled do return false
+	if q.start > q.end do return minute >= q.start || minute < q.end
+	return minute >= q.start && minute < q.end
+}
+
+notify_quiet_now :: proc(q: Quiet_Hours) -> bool {
+	if !q.enabled do return false
+	when ODIN_OS != .Windows {
+		// localtime_r can keep the old zone after the computer changes zones.
+		@(static) checked: i64
+		if now := diri_now_unix(); now != checked {
+			posix.tzset()
+			checked = now
+		}
+	}
+	lt: [7]i32
+	diri_local_time(raw_data(lt[:]))
+	return notify_quiet_at(q, int(lt[3] * 60 + lt[4]))
+}
+
 Notify_Prefs :: struct {
+	quiet:   Quiet_Hours,
 	bg_only: bool,
 	sounds:  [NOTIFY_EVENT_COUNT]u8, // per event, Finished / Failed / Needs_Input
 }
@@ -154,6 +185,7 @@ notify_sounds_decode :: proc(enc: string, legacy_sounds_on: bool) -> (out: [NOTI
 // ── Decision ─────────────────────────────────────────────────────────────────────────────────
 
 Notify_View :: struct {
+	quiet:      bool,
 	master:     bool, // Settings > Notifications switch
 	bg_only:    bool, // "Only when Diri is in the background"
 	app_active: bool,
@@ -163,6 +195,7 @@ Notify_View :: struct {
 }
 
 Notify_Decision :: struct {
+	summarize:    bool, // otherwise eligible, but quiet hours are in effect
 	post:         bool, // post (or queue until permission is answered) a system notification
 	request_auth: bool, // first alert with permission undecided: ask macOS now
 	sound:        bool, // play this event's sound (still subject to the burst gate)
@@ -172,6 +205,7 @@ notify_decide :: proc(v: Notify_View, kind: Alert_Kind) -> Notify_Decision {
 	if kind == .None || !v.master do return {}
 	if v.app_active && v.window_key && v.visible do return {} // looking at it
 	if v.bg_only && v.app_active do return {}
+	if v.quiet do return {summarize = true}
 	d := Notify_Decision{sound = true}
 	switch v.auth {
 	case .Authorized, .Provisional, .Ephemeral:
@@ -363,6 +397,7 @@ Alert_Tracker :: struct {
 	badge:        i32, // last value sent to the dock
 	os_ready:     bool,
 	any_unread:   bool,
+	quiet_pending: bool,
 	bursts:       [NOTIFY_EVENT_COUNT]Notify_Burst,
 	gate:         Notify_Sound_Gate,
 	walk_step:    int, // harmonic walk across consecutive Finished chimes
@@ -451,6 +486,7 @@ alert_tracker_step :: proc(tr: ^Alert_Tracker, ids: []string, obs: []Alert_Obs, 
 			s.done_at = now
 			if again do fires[i] = .None
 		}
+		if obs[i].silent || fires[i] != .None || (s.quiet == .Needs_Input && !obs[i].attention) do s.quiet = .None
 		s.running = obs[i].running
 		s.answering = obs[i].answering
 		s.attention = obs[i].attention
@@ -494,24 +530,24 @@ alert_summary_title :: proc(loc: Locale, kind: Alert_Kind, n: int) -> string {
 	#partial switch kind {
 	case .Finished:
 		switch loc {
-		case .EN: return fmt_t("%d sessions finished", n)
-		case .ES: return fmt_t("%d sesiones terminadas", n)
+		case .EN: return n == 1 ? "1 session finished" : fmt_t("%d sessions finished", n)
+		case .ES: return n == 1 ? "1 sesión terminada" : fmt_t("%d sesiones terminadas", n)
 		case .ZH: return fmt_t("%d 个会话已完成", n)
 		case .JA: return fmt_t("%d 件のセッションが完了", n)
 		case .KO: return fmt_t("세션 %d개 완료됨", n)
 		}
 	case .Failed:
 		switch loc {
-		case .EN: return fmt_t("%d sessions failed", n)
-		case .ES: return fmt_t("%d sesiones fallaron", n)
+		case .EN: return n == 1 ? "1 session failed" : fmt_t("%d sessions failed", n)
+		case .ES: return n == 1 ? "1 sesión falló" : fmt_t("%d sesiones fallaron", n)
 		case .ZH: return fmt_t("%d 个会话失败", n)
 		case .JA: return fmt_t("%d 件のセッションが失敗", n)
 		case .KO: return fmt_t("세션 %d개 실패함", n)
 		}
 	case .Needs_Input:
 		switch loc {
-		case .EN: return fmt_t("%d sessions need you", n)
-		case .ES: return fmt_t("%d sesiones te necesitan", n)
+		case .EN: return n == 1 ? "1 session needs you" : fmt_t("%d sessions need you", n)
+		case .ES: return n == 1 ? "1 sesión te necesita" : fmt_t("%d sesiones te necesitan", n)
 		case .ZH: return fmt_t("%d 个会话需要你", n)
 		case .JA: return fmt_t("%d 件のセッションが応答待ち", n)
 		case .KO: return fmt_t("세션 %d개가 응답을 기다리는 중", n)
@@ -579,9 +615,40 @@ alert_deliver :: proc(tr: ^Alert_Tracker, br: ^Notify_Bridge, loc: Locale, kind:
 	br.post(alert_summary_ident(kind), notify_burst_id(b, 0), alert_summary_title(loc, kind, b.count), alert_summary_body(b))
 }
 
+// The terminal timer also runs behind other windows. Recheck the local clock at
+// the next minute boundary, even if no agent changes state before morning.
+alert_quiet_wake :: proc() {
+	ms := time.to_unix_nanoseconds(time.now()) / 1_000_000
+	diri_os_request_term_pump_after(f64(60_001 - ms % 60_000))
+}
+
+alert_quiet_summary :: proc(tr: ^Alert_Tracker, br: ^Notify_Bridge, app: ^App_State) {
+	tr.quiet_pending = false
+	counts: [Alert_Kind]int
+	id := ""
+	for &s in tr.slots[:tr.count] {
+		kind := s.quiet
+		s.quiet = .None
+		if kind == .None do continue
+		counts[kind] += 1
+		if id == "" || kind == .Needs_Input do id = alert_slot_id(&s)
+	}
+	if id == "" do return
+	d := notify_decide({master = app.alerts_on, bg_only = app.notify.bg_only, app_active = br.app_active(), auth = br.auth()}, .Finished)
+	if !d.post do return
+	if d.request_auth do br.request_auth()
+	parts: [NOTIFY_EVENT_COUNT]string
+	n := 0
+	for kind in ([?]Alert_Kind{.Needs_Input, .Failed, .Finished}) {
+		if counts[kind] == 0 do continue
+		parts[n] = alert_summary_title(app.locale, kind, counts[kind])
+		n += 1
+	}
+	br.post("diri-quiet", id, notify_str(app.locale, .Quiet_Hours), strings.join(parts[:n], ", ", context.temp_allocator))
+}
+
 // Once per frame, after the daemon sync and terminal poll.
-alerts_tick :: proc(app: ^App_State) {
-	tr := &g_alerts
+alerts_tick :: proc(app: ^App_State, quiet: bool, tr: ^Alert_Tracker) {
 	br := alert_bridge(tr)
 	if !tr.os_ready && app.prefs_synced_once {
 		tr.os_ready = true
@@ -608,6 +675,8 @@ alerts_tick :: proc(app: ^App_State) {
 	now := time.duration_seconds(time.tick_since(tr.clock0))
 	any_fire := alert_tracker_step(tr, ids[:n], obs[:n], fires[:n], now)
 
+	if tr.quiet_pending && !quiet do alert_quiet_summary(tr, br, app)
+
 	if any_fire {
 		app_active := br.app_active()
 		window_key := br.window_key()
@@ -624,6 +693,7 @@ alerts_tick :: proc(app: ^App_State) {
 			if kind == .Finished && alert_run_failed(app, i) do kind = .Failed
 			if kind == .Finished && sched_agent_is_run(app, i) do continue // schedules_ui.odin: a finished run waits in the sidebar
 			d := notify_decide(Notify_View{
+				quiet      = quiet,
 				master     = app.alerts_on,
 				bg_only    = app.notify.bg_only,
 				app_active = app_active,
@@ -631,6 +701,11 @@ alerts_tick :: proc(app: ^App_State) {
 				visible    = is_agent_visible(app, i),
 				auth       = auth,
 			}, kind)
+			if d.summarize {
+				tr.slots[i].quiet = kind
+				tr.quiet_pending = true
+				continue
+			}
 			if d.post do tr.slots[i].unread = true
 			alert_deliver(tr, br, app.locale, kind, d, now, ids[i], agent_title(a, app.locale))
 			if d.sound {
@@ -650,7 +725,8 @@ alerts_tick :: proc(app: ^App_State) {
 		}
 	}
 
-	limit_alerts_tick(app, br) // usage_limit.odin: paused / resumed for a usage limit
+	if tr.quiet_pending do alert_quiet_wake()
+	limit_alerts_tick(app, br, quiet) // usage_limit.odin: paused / resumed for a usage limit
 	mcpx_ask_notify_tick(app, br) // mcpx_ask.odin: an agent's MCP change waiting while Diri is behind
 
 	// Viewing a notified session (in the foreground) withdraws its notification.
@@ -902,9 +978,13 @@ test_notify_decision_table :: proc(t: ^testing.T) {
 	denied.auth = .Denied
 	unknown := auth
 	unknown.auth = .Unknown
+	quiet := undecided
+	quiet.quiet = true
 	unavailable := auth
 	unavailable.auth = .Unavailable
 	rows := []Row{
+		{quiet, .Failed, {summarize = true}, "quiet hours: no banner, sound or permission prompt"},
+		{with(quiet, true, true, true), .Finished, {}, "nothing to summarize while looking at it"},
 		{with(auth, true, true, true), .Finished, {}, "looking at it: nothing"},
 		{with(auth, true, true, true), .Needs_Input, {}, "looking at it, even when it asks"},
 		{with(auth, true, false, true), .Finished, {post = true, sound = true}, "visible but another window is key"},
@@ -925,6 +1005,64 @@ test_notify_decision_table :: proc(t: ^testing.T) {
 		got := notify_decide(r.v, r.kind)
 		testing.expectf(t, got == r.want, "%s: got %v want %v", r.why, got, r.want)
 	}
+}
+
+@(test)
+test_notify_quiet_hours :: proc(t: ^testing.T) {
+	q := QUIET_DEFAULT
+	testing.expect(t, !notify_quiet_at(q, 0))
+	q.enabled = true
+	testing.expect(t, !notify_quiet_at(q, q.start - 1) && notify_quiet_at(q, q.start))
+	testing.expect(t, notify_quiet_at(q, 0) && notify_quiet_at(q, q.end - 1) && !notify_quiet_at(q, q.end))
+	q.start, q.end = 720, 765
+	testing.expect(t, !notify_quiet_at(q, 719) && notify_quiet_at(q, 720) && !notify_quiet_at(q, 765))
+	q.end = q.start
+	testing.expect(t, !notify_quiet_at(q, 720))
+}
+
+@(test)
+test_alert_quiet_summary :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	fake := Fake_Notify{auth = .Not_Determined}
+	defer fake_notify_destroy(&fake)
+	g_fake_notify = &fake
+	defer g_fake_notify = nil
+	tr := new(Alert_Tracker)
+	defer free(tr)
+	tr.bridge, tr.has_bridge, tr.clock0 = fake_notify_bridge(), true, time.tick_now()
+	app := new(App_State)
+	defer free(app)
+	app.alerts_on = true
+	app.notify.sounds = NOTIFY_DEFAULT_SOUNDS
+	app.agent_count = 4
+	for id, i in ([]string{"done", "ask", "answered", "next"}) {
+		a := &app.agents[i]
+		a.data = Chat_Data{}
+		a.id_len = copy(a.id_buf[:], id)
+		a.turn = .Working
+	}
+	alerts_tick(app, true, tr)
+	app.agents[0].turn = .Idle
+	app.agents[1].needs_attention = true
+	app.agents[2].needs_attention = true
+	alerts_tick(app, true, tr)
+	testing.expect_value(t, fake.badge, i32(2))
+	app.agents[2].needs_attention = false
+	alerts_tick(app, true, tr)
+	testing.expect_value(t, fake.badge, i32(1))
+	testing.expect(t, fake.asks == 0 && len(fake.posts) == 0 && len(fake.plays) == 0)
+
+	// No new event is needed to deliver the summary, and the next tick stays quiet.
+	fake.auth = .Authorized
+	alerts_tick(app, false, tr)
+	alerts_tick(app, false, tr)
+	if !testing.expect_value(t, len(fake.posts), 1) do return
+	testing.expect_value(t, fake.posts[0], "diri-quiet|ask|Quiet hours|1 session needs you, 1 session finished")
+	testing.expect_value(t, len(fake.plays), 0)
+	app.agents[3].turn = .Idle
+	alerts_tick(app, false, tr)
+	testing.expect_value(t, len(fake.posts), 2)
+	testing.expect_value(t, len(fake.plays), 1)
 }
 
 @(test)
