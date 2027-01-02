@@ -670,8 +670,8 @@ static uint32_t font_cache_key_for_font(CTFontRef font) {
 }
 
 // What the glyph table knows a font by. A cached font goes by its size and style: it may leave the
-// cache and come back at another address, or leave its address to another font. Others go by address
-// and are pinned (fallback_font_pin).
+// cache and come back at another address, or leave its address to another font. Others go by the
+// address of the first one equal to them, which is pinned (fallback_font_pin, fallback_font_pinned).
 #define FONT_IDENT_CACHED 0x20000000u
 static uint32_t font_ident(CTFontRef font) {
     uint32_t key = font_cache_key_for_font(font);
@@ -785,6 +785,18 @@ static inline void fallback_font_pin(CTFontRef font) {
         CFRetain(font);
         g_fallback_pins[g_fallback_pin_n++] = font;
     }
+}
+
+// The pinned font this one equals, or itself; the caller's to release. CoreText makes a new object
+// for a fallback font with every line it shapes, and by its own address each would have all its
+// glyphs drawn again (#1863).
+static CTFontRef fallback_font_pinned(CTFontRef font) {
+    if (font_cache_key_for_font(font) == 0) {
+        for (uint32_t i = 0; i < g_fallback_pin_n; i++) {
+            if (CFEqual(g_fallback_pins[i], font)) return CFRetain(g_fallback_pins[i]);
+        }
+    }
+    return CFRetain(font);
 }
 
 static void fallback_fonts_release(void) {
@@ -1816,8 +1828,8 @@ static const MonoAsciiCache *get_mono_ascii_cache(float size_pt, int32_t style) 
 }
 
 #define SHAPE_CACHE_CAP 1024
-#define SHAPE_CACHE_MAX_BYTES 128
 #define SHAPE_CACHE_MAX_GLYPHS 128
+#define SHAPE_CACHE_MAX_BYTES (SHAPE_CACHE_MAX_GLYPHS * 3) // as many letters in Chinese, Japanese or Korean
 #define SHAPE_GLYPH_POOL_CAP 32768 // 1 MB linear pool, demand-paged (vs 4.35 MB scattered inline arrays)
 
 typedef struct {
@@ -1837,6 +1849,15 @@ typedef struct {
 
 static ShapeCacheEntry g_shape_cache[SHAPE_CACHE_CAP];
 static DiriShapedGlyph g_shape_glyph_pool[SHAPE_GLYPH_POOL_CAP];
+
+// Short enough to keep: by letters, so a line of Chinese is kept like a line of English.
+static bool shape_cache_fits(const char *utf8, int32_t len) {
+    if (len <= SHAPE_CACHE_MAX_GLYPHS) return true;
+    if (len > SHAPE_CACHE_MAX_BYTES) return false;
+    int32_t letters = 0;
+    for (int32_t i = 0; i < len; i++) letters += ((uint8_t)utf8[i] & 0xC0) != 0x80;
+    return letters <= SHAPE_CACHE_MAX_GLYPHS;
+}
 
 static void shape_cache_evict_color_glyphs(void) {
     uint32_t cur_pool_gen = atomic_load_explicit(&g_shape_pool_gen, memory_order_acquire);
@@ -2235,7 +2256,7 @@ int32_t diri_os_shape_text(
     }
 
     // Shaped-line cache for UI/Chat CoreText runs -> 0 CTLine allocations on steady/scroll/hover frames!
-    bool can_cache = (utf8_len <= SHAPE_CACHE_MAX_BYTES) && (g_atlas_tex != nil || !out_glyphs);
+    bool can_cache = shape_cache_fits(utf8, utf8_len) && (g_atlas_tex != nil || !out_glyphs);
     bool use_word_cache = (font_style != 10); // terminal font can change at runtime; never poison disk width cache
     uint32_t sz_q = (uint32_t)(size_pt * 8.0f + 0.5f);
     uint64_t sh = 0;
@@ -2333,7 +2354,7 @@ int32_t diri_os_shape_text(
             CFIndex g_count = CTRunGetGlyphCount(run);
             if (g_count <= 0) continue;
             CTFontRef run_font = (CTFontRef)CFDictionaryGetValue(CTRunGetAttributes(run), kCTFontAttributeName);
-            if (!run_font) run_font = base_font;
+            run_font = fallback_font_pinned(run_font ? run_font : base_font);
 
             CGGlyph stack_glyphs[128];
             CGPoint stack_pos[128];
@@ -2357,6 +2378,7 @@ int32_t diri_os_shape_text(
                 free(g_ptr);
                 free(p_ptr);
             }
+            CFRelease(run_font);
         }
     }
     CFRelease(line);
@@ -2369,10 +2391,20 @@ int32_t diri_os_shape_text(
     return count;
 }
 
+// Whether a line's glyphs are kept where they were last drawn (tests).
+bool diri_os_line_kept(const char *utf8, int32_t len, float size_pt, int32_t style) {
+    uint64_t h = shape_hash_key(utf8, len, (uint32_t)(size_pt * 8.0f + 0.5f), style);
+    for (int i = 0; i < SHAPE_CACHE_CAP; i++) {
+        const ShapeCacheEntry *e = &g_shape_cache[i];
+        if (e->hash == h && e->utf8_len == len && e->has_glyphs && e->atlas_gen == g_atlas_gen) return true;
+    }
+    return false;
+}
+
 // Measures one word into the width cache from a background thread (width_warm.odin). UI styles only.
 // With glyphs, its glyphs too. Returns false when it was there already.
 bool diri_os_width_warm(const char *utf8, int32_t len, float size_pt, int32_t style, bool glyphs) {
-    if (!utf8 || len <= 0 || len > SHAPE_CACHE_MAX_BYTES || style < 0 || style > 9 || style == 3 || style == 6 || style == 7) return false;
+    if (!utf8 || len <= 0 || !shape_cache_fits(utf8, len) || style < 0 || style > 9 || style == 3 || style == 6 || style == 7) return false;
     static _Thread_local struct { float size; int32_t style; CTFontRef font; CFDictionaryRef attrs; } fonts[8];
     static _Thread_local int next = 0;
     static _Thread_local uint32_t tl_ui_gen = 0;
@@ -3439,6 +3471,7 @@ void diri_os_lens_prepare(void) { diri_lens_prepare(g_device); }
 - (void)pushEvent:(DiriEvent)ev;
 - (void)commitComposition;
 - (bool)runFrame:(BOOL)again w:(float)w h:(float)h quads:(DiriQuad *)quads count:(int32_t *)count bg:(float *)bg dark:(bool *)dark;
+- (bool)drawFrame:(BOOL)again w:(float)w h:(float)h quads:(DiriQuad *)quads count:(int32_t *)count bg:(float *)bg dark:(bool *)dark;
 - (void)requestInputFrame;
 - (void)requestFrame;
 @end
@@ -3589,7 +3622,7 @@ void diri_os_lens_prepare(void) { diri_lens_prepare(g_device); }
 }
 
 // app_frame over what arrived since the last one. `again`: the same frame once more, after it changed
-// its own zoom; no time has passed for it and it has no events.
+// its own zoom or filled the glyph atlas; no time has passed for it and it has no events.
 // Events that arrive while it runs (a file panel's modal loop, opened from a click) wait in the
 // queue: renderNow: and tickOffScreen ask for the frame that takes them.
 - (bool)runFrame:(BOOL)again w:(float)w h:(float)h quads:(DiriQuad *)quads count:(int32_t *)count bg:(float *)bg dark:(bool *)dark {
@@ -3607,6 +3640,16 @@ void diri_os_lens_prepare(void) { diri_lens_prepare(g_device); }
     g_frame_s = 0;
     g_frame_depth--;
     return want_anim;
+}
+
+// runFrame:, and again when the glyph atlas filled up and started over while it ran: what it drew
+// before that points at wiped glyphs. Once, in case one screen alone overfills it.
+- (bool)drawFrame:(BOOL)again w:(float)w h:(float)h quads:(DiriQuad *)quads count:(int32_t *)count bg:(float *)bg dark:(bool *)dark {
+    uint32_t atlas_gen = g_atlas_gen;
+    bool want_anim = [self runFrame:again w:w h:h quads:quads count:count bg:bg dark:dark];
+    if (g_atlas_gen == atlas_gen) return want_anim;
+    *count = 0;
+    return [self runFrame:YES w:w h:h quads:quads count:count bg:bg dark:dark];
 }
 
 // Something arrived while a frame ran, after the link's last look at it.
@@ -4396,8 +4439,7 @@ static void wb_start(void);
     bool dark = false;
 
     double t_app0 = now_ms();
-    uint32_t atlas_gen = g_atlas_gen;
-    bool want_anim = [self runFrame:NO w:logical_w h:logical_h quads:quads count:&quad_count bg:bg dark:&dark];
+    bool want_anim = [self drawFrame:NO w:logical_w h:logical_h quads:quads count:&quad_count bg:bg dark:&dark];
     if (fabsf(g_target_ui_zoom - g_ui_zoom) > 0.001f) {
         // The frame changed the zoom (⌘+): what it drew is at the old scale. Draw it again at the new
         // one instead of showing it for a refresh.
@@ -4405,11 +4447,10 @@ static void wb_start(void);
         position_traffic_lights(self.window);
         sc = base_sc * g_ui_zoom;
         set_backing_scale(sc);
-        atlas_gen = g_atlas_gen;
         logical_w = (float)sz.width / g_ui_zoom;
         logical_h = (float)sz.height / g_ui_zoom;
         quad_count = 0;
-        want_anim = [self runFrame:YES w:logical_w h:logical_h quads:quads count:&quad_count bg:bg dark:&dark];
+        want_anim = [self drawFrame:YES w:logical_w h:logical_h quads:quads count:&quad_count bg:bg dark:&dark];
     }
     if (_marked_text.length > 0 && memcmp(_last_ime_rect, g_ime_rect, sizeof(_last_ime_rect)) != 0) {
         memcpy(_last_ime_rect, g_ime_rect, sizeof(_last_ime_rect));
@@ -4418,11 +4459,6 @@ static void wb_start(void);
         memcpy(_last_ime_rect, g_ime_rect, sizeof(_last_ime_rect));
     }
     double t_app1 = now_ms();
-    // The glyph atlas filled up and started over mid-frame: what was drawn before that points at
-    // wiped glyphs. Draw once more; not again, in case one screen alone overfills it.
-    static bool s_atlas_redraw = false;
-    s_atlas_redraw = g_atlas_gen != atlas_gen && !s_atlas_redraw;
-    if (s_atlas_redraw) dispatch_async(dispatch_get_main_queue(), ^{ [self requestFrame]; });
     double t_drawable_wait = 0.0;
 
     if (dark != g_dark_chrome) {
@@ -4575,7 +4611,7 @@ int32_t diri_os_test_view_frame(bool (*fn)(const DiriEvent *, int32_t, float)) {
     bool dark = false;
     g_test_view_fn = fn;
     g_frame_fn = test_view_frame_fn;
-    g_test_view->_anim_on = [g_test_view runFrame:NO w:100 h:100 quads:NULL count:&count bg:bg dark:&dark];
+    g_test_view->_anim_on = [g_test_view drawFrame:NO w:100 h:100 quads:NULL count:&count bg:bg dark:&dark];
     g_frame_fn = was;
     return g_test_view_events;
 }
