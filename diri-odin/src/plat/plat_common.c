@@ -926,7 +926,8 @@ static bool loops_alone(void) {
     return g_mark_n + g_sprite_n > 0 && g_built.ok && !g_dirty && !g_want_anim && g_built.gen == g_gen && g_zoom == g_zoom_next;
 }
 
-// `again`: the same frame once more, after it changed its own zoom or filled the glyph atlas. No time has passed for it.
+// `again`: the same frame once more, after it changed its own zoom or filled the glyph atlas. No time has
+// passed for it, and it takes no events: those that came in meanwhile wait for the next one, still due.
 static void build_frame(float lw, float lh, float bg[4], int32_t *count, bool again) {
     double now = again ? g_last_frame_ms : plat_now_ms();
     // An animation paced by the loop's timer (PLAT_TIMER_FPS) reads its own clock: it owes no time.
@@ -934,9 +935,9 @@ static void build_frame(float lw, float lh, float bg[4], int32_t *count, bool ag
     g_last_frame_ms = now;
     g_frame_s = now / 1000.0;
     g_serial++;
-    g_dirty = false;
+    if (!again) g_dirty = false;
     int32_t n = 0;
-    const DiriEvent *events = diri_evq_take(&g_events, &n);
+    const DiriEvent *events = again ? NULL : diri_evq_take(&g_events, &n);
     bool dark = false;
     g_in_frame = true;
     g_want_anim = g_plat_frame_fn(events, n, lw, lh, dt, g_quads, PLAT_MAX_QUADS, count, bg, &dark, g_ime);
@@ -946,15 +947,15 @@ static void build_frame(float lw, float lh, float bg[4], int32_t *count, bool ag
 }
 
 // build_frame, and again when the glyph atlas filled up and started over while it ran: what it drew
-// before that points at wiped glyphs. Once, in case one screen alone overfills it.
+// before that points at wiped glyphs. From an empty atlas, so that only a screen too big for a whole one
+// fills it again; that one is shown as it is.
 static void build_whole_frame(float lw, float lh, float bg[4], int32_t *count, bool again) {
     uint32_t gen = g_gen;
     build_frame(lw, lh, bg, count, again);
     if (g_gen == gen) return;
-    bool due = g_dirty; // the first one asked for another frame
+    atlas_reset();
     *count = 0;
     build_frame(lw, lh, bg, count, true);
-    g_dirty |= due;
 }
 
 bool plat_render(int32_t pw, int32_t ph) {

@@ -5,6 +5,7 @@ import "base:runtime"
 import "core:strings"
 import "core:sync"
 import "core:testing"
+import "core:unicode/utf8"
 
 // Text in a script the app's font doesn't have (#1863). CoreText makes a new font object for it every
 // time a line is shaped, so its letters went into the atlas again on every frame until it was full.
@@ -71,22 +72,49 @@ test_wrapped_chinese_line_is_shaped_once :: proc(t: ^testing.T) {
 }
 
 @(private = "file")
-g_ff_draws: int
-@(private = "file")
-g_ff_events: i32
-@(private = "file")
-g_ff_dt: f32
-@(private = "file")
-g_ff_resets: int // how many of the next draws fill the atlas
+g_ff: struct {
+	draws:   int,
+	events:  [3]i32, // what each draw was given
+	dt:      f32,
+	resets:  int, // how many of the next draws fill the atlas
+	release: bool, // the button comes up while the first is drawn
+	lines:   int, // or: how many lines of ff_line each draws
+	icons:   int, // and after them, how many icons only the first does
+	clean:   bool, // the last one drew all its letters in one atlas
+}
 
 @(private = "file")
 ff_frame :: proc "c" (events: [^]Event, n: i32, dt: f32) -> bool {
 	context = runtime.default_context()
-	g_ff_draws += 1
-	if g_ff_draws == 1 do g_ff_events = n
-	else do g_ff_dt += dt
-	if g_ff_draws <= g_ff_resets do diri_os_headless_atlas_reset()
+	if g_ff.draws < len(g_ff.events) do g_ff.events[g_ff.draws] = n
+	g_ff.draws += 1
+	if g_ff.draws > 1 do g_ff.dt += dt
+	if g_ff.release && g_ff.draws == 1 do diri_os_test_view_push(i32(Event_Kind.Mouse_Up))
+	if g_ff.draws <= g_ff.resets do diri_os_headless_atlas_reset()
+	gen := diri_os_atlas_gen()
+	for i in 0 ..< g_ff.lines do ff_line(i)
+	if g_ff.draws == 1 do ff_icons(g_ff.icons)
+	g_ff.clean = diri_os_atlas_gen() == gen
 	return false
+}
+
+// Ten Chinese characters no other line has.
+@(private = "file")
+ff_line :: proc(i: int) {
+	sb: [64]u8
+	n := 0
+	for k in 0 ..< 10 {
+		b, w := utf8.encode_rune(rune(0x4E00 + i * 10 + k))
+		n += copy(sb[n:], b[:w])
+	}
+	buf: [64]Shaped_Glyph
+	_ = ff_shape(string(sb[:n]), .Regular, buf[:])
+}
+
+@(private = "file")
+ff_icons :: proc(n: int) {
+	icon: Glyph
+	for k in 0 ..< n do _ = diri_os_ui_icon(0, f32(30 + k), &icon)
 }
 
 // The atlas fills up while a frame is drawn: what was drawn before that points at wiped letters, so
@@ -99,12 +127,44 @@ test_frame_that_fills_the_atlas_is_drawn_again :: proc(t: ^testing.T) {
 	if !testing.expect(t, diri_os_test_view_open(400, 300)) do return
 	defer diri_os_test_view_close()
 	for want, resets in ([]int{1, 2, 2}) {
-		g_ff_draws, g_ff_events, g_ff_dt, g_ff_resets = 0, 0, 0, resets == 2 ? 99 : resets
+		g_ff = {resets = resets == 2 ? 99 : resets, release = true}
 		diri_os_test_view_push(i32(Event_Kind.Mouse_Down))
-		left := diri_os_test_view_frame(ff_frame)
-		testing.expect_value(t, g_ff_draws, want)
-		testing.expect_value(t, g_ff_events, 1)
-		testing.expect_value(t, g_ff_dt, 0) // no time passes for the second
-		if want == 2 do testing.expect_value(t, left, 0) // and the click isn't handled twice
+		diri_os_test_view_frame(ff_frame)
+		testing.expect_value(t, g_ff.draws, want)
+		testing.expect_value(t, g_ff.events[0], 1)
+		testing.expect_value(t, g_ff.events[1], 0) // the click isn't handled twice, and the release isn't either
+		testing.expect_value(t, g_ff.dt, 0) // no time passes for the second
+		// The release that came in meanwhile is the next frame's.
+		testing.expect(t, diri_os_test_view_wants_frame())
+		g_ff = {}
+		testing.expect_value(t, diri_os_test_view_frame(ff_frame), 1)
+		testing.expect(t, !diri_os_test_view_wants_frame())
 	}
+}
+
+// As much text as an atlas holds. The first draw starts with icons in there and leaves more: whatever it
+// left, the second has room for all its text.
+@(test)
+test_frame_drawn_again_has_the_whole_atlas :: proc(t: ^testing.T) {
+	sync.mutex_lock(&g_dterm_test_mu)
+	defer sync.mutex_unlock(&g_dterm_test_mu)
+	if !testing.expect(t, diri_os_headless_init(2.0, 1.0), "Metal headless") do return
+	if !testing.expect(t, diri_os_test_view_open(400, 300)) do return
+	defer diri_os_test_view_close()
+
+	diri_os_headless_atlas_reset()
+	gen, fit := diri_os_atlas_gen(), 0
+	for ; fit < 2000; fit += 1 {
+		ff_line(fit)
+		if diri_os_atlas_gen() != gen do break
+	}
+	if !testing.expectf(t, fit > 20 && fit < 2000, "%d lines fill it", fit) do return
+
+	diri_os_headless_atlas_reset()
+	ff_icons(7)
+	g_ff = {lines = fit, icons = 30}
+	diri_os_test_view_frame(ff_frame)
+	testing.expect_value(t, g_ff.draws, 2)
+	testing.expect(t, g_ff.clean, "no letter was wiped while the frame on screen was drawn")
+	diri_os_headless_atlas_reset()
 }

@@ -566,7 +566,8 @@ static FontRef font_get(float size_pt, int32_t style) {
     return out;
 }
 
-static uint32_t g_atlas_gen = 1;
+static uint32_t g_atlas_gen = 1;     // places in the atlases changed: glyphs were wiped, or images moved
+static uint32_t g_atlas_restarts = 0; // the glyphs were wiped
 static uint32_t g_img_gen = 1;
 static _Atomic uint32_t g_shape_pool_used = 0;
 static _Atomic uint32_t g_shape_pool_gen = 1;
@@ -819,6 +820,7 @@ static void atlas_init_empty(void) {
     atomic_store_explicit(&g_atlas_meta_n, 0, memory_order_relaxed);
     g_atlas_cache_dirty = false;
     g_atlas_gen++;
+    g_atlas_restarts++;
     atomic_store_explicit(&g_shape_pool_used, 0, memory_order_relaxed);
     atomic_fetch_add_explicit(&g_shape_pool_gen, 1, memory_order_release);
 }
@@ -3622,7 +3624,7 @@ void diri_os_lens_prepare(void) { diri_lens_prepare(g_device); }
 }
 
 // app_frame over what arrived since the last one. `again`: the same frame once more, after it changed
-// its own zoom or filled the glyph atlas; no time has passed for it and it has no events.
+// its own zoom or filled the glyph atlas; no time has passed for it and it takes no events.
 // Events that arrive while it runs (a file panel's modal loop, opened from a click) wait in the
 // queue: renderNow: and tickOffScreen ask for the frame that takes them.
 - (bool)runFrame:(BOOL)again w:(float)w h:(float)h quads:(DiriQuad *)quads count:(int32_t *)count bg:(float *)bg dark:(bool *)dark {
@@ -3633,7 +3635,7 @@ void diri_os_lens_prepare(void) { diri_lens_prepare(g_device); }
     float dt = again ? 0 : diri_pacing_dt(now - _frame_s, _anim_on && g_anim_fps >= 60, [self displayFps]);
     _frame_s = now;
     int32_t n = 0;
-    const DiriEvent *events = diri_evq_take(&_evq, &n);
+    const DiriEvent *events = again ? NULL : diri_evq_take(&_evq, &n);
     g_frame_depth++;
     g_frame_s = now;
     bool want_anim = g_frame_fn(events, n, w, h, dt, quads, MAX_QUADS, count, bg, dark, g_ime_rect);
@@ -3643,11 +3645,13 @@ void diri_os_lens_prepare(void) { diri_lens_prepare(g_device); }
 }
 
 // runFrame:, and again when the glyph atlas filled up and started over while it ran: what it drew
-// before that points at wiped glyphs. Once, in case one screen alone overfills it.
+// before that points at wiped glyphs. From an empty atlas, so that only a screen too big for a whole one
+// fills it again; that one is shown as it is.
 - (bool)drawFrame:(BOOL)again w:(float)w h:(float)h quads:(DiriQuad *)quads count:(int32_t *)count bg:(float *)bg dark:(bool *)dark {
-    uint32_t atlas_gen = g_atlas_gen;
+    uint32_t atlas_gen = g_atlas_gen, restarts = g_atlas_restarts;
     bool want_anim = [self runFrame:again w:w h:h quads:quads count:count bg:bg dark:dark];
     if (g_atlas_gen == atlas_gen) return want_anim;
+    if (g_atlas_restarts != restarts) atlas_reset(); // not when only images moved
     *count = 0;
     return [self runFrame:YES w:w h:h quads:quads count:count bg:bg dark:dark];
 }
