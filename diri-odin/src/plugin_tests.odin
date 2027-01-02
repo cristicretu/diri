@@ -1513,7 +1513,7 @@ agent_turn :: proc(t: ^testing.T, model, cwd, prompt, log, want: string, loc := 
 			daemon_job_destroy(&j)
 		}
 		delete(d.jobs)
-		delete(d.reap_pids)
+		delete(d.reap_pids); delete(d.reap_hard)
 		store_state_destroy(&d.state)
 	}
 	daemon_launch_thread_turn(&d, 0, model_spec_by_id(model), prompt, cwd, nil, false)

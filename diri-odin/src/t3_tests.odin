@@ -46,7 +46,7 @@ t3_rig_drop_daemon :: proc(r: ^T3_Rig) {
 		daemon_job_destroy(&j)
 	}
 	delete(r.d.jobs)
-	delete(r.d.reap_pids)
+	delete(r.d.reap_pids); delete(r.d.reap_hard)
 	for &u in r.d.closed_undo do store_thread_destroy(&u.thread)
 	delete(r.d.closed_undo)
 	t3_ledger_destroy(&r.d.t3.ledger)
@@ -418,4 +418,216 @@ test_t3_sidebar_cap :: proc(t: ^testing.T) {
 	testing.expect_value(t, len(r.d.state.threads), T3_MAX_OPEN)
 	testing.expect(t, t3_rig_history(r, "c119").closed && t3_rig_thread(r, "c000") != nil, "the newest are in the sidebar")
 	testing.expectf(t, worst < 400 * time.Millisecond, "one turn of the daemon's loop took %v", worst)
+}
+
+@(test)
+test_t3_long_turns :: proc(t: ^testing.T) {
+	for kind in T3_Kind {
+		r := new(T3_Rig)
+		defer free(r)
+		defer free_all(context.temp_allocator)
+		t3_rig_begin(r, "t3-long", kind)
+		defer t3_rig_end(r)
+		pad := strings.repeat("x", 16 * 1024 - 1, context.temp_allocator)
+		ask := fmt.tprintf("  %s🚀\n", pad)
+		part := fmt.tprintf("%se\u0301", pad)
+		tail := fmt.tprintf("    if ok:\n        %s👍🏽\n", pad)
+		reply := fmt.tprintf("%s\n\n%s", part, tail)
+		for id in ([]string{"chat", "closed"}) {
+			t3_fix_add(r.db, kind, {id = id, title = "Review", project = t3_at(r, "api"), archived = id == "closed",
+				msgs = {fmt.tprintf("u:%s", ask), fmt.tprintf("a:%s", part), fmt.tprintf("a:%s", tail)}})
+		}
+		testing.expect(t, t3_rig_import(r))
+		daemon_save_state(&r.d)
+		t3_rig_drop_daemon(r)
+		t3_rig_daemon(r, load = true)
+		journal_daemon_reopen(&r.d, t3_tid("closed"))
+		for id in ([]string{"chat", "closed"}) {
+			th := t3_rig_thread(r, id)
+			testing.expect(t, th != nil && len(th.messages) == 2, id)
+			if th == nil || len(th.messages) != 2 do continue
+			testing.expect(t, th.messages[0].from_user && th.messages[0].text == ask, "complete question after reload")
+			testing.expect(t, !th.messages[1].from_user && th.messages[1].text == reply, "all parts, indentation and modifiers")
+		}
+	}
+}
+
+@(test)
+test_t3_repair_old_previews :: proc(t: ^testing.T) {
+	r := new(T3_Rig)
+	defer free(r)
+	defer free_all(context.temp_allocator)
+	t3_rig_begin(r, "t3-repair")
+	defer t3_rig_end(r)
+	prefix := strings.repeat("z", 16 * 1024 - 3, context.temp_allocator)
+	full := fmt.tprintf("%s👍🏽 and the rest", prefix)
+	for id in ([]string{"following", "local", "edit", "queued"}) {
+		t3_fix_add(r.db, r.kind, {id = id, title = "Preview", project = t3_at(r, "api"), msgs = {"u:Review", fmt.tprintf("a:%s", full)}})
+	}
+	testing.expect(t, t3_rig_import(r))
+	for &th in r.d.state.threads {
+		m := &th.messages[1]
+		delete(m.text)
+		m.text = strings.clone(prefix)
+	}
+	t3_turn_starts(&r.d, t3_rig_thread(r, "local"))
+	append(&t3_rig_thread(r, "queued").queued, Queued_Message{id = strings.clone("q-1"), prompt = strings.clone("Wait")})
+	edited := &t3_rig_thread(r, "edit").messages[0]
+	delete(edited.text)
+	edited.text = strings.clone("Edited")
+	testing.expect(t, t3_rig_import(r))
+	testing.expect(t, t3_rig_thread(r, "following").messages[1].text == full, "same source timestamp, missing tail recovered")
+	for id in ([]string{"local", "edit", "queued"}) do testing.expect(t, t3_rig_thread(r, id).messages[1].text == prefix, id)
+	testing.expect(t, t3_rig_thread(r, "edit").messages[0].text == "Edited")
+}
+
+@(test)
+test_t3_chat_budget :: proc(t: ^testing.T) {
+	r := new(T3_Rig)
+	defer free(r)
+	defer free_all(context.temp_allocator)
+	t3_rig_begin(r, "t3-budget")
+	defer t3_rig_end(r)
+	db := T3_Db{db = r.db, kind = r.kind}
+	read :: proc(db: ^T3_Db, id: string, lines: []string) -> []Imported_Msg {
+		for line, i in lines do t3_fix_say(db.db, db.kind, id, i, 1000 + i64(i), line)
+		return t3_messages(db, id, context.temp_allocator)[:]
+	}
+	// The question and two newlines between the parts also count.
+	big := strings.repeat("x", T3_MAX_BYTES - 4, context.temp_allocator)
+	long := fmt.tprintf("a:%s", big)
+	fit := read(&db, "exact", {"u:Old", "a:Old", "u:Q", long, "a:Z"})
+	testing.expect(t, len(fit) == 2 && fit[0].text == "Q" && fit[1].text == fmt.tprintf("%s\n\nZ", big))
+	over := read(&db, "over", {"u:Q", long, "a:👍🏽"})
+	testing.expect(t, len(over) == 2 && over[0].text == "Q" && over[1].text == T3_OMITTED)
+	recent := read(&db, "recent", {"u:Old", long, "u:New", "a:Reply"})
+	testing.expect(t, len(recent) == 2 && recent[0].text == "New" && recent[1].text == "Reply")
+	large_ask := read(&db, "large", {fmt.tprintf("u:%s and more", big), "a:Reply"})
+	testing.expect(t, len(large_ask) == 2 && large_ask[0].text == T3_OMITTED && large_ask[1].text == "Reply")
+	only := read(&db, "assistant-only", {long, "a:Will not fit"})
+	testing.expect(t, len(only) == 1 && !only[0].from_user && only[0].text == T3_OMITTED)
+	exact_only := read(&db, "assistant-fits", {long, "a:ok"})
+	testing.expect(t, len(exact_only) == 1 && !exact_only[0].from_user && len(exact_only[0].text) == T3_MAX_BYTES)
+	first := read(&db, "first", {"a:Hello", "u:1", "u:2"})
+	testing.expect(t, len(first) == 3 && first[0].text == "Hello" && first[1].text == "1" && first[2].text == "2")
+	for i in 0 ..< T3_MAX_MSGS + 2 do t3_fix_say(r.db, r.kind, "many", i, 1000 + i64(i), fmt.tprintf("u:%d", i))
+	many := t3_messages(&db, "many", context.temp_allocator)
+	testing.expect(t, len(many) == T3_MAX_MSGS && many[0].text == "2")
+}
+
+@(test)
+test_t3_repair_multipart_preview :: proc(t: ^testing.T) {
+	for kind in T3_Kind {
+		r := new(T3_Rig)
+		defer free(r)
+		defer free_all(context.temp_allocator)
+		t3_rig_begin(r, "t3-parts", kind)
+		defer t3_rig_end(r)
+		pad := strings.repeat("x", 16 * 1024, context.temp_allocator)
+		tail := fmt.tprintf("    %s\n    return value\n", pad)
+		for id in ([]string{"same", "edited"}) {
+			t3_fix_add(r.db, kind, {id = id, title = "Review", project = t3_at(r, "api"),
+				msgs = {"u:Review", "a:Here is the fix.\n", fmt.tprintf("a:%s", tail)}})
+		}
+		testing.expect(t, t3_rig_import(r))
+		// The old importer trimmed each row before joining and clipping.
+		prefix := clip_utf8(fmt.tprintf("Here is the fix.\n\n%s\n    return value", pad), 16 * 1024)
+		edited := fmt.tprintf("X%s", prefix[1:])
+		for id in ([]string{"same", "edited"}) {
+			m := &t3_rig_thread(r, id).messages[1]
+			delete(m.text)
+			m.text = strings.clone(id == "same" ? prefix : edited)
+		}
+		testing.expect(t, t3_rig_import(r))
+		testing.expect(t, t3_rig_thread(r, "same").messages[1].text == fmt.tprintf("Here is the fix.\n\n\n%s", tail), "restore the original indentation and tail")
+		testing.expect(t, t3_rig_thread(r, "edited").messages[1].text == edited, "keep a locally edited preview")
+	}
+}
+
+// A failing query is not an empty V2 conversation. V1 can contain an old
+// snapshot of the same chat and SQLite can return rows before an error.
+@(test)
+test_t3_read_failure_does_not_replace_a_chat :: proc(t: ^testing.T) {
+	r := new(T3_Rig)
+	defer free(r)
+	defer free_all(context.temp_allocator)
+	t3_rig_begin(r, "t3-read-error", .V2)
+	defer t3_rig_end(r)
+	for id in ([]string{"fallback", "no-backup", "partial"}) {
+		t3_fix_add(r.db, .V2, {id = id, title = "Review", project = t3_at(r, "api"), msgs = {"u:Review", "a:Current"}})
+	}
+	t3_fix_say(r.db, .V1, "fallback", 0, 1700000000, "u:Obsolete")
+	if !testing.expect(t, t3_rig_import(r)) do return
+	for id in ([]string{"fallback", "no-backup", "partial"}) {
+		th := t3_rig_thread(r, id)
+		if !testing.expect(t, th != nil && len(th.messages) == 2 && th.messages[1].text == "Current") do return
+	}
+	before := t3_rig_thread(r, "fallback").from_at
+	after := before + 120
+	// An index allows SQLite to stream the newest complete turn before
+	// evaluating the older, malformed row.
+	testing.expect(t, sq_exec(r.db, "CREATE INDEX by_chat ON orchestration_v2_projection_messages(thread_id, created_at DESC, message_id DESC)"))
+	t3_fix_say(r.db, .V2, "partial", 2, after - 1, "u:Why?")
+	t3_fix_say(r.db, .V2, "partial", 3, after, "a:Second")
+	testing.expect(t, sq_exec(r.db, "UPDATE orchestration_v2_projection_messages SET payload_json='{' WHERE message_id LIKE '%-001'"))
+	testing.expect(t, sq_exec(r.db, fmt.tprintf("UPDATE orchestration_v2_projection_threads SET updated_at='%s'", t3_fix_iso(after))))
+	t3_rig_look(r)
+	for id in ([]string{"fallback", "no-backup", "partial"}) {
+		th := t3_rig_thread(r, id)
+		testing.expectf(t, len(th.messages) == 2 && th.messages[1].text == "Current", "%s lost its intact conversation", id)
+		testing.expectf(t, th.from_at < after, "%s committed the unread revision", id)
+	}
+	// The source can be repaired without changing the thread timestamp.
+	testing.expect(t, sq_exec(r.db, "UPDATE orchestration_v2_projection_messages SET payload_json=json_object('text','Recovered') WHERE message_id LIKE '%-001'"))
+	t3_rig_look(r)
+	for id in ([]string{"fallback", "no-backup", "partial"}) {
+		th := t3_rig_thread(r, id)
+		testing.expectf(t, th.from_at == after && len(th.messages) >= 2 && th.messages[1].text == "Recovered", "%s could not retry the same revision", id)
+		if id == "partial" do testing.expect(t, len(th.messages) == 4 && th.messages[3].text == "Second")
+	}
+}
+
+@(test)
+test_t3_first_import_skips_failed_reads :: proc(t: ^testing.T) {
+	r := new(T3_Rig)
+	defer free(r)
+	defer free_all(context.temp_allocator)
+	t3_rig_begin(r, "t3-first-error", .V2)
+	defer t3_rig_end(r)
+	for id in ([]string{"broken", "healthy"}) {
+		t3_fix_add(r.db, .V2, {id = id, title = "Review", project = t3_at(r, "api"), msgs = {"u:Review", "a:Current"}})
+	}
+	t3_fix_say(r.db, .V1, "broken", 0, 1700000000, "u:Obsolete")
+	testing.expect(t, sq_exec(r.db, "UPDATE orchestration_v2_projection_messages SET payload_json='{' WHERE thread_id='broken'"))
+	testing.expect(t, t3_rig_import(r))
+	testing.expect(t, t3_rig_thread(r, "healthy") != nil)
+	testing.expect(t, t3_rig_thread(r, "broken") == nil, "a failed modern read must not import a stale legacy chat")
+	testing.expect(t, sq_exec(r.db, "UPDATE orchestration_v2_projection_messages SET payload_json=json_object('text','Restored') WHERE thread_id='broken'"))
+	testing.expect(t, t3_rig_import(r))
+	th := t3_rig_thread(r, "broken")
+	testing.expect(t, th != nil && len(th.messages) == 2 && th.messages[1].text == "Restored", "retry after a repair")
+}
+
+@(test)
+test_t3_legacy_fallback_only_for_unmigrated_chats :: proc(t: ^testing.T) {
+	r := new(T3_Rig)
+	defer free(r)
+	defer free_all(context.temp_allocator)
+	t3_rig_begin(r, "t3-legacy-rows", .V2)
+	defer t3_rig_end(r)
+	db := T3_Db{db = r.db, kind = r.kind}
+	for id in ([]string{"old", "rolled_back", "queued"}) {
+		t3_fix_say(r.db, .V1, id, 0, 1000, "u:Legacy")
+		if id == "old" do continue
+		t3_fix_say(r.db, .V2, id, 0, 1001, "u:Legacy", run = id)
+		testing.expect(t, sq_exec(r.db, fmt.tprintf("INSERT INTO orchestration_v2_projection_runs VALUES('%s','%s','%s')", id, id, id)))
+		msgs := t3_messages(&db, id, context.temp_allocator)
+		testing.expectf(t, len(msgs) == 0, "V1 brought back a %s message", id)
+	}
+	msgs := t3_messages(&db, "old", context.temp_allocator)
+	testing.expect(t, len(msgs) == 1 && msgs[0].text == "Legacy")
+	// Some old databases have no V2 messages table at all.
+	testing.expect(t, sq_exec(r.db, "DROP TABLE orchestration_v2_projection_messages"))
+	old := t3_messages(&db, "old", context.temp_allocator)
+	testing.expect(t, len(old) == 1 && old[0].text == "Legacy", "still read a legacy-only database")
 }

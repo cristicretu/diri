@@ -277,7 +277,7 @@ test_queued_followup_reorder_client_and_daemon :: proc(t: ^testing.T) {
 	defer {
 		for &j in d.jobs do daemon_job_destroy(&j)
 		delete(d.jobs)
-		delete(d.reap_pids)
+		delete(d.reap_pids); delete(d.reap_hard)
 		delete(d.state_path)
 		store_state_destroy(&d.state)
 		free(d)

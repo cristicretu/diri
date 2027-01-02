@@ -264,6 +264,46 @@ lim_is_digit :: proc(c: u8) -> bool {return c >= '0' && c <= '9'}
 @(private = "file")
 lim_is_alpha :: proc(c: u8) -> bool {return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')}
 
+// "UTC", "GMT", "UTC+02:00", "GMT-5", "UTC+0530" at the start of `z`: the offset east of UTC in
+// seconds. Anything else after the letters (a longer word, a malformed offset) is not a zone.
+@(private = "file")
+lim_utc_zone :: proc(z: string) -> (off: i64, ok: bool) {
+	if !strings.has_prefix(z, "UTC") && !strings.has_prefix(z, "GMT") do return
+	r := z[3:]
+	if len(r) == 0 || (r[0] != '+' && r[0] != '-') {
+		if len(r) > 0 && (lim_is_alpha(r[0]) || lim_is_digit(r[0])) do return
+		return 0, true
+	}
+	sign := r[0] == '-' ? i64(-1) : 1
+	i := 1
+	hh, mm := 0, 0
+	nd := 0
+	for i < len(r) && lim_is_digit(r[i]) && nd < 4 {i += 1; nd += 1}
+	if i < len(r) && lim_is_digit(r[i]) do return // more digits than an offset has
+	digits := r[1:i]
+	switch len(digits) {
+	case 1, 2: hh = lim_atoi(digits)
+	case 4: hh, mm = lim_atoi(digits[:2]), lim_atoi(digits[2:])
+	case: return
+	}
+	if len(digits) <= 2 && i < len(r) && r[i] == ':' {
+		if i + 3 > len(r) || !lim_is_digit(r[i + 1]) || !lim_is_digit(r[i + 2]) do return
+		if i + 3 < len(r) && lim_is_digit(r[i + 3]) do return
+		mm = lim_atoi(r[i + 1:i + 3])
+		i += 3
+	}
+	if i < len(r) && lim_is_alpha(r[i]) do return
+	if hh > 14 || mm > 59 do return
+	return sign * i64(hh * 3600 + mm * 60), true
+}
+
+@(private = "file")
+lim_atoi :: proc(s: string) -> int {
+	n := 0
+	for c in transmute([]u8)s do n = n * 10 + int(c - '0')
+	return n
+}
+
 @(private = "file")
 lim_skip_space :: proc(s: string, p: int) -> int {
 	i := p
@@ -583,7 +623,15 @@ limit_parse_reset :: proc(text, low: string, now: i64, tz := "") -> (i64, bool) 
 				if rest[end] == '.' && (end + 1 >= len(rest) || !lim_is_digit(rest[end + 1])) do break
 				end += 1
 			}
-			if u, uok := usage_parse_rfc3339_unix(rest[:end]); uok && u > 0 do return u, true
+			// A time already past is a stale message: resuming "now" would only hit the limit again.
+			if u, uok := usage_parse_rfc3339_unix(rest[:end]); uok && u > now do return u, true
+		}
+		// Codex after repeated 429s: "Try again at 2027-01-01 02:14:40 UTC." Only with the zone
+		// written out; a bare "2027-01-01 02:14:40" could be anyone's local time.
+		if len(rest) >= 23 && rest[4] == '-' && rest[7] == '-' && rest[10] == ' ' && rest[13] == ':' && rest[16] == ':' {
+			if off, zok := lim_utc_zone(strings.trim_left_space(rest[19:])); zok {
+				if u, uok := usage_parse_rfc3339_unix(rest[:19]); uok && u - off > now do return u - off, true
+			}
 		}
 		if c, ok := limit_parse_clock(text, low, i + len(key)); ok {
 			if u, uok := limit_clock_to_unix(c, now, tz); uok do return u, true

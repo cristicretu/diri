@@ -59,7 +59,7 @@ sg_daemon_free :: proc(d: ^Daemon) {
 	store_state_destroy(&d.state)
 	delete(d.state_path)
 	delete(d.clients)
-	delete(d.reap_pids)
+	delete(d.reap_pids); delete(d.reap_hard)
 	free(d)
 }
 

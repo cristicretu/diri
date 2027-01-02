@@ -116,7 +116,7 @@ bg_test_daemon_destroy :: proc(d: ^Daemon) {
 	delete(d.jobs)
 	bg_compact_drop(d)
 	bg_test_reap_all(d)
-	delete(d.reap_pids)
+	delete(d.reap_pids); delete(d.reap_hard)
 	for &u in d.closed_undo do store_thread_destroy(&u.thread)
 	delete(d.closed_undo)
 	for rid in d.closed_redo do delete(rid)

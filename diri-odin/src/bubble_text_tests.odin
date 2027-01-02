@@ -190,7 +190,7 @@ test_newlines_survive_paste_send_store :: proc(t: ^testing.T) {
 	defer {
 		for &j in d.jobs do daemon_job_destroy(&j)
 		delete(d.jobs)
-		delete(d.reap_pids)
+		delete(d.reap_pids); delete(d.reap_hard)
 		store_state_destroy(&d.state)
 	}
 	append(&d.state.threads, Store_Thread{id = strings.clone("t-nl"), title = strings.clone("Newlines"), model_id = strings.clone(DEFAULT_MODEL_ID), running = true})

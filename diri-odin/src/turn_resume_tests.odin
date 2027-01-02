@@ -34,7 +34,7 @@ tr_test_free_daemon :: proc(d: ^Daemon) {
 	events_engine_destroy(&d.events)
 	for &j in d.jobs do daemon_job_destroy(&j)
 	delete(d.jobs)
-	delete(d.reap_pids)
+	delete(d.reap_pids); delete(d.reap_hard)
 	store_state_destroy(&d.state)
 	turn_resume_daemon_destroy(&d.turn_resume)
 	delete(d.clients)

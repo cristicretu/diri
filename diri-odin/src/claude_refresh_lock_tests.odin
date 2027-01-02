@@ -103,7 +103,7 @@ crl_daemon_cleanup :: proc(d: ^Daemon) {
 		}
 		if len(d.reap_pids) > 0 do diri_sleep_ms(10)
 	}
-	delete(d.reap_pids)
+	delete(d.reap_pids); delete(d.reap_hard)
 	journal_daemon_close(d)
 	turn_resume_daemon_destroy(&d.turn_resume)
 	store_state_destroy(&d.state)
@@ -693,7 +693,7 @@ test_claude_refresh_stale_timeout_deferred_kill_and_zero_leaks :: proc(t: ^testi
 				if diri_proc_wait_nonblock(d.reap_pids[0], &ec) != 0 do ordered_remove(&d.reap_pids, 0)
 				else do diri_sleep_ms(10)
 			}
-			delete(d.reap_pids)
+			delete(d.reap_pids); delete(d.reap_hard)
 		}
 		argv := [?]cstring{"/bin/sleep", "30", nil}
 		pid, ofd, efd: i32 = -1, -1, -1

@@ -101,7 +101,7 @@ rig_end :: proc(r: ^Rig) {
 	}
 	posix.close(r.in_r)
 	delete(r.d.jobs)
-	delete(r.d.reap_pids)
+	delete(r.d.reap_pids); delete(r.d.reap_hard)
 	delete(r.d.clients)
 	store_state_destroy(&r.d.state)
 }

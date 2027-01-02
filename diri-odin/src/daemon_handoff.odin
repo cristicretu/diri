@@ -143,6 +143,7 @@ daemon_handoff_write_json :: proc(d: ^Daemon, sb: ^strings.Builder) {
 		fmt.sbprintf(sb, `,"msg_idx":%d,"started_at":%d,"duration_ms":%d,"turn_text_start":%d`, j.msg_idx, j.started_at, j.duration_ms, j.turn_text_start)
 		fmt.sbprintf(sb, `,"got_text_delta":%v,"need_para_break":%v,"had_tool_steps":%v`, j.got_text_delta, j.need_para_break, j.had_tool_steps)
 		fmt.sbprintf(sb, `,"stopped_by_user":%v,"exited":%v,"exit_code":%d,"drain_only":%v`, j.stopped_by_user, j.exited, j.exit_code, j.drain_only)
+		if j.term_at_ms != 0 do fmt.sbprintf(sb, `,"term_at":%d`, j.term_at_ms) // SIGKILL pending (daemon_job_term)
 		strings.write_string(sb, `,"out":`)
 		hx_write(sb, j.out_buf[:])
 		strings.write_string(sb, `,"err":`)
@@ -200,6 +201,14 @@ daemon_handoff_write_json :: proc(d: ^Daemon, sb: ^strings.Builder) {
 		n += 1
 	}
 	strings.write_byte(sb, ']')
+	if len(d.reap_hard) > 0 { // replaced agents still owed a SIGKILL
+		strings.write_string(sb, `,"reap_hard":[`)
+		for r, i in d.reap_hard {
+			if i > 0 do strings.write_byte(sb, ',')
+			fmt.sbprintf(sb, "[%d,%d]", r.pid, r.at_ms)
+		}
+		strings.write_byte(sb, ']')
+	}
 	handoff_write_closed(d, sb)
 	bg_compact_handoff_write(d, sb) // bg_compaction.odin
 	dterm_handoff_write(sb, &g_dterm_handoff_fds) // dterm_daemon.odin: terminal masters + saved screens
@@ -447,6 +456,7 @@ daemon_handoff_adopt :: proc(d: ^Daemon, data: []u8) -> int {
 				msg_idx   = -1,
 			}
 			if j.stdin_fd == 0 do j.stdin_fd = -1
+			if known do j.term_at_ms = i64(json_obj_int(o, "term_at", 0)) // the awake clock is the machine's: same after exec
 			prov, prov_ok := provider_from_name(json_obj_str(o, "provider", ""))
 			tidx := store_find_thread(&d.state, j.thread_id)
 			if known && prov_ok && tidx < 0 && len(j.thread_id) > 0 && !json_obj_bool(o, "drain_only", false) {
@@ -534,6 +544,22 @@ daemon_handoff_adopt :: proc(d: ^Daemon, data: []u8) -> int {
 		for v in rv {
 			if p, is_n := v.(json.Integer); is_n && p > 0 do append(&d.reap_pids, i32(p))
 			if p, is_f := v.(json.Float); is_f && p > 0 do append(&d.reap_pids, i32(p))
+		}
+	}
+	if hv, ok := root["reap_hard"].(json.Array); ok && known {
+		for v in hv {
+			a := v.(json.Array) or_continue
+			if len(a) != 2 do continue
+			num :: proc(v: json.Value) -> (i64, bool) {
+				#partial switch n in v {
+				case json.Integer: return i64(n), true
+				case json.Float: return i64(n), true
+				}
+				return 0, false
+			}
+			pid, pok := num(a[0])
+			at, aok := num(a[1])
+			if pok && aok && pid > 0 do append(&d.reap_hard, Reap_Due{i32(pid), at})
 		}
 	}
 	return adopted
@@ -1131,7 +1157,10 @@ test_handoff_json_roundtrip_keeps_run_table :: proc(t: ^testing.T) {
 	append(&d.state.threads[0].messages, Store_Message{text = strings.clone("Hel")})
 	d.state.threads[0].pending_ask = Pending_Ask{id = strings.clone("r1"), provider = strings.clone("claude"), msg_idx = 1, questions_raw = strings.clone(`[{"q":1}]`)}
 	append(&d.state.threads[0].pending_ask.questions, Agent_Question{question = strings.clone("Pick?")})
-	j := Daemon_Job{thread_id = strings.clone("t-h"), msg_idx = 1, provider = .Claude, model_id = strings.clone("m"), pid = 4242, stdout_fd = -1, stderr_fd = -1, stdin_fd = -1, started_at = 77, got_text_delta = true, had_tool_steps = true}
+	j := Daemon_Job{thread_id = strings.clone("t-h"), msg_idx = 1, provider = .Claude, model_id = strings.clone("m"), pid = 4242, stdout_fd = -1, stderr_fd = -1, stdin_fd = -1, started_at = 77, got_text_delta = true, had_tool_steps = true, term_at_ms = 987_654}
+	append(&d.reap_pids, 5151) // a replaced agent still owed a SIGKILL
+	append(&d.reap_hard, Reap_Due{5151, 123_456})
+	defer {delete(d.reap_pids); delete(d.reap_hard)}
 	append(&j.out_buf, ..transmute([]u8)string(`{"type":"stream_event","partial`))
 	copy(j.tool_steps[0].id_buf[:], "toolu_1")
 	j.tool_steps[0].id_len = 7
@@ -1149,7 +1178,7 @@ test_handoff_json_roundtrip_keeps_run_table :: proc(t: ^testing.T) {
 		delete(n.jobs)
 		delete(n.clients)
 		delete(n.title_jobs)
-		delete(n.reap_pids)
+		delete(n.reap_pids); delete(n.reap_hard)
 		store_state_destroy(&n.state)
 	}
 	append(&n.state.threads, Store_Thread{id = strings.clone("t-h"), title = strings.clone("Handoff"), model_id = strings.clone(DEFAULT_MODEL_ID)})
@@ -1165,6 +1194,9 @@ test_handoff_json_roundtrip_keeps_run_table :: proc(t: ^testing.T) {
 	testing.expect_value(t, a.provider, Agent_Provider.Claude)
 	testing.expect_value(t, a.msg_idx, 1)
 	testing.expect_value(t, a.started_at, i64(77))
+	testing.expect_value(t, a.term_at_ms, i64(987_654)) // a stop in its grace still ends in SIGKILL
+	testing.expect_value(t, len(n.reap_hard), 1)
+	if len(n.reap_hard) == 1 do testing.expect(t, n.reap_hard[0] == Reap_Due{5151, 123_456})
 	testing.expect_value(t, string(a.out_buf[:]), `{"type":"stream_event","partial`)
 	testing.expect_value(t, a.tool_step_count, 1)
 	testing.expect_value(t, string(a.tool_steps[0].id_buf[:a.tool_steps[0].id_len]), "toolu_1")
@@ -1191,7 +1223,7 @@ test_handoff_unknown_version_drains_and_never_kills :: proc(t: ^testing.T) {
 		delete(d.jobs)
 		delete(d.clients)
 		delete(d.title_jobs)
-		delete(d.reap_pids)
+		delete(d.reap_pids); delete(d.reap_hard)
 		store_state_destroy(&d.state)
 	}
 	append(&d.state.threads, Store_Thread{id = strings.clone("t-x"), title = strings.clone("X"), model_id = strings.clone(DEFAULT_MODEL_ID)})

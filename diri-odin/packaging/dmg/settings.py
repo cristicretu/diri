@@ -10,7 +10,8 @@ here = defines["here"]  # noqa: F821
 format = "UDZO"
 files = [app]
 symlinks = {"Applications": "/Applications"}
-hide_extensions = [name]
+# Setting the extension flag adds FinderInfo to the signed application.
+hide_extensions = []
 
 background = os.path.join(here, "background.png")  # background@2x.png is picked up beside it
 window_rect = ((200, 120), (700, 432))  # with the title bar, 32 on macOS 26 and later
