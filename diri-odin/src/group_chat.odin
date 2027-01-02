@@ -41,6 +41,11 @@ group_is_block :: #force_inline proc(m: ^Store_Message) -> bool {
 	return !m.from_user && m.mention.is_cross_agent && len(m.mention.child_thread_id) > 0
 }
 
+// Sent in the middle of its work (diri_report_to_parent, diri_send_message): not its answer.
+group_mid_task :: #force_inline proc(m: ^Store_Message) -> bool {
+	return m.mention.reply_to_sender == GROUP_FROM_REPORT || m.mention.reply_to_sender == GROUP_FROM_MESSAGE
+}
+
 // Index of the main agent's latest reply (the one its running job streams into), or -1.
 group_live_msg_idx :: proc(msgs: []Store_Message) -> int {
 	for i := len(msgs) - 1; i >= 0; i -= 1 {
@@ -116,6 +121,7 @@ group_child_text :: proc(ch: ^Store_Thread) -> (text: string, worked: int) {
 group_child_reply :: proc(ch: ^Store_Thread) -> (text: string, worked: int, steps: []string, step_meta: []Step_Meta) {
 	for i := len(ch.messages) - 1; i >= 0; i -= 1 {
 		m := &ch.messages[i]
+		if group_is_block(m) do continue // what another agent said in its chat
 		if m.from_user do return "", 0, nil, nil
 		return m.text, m.worked_secs, m.steps[:], m.step_meta[:]
 	}
@@ -171,19 +177,12 @@ group_apply_child_sync :: proc(ch: ^Store_Thread, synced_count: int, pending_idx
 
 // Updates a parent thread's main-agent group-chat sync cursor and pending-block watch list.
 group_apply_main_sync :: proc(pth: ^Store_Thread, synced_count: int, pending_idxs: []int) {
-	// What it was told about it has now, and needn't wait for.
+	// What it was told about it has now. Whom it waits for stays: group_waits_settle has let go of those
+	// that are done, and one that is left may have said here only that it waits itself.
 	for i in 0 ..< min(synced_count, len(pth.messages)) {
 		m := &pth.messages[i]
 		if !group_is_block(m) || m.mention.pending || m.mention.relay || m.mention.taken || group_agent_only(m) do continue
 		m.mention.taken = true
-	}
-	for id in group_waits_ids(pth) {
-		got := false
-		#reverse for &m in pth.messages do if group_is_block(&m) && m.mention.child_thread_id == id {
-			got = !m.mention.pending && m.mention.taken
-			break
-		}
-		if got do _ = group_waits_remove(pth, id)
 	}
 	pth.main_synced_msg_count = synced_count
 	clear(&pth.main_pending_idxs)
@@ -215,10 +214,9 @@ group_main_context_prompt :: proc(
 	start_idx := th.main_synced_msg_count
 	if start_idx <= 0 {
 		start_idx = group_live_msg_idx(th.messages[:]) + 1
-		has_group := len(peers) > 0
-		for i in start_idx ..< total {
-			m := &th.messages[i]
-			if m.mention.is_cross_agent && !group_agent_only(m) && !m.mention.relay {
+		has_group := len(peers) > 0 || len(th.waits_on) > 0
+		for &m, i in th.messages {
+			if m.mention.pending || (i >= start_idx && m.mention.is_cross_agent && !group_agent_only(&m) && !m.mention.relay) {
 				has_group = true
 				break
 			}
@@ -241,7 +239,8 @@ group_main_context_prompt :: proc(
 		if len(strings.trim_space(m.text)) == 0 && !m.mention.failed do return
 		append(lines, group_line(th, m, m.from_user ? GROUP_PROMPT_MAX : GROUP_REPLY_MAX))
 	}
-	for idx in th.main_pending_idxs do if idx >= 0 && idx < start_idx do visit(th, idx, &lines, &open, out_pending)
+	group_open_waits(s, th, &open)
+	for &m, i in th.messages[:start_idx] do if m.mention.pending || slice.contains(th.main_pending_idxs[:], i) do visit(th, i, &lines, &open, out_pending)
 	for i in start_idx ..< total do visit(th, i, &lines, &open, out_pending)
 	for p in peers do group_open_add(&open, {id = p.id, label = p.label, peer = true})
 
@@ -373,7 +372,7 @@ group_relay_text :: proc(s: ^Store_State, tidx: int, allocator := context.temp_a
 		}
 		kind := Fam_Message_Kind.Finished
 		if cid == th.parent_id do kind = .Reply
-		else if m.mention.reply_to_sender == GROUP_FROM_REPORT || m.mention.reply_to_sender == GROUP_FROM_MESSAGE do kind = .Message // sent mid-task, not its last word
+		else if group_mid_task(&m) do kind = .Message
 		strings.write_string(&sb, fam_frame_message(kind, title, cid, txt))
 		if cut do strings.write_string(&sb, "\n(Cut short here: diri_read_session has the rest.)")
 	}
@@ -398,9 +397,9 @@ group_relay_taken :: proc(s: ^Store_State, thread_id: string, child_id := "") {
 		if len(child_id) > 0 && m.mention.child_thread_id != child_id do continue
 		if m.mention.relay || (len(child_id) > 0 && last && group_is_block(&m) && !m.mention.pending) {
 			m.mention.taken = true
-			_ = group_waits_remove(th, m.mention.child_thread_id)
+			if !group_mid_task(&m) && !group_midway(s, m.mention.child_thread_id) do _ = group_waits_remove(th, m.mention.child_thread_id)
 		}
-		if !m.from_user do last = false
+		if !m.from_user && !group_mid_task(&m) do last = false
 		m.mention.relay = false
 	}
 	if len(child_id) > 0 do _ = group_waits_remove(th, child_id)

@@ -817,9 +817,12 @@ test_group_reply_is_given_once :: proc(t: ^testing.T) {
 	group_waits_add(p, "c-neon")
 	sim_delta(&sim, "c-neon", "All fixed.")
 	sim_finish_child(&sim, "c-neon")
-	got := group_main_context_prompt(p, "well?", context.temp_allocator, &sync, &pend)
-	testing.expect(t, strings.contains(got, "All fixed.") && !strings.contains(got, "Two bugs."), got)
+	d := Daemon{state = sim.s} // the same threads
+	_ = group_waits_settle(&d, 0, false)
+	got := group_relay_prompt(&sim.s, 0, group_main_context_prompt(p, "well?", context.temp_allocator, &sync, &pend))
+	testing.expect(t, strings.count(got, "All fixed.") == 1 && !strings.contains(got, "Two bugs."), got)
 	group_apply_main_sync(p, sync, pend[:])
+	group_relay_taken(&sim.s, "p")
 	testing.expect_value(t, p.waits_on, "")
 	testing.expect_value(t, group_main_context_prompt(p, "ok", context.temp_allocator, &sync, &pend), "ok")
 }
@@ -873,4 +876,117 @@ test_group_waits_without_tools :: proc(t: ^testing.T) {
 	testing.expect_value(t, sim_thread(&sim, "p").waits_on, "c-neon,c-carbon")
 	group_waits_toolless(&sim.s, "c-neon", "p", {0, 1})
 	testing.expect_value(t, sim_thread(&sim, "c-neon").waits_on, "")
+}
+
+// The chat, as a daemon has it. `sim` and `d` share the threads; free `d`'s.
+@(private = "file")
+sim_daemon :: proc(sim: ^Sim, d: ^Daemon) {
+	d.state = sim.s
+}
+
+// What goes with a message to the chat's agent, as daemon_submit does it.
+@(private = "file")
+sim_main_told :: proc(sim: ^Sim, d: ^Daemon, prompt: string) -> string {
+	pend: [dynamic]int
+	defer delete(pend)
+	sync := 0
+	_ = group_waits_settle(d, store_find_thread(&d.state, "p"), false)
+	got := group_main_context_prompt(sim_thread(sim, "p"), prompt, context.temp_allocator, &sync, &pend, s = &d.state)
+	group_apply_main_sync(sim_thread(sim, "p"), sync, pend[:])
+	return got
+}
+
+// A tagged agent waits for the chat's own: it gets that one's reply, not the last thing said in the chat.
+@(test)
+test_group_wait_for_the_chats_agent :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	sim: Sim
+	sim_init(&sim)
+	sim_main_send(&sim, "review it")
+	sim_tag(&sim, "@Neon fix after the review", "c-neon")
+	d: Daemon
+	sim_daemon(&sim, &d)
+	defer store_state_destroy(&d.state)
+	testing.expect_value(t, group_wait_on(&d, "c-neon", "p"), Group_Wait_Answer.Waiting)
+	sim_delta(&sim, "c-neon", "Waiting for the review.")
+	sim_finish_child(&sim, "c-neon")
+	sim_delta(&sim, "p", "Two bugs.")
+	sim_finish_main(&sim)
+	daemon_wait_pump(&d)
+	got := group_relay_text(&d.state, store_find_thread(&d.state, "c-neon"))
+	testing.expect(t, strings.contains(got, "Two bugs.") && !strings.contains(got, "Waiting for the review."), got)
+	testing.expect_value(t, mcp_latest_assistant_response(sim_thread(&sim, "p")), "Two bugs.") // diri_wait_for_session's own
+}
+
+// The chat's agent waits for one that waits itself. A message meanwhile doesn't end that, and it is told.
+@(test)
+test_group_wait_outlives_a_message :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	sim: Sim
+	sim_init(&sim)
+	sim_tag(&sim, "@Neon review @Carbon fix", "c-neon", "c-carbon")
+	d: Daemon
+	sim_daemon(&sim, &d)
+	defer store_state_destroy(&d.state)
+	testing.expect_value(t, group_wait_on(&d, "c-carbon", "c-neon"), Group_Wait_Answer.Waiting)
+	testing.expect_value(t, group_wait_on(&d, "p", "c-carbon"), Group_Wait_Answer.Waiting)
+	sim_delta(&sim, "c-carbon", "Waiting for the review.")
+	sim_finish_child(&sim, "c-carbon")
+	for _ in 0 ..< 2 { // its last words are old news the second time; that it isn't done is not
+		got := sim_main_told(&sim, &d, "how is it going?")
+		testing.expect_value(t, sim_thread(&sim, "p").waits_on, "c-carbon")
+		testing.expect(t, strings.contains(got, "Diri session c-carbon) is waiting for another agent's reply. You are waiting for it"), got)
+	}
+}
+
+// Two asked for, and one answers before the agent gets to say it waits: both replies come, in one turn.
+// One it has read already isn't brought again.
+@(test)
+test_group_wait_keeps_a_fast_reply :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	for read in ([]bool{false, true}) {
+		sim: Sim
+		sim_init(&sim)
+		sim_tag(&sim, "@Neon @Carbon review", "c-neon", "c-carbon")
+		d: Daemon
+		sim_daemon(&sim, &d)
+		defer store_state_destroy(&d.state)
+		_ = sim_main_told(&sim, &d, "wait for both")
+		sim_delta(&sim, "c-neon", "First review")
+		sim_finish_child(&sim, "c-neon")
+		if read do _ = sim_main_told(&sim, &d, "anything?")
+		daemon_handle_client_line(&d, -1, `{"op":"wait_on","thread_id":"p","session_ids":["c-neon","c-carbon"]}`)
+		testing.expect_value(t, sim_thread(&sim, "p").waits_on, read ? "c-carbon" : "c-carbon,c-neon")
+		daemon_wait_pump(&d)
+		testing.expect_value(t, group_relay_text(&d.state, store_find_thread(&d.state, "p")), "") // not one by one
+		sim_delta(&sim, "c-carbon", "Second review")
+		sim_finish_child(&sim, "c-carbon")
+		daemon_wait_pump(&d)
+		got := group_relay_text(&d.state, store_find_thread(&d.state, "p"))
+		testing.expect(t, strings.contains(got, "First review") != read && strings.contains(got, "Second review"), got)
+	}
+}
+
+// Who is still working is known however long ago they were asked.
+@(test)
+test_group_open_however_old :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	sim: Sim
+	sim_init(&sim)
+	defer store_state_destroy(&sim.s)
+	sim_tag(&sim, "@Neon review", "c-neon")
+	for _ in 0 ..< 6 {
+		sim_main_send(&sim, "question")
+		sim_delta(&sim, "p", "answer")
+		sim_finish_main(&sim)
+	}
+	p := sim_thread(&sim, "p")
+	pend: [dynamic]int
+	defer delete(pend)
+	got, _ := build_mention_context_prompt(p, "c-carbon", 0, "@Carbon fix what Neon finds", out_pending = &pend, s = &sim.s)
+	testing.expect(t, strings.contains(got, "Diri session c-neon"), got)
+	testing.expect_value(t, len(pend), 1) // and its reply is brought once it is there
+	p.main_synced_msg_count = 0 // a chat from before this was counted
+	got = group_main_context_prompt(p, "wait for it", s = &sim.s)
+	testing.expect(t, strings.contains(got, "Diri session c-neon"), got)
 }

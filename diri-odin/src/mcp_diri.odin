@@ -1369,7 +1369,9 @@ mcp_tool_tag_agent :: proc(srv: ^Mcp_Server, args: json.Object, allocator: mem.A
 	return strings.to_string(out), false
 }
 
+// Its own words: another agent's replies in this chat (group_chat.odin) only when it has none.
 mcp_latest_assistant_response :: proc(th: ^Store_Thread) -> string {
+	#reverse for &m in th.messages do if !m.from_user && len(m.text) > 0 && !group_is_block(&m) do return m.text
 	for i := len(th.messages) - 1; i >= 0; i -= 1 {
 		m := &th.messages[i]
 		if !m.from_user && len(m.text) > 0 {

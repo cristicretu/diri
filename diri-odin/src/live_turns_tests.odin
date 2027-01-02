@@ -1648,3 +1648,34 @@ test_wait_of_a_tagged_agent_answers_in_the_chat :: proc(t: ^testing.T) {
 		testing.expect_value(t, top.messages[1].mention.reply_to_sender, "You")
 	}
 }
+
+// A tagged agent sends word halfway: the agent waiting for it hears that, and goes on waiting for the
+// answer. A report that it is done is the answer.
+@(test)
+test_wait_outlives_a_progress_update :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	for done in ([]bool{false, true}) {
+		l: Live_Test
+		wait_test_begin(&l)
+		defer live_test_end(&l)
+		d := &l.d
+		wait_test_tagged(&l)
+		testing.expect_value(t, group_wait_on(d, "t-live", "t-kid"), Group_Wait_Answer.Waiting)
+		daemon_handle_client_line(d, -1, fmt.tprintf(`{{"op":"report_to_parent","parent_session_id":"t-live","child_session_id":"t-kid","status":"%s","summary":"Halfway through"}}`, done ? "done" : "update"))
+		wait_test_pump(d)
+		w := live_test_written(&l)
+		testing.expect(t, strings.contains(w, "Halfway through"), w)
+		th := &d.state.threads[0]
+		testing.expect_value(t, th.waits_on, done ? "" : "t-kid")
+
+		wait_test_answers(&l, "Two bugs in the parser.")
+		wait_test_pump(d)
+		testing.expect_value(t, live_test_written(&l), "") // its own turn is still on
+		feed(&l, replay(turn_prompt_key(th, len(th.messages) - 1)), says("Still waiting."), TURN_OVER)
+		_ = live_test_written(&l)
+		wait_test_pump(d)
+		w = live_test_written(&l)
+		testing.expect(t, strings.contains(w, "Two bugs in the parser.") != done, w)
+		testing.expect_value(t, th.waits_on, "")
+	}
+}

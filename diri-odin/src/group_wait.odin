@@ -20,6 +20,8 @@ import "core:strings"
 //   - several: one turn, when the last of them is done;
 //   - one that failed, was closed or stopped by itself counts as done, and the agent is told so;
 //   - one that is itself waiting isn't done: its last words were only that it waits;
+//   - nor is one that sent a progress update, until it reports that it is done;
+//   - one that answered while the agent was still asking to wait comes along with the others;
 //   - two that would wait for each other: the second is refused, and told to finish its part;
 //   - the person's next message brings what has come by then, and those are no longer waited for;
 //   - Stop, and taking back or rewriting a message, ends the waiting;
@@ -169,6 +171,14 @@ group_open_add :: proc(open: ^[dynamic]Group_Open, o: Group_Open) {
 	append(open, o)
 }
 
+// Whom `th`'s agent waits for, wherever that was asked: their last words may be settled already.
+group_open_waits :: proc(s: ^Store_State, th: ^Store_Thread, open: ^[dynamic]Group_Open) {
+	if s == nil || th == nil do return
+	for id in group_waits_ids(th) do if ti := store_find_thread(s, id); ti >= 0 {
+		group_open_add(open, {id = s.threads[ti].id, label = model_spec_by_id(s.threads[ti].model_id).label})
+	}
+}
+
 // Puts what was said and who is still to answer in front of `base`.
 group_prompt_join :: proc(said_head, said, open, base_head, base: string, allocator := context.temp_allocator) -> string {
 	if len(said) == 0 && len(open) == 0 do return base
@@ -223,6 +233,14 @@ group_waits_clear :: proc(th: ^Store_Thread) {
 	th.waits_on = ""
 }
 
+// What `id` said last may not be its answer: it is in a turn, paused in one, or waits itself.
+group_midway :: proc(s: ^Store_State, id: string) -> bool {
+	ti := store_find_thread(s, id)
+	if ti < 0 do return false
+	th := &s.threads[ti]
+	return th.running || th.limit.resume_at > 0 || len(th.waits_on) > 0
+}
+
 // `id` has yet to give its answer: a turn is on or about to start, or it waits itself.
 group_still_to_answer :: proc(d: ^Daemon, id: string) -> bool {
 	ti := store_find_thread(&d.state, id)
@@ -263,6 +281,13 @@ group_wait_on :: proc(d: ^Daemon, waiter, id: string) -> Group_Wait_Answer {
 	return .Waiting
 }
 
+// `id` is done, and the agent of `th` hasn't had its answer.
+@(private = "file")
+group_wait_unheard :: proc(th: ^Store_Thread, id: string) -> bool {
+	#reverse for &m in th.messages do if !m.from_user && m.mention.child_thread_id == id && !group_mid_task(&m) do return !m.mention.taken
+	return true
+}
+
 // `id`'s reply, marked or posted for the agent of `waiter` (group_relay_due finds it).
 @(private = "file")
 group_wait_deliver :: proc(d: ^Daemon, waiter, id: string) {
@@ -271,12 +296,12 @@ group_wait_deliver :: proc(d: ^Daemon, waiter, id: string) {
 	ti := store_find_thread(&d.state, id)
 	text: string
 	if ti >= 0 {
-		text, _ = group_child_text(&d.state.threads[ti])
-		text = strings.trim_space(text)
+		// Its own words: in a chat, the last message can be another agent's.
+		if li := group_live_msg_idx(d.state.threads[ti].messages[:]); li >= 0 do text = strings.trim_space(d.state.threads[ti].messages[li].text)
 	}
 	msgs := d.state.threads[wi].messages[:]
 	#reverse for &m in msgs {
-		if m.from_user || m.mention.child_thread_id != id || m.mention.pending do continue
+		if m.from_user || m.mention.child_thread_id != id || m.mention.pending || group_mid_task(&m) do continue
 		if m.mention.relay do return // it comes anyway
 		if m.mention.taken do break
 		if ti < 0 || m.mention.failed || (len(text) > 0 && strings.trim_space(m.text) == text) || (len(text) == 0 && m.text == GROUP_STOPPED_TEXT) {
@@ -413,11 +438,23 @@ daemon_wait_on_op :: proc(d: ^Daemon, client_fd: i32, obj: json.Object) {
 		json_write_str(b, id)
 	}
 	if cancel && len(arr) == 0 do group_waits_clear(&d.state.threads[wi])
+	done := make([dynamic]string, 0, 4, context.temp_allocator)
 	for v in arr {
 		id, is_s := v.(json.String)
 		if !is_s do continue
-		if cancel do _ = group_waits_remove(&d.state.threads[wi], string(id))
-		else do put(&lists[group_wait_on(d, waiter, string(id))], string(id))
+		if cancel {
+			_ = group_waits_remove(&d.state.threads[wi], string(id))
+			continue
+		}
+		ans := group_wait_on(d, waiter, string(id))
+		if ans == .Done do append(&done, string(id))
+		else do put(&lists[ans], string(id))
+	}
+	// Answered since it was told who hasn't: with others still to come, that reply comes with theirs.
+	for id in done {
+		later := strings.builder_len(lists[.Waiting]) > 0 && group_wait_unheard(&d.state.threads[wi], id)
+		if later do group_waits_add(&d.state.threads[wi], id)
+		put(&lists[later ? .Waiting : .Done], id)
 	}
 	daemon_save_state(d)
 	daemon_broadcast_state(d)

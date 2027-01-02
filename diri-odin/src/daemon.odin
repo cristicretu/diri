@@ -665,12 +665,14 @@ build_mention_context_prompt :: proc(
 	if s != nil do if ci := store_find_thread(s, child_id); ci >= 0 do child = &s.threads[ci]
 
 	idxs := make([dynamic]int, 0, 16, context.temp_allocator)
-	for idx in pending_idxs do if idx >= 0 && idx < start_idx do append(&idxs, idx)
+	// Before those, only who is still working and what was still coming last time.
+	for &m, i in parent.messages[:start_idx] do if m.mention.pending || i == live_main || slice.contains(pending_idxs, i) do append(&idxs, i)
 	for i in start_idx ..< total do append(&idxs, i)
 
 	said := make([dynamic]int, 0, len(idxs), context.temp_allocator)
 	open := make([dynamic]Group_Open, 0, 4, context.temp_allocator)
 	last_reply := -1
+	group_open_waits(s, child, &open)
 	for i in idxs {
 		m := &parent.messages[i]
 		if group_agent_only(m) || mention_user_msg_targeted_child(parent, i, child_id) do continue
@@ -1988,6 +1990,7 @@ daemon_handle_client_line :: proc(d: ^Daemon, client_fd: i32, line: string) {
 				cth := &d.state.threads[ci]
 				if len(cth.result_schema) == 0 || len(cth.result) > 0 {
 					fam_turn_report_record(cth, parent_id)
+					if pi := store_find_thread(&d.state, parent_id); pi >= 0 do _ = group_waits_remove(&d.state.threads[pi], child_id) // that was its answer (group_wait.odin)
 				}
 			}
 		}
