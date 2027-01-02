@@ -24,6 +24,8 @@ final class Spaces {
 
     /// As the Mac lists them, with what was changed here on top. Two or more, or none.
     private(set) var list: [Space] = []
+    /// A single space has an identity even without a switcher.
+    private(set) var implicit: Space = .diri
     /// What to wear until the Mac answers: the look that was on when the app was left.
     private var remembered: SpaceColors?
     private var openID: String? {
@@ -69,8 +71,9 @@ final class Spaces {
     subscript(id: String) -> Space? { list.first { $0.id == id } }
 
     /// The Mac's list, whenever it was read. `heard` is false while it has not answered.
-    func take(_ spaces: [Space], heard: Bool) {
+    func take(_ spaces: [Space], heard: Bool, implicit: Space? = nil) {
         guard heard else { return }
+        if spaces.count < 2 { self.implicit = implicit ?? spaces.first ?? .diri }
         told = spaces.count > 1 ? spaces : []
         show()
     }
@@ -84,7 +87,7 @@ final class Spaces {
         }
         var next = told
         for change in changes { change.apply(&next) }
-        if next.count < 2 { next = [] }
+        if next.count == 1 { implicit = next[0]; next = [] }
         if !next.isEmpty, openID == nil || !next.contains(where: { $0.id == openID }) {
             // The one that was open is gone: the open session says where to be.
             openID = next[0].id
@@ -135,7 +138,7 @@ final class Spaces {
     }
 
     func home(of session: SessionRecord, find: (String) -> SessionRecord?) -> Int {
-        SpaceHomes(list, open: 0).place(of: SpaceHomes.top(of: session, find: find).projectID)
+        SpaceHomes(list, open: 0).place(of: SpaceHomes.top(of: session, find: find))
     }
 
     func enter(_ id: String) { if self[id] != nil { openID = id } }

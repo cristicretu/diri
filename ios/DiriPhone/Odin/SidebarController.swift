@@ -7,6 +7,7 @@ final class SidebarController: UIViewController, UICollectionViewDelegate, UIGes
     enum Destination: Equatable {
         case session(String)
         case new(project: String?)
+        case spaceChat
         case newFolder(path: String, project: String?)
         case search
         case folders
@@ -55,6 +56,7 @@ final class SidebarController: UIViewController, UICollectionViewDelegate, UIGes
     private struct Face: Equatable {
         var item: SidebarOutline.Item
         var height: CGFloat
+        var agent: Space?
         var title = ""
         var mark: UIImage?
         var tint: UIColor?
@@ -145,10 +147,13 @@ final class SidebarController: UIViewController, UICollectionViewDelegate, UIGes
         // The first circle stands under the tiles of the projects.
         marks.frame = CGRect(x: Odin.pt(10), y: above, width: max(0, gear.frame.minX - Odin.pt(14)), height: bar)
         // By its middle: while a page is under way it stands elsewhere.
-        list.bounds.size = CGSize(width: view.bounds.width, height: footer.frame.minY)
-        list.center = CGPoint(x: view.bounds.midX, y: footer.frame.minY / 2)
+        // Clip the moving rows at the pinned cells, including the safe area above them.
+        let top = safe.top + Odin.pt(8)
+        let origin = state.spaceChatTitle == nil ? 0 : top
+        list.bounds.size = CGSize(width: view.bounds.width, height: max(0, footer.frame.minY - origin))
+        list.center = CGPoint(x: view.bounds.midX, y: (footer.frame.minY + origin) / 2)
         list.contentInsetAdjustmentBehavior = .never
-        let inset = UIEdgeInsets(top: safe.top + Odin.pt(8), left: 0, bottom: Odin.pt(6), right: 0)
+        let inset = UIEdgeInsets(top: top - origin, left: 0, bottom: Odin.pt(6), right: 0)
         if list.contentInset != inset {
             list.contentInset = inset
             list.contentOffset.y = -inset.top
@@ -163,6 +168,7 @@ final class SidebarController: UIViewController, UICollectionViewDelegate, UIGes
 
     /// The spaces are at the foot of the list.
     private var spaced: Bool { model.spaces.isOn }
+    private var agent: Space { model.spaces.list.first { $0.id == drawn } ?? model.spaces.open ?? model.spaces.implicit }
 
     private func reload() {
         let open = model.spaces.open?.id
@@ -177,9 +183,14 @@ final class SidebarController: UIViewController, UICollectionViewDelegate, UIGes
             marks.show(model.spaces.list, calls: SidebarOutline.calls(model.sessions, homes: homes))
             if slide == nil { marks.place = CGFloat(state.homes?.open ?? 0) }
         }
+        let hadAgent = state.spaceChatTitle != nil
+        state.spaceChatTitle = model.liveFeatures.contains("spaceChat") ? agent.name : nil
+        if hadAgent != (state.spaceChatTitle != nil) { view.setNeedsLayout() }
         state.selected = model.selectedSessionID
         state.projectOrder = model.projectOrder
-        let built = SidebarOutline.build(model.sessions, projects: model.projects, state: state)
+        // A direct chat belongs to the gateway whose space list we are showing.
+        let sessions = model.sessions.filter { $0.spaceID == nil || model.gateway(of: $0.id) == model.liveGatewayID }
+        let built = SidebarOutline.build(sessions, projects: model.projects, state: state)
         let before = faces, drawn = order
         items = Dictionary(built.map { ($0.key, $0) }, uniquingKeysWith: { first, _ in first })
         var seen: Set<String> = []
@@ -495,13 +506,18 @@ final class SidebarController: UIViewController, UICollectionViewDelegate, UIGes
         config.showsSeparators = false
         config.backgroundColor = .clear
         config.trailingSwipeActionsConfigurationProvider = { [weak self] path in self?.swipe(path) }
-        return UICollectionViewCompositionalLayout.list(using: config)
+        let layout = SpaceAgentLayout { _, environment in
+            NSCollectionLayoutSection.list(using: config, layoutEnvironment: environment)
+        }
+        layout.hasAgent = { [weak self] in self?.state.spaceChatTitle != nil }
+        return layout
     }
 
     private func face(_ key: String, _ item: SidebarOutline.Item) -> Face {
         var face = Face(item: item, height: height(key))
         switch item {
         case .search: face.button = model.liveFeatures.contains("history")
+        case .spaceChat: face.agent = agent
         case .new:
             face.button = model.liveFeatures.contains("schedules")
             face.filtered = state.scope != nil
@@ -510,7 +526,11 @@ final class SidebarController: UIViewController, UICollectionViewDelegate, UIGes
             guard let session = model.row(entry.id) else { break }
             face.title = session.displayTitle
             face.chosen = entry.id == model.selectedSessionID
-            if entry.settled {
+            if session.spaceID != nil, !entry.settled, !entry.snoozed {
+                face.title = state.spaceChatTitle ?? session.displayTitle
+                face.agent = agent
+                face.tint = Odin.Ink.text
+            } else if entry.settled {
                 face.project = model.project(of: session)
                 face.look = model.look(of: session.projectID)
             } else {
@@ -525,6 +545,7 @@ final class SidebarController: UIViewController, UICollectionViewDelegate, UIGes
         let item = face.item
         // Asked now: the list may have turned or grown since the face was made.
         cell.fixedHeight = height(item.key)
+        cell.contentView.backgroundColor = face.agent != nil || item == .search || item == .new ? Odin.Ink.surface0 : .clear
         let row = cell.row
         row.reset(keepsFilter: item == .new, keepsHistory: item == .search)
         switch item {
@@ -537,6 +558,10 @@ final class SidebarController: UIViewController, UICollectionViewDelegate, UIGes
                 row.clearHistory()
                 row.accessibilityIdentifier = "sidebar-search"
             }
+        case .spaceChat:
+            if let space = face.agent { row.lead(SpaceMark.image(space, side: Odin.pt(15), traits: traitCollection), Odin.Ink.text) }
+            row.title.text = face.agent?.name
+            row.accessibilityIdentifier = "space-chat"
         case .new:
             row.lead(OdinIcon.plus.image(15), Odin.Ink.muted)
             row.title.text = "New"
@@ -560,6 +585,8 @@ final class SidebarController: UIViewController, UICollectionViewDelegate, UIGes
                 row.tile(face.project, face.look)
                 row.icon.alpha = 0.45
                 row.tileView.alpha = 0.45
+            } else if let space = face.agent {
+                row.lead(SpaceMark.image(space, side: Odin.pt(15), traits: traitCollection), Odin.Ink.text)
             } else {
                 if let mark = face.mark, let tint = face.tint { row.lead(mark, tint) }
                 // Bright while its agent works or has something to say.
@@ -615,6 +642,7 @@ final class SidebarController: UIViewController, UICollectionViewDelegate, UIGes
         guard let key = source.itemIdentifier(for: path), let item = items[key] else { return }
         switch item {
         case .search: onOpen(.search)
+        case .spaceChat: onOpen(.spaceChat)
         case .new: onOpen(.new(project: state.scope))
         case let .folder(folder):
             Haptics.play(.pick)
@@ -700,7 +728,11 @@ final class SidebarController: UIViewController, UICollectionViewDelegate, UIGes
             elements.append(UIAction(title: "Stop") { [weak self] _ in Haptics.play(.stop); self?.run { try await $0.stop(session.id) } })
         }
         if model.liveFeatures.contains("triage") {
-            if session.isOdinChat {
+            if session.spaceID != nil, model.liveFeatures.contains("spaceChat") {
+                elements.append(UIAction(title: "New conversation", image: OdinIcon.plus.image(14)) { [weak self] _ in
+                    self?.onOpen(.spaceChat)
+                })
+            } else if session.isOdinChat {
                 elements.append(UIAction(title: session.pinned ? "Unpin" : "Pin", image: OdinIcon.pin.image(14)) { [weak self] _ in
                     Haptics.play(.pick)
                     self?.run { try await $0.pin(session.id, !session.pinned) }
@@ -864,6 +896,33 @@ extension UIViewController {
         let alert = UIAlertController(title: nil, message: error.localizedDescription, preferredStyle: .alert)
         alert.addAction(UIAlertAction(title: "OK", style: .cancel))
         present(alert, animated: true)
+    }
+}
+
+// Keep the original cells and their swipe actions. Reuse the list's own measured
+// frames so Dynamic Type and the extra space above the agent stay in sync.
+private final class SpaceAgentLayout: UICollectionViewCompositionalLayout {
+    var hasAgent: () -> Bool = { false }
+
+    override func shouldInvalidateLayout(forBoundsChange bounds: CGRect) -> Bool {
+        hasAgent() || super.shouldInvalidateLayout(forBoundsChange: bounds)
+    }
+
+    override func layoutAttributesForItem(at path: IndexPath) -> UICollectionViewLayoutAttributes? {
+        let item = super.layoutAttributesForItem(at: path)
+        guard path.section == 0, path.item < 3, hasAgent(), let list = collectionView,
+              let fixed = item?.copy() as? UICollectionViewLayoutAttributes else { return item }
+        fixed.frame.origin.y += max(0, list.contentOffset.y + list.adjustedContentInset.top)
+        fixed.zIndex = 100
+        return fixed
+    }
+
+    override func layoutAttributesForElements(in rect: CGRect) -> [UICollectionViewLayoutAttributes]? {
+        guard let all = super.layoutAttributesForElements(in: rect) else { return nil }
+        guard hasAgent(), let list = collectionView, list.numberOfSections > 0,
+              list.numberOfItems(inSection: 0) >= 3 else { return all }
+        let fixed = (0..<3).compactMap { layoutAttributesForItem(at: IndexPath(item: $0, section: 0)) }
+        return fixed + all.filter { $0.representedElementCategory != .cell || $0.indexPath.item >= 3 }
     }
 }
 

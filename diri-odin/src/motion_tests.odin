@@ -216,7 +216,8 @@ test_picking_up_another_row_lets_the_first_land :: proc(t: ^testing.T) {
 @(test)
 test_a_settling_row_goes_into_a_folded_project :: proc(t: ^testing.T) {
 	mt_run(t, "motion-folded", 300, proc(t: ^testing.T) {
-		g_app.sidebar_scroll.offset = 24
+		// Scroll past the space row so s-c starts inside this short viewport.
+		g_app.sidebar_scroll.offset = 24 + size_metrics(g_app.size_tier).row_h + 14
 		mt_settle()
 		mt_drag("s-c", 0, -20)
 		testing.expect(t, sb_drag_settling(&g_app.sb_drag))

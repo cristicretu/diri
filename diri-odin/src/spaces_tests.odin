@@ -75,12 +75,16 @@ spt_load :: proc(t: ^testing.T, home: string) -> bool {
 		_ = os.make_directory_all(fmt.tprintf("%s/.git/objects", dir))
 		_ = os.write_entire_file(fmt.tprintf("%s/.git/HEAD", dir), "ref: refs/heads/main\n")
 		if len(p[1]) > 0 do _ = os.write_entire_file(fmt.tprintf("%s/.git/config", dir), fmt.tprintf("[core]\n\tbare = false\n[remote \"origin\"]\n\turl = %s\n", p[1]))
-		fmt.sbprintf(&b, `%s{{"name":"%s","path":"%s"}}`, i > 0 ? "," : "", p[0], dir)
+		fmt.sbprintf(&b, `%s{{"name":"%s","path":`, i > 0 ? "," : "", p[0])
+		json_write_str(&b, dir)
+		strings.write_byte(&b, '}')
 	}
 	strings.write_string(&b, `],"threads":[`)
 	now := diri_now_unix()
 	for ti, i in titles {
-		fmt.sbprintf(&b, `%s{{"id":"s-%c","group_idx":%d,"title":"%s","cwd":"%s","model_id":"claude-opus-5-5","running":false,"updated_at":%d,"messages":%s}}`, i > 0 ? "," : "", rune('a' + i), i / 2, ti, home, now - i64(i) * 600, i % 2 == 0 ? talk : "[]")
+		fmt.sbprintf(&b, `%s{{"id":"s-%c","group_idx":%d,"title":"%s","cwd":`, i > 0 ? "," : "", rune('a' + i), i / 2, ti)
+		json_write_str(&b, home)
+		fmt.sbprintf(&b, `,"model_id":"claude-opus-5-5","running":false,"updated_at":%d,"messages":%s}}`, now - i64(i) * 600, i % 2 == 0 ? talk : "[]")
 	}
 	strings.write_string(&b, "]}")
 	if !sc_load(t, home, strings.to_string(b), "s-a") do return false
@@ -237,17 +241,17 @@ test_spaces_frames :: proc(t: ^testing.T) {
 	select_agent(&g_app, find_agent_idx_by_id(&g_app, "s-g"))
 	sc_settle(5)
 	testing.expect_value(t, spt_cmd(""), "New space: Acme|acme-web +2")
-	testing.expect_value(t, spt_cmd("space", "0-cmd-space"), "New space: Acme|acme-web +2\nNew space: Mara|garden\nNew space: Dotfiles|\nNew space: Northwind|northwind-shop")
+	testing.expect_value(t, spt_cmd("space", "0-cmd-space"), "Edit space|Diri\nEdit space instructions|Diri\nEdit space memory|Diri\nNew space: Acme|acme-web +2\nNew space: Mara|garden\nNew space: Dotfiles|\nNew space: Northwind|northwind-shop")
 	testing.expect_value(t, spt_cmd("new space: a"), "New space: Acme|acme-web +2")
 	sc_key(.Enter)
 	sc_settle(60)
 	testing.expect_value(t, g_app.beh.overlay_count, 0)
 	testing.expect_value(t, sc_rows(), "efghkl")
 	testing.expect_value(t, sc_open(), "g") // the chat you made it from stays
-	testing.expect_value(t, spt_cmd("", "0-cmd-go"), fmt.tprintf("Go to Personal|%s", keys_label(.Space_1)))
-	testing.expect_value(t, spt_cmd("new space"), "New space: Acme-api|\nNew space: Acme-web|\nNew space: Acme-mobile|") // Personal's stay out of sight
-	testing.expect_value(t, spt_cmd("move acme"), "Move acme-api to Personal|")
-	testing.expect_value(t, spt_cmd("go to"), fmt.tprintf("Go to Personal|%s", keys_label(.Space_1)))
+	testing.expect_value(t, spt_cmd("", "0-cmd-go"), fmt.tprintf("Go to Diri|%s", keys_label(.Space_1)))
+	testing.expect_value(t, spt_cmd("new space"), "New space: Acme-api|\nNew space: Acme-web|\nNew space: Acme-mobile|") // Diri's stay out of sight
+	testing.expect_value(t, spt_cmd("move acme"), "Move acme-api to Diri|")
+	testing.expect_value(t, spt_cmd("go to"), fmt.tprintf("Go to Diri|%s", keys_label(.Space_1)))
 	sc_key(.Enter)
 	sc_settle(60)
 	testing.expect_value(t, sc_rows(), "abcdij")
@@ -266,7 +270,7 @@ test_spaces_frames :: proc(t: ^testing.T) {
 		sc_shot(fmt.tprintf("2-new-%02d", k))
 	}
 	sc_settle(60)
-	testing.expect_value(t, spaces_name(0), "Personal")
+	testing.expect_value(t, spaces_name(0), "Diri")
 	testing.expect_value(t, spaces_name(1), "Acme")
 	testing.expect_value(t, sc_rows(), "efghkl")
 	testing.expect_value(t, sc_open(), "e")
@@ -973,7 +977,7 @@ test_spaces_frames :: proc(t: ^testing.T) {
 	testing.expect(t, g_app.dark_mode)
 
 	// ⌘K has it too.
-	testing.expect_value(t, spt_cmd("edit sp", "f6-cmd"), "Edit space|Shops")
+	testing.expect_value(t, spt_cmd("edit sp", "f6-cmd"), "Edit space|Shops\nEdit space instructions|Shops\nEdit space memory|Shops")
 	sc_key(.Enter)
 	sc_settle(20)
 	testing.expect(t, editing())
@@ -1324,4 +1328,313 @@ test_spaces_theme_mix_stays_readable :: proc(t: ^testing.T) {
 		if contrast_ratio(opaque_color(m.text), opaque_color(m.surfaces[1])) < 3 do low += 1
 	}
 	testing.expectf(t, low <= 8, "hard to read for %d of 50 steps", low)
+}
+
+@(test)
+test_space_chat_frames :: proc(t: ^testing.T) {
+	sync.mutex_lock(&g_dterm_test_mu) // swaps HOME and app-wide state: one at a time
+	defer sync.mutex_unlock(&g_dterm_test_mu)
+	defer free_all(context.temp_allocator)
+	context.allocator = runtime.default_allocator()
+	saved := test_home_save()
+	defer test_home_restore(saved)
+	// Windows paths already require JSON escaping. Exercise it on Unix too.
+	pattern :: "space-chat-*" when ODIN_OS == .Windows else `space-"chat"-*`
+	home := os.make_directory_temp("", pattern, context.allocator) or_else ""
+	if !testing.expect(t, len(home) > 0) do return
+	_ = os.make_directory_all(fmt.tprintf("%s/.diri-odin", home))
+	defer {wl_remove_tree(home); delete(home)}
+	png, has_png := os.lookup_env("DIRI_SIDEBAR_PNG", context.allocator)
+	g_sc.png = has_png ? png : ""
+	defer if has_png do delete(png)
+	diri_os_wake_owner_only(true)
+	os.set_env("HOME", home)
+	defer {
+		diri_os_wake_owner_only(false)
+		spaces_reset()
+		store_state_destroy(&g_app.client.state)
+		g_app.client.state = {}
+		g_app.client.has_state = false
+		for k in g_app.ui_view.entries do delete(k, runtime.heap_allocator())
+		delete(g_app.ui_view.entries)
+		g_app.ui_view = {}
+		g_app.sbg, g_app.sidebar_scroll = {}, {}
+		g_app.agent_count, g_app.group_count, g_app.active_agent = 0, 0, -1
+	}
+
+	// A long test: no feature tip may come up under the list while it runs.
+	tips_were := g_ftips.dismissed
+	for id in Feature_Tip_Id do g_ftips.dismissed += {id}
+	defer g_ftips.dismissed = tips_were
+
+	if !testing.expect(t, diri_os_headless_init(2.0, 1.0), "Metal headless") do return
+	g_sc.quads = diri_os_headless_quad_buf(&g_sc.qcap)
+	g_frame_test_dt = 1.0 / 60
+	defer g_frame_test_dt = 0
+
+	dir := fmt.aprintf("%s/.diri-odin", home)
+	was := g_test_data_dir
+	g_test_data_dir = dir
+	defer {g_test_data_dir = was; delete(dir)}
+	if !spt_load(t, home) do return
+	app := &g_app
+	spaces_load()
+	testing.expect(t, !spaces_on() && os.exists(space_chat_path(SPACE_PERSONAL)))
+	testing.expect_value(t, sc_open(), "a") // creating the chat didn't take focus
+	empty :: proc(t: ^testing.T) -> Rect {
+		sg := sc_geom()
+		n := 0
+		r: Rect
+		for row in sg.rows[:sg.row_count] do if row.kind == .Space_Chat {
+			r = row.r
+			n += 1
+		}
+		testing.expect_value(t, n, 1)
+		testing.expect(t, r.w > 0)
+		testing.expect(t, r.y + r.h <= sg.list_vp_r.y)
+		for hdr in sg.group_hdr_r[:sg.group_count] do if hdr.w > 0 && hdr.y >= sg.list_vp_r.y do testing.expect(t, r.y < hdr.y)
+		return r
+	}
+	_ = empty(t)
+	sc_shot("space-first")
+	app.client.state.threads[1].pinned = true
+	for name in ([2]string{"Loose one", "Loose two"}) {
+		append(&app.client.state.threads, Store_Thread{id = strings.clone(name), group_idx = -1, title = strings.clone(name), model_id = strings.clone("claude-opus-5-5"), updated_at = diri_now_unix()})
+	}
+	app.client.roster_version += 1
+	sync_app_from_daemon(app)
+	sc_settle(45)
+	r := empty(t)
+	_, ly := sc_at("Loose one")
+	_, py := sc_at("s-b")
+	testing.expect(t, ly > r.y+r.h && py > ly)
+	sg := sc_geom()
+	testing.expect_value(t, sg.rows[2].kind, Sidebar_Item_Kind.Space_Chat)
+	testing.expect(t, sg.list_vp_r.y > r.y+r.h)
+	testing.expect_value(t, sg.rows[5].agent_idx, find_agent_idx_by_id(app, "s-b"))
+	sc_shot("space-coexist")
+	sc_frame(Event{kind = .Scroll, x = 120, y = 320, dy = -430})
+	sc_settle(60)
+	scrolled := sc_geom()
+	testing.expect(t, app.sidebar_scroll.offset > 40)
+	testing.expect_value(t, scrolled.rows[2].r, r)
+	sc_shot("space-scrolled")
+	sc_click_at(r.x+60, r.y+12)
+	sc_settle(10)
+	testing.expect_value(t, app.new_chat_group, -3)
+	sc_key(.Down, MOD_CMD)
+	sc_settle(30)
+	testing.expect_value(t, app.active_agent, sg.rows[3].agent_idx)
+	sc_key(.Up, MOD_CMD)
+	sc_settle(30)
+	testing.expect_value(t, app.active_agent, -1)
+	sc_settle()
+	testing.expect_value(t, app.new_chat_group, -3)
+	_ = field_append_text(&app.composer_field, "hi", true)
+	sc_settle()
+	_ = empty(t)
+	sc_shot("space-draft")
+	sc_key(.T, MOD_CMD)
+	sc_settle()
+	testing.expect_value(t, app.new_chat_group, -1)
+	pp_open(app, Rect{455, 350, 120, 26}, 1100, 760)
+	sc_settle()
+	testing.expect_value(t, pp_row_label(g_pp.rows[0]), "No project")
+	testing.expect_value(t, pp_row_label(g_pp.rows[1]), "garden")
+	sc_shot("space-picker")
+	sc_key(.Escape)
+	r = empty(t)
+	sc_click_at(r.x+60, r.y+12)
+	sc_settle()
+	testing.expect_value(t, field_str(&app.composer_field), "hi")
+	field_clear(&app.composer_field)
+	testing.expect_value(t, new_session_project_label(app), "Diri")
+	testing.expect_value(t, mention_project_root(), space_chat_path(SPACE_PERSONAL))
+	testing.expect_value(t, app.group_count, len(SPT_PROJECTS))
+	testing.expect(t, !spaces_on())
+	sc_shot("space-new")
+	// The same instant-send path as Enter, waiting for a daemon in the scratch home.
+	send :: proc(app: ^App_State, prompt: string) -> string {
+		app.client.expected = true
+		submit_prompt(app, prompt)
+		app.client.expected = false
+		id := strings.clone(app_active_thread_id(app))
+		send_instant_forget(&app.client, id)
+		if ti := store_find_thread(&app.client.state, id); ti >= 0 {
+			th := &app.client.state.threads[ti]
+			th.running = false
+			if len(th.messages) > 1 {
+				delete(th.messages[1].text)
+				th.messages[1].text = strings.clone("The garden and the shop are in separate projects.")
+			}
+		}
+		sync_app_from_daemon(app)
+		sc_settle(70)
+		return id
+	}
+	first := send(app, "Which projects are here?")
+	defer delete(first)
+	if !testing.expect(t, len(first) > 0 && space_thread_id(app_active_store_thread(app)) == SPACE_PERSONAL) do return
+	live := sc_geom()
+	testing.expect_value(t, live.rows[2].agent_idx, find_agent_idx_by_id(app, first))
+	testing.expect(t, !strings.contains(sc_rows(), first[2:])) // absent from scrolling agent rows
+	testing.expect_value(t, app.sbg.sec_len[.Space_Chat], i32(1))
+	testing.expect_value(t, app.sbg.sec_len[.Ungrouped], i32(2))
+	sc_frame(Event{kind = .Mouse_Move, x = 700, y = 400})
+	sc_settle()
+	sc_shot("space-diri")
+	old_dark, old_zoom := app.dark_mode, app.ui_zoom
+	app.dark_mode, app.ui_zoom = false, 1.25
+	testing.expect(t, diri_os_headless_init(2, app.ui_zoom))
+	sc_settle(45)
+	sc_shot("space-light-125")
+	app.dark_mode, app.ui_zoom = old_dark, old_zoom
+	testing.expect(t, diri_os_headless_init(2, old_zoom))
+	sc_settle(45)
+	spaces_ctx_run(app, .Space_Edit, 0)
+	sc_settle(30)
+	testing.expect_value(t, spaces_edit_of(), 0)
+	testing.expect_value(t, spaces_name(0), "Diri")
+	testing.expect_value(t, g_spaces.list[0].icon, SPACE_DIRI_ICON)
+	sc_shot("space-single-editor")
+	sc_key(.Escape)
+	sc_settle()
+	// A scrolled list can have a project under the fixed row. Neither the
+	// press nor a drag from the icon may reach that project.
+	select_agent(app, find_agent_idx_by_id(app, "Loose one"))
+	sc_settle()
+	sc_frame(Event{kind = .Scroll, x = 120, y = 320, dy = -430})
+	sc_settle(45)
+	pinned := sc_geom()
+	testing.expect_value(t, pinned.rows[2].r, r)
+	sc_frame(Event{kind = .Mouse_Down, x = r.x+16, y = r.y+14, key = Key_Code(1)})
+	sc_frame(Event{kind = .Mouse_Move, x = r.x+40, y = r.y+100})
+	testing.expect(t, !sb_drag_active(&app.sb_drag))
+	sc_frame(Event{kind = .Mouse_Up, x = r.x+40, y = r.y+100})
+	sc_settle()
+	testing.expect_value(t, app_active_thread_id(app), first)
+	sc_frame(Event{kind = .Right_Mouse_Down, x = r.x+70, y = r.y+14})
+	sc_settle()
+	testing.expect_value(t, app.ctx_menu.target_kind, Ctx_Target_Kind.Agent)
+	testing.expect_value(t, app.ctx_menu.target_idx, find_agent_idx_by_id(app, first))
+	sc_shot("space-menu")
+	sc_key(.Escape)
+	sc_settle()
+	// The shortest supported window still separates the fixed and scrolling areas.
+	for side in ([2]Sidebar_Side{.Left, .Right}) {
+		app.sidebar_side = side
+		lay := compute_shell_layout(720, 300, side, app.sidebar_width, 1, side == .Left ? 0 : 1)
+		short := compute_sidebar_geom_in_box(app, lay.sidebar_content_x, lay.sb_top_y, lay.sidebar_full_w, 0, 300, lay.sidebar_clip_r)
+		testing.expect(t, short.rows[2].r.y + short.rows[2].r.h <= short.list_vp_r.y && short.list_vp_r.h > 0)
+		testing.expect(t, !sbg_list_hit(&short, short.rows[2].r.x+30, short.rows[2].r.y+10))
+	}
+	app.sidebar_side = .Left
+	testing.expect(t, !rename_start(app, app.active_agent))
+	if len(g_sc.png) > 0 {
+		sc_frame(Event{kind = .Mouse_Move, x = 660, y = 280})
+		for _ in 0 ..< 30 {
+			dark: bool
+			ime: [4]f32
+			diri_os_headless_frame_tick()
+			_ = app_frame(nil, 0, 800, 360, 1.0 / 60, g_sc.quads, g_sc.qcap, &g_sc.qc, &g_sc.bg, &dark, &ime)
+		}
+		bg := g_sc.bg
+		bg[3] = 1
+		cp := strings.clone_to_cstring(fmt.tprintf("%s/space-small.png", g_sc.png), context.temp_allocator)
+		testing.expect(t, diri_os_headless_render_png(cp, g_sc.qc, 800, 360, &bg[0]))
+		sc_settle(45)
+	}
+	for _ in 0 ..< 2 {
+		space_chat_action(app, .Space_Chat, 0)
+		sc_settle()
+		_ = empty(t)
+		testing.expect_value(t, len(app.client.state.threads), len(SPT_PROJECTS)*2+3)
+	}
+	second := send(app, "Start a new conversation")
+	defer delete(second)
+	one, two := find_agent_idx_by_id(app, first), find_agent_idx_by_id(app, second)
+	if !testing.expect(t, one >= 0 && two >= 0 && one != two) do return
+	testing.expect(t, sbg_closed_now(app, one) && !sbg_closed_now(app, two))
+	select_agent(app, one)
+	sc_settle()
+	testing.expect(t, !sbg_closed_now(app, one) && sbg_closed_now(app, two))
+	sbg_settle(app, one)
+	sc_settle(60)
+	_ = empty(t)
+	sbg_reopen(app, one)
+	sc_settle()
+	testing.expect_value(t, app.sbg.sec_top[.Space_Chat], i32(1))
+	testing.expect(t, spt_menu(2, .Move_To_Space, -1))
+	sc_settle(70)
+	spaces_go(app, 1)
+	sc_settle(70)
+	testing.expect_value(t, g_spaces.cur, 1)
+	testing.expect_value(t, space_chat_id(0), SPACE_PERSONAL)
+	testing.expect(t, !strings.contains(sc_rows(), first[2:]))
+	testing.expect(t, os.exists(space_chat_path(space_chat_id(1))))
+	testing.expect(t, !strings.contains(sc_rows(), "ose one"))
+	r = empty(t)
+	sc_frame(Event{kind = .Mouse_Move, x = 700, y = 400})
+	sc_settle()
+	sc_shot("space-created")
+	sc_click_at(r.x+60, r.y+12)
+	sc_settle()
+	other := strings.clone(space_chat_id(1))
+	defer delete(other)
+	testing.expect_value(t, mention_project_root(), space_chat_path(other))
+	third := send(app, "Which projects are in this space?")
+	defer delete(third)
+	testing.expect_value(t, space_thread_id(app_active_store_thread(app)), other)
+	testing.expect_value(t, g_spaces.cur, 1)
+	sc_frame(Event{kind = .Mouse_Move, x = 700, y = 400})
+	sc_settle()
+	sc_shot("space-acme")
+	sp_rename(1, "Hunter")
+	g_spaces.list[1].icon = project_style_glyph_id("rocket")
+	sc_settle()
+	testing.expect_value(t, spaces_name(1), "Hunter")
+	testing.expect_value(t, space_thread_id(app_active_store_thread(app)), other)
+	sc_shot("space-renamed")
+	spaces_go(app, 0)
+	sc_settle(70)
+	testing.expect_value(t, g_spaces.cur, 0)
+	back := sc_geom()
+	testing.expect_value(t, back.rows[2].agent_idx, find_agent_idx_by_id(app, first))
+	testing.expect_value(t, spaces_name(0), "Diri")
+	testing.expect_value(t, g_spaces.list[0].icon, SPACE_DIRI_ICON)
+	sc_click_at(r.x+60, r.y+12)
+	sc_settle(30)
+	testing.expect_value(t, app_active_thread_id(app), first)
+	sc_shot("space-diri-after-create")
+	spaces_edit_ask(0)
+	sc_settle(30)
+	sc_shot("space-editor")
+	ev := Event{kind = .Text, text_len = 6}
+	copy(ev.text[:], "Studio")
+	sc_frame(ev)
+	sc_key(.Tab)
+	sc_key(.Tab)
+	sc_key(.Right)
+	sc_key(.Enter)
+	sc_key(.Tab, MOD_SHIFT)
+	sc_key(.Tab, MOD_SHIFT)
+	sc_key(.Enter)
+	sc_settle(30)
+	testing.expect_value(t, spaces_name(0), "Studio")
+	testing.expect_value(t, g_spaces.list[0].icon, project_style_glyph_id("briefcase"))
+	testing.expect_value(t, space_thread_id(app_active_store_thread(app)), SPACE_PERSONAL)
+	sc_shot("space-diri-custom")
+	testing.expect(t, !strings.contains(sc_rows(), third[2:]))
+	space_chat_action(app, .Space_Memory, 0)
+	sc_settle(60)
+	testing.expect_value(t, diff_view_cwd(), space_chat_path(SPACE_PERSONAL))
+	if !testing.expect(t, g_fv.doc != nil && g_fv.doc.kind == .Text && !g_fv.doc.reading) do return
+	fv_index_load_now(diff_view_cwd())
+	fd_insert(g_fv.doc, "Use metric units for garden measurements.", .Type, 1)
+	testing.expect(t, fv_save())
+	sc_settle(45)
+	sc_shot("space-memory")
+	space_chat_action(app, .Space_Instructions, 0)
+	sc_settle(30)
+	testing.expect(t, strings.has_suffix(g_fv.doc.path, "/INSTRUCTIONS.md") && !g_fv.doc.reading)
 }

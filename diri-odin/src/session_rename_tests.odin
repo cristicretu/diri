@@ -150,7 +150,11 @@ test_session_rename_frames :: proc(t: ^testing.T) {
 	sc_key(.Up, MOD_CMD)
 	testing.expect_value(t, sc_open(), "a")
 	sc_key(.Up, MOD_CMD)
+	testing.expect(t, g_app.active_agent < 0 && g_app.new_chat_group == space_chat_draft(0))
+	sc_key(.Up, MOD_CMD)
 	testing.expect_value(t, sc_open(), "h")
+	sc_key(.Down, MOD_CMD)
+	testing.expect(t, g_app.active_agent < 0 && g_app.new_chat_group == space_chat_draft(0))
 	sc_key(.Down, MOD_CMD)
 	testing.expect_value(t, sc_open(), "a")
 

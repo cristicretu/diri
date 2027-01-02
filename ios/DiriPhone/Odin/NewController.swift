@@ -13,6 +13,11 @@ final class NewController: UIViewController {
     private let composer = ComposerView(kind: .new)
     private let terminal = NewController.side(.terminal, "Terminal"), note = NewController.side(.file, "Notes")
     private var folder: String?
+    private let chatSpace: String?
+    private let draftKey: String
+    private let spaceGateway: String?
+    private var currentSpaceID: String { model.spaces.open?.id ?? "implicit" }
+    private var spaceAgent: Space { model.spaces.open ?? model.spaces.implicit }
     private var hosts: [DiriClient.Host] = []
     private var selectedHost: DiriClient.Host?
     private var remoteAgents: [DiriClient.AgentReadiness.Item]?
@@ -32,7 +37,10 @@ final class NewController: UIViewController {
         static let folder = "newTask.folder", model = "newTask.model", effort = "newTask.effort", permission = "newTask.permission", draft = "newTask.draft"
     }
 
-    init(model: AppModel, project id: String?, folder path: String? = nil) {
+    init(model: AppModel, project id: String?, folder path: String? = nil, space: String? = nil) {
+        chatSpace = space
+        spaceGateway = model.liveGatewayID
+        draftKey = space.map { Keys.draft + "." + (model.liveGatewayID ?? "") + "." + $0 } ?? Keys.draft
         self.model = model
         super.init(nibName: nil, bundle: nil)
         folder = path ?? id.flatMap { model.projects[$0]?.root }
@@ -70,8 +78,8 @@ final class NewController: UIViewController {
         terminal.opens { [weak self] in self?.terminalMenu() ?? UIMenu() }
         note.onTap = { [weak self] in self?.startNote() }
         composer.placeholder = "Ask anything..."
-        composer.text = UserDefaults.standard.string(forKey: Keys.draft) ?? ""
-        composer.onEdit = { UserDefaults.standard.set($0, forKey: Keys.draft) }
+        composer.text = UserDefaults.standard.string(forKey: draftKey) ?? ""
+        composer.onEdit = { [draftKey] in UserDefaults.standard.set($0, forKey: draftKey) }
         composer.onResize = { [weak self] in
             self?.view.setNeedsLayout()
             Odin.animate(0.2) { self?.view.layoutIfNeeded() }
@@ -113,7 +121,7 @@ final class NewController: UIViewController {
         for words in inbox.words() {
             if !words.text.isEmpty {
                 let text = composer.text.isEmpty ? words.text : composer.text + "\n" + words.text
-                UserDefaults.standard.set(text, forKey: Keys.draft)
+                UserDefaults.standard.set(text, forKey: draftKey)
                 composer.text = text
             }
             if let path = words.folder, words.gateway == model.liveGatewayID, selectedHost == nil { folder = path }
@@ -123,7 +131,8 @@ final class NewController: UIViewController {
     }
 
     private func sync() {
-        takeShared()
+        if chatSpace == nil { takeShared() }
+        project.isUserInteractionEnabled = chatSpace == nil
         let folders = model.recentDirectories
         if folder == nil {
             let last = UserDefaults.standard.string(forKey: Keys.folder)
@@ -186,9 +195,11 @@ final class NewController: UIViewController {
         composer.permissionButton.set(permission)
         composer.permissionButton.accessibilityIdentifier = "new-permission"
         composer.canAttach = features.contains("upload")
-        if composer.canAttach { composer.addShared(ShareInbox.shared.files(.new)) }
+        if chatSpace == nil, composer.canAttach { composer.addShared(ShareInbox.shared.files(.new)) }
         composer.picker.source = completions
-        if let host = selectedHost {
+        if chatSpace != nil {
+            project.set(spaceAgent.name, image: SpaceMark.image(spaceAgent, side: Odin.pt(15), traits: traitCollection))
+        } else if let host = selectedHost {
             let folderTail = folder.map { $0 == "~" ? "~" : ($0 as NSString).lastPathComponent } ?? "~"
             project.set("\(host.name) · \(folderTail)", image: OdinIcon.globe.image(13), tint: Odin.Ink.secondary)
         } else {
@@ -199,7 +210,9 @@ final class NewController: UIViewController {
                 project.set(name ?? "Choose a folder", image: OdinIcon.folder.image(13))
             }
         }
-        worktreeButton.isHidden = selectedHost != nil || folder == nil
+        terminal.isHidden = chatSpace != nil
+        note.isHidden = chatSpace != nil
+        worktreeButton.isHidden = chatSpace != nil || selectedHost != nil || folder == nil
         let wtTitle = if useWorktree {
             worktreeBranch ?? "New worktree"
         } else {
@@ -216,7 +229,9 @@ final class NewController: UIViewController {
     /// on another machine has none here, as on the Mac.
     private var completions: CompletionSource? {
         guard features.contains("skills"), selectedHost == nil, let chosen else { return nil }
-        let folder = folder, canMention = features.contains("mentions")
+        // Never complete paths or skills from the previously selected project.
+        let folder = chatSpace == nil ? folder : nil
+        let canMention = features.contains("mentions")
         return CompletionSource(key: [chosen.id, chosen.provider, folder ?? "", canMention ? "@" : ""].joined(separator: "\n")) { [model] in
             try await model.skills(in: folder, modelID: chosen.id, agent: chosen.provider)
         } expand: { [model] in
@@ -325,7 +340,7 @@ final class NewController: UIViewController {
             let folders = (model.recentDirectories + model.liveProjects.compactMap(\.root)).filter { seen.insert($0).inserted }
             items.append(contentsOf: folders.prefix(12).map { path in
                 let name = (path as NSString).lastPathComponent
-                return UIAction(title: name, image: TileView.image(name, look(path), traits: traitCollection), state: path == folder ? .on : .off) { [weak self] _ in self?.use(path) }
+                return UIAction(title: name, image: TileView.image(name, look(path), traits: traitCollection), state: chatSpace == nil && path == folder ? .on : .off) { [weak self] _ in self?.use(path) }
             })
         }
         var folderActions: [UIAction] = []
@@ -414,9 +429,14 @@ final class NewController: UIViewController {
 
     private func start() {
         guard let chosen else { return }
+        if let chatSpace {
+            guard chatSpace == currentSpaceID, spaceGateway == model.liveGatewayID,
+                  features.contains("models"), features.contains("spaceChat") else { return }
+        }
         let kind = chosen.chatKind
         var options = DiriClient.StartOptions()
         if features.contains("models") {
+            options.spaceID = chatSpace
             options.surface = "chat"
             options.model = chosen.id
             options.effort = chosenEffort
@@ -428,7 +448,7 @@ final class NewController: UIViewController {
     }
 
     private func start(kind: String, prompt: String? = nil, options: DiriClient.StartOptions? = nil) {
-        guard let folder, !composer.busy else { return }
+        guard let folder = options?.spaceID == nil ? folder : "", !composer.busy else { return }
         view.endEditing(true)
         let host = selectedHost?.name
         let wt = host == nil && useWorktree
@@ -440,7 +460,7 @@ final class NewController: UIViewController {
                                        start: options ?? .init(surface: self.features.contains("models") ? "terminal" : nil))
         } done: {
             _ = self.composer.takeAttachments()
-            if prompt != nil { UserDefaults.standard.removeObject(forKey: Keys.draft) }
+            if prompt != nil { UserDefaults.standard.removeObject(forKey: self.draftKey) }
         }
     }
 

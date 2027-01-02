@@ -640,6 +640,10 @@ files_pick_project :: proc(app: ^App_State, group_idx: ^int) -> bool {
 // such pane, so one that is open elsewhere moves here.
 files_open_project :: proc(app: ^App_State, group_idx: int, beside: string) {
 	root := strings.clone(strings.trim_right(group_path(app, group_idx), "/"), context.temp_allocator)
+	files_open_folder(app, group_idx, beside, root)
+}
+
+files_open_folder :: proc(app: ^App_State, group_idx: int, beside, root: string) {
 	if len(root) == 0 do return
 	di := diff_agent_idx(app)
 	if di < 0 {

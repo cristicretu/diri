@@ -459,7 +459,7 @@ home_prewarm_tick :: proc(app: ^App_State, on_home: bool, can_prewarm_active := 
 		return
 	}
 	if on_home {
-		if g_remote.machine != 0 || cloud_chosen(app) || (g_code_mode_draft && spec.provider == .Claude) || (len(app.composer_attachments) > 0 && spec.provider != .Codex) {
+		if app.new_chat_group < -2 || g_remote.machine != 0 || cloud_chosen(app) || (g_code_mode_draft && spec.provider == .Claude) || (len(app.composer_attachments) > 0 && spec.provider != .Codex) {
 			home_prewarm_cancel(app)
 			return
 		}

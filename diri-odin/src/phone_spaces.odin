@@ -23,6 +23,8 @@ import "core:strings"
 Phone_Spaces :: struct {
 	json: string,
 	ids:  []string,
+	implicit: string,
+	implicit_json: string,
 }
 
 PHONE_SPACES_FULL :: "There is no room for another space."
@@ -33,7 +35,15 @@ phone_spaces_read :: proc(dir: string, al: mem.Allocator) -> (out: Phone_Spaces)
 	if err != nil do return
 	root, _ := v.(json.Object)
 	list, _ := root["spaces"].(json.Array)
-	if len(list) < 2 do return
+	if len(list) < 2 {
+		sp: Space
+		sp_implicit(&sp, root, list)
+		out.implicit = strings.clone(string(sp.id[:]), al)
+		b := strings.builder_make(al)
+		sp_write_implicit(&b, &sp)
+		out.implicit_json = strings.to_string(b)
+		return
+	}
 	st := new(Theme_Store, context.temp_allocator)
 	themes, _ := os.read_entire_file_from_path(fmt.tprintf("%s/themes.json", dir), context.temp_allocator)
 	_ = themes_parse(themes, st)
@@ -71,6 +81,35 @@ phone_spaces_read :: proc(dir: string, al: mem.Allocator) -> (out: Phone_Spaces)
 	strings.write_byte(&sb, ']')
 	if len(ids) < 2 do return
 	return {json = strings.to_string(sb), ids = ids[:]}
+}
+
+// Read without touching GUI globals. Only the current implicit space or
+// an id still present on this Mac is a valid target for a phone send.
+phone_space_chat_id :: proc(dir, requested: string) -> string {
+	data := phone_spaces_file(dir)
+	if len(data) == 0 {
+		if requested == "implicit" && !os.exists(fmt.tprintf("%s/spaces.json", dir)) do return SPACE_PERSONAL
+		return ""
+	}
+	v, err := json.parse(data, allocator = context.temp_allocator)
+	if err != nil do return ""
+	root, _ := v.(json.Object)
+	list, ok := root["spaces"].(json.Array)
+	if !ok do return ""
+	if len(list) < 2 && requested == "implicit" {
+		id := json_obj_str(root, "implicit_id", SPACE_PERSONAL)
+		if len(list) == 1 {
+			o, _ := list[0].(json.Object)
+			id = json_obj_str(o, "id", id)
+		}
+		return space_id_valid(id) ? id : ""
+	}
+	if len(list) < 2 || !space_id_valid(requested) do return ""
+	for item in list {
+		o, _ := item.(json.Object)
+		if json_obj_str(o, "id") == requested do return requested
+	}
+	return ""
 }
 
 @(private = "file")
@@ -292,7 +331,7 @@ phone_space_change :: proc(r: ^Phone_Request, res: ^Phone_Response) {
 			out["name"] = json.String(clean)
 		}
 		if color := json_obj_str(o, "color"); project_style_color_id(color) > 0 do out["color"] = json.String(color)
-		if icon, has := o["icon"].(json.String); has && (len(icon) == 0 || project_style_glyph_id(icon) > 0) do out["icon"] = icon
+		if icon, has := o["icon"].(json.String); has && (len(icon) == 0 || space_icon_id(icon) > 0) do out["icon"] = icon
 		if look, has := o["look"].(json.String); has {
 			if _, known := space_look_parse(look); !known {
 				phone_error(res, 400, "no such look")
@@ -326,7 +365,7 @@ phone_space_change :: proc(r: ^Phone_Request, res: ^Phone_Response) {
 			return
 		}
 		dir := phone_data_dir()
-		text := spaces_change_text(phone_spaces_file(dir), c.o, keys, labels, d.state.prefs.locale)
+		text := spaces_change_text(phone_spaces_file(dir), c.o, keys, labels)
 		c.ok = len(text) > 0 && diri_atomic_write_file(strings.clone_to_cstring(fmt.tprintf("%s/spaces.json", dir), context.temp_allocator), raw_data(text), i32(len(text))) == 0
 	})
 	if !reached {

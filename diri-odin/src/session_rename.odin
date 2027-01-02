@@ -53,6 +53,8 @@ rename_is :: proc(a: ^Agent_Thread) -> bool {
 rename_start :: proc(app: ^App_State, idx: int) -> bool {
 	if idx < 0 || idx >= app.agent_count do return false
 	a := &app.agents[idx]
+	// The fixed row uses the space's name. Closed transcripts still have their own titles.
+	if a.space_id[0] != 0 && !sbg_closed_now(app, idx) do return false
 	id := agent_id(a)
 	s := &g_rename
 	if len(id) == 0 || len(id) > len(s.id_buf) do return false

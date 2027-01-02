@@ -163,7 +163,7 @@ test_sbg_partition_and_folders :: proc(t: ^testing.T) {
 	testing.expect(t, sg.sbg.more_r[0].w > 0)
 	testing.expect_value(t, sg.sbg.closed_n, i32(2))
 	testing.expect(t, sg.sbg.closed_bar && sg.sbg.closed_r.y >= sg.list_vp_r.y + sg.list_vp_r.h, "Closed stands under the list")
-	testing.expect_value(t, sg.rows[2].agent_idx, 11) // pinned row comes before the folders
+	testing.expect_value(t, sg.rows[3].agent_idx, 11) // pinned row comes before the folders
 
 	// Clicking "Show 2 more" lists all 9 and switches to "Show less"; clicking again collapses back.
 	mr := sg.sbg.more_r[0]

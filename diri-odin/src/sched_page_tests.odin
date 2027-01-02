@@ -274,7 +274,10 @@ test_sched_page_navigation :: proc(t: ^testing.T) {
 	// ⌘1, ⌘N and ⌘K
 	sp_open()
 	sp_key(.Num_1, MOD_CMD)
-	testing.expect(t, len(sp_active()) > 0 && !sched_page_active(&g_app), "⌘1")
+	testing.expect(t, !sched_page_active(&g_app) && g_app.active_agent < 0 && g_app.new_chat_group == space_chat_draft(0), "⌘1 opens the space agent")
+	sp_open()
+	sp_key(.Num_2, MOD_CMD)
+	testing.expect(t, len(sp_active()) > 0 && !sched_page_active(&g_app), "⌘2 opens the first ordinary session")
 	sp_open()
 	sp_key(.N, MOD_CMD)
 	testing.expect(t, !sched_page_active(&g_app) && g_app.active_agent < 0, "⌘N is the new chat")

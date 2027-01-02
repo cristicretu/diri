@@ -273,6 +273,7 @@ ckm_remote_clone :: proc(app: ^App_State) -> (state: Remote_Repo_State, path, br
 
 @(private = "file")
 ckm_pick_machine :: proc(app: ^App_State, m: int) {
+	if m > 0 && app.new_chat_group < -2 do app.new_chat_group = -1
 	g_remote.machine, g_remote.cloud = m, false
 	checkout_leave_sandbox(&app.checkout)
 	if m <= 0 do return
@@ -288,6 +289,7 @@ ckm_execute :: proc(app: ^App_State, L: ^Ckm_Layout, i: int) {
 		ckm_pick_machine(app, r.idx)
 	case .Cloud:
 		ckm_pick_machine(app, 0)
+		if app.new_chat_group < -2 do app.new_chat_group = -1
 		g_remote.cloud = true
 	case .Found:
 		if hi := remote_add_host(ssh_found_name(r.idx)); hi >= 0 do ckm_pick_machine(app, hi + 1)

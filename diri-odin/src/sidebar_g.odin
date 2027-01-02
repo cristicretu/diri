@@ -34,6 +34,7 @@ Sbg_Section :: enum u8 {
 	Hidden,    // outside the project scope
 	Ungrouped, // no project
 	Pinned,
+	Space_Chat, // the fixed Space Agent and its helpers
 	Active,    // project folders
 	Settled,   // Closed, on screen: put away, kept, one click from open
 	Archived,
@@ -398,6 +399,7 @@ sbg_rebuild :: proc(app: ^App_State, now: i64) {
 	st := app.client.has_state ? &app.client.state : nil
 	ti := 0
 	changed := false
+	current_chat := -1
 	for i in 0 ..< n {
 		a := &app.agents[i]
 		c.sort_key[i] = a.sort_ts
@@ -435,6 +437,9 @@ sbg_rebuild :: proc(app: ^App_State, now: i64) {
 				run_started = run_started,
 				visible     = is_agent_visible(app, i),
 			}
+			// Finishing an older turn must not reclaim a space's current chat.
+			// New questions and approvals still wake the row as usual.
+			if a.space_id[0] != 0 && v.settled_at > 0 && !f.working do f.working = v.settled_working
 			if sbg_step(&v, f, now) {
 				_ = ui_view_put(&app.ui_view, id, v)
 				changed = true
@@ -463,7 +468,21 @@ sbg_rebuild :: proc(app: ^App_State, now: i64) {
 		if hs, held := ad_held(i); held do sec = hs // archive_dissolve.odin: settled, still crumbling in its place
 		if scope_grp >= 0 && a.group != scope_grp do sec = .Hidden
 		if !remote_scope_admits(a) do sec = .Hidden // remote.odin: machine filter
-		if !spaces_lists(a.group) do sec = .Hidden // spaces.odin
+		if spaces_on() && spaces_of_agent(app, i) != g_spaces.shown do sec = .Hidden
+		if id := space_row_id(a); len(id) > 0 && space_chat_index(id) == g_spaces.shown {
+			// A restored roster can predate ui-state. Keep one current conversation,
+			// using reopen time before send time, regardless of pin or drag order.
+			if settled || snoozed {
+				sec = .Settled
+			} else if current_chat < 0 || c.top_key[i] > c.top_key[current_chat] {
+				if current_chat >= 0 do c.section[current_chat] = .Settled
+				current_chat, sec = i, .Space_Chat
+			} else {
+				sec = .Settled
+			}
+		} else if len(id) > 0 && sec != .Hidden {
+			sec = .Settled // retired space
+		}
 		if row_dup_hidden(a) do sec = .Hidden // dup_resume.odin: another row shows this conversation
 		c.section[i] = sec
 	}
@@ -560,7 +579,7 @@ sbg_auto_close :: proc(app: ^App_State, now: i64) -> (changed: bool) {
 	for i in 0 ..< min(app.agent_count, MAX_AGENTS) {
 		a := &app.agents[i]
 		sec := c.section[i]
-		if row_kind(a) != .Chat || (sec != .Active && sec != .Ungrouped) || c.play[i] || c.woke[i] do continue
+		if a.space_id[0] != 0 || row_kind(a) != .Chat || (sec != .Active && sec != .Ungrouped) || c.play[i] || c.woke[i] do continue
 		if c.sort_key[i] <= 0 || max(c.top_key[i], a.last_viewed_at, a.status_completed_at, a.status_failed_at) > at do continue
 		if si, _ := find_split_for_agent(app, i); si >= 0 || is_agent_visible(app, i) do continue
 		if a.parent_id_len > 0 && find_agent_idx_by_id(app, string(a.parent_id_buf[:a.parent_id_len])) >= 0 do continue // goes with its parent
@@ -738,6 +757,7 @@ sbg_settle :: proc(app: ^App_State, idx: int, animate := false) {
 sbg_unsettle :: proc(app: ^App_State, idx: int, animate := false) {
 	v, id, ok := sbg_view_for(app, idx)
 	if !ok do return
+	space_chat_promote(app, idx)
 	if app.agents[idx].archived do sbg_clear_archived(app, idx) // an archived row listed as settled comes back too
 	v.settled_at = 0
 	v.settled_working = false
@@ -752,6 +772,7 @@ sbg_unsettle :: proc(app: ^App_State, idx: int, animate := false) {
 sbg_put_back :: proc(app: ^App_State, idx: int, was: Ui_Thread_View, pinned: bool) {
 	_, id, ok := sbg_view_for(app, idx)
 	if !ok do return
+	if was.settled_at == 0 do space_chat_promote(app, idx)
 	if pinned && !app.agents[idx].pinned do toggle_pin_session(app, idx)
 	sbg_commit(app, id, was, true)
 }
@@ -763,7 +784,8 @@ sbg_closed_now :: proc(app: ^App_State, idx: int) -> bool {
 
 // Looking at a closed chat opens it again: at the top of its project.
 sbg_reopen :: proc(app: ^App_State, idx: int) {
-	if sbg_closed_now(app, idx) do sbg_unsettle(app, idx, true)
+	if idx < 0 || idx >= app.agent_count do return
+	if sbg_closed_now(app, idx) || (app.agents[idx].space_id[0] != 0 && app.sbg.section[idx] == .Settled) do sbg_unsettle(app, idx, true)
 }
 
 // Settled by its saved view (or still archived), without waiting for the next rebuild.
@@ -1059,6 +1081,13 @@ SBG_PROJECT_GAP   :: f32(16) // one project's last row (or Show more) to the nex
 // Lays out everything below the New row. Returns the y after the last row (scrolled coordinates).
 sbg_layout :: proc(app: ^App_State, sg: ^Sidebar_Geom, inner_x, inner_w, y_in, top_y, row_h, row_step: f32) -> f32 {
 	sbg_ensure(app, sg.list_vp_r)
+	c := &app.sbg
+	sg.sbg.meta[SB_SPACE_ROW] = {section = .Space_Chat}
+	if c.sec_len[.Space_Chat] > 0 {
+		idx := int(c.items[c.sec_start[.Space_Chat]].idx)
+		sg.rows[SB_SPACE_ROW].agent_idx = idx
+		sg.sbg.act_r[SB_SPACE_ROW] = sbg_close_btn_rect(app, idx, .Space_Chat, sg.rows[SB_SPACE_ROW].r)
+	}
 	return sbu_layout(app, sg, inner_x, inner_w, y_in, top_y, row_h, row_step) // sidebar_gather.odin
 }
 
@@ -1072,7 +1101,8 @@ sbg_lay :: proc(app: ^App_State, sg: ^Sidebar_Geom, inner_x, inner_w, y_in, top_
 	if g.closed_n > 0 && !c.closed_open && !c.closed_out {
 		// Under the list, always the same height, so scrolling never moves it or the list.
 		g.closed_bar = true
-		g.closed_r = Rect{inner_x, sg.list_vp_r.y + sg.list_vp_r.h - SBG_SHELF_H, inner_w, SBG_SHELF_H}
+		shelf := min(SBG_SHELF_H, sg.list_vp_r.h)
+		g.closed_r = Rect{inner_x, sg.list_vp_r.y + sg.list_vp_r.h - shelf, inner_w, shelf}
 		sg.list_vp_r.h = max(0, sg.list_vp_r.h - SBG_SHELF_H - 4)
 	}
 	y := y_in - 8
@@ -1148,6 +1178,13 @@ sbg_lay :: proc(app: ^App_State, sg: ^Sidebar_Geom, inner_x, inner_w, y_in, top_
 	y += 6 // the same gap over whatever comes first
 	first_y := y
 
+	// Only the direct conversation is fixed. Helpers stay in the scroll view.
+	if sl := int(c.sec_len[.Space_Chat]); sl > 1 {
+		start := int(c.sec_start[.Space_Chat])
+		for it in c.items[start+1:start+sl] {
+			emit(app, sg, &emitted_split, it, false, inner_x, inner_w, &y, row_h, row_step, top_y, scroll)
+		}
+	}
 	// No-project rows (after the no-project draft, home_drafts.odin), then pinned rows.
 	if ny := home_draft_emit_row(app, sg, -1, false, inner_x, inner_w, y, row_h, row_step); ny != y {
 		y = c.sec_len[.Ungrouped] > 0 ? ny : ny + 6
@@ -1384,6 +1421,14 @@ sbg_relast :: proc(sg: ^Sidebar_Geom, from: int) {
 sbg_emit_split :: proc(app: ^App_State, sg: ^Sidebar_Geom, si: int, it: Sbg_Item, in_folder: bool, x, w: f32, y: ^f32, row_h, row_step, top_y, scroll: f32) {
 	panes: [SX_PANES]int
 	n := split_rows(app, si, &panes)
+	// A split can contain the fixed agent. Its other panes still scroll.
+	for p, i in panes[:n] {
+		if p >= 0 && p == sg.rows[SB_SPACE_ROW].agent_idx {
+			for j in i ..< n-1 do panes[j] = panes[j+1]
+			n -= 1
+			break
+		}
+	}
 	y0 := y^
 	room := sg.row_count + n <= len(sg.rows) - 40
 	first := sg.row_count
@@ -1707,6 +1752,13 @@ sbg_handle_click :: proc(app: ^App_State, sg: ^Sidebar_Geom, x, y: f32) -> bool 
 		return true
 	}
 	if sched_button_click(app, g.sched_r, x, y) do return true // sched_button.odin
+	if rect_contains(sg.fixed_r, x, y) {
+		if idx := sg.rows[SB_SPACE_ROW].agent_idx; idx >= 0 && rect_contains(g.act_r[SB_SPACE_ROW], x, y) {
+			sbc_close_one(app, idx)
+			return true
+		}
+		return false
+	}
 	if project_style_header_click(app, sg, x, y) do return true // project_style.odin: tile -> icon picker
 	sb_anchor_click(app, sg, x, y) // sidebar_anchor.odin
 	if sbg_tree_handle_click(app, sg, x, y) do return true // sidebar_tree.odin
@@ -1780,19 +1832,14 @@ sbg_failed_color :: proc(th: ^Theme) -> Color {
 	return th.dark ? rgba_hex(0xF87171) : rgba_hex(0xDC2626)
 }
 
-// Project filter button, folder headers, projects with nothing open, and the two "more" rows.
-sbg_draw_chrome :: proc(dl: ^Draw_List, sg: ^Sidebar_Geom, app: ^App_State, th: ^Theme, sm: Size_Metrics, mx, my: f32, blocked, is_floating: bool, vp_top, vp_bot: f32) {
-	g := &sg.sbg
-	c := &app.sbg
-	hov_ok := !blocked && !is_floating
-	visible :: proc(r: Rect, vp_top, vp_bot: f32) -> bool {return r.w > 0 && r.y + r.h >= vp_top && r.y <= vp_bot}
-	lbl_pt := sm.cap_pt + 0.5
-
+// New and its controls stay outside the scrolling clip.
+sbg_draw_new_controls :: proc(dl: ^Draw_List, sg: ^Sidebar_Geom, app: ^App_State, th: ^Theme, mx, my: f32, hov_ok: bool) {
+	g, c := &sg.sbg, &app.sbg
 	// Project filter button (New row): the funnel, or the scoped project's icon so the scope stays visible.
 	// Hover is the sidebar's fluid pill (main.odin targets this rect); an open menu keeps it lit.
-	p_th, g_th := skin_sidebar_theme(th), skin_sidebar_btn_theme(th) // skin_luna.odin
-	pth, gth := &p_th, &g_th
-	if visible(g.scope_r, vp_top, vp_bot) {
+	g_th := skin_sidebar_btn_theme(th) // skin_luna.odin
+	gth := &g_th
+	if g.scope_r.w > 0 {
 		r := g.scope_r
 		menu_open := c.menu.kind == .Scope && behavior_is_open(&app.beh, ID_SBG_MENU)
 		h := menu_open || (hov_ok && rect_contains(r, mx, my))
@@ -1808,8 +1855,18 @@ sbg_draw_chrome :: proc(dl: ^Draw_List, sg: ^Sidebar_Geom, app: ^App_State, th: 
 		}
 		tip(r, tr(app.locale, .Sbg_Tip_Filter_Project), "", 0, !hov_ok || menu_open)
 	}
-	if visible(g.sched_r, vp_top, vp_bot) do sched_button_draw(dl, app, g.sched_r, gth, mx, my, hov_ok) // sched_button.odin
+	if g.sched_r.w > 0 do sched_button_draw(dl, app, g.sched_r, gth, mx, my, hov_ok) // sched_button.odin
+}
 
+sbg_draw_chrome :: proc(dl: ^Draw_List, sg: ^Sidebar_Geom, app: ^App_State, th: ^Theme, sm: Size_Metrics, mx, my: f32, blocked, is_floating: bool, vp_top, vp_bot: f32) {
+	g := &sg.sbg
+	c := &app.sbg
+	hov_ok := !blocked && !is_floating
+	visible :: proc(r: Rect, vp_top, vp_bot: f32) -> bool {return r.w > 0 && r.y + r.h >= vp_top && r.y <= vp_bot}
+	lbl_pt := sm.cap_pt + 0.5
+
+	p_th := skin_sidebar_theme(th)
+	pth := &p_th
 	// Folder headers and "Show N more" / "Show less" rows (they scroll out of view separately)
 	for grp in 0 ..< sg.group_count {
 		if !g.folder_vis[grp] do continue
@@ -2216,7 +2273,9 @@ sbg_draw_row :: proc(dl: ^Draw_List, r: Rect, idx: int, m: Sbg_Row_Meta, act: Re
 	}
 	icon_col := row_ink(&ink, sel_classic ? skin_selection_fg(th, true, th.text) : (emph ? th.text : th.text_muted))
 	idle_logo_a := theme_skin(th).idle_logo_alpha > 0 ? theme_skin(th).idle_logo_alpha : SBG_LOGO_QUIET
-	if sbg_tree_draw_toggle(dl, app, idx, r, m.depth, hov, emph, &icon_th) {
+	if m.section == .Space_Chat && a.space_id[0] != 0 {
+		sp_mark(dl, g_spaces.shown, r.x + 16, mid, 1, th)
+	} else if sbg_tree_draw_toggle(dl, app, idx, r, m.depth, hov, emph, &icon_th) {
 		// sidebar_tree.odin: collapse chevron in the icon slot
 	} else if (m.up || !m.in_folder && m.section != .Settled) && m.depth == 0 && row_kind(a) == .Chat && a.group >= 0 && a.group < app.group_count && m.section != .Ungrouped {
 		sbg_draw_tile(dl, app, a.group, r.x + 16, mid, th, (m.up || hov || emph) ? 1.0 : max(f32(0.45), idle_logo_a))
@@ -2298,6 +2357,7 @@ sbg_draw_row :: proc(dl: ^Draw_List, r: Rect, idx: int, m: Sbg_Row_Meta, act: Re
 	tcol = dim(tcol, row_a)
 	tmax := max(0, (r.x + r.w - 12 - slot_w) - tx)
 	title := agent_title(a, app.locale)
+	if m.section == .Space_Chat && a.space_id[0] != 0 do title = privacy_mode_active() ? "Diri" : spaces_name(g_spaces.shown)
 	if split_row_of(app, idx) >= 0 do title = split_short_name(app, idx, title, tmax, sm.body_pt - 0.5, .Regular) // split_motion.odin
 	draw_text_ellipsized(dl, title, tx, r, tmax, sm.body_pt - 0.5, tcol, .Regular)
 	return

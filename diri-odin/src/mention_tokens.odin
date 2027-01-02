@@ -1189,7 +1189,12 @@ mention_files_done :: proc "c" (_: rawptr) {
 mention_project_root :: proc() -> string {
 	app := &g_app
 	gidx := app.new_chat_group
-	if app.active_agent >= 0 && app.active_agent < app.agent_count do gidx = app.agents[app.active_agent].group
+	if app.active_agent >= 0 && app.active_agent < app.agent_count {
+		a := &app.agents[app.active_agent]
+		if id := space_row_id(a); len(id) > 0 do return space_chat_path(id)
+		gidx = a.group
+	}
+	if k := space_draft_index(gidx); k >= 0 do return space_chat_path(space_chat_id(k))
 	if gidx >= 0 && gidx < app.group_count && app.groups[gidx].path_len > 0 {
 		return sidebar_group_path(&app.groups[gidx])
 	}

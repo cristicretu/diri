@@ -48,6 +48,7 @@ se_skin0 :: proc() -> int {
 
 @(private = "file")
 se_count :: proc(app: ^App_State) -> int {
+	if !spaces_on() do return SE_THEME0 // the single space uses the app theme
 	return se_skin0() + len(SKIN_BUILTIN_ORDER) - 1 + len(g_skin_plugins.entries)
 }
 
@@ -117,7 +118,7 @@ spaces_edit_ask :: proc(k: int) {
 
 spaces_edit_open :: proc(app: ^App_State, sg: ^Sidebar_Geom, k: int) {
 	s := &g_se
-	if !spaces_on() || k < 0 || k >= g_spaces.n || behavior_is_open(&app.beh, ID_SPACE_EDIT) do return
+	if k < 0 || k >= max(1, g_spaces.n) || behavior_is_open(&app.beh, ID_SPACE_EDIT) do return
 	// Without the sidebar it stands where the space's mark would be.
 	at := Rect{8, app.sbg.win_h - 8, 0, 0}
 	right := f32(0)
@@ -153,7 +154,7 @@ se_end :: proc() {
 	s := &g_se
 	if !s.on do return
 	s.on, s.hot, s.drag = false, -1, false
-	if s.k < g_spaces.n && g_spaces.list[s.k].name_n == 0 do sp_rename(s.k, string(s.old[:s.old_n]))
+	if s.k < max(1, g_spaces.n) && g_spaces.list[s.k].name_n == 0 do sp_rename(s.k, string(s.old[:s.old_n]))
 	spaces_save()
 	diri_os_focus_return()
 }
@@ -168,7 +169,7 @@ spaces_edit_frame :: proc(app: ^App_State, sg: ^Sidebar_Geom) {
 	}
 	if !s.on do return
 	if !behavior_is_open(&app.beh, ID_SPACE_EDIT) do se_end()
-	else if s.k >= g_spaces.n || s.cur != g_spaces.cur do se_close(app)
+	else if s.k >= max(1, g_spaces.n) || s.cur != g_spaces.cur do se_close(app)
 }
 
 @(private = "file")
@@ -264,7 +265,7 @@ spaces_edit_event :: proc(app: ^App_State, ev: Event) -> bool {
 		case .Tab:
 			at := s.keys ? s.hot : -1
 			stops := [4]int{-1, 0, SE_ICON0, SE_THEME0}
-			n := len(stops)
+			n := spaces_on() ? len(stops) : len(stops) - 1
 			i := at < 0 ? 0 : at < SE_ICON0 ? 1 : at < SE_THEME0 ? 2 : 3
 			s.hot, s.keys = stops[(i + ((ev.mods & MOD_SHIFT) != 0 ? n - 1 : 1)) %% n], true
 			return true
@@ -335,7 +336,7 @@ spaces_edit_cursor_at :: proc(x, y: f32) -> bool {
 
 spaces_edit_draw :: proc(dl: ^Draw_List, app: ^App_State, th: ^Theme, sc: f32, out_ime: ^[4]f32) {
 	s := &g_se
-	if !s.on || s.k >= g_spaces.n do return
+	if !s.on || s.k >= max(1, g_spaces.n) do return
 	r, words := s.rect, SPACES_STRINGS[app.locale]
 	pr := rect_scale_center(r, sc)
 	glass := glass_enabled()

@@ -261,6 +261,7 @@ remote_folder_pick :: proc(app: ^App_State, hi: int, what: rp.Folder) {
 new_session_project_label :: proc(app: ^App_State) -> string {
 	if f := remote_folder_now(app); f != nil do return remote_folder_name(f.path)
 	g := app.new_chat_group
+	if k := space_draft_index(g); k >= 0 do return spaces_name(k)
 	return g >= 0 && g < app.group_count ? group_label(&app.groups[g], app.locale) : tr(app.locale, .No_Project)
 }
 

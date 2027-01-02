@@ -27,6 +27,8 @@ targets:
       # What the app, its share sheet and its widgets have in common.
       - path: Shared
       # The app icon, shared with the Mac app. Xcode finds it by the name below.
+      - path: ../website/favicon-96.png
+        buildPhase: resources
       - path: ../diri-odin/assets/diri.icon
         type: file
         buildPhase: resources

@@ -204,3 +204,39 @@ test_home_draft_layout_round_trip :: proc(t: ^testing.T) {
 	testing.expect_value(t, home_draft_count(c), 1)
 	testing.expect_value(t, hd_text(&c.home_drafts.d[home_draft_find(c, 0)]), "y")
 }
+
+// A space exists even in a fresh installation with no projects. Reuse the
+// layout written by the previous picker, including a separate No project draft.
+@(test)
+test_space_chat_empty_and_saved_drafts :: proc(t: ^testing.T) {
+	a := hd_test_app()
+	defer free(a)
+	a.agent_count, a.group_count, a.active_agent = 0, 0, -1
+	g := space_chat_draft(0)
+	first := hd_geom(a)
+	testing.expect_value(t, first.rows[2].kind, Sidebar_Item_Kind.Space_Chat)
+	testing.expect_value(t, a.active_agent, -1)
+	testing.expect_value(t, home_draft_count(a), 0)
+	start_new_chat_home(a, -1)
+	_ = field_append_text(&a.composer_field, "loose", true)
+	space_chat_open(a, 0)
+	_ = field_append_text(&a.composer_field, "space words", true)
+	home_draft_frame_sync(a)
+	sb := strings.builder_make(context.temp_allocator)
+	layout_serialize(a, &sb)
+	b := hd_test_app()
+	defer free(b)
+	b.agent_count, b.group_count, b.active_agent = 0, 0, -1
+	layout_restore_from_bytes(b, sb.buf[:])
+	testing.expect_value(t, b.new_chat_group, g)
+	testing.expect_value(t, field_str(&b.composer_field), "space words")
+	restored := hd_geom(b)
+	testing.expect_value(t, restored.rows[3].kind, Sidebar_Item_Kind.Draft)
+	testing.expect_value(t, restored.rows[2].kind, Sidebar_Item_Kind.Space_Chat)
+	testing.expect_value(t, restored.row_count, 4)
+	start_new_chat_home(b, -1)
+	testing.expect_value(t, field_str(&b.composer_field), "loose")
+	space_chat_open(b, 0)
+	testing.expect_value(t, field_str(&b.composer_field), "space words")
+	testing.expect_value(t, b.agent_count, 0)
+}

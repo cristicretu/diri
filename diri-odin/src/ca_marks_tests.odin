@@ -202,7 +202,9 @@ test_ca_marks_follow_sidebar_rows :: proc(t: ^testing.T) {
 		res = spin_frame(app)
 		max_s := max(0, res.sg.content_h - res.sg.list_vp_r.h)
 		testing.expectf(t, max_s > 100, "%s: the list scrolls (content %.0f, viewport %.0f)", label, res.sg.content_h, res.sg.list_vp_r.h)
-		app.sidebar_scroll.offset = min(max_s, 180)
+		// Include the permanent space row and the gaps around it. Keep the
+		// same working rows fully in view, away from the clipped boundaries.
+		app.sidebar_scroll.offset = min(max_s, 180 + size_metrics(app.size_tier).row_h + 14)
 		res = spin_frame(app, moving = true)
 		testing.expect_value(t, res.n, 0)
 		res = spin_frame(app)

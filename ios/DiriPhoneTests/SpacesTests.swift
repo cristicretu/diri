@@ -89,7 +89,56 @@ final class SpacesTests: XCTestCase {
         XCTAssertNil(SpaceColors(light: nil, dark: nil))
     }
 
+    func testAgentIdentityAcrossCreationAndMerge() throws {
+        let spaces = Spaces(defaults: nil)
+        spaces.take([], heard: true)
+        XCTAssertEqual(spaces.implicit.name, "Diri")
+        XCTAssertEqual(spaces.implicit.icon, "diri")
+        XCTAssertNotNil(UIImage(named: "favicon-96"))
+        let old = Space(id: "12345678", name: "Personal", color: "gray", icon: "rocket", projects: [])
+        spaces.take([.diri, old], heard: true)
+        XCTAssertEqual(spaces.open, .diri)
+        spaces.enter(old.id)
+        XCTAssertEqual(spaces.open, old)
+        let done = spaces.expect { $0.removeAll { $0.id == Space.diri.id } }
+        XCTAssertFalse(spaces.isOn)
+        XCTAssertEqual(spaces.implicit, old)
+        done(true)
+        let json = #"{"host":"Studio","sessions":[],"implicitSpace":{"id":"12345678","name":"Personal","color":"gray","icon":"rocket","projects":[]}}"#
+        let payload = try JSONDecoder().decode(DiriClient.SessionsResponse.self, from: Data(json.utf8))
+        let restarted = Spaces(defaults: nil)
+        restarted.take(payload.spaces ?? [], heard: true, implicit: payload.implicitSpace)
+        XCTAssertFalse(restarted.isOn)
+        XCTAssertEqual(restarted.implicit, old)
+    }
+
     // MARK: - Which space
+
+    func testDirectChatsUseSpaceIdentityWithoutAProject() throws {
+        let homes = SpaceHomes([space("a"), space("b")], open: 1)
+        let chat = try record("chat", "", extra: ["spaceID": "b"])
+        let child = try record("child", "", extra: ["parentID": "chat"])
+        let ordinary = try record("other", "")
+        XCTAssertEqual(homes.places(of: [chat, child, ordinary]), [1, 1, 0])
+        XCTAssertEqual(homes.places(of: [chat, ordinary]), [1, 0])
+    }
+
+    func testSpaceAgentHasOneSlotAboveLooseAndPinnedSessions() throws {
+        let homes = SpaceHomes([space("a", ["one"]), space("b", ["two"])], open: 0)
+        let state = SidebarOutline.State(homes: homes, spaceChatTitle: "Personal")
+        func keys(_ list: [SessionRecord]) -> [String] {
+            SidebarOutline.build(list, projects: [:], state: state).map(\.key)
+        }
+        XCTAssertEqual(keys([]), ["search", "new", "space-chat"])
+        let rows = try [
+            record("a-chat", "", extra: ["spaceID": "a"]),
+            record("b-chat", "", extra: ["spaceID": "b"]),
+            record("pin", "one", extra: ["pinned": true]),
+            record("free", ""), record("work", "one")
+        ]
+        XCTAssertEqual(keys(rows), ["search", "new", "session:a-chat", "session:free", "session:pin", "folder:one", "session:work"])
+        XCTAssertEqual(SidebarOutline.build([], projects: [:], state: .init()).map(\.key), ["search", "new"])
+    }
 
     func testASessionIsWhereTheOneThatStartedItIs() throws {
         let homes = SpaceHomes([space("a", ["one"]), space("b", ["two"])], open: 0)

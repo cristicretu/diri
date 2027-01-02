@@ -193,7 +193,7 @@ test_sidebar_closed_frames :: proc(t: ^testing.T) {
 		testing.expect(t, g_app.active_agent == cl_idx("c-0-0"), "and opens nothing")
 		sc_frame(Event{kind = .Mouse_Move, x = 700, y = 300})
 
-		// 4. Scrolled one pixel at a time, every row moves by one pixel and Closed not at all.
+		// 4. Scrolled one pixel at a time, the list moves while the header and Closed stay put.
 		sg = sc_geom()
 		bar = sg.sbg.closed_r
 		steps, jumps := 0, 0
@@ -201,7 +201,11 @@ test_sidebar_closed_frames :: proc(t: ^testing.T) {
 			g_app.sidebar_scroll.offset = off
 			g := sc_geom()
 			if g.sbg.closed_r != bar || g.list_vp_r != sg.list_vp_r || g.content_h != sg.content_h do jumps += 1
-			for ri in 0 ..< min(g.row_count, sg.row_count) do if abs(g.rows[ri].r.y + off - sg.rows[ri].r.y) > 0.01 && g.row_count == sg.row_count do jumps += 1
+			for ri in 0 ..< min(g.row_count, sg.row_count) {
+				// Search, New and the Space Agent stay still on every scroll step.
+				want := sg.rows[ri].r.y - (ri < 3 ? 0 : off)
+				if abs(g.rows[ri].r.y - want) > 0.01 && g.row_count == sg.row_count do jumps += 1
+			}
 			steps += 1
 		}
 		testing.expectf(t, steps > 500 && jumps == 0, "%d jumps in %d steps", jumps, steps)
