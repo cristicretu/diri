@@ -75,12 +75,16 @@ spt_load :: proc(t: ^testing.T, home: string) -> bool {
 		_ = os.make_directory_all(fmt.tprintf("%s/.git/objects", dir))
 		_ = os.write_entire_file(fmt.tprintf("%s/.git/HEAD", dir), "ref: refs/heads/main\n")
 		if len(p[1]) > 0 do _ = os.write_entire_file(fmt.tprintf("%s/.git/config", dir), fmt.tprintf("[core]\n\tbare = false\n[remote \"origin\"]\n\turl = %s\n", p[1]))
-		fmt.sbprintf(&b, `%s{{"name":"%s","path":"%s"}}`, i > 0 ? "," : "", p[0], dir)
+		fmt.sbprintf(&b, `%s{{"name":"%s","path":`, i > 0 ? "," : "", p[0])
+		json_write_str(&b, dir)
+		strings.write_byte(&b, '}')
 	}
 	strings.write_string(&b, `],"threads":[`)
 	now := diri_now_unix()
 	for ti, i in titles {
-		fmt.sbprintf(&b, `%s{{"id":"s-%c","group_idx":%d,"title":"%s","cwd":"%s","model_id":"claude-opus-5-5","running":false,"updated_at":%d,"messages":%s}}`, i > 0 ? "," : "", rune('a' + i), i / 2, ti, home, now - i64(i) * 600, i % 2 == 0 ? talk : "[]")
+		fmt.sbprintf(&b, `%s{{"id":"s-%c","group_idx":%d,"title":"%s","cwd":`, i > 0 ? "," : "", rune('a' + i), i / 2, ti)
+		json_write_str(&b, home)
+		fmt.sbprintf(&b, `,"model_id":"claude-opus-5-5","running":false,"updated_at":%d,"messages":%s}}`, now - i64(i) * 600, i % 2 == 0 ? talk : "[]")
 	}
 	strings.write_string(&b, "]}")
 	if !sc_load(t, home, strings.to_string(b), "s-a") do return false
