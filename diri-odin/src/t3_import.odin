@@ -212,11 +212,47 @@ t3_job_step :: proc(d: ^Daemon) {
 	t3_job_end(d)
 }
 
+// Before the chat importer stopped using search previews, a multi-byte
+// character at the 16 KiB boundary could leave up to three bytes unused.
+// Repair only a still-following, otherwise identical copy. A matching time
+// alone isn't evidence that it is safe to overwrite the person's changes.
+@(private = "file")
+t3_repair_preview :: proc(db: ^T3_Db, th: ^Store_Thread, r: ^T3_Row) -> bool {
+	if t3_stays(th) || th.elsewhere || th.from_id != r.id || th.from_at != r.updated do return false
+	old_limit :: 16 * 1024
+	possible := false
+	for &m in th.messages do possible ||= len(m.text) >= old_limit - 3 && len(m.text) <= old_limit
+	if !possible || t3_chat_busy(db, r.id) do return false
+
+	legacy := make([dynamic]string, context.temp_allocator)
+	msgs := t3_messages(db, r.id, context.temp_allocator, &legacy)
+	// An omitted message or a different number of rows makes repair unsafe.
+	if len(msgs) != len(th.messages) || len(legacy) != len(msgs) do return false
+	changed := false
+	for &m, i in th.messages {
+		if m.from_user != msgs[i].from_user do return false
+		if m.text == msgs[i].text do continue
+		source := legacy[len(legacy) - 1 - i] // read newest first
+		if m.text != clip_utf8(source, old_limit) do return false
+		changed ||= len(source) > old_limit
+	}
+	if !changed do return false
+	for &m, i in th.messages {
+		if m.text == msgs[i].text do continue
+		delete(m.text)
+		m.text = strings.clone(msgs[i].text)
+	}
+	return true
+}
+
 @(private = "file")
 t3_bring :: proc(d: ^Daemon, job: ^T3_Job, r: ^T3_Row) {
 	l := &d.t3.ledger
 	tid := t3_tid(r.id)
-	if store_find_thread(&d.state, tid) >= 0 do return // t3_tick keeps it up to date
+	if ti := store_find_thread(&d.state, tid); ti >= 0 {
+		if t3_repair_preview(&job.db, &d.state.threads[ti], r) do job.changed = true
+		return // t3_tick follows new turns
+	}
 	mark, had := l.marks[tid]
 	fresh := r.pinned || diri_now_unix() - r.updated < T3_OPEN_DAYS * 24 * 60 * 60
 	open := r.open && fresh && job.open < T3_MAX_OPEN && len(r.project) > 0
@@ -408,7 +444,7 @@ t3_tick :: proc(d: ^Daemon) {
 		rows := t3_rows(&db, th.from_id, context.temp_allocator)
 		if len(rows) == 0 do continue
 		if sessions.claude == nil do sessions = t3_sessions_read(diri_home(), context.temp_allocator)
-		t3_follow(&db, &th, &rows[0], &sessions)
+		if !t3_follow(&db, &th, &rows[0], &sessions) do continue
 		t3_mark(&d.t3.ledger, th.id, 's', th.from_at)
 		changed = true
 	}
@@ -424,10 +460,12 @@ diri_home :: proc() -> string {
 }
 
 @(private = "file")
-t3_follow :: proc(db: ^T3_Db, th: ^Store_Thread, r: ^T3_Row, sessions: ^T3_Sessions) {
-	th.from_at = r.updated
+t3_follow :: proc(db: ^T3_Db, th: ^Store_Thread, r: ^T3_Row, sessions: ^T3_Sessions) -> bool {
 	msgs := t3_messages(db, r.id, context.temp_allocator)
-	if len(msgs) == 0 do return
+	// Keep the last good revision until we have the transcript. A repaired
+	// projection need not advance the thread's updated_at timestamp.
+	if len(msgs) == 0 do return false
+	th.from_at = r.updated
 	th.updated_at = r.updated
 	if !th.named && len(r.title) > 0 && r.title != th.title {
 		delete(th.title)
@@ -440,6 +478,7 @@ t3_follow :: proc(db: ^T3_Db, th: ^Store_Thread, r: ^T3_Row, sessions: ^T3_Sessi
 	}
 	t3_set_session(th, resume_provider(len(r.provider) > 0 ? r.provider : "claude"), sid)
 	t3_set_messages(th, msgs[:])
+	return true
 }
 
 // ── The app ──────────────────────────────────────────────────────────────────

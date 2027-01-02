@@ -74,6 +74,7 @@ Cua_Onboarding :: struct {
 	// Live permission poll (separate from Settings so polling runs at 750 ms while modal is open)
 	ax, sr:             Permission_Grant,
 	perm_looking:       bool,
+	perm_repeat:        bool, // a new opening needs a reading of its own
 	perm_looked_at:     time.Tick,
 
 	// Headless / screenshot override (never touches OS)
@@ -579,10 +580,10 @@ cua_ob_next_step :: proc(cur: Cua_Ob_Step, want_browser, want_desktop, browser_o
 			if want_desktop && !ax_ok do return .Accessibility
 			if want_desktop && !sr_ok do return .Screen_Recording
 			return .Ready
-		case .Accessibility:
+		case .Accessibility, .Screen_Recording:
+			// A relaunch or an earlier permission change can invalidate Accessibility.
+			if want_desktop && !ax_ok do return .Accessibility
 			if want_desktop && !sr_ok do return .Screen_Recording
-			return .Ready
-		case .Screen_Recording:
 			return .Ready
 		}
 		return .Ready
@@ -657,23 +658,28 @@ cua_ob_perm_done :: proc "c" (_: rawptr) {
 	context = runtime.default_context()
 	ob := &g_cua_ob
 	ob.perm_looking = false
-	ob.perm_looked_at = time.tick_now()
-	if g_ob_poll_ax != .Unknown {
-		ob.ax = g_ob_poll_ax
-		ob.sr = g_ob_poll_sr
-		// Keep Settings view in sync too.
-		g_cua_set.ax = ob.ax
-		g_cua_set.sr = ob.sr
+	if ob.perm_repeat {
+		// The modal was reopened while a check from the last opening was
+		// running. Discard its result before it can advance this opening.
+		ob.perm_repeat = false
+		if ob.open do cua_ob_poll_perms_if_due(ob, true)
+		return
 	}
-	if ob.open && !ob.sim {
-		if ob.step == .Accessibility && ob.ax == .Granted {
-			ob.step = cua_ob_next_step(.Accessibility, ob.want_browser, ob.want_desktop, g_bext.status == .Connected, true, ob.sr == .Granted)
-			if ob.step == .Ready do cua_ob_clear_resume()
-			diri_os_activate_app()
-		} else if ob.step == .Screen_Recording && ob.sr == .Granted {
-			ob.step = .Ready
-			cua_ob_clear_resume()
-			diri_os_activate_app()
+	ob.perm_looked_at = time.tick_now()
+	if !ob.sim {
+		// A failed check is unknown, even when Settings last saw both grants.
+		ob.ax, ob.sr = g_ob_poll_ax, g_ob_poll_sr
+		if ob.ax != .Unknown do g_cua_set.ax, g_cua_set.sr = ob.ax, ob.sr
+	}
+	if ob.open && !ob.sim && ob.want_desktop && (ob.step == .Ready || ob.ax != .Unknown && ob.sr != .Unknown) {
+		when CUA_OB_HAS_MAC_STEPS {
+			if ob.step == .Accessibility || ob.step == .Screen_Recording || ob.step == .Ready {
+				// A late answer may invalidate Ready. Updating the modal must not
+				// pull another application out of the foreground.
+				prev := ob.step
+				ob.step = cua_ob_next_step(.Accessibility, ob.want_browser, ob.want_desktop, g_bext.status == .Connected, ob.ax == .Granted, ob.sr == .Granted)
+				if prev != .Ready && ob.step == .Ready do cua_ob_clear_resume()
+			}
 		}
 	}
 	diri_os_request_render()
@@ -681,7 +687,14 @@ cua_ob_perm_done :: proc "c" (_: rawptr) {
 
 @(private = "file")
 cua_ob_poll_perms_if_due :: proc(ob: ^Cua_Onboarding, force: bool) {
-	if ob.sim || ob.perm_looking do return
+	if ob.sim do return
+	when CUA_OB_HAS_MAC_STEPS {
+		if force {
+			ob.ax, ob.sr = .Unknown, .Unknown
+			if ob.perm_looking do ob.perm_repeat = true
+		}
+	}
+	if ob.perm_looking do return
 	when !CUA_OB_HAS_MAC_STEPS {
 		if !force do return
 	} else {
@@ -938,6 +951,7 @@ cua_ob_do_primary :: proc(app: ^App_State) {
 		if !ob.sim do bext_trigger_setup_for(br)
 
 	case .Accessibility:
+		if ob.perm_looking && !ob.sim && ob.ax != .Denied do return
 		if ob.ax == .Granted {
 			ob.step = cua_ob_next_step(.Accessibility, ob.want_browser, ob.want_desktop, g_bext.status == .Connected, true, ob.sr == .Granted)
 			return
@@ -950,9 +964,10 @@ cua_ob_do_primary :: proc(app: ^App_State) {
 		if !ob.sim do diri_os_allow_computer_use(0)
 
 	case .Screen_Recording:
-		if ob.sr == .Granted {
-			cua_ob_clear_resume()
-			ob.step = .Ready
+		if ob.perm_looking && !ob.sim && ob.sr != .Denied do return
+		ob.step = cua_ob_next_step(.Screen_Recording, ob.want_browser, ob.want_desktop, g_bext.status == .Connected, ob.ax == .Granted, ob.sr == .Granted)
+		if ob.step != .Screen_Recording {
+			if ob.step == .Ready do cua_ob_clear_resume()
 			return
 		}
 		if ob.sr_opened {
@@ -1154,7 +1169,7 @@ cua_onboarding_draw :: proc(app: ^App_State, dl: ^Draw_List, width, height, sc: 
 			if g_bext.status == .Connected {
 				ob.step = cua_ob_next_step(.Browser, ob.want_browser, ob.want_desktop, true, ob.ax == .Granted, ob.sr == .Granted)
 				if ob.step == .Ready do cua_ob_clear_resume()
-				diri_os_activate_app()
+				if ob.browser_opened do diri_os_activate_app()
 			}
 		} else {
 			when CUA_OB_HAS_MAC_STEPS {
@@ -1432,6 +1447,11 @@ test_cua_onboarding_step_transitions :: proc(t: ^testing.T) {
 		// Accessibility always precedes Screen Recording.
 		testing.expect_value(t, cua_ob_next_step(.Accessibility, true, true, true, true, false), Cua_Ob_Step.Screen_Recording)
 		testing.expect_value(t, cua_ob_next_step(.Screen_Recording, true, true, true, true, true), Cua_Ob_Step.Ready)
+		testing.expect_value(t, cua_ob_next_step(.Screen_Recording, false, true, false, false, true), Cua_Ob_Step.Accessibility)
+		testing.expect_value(t, cua_ob_next_step(.Screen_Recording, false, true, false, true, false), Cua_Ob_Step.Screen_Recording)
+		testing.expect_value(t, cua_ob_next_step(.Screen_Recording, false, true, false, false, false), Cua_Ob_Step.Accessibility)
+		testing.expect_value(t, cua_ob_next_step(.Accessibility, false, true, false, false, true), Cua_Ob_Step.Accessibility)
+		testing.expect_value(t, cua_ob_next_step(.Accessibility, false, true, false, false, false), Cua_Ob_Step.Accessibility)
 		// Everything already granted -> straight to Ready.
 		testing.expect_value(t, cua_ob_next_step(.Intro, true, true, true, true, true), Cua_Ob_Step.Ready)
 	} else {
