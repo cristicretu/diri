@@ -17,7 +17,7 @@ final class NewController: UIViewController {
     private let draftKey: String
     private let spaceGateway: String?
     private var currentSpaceID: String { model.spaces.open?.id ?? "implicit" }
-    private var spaceAgent: Space { model.spaces.open ?? .personal }
+    private var spaceAgent: Space { model.spaces.open ?? model.spaces.implicit }
     private var hosts: [DiriClient.Host] = []
     private var selectedHost: DiriClient.Host?
     private var remoteAgents: [DiriClient.AgentReadiness.Item]?

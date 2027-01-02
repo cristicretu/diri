@@ -236,6 +236,7 @@ actor DiriClient {
         var sidebar: SidebarLayout?
         /// Absent until someone makes one on the Mac.
         var spaces: [Space]?
+        var implicitSpace: Space?
 
         init(host: String, sessions: [SessionRecord], projects: [Project]? = nil, sidebar: SidebarLayout? = nil, spaces: [Space]? = nil) {
             self.host = host
@@ -245,7 +246,7 @@ actor DiriClient {
             self.spaces = spaces
         }
 
-        private enum CodingKeys: String, CodingKey { case host, sessions, projects, sidebar, spaces }
+        private enum CodingKeys: String, CodingKey { case host, sessions, projects, sidebar, spaces, implicitSpace }
 
         /// A row this build cannot read is left out, not the whole list: one
         /// odd session from a newer Mac must not empty the sidebar.
@@ -255,6 +256,7 @@ actor DiriClient {
             sessions = try container.decode([Lossy<SessionRecord>].self, forKey: .sessions).compactMap(\.value)
             projects = try container.decodeIfPresent([Lossy<Project>].self, forKey: .projects)?.compactMap(\.value)
             sidebar = try? container.decodeIfPresent(SidebarLayout.self, forKey: .sidebar)
+            implicitSpace = try? container.decodeIfPresent(Space.self, forKey: .implicitSpace)
             spaces = (try? container.decodeIfPresent([Lossy<Space>].self, forKey: .spaces))?.compactMap(\.value)
         }
 

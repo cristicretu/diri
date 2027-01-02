@@ -17,7 +17,7 @@ struct Space: Codable, Equatable, Identifiable, Sendable {
     var dark: Palette?
     var projects: [String]
 
-    static let personal = Space(id: "implicit", name: "Personal", color: "gray", projects: [])
+    static let diri = Space(id: "00000000", name: "Diri", color: "gray", icon: "diri", projects: [])
 
     var colors: SpaceColors? { SpaceColors(light: light, dark: dark) }
 }

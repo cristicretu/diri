@@ -602,7 +602,7 @@ home_draft_draw_row :: proc(dl: ^Draw_List, sg: ^Sidebar_Geom, ri: int, app: ^Ap
 	slot_w: f32 = hov ? 36 : 14 + measure_text(tr(app.locale, .Draft_Label), sm.cap_pt - 1.0, .Regular) + 10
 	tx := rr.x + 32
 	label := home_draft_label(app, i)
-	if k := space_draft_index(g); k >= 0 && !typed do label = space_chat_label(app.locale, k)
+	if k := space_draft_index(g); k >= 0 && !typed do label = spaces_name(k)
 	draw_text_ellipsized(dl, label, tx, rr, max(0, rr.x + rr.w - slot_w - tx), sm.body_pt - 0.5, tcol, .Regular)
 	if hov {
 		cr := sg.row_close_r[ri]

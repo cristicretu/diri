@@ -75,10 +75,6 @@ space_row_id :: proc(a: ^Agent_Thread) -> string {
 	return string(a.space_id[:])
 }
 
-space_chat_label :: proc(loc: Locale, k: int) -> string {
-	return spaces_on() ? spaces_name(k) : SPACES_STRINGS[loc][.First]
-}
-
 @(rodata)
 SPACE_CHAT_WORDS := [Locale][4]string{
 	.EN = {"New conversation", "Edit space instructions", "Edit space memory", "Can’t open the space folder."},
@@ -150,7 +146,7 @@ space_chat_draw_empty :: proc(dl: ^Draw_List, app: ^App_State, r: Rect, th: ^The
 		if !skin_draw_hover_row(dl, r, rad, th, 1) do draw_rect(dl, r, th.hover_fill, rad)
 	}
 	sp_mark(dl, k, r.x + 16, r.y + r.h * 0.5, 1, th)
-	label := privacy_mode_active() ? "Diri" : space_chat_label(app.locale, k)
+	label := privacy_mode_active() ? "Diri" : spaces_name(k)
 	draw_text_ellipsized(dl, label, r.x + 32, r, max(0, r.w - 44), sm.body_pt - 0.5, skin_selection_fg(th, selected, th.text), .Medium)
 }
 
@@ -161,10 +157,14 @@ space_chat_error :: proc(app: ^App_State) {
 @(rodata)
 SPACE_CHAT_ACTIONS := [3]Ctx_Action{.Space_Chat, .Space_Instructions, .Space_Memory}
 
-space_chat_menu :: proc(app: ^App_State, k: int, out: []Ctx_Menu_Item, n: ^int) {
+space_chat_menu :: proc(app: ^App_State, k: int, out: []Ctx_Menu_Item, n: ^int, edit := true) {
 	for act, i in SPACE_CHAT_ACTIONS {
 		if n^ >= len(out) do break
 		out[n^] = {act, SPACE_CHAT_WORDS[app.locale][i], false, k}
+		n^ += 1
+	}
+	if edit && n^ < len(out) {
+		out[n^] = {.Space_Edit, SPACES_STRINGS[app.locale][.Edit], false, k}
 		n^ += 1
 	}
 }

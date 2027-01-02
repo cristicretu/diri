@@ -168,7 +168,7 @@ final class SidebarController: UIViewController, UICollectionViewDelegate, UIGes
 
     /// The spaces are at the foot of the list.
     private var spaced: Bool { model.spaces.isOn }
-    private var agent: Space { model.spaces.list.first { $0.id == drawn } ?? model.spaces.open ?? .personal }
+    private var agent: Space { model.spaces.list.first { $0.id == drawn } ?? model.spaces.open ?? model.spaces.implicit }
 
     private func reload() {
         let open = model.spaces.open?.id

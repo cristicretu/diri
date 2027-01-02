@@ -546,7 +546,7 @@ final class AppModel {
         // A Mac that is away for a moment keeps its spaces, as it keeps its list.
         if let live = liveGatewayID { spacesFrom = live }
         let told = spacesFrom.flatMap { payloads[$0] }
-        spaces.take(told?.spaces ?? [], heard: told != nil)
+        spaces.take(told?.spaces ?? [], heard: told != nil, implicit: told?.implicitSpace)
         followSpace()
         tellFollowers()
     }

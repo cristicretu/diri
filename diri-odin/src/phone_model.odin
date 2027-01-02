@@ -234,6 +234,7 @@ Phone_List :: struct {
 	projects: string, // JSON array
 	order:    string, // JSON array of project ids
 	spaces:   string, // JSON array (phone_spaces.odin), "" without any
+	implicit_space: string, // identity only, no switcher
 	files:    ^Phone_Files,
 	al:       mem.Allocator,
 	only:     string, // build just this chat
@@ -623,6 +624,7 @@ phone_list_build :: proc(al: mem.Allocator, only := "") -> (l: Phone_List, ok: b
 		list_notes(&l)
 		phone_list_close_projects(&l)
 		l.spaces = strings.clone(f.spaces.json, al)
+		l.implicit_space = strings.clone(f.spaces.implicit_json, al)
 	}
 	for &r in l.rows do r.hash = hash.fnv64a(transmute([]u8)r.json)
 	slice.stable_sort_by(l.rows[:], proc(a, b: Phone_Row) -> bool {
@@ -736,6 +738,9 @@ phone_list_json :: proc(sb: ^strings.Builder, l: ^Phone_List) {
 	if len(l.spaces) > 0 {
 		strings.write_string(sb, `,"spaces":`)
 		strings.write_string(sb, l.spaces)
+	} else if len(l.implicit_space) > 0 {
+		strings.write_string(sb, `,"implicitSpace":`)
+		strings.write_string(sb, l.implicit_space)
 	}
 	strings.write_byte(sb, '}')
 }

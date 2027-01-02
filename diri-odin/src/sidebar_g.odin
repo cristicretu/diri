@@ -2357,7 +2357,7 @@ sbg_draw_row :: proc(dl: ^Draw_List, r: Rect, idx: int, m: Sbg_Row_Meta, act: Re
 	tcol = dim(tcol, row_a)
 	tmax := max(0, (r.x + r.w - 12 - slot_w) - tx)
 	title := agent_title(a, app.locale)
-	if m.section == .Space_Chat && a.space_id[0] != 0 do title = privacy_mode_active() ? "Diri" : space_chat_label(app.locale, g_spaces.shown)
+	if m.section == .Space_Chat && a.space_id[0] != 0 do title = privacy_mode_active() ? "Diri" : spaces_name(g_spaces.shown)
 	if split_row_of(app, idx) >= 0 do title = split_short_name(app, idx, title, tmax, sm.body_pt - 0.5, .Regular) // split_motion.odin
 	draw_text_ellipsized(dl, title, tx, r, tmax, sm.body_pt - 0.5, tcol, .Regular)
 	return

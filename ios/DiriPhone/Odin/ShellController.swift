@@ -509,7 +509,7 @@ final class ShellController: UIViewController, UIGestureRecognizerDelegate {
         var agent: Space?
         if let sid = session?.spaceID {
             header.crumbs = []
-            agent = model.spaces.list.first { $0.id == sid } ?? .personal
+            agent = model.spaces.list.first { $0.id == sid } ?? model.spaces.implicit
             header.title.text = agent?.name
         }
         header.hasSession = session != nil

@@ -287,7 +287,7 @@ bc_build_steps :: proc(app: ^App_State, agent_idx: int, steps: ^[BC_MAX_STEPS]Bc
 		steps[n] = Bc_Crumb{kind = .Ancestor, agent = chain[k], label = agent_title(&app.agents[chain[k]], app.locale)}
 		n += 1
 	}
-	steps[n] = Bc_Crumb{kind = .Current, agent = i16(agent_idx), label = space >= 0 ? space_chat_label(app.locale, space) : agent_title(a, app.locale)}
+	steps[n] = Bc_Crumb{kind = .Current, agent = i16(agent_idx), label = space >= 0 ? spaces_name(space) : agent_title(a, app.locale)}
 	n += 1
 	for i in 0 ..< n do text_ws[i] = measure_text(steps[i].label, m.text_pt, bc_style(steps[i].kind))
 	return n

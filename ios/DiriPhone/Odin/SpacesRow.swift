@@ -3,6 +3,7 @@ import UIKit
 /// A space's circle: its icon or the first letter of its name, on its colour.
 final class SpaceMark: UIView {
     private let letter = UILabel(), glyph = UIImageView()
+    private static let diri = UIImage(named: "favicon-96")?.withRenderingMode(.alwaysOriginal)
     private var icon: String?
 
     override init(frame: CGRect) {
@@ -19,8 +20,9 @@ final class SpaceMark: UIView {
 
     func set(_ space: Space) {
         icon = space.icon.flatMap { ProjectStyles.glyphs[$0] == nil ? nil : $0 }
+        if space.icon == "diri", Self.diri != nil { icon = "diri" }
         letter.text = Self.letter(space.name)
-        backgroundColor = Self.color(space.color)
+        backgroundColor = icon == "diri" ? .clear : Self.color(space.color)
         setNeedsLayout()
     }
 
@@ -36,7 +38,8 @@ final class SpaceMark: UIView {
         letter.frame = bounds
         letter.font = .systemFont(ofSize: side * 0.56, weight: .semibold)
         glyph.frame = bounds
-        glyph.image = icon.flatMap { ProjectStyles.glyph($0, side: (side * 0.64).rounded()) }
+        glyph.contentMode = icon == "diri" ? .scaleAspectFit : .center
+        glyph.image = icon == "diri" ? Self.diri : icon.flatMap { ProjectStyles.glyph($0, side: (side * 0.64).rounded()) }
     }
 
     /// The same circle for a menu, which only takes images.

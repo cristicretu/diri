@@ -89,6 +89,29 @@ final class SpacesTests: XCTestCase {
         XCTAssertNil(SpaceColors(light: nil, dark: nil))
     }
 
+    func testAgentIdentityAcrossCreationAndMerge() throws {
+        let spaces = Spaces(defaults: nil)
+        spaces.take([], heard: true)
+        XCTAssertEqual(spaces.implicit.name, "Diri")
+        XCTAssertEqual(spaces.implicit.icon, "diri")
+        XCTAssertNotNil(UIImage(named: "favicon-96"))
+        let old = Space(id: "12345678", name: "Personal", color: "gray", icon: "rocket", projects: [])
+        spaces.take([.diri, old], heard: true)
+        XCTAssertEqual(spaces.open, .diri)
+        spaces.enter(old.id)
+        XCTAssertEqual(spaces.open, old)
+        let done = spaces.expect { $0.removeAll { $0.id == Space.diri.id } }
+        XCTAssertFalse(spaces.isOn)
+        XCTAssertEqual(spaces.implicit, old)
+        done(true)
+        let json = #"{"host":"Studio","sessions":[],"implicitSpace":{"id":"12345678","name":"Personal","color":"gray","icon":"rocket","projects":[]}}"#
+        let payload = try JSONDecoder().decode(DiriClient.SessionsResponse.self, from: Data(json.utf8))
+        let restarted = Spaces(defaults: nil)
+        restarted.take(payload.spaces ?? [], heard: true, implicit: payload.implicitSpace)
+        XCTAssertFalse(restarted.isOn)
+        XCTAssertEqual(restarted.implicit, old)
+    }
+
     // MARK: - Which space
 
     func testDirectChatsUseSpaceIdentityWithoutAProject() throws {

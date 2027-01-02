@@ -10,7 +10,7 @@ import "core:strings"
 
 // ── Spaces: whose work the sidebar shows ─────────────────────────────────────
 // A space is a set of projects: a client's, or your own. The sidebar lists one space at a time and
-// slides sideways to the next. There are none, and nothing on screen says so, until the first is made,
+// slides sideways to the next. The switcher appears when the second space is made,
 // from ⌘K ("New space: Acme") or a project's menu ("Move to new space"). It is named after the owner of
 // the project's git remote, brings that owner's other projects along, and gets the ones added later too.
 // A space whose last project leaves is gone.
@@ -55,7 +55,7 @@ Space :: struct {
 	scope:   [256]u8,
 	scope_n: int,
 	color:   u8, // 1 + a PS_COLORS
-	icon:    u8, // 1 + a PS_GLYPHS, 0 = the first letter of its name
+	icon:    u8, // 1 + a PS_GLYPHS, 0 = first letter, SPACE_DIRI_ICON = Diri mark
 	theme:   u8, // 0 = the app's, 1 + a Theme_Preset, SPACE_THEME_MADE = `theme_id`, SPACE_THEME_SKIN = `skin`
 	theme_id:   [24]u8,
 	theme_id_n: int,
@@ -143,7 +143,6 @@ Space_Offer :: struct {
 g_spaces: Spaces_State
 
 Spaces_Str :: enum u8 {
-	First,
 	Move_New,
 	Move_To,
 	Move_It, // the project, the space
@@ -162,11 +161,11 @@ Spaces_Str :: enum u8 {
 
 @(rodata)
 SPACES_STRINGS := [Locale][Spaces_Str]string{
-	.EN = {.First = "Personal", .Move_New = "Move to new space", .Move_To = "Move to %s", .Move_It = "Move %s to %s", .New = "New space: %s", .New_Word = "New space", .Go = "Go to %s", .Edit = "Edit space", .Name = "Name", .App_Theme = "Same as the app", .Merge = "Merge into %s", .Left = "Move left", .Right = "Move right", .Unread = "Unread", .Read = "Read"},
-	.ES = {.First = "Personal", .Move_New = "Mover a un espacio nuevo", .Move_To = "Mover a %s", .Move_It = "Mover %s a %s", .New = "Espacio nuevo: %s", .New_Word = "Espacio nuevo", .Go = "Ir a %s", .Edit = "Editar espacio", .Name = "Nombre", .App_Theme = "Igual que la app", .Merge = "Unir a %s", .Left = "Mover a la izquierda", .Right = "Mover a la derecha", .Unread = "No leído", .Read = "Leído"},
-	.ZH = {.First = "个人", .Move_New = "移到新空间", .Move_To = "移到 %s", .Move_It = "将 %s 移到 %s", .New = "新空间：%s", .New_Word = "新空间", .Go = "前往 %s", .Edit = "编辑空间", .Name = "名称", .App_Theme = "与应用相同", .Merge = "合并到 %s", .Left = "左移", .Right = "右移", .Unread = "未读", .Read = "已读"},
-	.JA = {.First = "個人", .Move_New = "新しいスペースに移動", .Move_To = "%s に移動", .Move_It = "%s を %s に移動", .New = "新しいスペース：%s", .New_Word = "新しいスペース", .Go = "%s を開く", .Edit = "スペースを編集", .Name = "名前", .App_Theme = "アプリと同じ", .Merge = "%s に統合", .Left = "左へ移動", .Right = "右へ移動", .Unread = "未読", .Read = "既読"},
-	.KO = {.First = "개인", .Move_New = "새 공간으로 이동", .Move_To = "%s(으)로 이동", .Move_It = "%s을(를) %s(으)로 이동", .New = "새 공간: %s", .New_Word = "새 공간", .Go = "%s 열기", .Edit = "공간 편집", .Name = "이름", .App_Theme = "앱과 동일", .Merge = "%s에 합치기", .Left = "왼쪽으로 이동", .Right = "오른쪽으로 이동", .Unread = "안 읽음", .Read = "읽음"},
+	.EN = {.Move_New = "Move to new space", .Move_To = "Move to %s", .Move_It = "Move %s to %s", .New = "New space: %s", .New_Word = "New space", .Go = "Go to %s", .Edit = "Edit space", .Name = "Name", .App_Theme = "Same as the app", .Merge = "Merge into %s", .Left = "Move left", .Right = "Move right", .Unread = "Unread", .Read = "Read"},
+	.ES = {.Move_New = "Mover a un espacio nuevo", .Move_To = "Mover a %s", .Move_It = "Mover %s a %s", .New = "Espacio nuevo: %s", .New_Word = "Espacio nuevo", .Go = "Ir a %s", .Edit = "Editar espacio", .Name = "Nombre", .App_Theme = "Igual que la app", .Merge = "Unir a %s", .Left = "Mover a la izquierda", .Right = "Mover a la derecha", .Unread = "No leído", .Read = "Leído"},
+	.ZH = {.Move_New = "移到新空间", .Move_To = "移到 %s", .Move_It = "将 %s 移到 %s", .New = "新空间：%s", .New_Word = "新空间", .Go = "前往 %s", .Edit = "编辑空间", .Name = "名称", .App_Theme = "与应用相同", .Merge = "合并到 %s", .Left = "左移", .Right = "右移", .Unread = "未读", .Read = "已读"},
+	.JA = {.Move_New = "新しいスペースに移動", .Move_To = "%s に移動", .Move_It = "%s を %s に移動", .New = "新しいスペース：%s", .New_Word = "新しいスペース", .Go = "%s を開く", .Edit = "スペースを編集", .Name = "名前", .App_Theme = "アプリと同じ", .Merge = "%s に統合", .Left = "左へ移動", .Right = "右へ移動", .Unread = "未読", .Read = "既読"},
+	.KO = {.Move_New = "새 공간으로 이동", .Move_To = "%s(으)로 이동", .Move_It = "%s을(를) %s(으)로 이동", .New = "새 공간: %s", .New_Word = "새 공간", .Go = "%s 열기", .Edit = "공간 편집", .Name = "이름", .App_Theme = "앱과 동일", .Merge = "%s에 합치기", .Left = "왼쪽으로 이동", .Right = "오른쪽으로 이동", .Unread = "안 읽음", .Read = "읽음"},
 }
 
 spaces_on :: #force_inline proc() -> bool {return g_spaces.n >= 2}
@@ -407,7 +406,7 @@ spaces_own_ctx_items :: proc(app: ^App_State, k: int, out: []Ctx_Menu_Item, n: ^
 	}
 	put(out, n, .Space_New_Session, tr(app.locale, .Ctx_New_Session), k)
 	put(out, n, .Space_Edit, words[.Edit], k)
-	space_chat_menu(app, k, out, n)
+	space_chat_menu(app, k, out, n, edit = false)
 	if k > 0 do put(out, n, .Space_Left, words[.Left], k)
 	if k < g_spaces.n - 1 do put(out, n, .Space_Right, words[.Right], k)
 	put(out, n, .Space_Merge, fmt.tprintf(words[.Merge], spaces_name(sp_beside(k))), k)
@@ -415,7 +414,8 @@ spaces_own_ctx_items :: proc(app: ^App_State, k: int, out: []Ctx_Menu_Item, n: ^
 
 spaces_ctx_run :: proc(app: ^App_State, act: Ctx_Action, k: int) {
 	s := &g_spaces
-	if !spaces_on() || k < 0 || k >= s.n || spaces_moving() do return
+	if k < 0 || k >= max(1, s.n) || spaces_moving() do return
+	if !spaces_on() && act != .Space_Edit do return
 	#partial switch act {
 	case .Space_Edit:
 		spaces_edit_ask(k)
@@ -527,17 +527,19 @@ sp_of_key :: proc(key: string) -> int {
 }
 
 // A space for project `at` and its owner's others in the same space, after the ones there are; -1 when
-// there is no room for one. `first` is what the one everything was in is called.
+// there is no room for one.
 @(private = "file")
-sp_make :: proc(keys, labels: []string, at: int, first: string) -> int {
+sp_make :: proc(keys, labels: []string, at: int) -> int {
 	s := &g_spaces
 	if s.n >= SPACES_MAX do return -1
 	from := sp_of_key(keys[at])
 	if s.n == 0 {
-		first_id: [8]u8
-		copy(first_id[:], space_chat_id(0))
-		s.list[0] = {id = first_id, color = u8(1 + SPACES_COLORS[0])}
-		sp_put(s.list[0].name[:], &s.list[0].name_n, first)
+		// Promote the actual space, including any edits or a previous merge's survivor.
+		sp_ensure_first()
+		// As before, leave old membership, navigation and theme state behind.
+		first := &s.list[0]
+		identity := Space{id = first.id, name = first.name, name_n = first.name_n, icon = first.icon, color = first.color}
+		first^ = identity
 		s.n, s.cur, s.shown, s.base = 1, 0, 0, 0
 		// The phone can reorder before the first desktop frame has run sp_sync.
 		// Record the original membership now so a swap moves both sets of projects.
@@ -577,7 +579,7 @@ spaces_move :: proc(app: ^App_State, grp, to: int) {
 	if to < 0 {
 		first := s.n == 0
 		keys, labels := sp_projects(app)
-		to = sp_make(keys, labels, grp, SPACES_STRINGS[app.locale][.First])
+		to = sp_make(keys, labels, grp)
 		if to < 0 do return
 		space_chats_init()
 		if first do sp_leave_open(app, 0)
@@ -652,8 +654,8 @@ spaces_cmd_append :: proc(app: ^App_State, query: string, out: ^[48]Cmd_Entry, n
 		put(out, &n, query, fmt.tprintf(words[.Go], spaces_name(k)), keys_label(sp_key(k)), -1, k)
 	}
 	typed := len(strings.trim_space(query)) > 0
-	if typed && spaces_on() do put(out, &n, query, words[.Edit], spaces_name(s.cur), -1, SPACE_EDIT)
-	if typed do for word, i in SPACE_CHAT_WORDS[app.locale][:3] do put(out, &n, query, word, space_chat_label(app.locale, s.cur), -1, -3-i)
+	if typed do put(out, &n, query, words[.Edit], spaces_name(s.cur), -1, SPACE_EDIT)
+	if typed do for word, i in SPACE_CHAT_WORDS[app.locale][:3] do put(out, &n, query, word, spaces_name(s.cur), -1, -3-i)
 	if typed && spaces_on() && here >= 0 do for k in 0 ..< s.n do if k != spaces_of_group(here) {
 		put(out, &n, query, fmt.tprintf(words[.Move_It], group_label(&app.groups[here], app.locale), spaces_name(k)), "", here, k)
 	}
@@ -680,7 +682,7 @@ spaces_cmd_execute :: proc(app: ^App_State, e: Cmd_Entry) {
 }
 
 spaces_cmd_icon :: proc(dl: ^Draw_List, e: Cmd_Entry, cx, cy: f32, col: Color, th: ^Theme) {
-	if k := e.search_idx == SPACE_EDIT ? g_spaces.cur : e.search_idx; k >= 0 && k < g_spaces.n do sp_mark(dl, k, cx, cy, 1, th)
+	if k := e.search_idx == SPACE_EDIT ? g_spaces.cur : e.search_idx; k >= 0 && k < max(1, g_spaces.n) do sp_mark(dl, k, cx, cy, 1, th)
 	else do draw_plus_icon(dl, cx, cy, col, 3.8)
 }
 
@@ -1281,10 +1283,35 @@ sp_calls :: proc(app: ^App_State) -> (out: [SPACES_MAX]u8) {
 	return
 }
 
-// Its circle, with its icon or the first letter of its name.
+// The platform image atlas resolves paths. Materialize the bundled mark once
+// at startup and ask the atlas for its current coordinates on each draw.
+@(private = "file")
+g_space_mark_path: [4096]u8
+
+@(private = "file")
+sp_load_mark :: proc() {
+	when ODIN_TEST do if len(g_test_data_dir) == 0 do return
+	png :: #load("../../website/favicon-96.png", string)
+	path := fmt.tprintf("%s/diri-mark-v1.png", diri_data_dir(context.temp_allocator))
+	if len(path) >= len(g_space_mark_path) do return
+	copy(g_space_mark_path[:], path)
+	g_space_mark_path[len(path)] = 0
+	if !os.exists(path) do _ = diri_atomic_write_file(cstring(&g_space_mark_path[0]), raw_data(png), i32(len(png)))
+}
+
 sp_mark :: proc(dl: ^Draw_List, k: int, cx, cy, al: f32, th: ^Theme, size := SPACES_MARK) -> Rect {
 	m := Rect{cx - size * 0.5, cy - size * 0.5, size, size}
 	color, icon := spaces_edit_look(k)
+	if icon == SPACE_DIRI_ICON {
+		uv: [4]f32
+		if diri_os_image_slot(cstring(&g_space_mark_path[0]), nil, nil, &uv[0], &uv[1], &uv[2], &uv[3]) == 1 {
+			edge := th.text
+			edge[3] = (th.dark ? 0.18 : 0.08) * al
+			draw_image_rect(dl, m, uv[0], uv[1], uv[2], uv[3], size * 0.22, edge, 0.5, al)
+			return m
+		}
+		icon = 0 // letter while uploading
+	}
 	pc := PS_COLORS[color - 1]
 	draw_rect(dl, m, rgba_hex(th.dark ? pc.dark : pc.light, al), size * 0.5)
 	if icon > 0 {
@@ -1292,7 +1319,7 @@ sp_mark :: proc(dl: ^Draw_List, k: int, cx, cy, al: f32, th: ^Theme, size := SPA
 		return m
 	}
 	pt := 9 * size / SPACES_MARK
-	name := spaces_on() ? spaces_name(k) : SPACES_STRINGS[g_app.locale][.First]
+	name := spaces_name(k)
 	ln := min(1, len(name))
 	for ln < len(name) && ln < 4 && (name[ln] & 0xC0) == 0x80 do ln += 1
 	lw := measure_text(name[:ln], pt, .Semibold)
@@ -1385,7 +1412,7 @@ space_look_skin_id :: proc(id: Skin_Id) -> string {return fmt.tprintf("skin:%s",
 
 // One change to the spaces, as phone_spaces.odin checked and wrote it. True when it did something.
 @(private = "file")
-sp_change :: proc(o: json.Object, keys, labels: []string, locale: Locale) -> bool {
+sp_change :: proc(o: json.Object, keys, labels: []string) -> bool {
 	s := &g_spaces
 	k := -1
 	if id := json_obj_str(o, "id"); len(id) > 0 do for i in 0 ..< s.n do if string(s.list[i].id[:]) == id do k = i
@@ -1397,7 +1424,7 @@ sp_change :: proc(o: json.Object, keys, labels: []string, locale: Locale) -> boo
 		sp := &s.list[k]
 		if name := strings.trim_space(json_obj_str(o, "name")); len(name) > 0 do sp_rename(k, name)
 		if c := project_style_color_id(json_obj_str(o, "color")); c > 0 do sp.color = c
-		if v, has := o["icon"].(json.String); has do sp.icon = project_style_glyph_id(v)
+		if v, has := o["icon"].(json.String); has do sp.icon = space_icon_id(v)
 		if v, has := o["look"].(json.String); has do if look, ok := space_look_parse(v); ok {
 			sp.theme, sp.theme_id_n, sp.skin, sp.skin_id_n = look.theme, 0, look.skin, 0
 			if look.theme == SPACE_THEME_MADE do sp_put(sp.theme_id[:], &sp.theme_id_n, look.id)
@@ -1415,7 +1442,7 @@ sp_change :: proc(o: json.Object, keys, labels: []string, locale: Locale) -> boo
 		sp_set(keys[at], k)
 	case "new":
 		if at < 0 do return false
-		to := sp_make(keys, labels, at, SPACES_STRINGS[locale][.First])
+		to := sp_make(keys, labels, at)
 		if to < 0 do return false
 		if id := json_obj_str(o, "new_id"); space_id_valid(id) && space_chat_index(id) < 0 && !os.exists(space_chat_path(id)) do copy(s.list[to].id[:], id)
 	case:
@@ -1445,7 +1472,7 @@ sp_asked :: proc(app: ^App_State) {
 		o, _ := v.(json.Object)
 		first := s.n == 0
 		keys, labels := sp_projects(app)
-		if !sp_change(o, keys, labels, app.locale) do continue
+		if !sp_change(o, keys, labels) do continue
 		if json_obj_str(o, "do") == "new" do space_chats_init()
 		if first && s.n > 0 do sp_leave_open(app, 0)
 		s.cull = true
@@ -1454,10 +1481,10 @@ sp_asked :: proc(app: ^App_State) {
 }
 
 // With the app closed: what spaces.json says after the change, "" when it can't be made.
-spaces_change_text :: proc(data: []u8, o: json.Object, keys, labels: []string, locale: Locale) -> string {
+spaces_change_text :: proc(data: []u8, o: json.Object, keys, labels: []string) -> string {
 	if len(data) > 0 do spaces_parse(data)
 	defer spaces_reset()
-	if !sp_change(o, keys, labels, locale) do return ""
+	if !sp_change(o, keys, labels) do return ""
 	if json_obj_str(o, "do") == "new" do space_chats_init()
 	for k := g_spaces.n - 1; k > 0; k -= 1 {
 		used := false
@@ -1490,7 +1517,11 @@ spaces_json :: proc(allocator := context.temp_allocator) -> string {
 	s := &g_spaces
 	b := strings.builder_make(allocator)
 	fmt.sbprintf(&b, `{{"version":1,"open":%d`, s.cur)
-	if s.n == 0 do fmt.sbprintf(&b, `,"implicit_id":"%s"`, space_chat_id(0))
+	if s.n == 0 {
+		sp_ensure_first()
+		fmt.sbprintf(&b, `,"implicit_id":"%s","implicit_space":`, space_chat_id(0))
+		sp_write_implicit(&b, &s.list[0])
+	}
 	strings.write_string(&b, `,"spaces":[`)
 	for k in 0 ..< s.n {
 		sp := &s.list[k]
@@ -1505,12 +1536,7 @@ spaces_json :: proc(allocator := context.temp_allocator) -> string {
 			strings.write_string(&b, `,"last":`)
 			json_write_str(&b, string(sp.last[:sp.last_n]))
 		}
-		strings.write_string(&b, `,"color":`)
-		json_write_str(&b, PS_COLORS[max(sp.color, 1) - 1].name)
-		if sp.icon > 0 {
-			strings.write_string(&b, `,"icon":`)
-			json_write_str(&b, PS_GLYPHS[sp.icon - 1])
-		}
+		sp_write_mark(&b, sp)
 		if sp.theme == SPACE_THEME_MADE {
 			strings.write_string(&b, `,"theme_id":`)
 			json_write_str(&b, string(sp.theme_id[:sp.theme_id_n]))
@@ -1535,6 +1561,59 @@ spaces_json :: proc(allocator := context.temp_allocator) -> string {
 	return strings.to_string(b)
 }
 
+// A single space still owns its identity. Keep the old empty array and
+// implicit_id for readers that do not know about implicit_space.
+SPACE_DIRI_ICON :: u8(255)
+
+space_icon_id :: proc(key: string) -> u8 {
+	return key == "diri" ? SPACE_DIRI_ICON : project_style_glyph_id(key)
+}
+
+@(private = "file")
+sp_write_mark :: proc(b: ^strings.Builder, sp: ^Space) {
+	strings.write_string(b, `,"color":`)
+	json_write_str(b, PS_COLORS[max(sp.color, 1) - 1].name)
+	if sp.icon > 0 {
+		strings.write_string(b, `,"icon":`)
+		json_write_str(b, sp.icon == SPACE_DIRI_ICON ? "diri" : PS_GLYPHS[sp.icon - 1])
+	}
+}
+
+sp_write_implicit :: proc(b: ^strings.Builder, sp: ^Space) {
+	fmt.sbprintf(b, `{{"id":"%s","name":`, string(sp.id[:]))
+	json_write_str(b, string(sp.name[:sp.name_n]))
+	sp_write_mark(b, sp)
+	strings.write_string(b, `,"projects":[]}`)
+}
+
+// Shared by the GUI and the phone gateway. An explicit name (including
+// "Personal" or "Diri") never selects an icon. Only a fresh identity does.
+sp_implicit :: proc(sp: ^Space, root: json.Object, list: json.Array) {
+	o, _ := root["implicit_space"].(json.Object)
+	id := json_obj_str(root, "implicit_id", SPACE_PERSONAL)
+	if len(list) == 1 {
+		o, _ = list[0].(json.Object)
+		id = json_obj_str(o, "id", id)
+	}
+	if !space_id_valid(id) do id = SPACE_PERSONAL
+	sp^ = {color = project_style_color_id(json_obj_str(o, "color")), icon = space_icon_id(json_obj_str(o, "icon"))}
+	if sp.color == 0 do sp.color = u8(1 + SPACES_COLORS[0])
+	copy(sp.id[:], id)
+	name := json_obj_str(o, "name")
+	if len(name) == 0 {
+		// An older merge could leave only a non-default id. Keep its old
+		// fallback rather than rebranding a user-created space.
+		name = id == SPACE_PERSONAL ? "Diri" : "Personal"
+		if id == SPACE_PERSONAL && !("icon" in o) do sp.icon = SPACE_DIRI_ICON
+	}
+	sp_put(sp.name[:], &sp.name_n, name)
+}
+
+@(private = "file")
+sp_ensure_first :: proc() {
+	if g_spaces.n == 0 && g_spaces.list[0].id[0] == 0 do sp_implicit(&g_spaces.list[0], nil, nil)
+}
+
 spaces_reset :: proc() {
 	s := &g_spaces
 	for key in s.of do delete(key, runtime.heap_allocator())
@@ -1544,6 +1623,7 @@ spaces_reset :: proc() {
 	for line in s.asked do delete(line, runtime.heap_allocator())
 	delete(s.asked)
 	s^ = {}
+	sp_implicit(&s.list[0], nil, nil)
 	spaces_pane_reset()
 }
 
@@ -1556,7 +1636,7 @@ spaces_parse :: proc(data: []u8) {
 	if !ok do return
 	list, lok := o["spaces"].(json.Array)
 	if !lok || len(list) < 2 {
-		if id := json_obj_str(o, "implicit_id"); space_id_valid(id) do copy(s.list[0].id[:], id)
+		sp_implicit(&s.list[0], o, list)
 		return
 	}
 	for item in list {
@@ -1565,6 +1645,7 @@ spaces_parse :: proc(data: []u8) {
 		sp := &s.list[s.n]
 		name, _ := so["name"].(json.String)
 		if len(name) == 0 do continue
+		sp^ = {}
 		id := json_obj_str(so, "id")
 		unique := space_id_valid(id)
 		for &prev in s.list[:s.n] do if string(prev.id[:]) == id do unique = false
@@ -1575,7 +1656,7 @@ spaces_parse :: proc(data: []u8) {
 		if last, has := so["last"].(json.String); has do sp_put(sp.last[:], &sp.last_n, last)
 		sp.color = project_style_color_id(json_obj_str(so, "color"))
 		if sp.color == 0 do sp.color = sp_free_color(s.n)
-		sp.icon = project_style_glyph_id(json_obj_str(so, "icon"))
+		sp.icon = space_icon_id(json_obj_str(so, "icon"))
 		if name := json_obj_str(so, "theme"); len(name) > 0 do for id, p in SPACE_THEMES do if id == name do sp.theme = 1 + u8(p)
 		if id := json_obj_str(so, "theme_id"); len(id) > 0 && len(id) <= len(sp.theme_id) {
 			sp.theme = SPACE_THEME_MADE
@@ -1601,6 +1682,8 @@ spaces_parse :: proc(data: []u8) {
 }
 
 spaces_load :: proc() {
+	sp_ensure_first()
+	defer sp_load_mark()
 	defer space_chats_init()
 	path := sp_path()
 	fi, err := os.lstat(path, context.temp_allocator)
