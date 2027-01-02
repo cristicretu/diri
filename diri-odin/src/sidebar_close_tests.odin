@@ -262,6 +262,11 @@ test_sidebar_close_and_reorder_frames :: proc(t: ^testing.T) {
 	}
 	br := btn("s-d")
 	x, y = br.x + br.w * 0.5, br.y + br.h * 0.5
+	sg_d := sc_geom()
+	row_d, _ := sidebar_find_agent_rect(&sg_d, find_agent_idx_by_id(&g_app, "s-d"))
+	testing.expect_value(t, br.w, br.h) // a circle in the row's round end, as far from it on every side
+	testing.expect_value(t, row_d.x + row_d.w - br.x - br.w, br.y - row_d.y)
+	testing.expect_value(t, row_d.y + row_d.h - br.y - br.h, br.y - row_d.y)
 	hx, hy := sc_at("s-d")
 	sc_frame(Event{kind = .Mouse_Move, x = hx, y = hy})
 	sc_settle(10)

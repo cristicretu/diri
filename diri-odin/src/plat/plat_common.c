@@ -926,7 +926,8 @@ static bool loops_alone(void) {
     return g_mark_n + g_sprite_n > 0 && g_built.ok && !g_dirty && !g_want_anim && g_built.gen == g_gen && g_zoom == g_zoom_next;
 }
 
-// `again`: the same frame once more, after it changed its own zoom. No time has passed for it.
+// `again`: the same frame once more, after it changed its own zoom or filled the glyph atlas. No time has
+// passed for it, and it takes no events: those that came in meanwhile wait for the next one, still due.
 static void build_frame(float lw, float lh, float bg[4], int32_t *count, bool again) {
     double now = again ? g_last_frame_ms : plat_now_ms();
     // An animation paced by the loop's timer (PLAT_TIMER_FPS) reads its own clock: it owes no time.
@@ -934,20 +935,27 @@ static void build_frame(float lw, float lh, float bg[4], int32_t *count, bool ag
     g_last_frame_ms = now;
     g_frame_s = now / 1000.0;
     g_serial++;
-    g_dirty = false;
+    if (!again) g_dirty = false;
     int32_t n = 0;
-    const DiriEvent *events = diri_evq_take(&g_events, &n);
-    uint32_t gen = g_gen;
+    const DiriEvent *events = again ? NULL : diri_evq_take(&g_events, &n);
     bool dark = false;
     g_in_frame = true;
     g_want_anim = g_plat_frame_fn(events, n, lw, lh, dt, g_quads, PLAT_MAX_QUADS, count, bg, &dark, g_ime);
     g_in_frame = false;
     g_frame_s = 0;
     g_dark = dark;
-    // The glyph atlas started over mid-frame: draw once more, not again if one screen overfills it.
-    static bool redraw;
-    redraw = g_gen != gen && !redraw;
-    if (redraw) g_dirty = true;
+}
+
+// build_frame, and again when the glyph atlas filled up and started over while it ran: what it drew
+// before that points at wiped glyphs. From an empty atlas, so that only a screen too big for a whole one
+// fills it again; that one is shown as it is.
+static void build_whole_frame(float lw, float lh, float bg[4], int32_t *count, bool again) {
+    uint32_t gen = g_gen;
+    build_frame(lw, lh, bg, count, again);
+    if (g_gen == gen) return;
+    atlas_reset();
+    *count = 0;
+    build_frame(lw, lh, bg, count, true);
 }
 
 bool plat_render(int32_t pw, int32_t ph) {
@@ -972,14 +980,14 @@ bool plat_render(int32_t pw, int32_t ph) {
     float lw = (float)pw / g_scale, lh = (float)ph / g_scale;
     float bg[4] = {0.98f, 0.98f, 0.98f, 1};
     int32_t count = 0;
-    build_frame(lw, lh, bg, &count, false);
+    build_whole_frame(lw, lh, bg, &count, false);
     if (g_zoom != g_zoom_next) { // the frame changed the zoom (Ctrl+=): what it drew is at the old scale
         g_zoom = g_zoom_next;
         rescale();
         lw = (float)pw / g_scale;
         lh = (float)ph / g_scale;
         count = 0;
-        build_frame(lw, lh, bg, &count, true);
+        build_whole_frame(lw, lh, bg, &count, true);
     }
     double t1 = plat_now_ms();
     g_last_quads = count;

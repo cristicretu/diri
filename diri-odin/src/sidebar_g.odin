@@ -1536,10 +1536,18 @@ sbg_word_rect :: proc(app: ^App_State, s: Str_Id, r: Rect) -> Rect {
 	return Rect{r.x + r.w - w, r.y, w, r.h}
 }
 
+SBG_CLOSE_INSET :: f32(4) // from a row's edge to its close button, the same on every side
+
 // The close button a row shows on hover, in place of its mark. A closed row has none: a click opens it.
+// It follows the row's end (its light is rounded by as much less as it is inset), so a round row gets a
+// circle; a skin that draws its own buttons gets a small one, centred where the mark was.
 sbg_close_btn_rect :: proc(app: ^App_State, idx: int, sec: Sbg_Section, r: Rect) -> Rect {
 	if sec == .Settled || len(agent_id(&app.agents[idx])) == 0 do return {}
-	return Rect{r.x + r.w - SBG_SLOT_DOT_INSET - 12, r.y + (r.h - 22) * 0.5, 24, 22} // centred where the mark was
+	if active_skin_spec().button_style == .Flat {
+		d := r.h - SBG_CLOSE_INSET * 2
+		return Rect{r.x + r.w - SBG_CLOSE_INSET - d, r.y + SBG_CLOSE_INSET, d, d}
+	}
+	return Rect{r.x + r.w - SBG_SLOT_DOT_INSET - 12, r.y + (r.h - 22) * 0.5, 24, 22}
 }
 
 // The word New a project's name shows on hover.
@@ -2256,7 +2264,7 @@ sbg_draw_row :: proc(dl: ^Draw_List, r: Rect, idx: int, m: Sbg_Row_Meta, act: Re
 		// A check puts a chat in Closed; an X ends what has nothing to come back to (sidebar_close.odin).
 		h := rect_contains(act, mx, my)
 		skinned_btn := h && skin_draw_button(dl, act, 4.0, th, .Toolbar_Icon, true, false, -1.0)
-		if h && !skinned_btn do draw_rect(dl, act, th.hover_fill, 6.0)
+		if h && !skinned_btn do draw_rect(dl, act, th.hover_fill, max(0, min(skin_row_radius(th, rad), rad) - SBG_CLOSE_INSET))
 		act_col := skinned_btn ? th.text : (sel_classic ? skin_selection_fg(th, true, th.text) : (h ? th.text : th.text_secondary))
 		draw_ui_icon(dl, sbc_shelves(app, idx) ? .Check : .X_Close, act.x + act.w * 0.5, act.y + act.h * 0.5, 12.5, act_col)
 		tip_hov(h, act, tr(app.locale, .Sbg_Close), "", idx)
