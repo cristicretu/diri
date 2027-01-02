@@ -388,4 +388,34 @@ test_limit_codex_retry_limit_reset_time :: proc(t: ^testing.T) {
 	testing.expect(t, bare.hit && !bare.known)
 	// A zone that only starts with the letters is not UTC.
 	testing.expect(t, !limit_text_detect("429 Too Many Requests. Try again at 2027-01-01 02:14:40 UTCX", LT_NOW).known)
+	// Offsets are applied, not dropped: 02:14:40 at UTC+02:00 is 00:14:40 UTC.
+	for c in ([?]struct {
+			z:   string,
+			off: i64,
+		}{{"UTC+02:00", 7200}, {"GMT-05:00", -18000}, {"UTC+2", 7200}, {"GMT-5", -18000}, {"UTC+0530", 19800}, {"UTC+00:00", 0}}) {
+		h := limit_text_detect(fmt.tprintf("429 Too Many Requests. Try again at 2027-01-01 02:14:40 %s.", c.z), LT_NOW)
+		testing.expectf(t, h.known && h.resets_at == WANT - c.off, "%s: got %d want %d", c.z, h.resets_at, WANT - c.off)
+	}
+	for z in ([?]string{"UTC+", "UTC+2:3", "UTC+123", "UTC+02:00x", "UTC+99"}) {
+		h := limit_text_detect(fmt.tprintf("429 Too Many Requests. Try again at 2027-01-01 02:14:40 %s", z), LT_NOW)
+		testing.expectf(t, h.hit && !h.known, "%s: not a zone, reset stays unknown", z)
+	}
+}
+
+// A reset already past is a stale message, in either dated form: the chat keeps the 15-minute
+// retry instead of resuming at once and hitting the limit again, over and over.
+@(test)
+test_limit_past_reset_is_not_a_reset :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	// LT_NOW is 2026-12-08 12:00:00 UTC.
+	for msg in ([?]string{
+		"exceeded retry limit, last status: 429 Too Many Requests. Try again at 2026-12-08 11:59:59 UTC.",
+		"usage limit reached, resets at 2026-12-08T11:00:00Z",
+		"429 Too Many Requests. Try again at 2026-12-08 12:00:00 UTC.",
+	}) {
+		h := limit_text_detect(msg, LT_NOW)
+		testing.expectf(t, h.hit && !h.known, "%q: limit, reset unknown", msg)
+	}
+	h := limit_text_detect("usage limit reached, resets at 2026-12-08T12:00:01Z", LT_NOW)
+	testing.expect(t, h.known && h.resets_at == LT_NOW + 1, "a second ahead still counts")
 }
