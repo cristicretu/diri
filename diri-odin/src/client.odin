@@ -555,6 +555,8 @@ daemon_client_apply_line :: proc(c: ^Daemon_Client, line: string) -> bool {
 		case "note":    target = Note_Tab_Req{note_id = strings.clone(json_obj_str(obj, "note_id", ""))}
 		case:           return false
 		}
+		// As it arrives, not when the tab opens: a page written after this is newer.
+		if b, is_page := target.(Browser_Tab_Req); is_page && b.reuse && len(b.tab) == 0 do written_superseded(json_obj_str(obj, "target_session_id", ""))
 		append(&c.pending_tool_tabs, Pending_Tool_Tab_Req{
 			target            = target,
 			title             = strings.clone(json_obj_str(obj, "title", "")),

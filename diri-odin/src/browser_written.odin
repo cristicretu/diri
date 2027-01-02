@@ -223,6 +223,13 @@ written_add :: proc(thread, path: string, whole: bool) {
 	when HAS_BROWSER do if !w.inline_ do diri_os_request_render_after(WRITTEN_SETTLE_MS + 20)
 }
 
+// The agent asked for a page itself: what it wrote before that no longer opens by itself, which would
+// put an older page in the new one's place. Pages already open still load again.
+written_superseded :: proc(thread: string) {
+	if len(thread) == 0 do return
+	for &f in g_written.files[:g_written.n] do if f.thread == thread do f.page = false
+}
+
 @(private = "file")
 written_drop :: proc(i: int) {
 	w := &g_written
@@ -382,15 +389,11 @@ written_open :: proc(app: ^App_State, chat: int, path: string) {
 	url := written_url(path)
 	if len(url) >= BROWSER_URL_MAX do return
 	thread := strings.clone(agent_id(&app.agents[chat]), context.temp_allocator)
-	// The chat's page from before, if it still shows what was opened there: no second pane.
-	for s in g_written.seen[:g_written.seen_n] {
-		if s.thread != thread do continue
-		ti := find_agent_idx_by_id(app, s.tab)
-		bt := app_browser_for_agent(app, ti)
-		if bt == nil || annot_is_on(bt) || bt.editing_url || bt.name_len > 0 || written_url_path(browser_tab_url(bt)) != s.path do continue
-		tab := strings.clone(s.tab, context.temp_allocator)
-		browser_tab_go(bt, url)
-		written_remember(thread, path, tab)
+	// The chat's tab, when it shows a page from disk: no second pane (browser_agent_tab.odin).
+	if ti := agent_tab_find(app, thread, "", url, from_disk = true); ti >= 0 {
+		browser_tab_go(app_browser_for_agent(app, ti), url)
+		g_agent_tab_rev += 1
+		written_remember(thread, path, agent_id(&app.agents[ti]))
 		return
 	}
 	if si, _ := find_split_for_agent(app, chat); si >= 0 ? app.splits[si].pane_count >= MAX_SPLIT_PANES : split_free(app) < 0 do return

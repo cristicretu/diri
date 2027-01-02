@@ -1961,7 +1961,7 @@ browser_apply_toolbar_action :: proc(app: ^App_State, bt: ^Browser_Tab_State, ac
 			field_clear(&bt.url_field)
 			field_append_text(&bt.url_field, norm, false)
 			bt.editing_url = false
-			bt.chat_len = 0 // an address typed here: the person's tab now (browser_agent_tab.odin)
+			agent_tab_release(bt) // browser_agent_tab.odin
 			browser_navigate(bt, norm) // browser_newtab.odin
 		}
 	case .Annotate:

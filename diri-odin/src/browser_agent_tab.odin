@@ -1,15 +1,18 @@
 package diri
 
+import "core:fmt"
+import "core:hash"
 import "core:strings"
 
 // ── The tab an agent shows its pages in ──────────────────────────────────────
 //
 // An agent that shows one page after another (diri_open_browser) uses one browser tab: the next page
 // takes the last one's place, and Back still has it. The same address loads again. A page that has to
-// stay open beside the others gets a tab by name. A tab where the person typed an address is theirs,
-// and one being marked up is left alone: the page gets a new tab then.
+// stay open beside the others gets a tab by name. A tab the person took somewhere else is theirs, and one
+// being marked up is left alone: the page gets a new tab then. Pages that open by themselves
+// (browser_written.odin) go by the same rule.
 
-g_agent_tab_rev: u64 // a page took another's place: the layout is saved again (layout_store.odin)
+g_agent_tab_rev: u64 // a tab shows another page, or changed hands: the layout is saved again (layout_store.odin)
 
 agent_tab_chat :: proc(bt: ^Browser_Tab_State) -> string {return string(bt.chat_buf[:bt.chat_len])}
 agent_tab_name :: proc(bt: ^Browser_Tab_State) -> string {return string(bt.name_buf[:bt.name_len])}
@@ -23,16 +26,33 @@ agent_tab_page :: proc(url: string) -> string {
 agent_tab_mark :: proc(bt: ^Browser_Tab_State, chat: string, name := "") {
 	if bt == nil || len(chat) > len(bt.chat_buf) do return
 	bt.chat_len = copy(bt.chat_buf[:], chat)
-	bt.name_len = copy(bt.name_buf[:], name)
+	bt.name_len = copy(bt.name_buf[:], agent_tab_key(name))
 }
 
-agent_tab_find :: proc(app: ^App_State, chat, name, url: string) -> int {
+// A name as the tab keeps it. One too long for that goes by its hash: cut short, two could be the same.
+@(private = "file")
+agent_tab_key :: proc(name: string) -> string {
+	if len(name) <= len(Browser_Tab_State{}.name_buf) do return name
+	return fmt.tprintf("#%016x", hash.fnv64a(transmute([]u8)name))
+}
+
+// The person took the tab somewhere else: theirs from now on.
+agent_tab_release :: proc(bt: ^Browser_Tab_State) {
+	if bt == nil || bt.chat_len == 0 do return
+	bt.chat_len, bt.name_len = 0, 0
+	g_agent_tab_rev += 1
+}
+
+// `from_disk`: only a tab that shows a page from disk. A page that opens by itself doesn't take the
+// place of a running app.
+agent_tab_find :: proc(app: ^App_State, chat, name, url: string, from_disk := false) -> int {
 	if len(chat) == 0 do return -1
-	want := name[:min(len(name), len(Browser_Tab_State{}.name_buf))]
+	want := agent_tab_key(name)
 	found := -1
 	for i in 0 ..< app.agent_count {
 		bt := app_browser_for_agent(app, i)
 		if bt == nil || agent_tab_chat(bt) != chat || annot_is_on(bt) || bt.editing_url do continue
+		if from_disk && len(written_url_path(browser_tab_url(bt))) == 0 do continue
 		if len(want) == 0 && browser_tab_url(bt) == url do return i // open already, under any name
 		if found < 0 && agent_tab_name(bt) == want do found = i
 	}

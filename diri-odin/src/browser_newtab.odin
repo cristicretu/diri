@@ -118,6 +118,7 @@ browser_reload :: proc(bt: ^Browser_Tab_State) {
 
 browser_open_suggestion :: proc(bt: ^Browser_Tab_State) {
 	if bt == nil || bt.sug_sel < 0 || bt.sug_sel >= bt.sug_count do return
+	agent_tab_release(bt) // browser_agent_tab.odin
 	browser_tab_go(bt, browser_sug_url(&bt.sug[bt.sug_sel]))
 }
 
