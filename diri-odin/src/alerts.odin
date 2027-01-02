@@ -622,6 +622,16 @@ alert_quiet_wake :: proc() {
 	diri_os_request_term_pump_after(f64(60_001 - ms % 60_000))
 }
 
+// A result read during quiet hours, here or on the phone, isn't news in the morning.
+// A question counts until it is answered.
+alert_quiet_seen :: proc(s: ^Alert_Slot) {
+	if s.quiet != .Needs_Input do s.quiet = .None
+}
+
+alert_quiet_seen_id :: proc(tr: ^Alert_Tracker, id: string) {
+	for &s in tr.slots[:tr.count] do if alert_slot_id(&s) == id do alert_quiet_seen(&s)
+}
+
 alert_quiet_summary :: proc(tr: ^Alert_Tracker, br: ^Notify_Bridge, app: ^App_State) {
 	tr.quiet_pending = false
 	counts: [Alert_Kind]int
@@ -630,6 +640,7 @@ alert_quiet_summary :: proc(tr: ^Alert_Tracker, br: ^Notify_Bridge, app: ^App_St
 		kind := s.quiet
 		s.quiet = .None
 		if kind == .None do continue
+		if s.running && kind != .Needs_Input do continue // at work again: its next finish says so
 		counts[kind] += 1
 		if id == "" || kind == .Needs_Input do id = alert_slot_id(&s)
 	}
@@ -730,13 +741,16 @@ alerts_tick :: proc(app: ^App_State, quiet: bool, tr: ^Alert_Tracker) {
 	mcpx_ask_notify_tick(app, br) // mcpx_ask.odin: an agent's MCP change waiting while Diri is behind
 
 	// Viewing a notified session (in the foreground) withdraws its notification.
-	if tr.any_unread || any_fire {
+	if tr.any_unread || any_fire || tr.quiet_pending {
 		tr.any_unread = false
 		app_active := br.app_active()
 		for i in 0 ..< tr.count {
 			s := &tr.slots[i]
+			if !s.unread && s.quiet == .None do continue
+			seen := app_active && is_agent_visible(app, i)
+			if seen do alert_quiet_seen(s)
 			if !s.unread do continue
-			if app_active && is_agent_visible(app, i) {
+			if seen {
 				s.unread = false
 				br.remove(alert_ident(alert_slot_id(s)))
 			} else {
@@ -1063,6 +1077,53 @@ test_alert_quiet_summary :: proc(t: ^testing.T) {
 	alerts_tick(app, false, tr)
 	testing.expect_value(t, len(fake.posts), 2)
 	testing.expect_value(t, len(fake.plays), 1)
+}
+
+// What was read before morning, or is being worked on again, isn't counted.
+@(test)
+test_alert_quiet_summary_skips_old_news :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	fake := Fake_Notify{auth = .Authorized}
+	defer fake_notify_destroy(&fake)
+	g_fake_notify = &fake
+	defer g_fake_notify = nil
+	tr := new(Alert_Tracker)
+	defer free(tr)
+	tr.bridge, tr.has_bridge, tr.clock0 = fake_notify_bridge(), true, time.tick_now()
+	app := new(App_State)
+	defer free(app)
+	app.alerts_on = true
+	app.notify.sounds = NOTIFY_DEFAULT_SOUNDS
+	app.active_agent = -1
+	app.agent_count = 5
+	for id, i in ([]string{"read", "phone", "again", "asked", "new"}) {
+		a := &app.agents[i]
+		a.data = Chat_Data{}
+		a.id_len = copy(a.id_buf[:], id)
+		a.turn = .Working
+	}
+	alerts_tick(app, true, tr)
+	for &a in app.agents[:5] do a.turn = .Idle
+	app.agents[3].needs_attention = true
+	alerts_tick(app, true, tr)
+
+	// Open on screen behind another app: not read yet.
+	app.active_agent = 0
+	alerts_tick(app, true, tr)
+	testing.expect_value(t, tr.slots[0].quiet, Alert_Kind.Finished)
+	fake.active = true
+	alerts_tick(app, true, tr)
+	testing.expect_value(t, tr.slots[0].quiet, Alert_Kind.None)
+	app.active_agent = 3 // looked at, not answered
+	alerts_tick(app, true, tr)
+	app.active_agent, fake.active = -1, false
+	alert_quiet_seen_id(tr, "phone")
+	app.agents[2].turn = .Working
+	alerts_tick(app, true, tr)
+
+	alerts_tick(app, false, tr)
+	if !testing.expect_value(t, len(fake.posts), 1) do return
+	testing.expect_value(t, fake.posts[0], "diri-quiet|asked|Quiet hours|1 session needs you, 1 session finished")
 }
 
 @(test)
