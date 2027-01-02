@@ -1338,7 +1338,9 @@ test_space_chat_frames :: proc(t: ^testing.T) {
 	context.allocator = runtime.default_allocator()
 	saved := test_home_save()
 	defer test_home_restore(saved)
-	home := os.make_directory_temp("", "space-chat-*", context.allocator) or_else ""
+	// Windows paths already require JSON escaping. Exercise it on Unix too.
+	pattern :: "space-chat-*" when ODIN_OS == .Windows else `space-"chat"-*`
+	home := os.make_directory_temp("", pattern, context.allocator) or_else ""
 	if !testing.expect(t, len(home) > 0) do return
 	_ = os.make_directory_all(fmt.tprintf("%s/.diri-odin", home))
 	defer {wl_remove_tree(home); delete(home)}
