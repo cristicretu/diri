@@ -192,6 +192,7 @@ daemon_pop_and_launch_queued :: proc(d: ^Daemon, tidx: int, qidx: int, is_steer:
 			cli_prompt, next_synced = build_mention_context_prompt(
 				&d.state.threads[pi], th.id, th.parent_synced_msg_count, prompt_tmp,
 				context.temp_allocator, th.parent_pending_idxs[:], &next_pending,
+				s = &d.state, asked_by_agent = len(q.by) > 0, tools = len(th.host) == 0,
 			)
 		}
 	}
@@ -205,6 +206,7 @@ daemon_pop_and_launch_queued :: proc(d: ^Daemon, tidx: int, qidx: int, is_steer:
 	if next_synced >= 0 && ch_choice != .Queue {
 		if ci := store_find_thread(&d.state, th.id); ci >= 0 {
 			group_apply_child_sync(&d.state.threads[ci], next_synced, next_pending[:])
+			if len(q.by) == 0 do group_waits_toolless(&d.state, d.state.threads[ci].id, d.state.threads[ci].parent_id, next_pending[:])
 		}
 	}
 	return true

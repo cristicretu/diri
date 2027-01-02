@@ -451,8 +451,10 @@ daemon_submit :: proc(
 	defer_sync := false,
 	event_reply: ^Event_Turn_Reply = nil,
 	from_note := false,
+	peers: []Group_Peer = nil, // tagged in this same message (group_chat.odin)
 ) -> Send_Choice {
 	if len(by) == 0 && prompt_at < 0 do d.state.threads[tidx].relay_held = false // the person (or a schedule) speaks again
+	if prompt_at < 0 do _ = group_waits_settle(d, tidx, false) // group_wait.odin: what has come by now goes along
 	th := &d.state.threads[tidx]
 	// A message from its parent or a child, and any agent's steer, says who it is from (group_chat.odin).
 	cli_prompt := cli_prompt
@@ -466,8 +468,8 @@ daemon_submit :: proc(
 	main_sync_to := -1
 	main_pend: [dynamic]int
 	defer delete(main_pend)
-	if prompt_at < 0 && len(cli_prompt) == 0 && len(th.parent_id) == 0 {
-		cli_prompt = group_main_context_prompt(th, prompt, context.temp_allocator, &main_sync_to, &main_pend)
+	if prompt_at < 0 && len(cli_prompt) == 0 && !is_tag_prompt {
+		cli_prompt = group_main_context_prompt(th, prompt, context.temp_allocator, &main_sync_to, &main_pend, peers, &d.state, len(th.host) == 0)
 	}
 	// If a prepared background compaction is ready and valid for this Claude turn, close any idle
 	// warm standby process so the turn launches with the compacted fork session ID (bg_compaction.odin).
@@ -491,8 +493,7 @@ daemon_submit :: proc(
 		if live_send(d, tidx, spec, prompt, cwd, atts, turn_by, relayed, prompt_at, by, no_resend = no_queue, defer_sync = defer_sync) {
 			th = &d.state.threads[tidx]
 			events_apply_turn_reply(th, event_reply)
-			if prompt_at < 0 do group_task_from(th, by)
-			if main_sync_to >= 0 do group_apply_main_sync(th, main_sync_to, main_pend[:])
+			if prompt_at < 0 do group_turn_from(d, th, by, is_tag_prompt, main_sync_to, main_pend[:])
 			group_relay_taken(&d.state, th.id)
 			return .Live
 		}
@@ -506,8 +507,7 @@ daemon_submit :: proc(
 		_ = daemon_enqueue_message(d, tidx, spec, prompt, cwd, atts, by, steer && len(by) == 0, before, is_tag_prompt = is_tag_prompt, defer_sync = defer_sync, event_reply = event_reply)
 	} else {
 		events_apply_turn_reply(th, event_reply)
-		if prompt_at < 0 do group_task_from(th, by)
-		if main_sync_to >= 0 do group_apply_main_sync(th, main_sync_to, main_pend[:])
+		if prompt_at < 0 do group_turn_from(d, th, by, is_tag_prompt, main_sync_to, main_pend[:])
 		group_relay_taken(&d.state, th.id)
 		daemon_launch_thread_turn(d, tidx, spec, prompt, cwd, atts, is_new, user_mention = prompt_at < 0 ? fam_from_mention(th, by, no_queue) : {}, cli_prompt_override = relayed, turn_by = turn_by, prompt_at = prompt_at, defer_sync = defer_sync, from_note = from_note)
 	}

@@ -3,6 +3,7 @@ package diri
 import "core:encoding/json"
 import "core:fmt"
 import "core:os"
+import "core:slice"
 import "core:strconv"
 import "core:strings"
 import "core:sys/posix"
@@ -559,6 +560,7 @@ daemon_stop_thread :: proc(d: ^Daemon, thread_id: string) {
 		limit_daemon_let_go(d, ti) // usage_limit.odin
 	}
 	turn_resume_on_stop(d, thread_id) // turn_resume.odin: explicit user Stop never auto-resumes
+	group_waits_stop(&d.state, thread_id) // group_wait.odin
 	group_stop_children(d, thread_id) // tagged agents replying in this conversation (group_chat.odin)
 	// Replies still coming for its agent wait for the person's next message (group_chat.odin).
 	if ti := store_find_thread(&d.state, thread_id); ti >= 0 {
@@ -618,17 +620,6 @@ daemon_supersede_active_job :: proc(d: ^Daemon, thread_id: string, mark_steered 
 }
 
 
-// UTF-8 safe byte truncation for compact context excerpts
-@(private = "file")
-truncate_utf8_bytes :: proc(s: string, max_bytes: int) -> string {
-	if len(s) <= max_bytes do return s
-	cut := max_bytes
-	for cut > 0 && (s[cut] & 0xC0) == 0x80 {
-		cut -= 1
-	}
-	return s[:cut]
-}
-
 // True when parent user message at `idx` already targeted `child_id` (single or multi-tag).
 @(private = "file")
 mention_user_msg_targeted_child :: proc(parent: ^Store_Thread, idx: int, child_id: string) -> bool {
@@ -642,15 +633,15 @@ mention_user_msg_targeted_child :: proc(parent: ^Store_Thread, idx: int, child_i
 	return false
 }
 
-// Cache-efficient, exact-once context passing for `@mention` child threads:
-// - Turn 1 (synced_count == 0): injects a bounded excerpt of up to the last 8 non-empty
-//   settled parent messages (~4.5 KiB max, skipping noisy tool steps and internal agent_only
-//   reports) so `@Claude do this` knows what "this" refers to without paying for full replay.
-// - Turn 2+ (synced_count > 0): injects ONLY newly settled parent messages since the last sync
-//   (including any peer/main blocks from `pending_idxs` that were still streaming earlier and have
-//   since settled in place!). Never echoes this child's own mirrored messages or multi-tag prompts.
-// - If nothing new settled on parent, returns `raw_prompt` byte-for-byte unchanged so `--resume`
-//   and live stdin sessions keep 100% prompt-cache prefix hits!
+// What a tagged agent is told in front of its task (group_wait.odin has the parts):
+// - its first time: the last 8 messages of the chat, so `@Claude do this` knows what "this" is. The
+//   newest reply whole, as far as it fits, older ones shortened; no steps, no agent_only reports;
+// - later: only what has settled since (`pending_idxs`: replies that were still coming last time);
+//   never its own replies, nor the messages it was tagged in;
+// - who has not answered yet: this chat's own agent in the middle of a turn, other tagged agents, and
+//   `peers`, tagged in this very message;
+// - `raw_prompt` unchanged when there is none of that, so `--resume` and live sessions stay cached.
+// `asked_by_agent`: the chat's own agent tags it from inside its turn. It is busy because of this.
 build_mention_context_prompt :: proc(
 	parent: ^Store_Thread,
 	child_id: string,
@@ -659,111 +650,57 @@ build_mention_context_prompt :: proc(
 	allocator := context.temp_allocator,
 	pending_idxs: []int = nil,
 	out_pending: ^[dynamic]int = nil,
+	peers: []Group_Peer = nil,
+	s: ^Store_State = nil,
+	asked_by_agent := false,
+	tools := true,
 ) -> (cli_prompt: string, new_synced_count: int) {
 	if out_pending != nil do clear(out_pending)
-	if parent == nil {
-		return raw_prompt, 0
-	}
+	if parent == nil do return raw_prompt, 0
 	total := len(parent.messages)
-	if total == 0 {
-		return raw_prompt, 0
-	}
 
 	is_first_sync := synced_count <= 0
-	live_main := group_live_idx(parent)
+	live_main := parent.running ? group_live_idx(parent) : -1
 	start_idx := is_first_sync ? max(0, total - 8) : clamp(synced_count, 0, total)
-	if !is_first_sync && total - start_idx > 6 {
-		start_idx = total - 6
-	}
+	child: ^Store_Thread
+	if s != nil do if ci := store_find_thread(s, child_id); ci >= 0 do child = &s.threads[ci]
 
-	max_per_msg := is_first_sync ? 850 : 600
-	max_total := is_first_sync ? 4500 : 2600
+	idxs := make([dynamic]int, 0, 16, context.temp_allocator)
+	// Before those, only who is still working and what was still coming last time.
+	for &m, i in parent.messages[:start_idx] do if m.mention.pending || i == live_main || slice.contains(pending_idxs, i) do append(&idxs, i)
+	for i in start_idx ..< total do append(&idxs, i)
 
-	ctx_sb: strings.Builder
-	strings.builder_init(&ctx_sb, allocator)
-	added := 0
-
-	emit_msg :: proc(parent: ^Store_Thread, i: int, child_id: string, live_main: int, max_per_msg, max_total: int, ctx_sb: ^strings.Builder, added: ^int, out_pending: ^[dynamic]int) -> bool {
+	said := make([dynamic]int, 0, len(idxs), context.temp_allocator)
+	open := make([dynamic]Group_Open, 0, 4, context.temp_allocator)
+	last_reply := -1
+	group_open_waits(s, child, &open)
+	for i in idxs {
 		m := &parent.messages[i]
-		if group_agent_only(m) do return true
-		if mention_user_msg_targeted_child(parent, i, child_id) do return true
-		if !m.from_user && m.text == STEERED_TEXT do return true
-		// Still streaming / pending: defer until settled so peers never get empty or half-written text.
-		if m.mention.pending || (!m.from_user && i == live_main && parent.running) {
-			if out_pending != nil {
-				dup := false
-				for pi in out_pending do if pi == i { dup = true; break }
-				if !dup do append(out_pending, i)
-			}
-			return true
-		}
-		txt := strings.trim_space(m.text)
-		if len(txt) == 0 do return true
-
-		clipped := truncate_utf8_bytes(txt, max_per_msg)
-		truncated := len(clipped) < len(txt)
-		if strings.builder_len(ctx_sb^) + len(clipped) + 48 > max_total {
-			if added^ > 0 do return false
-			clipped = truncate_utf8_bytes(txt, max(120, max_total - 48))
-			truncated = len(clipped) < len(txt)
-		}
-
-		who := "User"
-		if !m.from_user {
-			mid := len(m.model_id) > 0 ? m.model_id : parent.model_id
-			who = model_spec_by_id(mid).label
-		}
-		if added^ > 0 do strings.write_byte(ctx_sb, '\n')
-		strings.write_string(ctx_sb, who)
-		strings.write_string(ctx_sb, ": ")
-		strings.write_string(ctx_sb, clipped)
-		if truncated do strings.write_string(ctx_sb, "…")
-		added^ += 1
-		return true
-	}
-
-	// 1. Previously unsettled messages (< start_idx) that may have finished in place.
-	budget_ok := true
-	for idx in pending_idxs {
-		if idx < 0 || idx >= start_idx || idx >= total do continue
-		if !budget_ok {
-			if out_pending != nil do append(out_pending, idx)
+		if group_agent_only(m) || mention_user_msg_targeted_child(parent, i, child_id) do continue
+		if m.mention.pending || i == live_main {
+			if out_pending != nil && !slice.contains(out_pending[:], i) do append(out_pending, i)
+			if m.mention.pending do group_open_add(&open, group_open_block(m))
+			else if !asked_by_agent do group_open_add(&open, {id = parent.id, label = model_spec_by_id(len(m.model_id) > 0 ? m.model_id : parent.model_id).label, since = m.started_at})
 			continue
 		}
-		if !emit_msg(parent, idx, child_id, live_main, max_per_msg, max_total, &ctx_sb, &added, out_pending) {
-			budget_ok = false
-		}
+		if !m.from_user && m.text == STEERED_TEXT do continue
+		if len(strings.trim_space(m.text)) == 0 && !m.mention.failed do continue
+		append(&said, i)
+		if !m.from_user do last_reply = i
 	}
+	lines := make([dynamic]Group_Line, 0, len(said), context.temp_allocator)
+	for i in said {
+		m := &parent.messages[i]
+		append(&lines, group_line(parent, m, m.from_user ? GROUP_PROMPT_MAX : i == last_reply ? GROUP_REPLY_MAX : GROUP_OLD_MAX))
+	}
+	for p in peers do group_open_add(&open, {id = p.id, label = p.label, peer = true})
 
-	// 2. New messages in [start_idx ..< total).
-	for i in start_idx ..< total {
-		if !budget_ok {
-			m := &parent.messages[i]
-			if out_pending != nil && (m.mention.pending || (!m.from_user && i == live_main && parent.running)) {
-				if !mention_user_msg_targeted_child(parent, i, child_id) do append(out_pending, i)
-			}
-			continue
-		}
-		if !emit_msg(parent, i, child_id, live_main, max_per_msg, max_total, &ctx_sb, &added, out_pending) {
-			budget_ok = false
-		}
-	}
-
-	if added == 0 {
-		return raw_prompt, total
-	}
-
-	out_sb: strings.Builder
-	strings.builder_init(&out_sb, allocator)
-	if is_first_sync {
-		strings.write_string(&out_sb, "[Shared conversation context from parent thread:]\n")
-	} else {
-		strings.write_string(&out_sb, "[New parent conversation updates since your last turn:]\n")
-	}
-	strings.write_string(&out_sb, strings.to_string(ctx_sb))
-	strings.write_string(&out_sb, "\n\n[Task for you:]\n")
-	strings.write_string(&out_sb, raw_prompt)
-	return strings.to_string(out_sb), total
+	return group_prompt_join(
+		is_first_sync ? "[Shared conversation context from parent thread:]\n" : "[New parent conversation updates since your last turn:]\n",
+		group_excerpt(lines[:], GROUP_CHILD_MAX, parent.id, tools),
+		group_open_text(s, child, open[:], tools),
+		"[Task for you:]\n", raw_prompt, allocator,
+	), total
 }
 
 // A turn's two messages, the person's and the reply to fill, and what it changes on the thread.
@@ -2000,6 +1937,9 @@ daemon_handle_client_line :: proc(d: ^Daemon, client_fd: i32, line: string) {
 	case "relay_taken": // diri_wait_for_session returned this reply to the agent that asked (group_chat.odin)
 		group_relay_taken(&d.state, json_obj_str(obj, "thread_id", ""), json_obj_str(obj, "child_session_id", ""))
 
+	case "wait_on":
+		daemon_wait_on_op(d, client_fd, obj) // group_wait.odin
+
 	case "submit_result":
 		daemon_submit_result_op(d, client_fd, obj) // session_result.odin
 
@@ -2052,6 +1992,7 @@ daemon_handle_client_line :: proc(d: ^Daemon, client_fd: i32, line: string) {
 				cth := &d.state.threads[ci]
 				if len(cth.result_schema) == 0 || len(cth.result) > 0 {
 					fam_turn_report_record(cth, parent_id)
+					if pi := store_find_thread(&d.state, parent_id); pi >= 0 do _ = group_waits_remove(&d.state.threads[pi], child_id) // that was its answer (group_wait.odin)
 				}
 			}
 		}
@@ -3334,6 +3275,7 @@ daemon_poll_jobs :: proc(d: ^Daemon) {
 	}
 	daemon_queue_pump(d) // followup_queue.odin
 	t3_tick(d) // t3_import.odin
+	daemon_wait_pump(d) // group_wait.odin
 	daemon_relay_pump(d) // group_chat.odin: after drains, so the person's queued messages go first
 	remote_turns_sync(d) // remote_chat_adopt.odin
 	journal_daemon_tick(d) // thread_journal.odin
