@@ -678,7 +678,7 @@ rc_fingerprint :: proc(app: ^App_State, kind: Sidebar_Item_Kind, idx, split: int
 			mix(&h, u64(app.home_drafts.d[idx].text_len))
 			mix(&h, u64(app.home_drafts.d[idx].att_count))
 		}
-	case .Search, .New_Chat:
+	case .Search, .New_Chat, .Space_Chat:
 	}
 	mix(&h, u64(app.locale))
 	return h

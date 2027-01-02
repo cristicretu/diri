@@ -347,7 +347,7 @@ compute_launchpad_geom :: proc(
 		lg.project_pill_r = Rect{col_x + (col_w - pw) * 0.5, pill_y, pw, 24.0}
 		lg.has_checkout = false
 	}
-	remote_machine_chip_layout(app, &lg, col_x, col_w) // remote_ui.odin
+	if app.new_chat_group >= -2 do remote_machine_chip_layout(app, &lg, col_x, col_w) // remote_ui.odin
 
 	// Row 1: Installed TUI agents (MRU-ordered) + optional "More" pill for uninstalled CLIs
 	inst: [8]Launcher_Item
@@ -451,7 +451,6 @@ draw_launchpad_chip :: proc(
 
 Project_Target_Kind :: enum {
 	No_Project,
-	Space_Chat,
 	Existing_Group,
 	Discovered_Repo,
 	Choose_Folder,

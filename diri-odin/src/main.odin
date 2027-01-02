@@ -202,6 +202,7 @@ rubber_band_offset :: proc(delta, limit: f32) -> f32 {
 
 Ctx_Target_Kind :: enum {
 	None,
+	Space_Chat,
 	Agent,
 	Group,
 	Message,      // transcript message (message_actions.odin); target_idx = message index
@@ -1252,14 +1253,14 @@ start_new_chat_home :: proc(app: ^App_State, group: int = -2) {
 	if app.active_agent >= 0 && app.active_agent < app.agent_count {
 		app.prev_active_agent = app.active_agent
 		if group == -2 {
-			a := &app.agents[app.active_agent]
-			app.new_chat_group = a.group
-			if k := space_chat_index(space_row_id(a)); k >= 0 do app.new_chat_group = space_chat_draft(k)
+			app.new_chat_group = app.agents[app.active_agent].group
 		} else {
 			app.new_chat_group = group
 		}
 	} else if group != -2 {
 		app.new_chat_group = group
+	} else if app.new_chat_group < -2 {
+		app.new_chat_group = -1
 	}
 	if app.new_chat_group >= 0 {
 		if app.group_count > 0 {
@@ -1344,13 +1345,6 @@ execute_project_target_entry :: proc(app: ^App_State, entry: Project_Target_Entr
 	switch entry.kind {
 	case .No_Project:
 		app.new_chat_group = -1
-	case .Space_Chat:
-		k := space_draft_index(entry.group_idx)
-		if k < 0 || !space_chat_prepare(space_chat_id(k)) {
-			space_chat_error(app)
-			return
-		}
-		app.new_chat_group = entry.group_idx
 	case .Existing_Group:
 		if entry.group_idx >= 0 && entry.group_idx < app.group_count {
 			app.new_chat_group = entry.group_idx
@@ -3319,6 +3313,8 @@ build_ctx_menu_items :: proc(app: ^App_State, out: ^[CTX_MENU_MAX]Ctx_Menu_Item)
 		return n
 	case .Island:
 		return canvas_island_ctx_items(app, out) // canvas_menu.odin
+	case .Space_Chat:
+		space_chat_menu(app, app.ctx_menu.target_idx, out[:], &n)
 	case .Space:
 		spaces_own_ctx_items(app, app.ctx_menu.target_idx, out[:], &n) // spaces.odin
 	case .Split:
@@ -3345,7 +3341,7 @@ build_ctx_menu_items :: proc(app: ^App_State, out: ^[CTX_MENU_MAX]Ctx_Menu_Item)
 			out[n] = Ctx_Menu_Item{.Pin_Session, tr(app.locale, a.pinned ? .Ctx_Unpin_Session : .Ctx_Pin_Session), false, 0}
 			n += 1
 		}
-		if len(agent_id(a)) > 0 {
+		if len(agent_id(a)) > 0 && (a.space_id[0] == 0 || sbg_closed_now(app, idx)) {
 			out[n] = Ctx_Menu_Item{.Rename_Session, tr(app.locale, .Ctx_Rename), false, 0}
 			n += 1
 		}
@@ -3963,6 +3959,7 @@ Sidebar_Item_Kind :: enum {
 	Agent,
 	Split,
 	Draft, // home_drafts.odin: a project's "New session" row (agent_idx = draft index)
+	Space_Chat, // empty or unsent, keyed by space, never a project draft row
 }
 
 Sidebar_Hit_Row :: struct {
@@ -4347,6 +4344,10 @@ draw_sidebar_contents :: proc(
 			case .Split:
 				if row.r.y + row.r.h < vp_top || row.r.y > vp_bot || split_row_lifted(app, row) do continue
 				ambient_anim |= sbg_draw_draft_pane_row(dl, row, sg.sbg.meta[ri], app, th, sm) // sidebar_g.odin
+			case .Space_Chat:
+				if row.r.y + row.r.h >= vp_top && row.r.y <= vp_bot {
+					space_chat_draw_empty(dl, app, row.r, th, sm, !blocked && !is_floating && rect_contains(row.r, lmx, lmy))
+				}
 			case .Draft:
 				if sg.sbg.meta[ri].fade >= 0.99 do continue // sidebar_gather.odin
 				home_draft_draw_row(dl, sg, ri, app, th, sm, lmx, lmy, blocked, is_floating, vp_top, vp_bot)
@@ -5542,6 +5543,11 @@ app_frame :: proc "c" (
 				for ri in 0 ..< sg.row_count {
 					if opened_ctx do break
 					row := sg.rows[ri]
+					if row.kind == .Space_Chat && rect_contains(row.r, ev.x, ev.y) {
+						g_app.ctx_menu = {target_kind = .Space_Chat, target_idx = g_spaces.shown, pos_x = ev.x, pos_y = ev.y}
+						opened_ctx = true
+						break
+					}
 					if row.kind == .Agent && rect_contains(row.r, ev.x, ev.y) {
 						sbsel_ctx_prepare(&g_app, &sg, ri) // sidebar_select.odin: bulk menu inside a selection
 						g_app.ctx_menu = Ctx_Menu_State{
@@ -6024,7 +6030,7 @@ app_frame :: proc "c" (
 					behavior_dismiss_top(&g_app.beh)
 				}
 				grp := (g_app.active_agent >= 0 && g_app.active_agent < g_app.agent_count) ? g_app.agents[g_app.active_agent].group : g_app.new_chat_group
-				start_new_session_default(&g_app, grp)
+				start_new_session_default(&g_app, max(-1, grp))
 				continue
 			case .Session_Reopen:
 				for g_app.beh.overlay_count > 0 {
@@ -6890,8 +6896,12 @@ app_frame :: proc "c" (
 								}
 							case .New_Chat:
 								start_new_chat_home(&g_app)
+							case .Space_Chat:
+								space_chat_open(&g_app, g_spaces.shown)
 							case .Agent:
-								if rename_double_click(&g_app, row.agent_idx, ev, row.r.x + 32 + (sg.sbg.meta[ri].depth > 0 ? 17 + f32(sg.sbg.meta[ri].depth - 1) * 14 + sbg_child_mark_w(&g_app, row.agent_idx) : 0), row.r.x + row.r.w - 60, rename_pt(&g_app)) {
+								if sg.sbg.meta[ri].section == .Space_Chat && g_app.agents[row.agent_idx].space_id[0] != 0 {
+									select_agent(&g_app, row.agent_idx)
+								} else if rename_double_click(&g_app, row.agent_idx, ev, row.r.x + 32 + (sg.sbg.meta[ri].depth > 0 ? 17 + f32(sg.sbg.meta[ri].depth - 1) * 14 + sbg_child_mark_w(&g_app, row.agent_idx) : 0), row.r.x + row.r.w - 60, rename_pt(&g_app)) {
 									// session_rename.odin
 								} else if rect_contains(sg.row_close_r[ri], ev.x, ev.y) {
 									close_session_at(&g_app, row.agent_idx)
@@ -7091,7 +7101,7 @@ app_frame :: proc "c" (
 				want_split := (ev.mods & MOD_SHIFT) != 0
 				if rect_contains(lg.machine_pill_r, ev.x, ev.y) {
 					ckm_open(&g_app, .Machine, lg.machine_pill_r, width, height) // remote_checkout.odin
-				} else if rect_contains(lg.project_pill_r, ev.x, ev.y) {
+				} else if g_app.new_chat_group >= -2 && rect_contains(lg.project_pill_r, ev.x, ev.y) {
 					trigger_bg_discovery_if_needed()
 					pp_open(&g_app, lg.project_pill_r, width, height) // project_picker.odin
 				} else if lg.has_checkout && rect_contains(lg.checkout_pill_r, ev.x, ev.y) {
@@ -8176,17 +8186,22 @@ app_frame :: proc "c" (
 				{
 					grp_lbl := new_session_project_label(&g_app) // remote_folders.odin
 					pr := lg.project_pill_r
-					p_open := behavior_is_open(&g_app.beh, ID_PROJECT_TARGET_MENU)
-					p_hov := !blocked && rect_contains(pr, mx, my)
-					sur_home_plate(&dl, pr, pr.h * 0.5, &th)
-					if !skin_draw_button(&dl, pr, pr.h * 0.5, &th, .Secondary, p_hov, p_open, -1.0) {
-						draw_rect(&dl, pr, (p_hov || p_open) ? th.hover_fill : Color{0, 0, 0, 0}, pr.h * 0.5, (p_hov || p_open) ? th.border_strong : th.border, 1.0)
-					}
 					p_skin := theme_skin(&th).button_style != .Flat
-					draw_files_icon(&dl, pr.x + 13.0, pr.y + pr.h * 0.5, (p_hov || p_open || p_skin) ? th.text_secondary : th.text_muted, 11.5)
-					draw_text_ellipsized(&dl, grp_lbl, pr.x + 23.0, pr, max(16.0, pr.w - 45.0), 11.5, (p_hov || p_open || p_skin) ? th.text : th.text_muted, .Regular)
-					draw_chevron_down(&dl, pr.x + pr.w - 12.0, pr.y + pr.h * 0.5, (p_hov || p_open || p_skin) ? th.text_secondary : th.text_muted, p_open)
-					tip_hov(p_hov && !p_open, pr, tr(g_app.locale, .Tip_Project))
+					if k := space_draft_index(g_app.new_chat_group); k >= 0 {
+						sp_mark(&dl, k, pr.x + 17, pr.y + pr.h * 0.5, 1, &th)
+						draw_text_ellipsized(&dl, grp_lbl, pr.x + 30, pr, pr.w - 30, 12, th.text, .Medium)
+					} else {
+						p_open := behavior_is_open(&g_app.beh, ID_PROJECT_TARGET_MENU)
+						p_hov := !blocked && rect_contains(pr, mx, my)
+						sur_home_plate(&dl, pr, pr.h * 0.5, &th)
+						if !skin_draw_button(&dl, pr, pr.h * 0.5, &th, .Secondary, p_hov, p_open, -1.0) {
+							draw_rect(&dl, pr, (p_hov || p_open) ? th.hover_fill : Color{0, 0, 0, 0}, pr.h * 0.5, (p_hov || p_open) ? th.border_strong : th.border, 1.0)
+						}
+						draw_files_icon(&dl, pr.x + 13.0, pr.y + pr.h * 0.5, (p_hov || p_open || p_skin) ? th.text_secondary : th.text_muted, 11.5)
+						draw_text_ellipsized(&dl, grp_lbl, pr.x + 23.0, pr, max(16.0, pr.w - 45.0), 11.5, (p_hov || p_open || p_skin) ? th.text : th.text_muted, .Regular)
+						draw_chevron_down(&dl, pr.x + pr.w - 12.0, pr.y + pr.h * 0.5, (p_hov || p_open || p_skin) ? th.text_secondary : th.text_muted, p_open)
+						tip_hov(p_hov && !p_open, pr, tr(g_app.locale, .Tip_Project))
+					}
 
 					sur_home_plate(&dl, lg.machine_pill_r, lg.machine_pill_r.h * 0.5, &th)
 					remote_machine_chip_draw(&dl, &g_app, lg.machine_pill_r, !blocked && rect_contains(lg.machine_pill_r, mx, my), &th)
@@ -8745,7 +8760,7 @@ app_frame :: proc "c" (
 	} else if !sb_blocked && sb_visible && sbg_closed_hit(active_sg, sb_mx, sb_my) {
 		cursor = .Pointer
 	} else if !blocked && is_home {
-		if rect_contains(lg.project_pill_r, mx, my) || rect_contains(lg.machine_pill_r, mx, my) || (lg.has_checkout && rect_contains(lg.checkout_pill_r, mx, my)) {
+		if (g_app.new_chat_group >= -2 && rect_contains(lg.project_pill_r, mx, my)) || rect_contains(lg.machine_pill_r, mx, my) || (lg.has_checkout && rect_contains(lg.checkout_pill_r, mx, my)) {
 			cursor = .Pointer
 		} else {
 			for i in 0 ..< lg.row1_count {
@@ -10701,19 +10716,20 @@ test_collapsible_projects_and_no_project_mode :: proc(t: ^testing.T) {
 	app.agents[1].title_len = 13
 
 	clip := Rect{0, 0, 240, 900}
-	// Expanded: Search + New_Chat + ungrouped agent 0 + grouped agent 1 = 4 rows
+	// Expanded: Search + New_Chat + ungrouped agent 0 + space chat + grouped agent 1
 	sg := compute_sidebar_geom_in_box(app, 0, 52, 240, 0, 900, clip)
-	testing.expect_value(t, sg.row_count, 4)
+	testing.expect_value(t, sg.row_count, 5)
 	testing.expect_value(t, sg.rows[2].kind, Sidebar_Item_Kind.Agent)
 	testing.expect_value(t, sg.rows[2].agent_idx, 0)
-	testing.expect_value(t, sg.rows[3].kind, Sidebar_Item_Kind.Agent)
-	testing.expect_value(t, sg.rows[3].agent_idx, 1)
+	testing.expect_value(t, sg.rows[3].kind, Sidebar_Item_Kind.Space_Chat)
+	testing.expect_value(t, sg.rows[4].kind, Sidebar_Item_Kind.Agent)
+	testing.expect_value(t, sg.rows[4].agent_idx, 1)
 
 	// Collapse project 0: child hides, ungrouped "No project" session remains visible!
 	toggle_project_collapsed(app, 0)
 	testing.expect_value(t, app.groups[0].collapsed, true)
 	sg2 := compute_sidebar_geom_in_box(app, 0, 52, 240, 0, 900, clip)
-	testing.expect_value(t, sg2.row_count, 3)
+	testing.expect_value(t, sg2.row_count, 4)
 	testing.expect_value(t, sg2.rows[2].kind, Sidebar_Item_Kind.Agent)
 	testing.expect_value(t, sg2.rows[2].agent_idx, 0)
 
@@ -10721,7 +10737,7 @@ test_collapsible_projects_and_no_project_mode :: proc(t: ^testing.T) {
 	expand_project_if_valid(app, 0)
 	testing.expect_value(t, app.groups[0].collapsed, false)
 	sg3 := compute_sidebar_geom_in_box(app, 0, 52, 240, 0, 900, clip)
-	testing.expect_value(t, sg3.row_count, 4)
+	testing.expect_value(t, sg3.row_count, 5)
 
 	// Project target popover must always offer "No project" first!
 	entries: [MAX_PROJECT_TARGETS]Project_Target_Entry
@@ -10845,23 +10861,24 @@ test_close_all_pin_archive_and_drag_autoscroll :: proc(t: ^testing.T) {
 	testing.expect_value(t, app.agents[1].pinned, true)
 	clip := Rect{0, 0, 240, 900}
 	sg1 := compute_sidebar_geom_in_box(app, 0, 52, 240, 0, 900, clip)
-	// rows: [0]=Search, [1]=New_Chat, [2]=agent 1 (pinned!), [3]=agent 0, [4]=agent 2
-	testing.expect_value(t, sg1.row_count, 5)
+	// rows: [0]=Search, [1]=New_Chat, [2]=agent 1 (pinned!), [3]=space chat, [4]=agent 0, [5]=agent 2
+	testing.expect_value(t, sg1.row_count, 6)
 	testing.expect_value(t, sg1.rows[2].agent_idx, 1)
-	testing.expect_value(t, sg1.rows[3].agent_idx, 0)
+	testing.expect_value(t, sg1.rows[3].kind, Sidebar_Item_Kind.Space_Chat)
+	testing.expect_value(t, sg1.rows[4].agent_idx, 0)
 
 	// 2. An archived session 1 (older state) -> pin cleared, listed in Closed, which is shut.
 	toggle_archive_session(app, 1)
 	testing.expect_value(t, app.agents[1].archived, true)
 	testing.expect_value(t, app.agents[1].pinned, false)
 	sg2 := compute_sidebar_geom_in_box(app, 0, 52, 240, 0, 900, clip)
-	testing.expect_value(t, sg2.row_count, 4) // Search, New_Chat, agent 0, agent 2
+	testing.expect_value(t, sg2.row_count, 5) // Search, New_Chat, Space_Chat, agent 0, agent 2
 
 	// Opening Closed reveals session 1.
 	app.sbg.closed_open = true
 	sg3 := compute_sidebar_geom_in_box(app, 0, 52, 240, 0, 900, clip)
-	testing.expect_value(t, sg3.row_count, 5)
-	testing.expect_value(t, sg3.rows[4].agent_idx, 1)
+	testing.expect_value(t, sg3.row_count, 6)
+	testing.expect_value(t, sg3.rows[5].agent_idx, 1)
 
 	// 3. Project context menu includes Close all sessions when project has active sessions!
 	app.ctx_menu = Ctx_Menu_State{target_kind = .Group, target_idx = 0}

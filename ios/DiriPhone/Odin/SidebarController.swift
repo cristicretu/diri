@@ -7,6 +7,7 @@ final class SidebarController: UIViewController, UICollectionViewDelegate, UIGes
     enum Destination: Equatable {
         case session(String)
         case new(project: String?)
+        case spaceChat
         case newFolder(path: String, project: String?)
         case search
         case folders
@@ -177,9 +178,13 @@ final class SidebarController: UIViewController, UICollectionViewDelegate, UIGes
             marks.show(model.spaces.list, calls: SidebarOutline.calls(model.sessions, homes: homes))
             if slide == nil { marks.place = CGFloat(state.homes?.open ?? 0) }
         }
+        let space = model.spaces.list.first { $0.id == self.drawn } ?? model.spaces.open
+        state.spaceChatTitle = model.liveFeatures.contains("spaceChat") ? (space?.name ?? "Personal") + " chat" : nil
         state.selected = model.selectedSessionID
         state.projectOrder = model.projectOrder
-        let built = SidebarOutline.build(model.sessions, projects: model.projects, state: state)
+        // A direct chat belongs to the gateway whose space list we are showing.
+        let sessions = model.sessions.filter { $0.spaceID == nil || model.gateway(of: $0.id) == model.liveGatewayID }
+        let built = SidebarOutline.build(sessions, projects: model.projects, state: state)
         let before = faces, drawn = order
         items = Dictionary(built.map { ($0.key, $0) }, uniquingKeysWith: { first, _ in first })
         var seen: Set<String> = []
@@ -502,6 +507,7 @@ final class SidebarController: UIViewController, UICollectionViewDelegate, UIGes
         var face = Face(item: item, height: height(key))
         switch item {
         case .search: face.button = model.liveFeatures.contains("history")
+        case .spaceChat: face.title = state.spaceChatTitle ?? ""
         case .new:
             face.button = model.liveFeatures.contains("schedules")
             face.filtered = state.scope != nil
@@ -510,7 +516,11 @@ final class SidebarController: UIViewController, UICollectionViewDelegate, UIGes
             guard let session = model.row(entry.id) else { break }
             face.title = session.displayTitle
             face.chosen = entry.id == model.selectedSessionID
-            if entry.settled {
+            if session.spaceID != nil, !entry.settled, !entry.snoozed {
+                face.title = state.spaceChatTitle ?? session.displayTitle
+                face.mark = UIImage(systemName: "bubble.left")
+                face.tint = Odin.Ink.text
+            } else if entry.settled {
                 face.project = model.project(of: session)
                 face.look = model.look(of: session.projectID)
             } else {
@@ -537,6 +547,10 @@ final class SidebarController: UIViewController, UICollectionViewDelegate, UIGes
                 row.clearHistory()
                 row.accessibilityIdentifier = "sidebar-search"
             }
+        case .spaceChat:
+            if let icon = UIImage(systemName: "bubble.left") { row.lead(icon, Odin.Ink.text) }
+            row.title.text = face.title
+            row.accessibilityIdentifier = "space-chat"
         case .new:
             row.lead(OdinIcon.plus.image(15), Odin.Ink.muted)
             row.title.text = "New"
@@ -615,6 +629,7 @@ final class SidebarController: UIViewController, UICollectionViewDelegate, UIGes
         guard let key = source.itemIdentifier(for: path), let item = items[key] else { return }
         switch item {
         case .search: onOpen(.search)
+        case .spaceChat: onOpen(.spaceChat)
         case .new: onOpen(.new(project: state.scope))
         case let .folder(folder):
             Haptics.play(.pick)
@@ -700,7 +715,11 @@ final class SidebarController: UIViewController, UICollectionViewDelegate, UIGes
             elements.append(UIAction(title: "Stop") { [weak self] _ in Haptics.play(.stop); self?.run { try await $0.stop(session.id) } })
         }
         if model.liveFeatures.contains("triage") {
-            if session.isOdinChat {
+            if session.spaceID != nil, model.liveFeatures.contains("spaceChat") {
+                elements.append(UIAction(title: "New space chat", image: OdinIcon.plus.image(14)) { [weak self] _ in
+                    self?.onOpen(.spaceChat)
+                })
+            } else if session.isOdinChat {
                 elements.append(UIAction(title: session.pinned ? "Unpin" : "Pin", image: OdinIcon.pin.image(14)) { [weak self] _ in
                     Haptics.play(.pick)
                     self?.run { try await $0.pin(session.id, !session.pinned) }

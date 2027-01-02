@@ -34,6 +34,7 @@ Sbg_Section :: enum u8 {
 	Hidden,    // outside the project scope
 	Ungrouped, // no project
 	Pinned,
+	Space_Chat, // always immediately above the projects
 	Active,    // project folders
 	Settled,   // Closed, on screen: put away, kept, one click from open
 	Archived,
@@ -398,6 +399,7 @@ sbg_rebuild :: proc(app: ^App_State, now: i64) {
 	st := app.client.has_state ? &app.client.state : nil
 	ti := 0
 	changed := false
+	current_chat := -1
 	for i in 0 ..< n {
 		a := &app.agents[i]
 		c.sort_key[i] = a.sort_ts
@@ -467,9 +469,19 @@ sbg_rebuild :: proc(app: ^App_State, now: i64) {
 		if scope_grp >= 0 && a.group != scope_grp do sec = .Hidden
 		if !remote_scope_admits(a) do sec = .Hidden // remote.odin: machine filter
 		if spaces_on() && spaces_of_agent(app, i) != g_spaces.shown do sec = .Hidden
-		if id := space_row_id(a); len(id) > 0 && sec != .Hidden {
-			if space_chat_index(id) < 0 do sec = .Settled // retained history of a removed space
-			else if sec != .Settled do sec = .Ungrouped
+		if id := space_row_id(a); len(id) > 0 && space_chat_index(id) == g_spaces.shown {
+			// A restored roster can predate ui-state. Keep one current conversation,
+			// using reopen time before send time, regardless of pin or drag order.
+			if settled || snoozed {
+				sec = .Settled
+			} else if current_chat < 0 || c.top_key[i] > c.top_key[current_chat] {
+				if current_chat >= 0 do c.section[current_chat] = .Settled
+				current_chat, sec = i, .Space_Chat
+			} else {
+				sec = .Settled
+			}
+		} else if len(id) > 0 && sec != .Hidden {
+			sec = .Settled // retired space
 		}
 		if row_dup_hidden(a) do sec = .Hidden // dup_resume.odin: another row shows this conversation
 		c.section[i] = sec
@@ -521,7 +533,6 @@ sbg_rebuild :: proc(app: ^App_State, now: i64) {
 				k.b = sec == .Pinned ? i64(i) : -c.top_key[i]
 				ord := sbo_ord(app, agent_id(&app.agents[i]))
 				if ord > 0 do k.a, k.b = 1, ord
-				if app.agents[i].space_id[0] != 0 do k.a = -1
 				if sec == .Active do k.a += i64(app.agents[i].group) * 2
 			case .Archived:
 				k.b = i64(i)
@@ -773,7 +784,8 @@ sbg_closed_now :: proc(app: ^App_State, idx: int) -> bool {
 
 // Looking at a closed chat opens it again: at the top of its project.
 sbg_reopen :: proc(app: ^App_State, idx: int) {
-	if sbg_closed_now(app, idx) do sbg_unsettle(app, idx, true)
+	if idx < 0 || idx >= app.agent_count do return
+	if sbg_closed_now(app, idx) || (app.agents[idx].space_id[0] != 0 && app.sbg.section[idx] == .Settled) do sbg_unsettle(app, idx, true)
 }
 
 // Settled by its saved view (or still archived), without waiting for the next rebuild.
@@ -1158,10 +1170,6 @@ sbg_lay :: proc(app: ^App_State, sg: ^Sidebar_Geom, inner_x, inner_w, y_in, top_
 	y += 6 // the same gap over whatever comes first
 	first_y := y
 
-	// Space drafts use the same draft row, separate from No project.
-	if app.sbg.scope == 0 {
-		y = home_draft_emit_row(app, sg, space_chat_draft(g_spaces.shown), false, inner_x, inner_w, y, row_h, row_step)
-	}
 	// No-project rows (after the no-project draft, home_drafts.odin), then pinned rows.
 	if ny := home_draft_emit_row(app, sg, -1, false, inner_x, inner_w, y, row_h, row_step); ny != y {
 		y = c.sec_len[.Ungrouped] > 0 ? ny : ny + 6
@@ -1180,6 +1188,21 @@ sbg_lay :: proc(app: ^App_State, sg: ^Sidebar_Geom, inner_x, inner_w, y_in, top_
 		if g.split_n > splits0 do sbg_relast(sg, rows0)
 		if y > y0 do y += 6
 	}
+
+	// One slot per space. A draft never uses the ungrouped or pinned lists.
+	if sl := int(c.sec_len[.Space_Chat]); sl > 0 {
+		start := int(c.sec_start[.Space_Chat])
+		for it in c.items[start:start+sl] {
+			emit(app, sg, &emitted_split, it, false, inner_x, inner_w, &y, row_h, row_step, top_y, scroll)
+		}
+	} else if ri := sg.row_count; ri < len(sg.rows) {
+		sg.rows[ri] = {.Space_Chat, -1, -1, {inner_x, y, inner_w, row_h}}
+		sg.sbg.meta[ri] = {section = .Space_Chat}
+		sg.row_close_r[ri], sg.sbg.act_r[ri] = {}, {}
+		sg.row_count += 1
+		y += row_step
+	}
+	y += 6
 
 	// Project folders: what is open in each, newest first, first 6 shown (then "Show N more" / "Show less").
 	// Folded, a project keeps what is at work, has news or is on screen, and the session open before this one;
@@ -1321,6 +1344,12 @@ sbg_row_selected :: proc(app: ^App_State, idx: int) -> bool {
 // A split is listed where its leading session is; when that one isn't listed, where the first of the others is.
 @(private = "file")
 sbg_split_here :: proc(app: ^App_State, si, idx: int) -> bool {
+	// Keep a split containing the direct chat at its fixed position, even
+	// when another pane is its lead. Only the direct pane gets the space mark.
+	panes: [SX_PANES]int
+	for p in panes[:split_rows(app, si, &panes)] {
+		if p >= 0 && p < app.agent_count && app.sbg.section[p] == .Space_Chat && app.agents[p].space_id[0] != 0 do return p == idx
+	}
 	lead := split_lead(app, si) // split_hold.odin
 	if lead == idx || lead < 0 || split_row_of(app, lead) != si do return true
 	c := &app.sbg
@@ -1330,7 +1359,7 @@ sbg_split_here :: proc(app: ^App_State, si, idx: int) -> bool {
 		return true
 	}
 	#partial switch c.section[lead] {
-	case .Ungrouped, .Pinned:
+	case .Ungrouped, .Pinned, .Space_Chat:
 		return false
 	case .Active:
 		g := app.agents[lead].group
@@ -2230,7 +2259,9 @@ sbg_draw_row :: proc(dl: ^Draw_List, r: Rect, idx: int, m: Sbg_Row_Meta, act: Re
 	}
 	icon_col := row_ink(&ink, sel_classic ? skin_selection_fg(th, true, th.text) : (emph ? th.text : th.text_muted))
 	idle_logo_a := theme_skin(th).idle_logo_alpha > 0 ? theme_skin(th).idle_logo_alpha : SBG_LOGO_QUIET
-	if sbg_tree_draw_toggle(dl, app, idx, r, m.depth, hov, emph, &icon_th) {
+	if m.section == .Space_Chat && a.space_id[0] != 0 {
+		sp_mark(dl, g_spaces.shown, r.x + 16, mid, 1, th)
+	} else if sbg_tree_draw_toggle(dl, app, idx, r, m.depth, hov, emph, &icon_th) {
 		// sidebar_tree.odin: collapse chevron in the icon slot
 	} else if (m.up || !m.in_folder && m.section != .Settled) && m.depth == 0 && row_kind(a) == .Chat && a.group >= 0 && a.group < app.group_count && m.section != .Ungrouped {
 		sbg_draw_tile(dl, app, a.group, r.x + 16, mid, th, (m.up || hov || emph) ? 1.0 : max(f32(0.45), idle_logo_a))
@@ -2312,7 +2343,7 @@ sbg_draw_row :: proc(dl: ^Draw_List, r: Rect, idx: int, m: Sbg_Row_Meta, act: Re
 	tcol = dim(tcol, row_a)
 	tmax := max(0, (r.x + r.w - 12 - slot_w) - tx)
 	title := agent_title(a, app.locale)
-	if k := space_chat_index(space_row_id(a)); k >= 0 && m.section != .Settled do title = space_chat_label(app.locale, k)
+	if m.section == .Space_Chat && a.space_id[0] != 0 do title = privacy_mode_active() ? "Diri" : space_chat_label(app.locale, g_spaces.shown)
 	if split_row_of(app, idx) >= 0 do title = split_short_name(app, idx, title, tmax, sm.body_pt - 0.5, .Regular) // split_motion.odin
 	draw_text_ellipsized(dl, title, tx, r, tmax, sm.body_pt - 0.5, tcol, .Regular)
 	return

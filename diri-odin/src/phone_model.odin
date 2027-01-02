@@ -433,6 +433,12 @@ list_chats :: proc(d: ^Daemon, l: ^Phone_List) {
 		_ = sbg_step(&view, {status = st, working = working, failed_at = failed ? th.updated_at : 0, run_started = run}, now)
 		settled := view.settled_at
 		if settled == 0 && th.archived do settled = max(th.updated_at, 1)
+		if len(space_id) > 0 {
+			spaces := &l.files.spaces
+			present := len(spaces.ids) == 0 && space_id == (len(spaces.implicit) > 0 ? spaces.implicit : SPACE_PERSONAL)
+			for id in spaces.ids do present ||= id == space_id
+			if !present do settled = max(th.updated_at, 1)
+		}
 		if st == .Pending_Approval || st == .Awaiting_Input do settled = 0 // a question is never shelved out of sight
 
 		sb := strings.builder_make(l.al)

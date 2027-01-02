@@ -114,6 +114,39 @@ space_chat_prepare :: proc(id: string) -> bool {
 	return true
 }
 
+// The id is also the empty chat's permanent identity. Create its files
+// without selecting it. Only a first send gets a transcript in the daemon.
+space_chats_init :: proc() {
+	when ODIN_TEST do if len(g_test_data_dir) == 0 do return
+	for k in 0 ..< max(1, g_spaces.n) do _ = space_chat_prepare(space_chat_id(k))
+}
+
+space_chat_open :: proc(app: ^App_State, k: int) {
+	group := space_chat_draft(k)
+	if group >= -2 do return
+	if hd_on_home(app) && app.new_chat_group == group && app.home_drafts.cur1 > 0 {
+		app.beh.focused_id = ID_COMPOSER_INPUT
+		return
+	}
+	remote_folder_drop()
+	g_remote.machine, g_remote.cloud = 0, false
+	start_new_chat_home(app, group)
+}
+
+space_chat_draw_empty :: proc(dl: ^Draw_List, app: ^App_State, r: Rect, th: ^Theme, sm: Size_Metrics, hovered: bool) {
+	k := g_spaces.shown
+	selected := app.active_agent < 0 && app.new_chat_group == space_chat_draft(k)
+	rad := skin_row_radius(th, r.h * 0.5)
+	if selected {
+		if !skin_draw_selection_row(dl, skin_list_row_rect(th, r, SBG_MARGIN), rad, th) do draw_rect(dl, r, th.active_fill, rad)
+	} else if hovered {
+		if !skin_draw_hover_row(dl, r, rad, th, 1) do draw_rect(dl, r, th.hover_fill, rad)
+	}
+	sp_mark(dl, k, r.x + 16, r.y + r.h * 0.5, 1, th)
+	label := privacy_mode_active() ? "Diri" : space_chat_label(app.locale, k)
+	draw_text_ellipsized(dl, label, r.x + 32, r, max(0, r.w - 44), sm.body_pt - 0.5, skin_selection_fg(th, selected, th.text), .Medium)
+}
+
 space_chat_error :: proc(app: ^App_State) {
 	g_keys.notice, g_keys.notice_t = SPACE_CHAT_WORDS[app.locale][4], 3
 }
@@ -136,9 +169,11 @@ space_chat_action :: proc(app: ^App_State, act: Ctx_Action, k: int) {
 		return
 	}
 	if act == .Space_Chat {
-		remote_folder_drop()
-		g_remote.machine, g_remote.cloud = 0, false
-		start_new_chat_home(app, space_chat_draft(k))
+		// Keep any unsent words. Repeated New with no messages never makes history.
+		for i in 0 ..< app.agent_count {
+			if space_row_id(&app.agents[i]) == id && !sbg_closed_now(app, i) do sbg_settle(app, i)
+		}
+		space_chat_open(app, k)
 		return
 	}
 	root := space_chat_path(id)
@@ -151,8 +186,8 @@ space_chat_action :: proc(app: ^App_State, act: Ctx_Action, k: int) {
 	fv_open(name, 1, 1)
 }
 
-// A fresh chat replaces the shortcut only when sent. A reopened chat takes
-// it back. Keep the others with their actual titles in the native Closed list.
+// A send or a reopen takes the current slot. Older conversations keep their
+// actual titles in the native Closed list.
 space_chat_promote :: proc(app: ^App_State, idx: int) {
 	id := space_row_id(&app.agents[idx])
 	if len(id) == 0 do return

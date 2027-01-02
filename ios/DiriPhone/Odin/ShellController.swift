@@ -34,6 +34,7 @@ final class ShellController: UIViewController, UIGestureRecognizerDelegate {
     /// crosses from one to the other.
     private(set) var placedMode: ShellLayout.Mode?
     private var newProject: String?
+    private var newSpace: String?
     private var newFolder: String?
     private var newCount = 0
     /// Diri 1.0 agents the person asked to see as their terminal.
@@ -337,13 +338,22 @@ final class ShellController: UIViewController, UIGestureRecognizerDelegate {
             if wide, id != model.selectedSessionID { Haptics.play(.pick) }
             model.selectedSessionID = id
         case let .new(project):
+            newSpace = nil
             // In the open space, unless a project was named.
             newProject = project ?? model.spaces.open.flatMap { model.startProject(in: $0.id) }
             newFolder = nil
             newCount += 1
             model.selectedSessionID = nil
             sync()
+        case .spaceChat:
+            newSpace = model.spaces.open?.id ?? "implicit"
+            newProject = nil
+            newFolder = nil
+            newCount += 1
+            model.selectedSessionID = nil
+            sync()
         case let .newFolder(path, project):
+            newSpace = nil
             newProject = project
             newFolder = path
             newCount += 1
@@ -374,6 +384,7 @@ final class ShellController: UIViewController, UIGestureRecognizerDelegate {
         switch destination {
         case let .session(session): model.selectedSessionID = session
         case let .new(project):
+            newSpace = nil
             newProject = project
             newFolder = nil
             newCount += 1
@@ -495,6 +506,10 @@ final class ShellController: UIViewController, UIGestureRecognizerDelegate {
                 + model.ancestors(of: session).map { .init(name: $0.displayTitle, opens: .session($0.id)) }
         } ?? []
         header.title.text = session?.displayTitle
+        if let sid = session?.spaceID {
+            header.crumbs = []
+            header.title.text = (model.spaces.list.first { $0.id == sid }?.name ?? "Personal") + " chat"
+        }
         header.hasSession = session != nil
         header.lead(session)
         header.ruled = !(content is ChatController)
@@ -523,7 +538,7 @@ final class ShellController: UIViewController, UIGestureRecognizerDelegate {
         let controller: UIViewController
         switch next {
         case .new:
-            let page = NewController(model: model, project: newProject, folder: newFolder)
+            let page = NewController(model: model, project: newProject, folder: newFolder, space: newSpace)
             page.onStarted = { [weak self] in self?.model.selectedSessionID = $0.id }
             controller = page
         case let .session(id, terminal):
@@ -713,7 +728,7 @@ final class ShellController: UIViewController, UIGestureRecognizerDelegate {
         search.onOpen = { [weak self] destination in
             let needsModal: Bool = switch destination {
             case .search, .folders, .history, .usage, .schedules, .liveView, .connect: true
-            case .session, .new, .newFolder: false
+            case .session, .new, .spaceChat, .newFolder: false
             }
             if needsModal {
                 self?.dismiss(animated: false) { self?.open(destination) }

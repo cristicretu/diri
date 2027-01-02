@@ -107,10 +107,13 @@ test_sbg_project_gap :: proc(t: ^testing.T) {
 	head_gap := sg.rows[first_row].r.y - (hdr.y + hdr.h)
 	testing.expect_value(t, head_gap, row_gap)
 
-	// The first project sits where it always did under New.
+	// The permanent space row separates New and the first project.
 	new_r: Rect
 	for ri in 0 ..< sg.row_count do if sg.rows[ri].kind == .New_Chat do new_r = sg.rows[ri].r
-	testing.expect_value(t, hdr.y - (new_r.y + new_r.h), f32(10))
+	testing.expect_value(t, sg.rows[2].kind, Sidebar_Item_Kind.Space_Chat)
+	chat := sg.rows[2].r
+	testing.expect_value(t, chat.y - (new_r.y + new_r.h), f32(10))
+	testing.expect_value(t, hdr.y - (chat.y + chat.h), row_gap + 12)
 
 	// Between projects: after Show more and after a collapsed header, the same clear gap.
 	for grp in 1 ..< 3 {

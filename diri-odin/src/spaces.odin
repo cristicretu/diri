@@ -15,7 +15,8 @@ import "core:strings"
 // the project's git remote, brings that owner's other projects along, and gets the ones added later too.
 // A space whose last project leaves is gone.
 //
-// The first space holds every project that is in no other, and sessions without a project.
+// The first space holds every project that is in no other, and ordinary sessions without a project.
+// Each space also has a direct chat, including the implicit first one (space_chat.odin).
 //
 // The slide. The list is laid out and drawn once, for `shown`. The page beside it is the quads of the
 // page being left, kept as it was last drawn (`snap`) and moved. So a slide costs one layout a frame,
@@ -579,6 +580,7 @@ spaces_move :: proc(app: ^App_State, grp, to: int) {
 		keys, labels := sp_projects(app)
 		to = sp_make(keys, labels, grp, SPACES_STRINGS[app.locale][.First])
 		if to < 0 do return
+		space_chats_init()
 		if first do sp_leave_open(app, 0)
 		if app.active_agent >= 0 && app.active_agent < app.agent_count { // in it already: stay there
 			if g := sp_agent_group(app, app.active_agent); g >= 0 && int(s.of[sbg_group_key(app, g)] or_else 0) == to do sp_leave_open(app, to)
@@ -1292,7 +1294,7 @@ sp_mark :: proc(dl: ^Draw_List, k: int, cx, cy, al: f32, th: ^Theme, size := SPA
 		return m
 	}
 	pt := 9 * size / SPACES_MARK
-	name := spaces_name(k)
+	name := spaces_on() ? spaces_name(k) : SPACES_STRINGS[g_app.locale][.First]
 	ln := min(1, len(name))
 	for ln < len(name) && ln < 4 && (name[ln] & 0xC0) == 0x80 do ln += 1
 	lw := measure_text(name[:ln], pt, .Semibold)
@@ -1446,6 +1448,7 @@ sp_asked :: proc(app: ^App_State) {
 		first := s.n == 0
 		keys, labels := sp_projects(app)
 		if !sp_change(o, keys, labels, app.locale) do continue
+		if json_obj_str(o, "do") == "new" do space_chats_init()
 		if first && s.n > 0 do sp_leave_open(app, 0)
 		s.cull = true
 		sp_stay(app)
@@ -1457,6 +1460,7 @@ spaces_change_text :: proc(data: []u8, o: json.Object, keys, labels: []string, l
 	if len(data) > 0 do spaces_parse(data)
 	defer spaces_reset()
 	if !sp_change(o, keys, labels, locale) do return ""
+	if json_obj_str(o, "do") == "new" do space_chats_init()
 	for k := g_spaces.n - 1; k > 0; k -= 1 {
 		used := false
 		for key in keys do used ||= sp_of_key(key) == k
@@ -1599,6 +1603,7 @@ spaces_parse :: proc(data: []u8) {
 }
 
 spaces_load :: proc() {
+	defer space_chats_init()
 	path := sp_path()
 	fi, err := os.lstat(path, context.temp_allocator)
 	if err != nil || fi.type != .Regular || fi.size > 1 << 20 do return

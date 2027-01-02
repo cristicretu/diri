@@ -23,6 +23,7 @@ import "core:strings"
 Phone_Spaces :: struct {
 	json: string,
 	ids:  []string,
+	implicit: string,
 }
 
 PHONE_SPACES_FULL :: "There is no room for another space."
@@ -33,7 +34,10 @@ phone_spaces_read :: proc(dir: string, al: mem.Allocator) -> (out: Phone_Spaces)
 	if err != nil do return
 	root, _ := v.(json.Object)
 	list, _ := root["spaces"].(json.Array)
-	if len(list) < 2 do return
+	if len(list) < 2 {
+		if id := json_obj_str(root, "implicit_id"); space_id_valid(id) do out.implicit = strings.clone(id, al)
+		return
+	}
 	st := new(Theme_Store, context.temp_allocator)
 	themes, _ := os.read_entire_file_from_path(fmt.tprintf("%s/themes.json", dir), context.temp_allocator)
 	_ = themes_parse(themes, st)

@@ -13,7 +13,9 @@ final class NewController: UIViewController {
     private let composer = ComposerView(kind: .new)
     private let terminal = NewController.side(.terminal, "Terminal"), note = NewController.side(.file, "Notes")
     private var folder: String?
-    private var chatSpace: String?
+    private let chatSpace: String?
+    private let draftKey: String
+    private let spaceGateway: String?
     private var currentSpaceID: String { model.spaces.open?.id ?? "implicit" }
     private var spaceChatTitle: String { (model.spaces.open?.name ?? "Personal") + " chat" }
     private var hosts: [DiriClient.Host] = []
@@ -35,7 +37,10 @@ final class NewController: UIViewController {
         static let folder = "newTask.folder", model = "newTask.model", effort = "newTask.effort", permission = "newTask.permission", draft = "newTask.draft"
     }
 
-    init(model: AppModel, project id: String?, folder path: String? = nil) {
+    init(model: AppModel, project id: String?, folder path: String? = nil, space: String? = nil) {
+        chatSpace = space
+        spaceGateway = model.liveGatewayID
+        draftKey = space.map { Keys.draft + "." + (model.liveGatewayID ?? "") + "." + $0 } ?? Keys.draft
         self.model = model
         super.init(nibName: nil, bundle: nil)
         folder = path ?? id.flatMap { model.projects[$0]?.root }
@@ -73,8 +78,8 @@ final class NewController: UIViewController {
         terminal.opens { [weak self] in self?.terminalMenu() ?? UIMenu() }
         note.onTap = { [weak self] in self?.startNote() }
         composer.placeholder = "Ask anything..."
-        composer.text = UserDefaults.standard.string(forKey: Keys.draft) ?? ""
-        composer.onEdit = { UserDefaults.standard.set($0, forKey: Keys.draft) }
+        composer.text = UserDefaults.standard.string(forKey: draftKey) ?? ""
+        composer.onEdit = { [draftKey] in UserDefaults.standard.set($0, forKey: draftKey) }
         composer.onResize = { [weak self] in
             self?.view.setNeedsLayout()
             Odin.animate(0.2) { self?.view.layoutIfNeeded() }
@@ -116,18 +121,18 @@ final class NewController: UIViewController {
         for words in inbox.words() {
             if !words.text.isEmpty {
                 let text = composer.text.isEmpty ? words.text : composer.text + "\n" + words.text
-                UserDefaults.standard.set(text, forKey: Keys.draft)
+                UserDefaults.standard.set(text, forKey: draftKey)
                 composer.text = text
             }
-            if let path = words.folder, words.gateway == model.liveGatewayID, selectedHost == nil { chatSpace = nil; folder = path }
+            if let path = words.folder, words.gateway == model.liveGatewayID, selectedHost == nil { folder = path }
             inbox.took(words)
             if let problem = words.problem { say(VoiceProblem(errorDescription: problem)) }
         }
     }
 
     private func sync() {
-        takeShared()
-        if chatSpace != currentSpaceID || loadedFrom != model.liveGatewayID { chatSpace = nil }
+        if chatSpace == nil { takeShared() }
+        project.isUserInteractionEnabled = chatSpace == nil
         let folders = model.recentDirectories
         if folder == nil {
             let last = UserDefaults.standard.string(forKey: Keys.folder)
@@ -190,7 +195,7 @@ final class NewController: UIViewController {
         composer.permissionButton.set(permission)
         composer.permissionButton.accessibilityIdentifier = "new-permission"
         composer.canAttach = features.contains("upload")
-        if composer.canAttach { composer.addShared(ShareInbox.shared.files(.new)) }
+        if chatSpace == nil, composer.canAttach { composer.addShared(ShareInbox.shared.files(.new)) }
         composer.picker.source = completions
         if chatSpace != nil {
             project.set(spaceChatTitle, image: UIImage(systemName: "bubble.left"))
@@ -331,14 +336,6 @@ final class NewController: UIViewController {
     private func projectMenu() -> UIMenu {
         var items: [UIMenuElement] = []
         if selectedHost == nil {
-            if features.contains("spaceChat") {
-                items.append(UIAction(title: spaceChatTitle, image: UIImage(systemName: "bubble.left"), state: chatSpace == nil ? .off : .on) { [weak self] _ in
-                    guard let self else { return }
-                    chatSpace = currentSpaceID
-                    useWorktree = false
-                    showChoices()
-                })
-            }
             var seen: Set<String> = []
             let folders = (model.recentDirectories + model.liveProjects.compactMap(\.root)).filter { seen.insert($0).inserted }
             items.append(contentsOf: folders.prefix(12).map { path in
@@ -374,7 +371,6 @@ final class NewController: UIViewController {
 
     private func useHost(_ host: DiriClient.Host?) {
         guard selectedHost?.id != host?.id else { return }
-        chatSpace = nil
         selectedHost = host
         remoteAgents = nil
         if let host {
@@ -399,7 +395,6 @@ final class NewController: UIViewController {
     }
 
     private func use(_ path: String) {
-        chatSpace = nil
         folder = path
         if selectedHost == nil { UserDefaults.standard.set(path, forKey: Keys.folder) }
         showChoices()
@@ -434,6 +429,10 @@ final class NewController: UIViewController {
 
     private func start() {
         guard let chosen else { return }
+        if let chatSpace {
+            guard chatSpace == currentSpaceID, spaceGateway == model.liveGatewayID,
+                  features.contains("models"), features.contains("spaceChat") else { return }
+        }
         let kind = chosen.chatKind
         var options = DiriClient.StartOptions()
         if features.contains("models") {
@@ -461,7 +460,7 @@ final class NewController: UIViewController {
                                        start: options ?? .init(surface: self.features.contains("models") ? "terminal" : nil))
         } done: {
             _ = self.composer.takeAttachments()
-            if prompt != nil { UserDefaults.standard.removeObject(forKey: Keys.draft) }
+            if prompt != nil { UserDefaults.standard.removeObject(forKey: self.draftKey) }
         }
     }
 

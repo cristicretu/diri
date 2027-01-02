@@ -35,6 +35,7 @@ enum SidebarOutline {
     enum Item: Hashable {
         case search
         case new
+        case spaceChat
         case folder(Folder)
         case session(Row)
         case more(project: String, hidden: Int)
@@ -48,6 +49,7 @@ enum SidebarOutline {
             switch self {
             case .search: "search"
             case .new: "new"
+            case .spaceChat: "space-chat"
             case let .folder(folder): "folder:" + folder.id
             case let .session(row): (row.settled ? "settled:" : row.snoozed ? "snoozed:" : "session:") + row.id
             case let .more(project, _): "more:" + project
@@ -71,6 +73,7 @@ enum SidebarOutline {
         var projectOrder: [String] = []
         /// Only what is in the open one of the Mac's spaces.
         var homes: SpaceHomes?
+        var spaceChatTitle: String?
     }
 
     static let threadsShown = 6
@@ -91,7 +94,7 @@ enum SidebarOutline {
         let places = state.homes?.places(of: sessions)
         for at in sessions.indices {
             if let places, places[at] != state.homes?.open { continue }
-            guard !sessions[at].isAuxiliaryTerminal, state.scope == nil || projectID(sessions[at]) == state.scope else { continue }
+            guard !sessions[at].isAuxiliaryTerminal, sessions[at].spaceID != nil || state.scope == nil || projectID(sessions[at]) == state.scope else { continue }
             // Diri 1.0 archives without a `settled` flag: those rows are settled
             // too, not hidden from both places.
             if sessions[at].settled == true || sessions[at].isArchived {
@@ -102,7 +105,9 @@ enum SidebarOutline {
                 live.append(at)
             }
         }
-        let newest = latestFirst(live, sessions) { $0.updatedAt }
+        let ordered = latestFirst(live, sessions) { $0.updatedAt }
+        let direct = ordered.filter { sessions[$0].spaceID != nil }
+        let newest = ordered.filter { sessions[$0].spaceID == nil }
         func rows(_ threads: some Sequence<(at: Int, depth: Int)>) -> [Row] {
             threads.map { thread in
                 var row = row(sessions[thread.at], now: now)
@@ -118,6 +123,15 @@ enum SidebarOutline {
         var pinned = rows(nested(newest.filter { sessions[$0].pinned || underPinned.contains($0) }, sessions))
         if !loose.isEmpty, !pinned.isEmpty { pinned[0].startsGroup = true }
         items += (loose + pinned).map(Item.session)
+
+        if let at = direct.first {
+            var chat = row(sessions[at], now: now)
+            chat.startsGroup = true
+            items.append(.session(chat))
+            settled.append(contentsOf: direct.dropFirst())
+        } else if state.spaceChatTitle != nil {
+            items.append(.spaceChat)
+        }
 
         var byProject: [String: [Int]] = [:]
         var found: [String] = []

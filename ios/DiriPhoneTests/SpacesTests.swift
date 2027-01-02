@@ -100,6 +100,23 @@ final class SpacesTests: XCTestCase {
         XCTAssertEqual(homes.places(of: [chat, ordinary]), [1, 0])
     }
 
+    func testSpaceChatHasOneSlotBelowLooseAndPinnedSessions() throws {
+        let homes = SpaceHomes([space("a", ["one"]), space("b", ["two"])], open: 0)
+        let state = SidebarOutline.State(homes: homes, spaceChatTitle: "Personal chat")
+        func keys(_ list: [SessionRecord]) -> [String] {
+            SidebarOutline.build(list, projects: [:], state: state).map(\.key)
+        }
+        XCTAssertEqual(keys([]), ["search", "new", "space-chat"])
+        let rows = try [
+            record("a-chat", "", extra: ["spaceID": "a"]),
+            record("b-chat", "", extra: ["spaceID": "b"]),
+            record("pin", "one", extra: ["pinned": true]),
+            record("free", ""), record("work", "one")
+        ]
+        XCTAssertEqual(keys(rows), ["search", "new", "session:free", "session:pin", "session:a-chat", "folder:one", "session:work"])
+        XCTAssertEqual(SidebarOutline.build([], projects: [:], state: .init()).map(\.key), ["search", "new"])
+    }
+
     func testASessionIsWhereTheOneThatStartedItIs() throws {
         let homes = SpaceHomes([space("a", ["one"]), space("b", ["two"])], open: 0)
         let list = try [

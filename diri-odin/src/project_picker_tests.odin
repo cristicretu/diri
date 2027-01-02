@@ -200,8 +200,8 @@ test_project_picker_filter :: proc(t: ^testing.T) {
 	if !testing.expect(t, opened, "the pill opens the menu") do return
 	pt_settle()
 	testing.expect_value(t, g_app.beh.focused_id, ID_PROJECT_FILTER)
-	testing.expect_value(t, g_pp.row_count, len(PT_PROJECTS) + 2) // every project is listed
-	testing.expect_value(t, pt_roving(), 5) // tidepool, the current one
+	testing.expect_value(t, g_pp.row_count, len(PT_PROJECTS) + 1) // every project is listed
+	testing.expect_value(t, pt_roving(), 4) // tidepool, the current one
 	pop := pp_popup_rect()
 	testing.expectf(t, pop.y >= 0 && pop.y + pop.h <= PT_H, "inside the window: %v", pop)
 	top_y := pop.y
@@ -242,8 +242,8 @@ test_project_picker_filter :: proc(t: ^testing.T) {
 	pt_click(px, py)
 	testing.expect_value(t, g_pp.field.len, 0) // the last search is gone
 	for _ in 0 ..< 12 do pt_frame(pt_key(.Down))
-	testing.expect_value(t, pt_roving(), 17)
-	row, list := pp_row_rect(17), pp_list_rect()
+	testing.expect_value(t, pt_roving(), 16)
+	row, list := pp_row_rect(16), pp_list_rect()
 	testing.expectf(t, g_pp.scroll > 0 && row.y >= list.y - 1 && row.y + row.h <= list.y + list.h + 1, "row 16 at %v in %v", row, list)
 	pt_frame(pt_key(.End))
 	testing.expect_value(t, pt_roving(), g_pp.row_count)
@@ -265,15 +265,6 @@ test_project_picker_filter :: proc(t: ^testing.T) {
 	r0 := pp_row_rect(0)
 	pt_click(r0.x + 60, r0.y + 10)
 	testing.expect_value(t, g_app.new_chat_group, -1)
-
-	// A space is a local chat target, with no new project, even in a single space.
-	_, _, opened = pt_open()
-	testing.expect(t, opened)
-	space_row := pp_row_rect(1)
-	pt_click(space_row.x + 60, space_row.y + 10)
-	testing.expect_value(t, new_session_project_label(&g_app), "Personal chat")
-	testing.expect_value(t, g_app.group_count, len(PT_PROJECTS))
-	testing.expect_value(t, field_str(&g_app.composer_field), DRAFT)
 
 	// A folder that is not a project yet becomes one.
 	_, _, opened = pt_open()
