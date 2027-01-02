@@ -585,6 +585,14 @@ limit_parse_reset :: proc(text, low: string, now: i64, tz := "") -> (i64, bool) 
 			}
 			if u, uok := usage_parse_rfc3339_unix(rest[:end]); uok && u > 0 do return u, true
 		}
+		// Codex after repeated 429s: "Try again at 2027-01-01 02:14:40 UTC." Only with the zone
+		// written out; a bare "2027-01-01 02:14:40" could be anyone's local time.
+		if len(rest) >= 23 && rest[4] == '-' && rest[7] == '-' && rest[10] == ' ' && rest[13] == ':' && rest[16] == ':' {
+			z := strings.trim_left_space(rest[19:])
+			if (strings.has_prefix(z, "UTC") || strings.has_prefix(z, "GMT")) && (len(z) == 3 || !lim_is_alpha(z[3])) {
+				if u, uok := usage_parse_rfc3339_unix(rest[:19]); uok && u > 0 do return u, true
+			}
+		}
 		if c, ok := limit_parse_clock(text, low, i + len(key)); ok {
 			if u, uok := limit_clock_to_unix(c, now, tz); uok do return u, true
 		}

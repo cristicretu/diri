@@ -365,3 +365,27 @@ test_limit_pause_survives_restart_and_resumes :: proc(t: ^testing.T) {
 	argv, _ := os.read_entire_file(fmt.tprintf("%s/argv.txt", dir), context.temp_allocator)
 	testing.expect(t, strings.contains(string(argv), "load conv-lim"), string(argv)) // same conversation
 }
+
+// Codex gives up after repeated 429s and names the exact time, in UTC. The chat resumes then,
+// instead of looking again every 15 minutes.
+@(test)
+test_limit_codex_retry_limit_reset_time :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	WANT :: i64(1798769680) // 2027-01-01 02:14:40 UTC
+	msg := "exceeded retry limit, last status: 429 Too Many Requests. Try again at 2027-01-01 02:14:40 UTC."
+	for tz in ([?]string{"", "Europe/Bucharest", "America/Los_Angeles"}) {
+		h := limit_text_detect(msg, LT_NOW, tz)
+		testing.expectf(t, h.hit && h.known, "%q: limit with a reset", tz)
+		testing.expectf(t, h.resets_at == WANT, "%q: got %d want %d", tz, h.resets_at, WANT)
+	}
+	line := `{"type":"error","message":"exceeded retry limit, last status: 429 Too Many Requests. Try again at 2027-01-01 02:14:40 UTC."}`
+	x, swallow := limit_scan_line(.Codex, line, LT_NOW)
+	testing.expect(t, x.hit && x.known && x.resets_at == WANT)
+	testing.expect(t, swallow)
+	testing.expect(t, limit_text_detect("429 Too Many Requests. Try again at 2027-01-01 02:14:40 GMT", LT_NOW).resets_at == WANT)
+	// No zone written: whose local time it is can't be known, so the reset stays unknown.
+	bare := limit_text_detect("429 Too Many Requests. Try again at 2027-01-01 02:14:40.", LT_NOW)
+	testing.expect(t, bare.hit && !bare.known)
+	// A zone that only starts with the letters is not UTC.
+	testing.expect(t, !limit_text_detect("429 Too Many Requests. Try again at 2027-01-01 02:14:40 UTCX", LT_NOW).known)
+}
