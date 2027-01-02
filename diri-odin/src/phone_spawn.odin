@@ -402,7 +402,7 @@ phone_spawn :: proc(r: ^Phone_Request, res: ^Phone_Response) {
 	worktree := json_obj_bool(o, "worktree", false)
 	if requested := json_obj_str(o, "spaceID"); len(requested) > 0 {
 		if !q.chat || worktree || len(q.host) > 0 || (len(q.prompt) == 0 && len(q.atts) == 0) {
-			phone_error(res, 400, "A space chat needs a message on this computer.")
+			phone_error(res, 400, "Send a message to the space agent on this computer.")
 			return
 		}
 		q.space = phone_space_chat_id(phone_data_dir(), requested)

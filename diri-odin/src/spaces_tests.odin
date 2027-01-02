@@ -237,7 +237,7 @@ test_spaces_frames :: proc(t: ^testing.T) {
 	select_agent(&g_app, find_agent_idx_by_id(&g_app, "s-g"))
 	sc_settle(5)
 	testing.expect_value(t, spt_cmd(""), "New space: Acme|acme-web +2")
-	testing.expect_value(t, spt_cmd("space", "0-cmd-space"), "New space chat|Personal chat\nEdit space instructions|Personal chat\nEdit space memory|Personal chat\nNew space: Acme|acme-web +2\nNew space: Mara|garden\nNew space: Dotfiles|\nNew space: Northwind|northwind-shop")
+	testing.expect_value(t, spt_cmd("space", "0-cmd-space"), "Edit space instructions|Personal\nEdit space memory|Personal\nNew space: Acme|acme-web +2\nNew space: Mara|garden\nNew space: Dotfiles|\nNew space: Northwind|northwind-shop")
 	testing.expect_value(t, spt_cmd("new space: a"), "New space: Acme|acme-web +2")
 	sc_key(.Enter)
 	sc_settle(60)
@@ -245,7 +245,7 @@ test_spaces_frames :: proc(t: ^testing.T) {
 	testing.expect_value(t, sc_rows(), "efghkl")
 	testing.expect_value(t, sc_open(), "g") // the chat you made it from stays
 	testing.expect_value(t, spt_cmd("", "0-cmd-go"), fmt.tprintf("Go to Personal|%s", keys_label(.Space_1)))
-	testing.expect_value(t, spt_cmd("new space"), "New space chat|Acme chat\nNew space: Acme-api|\nNew space: Acme-web|\nNew space: Acme-mobile|") // Personal's stay out of sight
+	testing.expect_value(t, spt_cmd("new space"), "New space: Acme-api|\nNew space: Acme-web|\nNew space: Acme-mobile|") // Personal's stay out of sight
 	testing.expect_value(t, spt_cmd("move acme"), "Move acme-api to Personal|")
 	testing.expect_value(t, spt_cmd("go to"), fmt.tprintf("Go to Personal|%s", keys_label(.Space_1)))
 	sc_key(.Enter)
@@ -973,7 +973,7 @@ test_spaces_frames :: proc(t: ^testing.T) {
 	testing.expect(t, g_app.dark_mode)
 
 	// ⌘K has it too.
-	testing.expect_value(t, spt_cmd("edit sp", "f6-cmd"), "Edit space|Shops\nEdit space instructions|Shops chat\nEdit space memory|Shops chat")
+	testing.expect_value(t, spt_cmd("edit sp", "f6-cmd"), "Edit space|Shops\nEdit space instructions|Shops\nEdit space memory|Shops")
 	sc_key(.Enter)
 	sc_settle(20)
 	testing.expect(t, editing())
@@ -1385,11 +1385,13 @@ test_space_chat_frames :: proc(t: ^testing.T) {
 		}
 		testing.expect_value(t, n, 1)
 		testing.expect(t, r.w > 0)
-		for hdr in sg.group_hdr_r[:sg.group_count] do if hdr.w > 0 do testing.expect(t, r.y < hdr.y)
+		testing.expect(t, r.y + r.h <= sg.list_vp_r.y)
+		for hdr in sg.group_hdr_r[:sg.group_count] do if hdr.w > 0 && hdr.y >= sg.list_vp_r.y do testing.expect(t, r.y < hdr.y)
 		return r
 	}
 	_ = empty(t)
 	sc_shot("space-first")
+	app.client.state.threads[1].pinned = true
 	for name in ([2]string{"Loose one", "Loose two"}) {
 		append(&app.client.state.threads, Store_Thread{id = strings.clone(name), group_idx = -1, title = strings.clone(name), model_id = strings.clone("claude-opus-5-5"), updated_at = diri_now_unix()})
 	}
@@ -1398,9 +1400,28 @@ test_space_chat_frames :: proc(t: ^testing.T) {
 	sc_settle(45)
 	r := empty(t)
 	_, ly := sc_at("Loose one")
-	testing.expect(t, ly > 0 && ly < r.y)
+	_, py := sc_at("s-b")
+	testing.expect(t, ly > r.y+r.h && py > ly)
+	sg := sc_geom()
+	testing.expect_value(t, sg.rows[2].kind, Sidebar_Item_Kind.Space_Chat)
+	testing.expect(t, sg.list_vp_r.y > r.y+r.h)
+	testing.expect_value(t, sg.rows[5].agent_idx, find_agent_idx_by_id(app, "s-b"))
 	sc_shot("space-coexist")
+	sc_frame(Event{kind = .Scroll, x = 120, y = 320, dy = -430})
+	sc_settle(60)
+	scrolled := sc_geom()
+	testing.expect(t, app.sidebar_scroll.offset > 40)
+	testing.expect_value(t, scrolled.rows[2].r, r)
+	sc_shot("space-scrolled")
 	sc_click_at(r.x+60, r.y+12)
+	sc_settle(10)
+	testing.expect_value(t, app.new_chat_group, -3)
+	sc_key(.Down, MOD_CMD)
+	sc_settle(30)
+	testing.expect_value(t, app.active_agent, sg.rows[3].agent_idx)
+	sc_key(.Up, MOD_CMD)
+	sc_settle(30)
+	testing.expect_value(t, app.active_agent, -1)
 	sc_settle()
 	testing.expect_value(t, app.new_chat_group, -3)
 	_ = field_append_text(&app.composer_field, "hi", true)
@@ -1421,7 +1442,7 @@ test_space_chat_frames :: proc(t: ^testing.T) {
 	sc_settle()
 	testing.expect_value(t, field_str(&app.composer_field), "hi")
 	field_clear(&app.composer_field)
-	testing.expect_value(t, new_session_project_label(app), "Personal chat")
+	testing.expect_value(t, new_session_project_label(app), "Personal")
 	testing.expect_value(t, mention_project_root(), space_chat_path(SPACE_PERSONAL))
 	testing.expect_value(t, app.group_count, len(SPT_PROJECTS))
 	testing.expect(t, !spaces_on())
@@ -1448,12 +1469,59 @@ test_space_chat_frames :: proc(t: ^testing.T) {
 	first := send(app, "Which projects are here?")
 	defer delete(first)
 	if !testing.expect(t, len(first) > 0 && space_thread_id(app_active_store_thread(app)) == SPACE_PERSONAL) do return
-	testing.expect(t, strings.contains(sc_rows(), first[2:]))
+	live := sc_geom()
+	testing.expect_value(t, live.rows[2].agent_idx, find_agent_idx_by_id(app, first))
+	testing.expect(t, !strings.contains(sc_rows(), first[2:])) // absent from scrolling agent rows
 	testing.expect_value(t, app.sbg.sec_len[.Space_Chat], i32(1))
 	testing.expect_value(t, app.sbg.sec_len[.Ungrouped], i32(2))
 	sc_frame(Event{kind = .Mouse_Move, x = 700, y = 400})
 	sc_settle()
 	sc_shot("space-personal")
+	// A scrolled list can have a project under the fixed row. Neither the
+	// press nor a drag from the icon may reach that project.
+	select_agent(app, find_agent_idx_by_id(app, "Loose one"))
+	sc_settle()
+	sc_frame(Event{kind = .Scroll, x = 120, y = 320, dy = -430})
+	sc_settle(45)
+	pinned := sc_geom()
+	testing.expect_value(t, pinned.rows[2].r, r)
+	sc_frame(Event{kind = .Mouse_Down, x = r.x+16, y = r.y+14, key = Key_Code(1)})
+	sc_frame(Event{kind = .Mouse_Move, x = r.x+40, y = r.y+100})
+	testing.expect(t, !sb_drag_active(&app.sb_drag))
+	sc_frame(Event{kind = .Mouse_Up, x = r.x+40, y = r.y+100})
+	sc_settle()
+	testing.expect_value(t, app_active_thread_id(app), first)
+	sc_frame(Event{kind = .Right_Mouse_Down, x = r.x+70, y = r.y+14})
+	sc_settle()
+	testing.expect_value(t, app.ctx_menu.target_kind, Ctx_Target_Kind.Agent)
+	testing.expect_value(t, app.ctx_menu.target_idx, find_agent_idx_by_id(app, first))
+	sc_shot("space-menu")
+	sc_key(.Escape)
+	sc_settle()
+	// The shortest supported window still separates the fixed and scrolling areas.
+	for side in ([2]Sidebar_Side{.Left, .Right}) {
+		app.sidebar_side = side
+		lay := compute_shell_layout(720, 300, side, app.sidebar_width, 1, side == .Left ? 0 : 1)
+		short := compute_sidebar_geom_in_box(app, lay.sidebar_content_x, lay.sb_top_y, lay.sidebar_full_w, 0, 300, lay.sidebar_clip_r)
+		testing.expect(t, short.rows[2].r.y + short.rows[2].r.h <= short.list_vp_r.y && short.list_vp_r.h > 0)
+		testing.expect(t, !sbg_list_hit(&short, short.rows[2].r.x+30, short.rows[2].r.y+10))
+	}
+	app.sidebar_side = .Left
+	testing.expect(t, !rename_start(app, app.active_agent))
+	if len(g_sc.png) > 0 {
+		sc_frame(Event{kind = .Mouse_Move, x = 660, y = 280})
+		for _ in 0 ..< 30 {
+			dark: bool
+			ime: [4]f32
+			diri_os_headless_frame_tick()
+			_ = app_frame(nil, 0, 800, 360, 1.0 / 60, g_sc.quads, g_sc.qcap, &g_sc.qc, &g_sc.bg, &dark, &ime)
+		}
+		bg := g_sc.bg
+		bg[3] = 1
+		cp := strings.clone_to_cstring(fmt.tprintf("%s/space-small.png", g_sc.png), context.temp_allocator)
+		testing.expect(t, diri_os_headless_render_png(cp, g_sc.qc, 800, 360, &bg[0]))
+		sc_settle(45)
+	}
 	for _ in 0 ..< 2 {
 		space_chat_action(app, .Space_Chat, 0)
 		sc_settle()
@@ -1499,15 +1567,18 @@ test_space_chat_frames :: proc(t: ^testing.T) {
 	sc_frame(Event{kind = .Mouse_Move, x = 700, y = 400})
 	sc_settle()
 	sc_shot("space-acme")
-	sp_rename(1, "Studio")
+	sp_rename(1, "Hunter")
+	g_spaces.list[1].icon = project_style_glyph_id("rocket")
 	sc_settle()
-	testing.expect_value(t, space_chat_label(.EN, 1), "Studio chat")
+	testing.expect_value(t, space_chat_label(.EN, 1), "Hunter")
 	testing.expect_value(t, space_thread_id(app_active_store_thread(app)), other)
 	sc_shot("space-renamed")
 	spaces_go(app, 0)
 	sc_settle(70)
 	testing.expect_value(t, g_spaces.cur, 0)
-	testing.expect(t, strings.contains(sc_rows(), first[2:]) && !strings.contains(sc_rows(), third[2:]))
+	back := sc_geom()
+	testing.expect_value(t, back.rows[2].agent_idx, find_agent_idx_by_id(app, first))
+	testing.expect(t, !strings.contains(sc_rows(), third[2:]))
 	space_chat_action(app, .Space_Memory, 0)
 	sc_settle(60)
 	testing.expect_value(t, diff_view_cwd(), space_chat_path(SPACE_PERSONAL))

@@ -122,7 +122,6 @@ enum SidebarOutline {
         let loose = rows(nested(unpinned.filter { projectID(sessions[$0]) == noProject }, sessions))
         var pinned = rows(nested(newest.filter { sessions[$0].pinned || underPinned.contains($0) }, sessions))
         if !loose.isEmpty, !pinned.isEmpty { pinned[0].startsGroup = true }
-        items += (loose + pinned).map(Item.session)
 
         if let at = direct.first {
             var chat = row(sessions[at], now: now)
@@ -133,6 +132,7 @@ enum SidebarOutline {
             items.append(.spaceChat)
         }
 
+        items += (loose + pinned).map(Item.session)
         var byProject: [String: [Int]] = [:]
         var found: [String] = []
         for at in unpinned where projectID(sessions[at]) != noProject {

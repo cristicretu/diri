@@ -245,10 +245,6 @@ sbu_layout :: proc(app: ^App_State, sg: ^Sidebar_Geom, inner_x, inner_w, y_in, t
 	home_s, up_s := u.src_up ? 0 : shown, u.src_up ? shown : 0
 	b := &g_sbu_up
 	b^ = sg^
-	for ri in 0 ..< sg.row_count { // Search and New
-		sg.rows[ri].r.y += shown - home_s
-		b.rows[ri].r.y += shown - up_s
-	}
 	u.seen = {}
 	u.pass = .Home
 	yh := sbg_lay(app, sg, inner_x, inner_w, y_in + shown - home_s, top_y, row_h, row_step, home_s, false)
@@ -474,6 +470,10 @@ sbu_blend :: proc(app: ^App_State, sg, b: ^Sidebar_Geom, top, row_h: f32) {
 	for ri in 0 ..< b.row_count do at_b[ri] = -1
 	rows_a := sg.row_count
 	for ri in 0 ..< rows_a {
+		if ri < SB_FIXED_ROWS {
+			at_b[ri] = i16(ri)
+			continue
+		}
 		row := sg.rows[ri]
 		if row.kind == .Agent && row.agent_idx >= 0 && row.agent_idx < n {
 			i := row.agent_idx
@@ -695,7 +695,7 @@ sbu_frame :: proc(app: ^App_State, sg: ^Sidebar_Geom, mx, my, dt: f32) -> (relay
 sbu_grip_hit :: proc(sg: ^Sidebar_Geom, x, y: f32) -> bool {
 	g := &sg.sbg.up
 	v := sg.list_vp_r
-	return g.grip && abs(y - g.grip_y) <= SBU_GRIP_HIT && x >= v.x && x < v.x + v.w && g.grip_y > v.y
+	return g.grip && y >= v.y && abs(y - g.grip_y) <= SBU_GRIP_HIT && x >= v.x && x < v.x + v.w && g.grip_y > v.y
 }
 
 // A press on it. True: it was the grip's.

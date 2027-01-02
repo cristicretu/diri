@@ -236,6 +236,8 @@ toolbar_pane_header :: proc(
 	tb_mut := skin_toolbar_has_dark_bg(th) ? Color{tb_fg[0], tb_fg[1], tb_fg[2], 0.96} : th.text_muted
 	if right - x_in < TOOLBAR_MARK_W + 8 {
 		// no room for a mark either
+	} else if k := space_chat_index(space_row_id(a)); k >= 0 && !privacy_mode_active() {
+		sp_mark(dl, k, x + 7, cy, 1, th)
 	} else if working {
 		// Animates in the drawn scene (mark_patterns.odin): no frames requested.
 		draw_working_mark(dl, x + 7, cy, app.elapsed_sec, skin_toolbar_has_dark_bg(th) ? tb_fg : (focused ? th.text_secondary : th.text_muted))

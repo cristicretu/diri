@@ -919,7 +919,7 @@ daemon_launch_thread_turn :: proc(
 		th.cwd_fixed = true
 		if !space_chat_prepare(id) {
 			delete(th.last_error)
-			th.last_error = strings.clone(SPACE_CHAT_WORDS[d.state.prefs.locale][4])
+			th.last_error = strings.clone(SPACE_CHAT_WORDS[d.state.prefs.locale][3])
 			th.running = false
 			daemon_save_soon(d)
 			daemon_state_soon(d)

@@ -34,7 +34,7 @@ Sbg_Section :: enum u8 {
 	Hidden,    // outside the project scope
 	Ungrouped, // no project
 	Pinned,
-	Space_Chat, // always immediately above the projects
+	Space_Chat, // the fixed Space Agent and its helpers
 	Active,    // project folders
 	Settled,   // Closed, on screen: put away, kept, one click from open
 	Archived,
@@ -1081,6 +1081,13 @@ SBG_PROJECT_GAP   :: f32(16) // one project's last row (or Show more) to the nex
 // Lays out everything below the New row. Returns the y after the last row (scrolled coordinates).
 sbg_layout :: proc(app: ^App_State, sg: ^Sidebar_Geom, inner_x, inner_w, y_in, top_y, row_h, row_step: f32) -> f32 {
 	sbg_ensure(app, sg.list_vp_r)
+	c := &app.sbg
+	sg.sbg.meta[SB_SPACE_ROW] = {section = .Space_Chat}
+	if c.sec_len[.Space_Chat] > 0 {
+		idx := int(c.items[c.sec_start[.Space_Chat]].idx)
+		sg.rows[SB_SPACE_ROW].agent_idx = idx
+		sg.sbg.act_r[SB_SPACE_ROW] = sbg_close_btn_rect(app, idx, .Space_Chat, sg.rows[SB_SPACE_ROW].r)
+	}
 	return sbu_layout(app, sg, inner_x, inner_w, y_in, top_y, row_h, row_step) // sidebar_gather.odin
 }
 
@@ -1094,7 +1101,8 @@ sbg_lay :: proc(app: ^App_State, sg: ^Sidebar_Geom, inner_x, inner_w, y_in, top_
 	if g.closed_n > 0 && !c.closed_open && !c.closed_out {
 		// Under the list, always the same height, so scrolling never moves it or the list.
 		g.closed_bar = true
-		g.closed_r = Rect{inner_x, sg.list_vp_r.y + sg.list_vp_r.h - SBG_SHELF_H, inner_w, SBG_SHELF_H}
+		shelf := min(SBG_SHELF_H, sg.list_vp_r.h)
+		g.closed_r = Rect{inner_x, sg.list_vp_r.y + sg.list_vp_r.h - shelf, inner_w, shelf}
 		sg.list_vp_r.h = max(0, sg.list_vp_r.h - SBG_SHELF_H - 4)
 	}
 	y := y_in - 8
@@ -1170,6 +1178,13 @@ sbg_lay :: proc(app: ^App_State, sg: ^Sidebar_Geom, inner_x, inner_w, y_in, top_
 	y += 6 // the same gap over whatever comes first
 	first_y := y
 
+	// Only the direct conversation is fixed. Helpers stay in the scroll view.
+	if sl := int(c.sec_len[.Space_Chat]); sl > 1 {
+		start := int(c.sec_start[.Space_Chat])
+		for it in c.items[start+1:start+sl] {
+			emit(app, sg, &emitted_split, it, false, inner_x, inner_w, &y, row_h, row_step, top_y, scroll)
+		}
+	}
 	// No-project rows (after the no-project draft, home_drafts.odin), then pinned rows.
 	if ny := home_draft_emit_row(app, sg, -1, false, inner_x, inner_w, y, row_h, row_step); ny != y {
 		y = c.sec_len[.Ungrouped] > 0 ? ny : ny + 6
@@ -1188,21 +1203,6 @@ sbg_lay :: proc(app: ^App_State, sg: ^Sidebar_Geom, inner_x, inner_w, y_in, top_
 		if g.split_n > splits0 do sbg_relast(sg, rows0)
 		if y > y0 do y += 6
 	}
-
-	// One slot per space. A draft never uses the ungrouped or pinned lists.
-	if sl := int(c.sec_len[.Space_Chat]); sl > 0 {
-		start := int(c.sec_start[.Space_Chat])
-		for it in c.items[start:start+sl] {
-			emit(app, sg, &emitted_split, it, false, inner_x, inner_w, &y, row_h, row_step, top_y, scroll)
-		}
-	} else if ri := sg.row_count; ri < len(sg.rows) {
-		sg.rows[ri] = {.Space_Chat, -1, -1, {inner_x, y, inner_w, row_h}}
-		sg.sbg.meta[ri] = {section = .Space_Chat}
-		sg.row_close_r[ri], sg.sbg.act_r[ri] = {}, {}
-		sg.row_count += 1
-		y += row_step
-	}
-	y += 6
 
 	// Project folders: what is open in each, newest first, first 6 shown (then "Show N more" / "Show less").
 	// Folded, a project keeps what is at work, has news or is on screen, and the session open before this one;
@@ -1344,12 +1344,6 @@ sbg_row_selected :: proc(app: ^App_State, idx: int) -> bool {
 // A split is listed where its leading session is; when that one isn't listed, where the first of the others is.
 @(private = "file")
 sbg_split_here :: proc(app: ^App_State, si, idx: int) -> bool {
-	// Keep a split containing the direct chat at its fixed position, even
-	// when another pane is its lead. Only the direct pane gets the space mark.
-	panes: [SX_PANES]int
-	for p in panes[:split_rows(app, si, &panes)] {
-		if p >= 0 && p < app.agent_count && app.sbg.section[p] == .Space_Chat && app.agents[p].space_id[0] != 0 do return p == idx
-	}
 	lead := split_lead(app, si) // split_hold.odin
 	if lead == idx || lead < 0 || split_row_of(app, lead) != si do return true
 	c := &app.sbg
@@ -1359,7 +1353,7 @@ sbg_split_here :: proc(app: ^App_State, si, idx: int) -> bool {
 		return true
 	}
 	#partial switch c.section[lead] {
-	case .Ungrouped, .Pinned, .Space_Chat:
+	case .Ungrouped, .Pinned:
 		return false
 	case .Active:
 		g := app.agents[lead].group
@@ -1427,6 +1421,14 @@ sbg_relast :: proc(sg: ^Sidebar_Geom, from: int) {
 sbg_emit_split :: proc(app: ^App_State, sg: ^Sidebar_Geom, si: int, it: Sbg_Item, in_folder: bool, x, w: f32, y: ^f32, row_h, row_step, top_y, scroll: f32) {
 	panes: [SX_PANES]int
 	n := split_rows(app, si, &panes)
+	// A split can contain the fixed agent. Its other panes still scroll.
+	for p, i in panes[:n] {
+		if p >= 0 && p == sg.rows[SB_SPACE_ROW].agent_idx {
+			for j in i ..< n-1 do panes[j] = panes[j+1]
+			n -= 1
+			break
+		}
+	}
 	y0 := y^
 	room := sg.row_count + n <= len(sg.rows) - 40
 	first := sg.row_count
@@ -1750,6 +1752,13 @@ sbg_handle_click :: proc(app: ^App_State, sg: ^Sidebar_Geom, x, y: f32) -> bool 
 		return true
 	}
 	if sched_button_click(app, g.sched_r, x, y) do return true // sched_button.odin
+	if rect_contains(sg.fixed_r, x, y) {
+		if idx := sg.rows[SB_SPACE_ROW].agent_idx; idx >= 0 && rect_contains(g.act_r[SB_SPACE_ROW], x, y) {
+			sbc_close_one(app, idx)
+			return true
+		}
+		return false
+	}
 	if project_style_header_click(app, sg, x, y) do return true // project_style.odin: tile -> icon picker
 	sb_anchor_click(app, sg, x, y) // sidebar_anchor.odin
 	if sbg_tree_handle_click(app, sg, x, y) do return true // sidebar_tree.odin
@@ -1823,19 +1832,14 @@ sbg_failed_color :: proc(th: ^Theme) -> Color {
 	return th.dark ? rgba_hex(0xF87171) : rgba_hex(0xDC2626)
 }
 
-// Project filter button, folder headers, projects with nothing open, and the two "more" rows.
-sbg_draw_chrome :: proc(dl: ^Draw_List, sg: ^Sidebar_Geom, app: ^App_State, th: ^Theme, sm: Size_Metrics, mx, my: f32, blocked, is_floating: bool, vp_top, vp_bot: f32) {
-	g := &sg.sbg
-	c := &app.sbg
-	hov_ok := !blocked && !is_floating
-	visible :: proc(r: Rect, vp_top, vp_bot: f32) -> bool {return r.w > 0 && r.y + r.h >= vp_top && r.y <= vp_bot}
-	lbl_pt := sm.cap_pt + 0.5
-
+// New and its controls stay outside the scrolling clip.
+sbg_draw_new_controls :: proc(dl: ^Draw_List, sg: ^Sidebar_Geom, app: ^App_State, th: ^Theme, mx, my: f32, hov_ok: bool) {
+	g, c := &sg.sbg, &app.sbg
 	// Project filter button (New row): the funnel, or the scoped project's icon so the scope stays visible.
 	// Hover is the sidebar's fluid pill (main.odin targets this rect); an open menu keeps it lit.
-	p_th, g_th := skin_sidebar_theme(th), skin_sidebar_btn_theme(th) // skin_luna.odin
-	pth, gth := &p_th, &g_th
-	if visible(g.scope_r, vp_top, vp_bot) {
+	g_th := skin_sidebar_btn_theme(th) // skin_luna.odin
+	gth := &g_th
+	if g.scope_r.w > 0 {
 		r := g.scope_r
 		menu_open := c.menu.kind == .Scope && behavior_is_open(&app.beh, ID_SBG_MENU)
 		h := menu_open || (hov_ok && rect_contains(r, mx, my))
@@ -1851,8 +1855,18 @@ sbg_draw_chrome :: proc(dl: ^Draw_List, sg: ^Sidebar_Geom, app: ^App_State, th: 
 		}
 		tip(r, tr(app.locale, .Sbg_Tip_Filter_Project), "", 0, !hov_ok || menu_open)
 	}
-	if visible(g.sched_r, vp_top, vp_bot) do sched_button_draw(dl, app, g.sched_r, gth, mx, my, hov_ok) // sched_button.odin
+	if g.sched_r.w > 0 do sched_button_draw(dl, app, g.sched_r, gth, mx, my, hov_ok) // sched_button.odin
+}
 
+sbg_draw_chrome :: proc(dl: ^Draw_List, sg: ^Sidebar_Geom, app: ^App_State, th: ^Theme, sm: Size_Metrics, mx, my: f32, blocked, is_floating: bool, vp_top, vp_bot: f32) {
+	g := &sg.sbg
+	c := &app.sbg
+	hov_ok := !blocked && !is_floating
+	visible :: proc(r: Rect, vp_top, vp_bot: f32) -> bool {return r.w > 0 && r.y + r.h >= vp_top && r.y <= vp_bot}
+	lbl_pt := sm.cap_pt + 0.5
+
+	p_th := skin_sidebar_theme(th)
+	pth := &p_th
 	// Folder headers and "Show N more" / "Show less" rows (they scroll out of view separately)
 	for grp in 0 ..< sg.group_count {
 		if !g.folder_vis[grp] do continue

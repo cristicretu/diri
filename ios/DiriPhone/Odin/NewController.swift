@@ -17,7 +17,7 @@ final class NewController: UIViewController {
     private let draftKey: String
     private let spaceGateway: String?
     private var currentSpaceID: String { model.spaces.open?.id ?? "implicit" }
-    private var spaceChatTitle: String { (model.spaces.open?.name ?? "Personal") + " chat" }
+    private var spaceAgent: Space { model.spaces.open ?? .personal }
     private var hosts: [DiriClient.Host] = []
     private var selectedHost: DiriClient.Host?
     private var remoteAgents: [DiriClient.AgentReadiness.Item]?
@@ -198,7 +198,7 @@ final class NewController: UIViewController {
         if chatSpace == nil, composer.canAttach { composer.addShared(ShareInbox.shared.files(.new)) }
         composer.picker.source = completions
         if chatSpace != nil {
-            project.set(spaceChatTitle, image: UIImage(systemName: "bubble.left"))
+            project.set(spaceAgent.name, image: SpaceMark.image(spaceAgent, side: Odin.pt(15), traits: traitCollection))
         } else if let host = selectedHost {
             let folderTail = folder.map { $0 == "~" ? "~" : ($0 as NSString).lastPathComponent } ?? "~"
             project.set("\(host.name) · \(folderTail)", image: OdinIcon.globe.image(13), tint: Odin.Ink.secondary)

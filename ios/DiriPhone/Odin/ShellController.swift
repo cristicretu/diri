@@ -506,12 +506,14 @@ final class ShellController: UIViewController, UIGestureRecognizerDelegate {
                 + model.ancestors(of: session).map { .init(name: $0.displayTitle, opens: .session($0.id)) }
         } ?? []
         header.title.text = session?.displayTitle
+        var agent: Space?
         if let sid = session?.spaceID {
             header.crumbs = []
-            header.title.text = (model.spaces.list.first { $0.id == sid }?.name ?? "Personal") + " chat"
+            agent = model.spaces.list.first { $0.id == sid } ?? .personal
+            header.title.text = agent?.name
         }
         header.hasSession = session != nil
-        header.lead(session)
+        header.lead(session, agent: agent)
         header.ruled = !(content is ChatController)
         header.hasChanges = session.map { !$0.isNote } ?? false
         header.previews = session.map { previews.known($0.id) } ?? []
@@ -875,7 +877,12 @@ final class SheetHeader: UIView {
     /// A terminal's text runs right up to the bar, so a line ends it. A chat fades out under it.
     var ruled = false
     /// The agent's logo, or the nine dots while it works.
-    func lead(_ session: SessionRecord?) {
+    func lead(_ session: SessionRecord?, agent: Space?) {
+        if let agent {
+            mark.image = SpaceMark.image(agent, side: Odin.pt(15), traits: traitCollection)
+            working = false
+            return
+        }
         let look = session?.mark(15)
         mark.image = look?.image
         mark.tintColor = look?.tint

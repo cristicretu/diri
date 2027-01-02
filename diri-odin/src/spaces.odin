@@ -93,7 +93,6 @@ Spaces_State :: struct {
 	snap:   [dynamic]Quad,
 	want:   bool,
 	have:   bool,
-	snap_top: bool, // it was not scrolled
 	snap_th:  Theme, // and what it was drawn with
 	// The fingers
 	hand:   Spaces_Hand,
@@ -654,7 +653,7 @@ spaces_cmd_append :: proc(app: ^App_State, query: string, out: ^[48]Cmd_Entry, n
 	}
 	typed := len(strings.trim_space(query)) > 0
 	if typed && spaces_on() do put(out, &n, query, words[.Edit], spaces_name(s.cur), -1, SPACE_EDIT)
-	if typed do for word, i in SPACE_CHAT_WORDS[app.locale][1:4] do put(out, &n, query, word, space_chat_label(app.locale, s.cur), -1, -3-i)
+	if typed do for word, i in SPACE_CHAT_WORDS[app.locale][:3] do put(out, &n, query, word, space_chat_label(app.locale, s.cur), -1, -3-i)
 	if typed && spaces_on() && here >= 0 do for k in 0 ..< s.n do if k != spaces_of_group(here) {
 		put(out, &n, query, fmt.tprintf(words[.Move_It], group_label(&app.groups[here], app.locale), spaces_name(k)), "", here, k)
 	}
@@ -1102,16 +1101,15 @@ sp_reink :: proc(q: ^Quad, was_th, now_th: ^Theme) {
 }
 
 // After the list, whose quads start at `q0`: moves it to where its page stands and draws the one beside it.
-// Search and New are the same in every space, so they stay, unless one of the pages is scrolled.
+// Search and New stay above the sliding space identity and its list.
 spaces_draw_page :: proc(dl: ^Draw_List, sg: ^Sidebar_Geom, app: ^App_State, q0: i32, th: ^Theme) {
 	s := &g_spaces
 	defer s.row_q = {}
 	defer clear(&s.row_home)
 	if !spaces_on() || (!s.want && s.dir == 0 && s.off.value == 0) do return
 	page := sg.bounds
-	top := app.sidebar_scroll.offset + app.sidebar_scroll.over < 0.5
 	line := f32(-1e6)
-	if top && (s.dir == 0 || s.snap_top) do for ri in 0 ..< sg.row_count do if sg.rows[ri].kind == .New_Chat do line = sg.rows[ri].r.y + sg.rows[ri].r.h + 2
+	for ri in 0 ..< sg.row_count do if sg.rows[ri].kind == .New_Chat do line = sg.rows[ri].r.y + sg.rows[ri].r.h + 2
 	q1 := dl.count
 
 	next: [dynamic]Quad
@@ -1158,7 +1156,7 @@ spaces_draw_page :: proc(dl: ^Draw_List, sg: ^Sidebar_Geom, app: ^App_State, q0:
 	}
 	if s.want {
 		delete(s.snap)
-		s.snap, s.snap_top, s.want, s.have = next, top, false, true
+		s.snap, s.want, s.have = next, false, true
 		s.snap_th = th^
 		s.snap_row = {}
 		if s.row_q[2] > s.row_q[0] && len(s.row_home) > 0 do s.snap_row = {s.row_q[0] - q0, s.row_q[1] - q0, s.row_q[1] - q0 + i32(len(s.row_home))}

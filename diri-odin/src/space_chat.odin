@@ -76,17 +76,16 @@ space_row_id :: proc(a: ^Agent_Thread) -> string {
 }
 
 space_chat_label :: proc(loc: Locale, k: int) -> string {
-	name := spaces_on() ? spaces_name(k) : SPACES_STRINGS[loc][.First]
-	return fmt.tprintf(SPACE_CHAT_WORDS[loc][0], name)
+	return spaces_on() ? spaces_name(k) : SPACES_STRINGS[loc][.First]
 }
 
 @(rodata)
-SPACE_CHAT_WORDS := [Locale][5]string{
-	.EN = {"%s chat", "New space chat", "Edit space instructions", "Edit space memory", "Can’t open the space folder."},
-	.ZH = {"%s对话", "新建空间对话", "编辑空间指令", "编辑空间记忆", "无法打开空间文件夹。"},
-	.JA = {"%sのチャット", "新しいスペースチャット", "スペースの指示を編集", "スペースのメモリを編集", "スペースのフォルダを開けません。"},
-	.ES = {"Chat de %s", "Nuevo chat del espacio", "Editar instrucciones del espacio", "Editar memoria del espacio", "No se puede abrir la carpeta del espacio."},
-	.KO = {"%s 채팅", "새 공간 채팅", "공간 지침 편집", "공간 메모리 편집", "공간 폴더를 열 수 없습니다."},
+SPACE_CHAT_WORDS := [Locale][4]string{
+	.EN = {"New conversation", "Edit space instructions", "Edit space memory", "Can’t open the space folder."},
+	.ZH = {"新建对话", "编辑空间指令", "编辑空间记忆", "无法打开空间文件夹。"},
+	.JA = {"新しい会話", "スペースの指示を編集", "スペースのメモリを編集", "スペースのフォルダを開けません。"},
+	.ES = {"Nueva conversación", "Editar instrucciones del espacio", "Editar memoria del espacio", "No se puede abrir la carpeta del espacio."},
+	.KO = {"새 대화", "공간 지침 편집", "공간 메모리 편집", "공간 폴더를 열 수 없습니다."},
 }
 
 @(rodata)
@@ -121,6 +120,14 @@ space_chats_init :: proc() {
 	for k in 0 ..< max(1, g_spaces.n) do _ = space_chat_prepare(space_chat_id(k))
 }
 
+space_agent_select :: proc(app: ^App_State, idx: int) {
+	if idx >= 0 && idx < app.agent_count {
+		select_agent(app, idx)
+	} else {
+		space_chat_open(app, g_spaces.shown)
+	}
+}
+
 space_chat_open :: proc(app: ^App_State, k: int) {
 	group := space_chat_draft(k)
 	if group >= -2 do return
@@ -148,7 +155,7 @@ space_chat_draw_empty :: proc(dl: ^Draw_List, app: ^App_State, r: Rect, th: ^The
 }
 
 space_chat_error :: proc(app: ^App_State) {
-	g_keys.notice, g_keys.notice_t = SPACE_CHAT_WORDS[app.locale][4], 3
+	g_keys.notice, g_keys.notice_t = SPACE_CHAT_WORDS[app.locale][3], 3
 }
 
 @(rodata)
@@ -157,7 +164,7 @@ SPACE_CHAT_ACTIONS := [3]Ctx_Action{.Space_Chat, .Space_Instructions, .Space_Mem
 space_chat_menu :: proc(app: ^App_State, k: int, out: []Ctx_Menu_Item, n: ^int) {
 	for act, i in SPACE_CHAT_ACTIONS {
 		if n^ >= len(out) do break
-		out[n^] = {act, SPACE_CHAT_WORDS[app.locale][i+1], false, k}
+		out[n^] = {act, SPACE_CHAT_WORDS[app.locale][i], false, k}
 		n^ += 1
 	}
 }
