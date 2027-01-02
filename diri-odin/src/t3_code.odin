@@ -291,48 +291,124 @@ t3_row_destroy :: proc(r: ^T3_Row, allocator := context.allocator) {
 
 // The newest turns, oldest first; what the agent wrote between two messages is one reply.
 // Turns that were rolled back, or still wait in T3 Code's queue, never happened.
-t3_messages :: proc(t: ^T3_Db, id: string, allocator := context.allocator) -> [dynamic]Imported_Msg {
+t3_messages :: proc(t: ^T3_Db, id: string, allocator := context.allocator, legacy: ^[dynamic]string = nil) -> [dynamic]Imported_Msg {
 	out := make([dynamic]Imported_Msg, allocator)
 	if t.kind == .V2 {
-		t3_read_messages(t.db, id, &out, allocator, `SELECT m.role, json_extract(m.payload_json,'$.text') FROM orchestration_v2_projection_messages m
+		ok := t3_read_messages(t.db, id, &out, allocator, legacy, `SELECT m.role, json_extract(m.payload_json,'$.text') FROM orchestration_v2_projection_messages m
 			WHERE m.thread_id = ?1 AND m.role IN ('user','assistant') AND (m.run_id IS NULL OR m.run_id NOT IN
 			(SELECT run_id FROM orchestration_v2_projection_runs WHERE thread_id = ?1 AND status IN ('rolled_back','queued')))
 			ORDER BY m.created_at DESC, m.message_id DESC`)
-		if len(out) > 0 do return out
+		if ok && len(out) > 0 do return out
+		if !t3_may_read_legacy(t.db, id, ok) do return nil
 	}
-	t3_read_messages(t.db, id, &out, allocator, `SELECT role, text FROM projection_thread_messages
+	ok := t3_read_messages(t.db, id, &out, allocator, legacy, `SELECT role, text FROM projection_thread_messages
 		WHERE thread_id = ?1 AND role IN ('user','assistant') ORDER BY created_at DESC, message_id DESC`)
+	if !ok do return nil
 	return out
 }
 
+// V1 can contain an old copy of a migrated chat. Only use it when the
+// modern messages table is absent, or it has no transcript for this chat.
+// In particular, filtering out a queued or rolled-back turn must not
+// resurrect the same message from V1.
 @(private = "file")
-t3_read_messages :: proc(db: Sqlite3, id: string, out: ^[dynamic]Imported_Msg, allocator: mem.Allocator, sql: string) {
-	st := sq_prepare(db, sql)
-	if st == nil do return
+t3_may_read_legacy :: proc(db: Sqlite3, id: string, read_ok: bool) -> bool {
+	if !read_ok {
+		st := sq_prepare(db, "SELECT 1 FROM sqlite_master WHERE name='orchestration_v2_projection_messages'")
+		if st == nil do return false
+		defer sqlite3_finalize(st)
+		return sqlite3_step(st) == SQLITE_DONE
+	}
+	st := sq_prepare(db, "SELECT 1 FROM orchestration_v2_projection_messages WHERE thread_id=?1 AND role IN ('user','assistant') LIMIT 1")
+	if st == nil do return false
 	defer sqlite3_finalize(st)
 	sq_bind_str(st, 1, id)
-	parts := make([dynamic]string, context.temp_allocator) // one turn's texts, newest first
-	from_user := false
+	return sqlite3_step(st) == SQLITE_DONE
+}
+
+@(private = "file")
+t3_read_messages :: proc(db: Sqlite3, id: string, out: ^[dynamic]Imported_Msg, allocator: mem.Allocator, legacy: ^[dynamic]string, sql: string) -> bool {
+	st := sq_prepare(db, sql)
+	if st == nil do return false
+	defer sqlite3_finalize(st)
+	sq_bind_str(st, 1, id)
+	// The rows arrive backwards. Keep the question and all the parts of its
+	// reply together. The search preview limit doesn't apply to a chat.
+	parts := make([dynamic]string, context.temp_allocator)
+	reply_bytes := 0
 	left := T3_MAX_BYTES
-	flush :: proc(out: ^[dynamic]Imported_Msg, parts: ^[dynamic]string, from_user: bool, left: ^int, allocator: mem.Allocator) {
-		if len(parts) == 0 do return
-		for i in 0 ..< len(parts) / 2 do parts[i], parts[len(parts) - 1 - i] = parts[len(parts) - 1 - i], parts[i]
-		whole := strings.join(parts[:], "\n\n", context.temp_allocator)
-		text := strings.clone(clip_utf8(whole, IMPORT_MAX_MSG_BYTES), allocator)
-		left^ -= len(text)
-		append(out, Imported_Msg{from_user, text})
-		clear(parts)
+	for len(out) < T3_MAX_MSGS && left > 0 {
+		rc := sqlite3_step(st)
+		if rc == SQLITE_DONE {
+			// A transcript can start with the agent speaking.
+			if reply_bytes > 0 && reply_bytes <= left {
+				append(out, Imported_Msg{false, t3_join_reply(parts[:], allocator, legacy)})
+			} else if reply_bytes > left && len(out) == 0 {
+				append(out, Imported_Msg{false, strings.clone(T3_OMITTED, allocator)})
+			}
+			break
+		}
+		if rc != SQLITE_ROW {
+			// A later sqlite3_step can fail after several complete turns.
+			// Never publish a partial transcript, even if its first turn fits.
+			if legacy != nil do clear(legacy)
+			t3_messages_destroy(out, allocator)
+			return false
+		}
+		text := sq_col_str(st, 1)
+		if len(strings.trim_space(text)) == 0 do continue
+		if sq_col_str(st, 0) != "user" {
+			if reply_bytes > left do continue // oversized newest reply: still find its question
+			if len(parts) > 0 do reply_bytes += 2 // the separator
+			reply_bytes += len(text)
+			if reply_bytes <= left do append(&parts, strings.clone(text, context.temp_allocator))
+			else if len(out) > 0 do break
+			continue
+		}
+
+		if len(out) + 1 + int(reply_bytes > 0) > T3_MAX_MSGS do break
+		if len(text) + reply_bytes > left {
+			if len(out) > 0 do break // the older turn doesn't fit
+			// Even the newest turn exceeds the whole chat budget. Keep the
+			// smaller message if possible. Never silently cut a code block or glyph.
+			if reply_bytes > 0 && reply_bytes <= left - len(T3_OMITTED) && reply_bytes < len(text) {
+				append(out, Imported_Msg{false, t3_join_reply(parts[:], allocator, legacy)})
+				text = T3_OMITTED
+			} else {
+				if reply_bytes > 0 {
+					append(out, Imported_Msg{false, strings.clone(T3_OMITTED, allocator)})
+					left -= len(T3_OMITTED)
+				}
+				if len(text) > left do text = T3_OMITTED
+			}
+			append(out, Imported_Msg{true, strings.clone(text, allocator)})
+			break
+		}
+		if reply_bytes > 0 do append(out, Imported_Msg{false, t3_join_reply(parts[:], allocator, legacy)})
+		copy := strings.clone(text, allocator)
+		append(out, Imported_Msg{true, copy})
+		if legacy != nil do append(legacy, strings.trim_space(copy))
+		left -= len(text) + reply_bytes
+		clear(&parts)
+		reply_bytes = 0
 	}
-	for len(out) < T3_MAX_MSGS && left > 0 && sqlite3_step(st) == SQLITE_ROW {
-		user := sq_col_str(st, 0) == "user"
-		text := strings.trim_space(sq_col_str(st, 1))
-		if len(text) == 0 do continue
-		if user || user != from_user do flush(out, &parts, from_user, &left, allocator)
-		from_user = user
-		append(&parts, strings.clone(text, context.temp_allocator))
-	}
-	if len(out) < T3_MAX_MSGS && left > 0 do flush(out, &parts, from_user, &left, allocator)
 	for i in 0 ..< len(out) / 2 do out[i], out[len(out) - 1 - i] = out[len(out) - 1 - i], out[i]
+	return true
+}
+
+T3_OMITTED :: "[Message too long to import. Open it in T3 Code.]"
+
+@(private = "file")
+t3_join_reply :: proc(parts: []string, allocator: mem.Allocator, legacy: ^[dynamic]string) -> string {
+	for i in 0 ..< len(parts) / 2 do parts[i], parts[len(parts) - 1 - i] = parts[len(parts) - 1 - i], parts[i]
+	text := strings.join(parts, "\n\n", allocator)
+	if legacy != nil {
+		// Old previews stripped each row before joining. Reconstruct them from
+		// the same SQLite snapshot, before the next reply reuses this buffer.
+		for &part in parts do part = strings.trim_space(part)
+		append(legacy, strings.join(parts, "\n\n", context.temp_allocator))
+	}
+	return text
 }
 
 t3_messages_destroy :: proc(msgs: ^[dynamic]Imported_Msg, allocator := context.allocator) {
